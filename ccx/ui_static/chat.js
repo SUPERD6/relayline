@@ -281,6 +281,7 @@
     if (p.cost?.usd == null) return t(has("cost_" + p.why_cost) ? "cost_" + p.why_cost : "cost_unsure", {who: name(p.by?.agent)});
     return p.cost_low == null ? t("cost", {n: usd(p.cost.usd)}) : t("cost_earlier", {low: usd(p.cost_low), high: usd(p.cost_high), runs: p.cost_runs});
   }
+  function dismissPlan() { reset(); draw(); $("say").focus(); }
   function planCard({plan: p, wish: w}) {
     const who = (x, label, part) => h("button.link", {"data-f": label, "aria-label": t(label, {who: name(x.agent)}), onclick: () => openPick(true, part)}, name(x.agent) + (x.model ? " " + x.model : ""));
     const notes = n => p.notes.includes(n), sp = zh() ? "" : " ", reads = p.mode === "read", first = notes("says_first"), twice = p.same_as;
@@ -296,7 +297,7 @@
         h("button", {class: twice ? "" : "primary", "data-f": "start", "data-busy": "", onclick: () => busy || start(false)}, t(twice ? "once_more" : first ? "tell_first" : "start")),
         !w.tell_first && !reads && !twice && h("button", {"data-f": "first", "data-busy": "", onclick: () => busy || start(true)}, t("tell_first")),
         reads && !first && h("button", {"data-f": "write", "data-busy": "", onclick: () => busy || choose({mode: "write"})}, t("let_change")),
-        h("button.quiet", {"data-f": "never", onclick: () => { reset(); draw(); $("say").focus(); }}, t("never"))));
+        h("button.quiet", {"data-f": "never", onclick: dismissPlan}, t("never"))));
   }
   const option = (o, i, click) => h("div", h("button", {class: o.recommended ? "primary" : "", "data-f": "o" + i, "data-busy": "", onclick: () => busy || click(o)}, o.say + (o.recommended ? (zh() ? `（${t("suggested")}）` : ` (${t("suggested")})`) : "")));
   function askCard(q) {
@@ -649,8 +650,15 @@
   $("lang").addEventListener("click", () => { lang = zh() ? "en" : "zh"; store(localStorage, "ccx-chat-lang", lang); draw(); load(); const same = () => { if (answer && !answer.secret) again(); }; if (busy) later.push(same); else same(); });
   $("theme").addEventListener("click", () => { root.dataset.theme = dark() ? "light" : "dark"; store(localStorage, "ccx-chat-theme", root.dataset.theme); draw(); });
   document.addEventListener("keydown", e => {
-    if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
-    if (open.pick) { openPick(false); $("who").focus(); } else if (form) closeForm(); else if (jobId) hide();
+    if (e.key !== "Escape" || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229 || composing?.isConnected) return;
+    // The job can cover the composer on a small screen or sit beside it on a wide one.
+    if ((form || jobId) && !$("top").contains(e.target)) {
+      if (form) closeForm(); else hide();
+    } else if (open.pick) {
+      openPick(false); $("who").focus();
+    } else if (answer?.plan && !document.activeElement.closest(".ask")) {
+      dismissPlan();
+    }
   });
   root.dataset.theme = store(localStorage, "ccx-chat-theme") || (matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light");
 
