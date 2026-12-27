@@ -330,6 +330,20 @@ def test_another_commit_of_a_submodule_shows_nothing_of_what_changed():
     assert review_seen.not_whole(text, 10_000) == ["lib"]
 
 
+def test_however_the_person_s_git_shows_a_submodule(repo):
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@e.invalid"]
+
+    def at(commit):
+        subprocess.run([*git, "update-index", "--add", "--cacheinfo", f"160000,{commit * 40},lib"], cwd=repo, check=True)
+    (repo / "lib").mkdir()
+    at("a")
+    subprocess.run([*git, "commit", "-qm", "lib"], cwd=repo, check=True)
+    subprocess.run([*git, "config", "diff.submodule", "log"], cwd=repo, check=True)
+    snap = undo_snapshot(repo)
+    at("b")
+    assert review_seen.not_whole(changed.changes(repo, snap)[1], 100_000) == ["lib"]
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="such a name cannot be given to a file there")
 def test_a_file_whose_name_is_no_text_is_not_shown_as_empty(repo):
     snap = undo_snapshot(repo)
@@ -339,7 +353,7 @@ def test_a_file_whose_name_is_no_text_is_not_shown_as_empty(repo):
     assert names == ["caf\ufffd.py"]
 
 
-@pytest.mark.parametrize("word, some", [("uninspected: a.py", True), ("a.py unread", True), ("listed under docs", False), ("until now", False), ("the unit files too", False)])
+@pytest.mark.parametrize("word, some", [("uninspected: a.py", True), ("a.py unread", True), ("listed under docs", False), ("until now", False), ("unless generated ones count", True), ("the unit files too", False)])
 def test_nothing_was_left_out_and_yet_something_was(word, some):
     said = {"verdict": "pass"}
     review_seen.settle(said, ["a.py"], {"summary": f"REVIEW: pass\nNOT OPENED: none ({word})"})

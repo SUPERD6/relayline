@@ -456,6 +456,7 @@ A, B = "src/api.test.js", "src/old.test.js"
     ({}, "npx cypress run --config specPattern=cy/*.e2e.js", "cy/a.e2e.js", "cy/a.js", True),
     ({"cy.js": "module.exports = { e2e: { specPattern: 'cy/*.e2e.js' } }\n"}, "npx cypress run --config-file cy.js", "cy/a.e2e.js", "cy/a.js", True),
     ({}, "npx jest --testMatch='**/+(*.)+(spec|test).+(ts|js)?(x)'", A, B, False), ({}, "npx jest --testMatch='**/+(*.)+(spec|test).js'", A, "src/a.js", True),
+    ({"jest.config.js": "module.exports = { testMatch: ['**/__tests__/**/*.+(ts|tsx|js)', '**/?(*.)+(spec|test).+(ts|tsx|js)'] }\n"}, "npx jest", A, B, False),
     # nobody can say, in the time there is
     ({"jest.config.js": "module.exports = { testRegex: '(a+)+$' }\n"}, "npx jest", "src/" + "a" * 60 + ".test.js", B, True),
     ({"jest.config.js": "module.exports = { testRegex: '(?:a|a)+$' }\n"}, "npx jest", "src/" + "a" * 60 + ".test.js", B, True),

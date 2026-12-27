@@ -263,7 +263,7 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
         out, here = (":(top,exclude).ccx", *left_out(keys)), inside(cwd, failed)
 
         def said_of(where: list[str]) -> str:
-            return _git(cwd, *q, "diff", "--no-relative", base, "--", *where, *out, attrs=base, failed=failed)
+            return _git(cwd, *q, "diff", "--no-relative", "--submodule=short", base, "--", *where, *out, attrs=base, failed=failed)
 
         def some(inside: bool) -> str:
             """Of the files asked for, those in the run's folder or the others; some at a time: a command line has an end."""

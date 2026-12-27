@@ -66,6 +66,16 @@ class TestConcurrentDecision(RejectEnv):
         self.assertFalse((self.work / "a").exists() or self.item(i).get("merged"))
         self.assertNotIn("verdict", self.rec(self.item(i)["run"]))
 
+    def test_a_later_run_of_it_put_aside_meanwhile_stops_it_too(self):
+        i = self.piece("first", {"a": "a"})
+        first = self.rec(self.item(i)["run"])
+        d = self.p.runs / (first["run_id"] + "-again")
+        d.mkdir()
+        (d / "run.json").write_text(json.dumps({**first, "run_id": d.name, "resumed_from": first["run_id"], "resume_chain": 1, "ts": 5.0}), encoding="utf-8")
+        out, _ = self.during([i], 1, lambda: self.assertEqual(self.ccx("verify", d.name, "--dismiss").returncode, 0))
+        self.assertIn(f"you put run {d.name} aside during acceptance", json.dumps(out))
+        self.assertFalse((self.work / "a").exists() or self.item(i).get("merged"))
+
     def test_so_does_one_that_ends_after_the_yes(self):
         i = self.piece("first", {"a": "a"})
         f = self.p.runs / self.item(i)["run"] / "run.json"

@@ -1000,7 +1000,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
     records too: a verdict can be saved before its ledger entry (#1414)."""
     from . import notin
     from .assessment import MUTUAL, assess, why_stop
-    from .wholejob import only_an_answer, whole
+    from .wholejob import only_an_answer, said as said_of, whole
 
     also = set(also)
     items = {i: it for i, it in q["items"].items() if it.get("run") and (it.get("status") == "done" or i in also)}
@@ -1106,8 +1106,8 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
                     missing = first
             error = f"cannot confirm run {missing} for {item_id}, check its record and retry" if missing else None
             if decision_runs is not None:
-                mine = [rec(r) for _, r in sorted(did, reverse=True) if rec(r) and notin.stands(p.runs / r, rec(r))]       # a leftover changed nothing
-                out = notin.put_aside(x for x in (*mine, rec(first)) if x)
+                mine = [x for _, r in sorted(did, reverse=True) if (x := rec(r)) and (said_of(x) or notin.stands(p.runs / r, x))]
+                out = notin.put_aside(x for x in (*mine, rec(first)) if x)         # not a leftover that changed nothing
                 aside = {**notin.aside(out), "run": out.get("run_id")} if out else None
                 decision_runs[item_id] = DecisionRuns(ids, new, (rec(new) or {}).get("verdict"), error, aside)
             elif error:  # q done preview

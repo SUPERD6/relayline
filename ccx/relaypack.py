@@ -196,7 +196,7 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
     if other and pack["from"]["state"] == "finished":
         pack["from"]["state"] = other
     if work is not record and pack["from"]["state"] == "finished":
-        pack["from"] = since
+        pack["from"] = {**since, "state": "finished"} if since["state"] == "no changes" else since       # there was nothing more to change
     elif work is not record:
         pack["asked"] = {**since, "mode": record.get("mode"), "said": _line(_dict(record.get("result")).get("summary"), SIZES["said"])}
     text = task if task is not None else task_text(p, record)

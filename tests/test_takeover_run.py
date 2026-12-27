@@ -82,6 +82,23 @@ class TestRun(AdapterEnv):
         f = self.tmp2 / agent
         return int(f.read_text()) if f.exists() else 0
 
+    def test_a_question_asked_with_resume_does_not_finish_the_work(self):
+        """In the project's own folder, as runs are without --worktree."""
+        said = {"FAKE_STATUS_CODEX": "partial", "FAKE_WRITE_CODEX": "half.py=x = 1"}
+        for new in ("half.py", ".git/info/exclude"):           # git does not know the file; it knows it, and the change was committed
+            first = self.rec(json.loads(self.write("--review", "off", env=said).stdout)["run_id"])
+            if new != "half.py":
+                subprocess.run(["git", "add", "half.py"], cwd=self.repo, check=True)
+                subprocess.run(["git", "commit", "-qm", "x"], cwd=self.repo, check=True)
+            rid = first["run_id"]
+            for n in range(2):
+                rec = self.rec(rid := json.loads(self.ccx("resume", rid, "why so?").stdout)["run_id"])
+                got = relaypack.build(Paths(self.hub), rec, self.repo)
+                self.assertEqual((rec["mode"], got["from"]["run"], got["from"]["state"]), ("write", first["run_id"], "reported partial"), (new, n))
+            said["FAKE_WRITE_CODEX"] = "half.py=x = 2"
+        rec = self.rec(json.loads(self.ccx("resume", rid, "do the rest", env={"FAKE_WRITE_CODEX": "half.py=x = 3"}).stdout)["run_id"])
+        self.assertEqual(relaypack.build(Paths(self.hub), rec, self.repo)["from"]["state"], "finished")
+
     def test_another_vendor_goes_on_and_is_told_how_far_it_got(self):
         self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
         self.crashing("claude", "fake_claude.py", ())
@@ -1144,19 +1161,28 @@ def test_a_review_s_problems_that_the_person_took_leave_it_done(tmp_path):
     assert "which did no more of it" not in a_job(tmp_path / "2", {}, {"resume_chain": 0, "result": {"status": "blocked"}})[1]
 
 
-@pytest.mark.parametrize("since, state", [
-    ({}, "reported partial"), ({"check": {"cmd": "pytest", "passed": True}}, "finished"), ({"verdict": {"ok": True, "ts": 9}}, "finished"),
-    ({"state": "failed", "ok": False, "kind": "quota", "result": None}, "quota")])
-def test_one_that_changed_nothing_does_not_finish_what_was_left_undone(tmp_path, since, state):
-    """A question asked with `ccx resume` has the mode of the work."""
-    a_job(tmp_path, {"result": {"status": "partial"}}, since)
+PARTIAL, CHECKED = {"result": {"status": "partial"}}, {"check": {"cmd": "pytest", "passed": True}}
+
+
+@pytest.mark.parametrize("work, since, state", [
+    (PARTIAL, {}, "reported partial"), (PARTIAL, CHECKED, "reported partial"), (PARTIAL, {"verdict": {"ok": True, "ts": 9}}, "finished"),
+    (PARTIAL, {"state": "failed", "ok": False, "kind": "quota", "result": None}, "quota"),
+    ({"verdict": {"ok": False, "ts": 1.5}}, CHECKED, "turned down"), ({"check": {"cmd": "pytest", "passed": False}}, {}, "check failed"),
+    ({"check": {"cmd": "pytest", "passed": False}}, CHECKED, "finished"), ({"state": "failed", "ok": False, "kind": "quota", "result": None}, {}, "quota"),
+    ({}, {}, "finished"), ({}, {"kind": "no_changes"}, "finished"), ({}, CHECKED | {"kind": "no_changes"}, "finished"),
+    ({}, {"kind": "no_changes", "resume_chain": 0}, "finished"), (PARTIAL, {"kind": "no_changes"}, "reported partial")])
+def test_one_that_changed_nothing_does_not_finish_what_was_left_undone(tmp_path, work, since, state):
+    """A question asked with `ccx resume` has the mode of the work. Nor does it make work that is done undone."""
+    a_job(tmp_path, work, since)
     p = Paths(tmp_path / "hub")
     (p.runs / "r2" / "undo.json").write_text(json.dumps({"began": "h t", "ended": "h t"}), encoding="utf-8")
     rec = ledger.load_run(p, "r2")
     got = relaypack.build(p, rec, tmp_path)
-    assert got["from"]["state"] == state and ("asked" in got) == (state == "reported partial")
-    (p.runs / "r2" / "undo.json").write_text(json.dumps({"began": "h t", "ended": "h t2"}), encoding="utf-8")
-    assert relaypack.build(p, rec, tmp_path)["from"]["agent"] == "a2"
+    assert got["from"]["state"] == state
+    assert ("asked" in got) == (state != "finished" and rec["state"] == "finished")
+    if "kind" not in since:
+        (p.runs / "r2" / "undo.json").write_text(json.dumps({"began": "h t", "ended": "h t2"}), encoding="utf-8")
+        assert relaypack.build(p, rec, tmp_path)["from"]["agent"] == "a2"
 
 
 def test_a_question_that_waits_or_broke_off_hides_no_other(tmp_path):

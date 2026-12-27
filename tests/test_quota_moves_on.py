@@ -1,6 +1,7 @@
 """A job that stops on its quota goes on with another vendor's agent, or says in the record and in the answer why nobody
 took it over: a named model, a resume, an automatic review, and who is able enough. Whole runs with fake CLIs."""
 import json
+import re
 import subprocess
 import sys
 import time
@@ -326,6 +327,10 @@ class TestAResume(Moves):
         r = self.ccx("task", "resume", task)
         self.assertNotIn('"handoff"', r.stdout)
         self.assertRegex(r.stdout + r.stderr, "only codex.* installed, which was to take no part in this job.*--to codex")
+        told = re.search(r"ccx (run --after \S+ --to codex) ", r.stdout)
+        _, rec = self.go(*told[1].split(), "go on")                        # with the task, and what else was said of the job
+        self.assertEqual((rec["to"], rec["job_limits"]["not_these"]), ("codex", ["claude", "gemini", "antigravity"]))
+        self.assertIn("part a", self.calls()[-1]["prompt"])
 
     def test_no_fallback_of_the_first_run_holds_for_every_later_one(self):
         rid = self.go("resume", self.first("--no-fallback"), "go on")[1]["run_id"]

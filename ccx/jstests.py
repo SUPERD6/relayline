@@ -65,9 +65,19 @@ def _reads(kind: str, p: str) -> bool:
         return False
 
 
+def _mixed(ways: list[str]) -> bool:
+    """Can one text be put together from these in two ways? (Sardinas and Patterson: what one leaves of another is looked for again.)"""
+    rest = {b[len(a):] for a in ways for b in ways if a != b and b.startswith(a)}
+    seen: set[str] = set()
+    while rest - seen:
+        seen |= rest
+        rest = {b[len(a):] for x in rest for w in ways for a, b in ((x, w), (w, x)) if b.startswith(a)}
+    return "" in seen or "" in ways or len({*ways}) < len(ways)
+
+
 def _slow(kind: str, p: str) -> bool:
     """May this expression take for ever? A repeat of a repeat, as in `(a+)+`, or of alternatives that a text may be more than one of, as
-    in `(a|ab)+`, or very many repeats: such a one is not tried."""
+    in `(a|aa)+`, or very many repeats: such a one is not tried."""
     text = re.sub(r"\\/", "/", _glob(p) if kind == "glob" else p)
     text = re.sub(r"\\([!-~])|\[[^\]]*\]", lambda m: chr(0xE000 + ord(m[1])) if m[1] and not m[1].isalnum() else ANY, text)
     text = re.sub(r"\(\?(?:[:=!]|<[=!]|<\w+>)", "(", text).replace(".", ANY)
@@ -77,7 +87,7 @@ def _slow(kind: str, p: str) -> bool:
     while m := re.search(r"\(([^()]*)\)([*+{])?", text):                 # the innermost bracket first; what it was stays as one sign
         ways = m[1].split("|")
         many = bool(re.search(rf"[*+?{{{OPEN}]", m[1])) or len(ways) > 1 and (
-            ANY in m[1] or any(a.startswith(b) for i, a in enumerate(ways) for j, b in enumerate(ways) if i != j))
+            ANY in m[1] or _mixed(m[1].lower().split("|")))
         if many and m[2]:
             return True
         text = text[:m.start()] + (OPEN if many else ANY) + text[m.end(1) + 1:]

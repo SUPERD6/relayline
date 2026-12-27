@@ -18,7 +18,7 @@ KEY = re.compile(rf"--- [^\n]*\n\+\+\+ [^\n]*\n(?:-|\\ ){re.escape(KEY_FILE)}") 
 GONE = re.compile(r"(?m)^(?:deleted file mode |\+\+\+ /dev/null$)")
 SAID = re.compile(r"(?im)(?:^|(?<=[.,;。，；])[ \t]*)[ \t*_`>-]*(?:\[note\] *)?[*_`]*NOT[ _]OPENED[*_`]*[ \t]*[:：][ \t*_`]*(.*?)[ \t*_`.。]*$")
 NONE = re.compile(r"(?i)(?:none|nothing|no files?|无|没有)[*_`]*(?:[ \t]*(?:[(（,，;；—–]|-+ )(.*))?")         # "none of the tests" is some
-BUT = re.compile(r"(?i)\b(?:but|except\w*|besides|apart|other|only|not|could|un(?!der|til|less|i[foqt])\w+|skip\w*)\b|n't|除|但|只|没|未|不")
+BUT = re.compile(r"(?i)\b(?:but|except\w*|besides|apart|other|only|not|could|un(?!der|til|i[foqt])\w+|skip\w*)\b|n't|除|但|只|没|未|不")
 NAMED = ("\nNot whole in what is shown here: {files}{where}. They are part of the change. Open each and judge it as well"
          "{gone}.")
 WHERE = " (paths from the top of the repository, which is `{top}` from the folder you are in)"

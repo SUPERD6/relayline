@@ -107,6 +107,39 @@ def undone(run_dir: Path) -> dict | None:
     return done if isinstance(done, dict) else {}
 
 
+def _left(snap: dict) -> tuple | None:
+    """How the run of this snapshot left the files, but for ccx's own folder; None when that is not known."""
+    def ours(names):
+        return {n for n in names if "/.ccx/" in "/" + str(n).lstrip('"')}
+    after, blobs = snap.get("after"), snap.get("end_blobs") or {}
+    if not isinstance(after, dict) or not after.get("tree") or not isinstance(blobs, dict):
+        return None
+    new = set(after.get("untracked") or [])
+    if new - ours(new) and not blobs:                    # an older ccx kept their names only
+        return None
+    return {**after, "untracked": new - ours(new)}, {k: v for k, v in blobs.items() if k not in ours(blobs)}
+
+
+def _as_found(run_dir: Path, rec: dict, snap: dict) -> bool:
+    """Is it known that the run changed nothing? `began` is there in a ccx worktree only; elsewhere one that goes on in the chain began
+    with what the one before it left (workspace.chain_snapshot)."""
+    if snap.get("began"):
+        return snap["began"] == snap.get("ended")
+    if not snap.get("chain_from"):
+        return rec.get("no_changes") is True and bool(snap)
+    for _ in range(5):                                   # one that only read has no snapshot
+        up = rec.get("resumed_from")
+        if not isinstance(up, str) or Path(up).name != up:
+            return False
+        if was := snapshot(run_dir.parent / up):
+            return (left := _left(was)) is not None and left == _left(snap)
+        try:
+            rec = ledger.read_record(run_dir.parent / up / "run.json")
+        except (OSError, ValueError, TypeError, RecursionError):
+            return False
+    return False
+
+
 def stands(run_dir: Path, rec: dict) -> bool:
     """Did this run leave a change of its own in its files? Not when it changed nothing (stopped on a quota, say) or was
     taken back whole; when its records cannot tell, it did (as for one of an older ccx)."""
@@ -115,7 +148,7 @@ def stands(run_dir: Path, rec: dict) -> bool:
     if rec.get("state") == "running":
         return True
     snap = snapshot(run_dir)         # not its diffstat: that counts from the start of the chain, the runs before it too
-    if snap.get("began") and snap["began"] == snap.get("ended"):
+    if _as_found(run_dir, rec, snap):
         return False
     done = undone(run_dir)
     return done is None or "ts" not in done or any(done.get(k) for k in UNDO_LISTS)

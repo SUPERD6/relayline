@@ -345,6 +345,19 @@ class TestText(unittest.TestCase):
         self.piece("q2", deps=["q1"])
         self.assertIn("the check passed, but ran no test", self.told("q2"))
 
+    def test_nor_are_two_asked_by_runs_that_might_have_changed_files(self):
+        self.piece("q1", {"mode": "write", "ts": 1.0, "result": {"status": "partial", "summary": "HALF OF IT"}})
+        self.piece("q2", deps=["q1"])
+        first = json.loads((self.p.runs / "r-q1" / "run.json").read_text(encoding="utf-8"))
+        for n in (1, 2):
+            d = self.p.runs / f"r-q1-{n}"
+            d.mkdir()
+            (d / "undo.json").write_text(json.dumps({"began": "h t", "ended": "h t"}), encoding="utf-8")
+            (d / "run.json").write_text(json.dumps({**first, "run_id": d.name, "resumed_from": f"r-q1-{n - 1}" if n > 1 else "r-q1", "resume_chain": n, "ts": 1.0 + n,
+                                                    "result": {"status": "done", "summary": "AN ANSWER"}}), encoding="utf-8")
+            self.assertIn("HALF OF IT", self.told("q2"))
+            self.assertNotIn("AN ANSWER", self.told("q2"))
+
     def test_a_question_asked_since_is_no_newer_state_of_it(self):
         def plain(text):
             return re.sub(r"ccx-ref \w+", "ccx-ref", text)

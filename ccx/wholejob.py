@@ -162,8 +162,7 @@ def works_of(p, rec: dict) -> tuple[list[dict], str]:
         if not works:
             up = went_on_from(runs[-1])
             return [], "not known" if up is not None and up not in _ids(runs) else ""
-        while len(works) > 1 and _only_told(p, works[0], works[1]):
-            works.pop(0)
+        works = in_work(p, works)
         if works[0] is not rec:
             works[0] = last_that_ran(p, works[0])
         return works, "taken back" if _gone(p, works[0], _ids(runs)) else ""
@@ -315,12 +314,21 @@ def went_on_from(rec: dict) -> str | None:
     return before(rec) or (on.get("run") if isinstance(on, dict) else None)
 
 
-def _only_told(p, run: dict, earlier: dict | None) -> bool:
-    """Was `run` allowed to change files, but changed none and ran no check, after `earlier` said that it was not done? Then what it
-    says is an answer, or a word that nothing here bears out: the work is where the earlier one left it."""
-    word = ((earlier or {}).get("result") or {}).get("status")
-    return (word in ("partial", "blocked", "failed") and run.get("state") == "finished" and run.get("ok") is True and said(run) is None
-            and not (run.get("check") or {}).get("cmd") and not notin.stands(p.runs / run["run_id"], run))
+def _only_told(run: dict, work: dict) -> bool:
+    """Is what `run` says, which changed no file since `work`, an answer, or a word that nothing here bears out? Not when its own
+    check or review looked at the work again, unless that was said not to be done, or was turned down: then it is as it was."""
+    if run.get("state") != "finished" or run.get("ok") is not True or said(run) is not None or run.get("kind") not in (None, "ok", "no_changes"):
+        return False
+    return (((work.get("result") or {}).get("status") in ("partial", "blocked", "failed")) or said(work) is False or run.get("kind") == "no_changes"
+            or not (run.get("check") or {}).get("cmd") and (run.get("review") or {}).get("verdict") in (None, "not-run", "skipped"))
+
+
+def in_work(p, works: list[dict]) -> list[dict]:
+    """Of the runs that worked at one job, the newest first: without those at the front that changed nothing and only told something. A
+    question asked with `ccx resume` may change files, as the work it is about."""
+    at = next((i for i, r in enumerate(works) if notin.stands(p.runs / str(r.get("run_id")), r)), 0)
+    first = next((i for i, r in enumerate(works[:at]) if not _only_told(r, works[at])), at)
+    return works[first:]
 
 
 def work_so_far(p, record: dict, prev: dict, job: list[dict], up: list[dict] | None = None) -> list[dict]:
