@@ -248,7 +248,7 @@ def staged_in(repo: Path, snap: dict) -> list[str]:
 
 def end_trees(runs: list[dict]) -> list[str | None]:
     """The tree of the files as each of these left them; of one that was cut off, as the one that went on from it found them."""
-    return [(s.get("after") or {}).get("tree") or then.get("found") for s, then in zip(runs, [*runs[1:], {}])]
+    return [isinstance(a := s.get("after"), dict) and a.get("tree") or then.get("found") for s, then in zip(runs, [*runs[1:], {}])]
 
 
 def staged_by_runs(repo: Path, runs: list[dict], index) -> dict[str, tuple[str, str | None]]:

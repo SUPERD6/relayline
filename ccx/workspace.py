@@ -2885,11 +2885,21 @@ def _ids(versions: dict[str, list[str]]) -> str:
 
 
 def _runs_since(p: Paths, repo: Path, group: set[str]) -> list[dict]:
-    """The undo.json of the other runs in this folder that began after the first of these, first to last; `taken_back`: those that were undone."""
+    """The undo.json of the other runs in this folder that began after the first of these, first to last."""
     since = [d for d in sorted(p.runs.iterdir()) if d.name > min(group) and d.name not in group]
-    said = [(d, s) for d in since if isinstance(s := _json_or_none(d / "undo.json"), dict) and s.get("index_began") and Path(str(s.get("repo"))) == repo]
-    undone = {s.get("chain_from") or d.name for d, s in said if (d / "undone.json").exists()}           # of a whole chain one has it
-    return [{**s, "taken_back": (s.get("chain_from") or d.name) in undone} for d, s in said]
+    said = {d.name: s for d in since if isinstance(s := _json_or_none(d / "undo.json"), dict) and s.get("index_began") and Path(str(s.get("repo"))) == repo}
+    return _taken_back(p, said)
+
+
+def _taken_back(p: Paths, runs: dict[str, dict]) -> list[dict]:
+    """These (the undo.json of each run), `taken_back` where an undo took it back since it began, brought back again or not."""
+    def ts(run: str, *files: str) -> list[float]:
+        return [t for f in files if isinstance(t := (_json_or_none(p.runs / run / f) or {}).get("ts"), (int, float))]
+    chain = {run: s.get("began_in") or s.get("chain_from") or run for run, s in runs.items()}
+    undone = {}                                  # of a whole chain one has the note
+    for run, first in chain.items():
+        undone[first] = max([undone.get(first, 0), *ts(run, "undone.json", "undone-before.json")])
+    return [{**s, "taken_back": undone[chain[run]] > max(ts(run, "run.json"), default=0)} for run, s in runs.items()]
 
 
 def _index_ends(repo: Path, runs: list[dict]) -> list[dict]:
@@ -2900,6 +2910,15 @@ def _index_ends(repo: Path, runs: list[dict]) -> list[dict]:
         out.append(s if s.get("end_index") else {**s, "end_index": end, "cut_off": True})
         end = s.get("index_began") or end
     return out[::-1]
+
+
+MAYBE_CUT_OFF = ("What was staged of these stays staged, and it may be from the run that was cut off "
+                 "(这几个文件暂存过的那一版，也可能是中途断掉的那次运行自己暂存的)")
+
+
+def _by_cut_off(repo: Path, runs: list[dict]) -> set[str]:
+    """The files of which one of these (from `_index_ends`) that was cut off may have staged a version, or somebody after it."""
+    return {n for s in runs if s.get("cut_off") for n in undoback.staged_in(repo, s)}
 
 
 def _changed_since(names: list[str], later: str, base: str, ends: list[dict]) -> str:
@@ -3503,6 +3522,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             said += [f"Of these a version was only in the git index until this work staged the file again: {_ids(x)}. Save it if you want it, then take "
                      "the file out with `git restore --staged <file>` (有一版本来只在暂存区里，后来又被这件活暂存了一遍：要的话先存下来，再取消暂存)"] if (
                 x := {n: [over[n][0].split()[1]] for n in staged_only if n in over}) else []
+            said += [f"{MAYBE_CUT_OFF}: {_names(x)}"] if (x := [n for n in staged_only if n in over and n in _by_cut_off(repo, _index_ends(repo, of_group))]) else []
             later = ". ".join([*said, *([later] if later else [])])
         return _not_apart(p, run_id, mixed, _changed_since(mixed, later, base, ends), left, apply, wrong, piece, apply or grant_preview)
     restore = [x for x in restore if x not in left and x not in joined_in]
@@ -3576,6 +3596,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
            "warning": scope, **({"untracked": sorted(loose)} if loose else {}), **({"joined": sorted(joined_in)} if joined_in else {})}
     if joined_in:
         out["joined_note"] = without.note(_names(sorted(joined_in)))
+        if x := sorted({*joined_in} & {*staged_only} & {*over} & _by_cut_off(repo, _index_ends(repo, of_group))):
+            out["joined_note"] += f". {MAYBE_CUT_OFF}: {_names(x)}"
     if busy_run:                                  # #888: the preview works, and says what --apply would meet now
         out["apply_blocked"] = "--apply is refused now: " + _undo_running_text(run_id, *busy_run)
     if left:
@@ -3662,6 +3684,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         out["warning"] += f". --apply refuses, because putting these back would remove a git index entry that is to stay: {_names(conflicts)}"
     if restaged and "warning" in out:
         out["warning"] += f". The run staged these files besides its own; what was staged of them before is staged again, the files stay as they are: {_names(sorted(restaged))}"
+        if x := sorted({*restaged} & _by_cut_off(repo, _index_ends(repo, of_group))):
+            out["warning"] += f". {MAYBE_CUT_OFF}: {_names(x)}"
     odd = [r for r in restore if kind[r] == "other" and foreign and r not in foreign["copyable"]]
     if odd:
         out["warning"] += (". There is something at these tracked paths that is neither a file nor a link, so it cannot "
@@ -3683,18 +3707,17 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         # staged since it was looked at above
         stage_only |= {n for n, was in index_seen.items() if n in {*restore, *planned, *joined_in} and (index_at_plan or {}).get(n) != was}
         to_be = first | restaged | {n: x[3] for n, x in joined_in.items() if x[3]}
-        others = _index_ends(repo, _runs_since(p, repo, group))
-        own = [{**s, "taken_back": any((p.runs / x / "undone.json").exists() for x in group)} for s in _index_ends(repo, of_group)]
+        touches = {*restore, *planned, *own_hand, *new_files}
+        own, others = _index_ends(repo, _taken_back(p, snaps)), _index_ends(repo, _runs_since(p, repo, group)) if touches else []
         with suppress(OSError, subprocess.CalledProcessError):
-            lost_in_index = undoback.replaced(repo, own, others, {*restore, *planned, *own_hand, *new_files},
-                                                [base, *elsewhere, *(x for s in others for x in (s.get("head"), git_base(s), s.get("found"),
-                                                                                                 *map(_after(s).get, ("head", "tree"))))],
+            lost_in_index = undoback.replaced(repo, own, others, touches,
+                                                ["HEAD", *(x for s in (*own, *others) for x in (s.get("head"), git_base(s), *map(_after(s).get, ("head", "tree"))))],
                                                 lambda names: {n: x[0] for n, x in (_undo_index(repo, names) or {}).items()} | to_be)
         # of these that version is put back, without what the runs had done in it
         back_in = {n: (over[n] if n in staged_only and n in over else index_seen.get(n) or [""])[0].split()[1:2] for n in joined_in}
         lost_in_index = {n: x for n, ids in lost_in_index.items() if (x := [i for i in ids if i not in back_in.get(n, ())]) and (declared is None or declared([n]))}
         if lost_in_index:
-            unsure = any(n in lost_in_index for s in (*own, *others) if s.get("cut_off") for n in undoback.staged_in(repo, s))
+            unsure = _by_cut_off(repo, [*own, *others]) & {*lost_in_index}
             note = (f"Somebody{' (or a run that was cut off)' if unsure else ''} had staged another version of these files, they were staged again after "
                     f"that, and that version is not put back: {_ids(lost_in_index)} "
                     f"(有人{'（也可能是中途断掉的那次运行）' if unsure else ''}暂存过的一版被后来的暂存盖掉了，不会放回去，用这条命令能看到)")

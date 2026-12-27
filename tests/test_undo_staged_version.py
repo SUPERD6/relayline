@@ -9,7 +9,7 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import ui, workspace  # noqa: E402
+from ccx import filemoves, ui, workspace  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_accept_run import proj  # noqa: E402,F401
 from test_undo_exact import write  # noqa: E402
@@ -459,7 +459,7 @@ def test_a_round_was_cut_off_before_somebody_staged(proj, then):  # noqa: F811
     if "remove" in then:
         assert held[:12] in out["staged_lost_note"] and "cut off" in out["staged_lost_note"], out
     else:
-        assert proj.git("rev-parse", ":c.txt") == held and "staged_lost_note" not in out, out
+        assert proj.git("rev-parse", ":c.txt") == held and "staged_lost_note" not in out and "may be from the run" in out["warning"], out
 
 
 def test_nothing_is_left_to_undo_but_a_version_was_staged_over(proj):  # noqa: F811
@@ -501,14 +501,66 @@ def test_a_script_where_no_file_says_whether_it_can_be_run(proj):  # noqa: F811
     (sets("a.txt", 10, b"half\n"), sets("a.txt", 10, b"line 10\n") + "; open('b.txt','w').write('b')"),
 ])
 def test_what_a_round_had_staged_before_it_was_cut_off_is_no_persons(proj, first, then):  # noqa: F811
+    """It goes with the rest. That nobody can be sure whose it was is said."""
     start(proj)
     was = proj.git("ls-files", "-s")
     run = write(proj, first + "; " + ADDS)
     cut_off(proj, proj.runs / run / "undo.json", "after")
     go_on(proj, run, then + "; " + ADDS)
     code, out = undo(proj, run, "--apply")
-    assert code == 0 and "git cat-file" not in str(out), out
+    assert code == 0 and "or a run that was cut off" in out.get("staged_lost_note", "or a run that was cut off"), out
     assert proj.git("ls-files", "-s") == was and proj.git("status", "--porcelain") == "" and (proj.work / "a.txt").read_bytes() == LINES, out
+
+
+def test_a_round_went_on_after_it_had_staged_and_was_cut_off(proj):  # noqa: F811
+    """Nobody can tell whose the staged version is: nothing is touched, and that is said. Out of the index, all of it goes."""
+    start(proj)
+    run = write(proj, "open('n.txt','w').write('half'); " + ADDS + "; open('n.txt','w').write('more')")
+    cut_off(proj, proj.runs / run / "undo.json", "after")
+    go_on(proj, run, "open('n.txt','w').write('whole'); " + ADDS)
+    code, out = undo(proj, run, "--apply")
+    assert code == 2 and "may be from the run that was cut off" in out["refused"] and (proj.work / "n.txt").read_text() == "whole", out
+    proj.git("restore", "--staged", "n.txt")
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and not (proj.work / "n.txt").exists(), out
+
+
+def test_somebody_edited_and_staged_after_a_round_was_cut_off(proj):  # noqa: F811
+    start(proj, c=True)
+    run = write(proj, sets("a.txt", 10, b"two\n"))
+    cut_off(proj, proj.runs / run / "undo.json", "after")
+    person(proj.work, "c.txt", 30, b"mine\n")
+    proj.git("add", "c.txt")
+    held = proj.git("rev-parse", ":c.txt")
+    go_on(proj, run, sets("c.txt", 10, b"two\n") + "; " + ADDS)
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and held[:12] in out["staged_lost_note"], out
+
+
+def test_a_job_that_went_on_after_it_was_undone(proj):  # noqa: F811
+    """What was said at that undo is not all there is to say."""
+    start(proj, c=True)
+    run = write(proj, sets("a.txt", 10, b"two\n"))
+    cut_off(proj, proj.runs / run / "undo.json", "after")
+    assert undo(proj, run, "--apply")[0] == 0
+    stage_and_put_back(proj, 30, b"mine\n", "c.txt")
+    held = proj.git("rev-parse", ":c.txt")
+    go_on(proj, run, "import os; os.remove('c.txt'); " + ADDS)
+    code, out = undo(proj, max(d.name for d in proj.runs.iterdir()), "--apply")
+    assert code == 0 and held[:12] in out["staged_lost_note"], out
+
+
+def test_undone_and_brought_back_and_undone(proj):  # noqa: F811
+    start(proj)
+    run = write(proj, sets("a.txt", 10, b"two\n"))
+    stage_and_put_back(proj, 30, b"mine\n")
+    go_on(proj, run, "open('b.txt','w').write('b'); " + ADDS)
+    p = Paths(proj.hub)
+    out = undo(proj, run, "--apply")[1]
+    filemoves.note_undo(p, run, out, proj.work)
+    assert filemoves.bring_back(p, run) == 2
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and "git cat-file" not in str(out) and "\nmine\n" in staged(proj), out
 
 
 def test_a_later_job_of_two_rounds_was_undone_by_its_first(proj):  # noqa: F811
