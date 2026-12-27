@@ -463,6 +463,8 @@ class Does:
             if f.waits or f.cut_off or begun and f.apart:
                 n = self._bring_in(f, a, caller)
                 key, words = "taken_merged" if n is None else "taken_in", {"n": n, "where": f.job.root.name}
+            elif f.partly:
+                key, words = "partly", {"files": ", ".join(f.partly)[:300]}
         self.reads.seen.note_came(f.job.id, "accept", source(caller))
         try:
             got = self._ccx(f, caller, "verify", f.judged, "--ok", "1" if ok else "0", *([f"--note={a['say']}"] if a.get("say") else []))

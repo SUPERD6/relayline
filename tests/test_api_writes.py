@@ -909,6 +909,23 @@ class TestAccept(Writes):
             real(f, x, **more)
         return mock.patch.object(filemoves, "atomic_json", note)
 
+    def test_what_an_older_ccx_brought_in_only_in_part(self):
+        """It was cut off, a file was saved meanwhile, and that ccx called the rest all of it."""
+        row = self.copied("b.py=y = 2;c.py=z = 3")
+        self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")
+        f = self.p.runs / row["id"] / filemoves.TAKEN
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "left": ["b.py"]}), encoding="utf-8")
+        (self.work / "b.py").write_text("mine\n", encoding="utf-8")
+        rev = self.ask("job", id=row["id"])["job"]["rev"]
+        self.assertIn("b.py", self.ask("accept", job=row["id"], seen=rev, ok=True, request_id="again")["done"]["say"])          # not "it is all there"
+        full = self.ask("job", id=row["id"])
+        got = full["job"]
+        self.assertEqual((got["in_folder"], "b.py" in full["heed"], "undo" in got["can"], notin.taken_in(f.parent)), ("unknown", True, True, "unclear"), got)
+        token = self.ask("undo", job=row["id"], seen=got["rev"], request_id="2")["done"]["confirm"]["token"]
+        self.ask("confirm", token=token)
+        self.assertEqual(((self.work / "b.py").read_text(encoding="utf-8"), (self.work / "c.py").exists()), ("mine\n", False))
+        self.assertNotEqual(self.ask("job", id=row["id"])["job"]["in_folder"], "yes")
+
     def test_undone_after_it_was_cut_off(self):
         row = self.copied("b.py=y = 2")
         with self.last_note(KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):

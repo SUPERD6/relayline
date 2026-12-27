@@ -394,6 +394,14 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             own.update(check=again, kind="check_broken" if again.get("own_files_changed") else "check_failed")
             with contextlib.suppress(Exception):           # bookkeeping; the results below still say it
                 ledger.write_record(p.runs / own["run_id"], {**ledger.load_run(p, own["run_id"]), "check": own["check"], "kind": own["kind"]})
+        for own in [spun[n] for n in spun if n != max(spun)] if git_held or rec.get("git_held") else ():     # it cannot be: what passed was before that
+            if (own.get("check") or {}).get("passed"):
+                own.pop("check")
+                own["check_not_run"] = f"more was done in the same folder after its check, by {spun[max(spun)]['run_id']} too, and git is held there now, so it was not checked again"
+                with contextlib.suppress(Exception):
+                    kept = ledger.load_run(p, own["run_id"])
+                    kept.pop("check", None)
+                    ledger.write_record(p.runs / own["run_id"], {**kept, "check_not_run": own["check_not_run"]})
     if rec.get("git_held") and not base.get("git_held"):                # a check or a later run
         gitconfig.note(base, rec.get("git_config_changed"), rec["git_held"])
     if git_held or rec.get("git_held"):
@@ -456,7 +464,9 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             # `ccx run` keeps exit 0 for a failed check (its old exit code); a piece whose check failed is not done
             out.update(label=x["id"], merged_run=rec["run_id"], merged_with=ids, spun_off=True,
                        ok=bool(out.get("ok")) and out.get("kind") not in NOT_DONE and
-                       out.get("status") in ("done", None))
+                       out.get("status") in ("done", None) and not held)
+            if held and not out.get("kind"):
+                out["kind"] = held
             if x.get("fixed_in"):
                 out["piece_fix"] = x["fixed_in"]
             results.append(out)
