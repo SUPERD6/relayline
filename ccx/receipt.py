@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, staging, wholejob
+from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, printed, staging, wholejob
 from .assessment import assess, files_before, open_issues, receipt_ok, review_of, review_word
 from .check_baseline import BASELINE_FAILED
 from .cliparts import left_of
@@ -620,7 +620,7 @@ def commit_note(wt: str, cs: dict) -> dict:
     if len(files) > 20:
         out["more"] = len(files) - 20
     if files:
-        out["next"] = f"not committed: review, then `git -C \"{wt}\" add <paths>` and `git -C \"{wt}\" commit`"
+        out["next"] = f"not committed: review, then `git -C {printed.folder(wt)} add <paths>` and `git -C {printed.folder(wt)} commit`"
     if keys:
         out["left_out"] = staging.said(keys)
     if cs.get("committed"):

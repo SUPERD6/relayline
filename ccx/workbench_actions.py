@@ -100,10 +100,10 @@ def _command(entry: workbench.Entry, action: str, reason: str) -> str:
     """The command that writes the same kind of record, shown in the preview (not run); the note goes in --note."""
     row = entry.row
     if action == "reply":
-        return f"ccx reply {row['message_id']} --cwd {viewdata._q(str(entry.root))}"
+        return f"ccx reply {row['message_id']} --cwd {viewdata._at(str(entry.root))}"
     ok = "1" if action == "accept" else "0"
     if entry.item:
-        return f"ccx q done {viewdata._q(str(row['queue_id']))} --ok {ok} --cwd {viewdata._q(str(entry.root))}"
+        return f"ccx q done {viewdata._q(str(row['queue_id']))} --ok {ok} --cwd {viewdata._at(str(entry.root))}"
     return f"ccx verify {row['run_id']} --ok {ok}" + (f" --reason {reason}" if reason else "")
 
 

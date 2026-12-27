@@ -129,12 +129,29 @@ def user_config() -> dict:
     return tomllib.loads(text)
 
 
+class HubGone(FileNotFoundError):
+    """The folder that the file names as the hub is not there."""
+
+
+def _hub_in_file() -> Path | None:
+    """The hub that the person's own file names; None when it names none, so that the default one is meant."""
+    hub = user_config().get("hub")
+    if not hub or not isinstance(hub, str):
+        return None
+    at = Path(hub).expanduser()
+    if not os.path.isdir(at):
+        from .printed import folder
+        raise HubGone(f"{user_config_file()} names {at} as your hub, and that folder is not there. Is it on a drive that is not "
+                      f"connected, or was it moved? Put it back, or name another (`ccx init --hub <folder> --force`); `ccx init --hub {folder(at)}` begins an empty one there")
+    return at
+
+
 HUB_FROM = "CCX_HUB_FROM"        # beside a $CCX_HUB that ccx set itself: "file:<hub>", or "guess:<hub>" where nobody knew
 
 
 def _unreadable(e: OSError | ValueError) -> str:
     f = user_config_file()
-    return toml_problem(f, e) if isinstance(e, tomllib.TOMLDecodeError) else f"{f} cannot be read: {e}"
+    return str(e) if isinstance(e, HubGone) else toml_problem(f, e) if isinstance(e, tomllib.TOMLDecodeError) else f"{f} cannot be read: {e}"
 
 
 def hub_named() -> bool:
@@ -150,20 +167,39 @@ def hub_unknown() -> str | None:
     f = user_config_file()
     try:
         hub = user_config().get("hub")
+        _hub_in_file()
     except (OSError, ValueError) as e:
         return _unreadable(e)
     if hub is not None and not isinstance(hub, str):
         return f"{f}: `hub` must be a folder in quotes"
+    came = os.environ.get(HUB_FROM, "").removeprefix("file:")
+    if came == os.environ.get("CCX_HUB") and came and _moved(Path(came)):
+        return MOVED.format(f=f)
     return STALE.format(f=f) if os.environ.get(HUB_FROM, "").startswith("guess:") and os.environ.get("CCX_HUB") else None
 
 
 NO_HUB = "nothing was started: ccx cannot tell which hub is yours. {why}"
-STALE = "{f} could not be read when this program was started; it can now, so start the program again"
+STALE = "{f} could not be read, or its hub was not there, when this program was started; that is put right now, so start the program again"
+
+
+MOVED = "the hub that this program was started with is not there, and {f} no longer names it, so start the program again"
+
+
+def _moved(at: Path) -> bool:
+    """Is the hub that a program began with gone, and does the file name another now? OSError or ValueError as `_hub_in_file`."""
+    return not os.path.isdir(at) and at.expanduser().resolve() != (_hub_in_file() or Path.home() / ".ccx-hub").resolve()
 
 
 def no_hub(p: Paths | None = None) -> str | None:
     """`hub_unknown`, also for a program that has kept `p` since it began."""
-    return hub_unknown() or (STALE.format(f=user_config_file()) if p is not None and p.guessed else None)
+    if (why := hub_unknown()) or p is None:
+        return why
+    return (STALE if p.guessed else MOVED).format(f=user_config_file()) if p.guessed or not hub_named() and _moved(p.hub) else None
+
+
+def hub_away(p: Paths) -> str | None:
+    """Why the hub of `p`, which is not there, must not be made: the person's own is somewhere else. None: go on."""
+    return None if os.path.isdir(p.hub) else no_hub(p)
 
 
 def require_hub(p: Paths | None = None) -> None:
@@ -174,7 +210,7 @@ def require_hub(p: Paths | None = None) -> None:
 def keep_hub_words(p: Paths | None = None) -> None:
     """Before something is written that says which hub is meant, or a setting goes into it."""
     if why := no_hub(p):
-        raise ValueError(f"nothing was changed: ccx cannot tell which hub is yours. {why}. Put that file right first")
+        raise ValueError(f"nothing was changed: ccx cannot tell which hub is yours. {why}. Put that right first")
 
 
 def hub_env(p: Paths) -> dict[str, str]:
@@ -187,9 +223,8 @@ def hub_dir() -> Path:
     if env:
         return Path(env).expanduser()
     try:
-        hub = user_config().get("hub")
-        if hub and isinstance(hub, str):
-            return Path(hub).expanduser()
+        if hub := _hub_in_file():
+            return hub
     except (tomllib.TOMLDecodeError, FileNotFoundError) as e:
         # not silent: ccx would otherwise use the default hub and seem to have forgotten everything
         warn_once(_unreadable(e) + f"; using {Path.home() / '.ccx-hub'} for now, and starting no AI "

@@ -286,7 +286,7 @@
   function copyDraft(box, path, text, commands) {
     // A backslash in a POSIX name is literal. Only drive and UNC paths have Windows separators.
     const cwd = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path) ? path.replaceAll("\\", "/") : path;
-    if ([cwd, text].some(s => /["“”„$!`%\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s)) || text === "-") {
+    if ([cwd, text].some(s => /["“”„$!`%\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s) || /[&|<>^]/.test(s) && !/\s/.test(s)) || text === "-") {
       add(box, "p", t("af_manual"));
       return;
     }

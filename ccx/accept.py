@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 
 from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, ledger, notin, own_files, plan_check,
-               queue as wq, staging, stillthere, unfinished, wholejob)
+               printed, queue as wq, staging, stillthere, unfinished, wholejob)
 from .assessment import assess, late_problems, open_issues
 from .config import paths
 from .jsonfile import read_json
@@ -296,7 +296,7 @@ def off_branch(p, it: dict, why: str | None) -> str:
     noted, run = it.get("branch") or "", it.get("run")
     ours = [f"ccx/{i}" for i in autonomy.run_chain(p, _rec(p, run) or {}, run) or [run]]
     branch = noted if noted.startswith("ccx/") else f"ccx/{run}"
-    back = (f"switch it back (`git -C \"{it['worktree']}\" switch {branch}`) and accept again, or "
+    back = (f"switch it back (`git -C {printed.folder(it['worktree'])} switch {branch}`) and accept again, or "
             if branch in ours and autonomy.plain_name(branch) else "")
     return f"{why}: {back}merge it by hand and `{_by_hand_said(it)}`; look first that its commits add no file with keys"
 
@@ -535,7 +535,7 @@ def merge_not_recorded(root: Path, ids: list[str]) -> tuple[str | None, list[str
 
     def named(these: list[str]) -> str:
         """`ccx verify` takes a run id, so it may have been typed in another project's folder."""
-        return " ".join(these) + ("" if canonical(Path.cwd()) == canonical(root) else f' --cwd "{root}"')
+        return " ".join(these) + ("" if canonical(Path.cwd()) == canonical(root) else f' --cwd {printed.folder(root)}')
     if not landing.landing_busy(p, top):
         items = wq.load(root)["items"]
         left = {i: found for i in ids if i in items and (found := unfinished.of_piece(p, root, top, items[i]))}
@@ -1154,7 +1154,7 @@ def _by_hand(root: Path, branch: str, head: str, prev: str, keep: str = "") -> s
     and then lines to run (see `autonomy.back_out_text`). Only what is also in a commit is to be put back or deleted;
     no file name is written into a command. `keep`: the piece, when its merge may stay instead."""
     root = _top(root)
-    g, ref, say = f"git -C \"{root}\"", f"refs/heads/{branch}", []
+    g, ref, say = f"git -C {printed.folder(root)}", f"refs/heads/{branch}", []
     began = rebasing(root, ref)
     if keep and (False, began) == _look(root, ref):     # HEAD and the files are the rebase's: no steps from them
         return (f"finish or abort the rebase of {autonomy.shown(branch)} first, then, with the project on that branch, "
@@ -1205,7 +1205,7 @@ def _by_hand(root: Path, branch: str, head: str, prev: str, keep: str = "") -> s
 def _take_out(root: Path, target: str, tip: str, mixed: set[str]) -> str:
     """How to take a piece's files out of `target` again when no merge commit has them (so nothing to revert)."""
     root = _top(root)
-    g, had = f"git -C \"{root}\"", _names(root, "ls-tree", "-r", "--name-only", tip)
+    g, had = f"git -C {printed.folder(root)}", _names(root, "ls-tree", "-r", "--name-only", tip)
     say = [f"on {autonomy.shown(target)}, with nothing else uncommitted"]
     for how, files in ((f"checkout {tip} --", mixed & had), ("rm --", mixed - had)):
         if files:
@@ -1655,7 +1655,7 @@ def _elsewhere(p, root: Path, row: dict, event: dict, where: dict, target: str, 
         _by_hand(root, ref[11:], head, prev) if one else
         f"no branch holds the merge {head[:12]}: switch back to {autonomy.shown(target)} and it is left behind "
         "(没有分支带着它，切回去就行)" if head and into == "?" else
-        f"`git -C \"{root}\" log --graph -8 --oneline --all` shows where it is (请自己看一眼它在哪)")
+        f"`git -C {printed.folder(root)} log --graph -8 --oneline --all` shows where it is (请自己看一眼它在哪)")
     # the words `ccx autonomy merge` uses for this (#1108)
     ledger.append_event(p, {**event, "into": into, "confirmed_into": target, "off_target": True, "from": prev,
                             "result": "rollback_failed", "head": head, "check": None, "rollback_error": "not tried"})

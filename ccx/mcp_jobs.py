@@ -29,6 +29,7 @@ from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .jsonfile import atomic_json
 from .leadview import waits_for_the_person
 from .metering import own_usd
+from .printed import folder as typed_folder
 from .takeover_run import last_move, went_through
 from .transcript import redact, redact_words
 
@@ -274,6 +275,8 @@ class Jobs:
     def call(self, name: str, args, cancel: threading.Event | None = None) -> dict:
         check_args(self.specs[name]["inputSchema"], args)
         cancel = cancel or threading.Event()
+        if why := config.hub_away(self.p):
+            raise Rejected(f"nothing was done: {why}")
         if name == "ccx_show" and args.get("wait"):
             return self._within(args, cancel)
         return {"ccx_run": self.run, "ccx_show": self.show, "ccx_decide": self.decide, "ccx_note": self.note}[name](args, cancel)
@@ -911,7 +914,7 @@ class Jobs:
                         "run `ccx doctor` and put the file it names right" if own.get("source") in (UNREADABLE, NO_CATALOG)
                         else HOW if own.get("source") == LOST
                         else "run: ccx autonomy set L2"
-                        + (f' --project "{own["project"]}"' if own.get("project") else "")), "next": AGAIN}
+                        + (f' --project {typed_folder(own["project"], "PROJECT")}' if own.get("project") else "")), "next": AGAIN}
         why = out.get("error") or out.get("advice") or out.get("why") or out.get("note") or "ccx started nothing"
         hint = re.sub(r"(^|[;,]\s*)(or )?(add )?--force\b.*", "", str(out.get("next") or out.get("hint") or ""))     # not offered here
         return _kept({"next": _cut(hint, 200)} | _not_started(why))

@@ -95,6 +95,9 @@ def test_only_the_page_itself_can_hand_one_in(served, monkeypatch):  # noqa: F81
     assert send(served, PNG, origin="https://example.com")[0] == 403 and send(served, PNG, token="no")[0] == 403
     assert send(served, KEY.encode(), "name=k&lang=zh")[1]["error"] == {"code": "secret", "say": chatdesk_files.SAID["secret"]["zh"]}
     assert send(served, KEY.encode(), "name=k&not_secret=1")[1]["ok"]
+    with monkeypatch.context() as away:
+        away.setattr("ccx.ui.hub_away", lambda p: "/drive/hub is not there")
+        assert send(served, PNG)[1]["error"] == {"code": "cannot", "say": "/drive/hub is not there"}
     monkeypatch.setattr(chatdesk_files, "FILE_MAX", 3)
     assert send(served, PNG)[0] == 413 and send(served, b"")[0] == 413
 

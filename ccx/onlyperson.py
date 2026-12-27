@@ -458,10 +458,7 @@ def _request(a, argv: list[str], what: str) -> dict:
     parts = [x if re.fullmatch(r"--?[a-z][a-z-]*(=[A-Za-z0-9._:/-]+)?", x) else printed.word(x) or (
         f'"{x}"' if x in named.values() and _same_everywhere(x) else None) for x in words]
     if placed:                                              # the person's terminal is somewhere else
-        at = str(folder)
-        good = printed.inside_quotes(at) == at and at.isprintable() and "\\\\" not in at
-        at += "\\" * (len(at) - len(at.rstrip("\\")))         # one before the closing quote would take it along
-        parts += ["--cwd", f'"{at}"' if good else None]
+        parts += ["--cwd", printed.folder(folder, "") or None]
     elif any(_from_here(x.rpartition("=")[2]) for x in words) or any(
             _from_here(getattr(a, k, None) or "/", True) for k in ("hub", *(["restore"] if a.cmd == "setup" else []))):
         parts = [None]                                      # it means another place in the person's terminal
@@ -498,7 +495,7 @@ def _whole(line: str) -> bool:
     quoted = re.findall(r'"([^"]*)"', line)
     bare = re.sub(r'"[^"]*"', "", line)
     return line.startswith("ccx ") and line.count("%") < 2 and all(
-        printed.inside_quotes(x) == x and (len(x) - len(x.rstrip("\\"))) % 2 == 0 for x in quoted) and \
+        printed.inside_quotes(x) == x and not re.search("[&|<>^;]", x) and (len(x) - len(x.rstrip("\\"))) % 2 == 0 for x in quoted) and \
         all(c.isalnum() or c in " ._-/:=" for c in bare)
 
 

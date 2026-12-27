@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from .. import __version__, memory
-from ..config import DELEGATE_AGENTS, Paths, data_dir, keep_hub_words, load_config, paths
+from ..config import DELEGATE_AGENTS, Paths, data_dir, keep_hub_words, load_config, no_hub, paths
 from ..inplace import read, rewrite
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
@@ -17,6 +17,7 @@ from ..delegate import Request, run
 from ..receipt import compact
 from ..agents import find_bin
 from ..jsonfile import atomic_json
+from ..printed import folder
 from .common import _caller, _out, auto_agents, installed_agents
 
 
@@ -247,6 +248,8 @@ def init_hub(hub: str | None = None, snapshot: str | None = None, external_sync:
     new = Path(hub).expanduser().resolve() if hub else None
     if not new:
         keep_hub_words()
+    elif hub == folder(""):                      # a command was copied with the word that stands for a name in it
+        raise ValueError(f"nothing was changed: write the folder of your hub in place of {hub} (or ./{hub}, if that is its name)")
     how = ("add --force (install scripts: .\\install.ps1 -Hub <path> -Force, ./install.sh <path> --force); nothing "
            "in the old hub is moved or deleted")
     try:
@@ -282,6 +285,7 @@ def init_hub(hub: str | None = None, snapshot: str | None = None, external_sync:
                                    "--external-sync values"})
     saved = None
     if new:
+        new.mkdir(parents=True, exist_ok=True)           # first: a file that names a hub which is not there stops every start
         saved = save_hub(new)
     p = paths()
     lay = p.state / "layout.toml"
@@ -311,7 +315,10 @@ def init_hub(hub: str | None = None, snapshot: str | None = None, external_sync:
 
 def cmd_uninstall(a) -> int:
     from ..sync import uninstall
-    plan = uninstall(paths(), apply=a.apply)
+    p = paths()
+    plan = uninstall(p, apply=a.apply)
+    if why := no_hub(p):
+        plan.warnings.append(f"{why}. What ccx put in for that hub (its skills, its MCP servers) may still be there: run this again then")
     for x in plan.actions:
         print(x)
     for x in plan.warnings:

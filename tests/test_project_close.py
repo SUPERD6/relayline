@@ -883,7 +883,7 @@ def test_on_windows_no_command_is_better_than_one_for_another_folder(proj, monke
     windows.name = "nt"
     monkeypatch.setattr(guardrails, "os", windows)
     assert guardrails.as_typed("C:\\Users\\a b\\x") == '"C:\\Users\\a b\\x"'
-    for s in ("C:\\50% off", "C:\\$x", "C:\\a`b", "D:\\", "C:\\\u201cx\u201d"):
+    for s in ("C:\\50% off", "C:\\$x", "C:\\a`b", "D:\\", "C:\\a&b", "C:\\a^b", "C:\\\u201cx\u201d"):
         assert guardrails.as_typed(s) is None, s
     monkeypatch.setattr(guardrails, "as_typed", lambda _: None)
     assert closing.preview(root, p, cwd=root.parent)["next"] == f"ccx project close --apply  (typed in {root})"

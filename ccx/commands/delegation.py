@@ -17,7 +17,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 from .. import (allowlist, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson,
-               personcheck, plan_check, quota, quotaprobe, router, usage, wholejob)
+               personcheck, plan_check, printed, quota, quotaprobe, router, usage, wholejob)
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of, require_hub
 from ..tiermodels import tier_spec_safe
@@ -549,7 +549,7 @@ def merge_asking(p, run_id: str, cfg: dict, named: dict | None = None, flag: str
                         "folder it is in to projects.roots, then `ccx projects scan`")
         elif not named:
             said.append("the repository of this run is not in the list of projects itself: add "
-                        f"--project \"{around['name']}\", the listed one it goes by")
+                        f"--project {printed.folder(around['name'], 'PROJECT')}, the listed one it goes by")
         out["why_not"] += dict.fromkeys(said)
     return info, out
 

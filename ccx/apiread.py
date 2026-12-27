@@ -19,6 +19,7 @@ from pathlib import Path
 
 from . import agents, apispec, available, holds, jobcost, ledger, livecap, nod, projects, queue, review_tests, viewdata, waiting
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, told, unreadable, when
+from .config import hub_away
 from .decisions import describe, shown
 from .lang import say
 from .leadview import waits_for_the_person
@@ -72,7 +73,7 @@ class Seen:
     form = FORM
 
     def __init__(self, p):
-        self.file, self.patience = p.state / "api.db", 10.0          # seconds, when another process writes to it
+        self.p, self.file, self.patience = p, p.state / "api.db", 10.0          # seconds, when another process writes to it
 
     @contextlib.contextmanager
     def hurry(self):
@@ -93,6 +94,8 @@ class Seen:
 
     def _db(self, *more: str):
         """A connection, with its own tables and those the caller names."""
+        if why := hub_away(self.p):
+            raise sqlite3.OperationalError(why)
         self.file.parent.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(self.file, timeout=self.patience, isolation_level=None)
         try:

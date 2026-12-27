@@ -21,6 +21,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import suppress
 from pathlib import Path
 
+from . import printed
 from .config import hub_dir
 from .jsonfile import atomic_json
 
@@ -296,7 +297,7 @@ def listed(names: list[str]) -> str:
 
 def to_type(h: dict, kind: str | None = None) -> str | None:
     """The line that lets `h` go once a person has looked; None where it could not be written down: there is none then."""
-    where = f' "{plain(h["cwd"])}"' if h["cwd"] else ""
+    where = f' {printed.folder(h["cwd"])}' if h["cwd"] else ""
     of = f" --kind {plain(kind)}" if (kind := h["kind"] or kind) else ""
     return None if h.get("unwritten") else f"ccx held{where}{of} --ok"
 
