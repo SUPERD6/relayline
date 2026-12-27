@@ -2051,10 +2051,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             brief += "\n\n" + shared
     from .nested import levels_below
     # a read run could otherwise start one that writes; --no-subagents means nobody else
-    below = levels_below(cfg) if req.mode == "write" and req.allow_subagents else 0
+    below = levels_below(cfg)
+    if below and (req.mode != "write" or not req.allow_subagents):
+        below = 0
     # "you are the implementer" only where it is true and the block it refers to is there: a write run with the
     # lead's shared context attached; never ccx's read-only reviewer or a read task
-    lead_note = LEAD_NOTE + HAND_ON_LEAD * (below > 0) if shared and req.mode == "write" and not reviewer else ""
+    lead_note = (LEAD_NOTE + (HAND_ON_LEAD if below else "")) if shared and req.mode == "write" and not reviewer else ""
     guidance_line = GUIDANCE_LINE.format(path=guidance_path) if slim else ""
     def make_fresh_prompt(brief=brief):
         return hand_on(PROMPT_SLIM if slim else PROMPT, below).format(

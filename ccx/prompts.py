@@ -355,15 +355,17 @@ REVIEW_LINE = " Begin the summary with one `[id] done|partial|failed: ...` line 
 HAND_ON_LEAD = " What is said here about handing parts on still holds."       # after LEAD_NOTE ("make the changes yourself")
 
 
-def hand_on(text: str, levels: int) -> str:
-    """PROMPT, CONTINUE or their slim form for a run that may delegate again (defaults.max_depth): how, and how many levels are
-    left. 0, the default: `text` as it is. Only `ccx run`, which counts the levels."""
-    if levels < 1:
+def hand_on(text: str, levels: int | None) -> str:
+    """PROMPT, CONTINUE or their slim form for a run that may delegate again (defaults.max_depth): how, and how many levels
+    are left. Only `ccx run`, which counts the levels. None: the setting allows it to nobody (the default), `text` as it is.
+    0: not to this run; CONTINUE then says so, because an earlier task in that session may have been told that it may."""
+    if levels is None:
         return text
     left = ("one more level: whoever gets a part may not hand it on" if levels == 1
             else f"{levels} more levels, whoever gets a part from you is the first")
     rule = ("you may hand parts of this task on to another agent where that helps, only with `ccx run` (never start codex, "
-            f"claude, ... for it yourself), {left}; check what comes back, and do a part yourself if ccx refuses it")
+            f"claude, ... for it yourself), {left}; check what comes back, and do the part yourself if that is refused or fails"
+            ) if levels else NO_HAND_ON
     if NO_HAND_ON in text:
         return text.replace(NO_HAND_ON, rule)
-    return text.replace("Permission: {mode_text};", "Permission: {mode_text}; " + rule + ";")       # CONTINUE: no such rule there
+    return text.replace("Permission: {mode_text};", "Permission: {mode_text}; " + rule + ";")       # CONTINUE has no such rule

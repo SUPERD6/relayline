@@ -311,10 +311,11 @@ def _starter(by: dict, ups: dict, mine: str | None, here: str) -> str | None:
     return None if runners.ccx_alive({"ccx_pid": pid, "ccx_start": start, "host": here}) else "gone"
 
 
-def levels_below(cfg: dict) -> int:
-    """How many more times a job started here may be handed on (defaults.max_depth); its sub-agent gets CCX_DEPTH + 1."""
-    depth = int(os.environ.get("CCX_DEPTH", "0") or 0) + 1
-    return max(0, int((cfg.get("defaults") or {}).get("max_depth", 1)) - depth)
+def levels_below(cfg: dict) -> int | None:
+    """How many more times a job started here may be handed on; its sub-agent gets CCX_DEPTH + 1. None: defaults.max_depth
+    allows it to no sub-agent."""
+    most = int((cfg.get("defaults") or {}).get("max_depth", 1))
+    return max(0, most - int(os.environ.get("CCX_DEPTH", "0") or 0) - 1) if most > 1 else None
 
 
 def inside_job(p, *, lasting: bool = False, sure: bool = False) -> str | None:

@@ -12,8 +12,9 @@ import b3_capture as B  # noqa: E402
 
 from ccx import nested  # noqa: E402
 from ccx.agents.claude_start import claude_slim_flags  # noqa: E402
-from ccx.config import load_config  # noqa: E402
+from ccx.config import Paths, load_config  # noqa: E402
 from ccx.prompts import CONTINUE, CONTINUE_SLIM, HAND_ON_LEAD, NO_HAND_ON, PROMPT, PROMPT_SLIM, hand_on  # noqa: E402
+from test_adapters import AdapterEnv  # noqa: E402
 
 FULL = {"model": "sonnet", "effort": "medium"}        # not a lean rung
 OPEN = "[defaults]\nmax_depth = {}\n"
@@ -64,7 +65,9 @@ def test_what_a_run_starts_claude_with():
 
 @pytest.mark.parametrize("text", [PROMPT, PROMPT_SLIM, CONTINUE, CONTINUE_SLIM])
 def test_the_rule_is_there_once_and_only_where_it_is_allowed(text):
-    assert hand_on(text, 0) == text
+    assert hand_on(text, None) == text
+    none = hand_on(text, 0)            # a session that goes on may have been told before that it may
+    assert none.count(NO_HAND_ON) == 1 and "ccx run`" not in none and (none == text) == (NO_HAND_ON in text)
     one, two = hand_on(text, 1), hand_on(text, 2)
     for said, left in ((one, "one more level"), (two, "2 more levels")):
         assert NO_HAND_ON not in said and said.count("only with `ccx run`") == said.count(left) == 1
@@ -97,10 +100,30 @@ def test_the_note_about_the_leads_context_does_not_take_it_back(monkeypatch):
     assert "you are the implementer" in closed and HAND_ON_LEAD not in closed
 
 
-@pytest.mark.parametrize("deep, env, left", [(1, None, 0), (2, None, 1), (3, "1", 1), (2, "1", 0), (1, "4", 0)])
+@pytest.mark.parametrize("deep, env, left", [(1, None, None), (2, None, 1), (3, "1", 1), (2, "1", 0), (1, "4", None)])
 def test_levels_left(monkeypatch, deep, env, left):
     monkeypatch.delenv("CCX_DEPTH", raising=False)
     if env:
         monkeypatch.setenv("CCX_DEPTH", env)
     assert nested.levels_below({"defaults": {"max_depth": deep}}) == left
-    assert nested.levels_below({}) == 0
+    assert nested.levels_below({}) is None
+
+
+class TestASessionThatGoesOn(AdapterEnv):
+    def test_the_next_task_in_it_takes_the_permission_back(self):
+        """The first task was told that it may hand parts on; a stricter one in the same session has to say no."""
+        tiers = Paths(self.hub).user_tiers
+        tiers.parent.mkdir(parents=True, exist_ok=True)
+
+        def next_prompt(*flags):
+            self.j("run", "--from", "user", "--to", "codex", "--tier", "T2", "--review", "off", "--context", "off", *flags,
+                   "fix a.py", env={"CCX_LEAD_SESSION": "one-lead"})
+            return self.calls()[-1]["prompt"]
+        tiers.write_text(OPEN.format(2), encoding="utf-8")
+        assert "same session" not in (first := next_prompt("--mode", "write")) and "one more level" in first
+        assert "same session" in (again := next_prompt("--mode", "write")) and "one more level" in again
+        for stricter in (("--mode", "write", "--no-subagents"), ("--mode", "read")):
+            now = next_prompt(*stricter)
+            assert "same session" in now and NO_HAND_ON in now and "ccx run`" not in now
+        tiers.write_text("", encoding="utf-8")
+        assert NO_HAND_ON not in next_prompt("--mode", "write")                                 # as shipped: as it was
