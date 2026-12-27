@@ -94,13 +94,13 @@ class Watch:
                 return OFF if standby.may(self.p) and not self.once and due["next"] in ("now", "at") else None
             if not self.once:
                 at, why = _when(self.root, cfg, due)
-                at = at and moved and _put_off(moved, time.time() + HELD_S) or at
+                at = at and moved and _put_off(time.time() + HELD_S) or at
             if self.begun or not self.once and not runner(self.root):       # else another `q run` works on it, and sees to it
                 if not _put(self.p, self.key, at and {**self.entry, **at, "since": time.time()}):
                     at = None
         except (OSError, ValueError, oslock.Busy) as e:
             at, why = None, str(e)[:300] if due["next"] != "no" else None       # `ccx doctor` sees an alarm left behind
-        return words({**self.entry, **at}) if at else f"not by itself: {why}" if why else None
+        return words({**self.entry, **at}, self.left_alone) if at else f"not by itself: {why}" if why else None
 
     def over(self) -> None:
         """This process lets go of the queue. One that ended without a word was interrupted by a person (Ctrl+C), or `end` comes
@@ -135,12 +135,24 @@ def checked_out(root: Path) -> str | None:
     return None
 
 
+def _only_commits(root: Path, was: str) -> bool:
+    """Has nothing but commits made there moved HEAD on from `was`? No when git's log of it does not say."""
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        for line in git(root, "log", "-g", "-n", "1000", "--format=%H %gs", "HEAD", "--").stdout.splitlines():
+            at, _, how = line.partition(" ")
+            if at == was:
+                return True
+            if not how.startswith("commit"):
+                return False
+    return False
+
+
 def elsewhere(root: Path, e: dict) -> str | None:
     """When that list goes on with nobody there, in words, if something else is checked out than when it stopped; None: it is as
     it was, or nobody knows."""
     if not (was := e.get("branch")) or was == (now := checked_out(root)):
         return None
-    if now and "refs/" not in was + now and git(root, "merge-base", "--is-ancestor", was, now).returncode == 0:
+    if now and "refs/" not in was + now and _only_commits(root, was):
         return None                                     # on no branch, then and now: a piece committed there
     was, now = (x and (f"branch {x.removeprefix('refs/heads/')}" if x.startswith("refs/") else f"commit {x[:10]}") for x in (was, now))
     return f"only once {was} is checked out again (now: {now or 'nothing git can name'}); to go on here, a person runs `ccx q run`"
@@ -152,19 +164,20 @@ def held_up(root: Path, e: dict, left_alone=lambda: False) -> str | None:
     return elsewhere(root, e) if (yes := nod.standing(q, left_alone)) and yes.writes(q) else None
 
 
-def _put_off(why: str, at: float) -> dict:
-    return {"at": at, "why": "branch", "held": why, "quiet": True, "wake": None}
+def _put_off(at: float) -> dict:
+    return {"at": at, "why": "branch", "quiet": True, "wake": None}
 
 
 def wait(p, root: Path, e: dict) -> None:
     """What that list waited for came while another branch is checked out: from now on it waits for its own. `e`: as `begun`."""
-    if (why := elsewhere(root, e)) and standby.on(p, load_config(p)):
+    if standby.on(p, load_config(p)):
         now = time.time()
-        _put(p, key(root), {**{k: v for k, v in e.items() if k != "ended"}, "n": 0, **_put_off(why, now + HELD_S), "since": now})
+        _put(p, key(root), {**{k: v for k, v in e.items() if k != "ended"}, "n": 0, **_put_off(now + HELD_S), "since": now})
 
 
-def words(e: dict) -> str | None:
-    if e.get("held") and (why := elsewhere(Path(e["root"]), e)):       # as it is now
+def words(e: dict, left_alone=lambda: False) -> str | None:
+    """When it goes on by itself, as its entry and its folder are now; None: it does not wait."""
+    if e.get("at") and (why := held_up(Path(e["root"]), e, left_alone)):
         return f"by itself {why}; not wanted: ccx q nod --off"
     return f"by itself at {clock(e['at'])}; not wanted: ccx q nod --off" if e.get("at") else None
 
@@ -292,7 +305,7 @@ def _when(root: Path, cfg: dict, due: dict) -> tuple[dict | None, str | None]:
     at = max(at, back) if sure else at
     if at > time.time() + standby.ALARM_DAYS * 86400:
         return None, "its limit is back only in more than a week"
-    return {"at": at, "why": due["why"], "held": None, "quiet": not sure, "wake": None if sure else back}, None
+    return {"at": at, "why": due["why"], "quiet": not sure, "wake": None if sure else back}, None
 
 
 def paid(root: Path, cfg: dict) -> str | None:
@@ -351,8 +364,8 @@ def _due(p, cfg: dict, k: str, e: dict, now: float, again: float, left_alone) ->
     said = nod.due(p, root, cfg, left_alone(root))
     if said["next"] == "no" or paid(root, cfg):
         return None
-    if moved := held_up(root, e, left_alone(root)):
-        _put(p, k, {**e, **_put_off(moved, again), "since": since}, e)
+    if held_up(root, e, left_alone(root)):
+        _put(p, k, {**e, **_put_off(again), "since": since}, e)
         return {}
     if said["next"] == "at" and said["at"] > now:
         later = _when(root, cfg, said)[0]
@@ -373,7 +386,7 @@ def starts(p, one: dict) -> tuple[dict, dict] | None:
             return None
         _beat(p, one["key"])
         n = (e.get("n") or 0) + 1
-        got["lists"][one["key"]] = {**e, "at": None, "held": None, "cut": one["cut"], "new": True, "n": n}
+        got["lists"][one["key"]] = {**e, "at": None, "cut": one["cut"], "new": True, "n": n}
         waitlist.write(p, got)
     return e, {"at": time.time(), "why": one["why"], "n": n, "session": e.get("session"), "said": e.get("said")}
 

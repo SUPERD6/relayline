@@ -485,13 +485,8 @@ def go_on_row(p: Paths) -> tuple[str, str] | None:
 def day_money_row(p: Paths) -> tuple[str, str] | None:
     """A limit of real money a day that is written wrong: nothing starts with the agents it holds. None: all are right."""
     from . import daymoney
-    cfg, wrong = load_config(p), []
-    for ag in daymoney.paid(cfg):
-        try:
-            daymoney.limits(cfg, ag)
-        except ValueError as e:
-            wrong.append(str(e))
-    return ("WARN", "; ".join(dict.fromkeys(wrong))) if wrong else None
+    wrong = daymoney.wrong(load_config(p))
+    return ("WARN", "; ".join(dict.fromkeys(wrong.values()))) if wrong else None
 
 
 def worktree_row(p: Paths) -> tuple[str, str]:

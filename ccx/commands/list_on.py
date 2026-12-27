@@ -10,7 +10,7 @@ import time
 import uuid
 from pathlib import Path
 
-from .. import autonomy, firstchange, lead, listwake, nod, overflow, personcheck, queue as wq, unattended
+from .. import autonomy, firstchange, lead, listwake, nod, overflow, personcheck, queue as wq, unattended, waitlist
 from ..childenv import INBOX
 from ..config import load_config, paths
 from ..queueruns import runner
@@ -60,10 +60,15 @@ def news(root: Path, **more: str) -> bool:
     return False
 
 
-def held_up(root: Path) -> str | None:
-    """After `news` said no: does the list wait for its branch? When it goes on, in words."""
+def held_up(root: Path) -> dict | None:
+    """After `news` said no: could the list go on, were its branch checked out? {"itself": it does so then, "say": in words}."""
     with contextlib.suppress(Exception):
-        return listwake.held_up(root, listwake.begun(paths(), root), left_alone(root))
+        p = paths()
+        cfg, e = load_config(p), listwake.begun(p, root)
+        if nod.due(p, root, cfg, left_alone(root))["next"] == "now" and (when := listwake.held_up(root, e, left_alone(root))):
+            itself = bool(waitlist.lists(p).get(listwake.key(root), {}).get("at"))
+            return {"itself": itself, "say": f"nothing to do now: the list goes on by itself {when}" if itself else
+                    f"the list does not go on by itself here. It goes on with this answer {when}; there, too, somebody has to run `ccx q run --bg`"}
     return None
 
 

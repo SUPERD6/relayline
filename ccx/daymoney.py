@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from . import ledger, livecap, oslock
 from .childenv import CLAUDE_LOGIN, GEMINI_LOGIN, OPENAI_LOGIN, args_key_names, override_values
-from .config import MODULES, billing_table, daily_cap, paid_total, unknown_run_usd, warn_once
+from .config import MODULES, LimitWrong, billing_table, daily_cap, paid_total, unknown_run_usd, warn_once
 from .metering import amount, day_known, day_lost, day_part, day_rest, day_settle
 from .runners import ccx_alive
 
@@ -54,6 +54,17 @@ def _host(address: str) -> str:
 def paid(cfg: dict) -> list[str]:
     from .agents import all_adapters
     return [*dict.fromkeys([*(cfg.get("providers") or {}), *(a.name for a in all_adapters() if a.pay_per_token)])]
+
+
+def wrong(cfg: dict) -> dict[str, str]:
+    """{agent: why} of those whose limit is no amount: none of them starts."""
+    said = {}
+    for a in paid(cfg):
+        try:
+            limits(cfg, a)
+        except ValueError as e:
+            said[a] = str(e)
+    return said
 
 
 def account(cfg: dict, agent: str) -> list[str]:
@@ -98,8 +109,11 @@ def _shares(x, names: list[str]) -> bool:
 
 def _unsaid(cfg: dict, module, usd) -> float:
     """What a run of `module` counts as when it did not say what it used: what the settings say now, and what they said
-    when it started (`usd`) once it is turned off."""
-    return unknown_run_usd(cfg, module) if isinstance(module, str) and module in MODULES else amount(usd)
+    when it started (`usd`) once it is turned off, or while its own limit is written wrong."""
+    with suppress(LimitWrong):
+        if isinstance(module, str) and module in MODULES:
+            return unknown_run_usd(cfg, module)
+    return amount(usd)
 
 
 def _lost(cfg: dict, parts, names: list[str]) -> float:
@@ -214,7 +228,7 @@ def _rest(p, cfg: dict, cap: float, names: list[str], key: str, agent: str, mine
     if unknown:
         why += f"; what {', '.join(unknown)} cost is not known, so all it was given counts"
     for a in names if unknown or held else ():
-        if a in MODULES:
+        if a in MODULES and a not in wrong(cfg):
             why += f"; a run of {a} that does not say what it used counts as {unknown_run_usd(cfg, a):g} ([pay_per_token.{a}] unknown_run_usd)"
     return rest, why + ")", dead, taken, dark
 

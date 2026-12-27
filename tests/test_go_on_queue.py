@@ -602,6 +602,7 @@ class TheList(Alarmed):
         self.assertEqual((self.status(one), self.status(two), got["list"]["why"]), ("done", "todo", "limit"), got)
         was = self.branch()
         self.git("checkout", "-q", "-b", "mine")
+        self.assertIn("(now: branch mine)", self.ccx("q", "ls")[1], "before the alarm looked, too")
         self.limit_is_back()
         self.alarm()
         self.assertEqual((self.resumed, self.asked("two"), self.status(two)), ([], 1, "todo"))
@@ -643,7 +644,7 @@ class TheList(Alarmed):
         with mock.patch.object(workqueue, "_budget_stop", budget_stop):
             self.alarm()
         self.assertEqual((self.status(two), self.asked("two"), self.asked("one")), ("todo", 0, min(look, 2)))
-        self.assertIn(f"only once branch {was} is checked out again", self.lists()[self.key]["held"])
+        self.assertIn(f"by itself only once branch {was} is checked out again", self.ccx("q", "ls", "--long")[1]["go_on"])
         self.git("checkout", "-q", was)
         self.limit_is_back() if self.status(one) == "todo" else self.change(at=time.time() - 60)
         self.alarm()
@@ -677,7 +678,7 @@ class TheList(Alarmed):
 
     def test_an_answer_that_comes_on_another_branch_waits_for_its_own(self):
         one, was, said = self.answered_elsewhere()
-        self.assertIn(f"the list goes on only once branch {was} is checked out again", said["next"])
+        self.assertIn(f"the list goes on by itself only once branch {was} is checked out again", said["next"])
         self.assertEqual((self.resumed, self.asked("one"), len(self.lists())), ([], 1, 1))
         self.assertAlmostEqual(self.windows.entry["at"], time.time() + go_on.AGAIN_S, delta=30)
         self.change(at=time.time() - 60)
@@ -691,8 +692,16 @@ class TheList(Alarmed):
     def test_with_the_switch_off_the_answer_says_that_it_waits(self):
         self.ccx("config", "set", "run.go_on", "false")
         _, was, said = self.answered_elsewhere()
+        self.assertIn("does not go on by itself here", said["next"])
         self.assertIn(f"only once branch {was} is checked out again", said["next"])
+        self.assertIn("somebody has to run `ccx q run --bg`", said["next"])
         self.assertEqual((self.resumed, self.lists()), ([], {}))
+
+    def test_an_answer_promises_nothing_when_the_list_cannot_go_on_anyway(self):
+        with mock.patch.object(nod, "due", lambda *a, **k: {"next": "no", "why": "budget"}):
+            _, _, said = self.answered_elsewhere()
+        self.assertNotIn("goes on", str(said.get("next")))
+        self.assertEqual(self.lists(), {})
 
     def test_one_that_only_reads_does_not_take_the_list_to_the_other_branch(self):
         (_, two), _ = self.waiting("--max", "1", one=[DONE], two=[LIMIT, LIMIT, DONE])
@@ -724,12 +733,11 @@ class TheList(Alarmed):
         (_, two), _ = self.writers()
         self.git("commit", "-qm", "further", "--allow-empty")               # a piece may have made one
         self.assertIsNone(listwake.elsewhere(self.work, self.lists()[self.key]))
-        self.git("checkout", "-q", "HEAD~1")
-        self.git("commit", "-qm", "another", "--allow-empty")
-        self.git("checkout", "-q", "HEAD~1")
-        self.git("commit", "-qm", "a third", "--allow-empty")
-        e = {**self.lists()[self.key], "branch": self.says("rev-parse", "HEAD@{2}")}
-        self.assertIn("commit ", listwake.elsewhere(self.work, e))
+        later, e = self.says("rev-parse", "HEAD"), self.lists()[self.key]
+        self.git("checkout", "-q", e["branch"])
+        self.assertIsNone(listwake.elsewhere(self.work, e))
+        self.git("checkout", "-q", later)
+        self.assertIn(f"now: commit {later[:10]}", listwake.elsewhere(self.work, e), "a later one that was checked out")
         self.assertIsNone(listwake.elsewhere(self.work, {**e, "branch": None}), "one from before ccx kept it")
 
     def test_what_happens_after_the_alarm_rang_counts_too(self):

@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ccx import daymoney, ledger, livecap, metering, needsyou, plan, queue, recover, snapshots  # noqa: E402
 from ccx.commands import workqueue  # noqa: E402
-from ccx.config import Paths, daily_cap, load_config, paid_total  # noqa: E402
+from ccx.config import LimitWrong, Paths, daily_cap, load_config, paid_total  # noqa: E402
 from test_live_cap_1616 import OTHERS  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
@@ -178,6 +178,11 @@ class TestNoLimitWritten(Day):
         self.assertEqual([x["agent"] for x in plan._within_budget(self.p, self.cfg(), two)], ["codex"])
         with self.assertRaisesRegex(plan.NoRungLeft, "is not a limit"):            # not a try of a piece of a queue
             plan._within_budget(self.p, self.cfg(), two[:1])
+
+    def test_a_module_with_a_wrong_one_counts_as_when_it_started(self):
+        with mock.patch.object(daymoney, "MODULES", ("mod",)), \
+                mock.patch.object(daymoney, "unknown_run_usd", side_effect=LimitWrong("mod: daily_usd = inf is not a limit")):
+            self.assertEqual(daymoney._unsaid({}, "mod", 0.7), 0.7)
 
     def test_a_piece_of_a_queue_has_not_failed_by_it(self):
         self.cap(1)

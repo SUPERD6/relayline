@@ -84,7 +84,7 @@ def _cmd_q(a) -> int:
         if news(root):
             said["next"] = "nothing to do: the list goes on by itself with this answer"
         elif moved := held_up(root):
-            said["next"] = f"nothing to do now: the list goes on {moved}"
+            said["next"] = moved["say"]
         elif nod.due(paths(), root, load_config(paths()), left_alone(root))["next"] == "now":
             said["next"] = "ccx q run --bg: the person's yes to the list stands, it goes on with this answer"
         _out(said)
@@ -95,7 +95,7 @@ def _cmd_q(a) -> int:
         sweep(paths())                  # as `ccx stats` does: a run whose ccx was killed shows as interrupted
         q = wq.view(wq.judged(paths(), wq.load(root)), wq.failure_limit(load_config(paths())))
         yes = nod.standing(wq.load(root), left_alone(root))
-        on = listwake.words(waitlist.lists(paths()).get(listwake.key(root), {}))
+        on = listwake.words(waitlist.lists(paths()).get(listwake.key(root), {}), left_alone(root))
         strange = [*_strange(root), *(yes.line(q) if yes else []), *([f"goes on {on}"] if on else [])]
         if a.q_cmd == "tree":
             print("\n".join([*(wq.tree(q) or ["(queue empty)"]), *strange]))
