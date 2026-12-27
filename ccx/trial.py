@@ -216,7 +216,7 @@ def task_times(p: Paths, rows: list[dict], jobs: dict[str, list[dict]], now: flo
     for rid, job in jobs.items():
         lead = next((r for r in job if r["run_id"] == rid), job[0])
         for a, b, at, own, who in _at_work(job):
-            # another lead may have gone on with it; begun in a terminal, it is in no lead's conversation
+            # another lead may have gone on with it; what a person carried on in a terminal is in no lead's conversation
             for tool in {who, str(lead.get("caller") or "claude") if own else who}:
                 out.setdefault(tool, []).append((a, min(b + TAIL_S, now), at, own, rid))
     for r in rows:
@@ -302,8 +302,9 @@ def samples(p: Paths, t: dict, now: float | None = None, compressed: bool = Fals
             job = jobs[r["run_id"]]
             spans = _at_work(job)
             agent = str(r.get("caller") or "claude")
-            lead = (_lead(p, agent, spans[0][0], now, r.get("lead_session"), subs, compressed, memo, times[agent], r["run_id"])
-                    if spans else
+            lead = (_lead(p, agent, spans[0][0], now, r.get("lead_session"), subs, compressed, memo,
+                          times.get(agent, ()), r["run_id"])
+                    if spans and ledger.is_finite_num(r.get("ts")) else
                     {"tokens": 0, "usd": 0.0, "unmeasured": "no start time in its ledger row"})
             work = [x for x in job if not str(x.get("label") or "").startswith("review:")]
             v = next((verdicts[x["run_id"]] for x in reversed(work) if x["run_id"] in verdicts), None)    # the last round's

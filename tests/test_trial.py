@@ -319,13 +319,23 @@ class TestTrial(ReportEnv):
                                 "resume_chain": 1, "sessions": ["r0"], "session_id": "r0"})
         got, = trial.samples(p, t)
         self.assertEqual((got["lead_usd"], got.get("unmeasured")), (0.0, None))
-        # begun by a person in a terminal, and gone on with by the lead much later: in no conversation at first
+        # begun by the lead before, and carried on by a person in a terminal since: in no lead's conversation then
         self.own("lead-1", now - 5000, (100, 100_000))
-        ledger.append_event(p, {**row, "run_id": "u1", "ts": now - 4950, "caller": "user", "sessions": ["u1"], "session_id": "u1"})
-        ledger.append_event(p, {**row, "run_id": "u2", "ts": now - 2000, "caller": "claude", "lead_session": "lead-1",
-                                "resume_chain": 1, "sessions": ["u1"], "session_id": "u1"})
+        ledger.append_event(p, {**row, "run_id": "c1", "ts": now - 7000, "caller": "claude", "lead_session": "lead-1",
+                                "sessions": ["c1"], "session_id": "c1"})
+        ledger.append_event(p, {**row, "run_id": "c2", "ts": now - 4950, "caller": "user", "carried_on": "c1",
+                                "sessions": ["c2"], "session_id": "c2"})
         got, = trial.samples(p, t)
         self.assertEqual((got["lead_usd"], got.get("unmeasured")), (0.01, None))
+
+    def test_a_damaged_task_with_a_review_is_said_not_a_crash(self):
+        from ccx import ledger
+        p, t = Paths(self.hub), self.j("trial", "start")
+        row = {"trial": t["id"], "bucket": "code:b4", "to": "codex", "status": "done", "ae_usd": 0}
+        ledger.append_event(p, {**row, "run_id": "r1", "ts": "?", "caller": "claude", "lead_session": "lead-1"})
+        ledger.append_event(p, {**row, "run_id": "v1", "ts": time.time() - 900, "caller": "ccx-review", "label": "review:r1",
+                                "trial": None})
+        self.assertEqual([s.get("unmeasured") for s in trial.samples(p, t)], ["no start time in its ledger row"])
 
     def test_a_lead_turn_without_a_price_is_said_in_the_report(self):
         from unittest import mock
