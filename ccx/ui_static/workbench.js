@@ -131,8 +131,8 @@
     const init = {cache:"no-store", headers:{"X-CCX-Token":token}};
     if (body) Object.assign(init, {method:"POST", body:JSON.stringify(body),
                                    headers:{...init.headers, "Content-Type":"application/json"}});
-    const response = await fetch(path, init), result = await response.json();
-    if (body) await composed();
+    let response, result;
+    try { response = await fetch(path, init); result = await response.json(); } finally { if (body) await composed(); }
     // The server answered: an error it names (changed, token, a write's refusal) or one it does not (server).
     if (!response.ok) {
       const known = Object.hasOwn(errors,result.error) || Object.hasOwn(refusals,result.error);

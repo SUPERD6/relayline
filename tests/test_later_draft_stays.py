@@ -424,6 +424,7 @@ def test_the_words_of_a_reply_that_was_refused_stay_in_sight(chat, width):
     b.evaluate("held[0].cut()")
     b.wait_for("!!document.querySelector('#aside pre')")
     assert b.evaluate("document.querySelector('#aside pre').innerText") == "yes" and b.evaluate("document.querySelector('#words').value") == "no"
+    assert "not certain" in b.evaluate("document.querySelector('#aside').innerText")
     assert b.evaluate("document.querySelector('#aside pre').getClientRects().length") == 1                 # it can be seen
 
 
@@ -456,7 +457,38 @@ def test_who_is_typing_the_next_job_is_not_led_away_nor_broken_off(chat):
     b.call("Input.insertText", {"text": "你"})
     b.wait_for("document.querySelector('#say').value===', and 你'")
     b.wait_for("document.querySelector('#jobs').innerText.includes('ix the footer')")
-    assert b.evaluate("[document.activeElement.id,document.querySelector('#say').getClientRects().length]") == ["say", 1]
+    b.evaluate("new Promise(r=>setTimeout(r,800))")                 # until the job that started would have been opened
+    assert b.evaluate("[document.activeElement.id,document.querySelector('#job').hidden]") == ["say", True]
+
+
+def test_who_writes_about_another_job_stays_there_when_one_starts(chat):
+    b = chat
+    started(b, "Fix the footer")
+    b.evaluate("document.querySelector('[data-f=s4]').click()")
+    b.wait_for("!!document.querySelector('#job [data-f=more]')")
+    b.evaluate("document.querySelector('#job [data-f=more]').click()")
+    write(b, "#words", "and this")
+    b.evaluate("(document.querySelector('#words').focus(),starts[0].go(),new Promise(r=>setTimeout(r,1500)))")
+    assert b.evaluate("document.querySelector('#say').value") == ""
+    assert b.evaluate("[document.activeElement.id,document.activeElement.value]") == ["words", "and this"]
+
+
+def test_a_word_is_composed_to_its_end_before_say_more_closes(chat):
+    b, more = chat, "document.querySelector('#job [data-f=more]')"
+    b.evaluate("document.querySelector('[data-f=s4]').click()")
+    b.wait_for(f"!!{more}")
+    b.evaluate(more + ".click()")
+    write(b, "#words", "yes")
+    b.evaluate("document.querySelector('#job [data-f=sendform]').click()")
+    b.wait_for("held.length===1")
+    b.evaluate("(()=>{const f=window.fetch;window.fetch=(u,o)=>u.endsWith('/look')?new Promise(d=>window.look=()=>d(f(u,o))):f(u,o);window.look=null;held[0].go()})()")
+    b.wait_for("!!window.look")                                    # the answer is there, the page reads what there is now
+    b.evaluate("(()=>{const w=document.querySelector('#words');w.focus();w.setSelectionRange(9,9)})()")
+    b.call("Input.imeSetComposition", {"text": "ni", "selectionStart": 2, "selectionEnd": 2})
+    b.evaluate("(look(),new Promise(r=>setTimeout(r,600)))")
+    assert b.evaluate("document.querySelector('#words')?.value") == "yesni"
+    b.call("Input.insertText", {"text": "你"})
+    b.wait_for("!document.querySelector('#words')")
 
 
 def test_a_word_is_composed_to_its_end_before_a_reply_that_went_leaves_the_board_page(page):  # noqa: F811

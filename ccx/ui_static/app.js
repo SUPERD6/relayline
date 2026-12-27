@@ -624,6 +624,7 @@
     FLASH = {ok: !!r.ok, html: r.handoff ? t("sw_done", {f: r.handoff.file}) : html}; if (ACT === a) ACT = null;
     try { await refresh(); } catch (e) { /* it ran all the same; the next poll shows it */ }
     if (r.ok && !a.spends) moveOn(where(a.key).piece);
+    await composed();
     render();
   }
   /* the pieces of the list on screen that wait for the person, in the order the page lists them */
@@ -649,10 +650,12 @@
   document.addEventListener("compositionend", () => { composing = null; });
   const composed = async () => { while (composing?.isConnected) await new Promise(r => setTimeout(r, 60)); };
   async function post(path, body) {
-    const r = await fetch(path, {method: "POST", cache: "no-store", credentials: "omit",
-      headers: {"X-CCX-Token": TOKEN, "Content-Type": "application/json"}, body: JSON.stringify(body)});
-    let j = {}; try { j = await r.json(); } catch (e) { /* empty */ }
-    await composed();
+    let r, j = {};
+    try {
+      r = await fetch(path, {method: "POST", cache: "no-store", credentials: "omit",
+        headers: {"X-CCX-Token": TOKEN, "Content-Type": "application/json"}, body: JSON.stringify(body)});
+      try { j = await r.json(); } catch (e) { /* empty */ }
+    } finally { await composed(); }
     if (r.status === 403 && j.error === "person_check_unavailable") {
       const message = [t("person_check_unavailable"), j.why, j.copy].filter(Boolean).join("\n");
       throw Object.assign(new Error(message), {personCheck: true});
@@ -1711,7 +1714,7 @@
       await composed();
       if (changed || (FLASH && !FLASH.at)) { render(); announce(); } else patchLive();
     } catch (e) {
-      if (!OFFLINE && Date.now() - lastOk > 8000) { OFFLINE = true; render(); }
+      if (!OFFLINE && Date.now() - lastOk > 8000) { OFFLINE = true; await composed(); render(); }
     }
     setTimeout(poll, route().r[0] === "runs" ? 5000 : ((D && D.poll_s) || 3) * 1000);
   }

@@ -264,7 +264,7 @@
       await took(done);
     } catch (e) {
       if (mine !== seq) {                                                      // the text has changed since: it is still said
-        if (onItsWay.box !== mail || !holds(mail, $("say").value)) { setAside(e, mail.say); draw(); }
+        if (onItsWay.box !== mail || !holds(mail, $("say").value)) { setAside(e, mail.say); toast(aside.at(-1).why); draw(); }
         else toast(UNSURE.includes(e.code) ? t("aside_maybe") : t("e_start", {why: why(e)}));
         return load();                         // whether it is there after all
       }
@@ -330,7 +330,7 @@
     if (done.confirm) confirm = {...done.confirm, job: done.job?.id};
     else if (done.say) toast(done.say);
     await load();
-    const typing = document.activeElement === $("say") && $("say").value;              // the next one is being written: it is not left for this one
+    const typing = form || $("say").value;              // something else is being written: it is not left for this one
     if (done.job && !stay && !typing && jobId !== done.job.id) await show(done.job.id); else draw();
   }
 
@@ -441,6 +441,7 @@
       const clear = {...attached(formKey(f)), ...(sure === true && {not_secret: true})};
       const ok = f.kind === "answer" ? await act("answer", {need: f.need, say, ...clear}, k) : await act("go_on", {job: f.job, say: say.trim() ? say : undefined, seen: f.seen, to: f.to && {agent: f.to}, ...clear}, k);
       if (!ok) { f.seen = job?.job.id === f.job ? job.job.rev : f.seen; return; }
+      await composed();
       // what was added or written meanwhile stays, for "say more": the question it was typed under is answered
       const on = formKey({...f, kind: "go_on"}), more = bag(k).filter(x => !used.includes(x)), words = addedTo(k, drafts[k] || "");
       bags[k] = []; drafts[k] = ""; keyed.delete(k);
