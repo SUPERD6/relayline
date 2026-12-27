@@ -789,9 +789,11 @@
   function usage(r) {
     const u=r.usage, b=block(t("本次运行","This run"));
     const dollars = v => v==null ? null : "$"+Number(v).toLocaleString("en-US",{maximumFractionDigits:6});
-    const seconds = v => v==null ? null : v+" s";
-    const least = (part, v, f) => !part ? f(v) : v ? t("至少 ","at least ")+f(v) : null;
-    b.append(line(t("尝试次数","Attempts"),u.count), line(t("执行耗时","Execution time"),least(u.seconds_at_least,u.seconds,seconds)),
+    const prefix = t("至少 ","at least ");
+    // Unknown time arrives as null. A measured zero counts, even when other attempts are missing.
+    const seconds = (v, part=false) => v==null ? null : (part ? prefix : "")+v+" s";
+    const least = (part, v, f) => !part ? f(v) : v ? prefix+f(v) : null;
+    b.append(line(t("尝试次数","Attempts"),u.count), line(t("执行耗时","Execution time"),seconds(u.seconds,u.seconds_at_least)),
       line("Tokens",least(u.at_least,u.tokens,v=>v?.toLocaleString())),line(t("API 等价费用","API equivalent"),least(u.at_least,u.ae_usd,dollars)),
       dom("p","small",t("只统计本次运行中已结束的尝试。缺失数据保留未知。等价费用不代表订阅实际扣款。","Only finished attempts of this run count. Missing readings stay unknown. API equivalents are not subscription charges.")));
     for (const a of r.attempts) b.append(line(name(a.agent),[a.model,a.effort,seconds(a.seconds) ?? t("耗时未知","Time unknown"),

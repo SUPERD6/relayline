@@ -155,7 +155,9 @@ def test_a_part_of_the_usage_is_called_at_least(tmp_path, desk):
 
 @pytest.mark.parametrize("state,times,tokens,cost,elapsed", [
     ("running", [3], "至少 25", "至少 $0.25", "至少 3 s"),
+    ("running", [0], "至少 25", "至少 $0.25", "至少 0 s"),
     ("finished", [3, None], "50", "$0.5", "至少 3 s"),
+    ("finished", [0, None], "50", "$0.5", "至少 0 s"),
     ("finished", [None], "25", "$0.25", "未知"),
     ("finished", [0], "25", "$0.25", "0 s"),
 ])
@@ -168,7 +170,7 @@ def test_running_usage_and_missing_times_are_lower_bounds(tmp_path, desk, state,
     texts = _usage_texts(desk)
     assert "Tokens" + tokens in texts and "API 等价费用" + cost in texts and "执行耗时" + elapsed in texts, texts
     if state == "running":
-        assert "Codex3 s · $0.25" in texts
+        assert f"Codex{times[0]} s · $0.25" in texts
     if None in times:
         assert "Codex耗时未知 · $0.25" in texts
 
