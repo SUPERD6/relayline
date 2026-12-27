@@ -271,6 +271,14 @@ runpy.run_path({str(FAKES / "fake_codex.py")!r}, run_name="__main__")
         self.j("resume", self.rid, "--drain-follow-ups", code=2)
         self.assertEqual(len(self.calls()), 2)
 
+    def test_model_replacement_cannot_start_a_new_session(self):
+        self.without_waiter("stay in this conversation")
+        self.write(self.done)
+        out = self.j("resume", self.rid, "--drain-follow-ups", code=2,
+                     env={"FAKE_UNSUPPORTED": self.done["model"]})
+        self.assertEqual(out["follow_ups"][0]["status"], "blocked")
+        self.assertEqual([c["argv"][1:3] for c in self.calls()[1:]], [["resume", self.done["session_id"]]])
+
     def test_no_grant_or_changed_check_deferred(self):
         for flag in ("--grant", "--check", "--user-task-file"):
             self.j("resume", self.rid, "go", "--when-done", flag, "unused", code=3)

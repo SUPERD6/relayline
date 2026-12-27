@@ -235,7 +235,7 @@ def _dispatch(p, a, it, prev, resume):
 
     req = Request(to=prev["to"], brief=it["brief"], tier="auto", caller=it["caller"], cwd=Path(prev["cwd"]),
                   resume_run=prev["run_id"], explicit_session=True, escalate=False, fallback=False, review=None,
-                  before_start=claim, **caps)
+                  required_session=(prev["to"], prev["session_id"]), before_start=claim, **caps)
     held = prev.get("held_to") or {}
     for k in ("allow_subagents", "subagents", "share_context"):
         if k in held:
