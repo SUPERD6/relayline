@@ -3,8 +3,6 @@ and if not, why. `delegate.run` does the switch; `ccx/takeover.py` is something 
 another tool's own stopped conversation."""
 from __future__ import annotations
 
-import os
-import socket
 import sys
 import time
 from pathlib import Path
