@@ -47,7 +47,8 @@ ccx project reopen                   # gives it back
   project (experimental `worktree.location = "inside"`). A shared folder alone does not establish ownership. For
   a removed worktree, ccx checks where the run was requested (`asked_in`). If the project cannot be confirmed,
   ccx leaves the run's output and conversation in place. If that run is active, ccx refuses to close even with
-  `--anyway` and asks you to check the worktree and try again.
+  `--anyway` and asks you to check the worktree and try again. This includes a conflict between the recorded
+  request, Git's worktree list and the worktree's own `.git` file.
 - **It refuses while a run is at work**, also one whose ccx is gone while its sub-agent still works or that was stopped while a program it had started goes on (Linux, macOS), and while a late review is being made. Without `--anyway` it also
   refuses when something is unfinished: a run that was cut off and nobody went on with (or set aside with `ccx verify RUN --dismiss`), one that stopped to ask something or before it was done (quota, a model that is full or not there, login, budget, time, a crash, or something on this computer) and nobody went on with, judged or set aside, a run that waits for its review (`ccx owed`), one in which a later review found problems and nobody said since what is to become of it, a piece in the
   queue, a question nobody answered, a worktree with changes or commits that are not merged, a handoff nobody read. With
@@ -56,7 +57,8 @@ ccx project reopen                   # gives it back
   one that was cut off too);
   no 30 days to wait. Files that are in git stay. The conversations of finished runs go where `ccx archive` puts them.
 - **What is cleared**: worktrees ccx made whose work is merged (and pushed, when the project has a remote) and that hold nothing else. **This cannot be taken back: the runs that
-  worked in them can no longer be undone or gone on with.** The list says how many, first thing; `--no-worktrees` leaves them.
+  worked in them can no longer be undone or gone on with.** The preview counts every run recorded in a folder
+  to be cleared or below it, even if ccx cannot confirm the run's project. `--no-worktrees` leaves those folders in place.
 - **Worktrees you decide on** are listed under `worktrees_you_decide` (`ccx project prune` shows them too): those on a branch, or in
   a place, that ccx did not make, so also those another program made. ccx clears none of them. It says how big each is and what is in
   it. `merged` means: nothing in it that is not in git elsewhere, and no run and no piece of the queue needs it. Another program may

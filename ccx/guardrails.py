@@ -565,15 +565,17 @@ def _linked_owner(cwd: Path, root: Path, inside: Path, asked_in: str | None) -> 
     if _nested_project(cwd, tree):
         return False
     # delegate records the original request folder, including on resume. Don't follow a link that replaced it.
+    requested_here = None
     if asked_in is not None:
         if not isinstance(asked_in, str) or not (asked := Path(asked_in)).is_absolute():
             return None
-        if not asked.is_relative_to(root):
-            return False
-        if ".." in asked.parts or workspace.canonical(asked) != asked:
+        requested_here = asked.is_relative_to(root)
+        if ".." in asked.parts or requested_here and workspace.canonical(asked) != asked:
             return None
-        if _nested_project(asked, root):
+        if requested_here and _nested_project(asked, root):
             return False
+    if not tree.exists():
+        return requested_here  # a removed tree needs a record of the original request
     marker = tree / ".git"
     if marker.is_file():
         # The shared git dir need not be called .git or even lie in the project. Check both ends of the link
@@ -583,18 +585,15 @@ def _linked_owner(cwd: Path, root: Path, inside: Path, asked_in: str | None) -> 
         if not linked or linked[0] != tree or not repo or repo[0] != root:
             return None
         _, common, own = linked
-        if common != repo[1] or own == common:
-            return False
-        return True if workspace.canonical(own / holds.path_in(own / "gitdir")) == marker else None
-    if marker.is_dir():
-        return False
-    if not tree.exists():
-        return True if asked_in is not None else None  # a removed tree needs a record of the original request
-    # A folder without .git may be an ordinary folder of another project, or a damaged worktree (even its
-    # copy of context.md can still be there). Only rule it out if Git answered and the record does not point here.
-    if asked_in is not None:
+        if common == repo[1]:
+            if own == common or requested_here is False:
+                return None
+            return True if workspace.canonical(own / holds.path_in(own / "gitdir")) == marker else None
+    # Even a valid .git pointing elsewhere can contradict the request or this repository's registration.
+    # Neither a conflict nor a failed lookup establishes that a live run is somebody else's.
+    if requested_here:
         return None
-    if not (root / ".git").exists() and ((inside / ".ccx" / "context.md").exists() or (inside / ".git").exists()):
+    if not (root / ".git").exists() and (marker.is_dir() or (inside / ".ccx" / "context.md").exists() or (inside / ".git").exists()):
         return False
     registered = readscope.held((checkouts, root), lambda: checkouts(root))
     return False if registered and tree not in registered else None

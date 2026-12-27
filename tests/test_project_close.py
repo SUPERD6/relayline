@@ -813,6 +813,35 @@ def test_close_names_runs_lost_behind_an_inside_link(proj):
     assert wt.is_dir()
 
 
+def _conversation_and_logs(p, cwd, rid, sid):
+    talk = chat(p, cwd, rid, sid)
+    return {f: f.read_bytes() for f in (talk, p.runs / rid / "events.0.log", p.runs / rid / "stderr.0.log")}
+
+
+def test_inside_link_lost_run_is_named_even_if_its_request_folder_changed(proj, monkeypatch):
+    root, p = proj
+    monkeypatch.chdir(root)
+    wt = _linked_inside_worktree(root)
+    src = root / "src"
+    src.mkdir()
+    before = _conversation_and_logs(p, wt, "r-a", "11111111-2222-3333-4444-555555555555")
+    change(p.runs / "r-a", asked_in=str(src))
+    src.rename(root.parent / "original")
+    elsewhere = root.parent / "elsewhere"
+    elsewhere.mkdir()
+    _link_folder(src, elsewhere)
+    preview = cli(p, "project", "close", "--cwd", str(root))
+    assert preview.returncode == 0, preview.stdout + preview.stderr
+    plan = json.loads(preview.stdout)
+    assert group(plan, "runs")["count"] == group(plan, "run_output")["count"] == 0
+    assert group(plan, "worktrees")["count"] == 1 and wt.is_dir()
+    applied = cli(p, "project", "close", "--apply", "--cwd", str(root))
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert json.loads(applied.stdout)["worktrees_cleared"] == 1 and not wt.exists()
+    assert all(f.read_bytes() == data for f, data in before.items())
+    assert plan["cannot_be_taken_back"]["runs"] == ["r-a"]
+
+
 def test_inside_link_counts_only_its_worktrees(proj):
     root, _ = proj
     wt = _linked_inside_worktree(root)
@@ -853,10 +882,11 @@ def test_inside_link_to_another_project_does_not_take_its_runs(proj, monkeypatch
     project.init(other)
     _link_folder(root / ".ccx" / "worktrees", other)
     record(p, src, "r-live", state="running", ccx_pid=os.getpid())
-    talk = chat(p, src, "r-other", "11111111-2222-3333-4444-555555555555")
+    before = _conversation_and_logs(p, src, "r-other", "11111111-2222-3333-4444-555555555555")
+    assert not guardrails.prune_project(root, p, keep_output_days=0)["run_output"]["candidates"]
     out = cli(p, "project", "close", "--apply", "--cwd", str(root))
     assert out.returncode == 0 and json.loads(out.stdout)["mode"] == "applied", out.stdout + out.stderr
-    assert talk.exists() and (p.runs / "r-other" / "events.0.log").exists()
+    assert all(f.read_bytes() == data for f, data in before.items())
 
 
 def test_inside_link_in_a_shared_store_uses_each_runs_origin(proj, monkeypatch):
@@ -869,17 +899,21 @@ def test_inside_link_in_a_shared_store_uses_each_runs_origin(proj, monkeypatch):
     for repo in (root, other):
         _link_folder(repo / ".ccx" / "worktrees", store)
     record(p, plain, "r-plain-live", state="running", ccx_pid=os.getpid())
+    git(other, "init", "-q")
+    git(other, "commit", "-qm", "other", "--allow-empty")
+    foreign = store / "r-foreign"
+    git(other, "worktree", "add", "-q", "--detach", str(foreign))
+    record(p, foreign, "r-foreign", state="running", ccx_pid=os.getpid())
     gone = store / "r-gone"
-    untouched = []
+    before = {}
     for i, (rid, cwd, asked) in enumerate([("r-plain", plain, None), ("r-other", gone, other), ("r-unknown", gone, None)]):
-        untouched.append(chat(p, cwd, rid, f"11111111-2222-3333-4444-{i:012d}"))
-        untouched.append(p.runs / rid / "events.0.log")
+        before.update(_conversation_and_logs(p, cwd, rid, f"11111111-2222-3333-4444-{i:012d}"))
         if asked:
             change(p.runs / rid, asked_in=str(asked))
-    before = {f: f.read_bytes() for f in untouched}
     own = printed(p, gone, "r-own", asked_in=str(root / "src"))
     assert group(closing.preview(root, p), "runs")["count"] == 1
-    assert [r["run_id"] for r in guardrails.prune_project(root, p)["run_output"]["candidates"]] == ["r-own"]
+    candidates = guardrails.prune_project(root, p, keep_output_days=0)["run_output"]["candidates"]
+    assert [r["run_id"] for r in candidates] == ["r-own"]
     out = cli(p, "project", "close", "--apply", "--cwd", str(root))
     assert out.returncode == 0, out.stdout + out.stderr
     assert all(f.read_bytes() == data for f, data in before.items())
@@ -890,7 +924,8 @@ def test_inside_link_in_a_shared_store_uses_each_runs_origin(proj, monkeypatch):
     assert not closing.closed(p, [{"path": str(root)}])
 
 
-@pytest.mark.parametrize("layout", ["git-link", "list-failed", "unknown", "missing-marker"])
+@pytest.mark.parametrize("layout", ["git-link", "list-failed", "unknown", "missing-marker",
+                                    "points-to-main", "points-to-other", "other-origin"])
 def test_inside_link_live_run_never_allows_close_on_missing_git_evidence(proj, layout, monkeypatch, capsys):
     from ccx.cli import main
 
@@ -906,6 +941,7 @@ def test_inside_link_live_run_never_allows_close_on_missing_git_evidence(proj, l
     a = report(root, "a.log")
     hs = [_write_handoff(root, "codex", "claude", f"## Next\n- {i}\n", i + 1) for i in range(2)]
     read(root, *hs)
+    before = {f: f.read_bytes() for f in (a, *hs)}
     record(p, wt, "r-a", state="running", ccx_pid=os.getpid())
     if layout == "list-failed":
         real = guardrails._git
@@ -915,21 +951,36 @@ def test_inside_link_live_run_never_allows_close_on_missing_git_evidence(proj, l
                 return subprocess.CompletedProcess([], 128, "", "boom")
             return real(cwd, *args)
         monkeypatch.setattr(guardrails, "_git", silent)
-    elif layout == "unknown":
+    elif layout in ("unknown", "points-to-main", "points-to-other"):
+        target = "missing"
+        if layout == "points-to-main":
+            change(p.runs / "r-a", asked_in=str(root))
+            target = (root / ".git").as_posix()
+        if layout == "points-to-other":
+            other = root.parent / "other"
+            git(root, "init", "-q", str(other))
+            target = (other / ".git").as_posix()
         with (wt / ".git").open("r+b") as f:  # Git may set the hidden attribute on Windows
-            f.write(b"gitdir: missing\n")
+            f.write(os.fsencode(f"gitdir: {target}\n"))
             f.truncate()
+        if layout != "unknown":
+            assert Path(git(wt, "rev-parse", "--git-common-dir")) == Path(target)
+            assert wt in guardrails.checkouts(root)
     elif layout == "missing-marker":
         (wt / ".git").rename(wt / "missing-marker")
+    elif layout == "other-origin":
+        other = root.parent / "other"
+        project.init(other)
+        change(p.runs / "r-a", asked_in=str(other))
     rc = main(["project", "close", "--apply", "--anyway", "--cwd", str(root)])
     out = json.loads(capsys.readouterr().out)
     assert rc == 1 and out["mode"] == "refused" and out["why"] == "running", out
     assert "r-a" in out["next"]
-    if layout in ("unknown", "missing-marker"):
+    if layout not in ("git-link", "list-failed"):
         assert "try again" in out["next"] and "ccx stop" not in out["next"]
     else:
         assert "ccx stop r-a" in out["next"]
-    assert not closing.marks(p) and a.exists() and all(h.exists() for h in hs)
+    assert not closing.marks(p) and all(f.read_bytes() == data for f, data in before.items())
 
 
 def test_a_project_inside_is_left_alone(proj):

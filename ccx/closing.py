@@ -288,7 +288,8 @@ def _look(root: Path, p: Paths, worktrees: bool, cwd: Path | None) -> tuple[dict
     """(the list, the worktrees that must stay, the runs with conversations to archive, those with output to pack)."""
     here, uncertain = _runs(root, p)
     unfinished, leave, going_on = _open_work(root, p, here, cwd)
-    places, _, later = needed(root, p)
+    runs = guardrails.runs_places(p)
+    places, _, later = needed(root, p, runs=runs)
     leave |= places
     going_on |= {r.run_id for r, _ in later}
     unfinished += [{"kind": "run", "id": r.run_id, "text": f"a later run in the worktree of {' and '.join(of)}, "
@@ -303,8 +304,10 @@ def _look(root: Path, p: Paths, worktrees: bool, cwd: Path | None) -> tuple[dict
     unfinished += _left_over(root, cwd, got, theirs)
     chats, mine = _chats(p, root, here, going_on)
     hs, rs, out = got["handoffs"]["candidates"], got["reports"]["candidates"], got["run_output"]["candidates"]
-    wts = [Path(w["path"]) for w in got["worktrees"]["candidates"]]
-    lost = sorted(r["run_id"] for r in here if worktrees and any(guardrails._same_or_inside(r["cwd"], w) for w in wts))
+    # A run can lose its working folder even when its project is uncertain. A warning does not authorize
+    # packing its output or archiving its conversation: those still require confirmed ownership.
+    wts = {Path(w["path"]) for w in got["worktrees"]["candidates"]}
+    lost = sorted(r.run_id for r in runs if not wts.isdisjoint((r.cwd, *r.cwd.parents))) if worktrees and wts else []
     undo = root / ".ccx" / "undo"
     snaps, snap_bytes, snap_dir = _snapshots(root)
     groups = [
@@ -359,14 +362,17 @@ def command(root: Path, cwd: Path | None, words: str, note: str = "") -> str:
     return f"ccx {words}" + (f"  ({note})" if note else "")
 
 
-def needed(root: Path, p: Paths) -> tuple[frozenset[Path], list[dict], list[tuple[guardrails.RunAt, list[str]]]]:
+def needed(root: Path, p: Paths, *, runs: list[guardrails.RunAt] | None = None
+           ) -> tuple[frozenset[Path], list[dict], list[tuple[guardrails.RunAt, list[str]]]]:
     """(the worktrees that something unfinished needs, whatever is in them; why all of them count as needed, when the
     queue of this project cannot be read; the later runs in the worktree of a finished piece that nobody said yes to, with
     the pieces of that worktree). Runs
     count of any project. The worktree of a piece of a queue is let go only when this project's queue noted a run there for a
     piece that is finished, and nothing after that waits for a word: ccx puts the worktrees of all projects in a repository
     into one place, and what another queue says is not known here. One whose run has no record to read stays too."""
-    runs, trees = guardrails.runs_places(p), guardrails.checkouts(root)
+    if runs is None:
+        runs = guardrails.runs_places(p)
+    trees = guardrails.checkouts(root)
     try:
         pieces, places, _ = _pieces(root, p)
         noted = queue.runs_named(root)
