@@ -1,7 +1,6 @@
 """Helpers shared by the command modules (output, caller/lead detection, routing resolution)."""
 from __future__ import annotations
 
-import argparse
 import contextlib
 import json
 import os
@@ -46,18 +45,6 @@ def lead_out(res: dict, cfg: dict | None = None) -> None:
         cfg = load_config(paths())
     obj, one = leadview.render(masked(res), cfg)            # before a long text is cut
     print(leadview.dumps(leadview.with_headline(obj), one))
-
-
-class OneProject(argparse.Action):
-    """`--project NAME`. An empty one is no project and not "none given" either (a variable that was never set), and of two different
-    ones argparse would take the last: both are refused before anything is done."""
-
-    def __call__(self, parser, namespace, values, option_string=None):
-        if not str(values).strip():
-            parser.error(f"{option_string}: the name is empty, so nothing was done: name the project, or leave {option_string} out")
-        if (had := getattr(namespace, self.dest, None)) not in (None, values):
-            parser.error(f"{option_string} is given twice, as {had!r} and as {values!r}: name one; nothing was done")
-        setattr(namespace, self.dest, values)
 
 
 def human_tail(lines: list[str], stream=None) -> None:
