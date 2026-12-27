@@ -11,7 +11,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import firstchange, holds, howinstalled, ledger, projects
-from .config import Paths, claude_home, codex_home, no_hub, user_config, user_config_file
+from .config import Paths, claude_home, codex_home, hub_named, no_hub, user_config, user_config_file
 from .gitpaths import SIBLING_WORKTREE_DIR
 from .osproc import which
 from .sync import plugin_tools, tool_files
@@ -26,7 +26,7 @@ def left(p: Paths) -> list[str]:
     for part in (lambda: _hub(p), _settings, lambda: _projects(p), _program):
         try:
             lines += part()
-        except UNREADABLE as e:
+        except Exception as e:                      # also a damaged record with a list where a name should be
             lines.append(f"there may be more: not everything could be looked at ({e})")
     return [holds.plain(x) for x in lines]
 
@@ -41,9 +41,9 @@ def _names(folder: Path) -> list[str] | None:
         return None
 
 
-def _few(paths: set[Path]) -> str:
-    names = sorted(map(str, paths))
-    return ", ".join(names[:holds.SHOWN]) + (f" and {len(names) - holds.SHOWN} more" if len(names) > holds.SHOWN else "")
+def _all(paths: set[Path]) -> str:
+    """Every one: the hub is the only place that knows them, and it may go first."""
+    return ", ".join(sorted(map(str, paths)))
 
 
 def _hub(p: Paths) -> Iterator[str]:
@@ -52,17 +52,24 @@ def _hub(p: Paths) -> Iterator[str]:
         named = user_config().get("hub")
     except UNREADABLE:
         named = None
-    if no_hub(p):                       # `p` is only the default one then
-        yield (f"{named or f'the folder {f} names'}: your hub, with the record of every job. ccx cannot reach it now (on a drive that is not "
-               f"connected?), so it cannot say what is in it. Keep {f} until you have looked: it says where that folder is")
+    at = Path(os.path.abspath(Path(named).expanduser())) if named and isinstance(named, str) else None
+    same = at is not None and at.resolve() == hub.resolve()
+    away = "ccx cannot reach it now (on a drive that is not connected?), so it cannot say what is in it"
+    if no_hub(p) and not (same and hub.is_dir()):                           # `p` is only the default one then
+        if at:
+            yield f"{at}: your hub, with the record of every job. {away}. Keep {f} until you have looked: it says where that folder is"
+        else:
+            yield (f"your hub, the folder with the record of every job: {f} says where it is, and ccx cannot read that file. Look in it "
+                   "before you delete anything")
         if hub.is_dir():
-            yield f"{hub}: another folder of this kind, not the one meant. Look what is in it before you delete it"
+            yield f"{hub}: " + ("another folder of this kind, not the one meant" if at else "it may be that hub") + ". Look what is in it before you delete it"
         return
     if hub.is_dir():
         yield _records(p, hub)
+    elif hub_named():
+        yield f"{hub}: the hub that CCX_HUB names, with the record of every job, if it was not deleted. {away}"
     if f.is_file():
-        other = named and Path(os.path.abspath(Path(str(named)).expanduser())) != hub
-        yield f"{f}: " + (f"names another hub, {named}, with records of its own; both stay" if other else
+        yield f"{f}: " + (f"names another hub, {named}, with records of its own; both stay" if at and not same else
                           "says where your hub is. Delete it when that folder is gone")
 
 
@@ -81,7 +88,7 @@ def _records(p: Paths, hub: Path) -> str:
         own += [hub / "modules"] if _names(hub / "modules") != [] else []
     kept = ("the record of " + ("every job" if jobs is None else f"{len(jobs)} job{'' if len(jobs) == 1 else 's'}")
             + " with the copies `ccx undo` needs, and ccx's settings")
-    first = f"Skills or modules of your own are in {_few(set(own))}: take out what you want to keep. Then delete" if own else "Delete"
+    first = f"Skills or modules of your own are in {_all(set(own))}: take out what you want to keep. Then delete" if own else "Delete"
     if shared:
         return (f"{state}: {kept}. {first} that folder if you want none of it; it cannot be brought back. The folder it is in, {hub}, "
                 + (f"holds more than ccx's own things ({', '.join(others[:5])}{', ...' if len(others) > 5 else ''})" if others else
@@ -108,7 +115,7 @@ def _settings() -> Iterator[str]:
 
 
 def _projects(p: Paths) -> Iterator[str]:
-    notes, copies = set(), set()
+    notes, copies, branches = set(), set(), set()
     for folder in _worked_in(p):
         with suppress(*UNREADABLE):
             top = firstchange.project(folder)
@@ -119,25 +126,39 @@ def _projects(p: Paths) -> Iterator[str]:
             for place in (top.parent / SIBLING_WORKTREE_DIR / top.name, top / ".ccx" / "worktrees"):
                 if _names(place) != []:
                     copies.add(place)
+            if _branches(top / ".git"):
+                branches.add(top)
     if copies:
         yield ("separate working copies ccx made for jobs, maybe with work you have not taken over yet. Look first, then `git worktree "
-               'remove` them in their project; their branches (`git branch --list "ccx/*"`) stay there until you delete them: ' + _few(copies))
+               "remove` them in their project: " + _all(copies))
+    if branches:
+        yield ('branches with the work of such jobs; `git branch --list "ccx/*"` shows them, `git branch -D NAME` deletes one, in: '
+               + _all(branches))
     if notes:
         inside = " (after what is said above: working copies are in some of them)" if any(c.parent in notes for c in copies) else ""
         yield (f"in the projects ccx knows of, its notes, hand-offs and lists, and what an undo moved aside; some of it may be in git. Delete "
-               f"those you do not want{inside}, and the lines with `.ccx/` in the `.gitignore` beside them: " + _few(notes))
+               f"those you do not want{inside}, and the lines with `.ccx/` in the `.gitignore` beside them: " + _all(notes))
+
+
+def _branches(git: Path) -> bool:
+    """Has the project branches named `ccx/<run>`? Read from git's files: no program is started for this."""
+    if _names(git / "refs" / "heads" / "ccx"):
+        return True
+    with suppress(*UNREADABLE):
+        return " refs/heads/ccx/" in (git / "packed-refs").read_text(encoding="utf-8", errors="replace")
+    return False
 
 
 def _worked_in(p: Paths) -> set[Path]:
     """The folders of the jobs in the ledger, the projects ccx has listed, and those the person let an AI change."""
     found = set()
     with suppress(*UNREADABLE):
-        found |= {r.get("cwd") for r in ledger.rows(p)}
+        found |= {x for r in ledger.rows(p) if isinstance(x := r.get("cwd"), str)}
     with suppress(*UNREADABLE):
-        found |= {e.get("path") for e in projects.load(p).get("projects", []) if isinstance(e, dict)}
+        found |= {x for e in projects.load(p).get("projects", []) if isinstance(e, dict) and isinstance(x := e.get("path"), str)}
     with suppress(*UNREADABLE):
         found |= firstchange.agreed(p.hub)
-    return {Path(x) for x in found if x and isinstance(x, str)}
+    return {Path(x) for x in found if x}
 
 
 def _program() -> Iterator[str]:
@@ -162,6 +183,7 @@ def _starts(clone: Path) -> str | None:
         return None
     at = Path(found)
     with suppress(*UNREADABLE):
-        if at.resolve().is_relative_to(clone) or at.stat().st_size < 10_000 and str(clone) in at.read_text(encoding="utf-8", errors="replace"):
+        if at.resolve().is_relative_to(clone) or at.stat().st_size < 10_000 and any(
+                f"{clone}{sep}" in at.read_text(encoding="utf-8", errors="replace") for sep in "/\\"):
             return found
     return None

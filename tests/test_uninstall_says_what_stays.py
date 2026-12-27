@@ -130,6 +130,49 @@ def test_a_hub_on_a_drive_that_is_not_there(machine, monkeypatch, capsys, old):
     assert (f"- {machine / '.ccx-hub'}: another folder of this kind" in out) == old and "Delete the folder" not in out
 
 
+@pytest.mark.parametrize("text", ('hub = "C:\\Users"\n', "hub = 5\n"))
+def test_a_file_that_does_not_say_which_hub(machine, monkeypatch, capsys, text):
+    monkeypatch.delenv("CCX_HUB")
+    f = config(machine, text)
+    capsys.readouterr()
+    assert cli.main(["uninstall", "--apply"]) == 0
+    out = capsys.readouterr().out.partition("is still there")[2]
+    assert "not the one meant" not in out and "- 5" not in out and str(machine / ".ccx-hub") in out
+    assert "5" in text or f"{f} says where it is, and ccx cannot read that file" in out and "it may be that hub" in out
+
+
+def test_the_hub_of_the_variable_is_away(machine, monkeypatch, capsys):
+    monkeypatch.setenv("CCX_HUB", str(machine / "usb"))
+    capsys.readouterr()
+    assert cli.main(["uninstall", "--apply"]) == 0
+    assert f"- {machine / 'usb'}: the hub that CCX_HUB names" in capsys.readouterr().out
+
+
+def test_a_damaged_record_hides_nothing_else(machine, tmp_path):
+    p = hub(machine)
+    (tmp_path / "code" / ".ccx").mkdir(parents=True)
+    job(p, tmp_path / "code")
+    with open(p.ledger, "a", encoding="utf-8", newline="") as f:
+        f.write('{"run_id": "x", "cwd": ["x"]}\n')
+    firstchange.agree(tmp_path / "code", hub=p.hub)
+    (p.state / "may-change" / "bad.json").write_text('{"folder": ["x"]}', encoding="utf-8")
+    assert str(tmp_path / "code" / ".ccx") in said(machine, "in the projects ccx knows of")
+
+
+def test_branches_are_named_also_when_the_working_copy_is_gone(machine, tmp_path):
+    p, code = hub(machine), tmp_path / "code"
+    git = ["git", "-C", str(code), "-c", "user.name=x", "-c", "user.email=x@example.com"]
+    code.mkdir()
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    job(p, code)
+    assert not [x for x in leftover.left(p) if "ccx/*" in x]
+    subprocess.run([*git, "branch", "ccx/r1"], check=True)
+    assert said(machine, "ccx/*").endswith(f": {code}")
+    subprocess.run([*git, "pack-refs", "--all"], check=True)
+    assert said(machine, "ccx/*").endswith(f": {code}")
+
+
 def test_the_file_that_names_another_hub_says_so(machine):
     other = machine / "other"
     other.mkdir()
@@ -140,7 +183,7 @@ def test_the_file_that_names_another_hub_says_so(machine):
 
 
 def test_what_cannot_be_looked_at_fails_nothing(machine, monkeypatch, capsys):
-    monkeypatch.setattr(leftover, "tool_files", lambda: (_ for _ in ()).throw(PermissionError(13, "no", "x")))
+    monkeypatch.setattr(leftover, "tool_files", lambda: (_ for _ in ()).throw(TypeError("x")))
     assert cli.main(["uninstall", "--apply"]) == 0
     out = capsys.readouterr().out
     assert "- there may be more" in out and "- the program" in out and "To put it back" in out
@@ -200,6 +243,8 @@ def test_the_program_from_a_clone(machine, monkeypatch, tmp_path):
     start.write_text("a program of somebody else with that name", encoding="utf-8")
     last = leftover.left(hub(machine))[-1]
     assert str(tmp_path / "clone") in last and "nothing is installed" in last and str(start) not in last
+    start.write_text(f'exec python "{tmp_path / "clone2" / "ccx.py"}"', encoding="utf-8")
+    assert str(start) not in leftover.left(hub(machine))[-1]
     start.write_text(f'exec python "{tmp_path / "clone" / "ccx.py"}"', encoding="utf-8")
     assert leftover.left(hub(machine))[-1].endswith(f"what starts it: {start}")
     monkeypatch.setattr(howinstalled, "version", lambda name: "1")
