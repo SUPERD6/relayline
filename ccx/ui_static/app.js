@@ -643,10 +643,16 @@
     const i = w.findIndex(p => p.id === sel);
     sel = w[i < 0 ? 0 : (i + dir + w.length) % w.length].id; NEXT = null; render();
   }
+  /* While an input method composes a word nothing is redrawn or taken out of its box: that would break it off. */
+  let composing = null;
+  document.addEventListener("compositionstart", e => { composing = e.target; });
+  document.addEventListener("compositionend", () => { composing = null; });
+  const composed = async () => { while (composing?.isConnected) await new Promise(r => setTimeout(r, 60)); };
   async function post(path, body) {
     const r = await fetch(path, {method: "POST", cache: "no-store", credentials: "omit",
       headers: {"X-CCX-Token": TOKEN, "Content-Type": "application/json"}, body: JSON.stringify(body)});
     let j = {}; try { j = await r.json(); } catch (e) { /* empty */ }
+    await composed();
     if (r.status === 403 && j.error === "person_check_unavailable") {
       const message = [t("person_check_unavailable"), j.why, j.copy].filter(Boolean).join("\n");
       throw Object.assign(new Error(message), {personCheck: true});
@@ -839,6 +845,7 @@
       if (left !== now && ta && ta.dataset.saykey === s.key) ta.value = left;
       try { await refresh(); } catch (e) { /* the next poll */ }
       const rt = route().r; if (rt[0] === "conv") { try { await loadConv(rt[1]); } catch (e) { /* the next poll */ } }
+      await composed();
       render();
     } catch (e) {
       const ta = $("saytext"), here = ta && ta.dataset.saykey === s.key;
@@ -1694,18 +1701,14 @@
     const el = $("announce");
     if (el && fresh.length) el.textContent = t("todo_new", {n: fresh.length}) + " " + fresh.slice(0, 3).join("; ");
   }
-  /* While an input method composes a word a redraw would break it off. */
-  let COMPOSING = null;
-  document.addEventListener("compositionstart", e => { COMPOSING = e.target; });
-  document.addEventListener("compositionend", () => { COMPOSING = null; });
   async function poll() {
-    if (COMPOSING && COMPOSING.isConnected) return setTimeout(poll, 500);
     try {
       let changed = await refresh();
       changed = (await refreshChatResult()) || changed;
       const rt = route().r;
       if (rt[0] === "runs") changed = (await loadRuns(rt[1], true)) || changed;
       if (rt[0] === "conv" && rt[1] && !SNAP) { try { changed = (await loadConv(rt[1])) || changed; } catch (e) { /* shown on the page */ } }
+      await composed();
       if (changed || (FLASH && !FLASH.at)) { render(); announce(); } else patchLive();
     } catch (e) {
       if (!OFFLINE && Date.now() - lastOk > 8000) { OFFLINE = true; render(); }

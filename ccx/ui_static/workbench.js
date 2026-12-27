@@ -23,7 +23,6 @@
   let online = false, fetching = false, generation = 0;
   let toastId, lastIndex = "", lastList = "", force = false;
   let idleOpen = false;                                 // projects with no recent task: folded into one line
-  let composing = null;
   let job = null, saving = false, asked = null;         // the open preview; a confirmation on its way; the preview asked for last
   let armed = null, marking = false;                    // "all seen": first click arms it for a few seconds; writing
   let activeStream = null, activeStreamRunId = "", activeStreamHost = null, activeStreamHead = null;
@@ -122,12 +121,18 @@
   };
   const seenChanged = ["列表刚刚更新了。请看一眼新的内容，再点一次。","The list just updated. Look at it again, then press once more."];
   const errorText = e => t(...(Object.hasOwn(errors,e.message) ? errors[e.message] : errors.offline));
+  // While an input method composes a word nothing is redrawn or taken out of its box: that would break it off.
+  let composing = null;
+  document.addEventListener("compositionstart", e => { composing = e.target; });
+  document.addEventListener("compositionend", () => { composing = null; });
+  const composed = async () => { while (composing?.isConnected) await new Promise(r => setTimeout(r, 60)); };
   async function request(path, body) {
     if (!token) throw Error("token");
     const init = {cache:"no-store", headers:{"X-CCX-Token":token}};
     if (body) Object.assign(init, {method:"POST", body:JSON.stringify(body),
                                    headers:{...init.headers, "Content-Type":"application/json"}});
     const response = await fetch(path, init), result = await response.json();
+    if (body) await composed();
     // The server answered: an error it names (changed, token, a write's refusal) or one it does not (server).
     if (!response.ok) {
       const known = Object.hasOwn(errors,result.error) || Object.hasOwn(refusals,result.error);
@@ -1033,9 +1038,6 @@
     }
   }
 
-  // While an input method composes a word a redraw would break it off.
-  document.addEventListener("compositionstart",e=>{ composing = e.target; });
-  document.addEventListener("compositionend",()=>{ composing = null; });
   async function refresh(manual=false) {
     if (fetching || saving || $("confirm").open || !manual && composing?.isConnected) { force ||= manual; return; }
     fetching=true;

@@ -57,6 +57,11 @@
     if (!out.ok) throw fail(out.error?.code || "server", [out.error?.say, out.error?.next].filter(Boolean).join(" "));
     return Object.assign(out.data, {made_up: !!out.made_up});
   }
+  /* While an input method composes a word nothing is redrawn or taken out of its box: that would break it off. */
+  let composing = null;
+  document.addEventListener("compositionstart", e => { composing = e.target; });
+  document.addEventListener("compositionend", () => { composing = null; });
+  const composed = async () => { while (composing?.isConnected) await new Promise(r => setTimeout(r, 60)); };
   /* A call that changes something carries an id of its own. When no answer came, the same click again is the same wish: for a
      while the very same call goes out once more, also when the job looks different by now, and is not done twice. A stop always
      is a new one, as other jobs may be running by then. */
@@ -67,6 +72,7 @@
     unanswered[sign] = {sent, at: Date.now()};
     try { const out = await call(name, sent); delete unanswered[sign]; return out; }
     catch (e) { if (!UNSURE.includes(e.code)) delete unanswered[sign]; throw e; }
+    finally { await composed(); }
   }
   let toastId;
   function toast(text) { $("toast").textContent = text; $("toast").hidden = false; clearTimeout(toastId); toastId = setTimeout(() => { $("toast").hidden = true; }, 3000 + 60 * text.length); }
@@ -239,7 +245,7 @@
       if (first && !p.wish.tell_first) {
         const same = x => JSON.stringify([x.plan?.by, x.plan?.same_as, x.project]);
         const next = await call("plan", {text: sent.text, project: p.project, wish: {...p.wish, tell_first: true}, attached: sent.attached, ...flag(sent.text)});
-        if (mine !== seq) return;
+        if (mine !== seq) throw fail("changed");        // nothing was started: it is said below
         answer = next;
         if (same(next) !== same(p)) return idle();        // not what was shown: show it first
         p = next;
@@ -258,8 +264,9 @@
       await took(done);
     } catch (e) {
       if (mine !== seq) {                                                      // the text has changed since: it is still said
-        if (onItsWay.box !== mail || !holds(mail, $("say").value)) { setAside(e, mail.say); return draw(); }
-        return toast(t("e_start", {why: why(e)}));
+        if (onItsWay.box !== mail || !holds(mail, $("say").value)) { setAside(e, mail.say); draw(); }
+        else toast(UNSURE.includes(e.code) ? t("aside_maybe") : t("e_start", {why: why(e)}));
+        return load();                         // whether it is there after all
       }
       busy = false;
       if (e.code === "changed") { toast(t("e_replan")); return replan(p.wish); }
@@ -323,7 +330,8 @@
     if (done.confirm) confirm = {...done.confirm, job: done.job?.id};
     else if (done.say) toast(done.say);
     await load();
-    if (done.job && !stay && jobId !== done.job.id) await show(done.job.id); else draw();
+    const typing = document.activeElement === $("say") && $("say").value;              // the next one is being written: it is not left for this one
+    if (done.job && !stay && !typing && jobId !== done.job.id) await show(done.job.id); else draw();
   }
 
   /* ---- the list */
@@ -396,7 +404,7 @@
   const typed = (k, box) => { if (onItsWay[k] && !box.value) onItsWay[k].anew = true; };
   /* Words that did not get there, when their box holds others by now: in sight until the person puts them away. */
   let aside = [];
-  function setAside(e, say) { if (say.trim()) aside = [...aside, {why: t(UNSURE.includes(e.code) ? "aside_maybe" : "aside_no", {why: why(e)}), say, secret: e.code === "secret"}]; }
+  function setAside(e, say) { if (say.trim()) aside = [...aside, {why: UNSURE.includes(e.code) ? t("aside_maybe") : t("aside_no", {why: why(e)}), say, secret: e.code === "secret"}]; }
   const asideView = () => aside.map((x, i) => h("section.card", h("p.line", x.why), h("pre", x.say), h("div.acts", h("button.quiet", {"data-f": "aside" + i, onclick: () => { aside = aside.filter(y => y !== x); draw(); }}, t("put_away")))));
   let arrived = null;              // what a form sent and ccx took, until the form lets go of it: not to be put away as unsent
   async function act(name, body, files) {
@@ -439,7 +447,10 @@
       bags[on] = [...bag(on), ...more]; drafts[on] = (drafts[on] || "") + words;
       if (more.length || words) toast(t("left_over"));
       if (still()) closeForm();
-    } catch { keyed.add(k); if (still()) { form.secret = true; draw(); $("words").focus(); } else toast(t("e_secret")); }
+    } catch {
+      if (!holds(onItsWay[k], drafts[k] || "")) return;            // it was those words, not the ones in the box now
+      keyed.add(k); if (still()) { form.secret = true; draw(); $("words").focus(); } else toast(t("e_secret"));
+    }
     finally { sending = arrived = null; if (form) { draw(); $("words").readOnly = false; } }
   }
   /* The question that is being answered was answered elsewhere meanwhile, or asks something else by now. */
@@ -538,7 +549,8 @@
     put("agents", [data.agents, data.spend, open.quota], agents);
     put("pick", [w, here().map(a => [a.agent, a.models])], picker);
     put("files", fileSign("box"), () => [filesView("box")]);
-    put("reply", [answer, stray && confirm, aside], () => [asideView(), stray && confirmCard(confirm), answer && (answer.secret ? secretCard() : answer.plan ? planCard(answer) : askCard(answer.ask))]);
+    put("aside", aside, asideView);
+    put("reply", [answer, stray && confirm], () => [stray && confirmCard(confirm), answer && (answer.secret ? secretCard() : answer.plan ? planCard(answer) : askCard(answer.ask))]);
     put("jobs", [data.jobs, data.needs, data.unread, jobId, minute], list);
     $("main").classList.toggle("open", !!(job || form)); $("job").hidden = !job && !form;
     put("jobTop", [job, data.needs, form && formKey(form), confirm, minute, innerWidth <= 1000], () => job ? jobTop() : form ? [jobHead(form.loose.ask, closeForm), form.loose.why && h("p.small", form.loose.why)] : []);

@@ -197,7 +197,7 @@ def test_a_word_that_is_being_composed_is_not_broken_off(bench):
     board.post(root, "codex:one", "claude:lead", "built", "c")
     b.evaluate("(()=>{const f=window.fetch;window.reads=0;window.fetch=(u,o)=>{reads++;return f(u,o)}})()")
     b.evaluate("new Promise(r=>setTimeout(r,5600))")          # the page looks every 5 s
-    assert b.evaluate("old.isConnected && reads") == 0
+    assert b.evaluate("[old.isConnected, reads]") == [True, 0]
     b.call("Input.insertText", {"text": "你"})
     b.wait_for("document.querySelector('#tasks').innerText.includes('built')")
     assert b.evaluate(DRAFT) == "你"
@@ -386,13 +386,13 @@ def test_a_job_that_did_not_start_is_in_sight_beside_the_next(chat):
     started(b, "Codex writes. Fix the footer")
     write(b, "#say", "", "Another job")
     b.evaluate("starts[0].no()")
-    b.wait_for("!!document.querySelector('#reply pre')")
-    assert b.evaluate("document.querySelector('#reply pre').textContent") == "Codex writes. Fix the footer"
-    assert "too much" in b.evaluate("document.querySelector('#reply').innerText") and b.evaluate("document.querySelector('#say').value") == "Another job"
+    b.wait_for("!!document.querySelector('#aside pre')")
+    assert b.evaluate("document.querySelector('#aside pre').textContent") == "Codex writes. Fix the footer"
+    assert "too much" in b.evaluate("document.querySelector('#aside').innerText") and b.evaluate("document.querySelector('#say').value") == "Another job"
     b.call("Page.reload")
-    b.wait_for("document.querySelector('#say')?.value==='Another job' && !!document.querySelector('#reply pre')")
+    b.wait_for("document.querySelector('#say')?.value==='Another job' && !!document.querySelector('#aside pre')")
     b.evaluate("document.querySelector('[data-f=aside0]').click()")
-    b.wait_for("!document.querySelector('#reply pre')")
+    b.wait_for("!document.querySelector('#aside pre')")
 
 
 def test_who_was_picked_for_the_next_job_stays(chat):
@@ -410,7 +410,9 @@ def test_who_was_picked_for_the_next_job_stays(chat):
     assert b.evaluate(who) == picked
 
 
-def test_the_words_of_a_reply_that_was_refused_stay_in_sight(chat):
+@pytest.mark.parametrize("width", [900, 1400])
+def test_the_words_of_a_reply_that_was_refused_stay_in_sight(chat, width):
+    chat.call("Emulation.setDeviceMetricsOverride", {"width": width, "height": 800, "deviceScaleFactor": 1, "mobile": False})
     b, more = chat, "document.querySelector('#job [data-f=more]')"
     b.evaluate("document.querySelector('[data-f=s4]').click()")
     b.wait_for(f"!!{more}")
@@ -420,5 +422,48 @@ def test_the_words_of_a_reply_that_was_refused_stay_in_sight(chat):
     b.wait_for("held.length===1")
     write(b, "#words", "no")
     b.evaluate("held[0].cut()")
-    b.wait_for("!!document.querySelector('#reply pre')")
-    assert b.evaluate("document.querySelector('#reply pre').textContent") == "yes" and b.evaluate("document.querySelector('#words').value") == "no"
+    b.wait_for("!!document.querySelector('#aside pre')")
+    assert b.evaluate("document.querySelector('#aside pre').innerText") == "yes" and b.evaluate("document.querySelector('#words').value") == "no"
+    assert b.evaluate("document.querySelector('#aside pre').getClientRects().length") == 1                 # it can be seen
+
+
+@pytest.mark.parametrize("next_one,shown", [("Another job", True), ("Fix the footer, and the title", False)])
+def test_a_job_that_was_to_tell_its_plan_first_is_not_dropped_without_a_word(chat, next_one, shown):
+    b = chat
+    write(b, "#say", "Fix the footer")
+    b.evaluate("document.querySelector('#box').requestSubmit()")
+    b.wait_for("!!document.querySelector('[data-f=first]') && document.querySelector('#send').getAttribute('aria-disabled')==='false'")
+    b.evaluate("(()=>{const f=window.fetch;window.fetch=(u,o)=>u.endsWith('/plan')?new Promise(d=>window.go=()=>d(f(u,o))):f(u,o)})()")
+    b.evaluate("document.querySelector('[data-f=first]').click()")
+    b.wait_for("!!window.go")
+    write(b, "#say", *(["", next_one] if shown else [next_one]))
+    b.evaluate("go()")
+    if shown:
+        b.wait_for("document.querySelector('#aside pre')?.innerText==='Fix the footer'")
+    else:
+        b.wait_for("!document.querySelector('#toast').hidden")
+    assert b.evaluate("document.querySelector('#say').value") == next_one
+
+
+def test_who_is_typing_the_next_job_is_not_led_away_nor_broken_off(chat):
+    b = chat
+    started(b, "Fix the footer")
+    b.evaluate("(()=>{const w=document.querySelector('#say');w.focus();w.setSelectionRange(99,99)})()")
+    b.call("Input.insertText", {"text": ", and "})
+    b.call("Input.imeSetComposition", {"text": "ni", "selectionStart": 2, "selectionEnd": 2})
+    b.evaluate("(starts[0].go(),new Promise(r=>setTimeout(r,1500)))")
+    assert b.evaluate("document.querySelector('#say').value") == "Fix the footer, and ni"
+    b.call("Input.insertText", {"text": "你"})
+    b.wait_for("document.querySelector('#say').value===', and 你'")
+    b.wait_for("document.querySelector('#jobs').innerText.includes('ix the footer')")
+    assert b.evaluate("[document.activeElement.id,document.querySelector('#say').getClientRects().length]") == ["say", 1]
+
+
+def test_a_word_is_composed_to_its_end_before_a_reply_that_went_leaves_the_board_page(page):  # noqa: F811
+    b = reply(page)
+    b.evaluate("(()=>{const w=document.querySelector('#saytext');w.focus();w.setSelectionRange(99,99)})()")
+    b.call("Input.imeSetComposition", {"text": "ni", "selectionStart": 2, "selectionEnd": 2})
+    b.evaluate(SENT)
+    assert b.evaluate("document.querySelector('#saytext').value") == "the firstni"
+    b.call("Input.insertText", {"text": "你"})
+    b.wait_for("document.querySelector('#saytext').value==='你'")
