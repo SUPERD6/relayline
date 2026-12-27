@@ -1,0 +1,82 @@
+"""#2046: what the person asks for beside a limit, without running any agent."""
+import pytest
+
+from ccx.modes import resolve_mode
+
+
+@pytest.mark.parametrize("text", [
+    "Change nothing, and don't touch the tests",
+    "Change nothing and don't touch the tests",
+    "Change nothing and update the docs. Fix login, don't touch tests",
+    "Change nothing. Fix the login. Don't touch the tests.",
+    "Fix looks good, don't touch the tests",
+    "Fix for the login bug is deployed. Don't touch the tests.",
+    "Fix has shipped, don't touch the tests",
+    "Fix already deployed, don't touch the tests",
+    "Fix for the login bug is deployed. Never touch the tests.",
+    "Update from the client: don't touch the tests",
+    "Update from Alice to Bob: don't touch the tests",
+    "Update from the client: fix login, don't touch the tests",
+    "Write what you think of auth.py, don't touch the tests",
+    "Write an article about caching, don't touch the tests",
+    "修复已经上线了，别改测试",
+    "修复已经上线了，别动测试",
+    "修复好了，别改测试",
+    "修好啦，别改测试",
+    "修复登录已经上线了，别改测试",
+    "已经修好，别改测试",
+    "改成蓝色挺好看的，别改别的",
+    "把用户删除流程测一下，别改测试",
+    "写一篇关于缓存的文章，别改别的",
+])
+def test_a_report_opinion_or_request_for_text_is_not_an_edit(text):
+    assert resolve_mode(None, text)["mode"] == "read"
+
+
+@pytest.mark.parametrize("text", [
+    "修复已经上线的版本中的登录问题，别改测试",
+    "Update from v1 to v2, don't touch the tests",
+    "Fix deployed code, don't touch the tests",
+    "Fix looks good. Update the docs, don't touch the tests",
+])
+def test_an_actual_order_beside_status_words_still_counts(text):
+    assert resolve_mode(None, text)["mode"] == "write"
+
+
+@pytest.mark.parametrize("text", [
+    "给列表加个分页，别改别的",
+    "请给列表加一个分页，不要改测试",
+    "Implement pagination in the list view. Don't touch the tests.",
+    "Don't touch anything else, add pagination to the list view.",
+])
+def test_a_change_to_a_list_view_is_not_a_request_for_a_list(text):
+    assert resolve_mode(None, text)["mode"] == "write"
+    assert resolve_mode("read", text)["mode"] == "read"
+
+
+@pytest.mark.parametrize("text", [
+    "给列表加个分页，别改列表",
+    "给列表加个分页，别改列表，别改别的",
+    "给列表加个分页，别动列表",
+    "别动列表，给列表加个分页",
+    "给列表加个分页，禁止修改分页",
+    "给列表加个分页，别改分页逻辑",
+    "给列表加个分页，别改代码",
+    "给列表加个分页好吗？别改别的",
+    "给列表加个分页的方案，别改测试",
+    "已经给列表加个分页，别改别的",
+    "讨论一下：给列表加个分页，别改别的",
+    "Implement pagination in the list view. Don't touch the list view.",
+    "Implement pagination in the list view. Never touch the list view.",
+    "Implement pagination in the list view. Don't touch tests. Never touch the list view.",
+    "Never touch pagination. Implement pagination in the list view.",
+    "Implement pagination in the list view. Don't change pagination.",
+    "Implement pagination in the list view. Don't edit any files.",
+    "Implement pagination in the list view? Don't touch the tests.",
+    "Explain how to implement pagination in the list view. Don't touch the tests.",
+    "Review this PR: implement pagination in the list view. Don't touch the tests.",
+    "Write a list of changes, don't touch the tests",
+])
+def test_a_question_conflict_or_description_stays_read_only(text):
+    assert resolve_mode(None, text)["mode"] == "read"
+    assert resolve_mode("write", text)["mode"] == "write"

@@ -43,10 +43,13 @@ there, where it is and how to remove it: your hub folder with the record of ever
 unless you chose another), copies of your settings, the `.ccx` folders in projects, and the program itself. Remove the program last, with the
 command it names (`pipx uninstall relayline` when pipx installed it).
 
-**Read-only or allowed to edit?** Without `--mode`, ccx decides from the task text: analysis words (review,
-explain, compare, 分析, 解释 …) mean read-only, edit words (fix, add, refactor, 修复, 改成 …) mean it may edit, and
-an unclear text keeps the old default (edit) and says so. `--mode` always wins. A read-only sub-agent that finds it
-must edit stops with `needs_write` and hands the decision back to you.
+**Read-only or allowed to edit?** An explicit `--mode read` or `--mode write` always wins. Otherwise ccx guesses from
+the task. Review and explanation usually mean read-only. Fixes and additions usually allow edits.
+It treats “Fix looks good, don't touch the tests” as read-only. “Implement pagination in the list view.
+Don't touch the tests” asks for a change and limits its scope. “Don't edit any files” keeps the task read-only.
+
+This is a guess. With no clear signal at all, ccx keeps its default (edit) and says so. Use `--mode read` when
+you want to be sure. If a read-only sub-agent needs to edit, it stops with `needs_write` and leaves the decision to you.
 
 **Does it drive the chat apps?** No. Both sides run in their work mode (`codex exec`, `claude -p`) — the same agents
 you use in a terminal, not a web chat.

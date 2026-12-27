@@ -16,6 +16,7 @@ import re
 # "do not modify", "只读" ... — the caller says outright that nothing may change
 _READ_ONLY = re.compile(
     r"\bread[- ]only\b|\b(?:do(?:n't| not)|never) (?:modify|change|edit|touch)\b|\bwithout (?:modifying|changing|editing|touching)\b"
+    r"|\bchange nothing(?=\s*(?:[.,;:!?]|\band\b|$))"
     r"|\bno (?:edits|changes)\b|\b(?:do(?:n't| not) make|without making) any (?:edits|changes)\b|只读|只看不改|不要做?任何(?:修改|改动)"
     r"|(?:不要|别|不得|禁止)(?:修改|改动)|不要改|别改|不改动|不修改|(?:不要|别)动(?![手画态词])|不动(?=代码|文件)", re.I)
 
@@ -101,6 +102,21 @@ _ASKED = re.compile(r"^\s*(?:should|shall|(?:can|could|may|might|would|will|do|d
 _REQUEST = re.compile(r"\b(?:can|could|would|will) you\b|\bplease\b|帮我|帮忙|麻烦|请", re.I)
 _HOW = re.compile(r"\b(?:how|if|whether|when|should|(?:where|what) to)\b|怎么|如何|怎样", re.I)
 
+# These may start with an edit verb, but report a change, ask to test a flow or ask for prose.
+_NEWS = re.compile(_POLITE + r"update\s+from\b(?!\s+v?\d\S*\s+to\s+v?\d)", re.I)
+_NOT_AN_EDIT = re.compile(
+    _POLITE + r"(?:fix\s+(?:looks?|seems?|for|(?:has\s+)?(?:already\s+)?(?:shipped|deployed|landed)(?=[.!;\s]*$))"
+    r"|write\s+(?:what\s+you\s+think|an?\s+article))\b"
+    r"|" + _PLEASE + r"(?:修(?:复.{0,32}(?:上线|发布|完成|好了|好啦)|好[了啦])[了啦。！\s]*$"
+    r"|改成.{1,32}(?:好看|不错|挺好|很好)|把.+测(?:试)?一下|写一篇)", re.I)
+
+# "list" usually names text to return (_TELLS). Only recognise a direct request for a list-view
+# change when the whole remaining request fits and the limit clearly spares something else.
+_LIST_EDIT = re.compile(
+    r"(?:please\s+)?(?:implement|add)\s+pagination\s+(?:in|to|on)\s+(?:the\s+)?list\s+view"
+    r"|(?:请|帮我)?给(?:这个|该)?列表(?:页|视图)?加(?:上|一?个)?分页(?:功能)?", re.I)
+_OTHER_PART = re.compile(r"(?:the\s+)?tests?|anything else|everything else|the rest|测试|别的|其他|其它|其余", re.I)
+
 _READ = re.compile(
     r"\b(?:analy[sz]e|analysis|review|explain|find|search|look (?:at|up|into)|compare|inspect|read|summari[sz]e|"
     r"assess|evaluate|investigate|diagnose|list|report|audit|check|why|what|which|where|how does)\b"
@@ -137,13 +153,15 @@ def _orders(t: str) -> bool:
                 continue
             mends = _MENDS.match(c.rstrip(" .。;；!！\n"))
             m = _ORDER.match(c) or _BUILD.match(c)
-            named = bool(_TITLED.search(c))
+            news = _NEWS.match(c)
+            named = bool(news or _TITLED.search(c))
             told = _TELLS.search(c, m.start() if m else 0)
             if titled and not mends:
                 talk = talk or bool(told or _HOW.search(c))
                 continue
             broken = m and _WRONG.search(c) and not _REPAIR.search(re.sub("修改", "", m.group(0)))
-            if m and (not looks or mends) and not (talk or told or broken or _ASKED.search(c) or _WHEN.search(c)):
+            if m and (not looks or mends) and not (news or talk or told or broken or _ASKED.search(c) or _WHEN.search(c)
+                                                  or _NOT_AN_EDIT.match(c)):
                 return True
             talk = talk or bool(told or _HOW.search(c))
     return False
@@ -163,18 +181,30 @@ def _spares(t: str, m) -> tuple[str, int]:
 def _limits(t: str) -> tuple[str, str]:
     """-> ("read" or "write" when a phrase about what may change decides it, that phrase), else ("", "")."""
     left, at, last = "", 0, ""
+    other_parts_only = True
+    check_parts = None
     for m in _READ_ONLY.finditer(t):
         if m.start() < at:
             continue
         spared, end = _spares(t, m)
-        if re.match(r"read|只", m.group(0), re.I) or spared == "all":
+        if re.match(r"read|只|change nothing", m.group(0), re.I) or spared == "all":
             return "read", m.group(0)
         if _ONLY_OF_ALL.match(m.group(0)):
-            continue
+            # Normally "never touch X" / "别动 X" falls through to the general verb check.
+            # That would count the verbs in news and bypass the list-view conflict check.
+            if check_parts is None:
+                check_parts = any(_NEWS.match(c) or _NOT_AN_EDIT.match(c) or _LIST_EDIT.match(c.lstrip())
+                                  for s in _SENTENCE.findall(t) for c in _CLAUSE.split(s))
+            if not check_parts:
+                continue
+        if not _OTHER_PART.fullmatch(t[m.end():end].strip()):
+            other_parts_only = False
         left, at, last = left + t[at:m.start()] + " ", end, last or m.group(0)
     if not last:
         return "", ""
     left += t[at:]
+    if _LIST_EDIT.fullmatch(left.strip(" \t\r\n.,，。;；!！")):
+        return ("write" if other_parts_only else "read"), last
     if _orders(left):
         return "write", last
     return "read", last
