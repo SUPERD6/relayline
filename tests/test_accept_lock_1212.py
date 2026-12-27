@@ -18,6 +18,7 @@ from ccx import automerge, autonomy, landing, ledger, queue as wq
 from ccx.accept import _top
 from ccx.config import Paths, paths
 from ccx.runners import pid_alive
+from ccx.workspace import keep_snapshot, mark_run_end, undo_snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 BUSY = "another merge into this project is under way"
@@ -294,6 +295,9 @@ class TestCannotLock(LockEnv):
             dry = self.accept(q1, "--dry-run")
             self.assertEqual([x["id"] for x in dry["plan"]], [q1])
             from ccx.ui import merge_preview
+            it = wq.load(self.work)["items"][q1]
+            keep_snapshot(p.runs / it["run"], undo_snapshot(Path(it["worktree"])))
+            mark_run_end(p.runs / it["run"], Path(it["worktree"]))          # the page takes only what is known to be as the run left it
             merge_preview(p, ["ccx", "q", "accept", q1, "--cwd", str(self.work)])     # no LookupError
         finally:
             lock.chmod(stat.S_IREAD | stat.S_IWRITE)      # so the temp folder can go

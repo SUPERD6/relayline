@@ -34,7 +34,7 @@ CHECKS = re.compile(r"(^|/)(conftest\.py|pytest\.ini|tox\.ini|setup\.cfg|pyproje
                     r"\.pre-commit-config\.yaml|\.gitattributes|noxfile\.py|\.mcp\.json|\.envrc|\.cursorrules|claude\.local\.md)$|(^|/)(git)?hooks/", re.I)
 UNDO_LISTS = ("restore", "move_aside", "unstage", "aliases", "also_undone")
 NOT_BACK = ("cannot_undo", "not_checked")           # what an undo says of files it has no copy of
-SAID = (*NOT_BACK, "joined_note")                   # and of those that were changed again since
+SAID = (*NOT_BACK, "joined_note", "staged_lost_note")      # and of those that were changed or staged again since
 
 
 def touchy(names: list[str]) -> list[str]:
@@ -509,11 +509,10 @@ class Does:
             merged |= {it["run"] for it in rows if it.get("merged")}
             if row and not row.get("merged"):
                 name = row["id"] if row["run"] == rid else rid               # of an earlier round: git takes along what came since
-                if accept.own_end(self.p, root, row) == (None, None, None):              # else it comes in as git has it
-                    try:
-                        filemoves.as_it_ended(self.p, f.work)
-                    except (filemoves.Cannot, OSError) as exc:         # who put it right by hand says so in a terminal
-                        raise Refused("cannot", self._say("not_taken", a, why=self._told(exc, a)), f'ccx q accept {name} --cwd "{root}"') from None
+                try:
+                    accept.as_it_ended(self.p, root, row)
+                except (filemoves.Cannot, OSError) as exc:             # who put it right by hand says so in a terminal
+                    raise Refused("cannot", self._say("not_taken", a, why=self._told(exc, a)), f'ccx q accept {name} --cwd "{root}"') from None
                 got = self._ccx(f, caller, "q", "accept", name, "--cwd", str(root))
                 if not got.get("accepted"):
                     why = "; ".join(str(x.get("why")) for x in got.get("refused") or []) or got.get("error") or "not merged"

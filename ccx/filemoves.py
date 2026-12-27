@@ -276,13 +276,13 @@ def changed_since(copy: Path, base: str, tree: str, snap: dict) -> tuple[list[st
     return sorted(late), sorted(edited), sorted(unsure)
 
 
-def as_it_ended(p, rec: dict) -> None:
-    """Cannot when the copy that this round worked in is not as the round left it. New files do not count: a review may leave some."""
-    copy, snap = _top(Path(rec["cwd"])), run_snapshot(p, rec) or {}
-    tree = full_tree(copy)
+def as_it_ended(p, copy: Path, rec: dict | None) -> None:
+    """Cannot when this copy is not as this round, the last that worked there, left it; a file that is new since counts too."""
+    snap, tree = run_snapshot(p, rec) or {} if rec else {}, full_tree(copy)
     if not tree or not isinstance(snap.get("after"), dict) or not snap["after"].get("tree"):
-        raise Cannot("ccx cannot tell whether its copy is as it left it")
-    _as_left(copy, git_base(snap), tree, snap)
+        raise Cannot(f"ccx has no record of how the last run left {copy}, so it cannot tell whether anything was changed there since", "copy_no_record", at=copy)
+    if late := _as_left(copy, git_base(snap), tree, snap):
+        raise Cannot(f"new in its copy after it ended: {few(late)}", "copy_edited", files=few(late))
 
 
 def _changes(repo: Path, a: str, b: str) -> dict[str, tuple[str, str, str, str]]:

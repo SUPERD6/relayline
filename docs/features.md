@@ -2353,7 +2353,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   Only names are looked at: a key written into an ordinary file is not noticed. When a piece cannot be committed,
   `not_committed` says why.
   Files in the worktree that are not as the last run there left them come in too, since you may have put something right by hand:
-  `changed_since` names them. On the page such a piece is not taken in; the answer has the command for the terminal.
+  `changed_after` names them, or says that it cannot be told. On the page such a piece is not taken in; the answer has the command for the terminal.
   Two pieces in one worktree (warm lanes) share a branch: accept the first one before the second, or both in one call.
   The first one comes in as it ended: `not_with_it` names the later run whose work stays out until its own piece is accepted.
   The merge must be what git computed for it beforehand; when `branch.<name>.mergeOptions` or a merge hook made it

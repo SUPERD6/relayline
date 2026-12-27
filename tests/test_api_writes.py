@@ -13,7 +13,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from ccx import adopt, apidoes, apijobs, events, filemoves, handoff_store, keptgit, ledger, notin, onlyperson, owed, queue, stop, whochanged
+from ccx import adopt, apidoes, apijobs, events, filemoves, handoff_store, keptgit, ledger, notin, onlyperson, owed, queue, stop, ui, whochanged
 from ccx.api import Api
 from ccx.apistart import Starts
 from test_api_starts import LINE, ME, Caller, Calls
@@ -819,10 +819,15 @@ class TestAccept(Writes):
         self.assertTrue(got["code"] == "cannot" and "b.py" in got["say"] and got["next"].startswith("ccx q accept q1"), got)
         self.assertEqual((subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.work, capture_output=True, text=True).stdout, mine.read_bytes()), (head, b"y = 3"))
         look = json.loads(self.ccx("q", "accept", "q1", "--dry-run", "--cwd", str(self.work)).stdout)
-        self.assertEqual(look["plan"][0]["changed_since"], "b.py")
+        self.assertIn("b.py", look["plan"][0]["changed_after"])
+        with self.assertRaisesRegex(LookupError, r"b\.py(.|\n)*ccx q accept q1"):
+            ui.merge_preview(self.p, ["ccx", "q", "accept", "q1", "--cwd", str(self.work)])
         mine.write_bytes(was)
+        (mine.parent / "more.py").write_text("m")                      # a new one counts too
+        self.assertIn("more.py", self.no("cannot", "accept", job=it["run"], seen=row["rev"], ok=True, request_id="a"))
+        (mine.parent / "more.py").unlink()
         look = json.loads(self.ccx("q", "accept", "q1", "--dry-run", "--cwd", str(self.work)).stdout)
-        self.assertNotIn("changed_since", look["plan"][0])
+        self.assertNotIn("changed_after", look["plan"][0])
         self.assertTrue(self.ask("accept", job=it["run"], seen=row["rev"], ok=True, request_id="a")["done"]["did"])
         self.assertEqual((self.work / "b.py").read_bytes(), was)
 

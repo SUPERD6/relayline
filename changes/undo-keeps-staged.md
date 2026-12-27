@@ -6,5 +6,5 @@
 - Taking in what a job made in its copy, and bringing back what an undo took out: ccx now keeps what it needs to tell whether
   those files are still the same, however long they are. Where it cannot tell, it leaves everything as it is and names the files
   and the folder they are in.
-- `ccx q accept` names in `changed_since` the files in the worktree that are not as the last run there left them. They come in as
-  before. On the page such a piece is not taken in: the answer has the command for the terminal.
+- `ccx q accept` names in `changed_after` the files in the worktree that are not as the last run there left them, or says that it
+  cannot tell. They come in as before. On both pages such a piece is not taken in: the answer has the command for the terminal.

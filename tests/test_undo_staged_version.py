@@ -1,4 +1,5 @@
 """`ccx undo` and a version of a file that is only in git's index: `git add`, and then the file was changed again or put back."""
+import json
 import os
 import sys
 from pathlib import Path
@@ -8,7 +9,7 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import workspace  # noqa: E402
+from ccx import ui, workspace  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_accept_run import proj  # noqa: E402,F401
 from test_undo_exact import write  # noqa: E402
@@ -224,6 +225,7 @@ def test_what_fails_puts_the_index_back(proj, monkeypatch):  # noqa: F811
 
 
 def test_a_later_round_stages_over_what_somebody_had_staged(proj):  # noqa: F811
+    """It is put back without the work, and nothing says that it was not."""
     start(proj)
     run = write(proj, sets("a.txt", 10, b"two\n"))
     stage_and_put_back(proj, 30, b"mine\n")
@@ -231,7 +233,7 @@ def test_a_later_round_stages_over_what_somebody_had_staged(proj):  # noqa: F811
     assert "mine" not in staged(proj)
     code, out = undo(proj, run, "--apply")
     assert code == 0 and (proj.work / "a.txt").read_bytes() == LINES and not (proj.work / "b.txt").exists(), out
-    assert staged(proj).encode() == LINES.replace(b"line 30\n", b"mine\n").strip(), out
+    assert staged(proj).encode() == LINES.replace(b"line 30\n", b"mine\n").strip() and "staged_lost_note" not in out, out
 
 
 @pytest.mark.parametrize("last", [False, True])
@@ -323,11 +325,11 @@ def test_a_later_run_of_its_own_stages_over_it(proj, which):  # noqa: F811
     code, out = undo(proj, first if which == "first" else second, "--apply")
     assert code == 0, out
     if which == "second":
-        assert proj.git("rev-parse", ":a.txt") == held and "git cat-file" not in out["warning"], out
+        assert proj.git("rev-parse", ":a.txt") == held and "staged_lost_note" not in out, out
     else:
-        assert held[:12] in out["warning"] and (proj.work / "a.txt").read_bytes() == LINES, out
+        assert held[:12] in out["staged_lost_note"] and (proj.work / "a.txt").read_bytes() == LINES, out
         code, out = undo(proj, second, "--apply")
-        assert code == 0 and (proj.git("rev-parse", ":a.txt") == held or held[:12] in out["warning"]), out
+        assert code == 0 and (proj.git("rev-parse", ":a.txt") == held or held[:12] in out["staged_lost_note"]), out
 
 
 def test_what_somebody_staged_is_told_when_there_are_new_commits(proj):  # noqa: F811
@@ -343,7 +345,7 @@ def test_what_somebody_staged_is_told_when_there_are_new_commits(proj):  # noqa:
     proj.git("add", "d.txt")
     proj.git("commit", "-qm", "d", "--", "d.txt")
     code, out = undo(proj, run, "--apply")
-    assert code == 0 and (proj.git("rev-parse", ":c.txt") == held or held[:12] in out["warning"]), out
+    assert code == 0 and (proj.git("rev-parse", ":c.txt") == held or held[:12] in out["staged_lost_note"]), out
 
 
 def test_nothing_is_said_of_versions_that_are_not_lost(proj):  # noqa: F811
@@ -354,3 +356,86 @@ def test_nothing_is_said_of_versions_that_are_not_lost(proj):  # noqa: F811
     write(proj, sets("a.txt", 40, b"other\n") + "; " + ADDS)
     code, out = undo(proj, run, "--apply")
     assert code == 0 and "git cat-file" not in str(out) and (proj.work / "a.txt").read_bytes() == LINES.replace(b"line 40\n", b"other\n"), out
+
+
+def test_somebody_staged_the_work_itself_and_it_was_taken_back(proj):  # noqa: F811
+    """Nothing of the work is left, in the index neither."""
+    start(proj)
+    person(proj.work, "a.txt", 30, b"staged\n")
+    proj.git("add", "a.txt")
+    held = staged(proj)
+    run = write(proj, sets("a.txt", 10, b"two\n"))
+    proj.git("add", "a.txt")
+    go_on(proj, run, sets("a.txt", 10, b"line 10\n") + "; open('b.txt','w').write('b'); " + ADDS + "; open('a.txt','ab').write(b'end\\n'); " + ADDS)
+    go_on(proj, run, "t=open('a.txt','rb').read(); open('a.txt','wb').write(t.removesuffix(b'end\\n')); " + ADDS)
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and staged(proj) == held and not (proj.work / "b.txt").exists(), (staged(proj)[60:110], out)
+
+
+def test_a_later_round_removes_the_file(proj):  # noqa: F811
+    """The page says what is not put back, too."""
+    start(proj)
+    run = write(proj, sets("a.txt", 10, b"two\n"))
+    stage_and_put_back(proj, 30, b"mine\n")
+    held = proj.git("rev-parse", ":a.txt")
+    go_on(proj, run, "import os; os.remove('a.txt'); " + ADDS)
+    assert held[:12] in ui.undo_preview(Paths(proj.hub), run)["staged_lost_note"]
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and (proj.work / "a.txt").read_bytes() == LINES and held[:12] in out["staged_lost_note"], out
+
+
+def test_a_commit_after_a_start_with_changes_loses_nothing(proj):  # noqa: F811
+    proj.put({"c.txt": LINES})
+    proj.git("add", "c.txt")
+    start(proj)
+    person(proj.work, "c.txt", 30, b"mine\n")
+    run = write(proj, sets("a.txt", 10, b"two\n") + "; " + ADDS)
+    proj.git("commit", "-qm", "all of it")
+    write(proj, "open('b.txt','w').write('b'); " + ADDS)
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and "staged_lost_note" not in out, out
+
+
+@pytest.mark.parametrize("gone", ["end_index", "after"])
+def test_a_round_that_was_cut_off_after_it_had_staged(proj, gone):  # noqa: F811
+    start(proj)
+    run = write(proj, sets("a.txt", 10, b"two\n"))
+    stage_and_put_back(proj, 30, b"mine\n")
+    held = proj.git("rev-parse", ":a.txt")
+    go_on(proj, run, "open('b.txt','w').write('b'); " + ADDS)
+    note = max(proj.runs.glob("*/undo.json"))
+    snap = json.loads(note.read_text(encoding="utf-8"))
+    note.write_text(json.dumps({k: v for k, v in snap.items() if k not in ("end_index", gone)}), encoding="utf-8")
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and (held[:12] in out.get("staged_lost_note", "") or "mine" in staged(proj)), out
+
+
+def test_git_has_cleaned_up_what_the_index_was_at_the_end(proj):  # noqa: F811
+    start(proj)
+    run = write(proj, sets("a.txt", 10, b"two\n") + "; open('b.txt','w').write('b'); " + ADDS)
+    note = proj.runs / run / "undo.json"
+    snap = json.loads(note.read_text(encoding="utf-8"))
+    note.write_text(json.dumps({**snap, "end_index": "1" * 40}), encoding="utf-8")
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and (proj.work / "a.txt").read_bytes() == LINES and not (proj.work / "b.txt").exists(), out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="there no file says whether it can be run")
+def test_where_git_was_told_not_to_ask_who_may_run_a_file(proj):  # noqa: F811
+    start(proj)
+    proj.git("config", "core.fileMode", "false")
+    run = write(proj, sets("a.txt", 10, b"two\n") + "; open('new.txt','w').write('n')")
+    for name in ("a.txt", "new.txt"):
+        os.chmod(proj.work / name, 0o755)
+    proj.git("add", "a.txt", "new.txt")
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and not (proj.work / "new.txt").exists() and b"two" not in (proj.work / "a.txt").read_bytes(), out
+
+
+def test_who_may_run_it_was_staged_before_the_run_did_the_same(proj):  # noqa: F811
+    start(proj)
+    proj.git("update-index", "--chmod=+x", "a.txt")
+    run = write(proj, sets("a.txt", 10, b"two\n") + "; import os; os.chmod('a.txt', 0o755)")
+    person(proj.work, "a.txt", 30, b"mine\n")
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and proj.git("ls-files", "-s", "a.txt").startswith("100755"), out

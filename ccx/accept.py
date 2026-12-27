@@ -29,10 +29,10 @@ from .assessment import assess, late_problems, open_issues
 from .config import paths
 from .jsonfile import read_json
 from .keyfiles import is_key
+from .lang import Keyed
 from .stillthere import came_in, few as _few, merge_tree, names as _names, not_all_there, record as _rec
-from .swap import few
 from .verdicts import check_not_counted, evidence
-from .workspace import canonical, full_tree, git_base, run_check, run_snapshot, worktree_repo
+from .workspace import canonical, full_tree, run_check, worktree_repo
 
 FAILED_WHY = {
     "no_changes": "its run changed nothing: there is nothing to merge",
@@ -347,21 +347,24 @@ def _runs_in(p, wt: Path, chain: list[str]) -> list[str] | None:
     return out
 
 
-def changed_after(p, it: dict) -> str | None:
-    """The files in the worktree of this piece that are not as the last run there left them, which come in all the same: it may have been put right by
-    hand. None when there are none, or that cannot be told."""
+def changed_after(p, root: Path, it: dict) -> str | None:
+    """What says that the worktree of this piece is not as the last run there left it, or that nobody can tell; None when it is. It comes in all the
+    same: it may have been put right by hand."""
+    try:
+        as_it_ended(p, root, it)
+    except (Keyed, OSError) as exc:
+        return str(exc)
+    return None
+
+
+def as_it_ended(p, root: Path, it: dict) -> None:
+    """filemoves.as_it_ended for the worktree of this piece. Of one that comes in as an earlier commit of it that does not matter."""
     from . import filemoves
     wt, run = Path(it["worktree"]), it.get("run")
-    chain = autonomy.run_chain(p, _rec(p, run) or {}, run) if run else None
-    runs = _runs_in(p, wt, chain) if chain else None
-    snap = run_snapshot(p, _rec(p, max(runs)) or {}) if runs else None
-    if not snap or not isinstance(snap.get("after"), dict) or not (tree := full_tree(wt)):
-        return None
-    try:
-        new, edited, unsure = filemoves.changed_since(wt, git_base(snap), tree, snap)
-    except (filemoves.Cannot, OSError):
-        return None
-    return few(sorted({*new, *edited, *unsure})) or None
+    if own_end(p, root, it) == (None, None, None):
+        chain = autonomy.run_chain(p, _rec(p, run) or {}, run) if run else None
+        runs = _runs_in(p, wt, chain) if chain else None
+        filemoves.as_it_ended(p, wt, _rec(p, max(runs)) if runs else None)
 
 
 def _run_start(p, it: dict) -> check_programs.Start | None:
@@ -881,8 +884,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
                 step["not_with_it"] = after
             elif keys := staging.said(staging.left_out(Path(items[i]["worktree"]))):
                 step["left_out"] = keys
-            if not after and (since := changed_after(p, items[i])):
-                step["changed_since"] = since
+            if since := changed_after(p, root, items[i]):
+                step["changed_after"] = since
             if pinned is not None and not check and step.get("check") != pinned["pieces"][i].get("check"):
                 from .grants import Refused
                 raise Refused("changed", detail=f"the inherited check for {i} changed")
@@ -960,7 +963,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         kept = None if row.pop("keep_record", None) else (        # #1656: kept, the next accept settles it
             unfinished.settle(p, root, top, again, wq.load(root)["items"]) if again else unfinished.drop(p, top, ref))
         halt = row.pop("halt", None)
-        for k in ("check_from", "check_not_run", "changed_since"):
+        for k in ("check_from", "check_not_run", "changed_after"):
             if step.get(k):
                 row[k] = step[k]
         if kept and "Settle that merge first" not in str(row.get("why")):     # unfinished.settle_first says it all
@@ -975,7 +978,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         if row.get("merged"):
             tip = row["head"]
             out["accepted"].append({k: row[k] for k in ("id", "run", "head", "check", "check_from", "check_not_run",
-                                                        "learn_skipped", "left_out", "not_with_it", "changed_since")
+                                                        "learn_skipped", "left_out", "not_with_it", "changed_after")
                                     if row.get(k) is not None})
         else:
             not_landed.add(i)
@@ -983,7 +986,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             out.setdefault(key, []).append({k: v for k, v in row.items()
                                             if k in ("id", "run", "conflicts", "why", "check", "head", "prev",
                                                      "into", "project_moved", "warning", "check_from",
-                                                     "check_not_run", "left_out", "not_with_it", "changed_since")})
+                                                     "check_not_run", "left_out", "not_with_it", "changed_after")})
             if key == "rollback_failed" and not halt:
                 halt = f"stopped: the merge of {i} could not be taken back: first do what its `warning` says"
         dirty = [] if halt else [x for x in autonomy._git(root, "diff", "HEAD", "--name-only")[1].splitlines()
