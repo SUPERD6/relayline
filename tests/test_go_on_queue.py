@@ -250,7 +250,7 @@ class TheList(Alarmed):
         """The person says yes to one that is new, or that was changed."""
         if piece:
             wq.update(self.work, piece, brief="look at <two>, and more")
-        piece = piece or self.add("two")
+        piece = piece or self.add("two", "--again")
         nod.give(self.work)
         return piece
 
