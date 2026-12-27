@@ -820,7 +820,7 @@ class TestAccept(Writes):
         self.assertEqual((subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.work, capture_output=True, text=True).stdout, mine.read_bytes()), (head, b"y = 3"))
         look = json.loads(self.ccx("q", "accept", "q1", "--dry-run", "--cwd", str(self.work)).stdout)
         self.assertIn("b.py", look["plan"][0]["changed_after"])
-        with self.assertRaisesRegex(LookupError, r"b\.py(.|\n)*ccx q accept q1"):
+        with self.assertRaisesRegex(LookupError, r"ccx q accept q1(.|\n)*b\.py"):
             ui.merge_preview(self.p, ["ccx", "q", "accept", "q1", "--cwd", str(self.work)])
         mine.write_bytes(was)
         (mine.parent / "more.py").write_text("m")                      # a new one counts too

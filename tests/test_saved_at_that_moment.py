@@ -352,6 +352,7 @@ def files_in(proj):  # noqa: F811
 def test_git_makes_them_and_leaves_nothing_beside(proj):  # noqa: F811
     """The programs that the project has it run count too; when one of them fails, nothing is written."""
     up = f'"{Path(sys.executable).as_posix()}" -c "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read().%s())"'
+    proj.git("config", "core.autocrlf", "false")                     # Windows: git ends the lines before the program gets them
     proj.git("config", "filter.up.smudge", was := up % "lower")
     proj.git("config", "filter.up.clean", up % "upper")
     committed(proj, {".gitattributes": b"*.up filter=up\n", "c.up": b"loud\n", "a.txt": LINES})

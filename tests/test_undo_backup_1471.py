@@ -180,7 +180,7 @@ def test_link_backup_verifies_the_published_link_itself(env, monkeypatch, result
     src, dst = repo / NAME, trash / NAME
     links = {src: "relative-target"}
     published = []
-    lstat, rename, readlink = os.lstat, os.rename, os.readlink
+    lstat, rename, readlink, copy2 = os.lstat, os.rename, os.readlink, shutil.copy2
 
     def link_stat(path, *args, **kwargs):
         st = lstat(path, *args, **kwargs)
@@ -190,12 +190,16 @@ def test_link_backup_verifies_the_published_link_itself(env, monkeypatch, result
         return st
 
     def copy_link(source, tmp, *, follow_symlinks):
-        assert source == src and not follow_symlinks
+        assert not follow_symlinks
+        if source != src:                            # what git made, a plain file: it goes where the link is
+            links.pop(src, None)
+            return copy2(source, tmp, follow_symlinks=False)
         tmp.write_bytes(WORK)
         links[tmp] = "different-target" if result == "wrong-text" else links[src]
 
     def publish(tmp, target):
-        assert target == dst
+        if target != dst:
+            return rename(tmp, target)
         published.append(links[tmp])
         if result == "earlier-link":
             dst.write_bytes(b"earlier backup")
@@ -214,7 +218,7 @@ def test_link_backup_verifies_the_published_link_itself(env, monkeypatch, result
         patch.setattr(os, "rename", publish)
         out = workspace.undo(p, RID, apply=True)
     if result == "ok":
-        assert out["backed_up"] == [NAME] and links[dst] == links[src] and src.read_bytes() == b"base"
+        assert out["backed_up"] == [NAME] and links[dst] == "relative-target" and src.read_bytes() == b"base"
     else:
         _unchanged(repo, False)
         _refused(repo, p, out, NAME, other=False)
@@ -368,7 +372,8 @@ def test_parent_folders_stay_in_place_during_the_write_and_are_released(env, mon
 
     def copy(src, tmp, **kwargs):
         assert kwargs["follow_symlinks"] is False
-        check(Path(tmp))
+        if str(trash) in str(tmp):                   # the backup copy
+            check(Path(tmp))
         return copy2(src, tmp, **kwargs)
 
     monkeypatch.setattr(Path, "write_bytes", write)
