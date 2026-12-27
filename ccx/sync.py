@@ -356,20 +356,20 @@ def _is_turn_hook(cmd: str) -> bool:
 PLUGIN = "relayline"       # the plugin this repo publishes as its own marketplace (.claude-plugin/)
 
 
-def plugin_tools() -> set[str]:
-    """The tools where the relayline plugin is enabled ("claude", "codex"). There the plugin brings the four
+def plugin_tools(off: bool = False) -> set[str]:
+    """The tools where the relayline plugin is enabled ("claude", "codex"); `off`: also where it is there and switched off. There the plugin brings the four
     skills (as relayline:<skill>), and in Claude Code also the SessionStart / UserPromptSubmit hooks, so `ccx sync`
     leaves those to it: a hook in settings.json and the same one in a plugin both run (DECISIONS, 2026-10-25)."""
     out = set()
     try:
         data = json.loads((claude_home() / "settings.json").read_text(encoding="utf-8") or "{}")
-        if any(str(k).startswith(PLUGIN + "@") and v for k, v in (data.get("enabledPlugins") or {}).items()):
+        if any(str(k).startswith(PLUGIN + "@") and (v or off) for k, v in (data.get("enabledPlugins") or {}).items()):
             out.add("claude")
     except (OSError, ValueError, AttributeError):
         pass
     try:
         conf = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8"))
-        if any(str(k).startswith(PLUGIN + "@") and (v or {}).get("enabled", True)
+        if any(str(k).startswith(PLUGIN + "@") and ((v or {}).get("enabled", True) or off)
                for k, v in (conf.get("plugins") or {}).items()):
             out.add("codex")
     except (OSError, tomllib.TOMLDecodeError, AttributeError):

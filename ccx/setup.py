@@ -72,7 +72,7 @@ def first_lines(agents: list[str], indent: str) -> list[str]:
         cfg = {}
     if not has_model(to, cfg) and not own_model(to) and model_hint(to):
         out.append(f"{indent}first give {to} a model{model_hint(to)}")
-    out.append(indent + "it only reads. Before a job that may change files in a project, ccx asks you once: in your terminal, "
+    out.append(indent + "it only reads. Before a job that may change files in a project, ccx asks you, once for each project: in your terminal, "
                         "or with a line for you to type when an AI started it")
     return out
 

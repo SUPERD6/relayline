@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import cli, howinstalled, leftover
+from ccx import cli, firstchange, howinstalled, leftover
 from ccx.config import Paths
 
 
@@ -85,16 +85,71 @@ def test_skills_of_the_person_s_own_are_taken_out_first(machine):
     assert "take out" not in said(machine, "the record of")
     aside = hub(machine).state / "skill-backups"
     (aside / "mine-20260101000000").mkdir(parents=True)
-    assert f"are in {aside}: take out what you want first" in said(machine, "the record of")
+    assert f"are in {aside}: take out what you want to keep" in said(machine, "the record of")
 
 
-def test_a_hub_that_is_not_there_now(machine, monkeypatch):
+def test_a_skill_the_person_wrote_in_the_hub_is_theirs(machine):
+    p = hub(machine)
+    (p.skills / "mine").mkdir(parents=True)
+    (p.hub / "modules" / "m").mkdir(parents=True)
+    line = said(machine, "the record of")
+    assert str(p.skills / "mine") in line and str(p.hub / "modules") in line and "take out what you want to keep" in line
+
+
+def test_a_hub_that_cannot_be_listed_is_not_to_be_deleted_whole(machine, monkeypatch):
+    p, real = hub(machine), Path.iterdir
+
+    def iterdir(self):
+        if self in (p.hub, p.runs):
+            raise PermissionError(13, "no", str(self))
+        return real(self)
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    line = said(machine, "the record of")
+    assert "the record of every job" in line and "do not delete that one whole" in line
+
+
+def config(home: Path, text: str) -> Path:
+    f = home / ".ccx" / "config.toml"
+    f.parent.mkdir(exist_ok=True)
+    f.write_text(text, encoding="utf-8")
+    return f
+
+
+@pytest.mark.parametrize("old", (True, False))
+def test_a_hub_on_a_drive_that_is_not_there(machine, monkeypatch, capsys, old):
+    """ccx then goes on with the default folder: that one is not the person's hub, whatever is in it."""
+    monkeypatch.delenv("CCX_HUB")
     away = machine / "usb" / "hub"
-    f = machine / ".ccx" / "config.toml"
-    f.parent.mkdir()
-    f.write_text(f"hub = {json.dumps(str(away))}\n", encoding="utf-8")
-    lines = leftover.left(Paths(away))
-    assert lines[0].startswith(f"{away}: ") and "not there now" in lines[0] and lines[1].startswith(f"{f}: ")
+    f = config(machine, f"hub = {json.dumps(str(away))}\n")
+    if not old:
+        (machine / ".ccx-hub").rename(machine / "elsewhere")
+    capsys.readouterr()
+    assert cli.main(["uninstall", "--apply"]) == 0
+    out = capsys.readouterr().out.partition("is still there")[2]
+    assert f"- {away}: your hub" in out and f"Keep {f} until you have looked" in out and "Delete it when" not in out
+    assert (f"- {machine / '.ccx-hub'}: another folder of this kind" in out) == old and "Delete the folder" not in out
+
+
+def test_the_file_that_names_another_hub_says_so(machine):
+    other = machine / "other"
+    other.mkdir()
+    config(machine, f"hub = {json.dumps(str(other))}\n")
+    assert f"names another hub, {other}" in said(machine, "config.toml")
+    config(machine, f"hub = {json.dumps(str(machine / '.ccx-hub'))}\n")
+    assert "says where your hub is" in said(machine, "config.toml")
+
+
+def test_what_cannot_be_looked_at_fails_nothing(machine, monkeypatch, capsys):
+    monkeypatch.setattr(leftover, "tool_files", lambda: (_ for _ in ()).throw(PermissionError(13, "no", "x")))
+    assert cli.main(["uninstall", "--apply"]) == 0
+    out = capsys.readouterr().out
+    assert "- there may be more" in out and "- the program" in out and "To put it back" in out
+
+
+def test_a_name_no_terminal_can_print(machine, monkeypatch):
+    monkeypatch.setattr(leftover, "_projects", lambda p: ["at caf\udce9\x1b[2J"])
+    line = said(machine, "at caf")
+    assert line.isprintable() and line.encode("utf-8")
 
 
 def test_projects_are_named_with_their_working_copies(machine, tmp_path):
@@ -106,20 +161,24 @@ def test_projects_are_named_with_their_working_copies(machine, tmp_path):
     (code / "two" / ".ccx" / "worktrees" / "r1").mkdir(parents=True)
     (code / ".ccx-worktrees" / "one" / "r2").mkdir(parents=True)
     (machine / ".ccx").mkdir(exist_ok=True)
+    (code / "four" / ".ccx").mkdir(parents=True)
+    firstchange.agree(code / "four", hub=p.hub)
     job(p, code / "one" / "src")
     job(p, code / "two", "20261227-010102-bbbb")
     job(p, code / "three", "20261227-010103-cccc")
     job(p, code / "gone", "20261227-010104-dddd")
     job(p, machine, "20261227-010105-eeee")
-    notes, copies = said(machine, "in your projects"), said(machine, "separate working copies")
-    assert notes.endswith(f": {code / 'one' / '.ccx'}, {code / 'two' / '.ccx'}")
+    notes, copies = said(machine, "in the projects ccx knows of"), said(machine, "separate working copies")
+    assert notes.endswith(f": {code / 'four' / '.ccx'}, {code / 'one' / '.ccx'}, {code / 'two' / '.ccx'}")
+    assert "working copies are in some of them" in notes
+    assert leftover.left(p).index(copies) < leftover.left(p).index(notes)                  # look there before the folder around it goes
     assert copies.endswith(f": {code / '.ccx-worktrees' / 'one'}, {code / 'two' / '.ccx' / 'worktrees'}")
 
 
 @pytest.mark.parametrize("note, how", [("pipx_metadata.json", "pipx uninstall relayline"), ("uv-receipt.toml", "uv tool uninstall relayline"),
                                        (None, "python -m pip uninstall relayline")])
 def test_the_program_last_by_what_installed_it(machine, monkeypatch, tmp_path, note, how):
-    env = tmp_path / "env"
+    env = tmp_path / "relayline"
     env.mkdir()
     if note:
         (env / note).write_text("", encoding="utf-8")
@@ -136,9 +195,13 @@ def test_the_program_from_a_clone(machine, monkeypatch, tmp_path):
     (tmp_path / "clone" / "ccx.py").write_text("", encoding="utf-8")
     monkeypatch.setattr(howinstalled, "data_dir", lambda name: tmp_path / "clone" / name)
     monkeypatch.setattr(howinstalled, "version", missing)
-    monkeypatch.setattr(leftover.shutil, "which", lambda name, **_: "/somewhere/ccx")
+    start = tmp_path / "ccx"
+    monkeypatch.setattr(leftover, "which", lambda name, **_: str(start))
+    start.write_text("a program of somebody else with that name", encoding="utf-8")
     last = leftover.left(hub(machine))[-1]
-    assert str(tmp_path / "clone") in last and "nothing is installed" in last and last.endswith("/somewhere/ccx")
+    assert str(tmp_path / "clone") in last and "nothing is installed" in last and str(start) not in last
+    start.write_text(f'exec python "{tmp_path / "clone" / "ccx.py"}"', encoding="utf-8")
+    assert leftover.left(hub(machine))[-1].endswith(f"what starts it: {start}")
     monkeypatch.setattr(howinstalled, "version", lambda name: "1")
     last = leftover.left(hub(machine))[-1]
     assert "pip uninstall relayline" in last and f"{tmp_path / 'clone'}, which stays" in last
@@ -158,3 +221,5 @@ def test_the_plugin_brings_a_ccx_of_its_own(machine):
     (machine / ".codex" / "config.toml").write_text('[plugins."relayline@relayline"]\nenabled = true\n', encoding="utf-8")
     assert "claude plugin remove relayline@relayline" in said(machine, "the plugin in claude")
     assert "codex plugin remove relayline@relayline" in said(machine, "the plugin in codex")
+    (machine / ".claude" / "settings.json").write_text('{"enabledPlugins": {"relayline@relayline": false}}', encoding="utf-8")
+    assert said(machine, "the plugin in claude")                                           # switched off, it is still there

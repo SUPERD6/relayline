@@ -18,7 +18,7 @@ def undo() -> str:
     """The command that takes the program away, "" when nothing was installed."""
     env = Path(sys.prefix)
     if (env / "pipx_metadata.json").is_file():
-        return "pipx uninstall relayline"
+        return f"pipx uninstall {env.name}"                          # `--suffix` is in the name
     if (env / "uv-receipt.toml").is_file():
         return "uv tool uninstall relayline"
     if clone():
