@@ -114,9 +114,17 @@ DEPS_IGNORED_WHY = ("`ccx batch` does not wait for dependencies: these tasks nam
                     "task's `cwd`, `tier`, `model`, `effort`, `review` or `reviewer`: it routes each piece itself and leaves `review` at its default (auto))")
 
 
-def _hidden_start(a, prev=None) -> bool:
+def _run_label(a) -> str:
+    return f"seat:{a.seat}" if getattr(a, "seat", None) else getattr(a, "label", None) or ""
+
+
+def _hidden_start(a, prev=None, *, after=None) -> bool:
+    if prev is not None:  # a resume keeps the original label and route
+        return ledger.hidden_on_list(prev)
+    from .. import handover
+    label = _run_label(a) or handover.label(after or {})
     # --no-ab is still a command-line switch here. The run stores it in its route.
-    return ledger.hidden_on_list(prev or {**vars(a), "route": {"no_ab": getattr(a, "no_ab", False)}})
+    return ledger.hidden_on_list({**vars(a), "label": label, "route": {"no_ab": getattr(a, "no_ab", False)}})
 
 
 def _background(argv: list[str], p, procs: list | None = None, piped: str | None = None, *,
@@ -1016,7 +1024,7 @@ def _run_task(a, admission, held) -> int:
         if not a.check and apply_mode(_run_spec(a, _brief(a)))["mode"] == "write":
             print(NO_CHECK_NUDGE, file=sys.stderr, flush=True)     # here, where the person sees it
         _ask_the_person(p, a, cfg, before, apply_mode(_run_spec(a, _brief(a)))["mode"], cap=True, agreed=bool(admission))
-        return _bg_maybe_wait(sys.argv[1:], p, a.wait, cwd=a.cwd or os.getcwd(), hidden=_hidden_start(a), brief_warnings=brief_warnings,
+        return _bg_maybe_wait(sys.argv[1:], p, a.wait, cwd=a.cwd or os.getcwd(), hidden=_hidden_start(a, after=before), brief_warnings=brief_warnings,
                               base=_bg_base_preview(a), piped=text if piped else None,
                               before=getattr(a, "done_before", None))
     text = _brief(a)
@@ -1084,7 +1092,7 @@ def _run_task(a, admission, held) -> int:
         subagents = "off" if a.no_subagents else subagents_spec(a.subagents)
         # all that decides where the run starts, for the look below and for the run itself
         asked = dict(mode=mode["mode"], mode_source=mode["source"], mode_why=mode["why"], cwd=Path(a.cwd or os.getcwd()), caller=caller,
-                     escalate=False if a.no_escalate else None, label=f"seat:{a.seat}" if a.seat else (a.label or ""),
+                     escalate=False if a.no_escalate else None, label=_run_label(a),
                      fallback=not a.no_fallback, handover=bool(before), check=a.check, review=a.review, reviewer=a.reviewer,
                      risk=a.risk, given=given, **kw)
         if not dry_run:
@@ -1154,7 +1162,7 @@ def _run_task(a, admission, held) -> int:
     if a.bg:
         _look_at_words(a)
         jobcost.look(p, before, {**caps(a, cfg), "caps_agreed": bool(admission)}, ask=True, after=True)
-        return _bg_maybe_wait(sys.argv[1:], p, a.wait, cwd=a.cwd or os.getcwd(), hidden=_hidden_start(a), brief_warnings=brief_warnings,
+        return _bg_maybe_wait(sys.argv[1:], p, a.wait, cwd=a.cwd or os.getcwd(), hidden=_hidden_start(a, after=before), brief_warnings=brief_warnings,
                               base=_bg_base_preview(a), piped=text if piped else None,
                               before=getattr(a, "done_before", None))
     lead = lead_session_id(caller)
