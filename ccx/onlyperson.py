@@ -293,7 +293,12 @@ def asked(a) -> tuple[str, bool | str] | None:
 def through(a, argv: list[str], run) -> int:
     """`run(a)`, unless this command is the person's and a sub-agent typed it: then it is kept for them and not done."""
     try:
-        return _through(a, argv, run)
+        code = _through(a, argv, run)
+        if code == 0 and a.cmd in ("run", "resume"):        # its cap was asked about where the job started, if at all
+            from .config import paths
+            with contextlib.suppress(OSError, ValueError):
+                _file(paths(), _request(a, argv, "cap")["id"]).unlink(missing_ok=True)
+        return code
     except NoAnswer:                                        # from where the job would have started (`ask_cap`)
         from .config import paths
         with contextlib.suppress(OSError):
@@ -302,8 +307,9 @@ def through(a, argv: list[str], run) -> int:
 
 
 def _through(a, argv: list[str], run) -> int:
-    said = asked(a)
-    if not said or getattr(a, "grant", None) is not None:   # a grant is the person's yes: grant_actions.py checks it
+    # a grant is the person's yes: grant_actions.py checks it, against this very line (`asked` notes things in it)
+    said = asked(a) if getattr(a, "grant", None) is None else None
+    if not said:
         return run(a)
     from . import nested                                    # not for every command (#1686)
     from .config import paths
@@ -329,7 +335,8 @@ def _through(a, argv: list[str], run) -> int:
     again = None                                            # the detached half of `q run --bg`: the first one came through here
     if tell or getattr(a, "no_lift", False) or os.environ.get("CCX_QUEUE_BG"):      # used up also where nothing has to be asked
         from . import personcheck
-        if os.environ.get("CCX_QUEUE_BG") == personcheck.KEPT:      # a cap lowered since then stays
+        # a cap lowered since then stays. Of anything else that word says nothing
+        if os.environ.get("CCX_QUEUE_BG") == personcheck.KEPT and a.cmd == "q" and a.q_cmd in ("run", "resume") and a.max_usd is not None:
             a.no_lift, tell = True, False
         if getattr(a, "no_lift", False):
             personcheck.passed(argv, row["folder"], False, no_lift=True)
@@ -430,6 +437,9 @@ def _request(a, argv: list[str], what: str) -> dict:
     except OSError:                                         # the folder it was typed in is gone
         folder = Path(".")
     words, rest = [], iter(argv)
+    # the file with the task, as it can be read from anywhere
+    named = {v: str(Path(v).resolve()) for k in ("brief_file", "user_task_file", "user_words_file")
+             if isinstance(v := getattr(a, k, None), str) and v != "-" and _from_here(v, True)}
     for x in rest:
         if hasattr(a, "cwd") and x.partition("=")[0] == "--cwd":
             if x == "--cwd":
@@ -437,6 +447,11 @@ def _request(a, argv: list[str], what: str) -> dict:
             continue
         # what the pack brings is shown to them first (argparse takes `--ye` for it too)
         if not (a.cmd == "setup" and a.restore and x.startswith("--y") and "--yes".startswith(x)):
+            flag, eq, v = x.partition("=")
+            if x in named and words and words[-1].startswith("--"):
+                x = named[x]
+            elif eq and v in named and flag.startswith("--"):
+                x = f"{flag}={named[v]}"
             words += x.split("=") if re.fullmatch(r"--max-tokens=\d+", x) else [x]      # not taken for a token (`redact_agreed`)
     parts = [x if re.fullmatch(r"--?[a-z][a-z-]*(=[A-Za-z0-9._:/-]+)?", x) else printed.word(x) for x in words]
     if hasattr(a, "cwd"):                                   # the person's terminal is somewhere else
@@ -448,6 +463,8 @@ def _request(a, argv: list[str], what: str) -> dict:
         parts = [None]                                      # it means another place in the person's terminal
     if any(_from_here(v, True) for k in ("question_file", "context_file", "out") if (v := getattr(a, k, None))):
         parts = [None]                                      # `--cwd` does not say where these are
+    if getattr(a, "brief", None) == ["-"] or getattr(a, "brief_file", None) == "-":
+        parts = [None]                                      # what came with it is not in the line
     from .transcript import redact_agreed
     said = " ".join(["ccx", *words])
     shown = redact_agreed(said)

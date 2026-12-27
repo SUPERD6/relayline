@@ -1,6 +1,7 @@
 """A higher cap for a job, above what it had or above the usual one, is asked about in the Windows Hello window where that is
 switched on, whichever command names it (ccx/onlyperson.py ask_cap). The window is made up: no case shows one."""
 import json
+import shlex
 import subprocess
 import sys
 
@@ -84,6 +85,39 @@ def test_so_does_one_for_its_own_sub_agents(root, window, monkeypatch, had, type
             jobcost.take_over(paths(), req, prev)
     req.caps_agreed = True                                      # a one-time yes that named it
     jobcost.take_over(paths(), req, prev)
+
+
+def test_one_that_is_not_named_again_is_kept(root, window):
+    req = Request(to="codex", brief="x", resume_run="r1", **caps(cli.parse(["resume", "r1", "go on"]), load_config(paths())))
+    jobcost.take_over(paths(), req, {**before(), "budget_usd": 0.5})
+    assert (req.budget_usd, jobcost.fields(req)["budget_usd"], window[0]) == (0.5, 0.5, [])
+
+
+@pytest.mark.parametrize("amount", ["nan", "inf", "-1"])
+def test_what_is_no_amount_is_refused(root, window, amount):
+    with pytest.raises(ValueError, match="--budget"):
+        caps(cli.parse(["resume", "r1", f"--budget={amount}", "go on"]), load_config(paths()))
+
+
+def test_a_look_goes_by_the_yes_it_came_with(root, window):
+    jobcost.look(paths(), before(), {"max_usd": 9, "caps_named": ("max_usd",), "caps_agreed": True}, ask=True)
+    assert window[0] == []
+
+
+@pytest.mark.parametrize("argv", [["resume", "r1", "--budget", "9", "go on"], ["resume", "r1", "--max-usd=9", "--brief-file", "more.md"],
+                                  ["run", "--carry-on", "claude", "--max-usd", "1.5", "--brief-file=more.md"]])
+def test_what_waited_is_gone_once_the_person_did_it(root, window, person, monkeypatch, argv):
+    """The line can be typed as it stands, from another folder too."""
+    (root / "more.md").write_text("go on", encoding="utf-8")
+    window[1][0] = "off"
+    monkeypatch.setenv("CCX_ASKED_BY", "claude")
+    with pytest.raises(onlyperson.NoAnswer):
+        onlyperson.through(cli.parse(argv), argv, lambda a: onlyperson.ask_cap("ccx resume r1 --max-usd 9", "--max-usd 9", True))
+    [row], _ = onlyperson.waiting(paths())
+    monkeypatch.delenv("CCX_ASKED_BY")
+    monkeypatch.chdir(root.parent)
+    typed = shlex.split(row["line"])[1:]
+    assert onlyperson.through(cli.parse(typed), typed, lambda a: 0) == 0 and onlyperson.waiting(paths()) == ([], 0)
 
 
 def test_what_is_no_raise_is_not_asked_about(root, window):

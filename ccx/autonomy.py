@@ -29,7 +29,7 @@ from pathlib import Path
 
 from . import ledger, oslock, projects, staging
 from .assessment import assess
-from .config import Paths, load_config, paths
+from .config import Paths, keep_hub_words, load_config, paths
 from .jsonfile import atomic_json, read_json
 from .printed import _is_run_id, plain_name, shown
 from .project import find_root, git_dirs
@@ -407,6 +407,7 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
     """`ccx autonomy set`: the default (in the hub's settings) or one project's level and merge permission."""
     if project is not None and not project.strip():
         raise ValueError("nothing was set: the name of the project is empty")
+    keep_hub_words(p)
     if project is None:
         if auto_merge is not None:
             raise ValueError("--auto-merge is per project: add --project NAME")

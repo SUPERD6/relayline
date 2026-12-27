@@ -13,6 +13,7 @@
 - A cap lowered in another window after `ccx q run --max-usd`, `ccx q resume --max-usd` or `ccx resume w-... --max-usd`
   was typed stays, with `--bg` too, and that work does not start until you look again; parts of a split piece go on
   under the lower one.
+- `ccx resume` without `--budget` keeps the one the job had, as it does the other caps; `--budget` takes an amount only.
 - `--project` with an empty name, or given twice with two names, is refused by every command that takes one, and
   nothing is done.
 - A worktree in a folder with rules of its own goes by these too, also when its repository is elsewhere.

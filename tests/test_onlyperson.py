@@ -330,6 +330,20 @@ def test_the_detached_half_of_a_batch_is_not_held_back(repo, person, monkeypatch
     assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 2
 
 
+@pytest.mark.parametrize("line, code", [("config set run.max_usd 9", 2), ("config set run.max_usd 1", 0), ("q budget 9", 2),
+                                        ("q run --retry q1", 0), ("q run --max-usd 9", 0), ("q resume --max-usd 9", 0)])
+def test_what_that_half_is_told_counts_for_the_cap_of_a_batch_alone(repo, person, monkeypatch, capsys, line, code):
+    queue.add(repo, "one", "one")
+    queue.update(repo, "q1", max_usd=2)
+    queue.set_budget(repo, 5.0)
+    assert ask(capsys, "config", "set", "run.max_usd", "2")[0] == 0
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setenv("CCX_QUEUE_BG", personcheck.KEPT)
+    a = cli.parse(line.split())
+    assert onlyperson.through(a, line.split(), lambda a: 0) == code
+    assert getattr(a, "no_lift", False) is ("--max-usd" in line)                # and it lifts nothing
+
+
 @pytest.fixture
 def ticks(monkeypatch):
     """A clock that has moved on at every look: the one of Windows stands still for some milliseconds."""

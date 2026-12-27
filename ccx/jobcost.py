@@ -344,6 +344,8 @@ def take_over(p, req, prev: dict | None, *, ask: bool = False) -> None:
                 req.usual_cap = bool((named or prev).get("usual_cap"))
     if "budget_usd" in req.caps_named and req.budget_usd > subagents.cap_usd(prev.get("budget_usd"), load_config(p)):
         raised.append(f"--budget {req.budget_usd:g}")
+    elif req.budget_usd is None:           # kept, as the others are
+        req.budget_usd = prev.get("budget_usd")
     if req.max_usd is None and req.max_tokens is None:
         return _tell(p, req, prev, raised, ask)
     try:
