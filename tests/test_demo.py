@@ -813,6 +813,44 @@ def test_merge_button_refusal_comes_back_when_prepared(server):
         ui.merge_preview(p, ["ccx", "q", "accept", "q2", "--cwd", docs["path"]])
 
 
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_overview_distinguishes_overrides_from_verified_work(server, tmp_path):
+    from test_ui_runs import HeadlessBrowser
+
+    srv, base, p = server
+    demo.seed_workbench(p)
+    b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "profile")
+    try:
+        b.call("Page.navigate", {"url": srv.url})
+        b.wait_for("!!document.querySelector('#nav a')")
+        b.evaluate("document.documentElement.lang.startsWith('en') || document.querySelector('[data-do=lang]').click()")
+        for title, rid, action, label in (("Apply a discount", "demo-r-review", "a3", "Accept anyway"),
+                                          ("List the words", "demo-wb-terms", "a0", "Accept anyway"),
+                                          ("Check every link", "demo-wb-links", "a0", "✓ Looks right")):
+            b.evaluate("location.hash='#/all'")
+            link = f"[...document.querySelectorAll('.todo a')].find(a=>a.innerText.includes('{title}'))"
+            b.wait_for(f"!!{link}")
+            b.evaluate(f"{link}.click()")
+            b.wait_for(f"document.querySelector('#drawer .what')?.innerText.includes('{title}')")
+            button = f"document.querySelector('#drawer [data-btn={action}]')"
+            assert b.evaluate(button + ".innerText") == label
+            if label == "Accept anyway":
+                assert not b.evaluate(button + ".matches('.primary,.good')")
+                if action == "a0":
+                    assert b.evaluate("document.querySelector('#drawer [data-btn^=a]').dataset.btn") == "a2"
+                assert b.evaluate("document.querySelector('#drawer .primary[data-btn]').dataset.btn") == (
+                    "a1" if rid == "demo-r-review" else "a2")
+                b.evaluate(button + ".click()")
+                b.wait_for("!!document.querySelector('[data-do=act-run]')")
+                assert b.evaluate("document.querySelector('[data-do=act-run]').innerText") == label
+                assert f"verify {rid} --ok 1" in b.evaluate("document.getElementById('cmdtext').innerText")
+                b.evaluate("document.querySelector('[data-do=act-cancel]').click()")
+            else:
+                assert b.evaluate(button + ".matches('.good')")
+    finally:
+        b.close()
+
+
 def test_review_is_wrong_accept_records_an_ok_verdict(server):
     srv, base, p = server
     shop, t, pc = _review_piece(json.loads(get(srv, "/api/data")[2]))

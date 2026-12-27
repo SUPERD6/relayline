@@ -175,7 +175,7 @@
                      "Cannot confirm whether this was written. Check the records first (refresh, or ccx show / ccx board): do not just press it again."]
   };
   const noteWhy = {
-    unverified:["没有能作数的检查。验收前请写下你核对了什么。","No check that counts passed. Write what you checked before accepting."],
+    unverified:["验证不完整。例外验收前请写下你核对了什么。","Verification is incomplete. Write what you checked before accepting anyway."],
     version_changed:["现在的文件和检查时那一版不一样。验收前请写下你看过哪些改动。","The files now differ from the checked version. Write which changes you looked at."],
     version_unknown:["没法核对现在的文件是不是检查过的那一版。验收前请写下你核对了什么。","Cannot tell whether the files now are the checked version. Write what you checked."]
   };
@@ -598,9 +598,9 @@
   }
   const guidance = {
     review:["请查看检查范围、改动和复核意见，再判断是否收下。","Inspect the checks, changes and review before deciding."],
-    unverified:["缺少独立通过的证据。手动收下前，请写下你核对了什么。","No independent pass. Describe what you verified before accepting."],
+    unverified:["验证不完整。请先补齐检查或复核，必要时退回。","Verification is incomplete. Get the missing checks or review first, or return the work."],
     partial:["助手只完成了一部分。核对剩余工作，再从原任务接手。","Only part was delivered. Check the remaining work before resuming."],
-    rework:["检查或复核没有通过，暂不能验收。请先检查下方记录。","A check or review is incomplete or failed. Inspect the evidence."],
+    rework:["检查或复核有问题，或证据不全。请先核对复核意见和文件差异，修好或补查后再验收。","Checks or review failed or are incomplete. Inspect the findings and file changes, then fix or verify the work first."],
     blocked:["核对依赖、环境或未合入的工作分支，再继续。","Check dependencies, environment or outstanding worktree changes."],
     stale:["无法确认是否仍在写文件。先核对原进程和工作目录，避免重复启动。","The original writer may still be active. Inspect its process and workspace before restarting."],
     conflict:["运行、账本或队列记录不一致。请先在原项目核对。","Run, ledger or queue records disagree. Reconcile them in the original project."],
@@ -620,7 +620,7 @@
       (r.answer_with.includes("--brief-file FILE")
         ? t(" 回答以后它才接着做。请把回答写进一个文本文件，再在它的项目里打开命令行，输入这条命令，把 FILE 换成那个文件的路径："," It goes on when you answer. Write the answer in a text file, open a terminal in its project and type this, with the path of that file in place of FILE: ")
         : t(" 回答以后它才接着做。请在它的项目里打开命令行，把回答写进引号里："," It goes on when you answer. Open a terminal in its project and write the answer between the quotes: "))+r.answer_with;
-    if (!r.to_land) return t(...guidance[r.status]);
+    if (!r.to_land) return t(...guidance[r.status==="review" && !readyToAccept(r) ? "unverified" : r.status]);
     return r.facts.decision==="accepted" ?
       t("你已经验收，但没有合并记录，改动可能还只在它自己的分支上。要合并，请在命令行运行：",
         "You accepted this piece, but there is no record of a merge: its changes may still be only on its own branch. To merge it, run in a terminal: ")+r.to_land :
@@ -634,6 +634,8 @@
   }
   // What waits for the person: write a reply, or accept / return, after a preview. Nothing is written here.
   const waits = r => r.status==="asks" || r.status==="stuck";
+  const readyToAccept = r => r.status==="review" && (["passed","skipped"].includes(r.facts.review) ||
+    r.mode==="read" && r.facts.review==="missing");
   function decision(r) {
     // Only a question (asks) or a stopped thread (stuck) waits for the person; any other message may be answered.
     const msg = r.source==="message", waiting = msg && waits(r), box=dom("div","panel"+(waiting?" question":""));
@@ -649,9 +651,10 @@
     const hint = dom("p","small hint",msg ?
       t("写进本项目的留言板，回给 "+name(r.to)+"、回答 #"+r.message_id+"。对方下次读留言板时会看到；这里不知道对方读没读。",
         "Written to this project's board, to "+name(r.to)+", answering #"+r.message_id+". They see it when they next read the board; this page cannot tell whether they did.") :
-      !r.actions.includes("accept") ? t("这条现在不能验收，只能退回：写要改什么（必填）。","This one cannot be accepted now, only returned: write what should change (required).") :
-      t("验收：写你核对了什么"+(r.status==="unverified" ? "（这条没有通过的检查，必填）" : "（可不填）")+"。退回：写要改什么（必填）。",
-        "Accept: what you checked"+(r.status==="unverified" ? " (required: no passed check)" : " (optional)")+". Return: what should change (required)."));
+      !r.actions.includes("accept") ? t("工作台这里只能退回。请写明要改什么，退回后需另行安排返工。","Here the workbench only allows a return. Write what to change, then arrange the rework separately.") :
+      r.status==="unverified" ? t("退回请写明要改什么。例外验收必须写明你核对了什么。","For a return, describe what to change. To accept anyway, explain what you verified.") :
+      t("验收时可写下你核对了什么，版本有变化或无法核对时必填。退回时必须写明要改什么。",
+        "A note is required if the version changed or cannot be checked. For a return, describe what to change."));
     hint.id = "draftHint"; input.setAttribute("aria-describedby","draftHint draftError");
     // the version as recorded now: a preview in between may have moved it on
     // a draft already removed (written, or discarded) starts again from the record as it is now
@@ -674,8 +677,10 @@
     const buttons = [];
     const add = (verb, ...args) => { const b = button(...args); b.dataset.action = "preview"; b.dataset.verb = verb; b.disabled = !online; buttons.push(b); };
     if (msg) add("reply",t("预览回复","Preview reply"),"primary",()=>preview(r,"reply"),"message");
-    if (r.actions.includes("accept")) add("accept",t("预览验收","Preview accept"),"primary",()=>preview(r,"accept"),"check");
-    if (r.actions.includes("reject")) add("reject",t("预览退回","Preview return"),"reject",()=>preview(r,"reject"),"back");
+    const ready = r.actions.includes("accept") && readyToAccept(r);
+    if (ready) add("accept",t("预览验收","Preview accept"),"primary",()=>preview(r,"accept"),"check");
+    if (r.actions.includes("reject")) add("reject",t("预览退回","Preview return"),ready ? "reject" : "primary",()=>preview(r,"reject"),"back");
+    if (!ready && r.actions.includes("accept")) add("accept",t("预览例外验收","Preview accepting anyway"),"",()=>preview(r,"accept"));
     box.append(actionRow(...buttons),
       dom("p","small hint",t("预览不写任何东西；确认后才写，不会启动助手，也不花钱。","A preview writes nothing; only the confirmation writes, and it starts no agent and costs nothing.")),
       noteBox(r.key), ...unsentBlocks(r.key));
@@ -959,7 +964,8 @@
   }
   function showPreview(p) {
     const reply = p.action==="reply", accept = p.action==="accept";
-    $("confirmTitle").textContent = reply ? t("确认回复","Confirm reply") : accept ? t("确认验收","Confirm accept") : t("确认退回","Confirm return");
+    const exception = accept && (!!p.note_why || !readyToAccept(job.row));
+    $("confirmTitle").textContent = exception ? t("确认例外验收","Confirm accepting anyway") : reply ? t("确认回复","Confirm reply") : accept ? t("确认验收","Confirm accept") : t("确认退回","Confirm return");
     const box = $("preview"); box.replaceChildren();
     box.append(line(t("项目","Project"),p.project), line(t("任务","Item"),reply ? p.thread+" · #"+p.message_id : p.title));
     box.append(line(t("对谁","To"),reply ? name(p.to)+t("（回答 #"," (answering #")+p.message_id+t("）",")") :
@@ -997,8 +1003,8 @@
                               "The confirmation lasts "+Math.round(p.ttl_s/60)+" minutes.")));
     $("confirmError").textContent = "";
     setLabel($("cancel"),t("取消","Cancel"));
-    setLabel($("commit"),reply ? t("确认回复","Send reply") : accept ? t("确认验收","Accept") : t("确认退回","Return"));
-    $("commit").className = p.action==="reject" ? "danger" : "primary";
+    setLabel($("commit"),exception ? t("确认例外验收","Accept anyway") : reply ? t("确认回复","Send reply") : accept ? t("确认验收","Accept") : t("确认退回","Return"));
+    $("commit").className = p.action==="reject" ? "danger" : exception ? "" : "primary";
     $("commit").disabled = false; $("cancel").disabled = false;
     $("confirm").showModal(); $("cancel").focus();
   }

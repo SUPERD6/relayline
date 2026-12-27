@@ -89,6 +89,26 @@ def _page(records, steps, prepare=(), confirm=()):
     return json.loads(out.stdout)
 
 
+def test_review_buttons_follow_the_evidence_without_adding_permissions(tmp_path, desk, clerk):
+    root = tmp_path / "work"
+    for rid, check in (("passed", {"passed": True}), ("missing", None), ("failed", {"passed": False}),
+                       ("unknown", {"stopped": True})):
+        _run(desk.p, root, rid, check=check)
+    rows = [_find(desk, run_id=rid) for rid in ("passed", "failed", "unknown", "missing")]
+    out = _page(_records(desk), f"""
+        const buttons = [];
+        for (const key of {json.dumps([r["key"] for r in rows])}) {{
+          await open(key);
+          buttons.push([...$("decision").all()].filter(b=>b.dataset.verb).map(b=>[b.dataset.verb,b.className || "",b.textContent]));
+        }}
+        type("Inspected the result"); await preview("accept");
+        return [buttons, $("commit").textContent];""", prepare=[[200, clerk.prepare(_job(rows[-1], text="Inspected the result"))]])
+    yes = ["accept", "primary", "预览验收"]
+    back = ["reject", "primary", "预览退回"]
+    assert out == [[[yes, ["reject", "reject", "预览退回"]], [back], [back],
+                    [back, ["accept", "", "预览例外验收"]]], "确认例外验收"]
+
+
 def test_a_preview_without_words_names_the_box_to_fill(tmp_path, desk, clerk):
     root = tmp_path / "work"
     _run(desk.p, root, check={"passed": False})

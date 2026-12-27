@@ -574,7 +574,7 @@
       + `<p class="${ACT.spends || (b && b.note) ? "warn" : "cost"}" style="margin:6px 0">${t(b && b.note ? b.note : ACT.spends ? "act_spends" : "act_records")}</p>`
       + (ACT.blank ? `<p class="warn" style="margin:6px 0">${t("sw_blank_pre")}</p>` : "")
       + undoLists(ACT.undo)
-      + `<div class="acts"><button class="btn ${ACT.spends ? "bad" : "primary"}" data-do="act-run">${t(ACT.spends ? "act_confirm_spend" : "act_confirm")}</button>${cancel}<button data-do="copy">${t("copy")}</button></div>`;
+      + `<div class="acts"><button class="btn ${ACT.spends ? "bad" : b?.exception ? "" : "primary"}" data-do="act-run">${t(ACT.spends ? "act_confirm_spend" : b?.exception ? b.label : "act_confirm")}</button>${cancel}<button data-do="copy">${t("copy")}</button></div>`;
     return "";
   }
   /* the undo confirm box: the files `ccx undo`'s dry run would put back and move aside, checked by the server */
@@ -665,7 +665,7 @@
   }
   /* a button was pressed: runnable ones go through prepare; the rest (and every one in a snapshot) show the command */
   function pressBtn(key, holder, id) {
-    const b = (id[0] === "a" ? (holder.act || {}).buttons : holder.ctl || [])[+id.slice(1)];
+    const b = decisionButton(holder, (id[0] === "a" ? (holder.act || {}).buttons : holder.ctl || [])[+id.slice(1)]);
     if (!b) return;
     if (SNAP || !b.run) { if (id[0] === "a") showCmd(holder, +id.slice(1), false); else fillCmd(b.label, b.cmd, b.prose); return; }
     if (b.cmd.includes("{reason}") || b.cmd.includes("{note}")) { showCmd(holder, +id.slice(1), false); return; }
@@ -1157,6 +1157,23 @@
   }
 
   /* ---------- the side panel: details, and for a red/amber block the reason, evidence and buttons ---------- */
+  // Presentation only. Keep the server's button numbers, commands and merge warning intact.
+  function decisionButton(p, b) {
+    if (!b || !["b_ok", "b_q_merge", "b_accept_anyway", "b_see_change"].includes(b.label)) return b;
+    const check = p.check, review = p.review?.verdict;
+    const reviewed = ["pass", "skipped"].includes(review) || !review && p.mode === "read";
+    if (b.label !== "b_accept_anyway" && p.headline === "DONE" && reviewed && check?.passed === true &&
+        !check.weak && !check.broken && !check.stopped && !check.unchanged_tree && !JUDGE[judgeKey(p)]?.mismatch) return b;
+    if (b.label === "b_see_change") return {...b, style: "primary"};
+    const merge = b.label === "b_q_merge";
+    return {...b, label: merge ? "b_merge_anyway" : "b_accept_anyway", style: "", exception: true,
+      note: merge ? b.note : "j_override_note"};
+  }
+  function checkResult(c) {
+    if (c.stopped) return ["cost", "check_stopped"];
+    if (c.passed === true) return ["pass", "passed"];
+    return c.passed === false ? ["fail", "failed"] : ["cost", "j_not_judged"];
+  }
   function renderDrawer(list, base, old, busy) {
     const d = $("drawer"); if (!d) return;
     const f = sel ? findPiece(list, sel) : null;
@@ -1179,7 +1196,10 @@
     if (p.secs) h += `<dt>${t("d_time")}</dt><dd>${dur(p.secs)}${p.rounds > 1 ? " · " + t("rounds", {n: p.rounds}) : ""}</dd>`;
     if (p.usd || p.tokens || p.usage_unread || p.usd_unknown) h += `<dt>${t("d_cost")}</dt><dd>${cost(p)}${p.tokens ? " · " + tok(p.tokens) + " tokens" : ""}${p.usage_unread ? ` <span class="warn">${t("tok_unread")}</span>` : ""}${p.live ? " · " + t("live") : ""}</dd>`;
     if (p.no_live_tokens) h += `<dt>tokens</dt><dd>${t("no_live_tokens", {tool: p.no_live_tokens})}</dd>`;
-    if (p.check) h += `<dt>${t("ev_check")}</dt><dd><span class="${p.check.passed ? "pass" : p.check.stopped ? "cost" : "fail"}">${t(p.check.passed ? "passed" : p.check.stopped ? "check_stopped" : "failed")}</span> <span class="mono" style="font-size:12px">${esc(p.check.cmd || "")}</span></dd>`;
+    if (p.check) {
+      const [cls, word] = checkResult(p.check);
+      h += `<dt>${t("ev_check")}</dt><dd><span class="${cls}">${t(word)}</span> <span class="mono" style="font-size:12px">${esc(p.check.cmd || "")}</span></dd>`;
+    }
     /* "skipped" (#427 [review] skip_when_clean): no review ran because the run was clean; neutral, with why */
     if (p.review && p.review.verdict && p.review.verdict !== "not-run") h += `<dt>${t("ev_review")}</dt><dd><span class="${p.review.verdict === "pass" ? "pass" : p.review.verdict === "skipped" ? "" : ["not-independent", "owed", "mutual", "part"].includes(p.review.verdict) ? "" : "fail"}">${t("rv_" + p.review.verdict)}</span>${p.review.verdict === "skipped" && p.review.skipped ? " · " + esc(p.review.skipped) : ""}${p.reviewer ? " · " + esc(p.reviewer) : ""}</dd>`;
     if (p.verdict) h += `<dt>${t("d_verdict")}</dt><dd>${t(p.verdict.ok ? "vd_ok" : "vd_bad")}${p.verdict.soft ? " (" + t("soft") + ")" : ""}</dd>`;
@@ -1187,13 +1207,24 @@
     if (p.run_id) h += `<dt>${t("d_run")}</dt><dd class="mono" style="font-size:12px">${esc(p.run_id)}</dd>`;
     h += `</dl>`;
     const ctl = p.ctl || [], key = base[0] + "|" + base[1] + "|" + p.id;
+    let firstAction = 0;
     h += judgeHTML(p, key);
     if (p.review && p.review.issues && p.review.issues.length) h += `<h3>${t("issues")}</h3><ul class="files">${p.review.issues.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
     if (p.native && p.native.length) h += `<h3>${t("d_native", {w: agentName(p.worker)})}</h3><ul class="nlist">${p.native.map(x => `<li><span class="mono">${esc(x.id)}</span><div class="m">${tok(x.tokens)} tokens</div></li>`).join("")}</ul>`;
     if (a || ctl.length) {
+      const actions = (a?.buttons || []).map(b => decisionButton(p, b)), controls = ctl.map(b => decisionButton(p, b));
+      if ([...actions, ...controls].some(b => b.exception)) h += `<p class="warn">${t("j_check_first")}</p>`;
       const one = (b, id) => `<button class="btn ${esc(b.style || "")}" data-btn="${id}" data-key="${esc(key)}">${t(b.label)}${b.run && !SNAP ? (b.spends ? " ▸" : "") : ""}</button>`;
       /* undo sits beside the change (judgeHTML), the rest here */
-      h += `<div class="acts">${(a ? a.buttons : []).map((b, i) => one(b, "a" + i)).join("")}${ctl.map((b, i) => b.label === "b_undo" ? "" : one(b, "c" + i)).join("")}</div>`;
+      const order = actions.map((_, i) => i);
+      if (actions[0]?.exception) {
+        const inspect = actions.findIndex(b => b.label === "b_see_change");
+        if (inspect > 0) {
+          firstAction = inspect;
+          order.unshift(...order.splice(inspect, 1));
+        }
+      }
+      h += `<div class="acts">${order.map(i => one(actions[i], "a" + i)).join("")}${controls.map((b, i) => b.label === "b_undo" ? "" : one(b, "c" + i)).join("")}</div>`;
       if (a && a.then) h += `<p class="cost">${t("q_then_merge", {c: raw(`<code class="mono">${esc(a.then)}</code>`)})}</p>`;
       if (!a && p.status === "run") h += `<p class="cost">${t("ctl_running")}</p>`;
       h += `<div id="reasons"></div><div class="cmd" data-actbox="${esc(key)}" hidden></div><div class="cmd" id="cmd" hidden></div>`;
@@ -1203,7 +1234,7 @@
     paintAct();
     if (ACT && ACT.key === key) return;
     if (a && chosen && chosen.sel === p.id) fillCmd(chosen.label, chosen.cmd, chosen.prose);
-    else if (a && (SNAP || !a.buttons[0].run)) showCmd(p, 0, true);
+    else if (a && (SNAP || !a.buttons[firstAction].run)) showCmd(p, firstAction, true);
   }
   /* ---------- U1: is it right? what the agent says beside what ccx ran, and the change from ccx's own snapshots ----------
      Every name, output and diff line is data written by others (a file may be called <img onerror=...>): esc() always. */
@@ -1260,7 +1291,7 @@
     h += p.verification ? `<div class="k">${t("j_verified")}</div><p class="says">${esc(p.verification)}</p>` : `<p class="cost">${t("j_no_verif")}</p>`;
     h += `</div><div class="jcol"><h3>${t("j_ran")}</h3>`;
     if (c) {
-      const cls = c.passed ? "pass" : c.passed === false ? "fail" : "cost", word = c.passed ? "passed" : c.passed === false ? "failed" : c.stopped ? "check_stopped" : "j_not_judged";
+      const [cls, word] = checkResult(c);
       h += `<p class="says"><span class="${cls}">${t(word)}</span>${c.exit != null ? " · " + t("j_exit", {e: c.exit}) : ""}</p><code class="mono jcmd">${esc(c.cmd || "")}</code>`;
       if (c.broken) h += `<p class="warn">${esc(c.broken)}</p>`;
       if (c.unchanged_tree) h += `<p class="warn">${t("j_unchanged")}</p>`;
@@ -1304,7 +1335,7 @@
   function quoteArg(s) { s = String(s).replace(/"/g, "'"); return `"${s}"`; }
   function showCmd(p, i, quiet) {
     const a = p.act, c = $("cmd"), r = $("reasons"); if (!a || !c) return;
-    const b = a.buttons[i];
+    const b = decisionButton(p, a.buttons[i]);
     if (r) r.innerHTML = "";
     if (!quiet && ACT) { ACT = null; paintAct(); }
     if (a.reasons && b.style === "bad" && !quiet) {
