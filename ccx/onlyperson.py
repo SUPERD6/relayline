@@ -456,7 +456,8 @@ def _request(a, argv: list[str], what: str) -> dict:
                 x = named[v]
             words += x.split("=") if re.fullmatch(r"--max-tokens=\d+", x) else [x]      # not taken for a token (`redact_agreed`)
     parts = [x if re.fullmatch(r"--?[a-z][a-z-]*(=[A-Za-z0-9._:/-]+)?", x) else printed.word(x) or (
-        f'"{x}"' if x in named.values() and printed.inside_quotes(x) == x else None) for x in words]
+        f'"{x}"' if x in named.values() and printed.inside_quotes(x) == x and "\\\\" not in x and x[-1:] != "\\" else None)
+        for x in words]                                     # with either of these it reads differently in bash
     if placed:                                              # the person's terminal is somewhere else
         at = str(folder)
         at += "\\" * (len(at) - len(at.rstrip("\\")))         # one before the closing quote would take it along
@@ -491,7 +492,8 @@ def _whole(line: str) -> bool:
     """Is `line`, read back from a file, still one command as `_request` writes it?"""
     quoted = re.findall(r'"([^"]*)"', line)
     bare = re.sub(r'"[^"]*"', "", line)
-    return line.startswith("ccx ") and all(printed.inside_quotes(x) == x for x in quoted) and \
+    return line.startswith("ccx ") and all(
+        printed.inside_quotes(x) == x and (len(x) - len(x.rstrip("\\"))) % 2 == 0 for x in quoted) and \
         all(c.isalnum() or c in " ._-/:=" for c in bare)
 
 

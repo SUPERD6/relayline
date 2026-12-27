@@ -116,7 +116,7 @@ def test_what_waited_is_gone_once_the_person_did_it(root, window, person, monkey
     [row], _ = onlyperson.waiting(paths())
     monkeypatch.delenv("CCX_ASKED_BY")
     monkeypatch.chdir(root.parent)
-    typed = shlex.split(row["line"].replace("\\", "\\\\"))[1:]              # as bash keeps the ones of a Windows path
+    typed = shlex.split(row["line"])[1:]
     assert onlyperson.through(cli.parse(typed), typed, lambda a: 0) == 0 and onlyperson.waiting(paths()) == ([], 0)
 
 
@@ -137,13 +137,21 @@ def test_the_line_that_waited_does_it(root, window, person, monkeypatch, capsys)
     [row], _ = onlyperson.waiting(paths())
     monkeypatch.delenv("CCX_ASKED_BY")
     monkeypatch.chdir(root)
-    assert cli.main(shlex.split(row["line"].replace("\\", "\\\\"))[1:]) == 0 and onlyperson.waiting(paths()) == ([], 0)
+    assert cli.main(shlex.split(row["line"])[1:]) == 0 and onlyperson.waiting(paths()) == ([], 0)
 
 
 def test_the_line_for_a_job_in_a_named_project_names_no_folder_too(root):
     argv = ["run", "--project", "demo", "--carry-on", "claude", "--max-usd", "9", "--brief-file", "C:\\my notes\\more.md"]
     line = onlyperson._request(cli.parse(argv), argv, "cap")["line"]
     assert line == 'ccx run --project demo --carry-on claude --max-usd 9 --brief-file "C:\\my notes\\more.md"' and onlyperson._whole(line)
+
+
+@pytest.mark.parametrize("name, given", [("C:\\my notes\\more.md", True), ("C:\\my notes\\", False), ("\\\\pc\\my notes\\more.md", False)])
+def test_a_line_is_given_only_when_every_shell_reads_it_the_same(root, name, given):
+    argv = ["run", "--project", "demo", "--carry-on", "claude", "--max-usd", "9", "--brief-file", name, "--user-task-file", "C:\\b c.md"]
+    line = onlyperson._request(cli.parse(argv), argv, "cap")["line"]
+    assert (line is not None) is given and (not given or shlex.split(line)[1:] == argv)
+    assert onlyperson._whole(f'ccx run --brief-file "{name}" --user-task-file "C:\\b c.md"') is not name.endswith("\\")
 
 
 def test_what_is_no_raise_is_not_asked_about(root, window):
