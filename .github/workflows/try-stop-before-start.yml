@@ -27,4 +27,4 @@ jobs:
           git config --global user.email "ci@example.com"
           git config --global user.name "ci"
       - run: python -m pip install -q pytest pytest-xdist
-      - run: python -m pytest -q -rs -n auto tests/test_remote_main.py tests/test_stop_proof_1340.py tests/test_stop.py tests/test_review_all_writers.py
+      - run: python -m pytest -q -rs -n auto tests/test_remote_main.py tests/test_stop_proof_1340.py tests/test_stop.py tests/test_stop_preparing_1046.py tests/test_review_all_writers.py
