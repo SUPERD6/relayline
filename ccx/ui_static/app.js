@@ -1033,6 +1033,7 @@
   /* ---------- a task page (or a split piece's own page): the org chart, the to-dos on it, the side panel ---------- */
   const SHOW = 4, NEEDS_SHOWN = 6;
   function statusHTML(p) {
+    if (p.awaiting_record) return `<span class="st">${t("st_starting")}</span>`;
     const verdict = p.verdict;
     if (verdict && verdict.ok != null && !verdict.soft) {
       const judged = {...p, status: verdict.ok ? "done" : "fail"};
@@ -1186,6 +1187,7 @@
     if (p.children) h += `<dt>${t("d_inside")}</dt><dd>${t("in_split", {n: p.children.length, d: p.children.filter(x => x.status === "done").length, r: p.children.filter(x => x.status === "run").length, k: below(p)})}<br><a href="${href(base.concat([p.id]))}">${t("open_level")}</a></dd>`;
     if (p.run_id) h += `<dt>${t("d_run")}</dt><dd class="mono" style="font-size:12px">${esc(p.run_id)}</dd>`;
     h += `</dl>`;
+    if (p.awaiting_record) { d.innerHTML = h; return; }
     const ctl = p.ctl || [], key = base[0] + "|" + base[1] + "|" + p.id;
     h += judgeHTML(p, key);
     if (p.review && p.review.issues && p.review.issues.length) h += `<h3>${t("issues")}</h3><ul class="files">${p.review.issues.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;

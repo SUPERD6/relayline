@@ -109,7 +109,7 @@ from .viewdata import (
     CONV_FIELD, CONV_MSG_CHARS, CONV_MSGS_MAX, INTERNAL, JUDGE_FILES_MAX, UNDO_LIST_MAX, _activity_ts,
     _board_ts, brief_of, catalog_of, check_view, cli_of, _clip, _field, handoff_history, is_demo, is_scratch,
     _max_machine, month_start, project_key, _q, _reply_address, _resolved, run_activity, scratch_roots, _session_file,
-    _short, background_start, shown_project, shown_root, ui_lang, undo_state, _waits,
+    _short, record_or_start, shown_project, shown_root, ui_lang, undo_state, _waits,
 )
 from .viewreader import Reader, _later, board_entries
 from .waitcount import WAITING_TTL_S, waiting_hint  # noqa: F401  (moved so a session start skips this module; ui.waiting_hint stays, #1686)
@@ -1189,19 +1189,15 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         for d in p.runs.iterdir():
             f = d / "run.json"
             try:
-                if f.stat().st_mtime < since:
-                    continue
-            except FileNotFoundError:
-                try:
-                    if start := background_start(d, now, since, scratch):
-                        starts[d.name] = start
-                except (OSError, ValueError, RuntimeError):
-                    unread_starts += 1
-                continue
-            except OSError:
+                st, start = record_or_start(d, now, since, scratch)
+            except (OSError, ValueError, RuntimeError):
                 unread_starts += 1
                 continue
-            rec = rd.json_file(f)
+            if start:
+                starts[d.name] = start
+            if st is None or st.st_mtime < since:
+                continue
+            rec = rd.json_file(f, stat=st)
             if (not isinstance(rec, dict) or rec.get("run_id") != d.name) and (d / "bg.pending").exists():
                 unread_starts += 1           # a damaged first record must not bring the pending row back
                 continue
@@ -1287,6 +1283,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             continue
         title = f"{rid} · {start.title(ui_lang(cfg))}"
         pc = _queued_piece({"id": rid, "run": rid, "added": at}, title)
+        pc["awaiting_record"] = True
         tasks_by_root[root].append({"id": _sid(f"run-{rid}"), "kind": "run", "title": title,
                                     "asked": at, "last": at, "lead": {"agent": None, "model": ""}, "helpers": [],
                                     "spent": 0, "spent_unknown": 0, "budget": None, "pieces": [pc], "ctl": [], "hist": []})
@@ -2315,6 +2312,10 @@ def execute_chat(p: Paths, argv: list[str], root: Path) -> dict:
         ledger.append_event(p, {"type": "ui_command_done", "via": "ui", "ts": time.time(), "run_id": rid,
                                 "command": argv[1], "exit": None, "error": str(exc)[:600]})
         return {"ok": False, "error": str(exc)[:600]}
+    if rid:
+        flags = argv[:argv.index("--")] if "--" in argv else argv
+        label = next((v for k, v in zip(flags, flags[1:]) if k == "--label"), "")
+        ledger.note_background(log.parent, root, ledger.hidden_on_list({"label": label}), proc.pid)
     ledger.append_event(p, {"type": "ui_command", "via": "ui", "ts": time.time(), "run_id": rid,
                             "command": argv[1], "pid": proc.pid, "log": str(log)})
 

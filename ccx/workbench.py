@@ -378,8 +378,7 @@ def _read_run(rd, rid, scratch, demo, locations, rec=None):
         if f.exists():
             raise ValueError("incomplete run")
         return None
-    if (rec.get("ephemeral") or rec.get("dismissed") or str(rec.get("label") or "").startswith(viewdata.INTERNAL)
-            or not demo and ledger.is_eval({**rec, "no_ab": _dict(rec.get("route")).get("no_ab")})):
+    if ledger.hidden_on_list(rec, demo=demo):
         return None
     cwd = rec["cwd"]
     if not Path(cwd).is_absolute() or directory.is_symlink() or f.is_symlink():
@@ -444,10 +443,8 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
     for d in folders:
         try:
             f = d / "run.json"
-            try:
-                st = f.stat()
-            except FileNotFoundError:
-                start = viewdata.background_start(d, now, since, scratch)
+            st, start = viewdata.record_or_start(d, now, since, scratch)
+            if st is None:
                 if start and (not scope or group(start.root) == group(scope)):
                     roots.add(start.root)
                     starts[start.root][d.name] = start

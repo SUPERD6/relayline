@@ -98,6 +98,7 @@ def _are_tokens(use, unknown: bool = False) -> bool:
 
 # how the labels of runs begin that ccx starts for itself: not work somebody gave it
 OWN_LABELS = ("review:", "discuss:", "way:", "quota-probe", "selftest", "handoff-from-transcript")
+VIEW_INTERNAL = ("review:", "quota-probe", "selftest", "handoff-from-transcript")
 
 
 def _run_id(in_order: bool = True) -> str:
@@ -720,18 +721,38 @@ def look_record(f: Path, wait: float = 3.0, patience: Patience | None = None) ->
     return (rec, None) if isinstance(rec, dict) else (None, DAMAGED)
 
 
-def note_background(folder: Path, cwd, hidden: bool, pid: int | None, start: str | None) -> None:
+def hidden_on_list(row: dict, *, demo=False) -> bool:
+    """One filter for a pending start and its run. A discussion or a way can be visible work."""
+    label = str(row.get("label") or "")
+    if row.get("ephemeral") or row.get("dismissed") or label.startswith(VIEW_INTERNAL):
+        return True
+    route = row.get("route")
+    return not demo and is_eval({"label": label, "no_ab": isinstance(route, dict) and route.get("no_ab")})
+
+
+def note_background(folder: Path, cwd, hidden: bool, pid: int | None, start: str | None = None) -> str | None:
     """For lists only: a child exists, but it might not have written run.json yet. Never record its arguments.
     Nothing here may turn a successful detach into a failure (and a retry launching the same job twice)."""
+    from .runners import proc_start
+    if start is None and type(pid) is int:
+        start = proc_start(pid)
+    marker = folder / "bg.pending"
     try:
         data = {"run_id": folder.name, "ts": time.time(), "hidden": hidden}
         if cwd and not hidden:
             data["cwd"] = str(canonical(cwd))
             if type(pid) is int:
                 data["started_by"] = {"host": socket.gethostname(), "pid": pid, "start": start}
-        atomic_json(folder / "bg.pending", data, until=time.monotonic(), cache=True)
-    except (OSError, ValueError, RuntimeError):
-        pass                            # the recent log still tells a list its scan is incomplete
+        atomic_json(marker, data, until=time.monotonic(), cache=True)
+    except (OSError, ValueError, TypeError, RuntimeError):
+        # If the replace failed, at least signal a successful but unattributed launch. An empty
+        # bg.log cannot say this: it was opened before Popen and can outlive a failed launch.
+        if not hidden:
+            try:
+                marker.touch(exist_ok=False)
+            except OSError:
+                pass
+    return start
 
 
 def record_files(p: Paths) -> list[Path]:

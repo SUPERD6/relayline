@@ -149,15 +149,16 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
     starts, now = {}, time.time()
     for f in ledger.record_files(rd.p):
         rid = f.parent.name
-        missing = False
+        st = None
         try:
-            rec = rd.json_file(f)
-            if rec is None:
-                missing = not f.exists()
-                if not missing:
-                    broken.append(rid)
-                elif start := viewdata.background_start(f.parent, now, float("-inf"), scratch):
+            st, start = viewdata.record_or_start(f.parent, now, float("-inf"), scratch)
+            if st is None:
+                if start:
                     starts[rid] = Job(rid, _group(start.root), unreadable=True, awaiting_record=start)
+                continue
+            rec = rd.json_file(f, stat=st)
+            if rec is None:
+                broken.append(rid)
                 continue
             of = str(rec.get("label") or "")
             if of.startswith("review:") and rec.get("state") == "running":
@@ -166,7 +167,7 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
                 root = homes.get(found[0]) or homes.setdefault(found[0], _group(found[0]))
                 seen[rid] = root, found[1]
         except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
-            if missing:
+            if st is None:
                 starts[rid] = Job(rid, None, unreadable=True, unknown_start=True)
             else:
                 broken.append(rid)

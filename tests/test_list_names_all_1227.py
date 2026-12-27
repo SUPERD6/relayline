@@ -4,12 +4,14 @@ import os
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-from ccx import apijobs, apiread, cli, desk_events, desk_seen, ledger, now, runners, ui, viewdata, viewreader, workbench
-from ccx.commands import delegation
+from ccx import apijobs, apiread, cli, desk_events, desk_seen, ledger, now, runners, standby, ui, viewdata, viewreader, workbench
+from ccx.commands import delegation, go_on
 from ccx.config import Paths
 
 
@@ -20,6 +22,7 @@ def start(tmp_path, monkeypatch):
     here.mkdir()
     monkeypatch.chdir(tmp_path)       # --cwd need not be the launching terminal's folder
     monkeypatch.delenv("CCX_BG_ID", raising=False)
+    monkeypatch.setenv("CCX_HUB", str(p.hub))
     monkeypatch.setattr(delegation.personcheck, "hand_on", lambda *a: "1")
     monkeypatch.setattr("time.sleep", lambda *_: pytest.fail("listing must not wait for starts"))
     monkeypatch.setattr(now.now_github, "collect", lambda *a, **kw: ([], "not applicable", False))
@@ -159,6 +162,83 @@ def test_spawn_failure_does_not_suggest_a_missing_job(start):
     assert not index["tasks"] and not index["incomplete"]
 
 
+@pytest.mark.parametrize("source", ["chat", "alarm"])
+@pytest.mark.parametrize("failed", [False, True])
+def test_background_log_does_not_prove_launch_or_project(start, monkeypatch, source, failed):
+    p, project, _, spawn = start
+    other = project.with_name("unrelated")
+    other.mkdir()
+    spawn.return_value.pid = None
+    if failed:
+        spawn.side_effect = OSError("could not launch")
+    if source == "chat":
+        with patch("threading.Thread"):       # no watcher for this mock process
+            answer = ui.execute_chat(p, ["ccx", "run", "--cwd", str(project), "--", "private body"], project)
+        assert answer["ok"] is not failed
+    else:
+        monkeypatch.setattr(go_on, "_never", lambda *a: False)
+        monkeypatch.setattr(standby, "starts", lambda *a: True)
+        with patch.object(standby, "not_started") as rollback:
+            one = {"why": "restart", "rec": {"run_id": "previous", "cwd": str(project)}}
+            if failed:
+                with pytest.raises(OSError):
+                    go_on._start(p, one)
+                rollback.assert_called_once_with(p, "previous")
+            else:
+                go_on._start(p, one)
+                rollback.assert_not_called()
+    assert spawn.call_count == 1
+    folder, = p.runs.iterdir()
+    if (folder / "bg.log").exists():
+        os.utime(folder / "bg.log", (1800000000, 1800000000))
+    for root in (other, project):
+        card = now.collect(p, root, offline=True)
+        expected = [folder.name] if root == project and not failed else []
+        assert not card["incomplete"] and [r["run_id"] for r in card["items"]] == expected
+        assert "private body" not in json.dumps(card)
+    assert not overview(p, other, monkeypatch)["unreadable_lines"]
+    assert not api(p, monkeypatch).look({"only": ["jobs"]}, apiread.Caller("ai", "codex", other)).get("unread")
+
+
+@pytest.mark.parametrize("label,visible", [("way:plan", True), ("discuss:plan", True), ("review:plan", False)])
+def test_pending_label_uses_the_run_filter(start, label, visible):
+    p, project, _, _ = start
+    rec = dict(label=label, cwd=str(project), state="running", ts=1800000000)
+    answer = delegation._background(["run", "--bg", "test"], p, cwd=project,
+                                    hidden=delegation._hidden_start(SimpleNamespace(**rec)))
+    rd, rid = viewreader.Reader(p), answer["run_id"]
+    for published in (False, True):
+        if published:
+            ledger.atomic_json(p.runs / rid / "run.json", dict(rec, run_id=rid))
+        card, _ = workbench.collect(rd, project, None)
+        assert not card["incomplete"] and bool(card["tasks"]) == visible
+
+
+@pytest.mark.parametrize("reader", ["workbench", "api", "ui"])
+def test_record_published_while_fetching_a_bad_marker_takes_precedence(start, monkeypatch, reader):
+    p, project, launch, _ = start
+    folder = launch()
+    marker, record = folder / "bg.pending", folder / "run.json"
+    os.utime(marker, (1800000000, 1800000000))
+    read = Path.read_text
+    def publish_first(path, *args, **kwargs):
+        if path == marker:
+            ledger.atomic_json(record, dict(run_id=folder.name, cwd=str(project), ts=1800000000, state="running"))
+            os.utime(record, (1800000000, 1800000000))
+            return "{"
+        return read(path, *args, **kwargs)
+    monkeypatch.setattr(Path, "read_text", publish_first)
+    if reader == "workbench":
+        out = now.collect(p, project, offline=True)
+        assert not out["incomplete"] and [r["status"] for r in out["items"]] == ["running"]
+    elif reader == "api":
+        job = apijobs.collect(viewreader.Reader(p))[folder.name]
+        assert not job.unreadable and job.last["state"] == "running"
+    else:
+        out = overview(p, project, monkeypatch)
+        assert not out["unreadable_lines"] and out["projects"][0]["tasks"][0]["pieces"][0]["live"]
+
+
 def test_project_trial_is_hidden_but_an_inside_worktree_is_shown(start):
     p, project, launch, _ = start
     (project / ".git").mkdir()
@@ -175,7 +255,7 @@ def test_project_trial_is_hidden_but_an_inside_worktree_is_shown(start):
 def test_dead_child_is_not_reported_as_running_or_finished(start, monkeypatch):
     p, project, launch, spawn = start
     spawn.return_value.pid = 42
-    monkeypatch.setattr(delegation, "proc_start", lambda pid: "first")
+    monkeypatch.setattr(runners, "proc_start", lambda pid: "first")
     monkeypatch.setattr(runners, "ccx_alive", lambda rec: False)
     monkeypatch.setattr(runners, "win_unread", lambda *a: False)
     d = launch()
@@ -190,7 +270,7 @@ def test_dead_child_is_not_reported_as_running_or_finished(start, monkeypatch):
 def test_an_unreadable_process_is_not_known_to_have_exited(start, monkeypatch):
     p, project, launch, spawn = start
     spawn.return_value.pid = 42
-    monkeypatch.setattr(delegation, "proc_start", lambda pid: "nt:123")
+    monkeypatch.setattr(runners, "proc_start", lambda pid: "nt:123")
     monkeypatch.setattr(runners, "ccx_alive", lambda rec: False)
     monkeypatch.setattr(runners, "win_unread", lambda *a: True)
     launch()
@@ -203,7 +283,7 @@ def test_unknown_scope_and_write_failure_never_launch_twice(start, monkeypatch):
     with patch.object(ledger, "atomic_json", side_effect=PermissionError):
         d = launch()
     assert spawn.call_count == 1
-    os.utime(d / "bg.log", (1800000000, 1800000000))
+    os.utime(d / "bg.pending", (1800000000, 1800000000))
     other = project.with_name("other")
     other.mkdir()
     for root in (project, other):
@@ -216,7 +296,12 @@ def test_unknown_scope_and_write_failure_never_launch_twice(start, monkeypatch):
 
 def test_reserved_ids_and_hidden_launches_are_not_work(start):
     p, project, _, _ = start
+    assert delegation._hidden_start(SimpleNamespace(no_ab=True))
+    assert delegation._hidden_start(None, {"route": {"no_ab": True}})
     ledger.new_run_id(p)
+    log = p.runs / ledger.new_run_id(p) / "bg.log"
+    log.touch()
+    os.utime(log, (1800000000, 1800000000))
     delegation._background(["run", "--bg", "test"], p, cwd=project, hidden=True)
     index, _ = workbench.collect(viewreader.Reader(p), project, None)
     assert not index["tasks"] and not index["incomplete"]
@@ -283,7 +368,7 @@ def test_workbench_does_not_send_a_background_start_to_the_queue(tmp_path, monke
     project.mkdir()
     monkeypatch.setenv("CCX_HUB", str(p.hub))
     rid = ledger.new_run_id(p)
-    ledger.note_background(p.runs / rid, project, False, None, None)
+    ledger.note_background(p.runs / rid, project, False, None)
     srv = ui.UI(p, project=project, idle_s=60, workbench=True)
     thread, browser = _serve(srv), None
     try:
@@ -298,6 +383,46 @@ def test_workbench_does_not_send_a_background_start_to_the_queue(tmp_path, monke
             assert expected in text and "queue" not in text and "原队列" not in text
             assert rid in browser.evaluate("document.querySelector('#detail').innerText")
             assert not browser.evaluate("!!document.querySelector('#decision')")
+    finally:
+        if browser:
+            browser.close()
+        srv.stop()
+        thread.join(5)
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check pending details on the regular page")
+def test_regular_ui_never_asks_for_judgment_before_a_record(tmp_path, monkeypatch):
+    from test_ui_runs import HeadlessBrowser
+    from test_workbench import _serve
+    p, project = Paths(tmp_path / "hub"), tmp_path / "work"
+    project.mkdir()
+    monkeypatch.setenv("CCX_HUB", str(p.hub))
+    rid = ledger.new_run_id(p)
+    ledger.note_background(p.runs / rid, project, False, None)
+    data = overview(p, project, monkeypatch)
+    monkeypatch.setattr(ui, "collect", lambda *a, **kw: data)
+    pr, = data["projects"]
+    task, = pr["tasks"]
+    address = f"#/{pr['id']}/{task['id']}"
+    srv = ui.UI(p, project=project, idle_s=60)
+    thread, browser = _serve(srv), None
+    try:
+        browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for("!!document.querySelector('#nav')")
+        browser.evaluate(f"location.hash = {address!r}; true")
+        browser.wait_for("!!document.querySelector('.piece')")
+        browser.evaluate("""window.judgments = []; const send = window.fetch;
+            window.fetch = (url, ...args) => {
+                if (String(url).includes('/api/judge/')) window.judgments.push(url);
+                return send(url, ...args);
+            };
+            document.querySelector('.piece').click(); true""")
+        browser.wait_for("!!document.querySelector('#drawer .what')")
+        assert rid in browser.evaluate("document.querySelector('#drawer').innerText")
+        assert not browser.evaluate("window.judgments")
+        assert not browser.evaluate("!!document.querySelector('#drawer .judge, #drawer [data-btn]')")
+        assert browser.evaluate("document.querySelector('#drawer .st').innerText") in ("Awaiting first record", "等首条运行记录")
     finally:
         if browser:
             browser.close()

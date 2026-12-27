@@ -36,10 +36,12 @@ def _start(p, one: dict):
     env = {"CCX_RUN_ID": rid, "CCX_LEAD_VIEW": "full", **hub_env(p), unattended.WENT_ON: json.dumps(came),
            lead.BEHIND: "ccx", "CCX_UNHEARD": "1"}
     try:
-        return rid, detach(argv, p.runs / rid / "bg.log", env)
+        proc = detach(argv, p.runs / rid / "bg.log", env)
     except Exception:
         standby.not_started(p, rec["run_id"])
         raise
+    ledger.note_background(p.runs / rid, rec.get("cwd"), ledger.hidden_on_list(rec), getattr(proc, "pid", None))
+    return rid, proc
 
 
 def _start_list(p, one: dict):

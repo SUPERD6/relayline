@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from .config import Paths
     from .viewreader import Reader
 
-INTERNAL = ("review:", "quota-probe", "selftest", "handoff-from-transcript")
+INTERNAL = ledger.VIEW_INTERNAL
 STALE_MIN = 10                # a running run with no write for this long may be stuck
 TITLE_MAX = 90
 TAIL_MAX = 800                # the check's last output (run_check keeps the same)
@@ -68,6 +68,28 @@ class BackgroundStart(NamedTuple):
         return "后台任务准备中，等待首条运行记录" if lang == "zh" else "Background start awaiting its first run record"
 
 
+def record_or_start(folder: Path, now: float, since: float, scratch: list):
+    """Return (stat of run.json, pending start). Recheck a missing record once: its publication
+    while we looked for the marker beats even a damaged marker, without waiting for a child."""
+    file = folder / "run.json"
+    try:
+        return file.stat(), None
+    except NotADirectoryError:
+        return None, None
+    except FileNotFoundError:
+        pass
+    try:
+        start = background_start(folder, now, since, scratch)
+    except (OSError, ValueError, RuntimeError):
+        if not file.exists():
+            raise
+        return file.stat(), None
+    try:
+        return file.stat(), None
+    except FileNotFoundError:
+        return None, start
+
+
 def background_start(folder: Path, now: float, since: float, scratch: list) -> BackgroundStart | None:
     """Only for a missing run.json. A reservation alone is not a job. A recent launch that cannot be
     attributed to a project is counted as unreadable, never assigned to the project being viewed."""
@@ -84,12 +106,7 @@ def background_start(folder: Path, now: float, since: float, scratch: list) -> B
         if data["ts"] > now + STALE_MIN * 60:
             raise ValueError("invalid background time")
     except FileNotFoundError:
-        try:
-            if (folder / "bg.log").stat().st_mtime < cutoff:
-                return None
-        except (FileNotFoundError, NotADirectoryError):
-            return None
-        raise ValueError("unknown background start") from None
+        return None                 # a reservation or a log opened before Popen is not a launch
     except (OSError, ValueError, RecursionError):
         # No trustworthy launch time. Even a damaged marker must age out of a project scan.
         if marker.lstat().st_mtime < cutoff:
@@ -110,8 +127,7 @@ def background_start(folder: Path, now: float, since: float, scratch: list) -> B
     gone = type(pid) is int and 0 < pid < 2**31 and runners.starting(data) is False
     if gone and runners.win_unread(pid, by.get("start")):
         gone = False        # Windows can deny the process query. Leave liveness unknown.
-    # A fast child may have published and exited since the scan's first stat. Don't report that as a crash.
-    return BackgroundStart(root, at, gone and not (folder / "run.json").exists())
+    return BackgroundStart(root, at, gone)
 
 
 def scratch_roots(p: Paths) -> list[Path]:

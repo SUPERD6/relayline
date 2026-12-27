@@ -30,7 +30,6 @@ from ..gitpaths import worktree_repo
 from ..gitstate import STALE_WHY, TURNS_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
-from ..runners import proc_start
 from ..rungs import split_rung
 from ..takeover_run import itself_since
 from ..stop import DispatchStopped, dispatch_guard
@@ -116,9 +115,8 @@ DEPS_IGNORED_WHY = ("`ccx batch` does not wait for dependencies: these tasks nam
 
 
 def _hidden_start(a, prev=None) -> bool:
-    row = prev or vars(a)
-    return (bool(row.get("ephemeral") or isinstance(row.get("route"), dict) and row["route"].get("no_ab"))
-            or str(row.get("label") or "").startswith(ledger.OWN_LABELS) or ledger.is_eval(row))
+    # --no-ab is still a command-line switch here. The run stores it in its route.
+    return ledger.hidden_on_list(prev or {**vars(a), "route": {"no_ab": getattr(a, "no_ab", False)}})
 
 
 def _background(argv: list[str], p, procs: list | None = None, piped: str | None = None, *,
@@ -139,15 +137,13 @@ def _background(argv: list[str], p, procs: list | None = None, piped: str | None
         proc = detach(_without_wait(argv), log, {"CCX_RUN_ID": run_id, "CCX_LEAD_VIEW": "full",
                                                  **({onlyperson.CAP_BG: word} if word != "1" else {})}, piped=piped)
     except OSError:
-        # This ID was reserved above with no log. Opening the log before a failed Popen left an
-        # empty file that other commands mistook for a successful detach.
+        # mcp_jobs still checks for this log when it supplied the ID. Drop only the newly
+        # opened empty file after a failed detach. Lists rely on the marker, never on this.
         with suppress(OSError):
             if not log.is_symlink() and log.stat().st_size == 0:
                 log.unlink()
         raise
-    pid = getattr(proc, "pid", None)
-    start = proc_start(pid) if type(pid) is int else None
-    ledger.note_background(log.parent, cwd, hidden, pid, start)
+    start = ledger.note_background(log.parent, cwd, hidden, getattr(proc, "pid", None))
     if run_id == given:
         if start:      # first: whoever finds the number finds whose it is too (#1866)
             (p.runs / run_id / "bg.start").write_text(start, encoding="ascii")

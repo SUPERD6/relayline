@@ -184,11 +184,12 @@ provides the same data for UI work; this change adds no page or frontend control
 ## Open work in this project: `ccx now` (experimental)
 
 After `ccx run --bg` or `ccx resume --bg` returns an ID, a task may still be preparing its worktree.
-For up to ten minutes, `ccx now` and the workbench show the ID as waiting for its first run record. This
+For up to ten minutes, `ccx now`, `ccx ui` and the workbench show the ID as waiting for its first run record. This
 does not confirm execution or a queue entry. The API flags `jobs` as incomplete in `unread` until the job
 can be listed. If the local process has gone, check the ID before retrying. A recent start
 that cannot be assigned to a project counts towards `incomplete` without exposing its ID. The start marker
-contains no task text. Once the run record exists, it takes precedence.
+contains no task text. The marker is written only after launch succeeds, including for runs started on the
+page or resumed automatically. A log alone does not prove a launch. Once the run record exists, it takes precedence.
 
 Run `ccx now` inside a project for a short, read-only card. It puts what waits for you first, then stuck,
 running and queued work, then deliveries awaiting acceptance. What waits for you: questions agents ask on the board; jobs an AI
