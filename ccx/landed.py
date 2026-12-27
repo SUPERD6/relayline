@@ -8,7 +8,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from . import autonomy, events, landing, ledger, notin, queue as wq, untracked, workspace
+from . import autonomy, events, landing, ledger, notin, printed, queue as wq, untracked, workspace
 from .gitpaths import canonical, worktree_repo
 from .happened import UNDO_LISTS
 from .jsonfile import read_json
@@ -220,7 +220,7 @@ def look(p, run_id: str, but: tuple = ()) -> tuple[dict | None, dict | None]:
         return None, None
     project, top = worktree_repo(copy), Path(copy)
     who, puts, later = recorded(p, run_id, where, covered=True, but=but)
-    log = f'`git -C "{project}" log --graph --oneline -20 --branches` shows what is there (先看看项目里有什么)'
+    log = f'`git -C {printed.folder(project)} log --graph --oneline -20 --branches` shows what is there (先看看项目里有什么)'
     out = {"run_id": run_id, "applied": False}
     if not puts:
         into = _left_behind(p, project, top, (run_id, *later))

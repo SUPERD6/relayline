@@ -175,10 +175,8 @@ def _worth_a_look(root: Path) -> list[dict]:
 
 
 def _queue(p, root: Path, waits: list[dict]):
-    at, cmd = str(root), None
-    # typed as shown it is this folder, in every shell: bash takes one of two backslashes away, and one before the quote
-    if at == printed.inside_quotes(at) == holds.plain(at) and "\\\\" not in at and not at.endswith("\\"):
-        cmd = f'ccx q confirm --cwd "{at}"'
+    at = str(root)
+    cmd = f"ccx q confirm --cwd {named}" if (named := printed.folder(at, "")) else None
     if moved := waits[0]["what"] == "moved":
         title, why = f"is the queue of {waits[0]['says']['was']} the one of this folder?", "nothing goes on in it until you say so"
     else:

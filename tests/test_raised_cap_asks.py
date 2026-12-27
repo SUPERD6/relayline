@@ -167,7 +167,7 @@ def test_the_folder_in_the_line_is_read_the_same_too(root, name, given):
 
 @pytest.mark.parametrize("line, whole", [
     ('ccx q run --max-usd 9 --cwd "D:\\\\"', True), ('ccx q run --max-usd 9 --cwd "D:\\"', False), ('ccx q run --max-usd 9 --cwd "D:\\a%"', True),
-    ('ccx run --brief-file "D:\\a%" --cwd "D:\\b%"', False)])
+    ('ccx run --brief-file "D:\\a%" --cwd "D:\\b%"', False), ('ccx q run --max-usd 9 --cwd "D:\\a&b"', False)])
 def test_what_is_read_back_is_one_command_in_every_shell(line, whole):
     assert onlyperson._whole(line) is whole
 

@@ -975,6 +975,10 @@ From Claude Code to a Claude sub-agent, `--fork` can start it from a copy of you
 
 Everything personal lives in **your hub** folder. `ccx init --hub <path>` sets it and stores it in
 `~/.ccx/config.toml`. The default is `~/.ccx-hub`, and `CCX_HUB` overrides it. The repo holds no personal content.
+When the folder that the file names is not there (a drive that is not connected, or it was moved), no AI is started and no
+setting is changed: ccx says which folder it looks for. Put it back, or name another with `ccx init --hub <path> --force`.
+`ccx init --hub <path>` with the same path begins an empty one there. After a move, start again what was open
+(`ccx ui`, a connected program).
 
 | What | Where | How both tools see it |
 |---|---|---|

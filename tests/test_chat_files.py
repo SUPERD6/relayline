@@ -82,10 +82,10 @@ def test_the_made_up_page_shows_it_and_writes_nothing(tmp_path, monkeypatch):
         assert page.call("plan", {"trial": True, "text": "fix", "project": "p-shop", "attached": bad})["error"]["code"] == code
 
 
-def send(srv, data, query="name=a.png", origin="same", token=None):
+def send(srv, data, query="name=a.png", origin="same", token=None, to="attach", kind="application/octet-stream"):
     c = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=30)
     own = f"http://127.0.0.1:{srv.port}"
-    c.request("POST", "/api/attach?" + query, body=data, headers={"X-CCX-Token": token or srv.token, "Origin": own if origin == "same" else origin, "Content-Type": "application/octet-stream"})
+    c.request("POST", f"/api/{to}?" + query, body=data, headers={"X-CCX-Token": token or srv.token, "Origin": own if origin == "same" else origin, "Content-Type": kind})
     r = c.getresponse()
     return r.status, json.loads(r.read() or b"{}")
 
@@ -95,6 +95,15 @@ def test_only_the_page_itself_can_hand_one_in(served, monkeypatch):  # noqa: F81
     assert send(served, PNG, origin="https://example.com")[0] == 403 and send(served, PNG, token="no")[0] == 403
     assert send(served, KEY.encode(), "name=k&lang=zh")[1]["error"] == {"code": "secret", "say": chatdesk_files.SAID["secret"]["zh"]}
     assert send(served, KEY.encode(), "name=k&not_secret=1")[1]["ok"]
+    with monkeypatch.context() as away:
+        away.setattr("ccx.ui.hub_away", lambda p: "/drive/hub is not there")
+        gone = {"code": "cannot", "say": "/drive/hub is not there"}
+        assert send(served, PNG)[1]["error"] == gone
+        away.setattr(served.api, "call", None)                                  # it is not asked, so nothing is written
+        away.setattr(served, "_person_gate", None)
+        assert send(served, b'{"trial": true, "plan": "p1"}', to="v1/start", kind="application/json")[1]["error"] == gone
+        away.setattr(served, "made_up", True)
+        assert send(served, PNG)[1]["ok"]
     monkeypatch.setattr(chatdesk_files, "FILE_MAX", 3)
     assert send(served, PNG)[0] == 413 and send(served, b"")[0] == 413
 

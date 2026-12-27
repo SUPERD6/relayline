@@ -135,8 +135,9 @@
     try { response = await fetch(path, init); result = await response.json(); } finally { if (body) await composed(); }
     // The server answered: an error it names (changed, token, a write's refusal) or one it does not (server).
     if (!response.ok) {
-      const known = Object.hasOwn(errors,result.error) || Object.hasOwn(refusals,result.error);
-      const e = Error(known ? result.error : "server"); e.info = result; throw e;
+      if (result.away) errors.away = refusals.away = [result.error, result.error];      // in its own words: they name a folder
+      const known = result.away || Object.hasOwn(errors,result.error) || Object.hasOwn(refusals,result.error);
+      const e = Error(result.away ? "away" : known ? result.error : "server"); e.info = result; throw e;
     }
     return result;
   }

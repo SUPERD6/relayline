@@ -512,7 +512,7 @@ class TestSettingsWriteEdges(Env):
 # ---- review round 3 of #1389: which folders get forward slashes, and which are left for the person to write out
 
 FOLDERS = {"D:\\work\\p": "D:/work/p", "D:/work/p": "D:/work/p", "\\\\srv\\share\\p": "//srv/share/p",
-           "/tmp/p": "/tmp/p", "/tmp/a\\b": None, "a\\b": None, "/tmp/$(x)": None}
+           "/tmp/p": "/tmp/p", "/tmp/a\\b": None, "a\\b": None, "/tmp/$(x)": None, "/tmp/a&b": None, "/tmp/a & b": "/tmp/a & b"}
 
 
 def test_only_windows_shaped_folders_are_converted():

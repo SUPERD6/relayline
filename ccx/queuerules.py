@@ -13,6 +13,7 @@ from .gitpaths import canonical
 from .modes import resolve_mode
 from .queueruns import asked_to_stop, item_runs, runner
 from .osproc import pid_alive
+from .printed import folder
 
 
 def root_of(a) -> Path:
@@ -426,7 +427,7 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
         if head := merged_by_hand(p, root, {"run": rid, "worktree": record["cwd"]}):
             return {**out, "in_project": f"its changes are in {root} already ({head[:12]})"}
         out["not_in_project"] = {"why": f"judged right; its changes are still only in its own copy, not in {root} "
-                                        "(判过没问题了，改动还没放进项目)", "next": f"ccx q accept {rid} --cwd \"{root}\""}
+                                        "(判过没问题了，改动还没放进项目)", "next": f"ccx q accept {rid} --cwd {folder(root)}"}
     return out or None
 
 

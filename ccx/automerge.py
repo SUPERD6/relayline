@@ -8,7 +8,7 @@ from pathlib import Path
 from . import autonomy, landing, ledger, notin, oslock, owed, staging
 from .assessment import assess, task_program
 from .config import Paths, load_config
-from .printed import shown
+from .printed import folder, shown
 from .stillthere import not_wanted_back
 from .wholejob import works_of
 
@@ -280,7 +280,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     # mismatch leaves the commit on the branch: nothing is rolled back or deleted.
     same = autonomy.committed_matches(wt, sha, rec.get("checked_tree") or "", left)
     if same is not True:
-        look = f"the commit {sha[:12]} stays on {branch}: look at it with `git -C \"{wt}\" show {sha[:12]}`; "
+        look = f"the commit {sha[:12]} stays on {branch}: look at it with `git -C {folder(wt)} show {sha[:12]}`; "
         if same is None:
             head = "cannot tell what was committed (无法确认提交的内容)"
             step = autonomy._retry(run_id, "git could not read that commit's content just now; when it can",
@@ -290,7 +290,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
             head = ("what was committed is not what the check and review saw "
                     "(提交的内容和检查过的不一致，没合并): the worktree changed while it was being committed, or a "
                     "commit hook changed it")
-            look += (f"what came in after the check: `git -C \"{wt}\" diff {str(rec.get('checked_tree'))[:12]} "
+            look += (f"what came in after the check: `git -C {folder(wt)} diff {str(rec.get('checked_tree'))[:12]} "
                      f"{sha[:12]}`; ")
         return {**out, "can_merge": False, "why_not": [f"{head}; {look}{step}"]}
     # #1086: what only needs fixed values or is about the commit, not the project's checkout, is asked here, before
@@ -347,7 +347,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
             f"git merge made no new merge commit: by then the project had moved off {shown(target)} at {head0[:12]} (as "
             f"confirmed) to something that has the commit {sha[:12]} already, so nothing was merged and no branch "
             f"moved (git merge 没有建新的合并提交：合并那一刻项目检出的已经包含这个提交，什么也没合并); it stays on "
-            f"{branch}: `git -C \"{repo}\" log --graph -5 --oneline --all`"]}
+            f"{branch}: `git -C {folder(repo)} log --graph -5 --oneline --all`"]}
     notin.tried(p.runs / run_id, "ccx", {"result": "merged", "into": where["into"], "was": where["from"], "head": where["head"]})
     note = {"note": "merged locally only: pushing and any PR into main still follow the project's rules"}
     if not where["warning"]:     # into target on top of head0: `from` is head0, the merge's own first parent

@@ -29,6 +29,7 @@ from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .jsonfile import atomic_json
 from .leadview import waits_for_the_person
 from .metering import own_usd
+from .printed import folder as typed_folder
 from .takeover_run import last_move, went_through
 from .transcript import redact, redact_words
 
@@ -227,7 +228,7 @@ class Jobs:
                                "changed INTEGER, PRIMARY KEY(room, run_id))")
         finally:
             box.db.close()
-        if level != "look":
+        if level != "look" and not config.hub_away(self.p):
             self._sweep()                                  # a job that died in another container would hold it at look
         self.inside = nested.inside_job(self.p, lasting=True) if level != "look" else None
         self.level = "look" if self.inside else level
@@ -274,6 +275,7 @@ class Jobs:
     def call(self, name: str, args, cancel: threading.Event | None = None) -> dict:
         check_args(self.specs[name]["inputSchema"], args)
         cancel = cancel or threading.Event()
+        self._has_its_hub()
         if name == "ccx_show" and args.get("wait"):
             return self._within(args, cancel)
         return {"ccx_run": self.run, "ccx_show": self.show, "ccx_decide": self.decide, "ccx_note": self.note}[name](args, cancel)
@@ -685,6 +687,7 @@ class Jobs:
 
     def _still_waiting(self, row) -> dict:
         """Asked again each time: the person may have agreed since."""
+        self._has_its_hub()                                # what stands in its way is looked up there, and noted
         out = {"id": row["run_id"]}
         if row["withdrawn"]:
             return out | {"state": "stopped"}
@@ -920,7 +923,7 @@ class Jobs:
                         "run `ccx doctor` and put the file it names right" if own.get("source") in (UNREADABLE, NO_CATALOG)
                         else HOW if own.get("source") == LOST
                         else "run: ccx autonomy set L2"
-                        + (f' --project "{own["project"]}"' if own.get("project") else "")), "next": AGAIN}
+                        + (f' --project {typed_folder(own["project"], "PROJECT")}' if own.get("project") else "")), "next": AGAIN}
         why = out.get("error") or out.get("advice") or out.get("why") or out.get("note") or "ccx started nothing"
         hint = re.sub(r"(^|[;,]\s*)(or )?(add )?--force\b.*", "", str(out.get("next") or out.get("hint") or ""))     # not offered here
         return _kept({"next": _cut(hint, 200)} | _not_started(why))
@@ -1067,6 +1070,7 @@ class Jobs:
     def _wait_for_news(self, a: dict, cancel) -> dict:
         until, swept = time.monotonic() + min(a.get("wait", 0), self.wait_limit), 0.0
         while True:
+            self._has_its_hub()                            # it may be moved while a call waits
             again = not swept or time.monotonic() - swept > 20
             if again:
                 self._sweep()
@@ -1079,14 +1083,20 @@ class Jobs:
 
     # ---- reading ----
 
+    def _has_its_hub(self) -> None:
+        if why := config.hub_away(self.p):
+            raise Rejected(f"nothing was done: {why}")
+
     def _sweep(self) -> None:
         from . import snapshots
+        self._has_its_hub()                                  # it may be moved while a call waits
         snapshots.sweep(self.p)                              # a job whose ccx process died is closed as interrupted
 
     def _follow(self, rid: str) -> tuple[dict | None, bool]:
         """(the last record of the job, is it still going): a review's fix round is part of the job."""
         from .fixrounds import fix_round_due, fix_round_finishing, follow_chain
         if not (self.p.runs / rid / "run.json").exists():
+            self._has_its_hub()
             if not (self.p.runs / rid).exists():           # its folder is made before its row, so somebody removed it
                 return {"run_id": rid, "state": "finished", "ok": False, "kind": "gone", "error": "its record is gone"}, False
             if why := self._never_began(rid):
@@ -1168,6 +1178,7 @@ class Jobs:
         """A job of this project, else the same answer as for one that does not exist."""
         if self._waits(rid):
             raise Rejected(f"{rid} has not started: see ccx_show")
+        self._has_its_hub()                                # else it would be called unknown
         try:
             if not self._ours(rid):
                 raise ValueError
