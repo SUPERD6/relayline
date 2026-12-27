@@ -348,7 +348,7 @@ def _points(v: str, sure: bool = False) -> bool:
     """It says where the key is and is none itself. Of a word in capitals alone that is a guess: with more than two digits it is
     taken for a key, and to be `sure` it has to name one (`MY_API_KEY`)."""
     if _CAPITALS.fullmatch(v):
-        return sum(c.isdigit() for c in v) <= 2 and (not sure or _names_a_key(v))
+        return sum(c.isdigit() for c in v) <= 2 and (not sure or bool(_NAMED.search(v)))
     return bool(_POINTS.match(v))
 
 

@@ -44,7 +44,7 @@ def test_a_command_with_a_key(args):
     ["--token-file=/home/x/t", "serve"], ["-v", "/home/me/.aws/credentials:/root/.aws/credentials:ro"], ["--user", "node:node"],
     ["--config", '{"apiKey":""}'], ["-e", "TOKEN=", "img"], [f"https://raw.githubusercontent.com/o/r/{HEX}01234567/s.py"],
     ["ssh://git@github.com/o/r"], ["postgresql://postgres@localhost/db"],
-    ["--api-key", "MY_API_KEY"], ["-e", "TOKEN=GITHUB_TOKEN_2"], ["--bearer-token-env-var", "MY_SERVICE"], ["--rooms", "a", "--actor-id", "5"], ["--key-env", "AZ12_XY34_9876"]])
+    ["--api-key", "MY_API_KEY"], ["-e", "TOKEN=GITHUB_TOKEN_2"], ["--bearer-token-env-var", "MY_SERVICE"], ["--access-key", "AWS_ACCESS_KEY_ID"], ["--rooms", "a", "--actor-id", "5"], ["--key-env", "AZ12_XY34_9876"]])
 def test_a_command_without_one(args):
     assert not key_in_command("npx", args)
 
