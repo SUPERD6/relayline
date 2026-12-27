@@ -460,11 +460,11 @@ class Does:
             self._note(a, caller, kept={"run": rec["run_id"], "landed": f.landed, "taken": f.taken})
         if ok:
             key = "taken_read" if f.work.get("mode") != "write" else "taken_here"
-            if f.waits or f.cut_off or begun and f.apart:
+            if f.partly and not (f.waits or f.cut_off):
+                key, words = "partly", {"files": ", ".join(f.partly)[:300]}
+            elif f.waits or f.cut_off or begun and f.apart:
                 n = self._bring_in(f, a, caller)
                 key, words = "taken_merged" if n is None else "taken_in", {"n": n, "where": f.job.root.name}
-            elif f.partly:
-                key, words = "partly", {"files": ", ".join(f.partly)[:300]}
         self.reads.seen.note_came(f.job.id, "accept", source(caller))
         try:
             got = self._ccx(f, caller, "verify", f.judged, "--ok", "1" if ok else "0", *([f"--note={a['say']}"] if a.get("say") else []))

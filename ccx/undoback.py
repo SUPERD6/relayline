@@ -630,8 +630,8 @@ class Back:
             raise
 
     def saved_since(self) -> list[str]:
-        """Of those that git has: what somebody saved right after it was written. It stays as they have it, whatever happens to the others."""
-        saved = [n for n, (to, _) in self.git_has.items() if self.done and not swap.same_text(swap.print_of(far(self.repo) / n), to)]
+        """What somebody saved right after it was written. It stays as they have it, whatever happens to the others."""
+        saved = [n for n, _, _, to, _ in self.moves if self.done and not swap.same_text(swap.print_of(far(self.repo) / n), to)]
         self.moves = [m for m in self.moves if m[0] not in saved]
         return saved
 
@@ -696,7 +696,7 @@ class Steps:
             try:
                 if (now := swap.print_of(f) or None) == was:
                     continue
-                if os.path.lexists(f) and not swap.same_text(now, self.again.get(n)) and not self._gits(n):
+                if os.path.lexists(f) and not (n in self.again and swap.same_text(now, self.again[n])) and not self._gits(n):
                     left.append(n)
                 elif was is None:
                     swap.remove(repo, f, now)
@@ -707,9 +707,15 @@ class Steps:
             except (OSError, swap.Cannot):
                 left.append(n)
         if self.loose.done:
-            left += swap.put_back(repo, [(n, was, old, self.again[n] if n in self.again and swap.same_text(swap.print_of(repo / n), self.again[n]) else to, new)
-                                         for n, was, old, to, new in self.loose.moves])
+            left += swap.put_back(repo, [(n, was, old, self._wrote(n, to), new) for n, was, old, to, new in self.loose.moves])
         return left if self._index_back() else [*left, "the git index"]
+
+    def _wrote(self, n: str, to: str | None) -> str | None:
+        """What undo wrote there last, `to` or that with other line ends."""
+        with suppress(OSError):                             # in use: `swap.put_back` says so
+            if n in self.again and swap.same_text(swap.print_of(far(self.repo) / n), self.again[n]):
+                return self.again[n]
+        return to
 
     def _gits(self, n: str) -> bool:
         """Is what is there what git wrote?"""
