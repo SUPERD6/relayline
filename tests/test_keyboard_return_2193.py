@@ -297,19 +297,22 @@ def test_escape_outside_the_composer_keeps_the_explicit_project_and_agent(chat, 
     assert b.evaluate("plans[2].project") == "p-docs"
 
 
-@pytest.mark.parametrize("change", ["target_finished", "previous_gone", "poll_late", "cancel"])
+@pytest.mark.parametrize("change", ["target_finished", "previous_gone", "poll_late", "cancel", "target_gone"])
 def test_opening_a_job_across_a_chat_poll(chat, served, change):
     b, demo = chat, served.api.api
     setup_page(b, 1440, "en", "lang")
     b.evaluate("document.querySelector('[data-f=s4]').focus()")
     press(b, "Enter")
     b.wait_for("document.activeElement.id==='job'")
-    if change == "cancel":
+    if change in ("cancel", "target_gone"):
         b.evaluate("document.querySelector('#job [data-f=more]').click()")
         b.call("Input.insertText", {"text": "keep this edit"})
     # Delay the first detail for the running job. Also control which side of the next poll it reaches.
     b.evaluate("""(() => {
         const fetch = window.fetch;
+        window.errors = [];
+        addEventListener("unhandledrejection", e => errors.push(String(e.reason)));
+        addEventListener("error", e => errors.push(e.message));
         window.fetch = async (u,o) => {
             const r = await fetch(u,o);
             if (u.endsWith('/look') && window.holdPoll && !window.releasePoll)
@@ -331,6 +334,9 @@ def test_opening_a_job_across_a_chat_poll(chat, served, change):
         if change == "previous_gone":
             demo.jobs.remove(demo._find("s4"))
             demo._stop({"job": "s3"})
+        elif change == "target_gone":
+            demo.jobs.remove(demo._find("s2"))
+            demo._stop({"job": "s3"})
         else:
             demo._stop({"job": "s2"})
     if change == "poll_late":
@@ -339,6 +345,15 @@ def test_opening_a_job_across_a_chat_poll(chat, served, change):
         b.wait_for("!!document.querySelector('#job [data-f=stop]')")
         b.evaluate("releasePoll()")
         b.wait_for("!!document.querySelector('.broken [data-f=s2]') && !!document.querySelector('#job [data-f=goon]')")
+        return
+    if change == "target_gone":
+        b.wait_for("!document.querySelector('[data-f=s2]')")
+        b.evaluate("document.getElementById('words').focus(); release()")
+        b.wait_for("!document.getElementById('toast').hidden")
+        b.evaluate("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))")
+        assert b.evaluate("errors") == []
+        assert b.evaluate("document.querySelector('[data-f=s4]').getAttribute('aria-current')==='true'")
+        assert b.evaluate("document.activeElement.id==='words' && document.activeElement.value==='keep this edit'")
         return
     if change == "previous_gone":
         b.wait_for("!document.querySelector('[data-f=s4]')")

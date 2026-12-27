@@ -397,7 +397,11 @@
       jobId = id;
       if (job?.job.id !== id || (j.job.changed_at || 0) >= (job.job.changed_at || 0)) job = j;       // the list may have brought a newer one meanwhile
       form = null;
-    } catch (e) { if (mine !== opening) return; oops(e); jobId = job = null; }
+    } catch (e) {
+      // A failed switch must not detach a draft from the job still on screen.
+      if (mine === opening) { opening = null; oops(e); }
+      return;
+    }
     opening = null;
     draw();
     if (jobId) { $("job").scrollTop = 0; $("job").focus({preventScroll: true}); if (innerWidth <= 1000) scrollTo(0, 0); }
