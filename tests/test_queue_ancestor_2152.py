@@ -63,6 +63,22 @@ def test_a_short_parent_in_an_old_row_still_counts():
 
 
 class TestCommand(QEnv):
+    def test_repeat_an_old_piece_without_a_request_id(self):
+        self.q("add", "top")
+        # An older q add --parent 1 wrote the number literally, with depth zero.
+        wq.put(self.work, lambda q: [{"ev": "add", "id": "q2", "title": "child", "brief": "child",
+                                     "parent": "1", "depth": 0, "deps": []}])
+        files = (wq._file(self.work), wq.journal(self.work))
+        before = [f.read_bytes() for f in files]
+        for parent in ("1", "q1"):
+            same = self.q("add", "child", "--parent", parent)
+            self.assertEqual((same["id"], same.get("already_queued")), ("q2", True))
+            self.assertEqual((same["parent"], same["depth"]), ("1", 0))
+            self.assertEqual([f.read_bytes() for f in files], before)
+        extra = self.q("add", "child", "--parent", "1", "--again")
+        self.assertEqual((extra["id"], extra["parent"], extra["depth"]), ("q3", "q1", 1))
+        self.assertEqual(wq.load(self.work)["order"], ["q1", "q2", "q3"])
+
     def test_refused_add_writes_neither_copy(self):
         self.q("add", "top")
         self.q("add", "middle", "--parent", "q1")

@@ -665,6 +665,13 @@ def norm_id(x, items: dict | None = None) -> str:
     return s
 
 
+def _parent_id(parent: str | None, items: dict) -> str | None:
+    """Resolve shorthand the same way for a new piece and for an older row compared with it."""
+    if parent is not None and (key := norm_id(parent, items)) in items:
+        return key
+    return parent
+
+
 def request_digest(content) -> str:
     return hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=False, default=str).encode(
         "utf-8", "surrogatepass")).hexdigest()
@@ -750,8 +757,7 @@ def new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = None
     `among`: only the pieces with these ids are looked at."""
     deps = [norm_id(d, q["items"]) for d in deps]           # `--dep 1` means q1
     typed_parent = parent
-    if parent is not None and (key := norm_id(parent, q["items"])) in q["items"]:
-        parent = key
+    parent = _parent_id(parent, q["items"])
     n = 1 + max((int(i[1:]) for i in q["items"] if i[1:].isdigit()), default=0)
     while f"q{n}" in q.get("taken", {}):                    # one that waits for `ccx q confirm` keeps its number
         n += 1
@@ -805,7 +811,12 @@ def _twin(q: dict, want: dict, plan: str | None, among=None) -> dict | None:
     """The piece that asks for the very same (title, words, check, files, what it waits for...) and will be done by itself or is
     at work: not a finished one, nor one that was stopped or waits for the lead. What waits for `ccx q confirm` may never count."""
     def work(it: dict) -> dict:
-        return {k: sorted(map(str, v)) if k == "deps" and isinstance(v, list) else v for k, v in it.items() if k in asked and v not in (None, [], "")}
+        fields = {k: v for k, v in it.items() if k in asked and v not in (None, [], "")}
+        if isinstance(fields.get("deps"), list):
+            fields["deps"] = sorted(map(str, fields["deps"]))
+        if "parent" in fields:
+            fields["parent"] = _parent_id(fields["parent"], q["items"])
+        return fields
     asked = {*want, "to", "mode", "kind", "check", "check_from", "files", "uses", "parent", "deps"} - {*NOT_THE_WORK}
     mine = [] if want.get("request_id") and not plan else [q["items"][i] for i in (q["items"] if among is None else among)]
     return next((it for it in mine if (               # that plan was asked for once, however long ago
