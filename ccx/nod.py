@@ -45,7 +45,7 @@ AGREED = ("title", "brief", "deps", "check", "check_from", "mode", "mode_from", 
 OPEN = ("todo", "doing", "dep_blocked")
 NOT_PASSED = "its check did not pass: "
 NO_TRY = ("quota", "auth", "env", "capacity", "model")     # ends of an AI that say nothing about the work
-CUT_OFF = ("killed", "interrupted")        # ccx itself was gone while the AI was at work
+CUT_OFF = ("killed", "interrupted", "user_stopped")        # the AI was in the middle: ccx itself was gone, or somebody stopped it
 TRIES = 5                                   # lines kept of what was tried
 WAIT_S, IN_VAIN = 600, 6                    # after a start that brought nothing on: 10 minutes, then twice as long each time,
                                             # so often (the last after 5 h); then a person has to look
@@ -279,8 +279,9 @@ def _how(x: dict) -> str | None:
 def _round(it: dict, rec: dict, x: dict, error: str | None = None) -> dict:
     """The try that one attempt of the run `rec` was. Why its check failed is there before the attempt is called that."""
     kind = "check_failed" if x.get("check_said") and _how(x) == "ok" else _how(x)
-    return _try(it, {"run_id": rec.get("run_id"), "to": x.get("agent"), "kind": kind, "error": None if kind == "ok" else x.get("error"),
-                     "result": x.get("said"), "check": x.get("check_said"), "attempts": [x]}, error)
+    got = _try(it, {"run_id": rec.get("run_id"), "to": x.get("agent"), "kind": kind, "error": None if kind == "ok" else x.get("error"),
+                    "result": x.get("said"), "check": x.get("check_said"), "attempts": [x]}, error)
+    return got | ({"same": None} if kind == "check_failed" and not x.get("check_said") else {})       # an older ccx did not note why
 
 
 def _rounds(rec: dict, fixed: dict | None) -> list[dict]:
@@ -345,15 +346,15 @@ def after(nod: Nod | None, it: dict, rec: dict, status: str, why: str | None, cf
     result, session = _result(rec), bool(rec.get("session_id"))
     unfinished = rec.get("kind") == "check_failed" and still_asked(result)             # no wonder that its check did not pass
     if nod and (status == "blocked" and why in (None, PARTIAL) or unfinished) and (ask := _question(rec, result)):
-        return {"status": "todo", "resume": session and "answer", "questions": [
+        return {**_before(it, rec, fixed, cfg), "status": "todo", "resume": session and "answer", "questions": [
             *it.get("questions", []), decisions.new(it, ask)]}
     if status == "failed" and pressure:             # a model that failed before the limit came had its try all the same
-        went = _tries(it, rec, error, fixed)[:-1]
-        fields = _count(it, went, cfg) if went else {"status": "todo"}
+        fields = _before(it, rec, fixed, cfg) or {"status": "todo"}
         return {**fields, **({"resume": session and "limit"} if fields["status"] == "todo" else {})}
     part = nod and why == PARTIAL
     if status != "failed" and not part:
-        return wq.outcome(it, status, cfg) | ({"cuts": 0} if it.get("cuts") else {})
+        before = _before(it, rec, fixed, cfg) if status == "blocked" else {}
+        return before | wq.outcome(it, status, cfg) | ({"cuts": 0} if it.get("cuts") else {})
     fields = _count(it, _tries(it, rec, error, fixed), cfg)
     if part:
         fields |= {"resume": session and "rest"} if fields["status"] == "todo" else {"status": "blocked", "why": PARTIAL}
@@ -369,6 +370,12 @@ def not_begun(nod: Nod | None, it: dict, rec: dict, cfg: dict, error: str) -> di
     if it.get("failures") or wq.failure_limit(cfg) < 3 or not (it.get("resume") and it.get("run")):
         return None
     return after(nod, it, rec, "failed", None, cfg, error=f"{error} (no AI was asked)") | {"resume": it["resume"]}
+
+
+def _before(it: dict, rec: dict, fixed: dict | None, cfg: dict) -> dict:
+    """The fields of the tries in a run before its last round, where that one is none: it asks, met a limit or was stopped."""
+    went = _ended(it, rec, fixed) if rec.get("kind") == "user_stopped" else _tries(it, rec, None, fixed)[:-1]
+    return _count(it, went, cfg) if went else {}
 
 
 def _count(it: dict, new: list[dict], cfg: dict) -> dict:
@@ -404,7 +411,7 @@ def _ended(it: dict, rec: dict, fixed: dict | None) -> list[dict]:
     """The tries of a run that was cut off: each round an AI had ended. The one it was in the middle of is none, that goes on;
     nor is one that ended with something it needs to know."""
     done = [x for x in _rounds(rec, fixed) if _how(x) not in CUT_OFF]
-    if done and done[-1] is rec["attempts"][-1] and (done[-1].get("said") or {}).get("status") == "blocked":
+    if done and done[-1] in (rec.get("attempts") or [])[-1:] and (done[-1].get("said") or {}).get("status") == "blocked":
         done.pop()
     if not done or done[-1] is not not_looked_at(rec):
         return [_round(it, rec, x) for x in done]

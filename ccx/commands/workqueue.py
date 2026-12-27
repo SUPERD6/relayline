@@ -884,9 +884,10 @@ def _none_here(a, p, root: Path) -> dict | None:
 
 
 def _fixed(p, rec: dict) -> dict | None:
-    """The run whose review this one answers (a fix round)."""
+    """The run whose review this one answers (a fix round). It says so once it has ended; until then its own number of rounds does."""
+    of = rec.get("review_of") or rec.get("review_round") and rec.get("resumed_from")
     try:
-        return ledger.load_run(p, rec["review_of"]) if rec.get("review_of") else None
+        return ledger.load_run(p, of) if of else None
     except (OSError, ValueError):
         return None                              # only how often it climbed there is not counted then
 

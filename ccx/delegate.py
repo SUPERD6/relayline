@@ -1793,7 +1793,7 @@ def carried_on(p: Paths, req: Request, cfg: dict) -> tuple[dict | None, dict]:
     if not session and (again := (req.route or {}).get("again_of")):      # the same step or piece begun anew
         try:
             prev = {**ledger.load_run(p, again), "run_id": again}
-        except (OSError, ValueError):
+        except (OSError, ValueError, TypeError):          # none there, or no record (TypeError: something else than one)
             prev = {"run_id": again}
         return None, hold_limits(p, req, prev, cfg)
     if last := jobcost.last_id(p, session):
@@ -3000,11 +3000,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # the sandbox, not the model, stopped it: says nothing about ability, and a stronger model won't help
             record["attempts"][-1]["kind"] = "policy"
             _write_record(run_dir, record)
-            if not policy_retried and session:
+            if not policy_retried and session and not _enough(req, record):
                 policy_retried = True
                 prompt = POLICY_RETRY.format(run_id=run_id, rejected="\n".join(rejected))
                 continue                          # same rung, same session
-        wanted = readmcp.go_on(record, oc.result, status, ended_early or stop_file.exists(), spec["rung"])
+        wanted = not _enough(req, record) and readmcp.go_on(record, oc.result, status, ended_early or stop_file.exists(), spec["rung"])
         if wanted:                            # a server it went without: once a run, the same rung with them on
             _write_record(run_dir, record)
             prompt = MCP_RETRY.format(run_id=run_id, servers=", ".join(wanted)) if session else anew(oc)

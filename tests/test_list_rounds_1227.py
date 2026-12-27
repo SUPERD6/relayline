@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 import pytest
-from test_list_judged import ListEnv, wrote
+from test_list_judged import ASKS, ListEnv, wrote
 from test_nod import ROOT, wait_for
 
 from ccx import ledger, nod, recover
@@ -81,6 +81,80 @@ class TestRounds(ListEnv):
             self.ccx("q", "run", *KEEP)
         self.assertEqual((self.item(i)["status"], len(self.item(i)["tries"])), ("failed", 2), self.item(i))
 
+    def list_runs(self):
+        return subprocess.Popen([sys.executable, str(ROOT / "ccx.py"), "q", "run", *KEEP], cwd=self.work, env=self.env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+
+    def failed_rounds(self, i, calls, *why):
+        it = self.item(i)
+        self.assertEqual((len(self.asked("one")), it["status"], [t["why"] for t in it["tries"]]), (calls, "failed", [f"broken {w}" for w in why]), it)
+
+    def test_one_that_failed_before_a_question_counts(self):
+        for then, calls, why in ((("tree", "leaf", "root"), 4, ("here", "tree", "leaf")), (("here", "leaf", "root"), 3, ("here", "here"))):
+            with self.subTest(then=then):
+                self.as_shipped()
+                self.answers(one=[*others("here"), ASKS, *others(*then)])
+                i = self.add("one")
+                self.q("nod")
+                out = self.run_list()
+                self.q("decide", out["held"][i]["id"], "--answer", "euro")
+                for _ in range(3):
+                    self.ccx("q", "run", *KEEP)
+                self.failed_rounds(i, calls, *why)
+                self.tearDown()
+                self.setUp()
+
+    def test_what_the_sandbox_refused_is_not_tried_again_when_that_was_the_last(self):
+        self.as_shipped()
+        refused = {"status": "blocked", "summary": "broken shell", "open_questions": [], "err": "exec error: `ls` rejected: blocked by policy"}
+        self.answers(one=[*others("here", "tree"), refused, *others("leaf", "root")])
+        i = self.add("one")
+        self.q("nod")
+        for _ in range(3):
+            self.ccx("q", "run", *KEEP)
+        it = self.item(i)
+        self.assertEqual((len(self.asked("one")), it["failures"], it["questions"][0]["question"]), (3, 2, "broken shell"), it)
+
+    def test_one_that_failed_before_a_stop_counts(self):
+        self.as_shipped()
+        self.answers(one=[*others("here"), {**FAILED, "hang": 60}, *others("tree", "leaf", "root")])
+        i = self.add("one")
+        run = self.list_runs()
+        try:
+            self.assertTrue(wait_for(lambda: len(self.asked("one")) == 2, 60))
+            self.ccx("stop", self.item(i)["live"])
+        finally:
+            run.wait(60)
+        self.assertEqual((self.item(i)["status"], self.item(i)["why"], self.item(i)["failures"]), ("blocked", "stopped", 1))
+        self.ccx("q", "run", "--retry", i, *KEEP)
+        self.ccx("q", "run", *KEEP)
+        self.failed_rounds(i, 4, "here", "tree", "leaf")
+
+    def test_ccx_killed_in_the_round_after_a_review(self):
+        """What failed before the work that was reviewed counts; the round that was cut off goes on."""
+        for yes in (True, False):
+            with self.subTest(yes=yes):
+                (self.hub / "ccx" / "tiers.toml").write_text('[review]\nmode = "on"\n', encoding="utf-8")
+                self.env.update(FAKE_REVIEW="issues,pass", FAKE_REVIEW_BY="codex")
+                self.project(**{"x.py": ""})
+                self.answers(one=[*others("here"), wrote(write={"a.py": "1\n"}), {**wrote(write={"a.py": "2\n"}), "hang": 60}, *others("tree", "leaf", "root")])
+                i = self.add("one", mode="write")
+                if yes:
+                    self.q("nod")
+                run = self.list_runs()
+                try:
+                    self.assertTrue(wait_for(lambda: len(self.asked("one")) == 3, 60))
+                    fix = wait_for(lambda: next((r for d in paths().runs.iterdir() if (r := ledger.look_record(d / "run.json")[0])
+                                                 and r.get("review_round") and r.get("pid")), None), 30)
+                finally:
+                    run.kill()
+                    run.wait()
+                os.kill(fix["pid"], signal.SIGTERM)             # its AI, ours
+                self.after(yes, i)
+                self.failed_rounds(i, 5, "here", "tree", "leaf")
+                self.tearDown()
+                self.setUp()
+
     # ---------------------------------------------------------------- ccx is gone while a check runs
     def cut_at(self, yes, hang_at, says):
         """A piece whose n-th check never comes to its end: ccx is killed then, and the list started again. -> its id"""
@@ -92,8 +166,7 @@ class TestRounds(ListEnv):
         i = self.add("one", "--check", f'"{sys.executable}" chk.py', mode="write")
         if yes:
             self.q("nod")
-        run = subprocess.Popen([sys.executable, str(ROOT / "ccx.py"), "q", "run", *KEEP], cwd=self.work, env=self.env,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        run = self.list_runs()
         try:
             self.assertTrue(wait_for(lambda: (self.work / "pid").exists() and (self.work / "pid").read_text(), 60))
         finally:
@@ -179,9 +252,14 @@ def test_the_rounds_of_a_run_that_was_cut_off(attempts, n):
 def test_a_round_after_a_review_belongs_to_the_try_it_corrects():
     first = {"attempts": [row("check_failed", **said("E 1")), row("ok")]}
     assert len(nod._ended({}, {"attempts": [row("killed")]}, first)) == 1
+    assert len(nod._ended({}, {"attempts": []}, first)) == 1                     # its AI was not started yet
     assert len(nod._ended({}, {"attempts": [row("ok", **said("E 2"))]}, first)) == 2
     ask = nod.enough({"failures": 1, "tries": [{"same": "x"}]}, CFG)
     assert not ask({"attempts": [row("ok", **said("E 2"))]}) and ask({"attempts": [row("ok", **said("E 2"))]}, first)
+
+
+def test_two_failed_checks_of_an_older_ccx_are_not_the_same_error():
+    assert not nod._twice(nod._ended({}, {"attempts": [row("check_failed"), row("check_failed"), row("killed")]}, None))
 
 
 def test_when_a_run_calls_no_other_ai():

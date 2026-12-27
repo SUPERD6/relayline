@@ -441,7 +441,7 @@ class TestALimitIsNoTry(ListEnv):
         self.assertEqual(self.state(a, b), ["todo", "done"])
 
     def test_the_last_failure_names_the_command_that_tries_again(self):
-        self.answers(bad=[{"status": "failed", "summary": "no"}])
+        self.answers(bad=[{"status": "failed", "summary": f"no {w}"} for w in ("roof", "wall", "door")])
         i = self.add("bad")
         for _ in range(3):
             out = self.run_list()

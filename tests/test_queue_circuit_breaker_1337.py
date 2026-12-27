@@ -7,7 +7,18 @@ from test_adapters import AdapterEnv
 from test_queue_accept import AcceptEnv
 
 
+ALONE = "[defaults]\nauto_escalate = false\n"           # one round of an AI in each `q run`
+
+
+def fails(n=0):
+    return {"FAKE_STATUS": "failed", "FAKE_SUMMARY": f"broken {'abc'[n]}"}          # another error each time
+
+
 class TestCircuitBreaker(AdapterEnv):
+    def alone(self, more=""):
+        (self.hub / "ccx").mkdir(exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text(ALONE + more, encoding="utf-8", newline="")
+
     def test_retry_refusals(self):
         first = wq.add(self.work, "first", "look")["id"]
         second = wq.add(self.work, "second", "look", deps=[first])["id"]
@@ -63,6 +74,7 @@ class TestCircuitBreaker(AdapterEnv):
     def test_dependent_waits_until_retry_succeeds(self):
         first = self.j("q", "add", "inspect parser", "--minutes", "5", "--to", "claude")["id"]
         second = self.j("q", "add", "inspect tests", "--minutes", "5", "--dep", first)["id"]
+        self.alone()
         out = self.j("q", "run", env={"FAKE_STATUS": "vanish"})
         self.assertEqual(out["dep_blocked"], {second: [first]})
         self.assertIn("next q run", out["settle"])
@@ -73,8 +85,9 @@ class TestCircuitBreaker(AdapterEnv):
 
     def test_three_failures_then_manual_retry(self):
         piece = self.j("q", "add", "inspect parser", "--minutes", "5", "--to", "claude")["id"]
+        self.alone()
         for count in (1, 2, 3):
-            out = self.j("q", "run", env={"FAKE_STATUS": "vanish"})
+            out = self.j("q", "run", env=fails(count - 1))
             self.assertEqual([r["id"] for r in out["results"]], [piece])
             self.assertEqual(out["results"][0]["status"], "failed")
             if count < 3:
@@ -113,15 +126,14 @@ class TestCircuitBreaker(AdapterEnv):
     def test_lowered_limit_and_failed_override_in_warm_lane(self):
         piece = self.j("q", "add", "inspect parser", "--minutes", "5", "--to", "claude")["id"]
         self.assertEqual(self.j("q", "ls", "--long")["items"][0]["failures"], 0)
-        fail = {"FAKE_STATUS": "vanish"}
-        self.j("q", "run", "--lanes", "1", env=fail)
-        (self.hub / "ccx" / "tiers.toml").write_text(
-            "[defaults]\nqueue_failure_limit = 1\n", encoding="utf-8", newline="")
+        self.alone()
+        self.j("q", "run", "--lanes", "1", env=fails())
+        self.alone("queue_failure_limit = 1\n")
         self.assertEqual(self.j("q", "ls", "--long")["ready"], [])
         self.assertEqual(self.j("q", "run", "--lanes", "1")["results"], [])
         other = self.j("q", "add", "inspect tests", "--minutes", "5")["id"]
         out = self.j("q", "run", "--lanes", "1", "--retry", piece, "--force", "--reason", "fixed",
-                     env=fail)
+                     env=fails(1))
         self.assertEqual([r["id"] for r in out["results"]], [piece])
         q = self.j("q", "ls", "--long")
         self.assertEqual(q["ready"], [other])

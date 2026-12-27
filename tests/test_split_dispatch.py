@@ -210,6 +210,9 @@ class TestLandingWithoutAPassedCheck(SplitEnv):
         self.assertEqual((self.work / "skip.txt").read_text(encoding="utf-8"), "skipped")
 
     def test_default_limit_manual_takeover_lands_once_and_releases_dependent(self):
+        (self.hub / "ccx").mkdir(exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text(          # else a stronger one ends on the same error, and that is it
+            "[defaults]\nauto_escalate = false\n", encoding="utf-8")
         plan = {"title": "manual takeover", "pieces": [
             piece("parallel", "parallel.txt", to="codex"),  # concurrent writers get separate worktrees
             {"id": "fix", "title": "make fix.txt", "minutes": 20, "files": ["fix.txt"], "to": "claude",

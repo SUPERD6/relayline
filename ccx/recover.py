@@ -199,8 +199,10 @@ def _its_end(cli: str | None, run_dir: Path, n) -> dict:
     worked on the task (nod.py)."""
     from . import livecap
     from .agents import NAMES, get
+    if cli not in NAMES:
+        return {}
     try:
-        printed = (run_dir / f"events.{int(n)}.log").read_text(encoding="utf-8", errors="replace") if cli in NAMES else ""
+        printed = (run_dir / f"events.{int(n)}.log").read_text(encoding="utf-8", errors="replace")
     except (OSError, TypeError, ValueError):
         return {}
     if not livecap.over(cli, printed):
