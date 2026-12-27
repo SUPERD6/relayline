@@ -80,10 +80,12 @@ def _metered(attempt):
 
 
 def _totals(rec: dict) -> dict:
-    """Own attempts only. A missing meter is not a free run. Don't add cached writes twice. `at_least`: of some attempt only a
-    part could be read (`usage_partial`), so what was used is that much or more (#2084)."""
+    """Own attempts only. The attempt in flight is not here yet. A partial usage reading and a missing
+    duration affect different totals (#2084, #2099)."""
     attempts = rec.get("attempts") or []
     tokens = cost = seconds = None
+    running = rec.get("state") == "running" and bool(attempts)
+    time_missing = False
     if attempts and all(isinstance(a, dict) for a in attempts):
         if all(_metered(a) and (a.get("usage_partial") or not metering.usage_unread(a)) for a in attempts):
             try:
@@ -93,10 +95,17 @@ def _totals(rec: dict) -> dict:
                 pass
         if all(_number(a.get("ae_usd")) is not None and a["ae_usd"] >= 0 for a in attempts):
             cost = _number(round(sum(a["ae_usd"] for a in attempts), 6))
-        if all(_number(a.get("seconds")) is not None and a["seconds"] >= 0 for a in attempts):
-            seconds = _number(round(sum(a["seconds"] for a in attempts), 1))
-    least = any(isinstance(a, dict) and a.get("usage_partial") for a in attempts)
-    return {"tokens": tokens, "ae_usd": cost, "seconds": seconds, "count": len(attempts), **({"at_least": True} if least else {})}
+        # recover.py writes a placeholder zero for older readers when the start time was lost.
+        timed = [a for a in attempts if not a.get("seconds_unknown")]
+        time_missing = len(timed) != len(attempts)
+        if timed and all(_number(a.get("seconds")) is not None and a["seconds"] >= 0 for a in timed):
+            seconds = _number(round(sum(a["seconds"] for a in timed), 1))
+    totals = {"tokens": tokens, "ae_usd": cost, "seconds": seconds, "count": len(attempts)}
+    if running or any(isinstance(a, dict) and a.get("usage_partial") for a in attempts):
+        totals["at_least"] = True
+    if running or time_missing:
+        totals["seconds_at_least"] = True
+    return totals
 
 
 def _state(rec, item, facts, now, beat, conflict, undone, verdict=None, apart=False):
@@ -362,7 +371,8 @@ class Entry:
                 "checked_tree": rec.get("checked_tree"), "end_tree": self.end, "related": related,
                 "tracked_tree": (self.after or {}).get("tree"),
                 "handoffs": viewdata.handoff_history(rd, self.root)[-5:] if rec or item else [],
-                "attempts": [{k: a.get(k) for k in ("agent", "model", "effort", "seconds", "ae_usd", "usage_partial")}
+                "attempts": [{**{k: a.get(k) for k in ("agent", "model", "effort", "ae_usd", "usage_partial")},
+                              "seconds": None if a.get("seconds_unknown") else a.get("seconds")}
                              for a in rec.get("attempts") or [] if isinstance(a, dict)],
                 "usage": _totals(rec), "chain": _dict(rec.get("cost_chain")) or None}
 

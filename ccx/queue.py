@@ -665,6 +665,13 @@ def norm_id(x, items: dict | None = None) -> str:
     return s
 
 
+def _parent_id(parent: str | None, items: dict) -> str | None:
+    """Resolve shorthand the same way for a new piece and for an older row compared with it."""
+    if parent is not None and (key := norm_id(parent, items)) in items:
+        return key
+    return parent
+
+
 def request_digest(content) -> str:
     return hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=False, default=str).encode(
         "utf-8", "surrogatepass")).hexdigest()
@@ -749,25 +756,49 @@ def new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = None
     `once`: so is one that asks for the same as a piece still to be done; under a request id of its own only within the plan.
     `among`: only the pieces with these ids are looked at."""
     deps = [norm_id(d, q["items"]) for d in deps]           # `--dep 1` means q1
+    typed_parent = parent
+    parent = _parent_id(parent, q["items"])
     n = 1 + max((int(i[1:]) for i in q["items"] if i[1:].isdigit()), default=0)
     while f"q{n}" in q.get("taken", {}):                    # one that waits for `ccx q confirm` keeps its number
         n += 1
     depth = (q["items"][parent]["depth"] + 1) if parent in q["items"] else 0
+    legacy = None
     if request_id is not None or piece_of:
         if piece_of:
             request_id, digest = f"{piece_of[0]}#{piece_of[2]}", piece_of[1]
         else:
-            digest = request_digest([title, brief, deps, parent, {k: v for k, v in extra.items() if v is not None}])
+            fields = {k: v for k, v in extra.items() if v is not None}
+            digest = request_digest([title, brief, deps, parent, fields])
+            if parent != typed_parent:
+                # Before #2152 a shorthand parent was stored verbatim, at depth zero.
+                legacy = request_digest([title, brief, deps, typed_parent, fields])
+                if any(o.get("request_id") == request_id and o.get("request_digest") == legacy
+                       for o in q["items"].values()):
+                    digest = legacy
         extra = {**extra, "request_id": request_id, "request_digest": digest}
     it = {"id": f"q{n}", "title": title, "brief": brief, "deps": list(deps), "parent": parent, "depth": depth,
           **{k: v for k, v in extra.items() if v is not None}}
-    if request_id is not None and (old := _asked_before(q, request_id, digest) or _waiting_twin(q, it)):
-        q["items"].setdefault(old["id"], old)              # the next piece of the plan may wait for it
-        return {**old, "already_queued": True}
+    if request_id is not None:
+        old = _asked_before(q, request_id, digest) or _waiting_twin(q, it)
+        if not old and legacy:
+            old = _waiting_twin(q, {**it, "parent": typed_parent, "depth": 0, "request_digest": legacy})
+        if old:
+            q["items"].setdefault(old["id"], old)          # the next piece of the plan may wait for it
+            return {**old, "already_queued": True}
     if once and (old := _twin(q, it, piece_of and f"{piece_of[0]}#", among)):
         return {**old, "already_queued": True, "twin": True}
     if unknown := [d for d in deps if d not in q["items"]]:
         raise ValueError(f"unknown dependencies: {', '.join(unknown)}")
+    # A parent waits for all its parts. Check only new work, before publishing it even in memory.
+    up, seen, required = parent, set(), set(deps)
+    while required and up is not None:
+        up = norm_id(up, q["items"])
+        if up not in q["items"] or up in seen:
+            break
+        if up in required:
+            raise ValueError(f"dependency cycle: {up} is an ancestor and already waits for this piece")
+        seen.add(up)
+        up = q["items"][up].get("parent")
     q["items"][it["id"]] = {"status": "todo", **it}
     return it
 
@@ -780,7 +811,12 @@ def _twin(q: dict, want: dict, plan: str | None, among=None) -> dict | None:
     """The piece that asks for the very same (title, words, check, files, what it waits for...) and will be done by itself or is
     at work: not a finished one, nor one that was stopped or waits for the lead. What waits for `ccx q confirm` may never count."""
     def work(it: dict) -> dict:
-        return {k: sorted(map(str, v)) if k == "deps" and isinstance(v, list) else v for k, v in it.items() if k in asked and v not in (None, [], "")}
+        fields = {k: v for k, v in it.items() if k in asked and v not in (None, [], "")}
+        if isinstance(fields.get("deps"), list):
+            fields["deps"] = sorted(map(str, fields["deps"]))
+        if "parent" in fields:
+            fields["parent"] = _parent_id(fields["parent"], q["items"])
+        return fields
     asked = {*want, "to", "mode", "kind", "check", "check_from", "files", "uses", "parent", "deps"} - {*NOT_THE_WORK}
     mine = [] if want.get("request_id") and not plan else [q["items"][i] for i in (q["items"] if among is None else among)]
     return next((it for it in mine if (               # that plan was asked for once, however long ago

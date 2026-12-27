@@ -66,10 +66,24 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 
 想用还没发布的最新代码，可以运行：`pipx install git+https://github.com/SUPERD6/relayline`。
 
-最后一行是第一次派活（和 README、`ccx setup` 给的是同一条）。请在带 `README.md` 的项目文件夹里运行（用 README 里带 `--check` 的版本时还要是 git 仓库）；空文件夹里它没有可读的文件。不用向导、一步步来：`ccx init --hub <你的个人hub路径>`、
+上面的 `ccx run` 示例是只读任务。请在带 `README.md` 的项目文件夹里运行（用 README 里带 `--check` 的版本时还要是 git 仓库）。
+
+**新项目第一次改文件。** 第一次派可能改文件的任务时，`ccx run` 会先问你本人，同意一次对整个项目有效。
+在自己的终端里运行时，即使用了 `--bg`，也会在启动前询问 `[y/N]`。若启用了 Windows Hello，则改用窗口确认。
+如果 AI 或后台脚本代为派活，无法向你确认，任务就不会启动。先核对项目目录，同意后在自己的终端运行提示给出的命令，
+例如 `ccx held "文件夹" --kind first --ok`。看到询问时输入 `y`，然后重新派发原来的任务。找不到这条命令时，见[常见问题](faq.zh.md)。
+
+**受保护的分支。** 同意改文件后，子智能体仍无权推送到远端主线。ccx 会尽量拦截发往项目远端的普通 `git push`，但无法保证拦住所有推送。
+要把已完成的队列任务所在的 worktree 分支合入本地 `main`，先审阅改动，切到 `main`，再运行
+`ccx q accept --into-protected q1`（实验性功能，把 `q1` 换成任务编号）。这条命令不会推送。要更新远端，由你本人推送。
+
+不用向导、一步步来：`ccx init --hub <你的个人hub路径>`、
 `ccx sync`、`ccx sync --apply`、`ccx doctor`。hub 是你自己的一个文件夹，放共享记忆、技能和每次运行的记录。
 本机已经有 hub 时，`ccx init --hub` 换一个文件夹会停下并显示正在用的 hub，确实要换就加 `--force`（旧 hub 里的文件原样留着）。
 `--snapshot` / `--external-sync` 要改掉内容不同的 `layout.toml` 时也一样。
+
+`ccx uninstall` 只预览要移除的内容。`ccx uninstall --apply` 才移除列出的钩子、受管配置段等集成项。
+hub 里的数据和程序本身会保留。后续卸载步骤见[常见问题](faq.zh.md)。
 
 没有 pipx？给它单独建一个虚拟环境一样能装：
 
@@ -287,6 +301,8 @@ ccx batch plan.json                 # 互不依赖的任务并行；多个写任
                                     # （队列不保留每个任务的 cwd / tier / model / effort / review，加进去时会警告；队列自己路由，审查按默认的 auto）
 ccx q add "标题" --brief "..." [--dep q1] [--check CMD]   # 项目的待办队列；--plan plan.json 一次加整份计划
                                     # （{"tasks": ...} 或 task-split 的 {"pieces": ...}，认 depends_on、files）
+ccx q add "子任务" --parent 1       # 1 和 q1 指同一个父任务。旧版把父任务存成 1 的待办也能识别，
+                                    # 重复添加会原样返回已有子任务，确实要再加一份就用 --again
 ccx q add ... --request-id 编号      # 不确定上次 q add 成没成功？带同一个编号再发一次：已经排上的原样返回（失败或做完的也是，
                                     # 不会重跑），不会加两份；同一个编号换了内容、或计划文件改过，会拒绝
 ccx q add ... --again                # 单子里已有一字不差、还没做完的一块时，不加这个就不会再加一份，回答里说是哪一块；加了就再做一遍
