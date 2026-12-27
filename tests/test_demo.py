@@ -852,8 +852,9 @@ def test_overview_distinguishes_overrides_from_verified_work(server, tmp_path):
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
-def test_same_write_evidence_in_all_three_pages(built, tmp_path):
+def test_same_write_evidence_in_all_three_pages(built, tmp_path, monkeypatch):
     """The page API normally calls both an implicit and an explicit skip 'skipped'."""
+    from ccx import apijobs
     from ccx.commands.ui import _chat
     from test_ui_runs import HeadlessBrowser
 
@@ -863,7 +864,17 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path):
     review = {"by": "claude:sonnet:medium", "verdict": "pass"}
     skipped = {"verdict": "skipped", "skipped": "clean"}
     unknown = {**passed, "covers": {"unknown": "not python"}}
-    cases = [("implicit", passed, None), ("explicit", passed, skipped),
+    detail = apijobs.Facts.detail
+
+    def older_response(facts):
+        data = detail(facts)
+        if facts.work.get("run_id") == "demo-legacy":
+            data.pop("review_gap", None)
+            data.pop("acceptance_hint", None)
+        return data
+
+    monkeypatch.setattr(apijobs.Facts, "detail", older_response)
+    cases = [("implicit", passed, None), ("explicit", passed, skipped), ("legacy", passed, skipped),
              ("uncovered", unknown, skipped), ("independent", unknown, review),
              ("edited", {**passed, "covers": {"files": ["tests/test_other.py"], "n_files": 1}}, review),
              ("verified", passed, review), ("unstarted", {**passed, "started": False}, review),
@@ -885,7 +896,7 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path):
             b.call("Page.navigate", {"url": srv.url})
             language = {"chat": "#lang", "workbench": "#language", "overview": "[data-do=lang]"}[page]
             for name, _, _ in cases:
-                ready = name in ("verified", "explicit", "independent")
+                ready = name in ("verified", "explicit", "independent") or (name == "legacy" and not chat)
                 if chat:
                     selector, title = "#jobs .item", "#jobTop h2"
                 elif page == "workbench":
@@ -913,6 +924,9 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path):
                         assert primary == ("accept" if ready else "more"), (name, lang, primary)
                         accept = b.evaluate("document.querySelector('#jobTop [data-f=accept]').innerText")
                         assert (accept == override) == (not ready), (name, lang, accept)
+                        if name == "legacy":
+                            uncertain = "cannot confirm" if lang == "en" else "无法确认"
+                            assert uncertain in b.evaluate("document.querySelector('#jobTop').innerText")
                         if name in ("implicit", "explicit"):
                             missing = "No review or policy skip" if lang == "en" else "没有复核或按规则跳过"
                             assert (missing in b.evaluate("document.querySelector('#jobTop').innerText")) == (name == "implicit")

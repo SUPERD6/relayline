@@ -1,5 +1,6 @@
 {
   "en": {
+    "before_unknown_skip": "This record cannot confirm whether a review was skipped under the rules. Check the changes before accepting.",
     "title": "relayline chat", "demo": "sample data", "offline": "Lost the connection to ccx. Trying again.",
     "offline_long": "ccx no longer answers here; it stops when its page has been gone for a while. Copy what you have written and open the page again: the icon, or ccx ui --chat. Your jobs are kept.",
     "ended": "This page's address is no longer valid. Run ccx ui --chat again.", "lang": "中文", "lang_title": "切换到中文", "theme_dark": "Dark",
@@ -91,6 +92,7 @@
     "raw_check": "The check", "raw_review": "The review", "raw_more": "Show more", "raw_none": "Nothing is recorded."
   },
   "zh": {
+    "before_unknown_skip": "旧记录无法确认是否按规则跳过了复核。请先核对改动，再决定是否收下。",
     "title": "relayline 聊天框", "demo": "示例数据", "offline": "和 ccx 的连接断了，正在重试。", "offline_long": "ccx 在这里没有回应了：网页离开久了它会自己停。先把写了一半的话复制下来，再重新打开：点桌面图标，或运行 ccx ui --chat。活都还在。", "ended": "这个网页地址已经失效，请重新运行 ccx ui --chat。", "lang": "English",
     "lang_title": "Switch to English", "theme_dark": "深色", "theme_light": "浅色", "hello": "要做什么？", "say_label": "要做的事",
     "say_hint": "比如：修好导出按钮，Codex 写，Claude 审", "in": "项目", "who_auto": "谁做：自动挑", "who_set": "谁做：{who}", "send": "下一步", "sending": "稍等", "left": "剩 {n}%",
