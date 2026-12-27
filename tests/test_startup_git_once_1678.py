@@ -1,4 +1,4 @@
-"""#1678: one `ccx mem delta` asks git about its folder once and passes the answer down: find_root, the relay hint
+"""#1678, #1379: one `ccx mem delta` (and one `ccx turn`) asks git about its folder once and passes the answer down: find_root, the relay hint
 and the task-checkpoint lines used to start a git process each (find_root even twice). Fake CLIs only."""
 import json
 import os
@@ -10,6 +10,7 @@ from unittest import mock
 from test_ccx import Env
 
 from ccx import cli, project
+from ccx.commands.board import turn_output
 
 
 class TestStartupGitOnce(Env):
@@ -45,6 +46,22 @@ class TestStartupGitOnce(Env):
         self.assertEqual(len(seen), 1, seen)           # before: four (find_root twice, relay root, checkpoint root)
         self.assertIn("--git-common-dir", seen[0])
         self.assertIn("--show-toplevel", seen[0])
+
+    def test_one_git_process_for_a_whole_turn(self):
+        """Also in a repository without .ccx/context.md, where the folder is found by git alone."""
+        for known in (True, False):
+            with self.subTest(project=known):
+                if not known:
+                    (self.work / ".ccx" / "context.md").unlink()
+                real, seen = subprocess.run, []
+
+                def spy(argv, *a, **k):
+                    if Path(str(argv[0])).stem.lower() == "git":
+                        seen.append(list(argv))
+                    return real(argv, *a, **k)
+                with mock.patch("subprocess.run", spy):
+                    turn_output("claude", {"session_id": "s1", "prompt": "hi", "cwd": str(self.work)}, 0)
+                self.assertEqual(len(seen), 1, seen)
 
     def test_unfinished_task_line_still_shows(self):
         tasks = self.work / ".ccx" / "tasks"

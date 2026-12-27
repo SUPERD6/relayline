@@ -9,7 +9,7 @@ import time
 from unittest import mock
 
 from _own_procs import end_own
-from ccx import cli, nod, queue as wq
+from ccx import cli, firstchange, nod, queue as wq
 from ccx.commands import list_on, workqueue
 from ccx.config import load_config
 from test_ccx import ROOT
@@ -65,6 +65,30 @@ class AnAnswer(_TheList):
 
     def test_a_stopped_one_stays(self):
         self.stays(lambda one: nod.stopped(self.work))
+
+    def test_the_yes_to_a_first_change_is_news_too(self):
+        """Also after it was tried in vain for so long that no alarm is left."""
+        yes = [False]
+        self.answers(one=[{**DONE, "write": {"one.txt": "1"}}])
+        with mock.patch.object(firstchange, "needed", lambda cwd: not yes[0]), mock.patch.object(firstchange, "window", lambda cwd: ""), \
+                mock.patch.object(firstchange, "settle", lambda cwd: yes.__setitem__(0, True)):
+            one = self.ccx("q", "add", "one", "--brief", "look at <one>", "--to", "claude", "--mode", "write")[1]["id"]
+            self.ccx("q", "nod")
+            self.ccx("q", "run", "--from", "codex")
+            self.assertEqual((self.status(one), self.asked("one")), ("todo", 0))
+            wq.set_meta(self.work, "nod", lambda q: {**q["meta"]["nod"], "wait": {**q["meta"]["nod"]["wait"], "until": None}})
+            self.assertEqual(nod.due(self.p, self.work, load_config(self.p))["next"], "no")
+            said = self.ccx("held", str(self.work.parent), "--kind", "first", "--ok")[1]        # one yes for all below it
+        self.assertEqual((said["next"], self.status(one), self.asked("one")), ("send the job again; what is on a list goes on by itself", "unverified", 1), said)
+
+    def test_a_yes_for_another_project_is_none(self):
+        """Its list waits as before: neither tried again nor said to go on."""
+        self.asking()
+        with mock.patch.object(firstchange, "needed", lambda cwd: True), mock.patch.object(list_on, "news", side_effect=AssertionError), \
+                mock.patch.object(nod, "look_again", side_effect=AssertionError) as again:
+            self.assertEqual(list_on.not_allowed(), [self.work.resolve()])
+            self.assertFalse(list_on.allowed(list_on.not_allowed()))
+            again.assert_not_called()
 
     def test_a_new_yes_after_a_stop_is_no_start(self):
         def anew(one):

@@ -6,13 +6,15 @@ from __future__ import annotations
 import bisect
 import math
 import sys
+import time
 
-from . import daymoney, happened, ledger, livecap, onlyperson
+from . import daymoney, happened, ledger, livecap, onlyperson, readscope
 from .config import load_config
 from .metering import of_reviews
 from .receipt import _spent, _tokens, _unknown, _unread
 from .request import Request
 from .runroot import queue_piece
+from .wholejob import is_side
 
 CAPS = ("max_usd", "max_tokens")
 NEXT = "give a higher cap for the whole job, or do the rest yourself"
@@ -100,9 +102,21 @@ def _load(p, rid) -> dict | None:
 
 
 def when(r: dict) -> tuple:
-    """Which of a job's runs began first: an id of an older ccx says it only to the second."""
+    """Which of a job's runs began first. By `ts`: an id says it by the clock on the wall, which goes back an hour once a year,
+    and one of an older ccx only to the second."""
     ts = r.get("ts")
-    return r["run_id"][:15], ts if ledger.is_finite_num(ts) else 0, r["run_id"]
+    if not ledger.is_finite_num(ts):
+        try:
+            ts = time.mktime(time.strptime(r["run_id"][:15], "%Y%m%d-%H%M%S"))
+        except (ValueError, OverflowError):
+            ts = 0
+    return ts, r["run_id"]
+
+
+def _day_before(found: dict) -> str:
+    """How the id of a run that began after the first of these can begin at the earliest, wherever the clock was set since."""
+    first = min(when({**(rec or {}), "run_id": rid})[0] for rid, rec in found.items())
+    return time.strftime("%Y%m%d-%H%M%S", time.localtime(first - 86400)) if first > 86400 else ""
 
 
 def last_in(p, session: str | None, until: dict | None = None) -> dict | None:
@@ -165,7 +179,7 @@ def runs(p, prev: dict) -> tuple[dict[str, dict], dict[str, str | None]]:
             todo.append(old)
         else:
             first_ones[rec["run_id"]] = up
-    first, others, up = min(found)[:15], {}, {}
+    first, others, up = _day_before(found), {}, {}
     try:
         names = [d.name for d in p.runs.iterdir() if d.name[:15] >= first and d.name not in found]
     except OSError:
@@ -181,6 +195,11 @@ def runs(p, prev: dict) -> tuple[dict[str, dict], dict[str, str | None]]:
     return found, first_ones
 
 
+def _answered(rec: dict) -> bool:
+    """A message answered in a session of the job, by an AI that may change files: no work on the job, but in its folder."""
+    return is_side(rec) and rec.get("mode") == "write"
+
+
 def whole(p, rows: list[dict]) -> dict[str, list[dict]]:
     """{the run a job began with: the ledger rows of all of it, its reviews too}, in the order they began. For looking at many
     jobs that are over: it reads a record only of a run that goes on with another, once."""
@@ -193,7 +212,7 @@ def whole(p, rows: list[dict]) -> dict[str, list[dict]]:
         def last(session) -> str | None:            # as _last_id, without going through the ledger for each
             before = talks.get(session, []) if isinstance(session, str) else []
             at = bisect.bisect_left(before, when(r))        # noqa: B023 — used in this round only
-            return before[at - 1][2] if at else None
+            return before[at - 1][-1] if at else None
         if str(r.get("label") or "").startswith("review:"):
             came[rid] = r["label"][7:]
         elif r.get("resume_chain") or r.get("carried_on"):
@@ -214,27 +233,32 @@ def whole(p, rows: list[dict]) -> dict[str, list[dict]]:
     return out
 
 
-def past_damaged(p, found: dict, up: list[str]) -> dict:
+@readscope.once
+def past_damaged(p, found: dict, up: list[str], answers: bool = False) -> dict:
     """The runs of a job, {id: record}, with those that records do not lead to: one whose own is gone or damaged is None,
-    and events.jsonl says what it went on from. up: what the first ones went on from."""
+    and events.jsonl says what it went on from. up: what the first ones went on from. `answers`: with those `_answered`."""
     found = dict(found)
     while up:
         if (rid := up.pop()) not in found:
             found[rid] = _load(p, rid)
             up += [x for x in [_from(p, rid, found[rid])] if x]
-    first, rows = min(found)[:15], {r.get("run_id"): r for r in ledger.rows(p) if not r.get("type")}
+    first, rows = _day_before(found), {r.get("run_id"): r for r in ledger.rows(p) if not r.get("type")}
+    talks = {a.get("session_id") for rec in found.values() for a in ledger.attempts_of(rec or {})} - {None} if answers else set()
     recs = {d.name: _load(p, d.name) for d in p.runs.iterdir() if d.name[:15] >= first and d.name not in found
-            and (d.name not in rows or rows[d.name].get("resume_chain") or rows[d.name].get("carried_on"))}
-    later = {rid: _from(p, rid, rec) for rid, rec in recs.items() if rec is None or _on_the_job(rec)}
+            and ((row := rows.get(d.name)) is None or row.get("resume_chain") or row.get("carried_on")
+                 or row.get("mode") == "write" and not talks.isdisjoint(row.get("sessions") or ()))}
+    later = {rid: _from(p, rid, rec) for rid, rec in recs.items() if rec is None or _on_the_job(rec) or answers and _answered(rec)}
     while more := [rid for rid, came in later.items() if came in found and rid not in found]:
         found.update({rid: recs[rid] for rid in more})
     return found
 
 
-def with_damaged(p, prev: dict) -> dict[str, dict | None]:
-    """`runs`, with those of the job whose record is there and cannot be read: None."""
+@readscope.once
+def in_its_folder(p, prev: dict) -> dict[str, dict | None]:
+    """`runs`, with all others that may have changed files for it: one whose record is there and cannot be read (None), and a
+    message answered in its session."""
     found, first_ones = runs(p, prev)
-    return {rid: rec for rid, rec in past_damaged(p, found, [up for up in first_ones.values() if up]).items()
+    return {rid: rec for rid, rec in past_damaged(p, found, [up for up in first_ones.values() if up], answers=True).items()
             if rec or (p.runs / rid / "run.json").exists()}
 
 

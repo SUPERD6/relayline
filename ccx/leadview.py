@@ -237,7 +237,8 @@ def receipt_notes(res: dict) -> list[str]:
             notes.append(unseen)
     if review_not_run(res) and not (cap and cap.get("stopped_before") == "review"):
         why = " ".join(str(review.get("error") or review.get("reason") or "all reviewers failed").split())
-        why = why if len(why) <= 80 else why[:77] + "..."
+        from .transcript import cut
+        why = why if len(why) <= 80 else cut(why, 77) + "..."
         notes.append(why if review.get("owed") else f"review not run ({why})")
     missed = res.get("namecheck_not_checked")       # #1188: the recap is all a `tail` or a wake-up shows
     if missed:

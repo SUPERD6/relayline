@@ -115,8 +115,9 @@ def able(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> tuple[list, 
 
 def mark(why: str | None, said: str, waiting: list[dict], **more) -> dict:
     """The review of a run that has none yet. `said`: why nobody could, in words. `waiting`: from `able`."""
+    from .transcript import cut
     ends = [x["until"] for x in waiting if x.get("until")]
-    return {"verdict": "not-run", "owed": True, "reason": why, "error": f"not reviewed yet: {said}"[:400],
+    return {"verdict": "not-run", "owed": True, "reason": why, "error": cut(f"not reviewed yet: {said}", 400),
             "since": int(time.time()), "waiting_for": [x["who"] for x in waiting],
             **({"until": int(min(ends))} if ends else {}), **more}
 
@@ -261,7 +262,7 @@ def keep(p: Paths, record: dict, cwd: Path, prev: dict | None = None, req=None) 
         if not end:
             record["review"]["not_kept"] = "git could not store the files as they are now"
         dirs = repo_dirs(cwd)
-        write(p, rid, {"run_id": rid, "cwd": str(cwd), "tree": end, "git": str(dirs[1]) if dirs else None,
+        write(p, rid, {"run_id": rid, "cwd": str(cwd), "asked": os.path.abspath(req.cwd) if req else None, "tree": end, "git": str(dirs[1]) if dirs else None,
                        "tries": 0, "next_try": 0, "again": {k: getattr(req, k) for k in AGAIN} if req else None})
     except Exception as e:  # noqa: BLE001 — the mark in the record stands without it
         if is_owed(record):

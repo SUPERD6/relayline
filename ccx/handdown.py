@@ -142,7 +142,7 @@ def _left(p, mine: list[tuple[str, dict]], root: Path) -> tuple[str, list[str], 
     snaps: dict[str, bool] = {}
     for rid, rec in mine:
         snap = run_snapshot(p, rec) or {}
-        root_id = snap.get("chain_from") or rid
+        root_id = snap.get("began_in") or rid                    # `chain_from` may be one that only read (run_snapshot)
         chains.setdefault(root_id, []).append((rid, rec))
         snaps[root_id] = snaps.get(root_id) or bool(snap)
     state, stands, names, sources = None, "", set(), []

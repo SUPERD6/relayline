@@ -53,6 +53,67 @@ class TestSameWords(Writes):
             self.assertEqual(self.ended(done["id"])["state"], "stopped")
         self.assertEqual(self.about(), (done["id"], ["same_done"]))
 
+    def stopped_after(self, row, **more):
+        """A message in its conversation, stopped before it was answered. The page sends no mode: it keeps that of the work."""
+        with writes(**HANGS):
+            self.ask("go_on", job=row["id"], seen=row["rev"], say="why so?", request_id=f"q{row['id']}", **more)
+            self.ask("stop", job=row["id"], request_id=f"s{row['id']}")
+            self.assertEqual(self.ended(row["id"])["state"], "stopped")
+
+    def test_nor_for_work_that_was_accepted_before(self):
+        for more in ({"mode": "read"}, {}):
+            with self.subTest(more):
+                wish = {"task": f"add x to a.py {len(more)}"}
+                done = self.made(f"a.py=x = {len(more)}", **wish)
+                self.ask("accept", job=done["id"], seen=done["rev"], ok=True, say="fine", request_id=f"y{len(more)}")
+                self.stopped_after(self.ended(done["id"]), **more)
+                self.assertEqual(self.about(**wish), (done["id"], ["same_done"]))
+                self.assertEqual(self.about(task="why so?"), (None, []))
+
+    def test_nor_does_any_message_that_was_stopped(self):
+        done = self.made()
+        self.stopped_after(done)
+        self.assertEqual(self.about(), (done["id"], ["same_done"]))
+
+    def test_nor_when_it_only_read(self):
+        wish = {"task": "what is in a.py?", "mode": "read"}
+        jid = self.begin(**wish)
+        self.stopped_after(self.ended(jid))
+        self.assertEqual(self.about(**wish), (jid, ["same_done"]))
+
+    def test_undone_and_then_a_stopped_message_is_to_be_done_again(self):
+        row = self.made()
+        self.ask("confirm", token=self.ask("undo", job=row["id"], seen=row["rev"], request_id="u")["done"]["confirm"]["token"])
+        self.stopped_after(self.ended(row["id"]))
+        self.assertEqual(self.about(), (None, []))
+
+    def test_what_was_turned_down_after_a_second_round_is_too(self):
+        row = self.made()
+        with writes("a.py=x = 2"):
+            self.ask("go_on", job=row["id"], seen=row["rev"], say="make it 2", request_id="m")
+            row = self.ended(row["id"])
+        self.ask("accept", job=row["id"], seen=row["rev"], ok=False, say="no", request_id="n")
+        self.stopped_after(self.ended(row["id"]))
+        self.assertEqual(self.about(), (None, []))
+
+    def test_and_what_was_taken_out_of_the_project_again(self):
+        row, wish = self.copied(), {"task": "add y to b.py"}
+        self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="a")
+        self.assertEqual(self.about(**wish), (row["id"], ["same_done"]))
+        row = self.ended(row["id"])
+        self.ask("confirm", token=self.ask("undo", job=row["id"], seen=row["rev"], request_id="u")["done"]["confirm"]["token"])
+        self.stopped_after(self.ended(row["id"]))
+        self.assertEqual(self.about(**wish), (None, []))
+
+    def test_a_damaged_round_stands_in_the_way_of_no_other_job(self):
+        row = self.made()
+        self.stopped_after(row)
+        f = self.p.runs / row["id"] / "run.json"
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        f.write_text(json.dumps({**{k: v for k, v in rec.items() if k != "tier"}, "result": "x"}), encoding="utf-8")
+        for task in ("add x to a.py", "add y to b.py"):
+            self.assertEqual(self.about(task=task), (None, []))
+
     def test_a_plan_says_nothing_of_one_that_was_done_since(self):
         old = self.ask("plan", wish=self.WISH)["plan"]["id"]
         done = self.made()

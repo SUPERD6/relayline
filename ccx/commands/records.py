@@ -14,7 +14,7 @@ from ..landed import undo
 from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, _fix_may_start, fix_round, fix_round_due, fix_round_finishing,
                          follow_chain)
 from ..pickable import provider_agents
-from .common import _out, lead_out, lead_session_id
+from .common import _out, answer_out, lead_out, lead_session_id
 from ..receipt import compact, recap
 from ..usage import unread_fields, unread_note
 
@@ -203,6 +203,18 @@ def _result(rec: dict, asked: str, rid: str, full: bool, cfg: dict | None = None
     return leadview.with_headline(res)
 
 
+def _more(res: dict, rec: dict) -> dict:
+    """What a receipt leaves out and sends its reader here for: what the review found in full, the end of a failed check."""
+    rec = wholejob.whole(paths(), rec)
+    if full := (rec.get("review") or {}).get("issues_full"):
+        res["review"] = {**(res.get("review") or {}), "issues": full}
+    check = rec.get("check") or {}
+    if check.get("tail") and check.get("passed") is not True:
+        from ..transcript import check_tail
+        res["check"] = {**(res.get("check") or {}), "tail": check_tail(check)}
+    return res
+
+
 def _doing(p, rec, rid) -> dict:
     """{"doing": what a running job's AI was last seen to do}, or {}. Read from its log each time, never kept."""
     if not isinstance(rec, dict) or rec.get("state") != "running":
@@ -236,6 +248,7 @@ def cmd_show(a) -> int:
     ids = a.run_id
     if a.any:
         # several runs in flight: hand back every one that has finished (blocking with --wait until one has)
+        from ..transcript import masked
         t0 = time.time()
         done, running = wait_any(p, ids, a.wait if a.wait is not None else 0.0)
         # running: the ids as asked, so the next call still reports the chain (asked -> fix round) and the lead
@@ -243,12 +256,12 @@ def cmd_show(a) -> int:
         running = [asked for asked, _ in running]
         cfg = load_config(p)
         out = {"finished": [_result(rec, asked, rid, True) if a.full else leadview.with_headline(
-                            leadview.render(_result(rec, asked, rid, False, cfg), cfg)[0]) for asked, rec, rid in done],
+                            leadview.render(masked(_result(rec, asked, rid, False, cfg)), cfg)[0]) for asked, rec, rid in done],
                "running": running,
                "waited_s": round(time.time() - t0, 1)}
         if running:
             out["next"] = f"ccx show {' '.join(running)} --any --wait"
-        _out(out)
+        (_out if a.full else answer_out)(out)
         return 0
     if len(ids) > 1:
         raise ValueError("several run ids need --any (it returns every finished one)")
@@ -291,7 +304,7 @@ def cmd_show(a) -> int:
         print(f"\nlogs: {p.runs / rid}")
         print("\n" + "\n".join(_happened(p, rec)))
         return 0
-    res = _result(rec, run_id, rid, False)           # as --wait reports the chain, including role evidence
+    res = _more(_result(rec, run_id, rid, False), rec)       # as --wait reports the chain, including role evidence
     if fix_round_due(p, rec):
         # the review found problems and its fix round is about to start: this record is not the result yet
         res.update(ok=False, fix_round="starting", next=f"ccx show {run_id} --wait")
@@ -311,7 +324,7 @@ def cmd_show(a) -> int:
         cfg = load_config(p)
     except (OSError, ValueError):                  # a damaged settings file does not keep a record from being shown
         cfg = {}
-    _out(leadview.with_headline(leadview.whole(res, cfg)))
+    answer_out(leadview.with_headline(leadview.whole(res, cfg)))
     return 0
 
 
