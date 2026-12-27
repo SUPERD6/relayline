@@ -213,23 +213,66 @@ def test_background_unconfirmed_and_unknown_are_never_done(page, monkeypatch):
     assert not out["ok"] and out["reason"] == "outcome_unknown"
 
 
-def test_refused_child_does_not_report_background_success(page):
+@pytest.mark.parametrize("busy", [False, True], ids=["real", "busy-at-confirmation"])
+def test_refused_child_does_not_report_background_success(page, monkeypatch, busy):
     srv, root, _ = page
     queue.add(root, "alpha", "inspect alpha", to="codex", mode="read", minutes=5)
     queue.set_budget(root, 8)
     r = preview(srv, ["ccx", "q", "--cwd", str(root), "resume"])
     queue.update(root, "q1", brief="changed")
     gid, = rows(srv)
-    out = confirm(srv, r)[1]
+    children = []
+    exited = threading.Event()
+
+    class TrackResume(subprocess.Popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if isinstance(self.args, list) and "--grant" in self.args and gid in self.args:
+                children.append(self)
+
+    if busy:
+        # Model contention in the parent until it observes the child's exit. Even on a fast machine,
+        # the page must report pending and an early rows() call would fail with the original error.
+        lock = grants.ledger_lock
+
+        def while_running(path, *args, **kwargs):
+            if children and not exited.is_set():
+                raise grants.Refused("lock", why="busy")
+            return lock(path, *args, **kwargs)
+
+        monkeypatch.setattr(ui_grants, "START_WAIT_S", 0)
+        monkeypatch.setattr(grants, "ledger_lock", while_running)
+
+    # The child can hold the ledger lock throughout its target check (#2165).
+    # Block on the process handle (waitpid on POSIX) and put the deadline on the event to avoid polling.
+    def reap(proc):
+        proc.wait()
+        exited.set()
+
+    try:
+        with mock.patch.object(subprocess, "Popen", TrackResume):
+            out = confirm(srv, r)[1]
+        child, = children
+        assert child.pid == out["pid"]
+        threading.Thread(target=reap, args=(child,), daemon=True).start()
+        assert exited.wait(40), f"queue resume {child.pid} did not exit"
+    finally:
+        for proc in children:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
+    if busy:
+        assert out["pending"]
     if out.get("pending"):
         assert out["started"] and out["confirmed"] is False
         assert out.get("grant_state") not in ("done", "refused")
-        wait_until(lambda: rows(srv)[gid]["state"] in ("refused", "done", "unknown"))
     else:
         assert not out["ok"] and not out["started"] and out["reason"] == "changed"
     log = Path(out["log"])
-    wait_until(lambda: '"delegated"' in log.read_text(encoding="utf-8"))
+    assert '"delegated"' in log.read_text(encoding="utf-8")
     final = rows(srv)[gid]
+    assert final["state"] in ("refused", "done", "unknown")
     assert (final["state"], final.get("why")) == ("refused", "changed"), final
     assert queue.load(root)["items"]["q1"]["status"] == "todo"
     assert not (root.parent / "calls").exists()
