@@ -63,8 +63,9 @@ def _word_before(work: dict, rec: dict) -> bool:
 
 
 def _closed(work: dict, rec: dict) -> bool:
-    """Was `work` accepted before `rec` was asked for? Then nothing about it is open, and `rec` speaks for itself."""
-    return said(work) is True and _word_before(work, rec)
+    """Was `work` accepted before `rec` was asked for? Then nothing about it is open, and `rec` speaks for itself. A yes to an
+    answer is none to the work that it was about."""
+    return said(work) is True and work.get("mode") != "read" and _word_before(work, rec)
 
 
 def _ids(runs) -> list[str]:
@@ -257,11 +258,11 @@ def _open_before(p, runs: list[dict], joined: bool, fix: bool, snapshot_of, fixe
     Those of the work itself come before those of a message answered on the way, which say nothing of it."""
     of_the_answer = None
     for run in runs:
+        if run.get("mode") != "write":                     # a yes to an answer settles nothing of the work
+            continue
         aside = is_side(run)                               # a message that was answered: it settles nothing but itself
         if said(run) is True and not aside:
             return of_the_answer
-        if run.get("mode") != "write":
-            continue
         if said(run) is not True and not _gone(p, run, _ids(runs)):
             if (left := found_in(run)) and (not fix or left.get("run") != run.get("run_id")):
                 left = {**left, "joined": bool(left.get("joined") and joined)}
@@ -359,7 +360,7 @@ class Earlier:
             up, job, lost = self._job(rec)
             runs = work_so_far(self.p, rec, up[0], job, up) if up else []
             note_before(self.p, rec, [self(r) for r in reversed(runs)][::-1], _snap(self.p, rec), _snap)
-            lost = None if any(said(r) is True for r in up) else lost          # what came before work that was accepted is settled
+            lost = None if any(said(r) is True and r.get("mode") == "write" and not is_side(r) for r in up) else lost          # what came before work that was accepted is settled
         except Exception as e:  # noqa: BLE001 — a damaged record hides no other
             lost = f"{type(e).__name__}: {str(e)[:200]}"
         if lost and not rec.get("open_before"):
