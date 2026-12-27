@@ -2894,12 +2894,13 @@ def _runs_since(p: Paths, repo: Path, group: set[str]) -> list[dict]:
 def _taken_back(p: Paths, runs: dict[str, dict]) -> list[dict]:
     """These (the undo.json of each run), `taken_back` where an undo took it back since it began, brought back again or not."""
     def ts(run: str, *files: str) -> list[float]:
-        return [t for f in files if isinstance(t := (_json_or_none(p.runs / run / f) or {}).get("ts"), (int, float))]
+        said = (_json_or_none(p.runs / run / f) for f in files)
+        return [s["ts"] for s in said if isinstance(s, dict) and isinstance(s.get("ts"), (int, float))]
     chain = {run: s.get("began_in") or s.get("chain_from") or run for run, s in runs.items()}
     undone = {}                                  # of a whole chain one has the note
     for run, first in chain.items():
-        undone[first] = max([undone.get(first, 0), *ts(run, "undone.json", "undone-before.json")])
-    return [{**s, "taken_back": undone[chain[run]] > max(ts(run, "run.json"), default=0)} for run, s in runs.items()]
+        undone[first] = max([undone.get(first, 0), *(t for x in (run, first) for t in ts(x, "undone.json", "undone-before.json"))])
+    return [{**s, "taken_back": undone[chain[run]] > max(ts(run, "run.json"), default=float("inf"))} for run, s in runs.items()]
 
 
 def _index_ends(repo: Path, runs: list[dict]) -> list[dict]:
@@ -2912,7 +2913,7 @@ def _index_ends(repo: Path, runs: list[dict]) -> list[dict]:
     return out[::-1]
 
 
-MAYBE_CUT_OFF = ("What was staged of these stays staged, and it may be from the run that was cut off "
+MAYBE_CUT_OFF = ("The version of these that was staged may be from the run that was cut off, too "
                  "(这几个文件暂存过的那一版，也可能是中途断掉的那次运行自己暂存的)")
 
 
@@ -3522,7 +3523,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             said += [f"Of these a version was only in the git index until this work staged the file again: {_ids(x)}. Save it if you want it, then take "
                      "the file out with `git restore --staged <file>` (有一版本来只在暂存区里，后来又被这件活暂存了一遍：要的话先存下来，再取消暂存)"] if (
                 x := {n: [over[n][0].split()[1]] for n in staged_only if n in over}) else []
-            said += [f"{MAYBE_CUT_OFF}: {_names(x)}"] if (x := [n for n in staged_only if n in over and n in _by_cut_off(repo, _index_ends(repo, of_group))]) else []
+            said += [f"{MAYBE_CUT_OFF}: {_names(x)}"] if (x := sorted({*staged_only} & _by_cut_off(repo, _index_ends(repo, of_group)))) else []
             later = ". ".join([*said, *([later] if later else [])])
         return _not_apart(p, run_id, mixed, _changed_since(mixed, later, base, ends), left, apply, wrong, piece, apply or grant_preview)
     restore = [x for x in restore if x not in left and x not in joined_in]
@@ -3684,7 +3685,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         out["warning"] += f". --apply refuses, because putting these back would remove a git index entry that is to stay: {_names(conflicts)}"
     if restaged and "warning" in out:
         out["warning"] += f". The run staged these files besides its own; what was staged of them before is staged again, the files stay as they are: {_names(sorted(restaged))}"
-        if x := sorted({*restaged} & _by_cut_off(repo, _index_ends(repo, of_group))):
+        if x := sorted(({*restaged} - {*theirs_too}) & _by_cut_off(repo, _index_ends(repo, of_group))):
             out["warning"] += f". {MAYBE_CUT_OFF}: {_names(x)}"
     odd = [r for r in restore if kind[r] == "other" and foreign and r not in foreign["copyable"]]
     if odd:
@@ -3718,9 +3719,9 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         lost_in_index = {n: x for n, ids in lost_in_index.items() if (x := [i for i in ids if i not in back_in.get(n, ())]) and (declared is None or declared([n]))}
         if lost_in_index:
             unsure = _by_cut_off(repo, [*own, *others]) & {*lost_in_index}
-            note = (f"Somebody{' (or a run that was cut off)' if unsure else ''} had staged another version of these files, they were staged again after "
+            note = (f"Somebody{' (or a run that was cut off or is not over)' if unsure else ''} had staged another version of these files, they were staged again after "
                     f"that, and that version is not put back: {_ids(lost_in_index)} "
-                    f"(有人{'（也可能是中途断掉的那次运行）' if unsure else ''}暂存过的一版被后来的暂存盖掉了，不会放回去，用这条命令能看到)")
+                    f"(有人{'（也可能是中途断掉或还没跑完的那次运行）' if unsure else ''}暂存过的一版被后来的暂存盖掉了，不会放回去，用这条命令能看到)")
             if restore or new_files or unstage or own_hand:
                 out["staged_lost_note"] = note
             else:                                            # all that there is to say then

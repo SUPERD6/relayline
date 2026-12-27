@@ -508,7 +508,7 @@ def test_what_a_round_had_staged_before_it_was_cut_off_is_no_persons(proj, first
     cut_off(proj, proj.runs / run / "undo.json", "after")
     go_on(proj, run, then + "; " + ADDS)
     code, out = undo(proj, run, "--apply")
-    assert code == 0 and "or a run that was cut off" in out.get("staged_lost_note", "or a run that was cut off"), out
+    assert code == 0 and "or a run that was cut off" in out["staged_lost_note"] and "may be from the run" not in out["warning"], out
     assert proj.git("ls-files", "-s") == was and proj.git("status", "--porcelain") == "" and (proj.work / "a.txt").read_bytes() == LINES, out
 
 
@@ -525,6 +525,27 @@ def test_a_round_went_on_after_it_had_staged_and_was_cut_off(proj):  # noqa: F81
     assert code == 0 and not (proj.work / "n.txt").exists(), out
 
 
+@pytest.mark.parametrize("later", [False, True])
+def test_a_run_went_on_after_it_had_staged_and_nobody_staged_since(proj, later):  # noqa: F811
+    start(proj)
+    run = write(proj, sets("a.txt", 10, b"half\n") + "; " + ADDS + "; " + sets("a.txt", 10, b"more\n"))
+    cut_off(proj, proj.runs / run / "undo.json", "after")
+    if later:
+        go_on(proj, run, "open('b.txt','w').write('b')")
+    code, out = undo(proj, run, "--apply")
+    assert code == 2 and "may be from the run that was cut off" in out["refused"] and b"more" in (proj.work / "a.txt").read_bytes(), out
+
+
+def test_what_fits_together_may_be_from_the_run_that_was_cut_off(proj):  # noqa: F811
+    start(proj)
+    run = write(proj, sets("a.txt", 10, b"two\n"))
+    cut_off(proj, proj.runs / run / "undo.json", "after")
+    stage_and_put_back(proj, 30, b"mine\n")
+    go_on(proj, run, "open('b.txt','w').write('b'); " + ADDS)
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and "\nmine\n" in staged(proj) and "may be from the run that was cut off" in out["joined_note"], out
+
+
 def test_somebody_edited_and_staged_after_a_round_was_cut_off(proj):  # noqa: F811
     start(proj, c=True)
     run = write(proj, sets("a.txt", 10, b"two\n"))
@@ -537,7 +558,8 @@ def test_somebody_edited_and_staged_after_a_round_was_cut_off(proj):  # noqa: F8
     assert code == 0 and held[:12] in out["staged_lost_note"], out
 
 
-def test_a_job_that_went_on_after_it_was_undone(proj):  # noqa: F811
+@pytest.mark.parametrize("unread", [False, True])
+def test_a_job_that_went_on_after_it_was_undone(proj, unread):  # noqa: F811
     """What was said at that undo is not all there is to say."""
     start(proj, c=True)
     run = write(proj, sets("a.txt", 10, b"two\n"))
@@ -546,7 +568,14 @@ def test_a_job_that_went_on_after_it_was_undone(proj):  # noqa: F811
     stage_and_put_back(proj, 30, b"mine\n", "c.txt")
     held = proj.git("rev-parse", ":c.txt")
     go_on(proj, run, "import os; os.remove('c.txt'); " + ADDS)
-    code, out = undo(proj, max(d.name for d in proj.runs.iterdir()), "--apply")
+    last = max(d.name for d in proj.runs.iterdir())
+    if unread:                                   # when it began is not on record
+        note = proj.runs / last / "run.json"
+        note.write_text(json.dumps({k: v for k, v in json.loads(note.read_text(encoding="utf-8")).items() if k != "ts"}), encoding="utf-8")
+        (proj.runs / f"{last}x").mkdir()
+        (proj.runs / f"{last}x" / "undone.json").write_text("[]", encoding="utf-8")
+        (proj.runs / f"{last}x" / "undo.json").write_text(json.dumps({"repo": str(proj.work.resolve()), "index_began": "1" * 40}), encoding="utf-8")
+    code, out = undo(proj, last, "--apply")
     assert code == 0 and held[:12] in out["staged_lost_note"], out
 
 
