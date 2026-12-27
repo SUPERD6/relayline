@@ -243,8 +243,20 @@ def _afterwards():
 
 def _as_left(copy: Path, base: str, tree: str, snap: dict) -> list[str]:
     """The files that are new in the copy since the job ended (a review that ran its tests leaves some). Cannot when one that
-    was there is not as it left it."""
-    after, texts = snap["after"], snap.get("end_blobs") or {}
+    was there is not as it left it, or that cannot be told."""
+    late, edited, unsure = changed_since(copy, base, tree, snap)
+    if edited:
+        raise Cannot(f"changed in its copy after it ended: {few(edited)}", "copy_edited", files=few(edited))
+    if unsure:
+        raise Cannot(f"ccx has no record of what was in these files when it ended (an older ccx, or they could not be read then): {few(unsure)}. "
+                     f"Look at them in {copy}, and copy into the project yourself what is right", "copy_unsure", files=few(unsure), at=copy)
+    return late
+
+
+def changed_since(copy: Path, base: str, tree: str, snap: dict) -> tuple[list[str], list[str], list[str]]:
+    """(the files that are new in the copy since the job of this snapshot ended, those that were changed or removed since, those of
+    which nobody can tell). `base`: a tree from before the job, `tree`: the copy as it is now."""
+    after, texts = snap["after"], {**(snap.get("end_big") or {}), **(snap.get("end_blobs") or {})}
     new = _names_of(after.get("untracked"))
     if new is None:
         raise Cannot("ccx cannot read the names of the files it left")
@@ -258,12 +270,19 @@ def _as_left(copy: Path, base: str, tree: str, snap: dict) -> list[str]:
     late = [n for n in diff if n not in there and n not in edited]
     if late:                                               # one that the job had deleted is there again
         edited += [n for n, c in _changes(copy, base, after["tree"]).items() if c[1] == "000000" and n in late]
-    edited += undoback.written_since(copy, [n for n in new if n in there and n not in texts and n not in edited], [snap])   # too big to read then
+    unsure = [n for n in new if n in there and n not in texts and n not in edited]
     if inner := [n for n in edited if "160000" in diff.get(n.rstrip("/"), ())[:2]]:
         raise Cannot(INNER + few(inner), "inner_repo", files=few(inner))
-    if edited:
-        raise Cannot(f"changed in its copy after it ended: {few(sorted(edited))}", "copy_edited", files=few(sorted(edited)))
-    return late
+    return sorted(late), sorted(edited), sorted(unsure)
+
+
+def as_it_ended(p, rec: dict) -> None:
+    """Cannot when the copy that this round worked in is not as the round left it. New files do not count: a review may leave some."""
+    copy, snap = _top(Path(rec["cwd"])), run_snapshot(p, rec) or {}
+    tree = full_tree(copy)
+    if not tree or not isinstance(snap.get("after"), dict) or not snap["after"].get("tree"):
+        raise Cannot("ccx cannot tell whether its copy is as it left it")
+    _as_left(copy, git_base(snap), tree, snap)
 
 
 def _changes(repo: Path, a: str, b: str) -> dict[str, tuple[str, str, str, str]]:
@@ -440,6 +459,24 @@ def note_undo(p, run_id: str, out: dict, repo: Path) -> None:
         atomic_json(f, {**note, "copies_are": are})
 
 
+def _as_the_run_left(p, runs: list[str], repo: Path, name: str, copy: Path) -> bool:
+    """Is this copy, byte for byte, what one of these runs left at `name`?"""
+    first = _json(p.runs / runs[0] / "undo.json").get("chain_from")
+    for rid in dict.fromkeys([*runs, *([first] if first else [])]):
+        snap = _json(p.runs / rid / "undo.json")
+        size, raw = (snap.get("wrote") or {}).get(name), (snap.get("end_raw") or {}).get(name) or (snap.get("end_blobs") or {}).get(name)
+        with contextlib.suppress(OSError, Cannot):
+            if copy.is_symlink() or snap.get("end_raw") is None and not size:                  # then its line ends are not known
+                continue
+            if raw:
+                return _git(repo, "hash-object", "--no-filters", "--", str(copy)).decode("ascii").strip() == raw
+            tree = (snap.get("after") or {}).get("tree")
+            row = _git(repo, "ls-tree", "-z", "--full-tree", str(tree), "--", name).split() if tree and size else []
+            if row and row[0] in (b"100644", b"100755") and copy.stat().st_size == size[0]:
+                return _git(repo, "hash-object", "--path", name, "--", str(copy)).split()[0] == row[2]
+    return False
+
+
 def _undo_note(p, run_id: str) -> dict:
     """What `note_undo` kept, when the last undo was that one."""
     d = p.runs / run_id
@@ -472,7 +509,12 @@ def bring_back(p, run_id: str) -> int:
                 moves.append((name, was, old, to, copies / name))
             else:
                 raise Cannot(f"the copy of {name} is not there any more")
-        if edited := [n for n, _, _, to, _ in moves if n in kept and to != (note.get("copies_are") or {}).get(n, to)]:      # no word of it: an older ccx
+        are = note.get("copies_are") or {}
+        # no word of it: an older ccx, or it could not be read then. What git keeps of the end of the run tells it then
+        if unsure := [n for n, *_ in moves if n in kept and n not in are and not _as_the_run_left(p, [run_id, *note["with"]], repo, n, copies / n)]:
+            raise Cannot(f"nobody can tell whether these copies are still what the undo took out, so nothing was brought back: {few(unsure)}. All copies "
+                         f"are in {copies}: look at them, and copy what you want into the project yourself", "undo_copy_unsure", files=few(unsure), at=copies)
+        if edited := [n for n, _, _, to, _ in moves if n in are and to != are[n]]:
             raise Cannot(f"these copies were changed after the undo, so nothing was brought back: {few(edited)}. All copies are in {copies}: copy what "
                          "you want into the project yourself", "undo_copy_edited", files=few(edited), at=copies)
         swap(repo, moves)

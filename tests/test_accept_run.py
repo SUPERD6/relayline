@@ -288,3 +288,14 @@ def test_a_queue_at_work_meanwhile_does_not_start_it_again(proj):
     assert json.loads(out)["accepted"], out
     q = wq.load(proj.work)
     assert len(q["items"]) == 1 and wq.spent(q) == 0 and len(list(proj.runs.iterdir())) == before
+
+
+def test_what_was_changed_in_the_copy_after_the_run_is_named(proj):
+    """It comes in: it may have been put right by hand."""
+    rec = proj.give("open('a.txt','w').write('two\n'); open('new.txt','w').write('n')".replace("\n", "\\n"), "change a")
+    run, wt = rec["run_id"], Path(rec["cwd"])
+    (wt / "new.txt").write_text("N")
+    (wt / "more.txt").write_text("m")
+    assert proj.accept(run, "--dry-run")["plan"][0]["changed_since"] == "more.txt, new.txt"
+    out = proj.accept(run)
+    assert out["accepted"][0]["changed_since"] == "more.txt, new.txt" and (proj.work / "new.txt").read_text() == "N", out

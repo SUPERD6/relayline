@@ -89,6 +89,19 @@ def stamps(repo: Path, names: list[str], read: dict) -> dict[str, list[int]]:
     return out
 
 
+def big_blobs(repo: Path, names: list[str], read: dict) -> dict[str, str]:
+    """{name: git's id of its text} of these untracked files that are not in `read`, however long they are. A link has that of where it points."""
+    rest = [n for n in map(unquoted, filter(_readable, names)) if n not in read and not n.endswith("/") and not n.startswith(".ccx/")]
+    out = blobs(repo, rest, every=True)
+    for n in rest:
+        if n not in out:
+            with suppress(OSError, ValueError, subprocess.CalledProcessError):
+                f = undo_path(repo / n)
+                out[n] = (_git(repo, "hash-object", "--no-filters", "--stdin", data=os.fsencode(os.readlink(f))) if f.is_symlink()
+                          else _git(repo, "hash-object", "--", n)).decode("ascii").strip()
+    return out
+
+
 def exact(repo: Path, read: dict[str, str]) -> dict[str, str] | None:
     """{name: the id of its bytes} of those of `read` ({name: git's id of its text}) where the two differ: git takes other line
     ends for the same text. None when one of them cannot be read any more."""

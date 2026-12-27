@@ -16,7 +16,7 @@ from contextlib import closing
 from contextvars import copy_context
 from pathlib import Path, PurePosixPath
 
-from . import (agents, decisions, filemoves, handoff_store, landed, ledger, listwake, nod, notin, onlyperson, oslock, runners, stillthere,
+from . import (accept, agents, decisions, filemoves, handoff_store, landed, ledger, listwake, nod, notin, onlyperson, oslock, runners, stillthere,
                stop, viewdata, waitlist, workspace, without)
 from .apijobs import Facts, clean, line, told
 from .apiread import Caller, Reads, Refused
@@ -509,6 +509,11 @@ class Does:
             merged |= {it["run"] for it in rows if it.get("merged")}
             if row and not row.get("merged"):
                 name = row["id"] if row["run"] == rid else rid               # of an earlier round: git takes along what came since
+                if accept.own_end(self.p, root, row) == (None, None, None):              # else it comes in as git has it
+                    try:
+                        filemoves.as_it_ended(self.p, f.work)
+                    except (filemoves.Cannot, OSError) as exc:         # who put it right by hand says so in a terminal
+                        raise Refused("cannot", self._say("not_taken", a, why=self._told(exc, a)), f'ccx q accept {name} --cwd "{root}"') from None
                 got = self._ccx(f, caller, "q", "accept", name, "--cwd", str(root))
                 if not got.get("accepted"):
                     why = "; ".join(str(x.get("why")) for x in got.get("refused") or []) or got.get("error") or "not merged"
