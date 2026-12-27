@@ -270,7 +270,7 @@ def test_refused_child_does_not_report_background_success(page, monkeypatch, bus
     else:
         assert not out["ok"] and not out["started"] and out["reason"] == "changed"
     log = Path(out["log"])
-    assert '"delegated"' in log.read_text(encoding="utf-8")
+    assert json.loads(log.read_text(encoding="utf-8"))["delegated"] is False
     final = rows(srv)[gid]
     assert final["state"] in ("refused", "done", "unknown")
     assert (final["state"], final.get("why")) == ("refused", "changed"), final
