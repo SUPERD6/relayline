@@ -372,6 +372,77 @@ def test_dispatch_uses_the_parsed_project_not_its_own_folder(start, monkeypatch,
     assert row["run_id"] == answer["run_id"]
 
 
+@pytest.mark.parametrize("previous, options, visible", [
+    ("", ["--seat", "demo", "--label", "eval-x"], True),
+    ("eval-x", [], False),
+    ("eval-x", ["--label", "ordinary"], True),
+    ("review:parent", [], True),
+])
+def test_start_follows_the_seat_or_inherited_label(start, monkeypatch, capsys, previous, options, visible):
+    p, project, _, spawn = start
+    if previous:
+        prev = p.runs / ledger.new_run_id(p)
+        ledger.atomic_json(prev / "run.json", dict(run_id=prev.name, cwd=str(project), label=previous, kind="ok",
+                                                    state="finished", mode="read", to="claude", ts=time.time() - 60))
+        options = ["--after", prev.name, *options]
+    argv = ["run", "--bg", "--to", "codex", "--mode", "read", "--cwd", str(project), *options, "read notes"]
+    monkeypatch.setattr("sys.argv", ["ccx", *argv])
+    with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 1, "", "")):
+        assert delegation._cmd_run(cli.parse(argv)) == 0
+    rid = json.loads(capsys.readouterr().out)["run_id"]
+    assert spawn.call_count == 1 and not (p.runs / rid / "run.json").exists()
+    card, _ = workbench.collect(viewreader.Reader(p), project, None)
+    assert not card["incomplete"] and (rid in {r["run_id"] for r in card["tasks"]}) == visible
+
+
+@pytest.mark.parametrize("has_task", [False, True])
+def test_start_cannot_offer_or_redirect_a_handoff(tmp_path, monkeypatch, has_task):
+    from ccx import project
+    from test_ui import linked_worktree, put_run
+    p, main = Paths(tmp_path / "hub"), tmp_path / "main"
+    linked = linked_worktree(main, "topic")
+    monkeypatch.setattr(ui.quotaview, "_lead_ready", lambda *a: True)
+    monkeypatch.setattr(runners, "starting", lambda rec: False)
+    monkeypatch.setattr(runners, "win_unread", lambda *a: False)
+    if has_task:
+        put_run(p.hub, "real", main, caller="claude")
+    else:
+        project.handoff(linked, "codex", "claude", "previous handoff")
+    rid = ledger.new_run_id(p)
+    ledger.note_background(p.runs / rid, linked, False, 42, "first")
+    pr, = overview(p, main, monkeypatch)["projects"]
+    assert pr["tasks"][0]["pieces"][0]["run_id"] == rid
+    controls = pr["lead_switch"]["ctl"]
+    if has_task:
+        assert controls and all(b["argv"][-2:] == ["--cwd", str(main.resolve())] for b in controls)
+    else:
+        assert not controls
+
+
+def test_start_and_ephemeral_record_cannot_authorize_chat_or_keep_a_confirmation(tmp_path):
+    from test_ui import put_run
+    p, root = Paths(tmp_path / "hub"), tmp_path / "work"
+    root.mkdir()
+    rid = ledger.new_run_id(p)
+    ledger.note_background(p.runs / rid, root, False, None)
+    srv = ui.UI(p)
+    srv.demo = True
+    want = {"project": ui.project_key(root), "text": "read notes"}
+    try:
+        with pytest.raises(ValueError, match="select a project"):
+            srv.prepare_chat(want)
+        put_run(p.hub, rid, root)
+        preview = srv.prepare_chat(want)
+        assert preview["argv"][4:6] == ["--cwd", str(root.resolve())]
+        put_run(p.hub, rid, root, ephemeral=True)
+        with pytest.raises(LookupError, match="preview again"):
+            srv.run_chat(preview["nonce"], False)
+        with pytest.raises(ValueError, match="select a project"):
+            srv.prepare_chat(want)
+    finally:
+        srv.httpd.server_close()
+
+
 def test_no_silent_loss_of_a_batch(start, monkeypatch):
     p, project, launch, _ = start
     folders = [launch() for _ in range(20)]
@@ -529,6 +600,68 @@ def test_regular_ui_shows_stop_and_read_only_exited_start_in_both_languages(tmp_
                 assert gone in text and word in text
             assert word in browser.evaluate("document.querySelector('#drawer .st').innerText")
             assert not browser.evaluate("!!document.querySelector('#drawer .judge, #drawer button, #main [data-tbtn]')")
+    finally:
+        if browser:
+            browser.close()
+        srv.stop()
+        thread.join(5)
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check chat targets across regular page polls")
+def test_chat_poll_never_selects_a_start_or_reuses_a_vanished_project(tmp_path, monkeypatch):
+    from test_ui import put_run
+    from test_ui_runs import HeadlessBrowser, daily_role
+    from test_workbench import _serve
+    p, a, b = Paths(tmp_path / "hub"), tmp_path / "alpha", tmp_path / "beta"
+    for root in (a, b):
+        (root / ".git").mkdir(parents=True)
+    for name in ("quota_view", "leads"):
+        monkeypatch.setattr(ui, name, lambda *a, **kw: [])
+    for name in ("month_view", "today_view", "_inbox"):
+        monkeypatch.setattr(ui, name, lambda *a, **kw: None)
+    daily_role(a)
+    put_run(p.hub, "beta", b)
+    rid = ledger.new_run_id(p)
+    ledger.note_background(p.runs / rid, a, False, None)
+    aid, bid = ui.project_key(a), ui.project_key(b)
+    srv = ui.UI(p, idle_s=60)
+    srv.demo = True
+    thread, browser = _serve(srv), None
+    try:
+        browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for("!!document.querySelector('#chat-project')")
+        options = "[...document.querySelector('#chat-project').options].map(o => o.value)"
+        assert browser.evaluate(options) == [bid]
+        assert rid in browser.evaluate("document.querySelector('#nav').textContent")
+        def choose(pid):
+            browser.evaluate(f"""document.querySelector('#chat-project').value = '{pid}';
+                document.querySelector('#chat-project').dispatchEvent(new Event('change', {{bubbles:true}})); true""")
+        def preview(root):
+            browser.evaluate("document.querySelector('[data-chat=preview]').click(); true")
+            browser.wait_for("!!document.querySelector('[data-chat=confirm]')")
+            with srv.lock:
+                job = list(srv.chats.values())[-1]
+                assert job["root"] == root.resolve() and job["argv"][4:6] == ["--cwd", str(root.resolve())]
+            assert root.name in browser.evaluate("document.querySelector('.ui-chat .cmd pre').textContent")
+        put_run(p.hub, rid, a)
+        browser.wait_for(f"{options}.includes('{aid}')")
+        choose(aid)
+        browser.wait_for("!!document.querySelector('[data-chat-role=build]')")
+        browser.evaluate("""document.querySelector('#chat-input').value = 'read notes';
+            document.querySelector('#chat-input').dispatchEvent(new Event('input', {bubbles:true}));
+            document.querySelector('[data-chat-role=build]').click(); true""")
+        preview(a)
+        browser.evaluate("document.querySelector('#chat-input').focus(); true")
+        put_run(p.hub, rid, a, ephemeral=True)
+        browser.wait_for(f"!{options}.includes('{aid}')")
+        assert browser.evaluate("document.querySelector('#chat-project').value") == ""
+        assert browser.evaluate("document.querySelector('[data-chat=preview]').disabled")
+        assert not browser.evaluate("!!document.querySelector('[data-chat=confirm], .ui-chat .cmd, [data-chat-role], #chat-mode')")
+        assert browser.evaluate("document.querySelector('#chat-input').value") == "read notes"
+        choose(bid)
+        preview(b)
+        assert not p.ledger.exists()
     finally:
         if browser:
             browser.close()
