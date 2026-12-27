@@ -98,6 +98,35 @@ class TestUninstallOwn(Env):
         self.assertRegex(out, r"WARN .*no record")                                         # an older ccx may have made them
         self.assertIn(str(self.link), out)
 
+    def test_a_link_of_the_person_s_to_a_skill_of_ccx_stays(self):
+        from ccx.config import data_dir
+        from ccx.sync import _link, _unlink
+        skill = data_dir("skills") / "agent-delegate"
+        mine, same = self.home_claude / "skills" / "short", self.home_codex / "skills" / "agent-delegate"
+        _link(skill, mine)
+        _link(skill, same)                                                                 # named as ccx names its own
+        self.sync()
+        _unlink(self.link)
+        _link(skill, self.link)                                                            # one of ccx's, which leads elsewhere now
+        out = self.uninstall()
+        for link in (mine, same, self.link):
+            self.assertTrue((link / "SKILL.md").exists(), link)
+            self.assertIn(str(link), out)
+        self.assertFalse(os.path.lexists(self.home_claude / "skills" / "agent-delegate"))
+        self.assertTrue((skill / "SKILL.md").exists())
+
+    def test_empty_hooks_come_back_as_they_were(self):
+        for was in (b'{"language":"zh","hooks":{}}', b'{"hooks":{}}', b'{"hooks":{"SessionStart":[]},"language":"zh"}',
+                    b'{"hooks":{"UserPromptSubmit":[],"Stop":[]}}', b"{}", b""):
+            with self.subTest(was=was):
+                for f in self.home_claude.glob("settings.json.ccx-backup-*"):
+                    f.unlink()
+                self.settings.write_bytes(was)
+                self.sync()
+                self.assertIn(b"ccx", self.settings.read_bytes())
+                self.uninstall()
+                self.assertEqual(self.settings.read_bytes(), was)
+
     def test_a_record_that_cannot_be_read_takes_nothing_away(self):
         self.sync()
         (self.p.state / "sync-made.json").write_text("{", encoding="utf-8")

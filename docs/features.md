@@ -2039,6 +2039,10 @@ other agent with its own reason. The rules:
   their own are found by this run's number in their environment (macOS hides that of its own programs); on Windows only
   those of the last attempt whose chain of parents is unbroken. Not looked for: when a ladder goes on on another vendor after `blocked` or
   `failed`, or in a read run after a limit (#2064; tried with fake CLIs only).
+  The agent itself is another matter: no other vendor's agent starts before it is over, whatever the reason and also in those
+  two cases. ccx waits for the program it started to end; when one named like that CLI still runs after 5 seconds (Codex from npm
+  is a small program that starts the real one), nobody goes on, and `quota_no_switch`, `capacity_recovery` or
+  `takeover.not_switched` names it.
 - **An automatic review** whose reviewer is out of quota is not tried again on another model of the same quota: the next
   vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)
   Not yet with `[review] mode = "tests"`: there only the first reviewer is asked.

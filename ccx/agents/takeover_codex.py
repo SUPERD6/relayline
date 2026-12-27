@@ -166,14 +166,14 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
             if st["turn"] == "asking":
                 st["turn"] = "open"
         else:
-            raw = None
+            raw, history = None, kind == "response_item"
             if kind == "event_msg" and typ == "user_message":
                 raw = pl.get("message")
             elif kind == "event_msg" and typ == "item_completed" and item.get("type") == "UserMessage":
                 raw = "".join(str(c.get("text") or "") for c in item.get("content") or [] if isinstance(c, dict))
             elif kind == "response_item" and typ == "message" and pl.get("role") == "user":
                 raw = "".join(str(c.get("text") or "") for c in pl.get("content") or [] if isinstance(c, dict))
-            ask = _user_text(raw) if isinstance(raw, str) else None
+            ask = _user_text(raw, history) if isinstance(raw, str) else None
             if ask and st["turn"] in ("open", "asking") and st["why"] != "cut":
                 st["ask"] = ask
             elif ask:                                   # a turn begun by a message alone gets its own key

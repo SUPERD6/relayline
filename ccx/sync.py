@@ -18,6 +18,7 @@ Every file we touch is backed up once per day as <name>.ccx-backup-YYYYMMDD.
 """
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
@@ -878,33 +879,40 @@ def sync_all(p: Paths, apply: bool, parts: list[str]) -> Plan:
 
 
 # ------------------------------------------------------------ uninstall
-def _take_back_links(p: Paths, plan: Plan, made: dict, bridge: Path, gone: set) -> None:
-    """The skill links that lead to ccx's bundled skills or to a hub skill just removed, and those a sync noted. One that
-    leads somewhere else by now stays, and so does one nobody noted (made by an older ccx, or by the person)."""
-    def remove(link, noted):
+def _take_back_links(p: Paths, plan: Plan, made: dict) -> None:
+    """The skill links ccx noted as it made them (`ccx sync`, `ccx skills install`), and those in the hub for which
+    `skills install --replace` put a folder aside, which comes back. One that leads somewhere else by now stays, and so
+    does one nobody noted: an older ccx may have made it, or the person, also one to a skill of ccx's own."""
+    def remove(link, backup):
         try:
             _unlink(link)
+            if backup:
+                shutil.move(str(backup), str(link))
         except OSError as e:
-            plan.warnings.append(f"{link} could not be removed: {e}")
+            plan.warnings.append(f"{link} could not be {'put back as it was from ' + str(backup) if backup else 'removed'}: {e}")
             return
-        if noted:
+        if str(link) in made:
             synced.note(p, "links", str(link), value=None)
 
-    homes = [claude_home() / "skills", codex_home() / "skills"]
+    homes, bridge = [claude_home() / "skills", codex_home() / "skills"], data_dir("skills")
+    own, aside = {_norm(bridge), _norm(bridge.resolve())}, p.state / "skill-backups"
     unknown = []
-    for link in sorted({*(Path(x) for x in made), *(x for d in homes if d.is_dir() for x in d.iterdir())}):
+    for link in sorted({*(Path(x) for x in made), *(x for d in (p.skills, *homes) if d.is_dir() for x in d.iterdir())}):
         if not _is_link(link):
             continue
-        to, noted = _target(link), made.get(str(link))
-        if _norm(to.parent) == _norm(bridge) or _norm(to) in gone or noted and _norm(to) == _norm(Path(noted)):
-            plan.do(f"remove skill link {link}", lambda link=link, noted=noted: remove(link, noted))
+        to, noted, in_hub = _target(link), made.get(str(link)), _norm(link.parent) == _norm(p.skills)
+        to_own = _norm(to.parent) in own
+        backups = sorted(aside.glob(f"{glob.escape(link.name)}-{'[0-9]' * 14}")) if in_hub and to_own and to.name == link.name else []
+        if noted and _norm(to) == _norm(Path(noted)) or backups:
+            plan.do(f"remove skill link {link}" + (f", restore {backups[-1]}" if backups else ""),
+                    lambda link=link, b=backups[-1] if backups else None: remove(link, b))
         elif noted:
             plan.warnings.append(f"{link} was made by ccx and leads to {to} now; left there")
-        elif _norm(to.parent) in {_norm(p.skills), *map(_norm, homes)}:
+        elif to_own or not in_hub and not p.layout.get("external_sync") and _norm(to.parent) in {_norm(p.skills), *map(_norm, homes)}:
             unknown.append(str(link))
-    if unknown and not p.layout.get("external_sync"):
-        plan.warnings.append("ccx has no record of who made these links to skills of the hub or of the other tool; left "
-                             "there: " + ", ".join(unknown))
+    if unknown:
+        plan.warnings.append("ccx has no record of who made these links to skills of ccx, of the hub or of the other tool "
+                             "(you, or an older ccx); left there, remove those you do not want: " + ", ".join(unknown))
 
 
 def _comments_above(config: Path, name: str) -> tuple[str, str]:
@@ -1006,24 +1014,11 @@ def uninstall(p: Paths, apply: bool) -> Plan:
             new = re.sub(r"\n*" + re.escape(b) + r".*?" + re.escape(e) + r"\n?", "\n", old, flags=re.S)
             if new != old:
                 plan.do(f"remove ccx memory block from {f}", lambda f=f, new=new: _write(f, new))
-    bridge = data_dir("skills").resolve()
-    # hub links to the bundled skills come from `ccx skills install`; put back what --replace backed up
-    gone = set()                          # hub skill paths that will no longer exist
-    if p.skills.is_dir():
-        for link in sorted(p.skills.iterdir()):
-            if _is_link(link) and _norm(_target(link).parent) == _norm(bridge):
-                backups = sorted((p.state / "skill-backups").glob(f"{link.name}-*"))                     if (p.state / "skill-backups").is_dir() else []
-                if backups:
-                    plan.do(f"remove skill link {link}, restore {backups[-1]}",
-                            lambda link=link, b=backups[-1]: (_unlink(link), shutil.move(str(b), str(link))))
-                else:
-                    gone.add(_norm(link))
-                    plan.do(f"remove skill link {link}", lambda link=link: _unlink(link))
     made, why = synced.record(p)
     if why:
         plan.warnings.append(f"{p.state / synced.NAME} cannot be read ({why}): which skill links and MCP servers ccx made "
                              "is not known, so those stay")
-    _take_back_links(p, plan, made["links"], bridge, gone)
+    _take_back_links(p, plan, made["links"])
     _take_back_mcp(p, plan, made["mcp"])
     for f, was in found.items() if apply else ():
         try:

@@ -2281,6 +2281,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             oc, kept_back = oc or Outcome(ok=False, kind="refused", error=why), why
             _write_record(run_dir, record)
             break
+        if (had := record["attempts"]) and had[-1]["agent"] != spec["agent"] and (why := takeover.itself_at_work(record, ended, cli)):
+            kept_back = why
+            if not moving and quota_move != len(had) and oc.kind != "capacity":        # those say it below
+                takeover.nobody_went_on(record, {"from": had[-1]["agent"], "itself": True, "not_switched": f"nobody took over: {why}"[:300]})
+            _write_record(run_dir, record)
+            break
         to = spec["agent"]
         if why := _module_refused(req, to, cwd, cfg, record):      # again: this may be a worktree, or another agent than the one asked for
             oc, kept_back = oc or Outcome(ok=False, kind="refused", error=why), why       # the last attempt's kind stays, as above

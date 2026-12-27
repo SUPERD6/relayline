@@ -4,6 +4,7 @@ another tool's own stopped conversation."""
 from __future__ import annotations
 
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -144,6 +145,26 @@ def note_left(record: dict, ended: tuple) -> None:
         record["attempts"][-1]["left_running"] = left_rows(left)
 
 
+def itself_at_work(record: dict, ended: tuple, cli: str) -> str | None:
+    """Why no other agent may start: the one before (its CLI was `cli`) is not over. What it left running (`note_left`) keeps
+    nobody from going on, the agent itself does. ccx has waited for the program it started; that one may be a small one that
+    started the real one (Codex from npm), which is known by its name."""
+    from .agents import NAMES, find_bin
+    from .runners import pid_alive, same_process, unreaped
+    pid, start = ended[:2]
+    names = {Path(str(x)).stem.lower() for x in (cli, record.get("child"), find_bin(cli) if cli in NAMES else None) if x}
+    names -= {"python", "python3", "node", "cmd", "py", Path(sys.executable).stem.lower()}        # they run anything
+    late = time.monotonic() + WAIT_S
+    while True:
+        still = [f"{cli} ({pid})"] if pid and pid_alive(pid) and not unreaped(pid) and start and same_process(pid, start) else said_left(
+            [x for x in left_by(*ended, wait=0) if Path(x[1] or "").stem.lower() in names])
+        if not still:
+            return None
+        if time.monotonic() >= late:
+            return f"{cli} itself still runs and may edit the files: {', '.join(still)}. End it, then go on"
+        time.sleep(0.25)
+
+
 def _arg(s: str) -> str | None:
     """`s` as one word that bash and PowerShell read alike and the receipt's JSON shows as it is; None when there is no such
     way, or when it holds a secret."""
@@ -248,6 +269,8 @@ def stopped_as(oc) -> dict:
 
 def how_noted(note: dict) -> str:
     """The same in words."""
+    if note.get("itself"):
+        return f"{note.get('from')} is not over"
     end = "login" if note.get("logged_out") else "stalled" if note.get("stalled") else "error"
     return how_left({"agent": note.get("from"), "end": end})
 

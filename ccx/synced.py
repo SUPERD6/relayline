@@ -1,4 +1,4 @@
-"""What `ccx sync --apply` put into the tools, so that `ccx uninstall` takes back that and nothing else (#2109).
+"""What `ccx sync --apply` and `ccx skills install` put into the tools and the hub, so that `ccx uninstall` takes back that and nothing else (#2109).
 
 <hub>/ccx/sync-made.json: {"links": {link: what it pointed at}, "mcp": {"claude"|"codex": {name: fingerprint}}}. A server's
 settings are kept as a fingerprint only, they may hold a token. Something that looks different now is the person's."""
@@ -67,7 +67,11 @@ def _says(path: Path, raw: bytes):
     text = raw.decode("utf-8", "surrogateescape").replace("\r\n", "\n").strip()
     if path.suffix == ".json":
         try:
-            return json.dumps(json.loads(text or "{}"), sort_keys=True)
+            said = json.loads(text or "{}")
+            if isinstance(said, dict) and isinstance(hooks := said.get("hooks"), dict):       # an empty list of hooks, or none of them, says nothing
+                hooks = {k: v for k, v in hooks.items() if v != []}
+                said = {**{k: v for k, v in said.items() if k != "hooks"}, **({"hooks": hooks} if hooks else {})}
+            return json.dumps(said, sort_keys=True)
         except ValueError:
             pass
     return text

@@ -107,6 +107,7 @@ def _skills_install(p, replace: bool, apply: bool = False) -> int:
     """Link the repo's bundled skills into the hub's skills folder, so `git pull` upgrades them in place.
     Existing real folders (e.g. older copies) are kept unless --replace, which backs them up first.
     Dry run unless apply, like `ccx sync`."""
+    from .. import synced
     from ..sync import _is_link, _link
     src_root = data_dir("skills")
     if apply:
@@ -134,6 +135,7 @@ def _skills_install(p, replace: bool, apply: bool = False) -> int:
             rows.append({"skill": src.name, "action": f"{will}linked"})
         if apply:
             _link(src, dst)
+            synced.note(p, "links", str(dst), value=str(src))
     _out({"hub_skills": str(p.skills), "skills": rows, "applied": apply,
           "note": ("your sync (ccx sync, or your own external sync) links the hub skills into both tools"
                    if apply else "dry run: add --apply")})

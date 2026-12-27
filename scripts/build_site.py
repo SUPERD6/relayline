@@ -81,13 +81,23 @@ def sample_dashboard(out: Path) -> None:
     out.write_text(html.replace("<body>", "<body>" + note, 1) if "<body>" in html else note + html, encoding="utf-8")
 
 
+def _is_link(path: Path) -> bool:
+    """Or a Windows junction, which Python 3.11 does not call one. Not every such mark is a link: OneDrive's folders have one."""
+    if path.is_symlink():
+        return True
+    try:
+        return getattr(os.lstat(path), "st_reparse_tag", 0) == 0xA0000003         # stat.IO_REPARSE_TAG_MOUNT_POINT, on Windows only
+    except OSError:
+        return False
+
+
 def _sums(folder: Path) -> dict[str, str]:
     """What is in it: each file by its content, a link by being one; folders only when they are empty."""
     out = {}
     for f in folder.rglob("*"):
         name = f.relative_to(folder).as_posix()
-        if f.is_symlink() or not f.is_dir():
-            out[name] = "link" if f.is_symlink() else hashlib.sha256(f.read_bytes()).hexdigest()
+        if (link := _is_link(f)) or not f.is_dir():
+            out[name] = "link" if link else hashlib.sha256(f.read_bytes()).hexdigest()
         elif not any(f.iterdir()):
             out[name] = "folder"
     return out
@@ -95,7 +105,7 @@ def _sums(folder: Path) -> dict[str, str]:
 
 def not_ours(out: Path) -> str:
     """What is at `out` that this script did not write, '' when it may be replaced."""
-    if out.is_symlink() or out.exists() and not out.is_dir():
+    if _is_link(out) or out.exists() and not out.is_dir():
         return "it is a link or a file"
     if not out.exists() or not any(out.iterdir()):
         return ""

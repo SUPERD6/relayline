@@ -16,7 +16,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import doctor, relaypack, takeover_run
+from ccx import doctor, receipt, relaypack, takeover_run
 from ccx.config import Paths, load_config
 from ccx.assessment import review_status
 from ccx.cliparts import Outcome
@@ -41,6 +41,9 @@ if work:
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"], stdin=q, stdout=q, stderr=q,
                                  start_new_session="CRASH_SESSION" in os.environ)
         Path(os.environ["CRASH_CHILD"]).write_text(str(child.pid))
+    if os.environ.get("CRASH_LINGER") and name == "codex":          # its answer is out, and it is not over yet
+        import atexit, time
+        atexit.register(lambda: (sys.stdout.flush(), os.close(1), os.close(2), time.sleep(1.5)))
     if n in {crash_on!r}:
         sys.stdin.buffer.read()
         Path("half.py").write_text("def half():\\n    # written before it was cut off\\n", encoding="utf-8")
@@ -293,15 +296,68 @@ class TestRun(AdapterEnv):
         """One write job of codex's in this process, whose `patches` ({"module.name": wrapper of the real one}) act
         between ccx's looks. (record, how often claude was started)"""
         from ccx import delegate
-        self.crashing("codex", "fake_codex.py", tuple(range(1, 9)) if codex == "crash" else ())
+        self.crashing("codex", "fake_capacity.py" if codex == "capacity" else "fake_codex.py", tuple(range(1, 9)) if codex == "crash" else ())
         self.crashing("claude", "fake_claude.py", ())
-        with mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS_CODEX": codex}), contextlib.ExitStack() as stack:
+        with mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS_CODEX": codex, "FAKE_CAPACITY_MODELS": "all"}), contextlib.ExitStack() as stack:
             for name, wrap in patches.items():
                 module = importlib.import_module("ccx." + name.split(".")[0])
                 stack.enter_context(mock.patch.object(module, name.split(".")[1], wrap(getattr(module, name.split(".")[1]))))
             rec = delegate.run(delegate.Request(to="codex", brief="write half.py", cwd=self.repo, mode="write",
                                                 caller="user", review="off"), Paths(self.hub))
         return rec, self.calls_of("claude")
+
+    def test_nobody_starts_before_the_agent_itself_is_over(self):
+        """What it started may run on beside the next one (above); the agent may not, also one that has said its last word."""
+        pids, alive = [], []
+
+        def one_at_a_time(real):
+            def wrapped(*a, on_start, **kw):
+                alive.extend(pid for pid in pids if pid_alive(pid))
+                return real(*a, on_start=lambda pid: (pids.append(pid), on_start(pid)), **kw)
+            return wrapped
+        for limit in ("quota", "capacity"):
+            with self.subTest(limit=limit), mock.patch.dict(self.env, CRASH_LINGER="1"):
+                pids.clear()
+                rec, claude = self.run_here(limit, **{"delegate.execute": one_at_a_time})
+                self.assertEqual((claude, alive, [a["agent"] for a in rec["attempts"]][-1]), (1, [], "claude"), rec)
+                (Path(self.env["CRASH_LOG"]) / "claude").unlink()
+
+    def test_nobody_goes_on_while_the_agent_s_own_program_runs_on(self):
+        """Codex from npm is a small program that starts the real one: the first can be over and the second not."""
+        def left(name):
+            return lambda real: lambda *a, **kw: [(4242, name, "")]
+        with mock.patch.object(takeover_run, "WAIT_S", 0.3):
+            for limit in ("quota", "capacity"):
+                for name in ("codex", "codex.exe", "Codex.exe"):
+                    with self.subTest(limit=limit, name=name):
+                        rec, claude = self.run_here(limit, **{"takeover_run.left_by": left(name)})
+                        self.assertEqual((claude, [a["agent"] for a in rec["attempts"]][-1], rec["ok"]), (0, "codex", False), rec)
+                        said = rec["quota_no_switch"]["why"] if limit == "quota" else rec["capacity_recovery"][-1]["why"]
+                        self.assertRegex(said, r"codex itself still runs .*\(4242\)")
+                        self.assertNotIn("quota_fallback", rec)
+                        self.assertIn("codex itself still runs", json.dumps(receipt.compact(rec)))
+                with self.subTest(limit=limit, name="node"):               # a server it started
+                    rec, claude = self.run_here(limit, **{"takeover_run.left_by": left("node")})
+                    self.assertEqual(claude, 1, rec)
+                    (Path(self.env["CRASH_LOG"]) / "claude").unlink()
+
+    def test_a_stronger_agent_does_not_start_beside_it_either(self):
+        """Not a limit: the work was not good enough, and the next step up is another vendor's agent."""
+        other = {}
+
+        def plan(real):
+            def wrapped(*a, **kw):
+                steps, *rest = real(*a, **kw)
+                other.update(rung="claude:x", agent="claude", model="claude-opus-5-6", effort="high", tier=steps[0].get("tier"))
+                return [steps[0], {**steps[0], **other}], *rest
+            return wrapped
+        with mock.patch.object(takeover_run, "WAIT_S", 0.3):
+            rec, claude = self.run_here("blocked", **{"delegate.first_plan": plan,
+                                                     "takeover_run.left_by": lambda real: lambda *a, **kw: [(4242, "codex", "")]})
+        self.assertEqual((claude, [a["agent"] for a in rec["attempts"]]), (0, ["codex"]), rec)
+        note = receipt.compact(rec)["takeover"]
+        self.assertEqual(takeover_run.how_noted(note), "codex is not over")
+        self.assertIn("nobody took over: codex itself still runs", note["not_switched"])
 
     def changes_a_hook(self, real):
         """`real`, and while it works something writes a git hook."""

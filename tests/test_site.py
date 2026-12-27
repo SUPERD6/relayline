@@ -1,4 +1,6 @@
 """The website build works with a relative --out, as the Pages workflow calls it (it failed on 2026-10-25)."""
+import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -6,6 +8,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -84,6 +88,46 @@ class TestSiteBuild(unittest.TestCase):
             self.assertEqual(len(kept), 1, r.stderr)
             self.assertIn(kept[0].name, r.stderr)
             self.assertTrue((kept[0] / "index.html").exists())
+
+    @unittest.skipUnless(sys.platform == "win32", "junctions are of Windows")
+    def test_a_junction_stays_one(self):
+        """Python 3.11 calls a junction no link: it was moved away and a plain folder came in its place."""
+        import _winapi
+        with tempfile.TemporaryDirectory() as d:
+            self.d = Path(d)
+            real, out = self.d / "real", self.d / "_site"
+            real.mkdir()
+            _winapi.CreateJunction(str(real), str(out))
+            for built in (False, True):
+                with self.subTest(built=built):
+                    if built:                                       # by this script, in the folder it leads to
+                        os.rmdir(out)
+                        self.assertEqual(self.build().returncode, 0)
+                        real.rmdir()
+                        out.rename(real)
+                        _winapi.CreateJunction(str(real), str(out))
+                    before = sorted(f.name for f in real.rglob("*"))
+                    self.assertIn("a link", self.build().stderr)
+                    self.assertEqual((os.path.samefile(out, real), sorted(f.name for f in real.rglob("*"))), (True, before))
+            os.rmdir(out)                                           # before the folder goes: 3.11 would follow it
+
+    def test_what_windows_calls_a_junction_is_a_link(self):
+        """The same where there are none: by what `os.lstat` says of one."""
+        spec = importlib.util.spec_from_file_location("build_site_junction", ROOT / "scripts" / "build_site.py")
+        site = importlib.util.module_from_spec(spec)
+        with mock.patch.object(sys, "path", list(sys.path)):
+            spec.loader.exec_module(site)
+        with tempfile.TemporaryDirectory() as d:
+            out, inner = Path(d) / "out", Path(d) / "out" / "assets"
+            inner.mkdir(parents=True)
+            real = os.lstat
+            for where, tag, says in ((out, 0xA0000003, "a link"), (inner, 0xA0000003, "assets"), (out, 0x9000001A, "")):     # the last: OneDrive
+                def lstat(path, *a, _where=where, _tag=tag, **kw):
+                    got = real(path, *a, **kw)
+                    return SimpleNamespace(st_reparse_tag=_tag, st_mode=got.st_mode) if Path(path) == _where else got
+                (out / site.MADE).write_text(json.dumps({"assets": "folder"}), encoding="utf-8")
+                with self.subTest(where=where.name, tag=tag), mock.patch.object(site.os, "lstat", lstat):
+                    self.assertIn(says, site.not_ours(out)) if says else self.assertEqual(site.not_ours(out), "")
 
     @unittest.skipIf(sys.platform == "win32", "links need a right there")
     def test_a_link_is_not_followed(self):
