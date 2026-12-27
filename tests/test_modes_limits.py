@@ -117,6 +117,8 @@ def test_upgrade_and_news_with_the_same_local_limit(limit):
     ("_version_", "read"),
     ("__versions__", "read"),
     ("tests, docs, and _versions_", "read"),
+    ("docs, tests, and test-only Python versions", "read"),
+    ("docs, tests, and run-time versions", "read"),
     ("tests and Python, then run Python tests", "read"),
 ])
 def test_upgrade_checks_all_named_objects_without_matching_inside_conversion(limit, expected):

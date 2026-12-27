@@ -213,7 +213,9 @@ def _protected_object(t: str, start: int, end: int) -> str:
         if join := _AND.match(t, start_next):
             start_next = join.end()
         after = t[start_next:]
-        if _LAST.match(t, more.end()) or _ORDER.match(after) or _BUILD.match(after) or _READ_ONLY.match(after):
+        # Require a separate verb in a follow-up step. "test-only versions" is a noun phrase.
+        step = re.match(r"(?:and|then|finally|afterwards)\s+(?:run|check|test|have)\s+", t[more.end():], re.I)
+        if step or _ORDER.match(after) or _BUILD.match(after) or _READ_ONLY.match(after):
             break
         end = _OBJECT_ENDS.search(t, start_next).start()
     return t[start:end].strip()
