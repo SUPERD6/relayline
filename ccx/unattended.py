@@ -26,6 +26,8 @@ def limits(req) -> dict:
     --context off), as `ccx resume` cannot be told all of these."""
     got = {k: v for k, usual in LIMITS.items() if (v := getattr(req, k)) != usual}
     got |= {"share_context": "off"} if req.share_context == "off" else {}
+    if req.required_session:
+        got["required_session"] = True  # its queue owns recovery, even after a power cut
     return {"held_to": got} if got else {}
 
 

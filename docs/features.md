@@ -937,7 +937,8 @@ would open a new conversation stops before sending the queued text.
   apply. You can tighten them with `--max-usd` or `--max-tokens`. Changes of project, branch, session or settings,
   per-token billing and jobs that need a person's approval require a manual check. One-use grants cannot be queued.
 - If the waiter ends or the machine restarts, inspect `ccx show RUN` and run `ccx resume RUN --drain-follow-ups`
-  to wait again. No service is installed. A turn already claimed is checked against its receipt. A missing receipt
+  to wait again. No service is installed. Even with `run.go_on` enabled, only this queue handles recovery of a
+  claimed turn. It checks the existing receipt. A missing receipt
   leaves it blocked for inspection. Cancel waiting turns before continuing manually with new instructions.
 
 **What if the same task is started twice?** While a `ccx run` is still at work, a second one with the same task (folder,

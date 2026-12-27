@@ -366,6 +366,36 @@ runpy.run_path({str(FAKES / "fake_codex.py")!r}, run_name="__main__")
         self.j("resume", self.rid, "--drain-follow-ups", code=2)
         self.assertEqual(len(self.calls()), 2)
 
+    def test_automatic_recovery_cannot_take_a_claimed_follow_up(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from ccx import standby, waitlist
+        from ccx.config import load_config
+
+        self.without_waiter("stay on the queue")
+        self.write(self.done)
+        turn = self.j("resume", self.rid, "--drain-follow-ups")["follow_ups"][0]
+        child = self.rec(turn["run"])
+        self.assertEqual(child["started_by"]["who"], "ccx")
+        self.assertTrue(standby.own(self.done))
+        cfg = load_config(self.p)
+        cfg = {**cfg, "run": {**cfg.get("run", {}), "go_on": True, "keep_awake": False}}
+        # Never reach the OS scheduler. Exercise both registration and a stale entry after a power cut.
+        beat = SimpleNamespace(record=dict(child, state="running"))
+        with mock.patch.object(standby, "may", return_value=True), mock.patch.object(standby, "load_config", return_value=cfg), \
+                mock.patch.object(waitlist, "arm") as arm, mock.patch.object(waitlist, "clear"):
+            watch = standby.Watch(self.p, beat)
+            beat.record = child
+            watch.end()
+            arm.assert_not_called()
+        ledger.write_record(self.p.runs / turn["run"], dict(child, state="interrupted", kind="interrupted", ok=False))
+        with mock.patch.object(waitlist, "listed", return_value={turn["run"]: {"cut": time.time()}}):
+            due, never = standby.due(self.p, cfg, lambda _: nullcontext())
+        self.assertFalse(due)
+        self.assertIn(turn["run"], never)
+        self.assertFalse(standby.own(child))
+        self.assertEqual(len(self.calls()), 2)
+
     def test_model_replacement_cannot_start_a_new_session(self):
         self.without_waiter("stay in this conversation")
         self.write(self.done)

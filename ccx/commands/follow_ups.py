@@ -91,10 +91,10 @@ def enqueue(p, a, prev, cfg, caps, brief):
         allowed.add("--review")
     if extra := a._explicit - allowed:
         raise ValueError(f"{', '.join(sorted(extra))} cannot be queued: wait and resume in person")
-    if prev.get("run_id") != a.run_id or not standby.own(prev) or prev.get("mode") not in ("read", "write"):
+    if prev.get("run_id") != a.run_id or not standby.standalone(prev) or prev.get("mode") not in ("read", "write"):
         raise ValueError("--when-done needs an ordinary saved job, outside a pipeline, project queue or parent run")
     prev = _origin(p, prev)
-    if not standby.own(prev):
+    if not standby.standalone(prev):
         raise ValueError("the original job is not a standalone run")
     depth_guard(cfg, p)
     stop.dispatch_guard(p)
@@ -209,7 +209,7 @@ def _permitted(p, it, prev):
     source = ledger.load_run(p, it["source"])
     cwd = Path(source["cwd"])
     if (_identity(source) != it["target"] or source["cwd"] != prev["cwd"] or source["mode"] != prev["mode"]
-            or str(project_root(source["cwd"])) != it["project"] or not standby.own(prev)
+            or str(project_root(source["cwd"])) != it["project"] or not standby.standalone(prev)
             or it.get("session") and it["session"] != source.get("session_id")
             or source.get("session_id") != prev.get("session_id") or source["to"] != prev["to"]):
         raise ValueError("the original project, branch or conversation changed")
