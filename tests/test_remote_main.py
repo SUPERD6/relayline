@@ -310,8 +310,8 @@ class TestWhatMoved(Project):
 
     def test_however_many_branches_there_are_git_is_asked_once(self):
         at = git(self.repo, "rev-parse", "HEAD")
-        subprocess.run(["git", "update-ref", "--stdin"], cwd=self.repo, check=True, text=True,
-                       input="".join(f"create refs/remotes/origin/b{i} {at}\n" for i in range(300)))
+        subprocess.run(["git", "update-ref", "--stdin"], cwd=self.repo, check=True,
+                       input="".join(f"create refs/remotes/origin/b{i} {at}\n" for i in range(300)).encode())
         asked = []
         real = remotemain._git
         with mock.patch.object(remotemain, "_git", side_effect=lambda cwd, *a: asked.append(a) or real(cwd, *a)):
