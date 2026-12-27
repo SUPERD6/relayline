@@ -6,24 +6,35 @@ import pytest
 
 from ccx import demo, ledger, ui
 from test_demo import built, server  # noqa: F401 - fixtures
-from test_ui_runs import HeadlessBrowser
+from test_ui_runs import HeadlessBrowser, daily_role
 
 pytestmark = pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 
 
 @pytest.fixture
-def map_page(server, tmp_path, monkeypatch, request):  # noqa: F811
+def available_maps():
+    return set()
+
+
+@pytest.fixture
+def map_page(server, tmp_path, monkeypatch, request, available_maps):  # noqa: F811
     srv, base, p = server
-    if getattr(request, "param", None) == "shop-only":
+    scenario = getattr(request, "param", None)
+    if scenario == "roles":
+        for name in (demo.SHOP, demo.DOCS):
+            daily_role(base / "projects" / name)
+    if scenario in ("shop-only", "no-maps"):
         # collect() can still list a project when building its map failed.
+        if scenario == "shop-only":
+            available_maps.add(demo.SHOP)
         project_map = ui.project_map
 
-        def shop_only(rd, paths, pr, *args, **kwargs):
-            if pr["name"] != demo.SHOP:
+        def partial(rd, paths, pr, *args, **kwargs):
+            if pr["name"] not in available_maps:
                 raise ValueError("missing map")
             return project_map(rd, paths, pr, *args, **kwargs)
 
-        monkeypatch.setattr(ui, "project_map", shop_only)
+        monkeypatch.setattr(ui, "project_map", partial)
     # The busiest project (shop-api) must not be the first option, even if timestamps tie.
     collect = ui.collect
 
@@ -36,7 +47,11 @@ def map_page(server, tmp_path, monkeypatch, request):  # noqa: F811
     browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "map-browser")
     try:
         browser.call("Page.navigate", {"url": srv.url})
-        browser.wait_for("!!document.querySelector('#main .map') && !!document.querySelector('#chat-input')")
+        browser.wait_for("!!document.querySelector('#chat-input')")
+        if scenario == "no-maps":
+            assert browser.evaluate("!!document.querySelector('#main > .lead[role=note]') && !document.querySelector('#main .map')")
+        else:
+            assert browser.evaluate("!!document.querySelector('#main .map')")
         assert browser.evaluate("!!document.querySelector('.mapproj .cur')")
         browser.evaluate("""window.chip = name => [...document.querySelectorAll('.mapproj a')].find(a => a.textContent === name);
             window.draft = text => {
@@ -49,6 +64,37 @@ def map_page(server, tmp_path, monkeypatch, request):  # noqa: F811
         assert not any(r.get("type") == "ui_command" for r in ledger.rows(p))
     finally:
         browser.close()
+
+
+def change(b, field, value):
+    b.evaluate(f"""(() => {{
+        const select = document.getElementById({json.dumps(field)});
+        select.value = {json.dumps(value)};
+        select.dispatchEvent(new Event('change', {{bubbles:true}}));
+    }})()""")
+
+
+@pytest.mark.parametrize("map_page", ["no-maps"], indirect=True)
+def test_all_maps_missing_then_only_the_other_project_recovers(map_page, available_maps):
+    b, srv, projects = map_page
+    assert not b.evaluate("!!document.querySelector('#main .map')")
+    assert b.evaluate("document.querySelector('#chat-project').selectedOptions[0].textContent") == demo.DOCS
+    initial = b.evaluate("document.querySelector('#main h1').textContent")
+    change(b, "chat-project", ui.project_key(projects / demo.SHOP))
+    b.evaluate("draft('Check orders')")
+    b.wait_for("!!document.querySelector('[data-chat=confirm]')")
+    assert next(reversed(srv.chats.values()))["root"] == projects / demo.SHOP
+    b.evaluate("window.heading = document.querySelector('#main h1')")
+    available_maps.add(demo.DOCS)  # the next real poll can draw docs-site, but not shop-api
+    b.wait_for("heading !== document.querySelector('#main h1')")
+    assert b.evaluate("document.querySelector('#chat-project').selectedOptions[0].textContent") == demo.SHOP
+    assert demo.DOCS in initial and demo.SHOP in b.evaluate("document.querySelector('#main h1').textContent")
+    assert b.evaluate("chip('shop-api').matches('.cur') && !!document.querySelector('#main > .lead[role=note]')")
+    assert demo.SHOP in b.evaluate("document.querySelector('[data-chat=confirm]').textContent")
+    assert b.evaluate("document.querySelector('#chat-input').value") == "Check orders"
+    b.evaluate("history.back()")
+    b.wait_for("!!document.querySelector('#main .map') && chip('docs-site').matches('.cur')")
+    assert not b.evaluate("!!document.querySelector('[data-chat=confirm]')")
 
 
 @pytest.mark.parametrize("map_page", ["shop-only"], indirect=True)
@@ -77,16 +123,14 @@ def test_missing_map_keeps_the_selected_project_on_redraw(map_page):
     assert not b.evaluate("!!document.querySelector('[data-chat=confirm]')")
 
 
+@pytest.mark.parametrize("map_page", ["complete", "no-maps"], indirect=True)
 @pytest.mark.parametrize("late", [False, True])
 def test_back_to_same_map_discards_conversation_preview(map_page, late):
     b, _, projects = map_page
     pid = ui.project_key(projects / demo.SHOP)
-    b.evaluate("draft('Read map')")
-    b.wait_for("!!document.querySelector('[data-chat=confirm]')")
-    b.evaluate(f"""document.querySelector('#nav a[href="#/conv/{pid}"]').click()""")
-    b.wait_for("!!document.querySelector('.run-notices') && !document.querySelector('#main .map')")
-    assert b.evaluate("document.querySelector('#chat-input').value") == "Read map"
-    assert not b.evaluate("!!document.querySelector('[data-chat=confirm]')")
+    has_map = b.evaluate("!!document.querySelector('#main .map')")
+    if not has_map:
+        change(b, "chat-project", pid)
     if late:
         b.evaluate("""const real = window.fetch;
             window.fetch = async (url, opts) => {
@@ -95,15 +139,78 @@ def test_back_to_same_map_discards_conversation_preview(map_page, late):
               const data = await response.json();
               return new Promise(resolve => window.release = () => resolve({ok:true, json:async () => data}));
             }""")
-    b.evaluate("draft('Read orders')")
-    b.wait_for("!!window.release" if late else "!!document.querySelector('[data-chat=confirm]')")
-    b.evaluate("history.back()")
-    b.wait_for("!!document.querySelector('#main .map')")
-    if late:
-        b.evaluate("release(); new Promise(resolve => setTimeout(resolve, 0))")
-    assert b.evaluate("document.querySelector('#chat-project').value") == pid
-    assert b.evaluate("document.querySelector('#chat-input').value") == "Read orders"
-    assert not b.evaluate("!!document.querySelector('.ui-chat .cmd, [data-chat=confirm]')")
+    def cross(task, navigate, arrived):
+        b.evaluate(f"draft({json.dumps(task)})")
+        b.wait_for("!!window.release" if late else "!!document.querySelector('[data-chat=confirm]')")
+        b.evaluate(navigate)
+        b.wait_for(arrived)
+        if late:
+            b.evaluate("release(); delete window.release; new Promise(resolve => setTimeout(resolve, 0))")
+        assert b.evaluate("document.querySelector('#chat-project').value") == pid
+        assert b.evaluate("document.querySelector('#chat-input').value") == task
+        assert not b.evaluate("!!document.querySelector('.ui-chat .cmd, [data-chat=confirm]')")
+
+    cross("Read map", f"""document.querySelector('#nav a[href="#/conv/{pid}"]').click()""",
+          "!!document.querySelector('.run-notices') && !document.querySelector('#main .map')")
+    cross("Read orders", "history.back()", "!!document.querySelector('#main [data-map-project]')")
+    assert b.evaluate("!!document.querySelector('#main .map')") == has_map
+
+
+@pytest.mark.parametrize("map_page", ["roles"], indirect=True)
+@pytest.mark.parametrize("task,chosen", [("Implement parser", "read"), ("Read parser", "write")])
+def test_role_retarget_and_late_list_after_return(map_page, task, chosen):
+    b, srv, projects = map_page
+    shop, docs = projects / demo.SHOP, projects / demo.DOCS
+
+    def check_preview(root, mode):
+        b.wait_for(f"document.querySelector('#chat-mode')?.value === '{mode}'")
+        job = next(reversed(srv.chats.values()))
+        argv = job["argv"]
+        assert job["root"] == root and argv[-1] == task
+        assert argv[argv.index("--mode") + 1] == mode
+
+    b.wait_for("!!document.querySelector('[data-chat-role=build]')")
+    b.evaluate(f"""const box = document.querySelector('#chat-input');
+        box.value = {json.dumps(task)};
+        box.dispatchEvent(new Event('input', {{bubbles:true}}));
+        document.querySelector('[data-chat-role=build]').click();
+        document.querySelector('[data-chat=preview]').click()""")
+    check_preview(shop, "write" if chosen == "read" else "read")
+    change(b, "chat-mode", chosen)
+    check_preview(shop, chosen)
+    # Hold the first role list for docs-site until the second visit has loaded its own.
+    b.evaluate("""const real = window.fetch;
+        window.fetch = async (url, opts) => {
+          if (!url.startsWith('/api/roles?')) return real(url, opts);
+          window.fetch = real;
+          const data = await (await real(url, opts)).json();
+          data.roles[0].name = 'outdated';
+          return new Promise(resolve => window.releaseRoles = ok => resolve({ok, json:async () => data}));
+        }""")
+    change(b, "chat-project", ui.project_key(docs))
+    b.wait_for("!!window.releaseRoles")
+    assert not b.evaluate("!!document.querySelector('[data-chat=confirm]')")
+    b.evaluate("document.querySelector('[data-chat=preview]').click()")
+    b.wait_for("!!document.querySelector('#chat-mode')")
+    # A read restriction follows the task. Permission to write doesn't follow it to another project.
+    assert b.evaluate("document.querySelector('#chat-mode').value") == "read"
+    check_preview(docs, "read")
+    change(b, "chat-mode", "write")
+    check_preview(docs, "write")
+    b.evaluate("chip('shop-api').click()")
+    b.wait_for("chip('shop-api').matches('.cur')")
+    b.evaluate("document.querySelector('[data-chat=preview]').click()")
+    check_preview(shop, chosen)
+    change(b, "chat-project", ui.project_key(docs))
+    b.wait_for("!!document.querySelector('[data-chat-role=build]')")
+    assert not b.evaluate("!!document.querySelector('[data-chat=confirm]')")
+    b.evaluate("document.querySelector('[data-chat=preview]').click()")
+    check_preview(docs, "write")
+    notice = b.evaluate("document.querySelector('.ui-chat .cmd [role=note] strong').textContent")
+    assert "允许写入" in notice or "allows writes" in notice
+    b.evaluate(f"releaseRoles({json.dumps(chosen == 'read')}); new Promise(resolve => setTimeout(resolve, 0))")
+    assert b.evaluate("[...document.querySelectorAll('[data-chat-role]')].map(el => el.dataset.chatRole)") == ["build"]
+    check_preview(docs, "write")
 
 
 def test_headless_map_project_and_drafts_follow_navigation(map_page):

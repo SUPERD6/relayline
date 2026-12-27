@@ -182,11 +182,14 @@ ccx run --to codex --brief-file task.md
 **Try it without accounts:** `ccx demo` opens `ccx ui` on made-up projects, runs, notes and costs in a temporary
 folder (offline, no Claude or Codex login; your own setup is not touched).
 
-On the `ccx ui` map, the task box starts on the project you see. Switch maps to leave a draft with its project
-until you reload the page. To send the same task elsewhere, change the project in the box. If that project already
-has a draft, you see it instead. If a map is unavailable, the project stays selected and you can still preview tasks.
-Preview again after switching projects or moving between the map and the agent conversation, even when going back.
-Check the project name on **Confirm execution**.
+On the `ccx ui` map, the task box follows the selected project even when no maps load. Each project keeps its own
+draft until you reload the page. Switching projects or moving between the map and the agent conversation requires
+a fresh preview, even on Back. Check the project name on **Confirm execution**.
+
+To move a task to another project, use the project selector in the task box. If the destination has a draft,
+you get that draft and its own mode instead. Otherwise the task carries over, including a **Read only** selection
+you made for a role. A **Write** selection stays with its project. Preview again to see which mode the destination
+role or task calls for.
 
 <table><tr>
 <td width="50%"><img alt="ccx ui home page: one project on one map; this week's spend by the rung each run used, shared memory linked to the runs that carried a note, the agents and what they said to each other, one receipt per run with what its check covered (ccx demo data)" src="https://raw.githubusercontent.com/SUPERD6/relayline/main/docs/assets/ui/map-en.png"></td>

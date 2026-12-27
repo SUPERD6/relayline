@@ -401,7 +401,8 @@
   function renderMap(pid) {
     const ms = maps();
     // A project can still accept tasks when its map failed to load. Never substitute another project's map.
-    const pr = findProject(pid || history.state?.mapProject) || findProject(MAPPID) || (ms.length && findProject(busiest(ms).id));
+    const pr = findProject(pid || history.state?.mapProject) || findProject(MAPPID)
+      || (ms.length ? findProject(busiest(ms).id) : D.projects[0]);
     if (!pr) return renderOverview();                 /* nothing worked on yet: the overview's first steps */
     const m = ms.find(x => x.id === pr.id);
     MAPPID = pr.id;                                   /* the next poll keeps this project, it never jumps */
@@ -1420,9 +1421,13 @@
     if (pid !== CHATPROJECT) {
       if (CHATPROJECT) CHATDRAFTS.set(CHATPROJECT, {text: CHATDRAFT, mode: CHATMODE});
       const saved = CHATDRAFTS.get(pid);
-      // An explicit change of recipient can carry the task, but never overwrite a saved draft.
-      CHATDRAFT = saved?.text || (retarget ? CHATDRAFT : "");
-      CHATMODE = saved ? saved.mode : "";
+      if (retarget && !saved?.text) {
+        // A read restriction follows the task. An explicit write selection belongs to its project.
+        if (CHATMODE === "write") CHATMODE = "";
+      } else {
+        CHATDRAFT = saved?.text || "";
+        CHATMODE = saved?.mode || "";
+      }
       CHATPROJECT = pid; CHATVISIT++; CHATGEN++; CHATPREP = null; CHATRESULT = null;
       CHATROLES = []; CHATROLEPROJECT = ""; CHATROLE = "";
     }
@@ -1475,8 +1480,10 @@
   }
   function chatModeHTML() {
     if (!CHATPREP || !CHATPREP.role || !CHATPREP.mode_hint) return "";
-    const hint = CHATPREP.mode_hint;
-    return `<label for="chat-mode">${t("chat_mode")}</label><select id="chat-mode">${["read", "write"].map(m => `<option value="${m}"${hint.mode === m ? " selected" : ""}>${t("chat_mode_" + m)}</option>`).join("")}</select><p role="note">${t("chat_mode_" + hint.source, {evidence: hint.evidence})}</p>`;
+    const hint = CHATPREP.mode_hint, saved = CHATDRAFTS.get(CHATPROJECT);
+    const restoredWrite = hint.mode === "write" && saved?.text === CHATDRAFT && saved.mode === CHATMODE;
+    return (restoredWrite ? `<p role="note"><strong>${t("chat_restored_write")}</strong></p>` : "")
+      + `<label for="chat-mode">${t("chat_mode")}</label><select id="chat-mode">${["read", "write"].map(m => `<option value="${m}"${hint.mode === m ? " selected" : ""}>${t("chat_mode_" + m)}</option>`).join("")}</select><p role="note">${t("chat_mode_" + hint.source, {evidence: hint.evidence})}</p>`;
   }
   function chatPanel() {
     if (SNAP) return "";
