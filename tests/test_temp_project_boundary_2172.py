@@ -1,5 +1,6 @@
 """#2172: a scratch project must never become part of a project above the test temp folder."""
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -10,7 +11,8 @@ import pytest
 
 from ccx import project, queue, queuecopy
 from ccx.config import paths
-from test_ccx import Env
+
+Env = runpy.run_path(str(Path(__file__).with_name("test_ccx.py")))["Env"]
 
 
 @pytest.mark.parametrize("marker", ["git", "context", "both"])
@@ -43,10 +45,16 @@ def test_scratch_queue_stays_out_of_the_surrounding_project(tmp_path, monkeypatc
         case.tearDown()
 
 
-def configure(base):
-    # Ask the guard directly: never let pytest try to clean a path under test.
-    import conftest
-    conftest.pytest_configure(SimpleNamespace(option=SimpleNamespace(basetemp=base), addinivalue_line=lambda *args: None))
+@pytest.fixture
+def configure(pytestconfig):
+    # Use the loaded plugin, including under --import-mode=importlib. Never clear a base under test.
+    plugin = pytestconfig.pluginmanager.get_plugin(str(Path(__file__).with_name("conftest.py").resolve()))
+
+    def check(base):
+        config = SimpleNamespace(option=SimpleNamespace(basetemp=base), addinivalue_line=lambda *args: None)
+        plugin.pytest_configure(config)
+
+    return check
 
 
 @pytest.mark.parametrize("mode", [[], ["--import-mode=importlib"]], ids=["default", "importlib"])
@@ -60,6 +68,8 @@ def test_pytest_entry_refuses_a_project_base_during_collection(tmp_path, mode):
     keep.write_bytes(b"untouched")
     env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "COMSPEC", "PATHEXT") if k in os.environ}
     env.update(dict.fromkeys(("TMPDIR", "TEMP", "TMP", "HOME", "USERPROFILE"), str(tmp_path)))
+    # Changing HOME can hide a user install of pytest. Forward its package directory only, not tests/.
+    env["PYTHONPATH"] = str(Path(pytest.__file__).resolve().parents[1])
     env.update(PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONUTF8="1")
 
     def collect(folder):
@@ -75,7 +85,7 @@ def test_pytest_entry_refuses_a_project_base_during_collection(tmp_path, mode):
     assert "outside any checkout or ccx project" in result.stderr
 
 
-def test_pytest_refuses_an_explicit_base_in_a_project_before_clearing_it(tmp_path, monkeypatch):
+def test_pytest_refuses_an_explicit_base_in_a_project_before_clearing_it(tmp_path, monkeypatch, configure):
     project.init(tmp_path)
     base = tmp_path / "scratch"
     base.mkdir()
@@ -89,7 +99,7 @@ def test_pytest_refuses_an_explicit_base_in_a_project_before_clearing_it(tmp_pat
     assert keep.read_bytes() == b"untouched"
 
 
-def test_explicit_base_collapses_dotdot_before_following_links(tmp_path, monkeypatch):
+def test_explicit_base_collapses_dotdot_before_following_links(tmp_path, monkeypatch, configure):
     checkout, outside = tmp_path / "project", tmp_path / "outside"
     base, target = checkout / "scratch", outside / "child"
     base.mkdir(parents=True)
