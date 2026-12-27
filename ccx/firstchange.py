@@ -10,6 +10,7 @@ drive or the folder for temporary files only that folder itself."""
 from __future__ import annotations
 
 import hashlib
+import json
 import sys
 import tempfile
 import time
@@ -54,6 +55,16 @@ def agree(cwd: Path | str, how: str = "asked", hub: Path | None = None) -> None:
     top = project(cwd)
     for name in _names(top):
         atomic_json(_file(name, hub), {"folder": str(top), "how": how, "at": time.time()})
+
+
+def agreed(hub: Path | None = None) -> set[str]:
+    """The folders somebody said yes for; a file that cannot be read names none."""
+    found = set()
+    for f in _yes(hub).glob("*.json"):
+        with suppress(OSError, ValueError, AttributeError, RecursionError):
+            if isinstance(top := json.loads(f.read_text(encoding="utf-8")).get("folder"), str):
+                found.add(top)
+    return found
 
 
 def _there(cwd: str) -> bool:

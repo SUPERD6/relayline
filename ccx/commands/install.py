@@ -325,6 +325,10 @@ def cmd_uninstall(a) -> int:
         print(x)
     for x in plan.warnings:
         print("WARN", x)
+    from ..leftover import left
+    print(f"\nWhat {'is still there' if a.apply else 'would stay, as things are now'}: yours to keep or to delete, ccx deletes none of it.")
+    for x in left(p):
+        print("-", x)
     if not a.apply:
         print("\n(dry run — re-run with --apply to remove; your hub data is kept)")
     else:

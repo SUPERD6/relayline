@@ -356,20 +356,20 @@ def _is_turn_hook(cmd: str) -> bool:
 PLUGIN = "relayline"       # the plugin this repo publishes as its own marketplace (.claude-plugin/)
 
 
-def plugin_tools() -> set[str]:
-    """The tools where the relayline plugin is enabled ("claude", "codex"). There the plugin brings the four
+def plugin_tools(off: bool = False) -> set[str]:
+    """The tools where the relayline plugin is enabled ("claude", "codex"); `off`: also where it is there and switched off. There the plugin brings the four
     skills (as relayline:<skill>), and in Claude Code also the SessionStart / UserPromptSubmit hooks, so `ccx sync`
     leaves those to it: a hook in settings.json and the same one in a plugin both run (DECISIONS, 2026-10-25)."""
     out = set()
     try:
         data = json.loads((claude_home() / "settings.json").read_text(encoding="utf-8") or "{}")
-        if any(str(k).startswith(PLUGIN + "@") and v for k, v in (data.get("enabledPlugins") or {}).items()):
+        if any(str(k).startswith(PLUGIN + "@") and (v or off) for k, v in (data.get("enabledPlugins") or {}).items()):
             out.add("claude")
     except (OSError, ValueError, AttributeError):
         pass
     try:
         conf = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8"))
-        if any(str(k).startswith(PLUGIN + "@") and (v or {}).get("enabled", True)
+        if any(str(k).startswith(PLUGIN + "@") and ((v or {}).get("enabled", True) or off)
                for k, v in (conf.get("plugins") or {}).items()):
             out.add("codex")
     except (OSError, tomllib.TOMLDecodeError, AttributeError):
@@ -882,8 +882,9 @@ def sync_all(p: Paths, apply: bool, parts: list[str]) -> Plan:
 def _take_back_links(p: Paths, plan: Plan, made: dict) -> None:
     """The skill links ccx noted as it made them (`ccx sync`, `ccx skills install`), and those in the hub for which
     `skills install --replace` put a folder aside, which comes back. One that leads somewhere else by now stays, and so
-    does one nobody noted: an older ccx may have made it, or the person, also one to a skill of ccx's own. Those of them that
-    lead to a link taken away here are named as such: they lead nowhere until ccx is there again."""
+    does one nobody noted: an older ccx may have made it, or the person, also one to a skill of ccx's own; a folder put
+    aside for one that stays is named. Those of them that lead to a link taken away here are named as such: they lead nowhere until
+    ccx is there again."""
     def remove(link, backup):
         try:
             _unlink(link)
@@ -903,7 +904,8 @@ def _take_back_links(p: Paths, plan: Plan, made: dict) -> None:
             continue
         to, noted, in_hub = _target(link), made.get(str(link)), _norm(link.parent) == _norm(p.skills)
         to_own, as_made = _norm(to.parent) in own, bool(noted) and _norm(to) == _norm(Path(noted))
-        kept = sorted(aside.glob(f"{glob.escape(link.name)}-{'[0-9]' * 14}")) if in_hub and to.name == link.name else []
+        put = sorted(aside.glob(f"{glob.escape(link.name)}-{'[0-9]' * 14}")) if in_hub else []
+        kept = put if to.name == link.name else []
         backups = kept if to_own or as_made else []                                             # as_made: ccx may stand elsewhere by now
         if as_made or backups:
             plan.do(f"remove skill link {link}" + (f", restore {backups[-1]}" if backups else ""),
@@ -911,7 +913,8 @@ def _take_back_links(p: Paths, plan: Plan, made: dict) -> None:
             if not backups:
                 gone.add(_norm(link))
         elif noted:
-            plan.warnings.append(f"{link} was made by ccx and leads to {to} now; left there")
+            plan.warnings.append(f"{link} was made by ccx and leads to {to} now; left there"
+                                 + (f". The folder `skills install --replace` put aside for it is {put[-1]}" if put else ""))
         else:
             others.append((link, to))
             shared = _norm(to.parent) in {_norm(p.skills), *map(_norm, homes)}
@@ -995,13 +998,19 @@ def _take_back_mcp(p: Paths, plan: Plan, made: dict) -> None:
         plan.warnings.append("ccx has no record of who added these MCP servers; left there: " + ", ".join(unknown))
 
 
+def tool_files() -> list[Path]:
+    """The files of the AI tools a sync may write in: Claude Code's settings, Codex's, Antigravity's hooks, then the rules."""
+    return list(dict.fromkeys((claude_home() / "settings.json", codex_home() / "config.toml", _agy_hooks_file(),
+                               *(f for _agent, f in memory_targets(include_located=True)))))
+
+
 def uninstall(p: Paths, apply: bool) -> Plan:
     """Remove everything ccx added to the tools and the hub's skill links (restoring what `skills install
-    --replace` backed up). Hub data (memory, ledger, the backups' history) is left alone. What it cannot tell from
+    --replace` backed up). Hub data (memory, ledger, the backups' history) is left alone
+    (leftover.py says what and where). What it cannot tell from
     the person's own stays and is named (synced.py)."""
     plan = Plan(apply=apply)
-    sj, ct = claude_home() / "settings.json", codex_home() / "config.toml"
-    files = {sj, ct, _agy_hooks_file(), *(f for _agent, f in memory_targets(include_located=True))}
+    sj, ct, *_ = files = tool_files()
     found = {f: raw for f in files if (raw := _bytes(f)) is not None}
     if sj.exists():
         try:
