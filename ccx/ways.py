@@ -168,7 +168,10 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list
             and (include_evals or not is_eval({"label": r.get("label"), "no_ab": (r.get("route") or {}).get("no_ab"),
                                                     "dismissed": r.get("dismissed")}))]
     by_id = {r["run_id"]: r for r in recs}
-    went_on = lambda r: None if r.get("continued") else r.get("resumed_from")      # noqa: E731 — continued: another task
+    # a run another agent's conversation was carried on with goes on from that one, if ccx ran it (as jobcost counts it)
+    carried = {r["run_id"]: up for r in recs if (up := jobcost.carried_from(p, r)) in by_id}
+    went_on = lambda r: (None if r.get("continued") else r.get("resumed_from")) or carried.get(r["run_id"])  # noqa: E731
+    # (continued: another task)
     chains: dict[str, list[dict]] = {}           # the head run of a piece -> its follow-ups, oldest first
     for r in sorted(recs, key=lambda r: str(r["run_id"])):
         at, seen = r["run_id"], set()

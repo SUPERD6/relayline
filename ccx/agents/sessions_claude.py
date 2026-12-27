@@ -297,6 +297,7 @@ def _last_turn_claude_inc(transcript: Path, statef: Path):
     from .. import tailread
     from ..hookbudget import check
     from ..cliparts import usage_dict
+    from .claude import said_usage
     key = str(transcript)
     try:
         allst = json.loads(statef.read_text(encoding="utf-8"))
@@ -332,10 +333,7 @@ def _last_turn_claude_inc(transcript: Path, statef: Path):
             if keep:
                 ids.append(k)
             turns += 1
-            u = m["usage"]
-            last = [usage_dict(fresh=u.get("input_tokens", 0) or 0, write=u.get("cache_creation_input_tokens", 0) or 0,
-                               cached=u.get("cache_read_input_tokens", 0) or 0, out=u.get("output_tokens", 0) or 0),
-                    m.get("model") or ""]
+            last = [usage_dict(*said_usage(m["usage"])[0]), m.get("model") or ""]
 
     def save():
         allst.pop(key, None)
@@ -359,6 +357,7 @@ def _last_turn_claude_inc(transcript: Path, statef: Path):
 
 def _last_turn_claude_whole(transcript: Path) -> tuple[dict, str, int] | None:
     from ..cliparts import usage_dict
+    from .claude import said_usage
     last, turns, seen = None, 0, set()
     try:
         lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -378,8 +377,5 @@ def _last_turn_claude_whole(transcript: Path) -> tuple[dict, str, int] | None:
             continue
         seen.add(m.get("id"))
         turns += 1
-        u = m["usage"]
-        last = (usage_dict(fresh=u.get("input_tokens", 0) or 0, write=u.get("cache_creation_input_tokens", 0) or 0,
-                           cached=u.get("cache_read_input_tokens", 0) or 0, out=u.get("output_tokens", 0) or 0),
-                m.get("model") or "")
+        last = (usage_dict(*said_usage(m["usage"])[0]), m.get("model") or "")
     return (last[0], last[1], turns) if last else None

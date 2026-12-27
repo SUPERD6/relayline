@@ -767,6 +767,21 @@ class TestBuiltinVerdict(AdapterEnv):
         r = self.ccx("verify", "--builtin", "claude-builtin:haiku:low", "--ok", "1")
         self.assertEqual(r.returncode, 3)                               # --b is required
 
+    def test_a_long_request_of_a_helper_costs_what_it_costs(self):
+        """Haiku 5.5 takes five times the price for a request over 100,000 tokens."""
+        d = self.home_claude / "projects" / "-work" / "sess-1" / "subagents"
+        d.mkdir(parents=True)
+        cost = {}
+        for k in (90, 180):
+            (d / f"agent-k{k}.jsonl").write_text(json.dumps({
+                "type": "assistant", "isSidechain": True, "sessionId": "sess-1",
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600)),
+                "message": {"id": f"m{k}", "model": "claude-haiku-5-5", "usage": {
+                    "input_tokens": 0, "cache_read_input_tokens": k * 1000, "output_tokens": 0}}}) + "\n", encoding="utf-8")
+            cost[k] = self.j("verify", "--builtin", "claude-builtin:haiku:low", "--b", "2", "--ok", "1",
+                             "--agent-id", f"k{k}")["cost_usd"]
+        self.assertAlmostEqual(cost[180], cost[90] * 2 * 5, places=5)
+
 
 class TestModeInference(AdapterEnv):
     def test_infer_mode_examples(self):

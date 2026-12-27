@@ -6,7 +6,8 @@ off by default) stays as it is; a trial sets its own share for its days and make
 
 Windows: a self-run is measured from the moment ccx said "do this one yourself" to `ccx ab done`; a delegated task
 in each of its runs and reviews, from the start to the end plus TAIL_S for the lead reading and checking the result.
-Both count only the lead conversation the task belongs to when it is known.
+Both count only the lead conversation the task belongs to when it is known. A turn in the time of two tasks counts for
+the one that began last; a self-run in whose time another task began is left out, as its sample has that one's turns.
 
 A third half, "native": Claude Code doing the task with its own built-in helpers or a dynamic workflow
 (ultracode). ccx does not see those, so the person tags the conversation afterwards (`ccx trial tag --arm native
@@ -113,8 +114,10 @@ def assign(p: Paths, t: dict, kind: str | None, b: float | None, rng=random) -> 
 
 
 def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | None, subs: set[str],
-          compressed: bool = False, memo: dict | None = None, windows: list[tuple[float, float]] | None = None) -> dict:
-    """The lead's own usage from start to end, or only in these windows of it (a turn in two counts once). "unmeasured"
+          compressed: bool = False, memo: dict | None = None, windows: list[tuple[float, float]] | None = None,
+          others: list[tuple] = (), me: str = "") -> dict:
+    """The lead's own usage from start to end, or only in these windows of it (a turn in two counts once), without the
+    turns of `others` (task_times) that began later than this task, `me`. "unmeasured"
     says why it could not be read or priced (e.g. the conversation's files are gone): such a run is shown but left out
     of the comparison."""
     from . import sessions, usage
@@ -143,6 +146,10 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
             continue
         if session and session not in (e.get("session"), e.get("parent")):
             continue                       # this conversation and its own built-in helpers only
+        began = max(a for a, b in windows if a <= e["ts"] <= b)
+        if any((began, me) < (a, x) and a <= e["ts"] <= b and s in (None, e.get("session"), e.get("parent"))
+               for a, b, s, x in others):
+            continue                       # a task begun since: it counts there
         used = turn_tokens(e["usage"]) + int(e["usage"].get("output_tokens", 0) or 0)
         price = request_usd(p, agent, e.get("model"), e["usage"])
         if price is None:                  # as $0 it would make handing over look cheaper
@@ -175,6 +182,48 @@ def _at_work(job: list[dict]) -> list[tuple[float, float]]:
     return out
 
 
+def selfrun_usd(p: Paths, r: dict) -> float | None:
+    """What a self-run cost; None: not known. A row of an older ccx took one price for all its requests, so where a long
+    one costs more it may be too low."""
+    from . import learn, ledger
+    usd, u = r.get("ae_usd"), r.get("usage4")
+    if not ledger.is_finite_num(usd):
+        return None
+    if not r.get("by_request") and u and ledger._are_tokens(u):
+        flat, long = (learn.price_usd(p, r.get("agent"), r.get("model") or "", u, requests=x) for x in (None, [u]))
+        if flat != long:
+            return None
+    return usd
+
+
+def task_times(rows: list[dict], jobs: dict[str, list[dict]], now: float) -> dict[str, list[tuple]]:
+    """By lead, when a turn of it belongs to which task: (start, end, lead conversation or None when not known, the task),
+    of every delegated task of these ledger rows, whatever it was for, and of every self-run that says its conversation."""
+    out: dict[str, list[tuple]] = {}
+    for rid, job in jobs.items():
+        lead = next((r for r in job if r["run_id"] == rid), job[0])
+        out.setdefault(str(lead.get("caller") or "claude"), []).extend(
+            (a, min(b + TAIL_S, now), lead.get("lead_session"), rid) for a, b in _at_work(job))
+    for r in rows:
+        if r.get("type") == "selfrun" and "lead_session" in r:
+            out.setdefault(str(r.get("agent")), []).append((*_self_time(r), r["lead_session"], str(r.get("ab_id"))))
+    return out
+
+
+def _self_time(r: dict) -> tuple[float, float]:
+    from .ledger import is_finite_num
+    end = r["ts"] if is_finite_num(r.get("ts")) else 0.0
+    return end - (r["seconds"] if is_finite_num(r.get("seconds")) else 0.0), end
+
+
+def mixed(r: dict, times: dict[str, list[tuple]]) -> bool:
+    """Whether another task began while this self-run was open: its sample has the turns of both."""
+    start, end = _self_time(r)
+    mine = r.get("lead_session")
+    return any(start < a < end and (mine is None or s in (None, mine)) and x != str(r.get("ab_id"))
+               for a, _, s, x in times.get(str(r.get("agent")), ()))
+
+
 def samples(p: Paths, t: dict, now: float | None = None, compressed: bool = False) -> list[dict]:
     """One row per task in the trial, both halves measured the same way."""
     from . import jobcost, ledger
@@ -188,25 +237,36 @@ def samples(p: Paths, t: dict, now: float | None = None, compressed: bool = Fals
     # until this returns, so it grows with the history since the trial's first run.
     memo: dict = {}
     jobs = jobcost.whole(p, rows)
+    times = task_times(rows, jobs, now)
     for r in rows:
         if r.get("type") == "selfrun" and r.get("trial") == t["id"]:
             u = r.get("usage4") or {}
             from .agents.codex_log import UNKNOWN_FORM
             from .context import turn_tokens
+            usd, (a, b) = selfrun_usd(p, r), _self_time(r)
+            why = (UNKNOWN_FORM if r.get("usage4") == {} else
+                   f"no price for {r.get('agent')}:{r.get('model') or 'unknown'}"
+                   if used_tokens_unpriced({"usage": u, "ae_usd": r.get("ae_usd")}) else
+                   "priced by an older ccx, which left out that a long request costs more"
+                   if usd is None and r.get("ae_usd") is not None else
+                   "another task was begun in its time" if mixed(r, times) else
+                   "an older ccx did not say whose turns these are, and another task was at work then"
+                   if "lead_session" not in r and any(x < b and y > a for x, y, *_ in times.get(str(r.get("agent")), ()))
+                   else None)
             out.append({"arm": "self", "bucket": r.get("bucket") or bucket(r.get("kind"), r.get("b")),
                         "lead_tokens": turn_tokens(u) + int(u.get("output_tokens", 0) or 0),
-                        "lead_usd": r.get("ae_usd") or 0.0, "sub_usd": 0.0,
+                        "lead_usd": usd or 0.0, "sub_usd": 0.0,
                         "minutes": round((r.get("seconds") or 0) / 60, 1), "ok": bool(r.get("ok")),
                         "judged": "lead", "agent": r.get("agent"),
-                        **({"unmeasured": UNKNOWN_FORM} if r.get("usage4") == {} else
-                           {"unmeasured": f"no price for {r.get('agent')}:{r.get('model') or 'unknown'}"}
-                           if used_tokens_unpriced({"usage": u, "ae_usd": r.get("ae_usd")}) else {})})
+                        **({"unmeasured": why} if why else {})})
         elif not r.get("type") and r.get("trial") == t["id"] and not r.get("resume_chain"):
             job = jobs.get(r["run_id"]) or [r]
             spans = _at_work(job)
             windows = [(a, min(b + TAIL_S, now)) for a, b in spans]
             lead = (_lead(p, r.get("caller") or "claude", windows[0][0], windows[-1][1], r.get("lead_session"), subs,
-                          compressed, memo=memo, windows=windows) if spans else
+                          compressed, memo=memo, windows=windows, me=r["run_id"],
+                          others=[x for x in times.get(str(r.get("caller") or "claude"), ())
+                                  if x[3] != r["run_id"] and windows[0][0] <= x[0] <= windows[-1][1]]) if spans else
                     {"tokens": 0, "usd": 0.0, "unmeasured": "no start time in its ledger row"})
             work = [x for x in job if not str(x.get("label") or "").startswith("review:")]
             v = next((verdicts[x["run_id"]] for x in reversed(work) if x["run_id"] in verdicts), None)    # the last round's

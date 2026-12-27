@@ -162,6 +162,18 @@ class TestSmallSelf(ReportEnv):
         self.j("config", "set", "routing.small_self_overhead_usd", "0.001")
         self.assertFalse(self.j(*ROUTE, "--files", "1", *SONNET)["small_self"]["applied"])
 
+    def test_a_long_conversation_is_priced_by_request(self):
+        """Haiku 5.5 takes five times the price for a request over 100,000 tokens; one of 70,000 is not."""
+        self.on()
+        self.j("config", "set", "routing.small_self_overhead_usd", "0")
+        usd = {}
+        for ctx in ("70000", "140000"):
+            est = self.j(*ROUTE, "--requests", "4", "--lead", "claude:haiku:low", "--lead-ctx", ctx)["small_self"]["self_cost"]
+            usd[ctx] = est["usd"], est["overhead_usd"]
+        for short, long in zip(usd["70000"], usd["140000"]):
+            self.assertGreater(long, 5 * short)
+        self.assertLess(usd["140000"][0], 10 * usd["70000"][0])
+
     def test_plain_terminal_is_priced_on_the_reference(self):
         self.on()
         out = self.j(*ROUTE, "--files", "1")

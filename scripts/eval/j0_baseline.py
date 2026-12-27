@@ -44,7 +44,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import ROOT, append_jsonl, git, lead_env, read_jsonl, run_tree  # noqa: E402
 
-from ccx import learn, ledger  # noqa: E402
+from ccx import context, ledger  # noqa: E402
 from ccx.config import paths  # noqa: E402
 from ccx.agents import bin_argv  # noqa: E402
 
@@ -302,7 +302,7 @@ def cmd_real(a) -> int:
             continue
         tok = [e["usage"].get("input_tokens", 0) + e["usage"].get("cache_write_tokens", 0)
                + e["usage"].get("cached_input_tokens", 0) for e in es]
-        usd = [learn.price_usd(p, agent, e.get("model") or "", e["usage"]) or 0 for e in es]
+        usd = [context.request_usd(p, agent, e.get("model"), e["usage"]) or 0 for e in es]
         tot = sum(tok) or 1
         writes = [e["usage"].get("cache_write_tokens", 0) for e in es]
         q = statistics.quantiles(tok, n=10) if len(tok) >= 10 else [None] * 9

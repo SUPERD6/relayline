@@ -142,6 +142,10 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
         if r.get("type") == "verify" and not r.get("ok") and r.get("reason"):
             reasons[r["reason"]] = reasons.get(r["reason"], 0) + 1
     selfruns = [r for r in rows if r.get("type") == "selfrun"]
+    if selfruns:                 # one whose cost is not known, or has another task's in it, is none to compare with
+        from . import trial
+        times = trial.task_times(every, jobcost.whole(p, every), time.time())
+        selfruns = [{**r, "ae_usd": None if trial.mixed(r, times) else trial.selfrun_usd(p, r)} for r in selfruns]
     sub_sessions = ledger.run_sessions(every)
     unread: list = []          # compressed Codex session files in the window whose usage is not counted in full
     failed: list = []          # (tool, why): a tool whose reader failed, left out of the lead usage (#1199)
@@ -366,7 +370,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
     all_ae, all_units = (sum(v[k] for v in by_stream.values()) for k in ("ae", "quota_units"))
     nsub = len(run_rows)
     # the lead's own turns (H10): every turn re-reads the whole conversation, so this is where most spend goes
-    from .context import turn_tokens
+    from .context import request_usd, turn_tokens
     lead_turns = sorted((turn_tokens(e["usage"]), e["ae"]) for e in data["events"] if e["role"] == "lead")
     mid = lead_turns[len(lead_turns) // 2] if lead_turns else None
     # J5: what the same lead turns would have cost one model rung down (the switch itself is ignored here)
@@ -376,7 +380,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
     for e in (x for x in data["events"] if x["role"] == "lead"):
         rung, ladder = _rung_of(e["agent"], e.get("model") or "", ladders), ladders.get(e["agent"], [])
         if rung and rung != ladder[-1]:
-            lower = learn.price_usd(p, e["agent"], ladder[ladder.index(rung) + 1], e["usage"])
+            lower = request_usd(p, e["agent"], ladder[ladder.index(rung) + 1], e["usage"])
             if lower is not None:
                 down_saving += e["ae"] - lower
 

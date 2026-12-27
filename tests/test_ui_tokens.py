@@ -120,6 +120,20 @@ class TestTree(Hub):
         self.assertEqual(set(mine["by_agent"]), {"codex", "claude"})
         self.assertEqual(self.data(period="7d", tests=True)["totals"]["runs"], 4)
 
+    def test_a_helper_is_priced_by_request(self):
+        """Two requests of 90,000 tokens cost one price, one of 180,000 five times that (Haiku 5.5, over 100,000)."""
+        old = time.time() - 86400
+        for sid, reads in (("two", (90_000, 90_000)), ("one", (180_000,))):
+            run(self.hub, self.p, f"r-{sid}", self.work, "claude", session=f"run-{sid}", ts=old, label=sid)
+            rows = [asst(f"{sid}{i}", iso(old + 2 + i), 0, 0, n, 0, f"run-{sid}", side=True) for i, n in enumerate(reads)]
+            for r in rows:
+                r["message"]["model"] = "claude-haiku-5-5"
+            jsonl(self.home_claude / "projects" / "some-project" / f"run-{sid}" / "subagents" / f"agent-{sid}.jsonl", rows)
+        runs = self.kids_of(self.data(period="7d"))
+        usd = {sid: runs[f"r-{sid}"]["children"][0]["usd"] for sid in ("two", "one")}
+        self.assertGreater(usd["two"], 0)
+        self.assertAlmostEqual(usd["one"], 5 * usd["two"], places=4)
+
     def kids_of(self, d: dict) -> dict:
         return {r["run_id"]: r for g in d["tasks"] for r in g["runs"]}
 

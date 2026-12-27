@@ -213,6 +213,25 @@ class TestTrack(unittest.TestCase):
             self.assertEqual(tr["read"]["claude"]["first_right"], 1.0)
             self.assertNotIn("r1", [x["run_id"] for x in ways.pieces(p)])
 
+    def test_a_piece_another_agent_carried_on_is_one(self):
+        from ccx import accuracy
+        with tempfile.TemporaryDirectory() as td:
+            p = Paths(Path(td))
+            def went(rid, to, sid, ok=None, **more):
+                _run(p, rid, to, **more)
+                ledger.append_event(p, {"run_id": rid, "to": to, "sessions": [sid], "session_id": sid, "ts": time.time()})
+                if ok is not None:
+                    ledger.append_event(p, {"type": "verify", "run_id": rid, "ok": ok})
+            on = {"kind": "code", "p": 0.9, "carried_on": {"from": "claude", "session": "s1"}}
+            went("20260101-000001-a", "claude", "s1", False, route={"kind": "code", "p": 0.9})
+            went("20260101-000002-b", "codex", "s2", True, route=on)
+            went("20260101-000003-c", "codex", "s3", True, route={**on, "carried_on": {"session": "the-person's"}})
+            a, c = sorted(ways.pieces(p), key=lambda x: x["run_id"])
+            self.assertEqual((a["agent"], a["ok"], a["follow_ups"], a["first_right"]), ("claude", True, 1, False))
+            self.assertEqual((c["run_id"][-1], c["first_right"]), ("c", True))         # not from a run of ccx's: its own
+            got = accuracy.calibration([a], time.time())["this"]
+            self.assertEqual((got["n"], got["brier"]), (1, 0.81))
+
     def test_a_new_task_in_a_resumed_session_is_its_own_piece(self):
         """`continued`: another task in the same session. Its verdict was given to the task before it as well."""
         from ccx import accuracy

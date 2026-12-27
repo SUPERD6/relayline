@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ccx import trial
 from ccx.config import Paths
-from test_report import ReportEnv
+from test_report import ReportEnv, iso
 
 
 class TestAssign(unittest.TestCase):
@@ -54,7 +54,6 @@ class TestTrial(ReportEnv):
         from ccx import usage
         sub = self.home_claude / "projects" / "-work" / "lead-1" / "subagents"
         sub.mkdir(parents=True)
-        from test_report import iso
         (sub / "agent-x.jsonl").write_text(json.dumps({
             "type": "assistant", "isSidechain": True, "sessionId": "lead-1", "timestamp": iso(time.time()),
             "message": {"id": "h1", "model": "claude-haiku-5-5", "usage": {"input_tokens": 7, "output_tokens": 3}}}),
@@ -144,6 +143,74 @@ class TestTrial(ReportEnv):
         self.assertIn("no price for claude:new-model", s["unmeasured"][0]["why"])
         ledger.append_event(p, {**row, "run_id": "r3", "trial": t["id"], "bucket": "code:b4", "ae_usd": 1.0})
         self.assertEqual(self.j("trial", "report")["arms"]["delegated"]["unmeasured"], 1)          # it says no time
+
+    def own(self, lead, at, *turns, model="claude-haiku-5-5"):
+        """The lead's requests: (when, fresh input[, model])."""
+        d = self.home_claude / "projects" / "-work"
+        d.mkdir(parents=True, exist_ok=True)
+        with open(d / f"{lead}.jsonl", "a", encoding="utf-8") as h:
+            for ago, fresh, *other in turns:
+                h.write(json.dumps({"type": "assistant", "sessionId": lead, "timestamp": iso(at + ago), "message": {
+                    "id": f"{lead}-{ago}", "model": (other or [model])[0],
+                    "usage": {"input_tokens": fresh, "output_tokens": 0}}}) + "\n")
+
+    def test_the_lead_doing_it_itself_is_priced_by_request(self):
+        """As a delegated task's lead turns are: one of 200k came to $0.02 here and to $0.10 there."""
+        from ccx import ledger
+        p, now, t = Paths(self.hub), time.time(), self.j("trial", "start")
+        def done(i, *turns):
+            self.own(f"self-{i}", now - 100, *turns)
+            (p.state / "ab").mkdir(parents=True, exist_ok=True)
+            (p.state / "ab" / f"x{i}.json").write_text(json.dumps({
+                "id": f"x{i}", "caller": "claude", "ts": now - 110, "b": 4, "would_route": None, "trial": t["id"],
+                "bucket": "code:b4", "lead_session": f"self-{i}"}), encoding="utf-8")
+            return self.j("ab", "done", f"x{i}", "--ok", "1")["ae_usd"]
+        self.assertEqual(done(1, (0, 200_000)), 0.1)
+        self.own("lead-1", now - 5000, (0, 200_000))
+        ledger.append_event(p, {"run_id": "r1", "trial": t["id"], "bucket": "code:b4", "ts": now - 5010, "seconds": 60,
+                                "caller": "claude", "to": "codex", "status": "done", "lead_session": "lead-1", "ae_usd": 0.05})
+        self.assertEqual(self.j("trial", "report")["saving_per_task_usd"], -0.05)      # the same request in both
+        self.assertEqual(done(2, (0, 10_000), (1, 10_000), (2, 100_000, "claude-sonnet-5-5")), 0.202)      # each its own model
+        self.assertIsNone(done(3, (0, 10_000), (1, 10_000), (2, 5, "claude-unheard-of-9")))
+        self.assertEqual(self.j("trial", "report")["arms"]["self"]["unmeasured"], 1)
+        # an older ccx's row: one price for all of it, so a long request in it would show too low
+        old = {"type": "selfrun", "trial": t["id"], "bucket": "code:b4", "agent": "claude", "ok": True, "seconds": 60, "b": 4,
+               "model": "claude-haiku-5-5", "ts": now - 9000}
+        for used, ae in ((200_000, 0.02), (50_000, 0.005)):
+            ledger.append_event(p, {**old, "usage4": {"input_tokens": used}, "ae_usd": ae})
+        got = self.j("trial", "report")["arms"]["self"]
+        self.assertEqual((got["n"], got["unmeasured"]), (3, 2))
+        from ccx import report
+        ab, = report.summarize(p, report.collect(p, days=1, include_lead=False))["ab"]
+        self.assertEqual((ab["self_n"], ab["self_unknown"]), (3, 2))
+
+    def test_a_turn_of_the_lead_counts_for_one_task(self):
+        from ccx import ledger
+        p, now, t = Paths(self.hub), time.time(), self.j("trial", "start")
+        def ran(rid, ago, lead="lead-1", **more):
+            ledger.append_event(p, {"run_id": rid, "trial": t["id"], "bucket": "code:b4", "ts": now - ago, "seconds": 60,
+                                    "caller": "claude", "to": "codex", "status": "done", "lead_session": lead, "ae_usd": 0, **more})
+        def lead():
+            return {s["run_id"]: s["lead_usd"] for s in trial.samples(p, t) if s["arm"] == "delegated"}
+        self.own("lead-1", now - 5000, (0, 200_000), (200, 200_000))
+        self.own("lead-9", now - 5000, (200, 200_000))
+        ran("r1", 5010)
+        self.assertEqual(lead(), {"r1": 0.2})
+        ran("r2", 4810)                                                     # begun while the lead may still look at r1
+        self.assertEqual(lead(), {"r1": 0.1, "r2": 0.1})
+        ran("r3", 4805, trial=None)                                         # one outside the trial takes its turns too
+        self.assertEqual(lead(), {"r1": 0.1, "r2": 0.0})
+        ran("r4", 4806, "lead-9")                                           # another conversation: nothing to do with it
+        self.assertEqual(lead(), {"r1": 0.1, "r2": 0.0, "r4": 0.1})
+        # the lead then did one itself: those turns are in that sample already
+        own = {"type": "selfrun", "trial": t["id"], "bucket": "code:b4", "agent": "claude", "ok": True, "seconds": 10,
+               "ae_usd": 0.1, "usage4": {"input_tokens": 200_000}, "by_request": True, "lead_session": "lead-9"}
+        ledger.append_event(p, {**own, "ts": now - 4793})
+        self.assertEqual(lead()["r4"], 0.0)
+        self.assertEqual([s.get("unmeasured") for s in trial.samples(p, t) if s["arm"] == "self"], [None])
+        # one in whose time another task was handed out has that task's turns in it: not known what it cost
+        ledger.append_event(p, {**own, "ts": now - 4700, "seconds": 400, "lead_session": "lead-1"})
+        self.assertIn("another task", [s.get("unmeasured") for s in trial.samples(p, t) if s["arm"] == "self"][1])
 
     def test_the_total_saving_counts_tasks(self):
         """The dashboard multiplies the saving per task by the tasks, not by every run and review of them."""
