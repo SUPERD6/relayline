@@ -21,7 +21,7 @@ def is_test(rec: dict, roots: list[Path]) -> bool:
     return bool(is_eval({**rec, "no_ab": (rec.get("route") or {}).get("no_ab")}) or is_scratch(rec.get("cwd"), roots))
 
 
-LEAD_FIXES = ("Run {rid} still fails its independent review after one fix round: check each [must] item in "
+LEAD_FIXES = ("Run {rid} did not pass its independent review: check each [must] item in "
               "`ccx show {rid}` (review.issues) against the diff, fix the real ones yourself and drop the wrong ones, "
               "then `ccx verify {rid} --ok 1|0`.")
 
