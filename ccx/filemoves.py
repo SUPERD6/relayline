@@ -12,14 +12,15 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import holds, landing, ledger, nested, undoback, without
-from .gitpaths import remove_tree, unquoted, worktree_repo
+from . import holds, landing, ledger, nested, without
+from .gitpaths import remove_tree, worktree_repo
 from .jsonfile import atomic_json, read_json
+from .leftcopy import INNER, changed_since, changes_between, git_out as _git, names_of
 from .logfile import replace
 from .runners import git_exe, real_objects
 from .swap import Cannot, Halfway, copy_file, few, print_of, recover, swap
 from .untracked import untracked_by_run
-from .workspace import _names_of, full_tree, git_base, run_snapshot
+from .workspace import full_tree, git_base, run_snapshot
 
 TAKEN, ALONG, UNDONE = "taken.json", "taken-with.json", "undone.json"          # ALONG: {run: the later round that took it in}
 WAS, NOW = "taken-was", "taken-now"        # folders in the run's own: what the project had, and what it has after a take
@@ -27,7 +28,6 @@ MOVING = "taken-moving"                    # the same for a move that is not jus
 NAMES = 200                                # names kept for the page
 COPY_GONE = "the copy it worked in is not there any more"
 NO_FILE = "no such file"
-INNER = "it changed a repository inside this one, which ccx does not bring in; it is still in its copy: "
 
 
 class Busy(Cannot):
@@ -36,16 +36,6 @@ class Busy(Cannot):
 
 def _json(f: Path) -> dict:
     return read_json(f)[0] or {}
-
-
-def _git(cwd: Path, *args: str, data: bytes | None = None, index: Path | None = None) -> bytes:
-    env = real_objects({**os.environ, "GIT_INDEX_FILE": str(index)} if index else None)
-    r = subprocess.run([git_exe(cwd), *args], cwd=cwd, input=data, capture_output=True, env=env,
-                       **({"stdin": subprocess.DEVNULL} if data is None else {}))
-    if r.returncode:
-        said = (r.stderr or r.stdout).decode("utf-8", "replace").strip().splitlines()
-        raise Cannot("git: " + ("; ".join(said[:3])[:400] or f"exit {r.returncode}"), said=said)
-    return r.stdout
 
 
 def _top(folder: Path) -> Path:
@@ -253,47 +243,6 @@ def _as_left(copy: Path, base: str, tree: str, snap: dict) -> list[str]:
     return late
 
 
-def changed_since(copy: Path, base: str, tree: str, snap: dict) -> tuple[list[str], list[str], list[str]]:
-    """(the files that are new in the copy since the job of this snapshot ended, those that were changed or removed since, those of
-    which nobody can tell). `base`: a tree from before the job, `tree`: the copy as it is now."""
-    after, texts = snap["after"], {**(snap.get("end_big") or {}), **(snap.get("end_blobs") or {})}
-    new = _names_of(after.get("untracked"))
-    if new is None:
-        raise Cannot("ccx cannot read the names of the files it left")
-    diff = _changes(copy, after["tree"], tree)
-    there = {n: c for n, c in diff.items() if n in new and c[0] == "000000"}
-    texts = {unquoted(n): blob for n, blob in texts.items()}
-    edited = [n for n, c in diff.items() if n not in there and c[0] != "000000"
-              and not (c[1] == "000000" and (any(x.startswith(n + "/") for x in new)       # git's own note missed that it became a folder,
-                                             or any(up.as_posix() in new for up in Path(n).parents)))]                # or its folder a link
-    edited += [n for n in new if ".ccx" not in n.split("/")[:-1] and (n not in there or texts.get(n, there[n][3]) != there[n][3])]
-    late = [n for n in diff if n not in there and n not in edited]
-    if late:                                               # one that the job had deleted is there again
-        edited += [n for n, c in _changes(copy, base, after["tree"]).items() if c[1] == "000000" and n in late]
-    unsure = [n for n in new if n in there and n not in texts and n not in edited]
-    if inner := [n for n in edited if "160000" in diff.get(n.rstrip("/"), ())[:2]]:
-        raise Cannot(INNER + few(inner), "inner_repo", files=few(inner))
-    return sorted(late), sorted(edited), sorted(unsure)
-
-
-def as_it_ended(p, copy: Path, rec: dict | None) -> None:
-    """Cannot when this copy is not as this round, the last that worked there, left it; a file that is new since counts too."""
-    snap, tree = run_snapshot(p, rec) or {} if rec else {}, full_tree(copy)
-    if not tree or not isinstance(snap.get("after"), dict) or not snap["after"].get("tree"):
-        raise Cannot(f"ccx has no record of how the last run left {copy}, so it cannot tell whether anything was changed there since", "copy_no_record", at=copy)
-    late, edited, unsure = changed_since(copy, git_base(snap), tree, snap)
-    if late or edited:
-        raise Cannot(f"new or changed in its copy after it ended: {few([*edited, *late])}", "copy_edited", files=few([*edited, *late]))
-    if unsure:                                             # (an older ccx, or they could not be read then)
-        raise Cannot(f"whether these were changed in its copy after it ended cannot be told: {few(unsure)}", "copy_not_told", files=few(unsure))
-
-
-def _changes(repo: Path, a: str, b: str) -> dict[str, tuple[str, str, str, str]]:
-    """{name: (mode, mode, blob, blob)} between two trees."""
-    got = _git(repo, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=none", a, b, "--").split(b"\0")
-    return {os.fsdecode(name): tuple(said.decode("ascii")[1:].split()[:4]) for said, name in zip(got[::2], got[1::2])}
-
-
 def _in_already(p, rec: dict, landed) -> bool:
     """Are the files of this round in the project, taken in here or merged by git? `landed`: runs a queue says so of."""
     return bool(taken(p, rec).get("in")) or rec["run_id"] in landed or (p.runs / rec["run_id"] / "merge.json").exists()
@@ -323,14 +272,14 @@ def _made(p, copy: Path, runs: list[dict], landed) -> tuple[str, str, str, str |
         base = taken(p, known[i])["tree"] if i >= 0 else git_base(snaps[0])
     drop = _as_left(copy, base, tree, snaps[-1])
     if i < 0 or merged:
-        given = _names_of(snaps[0].get("untracked") or [])
+        given = names_of(snaps[0].get("untracked") or [])
         if given is None:
             raise Cannot("ccx cannot read the names of the files that were in its copy before")
         for snap in snaps:                                 # there before it began, and not touched by it
             given -= set(untracked_by_run(snap))
         drop += given
     made = tree
-    if drop := sorted(set(drop) & set(_changes(copy, base, tree))):
+    if drop := sorted(set(drop) & set(changes_between(copy, base, tree))):
         index = p.runs / rounds[-1]["run_id"] / "taken.index"
         try:
             _git(copy, "read-tree", tree, index=index)
@@ -380,7 +329,7 @@ def take(p, runs: list[dict], landed=()) -> int:
 def _stage(d: Path, top: Path, copy: Path, base: str, made: str) -> list[list]:
     """Put what the project has at the changed places into WAS and what it is to have into NOW: git merges the job's changes
     into copies of the files. [[name, its print in WAS, its print in NOW]]"""
-    changes = _changes(copy, base, made)
+    changes = changes_between(copy, base, made)
     if inner := [n for n, c in changes.items() if "160000" in c[:2]]:
         raise Cannot(INNER + few(inner), "inner_repo", files=few(inner))
     names, work, new = sorted(changes), d / "taken-work", d / "taken-new"      # those of an earlier time stay until these are whole
