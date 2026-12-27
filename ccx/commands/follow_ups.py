@@ -34,8 +34,11 @@ def shown(p, *, rid=None, root=None):
     """What show and q ls may display. A bad journal must not hide the run itself."""
     try:
         q = queue.follow_ups(p)
+        if not q["items"]:
+            return []
+        project = project_root(str(root)) if root is not None else None
         items = _line(q, _anchor(q, rid)) if rid else [
-            it for it in q["items"].values() if Path(it["project"]) == root.resolve()
+            it for it in q["items"].values() if Path(it["project"]) == project
             and it["status"] not in ("done", "cancelled")]
         return masked([{k: it[k] for k in ("id", "anchor", "brief", "status", "why", "run", "last") if k in it}
                        for it in items])

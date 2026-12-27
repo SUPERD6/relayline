@@ -229,6 +229,17 @@ runpy.run_path({str(FAKES / "fake_codex.py")!r}, run_name="__main__")
         self.assertIn("project", out["follow_ups"][0]["why"])
         self.assertEqual(len(self.calls()), 1)
 
+    def test_queue_list_in_git_subfolder_without_context(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.work, check=True, **BACKGROUND)
+        sub = self.work / "src"
+        sub.mkdir()
+        self.write(dict(self.rec(self.rid), cwd=str(sub)))
+        turn = self.without_waiter("in this project")
+        for cwd in (sub, self.work):
+            listing = self.j("q", "ls", "--long", "--cwd", str(cwd))
+            self.assertEqual([it["id"] for it in listing.get("follow_ups", [])], [turn])
+        self.assertNotIn("follow_ups", self.j("q", "ls", "--long", "--cwd", str(self.home_codex)))
+
     def test_a_different_branch_cannot_take_over(self):
         subprocess.run(["git", "init", "-q", "-b", "starting"], cwd=self.work, check=True, **BACKGROUND)
         self.without_waiter("next")
