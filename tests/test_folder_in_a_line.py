@@ -12,7 +12,7 @@ import ccx
 from ccx import autonomy, firstchange, holds, printed, receipt, runroot, takeout
 from ccx.commands import workqueue
 
-ODD = ["a$b", "a`b", 'a"b', "a%b%", "a!b", "a\nb", "a\u00a0b", "a\\\\b", "a\u201db", "a&b", "R&D notes", "a|b", "a<b", "a>b", "a^b", "a;b"]
+ODD = ["a$b", "a`b", 'a"b', "a%b%", "a!b", "a\nb", "a\u00a0b", "a\\\\b", "a\u201db", "a&b", "R&D notes", "a|b", "a<b", "a>b", "a^b", "a;b", "ends\\", "C:\\ends\\"]
 PLAIN = ["a b", "笔记 (1)", "it's more, #1", "C:\\my notes", "C:\\"]
 
 

@@ -50,9 +50,10 @@ def folder(path, otherwise: str = "FOLDER") -> str:
     """A folder as one argument of a command: in double quotes, or `otherwise` when these do not keep it whole in
     all three shells; the text around the command says which folder it is."""
     s = str(path)
-    if not s or s.startswith("-") or not s.isprintable() or re.search(r"[%&|<>^;]|\\\\", s) or inside_quotes(s) != s:
+    drive = re.fullmatch(r"[A-Za-z]:\\", s)                   # the one folder with a backslash at its end that a person has
+    if not s or s.startswith("-") or not s.isprintable() or re.search(r"[%&|<>^;]|\\\\|\\$", s) and not drive or inside_quotes(s) != s:
         return otherwise
-    return '"' + s + "\\" * s.endswith("\\") + '"'            # one alone would take the closing quote along
+    return '"' + s + "\\" * bool(drive) + '"'                 # one alone would take the closing quote along
 
 
 def option(flag: str, value: str) -> str | None:
