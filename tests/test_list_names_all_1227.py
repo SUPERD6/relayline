@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -267,6 +268,49 @@ def test_dead_child_is_not_reported_as_running_or_finished(start, monkeypatch):
     assert not (d / "run.json").exists()
 
 
+@pytest.mark.parametrize("existing, waiting", [(30, 1), (32, 31)])
+def test_regular_page_keeps_recent_tasks_and_older_stop_buttons(start, monkeypatch, existing, waiting):
+    p, project, launch, _ = start
+    records = [launch() for _ in range(existing)]
+    for i, folder in enumerate(records):
+        f = folder / "run.json"
+        ledger.atomic_json(f, dict(run_id=folder.name, cwd=str(project), ts=time.time() - 90 + i,
+                                   state="finished" if i else "running", mode="read", to="codex"))
+        os.utime(f, (time.time(), time.time()))
+    pending = {launch().name for _ in range(waiting)}
+    page = overview(p, project, monkeypatch)
+    tasks = page["projects"][0]["tasks"]
+    ids = [task["pieces"][0]["run_id"] for task in tasks]
+    assert set(ids[:waiting]) == pending
+    recent = [d.name for d in reversed(records[-30:])]
+    if existing > 30:       # one older live run, one older finished run
+        recent.append(records[0].name)
+    assert ids[waiting:] == recent
+    run, = page["running"]
+    assert run["run_id"] == records[0].name and run["btn"] and run["cmd"] == f"ccx stop {records[0].name}"
+
+
+def test_regular_page_distinguishes_an_exit_from_a_damaged_record(start, monkeypatch):
+    p, project, launch, spawn = start
+    spawn.return_value.pid = 42
+    monkeypatch.setattr(runners, "proc_start", lambda pid: "first")
+    monkeypatch.setattr(runners, "ccx_alive", lambda rec: False)
+    monkeypatch.setattr(runners, "win_unread", lambda *a: False)
+    gone = launch()
+    page = overview(p, project, monkeypatch)
+    assert not page["unreadable_lines"] and not page["running"]
+    task, = page["projects"][0]["tasks"]
+    piece, = task["pieces"]
+    assert gone.name == piece["run_id"] and gone.name in task["title"]
+    assert not piece["live"] and not piece["act"] and not piece["ctl"] and not task["ctl"]
+    assert gone.name not in json.dumps(overview(p, project.parent / "elsewhere", monkeypatch))
+    f = gone / "run.json"
+    f.write_text("{", encoding="utf-8")
+    os.utime(f, (time.time(), time.time()))
+    damaged = overview(p, project, monkeypatch)
+    assert damaged["unreadable_lines"] == 1 and not damaged["projects"]
+
+
 def test_an_unreadable_process_is_not_known_to_have_exited(start, monkeypatch):
     p, project, launch, spawn = start
     spawn.return_value.pid = 42
@@ -423,6 +467,60 @@ def test_regular_ui_never_asks_for_judgment_before_a_record(tmp_path, monkeypatc
         assert not browser.evaluate("window.judgments")
         assert not browser.evaluate("!!document.querySelector('#drawer .judge, #drawer [data-btn]')")
         assert browser.evaluate("document.querySelector('#drawer .st').innerText") in ("Awaiting first record", "等首条运行记录")
+    finally:
+        if browser:
+            browser.close()
+        srv.stop()
+        thread.join(5)
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check the regular page with a burst of starts")
+def test_regular_ui_shows_stop_and_read_only_exited_start_in_both_languages(tmp_path, monkeypatch):
+    from test_ui_runs import HeadlessBrowser
+    from test_workbench import _serve
+    p, project = Paths(tmp_path / "hub"), tmp_path / "work"
+    project.mkdir()
+    monkeypatch.setenv("CCX_HUB", str(p.hub))
+    for name in ("quota_view", "leads"):
+        monkeypatch.setattr(ui, name, lambda *a, **kw: [])
+    for name in ("month_view", "today_view", "_inbox"):
+        monkeypatch.setattr(ui, name, lambda *a, **kw: None)
+    monkeypatch.setattr(runners, "starting", lambda rec: False)
+    monkeypatch.setattr(runners, "win_unread", lambda *a: False)
+    live = ledger.new_run_id(p)
+    ledger.atomic_json(p.runs / live / "run.json", dict(run_id=live, cwd=str(project), ts=time.time() - 60,
+                                                        state="running", mode="read", to="codex"))
+    pending = [ledger.new_run_id(p) for _ in range(31)]
+    for rid in pending:
+        ledger.note_background(p.runs / rid, project, False, None)
+    gone = ledger.new_run_id(p)
+    ledger.note_background(p.runs / gone, project, False, 42, "first")
+    srv = ui.UI(p, project=project, idle_s=60)
+    thread, browser = _serve(srv), None
+    try:
+        browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for("!!document.querySelector('#nav .task')")
+        browser.evaluate("location.hash = '#/all'; true")
+        browser.wait_for("!!document.querySelector('#main .pcard')")
+        links = browser.evaluate("[...document.querySelectorAll('#nav .task')].map(a => a.innerText)")
+        assert len(links) == 33 and all(any(rid in title for title in links) for rid in pending)
+        button, = browser.evaluate("[...document.querySelectorAll('.runrow [data-rbtn]')].map(b => b.dataset)")
+        pr, task, piece = button["key"].split("|")
+        target = srv.find_button(dict(project=pr, task=task, piece=piece, btn=button["rbtn"]))
+        assert target["argv"] == ["ccx", "stop", live]
+        browser.evaluate(f"""document.querySelector('#nav .task[href$="run-{gone}"]').click(); true""")
+        browser.wait_for("!!document.querySelector('.piece')")
+        browser.evaluate("document.querySelector('.piece').click(); true")
+        browser.wait_for("!!document.querySelector('#drawer .what')")
+        for lang, word in (("en", "exited"), ("zh-CN", "已退出")):
+            if browser.evaluate("document.documentElement.lang") != lang:
+                browser.evaluate("document.querySelector('[data-do=lang]').click(); true")
+            for where in ("#main h1", "#drawer"):
+                text = browser.evaluate(f"document.querySelector('{where}').innerText")
+                assert gone in text and word in text
+            assert word in browser.evaluate("document.querySelector('#drawer .st').innerText")
+            assert not browser.evaluate("!!document.querySelector('#drawer .judge, #drawer button, #main [data-tbtn]')")
     finally:
         if browser:
             browser.close()
