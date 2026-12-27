@@ -12,8 +12,18 @@ pytestmark = pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium
 
 
 @pytest.fixture
-def map_page(server, tmp_path, monkeypatch):  # noqa: F811
+def map_page(server, tmp_path, monkeypatch, request):  # noqa: F811
     srv, base, p = server
+    if getattr(request, "param", None) == "shop-only":
+        # collect() can still list a project when building its map failed.
+        project_map = ui.project_map
+
+        def shop_only(rd, paths, pr, *args, **kwargs):
+            if pr["name"] != demo.SHOP:
+                raise ValueError("missing map")
+            return project_map(rd, paths, pr, *args, **kwargs)
+
+        monkeypatch.setattr(ui, "project_map", shop_only)
     # The busiest project (shop-api) must not be the first option, even if timestamps tie.
     collect = ui.collect
 
@@ -26,7 +36,8 @@ def map_page(server, tmp_path, monkeypatch):  # noqa: F811
     browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "map-browser")
     try:
         browser.call("Page.navigate", {"url": srv.url})
-        browser.wait_for("!!document.querySelector('.mapproj .cur') && !!document.querySelector('#chat-input')")
+        browser.wait_for("!!document.querySelector('#main .map') && !!document.querySelector('#chat-input')")
+        assert browser.evaluate("!!document.querySelector('.mapproj .cur')")
         browser.evaluate("""window.chip = name => [...document.querySelectorAll('.mapproj a')].find(a => a.textContent === name);
             window.draft = text => {
               const box = document.querySelector('#chat-input');
@@ -38,6 +49,61 @@ def map_page(server, tmp_path, monkeypatch):  # noqa: F811
         assert not any(r.get("type") == "ui_command" for r in ledger.rows(p))
     finally:
         browser.close()
+
+
+@pytest.mark.parametrize("map_page", ["shop-only"], indirect=True)
+def test_missing_map_keeps_the_selected_project_on_redraw(map_page):
+    b, srv, projects = map_page
+    assert "shop-api" in b.evaluate("document.querySelector('#main h1').textContent")
+    b.evaluate("""const select = document.querySelector('#chat-project');
+        select.selectedIndex = 0;
+        select.dispatchEvent(new Event('change', {bubbles:true}));""")
+    b.evaluate("draft('Read docs')")
+    b.wait_for("!!document.querySelector('[data-chat=confirm]')")
+    assert next(reversed(srv.chats.values()))["root"] == projects / demo.DOCS
+    for redraw in (False, True):
+        if redraw:
+            b.evaluate("document.querySelector('[data-do=lang]').click()")
+        assert "docs-site" in b.evaluate("document.querySelector('#main h1').textContent")
+        assert not b.evaluate("!!document.querySelector('#main .map')")
+        assert b.evaluate("chip('docs-site').matches('.cur')")
+        note = b.evaluate("document.querySelector('#main > .lead[role=note]').textContent")
+        assert "地图暂时无法显示" in note or "map is unavailable" in note
+        assert b.evaluate("document.querySelector('#chat-project').selectedOptions[0].textContent") == "docs-site"
+        assert "docs-site" in b.evaluate("document.querySelector('[data-chat=confirm]').textContent")
+    b.evaluate("history.back()")
+    b.wait_for("!!document.querySelector('#main .map')")
+    assert b.evaluate("document.querySelector('#chat-project').selectedOptions[0].textContent") == "shop-api"
+    assert not b.evaluate("!!document.querySelector('[data-chat=confirm]')")
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_back_to_same_map_discards_conversation_preview(map_page, late):
+    b, _, projects = map_page
+    pid = ui.project_key(projects / demo.SHOP)
+    b.evaluate("draft('Read map')")
+    b.wait_for("!!document.querySelector('[data-chat=confirm]')")
+    b.evaluate(f"""document.querySelector('#nav a[href="#/conv/{pid}"]').click()""")
+    b.wait_for("!!document.querySelector('.run-notices') && !document.querySelector('#main .map')")
+    assert b.evaluate("document.querySelector('#chat-input').value") == "Read map"
+    assert not b.evaluate("!!document.querySelector('[data-chat=confirm]')")
+    if late:
+        b.evaluate("""const real = window.fetch;
+            window.fetch = async (url, opts) => {
+              const response = await real(url, opts);
+              if (url !== '/api/chat/prepare') return response;
+              const data = await response.json();
+              return new Promise(resolve => window.release = () => resolve({ok:true, json:async () => data}));
+            }""")
+    b.evaluate("draft('Read orders')")
+    b.wait_for("!!window.release" if late else "!!document.querySelector('[data-chat=confirm]')")
+    b.evaluate("history.back()")
+    b.wait_for("!!document.querySelector('#main .map')")
+    if late:
+        b.evaluate("release(); new Promise(resolve => setTimeout(resolve, 0))")
+    assert b.evaluate("document.querySelector('#chat-project').value") == pid
+    assert b.evaluate("document.querySelector('#chat-input').value") == "Read orders"
+    assert not b.evaluate("!!document.querySelector('.ui-chat .cmd, [data-chat=confirm]')")
 
 
 def test_headless_map_project_and_drafts_follow_navigation(map_page):

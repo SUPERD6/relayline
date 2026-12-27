@@ -400,17 +400,21 @@
   let MAPPID = null;
   function renderMap(pid) {
     const ms = maps();
-    if (!ms.length) return renderOverview();          /* nothing worked on yet: the overview's first steps */
-    const m = ms.find(x => x.id === (pid || history.state?.mapProject)) || ms.find(x => x.id === MAPPID) || busiest(ms), pr = findProject(m.id);
-    MAPPID = m.id;                                    /* the next poll keeps this project, it never jumps */
+    // A project can still accept tasks when its map failed to load. Never substitute another project's map.
+    const pr = findProject(pid || history.state?.mapProject) || findProject(MAPPID) || (ms.length && findProject(busiest(ms).id));
+    if (!pr) return renderOverview();                 /* nothing worked on yet: the overview's first steps */
+    const m = ms.find(x => x.id === pr.id);
+    MAPPID = pr.id;                                   /* the next poll keeps this project, it never jumps */
     if (!SNAP) {
       // Back to #/ must restore the map that was there before the first project switch.
-      if (!pid && history.state?.mapProject !== m.id) history.replaceState({...history.state, mapProject: m.id}, "");
-      selectChatProject(m.id);
+      if (!pid && history.state?.mapProject !== pr.id) history.replaceState({...history.state, mapProject: pr.id}, "");
+      selectChatProject(pr.id);
     }
-    let h = banner() + `<h1>${t("map_title", {p: m.name})}</h1>` + todayHTML() + unreadHTML() + `<p class="lead">${t("map_intro")}</p>`;
-    if (ms.length > 1) h += `<nav class="mapproj" aria-label="${esc(t("projects"))}">` + ms.map(x =>
-      `<a class="chip${x.id === m.id ? " cur" : ""}" href="${mapHref(x.id)}"${x.id === m.id ? ` aria-current="page"` : ""}>${esc(x.name)}</a>`).join("") + `</nav>`;
+    let h = banner() + `<h1 data-map-project="${esc(pr.id)}">${t("map_title", {p: pr.name})}</h1>` + todayHTML() + unreadHTML();
+    if (m) h += `<p class="lead">${t("map_intro")}</p>`;
+    if (D.projects.length > 1) h += `<nav class="mapproj" aria-label="${esc(t("projects"))}">` + D.projects.map(x =>
+      `<a class="chip${x.id === pr.id ? " cur" : ""}" href="${mapHref(x.id)}"${x.id === pr.id ? ` aria-current="page"` : ""}>${esc(x.name)}</a>`).join("") + `</nav>`;
+    if (!m) return h + `<p class="lead" role="note">${t("map_unavailable")}</p>`;
     return h + mapWaitHTML() + `<div class="map"><section class="m-top">${mapSpendHTML(m)}</section>`
       + `<section class="m-mid">${mapTalkHTML(m, pr)}</section><section class="m-left">${mapMemHTML(m)}</section>`
       + `<section class="m-right">${mapRcptHTML(m)}</section><section class="m-bottom">${mapSkillHTML()}</section></div>`;
@@ -1493,7 +1497,7 @@
     if (e.target.id === "chat-project") {
       const pid = e.target.value;
       selectChatProject(pid, true);
-      if (document.querySelector("#main .map") && maps().some(m => m.id === pid)) {
+      if (document.querySelector("#main [data-map-project]")) {
         location.hash = mapHref(pid);
         render();
       } else repaintChat();
@@ -1555,7 +1559,10 @@
     const {r, s} = route();
     const key = r.join("/") + (r[0] === "tokens" ? location.hash.split("?")[1] || "" : "");
     const sameRoute = key === lastRoute;
-    if (!sameRoute && document.querySelector("#main .map")) { CHATGEN++; CHATPREP = null; }
+    // Back from a conversation can keep the same project, but the preview belongs to the page just left.
+    if (!sameRoute && (!r.length || r[0] === "map" || document.querySelector("#main [data-map-project]"))) {
+      CHATGEN++; CHATPREP = null;
+    }
     if (key !== lastRoute) { if (r[0] === "conv" && r[1]) selectChatProject(r[1]); lastRoute = key; filt = "all"; sel = s || null; RUNERR = ""; RUNSTAMP = 0; }
     else if (s && pending !== s) { sel = s; }
     pending = s;

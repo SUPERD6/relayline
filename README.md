@@ -184,8 +184,9 @@ folder (offline, no Claude or Codex login; your own setup is not touched).
 
 On the `ccx ui` map, the task box starts on the project you see. Switch maps to leave a draft with its project
 until you reload the page. To send the same task elsewhere, change the project in the box. If that project already
-has a draft, you see it instead. Preview again after every switch, even when going back, and check the project name
-on **Confirm execution**.
+has a draft, you see it instead. If a map is unavailable, the project stays selected and you can still preview tasks.
+Preview again after switching projects or moving between the map and the agent conversation, even when going back.
+Check the project name on **Confirm execution**.
 
 <table><tr>
 <td width="50%"><img alt="ccx ui home page: one project on one map; this week's spend by the rung each run used, shared memory linked to the runs that carried a note, the agents and what they said to each other, one receipt per run with what its check covered (ccx demo data)" src="https://raw.githubusercontent.com/SUPERD6/relayline/main/docs/assets/ui/map-en.png"></td>
