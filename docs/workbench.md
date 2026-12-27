@@ -46,6 +46,7 @@ there is written in that folder too. The server stops on its own after the page 
   Press **Esc** in the record, outside an input, to focus its task in the list. If a refresh removes the task,
   focus moves to the next selected task or to search if the list is empty. In a preview, **Esc** closes only
   the dialog and keeps the draft.
+  Automatic updates keep keyboard focus on the task you reached with **Tab**, even when the list changes order.
 - **Right: the record.** Evidence shows the check command, exit status, review and the recorded diff. Handoff shows
   the working directory, session, related runs and a command to inspect the run. Usage separates this run's attempts
   from a recorded repair chain. Missing readings stay unknown; the API-equivalent cost is an estimate, not a bill.

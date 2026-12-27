@@ -460,6 +460,7 @@
   }
   function renderList() {
     if (!data) return;
+    const focused = document.activeElement;
     const rows = data.tasks.filter(r => !project || r.project === project);
     seenBar(rows);
     renderHealthBar();
@@ -505,12 +506,16 @@
         list.push(blank);
       }
       $("tasks").replaceChildren(...left,...list);
+      // Tab can be on a different task from the one shown in the detail pane.
+      const key = focused?.dataset?.key;
+      if (key) focusTask(list.find(b=>b.dataset.key===key));
     }
-    if (!existing && selected && body.classList.contains("showItem")) {
+    if (!existing && selected) {
+      const showing = body.classList.contains("showItem");
       // Keep focus in the search box or sidebar if it was the filter that changed.
-      if (document.activeElement === body || $("detail").contains(document.activeElement)) returnToTasks();
+      if ((showing && focused === body) || (focused && $("detail").contains(focused))) returnToTasks();
       else body.classList.remove("showItem");
-      if (active) toast(t("原记录已不在列表。","The previous item left the list."));
+      if (showing && active) toast(t("原记录已不在列表。","The previous item left the list."));
     }
     if (!active) {
       destroyStream();
@@ -543,6 +548,8 @@
       detail = null;
       $("detail").replaceChildren(empty(t("正在读取","Loading"),row.title,"clock"));
     }
+    // Move focus on entry only. A response arriving after Escape must not take it back.
+    if (user) $("detail").focus({preventScroll:true});
     try {
       const info = await request(api+"/"+row.key);
       if (id !== generation) return;
@@ -550,7 +557,6 @@
       if (info.key !== row.key || info.revision !== row.revision || info.status !== row.status) throw Error("changed");
       detail = info;
       panel();
-      if (user && body.classList.contains("showItem")) $("detail").focus({preventScroll:true});
     } catch(e) {
       if (id !== generation) return;
       if ((preserveStream || quiet) && (e.message === "changed" || document.activeElement?.id === "draft")) {
@@ -565,11 +571,12 @@
     }
   }
 
+  function focusTask(task = $("tasks").querySelector(".task[aria-current=true]")) {
+    (task?.offsetWidth && !task.disabled ? task : $("query")).focus();
+  }
   function returnToTasks() {
     body.classList.remove("showItem");
-    // Look up the current button after revealing the list. A refresh can replace it or leave no tasks.
-    const task = $("tasks").querySelector(".task[aria-current=true]");
-    (task?.offsetWidth && !task.disabled ? task : $("query")).focus();
+    focusTask();
   }
   function back() {
     return button(t("任务列表","Tasks"),"back",returnToTasks,"back");

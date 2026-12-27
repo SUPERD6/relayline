@@ -82,7 +82,7 @@
   let data = null, busy = false, acting = false;
   const TEXT_MAX = 8000, open = {quota: false, pick: false, talk: false, steps: false, raw: false};
   let answer = null, sent = null, pick = {}, own = false, seq = 0, cleared = null, limit = 30;     // what came back, what was sent for it, what was clicked before it, whether the project was picked by hand
-  let jobId = null, job = null, asked = 0, form = null, sending = null, maybe = {}, confirm = null, halted = null;        // halted: stopped to say something, asked as soon as it stands still
+  let jobId = null, job = null, opening = null, form = null, sending = null, maybe = {}, confirm = null, halted = null;        // halted: stopped to say something, asked as soon as it stands still
   const drafts = {}, keyed = new Set();                      // what is being written about a job; where a key was refused, until that went through or was emptied
 
   const name = a => a ? a[0].toUpperCase() + a.slice(1) : t("unsure");
@@ -364,7 +364,7 @@
   /* What can be answered here is, with one of its options or in words; for the rest `yourself` says what to do, a line to type in backticks. */
   const asks = (n, can = n.in_words || n.options?.length) => [h("p.line", n.ask), n.why && h("p.small", n.why), !can && n.yourself && h("p.small", n.yourself.split("`").map((x, i) => i % 2 ? h("code", x) : x))];
   const replies = (n, write) => h("div.opts", (n.options || []).map((o, i) => option(o, n.id + i, () => act("answer", {need: n.id, option: o.key}))), n.in_words && h("button.primary", {"data-f": "own" + n.id, onclick: write}, t("answer_own")));
-  const loose = n => h("li.card.ask", asks(n), replies(n, () => { asked++; jobId = job = null; form = {job: n.id, kind: "answer", need: n.id, loose: n}; draw(); $("words").focus(); }));
+  const loose = n => h("li.card.ask", asks(n), replies(n, () => { opening = jobId = job = null; form = {job: n.id, kind: "answer", need: n.id, loose: n}; draw(); $("words").focus(); }));
   function list() {
     const running = data.jobs.filter(j => j.state === "running"), places = [...new Set(running.map(j => j.project))], alone = data.needs.filter(n => !data.jobs.some(j => j.need === n.id));
     const odd = data.unread?.length > 0 && h("p.note", t("unread"));
@@ -385,18 +385,20 @@
 
   /* ---- one job. Every button is about the job that is shown, also while another one is being fetched. */
   async function show(id) {
-    const mine = ++asked;
-    jobId = id;
+    // Keep polling the displayed job until the new one arrives. Escape can discard just this request.
+    const mine = opening = call("job", {id});
     try {
-      const j = await call("job", {id});
-      if (mine !== asked) return;
+      const j = await mine;
+      if (mine !== opening) return;
+      jobId = id;
       if (job?.job.id !== id || (j.job.changed_at || 0) >= (job.job.changed_at || 0)) job = j;       // the list may have brought a newer one meanwhile
       form = null;
-    } catch (e) { if (mine !== asked) return; oops(e); jobId = job = null; }
+    } catch (e) { if (mine !== opening) return; oops(e); jobId = job = null; }
+    opening = null;
     draw();
     if (jobId) { $("job").scrollTop = 0; $("job").focus({preventScroll: true}); if (innerWidth <= 1000) scrollTo(0, 0); }
   }
-  function hide() { const was = jobId; asked++; jobId = job = form = null; draw(); [...$("jobs").querySelectorAll("[data-f]")].find(n => n.dataset.f === was)?.focus(); }
+  function hide() { const was = jobId; opening = jobId = job = form = null; draw(); [...$("jobs").querySelectorAll("[data-f]")].find(n => n.dataset.f === was)?.focus(); }
   /* What was sent from a box last, by its key; what was written in it since: what was added, or all of it where the sent words are not there.
      anew: the box was emptied since, or all that was sent was put over: what is in it now is new, however it begins. */
   const onItsWay = {};
@@ -651,12 +653,13 @@
   $("theme").addEventListener("click", () => { root.dataset.theme = dark() ? "light" : "dark"; store(localStorage, "ccx-chat-theme", root.dataset.theme); draw(); });
   document.addEventListener("keydown", e => {
     if (e.key !== "Escape" || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229 || composing?.isConnected) return;
+    if (opening) { opening = null; return; }
     // The job can cover the composer on a small screen or sit beside it on a wide one.
     if ((form || jobId) && !$("top").contains(e.target)) {
       if (form) closeForm(); else hide();
     } else if (open.pick) {
       openPick(false); $("who").focus();
-    } else if (answer?.plan && !document.activeElement.closest(".ask")) {
+    } else if (answer?.plan && document.activeElement.closest("#box, #reply > .card:not(.ask)")) {
       dismissPlan();
     }
   });

@@ -30,6 +30,8 @@ ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that wi
   Click a name to change it. **Start** takes only the plan that was shown, once.
   Press **Esc** in the box or plan to dismiss the preview and return to your draft without starting the job.
   If the agent picker is open, **Esc** closes it first. In a job's reply form, **Esc** closes only that form.
+  While a previous job is loading, **Esc** cancels opening it and leaves the plan in place. Pressing **Esc**
+  in the job list or page header leaves your plan and selections intact.
 - **The same words again:** when a job was asked for in the very same words in that project within a day, the plan says so, and offers to look at that one
   or to do it once more. One that failed, was stopped, turned down or undone does not count: that is to be done again.
 - **A reload loses nothing you wrote:** the text in the box, what you picked, a half-written answer and files that were already added are there again,
