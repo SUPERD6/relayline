@@ -665,7 +665,7 @@ class TheList(Alarmed):
         self.alarm()
         self.assertEqual((self.resumed, self.asked("two"), len(self.lists())), ([], 1, 1))
 
-    def answered_elsewhere(self):
+    def answered_elsewhere(self, page=False):
         """A piece asked, another branch was checked out, and the person answered. (the piece, its branch, what ccx said)"""
         ask = {"status": "blocked", "summary": "Which port?", "open_questions": ["Which port?"]}
         (one,), _ = self.writers(one=[ask, DONE])
@@ -674,6 +674,10 @@ class TheList(Alarmed):
         asked = wq.load(self.work)["items"][one]["questions"][-1]["id"]
         with mock.patch.dict(os.environ):
             os.environ.pop("CCX_NO_ALARM", None)
+            if page:
+                [need] = Api(self.p).call("look", {"trial": True}, Caller("person"))["data"]["needs"]
+                said = Api(self.p).call("answer", {"trial": True, "need": need["id"], "say": "8080", "request_id": "a"}, Caller("person"))
+                return one, was, said["data"]["done"]["say"]
             return one, was, self.ccx("q", "decide", asked, "--answer", "8080")[1]
 
     def test_an_answer_that_comes_on_another_branch_waits_for_its_own(self):
@@ -692,10 +696,33 @@ class TheList(Alarmed):
     def test_with_the_switch_off_the_answer_says_that_it_waits(self):
         self.ccx("config", "set", "run.go_on", "false")
         _, was, said = self.answered_elsewhere()
-        self.assertIn("does not go on by itself here", said["next"])
+        self.assertIn("does not go on by itself", said["next"])
         self.assertIn(f"only once branch {was} is checked out again", said["next"])
-        self.assertIn("somebody has to run `ccx q run --bg`", said["next"])
+        self.assertIn("there, too, somebody has to run that", said["next"])
         self.assertEqual((self.resumed, self.lists()), ([], {}))
+
+    def test_the_page_says_the_same(self):
+        said = self.answered_elsewhere(page=True)[2]
+        self.assertIn("another branch and goes on with this answer once that is checked out again", said)
+
+    def test_and_with_the_switch_off(self):
+        self.ccx("config", "set", "run.go_on", "false")
+        self.assertIn("another branch and does not go on by itself", self.answered_elsewhere(page=True)[2])
+
+    def test_a_list_that_stops_there_promises_no_more_than_comes(self):
+        self.writers()
+        self.git("checkout", "-q", "-b", "mine")
+        came = {"why": "news", "n": 0}
+        watch = listwake.Watch(self.p, self.work, {}, came)
+        self.assertIn("goes on by itself only once", watch.elsewhere())
+        self.assertIn("by itself only once", self.ccx("q", "ls")[1])
+        with (self.hub / "ccx" / "tiers.toml").open("a", encoding="utf-8") as f:        # by hand, while its entry is there
+            f.write("\n[routing]\nauto_paid = true\n")
+        self.assertIn("does not go on by itself", watch.elsewhere())
+        self.assertNotIn("by itself", self.ccx("q", "ls")[1])
+        yes = nod.standing(wq.load(self.work))
+        yes.elsewhere = watch.elsewhere
+        self.assertIn("does not go on by itself", yes.over(wq.load(self.work))["ask"])
 
     def test_an_answer_promises_nothing_when_the_list_cannot_go_on_anyway(self):
         with mock.patch.object(nod, "due", lambda *a, **k: {"next": "no", "why": "budget"}):
@@ -734,6 +761,12 @@ class TheList(Alarmed):
         self.git("commit", "-qm", "further", "--allow-empty")               # a piece may have made one
         self.assertIsNone(listwake.elsewhere(self.work, self.lists()[self.key]))
         later, e = self.says("rev-parse", "HEAD"), self.lists()[self.key]
+        self.git("cherry-pick", "--allow-empty", "HEAD")
+        self.git("config", "log.showSignature", "true")
+        self.assertIsNone(listwake.elsewhere(self.work, e), "one picked there")
+        self.git("branch", "ahead", self.says("-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "ahead"))
+        self.git("merge", "-q", "ahead")
+        self.assertIsNotNone(listwake.elsewhere(self.work, e), "moved on to commits made elsewhere")
         self.git("checkout", "-q", e["branch"])
         self.assertIsNone(listwake.elsewhere(self.work, e))
         self.git("checkout", "-q", later)

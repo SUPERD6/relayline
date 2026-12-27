@@ -35,7 +35,7 @@ What you held the run to stays (`--no-subagents`, `--subagents`, `--budget`, `--
 **A queue waits for its branch.** When another branch is checked out in the folder than when the queue stopped, and one of its open
 pieces would change files, it does not go on there, also when you switch while it is at work by itself: it stops before the next
 piece. `ccx q ls` says which branch it waits for; ccx looks again every half hour while the computer is on, for a week. To go on
-where you are now, run `ccx q run` yourself: from then on it is that branch. On no branch (a detached HEAD) it goes by the commit.
+where you are now, run `ccx q run` yourself: from then on it is that branch. On no branch (a detached HEAD) it goes by the commit; commits made right there count as the same place.
 Pieces that only read, and folders without git, are not held up. An answer or a review that comes while another branch is there
 waits in the same way; with `run.go_on` off nothing looks again, so go back to the branch and run `ccx q run`.
 

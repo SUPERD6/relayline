@@ -77,7 +77,7 @@ class Nod:
         self.capped = None                                      # {id: what it says} where a person agreed to the cap in the
                                                                 # Windows Hello window; None: nobody has to
         self.shut, self.stops, self.dated = set(), [], True     # tools at a limit; do all of them say until when?
-        self.elsewhere = lambda: None                           # asked before each piece where ccx started the list: Watch.elsewhere
+        self.elsewhere = lambda: None                           # asked before each piece where ccx started the list: Watch.elsewhere, what to say
         self._see(q)
 
     def _see(self, q: dict) -> None:
@@ -144,7 +144,7 @@ class Nod:
         if not _record(q):
             return {"stopped": "the yes was taken back", "ask": "`ccx q nod` once the person agrees to the list again"}
         self._see(q)
-        return (why := self.writes(q) and self.elsewhere()) and {"stopped": "another branch", "ask": f"the list goes on {why}"} or None
+        return (why := self.writes(q) and self.elsewhere()) and {"stopped": "another branch", "ask": why} or None
 
     def writes(self, q: dict) -> bool:
         """Is anything left that may change files under it?"""

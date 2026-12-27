@@ -66,9 +66,8 @@ def held_up(root: Path) -> dict | None:
         p = paths()
         cfg, e = load_config(p), listwake.begun(p, root)
         if nod.due(p, root, cfg, left_alone(root))["next"] == "now" and (when := listwake.held_up(root, e, left_alone(root))):
-            itself = bool(waitlist.lists(p).get(listwake.key(root), {}).get("at"))
-            return {"itself": itself, "say": f"nothing to do now: the list goes on by itself {when}" if itself else
-                    f"the list does not go on by itself here. It goes on with this answer {when}; there, too, somebody has to run `ccx q run --bg`"}
+            itself = bool(waitlist.lists(p).get(listwake.key(root), {}).get("at")) and listwake.comes(p, root)
+            return {"itself": itself, "say": "nothing to do now: " * itself + listwake.told(when, itself)}
     return None
 
 

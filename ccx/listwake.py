@@ -45,7 +45,8 @@ class Watch:
         self.entry = {**how, "root": str(self.root), "at": None, "n": (came or {}).get("n", 0), "branch": was}
 
     def elsewhere(self) -> str | None:
-        return elsewhere(self.root, self.entry) if self.itself else None
+        why = elsewhere(self.root, self.entry) if self.itself else None
+        return why and told(why, not self.once and comes(self.p, self.root))
 
     def begin(self) -> None:
         """This process holds the queue now. ValueError: it was called off since the alarm started it."""
@@ -100,7 +101,7 @@ class Watch:
                     at = None
         except (OSError, ValueError, oslock.Busy) as e:
             at, why = None, str(e)[:300] if due["next"] != "no" else None       # `ccx doctor` sees an alarm left behind
-        return words({**self.entry, **at}, self.left_alone) if at else f"not by itself: {why}" if why else None
+        return words(self.p, {**self.entry, **at}, self.left_alone) if at else f"not by itself: {why}" if why else None
 
     def over(self) -> None:
         """This process lets go of the queue. One that ended without a word was interrupted by a person (Ctrl+C), or `end` comes
@@ -138,11 +139,11 @@ def checked_out(root: Path) -> str | None:
 def _only_commits(root: Path, was: str) -> bool:
     """Has nothing but commits made there moved HEAD on from `was`? No when git's log of it does not say."""
     with contextlib.suppress(OSError, subprocess.SubprocessError):
-        for line in git(root, "log", "-g", "-n", "1000", "--format=%H %gs", "HEAD", "--").stdout.splitlines():
+        for line in git(root, "log", "-g", "--no-show-signature", "-n", "1000", "--format=%H %gs", "HEAD", "--").stdout.splitlines():
             at, _, how = line.partition(" ")
             if at == was:
                 return True
-            if not how.startswith("commit"):
+            if not how.startswith(("commit", "cherry-pick", "revert", "merge ")) or how.endswith("Fast-forward"):
                 return False
     return False
 
@@ -164,6 +165,17 @@ def held_up(root: Path, e: dict, left_alone=lambda: False) -> str | None:
     return elsewhere(root, e) if (yes := nod.standing(q, left_alone)) and yes.writes(q) else None
 
 
+def comes(p, root: Path) -> bool:
+    """Does an alarm start lists there: is that on, and is this one not billed per token?"""
+    cfg = load_config(p)
+    return standby.on(p, cfg) and not paid(root, cfg)
+
+
+def told(why: str, itself: bool) -> str:
+    """What to say of a list that is held up (`why`): `itself`: it goes on with nobody there once its branch is back."""
+    return f"the list goes on by itself {why}" if itself else f"the list does not go on by itself: it goes on {why}, and there, too, somebody has to run that"
+
+
 def _put_off(at: float) -> dict:
     return {"at": at, "why": "branch", "quiet": True, "wake": None}
 
@@ -175,11 +187,12 @@ def wait(p, root: Path, e: dict) -> None:
         _put(p, key(root), {**{k: v for k, v in e.items() if k != "ended"}, "n": 0, **_put_off(now + HELD_S), "since": now})
 
 
-def words(e: dict, left_alone=lambda: False) -> str | None:
-    """When it goes on by itself, as its entry and its folder are now; None: it does not wait."""
-    if e.get("at") and (why := held_up(Path(e["root"]), e, left_alone)):
-        return f"by itself {why}; not wanted: ccx q nod --off"
-    return f"by itself at {clock(e['at'])}; not wanted: ccx q nod --off" if e.get("at") else None
+def words(p, e: dict, left_alone=lambda: False) -> str | None:
+    """When it goes on by itself, as its entry, its folder and the settings are now; None: it does not."""
+    if not e.get("at") or not comes(p, root := Path(e["root"])):
+        return None
+    when = held_up(root, e, left_alone) or f"at {clock(e['at'])}"
+    return f"by itself {when}; not wanted: ccx q nod --off"
 
 
 def agreed(p, root: Path, args: list[str]) -> dict:
