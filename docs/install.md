@@ -76,11 +76,27 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 
 To use the latest code that has not been released yet: `pipx install git+https://github.com/SUPERD6/relayline`.
 
-The last line is your first delegation (the same one README and `ccx setup` suggest). Run it from a project folder containing `README.md` (a git repository for the README's `--check` version); in an empty folder it has nothing to read. Step by step instead of
-`ccx setup`: `ccx init --hub <your hub path>`, `ccx sync`, `ccx sync --apply`, `ccx doctor`. The hub is one folder
+The `ccx run` example is read-only. Run it from a project folder containing `README.md` (a git repository for the README's `--check` version).
+
+**First edit in a new project.** Before the first job that can change files, `ccx run` asks for your permission
+and remembers your approval for this project. In your own terminal it asks `[y/N]` even with `--bg`, or uses Windows Hello
+if enabled. If an AI or background script cannot get your confirmation, the job does not start. Check the
+folder and, if you agree, type the displayed command in your own terminal, e.g. `ccx held "FOLDER" --kind first --ok`.
+Answer `y` when prompted, then retry the original run. [FAQ](faq.md) explains how to find the command again.
+
+**Protected branches.** Approving edits does not authorize the sub-agent to push to the remote main branch.
+ccx tries to block ordinary `git push` commands to the project's remotes, but cannot prevent every push.
+To merge a finished queue item's worktree branch into local `main`, review the changes, check out `main`,
+then run `ccx q accept --into-protected q1` (experimental, replace `q1` with the item's ID).
+This does not push. If you decide to update the remote, push it yourself.
+
+To set up manually, run `ccx init --hub <your hub path>`, `ccx sync`, `ccx sync --apply`, `ccx doctor`. The hub is one folder
 of your own for shared memory, skills and the record of every run. Once this machine has a hub, `ccx init --hub`
 with another folder stops and shows the one in use; add `--force` to switch (the old hub's files stay where they
 are). The same goes for a `--snapshot` / `--external-sync` that would replace a different `layout.toml`.
+
+`ccx uninstall` only previews what would be removed. `ccx uninstall --apply` removes the listed integrations,
+such as hooks and managed blocks. Your hub data and the program stay in place. See the [FAQ](faq.md) for removal steps.
 
 No pipx? A virtual environment of its own does the same:
 
