@@ -48,7 +48,7 @@ _EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "edit", "write")   
 # before it no letter or digit, but the end of what JSON writes for a new line or for a Chinese character is none
 _AT = r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4}))"
 _PLAIN = (r"ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abp]-[A-Za-z0-9-]{10,}"
-          r"|(?i:bearer)\s+[A-Za-z0-9._-]{20,}"
+          r"|(?i:bearer)\s+(?:[A-Za-z0-9._]|-(?!----BEGIN)|[~+/](?!(?i:bearer))){20,}={0,2}"
           r"|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}"
           r"|(?<![/\w])1//0[A-Za-z0-9_-]{30,}|\b[0-9a-f]{32}\.[A-Za-z0-9]{16}\b"
           # what may not stand in the middle of a word. The first letter is looked at first: the rest takes four times as long
@@ -62,7 +62,8 @@ _PLAIN = (r"ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[
           r"|rt[_.](?=[\w.-]{0,200}[0-9])(?=[\w.-]{0,200}[A-Z])[A-Za-z0-9_.-]{24,})")
 _PEM = r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
 _KEY = _PLAIN + "|" + _PEM + r"(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[\s\S]*)"
-KEYS = _Later(_KEY)         # by their looks alone; `_SECRET` also takes a commit's number, and what is called a password
+KEYS = _Later(_KEY)         # by their looks alone; `_SECRET` also takes a commit's number, and what is called a password,
+#                             but of a key of several lines only the first word, where a name is before it (`secret: -----BEGIN …`)
 # For what a program printed: a private key that is only begun takes the lines that can belong to it, not all that follows
 _PEM_FIRST, _PEM_LAST = re.compile(_PEM), re.compile(r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
 _ROW = re.compile(r"(?:\\[nr]|[\r\n])*((?:(?!\\[nr])[^\r\n])*)")                  # a new line may be written as \n
@@ -195,10 +196,10 @@ def _in_words() -> tuple[_Later, ...]:
 
 
 _ANY_WORD = rf"[^\s{_WORD_END}]{{6,}}(?:{_WITH_DIGIT})?|\S{{6,}}"
-_WORD_SECRETS = (_secret(_ANY_WORD), _Later(_CALLED + _in_quotes(_WORD_END)), *_in_words())
+_WORD_SECRETS = (_secret(_ANY_WORD), _Later(_CALLED + _in_quotes(_WORD_END)), KEYS, *_in_words())
 _LONGER = r"|\b[0-9a-f]{41,}\b"                    # than a commit's number
 _BUT_COMMITS = (_secret(_ANY_WORD, _LONGER), *_WORD_SECRETS[1:])
-_AGREED_TO = (*_BUT_COMMITS, _Later(_CALLED + r"\S{6,}"), _SECRET_QUOTED, *COMMAND_SECRETS)      # keys by their looks only once: that takes longest
+_AGREED_TO = (*_BUT_COMMITS, _secret(r"\S{6,}", _LONGER), _SECRET_QUOTED, *COMMAND_SECRETS)
 # What a tool puts into a user turn, by the name of its tag; any other tag is the person's own and stays, with what is in it.
 # Whole names only, and those a person may well use themselves (`terminal`, `skill`) only as the tool writes them; Claude Code's
 # `document` and `file` have no such mark and are left in: a block too many is better than words lost. Looked up 2026-12-26
@@ -233,7 +234,7 @@ def command_line(words: list[str]) -> str:
 
 
 def redact(text: str, *more: re.Pattern) -> str:
-    return redacted(text or "", _SECRET, _SECRET_QUOTED, *more)
+    return redacted(text or "", _SECRET, _SECRET_QUOTED, KEYS, *more)
 
 
 def redact_all(text: str) -> str:
