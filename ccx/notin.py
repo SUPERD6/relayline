@@ -50,19 +50,19 @@ def noted_merge(run_dir: Path, read) -> dict:
     return said if isinstance(said, dict) else {}
 
 
-CUT_OFF = ("ccx was cut off while it moved these files into or out of the project folder (the chat page has the button to finish that), or its "
-           "note of that is damaged (the chat page names the note and says what to do)")
+CUT_OFF = ("ccx was cut off while it moved these files into or out of the project folder (the chat page has the button to finish that), only a part of "
+           "them came in, or its note of that is damaged (the chat page says which it is and what to do)")
 
 
 def taken_in(run_dir: Path) -> str | None:
     """Did the chat page put its change into the project folder, uncommitted (ccx/filemoves.py)? "in", "out" (it took it out
-    again), "unclear" (cut off meanwhile, or the note cannot be read), None: never. A later round of the job took it along: what is said there."""
+    again), "unclear" (cut off meanwhile, only a part of it is in, or the note cannot be read), None: never. A later round of the job took it along: what is said there."""
     along, _ = read_json(run_dir / "taken-with.json")
     rid = along.get("run") if isinstance(along, dict) else None
     for at in (*([run_dir.parent / rid] if isinstance(rid, str) and Path(rid).name == rid else []), run_dir):
         state, why = read_json(at / "taken.json")
         if state is not None or why:
-            known = isinstance(state, dict) and "to" not in state and isinstance(state.get("in"), bool)
+            known = isinstance(state, dict) and "to" not in state and isinstance(state.get("in"), bool) and not (state["in"] and state.get("left"))
             if known and not state["in"] and any(merged(run_dir.parent / x) for x in (at.name, *(state.get("with") or []))):
                 return None                                # git merged the copy after that
             return "unclear" if not known else "in" if state["in"] else "out"

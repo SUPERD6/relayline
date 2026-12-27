@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import workspace
+from ccx import undoback, workspace
 from test_undo_blocked_parent_895 import _link_folder
 from test_undo_chain_gap_890 import env, run  # noqa: F401 (env is a fixture)
 
@@ -114,20 +114,18 @@ def test_recheck_recovery_parent_after_restoring_a_tracked_file(env, monkeypatch
     existing = _extended((trash / rel).parent)
     other = repo.parent / "other"
     other.mkdir()
-    git, was = workspace._git_said, (repo / "mine.py").read_text(encoding="utf-8")
+    write, was = undoback.Back.do, (repo / "mine.py").read_text(encoding="utf-8")
 
-    def restore(*args):
-        rc, msg = git(*args)
-        if "checkout" in args and rc == 0:
-            if obstacle == "file":
-                existing.write_bytes(b"keep this file")
-            else:
-                link = repo.parent / "recovery-link"
-                _link_folder(link, other)
-                link.rename(existing)
-        return rc, msg
+    def restore(back):
+        write(back)
+        if obstacle == "file":
+            existing.write_bytes(b"keep this file")
+        else:
+            link = repo.parent / "recovery-link"
+            _link_folder(link, other)
+            link.rename(existing)
 
-    monkeypatch.setattr(workspace, "_git_said", restore)
+    monkeypatch.setattr(undoback.Back, "do", restore)
     out = workspace.undo(p, RID, apply=True)
     assert out["applied"] is False and out["not_moved"] == [rel] and rel in out["refused"]
     assert (repo / "mine.py").read_text(encoding="utf-8") == was
@@ -188,15 +186,13 @@ def test_report_a_missing_source_folder_after_tracked_restore(env, monkeypatch):
     repo, p = env
     src, rel, trash = _preview(repo, p, nested=True, tracked=True)
     moved = repo.parent / "saved"
-    git, was = workspace._git_said, (repo / "mine.py").read_text(encoding="utf-8")
+    write, was = undoback.Back.do, (repo / "mine.py").read_text(encoding="utf-8")
 
-    def restore(*args):
-        rc, msg = git(*args)
-        if "checkout" in args and rc == 0:
-            src.parent.rename(moved)
-        return rc, msg
+    def restore(back):
+        write(back)
+        src.parent.rename(moved)
 
-    monkeypatch.setattr(workspace, "_git_said", restore)
+    monkeypatch.setattr(undoback.Back, "do", restore)
     out = workspace.undo(p, RID, apply=True)
     assert out["applied"] is False and out["not_moved"] == [rel]
     assert "FileNotFoundError" in out["refused"] and rel in out["refused"]

@@ -242,6 +242,11 @@ def own_end(p, root: Path, it: dict) -> tuple[str | None, str | None, str | None
     if runs is None and any(x.get("worktree") and canonical(x["worktree"]) == canonical(wt) for x in items):
         return None, None, ("ccx cannot read the record of every run here, so another piece may have changed this worktree since "
                             f"(有一次运行的记录读不出来): look for a damaged run.json in {p.runs}, then accept this again")
+    if gone := next(((x["id"], r) for x in items if not x.get("merged") and x.get("verdict") is not True and x.get("worktree") and canonical(x["worktree"]) == canonical(wt)
+                     for r in (x.get("run"), x.get("latest_run")) if r and r > run and r not in mine and _rec(p, r) is None), None):
+        return None, None, (f"the record of run {gone[1]} is gone, which piece {gone[0]} had in the same worktree after it, so ccx cannot tell its changes from "
+                            f"these (后来在同一个副本里做的 {gone[0]}，运行记录不见了，分不开): put {Path(p.runs) / gone[1]} back from a backup, or merge what "
+                            f"you want by hand, and then `{_by_hand_said(it)}`")
     after, back, unclear = [], False, []
     for r in sorted(r for r in runs or () if r > run and notin.stands(Path(p.runs) / r, _rec(p, r) or {})):
         line = autonomy.run_chain(p, _rec(p, r) or {}, r, hops=9999)
@@ -334,7 +339,12 @@ def _runs_in(p, wt: Path, chain: list[str]) -> list[str] | None:
     home, out = canonical(wt), list(chain)
     try:
         for d in Path(p.runs).iterdir():            # ids start with their time: no run before the first one counts
-            if d.name <= chain[-1] or d.name in chain or not (d / "run.json").is_file():
+            if d.name <= chain[-1] or d.name in chain:
+                continue
+            if not (d / "run.json").is_file():
+                began = (read_json(d / "undo.json")[0] or {}).get("repo")
+                if isinstance(began, str) and canonical(began) == home:         # its record is gone, and it changed files here
+                    return None
                 continue
             rec = _rec(p, d.name)
             if rec is None:

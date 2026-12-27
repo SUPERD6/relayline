@@ -44,7 +44,8 @@ if work:
     if os.environ.get("CRASH_OWN") and name == "codex":             # the real one, which this small program only starts
         import subprocess
         q = subprocess.DEVNULL
-        own = subprocess.Popen([os.environ["CRASH_OWN"], "120"], stdin=q, stdout=q, stderr=q)
+        own = subprocess.Popen([os.environ["CRASH_OWN"], "-c", 'exec 3<>"$0.wait"; read -t 120 -u 3', os.environ["CRASH_OWN"]],
+                               stdin=q, stdout=q, stderr=q)
         with open(os.environ["CRASH_OWN"] + ".pid", "a") as f:
             f.write(str(own.pid) + " ")
     if os.environ.get("CRASH_LINGER") and name == "codex":          # its answer is out, and it is not over yet
@@ -357,9 +358,12 @@ class TestRun(AdapterEnv):
 
     @contextlib.contextmanager
     def itself(self):
-        """Codex as npm gives it: what ccx starts ends, and a program of its name works on. (their numbers, what ends them)"""
+        """Codex as npm gives it: what ccx starts ends, and a program of its name works on. (their numbers, what ends them)
+        It is a copy of bash, which waits by itself for a line that never comes. A copy of `sleep` ends at once where all of
+        coreutils are one program that goes by its own name (Ubuntu 26.04)."""
         named = Path(tempfile.mkdtemp(dir=self.tmp2)) / "codex"
-        shutil.copy2(shutil.which("sleep"), named)
+        shutil.copy2(shutil.which("bash"), named)
+        os.mkfifo(named.with_name("codex.wait"))
 
         def pids():
             f = named.with_name("codex.pid")
@@ -379,7 +383,7 @@ class TestRun(AdapterEnv):
         f = Paths(self.hub).runs / rec["run_id"] / "run.json"
         f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "ccx_pid": 1}), encoding="utf-8")
 
-    @unittest.skipIf(os.name == "nt", "a program of that name is made from `sleep`")
+    @unittest.skipIf(os.name == "nt", "a program of that name is made from bash")
     def test_nobody_goes_on_later_while_it_runs_on_either(self):
         from ccx import delegate, folderhold
         p = Paths(self.hub)
@@ -423,7 +427,7 @@ class TestRun(AdapterEnv):
         self.assertEqual(claude, 0)
         self.assertIn("not certain that codex itself is over", rec["quota_no_switch"]["why"])
 
-    @unittest.skipIf(os.name == "nt", "a program of that name is made from `sleep`")
+    @unittest.skipIf(os.name == "nt", "a program of that name is made from bash")
     def test_a_task_and_the_queue_wait_for_it_too(self):
         self.work = self.repo
         self.crashing("codex", "fake_codex.py", ())
@@ -448,7 +452,7 @@ class TestRun(AdapterEnv):
             self.assertEqual((began > before, self.calls_of("codex")), (True, began), r.stdout + r.stderr)
             self.assertIn("the AI of q1 is still at work in the project folder although its run has ended", r.stdout)
 
-    @unittest.skipIf(os.name == "nt", "a program of that name is made from `sleep`")
+    @unittest.skipIf(os.name == "nt", "a program of that name is made from bash")
     def test_a_named_retry_waits_for_it_too(self):
         self.work = self.repo
         self.crashing("codex", "fake_codex.py", ())
@@ -465,7 +469,7 @@ class TestRun(AdapterEnv):
             r = self.ccx("q", "run", "--from", "user", "--retry", "q1", "--force", "--reason", "again")
             self.assertGreater(self.calls_of("codex"), began, r.stdout + r.stderr)
 
-    @unittest.skipIf(os.name == "nt", "a program of that name is made from `sleep`")
+    @unittest.skipIf(os.name == "nt", "a program of that name is made from bash")
     def test_the_fix_round_waits_for_it_and_the_receipt_stays(self):
         """The review found something; the one that is to fix it is still at work. It is on disk before the review is over."""
         self.env["FAKE_REVIEW"] = "issues"
@@ -483,7 +487,7 @@ class TestRun(AdapterEnv):
             self.assertEqual([[x["pid"] for x in rows or []] for rows in on_disk], [pids()])
             self.assertIn("agent itself still runs", receipt.compact(rec)["fix_round_not_started"])
 
-    @unittest.skipIf(os.name == "nt", "a program of that name is made from `sleep`")
+    @unittest.skipIf(os.name == "nt", "a program of that name is made from bash")
     def test_the_next_piece_of_a_lane_starts_its_own_session(self):
         self.work = self.repo
         self.crashing("codex", "fake_codex.py", ())

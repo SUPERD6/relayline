@@ -357,6 +357,21 @@ def test_a_name_that_is_no_text(tmp_path):
     assert len(x.files()) == 1
 
 
+def test_what_an_older_ccx_left_out_is_forgotten_when_all_of_it_is_in(tmp_path):
+    """Of two rounds it said so of the first."""
+    x = Copy(tmp_path, lambda c: (c / "b.txt").write_text("b"))
+    x.take()
+    x.round(lambda c: (c / "c.txt").write_text("c"))
+    x.take()
+    f = x.p.runs / x.runs[0]["run_id"] / filemoves.TAKEN
+    f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "left": ["b.txt"]}), encoding="utf-8")
+    assert filemoves.partly(x.p, x.runs) == ["b.txt"]
+    filemoves.move_taken(x.p, x.runs[-1], False, x.runs[:1])
+    assert filemoves.partly(x.p, x.runs) == []
+    x.take()
+    assert filemoves.partly(x.p, x.runs) == [] and {"b.txt", "c.txt"} <= {*x.files()}
+
+
 @pytest.mark.parametrize("came", [0, 3, 7])
 def test_saved_as_it_was_cut_off(tmp_path, monkeypatch, came):
     """In comes all of it or nothing, wherever it was stopped; out it goes round what the person saved."""

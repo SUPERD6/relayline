@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .. import desk_seen
 from ..config import paths
-from .common import OneProject, _out
+from .common import _out
 
 
 def _interface(p, inside: str | None, here=None):
@@ -237,7 +237,7 @@ def register(sub) -> None:
     n.set_defaults(fn=cmd_now)
     u = sub.add_parser("ui", help="a live page on this machine: who works on what across projects, what waits "
                        "for you, quota, this month's spend; buttons run ccx commands after a second click")
-    u.add_argument("--project", action=OneProject, help="only this project folder (default: every project with recent runs); "
+    u.add_argument("--project", help="only this project folder (default: every project with recent runs); "
                    "with --chat, the project a new job goes to unless you name another")
     u.add_argument("--no-open", action="store_true", help="print the address, don't open a browser")
     u.add_argument("--workbench", action="store_true", help="experimental: one page of every project's tasks, what "

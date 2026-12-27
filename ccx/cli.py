@@ -135,6 +135,7 @@ def parse(argv: list[str], *, parser_class=argparse.ArgumentParser) -> argparse.
     a, rest = ap.parse_known_args(argv)
     normalized = _canonical_options(ap, a, argv)
     options = normalized[:normalized.index("--")] if "--" in normalized else normalized
+    _one_project(ap, a, argv)
     if getattr(a, "carry_on", None):
         a._typed = normalized                          # to be given back with the folder named (commands/carry_on.py)
     a._explicit = {x.split("=", 1)[0] for x in options if x.startswith("--")}
@@ -186,6 +187,30 @@ def _canonical_options(ap: argparse.ArgumentParser, args, argv: list[str]) -> li
                 option = matches[0]
         out.append(option + eq + value)
     return out
+
+
+def _one_project(ap: argparse.ArgumentParser, a, argv: list[str]) -> None:
+    """`--project NAME`: an empty name is no project and not "none given" either (a variable that was never set), and of two
+    different ones argparse takes the last. Both are refused before anything is done."""
+    if not any(isinstance(getattr(a, x, None), str) for x in ("project", "project_before")):     # none given, or it takes no name here
+        return
+    ahead, typed = [x for x in (a.cmd, getattr(a, "autonomy_cmd", None)) if x], []
+    for i, token in enumerate(argv):
+        if token != "--":
+            typed.append(token)
+            ahead = ahead[1:] if ahead[:1] == [token] else ahead
+        elif not ahead:                  # Python 3.13 passes over one before the command: options may still follow it
+            typed += argv[i:]
+            break
+    typed = _canonical_options(ap, a, typed)
+    typed = typed[:typed.index("--")] if "--" in typed else typed
+    named = [typed[i + 1] if token == "--project" else token.removeprefix("--project=") for i, token in enumerate(typed)
+             if token == "--project" and i + 1 < len(typed) or token.startswith("--project=")]
+    if any(not x.strip() for x in named):
+        ap.error("--project: the name is empty, so nothing was done: name the project, or leave --project out")
+    if len(set(named)) > 1 and not (len(named) == 2 and set(named) == {getattr(a, "project_before", None), a.project}):
+        # one before and one after its subcommand: `ccx autonomy` says it
+        ap.error(f"--project is given twice, as {named[0]!r} and as {next(x for x in named if x != named[0])!r}: name one; nothing was done")
 
 
 def _split_value(ap: argparse.ArgumentParser, cmd: str, argv: list[str], brief: list[str],
