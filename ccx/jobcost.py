@@ -8,7 +8,7 @@ import math
 import sys
 import time
 
-from . import daymoney, happened, ledger, livecap, onlyperson, readscope
+from . import daymoney, happened, ledger, livecap, onlyperson, readscope, subagents
 from .config import load_config
 from .metering import of_reviews
 from .receipt import _spent, _tokens, _unknown, _unread
@@ -60,6 +60,8 @@ def fields(req) -> dict:
         out["caps_named"] = list(req.caps_named)
     if req.usual_cap:
         out["usual_cap"] = True
+    if req.budget_usd is not None:
+        out["budget_usd"] = req.budget_usd
     if req.caps_given or usd or tokens:
         out["caps_given"] = list(req.caps_given)
     if tokens:
@@ -340,6 +342,11 @@ def take_over(p, req, prev: dict | None, *, ask: bool = False) -> None:
             req.caps_given = (*req.caps_given, k)
             if k == "max_usd":
                 req.usual_cap = bool((named or prev).get("usual_cap"))
+    budget = (job and named_last(job[0], "budget_usd") or prev).get("budget_usd")
+    if "budget_usd" in req.caps_named and req.budget_usd > subagents.cap_usd(budget, load_config(p)):
+        raised.append(f"--budget {req.budget_usd:g}")
+    elif req.budget_usd is None:           # kept, as the others are
+        req.budget_usd = budget
     if req.max_usd is None and req.max_tokens is None:
         return _tell(p, req, prev, raised, ask)
     try:
@@ -382,11 +389,13 @@ def _tell(p, req, prev: dict, raised: list[str], ask: bool = False) -> None:
 
 
 def _raise(p, req, how: str, raised: list[str]) -> None:
+    if req.caps_agreed:
+        return
     line, amounts = " ".join(["ccx", how, *raised]), " ".join(raised)
     if req.to:
-        onlyperson.raised_cap(p, line, amounts)
+        onlyperson.raised_cap(p, line, amounts, how != "run")
     else:                                  # before it detaches: the half that does the work tells
-        onlyperson.ask_cap(line, amounts)
+        onlyperson.ask_cap(line, amounts, how != "run")
 
 
 def more(spent: float, cap: float) -> float:

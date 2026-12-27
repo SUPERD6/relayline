@@ -30,6 +30,12 @@ def readable(cli: str) -> bool:
     return cli in NAMES and bool(get(cli).usage_live)
 
 
+def needs_session(req, cli: str) -> bool:
+    """Has `req` a cap that could not stop this CLI without its session file, the only place that says what it has used so far?"""
+    from .agents import NAMES, get
+    return (req.max_usd is not None or req.max_tokens is not None) and cli in NAMES and get(cli).usage_live == "session" and not getattr(sessions.of(cli), "stream_floor", None)
+
+
 def over(cli: str, stdout: str) -> bool:
     """Has it done its work and is only slow to go?"""
     from .agents import get

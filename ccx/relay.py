@@ -12,7 +12,7 @@ import sys
 import time
 import uuid
 
-from .config import codex_write_reach, load_config, paths, relay_enabled, require_hub
+from .config import codex_write_reach, load_config, paths, relay_enabled
 from . import allowlist, childenv, folderhold, lang, quota_signals, relay_state as state
 from .check_shell import refuse_unless_every_line_runs
 from .relay_lock import WorkspaceLock, known_writers
@@ -262,7 +262,6 @@ def _child_env(target: str, argv: list[str], cfg: dict) -> tuple[dict, dict]:
 
 def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv, out) -> dict:
     from .stop import dispatch_guard
-    require_hub()
     dispatch_guard(paths())
     cfg = load_config()
     childenv.check(cfg)         # a bad switch or env_pass is refused before the packet is claimed

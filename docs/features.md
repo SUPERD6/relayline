@@ -824,7 +824,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      the request that reaches the cap (kind `max_usd`, `stopped_before: "rest of the attempt"`), nothing it changed is
      undone, and `ccx resume` goes on in its session once it is given a higher cap (below). So the total can go over by the requests that were under way. How the usage
      of finished requests is read: Claude Code and Codex, their session files, those of
-     their own sub-agents included; Antigravity and `dsh`, their output. Gemini CLI
+     their own sub-agents included (so a one-off question to Codex, `ccx ask` say, keeps its session file when it has a cap); Antigravity and `dsh`, their output. Gemini CLI
      reports only at its end, and a model without a price (most Antigravity ones) cannot be counted in dollars at all: ccx says so
      before it starts, in `--dry-run` and on the receipt (`max_usd_late`, `max_usd_unpriced`), and only the time limit
      (`defaults.timeout_sec`, 30 min) ends a long attempt there. A running review finishes (a review stage of `ccx way --preset` is stopped like any attempt). Cache reads count at their own lower
@@ -832,7 +832,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      The cap counts the whole job: what `ccx resume`, `ccx run --after`, a hand-over and a later review spent on it, too, whichever
      AI did it. The cap named last with `--max-usd` or `--max-tokens` stays with the job, so a resume need not name it again; one that
      comes from the settings is read anew each time. When the job has used it up, nothing is started, and the message says
-     how much was used: go on with a higher `--max-usd` (0 = no limit). `ccx task resume` keeps a cap that was
+     how much was used: go on with a higher `--max-usd` (0 = no limit), which only you can give, no AI ([what only you decide](threat-model.md#what-only-you-decide)). `ccx task resume` keeps a cap that was
      named for the step it goes on with. Another task given to a session that had finished
      (without `--new`) and a message (`ccx send`) start at zero. A queue piece is a job: all its runs count, also those that failed. At its cap it
      is `blocked`, no `ccx q run` starts it by itself, and `ccx q run --retry ID --max-usd N` goes on with it (`ccx q run --max-usd` caps
@@ -1611,7 +1611,8 @@ tasks next to the old one ([bench/try_model.py](../bench/README.md#is-a-new-mode
 DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, deepseek-v4-pro · max for T4.
 
 **Pay-per-token agents** (the providers in `[providers.*]`, `dsh` and modules billed `per_token`) spend real money, so each has a `daily_usd` cap
-(default $1, also for a provider you added without one). Every `[providers.*]` entry counts as billed per token, one that
+(default $1, also for a provider you added without one; from 0 to 10000: with anything else nothing starts
+with that agent, or for `paid_daily_usd` with any that is billed per token; ccx and `ccx doctor` say which setting it is). Every `[providers.*]` entry counts as billed per token, one that
 uses a sign-in or a server of your own too: its models need a price (`prices."<model>"`; 0 for a free server), and
 `daily_usd` can say more. Agents that use the same key are one account: `deepseek`, `deepseek-codex` and `dsh` cost at most one
 `daily_usd` together (with different ones, each stops at its own). ccx tells by the name of the key's variable and the

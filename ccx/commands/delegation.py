@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -18,7 +19,7 @@ from pathlib import Path
 from .. import (allowlist, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson,
                personcheck, plan_check, quota, quotaprobe, router, usage, wholejob)
 from ..agents import NAMES, reads_lead
-from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of
+from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of, require_hub
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
 from ..available import why_not_paid
@@ -34,7 +35,7 @@ from ..rungs import split_rung
 from ..takeover_run import itself_since
 from ..stop import DispatchStopped, dispatch_guard
 from ..workspace import canonical, missing_test_paths
-from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, answer_out as _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
+from .common import (OneProject, SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, answer_out as _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
     apply_mode, auto_agents, auto_pool, cash_ready, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
     picked_tier,
     resolve, tier_policy)
@@ -422,6 +423,7 @@ def cmd_run(a) -> int:
         old = os.environ.get("CCX_NO_QUOTA_PROBE")
         os.environ["CCX_NO_QUOTA_PROBE"] = "1"
         try:
+            require_hub()
             return _cmd_run(a)
         finally:
             if old is None:
@@ -451,14 +453,17 @@ def _self_check(p, cfg: dict, a) -> None:
 
 def max_usd(a, cfg: dict) -> float | None:
     """P0-15: --max-usd, else [run] max_usd; 0 = no limit (None)."""
+    if getattr(a, "budget", None) is not None and not 0 <= a.budget < math.inf:
+        raise ValueError("--budget has to be an amount in dollars, 0 or more")
     return jobcost.usd(a.max_usd) if getattr(a, "max_usd", None) is not None else jobcost.from_settings(cfg)
 
 
 def caps(a, cfg: dict) -> dict:
-    """Both for a Request, and which of them this command names."""
+    """Those for a Request, and which of them this command names."""
     named = tuple(k for k in jobcost.CAPS if getattr(a, k, None) is not None)
-    return {"max_usd": max_usd(a, cfg), "max_tokens": max_tokens(a, cfg),
-            "caps_given": named, "caps_named": named, "usual_cap": getattr(a, "usual_cap", False) and lead.by_connection()}
+    budget = getattr(a, "budget", None)                                              # of its own sub-agents
+    return {"max_usd": max_usd(a, cfg), "max_tokens": max_tokens(a, cfg), "budget_usd": budget,
+            "caps_given": named, "caps_named": named + (("budget_usd",) if budget is not None else ()), "usual_cap": getattr(a, "usual_cap", False) and lead.by_connection()}
 
 
 def max_tokens(a, cfg: dict) -> int | None:
@@ -526,7 +531,7 @@ def merge_asking(p, run_id: str, cfg: dict, named: dict | None = None, flag: str
     named = named or next((e for f, e in known.items() if f in {repo, *(x.resolve() for x in autonomy.git_tops(repo))}), None)
 
     def rules(e: dict, f) -> list[dict]:
-        return projects.approval_rules(projects.with_rules_now(e, f))
+        return projects.approval_rules(projects.with_rules_now(e, f, cat))
     asked = [(named["name"], autonomy.level_for(named, p, cfg, flag=flag), rules(named, named["path"])) if named else
              (None, autonomy.level_for(None, p, cfg, flag=flag), [])]
     for f in folders:
@@ -608,6 +613,7 @@ def dispatch_grant(p, a, op: dict, proposal: str | None = None) -> dict | None:
 
 
 def _with_grant(a, command) -> int:
+    require_hub()                                # before anybody is asked, or a grant is used up
     if getattr(a, "grant", None) is None or dry_run_flag(a):
         return command(a)
     from ..grant_dispatch import prepare
@@ -778,16 +784,16 @@ def _still_going(p, a, held) -> tuple[bool, str | None]:
         return True, None
 
 
-def _ask_the_person(p, a, cfg, before: dict | None, mode: str, *, cap: bool = False) -> None:
+def _ask_the_person(p, a, cfg, before: dict | None, mode: str, *, cap: bool = False, agreed: bool = False) -> None:
     """What only the person decides about this run, asked here, where they may be, and not by its detached half: the first change
-    of a project (ccx/firstchange.py) and, `cap`, a raised cap. Raises without a yes, and leaves a finished record under `--bg`."""
+    of a project (ccx/firstchange.py) and, `cap`, a raised cap, unless the grant it came with has (`agreed`). Raises without a yes, and leaves a finished record under `--bg`."""
     try:
         if mode == "write" or cap:
             depth_guard(cfg, p)              # refused in any case: nobody is asked for that
         if mode == "write":
             onlyperson.first_change((before or {}).get("cwd") or getattr(a, "cwd", None) or os.getcwd())
         if cap:
-            jobcost.look(p, before, caps(a, cfg), ask=True, after=a.cmd == "run")
+            jobcost.look(p, before, {**caps(a, cfg), "caps_agreed": agreed}, ask=True, after=a.cmd == "run")
     except (holds.Held, PermissionError, ValueError) as e:
         _bg_refused(p, a, _caller(a.caller), str(e), next_step="do what it says" if isinstance(e, PermissionError) else
                     "tell the person; after their yes run it again")
@@ -925,7 +931,7 @@ def _run_task(a, admission, held) -> int:
             _preauth_for_run(p, cfg, a.proposal, _run_spec(a, _brief(a)))
         if not a.check and apply_mode(_run_spec(a, _brief(a)))["mode"] == "write":
             print(NO_CHECK_NUDGE, file=sys.stderr, flush=True)     # here, where the person sees it
-        _ask_the_person(p, a, cfg, before, apply_mode(_run_spec(a, _brief(a)))["mode"], cap=True)
+        _ask_the_person(p, a, cfg, before, apply_mode(_run_spec(a, _brief(a)))["mode"], cap=True, agreed=bool(admission))
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
                               base=_bg_base_preview(a), piped=text if piped else None,
                               before=getattr(a, "done_before", None))
@@ -1063,7 +1069,7 @@ def _run_task(a, admission, held) -> int:
             return 0
     if a.bg:
         _look_at_words(a)
-        jobcost.look(p, before, caps(a, cfg), ask=True, after=True)
+        jobcost.look(p, before, {**caps(a, cfg), "caps_agreed": bool(admission)}, ask=True, after=True)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
                               base=_bg_base_preview(a), piped=text if piped else None,
                               before=getattr(a, "done_before", None))
@@ -1090,11 +1096,11 @@ def _run_task(a, admission, held) -> int:
                   explicit_session=bool(a.seat or before), not_agent=tuple(a.not_agent or ()) if before else (),
                   allow_subagents=not a.no_subagents, namecheck=getattr(a, "namecheck", None), no_copy=a.no_copy,
                   brief_warnings=brief_warnings,
-                  subagents=subagents, budget_usd=a.budget,
+                  subagents=subagents,
                   **caps(a, cfg), parallel=True if a.parallel else None, share_context=a.context,
                   user_words_file=str(Path(a.user_words_file).resolve()) if a.user_words_file else None,
                   user_words_text=admission.files.get("user_words_file") if admission else None,
-                  before_start=admission.start if admission else None,
+                  before_start=admission.start if admission else None, caps_agreed=bool(admission),
                   progress=not os.environ.get("CCX_RUN_ID"), **asked)    # not the detached child of --bg
     if dry_run:
         return _dry_run(p, cfg, req, route)
@@ -1271,6 +1277,7 @@ def _fit_to_answer(p, cfg: dict) -> list[str] | None:
 
 def cmd_ask(a) -> int:
     """Quick second opinion from another model: read-only, low effort, no escalation, not learned from."""
+    require_hub()
     p = paths()
     cfg = load_config(p)
     caller = _caller(a.caller)
@@ -1719,6 +1726,7 @@ def _pipeline_resume(a, p) -> int:
     """`ccx resume w-...` (experimental, #917 §6): go on with a `ccx way --preset` pipeline. Only --yes and --max-usd
     go with it; without --max-usd it keeps the cap it was started with (#1256)."""
     from .. import pipeline, pipeline_resume
+    require_hub()
     given = [flag for flag, on in (
         ("the follow-up text", a.brief), ("--brief-file", a.brief_file), ("--user-task-file", a.user_task_file),
         ("--bg", a.bg), ("--wait", a.wait is not None), ("--env-fixed", a.env_fixed), ("--not-agent", a.not_agent),
@@ -1730,7 +1738,7 @@ def _pipeline_resume(a, p) -> int:
                          "--max-usd (experimental); the stages keep what they were started with")
     cfg = load_config(p)
     cap = pipeline_resume.KEEP if a.max_usd is None else max_usd(a, cfg)        # 0: no cap
-    res = pipeline_resume.resume(p, cfg, a.run_id, yes=a.yes, max_usd=cap,
+    res = pipeline_resume.resume(p, cfg, a.run_id, yes=a.yes, max_usd=cap, no_lift=getattr(a, "no_lift", False),
                                  say=lambda lines: print("\n".join(lines), file=sys.stderr, flush=True))
     _out(res)
     if "stages" in res and res.get("state"):
@@ -1798,17 +1806,17 @@ def _cmd_resume(a, admission=None) -> int:
         _check_reviewer(p, a, load_config(p), _caller(a.caller), prev.get("mode"), prev.get("to"),
                         a.reviewer, a.review)
         piped = _brief(a) if a.brief == ["-"] and not a.brief_file else None       # first: nobody is asked for a task that is not there
-        _ask_the_person(p, a, load_config(p), prev, prev.get("mode"), cap=True)
+        _ask_the_person(p, a, load_config(p), prev, prev.get("mode"), cap=True, agreed=bool(admission))
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, piped=piped)
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
                   not_agent=tuple(getattr(a, "not_agent", None) or ()),
-                  user_task=_user_task(a), before_start=admission.start if admission else None,
+                  user_task=_user_task(a), before_start=admission.start if admission else None, caps_agreed=bool(admission),
                   restart_task=admission.files.get("restart_task") if admission else None,
                   caller=_caller(a.caller), escalate=False if a.no_escalate else None,
                   fallback=not getattr(a, "no_fallback", False),
                   lead_session=lead_session_id(_caller(a.caller)),     # #1092: none around -> run() keeps the earlier one
-                  model=a.model, effort=a.effort, budget_usd=a.budget, review=a.review, reviewer=a.reviewer, check=a.check,
+                  model=a.model, effort=a.effort, review=a.review, reviewer=a.reviewer, check=a.check,
                   **caps(a, load_config(p)),
                   namecheck=getattr(a, "namecheck", None), no_copy=a.no_copy, progress=not os.environ.get("CCX_RUN_ID"))
     if a.check:                         # replaces the stored check (one that named a missing file, say)
@@ -1934,6 +1942,7 @@ def cmd_batch(a) -> int:
     "review"? (auto|on|off, as `ccx run --review`), "reviewer"? (as `ccx run --reviewer`)}]}
     Tasks are independent: "deps" / "depends_on" are not read (the output says which tasks named them, under
     "deps_ignored"); `ccx q add --plan` is the one that waits for dependencies."""
+    require_hub()
     p = paths()
     cfg = load_config(p)
     if _refused_off(p, cfg, a, "ccx batch"):
@@ -2735,7 +2744,7 @@ def register(sub) -> None:
                         "(analysis verbs -> read, edit verbs -> write, unclear -> write); with --carry-on: read when that "
                         "conversation was only to read, else write")
     r.add_argument("--cwd")
-    adv.add_argument("--project", help="run in a project from the catalog: its name, an alias or a sentence "
+    adv.add_argument("--project", action=OneProject, help="run in a project from the catalog: its name, an alias or a sentence "
                                      "(`ccx where`); several fit -> an error listing them")
     adv.add_argument("--rules-ok", action="store_true", help="with --project: you read the project's approval rules "
                                                           "ccx showed and they allow this task")
@@ -2883,7 +2892,7 @@ def register(sub) -> None:
     vadv.add_argument("--include-evals", action="store_true", help="with --list or --sample: evaluation runs too")
     vadv.add_argument("--list", action="store_true", help="list unjudged runs as JSON; with --sample: print picks instead of asking")
     vadv.add_argument("--days", type=float, default=7, help="with --list or --sample: last N days (default 7; 0 = all history)")
-    vadv.add_argument("--project", help="with --list or --sample: exact project folder name or path")
+    vadv.add_argument("--project", action=OneProject, help="with --list or --sample: exact project folder name or path")
     vadv.add_argument("--state", help="with --list or --sample: result status, e.g. done, partial, blocked, failed")
     vadv.add_argument("--builtin", metavar="RUNG", help="work your own built-in sub-agent did, e.g. "
                       "claude-builtin:haiku:low")
@@ -2923,7 +2932,7 @@ def register(sub) -> None:
     rs.add_argument("--model")
     rs.add_argument("--effort")
     radv.add_argument("--budget", type=float, metavar="USD", help="a new spending cap for its own sub-agents (after "
-                      "an over_budget stop)")
+                      "an over_budget stop; default: the one it had)")
     radv.add_argument("--usual-cap", action="store_true", help=argparse.SUPPRESS)
     radv.add_argument("--max-usd", type=float, metavar="USD", help="cap on the whole job, what it spent so far "
                       "included, as for ccx run (default: the cap it was started with, else [run] max_usd; 0 = no limit). "

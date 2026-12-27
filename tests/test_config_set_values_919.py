@@ -196,6 +196,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "run.paid_daily_usd": (
         {"0": 0.0, "2.5": 2.5, " 3 ": 3.0},
         {**{v: "run.paid_daily_usd must be 0 (no total) or a positive amount" for v in ("-1", "nan", "inf", "1e999")},
+         "1e300": "run.paid_daily_usd = 1e300 is not a limit for a day: write a number of USD from 0 to 10000",
          **{v: f"could not convert string to float: {v!r}" for v in ("", "abc")}}),
     "run.max_tokens": (
         {"0": 0, "200000": 200000, " 3 ": 3},

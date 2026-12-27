@@ -147,7 +147,12 @@ def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
     keep, why, today, past = [], "", False, {}
     for spec in plan:
         ag = spec["agent"]
-        if not daymoney.limits(cfg, ag):
+        try:
+            held = daymoney.limits(cfg, ag)
+        except ValueError as e:                    # its limit is written wrong: the others may work
+            why = why or str(e)
+            continue
+        if not held:
             if (key := (ag, spec["model"])) not in past:
                 past[key] = available.why_not_paid(p, cfg, *key)
             why = why or past[key]

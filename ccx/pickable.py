@@ -24,7 +24,7 @@ def provider_agents(cfg: dict) -> list[str]:
     """Provider agents (e.g. deepseek) whose key is set and whose CLI is installed."""
     out = []
     for name, pv in (cfg.get("providers") or {}).items():
-        if find_bin(pv.get("agent", "claude")) and provider_ready(cfg, name):
+        if isinstance(pv, dict) and find_bin(pv.get("agent", "claude")) and provider_ready(cfg, name):
             out.append(name)
     return out
 

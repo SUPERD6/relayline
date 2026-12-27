@@ -39,7 +39,7 @@ from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, 
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
 from .config import (DELEGATE_AGENTS, MODULES, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
-                     codex_home, codex_repo_settings_off, codex_write_reach, require_hub, subagent_switches)
+                     codex_home, codex_repo_settings_off, codex_write_reach, subagent_switches)
 from .cliparts import Outcome, usage_dict
 from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_start, wall_now, without_launcher_vars
 from .rungs import split_rung
@@ -64,7 +64,7 @@ from .fixrounds import FIX_ROUND_STEP, fix_brief
 from .jsonfile import atomic_json
 from .relaypack import task_text
 from .request import Request
-from .review import review_run as _review
+from .review import cost_of, review_run as _review
 from .review_task import ASKED_THEN, rules_from
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
                        verify_builtin)
@@ -276,28 +276,36 @@ def _start_review(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, ru
     from .workspace import _check_doubt
     shadow = dict(record, result=result)
     shadow["check"] = {"cmd": req.check, "passed": True, **_check_doubt(req.check, cwd)}
-    cancel = threading.Event()
+    cancel, asked = threading.Event(), []
 
     def go() -> None:
-        _timed_review(req, p, cfg, shadow, cwd, run_dir, cancel=cancel, background=True)
+        _timed_review(req, p, cfg, shadow, cwd, run_dir, cancel=cancel, background=True, asked=asked)
 
     t = threading.Thread(target=go, name=f"ccx-review-{record['run_id']}", daemon=True)
     t.start()
-    return {"thread": t, "cancel": cancel, "shadow": shadow, "run_id": record["run_id"]}
+    return {"thread": t, "cancel": cancel, "shadow": shadow, "run_id": record["run_id"], "asked": asked, "req": req}
 
 
 def _timed_review(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, cancel=None,
-                  background: bool = False) -> None:
+                  background: bool = False, asked: list | None = None) -> None:
     """Run the review (review_run) and, when it recorded one, stamp record["review"] with when it started and ended
     (wall clock, UTC ISO 8601), how long it took (monotonic `seconds`) and whether it ran beside the check (#392).
     A review that can't run never fails the work itself: it is recorded as not-run, timed the same way."""
     before = record.get("review")
     started, t0 = wall_now(), time.perf_counter()
+    asked = [] if asked is None else asked
+
+    def ask(*of) -> dict:
+        asked.append(run(*of))
+        return asked[-1]
     try:
-        _review(req, p, cfg, record, cwd, run_dir, run_agent=run, **({"cancel": cancel} if cancel is not None else {}))
+        _review(req, p, cfg, record, cwd, run_dir, run_agent=ask, **({"cancel": cancel} if cancel is not None else {}))
     except Exception as e:  # noqa: BLE001 — a review that can't run never fails the work itself
         record["review"] = {"verdict": "not-run", "error": f"{type(e).__name__}: {e}"[:200]}
     rv = record.get("review")
+    if asked and (rv is before or "usd" not in (rv or {})):         # called off between two reviewers, or it broke: what they cost
+        rv = record["review"] = {"verdict": "not-run", "error": "it was called off before it was over",
+                                 **(rv if rv is not before else {}), **cost_of(asked, req)}
     # identity, not equality: review_run (and review_tests.run_review) always assign a new dict to record["review"]
     # when they record a review, so the same object as before means no review was recorded this time. If one ever
     # updates record["review"] in place instead, this check must change (it would then leave that review untimed)
@@ -329,8 +337,11 @@ def _finish_review(bg: dict, record: dict, p: Paths, keep: bool, wait: float = 1
     """keep: the check passed (or was not run anew), so the review's outcome goes into the record. Otherwise the
     review is stopped and whatever it found is dropped, as when it never ran."""
     t, shadow = bg["thread"], bg["shadow"]
+    if bg.get("settled"):                 # what it cost is counted once
+        return
     if keep:
         t.join()
+        bg["settled"] = True
         for k in ("review", "edited_tests", "max_usd", "review_test_mode", "review_skip"):
             if k in shadow:
                 record[k] = shadow[k]
@@ -342,7 +353,11 @@ def _finish_review(bg: dict, record: dict, p: Paths, keep: bool, wait: float = 1
     while t.is_alive() and time.time() < end:
         _stop_reviews(p, bg["run_id"])
         t.join(0.5)
+    bg["settled"] = True
     rv, was = shadow.get("review") or {}, record.get("review_dropped") or {}
+    if t.is_alive():                      # one that does not stop: what it comes to is not known, those before it are
+        rv = cost_of(bg["asked"], bg["req"])
+        rv.update({k: rv.get(k, 0) + 1 for k in ("usd_unknown", "used_unknown")})
     unknown = {k: (was.get(k) or 0) + int(rv[k]) for k in ("usd_unknown", "used_unknown") if rv.get(k)}
     if rv.get("usd") or rv.get("used") or unknown:   # what it cost all the same
         record["review_dropped"] = {"usd": round((was.get("usd") or 0) + (rv.get("usd") or 0), 4),
@@ -1286,7 +1301,7 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
         return record
     room.mark()
     run_id, run_dir, why = record["run_id"], room.dir, f"{diskroom.FULL} ({e})"
-    if beat.review and beat.review["thread"].is_alive():
+    if beat.review:
         _finish_review(beat.review, record, p, keep=False)
     cur = record.pop("current", None) or {}
     if not beat.closing and (run_dir / "final.lock").exists():
@@ -1760,7 +1775,6 @@ def _codex_write_args(perm: list[str], mode: str, cfg: dict, reach: str, provide
 def _before_anything(p: Paths, cfg: dict, parent: str | None, cwd: str) -> None:
     """The stops that hold for every run, then a look at the project's queue."""
     from .stop import dispatch_guard
-    require_hub()                            # else the caps and the settings of the hub that is meant would not hold
     dispatch_guard(p, parent)
     depth_guard(cfg, p)
     queuecopy.begin(p, cwd=cwd)              # before an agent can write in a project: what its queue holds now is known
@@ -1799,7 +1813,7 @@ def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_
 @quota.reading_scope()
 @_with_beat
 def run(req: Request, p: Paths, beat: threading.Event) -> dict:
-    from .stop import DispatchStopped, dispatch_guard
+    from .stop import DispatchStopped, HubUnknown, dispatch_guard
     cfg = load_config(p)
     parent = req.queue_run or os.environ.get("CCX_PARENT_RUN")
     _before_anything(p, cfg, parent, req.cwd)
@@ -2175,12 +2189,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     else:
         publish()
     beat.record = record
+    unknown_hub = None
     # A stop may have scanned the hub during preparation, before this record became visible.
     try:
         dispatch_guard(p, parent)
-    except DispatchStopped:
+    except DispatchStopped as e:
         if not (run_dir / "stop.request").exists():
-            atomic_json(run_dir / "stop.request", {"ts": time.time(), "who": "ccx", "why": "what started it was stopped"})
+            unknown_hub = str(e) if isinstance(e, HubUnknown) else None
+            atomic_json(run_dir / "stop.request", {"ts": time.time(), "who": "ccx", "why": unknown_hub or "what started it was stopped"})
 
     _start_beat(run_dir, beat)
     board_run({**record, "label": req.label or asked}, "started")      # as the UI shows it: what was asked
@@ -2347,7 +2363,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if (run_dir / "final.lock").exists():
             return _closed_by_another(p, run_id, run_dir)
         if stop_file.exists():                    # stopped between attempts: start nothing more
-            oc = Outcome(ok=False, kind="user_stopped", error="stopped by `ccx stop`") if not (oc and oc.ok) else oc
+            oc = Outcome(ok=False, kind="user_stopped", error=unknown_hub or "stopped by `ccx stop`") if not (oc and oc.ok) else oc
             break
         if look_at_git_config():      # #1656: since the last look, a review may have been ended or a quota read
             oc = _git_stop(oc or Outcome(ok=False, kind="error"), record)
@@ -2440,7 +2456,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             prompt, session, dispatch_phase, i = anew(oc) + still_asked(oc.result), None, "escalation", i + 1 + unpaid["skip"]
             print(f"ccx: {unpaid['why']}; going on with {plan[i]['rung']}", file=sys.stderr, flush=True)
             continue
-        if day and req.ephemeral and not req.keep_session:        # what it spends while it works is read from its session file (ccx/recover.py)
+        # what it spends while it works is read from its session file (ccx/recover.py), which a cap needs
+        if req.ephemeral and not req.keep_session and (day or livecap.needs_session(req, cli)):
             req.keep_session = record["session_kept"] = True
         if unpaid:
             kept_back, oc = unpaid["why"], _unpaid_stop(oc, unpaid)
@@ -3490,8 +3507,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             write_end_tree(run_dir, cwd)       # the tree before the fix, so its review can show the fix alone
         try:
             fix = run(fix_request(req, record, git_config, walking.setup), p)
-        except DispatchStopped:
-            record["stop_requested"] = True
+        except DispatchStopped as e:
+            record |= {"fix_round_not_started": str(e)} if isinstance(e, HubUnknown) else {"stop_requested": True}
             _write_record(run_dir, record)
             return record
         except holds.Held:                 # #1656: nothing started: the review's issues stay the final result

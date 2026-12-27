@@ -623,6 +623,30 @@ def test_many_projects_fold_quickly(tmp_path):
     assert (time.time() - t) / 20 < 0.5
 
 
+@pytest.mark.parametrize("since", [False, True])
+def test_the_rules_of_the_folders_around_a_worktree_hold_there(tmp_path, since):
+    """The repository is elsewhere and has none. As the last scan saw them, and written since."""
+    root = tmp_path / "ws"
+    git_repo(root / "engine", remote=None)
+    fake_worktree(root / "engine", root / "group" / "side", "side")
+    rule = root / "group" / "AGENTS.md"
+    (tmp_path / "AGENTS.md").write_text("# Not scanned\n\nApproval required.\n", encoding="utf-8")
+    if since:
+        projects.save(paths(), projects.scan([str(root)]))
+    rule.write_text("# Group\n\nApproval required before any change.\n", encoding="utf-8")
+    if not since:
+        projects.save(paths(), projects.scan([str(root)]))
+    env = run_env(tmp_path)
+    line = ("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--mode", "read", "--project", "side")
+    code, out = run_ccx(env, *line, "look")
+    assert code == 0 and out["delegated"] is False, out
+    assert [r["file"] for r in out["approval_rules"]] == [str(rule)]
+    assert not (tmp_path / "calls.jsonl").exists()
+    code, out = run_ccx(env, *line, "--rules-ok", "look")
+    assert code == 0 and str(rule) in json.loads((tmp_path / "calls.jsonl").read_text(encoding="utf-8").splitlines()[-1])["prompt"]
+    assert run_ccx(env, *line[:-1], "engine", "look")[1].get("approval_rules") is None
+
+
 @pytest.mark.parametrize("name", projects.RULE_FILES)
 def test_rules_that_only_the_worktree_has_hold_there(tmp_path, name):
     """Written since the last scan, too: the files are looked for when the job is to start."""

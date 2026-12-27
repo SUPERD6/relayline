@@ -104,7 +104,7 @@ runs to its end or its time limit, so the total can go over by that stage. An at
 and the cap cannot hold that part back. The cap must be 0 or a plain amount: a negative number, `nan` and `inf` are
 refused before anything starts. Without `--yes`, `--dry-run` and the preview that asks for your yes both show the cap
 and where it comes from (`--max-usd on ccx way` or `[run] max_usd`). The cap is kept with the pipeline, with that
-source: a resume uses it and counts what was already spent. Stopped at the cap, it goes on only with a higher one:
+source: a resume uses it and counts what was already spent. Stopped at the cap, it goes on only with a higher one, which you type, no AI:
 
 ```sh
 ccx resume w-<id> --max-usd 5
