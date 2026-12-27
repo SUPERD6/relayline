@@ -1,6 +1,6 @@
 # Roadmap
 
-English · [中文](ROADMAP.zh.md) · updated 2026-12-19 · tracker [#528](https://github.com/SUPERD6/relayline/issues/528)
+English · [中文](ROADMAP.zh.md) · updated 2026-12-27 · tracker [#528](https://github.com/SUPERD6/relayline/issues/528)
 
 **This is a living document.** It records where relayline is going, what is proven and what is not. When a
 result changes the plan, a PR updates this file (and [ROADMAP.zh.md](ROADMAP.zh.md)) and adds a line to the
@@ -10,6 +10,17 @@ issue or PR; the lead session checks the roadmap once at the end of each phase. 
 [engineering standards](engineering-standards.md): *measured*, *engineering check* (fake CLI or replay), *not run*,
 plus *estimate* for numbers derived from few data. Dates are estimates: past schedules slipped, and the one thing
 nobody controls is when a real quota event happens.
+
+## Next checks (2026-12-27)
+
+Check project selection, background startup and review feedback ([#2174](https://github.com/SUPERD6/relayline/issues/2174), [#2167](https://github.com/SUPERD6/relayline/issues/2167), [#2175](https://github.com/SUPERD6/relayline/issues/2175)), then exercise a named starting
+branch and a queued follow-up together ([#2176](https://github.com/SUPERD6/relayline/issues/2176), [#2179](https://github.com/SUPERD6/relayline/issues/2179)). The selected project must match the task's actual location.
+Starting jobs must stay visible. A follow-up must arrive exactly once. Pin each tool's version, initial permissions
+and scoring rules. Use old cases for regression checks and fresh cases for comparisons between tools.
+
+[#1499](https://github.com/SUPERD6/relayline/issues/1499) tracks delivery, reading, acceptance and blocked handoffs separately. A reply to a read-only task cannot
+establish a takeover. [#541](https://github.com/SUPERD6/relayline/issues/541) tracks real quota events and reconciliation with the daily report. The existing relay
+criteria still require a limit during a write, another vendor finishing and independent review.
 
 ## Positioning
 
@@ -281,3 +292,4 @@ real limit and another vendor finished it, but no file had been written yet and 
 | 2026-12-22 | A/B self-run sampling off by default (`ab_self_rate` 0.1 to 0), a lead cut in the 2026-12-22 slimming plan; the maintainer agreed on 2026-12-22 (the question answered stated the cost) | Saves quota: no measured result, and none claimed. Cost: everyday A/B samples ([#532](https://github.com/SUPERD6/relayline/issues/532)) stop accumulating; `ccx config set defaults.ab_self_rate 0.1` turns them on when wanted | [#1530](https://github.com/SUPERD6/relayline/issues/1530) [#1557](https://github.com/SUPERD6/relayline/pull/1557) |
 | 2026-12-24 | Commands and options may be removed, in four steps (it was "nothing is removed"); none is removed yet | The number of commands only grew; the maintainer agreed on 2026-12-24 | [CONTRIBUTING](../CONTRIBUTING.md), "Keep the core" |
 | 2026-12-24 | "First real quota event" now says what counts: a limit met in the middle of writing, another vendor finishing, an independent review. It stays open | The only time ccx itself moved a job at a real limit (2026-12-23), no file had been written yet and the review was not independent; ticking it off would read as if the whole path had been tried. The validation post, planned for 12-22, has no date now: it is looked at again once a limit in the middle of writing has been verified too and a new version is released | [#526](https://github.com/SUPERD6/relayline/issues/526) [#1891](https://github.com/SUPERD6/relayline/pull/1891) |
+| 2026-12-27 | Check the workbench and follow-ups together before comparing on fresh cases. [#528](https://github.com/SUPERD6/relayline/issues/528) takes over [#540](https://github.com/SUPERD6/relayline/issues/540) and [#541](https://github.com/SUPERD6/relayline/issues/541) takes over [#526](https://github.com/SUPERD6/relayline/issues/526) | A job ID may arrive before the task appears. A reply alone cannot establish a takeover | [#2167](https://github.com/SUPERD6/relayline/issues/2167), [#1499](https://github.com/SUPERD6/relayline/issues/1499), [status](STATUS.md) |

@@ -1,12 +1,21 @@
 # 路线图
 
-[English](ROADMAP.md) · 中文 · 更新于 2026-12-19 · 追踪 issue [#528](https://github.com/SUPERD6/relayline/issues/528)
+[English](ROADMAP.md) · 中文 · 更新于 2026-12-27 · 追踪 issue [#528](https://github.com/SUPERD6/relayline/issues/528)
 
 **这是一份活文档。** 它记录 relayline 往哪走、哪些已经证明、哪些还没有。结果改变了计划，就用 PR 更新本文件（和
 [ROADMAP.md](ROADMAP.md)），并在文末「[调整记录](#调整记录)」加一行写明原因。每个任务和每个阶段的交接都走 GitHub
 issue 或 PR；统筹会话在每个阶段结束时检查一次路线图。追踪 issue（[#528](https://github.com/SUPERD6/relayline/issues/528)）列出各阶段、里程碑和当前状态。证据标签沿用
 [工程标准](engineering-standards.zh.md)：*实测*、*工程检查*（假 CLI 或回放）、*未运行*，另加*推算*表示由少量数据算出的数。
 日期都是估计：过去的排期一直偏乐观，而最不可控的一项是真实额度事件什么时候来。
+
+## 下次复核（2026-12-27）
+
+先复查项目选择、后台启动和审查反馈（[#2174](https://github.com/SUPERD6/relayline/issues/2174)、[#2167](https://github.com/SUPERD6/relayline/issues/2167)、[#2175](https://github.com/SUPERD6/relayline/issues/2175)），再把指定分支和忙时续做放到同一次测试里（[#2176](https://github.com/SUPERD6/relayline/issues/2176)、[#2179](https://github.com/SUPERD6/relayline/issues/2179)）。
+工作台显示的项目要和任务实际位置相符。启动中的任务要能找到，续做不能漏发或重发。随后锁定各工具的版本、初始权限和判据。
+旧题只用来检查回归。比较不同工具要另用未见过的题。
+
+[#1499](https://github.com/SUPERD6/relayline/issues/1499) 分开记录投递、已读、接手和受阻。只读任务有回复不能证明已接管。
+真实额度事件和日页对账归到 [#541](https://github.com/SUPERD6/relayline/issues/541)。原有接力验收条件不变，仍需在写入中途遇限、由另一家完成并独立审查。
 
 ## 定位
 
@@ -220,3 +229,4 @@ B Fail（预计最可能：墙钟门槛 ≤ 2 倍，而以往每次都是 2.7–
 | 2026-12-22 | A/B 自己做抽样默认关（`ab_self_rate` 0.1 改 0），是统筹在 2026-12-22 瘦身方案里定的削减；维护者 2026-12-22 同意（回答的问题里写明了代价） | 省额度：没有新实测，也不声称有。代价：日常 A/B 样本（[#532](https://github.com/SUPERD6/relayline/issues/532)）不再积累，想要时用 `ccx config set defaults.ab_self_rate 0.1` 打开 | [#1530](https://github.com/SUPERD6/relayline/issues/1530) [#1557](https://github.com/SUPERD6/relayline/pull/1557) |
 | 2026-12-24 | 命令和选项可以走四步删掉（原来是「什么都不删」）；目前一个都没删 | 命令只增不减；维护者 2026-12-24 同意 | [CONTRIBUTING](../CONTRIBUTING.zh.md)「核心功能不丢」 |
 | 2026-12-24 | 「第一次真实额度事件」写清怎样才算：写到一半撞上额度，另一家做完，审查独立。仍算没完成 | ccx 自己在真实额度上换家只有一次（2026-12-23），当时还没开始写文件，审查也不独立；打勾会让人以为整条路都试过。原定 12-22 的验证帖不定日期：等写到一半撞额度也验证过、发新版本时再说 | [#526](https://github.com/SUPERD6/relayline/issues/526) [#1891](https://github.com/SUPERD6/relayline/pull/1891) |
+| 2026-12-27 | 先联测工作台和续做，再用新题比较。[#528](https://github.com/SUPERD6/relayline/issues/528) 接续 [#540](https://github.com/SUPERD6/relayline/issues/540)，[#541](https://github.com/SUPERD6/relayline/issues/541) 接续 [#526](https://github.com/SUPERD6/relayline/issues/526) | 启动时可能拿到编号却找不到任务。收到回复也无法证明已接手 | [#2167](https://github.com/SUPERD6/relayline/issues/2167)、[#1499](https://github.com/SUPERD6/relayline/issues/1499)、[进度](STATUS.zh.md) |
