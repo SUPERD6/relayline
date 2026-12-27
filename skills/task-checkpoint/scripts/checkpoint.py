@@ -147,34 +147,40 @@ def _os_lock(f, unlock: bool = False) -> None:
 
 
 class Busy(SystemExit):
-    """Another process held the task for the whole wait; nothing was written."""
+    """Another process held the task for the whole wait, or it cannot be locked at all; nothing was written."""
+
+
+@contextmanager
+def _alone(d: Path, stands: str, wait: float):
+    """Nobody else changes the task in `d` until this is over. The system lets go of the lock when its holder dies. Where the
+    file system has no locks nothing is written: two at once would each put back what the other changed."""
+    held = (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK)
+    with open(d / ".write.lock", "a+b") as f:
+        end = time.monotonic() + wait
+        while True:
+            try:
+                _os_lock(f)
+                break
+            except OSError as e:
+                if e.errno not in held:
+                    raise Busy(f"the disk of {d} has no file locks ({e}), and without one two windows could undo each "
+                               f"other's steps: {stands}, nothing was written. Work in a copy of the "
+                               "project on a local disk, or set CHECKPOINT_ROOT to a local folder with a copy of .ccx/tasks") from None
+                if time.monotonic() >= end:
+                    raise Busy(f"task {d.name} is being changed by another process; nothing was written, try again") from None
+                time.sleep(0.02)
+        try:
+            yield
+        finally:
+            _os_lock(f, unlock=True)
 
 
 @contextmanager
 def changing(tid: str, wait: float = 10.0):
-    """The task as it is now, and nobody else changes it until this is over. The system lets go of the lock when its holder
-    dies. Where the file system refuses locks, said on stderr, it goes on without."""
+    """The task as it is now, for this process alone (`_alone`)."""
     before = Task(tid)                          # says so when there is no such task
-    held = (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK)
-    with open(before.dir / ".write.lock", "a+b") as f:
-        end, locked = time.monotonic() + wait, False
-        while not locked:
-            try:
-                _os_lock(f)
-                locked = True
-            except OSError as e:
-                if e.errno not in held:
-                    print(f"task-checkpoint: this file system refuses locks ({type(e).__name__}); going on without one",
-                          file=sys.stderr)
-                    break
-                if time.monotonic() >= end:
-                    raise Busy(f"task {tid} is being changed by another process; nothing was written, try again") from None
-                time.sleep(0.02)
-        try:
-            yield Task(tid, before.r)
-        finally:
-            if locked:
-                _os_lock(f, unlock=True)
+    with _alone(before.dir, f"task {tid} is as it was", wait):
+        yield Task(tid, before.r)
 
 
 class Task:
@@ -341,6 +347,14 @@ def cmd_init(a) -> int:
     tid = time.strftime("%Y%m%d-%H%M-") + slug(a.title)
     d = tasks_dir(r) / tid
     d.mkdir(parents=True, exist_ok=False)
+    try:
+        with _alone(d, "the task was not made", 10.0):
+            pass                                # a task that no step could be noted in is of no use
+    except Busy:
+        (d / ".write.lock").unlink(missing_ok=True)
+        d.rmdir()
+        raise
+    (d / ".write.lock").unlink(missing_ok=True)
     plan = {"id": tid, "title": a.title, "created": now(), "agent": a.agent,
             "steps": [{"n": i + 1, "title": s, "status": "todo"} for i, s in enumerate(a.step or [])]}
     (d / "plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -409,9 +423,9 @@ def cmd_note(a) -> int:
 
 
 def _snapshot(a, label: str) -> str | None:
-    """Of a step that is there, before anyone is kept waiting: git may need a while."""
-    t = Task(a.task)
-    t.step(a.step)
+    """Of a step that is there and can be noted, before anyone is kept waiting: git may need a while."""
+    with changing(a.task) as t:
+        t.step(a.step)
     return t.snapshot(label)
 
 
@@ -443,7 +457,8 @@ def cmd_fail(a) -> int:
 
 
 def cmd_snap(a) -> int:
-    t = Task(a.task)
+    with changing(a.task) as t:                 # can it be noted?
+        pass
     sha = t.snapshot(f"snap-{int(time.time())}")
     with changing(a.task) as t:
         t.log("snap", step=a.step, snapshot=sha)

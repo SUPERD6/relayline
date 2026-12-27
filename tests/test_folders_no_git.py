@@ -415,7 +415,7 @@ def test_one_after_a_run_that_was_killed_keeps_no_more_than_that_one(home):
     two, r = home.run_it("", "resume", one["run_id"], "why so?")
     assert two and two["ok"], r.stdout + r.stderr
     kept = json.loads((home.runs / two["run_id"] / "undo.json").read_text(encoding="utf-8"))
-    assert kept["chain_from"] == one["run_id"] and "found" in kept
+    assert kept["chain_from"] == one["run_id"] and "began_as" in kept
     assert not any(b"not-a-real-one" in x or len(x) > sn.BIG_BYTES for x in home.objects())
 
 

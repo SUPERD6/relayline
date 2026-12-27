@@ -3,10 +3,11 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import leadcost  # noqa: E402
+from ccx import leadcost, learn  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
@@ -214,6 +215,65 @@ class TestSuggest(Env):
         self.assertGreater(s["saving_per_100_turns"], 0)
         self.assertGreater(s["payback_turns"], 1)
 
+    def cost(self, *replies, model="claude-haiku-5-5"):
+        """suggest()'s price of a turn, {rung: usd}. Each reply: what its lines say was used, the last one in the end."""
+        rows = [{"type": "assistant", "message": {"id": f"m{i}", "model": model, "content": [
+                    {"type": "tool_use", "name": "Edit", "input": {"file_path": "a.md"}} if not n else {"type": "text"}],
+                    "usage": u}} for i, lines in enumerate(replies) for n, u in enumerate(lines)]
+        self.said = leadcost.suggest(Paths(self.hub), "claude", write(self.work / "cost.jsonl", rows))
+        return {m["model"]: m["usd_per_turn"] for m in self.said["models"]}
+
+    def test_a_turn_costs_what_its_last_line_says_by_its_own_length(self):
+        def line(out, cached=7010, **more):
+            return {"input_tokens": 0, "cache_read_input_tokens": cached, "output_tokens": out, **more}
+        whole = self.cost([line(1380)])
+        self.assertEqual(self.cost([line(300), line(1380)]), whole)              # it took the first: a quarter of it
+        self.assertEqual(self.said["work"], {"docs": 1})                         # what its first line did still counts
+        self.assertEqual(self.cost([line(0, 200_000)])["haiku"], 0.01)           # over 100k: five times the price
+        # two long turns and three short ones: the middle one alone says nothing of the long ones
+        self.assertEqual(self.cost(*[[line(0, 200_000)]] * 2, *[[line(0, 50_000)]] * 3)["haiku"], 0.0043)
+        hour = {"cache_creation_input_tokens": 1000, "cache_creation": {"ephemeral_1h_input_tokens": 1000}}
+        five = {"cache_creation_input_tokens": 1000}
+        cost = []
+        for kept in (five, hour):                                                # the switch writes it all once more
+            self.cost([line(0, 89_000, **kept)], model="claude-sonnet-5-5")
+            cost.append(self.said["switch_cost_usd"])
+        self.assertEqual(cost, [round(0.009 * (1.25 - 0.1), 3), round(0.009 * (2 - 0.1), 3)])
+
+    def test_a_model_without_a_price_is_not_free(self):
+        self.assertEqual(set(self.cost([{"input_tokens": 5, "output_tokens": 5000}], model="opus").values()) & {None, 0.0}, set())
+        with mock.patch.object(learn, "price_usd", return_value=None):
+            self.assertEqual(set(self.cost([{"input_tokens": 5, "output_tokens": 5000}], model="opus").values()), {None})
+            self.assertIsNone(self.said["suggestion"])
+            self.assertIn("no price for", self.said["note"])
+
+    def test_a_break_costs_what_the_long_request_costs(self):
+        def cost(model, **more):
+            a, b = asst(1, "2026-10-24T10:00:00Z", 0, 200_000, model), asst(2, "2026-10-24T12:00:00Z", 200_000, 0, model)
+            b["message"]["usage"].update(more)
+            return leadcost.cache_breaks(Paths(self.hub), "claude", write(self.work / "b.jsonl", [a, b]))
+        got = cost("claude-haiku-5-5")
+        self.assertEqual((got["extra_usd"], got["breaks"][0]["extra_usd"]), (0.115, 0.115))      # 200k x $0.1 x (1.25 - 0.1) x 5
+        got = cost("claude-haiku-5-5", cache_creation={"ephemeral_1h_input_tokens": 200_000})
+        self.assertEqual(got["extra_usd"], 0.19)                                 # kept for an hour: 2x
+        self.assertEqual({k for k in got["breaks"][0]}, {"ts", "rewritten_tokens", "read_tokens", "model", "why", "extra_usd"})
+        self.assertIsNone(cost("claude-unheard-of-9")["extra_usd"])
+        def fresh(n, w):              # new input makes the request longer; what it costs itself is not the break's
+            a, b = asst(1, "2026-10-24T10:00:00Z", 0, w, "claude-haiku-5-5"), asst(2, "2026-10-24T12:00:00Z", w, 0, "claude-haiku-5-5")
+            b["message"]["usage"]["input_tokens"] = n
+            return leadcost.cache_breaks(Paths(self.hub), "claude", write(self.work / "b.jsonl", [a, b]))["extra_usd"]
+        self.assertEqual((fresh(0, 95_000), fresh(8000, 95_000)), (0.0109, 0.0546))
+
+    def test_a_part_of_a_long_request_costs_more_too(self):
+        def part(first):
+            f = write(self.work / "p.jsonl", [
+                {"type": "attachment", "attachment": {"type": "instructions", "files": [{"path": "/p/CLAUDE.md", "content": "rule " * 9000}]}},
+                asst(1, "2026-10-24T10:00:00Z", first, 0, "claude-haiku-5-5")])
+            return next(x for x in leadcost.breakdown(Paths(self.hub), "claude", f)["parts"] if "CLAUDE.md" in x["part"])
+        short, long = part(80_000), part(150_000)
+        self.assertEqual(short["tokens"], long["tokens"])
+        self.assertAlmostEqual(long["usd_per_100_turns"], 5 * short["usd_per_100_turns"], places=2)
+
     def test_code_work_stays_and_shell_writes_count_as_code(self):
         s = leadcost.suggest(Paths(self.hub), "claude", self.turns("Bash", "sed -i 's/a/b/' ccx/x.py"))
         self.assertEqual(s["work"], {"code": 10})
@@ -252,6 +312,10 @@ class TestCodex(Env):
         self.assertIn("instruction file AGENTS.md (/r)", parts)
         c = leadcost.cache_breaks(p, "codex", f)
         self.assertEqual([x["why"] for x in c["breaks"]], [["the conversation was compacted"]])
+        write(f, [*rows, rows[-1]])                                              # Codex writes the same line once more
+        self.assertEqual(leadcost.cache_breaks(p, "codex", f), c)
+        write(f, [*rows, {"type": "event_msg", "payload": {"type": "token_count", "info": None}}, rows[-1]])      # a quota line between
+        self.assertEqual(leadcost.cache_breaks(p, "codex", f), c)
 
     def test_effort_only_break_is_labelled(self):
         def tc(ts, inp, cached):
@@ -311,7 +375,7 @@ class TestFablePrice(Env):
         for model in ("fable", "claude-fable-5-1"):
             self.assertAlmostEqual(learn.price_usd(p, "claude", model, mtok), 10.0, places=6)
         self.assertAlmostEqual(learn.price_usd(p, "claude", "claude-fable-5-1", {"output_tokens": 1_000_000}), 50.0)
-        self.assertAlmostEqual(leadcost._price_read(p, "claude", "claude-fable-5-1", 1_000_000), 0.25)
+        self.assertAlmostEqual(leadcost._price_read(p, "claude", "claude-fable-5-1", 1_000_000, 1_000_000), 0.25)
         self.assertAlmostEqual(learn.price_usd(p, "claude", "claude-opus-5-5", mtok), 4.0)   # opus unchanged
         self.assertIsNone(learn.price_usd(p, "claude", "claude-fable-5", mtok))   # its cache price is unknown here
 

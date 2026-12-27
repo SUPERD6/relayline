@@ -5,7 +5,7 @@ import sys
 import time
 
 from .. import modeltable
-from ..config import load_config, paths
+from ..config import keep_hub_words, load_config, paths
 from .common import _out
 
 
@@ -16,6 +16,8 @@ def cmd_models(a) -> int:
     p = paths()
     cfg = load_config(p)
     try:
+        if a.models_cmd in ("use", "back"):
+            keep_hub_words(p)
         if a.models_cmd == "use":
             got = modeltable.use(p, cfg, a.model, a.old, a.agent)
             _out({**got, "undo": f"ccx models back --agent {got['agent']}"})

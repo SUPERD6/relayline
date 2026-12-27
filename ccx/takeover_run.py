@@ -4,6 +4,8 @@ another tool's own stopped conversation."""
 from __future__ import annotations
 
 import os
+import socket
+import sys
 import time
 from pathlib import Path
 
@@ -144,6 +146,53 @@ def note_left(record: dict, ended: tuple) -> None:
         record["attempts"][-1]["left_running"] = left_rows(left)
 
 
+def itself_at_work(record: dict, ended: tuple, cli: str, wait: float | None = None) -> str | None:
+    """Why no other agent may start: it is not certain that the one before (its CLI was `cli`) is over. What it left running
+    (`note_left`) keeps nobody from going on, the agent itself does. ccx has waited for the program it started; that one may be
+    a small one that started the real one (Codex from npm), which is known by its name. It is noted in the record's
+    `agent_running`, for whoever goes on with the job later (`itself_since`)."""
+    from .agents import NAMES, find_bin
+    from .runners import pid_alive, proc_start, same_process, unreaped, win_unread
+    pid, start = ended[:2]
+    names = {Path(str(x)).stem.lower() for x in (cli, record.get("child"), find_bin(cli) if cli in NAMES else None) if x}
+    names -= {"python", "python3", "node", "cmd", "py", Path(sys.executable).stem.lower()}        # they run anything
+    late = time.monotonic() + (WAIT_S if wait is None else wait)
+    record.pop("agent_running", None)
+    while True:
+        if pid and pid_alive(pid) and not unreaped(pid) and start and same_process(pid, start):
+            still, whole = [(pid, cli, "")], True
+        else:
+            left, whole = _left_by(*ended, wait=0)
+            whole = whole and not (pid and win_unread(pid, start))
+            still = [x for x in left if Path(x[1] or "").stem.lower() in names]
+        if not still and whole:
+            return None
+        if time.monotonic() >= late:
+            break
+        time.sleep(0.25)
+    if not still:
+        return f"it is not certain that {cli} itself is over: ccx could not look at all programs. Look for one, then go on"
+    record["agent_running"] = [x for row in left_rows(still) if (x := {**row, "start": proc_start(row["pid"])})["start"] or pid_alive(row["pid"])]
+    return f"{cli} itself still runs and may edit the files: {', '.join(said_left(still))}. End it, then go on"
+
+
+def itself_since(rec: dict, not_agent=(), doubts: bool = True) -> str | None:
+    """Of a run that is over: why nobody may go on with its job yet. Its agent still ran when it ended (`agent_running`) and
+    runs now. `not_agent`: the numbers that the person looked at and said are not it. `doubts` False: one whose start cannot
+    be compared (nothing recorded, another container) does not count."""
+    from .runners import _start_matches, pid_alive, proc_start, unreaped
+    rows = rec.get("agent_running")
+    if not isinstance(rows, list) or rec.get("host") not in (None, socket.gethostname()):
+        return None
+    rows = [r for r in rows if isinstance(r, dict) and type(r.get("pid")) is int and 0 < r["pid"] < 2 ** 31]
+    began = {r["pid"]: r.get("start") for r in rows}
+    still = [x for x in left_of([{"left_running": rows}]) if x[0] not in (not_agent or ()) and pid_alive(x[0]) and not unreaped(x[0])
+             and _start_matches(began[x[0]], proc_start(x[0])) in ((True, None) if doubts else (True,))]
+    return (f"run {rec.get('run_id')} is over, but its agent itself still runs and may edit the files: {', '.join(said_left(still))}. "
+            f"End it or wait until it ends, then go on (`ccx resume` and `--carry-on`: if you looked and it is not that agent, add "
+            f"--not-agent {still[0][0]})") if still else None
+
+
 def _arg(s: str) -> str | None:
     """`s` as one word that bash and PowerShell read alike and the receipt's JSON shows as it is; None when there is no such
     way, or when it holds a secret."""
@@ -248,6 +297,8 @@ def stopped_as(oc) -> dict:
 
 def how_noted(note: dict) -> str:
     """The same in words."""
+    if note.get("itself"):
+        return f"{note.get('from')} is not over"
     end = "login" if note.get("logged_out") else "stalled" if note.get("stalled") else "error"
     return how_left({"agent": note.get("from"), "end": end})
 

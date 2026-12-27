@@ -844,6 +844,7 @@ def _drop_listings(folder: Path) -> None:
 def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: float | None, runner) -> dict:
     from . import review as rv
     from .assessment import why_stop
+    from .delegate import SessionBusy
     from .leadview import receipt_headline, waits_for_the_person
     from .receipt import compact
     from .ways import _attempts, _diff, _unknown_n, _usd
@@ -958,7 +959,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         at["running"] = True                      # left True only by an error that cuts the run off
         try:
             rec = runner(**req)
-        except (ValueError, OSError) as e:
+        except (ValueError, OSError, SessionBusy) as e:
             at["running"] = False
             rs["running"] = None
             sp = (rs.get("spans") or {}).get(name) or []

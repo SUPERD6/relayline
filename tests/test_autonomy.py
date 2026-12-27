@@ -136,6 +136,37 @@ def test_the_project_may_be_named_before_or_after_the_word_set(tmp_path, capsys,
     assert (level("desk-pet")["level"], level("notes-site")["level"], level()["level"]) == (one, all_, all_)
 
 
+@pytest.mark.parametrize("argv", [
+    ["--project=", "set", "L2"], ["set", "L2", "--project", ""], ["set", "L2", "--project= "], ["--project", "", "set", "L2", "--project", "desk-pet"],
+    ["--project", "desk-pet", "--project", "notes-site", "set", "L2"], ["set", "L2", "--project", "desk-pet", "--project", "notes-site"],
+    ["set", "--auto-merge", "on", "--project="], ["--project=", "merge", "r1"], ["--project="]])
+def test_an_empty_name_or_two_of_them_change_nothing(tmp_path, capsys, argv):
+    catalog(tmp_path)
+    before = [level(x) for x in ("desk-pet", "notes-site", None)]
+    with pytest.raises(SystemExit) as e:
+        cli.main(["autonomy", *argv])
+    assert e.value.code == 2 and "nothing was done" in capsys.readouterr().err
+    assert [level(x) for x in ("desk-pet", "notes-site", None)] == before
+
+
+@pytest.mark.parametrize("name", ["", "  "])
+def test_no_level_is_set_for_a_project_without_a_name(tmp_path, name):
+    catalog(tmp_path)
+    before = level()
+    with pytest.raises(ValueError, match="nothing was set"):
+        autonomy.set_level(paths(), "L2", name)
+    assert level() == before
+
+
+@pytest.mark.parametrize("argv", [["run", "--project=", "look"], ["run", "--project", " ", "--dry-run", "look"], ["verify", "--sample", "3", "--project="],
+                                  ["ui", "--project=", "--no-open"], ["run", "--project", "a", "--project", "b", "look"]])
+def test_no_command_takes_an_empty_name_for_none_given(capsys, argv):
+    with pytest.raises(SystemExit) as e:
+        cli.parse(argv)
+    assert e.value.code == 2 and "nothing was done" in capsys.readouterr().err
+    assert cli.parse(["run", "--project", "a", "--project", "a", "look"]).project == "a"
+
+
 def test_merge_asks_the_project_named_on_either_side():
     from ccx.commands.autonomy import _which
     for argv in (["--project", "desk-pet", "merge", "r1"], ["merge", "r1", "--project", "desk-pet"]):

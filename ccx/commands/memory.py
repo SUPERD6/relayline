@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from .. import hooktimeout, leadmodel, learn, memory, runners
-from ..config import AGENTS, DELEGATE_AGENTS, data_dir, lead_name, load_config, paths
+from ..config import AGENTS, DELEGATE_AGENTS, data_dir, lead_name, load_config, paths, require_hub
 from ..agents import leads, start_notices
 from ..handoff_files import FRESH_PROMPT, SAY_FIRST, arrival
 from .common import _caller, _out, hook_text, read_user_text, user_file
@@ -256,6 +256,8 @@ def cmd_fresh(a) -> int:
     import sys
     from .. import project
     from ..agents import bin_argv
+    if a.launch:
+        require_hub()
     root = project.find_root() or learn.cp_root(Path.cwd())
     agent = a.as_ or _caller(None)
     if agent not in leads():

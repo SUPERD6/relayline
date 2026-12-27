@@ -16,7 +16,7 @@ import re
 import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import modelswaps, modules
@@ -120,26 +120,66 @@ def has_control_chars(value) -> bool:
 def user_config() -> dict:
     """What the file that says where the hub is holds; ValueError when it is no TOML. An editor may put a mark at its start."""
     f = user_config_file()
-    return tomllib.loads(f.read_text(encoding="utf-8-sig")) if f.exists() else {}
+    try:
+        text = f.read_text(encoding="utf-8-sig")
+    except (FileNotFoundError, NotADirectoryError):
+        if any(os.path.lexists(x) and not x.exists() for x in (f, *f.parents)):     # a link to a place that is away now
+            raise
+        return {}
+    return tomllib.loads(text)
+
+
+HUB_FROM = "CCX_HUB_FROM"        # beside a $CCX_HUB that ccx set itself: "file:<hub>", or "guess:<hub>" where nobody knew
+
+
+def _unreadable(e: OSError | ValueError) -> str:
+    f = user_config_file()
+    return toml_problem(f, e) if isinstance(e, tomllib.TOMLDecodeError) else f"{f} cannot be read: {e}"
+
+
+def hub_named() -> bool:
+    """$CCX_HUB is somebody's word, not what an earlier ccx passed on."""
+    hub = os.environ.get("CCX_HUB")
+    return bool(hub) and os.environ.get(HUB_FROM, "").partition(":")[2] != hub
 
 
 def hub_unknown() -> str | None:
     """Why it cannot be told which hub is meant, so that its caps and settings are not known: nothing may start then."""
-    if os.environ.get("CCX_HUB"):
+    if hub_named():
         return None
     f = user_config_file()
     try:
         hub = user_config().get("hub")
-    except tomllib.TOMLDecodeError as e:
-        return toml_problem(f, e)
     except (OSError, ValueError) as e:
-        return f"{f} cannot be read: {e}"
-    return None if hub is None or isinstance(hub, str) else f"{f}: `hub` must be a folder in quotes"
+        return _unreadable(e)
+    if hub is not None and not isinstance(hub, str):
+        return f"{f}: `hub` must be a folder in quotes"
+    return STALE.format(f=f) if os.environ.get(HUB_FROM, "").startswith("guess:") and os.environ.get("CCX_HUB") else None
 
 
-def require_hub() -> None:
-    if why := hub_unknown():
-        raise ValueError(f"nothing was started: ccx cannot tell which hub is yours. {why}")
+NO_HUB = "nothing was started: ccx cannot tell which hub is yours. {why}"
+STALE = "{f} could not be read when this program was started; it can now, so start the program again"
+
+
+def no_hub(p: Paths | None = None) -> str | None:
+    """`hub_unknown`, also for a program that has kept `p` since it began."""
+    return hub_unknown() or (STALE.format(f=user_config_file()) if p is not None and p.guessed else None)
+
+
+def require_hub(p: Paths | None = None) -> None:
+    if why := no_hub(p):
+        raise ValueError(NO_HUB.format(why=why))
+
+
+def keep_hub_words(p: Paths | None = None) -> None:
+    """Before something is written that says which hub is meant, or a setting goes into it."""
+    if why := no_hub(p):
+        raise ValueError(f"nothing was changed: ccx cannot tell which hub is yours. {why}. Put that file right first")
+
+
+def hub_env(p: Paths) -> dict[str, str]:
+    """The hub of `p` for the environment of what ccx starts, which can then still tell whether anybody named it."""
+    return {"CCX_HUB": str(p.hub), HUB_FROM: "" if hub_named() else f"{'guess' if p.guessed else 'file'}:{p.hub}"}
 
 
 def hub_dir() -> Path:
@@ -150,9 +190,9 @@ def hub_dir() -> Path:
         hub = user_config().get("hub")
         if hub and isinstance(hub, str):
             return Path(hub).expanduser()
-    except tomllib.TOMLDecodeError as e:
+    except (tomllib.TOMLDecodeError, FileNotFoundError) as e:
         # not silent: ccx would otherwise use the default hub and seem to have forgotten everything
-        warn_once(toml_problem(user_config_file(), e) + f"; using {Path.home() / '.ccx-hub'} for now, and starting no AI "
+        warn_once(_unreadable(e) + f"; using {Path.home() / '.ccx-hub'} for now, and starting no AI "
                   "until that is put right (`ccx doctor`, row 'ccx config')")
     return Path.home() / ".ccx-hub"
 
@@ -214,6 +254,7 @@ def load_layout(hub: Path) -> dict:
 @dataclass(frozen=True)
 class Paths:
     hub: Path
+    guessed: bool = field(default=False, compare=False, repr=False)       # nobody knew which hub was meant (`paths`)
 
     @property
     def layout(self) -> dict:
@@ -261,7 +302,7 @@ class Paths:
 
 
 def paths() -> Paths:
-    return Paths(hub_dir())
+    return Paths(hub_dir(), hub_unknown() is not None)
 
 
 def module_roots(p: Paths) -> tuple[Path, Path]:
@@ -314,6 +355,7 @@ def module_names() -> set[str]:
 
 
 DAILY_USD = 1.0                          # of an agent billed per token whose settings name no daily_usd
+MOST_DAILY_USD = 10000.0                 # more is a slip of the pen (or `inf`): it would hold nothing
 BUILT_IN = DELEGATE_AGENTS
 MODULES = modules_on()
 MODULES_HUB = str(paths().hub) if MODULES else ""        # whose they are: another hub's configuration has none of them
@@ -373,7 +415,7 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None, unread
     if documents is not None:
         documents[DEFAULT_TIERS] = cfg
     for f in (p.user_tiers, p.settings):          # hand-edited overrides, then `ccx config set`
-        if f.exists():
+        if os.path.lexists(f):
             try:
                 with open(f, "rb") as fh:
                     over = tomllib.load(fh)
@@ -552,12 +594,35 @@ def billing_table(cfg: dict, agent: str) -> dict | None:
     return own
 
 
+class LimitWrong(ValueError):
+    """A limit of real money in the settings is no amount: nothing it holds starts until that is right."""
+
+
 def daily_cap(cfg: dict, agent: str) -> float | None:
     """USD a pay-per-token agent may spend per day: [providers.<name>] daily_usd, or [pay_per_token.<agent>]
     daily_usd for an agent billed per token by itself (dsh); DAILY_USD where it is not written. None = no cap
     (subscription agents)."""
     own = billing_table(cfg, agent)
-    return None if own is None else float(own.get("daily_usd", DAILY_USD))
+    if own is None:
+        return None
+    return day_usd(f"{agent}: daily_usd", own.get("daily_usd", DAILY_USD))
+
+
+def paid_total(cfg: dict) -> float:
+    """`[run] paid_daily_usd`: what all agents billed per token may cost together a day; 0 = no total."""
+    total = (cfg.get("run") or {}).get("paid_daily_usd")
+    return day_usd("[run] paid_daily_usd", total) if total else 0.0
+
+
+def day_usd(name: str, value) -> float:
+    """A limit of real money a day, as it is written in the settings. One that would hold nothing (inf, nan) is an error."""
+    try:
+        usd = float("nan") if isinstance(value, bool) else float(value)
+    except (TypeError, ValueError, OverflowError):
+        usd = float("nan")
+    if not 0 <= usd <= MOST_DAILY_USD:
+        raise LimitWrong(f"{name} = {str(value)[:40]} is not a limit for a day: write a number of USD from 0 to {MOST_DAILY_USD:g}")
+    return usd
 
 
 def daily_cap_written(cfg: dict, agent: str) -> bool:
@@ -572,7 +637,7 @@ def unknown_run_usd(cfg: dict, agent: str) -> float:
         return 0.0
     usd = ((cfg.get("pay_per_token") or {}).get(agent) or {}).get("unknown_run_usd", cap)
     if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not 0 <= usd < float("inf"):
-        raise ValueError(f"[pay_per_token.{agent}] unknown_run_usd = {usd!r} is not an amount: write a number of USD, 0 or more")
+        raise LimitWrong(f"[pay_per_token.{agent}] unknown_run_usd = {usd!r} is not an amount: write a number of USD, 0 or more")
     return float(usd)
 
 

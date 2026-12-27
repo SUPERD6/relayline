@@ -217,7 +217,7 @@ if mode == "hang":
     # FAKE_HANG_S: how long; with CODEX_HOME its session file grows every 2 s, like a live Codex (for ccx ui)
     end = time.time() + float(os.environ.get("FAKE_HANG_S") or 30)
     live = os.path.join(os.environ["CODEX_HOME"], "sessions", time.strftime("%Y/%m/%d"),
-                        f"rollout-{time.strftime('%Y-%m-%dT%H-%M-%S')}-{tid}.jsonl") if os.environ.get("CODEX_HOME") else None
+                        f"rollout-{time.strftime('%Y-%m-%dT%H-%M-%S')}-{tid}.jsonl") if os.environ.get("CODEX_HOME") and "--ephemeral" not in argv else None
     n = 0
     while time.time() < end:
         if live:

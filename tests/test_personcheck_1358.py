@@ -298,6 +298,7 @@ def test_a_raised_cap_gets_through_both_commands_that_start_a_queue(project, ps,
     if on:
         switch()
     monkeypatch.setenv("FAKE_PS_ANSWER", "Verified")
+    monkeypatch.setattr(onlyperson, "an_ai", lambda: "")    # these tests may be run by an AI
     argv = ["q", sub, "--max-usd", "50"]
     assert onlyperson.through(cli.parse(argv), argv, lambda a: 7) == 7 and len(ps()) == on
 

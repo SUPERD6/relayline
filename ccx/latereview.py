@@ -30,7 +30,7 @@ from pathlib import Path
 from . import diskroom, holds, jobcost, joblimits, ledger, oslock, owed, waitlist, wholejob
 from .assessment import check_status, given_up, own_review, review_shown, review_status, review_word
 from .check_baseline import remove_tree
-from .config import Paths, load_config
+from .config import Paths, load_config, require_hub
 from .gitpaths import worktree_repo, z_names
 from .jsonfile import utc_now
 from .paidreview import may_come_back, not_today
@@ -106,8 +106,8 @@ def kick(p: Paths) -> bool:
         newest = max((owed.file_of(p, rid).stat().st_mtime for rid in have), default=0.0)
         if 0 <= time.time() - last < LOOK_EVERY_S and newest <= last:
             return False
-        from .config import load_config
-        if not owed.on(load_config(p)) or agent_around(p):
+        from .config import load_config, no_hub
+        if no_hub(p) or not owed.on(load_config(p)) or agent_around(p):
             return False
         _looked(p).touch()
         from .childenv import INBOX
@@ -132,6 +132,7 @@ def _why(e: Exception, named: bool = True) -> str:
 def pay_all(p: Paths, cfg: dict, only: str | None = None, due: bool = False, then=lambda run_id: None) -> list[dict]:
     """Make what can be made now, one after the other: [{run_id, review, why}]. One process at a time (oslock.Busy).
     `due`: leave out those that were refused moments ago or failed too often. `then` is called for each that is owed no longer."""
+    require_hub(p)                           # once for all: it is no failed attempt of theirs
     owed.restore(p)
     out = []
     with oslock.hold(p.state / owed.FOLDER / "pay.lock", 0, "the late review"):
@@ -377,11 +378,11 @@ def _said_there(p: Paths, later: dict) -> dict | None:
 
 
 def _together(reviews: list[dict]) -> dict:
-    """What these cost: {"usd", "used", "usd_unknown"}: the tokens only when they were counted, and how many agents had
-    no known cost when there were any."""
-    used, unknown = _used(*reviews), sum(int(r.get("usd_unknown") or 0) for r in reviews)
+    """What these cost: {"usd", "used", "usd_unknown", "used_unknown"}: the tokens only when they were counted, and how many
+    agents had no known cost, or tokens that were not read, when there were any."""
+    used, unknown = _used(*reviews), {k: n for k in ("usd_unknown", "used_unknown") if (n := sum(int(r.get(k) or 0) for r in reviews))}
     return {"usd": round(sum(r.get("usd") or 0 for r in reviews), 4), **({"used": used} if used else {}),
-            **({"usd_unknown": unknown} if unknown else {})}
+            **unknown}
 
 
 def _used(*reviews: dict) -> dict:
@@ -423,7 +424,7 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict, cost: list[dict]
             raise Stopped
         today, out = ledger.midnight(), run(asked, hub)
         cost.append({"usd": sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(out)), "usd_unknown": _unknown(out),
-                     "used": _tokens(out) if capped else {}})
+                     "used_unknown": sum(map(ledger.usage_unread, ledger.attempts_of(out))), "used": _tokens(out) if capped else {}})
         day = (out.get("max_usd") or {}).get("day")
         if day and not day.get("unreadable"):             # a record that cannot be read now can be in a moment
             owed.day_over(p, day, today)

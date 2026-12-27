@@ -23,12 +23,15 @@
   let online = false, fetching = false, generation = 0;
   let toastId, lastIndex = "", lastList = "", force = false;
   let idleOpen = false;                                 // projects with no recent task: folded into one line
-  let job = null, saving = false;                       // the open preview; a confirmation on its way
+  let job = null, saving = false, asked = null;         // the open preview; a confirmation on its way; the preview asked for last
   let armed = null, marking = false;                    // "all seen": first click arms it for a few seconds; writing
   let activeStream = null, activeStreamRunId = "", activeStreamHost = null, activeStreamHead = null;
   const healthCache = new Map();                        // project key -> {state, data, error}
   // by item key: the person's text; the last answer about it (its text a function, so it follows the language)
-  const drafts = new Map(), notes = new Map();
+  const drafts = new Map(), notes = new Map(), unsent = new Map();      // unsent: [{text, unknown}] that did not get there, when the box has other words by now
+  // Written since `sent.text` was sent: what was added to it, or all of it where the sent words themselves were changed.
+  const holds = (sent, text) => !sent.anew && text.startsWith(sent.text);
+  const addedTo = (sent, text) => holds(sent,text) ? text.slice(sent.text.length) : text;
   const t = (zh, en) => lang === "zh" ? zh : en;
   const statuses = {
     asks:["等你答复","Needs reply","warm","message"], stuck:["等你决定","Needs input","warm","message"],
@@ -118,12 +121,18 @@
   };
   const seenChanged = ["列表刚刚更新了。请看一眼新的内容，再点一次。","The list just updated. Look at it again, then press once more."];
   const errorText = e => t(...(Object.hasOwn(errors,e.message) ? errors[e.message] : errors.offline));
+  // While an input method composes a word nothing is redrawn or taken out of its box: that would break it off.
+  let composing = null;
+  document.addEventListener("compositionstart", e => { composing = e.target; });
+  document.addEventListener("compositionend", () => { composing = null; });
+  const composed = async () => { while (composing?.isConnected) await new Promise(r => setTimeout(r, 60)); };
   async function request(path, body) {
     if (!token) throw Error("token");
     const init = {cache:"no-store", headers:{"X-CCX-Token":token}};
     if (body) Object.assign(init, {method:"POST", body:JSON.stringify(body),
                                    headers:{...init.headers, "Content-Type":"application/json"}});
-    const response = await fetch(path, init), result = await response.json();
+    let response, result;
+    try { response = await fetch(path, init); result = await response.json(); } finally { if (body) await composed(); }
     // The server answered: an error it names (changed, token, a write's refusal) or one it does not (server).
     if (!response.ok) {
       const known = Object.hasOwn(errors,result.error) || Object.hasOwn(refusals,result.error);
@@ -460,7 +469,8 @@
       project ? null : new Set(shown.map(r=>r.project)).size + t(" 个项目"," projects"),t("近 ","Last ") + data.days + t(" 天"," days")].filter(Boolean).join(" · ");
     const existing = shown.find(r=>r.key===selected);
     const active = existing || shown[0];
-    const signature = JSON.stringify([lang,project,filter,q,active?.key,shown,asks,data.projects]);
+    const left = strays();
+    const signature = JSON.stringify([lang,project,filter,q,active?.key,shown,asks,data.projects,left.map(b=>b.textContent)]);
     if (lastList !== signature) {
       lastList = signature;
       sidebar(rows);
@@ -490,7 +500,7 @@
         blank.append(button(t("查看全部","Show all"),"outline",()=>choose("","all")));
         list.push(blank);
       }
-      $("tasks").replaceChildren(...list);
+      $("tasks").replaceChildren(...left,...list);
     }
     if (!active) {
       destroyStream();
@@ -514,6 +524,7 @@
     const preserveStream = !user && tab === "stream" && selected === row.key && !row.unreadable &&
       row.source !== "message" && Boolean(activeStream && activeStreamRunId === row.run_id && activeStreamHost && activeStreamHead);
     if (!preserveStream) destroyStream();
+    const quiet = !user && selected === row.key && detail?.key === row.key;      // what is there stays, and what is typed in it, until the new one is
     const id = ++generation;
     history.replaceState(null,"","#task="+row.key);
     if (user) {
@@ -522,20 +533,21 @@
     }
     if (selected !== row.key || user) { tab = "main"; $("detail").scrollTop=0; }
     selected = row.key;
-    if (!preserveStream) {
+    if (!preserveStream && !quiet) {
       detail = null;
       $("detail").replaceChildren(empty(t("正在读取","Loading"),row.title,"clock"));
     }
     try {
       const info = await request(api+"/"+row.key);
       if (id !== generation) return;
+      if (quiet && composing?.isConnected) { lastIndex = ""; return; }
       if (info.key !== row.key || info.revision !== row.revision || info.status !== row.status) throw Error("changed");
       detail = info;
       panel();
       if (user) $("detail").focus({preventScroll:true});
     } catch(e) {
       if (id !== generation) return;
-      if (preserveStream && e.message === "changed") {
+      if ((preserveStream || quiet) && (e.message === "changed" || document.activeElement?.id === "draft")) {
         // Retry on the next refresh tick so header metadata catches up once disk writes settle.
         lastIndex = "";
         return;
@@ -639,9 +651,10 @@
     hint.id = "draftHint"; input.setAttribute("aria-describedby","draftHint draftError");
     // the version as recorded now: a preview in between may have moved it on
     // a draft already removed (written, or discarded) starts again from the record as it is now
-    const save = () => drafts.set(r.key,{text:input.value, reason:$("reason")?.value || "",
+    const save = () => drafts.set(r.key,{about:about(r), text:input.value, reason:$("reason")?.value || "",
                                          revision:drafts.get(r.key)?.revision || (detail?.key===r.key ? detail : r).revision});
-    input.oninput = save;
+    input.addEventListener("beforeinput",() => { if (asked?.key===r.key && !input.selectionStart && input.selectionEnd >= asked.text.length) asked.anew = true; });
+    input.oninput = () => { if (asked?.key===r.key && !input.value) asked.anew = true; save(); };
     box.append(field,input,hint);
     if (draft.text && draft.revision!==r.revision)
       box.append(dom("p","small",t("你写草稿之后这条记录有了变化。预览前请先看一眼最新内容。","This record changed after you began the draft. Check the latest before previewing.")));
@@ -661,20 +674,37 @@
     if (r.actions.includes("reject")) add("reject",t("预览退回","Preview return"),"reject",()=>preview(r,"reject"),"back");
     box.append(actionRow(...buttons),
       dom("p","small hint",t("预览不写任何东西；确认后才写，不会启动助手，也不花钱。","A preview writes nothing; only the confirmation writes, and it starts no agent and costs nothing.")),
-      noteBox(r.key));
+      noteBox(r.key), ...unsentBlocks(r.key));
     return box;
   }
   // A draft or an answer for an item that no longer offers the action: keep it visible, never write it.
   function leftover(r, target) {
     const d = drafts.get(r.key);
     if (notes.has(r.key)) target.append(noteBox(r.key));
-    if (d?.text) {
-      const b = block(notes.get(r.key)?.unknown ? t("你的草稿（不确定是否已写入，请先看记录）","Your draft (maybe written: check the records first)") :
-        t("你的草稿（没有写入）","Your draft (not written)"),dom("pre","",d.text));
-      b.append(actionRow(copyButton(t("复制草稿","Copy draft"),d.text),
-        button(t("丢掉草稿","Discard draft"),"outline",()=>{ drafts.delete(r.key); panel(); },"close")));
-      target.append(b);
-    }
+    target.append(...unsentBlocks(r.key));
+    if (d?.text) target.append(draftBlock(d.text,notes.get(r.key)?.unknown,()=>{ drafts.delete(r.key); panel(); }));
+  }
+  function draftBlock(text, unknown, discard) {
+    const b = block(unknown ? t("你的草稿（不确定是否已写入，请先看记录）","Your draft (maybe written: check the records first)") :
+      t("你的草稿（没有写入）","Your draft (not written)"),dom("pre","",text));
+    b.append(actionRow(copyButton(t("复制草稿","Copy draft"),text), button(t("丢掉草稿","Discard draft"),"outline",discard,"close")));
+    return b;
+  }
+  const unsentBlocks = (key, redraw=panel) => (unsent.get(key) || []).map(x => draftBlock(x.text,x.unknown,()=>{
+    unsent.set(key,unsent.get(key).filter(y => y!==x)); redraw(); }));
+  // Words about an item that left the list: nothing opens it any more, so they stand above the list.
+  function strays() {
+    const listed = new Set(data.tasks.map(r=>r.key));
+    return [...new Set([...unsent.keys(),...drafts.keys()])].filter(k => !listed.has(k)).flatMap(k => [
+      ...unsentBlocks(k,renderList).map((b,i) => named(b,unsent.get(k)[i].about)),
+      ...(drafts.get(k)?.text ? [named(draftBlock(drafts.get(k).text,notes.get(k)?.unknown,()=>{ drafts.delete(k); renderList(); }),drafts.get(k).about)] : [])]);
+  }
+  const about = r => (projectOf(r.project)?.name || "")+" · "+(r.source==="message" ? r.thread+" · #"+r.message_id : r.title);
+  const named = (b, title) => { b.firstChild.after(dom("p","small",title)); return b; };
+  // What was to be written and was not (or maybe): when the box no longer holds it, it stays in sight.
+  function setAside(r, was, unknown=false) {
+    if (was.text && !holds(was,drafts.get(r.key)?.text || ""))
+      unsent.set(r.key,[...(unsent.get(r.key) || []),{text:was.text, unknown, about:about(r)}]);
   }
   function messages(r, target) {
     const original = r.messages.find(m=>m.id===r.message_id);
@@ -906,17 +936,20 @@
   // it. commit: the one-time confirmation. A refusal keeps the draft; an unknown result never invites a retry.
   async function preview(r, action) {
     const text = $("draft")?.value ?? "", reason = action==="reject" ? $("reason")?.value || "" : "";
-    drafts.set(r.key,{text, reason:$("reason")?.value || "", revision:drafts.get(r.key)?.revision || r.revision});
+    const mine = asked = {key:r.key, text, anew:false};
+    drafts.set(r.key,{about:about(r), text, reason:$("reason")?.value || "", revision:drafts.get(r.key)?.revision || r.revision});
     notes.delete(r.key); $("draftError").textContent = ""; $("draftError").className = "note";
     document.querySelectorAll("[data-action=preview]").forEach(b => { b.disabled = true; });
     try {
       const p = await request(api+"/prepare",{key:r.key, revision:r.revision, action, text, reason});
-      job = {preview:p, row:r}; showPreview(p);
-      drafts.set(r.key,{...drafts.get(r.key), revision:r.revision});   // previewed against this version
+      if (asked !== mine) { setAside(r,mine); if (selected===r.key) panel(); return; }      // another preview was asked for since: that one is shown
+      if (drafts.has(r.key)) drafts.set(r.key,{...drafts.get(r.key), revision:r.revision});   // previewed against this version
+      job = {preview:p, row:r, sent:mine}; showPreview(p);
     } catch(e) {
+      setAside(r,mine);
       notes.set(r.key,{text:()=>writeError(e,action), kind:"bad"});
       panel();
-      if (["note_required","text_required","too_long"].includes(e.message)) $("draft")?.focus();
+      if (asked === mine && ["note_required","text_required","too_long"].includes(e.message)) $("draft")?.focus();
       if (e.message==="changed") refresh(true);
     }
   }
@@ -979,12 +1012,13 @@
   async function commit() {
     if (!job || saving) return;
     saving = true;
-    const {preview:p, row:r} = job, draft = drafts.get(r.key);
+    const {preview:p, row:r, sent} = job;
     $("commit").disabled = true; $("cancel").disabled = true;
     $("confirmError").textContent = t("正在写入…","Writing…");
     try {
       const out = await request(api+"/confirm",{nonce:p.nonce});
-      if (drafts.get(r.key) === draft) drafts.delete(r.key);        // not what was written since
+      const now = drafts.get(r.key), left = now ? addedTo(sent,now.text) : "";      // what was written since the preview was asked for
+      if (left) drafts.set(r.key,{...now, text:left, reason:""}); else drafts.delete(r.key);
       notes.set(r.key,{text:()=>receiptText(out), kind:"good"});
       job = null; $("confirm").close(); toast(receiptText(out));
     } catch(e) {
@@ -992,7 +1026,9 @@
       const maybe = ["receipt_unknown","queue_not_updated","stale"];         // these may have written something
       const refused = Object.hasOwn(refusals,e.message) && !maybe.includes(e.message);
       const text = () => refused || maybe.includes(e.message) ? writeError(e) : t(...refusals.receipt_unknown);
-      notes.set(r.key,{text, kind:"bad", unknown:!refused});
+      const here = holds(sent,drafts.get(r.key)?.text || "");
+      setAside(r,sent,!refused);
+      notes.set(r.key,{text, kind:"bad", unknown:!refused && here});
       $("confirmError").textContent = text(); $("cancel").disabled = false;
       $("commit").disabled = true; job = null;               // never the same confirmation twice from here
       setLabel($("cancel"),t("关闭并刷新","Close and refresh"));
@@ -1003,7 +1039,7 @@
   }
 
   async function refresh(manual=false) {
-    if (fetching || saving || $("confirm").open) { force ||= manual; return; }
+    if (fetching || saving || $("confirm").open || !manual && composing?.isConnected) { force ||= manual; return; }
     fetching=true;
     try {
       const next=await request(api);
@@ -1031,7 +1067,7 @@
   $("commit").onclick=commit;
   $("cancel").onclick=()=>{ if (!saving) $("confirm").close(); };
   $("confirm").oncancel=e=>{ if (saving) e.preventDefault(); };          // Esc: like Cancel, never mid-write
-  $("confirm").onclose=()=>{ job=null; panel(); refresh(true); $("draft")?.focus({preventScroll:true}); };
+  $("confirm").onclose=()=>{ if (job) setAside(job.row,job.sent); job=null; panel(); refresh(true); $("draft")?.focus({preventScroll:true}); };
   $("query").oninput=renderList;
   $("projectQuery").oninput=()=>{ if (data) sidebar(data.tasks.filter(r=>!project || r.project===project)); };
   $("skip").onclick=e=>{ e.preventDefault(); body.classList.remove("showMenu","showItem"); $("tasks").focus(); };

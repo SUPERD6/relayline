@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .. import (daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, publish, recover, report, snapshots, whochanged,
                 wholejob, workspace)
-from ..config import daily_cap, load_config, paths
+from ..config import daily_cap, load_config, paid_total, paths
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
 from ..landed import undo
@@ -515,8 +515,12 @@ def cmd_agents(a) -> int:
             print(available.text(got, choice, current(paths())))
         return 0
     def day(name):
+        try:
+            daymoney.limits(cfg, name)
+        except ValueError as e:                  # nothing starts with it until that is right
+            return {"daily_usd": None, "daily_usd_wrong": str(e)}
         others = [x for x in daymoney.account(cfg, name) if x != name]
-        total = (cfg.get("run") or {}).get("paid_daily_usd")
+        total = paid_total(cfg)
         return {"daily_usd": daily_cap(cfg, name), **({"daily_usd_shared_with": others} if others else {}),
                 **({"paid_daily_usd": total} if total else {})}
 
@@ -529,6 +533,9 @@ def cmd_agents(a) -> int:
              **(day(ad.name) if ad.pay_per_token else {})} for ad in agents.all_adapters()]
     ready = set(provider_agents(cfg))
     for name, pv in (cfg.get("providers") or {}).items():
+        if not isinstance(pv, dict):
+            rows.append({"agent": name, "pay_per_token": True, "ready": False, **day(name)})
+            continue
         rows.append({"agent": name, "vendor": agents.vendor(name, cfg), "support": "community",
                      "provider_of": pv.get("agent", "claude"), "can_work": True, "can_lead": False,
                      "pay_per_token": True, "ready": name in ready, "models": pv.get("models") or [],

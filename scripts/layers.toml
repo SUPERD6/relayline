@@ -199,6 +199,7 @@ work = [
     "handdown",
     "handoff",
     "handoff_receipt",
+    "leftcopy",
     "intake",
     "landed",
     "landing",

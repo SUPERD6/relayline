@@ -146,8 +146,8 @@ def only_spoke(run_dir: Path, rec: dict) -> bool:
         return False                                     # another repository is in there: git tells of its commits only
     if snap.get("began"):
         return snap["began"] == snap.get("ended")
-    if isinstance(found := snap.get("found"), dict):     # the one before it was killed
-        return (left := _left(found)) is not None and left == _left(snap)
+    if isinstance(was := snap.get("began_as"), dict):    # the one before it was killed
+        return (left := _left(was)) is not None and left == _left(snap)
     if not snap.get("chain_from"):
         return bool(snap) and rec.get("no_changes") is True
     for _ in range(5):                                   # one that only read has no snapshot

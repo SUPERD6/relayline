@@ -42,6 +42,13 @@ class TestQueue(AdapterEnv):
         self.assertEqual(items[big["id"]]["status"], "done")             # closed once both parts were done
         self.assertTrue(any("SPLIT:" in c["prompt"] for c in self.calls()))   # the sub-agent was told how to split
 
+    def test_the_budget_of_a_piece_is_an_amount(self):
+        for raw in ("nan", "inf", "-1"):
+            r = self.ccx("q", "add", "t", f"--budget={raw}")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("--budget has to be an amount", r.stdout + r.stderr)
+        self.assertNotIn("q1", self.ccx("q", "ls").stdout)
+
     def test_budget_stops_the_run(self):
         self.q("add", "x", "--brief", "do x", "--minutes", "5")
         self.q("budget", "0")

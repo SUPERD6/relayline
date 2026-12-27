@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ccx import queue as wq
 from ccx.config import Paths
-from ccx.workspace import make_worktree
+from ccx.workspace import make_worktree, mark_run_end
 from test_queue_pipeline import NEW_FILE, QEnv, checked_output
 
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
@@ -49,7 +49,8 @@ class AcceptEnv(QEnv):
         d.mkdir(parents=True, exist_ok=True)
         (d / "run.json").write_text(json.dumps(rec), encoding="utf-8")
         head = git(self.work, "merge-base", "HEAD", f"ccx/{run_id}") if not info.get("base_sha") else info["base_sha"]
-        (d / "undo.json").write_text(json.dumps({"head": head, "base": head, "untracked": []}), encoding="utf-8")
+        (d / "undo.json").write_text(json.dumps({"repo": str(wt), "head": head, "base": head, "untracked": []}), encoding="utf-8")
+        mark_run_end(d, wt)
         wq.update(self.work, it["id"], status=status, run=run_id, agent="codex", cost_usd=0.01, worktree=str(wt),
                   branch=f"ccx/{run_id}", verdict=None)
         return it["id"]

@@ -223,7 +223,7 @@ ccx run ... --check "CMD"        # acceptance command: the sub-agent runs it, cc
                                  # it should fail before the change (section 2, failing check first)
 ccx run ... --risk visible       # user-facing / critical work: another vendor's cheap model reviews the diff
 ccx run ... --max-usd 0.5        # start no further rung, review or fix round once $0.5 is spent (needs_lead);
-                                 # counts the whole job, with every resume and --after
+                                 # counts the whole job, with every resume and --after; a higher one: the person types it
 ccx run ... --review on|off      # force or skip it; default auto (risk, 50+ code lines, unsure, claims vs diff,
                                  # weak evidence: no check, a check running no tests, tests not naming the
                                  # changed files/functions, or a check that passed wrong work before;
