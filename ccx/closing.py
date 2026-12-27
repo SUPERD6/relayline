@@ -7,7 +7,7 @@ import os
 import time
 from pathlib import Path
 
-from . import archive, guardrails, ledger, oslock, project, queue, recover, tailread, tidy, workspace
+from . import archive, guardrails, ledger, oslock, project, queue, readscope, recover, tailread, tidy, workspace
 from .config import Paths
 from .transcript import claude_project_dirs, of_another_folder, redact_words
 
@@ -56,6 +56,7 @@ def _set_mark(p: Paths, root: Path, mark: dict | None) -> None:
         tailread.save_json(_marks_file(p), {**rest, **({_key(root): mark} if mark else {})})
 
 
+@readscope.once
 def closed(p: Paths, entries: list[dict]) -> dict[str, float]:
     """Of these projects (rows of the catalog): {path: when it was closed}. One where work went on since is not closed any
     more: a run was started there, or its files say so at the last scan. {} when the marks cannot be read."""

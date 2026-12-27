@@ -43,12 +43,22 @@ ccx project close --apply --anyway   # although something is unfinished: that st
 ccx project reopen                   # gives it back
 ```
 
-- The list and the checks include runs in both worktree locations, even when `.ccx/worktrees` links outside the
-  project (experimental `worktree.location = "inside"`). A shared folder alone does not establish ownership. For
-  a removed worktree, ccx checks where the run was requested (`asked_in`). If the project cannot be confirmed,
-  ccx leaves the run's output and conversation in place. If that run is active, ccx refuses to close even with
-  `--anyway` and asks you to check the worktree and try again. This includes a conflict between the recorded
-  request, Git's worktree list and the worktree's own `.git` file.
+- With experimental `worktree.location = "inside"`, the checkout's `.ccx/worktrees` can link outside the repository.
+  Projects in that checkout share the worktree list. The original request folder (`asked_in`) selects the project.
+  A request from an independent subproject counts there alone. A run without a source is never assigned to a
+  subproject. For the selected project, ccx checks the folder and Git's registration even if the folder is gone.
+
+  | Worktree evidence | Requested here | No source recorded | Requested outside this repository |
+  | --- | --- | --- | --- |
+  | `.git` and Git's link back agree, no conflicting registration | Here | Here | Uncertain |
+  | Missing folder, still registered | Here | Uncertain | Uncertain |
+  | Missing folder, no registration | Here | Uncertain | Elsewhere |
+  | Ordinary or foreign folder, no registration | Uncertain | Elsewhere | Elsewhere |
+  | Conflicting or insufficient evidence | Uncertain | Uncertain | Uncertain |
+
+  An invalid or redirected request path also leaves ownership uncertain. ccx keeps the output and conversation
+  of an uncertain run in place. If it is active, even `--anyway` refuses to close and asks you to check and retry.
+
 - **It refuses while a run is at work**, also one whose ccx is gone while its sub-agent still works or that was stopped while a program it had started goes on (Linux, macOS), and while a late review is being made. Without `--anyway` it also
   refuses when something is unfinished: a run that was cut off and nobody went on with (or set aside with `ccx verify RUN --dismiss`), one that stopped to ask something or before it was done (quota, a model that is full or not there, login, budget, time, a crash, or something on this computer) and nobody went on with, judged or set aside, a run that waits for its review (`ccx owed`), one in which a later review found problems and nobody said since what is to become of it, a piece in the
   queue, a question nobody answered, a worktree with changes or commits that are not merged, a handoff nobody read. With

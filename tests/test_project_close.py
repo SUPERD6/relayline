@@ -873,8 +873,12 @@ def test_inside_link_when_git_dir_is_separate(proj):
     assert guardrails.belongs(wt, root)
 
 
-def test_inside_link_to_another_project_does_not_take_its_runs(proj, monkeypatch):
+@pytest.mark.parametrize("has_git", [True, False])
+def test_inside_link_to_another_project_does_not_take_its_runs(proj, monkeypatch, has_git):
     root, p = proj
+    if not has_git:
+        root = root.parent / "plain"
+        project.init(root)
     monkeypatch.chdir(root)
     other = root.parent / "other"
     src = other / "src"
@@ -905,6 +909,7 @@ def test_inside_link_in_a_shared_store_uses_each_runs_origin(proj, monkeypatch):
     git(other, "worktree", "add", "-q", "--detach", str(foreign))
     record(p, foreign, "r-foreign", state="running", ccx_pid=os.getpid())
     gone = store / "r-gone"
+    record(p, gone, "r-gone-elsewhere", asked_in=str(other), state="running", ccx_pid=os.getpid())
     before = {}
     for i, (rid, cwd, asked) in enumerate([("r-plain", plain, None), ("r-other", gone, other), ("r-unknown", gone, None)]):
         before.update(_conversation_and_logs(p, cwd, rid, f"11111111-2222-3333-4444-{i:012d}"))
@@ -925,7 +930,7 @@ def test_inside_link_in_a_shared_store_uses_each_runs_origin(proj, monkeypatch):
 
 
 @pytest.mark.parametrize("layout", ["git-link", "list-failed", "unknown", "missing-marker",
-                                    "points-to-main", "points-to-other", "other-origin"])
+                                    "points-to-main", "points-to-other", "other-origin", "missing-other-origin"])
 def test_inside_link_live_run_never_allows_close_on_missing_git_evidence(proj, layout, monkeypatch, capsys):
     from ccx.cli import main
 
@@ -968,10 +973,13 @@ def test_inside_link_live_run_never_allows_close_on_missing_git_evidence(proj, l
             assert wt in guardrails.checkouts(root)
     elif layout == "missing-marker":
         (wt / ".git").rename(wt / "missing-marker")
-    elif layout == "other-origin":
+    elif layout in ("other-origin", "missing-other-origin"):
         other = root.parent / "other"
         project.init(other)
         change(p.runs / "r-a", asked_in=str(other))
+        if layout == "missing-other-origin":
+            wt.rename(root.parent / "temporarily-away")
+            assert not wt.exists() and wt in guardrails.checkouts(root)
     rc = main(["project", "close", "--apply", "--anyway", "--cwd", str(root)])
     out = json.loads(capsys.readouterr().out)
     assert rc == 1 and out["mode"] == "refused" and out["why"] == "running", out
@@ -981,6 +989,72 @@ def test_inside_link_live_run_never_allows_close_on_missing_git_evidence(proj, l
     else:
         assert "ccx stop r-a" in out["next"]
     assert not closing.marks(p) and all(f.read_bytes() == data for f, data in before.items())
+
+
+def test_inside_link_run_ownership_across_shared_and_missing_paths(proj):
+    root, p = proj
+    wt = _linked_inside_worktree(root)
+    sub, peer, outside = root / "tools", root / "peer", root.parent / "outside"
+    for folder in (sub, peer, outside):
+        project.init(folder)
+    for rid, asked in (("top", root), ("sub", sub / "src"), ("outside", outside), ("bad", "relative")):
+        record(p, wt, rid, asked_in=str(asked), state="running", ccx_pid=os.getpid())
+    record(p, wt, "legacy", state="running", ccx_pid=os.getpid())
+    record(p, wt.parent / "unregistered", "gone", asked_in=str(outside), state="running", ccx_pid=os.getpid())
+
+    def owners(folder):
+        here, uncertain = closing._runs(folder, p)
+        return {r["run_id"] for r in here}, set(uncertain)
+
+    assert owners(root) == ({"top", "legacy"}, {"outside", "bad"})
+    assert owners(sub) == ({"sub"}, set())
+    assert owners(peer) == (set(), set())
+    with mock.patch.object(guardrails, "checkouts", return_value=[root]):  # contradicts the intact backlink
+        assert owners(root) == (set(), {"top", "legacy", "outside", "bad"})
+        assert owners(sub) == (set(), {"sub"})
+    wt.rename(root.parent / "temporarily-away")
+    assert owners(root) == ({"top"}, {"legacy", "outside", "bad"})
+    assert owners(sub) == ({"sub"}, set())
+    assert owners(peer) == (set(), set())
+    with mock.patch.object(guardrails, "checkouts", return_value=[]):  # no answer is not a negative answer
+        assert owners(root) == (set(), {"top", "legacy", "outside", "bad", "gone"})
+        assert owners(sub) == (set(), {"sub"})
+        assert owners(peer) == (set(), set())
+
+
+def test_inside_link_at_repo_top_counts_a_run_only_for_the_requesting_subproject(proj, monkeypatch):
+    from ccx import delegate
+    from ccx.request import Request
+
+    root, p = proj
+    monkeypatch.chdir(root)
+    sub, peer, store = root / "tools", root / "peer", root.parent / "store"
+    for folder in (sub, peer):
+        project.init(folder)
+    src = sub / "src"
+    src.mkdir()
+    store.mkdir()
+    _link_folder(root / ".ccx" / "worktrees", store)
+    req = Request("codex", "test", cwd=src, worktree=True)
+    with mock.patch.object(workspace, "load_config", return_value={"worktree": {"location": "inside", "fetch": False}}):
+        wt = workspace.make_worktree(src, "r-sub")
+    origin = delegate._given_out_in(p, req, wt, None)
+    assert wt == store / "r-sub" and origin == {"asked_in": str(src)}
+    record(p, wt, "r-sub", state="running", ccx_pid=os.getpid(), **origin)
+    before = _conversation_and_logs(p, wt, "r-prior", "11111111-2222-3333-4444-555555555555")
+    change(p.runs / "r-prior", **origin)
+    a = report(sub, "a.log")
+    busy = cli(p, "project", "close", "--apply", "--anyway", "--cwd", str(src))
+    assert busy.returncode == 1, busy.stdout + busy.stderr
+    assert "ccx stop r-sub" in json.loads(busy.stdout)["next"] and not closing.marks(p) and a.exists()
+    for folder in (peer, root):
+        closed = cli(p, "project", "close", "--apply", "--cwd", str(folder))
+        assert closed.returncode == 0 and json.loads(closed.stdout)["mode"] == "applied", closed.stdout + closed.stderr
+        assert wt.is_dir() and a.exists() and all(f.read_bytes() == data for f, data in before.items())
+    record(p, wt, "r-sub", **origin)
+    done = cli(p, "project", "close", "--apply", "--cwd", str(sub))
+    assert done.returncode == 0 and json.loads(done.stdout)["run_output"] == 1, done.stdout + done.stderr
+    assert wt.is_dir() and not a.exists() and all(not f.exists() for f in before)
 
 
 def test_a_project_inside_is_left_alone(proj):

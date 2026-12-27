@@ -532,13 +532,13 @@ def _ownership(cwd: Path, root: Path, asked_in: str | None) -> bool | None:
     beside = workspace.canonical(root.parent / workspace.SIBLING_WORKTREE_DIR / root.name)
     if not (_same_or_inside(cwd, root) or _same_or_inside(cwd, beside)):
         try:
-            inside = readscope.held(("inside", root), lambda: workspace.worktree_path(root, "", "inside"))
+            top, inside = readscope.held((_inside_store, root), lambda: _inside_store(root))
         except (OSError, RuntimeError):  # e.g. a circular link on Python 3.11
             return False
-        if inside not in cwd.parents:
+        if inside not in cwd.parents or inside.is_relative_to(top):
             return False
         try:
-            return _linked_owner(cwd, root, inside, asked_in)
+            return _linked_owner(cwd, root, top, inside, asked_in)
         except (OSError, RuntimeError, ValueError):
             return None
     # A worktree holds a copy of its project's context file when that is in git: ask about the checkout it was made from.
@@ -550,53 +550,89 @@ def _ownership(cwd: Path, root: Path, asked_in: str | None) -> bool | None:
     return not any((d / ".ccx" / "context.md").exists() for d in (at, *at.parents) if _strictly_inside(d, root))
 
 
-def _nested_project(cwd: Path, top: Path) -> bool:
-    for d in (cwd, *cwd.parents):
-        if d == top:
-            break
-        if (d / ".ccx" / "context.md").exists() or (d / ".git").exists():
-            return True
-    return False
+def _inside_store(root: Path) -> tuple[Path, Path]:
+    """make_worktree uses the checkout top even when the request is from a project below it."""
+    # A damaged .git still marks a boundary. Its contents are checked separately, not used to skip the project.
+    top = next((d for d in (root, *root.parents) if os.path.lexists(d / ".git")), root)
+    return top, workspace.worktree_path(top, "", "inside")
 
 
-def _linked_owner(cwd: Path, root: Path, inside: Path, asked_in: str | None) -> bool | None:
-    """The target of the inside link can be shared, even another project's root. Its name proves nothing."""
-    tree = inside / cwd.relative_to(inside).parts[0]
-    if _nested_project(cwd, tree):
-        return False
-    # delegate records the original request folder, including on resume. Don't follow a link that replaced it.
-    requested_here = None
-    if asked_in is not None:
-        if not isinstance(asked_in, str) or not (asked := Path(asked_in)).is_absolute():
-            return None
-        requested_here = asked.is_relative_to(root)
-        if ".." in asked.parts or requested_here and workspace.canonical(asked) != asked:
-            return None
-        if requested_here and _nested_project(asked, root):
-            return False
-    if not tree.exists():
-        return requested_here  # a removed tree needs a record of the original request
+def _project_scope(path: Path, root: Path) -> str:
+    """Both paths were canonical when recorded. Stop at a project boundary before following any new link."""
+    at = root
+    for part in path.relative_to(root).parts:
+        at = at / part
+        if part == ".." or gitpaths.is_link_or_reparse(at):
+            return "unknown"
+        if (at / ".ccx" / "context.md").exists() or (at / ".git").exists():
+            return "separate"
+    return "here"
+
+
+def _request_scope(asked_in: str | None, root: Path, top: Path) -> str:
+    # A shared checkout says nothing about which subproject asked. Only an explicit request can select one.
+    asked = Path(asked_in) if isinstance(asked_in, str) else None
+    if asked and asked.is_absolute() and asked.is_relative_to(root):
+        return _project_scope(asked, root)
+    if root != top:
+        return "separate"
+    if asked_in is None:
+        return "unspecified"
+    if not asked or not asked.is_absolute() or ".." in asked.parts:
+        return "unknown"
+    return "outside"
+
+
+def _tree_evidence(tree: Path, top: Path) -> str:
+    """The registration survives a missing folder. An intact .git and backlink can also verify a checkout
+    when the list is unavailable, even with a separate or linked common Git directory."""
+    if os.path.lexists(top / ".git"):
+        listed = readscope.held((checkouts, top), lambda: checkouts(top))
+        registered = tree in listed if listed else None
+    else:
+        registered = False  # a project outside Git has no registrations, unlike a failed query
+    try:
+        tree.stat()
+    except FileNotFoundError:
+        if registered is None:
+            return "uncertain"
+        return "missing-registered" if registered else "missing"
     marker = tree / ".git"
     if marker.is_file():
-        # The shared git dir need not be called .git or even lie in the project. Check both ends of the link
-        # without relying on a successful worktree list, or mistaking a copy of the context for a nested project.
-        repo = readscope.held(("git-dirs", root), lambda: holds.repo_dirs(root))
+        repo = readscope.held(("git-dirs", top), lambda: holds.repo_dirs(top))
         linked = holds.repo_dirs(tree)
-        if not linked or linked[0] != tree or not repo or repo[0] != root:
-            return None
+        if not linked or linked[0] != tree or not repo or repo[0] != top:
+            return "uncertain"
         _, common, own = linked
         if common == repo[1]:
-            if own == common or requested_here is False:
-                return None
-            return True if workspace.canonical(own / holds.path_in(own / "gitdir")) == marker else None
-    # Even a valid .git pointing elsewhere can contradict the request or this repository's registration.
-    # Neither a conflict nor a failed lookup establishes that a live run is somebody else's.
-    if requested_here:
-        return None
-    if not (root / ".git").exists() and (marker.is_dir() or (inside / ".ccx" / "context.md").exists() or (inside / ".git").exists()):
+            if own == common or registered is False or workspace.canonical(own / holds.path_in(own / "gitdir")) != marker:
+                return "uncertain"
+            return "verified"
+    # No marker, a plain repository or one of somebody else's worktrees. A conflicting registration still counts.
+    return "unregistered" if registered is False else "uncertain"
+
+
+# An independent project is excluded before this table: Git registrations are shared across subprojects.
+# Rows are the directory and Git evidence, columns the request. None: never archive, refuse close if active.
+_LINKED_OWNER = {
+    "verified":           {"here": True, "unspecified": True,  "outside": None,  "unknown": None},
+    "missing-registered": {"here": True, "unspecified": None,  "outside": None,  "unknown": None},
+    "missing":            {"here": True, "unspecified": None,  "outside": False, "unknown": None},
+    "unregistered":       {"here": None, "unspecified": False, "outside": False, "unknown": None},
+    "uncertain":          {"here": None, "unspecified": None,  "outside": None,  "unknown": None},
+}
+
+
+def _linked_owner(cwd: Path, root: Path, top: Path, inside: Path, asked_in: str | None) -> bool | None:
+    tree = inside / cwd.relative_to(inside).parts[0]
+    scope = _project_scope(cwd, tree)
+    source = _request_scope(asked_in, root, top)
+    if "separate" in (scope, source):
         return False
-    registered = readscope.held((checkouts, root), lambda: checkouts(root))
-    return False if registered and tree not in registered else None
+    if scope == "unknown":
+        return None
+    evidence = readscope.held((_tree_evidence, top, tree), lambda: _tree_evidence(tree, top))
+    return _LINKED_OWNER[evidence][source]
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
