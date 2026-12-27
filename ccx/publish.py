@@ -161,7 +161,8 @@ def _real_host(host: str) -> tuple[str, str]:
     real = re.search(r"^hostname (\S+)", r.stdout, re.M | re.I) if r and r.returncode == 0 else None
     at = (real[1] if real else host).lower()
     # ssh gives a name it does not know back as it is: git may be set to read another configuration than ssh does here
-    if at == host.lower() and (re.match(r"github\.com(?!\.$)[^a-z0-9]|[^.]*github[^.]*$", at) or not real and "." not in at):
+    name = at.removesuffix(".")
+    if at == host.lower() and (re.match(r"github\.com[^a-z0-9]|[^.]*github[^.]*$", name) or not real and "." not in name):
         raise RuntimeError(f"ccx could not tell which site {host} is (`ssh -G {host}`)")
     port = re.search(r"^port (\d+)", r.stdout, re.M | re.I) if real else None
     return at, port[1] if port and port[1] != "22" else ""
