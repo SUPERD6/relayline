@@ -26,7 +26,7 @@ from .changed import is_test_file
 from .check_shell import needs_bash, only_commands
 from .gitpaths import SIBLING_WORKTREE_DIR
 from .runners import git_exe
-from .testrules import _JS_CODE, edited_tests, is_test_settings
+from .testrules import JS_CODE, edited_tests, is_test_settings
 
 SHOWN = 20                                # file names kept in the record; n_files has the full count
 WALK_CAP = 5000                           # files looked at when a folder is not in git (then the count is a floor)
@@ -480,7 +480,7 @@ def _lost(old: str, new: str, cmd: str, cwd: Path, repo: Path) -> bool:
     """Is a test that was called `old` (from the top of the repository) perhaps not run any more now that it is called `new` ("": gone):
     by which files the settings of the test runner take for tests, or by what the command picks?"""
     was, now = (_rel(repo / f, cwd) or f for f in (old, new))
-    if old.lower().endswith(_JS_CODE):
+    if old.lower().endswith(JS_CODE):
         return jstests.lost(old, new, cmd, _parts, cwd, repo, is_test_file(old))
     if not old.lower().endswith(".py"):
         return False

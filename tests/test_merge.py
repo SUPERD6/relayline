@@ -501,6 +501,16 @@ def test_after_a_check_that_shows_nothing_its_own_word_counts(monkeypatch, word)
     assert fake.started and not (out["results"][0]["ok"] and not out["results"][0].get("spun_off")), out["results"][0]
 
 
+def test_a_follow_up_that_did_the_rest_takes_that_word_back(monkeypatch):
+    M = rec("M", None, "[a] partial: x\n[b] failed: x")
+    out, fake = _finish(monkeypatch, M, [req("a", check="c"), req("b", check="d")], checks=[NOTHING, False, NOTHING, True, NOTHING, True],
+                        runs=[(None, "[a] done: the rest\n[b] done: x")])
+    a, _ = out["results"]
+    assert len(fake.started) == 1 and a["piece_state"] == "unverified", out["results"]
+    brief = fake.started[0][1].brief
+    assert "[a] you reported it as partial; its check `c` passed" in brief and "[b] `d` failed (exit" in brief
+
+
 def test_nor_when_it_is_run_again_or_did_the_piece_on_its_own(monkeypatch):
     fake = _Fake(monkeypatch, [NOTHING, False, False, True], [(None, "")] * 2)
     usual = fake._run

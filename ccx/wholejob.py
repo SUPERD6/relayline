@@ -162,6 +162,8 @@ def works_of(p, rec: dict) -> tuple[list[dict], str]:
         if not works:
             up = went_on_from(runs[-1])
             return [], "not known" if up is not None and up not in _ids(runs) else ""
+        while len(works) > 1 and _only_told(p, works[0], works[1]):
+            works.pop(0)
         if works[0] is not rec:
             works[0] = last_that_ran(p, works[0])
         return works, "taken back" if _gone(p, works[0], _ids(runs)) else ""
@@ -311,6 +313,14 @@ def went_on_from(rec: dict) -> str | None:
     """The same, but one that took over a conversation of ccx's own names the run that was in it (delegate.carried_on)."""
     on = rec["route"].get("carried_on") if isinstance(rec.get("route"), dict) else None
     return before(rec) or (on.get("run") if isinstance(on, dict) else None)
+
+
+def _only_told(p, run: dict, earlier: dict | None) -> bool:
+    """Was `run` allowed to change files, but changed none and ran no check, after `earlier` said that it was not done? Then what it
+    says is an answer, or a word that nothing here bears out: the work is where the earlier one left it."""
+    word = ((earlier or {}).get("result") or {}).get("status")
+    return (word in ("partial", "blocked", "failed") and run.get("state") == "finished" and run.get("ok") is True and said(run) is None
+            and not (run.get("check") or {}).get("cmd") and not notin.stands(p.runs / run["run_id"], run))
 
 
 def work_so_far(p, record: dict, prev: dict, job: list[dict], up: list[dict] | None = None) -> list[dict]:

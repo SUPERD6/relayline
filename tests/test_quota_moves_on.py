@@ -291,7 +291,8 @@ class TestAResume(Moves):
             return subprocess.run([sys.executable, str(CHECKPOINT), *a], cwd=self.work, env=self.env, check=True,
                                   capture_output=True, text=True).stdout.strip()
         for n, (said, want) in enumerate((({"no_fallback": False}, ["claude:opus:xhigh", "codex:gpt-6-astra:xhigh"]),
-                                          ({}, ["claude:opus:xhigh"]))):
+                                          ({}, ["claude:opus:xhigh"]),
+                                          ({"no_fallback": False, "job_limits": {"not_these": ["codex"]}}, ["claude:opus:xhigh"]))):
             task = cp("init", "--title", f"long job {n}", "--step", "part a")
             d = self.hub / "ccx" / "runs" / f"2026122{n + 1}-000000-early"
             d.mkdir(parents=True)
@@ -302,6 +303,7 @@ class TestAResume(Moves):
                 "first_rung": "claude:opus:xhigh", "ts": time.time() + n, **said}), encoding="utf-8")
             out, rec = self.go("task", "resume", task, env=OUT)
             self.assertEqual((out["restarted"], self.rungs(rec)), (d.name, want))
+            self.assertEqual((rec.get("job_limits") or {}).get("not_these"), (said.get("job_limits") or {}).get("not_these"))
 
     def test_a_step_handed_to_a_weaker_agent_says_so(self):
         for model, weaker in (("gpt-6-astra", True), ("gpt-6-luna", False)):
@@ -323,7 +325,7 @@ class TestAResume(Moves):
         f.write_text(json.dumps({**rec, "job_limits": {"not_these": ["claude", "codex", "gemini", "antigravity"]}}), encoding="utf-8")
         r = self.ccx("task", "resume", task)
         self.assertNotIn('"handoff"', r.stdout)
-        self.assertIn("no other tool is installed", r.stdout + r.stderr)
+        self.assertRegex(r.stdout + r.stderr, "only codex.* installed, which was to take no part in this job.*--to codex")
 
     def test_no_fallback_of_the_first_run_holds_for_every_later_one(self):
         rid = self.go("resume", self.first("--no-fallback"), "go on")[1]["run_id"]

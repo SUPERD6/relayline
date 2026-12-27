@@ -10,7 +10,7 @@ from .assessment import assess, task_program
 from .config import Paths, load_config
 from .printed import shown
 from .stillthere import not_wanted_back
-from .wholejob import said as judged, works_of
+from .wholejob import works_of
 
 
 def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: list | None = None,
@@ -85,14 +85,9 @@ def _cut_off(p: Paths, repo: Path, clear: bool) -> tuple[dict | None, dict]:
 def _put_aside(p: Paths, run_id: str, rec: dict) -> str | None:
     """The run whose work the person did not want in the project: this one, or one before it whose changes are in the same folder.
     A yes to this one, given after that, is one to all that is there."""
-    if notin.aside(rec):
-        return run_id
-    yes = rec["verdict"].get("ts") if judged(rec) else None
-    for r in works_of(p, rec)[0]:
-        out = notin.aside(r)
-        if out and r.get("cwd") == rec.get("cwd") and not (yes and (out.get("ts") or 0) < yes):
-            return str(r.get("run_id"))
-    return None
+    same = [r for r in works_of(p, rec)[0] if r.get("run_id") != run_id and r.get("cwd") == rec.get("cwd")]
+    out = notin.put_aside([{**rec, "run_id": run_id}, *same])
+    return str(out.get("run_id")) if out else None
 
 
 def _of_the_run(p: Paths, run_id: str, rec: dict) -> tuple[list[str], set[str]]:

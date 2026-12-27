@@ -36,6 +36,19 @@ def aside(rec: dict) -> dict | None:
     return rec.get("left_out") or rec.get("dismissed") or None
 
 
+def put_aside(recs) -> dict | None:
+    """Of the runs whose changes are in one copy, the newest first: the one that the person did not want in the project. A yes to a
+    later one, given after that, is one to all that is there."""
+    yes = 0.0
+    for rec in recs:
+        out, said = aside(rec), rec.get("verdict") or {}
+        if out and not (out.get("ts") or 0) < yes:
+            return rec
+        if said.get("ok") is True and not said.get("soft"):
+            yes = max(yes, said.get("ts") or 0)
+    return None
+
+
 def merged(run_dir: Path) -> bool:
     """Did git merge its change into the project (autonomy.keep_merge)?"""
     return (run_dir / "merge.json").exists()

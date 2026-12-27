@@ -127,6 +127,7 @@ def _stands(it: dict, rec: dict | None, rid: str | None, undone: str = "") -> st
     ended = (f"ended as {kind if a['delivery'] == 'unknown' and rec.get('kind') else _line(a['delivery'], 20)}, not as done"
              if a["delivery"] != "done" else "" if rec.get("ok") else f"ended as {kind}")
     checked = ("NOT CHECKED: the check ran on an unchanged tree" if isinstance(check, dict) and check.get("unchanged_tree") else
+               "the check passed, but ran no test" if a["check"] == "weak" and check.get("none_ran") else
                CHECKS.get(a["check"], f"check: {_line(a['check'], 30)}, not known to have passed"))
     return "; ".join(x for x in (
         undone, ended, checked, "review passed" if word == "pass" else "NOT REVIEWED" if word in ("none", "not-run", "skipped", NOT_YET) else
@@ -169,7 +170,7 @@ def _piece(p, it: dict, root: Path, runs: dict) -> str:
     mine = _runs_of(p, it, runs)
     rid, rec = mine[0] if mine else (it.get("run"), None)
     if works := rec and rec.get("state") != "running" and wholejob.works_of(p, rec)[0]:      # a question asked since is no newer state of it
-        rid, rec = next(((r, x) for r, x in mine if wholejob.is_work(x)), (works[0].get("run_id") or rid, works[0]))     # nor when it was asked of an older one
+        rid, rec = next(((r, x) for r, x in mine if wholejob.is_work(x) and (x is not rec or works[0] is rec)), (works[0].get("run_id") or rid, works[0]))     # nor when it was asked of an older one
     said = str(_result(rec).get("summary") or it.get("summary") or "")
     undone, names, source = _left(p, mine, root)
     lines = [f"{it['id']} {_line(it.get('title'), TITLE)}" + (f" (run {rid})" if rec else ""),

@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+from bisect import bisect_right
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -15,11 +16,15 @@ PACKAGES = {"npm", "pnpm", "yarn", "bun"}
 RUNNERS = {"jest", "vitest", "mocha", "playwright", "cypress", "karma", "ava", "jasmine", "react-scripts", "node"}
 IN = {"--prefix", "-C", "--cwd", "--dir"}             # of a package manager: the folder with the package.json
 KEYS = re.compile(r"""\b(testMatch|testRegex|specPattern|include|spec|testPathIgnorePatterns|testIgnore|excludeSpecPattern|exclude|ignore)["']?\s*:[ \t]*""")
-ELSE = re.compile(r"""(?:coverage|optimizeDeps)["']?\s*:\s*\{[^{}]*$""")         # an `include` in here picks no tests
+HOLDS = {"", "test", "mocha", "spec", "set", "default"}                          # what an `include` or `exclude` about tests is directly in
+OPENS = re.compile(r"""([\w$]+)["']?\s*([:(=]?)\s*$""")
 TOKEN = re.compile(r""""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|/(?![/*])(?:[^/\\\n]|\\.)+/[a-z]*|[\[\](){},;]|[\w$.]+""")
+BRACES = re.compile(rf"""//[^\n]*|/\*[\s\S]*?\*/|{TOKEN.pattern}""")            # a brace in a remark or a text is none
 NOT = re.compile(r"(?i)ignore|exclude|invert")
 SAID = re.compile(r"^(?:e2e\.|component\.|test\.)?(testMatch|testRegex|specPattern|include|spec)=(.+)")       # one setting, given in the command
 
+ANY, OPEN = "\0", "\1"                                # in `_slow`: some sign; a bracket that may be read in more than one way
+MANY = 3                                              # repeats in one expression: each more makes the longest search so much longer
 Pattern = tuple[str, str]                             # ("glob", "regex" or "word", the text)
 
 
@@ -33,6 +38,8 @@ def _glob(p: str) -> str:
             out, step = out + "(?:.*/)?", 3
         elif p.startswith("**", i):
             out, step = out + ".*", 2
+        elif m := re.match(r"([+*])\((\*[\w.-]+)\)", p[i:]):           # `+(*.)` finds what `*.` finds, and that takes no time
+            out, step = out + "(?:[^/]*" + re.escape(m[2][1:]) + ")" + ("?" if m[1] == "*" else ""), len(m[0])
         elif c in "?*+@!" and p[i + 1:i + 2] == "(":
             out, step = out + ("(?!(?:" if c == "!" else "(?:"), 2
             ends.append((")", {"!": "))[^/]*", "@": ")"}.get(c, ")" + c)))
@@ -51,19 +58,29 @@ def _glob(p: str) -> str:
     return rf"(?:^|/){out}$"
 
 
+def _reads(kind: str, p: str) -> bool:
+    try:
+        return kind != "word" and bool(re.compile(_glob(p) if kind == "glob" else p))
+    except re.error:
+        return False
+
+
 def _slow(kind: str, p: str) -> bool:
-    """A repeat of a repeat, as in `(a+)+`: such an expression may take for ever, so it is not tried."""
-    text, open_, was = re.sub(r"\\.|\[[^\]]*\]", "x", _glob(p) if kind == "glob" else p), [False], False
-    for i, c in enumerate(text):
-        if c == "(":
-            open_.append(False)
-        elif c == ")":
-            was = len(open_) > 1 and open_.pop()
-            open_[-1] = open_[-1] or was
-            if was and text[i + 1:i + 2] in ("*", "+", "{"):
-                return True
-        elif c in "*+{":
-            open_[-1] = True
+    """May this expression take for ever? A repeat of a repeat, as in `(a+)+`, or of alternatives that a text may be more than one of, as
+    in `(a|ab)+`, or very many repeats: such a one is not tried."""
+    text = re.sub(r"\\/", "/", _glob(p) if kind == "glob" else p)
+    text = re.sub(r"\\([!-~])|\[[^\]]*\]", lambda m: chr(0xE000 + ord(m[1])) if m[1] and not m[1].isalnum() else ANY, text)
+    text = re.sub(r"\(\?(?:[:=!]|<[=!]|<\w+>)", "(", text).replace(".", ANY)
+    repeats = re.findall(r"(?:[*+]|\{\d*,\d*\})(/?)", text)
+    if len(repeats) > MANY + 2 or repeats.count("") > MANY:         # one before a slash has few places to end
+        return True
+    while m := re.search(r"\(([^()]*)\)([*+{])?", text):                 # the innermost bracket first; what it was stays as one sign
+        ways = m[1].split("|")
+        many = bool(re.search(rf"[*+?{{{OPEN}]", m[1])) or len(ways) > 1 and (
+            ANY in m[1] or any(a.startswith(b) for i, a in enumerate(ways) for j, b in enumerate(ways) if i != j))
+        if many and m[2]:
+            return True
+        text = text[:m.start()] + (OPEN if many else ANY) + text[m.end(1) + 1:]
     return False
 
 
@@ -101,6 +118,22 @@ def _values(text: str, at: int, plain: bool) -> list[Pattern] | None:
     return out or None
 
 
+def _within(text: str) -> Callable[[int], str]:
+    """What the innermost brace around a place in this file belongs to: "test" in `test: { include: [] }`, "" at the top and in a list."""
+    at, names, stack = [0], [""], [""]
+    for m in BRACES.finditer(text):
+        if m[0] == "{":
+            said = OPENS.search(text, max(0, m.start() - 80), m.start())
+            stack.append("" if not said or said[2] == "=" else said[1])
+        elif m[0] == "}" and len(stack) > 1:
+            stack.pop()
+        else:
+            continue
+        at.append(m.end())
+        names.append(stack[-1])
+    return lambda place: names[bisect_right(at, place) - 1]
+
+
 def _settings(folders: list[Path], more: list[Path]) -> Iterator[tuple[str, list[Pattern] | None, bool]]:
     """(key, its patterns, is it sure to be about tests) of each settings file in these folders, and of the files `more`."""
     files = list(more)
@@ -114,9 +147,10 @@ def _settings(folders: list[Path], more: list[Path]) -> Iterator[tuple[str, list
             text = f.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
+        within = _within(text)
         for m in KEYS.finditer(text):
-            if m[1] in ("include", "exclude", "ignore", "spec") and ELSE.search(text, 0, m.start()):
-                continue
+            if m[1] in ("include", "exclude", "ignore", "spec") and within(m.start()) not in HOLDS:
+                continue                              # of the coverage, a plugin, the build: it picks no tests
             got = _values(text, m.end(), f.suffix in (".yml", ".yaml"))
             if m[1] in ("testRegex", "testPathIgnorePatterns"):
                 got = got and [("regex", p) for _, p in got]
@@ -188,7 +222,7 @@ def _told(words: list[str]) -> tuple[list[tuple[str, bool]], list[str]]:
 def lost(old: str, new: str, cmd: str, parts: Callable[[str], list[list[str]]], cwd: Path, repo: Path, called: bool) -> bool:
     """Is a test that was `old` (from the top of the repository) perhaps not run any more now that it is `new`? `called`: its old
     name is one of a test by itself; else it was one only if the settings or a pattern of the command say so."""
-    keep, drop, configs = [], [], []                   # each a list of patterns that count together
+    keep, drop, configs, unknown = [], [], [], False   # each a list of patterns that count together
     for folder, words in _runs(cmd, parts, cwd, repo):
         told, files = _told(words)
         configs += [folder / f for f in files]
@@ -196,9 +230,9 @@ def lost(old: str, new: str, cmd: str, parts: Callable[[str], list[list[str]]], 
             # `parts` made each backslash a slash; a runner may read a word as a part of the name, a glob or a regular expression
             kinds = [("glob", w)] if re.search(r"[*?{\[]", w) else [("word", w)] if called or out else []
             kinds += [("regex", w.replace("/.", r"\."))] if re.search(r"/\.|[$^|]|\.[*+]", w) else []
+            unknown = unknown or any(_reads(*k) and _slow(*k) for k in kinds)
             (drop if out else keep).extend([k] for k in kinds)
     above = [(repo / old).parent, *(repo / old).parent.parents]
-    unknown = False
     for key, got, sure in _settings(above[:above.index(repo) + 1] if repo in above else above[:1], configs):
         if got is None:
             unknown = unknown or sure and not NOT.search(key)

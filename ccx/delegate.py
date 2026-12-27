@@ -1757,9 +1757,15 @@ def hold_limits(p: Paths, req: Request, prev: dict, cfg: dict) -> dict:
 
 def carried_on(p: Paths, req: Request, cfg: dict) -> tuple[dict | None, dict]:
     """(ccx's own last run in the conversation that `--carry-on` goes on with: the same job. None: there is none, or its record
-    cannot be read; the settings that go with what was said of it, which holds then too)."""
+    cannot be read; the settings that go with what was said of it, which holds then too, as for work that is begun anew)."""
     on = (req.route or {}).get("carried_on") or {}
     session = on.get("session")
+    if not session and (again := (req.route or {}).get("again_of")):      # the same step or piece begun anew
+        try:
+            prev = {**ledger.load_run(p, again), "run_id": again}
+        except (OSError, ValueError):
+            prev = {"run_id": again}
+        return None, hold_limits(p, req, prev, cfg)
     if last := jobcost.last_id(p, session):
         on["run"] = last                         # for wholejob.went_on_from: whose work this goes on with
     carried = jobcost.last_in(p, session) if last else None

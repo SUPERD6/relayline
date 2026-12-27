@@ -340,6 +340,11 @@ class TestText(unittest.TestCase):
         self.assertIn("> state: no record of a run that can be read: NOT CHECKED here; the lead accepted it\n> said: done by hand", got)
         self.assertEqual(got.count("no record of a run"), 2)
 
+    def test_of_a_check_that_ran_no_test_it_says_so(self):
+        self.piece("q1", {"mode": "write", "check": {"cmd": "pytest --co", "passed": True, "weak": "it only lists tests", "none_ran": "it only lists tests"}})
+        self.piece("q2", deps=["q1"])
+        self.assertIn("the check passed, but ran no test", self.told("q2"))
+
     def test_a_question_asked_since_is_no_newer_state_of_it(self):
         def plain(text):
             return re.sub(r"ccx-ref \w+", "ccx-ref", text)

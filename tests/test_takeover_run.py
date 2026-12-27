@@ -1100,6 +1100,7 @@ def a_job(tmp_path, *runs):
 
 
 ASKED = {"mode": "read"}
+ENDED = [{"agent": "a1", "kind": "ok"}]
 
 
 @pytest.mark.parametrize("work, state", [
@@ -1109,6 +1110,11 @@ ASKED = {"mode": "read"}
     ({"ok": False, "kind": "review_issues", "review": {"verdict": "issues", "issues": ["[must] a.py:1 wrong"]}}, "review issues"),
     ({"ok": False, "kind": "review_failed", "review": {"verdict": "issues", "issues": ["[must] a.py:1 wrong"]}}, "review failed"),
     ({"ok": False, "kind": "no_changes"}, "no changes"), ({"ok": False, "kind": "no_answer"}, "no answer"),
+    # as delegate.run writes them: the agent did come to its end, and so says its attempt
+    ({"kind": "review_issues", "attempts": ENDED, "review": {"verdict": "issues", "issues": ["[must] a.py:1 wrong"]}}, "review issues"),
+    ({"kind": "review_failed", "attempts": ENDED, "review": {"verdict": "issues", "issues": ["[must] a.py:1 wrong"]}}, "review failed"),
+    ({"kind": "no_changes", "attempts": ENDED}, "no changes"),
+    ({"kind": "review_failed", "attempts": ENDED, "review": {"verdict": "issues", "issues": ["[must] a.py:1 wrong"]}, "verdict": {"ok": False, "ts": 1.5}}, "turned down"),
     ({"state": "failed", "ok": False, "kind": "quota", "result": None}, "quota")])
 @pytest.mark.parametrize("since", [(ASKED,), (ASKED, ASKED), ({"resume_chain": 0},), (ASKED | {"verdict": {"ok": True, "ts": 9}},)],
                          ids=["asked", "asked twice", "a message", "the answer was accepted"])
@@ -1134,7 +1140,23 @@ def test_work_that_is_done_stays_done_after_a_question(tmp_path):
 def test_a_review_s_problems_that_the_person_took_leave_it_done(tmp_path):
     bad = {"ok": False, "kind": "review_failed", "review": {"verdict": "issues", "issues": ["[must] a.py:1 wrong"]}}
     assert a_job(tmp_path, bad | {"verdict": {"ok": True, "ts": 9}})[0]["from"]["state"] == "finished"
+    assert a_job(tmp_path / "3", bad | {"ok": True, "attempts": ENDED, "verdict": {"ok": True, "ts": 9}})[0]["from"]["state"] == "finished"
     assert "which did no more of it" not in a_job(tmp_path / "2", {}, {"resume_chain": 0, "result": {"status": "blocked"}})[1]
+
+
+@pytest.mark.parametrize("since, state", [
+    ({}, "reported partial"), ({"check": {"cmd": "pytest", "passed": True}}, "finished"), ({"verdict": {"ok": True, "ts": 9}}, "finished"),
+    ({"state": "failed", "ok": False, "kind": "quota", "result": None}, "quota")])
+def test_one_that_changed_nothing_does_not_finish_what_was_left_undone(tmp_path, since, state):
+    """A question asked with `ccx resume` has the mode of the work."""
+    a_job(tmp_path, {"result": {"status": "partial"}}, since)
+    p = Paths(tmp_path / "hub")
+    (p.runs / "r2" / "undo.json").write_text(json.dumps({"began": "h t", "ended": "h t"}), encoding="utf-8")
+    rec = ledger.load_run(p, "r2")
+    got = relaypack.build(p, rec, tmp_path)
+    assert got["from"]["state"] == state and ("asked" in got) == (state == "reported partial")
+    (p.runs / "r2" / "undo.json").write_text(json.dumps({"began": "h t", "ended": "h t2"}), encoding="utf-8")
+    assert relaypack.build(p, rec, tmp_path)["from"]["agent"] == "a2"
 
 
 def test_a_question_that_waits_or_broke_off_hides_no_other(tmp_path):

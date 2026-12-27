@@ -1255,6 +1255,8 @@ def _decision_view(p, root, i, known, *, locked=False):
             raise ValueError(now.error)
         if before and (not now or before.target != now.target):
             raise ValueError(f"the run for {k} changed during acceptance, retry")
+        if before and k == i and now.aside and now.aside != before.aside:
+            raise ValueError(f"you put run {now.aside['run']} aside during acceptance (`ccx verify --dismiss`)")
         if before and (missing := before.ids - now.ids):
             raise ValueError(f"run {min(missing)} for {k} could not be confirmed again. "
                              "Check its record before retrying.")
@@ -1284,8 +1286,6 @@ def _decision_error(p, it, q, deps, known) -> tuple[str | None, bool]:
     rec = _rec(p, rid)
     if not rec or rec.get("run_id") != rid:
         return f"cannot recheck run {rid}", False
-    if (aside := notin.aside(rec)) and i in known and aside != known[i].aside:
-        return f"you put run {rid} aside during acceptance (`ccx verify --dismiss`)", False
     # judged() selects the latest run but only marks done pieces as rejected.
     rec = wholejob.whole(p, rec)             # why_not looked at it before the check, which takes its time
     verdict = rec.get("verdict") or {}

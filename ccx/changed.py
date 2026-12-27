@@ -252,8 +252,8 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
                     size = os.fstat(h.fileno()).st_size
                     note = (cut_note(size, UNTRACKED_READ_CHARS, "bytes") if size > 1 << 20 else
                             cut_note(len(body) + len(h.read()), UNTRACKED_READ_CHARS))
-        except FileNotFoundError:
-            body = ""
+        except FileNotFoundError:                  # it went away since, or its name is no UTF-8 and cannot be given to others as it is
+            return f"\\ ccx: no file is found by this name{NOT_GIVEN}\n"
         except OSError:
             return f"\\ ccx: it could not be read{NOT_GIVEN}\n"
         return "".join(f"+{ln}\n" for ln in body[:UNTRACKED_READ_CHARS].splitlines()) + note

@@ -935,7 +935,7 @@ class DecisionRuns:
     target: str
     verdict: dict | None
     error: str | None
-    aside: dict | None = None           # `ccx verify --dismiss`: an accept goes over one from before it, not one given meanwhile
+    aside: dict | None = None           # `ccx verify --dismiss`, of the `run` named in it: an accept goes over one from before it, not one given meanwhile
 
 
 def judge_runs(p, q: dict, ids, *, dry_run=False) -> dict[str, DecisionRuns]:
@@ -1106,7 +1106,10 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
                     missing = first
             error = f"cannot confirm run {missing} for {item_id}, check its record and retry" if missing else None
             if decision_runs is not None:
-                decision_runs[item_id] = DecisionRuns(ids, new, (rec(new) or {}).get("verdict"), error, notin.aside(rec(new) or {}))
+                mine = [rec(r) for _, r in sorted(did, reverse=True) if rec(r) and notin.stands(p.runs / r, rec(r))]       # a leftover changed nothing
+                out = notin.put_aside(x for x in (*mine, rec(first)) if x)
+                aside = {**notin.aside(out), "run": out.get("run_id")} if out else None
+                decision_runs[item_id] = DecisionRuns(ids, new, (rec(new) or {}).get("verdict"), error, aside)
             elif error:  # q done preview
                 raise ValueError(error)
         if new != first:

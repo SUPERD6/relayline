@@ -389,12 +389,21 @@ def test_a_name_by_which_this_project_does_not_find_its_tests(tmp_path, files, c
     assert renamed(tmp_path, files, check, old, new) == ([old] if seen else [])
 
 
+VITEST = """// it's { only a remark
+export default defineConfig({
+  plugins: [react({ include: ['src/**/*.ts'] })], esbuild: { include: /src/ },
+  test: { coverage: { thresholds: { lines: 80 }, include: ['src/**'] }, include: ['**/*.check.ts'], typecheck: { include: ['src/*.ts'] } },
+})
+"""
+
+
 @pytest.mark.parametrize("files, check, old, seen", [
     ({"pytest.ini": "[pytest]\npython_files = check_*.py\n"}, "pytest", "tests/check_a.py", True),
     ({"pytest.ini": "[pytest]\npython_files = check_*.py\n"}, "pytest", "src/a.py", False), ({}, "pytest", "src/a.py", False),
     ({"jest.config.js": "module.exports = { testMatch: ['**/*.check.js'] }\n"}, "npx jest", "src/a.check.js", True),
     ({"jest.config.js": "module.exports = { testMatch: ['**/*.check.js'] }\n"}, "npx jest", "src/a.js", False),
-    ({"jest.config.js": "const m = ['x'];\nmodule.exports = { testMatch: m }\n"}, "npx jest", "src/a.js", False)])
+    ({"jest.config.js": "const m = ['x'];\nmodule.exports = { testMatch: m }\n"}, "npx jest", "src/a.js", False),
+    ({"vitest.config.ts": VITEST}, "npx vitest run", "src/a.ts", False), ({"vitest.config.ts": VITEST}, "npx vitest run", "src/a.check.ts", True)])
 def test_one_that_only_this_project_calls_a_test_is_gone(tmp_path, files, check, old, seen):
     assert renamed(tmp_path, files, check, old, None) == ([old] if seen else [])
 
@@ -446,6 +455,10 @@ A, B = "src/api.test.js", "src/old.test.js"
     ({}, "npx jest --maxWorkers 2", "src/a2.test.js", "src/b.test.js", False), ({}, "bun test api", A, B, True),
     ({}, "npx cypress run --config specPattern=cy/*.e2e.js", "cy/a.e2e.js", "cy/a.js", True),
     ({"cy.js": "module.exports = { e2e: { specPattern: 'cy/*.e2e.js' } }\n"}, "npx cypress run --config-file cy.js", "cy/a.e2e.js", "cy/a.js", True),
-    ({"jest.config.js": "module.exports = { testRegex: '(a+)+$' }\n"}, "npx jest", "src/" + "a" * 60 + ".test.js", B, True)])
+    ({}, "npx jest --testMatch='**/+(*.)+(spec|test).+(ts|js)?(x)'", A, B, False), ({}, "npx jest --testMatch='**/+(*.)+(spec|test).js'", A, "src/a.js", True),
+    # nobody can say, in the time there is
+    ({"jest.config.js": "module.exports = { testRegex: '(a+)+$' }\n"}, "npx jest", "src/" + "a" * 60 + ".test.js", B, True),
+    ({"jest.config.js": "module.exports = { testRegex: '(?:a|a)+$' }\n"}, "npx jest", "src/" + "a" * 60 + ".test.js", B, True),
+    ({}, "npx jest --testPathPattern '^(a|ab?)*$'", "src/" + "a" * 60 + ".test.js", B, True)])
 def test_a_javascript_test_that_its_runner_may_not_find_any_more(tmp_path, files, check, old, new, seen):
     assert renamed(tmp_path, files, check, old, new) == ([old] if seen else [])

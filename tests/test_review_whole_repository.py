@@ -3,6 +3,7 @@ name what it is not given."""
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -322,6 +323,27 @@ def test_the_files_of_a_diff():
     said = {"verdict": "pass"}
     review_seen.settle(said, review_seen.not_whole(many, 1), {"summary": "REVIEW: pass\nNOT OPENED: none"})
     assert said["status"] == "not all seen" and "and 1 more" in review_seen.named(review_seen.not_whole(many, 1))
+
+
+def test_another_commit_of_a_submodule_shows_nothing_of_what_changed():
+    text = "diff --git a/lib b/lib\n--- a/lib\n+++ b/lib\n@@ -1 +1 @@\n-Subproject commit " + "a" * 40 + "\n+Subproject commit " + "b" * 40 + "-dirty\n"
+    assert review_seen.not_whole(text, 10_000) == ["lib"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="such a name cannot be given to a file there")
+def test_a_file_whose_name_is_no_text_is_not_shown_as_empty(repo):
+    snap = undo_snapshot(repo)
+    with open(os.fsencode(repo) + b"/caf\xe9.py", "wb") as f:
+        f.write(b"x = 1\n")
+    names = review_seen.not_whole(changed.changes(repo, snap)[1], 100_000)
+    assert names == ["caf\ufffd.py"]
+
+
+@pytest.mark.parametrize("word, some", [("uninspected: a.py", True), ("a.py unread", True), ("listed under docs", False), ("until now", False), ("the unit files too", False)])
+def test_nothing_was_left_out_and_yet_something_was(word, some):
+    said = {"verdict": "pass"}
+    review_seen.settle(said, ["a.py"], {"summary": f"REVIEW: pass\nNOT OPENED: none ({word})"})
+    assert (said.get("status") == "not all seen") == some, said
 
 
 def test_a_file_whose_text_no_diff_gives_is_named_and_a_key_file_only_by_ccx(repo):

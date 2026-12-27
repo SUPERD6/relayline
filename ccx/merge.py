@@ -244,7 +244,7 @@ def _summary_lines(p, rec: dict) -> dict[str, str]:
 def _judge(x: dict, said: dict[str, str]) -> None:
     """A piece's state from its check (when it has one) or its own line. After a check that shows nothing, what its own line says is
     not done stays so."""
-    st = said.get(x["id"]) or x.get("said")
+    st = x["said"] = said.get(x["id"]) or x.get("said")
     if x.get("check"):
         x["ok"] = bool(x["check"]["passed"])
         if x["check"].get("own_files_changed"):
@@ -253,12 +253,11 @@ def _judge(x: dict, said: dict[str, str]) -> None:
         if x["ok"] and shows_nothing(x["check"]):
             x["ok"], x["state"] = False, UNVERIFIED
             if st in ("partial", "failed"):
-                x["said"] = x["state"] = st
+                x["state"] = st
             return
         x["state"] = "done" if x["ok"] else BASELINE_FAILED if only_baseline(x["check"]) else "check_failed"
         return
     st = said.get(x["id"])
-    x["said"] = st or x.get("said")
     x["ok"] = st == "done"
     x["state"] = {"done": "done", "partial": "partial", "failed": "failed"}.get(st or "", "unconfirmed")
 
@@ -339,7 +338,10 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     if todo and not (stop_kind or held) and rec.get("session_id"):
         lines = []
         for x in todo:
-            if x.get("check"):
+            if x.get("check") and x["check"]["passed"] and x["state"] in ("partial", "failed"):
+                lines.append(f"- [{x['id']}] you reported it as {x['state']}; its check `{told.get(x['id']) or x['check_cmd']}` "
+                             "passed, but shows nothing about it")
+            elif x.get("check"):
                 tail = str(x["check"].get("retry_tail", x["check"].get("tail")) or "")[-TAIL_CHARS:]
                 lines.append(f"- [{x['id']}] `{told.get(x['id']) or x['check_cmd']}` failed (exit "
                              f"{x['check'].get('exit')}):\n```\n{tail}\n```")

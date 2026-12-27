@@ -31,7 +31,7 @@ _SCRIPT = re.compile(r'"((?:pre|post)?test(?::[\w:-]+)?)"\s*:\s*"((?:[^"\\]|\\.)
 _RUNS_TESTS = re.compile(r"\b(?:pytest|unittest|nose2?)\b(?![-\[])(?!\s*[<>=~!])")   # tox.ini, noxfile.py: taken out
 _DEPENDS = re.compile(r"deps\s*=|(?:\w+\.)?\w*install\s*\(|.*\bpip3? install\b")
 _NAME = r"[\"'][\w.\[\]][\w.\[\]-]*[\"']"
-_JS_CODE = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx")
+JS_CODE = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx")
 # A mark that switches a test off. skipif is left out: it is how a test is kept to the systems it is for
 _OFF = re.compile(r"\bmark\.(?:skip|xfail)\b|@(?:unittest\.)?(?:skip|expectedFailure)\b|\bpytest\.(?:skip|xfail)\("
                   r"|\bskipTest\(|\bSkipTest\b|#\[ignore|\bt\.Skip(?:Now|f)?\(")
@@ -113,7 +113,7 @@ def _around(lines: list[str], i: int, is_head: re.Pattern) -> int | None:
 def _marks_an_old_test(name: str, lines: list[str]) -> bool:
     """A line was added that switches off a test that was there. What it switches off is found by its place: the `def`
     (or `it("...")`) below a decorator, else the one around it; when that is a line of this change too, it is new."""
-    js = name.endswith(_JS_CODE)
+    js = name.endswith(JS_CODE)
     off, is_head = (_OFF_JS, _HEAD_JS) if js else (_OFF, _HEAD)
     for i, ln in enumerate(lines):
         if not ln.startswith("+"):
@@ -239,7 +239,7 @@ def edited_tests(diff: str, lost: Callable[[str, str], bool] | None = None) -> l
             name = old
         elif old and new is None and lost and not is_test_file(old) and lost(old, ""):          # gone, or moved by hand
             name = old
-        elif new and old is None and is_test_file(new) and new.lower().endswith(_JS_CODE) and any(
+        elif new and old is None and is_test_file(new) and new.lower().endswith(JS_CODE) and any(
                 ln.startswith("+") and _ONLY_JS.search(ln) for ln in lines):
             name = new
         else:

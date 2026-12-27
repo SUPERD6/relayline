@@ -152,7 +152,10 @@ def _state(kind: str | None, record: dict, check: dict) -> str:
             return said
         if check.get("passed") is False:
             return "check broken" if check.get("broken") or check.get("status") == "check_broken" else "check failed"
-        return "turned down" if judged(record) is False else "finished"
+        if judged(record) is False:
+            return "turned down"
+        said = str(record.get("kind")).replace("_", " ")         # its agent came to its end, its review need not have passed
+        return said if said in NOT_DONE and not judged(record) else "finished"
     if record.get("state") == "finished" and (said := str(record.get("kind")).replace("_", " ")) in NOT_DONE:
         return "finished" if judged(record) else said
     return "unknown" if record.get("state") == "running" and not kind else "failed"
