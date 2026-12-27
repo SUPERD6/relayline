@@ -43,6 +43,13 @@ def evidence(record: dict) -> str | None:
     return None
 
 
+def settle_plain_reply(record: dict) -> None:
+    """A module's provisional status can change with the evidence, including a later review."""
+    if (record.get("plain_reply") and record.get("kind") == "ok"
+            and (record.get("result") or {}).get("status") == "partial" and evidence(record) is not None):
+        record["result"]["status"] = "done"
+
+
 def unverified_write(record: dict) -> bool:
     """A write that ended with no evidence: the queue keeps it, and what depends on it, for the lead's acceptance."""
     return record.get("mode") == "write" and evidence(record) is None

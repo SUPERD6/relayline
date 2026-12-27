@@ -228,23 +228,30 @@ def _piece_files(t: dict, changed: list[str], others: list[dict]) -> list[str] |
     return restrict(changed, declared, [f for x in others for f in _files(x)]) if declared else None
 
 
-def _summary_lines(p, rec: dict) -> dict[str, str]:
-    """Piece lines of a run's summary; for a review fix round's record, the run it fixed first (its lines are the
-    fuller ones: the fix round lists only what it touched)."""
+def _summary_lines(p, rec: dict) -> dict[str, tuple[str, bool]]:
+    """Keep each line's status and whether it came from plain text. A fix may replace just some of the lines."""
     from . import ledger
-    said: dict[str, str] = {}
+
+    def lines(run: dict):
+        reported = self_reported((run.get("result") or {}).get("summary"))
+        return {pid: (state, bool(run.get("plain_reply"))) for pid, state in reported.items()}
+
+    said = {}
     if rec.get("review_of"):
         try:
-            said = self_reported((ledger.load_run(p, rec["review_of"]).get("result") or {}).get("summary"))
+            said = lines(ledger.load_run(p, rec["review_of"]))
         except Exception:  # noqa: BLE001 — the record's own lines still count
             pass
-    return {**said, **self_reported((rec.get("result") or {}).get("summary"))}
+    return {**said, **lines(rec)}
 
 
-def _judge(x: dict, said: dict[str, str]) -> None:
+def _judge(x: dict, said: dict[str, tuple[str, bool]]) -> None:
     """A piece's state from its check (when it has one) or its own line. After a check that shows nothing, what its own line says is
     not done stays so."""
-    st = x["said"] = said.get(x["id"]) or x.get("said")
+    st, plain = said.get(x["id"], (None, False))
+    x["said"] = st or x.get("said")
+    if plain:
+        x["plain_reply"] = True
     if x.get("check"):
         x["ok"] = bool(x["check"]["passed"])
         if x["check"].get("own_files_changed"):
@@ -252,14 +259,13 @@ def _judge(x: dict, said: dict[str, str]) -> None:
             return
         if x["ok"] and shows_nothing(x["check"]):
             x["ok"], x["state"] = False, UNVERIFIED
-            if st in ("partial", "failed"):
-                x["state"] = st
+            if x["said"] in ("partial", "failed"):
+                x["state"] = x["said"]
             return
         x["state"] = "done" if x["ok"] else BASELINE_FAILED if only_baseline(x["check"]) else "check_failed"
         return
-    st = said.get(x["id"])
-    x["ok"] = st == "done"
-    x["state"] = {"done": "done", "partial": "partial", "failed": "failed"}.get(st or "", "unconfirmed")
+    x["state"] = UNVERIFIED if plain and st == "done" else st or "unconfirmed"
+    x["ok"] = x["state"] == "done"
 
 
 def _unseen(check: dict, run_id: str) -> str:
@@ -285,7 +291,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     import time
     from . import ledger
     from .delegate import Request, SessionBusy, run  # noqa: F401
-    from .receipt import compact
+    from .receipt import compact, note_plain_reply
     from .workspace import run_check
     cwd = Path(rec["cwd"])
     first = rec.get("review_of") or rec["run_id"]       # run() hands back a review fix round's record
@@ -380,8 +386,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                 _judge(x, fsaid)
             else:
                 # its line in the follow-up, else what it said before (a failed / partial stays that)
-                _judge(x, {x["id"]: fsaid.get(x["id"]) or said.get(x["id"])} if (fsaid.get(x["id"]) or said.get(
-                    x["id"])) else {})
+                _judge(x, fsaid if x["id"] in fsaid else said)
     spun: dict[int, dict] = {}
     for n, (x, r) in enumerate(zip(pieces, reqs)):
         if (x["ok"] or stop_kind or held or no_more or git_held or rec.get("git_held") or _own_files([*pieces, *spun.values()])
@@ -536,13 +541,17 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                 out["hint"] = ("no check and no line of its own in the summary: nothing shows it was done; look at "
                                f"the files `ccx show {rec['run_id']}` names, with `git diff`" + (f"; {unbegun}" if unbegun and not asked else ""))
             elif x["state"] == UNVERIFIED:
-                out["kind"], out["hint"] = UNVERIFIED, _unseen(x["check"], rec["run_id"])
+                out["kind"] = UNVERIFIED
+                if x.get("check"):
+                    out["hint"] = _unseen(x["check"], rec["run_id"])
             elif _own_files([x]):
                 out["kind"], out["hint"] = x["state"], x["check"]["broken"]
             else:
                 out["kind"] = x["state"]
                 out["hint"] = (f"not done, and {unbegun}. Run this piece again when that is put right" if unbegun else
                                "not done after the merged run and its follow-up") + f"; see `ccx show {rec['run_id']}`"
+        if out.get("plain_reply") or x.get("plain_reply"):
+            note_plain_reply(out)
         if x.get("fixed_in"):
             out["piece_fix"] = x["fixed_in"]
         results.append(out)

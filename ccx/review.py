@@ -1291,6 +1291,20 @@ def fix_passed(p: Paths, fix: dict) -> bool:
             and not answer.get("not_opened"))
 
 
+def _review_answer(run: dict) -> dict:
+    """A module's plain text is available to read, but cannot end the search for a reviewer."""
+    from .transcript import cut
+    if not run.get("ok"):
+        error = summary = run.get("error") or ""
+    elif run.get("plain_reply"):
+        summary = (run.get("result") or {}).get("summary") or ""
+        error = "the reviewer gave a plain reply instead of a JSON result"
+    else:
+        return verdict(run.get("result"))
+    return {"verdict": "not-run", "issues": [], "summary": cut(summary, 300),
+            "error": cut(error or "all reviewers failed", 300)}
+
+
 def verdict(result: dict | None) -> dict:
     """The review's answer: verdict; issues (the [must] items, ISSUE_CHARS each: what the lead reads in compact and
     needs_lead); issues_full when one was longer (the same items up to ISSUE_FULL_CHARS each: what a fix round is
@@ -1623,9 +1637,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         tried.append(f"{agent}:{model}:{effort}")
         if rev.get("kind") == "max_usd" and within and not (rev.get("max_usd") or {}).get("day"):        # its own words name --max-usd, which nobody may have set
             rev["error"] = f"stopped at what a review by {agent} could still cost: ${within['max_usd']:.4f}"
-        v = rv.verdict(rev.get("result")) if rev.get("ok") else {"verdict": "not-run", "issues": [],
-                                                                 "summary": cut(rev.get("error") or "", 300),
-                                                                 "error": cut(rev.get("error") or "all reviewers failed", 300)}
+        v = rv._review_answer(rev)
         if v["verdict"] != "not-run":
             break
         if rev.get("git_held") or rev.get("disk_full") or rev.get("offline"):      # #1656, #1876: no other reviewer can start here; what this one said and cost stays
@@ -1673,8 +1685,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                    label=f"review:{record['run_id']}"), p)
                 runs.append(crev)
                 tried.append(f"{agent}:{model}:{effort}")
-                cv = rv.verdict(crev.get("result")) if crev.get("ok") else {
-                    "verdict": "not-run", "error": cut(crev.get("error") or "all reviewers failed", 300)}
+                cv = rv._review_answer(crev)
                 confirmation = reviewer_receipt(tried[-1], crev)
                 repro_note.update(confirm_run=crev["run_id"], confirm_verdict=cv["verdict"],
                                   **{f"confirm_{k}": value for k, value in confirmation.items()})

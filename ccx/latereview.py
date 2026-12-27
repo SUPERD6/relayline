@@ -38,6 +38,7 @@ from .printed import file_name
 from .receipt import _capped, _spent, _tokens, _unknown
 from .runners import git_exe, proc_start, real_objects, without_launcher_vars
 from .transcript import cut
+from .verdicts import settle_plain_reply
 from .winproc import BACKGROUND, ON_ITS_OWN
 from .writers import Writer, implementation_writers, review_overlap
 
@@ -705,6 +706,8 @@ def _settle(p: Paths, rid: str, review: dict, kind: str | None) -> dict | None:
         if kind:
             rec["kind"] = kind
             rec["fix_round_not_started"] = CUT_OFF        # until it starts: a crash from here on still tells the person
+        elif rec.get("plain_reply") and review_status(rec) == "passed":
+            settle_plain_reply(rec)
         ledger.write_record(p.runs / rid, rec)
     with suppress(OSError):                               # a line for the history: what comes of the review goes on
         ledger.append_event(p, {"type": "late_review", "run_id": rid, "review": review_shown(rec["review"]),

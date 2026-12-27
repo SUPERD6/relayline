@@ -1,11 +1,13 @@
 """#2177: only a module's clean last turn may supply a plain, unverified answer."""
 import json
+from pathlib import Path
 
 import pytest
 
-from ccx import assessment, leadview, modules, receipt, review, verdicts
+from ccx import assessment, latereview, leadview, ledger, modules, owed, receipt, review, verdicts
 from ccx.agents import antigravity, declared
 from ccx.cliparts import read_back
+from ccx.config import Paths
 from test_ccx import FAKES
 from test_modules import plugin, put
 from test_queue_pipeline import QEnv
@@ -112,6 +114,84 @@ class TestPlain(QEnv):
     def test_short_answer_keeps_the_warning(self):
         out = self.j("ask", "--from", "claude", "--to", "demo", "calculate the answer")
         assert "42" in out["summary"] and "JSON" in out["hint"] and "unverified" in out["hint"]
+
+    def queued_write(self, writer, *extra):
+        self.git_init()
+        self.env[latereview.OFF] = "1"
+        self.env["CCX_GEMINI_BIN"] = "none"
+        Paths(self.hub).user_tiers.write_text(
+            '[review]\nlate = true\nmode = "on"\nby = {codex = "demo:some-model:low"}\n', encoding="utf-8")
+        item = self.q("add", "work", "--brief", "write one file", "--to", writer, "--mode", "write", *extra)["id"]
+        dep = self.q("add", "next", "--brief", "use it", "--mode", "read", "--dep", item)["id"]
+        self.q("run", "--from", "claude")
+        return item, dep, self.rec(self.items()[item]["run"])
+
+    def test_plain_review_leaves_a_checked_write_owing_review(self):
+        self.env.update(CCX_CLAUDE_BIN="none", FAKE_WRITE="one.py=x", FAKE_PLAIN_ANSWER="REVIEW: pass")
+        item, dep, rec = self.queued_write("codex", "--check", "python -c pass")
+        assert rec["check"]["passed"]
+        assert self.rec(rec["review"]["run_id"])["result"]["summary"] == "REVIEW: pass"
+        assert owed.is_owed(rec) and "JSON" in rec["review"]["error"], rec["review"]
+        assert self.items()[item]["status"] == "unverified"
+        assert self.q("ls", "--long")["ready"] == [] and not self.items()[dep].get("run")
+        assert not self.q("accept", "--all-ready")["accepted"]
+        self.env["FAKE_STATUS_ANTIGRAVITY"] = "done"
+        assert self.j("owed", "--run")["reviewed"][0]["review"] == "pass"
+        assert self.q("ls", "--long")["ready"] == [dep]
+
+    def test_plain_review_tries_the_next_reviewer(self):
+        self.env.update(FAKE_WRITE="one.py=x", FAKE_PLAIN_ANSWER="REVIEW: pass")
+        _, _, rec = self.queued_write("codex", "--check", "python -c pass")
+        assert [r.split(":")[0] for r in rec["review"]["tried"]][:2] == ["demo", "claude"]
+        assert assessment.review_status(rec) == "passed"
+
+    def late_pass(self, status):
+        self.env.update(FAKE_STATUS_CODEX="api_error", CCX_CLAUDE_BIN="none", FAKE_STATUS_ANTIGRAVITY=status)
+        item, dep, rec = self.queued_write("demo")
+        assert owed.is_owed(rec) and rec["result"]["status"] == "partial"
+        assert self.items()[item]["status"] != "done" and dep not in self.q("ls", "--long")["ready"]
+        self.env.update(FAKE_STATUS_CODEX="done", FAKE_SUMMARY="REVIEW: pass")
+        assert self.j("owed", "--run")["reviewed"][0]["review"] == "pass"
+        after = self.rec(rec["run_id"])
+        assert assessment.review_status(after) == "passed"
+        return item, dep, after
+
+    def test_late_pass_finishes_a_plain_write(self):
+        item, dep, after = self.late_pass("plain")
+        assert after["result"]["status"] == "done" and verdicts.evidence(after) == "review passed"
+        assert "JSON" in receipt.compact(after)["hint"]
+        assert self.items()[item]["status"] == "done" and self.q("ls", "--long")["ready"] == [dep]
+
+    def test_late_pass_does_not_finish_structured_partial(self):
+        item, dep, after = self.late_pass("partial")
+        assert after["result"]["status"] == "partial"
+        assert self.items()[item]["status"] != "done" and dep not in self.q("ls", "--long")["ready"]
+
+    def merged(self, **first):
+        self.git_init()
+        self.env["FAKE_PLAIN_ANSWER"] = "- [p1] done: A\n- [p2] done: B"
+        tasks = [{"id": f"p{i}", "to": "demo", "tier": "T1", "mode": "write", "review": "off", "minutes": 2,
+                  "brief": f"write piece {i}", "cwd": str(self.work)} for i in (1, 2)]
+        tasks[0].update(first)
+        plan = self.work / "plan.json"
+        plan.write_text(json.dumps({"tasks": tasks}), encoding="utf-8")
+        out = self.j("batch", str(plan), "--from", "claude", "--merge", "--force", code=2)
+        res = out["results"]
+        assert len(res) == 2 and res[0]["run_id"] == res[1]["run_id"]
+        assert all("JSON" in r["hint"] and r["status"] == r["piece_state"] for r in res)
+        rec = self.rec(res[0]["run_id"])
+        assert (Path(rec["cwd"]) / "agy.txt").is_file()
+        assert rec["result"]["summary"] == self.env["FAKE_PLAIN_ANSWER"]
+        ev, = [r for r in ledger.rows(Paths(self.hub)) if r.get("type") == "merge"]
+        for rows in (rec["pieces"], ev["pieces"]):
+            assert [(r["ok"], r["state"]) for r in rows] == [(r["ok"], r["status"]) for r in res]
+        return [(r["ok"], r["status"]) for r in res]
+
+    def test_merged_plain_lines_need_evidence_per_piece(self):
+        assert self.merged() == [(False, "unverified")] * 2
+
+    def test_merged_plain_one_check_only_verifies_its_piece(self):
+        assert self.merged(check={"file_exists": "agy.txt"}) == [(True, "done"), (False, "unverified")]
 
     def test_module_exits_nonzero_after_its_last_message(self):
         self.env["FAKE_STATUS_ANTIGRAVITY"] = "plain_then_error"

@@ -271,7 +271,7 @@ def prompt(rid, text):
     if status == "bad_schema":
         answer = "I had to login somewhere and hit the 429 page, it seems fine."
     if status in ("plain", "plain_then_error"):
-        answer = "The answer is 42.\nSee the calculation above."
+        answer = os.environ.get("FAKE_PLAIN_ANSWER", "The answer is 42.\nSee the calculation above.")
     update(sessionUpdate="agent_thought_chunk", content={"type": "text", "text": "hm"})
     say(answer, 3)
     end(rid, usage=None if os.environ.get("FAKE_NO_USAGE") or status == "each_request" else USAGE)

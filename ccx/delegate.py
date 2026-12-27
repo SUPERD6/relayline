@@ -66,9 +66,8 @@ from .relaypack import task_text
 from .request import Request
 from .review import cost_of, review_run as _review
 from .review_task import ASKED_THEN, rules_from
-from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
-                       verify_builtin)
-from .verdicts import evidence as delivery_evidence
+from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, settle_plain_reply,  # noqa: F401
+                       soft_verdicts, verify, verify_builtin)
 from .writers import BASE_CONTENT_CHECK, HANDOFF_CONTENT_CHECK, implementation_writers, inherit_writers
 from .workspace import (HANDOFF_TIMEOUT, _git, bash_form, chain_snapshot, commit_state, diffstat,  # noqa: F401
                         handoff_content_matches, handoff_visible, handover_border, keep_start, make_worktree, mark_run_end,
@@ -3655,9 +3654,8 @@ def _answer_status(req: Request, record: dict, oc: Outcome, status: str | None) 
         record["kind"] = "no_answer"
     if oc.plain_reply and oc.ok and oc.result:
         record["plain_reply"] = True
-        # The module supplied no status. Only the usual evidence can complete this delivery.
-        if record.get("kind") == "ok" and delivery_evidence(record) is not None:
-            status = record["result"]["status"] = "done"
+        settle_plain_reply(record)
+        status = record["result"]["status"]
     return status
 
 
