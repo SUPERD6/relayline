@@ -11,7 +11,7 @@ import pytest
 
 from ccx import apiread, ledger, projects, ui
 from ccx.commands.ui import _chat
-from test_chat_page import KEY
+from test_chat_page import KEY, WORDS
 from test_api_writes import HANGS, Writes, writes
 from test_ui_runs import HeadlessBrowser
 
@@ -231,7 +231,10 @@ class TestFromASentenceToAResult(Writes):
             b.evaluate("(()=>{const w=document.getElementById('words');w.value='the shop';w.dispatchEvent(new Event('input'))})()")
             b.wait_for(FREE)
             b.evaluate("document.querySelector('[data-f=sendform]').click()")
-            b.wait_for("!document.querySelector('.needs') && !!document.querySelector('#job .primary[data-f=accept]')")
+            # The question is settled. Review passed, but this job had no project check (#2175).
+            b.wait_for("!document.querySelector('.needs') && !!document.querySelector('#job [data-f=accept]')")
+            self.assertEqual(b.evaluate("[...document.querySelectorAll('#jobTop .acts .primary')].map(n=>n.dataset.f)"), ["more"])
+            self.assertEqual(b.evaluate("document.querySelector('#job [data-f=accept]').innerText"), WORDS["zh"]["accept_anyway"])
         self.assertEqual((len(self.rounds()), (self.work / "a.py").read_text()), (2, "x = 9"))
         # out of quota: nothing said here would be an answer
         rec = max((ledger.load_run(self.p, x) for x in self.rounds()), key=lambda x: x["ts"])
