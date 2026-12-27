@@ -235,7 +235,7 @@ def _entry(row: tuple[bytes, bytes]) -> str:
     return os.fsdecode(b"%s %s 0" % row)
 
 
-def _staged(repo: Path, snap: dict) -> list[str]:
+def staged_in(repo: Path, snap: dict) -> list[str]:
     """The files that this run gave another entry in the index, as far as that can be told."""
     if not snap.get("index_began") or not snap.get("end_index"):
         return []
@@ -246,14 +246,19 @@ def _staged(repo: Path, snap: dict) -> list[str]:
     return [os.fsdecode(n) for n in said.split(b"\0") if n]
 
 
+def end_trees(runs: list[dict]) -> list[str | None]:
+    """The tree of the files as each of these left them; of one that was cut off, as the one that went on from it found them."""
+    return [(s.get("after") or {}).get("tree") or then.get("found") for s, then in zip(runs, [*runs[1:], {}])]
+
+
 def staged_by_runs(repo: Path, runs: list[dict], index) -> dict[str, tuple[str, str | None]]:
     """{name: (its entry in the index before that, the tree of the files as the round before that left them)} of those that these
     `runs` (their undo.json, first to last) gave another one, which is there still. What somebody staged between two of them is not
     theirs, and it is as far back as this goes; no tree: before all of them, or that cannot be told. `index(names)`: {name: its entries} now."""
-    names = {n for snap in runs for n in _staged(repo, snap)}
+    names = {n for snap in runs for n in staged_in(repo, snap)}
     now = {n: x[0] for n, x in (index(sorted(names)) or {}).items() if len(x) == 1 and not x[0].startswith("160000")} if names else {}
-    rounds = [([_rows_if(repo, snap.get(k), sorted(now)) for k in ("index_began", "end_index")], (snap.get("after") or {}).get("tree"))
-              for snap in reversed(runs)] if now else []
+    rounds = [([_rows_if(repo, snap.get(k), sorted(now)) for k in ("index_began", "end_index")], tree)
+              for snap, tree in reversed([*zip(runs, end_trees(runs))])] if now else []
     out = {}
     for n, entry in now.items():
         at, tree = entry, None
@@ -330,14 +335,15 @@ def _only_there(repo: Path, left: set[tuple], trees: list[str | None], runs: lis
 
 def replaced(repo: Path, runs: list[dict], others: list[dict], names: set[str], trees: list[str | None], kept) -> dict[str, list[str]]:
     """{name: git's ids} of the versions that somebody had staged and nothing else has, when one of these `runs` (first to last), or for
-    these `names` one of the `others`, staged the file again: not in `trees`, and not what the index is to have (`kept(names)`: {name: its entry})."""
+    these `names` one of the `others`, staged the file again: not in `trees`, and not what the index is to have (`kept(names)`: {name: its entry}).
+    One that is `taken_back` said so then."""
     those, runs, had = len(runs), [*runs, *others], []
     ids = list(dict.fromkeys(x for s in runs for k in ("index_began", "end_index") if (x := s.get(k))))
     said = _git(repo, "cat-file", "--batch-check=%(objectname)", data="".join(f"{x}^{{tree}}\n" for x in ids).encode()).decode().splitlines() if ids else []
     tree = dict(zip(ids, said))
     for i, snap in enumerate(runs):
-        if tree.get(snap.get("index_began")) != tree.get(snap.get("end_index")):           # else it staged nothing
-            again = sorted(n for n in _staged(repo, snap) if i < those or n in names)
+        if not snap.get("taken_back") and tree.get(snap.get("index_began")) != tree.get(snap.get("end_index")):           # else it staged nothing
+            again = sorted(n for n in staged_in(repo, snap) if i < those or n in names)
             had += (_rows_if(repo, snap["index_began"], again) or {}).items() if again else []
     to_be = kept(sorted({n for n, _ in had})) if had else {}
     lost, out = _only_there(repo, {(n, x) for n, x in had if x[0] != b"160000" and to_be.get(n) != _entry(x)}, trees, runs), {}
@@ -450,10 +456,13 @@ class Join:
             index = self._entries(names)
             began = _rows(self.repo, self.start, names) if self.start else {}
             was = lineends.were(self.repo, self.base, tracked, self.began)
-            staged_on = {tree: _rows(self.repo, tree, names) for tree in {x for n, (_, x) in self.held.items() if x and n in names}}
+            staged_on = {tree: _rows_if(self.repo, tree, names) for tree in {x for n, (_, x) in self.held.items() if x and n in names}}
             for n in names:
                 if n in before and n in left:
-                    then = staged_on.get(self.held[n][1], {}).get(n) if n in self.held else None
+                    tree = self.held[n][1] if n in self.held else None
+                    if tree and staged_on[tree] is None:           # git has cleaned it up: what is the runs' in that version cannot be told
+                        continue
+                    then = staged_on[tree].get(n) if tree else None
                     got = self._one(n, before[n], left[n], index.get(n), began.get(n), was.get(n), then)
                     if got:
                         out[n] = got

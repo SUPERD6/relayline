@@ -826,6 +826,13 @@ class TestAccept(Writes):
         (mine.parent / "more.py").write_text("m")                      # a new one counts too
         self.assertIn("more.py", self.no("cannot", "accept", job=it["run"], seen=row["rev"], ok=True, request_id="a"))
         (mine.parent / "more.py").unlink()
+        note = self.p.runs / it["run"] / "undo.json"                     # of a round that was cut off nobody can tell
+        kept = note.read_text(encoding="utf-8")
+        note.write_text(json.dumps({k: v for k, v in json.loads(kept).items() if k != "after"}), encoding="utf-8")
+        self.no("cannot", "accept", job=it["run"], seen=row["rev"], ok=True, request_id="a")
+        look = json.loads(self.ccx("q", "accept", "q1", "--dry-run", "--cwd", str(self.work)).stdout)
+        self.assertIn("no record", look["plan"][0]["changed_after"])
+        note.write_text(kept, encoding="utf-8")
         look = json.loads(self.ccx("q", "accept", "q1", "--dry-run", "--cwd", str(self.work)).stdout)
         self.assertNotIn("changed_after", look["plan"][0])
         self.assertTrue(self.ask("accept", job=it["run"], seen=row["rev"], ok=True, request_id="a")["done"]["did"])

@@ -235,6 +235,8 @@ def test_a_later_round_stages_over_what_somebody_had_staged(proj):  # noqa: F811
     code, out = undo(proj, run, "--apply")
     assert code == 0 and (proj.work / "a.txt").read_bytes() == LINES and not (proj.work / "b.txt").exists(), out
     assert staged(proj).encode() == LINES.replace(b"line 30\n", b"mine\n").strip() and "staged_lost_note" not in out, out
+    code, out = undo(proj, run)                                        # asked once more
+    assert "git cat-file" not in str(out), out
 
 
 @pytest.mark.parametrize("last", [False, True])
@@ -332,7 +334,7 @@ def test_a_later_run_of_its_own_stages_over_it(proj, which):  # noqa: F811
     else:
         assert held[:12] in out["staged_lost_note"] and (proj.work / "a.txt").read_bytes() == LINES, out
         code, out = undo(proj, second, "--apply")
-        assert code == 0 and (proj.git("rev-parse", ":a.txt") == held or held[:12] in out["staged_lost_note"]), out
+        assert code == 0 and (proj.git("rev-parse", ":a.txt") == held) != (held[:12] in out.get("staged_lost_note", "")), out
 
 
 def test_what_somebody_staged_is_told_when_there_are_new_commits(proj):  # noqa: F811
@@ -345,7 +347,7 @@ def test_what_somebody_staged_is_told_when_there_are_new_commits(proj):  # noqa:
     proj.git("add", "d.txt")
     proj.git("commit", "-qm", "d", "--", "d.txt")
     code, out = undo(proj, run, "--apply")
-    assert code == 0 and (proj.git("rev-parse", ":c.txt") == held or held[:12] in out["staged_lost_note"]), out
+    assert code == 0 and (proj.git("rev-parse", ":c.txt") == held) != (held[:12] in out.get("staged_lost_note", "")), out
 
 
 def test_nothing_is_said_of_versions_that_are_not_lost(proj):  # noqa: F811
@@ -410,7 +412,7 @@ def test_a_round_that_was_cut_off_after_it_had_staged(proj, gone):  # noqa: F811
     go_on(proj, run, "open('b.txt','w').write('b'); " + ADDS)
     cut_off(proj, max(proj.runs.glob("*/undo.json")), gone)
     code, out = undo(proj, run, "--apply")
-    assert code == 0 and (held[:12] in out.get("staged_lost_note", "") or "mine" in staged(proj)), out
+    assert code == 0 and ("mine" in staged(proj)) != (held[:12] in out.get("staged_lost_note", "")), out
 
 
 @pytest.mark.parametrize("gone", ["index_began", "end_index"])
@@ -491,3 +493,51 @@ def test_a_script_where_no_file_says_whether_it_can_be_run(proj):  # noqa: F811
     cut_off(proj, proj.runs / run / "undo.json", "after")
     code, out = undo(proj, run, "--apply")
     assert code == 0 and (proj.work / "a.txt").read_bytes() == LINES, out
+
+
+@pytest.mark.parametrize("first, then", [
+    ("open('n.txt','w').write('half')", "open('n.txt','w').write('whole')"),
+    (sets("a.txt", 10, b"half\n"), sets("a.txt", 10, b"whole\n")),
+    (sets("a.txt", 10, b"half\n"), sets("a.txt", 10, b"line 10\n") + "; open('b.txt','w').write('b')"),
+])
+def test_what_a_round_had_staged_before_it_was_cut_off_is_no_persons(proj, first, then):  # noqa: F811
+    start(proj)
+    was = proj.git("ls-files", "-s")
+    run = write(proj, first + "; " + ADDS)
+    cut_off(proj, proj.runs / run / "undo.json", "after")
+    go_on(proj, run, then + "; " + ADDS)
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and "git cat-file" not in str(out), out
+    assert proj.git("ls-files", "-s") == was and proj.git("status", "--porcelain") == "" and (proj.work / "a.txt").read_bytes() == LINES, out
+
+
+def test_a_later_job_of_two_rounds_was_undone_by_its_first(proj):  # noqa: F811
+    start(proj)
+    first = write(proj, sets("a.txt", 10, b"two\n"))
+    later = write(proj, sets("a.txt", 40, b"other\n"))
+    stage_and_put_back(proj, 30, b"mine\n")
+    go_on(proj, later, "open('b.txt','w').write('b'); " + ADDS)
+    for run in (later, first):
+        code, out = undo(proj, run, "--apply")
+        assert code == 0 and "git cat-file" not in str(out) and "\nmine\n" in staged(proj), out
+    assert staged(proj).encode() == LINES.replace(b"line 30\n", b"mine\n").strip()
+
+
+def test_what_a_job_that_was_undone_had_staged_is_no_persons(proj):  # noqa: F811
+    start(proj)
+    first = write(proj, sets("a.txt", 10, b"two\n"))
+    later = write(proj, sets("a.txt", 40, b"half\n") + "; " + ADDS + "; " + sets("a.txt", 40, b"other\n"))
+    write(proj, "open('b.txt','w').write('b'); " + ADDS)
+    for run in (later, first):
+        code, out = undo(proj, run, "--apply")
+        assert code == 0 and "git cat-file" not in str(out), out
+
+
+def test_somebody_staged_what_another_job_had_left(proj):  # noqa: F811
+    start(proj)
+    first = write(proj, sets("a.txt", 10, b"two\n"))
+    later = write(proj, sets("a.txt", 40, b"other\n"))
+    proj.git("add", "a.txt")
+    go_on(proj, later, sets("a.txt", 42, b"more\n") + "; " + ADDS)
+    code, out = undo(proj, first, "--apply")
+    assert code == 0 and "git cat-file" not in str(out), out
