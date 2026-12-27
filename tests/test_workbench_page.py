@@ -132,6 +132,14 @@ def test_the_dialog_speaks_of_a_note_only_when_there_is_one(tmp_path, desk, cler
     assert ("要另外写" in out) is bool(note)
 
 
+def _usage_texts(desk):
+    row = _find(desk, run_id="receipt")
+    return _page(_records(desk), f"""
+        await open("{row['key']}");
+        await click([...$("detail").all()].find(e => e.dataset.tab === "usage"));
+        return [...$("detail").all()].filter(e => e.tag === "div" && e.kids.length === 2).map(e => e.textContent);""")
+
+
 def test_a_part_of_the_usage_is_called_at_least(tmp_path, desk):
     """#2084, for the run and for the attempt."""
     read = {"agent": "codex", "started_at": 1, "seconds": 2, "ae_usd": .02, "usage": {"input_tokens": 1500, "output_tokens": 10}}
@@ -139,13 +147,30 @@ def test_a_part_of_the_usage_is_called_at_least(tmp_path, desk):
     unseen = {"usage_partial": True, "ae_usd": 0, "usage": {"input_tokens": 0, "output_tokens": 0}}
     for more, tokens, cost in (({"usage_partial": True}, "至少 1,510", "至少 $0.02"), ({}, "1,510", "$0.02"), (unseen, "未知", "未知")):
         ledger.write_record(desk.p.runs / "receipt", {**rec, "attempts": [{**read, **more}]})
-        row = _find(desk, run_id="receipt")
-        texts = _page(_records(desk), f"""
-            await open("{row['key']}");
-            await click([...$("detail").all()].find(e => e.dataset.tab === "usage"));
-            return [...$("detail").all()].filter(e => e.tag === "div" && e.kids.length === 2).map(e => e.textContent);""")
+        texts = _usage_texts(desk)
+        assert "执行耗时2 s" in texts
         assert "Tokens" + tokens in texts and "API 等价费用" + cost in texts, texts
         assert any(x.startswith("Codex") and x.endswith("2 s" if more is unseen else " · " + cost) for x in texts), texts
+
+
+@pytest.mark.parametrize("state,times,tokens,cost,elapsed", [
+    ("running", [3], "至少 25", "至少 $0.25", "至少 3 s"),
+    ("finished", [3, None], "50", "$0.5", "至少 3 s"),
+    ("finished", [None], "25", "$0.25", "未知"),
+    ("finished", [0], "25", "$0.25", "0 s"),
+])
+def test_running_usage_and_missing_times_are_lower_bounds(tmp_path, desk, state, times, tokens, cost, elapsed):
+    """#2099: only the run omits the attempt in flight. An unknown duration does not change a known price."""
+    read = {"agent": "codex", "ae_usd": .25, "usage": {"input_tokens": 20, "output_tokens": 5}}
+    attempts = [{**read, "seconds": s} if s is not None else {**read, "recovered": True, "seconds": 0, "seconds_unknown": True}
+                for s in times]
+    _run(desk.p, tmp_path / "work", state=state, attempts=attempts)
+    texts = _usage_texts(desk)
+    assert "Tokens" + tokens in texts and "API 等价费用" + cost in texts and "执行耗时" + elapsed in texts, texts
+    if state == "running":
+        assert "Codex3 s · $0.25" in texts
+    if None in times:
+        assert "Codex耗时未知 · $0.25" in texts
 
 
 def test_the_receipt_follows_the_language(tmp_path, desk, clerk):
