@@ -15,7 +15,7 @@
 - `ccx q run` without a yes: pieces that change files and have to share the project folder take turns, as those of an
   approved list and of `ccx batch` do. They wrote in it at the same time.
 - The same work given twice is done once: `ccx q add` of a piece that asks for the same, word for word, as one that is
-  not finished names that one and adds nothing, and so does a plan (`ccx batch`: `done_once`). `ccx q add --again`, or
+  still to be done names that one and adds nothing, and so does a plan (`ccx batch`: `done_once`). `ccx q add --again`, or
   `"again": true` in the plan, has it done again.
-- `ccx task resume` and `ccx resume` see a run at work also while ccx prepares it, before its AI starts. In those
-  seconds `ccx task resume` started a second AI on the same step.
+- `ccx task resume` sees a run of that step at work also while ccx prepares it (its copy of the project, its files),
+  before its AI starts. In those seconds it started a second AI on the same step.

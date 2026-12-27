@@ -73,8 +73,8 @@ def _cmd_q(a) -> int:
                     minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget,
                     request_id=a.request_id, once=not a.again)
         if it.pop("twin", None):
-            it["why"] = (f"{it['id']} asks for the same, word for word, and is not finished: nothing was added; `--again` has it "
-                         "done once more")
+            it["why"] = (f"{it['id']} asks for the same, word for word, and is still to be done: nothing was added; `--again` has "
+                         "it done once more")
         elif a.check and not it.get("to_confirm"):
             plan_check.mark_typed(paths(), root, it["id"], a.check)
         _out(it)
@@ -1377,11 +1377,12 @@ def _copy_gone(it: dict) -> bool:
 
 def _in_the_way(it: dict, there: list[dict], root: Path, st: dict) -> bool:
     """Has this piece to wait for one of those that are at work in the project folder now? Of two that write there, one waits
-    unless the new one gets a copy of its own; and no writer starts beside a piece that reads and is checked, or the reverse."""
+    unless the new one gets a copy of its own; under a yes no writer starts beside a piece that reads and is checked, or the reverse."""
     writers = any(map(_writes_here, there))
     if _writes_here(it):
-        return any(o.get("check") and not _writer(o) for o in there) or writers and (bool(it.get("resume")) or _must_share(root, st))
-    return writers and bool(it.get("check")) and not _writer(it)
+        return st["turns"] and any(o.get("check") and not _writer(o) for o in there) or writers and (
+            bool(it.get("resume")) or _must_share(root, st))
+    return st["turns"] and writers and bool(it.get("check")) and not _writer(it)
 
 
 def _still_there(st: dict) -> str:
@@ -1596,7 +1597,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
                 return not_yet(it)
             if warm and _own_copy(it, tree) and not _copy_of(_run_record(p, warm) or {}, root):
                 warm = None                # that session works in the project folder, where this piece is not to write
-            if not here or _own_copy(it, tree) or not (_writes_here(it) or it.get("check") and not _writer(it)):
+            if not here or _own_copy(it, tree) or not (_writes_here(it) or standing and it.get("check") and not _writer(it)):
                 return in_turn(it, warm)
             with turn:
                 return not_yet(it) if _left_inside(p, st, root) else in_turn(it, warm)
@@ -1705,7 +1706,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                             continue
                         # line: one that writes waits already. Checks that come after it do not go first, or it never gets a turn
                         if it["id"] in st["left"] or _in_the_way(it, there + new, root, st) or (
-                                line and it.get("check") and not _writer(it)):
+                                standing and line and it.get("check") and not _writer(it)):
                             waits.append(it["id"])
                             if st["git"] and not standing and _writes_here(it) and it["id"] not in st["left"]:
                                 st["shared"] += [o["id"] for o in [*there, *new, it] if _writes_here(o)]
@@ -1747,7 +1748,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                     if report.pause():
                         continue
                     report.give_up(held)
-                done += [{"id": i, "skipped": _still_there(st)} for i in waits if st["left"]]
+                done += [{"id": i, "skipped": why} for i in waits if st["left"] and (why := _still_there(st))]
                 return stop or standing and standing.stop() or (_too_dear(holds, approved) if short else None)
             # a piece held by another folder, or by a budget the person may raise, is asked about again every POLL
             # seconds, not only when one of ours ends
@@ -2193,8 +2194,8 @@ def register(sub) -> None:
     ad.add_argument("--budget", type=float, help="this item's budget (API-equivalent USD); split parts share it")
     ad.add_argument("--request-id", metavar="KEY", help="your own name for this request: asked again with the same "
                     "content, the piece (or plan) already queued is returned and nothing is added twice")
-    ad.add_argument("--again", action="store_true", help="add it although a piece that asks for the same, word for word, is not "
-                    "finished yet (without this, that one is returned and nothing is added; in a plan: \"again\": true)")
+    ad.add_argument("--again", action="store_true", help="add it although a piece that asks for the same, word for word, is "
+                    "still to be done (without this, that one is returned and nothing is added; in a plan: \"again\": true)")
     ad.add_argument("--plan", help="plan JSON: {\"tasks\": [{id, title?, brief, deps?, check?, minutes?, mode?, kind?, "
                     "to?, files?}]} or task-split's {\"pieces\": [{id, title, depends_on?, files?}]}; a dependency may "
                     "name a later piece; an unknown id is an error")

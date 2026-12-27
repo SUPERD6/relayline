@@ -5,13 +5,18 @@ import os
 import random
 import subprocess
 import sys
+from unittest.mock import patch
 
 import pytest
 
-from ccx import delegate, queue as wq, runners
-from ccx.config import Paths
+from ccx import cli, delegate, queue as wq, runners
+from ccx.commands import delegation
+from ccx.config import Paths, paths
 from ccx.ledger import write_record
+from test_queue_budget_held_1571 import Loops
 from test_queue_pipeline import QEnv
+from test_same_job import CHECKPOINT
+from test_same_task_1588 import Busy
 
 
 @pytest.fixture
@@ -111,6 +116,10 @@ def test_a_file_relative_and_absolute(root, one, two, same):
         assert wq.clash(a, b, root) is wq.clash(b, a, str(root)) is same
 
 
+def test_a_name_no_file_can_have(root):
+    assert not wq.clash({"files": ["a\0b"]}, {"files": ["a"]}, root)
+
+
 def test_the_list_keeps_them_apart(root):
     wq.add(root, "A", "A", files=["a.py"])
     wq.add(root, "B", "B", files=[str(root / "a.py")])
@@ -142,6 +151,24 @@ class TestTheSameWorkTwice(QEnv):
         self.q("run")
         self.assertNotIn("already_queued", self.q(*self.ONE))
 
+    def test_one_that_was_stopped_is_not_in_the_way(self):
+        wq.update(self.work, self.q(*self.ONE)["id"], status="blocked", why=wq.STOPPED)
+        self.assertNotIn("already_queued", self.q(*self.ONE))
+
+    def test_what_waits_for_a_confirmation_takes_no_piece_in(self):
+        """It may be refused later: then the person's own piece would be gone with it. Nor does a broken line there stop anything."""
+        mine = {"title": self.ONE[1], "brief": self.ONE[1], "mode": "read", "to": "codex"}
+        for more in ({"deps": []}, {"deps": 7}, {"deps": [1, "q1"]}):
+            with patch.object(wq, "load", lambda root, load=wq.load, **kw: {**load(root, **kw), "taken": {
+                    "q9": {"ev": "add", "id": "q9", "parent": None, "depth": 0, **mine, **more}}}):
+                self.assertNotIn("already_queued", wq.add(self.work, once=True, **mine))
+            wq.update(self.work, max(self.items()), status="done")
+
+    def test_a_plan_that_tells_them_apart_by_what_the_queue_drops(self):
+        x = {"brief": "review x", "mode": "read"}
+        out = self.q("add", "--plan", self.file({"tasks": [{**x, "model": "a"}, {**x, "model": "b"}]}))
+        self.assertEqual(len(out["added"]), 2)
+
     def test_in_a_plan(self):
         x = {"brief": "do x", "mode": "read"}
         plan = {"tasks": [{"id": "a", **x}, {"id": "b", **x}, {"id": "c", "brief": "after b", "deps": ["b"]},
@@ -167,6 +194,53 @@ class TestTheSameWorkTwice(QEnv):
         f = self.hub / "plan.json"
         f.write_text(json.dumps(plan), encoding="utf-8")
         return str(f)
+
+
+class TestWritersTakeTurnsInLanes(Loops):
+    def test_without_a_yes_and_without_a_budget(self):
+        """The three have nothing in common but the folder, which is not in git: no copy for any of them."""
+        ids = [wq.add(self.root, "t", str(n), mode="write", to=to)["id"] for n, to in ((1, "codex"), (2, "claude"), (3, "codex"))]
+        for how in ("waves", "refill"):
+            self.peak = 0
+            self.run_queue(how)
+            self.assertEqual((self.peak, len(self.started)), (1, 3), how)
+            self.started.clear()
+            for i in ids:
+                wq.update(self.root, i, status="todo")
+
+    def test_readers_with_a_check_go_beside_a_writer_as_before(self):
+        self.together = range(1, 3)
+        wq.add(self.root, "t", "1", mode="write")
+        wq.add(self.root, "t", "2", mode="read", check="echo ok")
+        self.run_queue()
+        self.assertEqual(self.peak, 2)
+
+
+class TestAStepThatIsBeingPrepared(Busy):
+    def test_while_its_copy_is_made(self):
+        """No record of it yet, and an earlier run of the step was cut off: that one is not begun anew beside it."""
+        task = subprocess.run([sys.executable, str(CHECKPOINT), "init", "--title", "long job", "--step", "part a"], cwd=self.work,
+                              env=self.env, check=True, capture_output=True, text=True).stdout.strip()
+        more = ["--from", "claude", "--to", "codex", "--minutes", "60", "--review", "off", "--task", task, "--step", "1"]
+        self.go_file.touch()
+        r = self.ccx("run", *more, "--mode", "read", "look at a.py")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        f = next((self.hub / "ccx" / "runs").glob("*/run.json"))
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "kind": "interrupted"}), encoding="utf-8")
+        seen = len(list(self.top.glob("seen-*")))
+        with delegation.step_held(paths(), task, 1, self.work, "20261226-000000-aaaa"):        # what `ccx run --task` does first
+            r = self.ccx("task", "resume", task)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn(f"step 1 of {task} right now, run 20261226-000000-aaaa", r.stdout + r.stderr)
+        self.assertEqual(len(list(self.top.glob("seen-*"))), seen)
+
+    def test_a_run_of_it_holds_it(self):
+        with patch.object(delegation, "step_held", side_effect=RuntimeError("asked")) as asked, patch.dict(os.environ, self.env):
+            for args in (["run", "--from", "claude", "--to", "codex", "--mode", "read", "--task", "t", "--step", "2", "look"],):
+                with self.assertRaisesRegex(RuntimeError, "asked"):
+                    args = cli.build_parser().parse_args(args)
+                    args.fn(args)
+            self.assertEqual(asked.call_args.args[1:3], ("t", 2))
 
 
 def test_a_run_that_is_still_being_prepared_is_at_work(tmp_path):

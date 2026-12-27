@@ -786,6 +786,22 @@ def _ask_the_person(p, a, cfg, before: dict | None, mode: str, *, cap: bool = Fa
         raise
 
 
+def _step_key(task: str, step, cwd) -> str:
+    from .. import same_task
+    return same_task.key_of({"brief": f"step {step} of {task}"}, canonical(learn.cp_root(Path(cwd or os.getcwd()))))
+
+
+@contextmanager
+def step_held(p, task: str, step, cwd, rid: str | None):
+    """For the length of a run of this step, also while it is prepared and has no record yet: `ccx task resume` starts nothing then.
+    A run beside another one of the same step goes on as well, it is a part of it."""
+    from .. import same_task
+    with ExitStack() as held:
+        with suppress(same_task.Going):
+            held.enter_context(same_task.hold_here(p, _step_key(task, step, cwd), rid))
+        yield
+
+
 def _run_task(a, admission, held) -> int:
     from . import after, carry_on
     carry_on.check(a)
@@ -864,6 +880,8 @@ def _run_task(a, admission, held) -> int:
         going, own_id = _still_going(p, a, held)
         if going:
             return 0
+        if a.task and a.step and not a.bg:
+            held.enter_context(step_held(p, a.task, a.step, a.cwd, own_id or os.environ.get("CCX_RUN_ID")))
     if getattr(a, "base", None) and not os.environ.get("CCX_RUN_ID") and not (a.worktree and apply_mode(_run_spec(a, _brief(a)))["mode"] == "write"):
         print("ccx: note: --base only applies to a write run with --worktree; ignored", file=sys.stderr, flush=True)
     pre = getattr(a, "preflight_files", None)
@@ -1472,10 +1490,10 @@ def _cmd_task(a, held) -> int:
     from .. import nested, same_task
     from ..delegate import refuse_if_busy
     try:
-        held.enter_context(same_task.hold(p, same_task.key_of({"brief": f"step {nxt['n']} of {a.task}"}, canonical(root))))
-    except same_task.Going:
-        raise ValueError(f"another `ccx task resume` is going on with step {nxt['n']} of {a.task} right now: "
-                         "`ccx now` lists its run") from None
+        held.enter_context(same_task.hold(p, _step_key(a.task, nxt["n"], root)))
+    except same_task.Going as e:
+        raise ValueError(f"somebody is going on with step {nxt['n']} of {a.task} right now"
+                         + (f", run {e.run_id}: `ccx show {e.run_id} --wait`" if e.run_id else ": `ccx now` lists its run")) from None
     for rec in its(nested.look(p)[0]):           # one that has just started has no session yet, and is no less at work
         refuse_if_busy(p, rec, then=f"ccx task resume {a.task}")
     runs = its(ledger.rows(p))
@@ -2003,6 +2021,8 @@ def cmd_batch(a) -> int:
                         doing[id(r)] = Doing(e)
                         continue
                     free.append(r)
+                    if r.task and r.step:
+                        held.enter_context(step_held(p, r.task, r.step, r.cwd, rid))
                     if said:
                         before[shown] = said
                 return do(free, rid) if free else None, doing

@@ -370,7 +370,7 @@ ccx q add --plan plan.json            # a whole plan: {"tasks": ...} or task-spl
 ccx q add ... --request-id KEY        # not sure an earlier `q add` arrived? ask again with the same KEY: what is already
                                       # queued is returned (failed or done too: it is not run again), not added twice;
                                       # the same KEY for other work, or for a changed plan file, is refused
-ccx q add ... --again                 # the list has a piece that asks for the same, word for word, and is not finished: without
+ccx q add ... --again                 # the list has a piece that asks for the same, word for word, and is still to be done: without
                                       # this nothing is added and that one is named; with it the work is done once more
 ccx q run --gate                      # dependents start only after your yes (`ccx verify RUN --ok 1` or `ccx q done
                                       # <id> --ok 1`; default off); parallel
