@@ -431,6 +431,9 @@ def test_start_and_ephemeral_record_cannot_authorize_chat_or_keep_a_confirmation
     try:
         with pytest.raises(ValueError, match="select a project"):
             srv.prepare_chat(want)
+        ledger.atomic_json(p.runs / rid / "run.json", {"cwd": str(root)})
+        with pytest.raises(ValueError, match="select a project"):
+            srv.prepare_chat(want)
         put_run(p.hub, rid, root)
         preview = srv.prepare_chat(want)
         assert preview["argv"][4:6] == ["--cwd", str(root.resolve())]
@@ -607,18 +610,23 @@ def test_regular_ui_shows_stop_and_read_only_exited_start_in_both_languages(tmp_
         thread.join(5)
 
 
-@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check chat targets across regular page polls")
-def test_chat_poll_never_selects_a_start_or_reuses_a_vanished_project(tmp_path, monkeypatch):
-    from test_ui import put_run
-    from test_ui_runs import HeadlessBrowser, daily_role
-    from test_workbench import _serve
-    p, a, b = Paths(tmp_path / "hub"), tmp_path / "alpha", tmp_path / "beta"
-    for root in (a, b):
-        (root / ".git").mkdir(parents=True)
+@pytest.fixture
+def picker_hub(tmp_path, monkeypatch):
     for name in ("quota_view", "leads"):
         monkeypatch.setattr(ui, name, lambda *a, **kw: [])
     for name in ("month_view", "today_view", "_inbox"):
         monkeypatch.setattr(ui, name, lambda *a, **kw: None)
+    return Paths(tmp_path / "hub")
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check chat targets across regular page polls")
+def test_chat_poll_never_selects_a_start_or_reuses_a_vanished_project(tmp_path, picker_hub):
+    from test_ui import put_run
+    from test_ui_runs import HeadlessBrowser, daily_role
+    from test_workbench import _serve
+    p, a, b = picker_hub, tmp_path / "alpha", tmp_path / "beta"
+    for root in (a, b):
+        (root / ".git").mkdir(parents=True)
     daily_role(a)
     put_run(p.hub, "beta", b)
     rid = ledger.new_run_id(p)
@@ -662,6 +670,38 @@ def test_chat_poll_never_selects_a_start_or_reuses_a_vanished_project(tmp_path, 
         choose(bid)
         preview(b)
         assert not p.ledger.exists()
+    finally:
+        if browser:
+            browser.close()
+        srv.stop()
+        thread.join(5)
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check the copy-only project picker")
+def test_start_is_not_a_copy_target_or_a_reason_to_change_the_default(tmp_path, picker_hub, monkeypatch):
+    from ccx import settings
+    from test_ui import put_run
+    from test_ui_runs import HeadlessBrowser, request
+    from test_workbench import _serve
+    p, a, b, c = picker_hub, tmp_path / "alpha", tmp_path / "beta", tmp_path / "gamma"
+    for root in (a, b, c):
+        (root / ".git").mkdir(parents=True)
+    monkeypatch.setattr(ui.personcheck, "status", lambda: {"available": False, "why": "not_built"})
+    settings.set_setting(p, "ui.agent_friendly", "on")
+    put_run(p.hub, "alpha", a, ts=time.time() - 100)
+    put_run(p.hub, "beta", b, ts=time.time() - 60)
+    for root in (a, c):
+        ledger.note_background(p.runs / ledger.new_run_id(p), root, False, None)
+    srv = ui.UI(p, idle_s=60)
+    thread, browser = _serve(srv), None
+    try:
+        browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for("!!document.querySelector('#compose #project')")
+        options = browser.evaluate("[...document.querySelector('#project').options].map(o => o.value)")
+        assert options == [ui.project_key(b), ui.project_key(a)]
+        assert request(srv, "/api/copy-project/" + ui.project_key(c)) == (200, {})
+        assert request(srv, "/api/copy-project/" + ui.project_key(b))[1]["path"] == str(b.resolve())
     finally:
         if browser:
             browser.close()
