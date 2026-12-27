@@ -721,13 +721,14 @@ def test_one_that_is_not_in_git_saved_in_the_middle_does_not_keep_the_others(pro
     assert everything_of(proj) == {**was, "notes.txt": b"saved just now\n"} and run != again
 
 
-def test_a_file_saved_while_the_others_were_written(proj):
+@pytest.mark.parametrize("name", ["a.txt", "notes.txt"], ids=["git has it", "git does not"])
+def test_a_file_saved_while_the_others_were_written(proj, name):
     run = three(proj)
     was = everything_of(proj)
-    with after_the_files(lambda: (proj.work / "a.txt").write_bytes(b"saved just now\n")):
+    with after_the_files(lambda: (proj.work / name).write_bytes(b"saved just now\n")):
         out = workspace.undo(Paths(proj.hub), run, apply=True)
-    assert out["not_restored"] == ["a.txt"] and "every file is as it was" in out["refused"]
-    assert everything_of(proj) == {**was, "a.txt": b"saved just now\n"} and not (proj.runs / run / "undo-work").exists()
+    assert out["not_restored"] == [name] and "every file is as it was" in out["refused"]
+    assert everything_of(proj) == {**was, name: b"saved just now\n"} and not (proj.runs / run / "undo-work").exists()
 
 
 @pytest.mark.parametrize("at", ["update-index", "move"])
@@ -787,6 +788,27 @@ def test_it_goes_wrong_after_the_line_ends_are_back_too(proj, does, fails):
             assert "every file is as it was" in workspace.undo(Paths(proj.hub), run, apply=True)["refused"]
     assert everything_of(proj) == was and proj.git("ls-files", "-s") == entries
     assert undo(proj, run, "--apply")[0] == 0 and everything_of(proj) == before
+
+
+def test_one_that_cannot_be_read_does_not_keep_the_others_from_going_back(proj):
+    """In use (Windows) just as all is to be as before: that one is named, the others and the index are."""
+    start(proj)
+    run = write(proj, ALL + "\nopen('new.txt','w').write('n')")
+    was, entries, real, busy = everything_of(proj), proj.git("ls-files", "-s"), swap.print_of, []
+
+    def print_of(f):
+        if busy and f.name == "index.html":
+            raise PermissionError(13, "in use")
+        return real(f)
+
+    def held(repo, src, dst):
+        busy.append(1)
+        raise PermissionError(13, "in use")
+    with mock.patch.object(workspace, "_move_new", held), mock.patch.object(swap, "print_of", print_of):
+        with pytest.raises(RuntimeError, match=r"half-way.*just before: index\.html\. The copies"):
+            workspace.undo(Paths(proj.hub), run, apply=True)
+    now = everything_of(proj)
+    assert {n for n in was if now[n] != was[n]} == {"index.html"} and proj.git("ls-files", "-s") == entries
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no such bit")

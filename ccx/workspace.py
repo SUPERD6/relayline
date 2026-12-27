@@ -3958,8 +3958,10 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                 if steps.entries is None:
                     raise undoback.Stop("git could not say what is in its index")
                 # that took time: is there still what was copied, and nothing where nothing was?
-                for done in (set(), {*back.git_has, *_index_conflicts(bare, set(back.git_has))}):       # one that is back may need a folder of that name
-                    if saved_since := [*(x for x, was in stamps.items() if x not in done and [_stamp(repo / x), _stamp(trash / x)] != was),
+                folders = _index_conflicts([*stamps], set(back.git_has))       # only in the index, and a file that comes back needs a folder of that name
+                for done, copy_only in (((), ()), (back.git_has, folders)):
+                    if saved_since := [*(x for x, was in stamps.items() if x not in done and (
+                                           _stamp(trash / x) != was[1] or x not in copy_only and _stamp(repo / x) != was[0])),
                                        *(x for x, state in _kinds(repo, [x for x in bare if x not in done]).items() if state != "gone"), *back.saved_since()]:
                         raise undoback.Stop(_not_put_back(saved_since, set(saved_since), set(), set(), [], []), not_restored=saved_since)
                     if not back.done:
