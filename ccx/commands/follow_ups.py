@@ -14,6 +14,7 @@ from ..assessment import why_stop
 from ..config import hub_env, load_config
 from ..delegate import depth_guard
 from ..fixrounds import POLL_SEC, fix_round, fix_round_due, follow_chain
+from ..project import find_root
 from ..receipt import compact
 from ..request import Request
 from ..runroot import project_root
@@ -55,15 +56,21 @@ def _line(q, anchor):
     return [it for it in q["items"].values() if it["anchor"] == anchor]
 
 
+def _roots(cwd):
+    """A linked checkout can use the main checkout's queue while the job stays in its own folder."""
+    project = project_root(str(cwd))
+    return str(project), str(find_root(Path(cwd)) or project)
+
+
 def shown(p, *, rid=None, root=None):
     """What show and q ls may display. A bad journal must not hide the run itself."""
     try:
         q = queue.follow_ups(p)
         if not q["items"]:
             return []
-        project = project_root(str(root)) if root is not None else None
+        owner = Path(_roots(root)[1]) if root is not None else None
         items = _line(q, _anchor(q, rid, p)) if rid else [
-            it for it in q["items"].values() if Path(it["project"]) == project
+            it for it in q["items"].values() if Path(it.get("queue_root", it["project"])) == owner
             and it["status"] not in ("done", "cancelled")]
         return masked([{k: it[k] for k in ("id", "anchor", "brief", "status", "why", "run", "last") if k in it}
                        for it in items])
@@ -106,9 +113,10 @@ def enqueue(p, a, prev, cfg, caps, brief):
         raise ValueError("--when-done needs follow-up text")
     for key in ("caps_named", "caps_given"):        # same representation as on disk for queue.new_item(once=True)
         caps[key] = list(caps[key])
-    project = str(project_root(prev["cwd"]))
-    binding = dict(project=project, target=_identity(prev), source=prev["run_id"], session=prev.get("session_id"),
-                   settings=queue.request_digest(cfg), hold=_project_hold(p, cfg, prev, project))
+    project, owner = _roots(prev["cwd"])
+    binding = dict(project=project, queue_root=owner, target=_identity(prev), source=prev["run_id"],
+                   session=prev.get("session_id"), settings=queue.request_digest(cfg),
+                   hold=_project_hold(p, cfg, prev, project, owner))
     added = {}
 
     def submit(q):
@@ -207,9 +215,9 @@ def _permitted(p, it, prev):
     if queue.request_digest(cfg) != it["settings"] or cfg != load_config(p):
         raise ValueError("settings changed since submission: check them and resume manually")
     source = ledger.load_run(p, it["source"])
-    cwd = Path(source["cwd"])
+    roots = it["project"], it.get("queue_root", it["project"])
     if (_identity(source) != it["target"] or source["cwd"] != prev["cwd"] or source["mode"] != prev["mode"]
-            or str(project_root(source["cwd"])) != it["project"] or not standby.standalone(prev)
+            or _roots(source["cwd"]) != roots or not standby.standalone(prev)
             or it.get("session") and it["session"] != source.get("session_id")
             or source.get("session_id") != prev.get("session_id") or source["to"] != prev["to"]):
         raise ValueError("the original project, branch or conversation changed")
@@ -224,17 +232,17 @@ def _permitted(p, it, prev):
         raise ValueError(why)
     if why := available.why_not_paid(p, cfg, prev.get("agent") or prev["to"], prev.get("model")):
         raise ValueError(why)
-    if why := it.get("hold") or _project_hold(p, cfg, prev, it["project"]):
+    if why := it.get("hold") or _project_hold(p, cfg, prev, *roots):
         raise ValueError(why)
 
 
-def _project_hold(p, cfg, prev, project):
+def _project_hold(p, cfg, prev, *roots):
     cwd = Path(prev["cwd"])
     firstchange.free(cwd, prev["mode"])
     if autonomy.plain_l0(p, cfg, cwd):
         return "this project requires approval (L0)"
     cat = projects.load(p)
-    for place in {cwd, Path(project)}:
+    for place in {cwd, *map(Path, roots)}:
         entry = projects.find(cat, str(place)) if cat else None
         info = autonomy.level_for(autonomy.in_folder(entry, place), p, cfg)
         if (blocked := autonomy.gate(info, prev["mode"], False, {})):

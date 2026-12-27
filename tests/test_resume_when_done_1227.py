@@ -292,6 +292,44 @@ runpy.run_path({str(FAKES / "fake_codex.py")!r}, run_name="__main__")
             self.assertEqual([it["id"] for it in listing.get("follow_ups", [])], [turn])
         self.assertNotIn("follow_ups", self.j("q", "ls", "--long", "--cwd", str(self.home_codex)))
 
+    def linked_checkout(self):
+        linked = self.work.parent / "outside"
+        for args in (["init", "-q"], ["commit", "-qm", "start", "--allow-empty"],
+                     ["worktree", "add", "-q", "--detach", str(linked), "HEAD"]):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                           cwd=self.work, check=True, **BACKGROUND)
+        (self.work / ".ccx").mkdir(exist_ok=True)
+        (self.work / ".ccx/context.md").write_text("project", encoding="utf-8")
+        self.write(self.done)
+        self.rid = self.j("run", "--from", "claude", "--to", "codex", "--mode", "read", "--tier", "T2",
+                          "--cwd", str(linked), "--no-ab", "--review", "off", "linked checkout")["run_id"]
+        self.done = self.rec(self.rid)
+        self.write(dict(self.done, state="running", result=None, kind=None, ok=False,
+                        ccx_pid=self.owner.pid, ccx_start=proc_start(self.owner.pid)))
+        return linked
+
+    def test_linked_checkout_uses_primary_queue_and_keeps_execution_directory(self):
+        linked = self.linked_checkout()
+        turn = self.without_waiter("keep the checkout")
+        for cwd in (linked, self.work):
+            listing = self.j("q", "ls", "--long", "--cwd", str(cwd))
+            self.assertEqual([it["id"] for it in listing.get("follow_ups", [])], [turn])
+        self.assertNotIn("follow_ups", self.j("q", "ls", "--long", "--cwd", str(self.home_codex)))
+        self.write(self.done)
+        item = self.j("resume", self.rid, "--drain-follow-ups")["follow_ups"][0]
+        self.assertEqual(item["status"], "done")
+        self.assertEqual(Path(self.rec(item["run"])["cwd"]), linked.resolve())
+
+    def test_linked_checkout_switching_to_its_own_queue_needs_new_approval(self):
+        linked = self.linked_checkout()
+        self.without_waiter("stay in project")
+        (linked / ".ccx").mkdir(exist_ok=True)
+        (linked / ".ccx/context.md").write_text("different project", encoding="utf-8")
+        self.write(self.done)
+        item = self.j("resume", self.rid, "--drain-follow-ups", code=2)["follow_ups"][0]
+        self.assertIn("project", item["why"])
+        self.assertEqual(len(self.calls()), 2)
+
     def test_a_different_branch_cannot_take_over(self):
         subprocess.run(["git", "init", "-q", "-b", "starting"], cwd=self.work, check=True, **BACKGROUND)
         self.without_waiter("next")

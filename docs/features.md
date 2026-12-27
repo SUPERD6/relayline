@@ -930,6 +930,8 @@ While an automatic review fix runs, its ID and the original run ID refer to one 
 would open a new conversation stops before sending the queued text.
 
 - See the turns and any reason for waiting in `ccx show RUN` or the project's `ccx q ls` (`--long` for JSON).
+  A linked Git worktree that uses the main checkout's project context shares its queue. A turn still runs in
+  the original working directory. Changing which project owns the queue puts the turn on hold.
   Cancel an unsent turn with `ccx resume RUN --cancel-follow-up q1`, using the ID shown for that turn.
   Once dispatch has started, use `ccx stop` with the new run ID.
 - Each turn waits for a complete result in the same conversation, in submission order. A failure, stop, partial
