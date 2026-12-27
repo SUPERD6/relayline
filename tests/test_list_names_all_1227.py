@@ -14,6 +14,7 @@ import pytest
 from ccx import apijobs, apiread, cli, desk_events, desk_seen, ledger, now, runners, standby, ui, viewdata, viewreader, workbench
 from ccx.commands import delegation, go_on
 from ccx.config import Paths
+from test_api_starts import Calls
 
 
 @pytest.fixture
@@ -78,16 +79,106 @@ def test_started_ids_have_no_authority_and_keep_their_project(start, monkeypatch
     assert not home["running"] and unrelated.name not in json.dumps(home)
     reads = api(p, monkeypatch)
     caller = apiread.Caller("ai", "codex", project)
-    out = reads.look({"project": caller.project, "only": ["jobs", "projects"]}, caller)
+    out = reads.look({"only": ["jobs", "projects"]}, caller)
     assert unrelated.name not in json.dumps(out)
-    assert out["projects"][0]["open"] == 1
+    assert out["projects"] == []  # scope the notice to its owner without making it a selectable project
     assert out["unread"] == ["jobs"] and not out["jobs"] and not any(out["counts"].values())
+    with pytest.raises(apiread.Refused) as unknown:
+        reads.look({"project": caller.project, "only": ["jobs", "projects"]}, caller)
+    assert unknown.value.code == "not_found"
     with pytest.raises(apiread.Refused, match="first run record") as pending:
         reads.job({"id": d.name, "lang": "en"}, caller)
     assert pending.value.code == "unreadable"
     with pytest.raises(apiread.Refused) as outside:
         reads.job({"id": unrelated.name}, caller)
     assert outside.value.code == "not_found"
+
+
+def pending_question(root):
+    from ccx import board, decisions, queue
+    queue.add(root, "piece", "read notes")
+    decisions.hold(root, "q1", "Which file?", "old,new")
+    board.post(root, "codex:one", "all", "@person which file?", "topic")
+
+
+class TestStartTargets(Calls):
+    def setUp(self):
+        super().setUp()
+        from ccx import projects
+        from test_workbench import _run
+        projects.save(self.p, {"projects": []})
+        self.a = self.work.with_name("alpha")
+        self.a.mkdir()
+        self.aid = viewdata.project_key(self.a)
+        _run(self.p, self.work, "beta", tier="T2", ts=time.time() - 60)
+
+    def test_look_and_plan_keep_the_same_project_with_pending_or_exited_starts(self):
+        from test_workbench import _run
+        wish = {"task": "read notes", "mode": "read", "to": {"agent": "codex"}}
+        before = self.ask("look")["projects"]
+        assert [x["id"] for x in before] == [self.pid]
+        rid = ledger.new_run_id(self.p)
+        ledger.note_background(self.p.runs / rid, self.a, False, 42, "first")
+        with patch.object(runners, "win_unread", return_value=False), patch.object(runners, "starting") as alive:
+            for live in (True, False):
+                alive.return_value = live
+                got = self.ask("look")
+                assert "jobs" in got["unread"] and got["projects"] == before
+                assert self.ask("plan", wish=wish, open=got["projects"][0]["id"])["plan"]["project"] == before[0]
+                self.no("not_found", "plan", wish=wish, project=self.aid)
+            _run(self.p, self.a, "older", tier="T2", ts=time.time() - 120)
+            for live in (True, False):
+                alive.return_value = live
+                rows = self.ask("look")["projects"]
+                assert [x["id"] for x in rows] == [self.pid, self.aid]
+                assert rows[1]["open"] == 0 and rows[1]["last_at"] < rows[0]["last_at"]
+                assert self.ask("plan", wish=wish, open=rows[0]["id"])["plan"]["project"] == before[0]
+                assert self.ask("plan", wish=wish, project=self.aid)["plan"]["project"]["folder"] == str(self.a)
+
+    def test_an_old_queue_answer_cannot_use_a_start_as_its_target(self):
+        from ccx import projects, queue
+        pending_question(self.a)
+        self.known(self.a)
+        need, = self.ask("look")["needs"]
+        assert need["project"] == self.aid and [o["key"] for o in need["options"]] == ["old", "new"]
+        projects.save(self.p, {"projects": []})
+        assert not self.ask("look")["needs"]
+        ledger.note_background(self.p.runs / ledger.new_run_id(self.p), self.a, False, None)
+        self.no("changed", "answer", need=need["id"], option="new", request_id="old-answer")
+        assert not self.ask("look")["needs"] and queue.open_question(queue.load(self.a)["items"]["q1"])
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_workbench_only_reads_a_queue_and_board_with_an_independent_project(tmp_path, monkeypatch, gone):
+    from ccx import project
+    from test_workbench import _run
+    p, a, b = Paths(tmp_path / "hub"), tmp_path / "alpha", tmp_path / "beta"
+    monkeypatch.setenv("CCX_HUB", str(p.hub))
+    a.mkdir()
+    pending_question(a)
+    project.handoff(a, "codex", "claude", "previous handoff")
+    _run(p, b, "beta", ts=time.time() - 60)
+    desk = workbench.Desk(p, None, 7)
+    before = desk.snapshot()
+    assert [x["path"] for x in before["projects"]] == [str(b)]
+    rid = ledger.new_run_id(p)
+    monkeypatch.setattr(runners, "starting", lambda rec: not gone)
+    monkeypatch.setattr(runners, "win_unread", lambda *a: False)
+    ledger.note_background(p.runs / rid, a, False, 42, "first")
+    got = desk.snapshot()
+    assert got["projects"] == before["projects"]
+    assert {x["run_id"] for x in got["tasks"]} == {"beta", rid}
+    row, = [x for x in got["tasks"] if x["run_id"] == rid]
+    assert row["status"] == ("stale" if gone else "queued")
+    assert not row["actions"] and not desk.detail(row["key"])["handoffs"]
+    with pytest.raises(FileNotFoundError):
+        desk.project_root(row["project"])
+    _run(p, a, "older", ts=time.time() - 120)
+    known = desk.snapshot()
+    assert {x["source"] for x in known["tasks"] if x["project"] == row["project"]} == {"run", "message", "queue"}
+    assert desk.project_root(row["project"]) == a
+    assert any("reply" in x["actions"] for x in known["tasks"])
+    assert any(x.get("answer_with") for x in known["tasks"])
 
 
 def test_api_poll_refreshes_the_affected_project_before_and_after_publication(start, monkeypatch):
@@ -487,7 +578,8 @@ def test_no_silent_loss_of_a_batch(start, monkeypatch):
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check the background start in the workbench")
-def test_workbench_does_not_send_a_background_start_to_the_queue(tmp_path, monkeypatch):
+@pytest.mark.parametrize("scoped", [True, False])
+def test_workbench_does_not_send_a_background_start_to_the_queue(tmp_path, monkeypatch, scoped):
     from test_ui_runs import HeadlessBrowser
     from test_workbench import _serve
     p, project = Paths(tmp_path / "hub"), tmp_path / "work"
@@ -495,7 +587,7 @@ def test_workbench_does_not_send_a_background_start_to_the_queue(tmp_path, monke
     monkeypatch.setenv("CCX_HUB", str(p.hub))
     rid = ledger.new_run_id(p)
     ledger.note_background(p.runs / rid, project, False, None)
-    srv = ui.UI(p, project=project, idle_s=60, workbench=True)
+    srv = ui.UI(p, project=project if scoped else None, idle_s=60, workbench=True)
     thread, browser = _serve(srv), None
     try:
         browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
@@ -509,6 +601,9 @@ def test_workbench_does_not_send_a_background_start_to_the_queue(tmp_path, monke
             assert expected in text and "queue" not in text and "原队列" not in text
             assert rid in browser.evaluate("document.querySelector('#detail').innerText")
             assert not browser.evaluate("!!document.querySelector('#decision')")
+            if not scoped:
+                assert browser.evaluate("document.querySelectorAll('#projects button').length") == 1  # All projects
+                assert browser.evaluate("document.querySelector('#healthbar').hidden")
     finally:
         if browser:
             browser.close()
