@@ -154,3 +154,144 @@ def test_escape_during_composition_does_not_close_a_reply(chat):
     b.evaluate("document.activeElement.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}))")
     press(b, "Escape")
     assert b.evaluate("document.activeElement.id==='job'")
+
+
+def redraw_tasks(b, tasks, *, poll=False):
+    """Change the index returned to the real page, waiting for a redraw rather than a fixed delay."""
+    b.evaluate("""(() => {
+        window.oldTask = document.querySelector('.task');
+        const fetch = window.fetch;
+        window.fetch = async (u,o) => {
+            const r = await fetch(u,o);
+            if (u !== '/api/workbench') return r;
+            const index = await r.json(), rows = index.tasks;
+            index.tasks = %s;
+            return Response.json(index);
+        };
+    })()""" % tasks)
+    if not poll:
+        b.evaluate("document.getElementById('refresh').click()")
+    b.wait_for("!oldTask.isConnected")
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_refresh_removes_automatic_selection_while_reading_details(bench, empty):
+    b, _, _ = bench
+    setup_page(b, 1440, "en", "language")
+    assert b.evaluate("!document.body.classList.contains('showItem')")
+    b.evaluate("document.querySelector('.task:last-child').focus()")
+    press(b, "Tab")
+    assert b.evaluate("document.activeElement.matches('#detail button')")
+    key = b.evaluate("document.querySelector('.task[aria-current=true]').dataset.key")
+    redraw_tasks(b, "[]" if empty else f"rows.filter(t=>t.key!=='{key}')")
+    assert b.evaluate("document.activeElement.matches('#query')" if empty else
+                      "document.activeElement.matches('.task[aria-current=true]')")
+    assert b.evaluate("!!document.activeElement.offsetWidth")
+
+
+@pytest.mark.parametrize("where", ["returned", "tabbed", "removed", "search"])
+def test_refresh_keeps_keyboard_position_in_task_list(bench, where):
+    b, _, _ = bench
+    setup_page(b, 375, "zh", "language")
+    key = open_second_task(b)
+    press(b, "Escape")
+    if where in ("tabbed", "removed"):
+        press(b, "Tab")
+        assert b.evaluate("document.activeElement.dataset.key") != key
+    if where == "search":
+        b.evaluate("document.getElementById('query').focus()")
+    before = b.evaluate("document.activeElement.dataset.key || document.activeElement.id")
+    assert before
+    if where == "removed":
+        redraw_tasks(b, f"rows.filter(t=>t.key!=='{before}')")
+        assert b.evaluate("document.activeElement.dataset.key") == key
+    else:
+        redraw_tasks(b, "rows.slice().reverse()", poll=where == "returned")
+        assert b.evaluate("document.activeElement.dataset.key || document.activeElement.id") == before
+
+
+def test_escape_while_loading_a_task_does_not_lose_the_returned_focus(bench):
+    b, _, _ = bench
+    setup_page(b, 1440, "en", "language")
+    b.evaluate("""(() => { const fetch = window.fetch;
+        window.fetch = async (u,o) => {
+            const r = await fetch(u,o);
+            if (u.startsWith('/api/workbench/')) await new Promise(resolve => window.release = resolve);
+            return r;
+        };
+        document.querySelector('.task').focus();
+    })()""")
+    key = b.evaluate("document.activeElement.dataset.key")
+    press(b, "Enter")
+    b.wait_for("!!window.release")
+    press(b, "Escape")
+    assert b.evaluate("document.activeElement.dataset.key") == key
+    b.evaluate("release()")
+    b.wait_for("!!document.querySelector('#detail h1')")
+    assert b.evaluate("document.activeElement.dataset.key") == key
+
+
+@pytest.mark.parametrize("width", [375, 1440])
+def test_escape_cancels_loading_the_duplicate_job_before_the_plan(chat, width):
+    b = chat
+    setup_page(b, width, "zh", "lang")
+    # Make a duplicate in the in-memory chat demo, then open it via the plan's own button.
+    for n in range(2):
+        b.evaluate("document.getElementById('say').focus()")
+        b.call("Input.insertText", {"text": "Codex 写，改一下页脚"})
+        press(b, "Enter")
+        b.wait_for(f"!!{PLAN}")
+        if not n:
+            b.evaluate(f"{PLAN}.focus()")
+            press(b, "Enter")
+            b.wait_for("document.activeElement.id==='job'")
+            press(b, "Escape")
+    b.evaluate("""(() => { const fetch = window.fetch; window.writes = [];
+        window.fetch = async (u,o) => {
+            if (u.endsWith('/start') || u.endsWith('/confirm')) writes.push(u);
+            const r = await fetch(u,o);
+            if (!u.endsWith('/job')) return r;
+            const data = await r.json();
+            await new Promise(resolve => window.release = resolve);
+            return Response.json(data);
+        };
+        document.querySelector('[data-f=same]').focus();
+    })()""")
+    press(b, "Enter")
+    b.wait_for("!!window.release")
+    press(b, "Escape")
+    assert b.evaluate("document.activeElement.dataset.f==='same'")
+    b.evaluate("release(); new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))")
+    assert b.evaluate("document.getElementById('job').hidden && document.activeElement.dataset.f==='same'")
+    assert b.evaluate(f"!!{PLAN} && writes.length===0 && document.getElementById('say').value==='Codex 写，改一下页脚'")
+    press(b, "Escape")
+    assert b.evaluate(f"!{PLAN} && document.activeElement.id==='say' && writes.length===0")
+
+
+@pytest.mark.parametrize("outside", ["#theme", "#jobs .item"])
+def test_escape_outside_the_composer_keeps_the_explicit_project_and_agent(chat, outside):
+    b = chat
+    setup_page(b, 1440, "en", "lang")
+    b.evaluate("""(() => { const fetch = window.fetch; window.plans = [];
+        window.fetch = (u,o) => { if (u.endsWith('/plan')) plans.push(JSON.parse(o.body)); return fetch(u,o); };
+        const p = document.getElementById('project'); p.value='p-docs'; p.dispatchEvent(new Event('change'));
+        document.getElementById('who').click(); document.querySelector('[data-f=to-codex]').click();
+    })()""")
+    press(b, "Escape")
+    b.evaluate("document.getElementById('say').focus()")
+    b.call("Input.insertText", {"text": "Fix the footer"})
+    press(b, "Enter")
+    b.wait_for(f"!!{PLAN}")
+    b.evaluate(f"document.querySelector('{outside}').focus()")
+    press(b, "Escape")
+    assert b.evaluate(f"!!{PLAN} && document.activeElement.matches('{outside}')")
+    b.evaluate("document.getElementById('say').focus()")
+    press(b, "Enter")
+    b.wait_for("plans.length===2")
+    assert b.evaluate("plans.map(p=>[p.project,p.wish.to.agent])") == [["p-docs", "codex"]] * 2
+    # A fresh sentence distinguishes a manual project selection from reusing the last plan's project.
+    b.wait_for("document.getElementById('send').getAttribute('aria-disabled')==='false'")
+    b.call("Input.insertText", {"text": " again"})
+    press(b, "Enter")
+    b.wait_for("plans.length===3")
+    assert b.evaluate("plans[2].project") == "p-docs"
