@@ -330,7 +330,7 @@ def main():
         sub.add_argument("--state", type=Path, required=True, help="Trusted private directory outside the project")
         sub.add_argument("--room", required=True, help="Stable operator-selected project alias")
         if verb == "init":
-            sub.add_argument("--project", type=_folder, required=True)
+            sub.add_argument("--project", type=_folder, action="append", required=True)
             sub.add_argument("--members", nargs="+", required=True)
         else:
             sub.add_argument("--actor", required=True)
@@ -369,7 +369,9 @@ def main():
             return
         vars(args).update(room=practice.ROOM, write=False, jobs="write", check=list(checks.items()), max_usd=2.0, rules_ok=False)
     if args.command == "init":
-        init(args.state, args.room, args.project, args.members)
+        if len(set(args.project)) > 1:
+            parser.error("--project is given twice, with two folders: name one; nothing was done")
+        init(args.state, args.room, args.project[0], args.members)
         return
     box = Mailbox(args.state, args.room, args.actor, args.write)
     jobs = None

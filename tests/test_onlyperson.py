@@ -812,6 +812,22 @@ def test_a_limit_that_is_no_amount_is_refused_and_one_written_before_an_error_is
     assert [(x["line"], x["ok"]) for x in onlyperson.to_tell(paths())] == [("ccx q confirm --ok 1", False)]
 
 
+def test_a_queue_limit_lowered_after_the_look_counts(repo, person, monkeypatch, capsys):
+    queue.add(repo, "one", "one")
+    queue.set_budget(repo, 10.0)
+    with (repo / ".ccx" / "queue" / "queue.jsonl").open("a", encoding="utf-8", newline="") as out:
+        out.write('{"ev": "meta", "budget_usd": 8, "ts": 1}\n')
+    line = json.loads(ask(capsys, "q", "confirm", "budget")[1])["next"].split()[1:]
+    real = queue.confirm
+
+    def confirm(root, *a, **k):
+        queue.set_budget(root, 3.0)
+        return real(root, *a, **k)
+    monkeypatch.setattr(queue, "confirm", confirm)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    assert ask(capsys, *line)[0] == 3 and queue.load(repo)["budget_usd"] == 3
+
+
 @pytest.mark.parametrize("stopped", [False, True])
 def test_whose_queue_a_moved_folder_has_is_told(repo, monkeypatch, capsys, stopped):
     from ccx import queuecopy

@@ -287,6 +287,7 @@ def test_launch_boundaries(project):
     fixed = ["--room", "one", "--state", str(state)]
     for args in (["serve", *fixed, "--actor", "not-a-member"],
                  ["init", *fixed, "--members", "alpha", "outside", "--project", str(work)],
+                 ["init", *fixed, "--members", "a", "b", "--project", str(work), "--project", str(work.parent)],
                  ["init", "--room", "one", "--members", "a", "b", "--state", str(work), "--project", str(work)]):
         p = subprocess.run(CMD + args, capture_output=True, timeout=10)
         assert p.returncode != 0 and not p.stdout and b"Traceback" not in p.stderr

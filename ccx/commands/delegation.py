@@ -449,10 +449,11 @@ def max_usd(a, cfg: dict) -> float | None:
 
 
 def caps(a, cfg: dict) -> dict:
-    """Both for a Request, and which of them this command names."""
+    """Those for a Request, and which of them this command names."""
     named = tuple(k for k in jobcost.CAPS if getattr(a, k, None) is not None)
-    return {"max_usd": max_usd(a, cfg), "max_tokens": max_tokens(a, cfg),
-            "caps_given": named, "caps_named": named, "usual_cap": getattr(a, "usual_cap", False) and lead.by_connection()}
+    budget = getattr(a, "budget", None)                                              # of its own sub-agents
+    return {"max_usd": max_usd(a, cfg), "max_tokens": max_tokens(a, cfg), "budget_usd": budget,
+            "caps_given": named, "caps_named": named + (("budget_usd",) if budget is not None else ()), "usual_cap": getattr(a, "usual_cap", False) and lead.by_connection()}
 
 
 def max_tokens(a, cfg: dict) -> int | None:
@@ -1085,11 +1086,11 @@ def _run_task(a, admission, held) -> int:
                   explicit_session=bool(a.seat or before), not_agent=tuple(a.not_agent or ()) if before else (),
                   allow_subagents=not a.no_subagents, namecheck=getattr(a, "namecheck", None), no_copy=a.no_copy,
                   brief_warnings=brief_warnings,
-                  subagents=subagents, budget_usd=a.budget,
+                  subagents=subagents,
                   **caps(a, cfg), parallel=True if a.parallel else None, share_context=a.context,
                   user_words_file=str(Path(a.user_words_file).resolve()) if a.user_words_file else None,
                   user_words_text=admission.files.get("user_words_file") if admission else None,
-                  before_start=admission.start if admission else None,
+                  before_start=admission.start if admission else None, caps_agreed=bool(admission),
                   progress=not os.environ.get("CCX_RUN_ID"), **asked)    # not the detached child of --bg
     if dry_run:
         return _dry_run(p, cfg, req, route)
@@ -1799,12 +1800,12 @@ def _cmd_resume(a, admission=None) -> int:
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
                   not_agent=tuple(getattr(a, "not_agent", None) or ()),
-                  user_task=_user_task(a), before_start=admission.start if admission else None,
+                  user_task=_user_task(a), before_start=admission.start if admission else None, caps_agreed=bool(admission),
                   restart_task=admission.files.get("restart_task") if admission else None,
                   caller=_caller(a.caller), escalate=False if a.no_escalate else None,
                   fallback=not getattr(a, "no_fallback", False),
                   lead_session=lead_session_id(_caller(a.caller)),     # #1092: none around -> run() keeps the earlier one
-                  model=a.model, effort=a.effort, budget_usd=a.budget, review=a.review, reviewer=a.reviewer, check=a.check,
+                  model=a.model, effort=a.effort, review=a.review, reviewer=a.reviewer, check=a.check,
                   **caps(a, load_config(p)),
                   namecheck=getattr(a, "namecheck", None), no_copy=a.no_copy, progress=not os.environ.get("CCX_RUN_ID"))
     if a.check:                         # replaces the stored check (one that named a missing file, say)

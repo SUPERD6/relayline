@@ -171,9 +171,9 @@ def require_hub(p: Paths | None = None) -> None:
         raise ValueError(NO_HUB.format(why=why))
 
 
-def keep_hub_words() -> None:
-    """Before something is written that says which hub is meant, or goes into it."""
-    if why := hub_unknown():
+def keep_hub_words(p: Paths | None = None) -> None:
+    """Before something is written that says which hub is meant, or a setting goes into it."""
+    if why := no_hub(p):
         raise ValueError(f"nothing was changed: ccx cannot tell which hub is yours. {why}. Put that file right first")
 
 

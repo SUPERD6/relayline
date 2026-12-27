@@ -36,12 +36,13 @@ window whether it is you:
 
 No answer is no yes. If you cancel, nobody answers within a minute, the machine cannot ask, or ccx cannot read the switch,
 nothing is done (exit 2, `refused: person check`). A settings file that is UTF-8 but not valid TOML does not count as that when it does
-not name `hello_verifier`. When the per-user file that says where your hub is cannot be read, nothing is done and no AI is started, until you
+not name `hello_verifier`. When the per-user file that says where your hub is cannot be read, no setting is changed and no AI is started, until you
 put it right or set `CCX_HUB`. Everyday settings and landing work in an ordinary branch do not ask.
 A look at a backup (`ccx setup --restore PACK` without `--yes`) asks as well, though the next start does not tell of it.
 A higher cap for a job that goes on, or for a new one above your `[run]` caps (`ccx run`, `ccx resume`, `ccx way`), asks before the job starts,
 and so does the [first change of a project](threat-model.md#what-only-you-decide). `ccx q confirm` does not ask: when more could
-be spent after it, an AI cannot do it at all, you type it.
+be spent after it, an AI cannot do it at all, you type it. Whose queue a folder that was moved has is no higher cap: that answer an AI
+can give, and the next session's start tells you.
 **With the person check off** an AI cannot give work that goes on a higher cap either: it waits for you to type the line
 ([what only you decide](threat-model.md#what-only-you-decide)).
 

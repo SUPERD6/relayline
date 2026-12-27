@@ -363,8 +363,8 @@ def _confirm(a, root: Path) -> int:
         raise ValueError("name the pieces or give --all, not both")
     was, moved = _money(root), bool(a.code) and _asks_whose(root)
 
-    def may(q: dict) -> None:
-        if (who := onlyperson.an_ai()) and _more(was, _money(root, q)):
+    def may(now: dict, q: dict) -> None:                    # under the lock: `was` may be old by then
+        if (who := onlyperson.an_ai()) and _more(_money(root, now), _money(root, q)):
             raise ValueError(f"nothing was taken over: {onlyperson.NOT_YOURS.format(who)}: `ccx q confirm`")
     try:
         out = wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None, may=may)

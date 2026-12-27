@@ -9,7 +9,8 @@ import pytest
 from ccx import cli, jobcost, onlyperson, personcheck
 from ccx.agents import all_adapters
 from ccx.commands import common
-from ccx.config import paths
+from ccx.commands.delegation import caps
+from ccx.config import load_config, paths
 from ccx.delegate import Request
 from test_ccx import FAKES
 
@@ -65,6 +66,24 @@ def test_a_raise_waits_for_the_person(root, window, person, answer, prev, more, 
         with pytest.raises(ValueError, match="nothing was started: .*why not"):
             begin(prev, 9, **more)
     assert seen == [line]
+
+
+@pytest.mark.parametrize("had, typed, line", [
+    (None, "3", "resume r1 --budget 3"), (None, "1.5", None), (5, "5", None), (5, "9", "resume r1 --budget 9")])
+def test_so_does_one_for_its_own_sub_agents(root, window, monkeypatch, had, typed, line):
+    """Without one it is `[subagents] max_usd`, 2 here."""
+    a = cli.parse(["resume", "r1", "--budget", typed, "go on"])
+    req = Request(to="codex", brief="x", resume_run="r1", **caps(a, load_config(paths())))
+    prev = {**before(), **({"budget_usd": had} if had else {})}
+    jobcost.take_over(paths(), req, prev)
+    assert window[0] == ([line] if line else []) and jobcost.fields(req)["budget_usd"] == float(typed)
+    window[1][0] = "off"
+    monkeypatch.setenv("CCX_ASKED_BY", "claude")
+    if line:
+        with pytest.raises(onlyperson.NoAnswer):
+            jobcost.take_over(paths(), req, prev)
+    req.caps_agreed = True                                      # a one-time yes that named it
+    jobcost.take_over(paths(), req, prev)
 
 
 def test_what_is_no_raise_is_not_asked_about(root, window):

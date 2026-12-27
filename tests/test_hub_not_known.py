@@ -58,7 +58,7 @@ class TestTheCommands(Env):
                      ("ask", "--from", "codex", "why?"), ("discuss", "--with", "codex,claude", "--confirmed", "x?"),
                      ("way", "--yes", "look"),
                      ("resume", first, "go on"), ("resume", first, "go on", "--bg"), ("q", "run"),
-                     ("send", "--to", "codex", "--thread", "t", "--force", "hello"), ("owed", "--run")):
+                     ("send", "--to", "codex", "--thread", "t", "--force", "hello"), ("owed", "--run"), ("fresh", "--as", "claude", "--launch")):
             with self.subTest(argv):
                 self.none(*argv)
         self.assertEqual([f.name for f in (self.hub / "ccx" / "runs").iterdir()], [first])
@@ -79,6 +79,20 @@ class TestTheCommands(Env):
         for argv in (("setup", "--yes"), ("sync", "--apply"), ("setup", "--restore", "none.zip", "--yes")):
             r = self.ccx(*argv, stdin="")
             self.assertIn("cannot tell which hub is yours", r.stdout + r.stderr, argv)
+
+    def test_no_setting_goes_into_the_default_hub(self):
+        lines = (("config", "set", "ui.lang", "en"), ("config", "set", "run.max_usd", "3"), ("roles", "set", "reviewer", "claude"),
+                 ("roles", "unset", "reviewer"), ("models", "use", "m-new", "--for", "m-old", "--agent", "claude"),
+                 ("models", "back", "--agent", "claude"), ("init",), ("init", "--snapshot", "x.md", "--force"),
+                 ("skills", "install", "--apply"), ("autonomy", "set", "L0"))
+        self.file.write_text(BROKEN)
+        for argv in lines:
+            with self.subTest(argv):
+                r = self.ccx(*argv)
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertRegex(r.stdout + r.stderr, "nothing was (changed|done): ")
+        self.assertFalse((self.hub / "ccx" / "settings.toml").exists() or (self.hub / "ccx" / "tiers.toml").exists() or (self.hub / "skills").exists())
+        self.assertEqual(self.ccx("init", "--hub", str(self.work / "new"), "--force").returncode, 0)     # says which one is meant
 
     def test_a_hub_that_is_named_is_known(self):
         self.file.write_text(BROKEN)

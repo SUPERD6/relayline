@@ -7,6 +7,7 @@ import pytest
 
 from ccx import cli, onlyperson, queue
 from ccx.agents import all_adapters
+from ccx.commands import common
 from test_ccx import FAKES
 
 
@@ -73,6 +74,22 @@ def test_a_cap_that_is_as_it_was_is_no_reason(root, line):
     add(root, line=line)
     cli.main([*line, "--max-usd", "8"])
     assert queue.load(root)["items"]["q1"]["max_usd"] == 8 and calls(root)
+
+
+@pytest.mark.parametrize("typed, was, now, kept", [("8", 10, 5, 5), ("0", 0, 5, 5), ("8", 5, 3, 8), ("8", 10, 10, 8)])
+@pytest.mark.parametrize("line", [["q", "run"], ["q", "run", "--once"]])
+def test_the_half_in_the_background_goes_by_what_was_looked_at_here(root, monkeypatch, line, typed, was, now, kept):
+    add(root, was)
+    begun = []
+    monkeypatch.setattr(common, "detach", lambda args, log, env, **k: begun.append((args, env)))
+    line = [*line, "--max-usd", typed]
+    monkeypatch.setattr("sys.argv", ["ccx", *line, "--bg"])
+    assert cli.main([*line, "--bg"]) == 0
+    queue.update(root, "q1", max_usd=now)                       # before that half has looked
+    for k, v in begun[0][1].items():
+        monkeypatch.setenv(k, v)
+    cli.main(line)
+    assert (queue.load(root)["items"]["q1"]["max_usd"], bool(calls(root))) == (kept, kept == 8)
 
 
 def test_the_parts_of_a_piece_keep_the_lower_one_too(root, monkeypatch):

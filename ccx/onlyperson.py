@@ -327,8 +327,12 @@ def _through(a, argv: list[str], run) -> int:
     why = nested.inside_job(p) if p else None
     unclear = bool(why) and why.startswith("ccx cannot tell")       # a damaged record of any job is enough for that
     again = None                                            # the detached half of `q run --bg`: the first one came through here
-    if tell or os.environ.get("CCX_QUEUE_BG"):              # used up also where nothing has to be asked
+    if tell or getattr(a, "no_lift", False) or os.environ.get("CCX_QUEUE_BG"):      # used up also where nothing has to be asked
         from . import personcheck
+        if os.environ.get("CCX_QUEUE_BG") == personcheck.KEPT:      # a cap lowered since then stays
+            a.no_lift, tell = True, False
+        if getattr(a, "no_lift", False):
+            personcheck.passed(argv, row["folder"], False, no_lift=True)
         again = personcheck.handed_on(p, argv, row["folder"])
     if why and not (unclear and (again or not tell or a_person())):
         kept = _keep(p, row, why)

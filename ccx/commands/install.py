@@ -112,6 +112,7 @@ def _skills_install(p, replace: bool, apply: bool = False) -> int:
     from ..sync import _is_link, _link
     src_root = data_dir("skills")
     if apply:
+        keep_hub_words(p)
         p.skills.mkdir(parents=True, exist_ok=True)
     rows = []
     will = "" if apply else "[dry-run] "
@@ -244,6 +245,8 @@ def init_hub(hub: str | None = None, snapshot: str | None = None, external_sync:
     walkthrough's `ccx init --hub <temp folder>` sent every later record into that temp folder."""
     from ..config import hub_dir, save_hub
     new = Path(hub).expanduser().resolve() if hub else None
+    if not new:
+        keep_hub_words()
     how = ("add --force (install scripts: .\\install.ps1 -Hub <path> -Force, ./install.sh <path> --force); nothing "
            "in the old hub is moved or deleted")
     try:

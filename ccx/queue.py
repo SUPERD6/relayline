@@ -569,7 +569,7 @@ def confirm(root: Path, ids, ok: bool = True, code: str | None = None, by: str =
     queue file ok means a new, empty queue, and ok=False that the file is put back; for a folder that may have moved ok
     means that its queue goes on here, and ok=False that this one has nothing to do with it. Nothing is written unless
     `code` is the one for exactly these lines, which the answer without it gives: what the person looked at is what they
-    say yes to, also when somebody changes the file in between. `may(q)` is given the queue as it would be, and raises
+    say yes to, also when somebody changes the file in between. `may(now, q)` is given the queue as it is and as it would be, and raises
     where that is not for whoever asks."""
     from . import queuecopy
     from .config import paths
@@ -607,7 +607,7 @@ def confirm(root: Path, ids, ok: bool = True, code: str | None = None, by: str =
                                      f"ccx q confirm {r['id']} --ok 0")
 
         if may and ok and not seen.was:
-            may(from_events(root, []) if seen.gone else after)
+            may(from_events(root, _that_count(seen)), from_events(root, []) if seen.gone else after)
 
         def check():
             if not held():
