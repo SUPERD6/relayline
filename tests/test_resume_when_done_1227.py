@@ -145,6 +145,31 @@ runpy.run_path({str(FAKES / "fake_codex.py")!r}, run_name="__main__")
         self.assertEqual(len(self.calls()), 2)
         self.assertEqual(self.calls()[-1]["argv"][1:3], ["resume", self.done["session_id"]])
 
+    def test_pending_turn_deduplicates_when_submitted_again_via_its_predecessor(self):
+        live = self.rec(self.rid)
+        first = self.without_waiter("first turn")
+        second = self.without_waiter("same next turn")
+        self.write(self.done)
+        run = self.j("resume", self.rid, "first turn")["run_id"]
+        child = dict(self.rec(run), held_to={"required_session": True})
+        queue.follow_ups(self.p, lambda q: {"ev": "update", "id": first, "status": "doing",
+                                            "run": run, "predecessor": self.rid})
+        ledger.write_record(self.p.runs / run, dict(child, state="running", kind=None, ok=False, result=None,
+                                                   ccx_pid=live["ccx_pid"], ccx_start=live["ccx_start"]))
+        again = self.saved_reply("same next turn", rid=run)
+        self.assertEqual(again["id"], second)
+        self.assertTrue(again["already_queued"])
+        other = self.without_waiter("same next turn", "--max-tokens", "1", rid=run)
+        items = queue.follow_ups(self.p)["items"]
+        self.assertEqual([items[i]["source"] for i in (second, other)], [self.rid, run])
+        self.assertNotEqual(items[second]["target"], items[other]["target"])
+        self.j("resume", run, "--cancel-follow-up", other)
+        ledger.write_record(self.p.runs / run, child)
+        turns = self.j("resume", self.rid, "--drain-follow-ups")["follow_ups"]
+        self.assertEqual([t["status"] for t in turns], ["done", "done", "cancelled"])
+        self.assertEqual(len(self.calls()), 3)
+        self.assertIn("same next turn", self.calls()[-1]["prompt"])
+
     def test_original_and_running_review_fix_share_one_queue(self):
         first = self.without_waiter("first turn")
         live = self.rec(self.rid)
@@ -176,11 +201,14 @@ runpy.run_path({str(FAKES / "fake_codex.py")!r}, run_name="__main__")
         self.assertEqual(self.rec(result["run_id"])["resumed_from"], self.rid)
         self.assertFalse(queue.follow_ups(self.p)["items"])
 
-    def without_waiter(self, *args, rid=None):
+    def saved_reply(self, *args, rid=None):
         a = cli.parse(["resume", rid or self.rid, "--when-done", *args])
         with mock.patch("ccx.commands.follow_ups.detach", side_effect=OSError("interrupted")), redirect_stdout(StringIO()) as buf:
             self.assertEqual(a.fn(a), 0)
-        saved = json.loads(buf.getvalue())
+        return json.loads(buf.getvalue())
+
+    def without_waiter(self, *args, rid=None):
+        saved = self.saved_reply(*args, rid=rid)
         self.assertIn("--drain-follow-ups", saved["next"])
         return saved["id"]
 

@@ -106,19 +106,19 @@ def enqueue(p, a, prev, cfg, caps, brief):
         raise ValueError("--when-done needs follow-up text")
     for key in ("caps_named", "caps_given"):        # same representation as on disk for queue.new_item(once=True)
         caps[key] = list(caps[key])
-    target = _identity(prev)
-    fields = dict(project=str(project_root(prev["cwd"])), target=target, source=prev["run_id"],
-                  settings=queue.request_digest(cfg), caps=caps, caller=a.caller or lead.lead_identity())
-    fields["hold"] = _project_hold(p, cfg, prev, fields["project"])
+    project = str(project_root(prev["cwd"]))
+    binding = dict(project=project, target=_identity(prev), source=prev["run_id"], session=prev.get("session_id"),
+                   settings=queue.request_digest(cfg), hold=_project_hold(p, cfg, prev, project))
     added = {}
 
     def submit(q):
-        item = queue.new_item(q, brief[:60], brief, once=True, anchor=_anchor(q, prev["run_id"]), **fields)
+        # Deduplicate by queue, words and options. A newly published session or a later predecessor
+        # cannot change the first request's identity checks or grant it fresh approval.
+        item = queue.new_item(q, brief[:60], brief, once=True, anchor=_anchor(q, prev["run_id"]),
+                              caps=caps, caller=a.caller or lead.lead_identity())
         added.update(item)
         if not item.get("already_queued"):
-            # A session ID can first appear while the same request is in flight. Keep it as a dispatch
-            # constraint, outside the fields queue.new_item compares for duplicate requests.
-            return {"ev": "add", **item, "session": prev.get("session_id")}
+            return {"ev": "add", **item, **binding}
 
     queue.follow_ups(p, submit)
     rid, i = added["anchor"], added["id"]
