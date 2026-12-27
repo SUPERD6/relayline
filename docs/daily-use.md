@@ -13,7 +13,7 @@ managed block in `CLAUDE.md` and Codex's `AGENTS.md`, links to the skills, MCP s
 CLI, and its hub folder (default `~/.ccx-hub`). To see most of that first, run `ccx sync`: without `--apply` it only
 prints what it would change and writes nothing. Setup's one question does not list the files; after you say yes it
 prints each change and makes it, backing up each file before it edits it; MCP servers are added by the tools' own commands, without a copy.
-`ccx uninstall --apply` takes the hooks, the blocks and the links to ccx's own skills out again, but not links to skills of yours, the hub folder or the MCP servers of yours that it gave to the other tool (`claude mcp remove -s user NAME` takes one out).
+`ccx uninstall --apply` takes the hooks, the blocks and the links and MCP servers it added out again, if they are as it made them; what was changed since, or was added by an older ccx, stays and is named. It deletes no records: the end of what it prints lists what is left, the hub folder first, where it is and how to remove it.
 `ccx setup --advanced` prints the same list and asks "Make these changes?" before it makes them; the hub folder and the optional plugin come earlier, each after a question of its own.
 
 The plugin is optional: `ccx run` does not need it, and `ccx setup` never installs it (only `--advanced` offers to, and asks

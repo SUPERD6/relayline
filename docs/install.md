@@ -9,7 +9,7 @@ should see and what to do if you don't. Everything after this section is referen
 
 **If you are an AI installing this for someone:** steps 1 to 4 only add a program and a folder of ccx's own. Show the person
 the list of step 4 and wait for their yes before step 5; ask again before step 7, which also writes settings outside the
-project. Leave logging in to them, and never ask for a key. If `ccx setup` asks you a question in step 2, answer `n`. Do not use `ccx setup --yes`: it says yes to every step for them,
+project. Leave logging in to them, never ask for a key, and leave the line of step 9 to them. If `ccx setup` asks you a question in step 2, answer `n`. Do not use `ccx setup --yes`: it says yes to every step for them,
 and ends with a small real job for each AI, which uses some of their quota.
 
 **0. What you need.** Python 3.11 or later, git, and Claude Code or Codex, logged in. Most of what ccx does needs two AI
@@ -123,6 +123,20 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 With only Claude Code, say or write `claude` in place of `codex`. You should see a few lines of JSON with `"ok": true` and the summary. It changes no file and uses a
 little quota of the AI that does it.
 
+<a id="first-change"></a>
+**9. The first job that changes files: ccx asks you once.** An AI is about to edit files in this project, so ccx wants a yes from you, the
+person, first. It asks once for each project; jobs that only read never ask, nor do projects where ccx did such jobs before it had this question.
+
+- You type `ccx run` in a terminal: it asks right there, `May AIs change it from now on?` Answer `y` and the job goes on. Anything else, and nothing starts.
+- Your AI types it for you: the job does not start. You should see `held:` and a line like this one, with your folder in it:
+
+```bash
+ccx held "FOLDER" --kind first --ok
+```
+
+Type it yourself, in a terminal; an AI cannot say yes for you. It starts nothing: have the job given out again.
+In a folder that is not a git project the yes also covers the folders in it.
+
 **Take it out again.**
 
 ```bash
@@ -131,12 +145,20 @@ ccx uninstall --apply
 pipx uninstall relayo
 ```
 
-The first line shows what would be removed, the second removes it from the settings of your AI tools, the MCP connections of
-all projects included. If it says `WARN` and that a server is still in a file, run it again before the third line; if that does not help, close the tool and
+The first line only shows what would be removed, the second removes it from the settings of your AI tools, the MCP connections of
+all projects included; the third removes the program. If it says `WARN` and that a server is still in a file, run it again before the third line; if that does not help, close the tool and
 delete the entry of that name in that file by hand. (Installed with uv: `uv tool uninstall relayo` in place of the third line; with pip: `python -m pip uninstall relayo`; in a virtual environment: delete its folder.)
 A `note:` names an entry of a project folder that is not there now. If that folder comes back, run the second line again before the third.
-What stays: your own data in `~/.ccx-hub`, the setting `~/.ccx/config.toml`, the `.ccx-backup-` copies, files that ccx had to create, now empty, and MCP servers of
-yours that step 5 gave to the other tool (`claude mcp remove -s user NAME` takes one out). Delete them yourself when you don't want them.
+**Your records stay.** ccx deletes none of them; the end of what the first two lines print names what is left on your machine, where it is and how to remove it:
+
+- `~/.ccx-hub`: the record of every job, the shared memory, the settings of ccx. Delete the folder if you want none of it; it cannot be brought back. (Did you put it
+  elsewhere, or keep things of your own in it? Then go by what the command prints.) `~/.ccx/config.toml` only says where that folder is.
+- `.ccx` folders in your projects (notes, hand-offs), and copies of a project that ccx made for jobs, maybe with work you have not taken over yet.
+- the `.ccx-backup-` copies of your settings, and files that ccx had to create, now empty.
+- the plugin, if you installed it: `claude plugin remove relayo@relayo`, `codex plugin remove relayo@relayo`.
+
+MCP servers of yours that step 5 gave to the other tool go too, if they are as ccx added them. One you changed since, or that an older ccx added, stays, and a `WARN` line names it
+(`claude mcp remove -s user NAME` takes it out).
 
 ## Windows source ZIP stops partway through extraction
 

@@ -88,7 +88,7 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 
 最后一行是只读的第一次试用：Codex 读当前文件夹里的 `README.md`，用最便宜的模型三行作答。请在自带 `README.md`、且它没有未暂存修改的 git 项目里运行。`--check` 只在这次运行没改动 `README.md` 时才通过，由 ccx 自己跑。
 
-`ccx setup` 会改你项目之外的文件（hook、各工具规则里标记好的一段、技能的链接、MCP 服务器、它自己的文件夹 `~/.ccx-hub`）。你答应后它逐项打印改了什么，改每个文件前先备份；MCP 服务器是用各工具自己的命令加的，不留备份。怎么先看清单、怎么全部拆掉，见[安装页](docs/install.zh.md)。
+`ccx setup` 会改你项目之外的文件（hook、各工具规则里标记好的一段、技能的链接、MCP 服务器、它自己的文件夹 `~/.ccx-hub`）。你答应后它逐项打印改了什么，改每个文件前先备份；MCP 服务器是用各工具自己的命令加的，不留备份。怎么先看清单、怎么全部拆掉（`~/.ccx-hub` 里的记录会留着，要你自己删），见[安装页](docs/install.zh.md)。
 提示找不到 `ccx` 时，写成 `python -m ccx`。[setup 改了什么、第一次运行逐条说明](docs/daily-use.zh.md)。
 
 然后是 ccx 真正要做的事：一件有验收命令、能判断做没做完的杂活（在你的项目里，用你自己的测试命令；`--check` 里点名的测试文件必须已经存在，否则 ccx 在启动子智能体之前就会停下）：
@@ -97,6 +97,9 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 ccx run --to codex --check "python -m pytest -q tests/test_dates.py" --review on "parse_date() rejects ISO dates that end in Z; make it accept them and add a case for it to tests/test_dates.py"
 ccx undo <run_id>            # 不想要：先显示会还原什么；加 --apply 才真还原
 ```
+
+在一个项目里第一次派能改文件的活时，ccx 会先问你一次，因为接下来 AI 要动你的文件；每个项目只问一次。你自己在终端里敲的，它当场问（`[y/N]`）。
+你的 AI 替你敲的，活会停下，写着 `held:` 和一行 `ccx held` 开头的命令：这行要你自己在终端里敲，敲完让它把活再派一次。[细说](docs/install.zh.md#first-change)。
 
 这些不用你自己敲：在 Claude Code 或 Codex 里说一句「让 Codex 做」，你的 AI 就会调用 ccx。不管活是怎么派出去的，要知道的就这几个：
 
