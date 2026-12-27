@@ -99,6 +99,22 @@ class TestRun(AdapterEnv):
         rec = self.rec(json.loads(self.ccx("resume", rid, "do the rest", env={"FAKE_WRITE_CODEX": "half.py=x = 3"}).stdout)["run_id"])
         self.assertEqual(relaypack.build(Paths(self.hub), rec, self.repo)["from"]["state"], "finished")
 
+    def test_so_it_is_when_its_own_test_passes_again_or_the_work_was_cut_off(self):
+        test = f'"{sys.executable}" -m pytest -q -p no:cacheprovider test_half.py'
+        for cut in (False, True):
+            out = self.write("--review", "off", *([] if cut else ["--check", test]),
+                             env={"FAKE_STATUS_CODEX": "partial", "FAKE_WRITE_CODEX": f"test_half.py=def test_a(): assert {1 + cut}"})
+            first = json.loads(out.stdout)["run_id"]
+            d = self.hub / "ccx" / "runs" / first
+            if cut:                                            # as ccx leaves it when it is killed
+                snap = json.loads((d / "undo.json").read_text(encoding="utf-8"))
+                (d / "undo.json").write_text(json.dumps({k: v for k, v in snap.items() if k != "after" and not k.startswith("end_")}), encoding="utf-8")
+                (d / "run.json").write_text(json.dumps({**self.rec(first), "state": "interrupted", "ok": False, "kind": "interrupted", "result": None}), encoding="utf-8")
+            rec = self.rec(json.loads(self.ccx("resume", first, "why so?").stdout)["run_id"])
+            got = relaypack.build(Paths(self.hub), rec, self.repo)
+            self.assertEqual((rec["ok"], got["from"]["run"], got["from"]["state"]), (True, first, "stopped" if cut else "reported partial"), rec["kind"])
+            self.assertIn(rec["kind"], ("ok", None) if cut else ("ok_self_checked",))
+
     def test_another_vendor_goes_on_and_is_told_how_far_it_got(self):
         self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
         self.crashing("claude", "fake_claude.py", ())
@@ -1162,6 +1178,27 @@ def test_a_review_s_problems_that_the_person_took_leave_it_done(tmp_path):
 
 
 PARTIAL, CHECKED = {"result": {"status": "partial"}}, {"check": {"cmd": "pytest", "passed": True}}
+REFUSED = {"kind": "review_issues", "review": {"verdict": "issues", "issues": ["[must] a.py:1 wrong"], "independent": True}}
+AFTER = {"head": "h", "tree": "t", "untracked": ["a.py", "big.bin"]}
+LEFT = {"chain_from": "r1", "after": AFTER, "end_blobs": {"a.py": "1"}, "end_stamps": {"big.bin": [9, 1]}}
+
+
+@pytest.mark.parametrize("was, now, spoke", [
+    ({}, {}, True), ({}, {"after": AFTER | {"untracked": ["a.py", "big.bin", ".ccx/x"]}}, True), ({}, {"end_blobs": {"a.py": "2"}}, False),
+    ({}, {"end_stamps": {"big.bin": [9, 2]}}, False), ({}, {"after": AFTER | {"tree": "u"}}, False),
+    ({"end_blobs": None, "end_stamps": None}, {"end_blobs": None, "end_stamps": None}, False),              # an older record
+    ({"after": AFTER | {"untracked": ["sub/"]}}, {"after": AFTER | {"untracked": ["sub/"]}}, False), ({"after": None}, {}, False)])
+def test_a_run_only_spoke_when_nothing_is_other_than_the_one_before_left_it(tmp_path, was, now, spoke):
+    from ccx import notin
+    for rid, snap in (("r1", {**LEFT, "chain_from": None, **was}), ("r3", {**LEFT, **now})):
+        (tmp_path / rid).mkdir()
+        (tmp_path / rid / "undo.json").write_text(json.dumps({"repo": str(tmp_path), **snap}), encoding="utf-8")
+    ledger.write_record(tmp_path / "r2", {"run_id": "r2", "mode": "read", "resumed_from": "r1"})
+    rec = {"run_id": "r3", "mode": "write", "resumed_from": "r2"}
+    assert notin.only_spoke(tmp_path / "r3", rec) is spoke
+    assert notin.stands(tmp_path / "r3", rec)                    # not known well enough to leave its files unlooked at
+    (tmp_path / ".gitmodules").write_text("", encoding="utf-8")
+    assert not notin.only_spoke(tmp_path / "r3", rec)
 
 
 @pytest.mark.parametrize("work, since, state", [
@@ -1170,6 +1207,8 @@ PARTIAL, CHECKED = {"result": {"status": "partial"}}, {"check": {"cmd": "pytest"
     ({"verdict": {"ok": False, "ts": 1.5}}, CHECKED, "turned down"), ({"check": {"cmd": "pytest", "passed": False}}, {}, "check failed"),
     ({"check": {"cmd": "pytest", "passed": False}}, CHECKED, "finished"), ({"state": "failed", "ok": False, "kind": "quota", "result": None}, {}, "quota"),
     ({}, {}, "finished"), ({}, {"kind": "no_changes"}, "finished"), ({}, CHECKED | {"kind": "no_changes"}, "finished"),
+    (PARTIAL, CHECKED | {"kind": "ok_self_checked"}, "reported partial"), (REFUSED, CHECKED, "review issues"),
+    (REFUSED, CHECKED | {"review": {"verdict": "pass", "independent": True}}, "finished"),
     ({}, {"kind": "no_changes", "resume_chain": 0}, "finished"), (PARTIAL, {"kind": "no_changes"}, "reported partial")])
 def test_one_that_changed_nothing_does_not_finish_what_was_left_undone(tmp_path, work, since, state):
     """A question asked with `ccx resume` has the mode of the work. Nor does it make work that is done undone."""

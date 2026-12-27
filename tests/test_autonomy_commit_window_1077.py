@@ -114,6 +114,19 @@ def test_work_put_aside_and_gone_on_with_is_not_merged_by_itself(tmp_path, since
     assert git(repo, "rev-parse", "HEAD") == before
 
 
+def test_nor_when_the_one_put_aside_changed_nothing(tmp_path):
+    repo, run_id = repo_with_run(tmp_path)
+    p, cwd = paths(), record_of(run_id)["cwd"]
+    same = {"mode": "write", "state": "finished", "ok": True, "cwd": cwd, "result": {"status": "done"}}
+    ledger.write_record(p.runs / "earlier", {**same, "run_id": "earlier", "ts": 1})
+    ledger.write_record(p.runs / "between", {**same, "run_id": "between", "ts": 2, "resumed_from": "earlier", "resume_chain": 1, "dismissed": {"ts": 3}})
+    changed_record(run_id, mode="write", resumed_from="between", resume_chain=2)
+    for rid in ("between", run_id):
+        (p.runs / rid / "undo.json").write_text(json.dumps({"began": "h t", "ended": "h t"}), encoding="utf-8")
+    out = automerge.merge(p, run_id, L2, apply=True)
+    assert not out["merged"] and any("run between, whose work it goes on with, was put aside" in x for x in out["why_not"]), out
+
+
 def test_a_yes_said_again_tells_that_it_stays_out(tmp_path):
     _, run_id = repo_with_run(tmp_path)
     p = paths()

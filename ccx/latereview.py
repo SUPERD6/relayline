@@ -629,7 +629,7 @@ class _Copy:
             raise RuntimeError("the kept change cannot be read (git diff)")
         if leave:
             start, keys = self.without(leave, start, end), [x for x in keys if any(n and n not in leave for n in x)]
-        return self.differ(start, end), key_file_notes(keys) + self.git("-c", "core.quotepath=off", "diff", start, end, "--", ":(top)", *left_out(keys))
+        return self.differ(start, end), key_file_notes(keys) + self.git("-c", "core.quotepath=off", "diff", "--submodule=short", start, end, "--", ":(top)", *left_out(keys))
 
     def unseen(self, start: str | None, end: str, shown: list[str]) -> list[str]:
         """What may not be as it was at `start` in `end` although the diff of `change` (which names `shown`) does not have it: that

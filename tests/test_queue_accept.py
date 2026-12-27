@@ -302,9 +302,13 @@ class TestAccept(AcceptEnv):
         idle, _, later = repaired("three")                        # a leftover that changed nothing
         (later / "undo.json").write_text(json.dumps({"began": "h t", "ended": "h t"}), encoding="utf-8")
         put_aside(later.name)
+        yes, first, later = repaired("four")                      # looked at again, and right as it is
+        (later / "undo.json").write_text(json.dumps({"began": "h t", "ended": "h t"}), encoding="utf-8")
+        put_aside(first)
+        self.assertEqual(self.ccx("verify", later.name, "--ok", "1").returncode, 0)
         out = self.accept("--all-ready")
         self.assertEqual([x["id"] for x in out["left_aside"]], [out_])
-        self.assertEqual([x["id"] for x in out["accepted"]], [in_, idle])
+        self.assertEqual([x["id"] for x in out["accepted"]], [in_, idle, yes])
         self.assertEqual([x["id"] for x in self.accept(out_)["accepted"]], [out_])
 
     def test_never_into_a_protected_branch_without_a_yes(self):

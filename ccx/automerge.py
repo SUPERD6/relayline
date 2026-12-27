@@ -85,7 +85,7 @@ def _cut_off(p: Paths, repo: Path, clear: bool) -> tuple[dict | None, dict]:
 def _put_aside(p: Paths, run_id: str, rec: dict) -> str | None:
     """The run whose work the person did not want in the project: this one, or one before it whose changes are in the same folder.
     A yes to this one, given after that, is one to all that is there."""
-    same = [r for r in works_of(p, rec)[0] if r.get("run_id") != run_id and r.get("cwd") == rec.get("cwd")]
+    same = [r for r in works_of(p, rec, all_of_them=True)[0] if r.get("run_id") != run_id and r.get("cwd") == rec.get("cwd")]
     out = notin.put_aside([{**rec, "run_id": run_id}, *same])
     return str(out.get("run_id")) if out else None
 

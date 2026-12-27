@@ -1597,7 +1597,7 @@ def fix_delta(p: Paths, prev_id: str | None, cwd: Path, attrs: str | None = None
         keys = key_files(top, end["tree"], now)
         if keys is None:
             return None
-        r = subprocess.run([git_exe(cwd), "-c", "core.quotepath=off", "diff", end["tree"], now, "--", ":(top)", *left_out(keys)],
+        r = subprocess.run([git_exe(cwd), "-c", "core.quotepath=off", "diff", "--submodule=short", end["tree"], now, "--", ":(top)", *left_out(keys)],
                            cwd=top, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", stdin=subprocess.DEVNULL, env=real_objects(attrs=attrs))
     except OSError:
@@ -1642,6 +1642,8 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
     snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error", "end_index", "wrote",
                                                             "end_marks", "end_blobs", "end_raw", "end_texts", "end_texts_tree", "end_ts", "end_stamps", "began", "ended")}
     _marks_for_next(snap, inherited.get("end_marks"))
+    if not after:                          # that one was killed: how it left the files is in no record, so how they are now is noted
+        snap["began"] = files_id(cwd)
     if held := _key_blobs(Path(snap["repo"]), (state or now)["untracked"]):      # what was written into one since
         snap["key_blobs"] = [*(snap.get("key_blobs") or []), *held]
     snap["chain_from"] = inherited.get("chain_from") or prev_id

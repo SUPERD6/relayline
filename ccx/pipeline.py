@@ -797,7 +797,7 @@ def _tree_diff(cwd: Path, before: str, after: str, leave_out=()) -> str | None:
         if keys is None:
             return None
         # the prefixes are given: the person's diff.noprefix / diff.srcPrefix would change the headers matched below
-        rc, text = _git(cwd, "-c", "core.quotePath=false", "diff", "--no-color", "--no-renames", "--no-relative",
+        rc, text = _git(cwd, "-c", "core.quotePath=false", "diff", "--no-color", "--no-renames", "--no-relative", "--submodule=short",
                         "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", before, after)
     except OSError:
         return None

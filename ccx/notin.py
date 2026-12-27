@@ -107,28 +107,42 @@ def undone(run_dir: Path) -> dict | None:
     return done if isinstance(done, dict) else {}
 
 
+def stands(run_dir: Path, rec: dict) -> bool:
+    """Did this run leave a change of its own in its files? Not when it changed nothing (stopped on a quota, say) or was
+    taken back whole; when its records cannot tell, it did (as for one of an older ccx)."""
+    if rec.get("mode") != "write":
+        return False
+    if rec.get("state") == "running":
+        return True
+    snap = snapshot(run_dir)         # not its diffstat: that counts from the start of the chain, the runs before it too
+    if snap.get("began") and snap["began"] == snap.get("ended"):
+        return False
+    done = undone(run_dir)
+    return done is None or "ts" not in done or any(done.get(k) for k in UNDO_LISTS)
+
+
 def _left(snap: dict) -> tuple | None:
-    """How the run of this snapshot left the files, but for ccx's own folder; None when that is not known."""
-    def ours(names):
-        return {n for n in names if "/.ccx/" in "/" + str(n).lstrip('"')}
-    after, blobs = snap.get("after"), snap.get("end_blobs") or {}
-    if not isinstance(after, dict) or not after.get("tree") or not isinstance(blobs, dict):
+    """How the run of this snapshot left the files, but for ccx's own folder; None when that is not known of each of them."""
+    after, seen = snap.get("after"), [snap.get("end_blobs") or {}, snap.get("end_stamps") or {}]
+    if not isinstance(after, dict) or not after.get("tree") or not all(isinstance(x, dict) for x in seen):
         return None
-    new = set(after.get("untracked") or [])
-    if new - ours(new) and not blobs:                    # an older ccx kept their names only
-        return None
-    return {**after, "untracked": new - ours(new)}, {k: v for k, v in blobs.items() if k not in ours(blobs)}
+    new = {n for n in after.get("untracked") or [] if "/.ccx/" not in "/" + str(n).lstrip('"')}
+    if any(n not in seen[0] and n not in seen[1] for n in new) or (Path(str(snap.get("repo"))) / ".gitmodules").exists():
+        return None                                      # a link, a repository in it, a record of an older ccx: what is in there is not noted
+    return {**after, "untracked": new}, [{n: x[n] for n in new if n in x} for x in seen]
 
 
-def _as_found(run_dir: Path, rec: dict, snap: dict) -> bool:
-    """Is it known that the run changed nothing? `began` is there in a ccx worktree only; elsewhere one that goes on in the chain began
-    with what the one before it left (workspace.chain_snapshot)."""
+def only_spoke(run_dir: Path, rec: dict) -> bool:
+    """Is it known that this write run changed nothing? As `stands`, for whoever tells how far work is: outside a ccx worktree nobody noted
+    how the run found the files, so what it left is held against what the one before it left (workspace.chain_snapshot). It is
+    nothing to put files into a project by."""
+    snap = snapshot(run_dir)
     if snap.get("began"):
         return snap["began"] == snap.get("ended")
     if not snap.get("chain_from"):
-        return rec.get("no_changes") is True and bool(snap)
+        return bool(snap) and rec.get("no_changes") is True
     for _ in range(5):                                   # one that only read has no snapshot
-        up = rec.get("resumed_from")
+        up = rec.get("resumed_from") if isinstance(rec, dict) else None
         if not isinstance(up, str) or Path(up).name != up:
             return False
         if was := snapshot(run_dir.parent / up):
@@ -138,20 +152,6 @@ def _as_found(run_dir: Path, rec: dict, snap: dict) -> bool:
         except (OSError, ValueError, TypeError, RecursionError):
             return False
     return False
-
-
-def stands(run_dir: Path, rec: dict) -> bool:
-    """Did this run leave a change of its own in its files? Not when it changed nothing (stopped on a quota, say) or was
-    taken back whole; when its records cannot tell, it did (as for one of an older ccx)."""
-    if rec.get("mode") != "write":
-        return False
-    if rec.get("state") == "running":
-        return True
-    snap = snapshot(run_dir)         # not its diffstat: that counts from the start of the chain, the runs before it too
-    if _as_found(run_dir, rec, snap):
-        return False
-    done = undone(run_dir)
-    return done is None or "ts" not in done or any(done.get(k) for k in UNDO_LISTS)
 
 
 def undo_group(run_dir: Path) -> str:
