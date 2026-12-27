@@ -29,7 +29,8 @@ def start(p, root: Path, e: dict, came: dict, lone: dict | None = None, **more: 
     """(its log, the process). `e`: how that list was started before (listwake.Watch); `came`: unattended.came() of the new one;
     `lone`: {"lone": True} for one that outlives the job this process may be doing (common.detach); `more`: for its environment."""
     argv = ["q", "run", "--cwd", e["root"], *e.get("args", [])]
-    word = personcheck.again(p, argv, str(Path(e["root"]).resolve())) if "--max-usd" in argv else "1"
+    word = "1" if "--max-usd" not in argv else personcheck.KEPT if e.get("no_lift") else personcheck.again(
+        p, argv, str(Path(e["root"]).resolve()))
     env = {BG: word, **hub_env(p), unattended.WENT_ON: json.dumps(came), lead.BEHIND: "ccx", "CCX_UNHEARD": "1",
            overflow.ALONE: "1", **dict.fromkeys(INBOX, ""), **more}           # the inbox is of whoever brought the news
     log = wq.qdir(root) / f"run-bg-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}-by-itself.log"

@@ -5,9 +5,10 @@ import time
 
 import pytest
 
-from ccx import cli, onlyperson, queue
+from ccx import cli, listwake, onlyperson, queue
 from ccx.agents import all_adapters
-from ccx.commands import common
+from ccx.commands import common, list_on
+from ccx.config import paths
 from test_ccx import FAKES
 
 
@@ -90,6 +91,29 @@ def test_the_half_in_the_background_goes_by_what_was_looked_at_here(root, monkey
         monkeypatch.setenv(k, v)
     cli.main(line)
     assert (queue.load(root)["items"]["q1"]["max_usd"], bool(calls(root))) == (kept, kept == 8)
+
+
+@pytest.mark.parametrize("was, now, kept", [(10, 5, 5), (10, 10, 8)])
+def test_a_list_that_goes_on_by_itself_holds_to_it_too(root, monkeypatch, capsys, was, now, kept):
+    add(root)
+    queue.update(root, "q1", max_usd=None)                      # then it is the usual one
+    assert cli.main(["config", "set", "run.max_usd", str(was)]) == cli.main(["q", "nod"]) == 0
+    with monkeypatch.context() as m:
+        meanwhile(m, "_lifts", lambda: cli.main(["config", "set", "run.max_usd", str(now)]))
+        if kept == 8:
+            m.setattr("ccx.commands.workqueue._one", lambda it, *a, **k: {"id": it["id"], "status": "todo", "skipped": "later"})
+        cli.main(["q", "run", "--max-usd", "8"])
+    assert not calls(root)
+    e, begun = listwake.begun(paths(), root), []
+    monkeypatch.setattr(common, "detach", lambda args, log, env, **k: begun.append((args, env)))
+    list_on.start(paths(), root, e, {"at": time.time(), "why": "news", "n": 1, "said": e["said"]})
+    [(args, env)] = begun
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    capsys.readouterr()
+    cli.main(args)
+    assert ("its spending cap is lower now" in capsys.readouterr().out) is (kept == 5)
+    assert (queue.load(root)["items"]["q1"].get("max_usd") or 5, bool(calls(root))) == (kept, kept == 8)
 
 
 def test_the_parts_of_a_piece_keep_the_lower_one_too(root, monkeypatch):

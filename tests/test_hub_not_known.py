@@ -84,7 +84,7 @@ class TestTheCommands(Env):
         lines = (("config", "set", "ui.lang", "en"), ("config", "set", "run.max_usd", "3"), ("roles", "set", "reviewer", "claude"),
                  ("roles", "unset", "reviewer"), ("models", "use", "m-new", "--for", "m-old", "--agent", "claude"),
                  ("models", "back", "--agent", "claude"), ("init",), ("init", "--snapshot", "x.md", "--force"),
-                 ("skills", "install", "--apply"), ("autonomy", "set", "L0"))
+                 ("skills", "install", "--apply"), ("autonomy", "set", "L0"), ("ability", "set", "claude.sonnet", "test", "prefer"))
         self.file.write_text(BROKEN)
         for argv in lines:
             with self.subTest(argv):

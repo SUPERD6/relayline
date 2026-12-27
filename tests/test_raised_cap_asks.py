@@ -116,8 +116,34 @@ def test_what_waited_is_gone_once_the_person_did_it(root, window, person, monkey
     [row], _ = onlyperson.waiting(paths())
     monkeypatch.delenv("CCX_ASKED_BY")
     monkeypatch.chdir(root.parent)
-    typed = shlex.split(row["line"])[1:]
+    typed = shlex.split(row["line"].replace("\\", "\\\\"))[1:]              # as bash keeps the ones of a Windows path
     assert onlyperson.through(cli.parse(typed), typed, lambda a: 0) == 0 and onlyperson.waiting(paths()) == ([], 0)
+
+
+def test_the_line_that_waited_does_it(root, window, person, monkeypatch, capsys):
+    """Typed as it stands, in another folder: for a real job, whose command fills in more than was typed."""
+    monkeypatch.setenv("CCX_CODEX_BIN", str(FAKES / "fake_codex.py"))
+    work = root / "my work"
+    work.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=work, check=True)
+    (work / "more of it.md").write_text("look at it", encoding="utf-8")
+    monkeypatch.chdir(work)
+    window[1][0] = "off"
+    plain = ["--to", "codex", "--mode", "read", "--review", "off", "--force"]
+    assert cli.main(["run", *plain, "--max-usd", "1", "look"]) == 0
+    first = json.loads(capsys.readouterr().out)["run_id"]
+    monkeypatch.setenv("CCX_ASKED_BY", "claude")
+    assert cli.main(["run", "--after", first, *plain, "--max-usd", "2", "--brief-file=more of it.md"]) != 0
+    [row], _ = onlyperson.waiting(paths())
+    monkeypatch.delenv("CCX_ASKED_BY")
+    monkeypatch.chdir(root)
+    assert cli.main(shlex.split(row["line"].replace("\\", "\\\\"))[1:]) == 0 and onlyperson.waiting(paths()) == ([], 0)
+
+
+def test_the_line_for_a_job_in_a_named_project_names_no_folder_too(root):
+    argv = ["run", "--project", "demo", "--carry-on", "claude", "--max-usd", "9", "--brief-file", "C:\\my notes\\more.md"]
+    line = onlyperson._request(cli.parse(argv), argv, "cap")["line"]
+    assert line == 'ccx run --project demo --carry-on claude --max-usd 9 --brief-file "C:\\my notes\\more.md"' and onlyperson._whole(line)
 
 
 def test_what_is_no_raise_is_not_asked_about(root, window):

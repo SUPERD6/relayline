@@ -18,6 +18,7 @@ import os
 import re
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import printed
 from .tailread import write_json
@@ -292,17 +293,18 @@ def asked(a) -> tuple[str, bool | str] | None:
 
 def through(a, argv: list[str], run) -> int:
     """`run(a)`, unless this command is the person's and a sub-agent typed it: then it is kept for them and not done."""
+    typed = SimpleNamespace(**vars(a))                   # the command may fill in more, which is not part of its line
     try:
         code = _through(a, argv, run)
         if code == 0 and a.cmd in ("run", "resume"):        # its cap was asked about where the job started, if at all
             from .config import paths
             with contextlib.suppress(OSError, ValueError):
-                _file(paths(), _request(a, argv, "cap")["id"]).unlink(missing_ok=True)
+                _file(paths(), _request(typed, argv, "cap")["id"]).unlink(missing_ok=True)
         return code
     except NoAnswer:                                        # from where the job would have started (`ask_cap`)
         from .config import paths
         with contextlib.suppress(OSError):
-            _keep(paths(), _request(a, argv, "cap"), "", an_ai() or "user")
+            _keep(paths(), _request(typed, argv, "cap"), "", an_ai() or "user")
         raise
 
 
@@ -404,8 +406,6 @@ def _through(a, argv: list[str], run) -> int:
 def leave(p, what: str, folder, argv: list[str], about: list[str], against: list[str]) -> bool:
     """An AI in the lead wants what only the person's own `ccx *argv` in this folder does, with the runs `about`: put on their list,
     with what speaks `against` it. False: it could not be."""
-    from types import SimpleNamespace
-
     from .transcript import redact_agreed
     row = _request(SimpleNamespace(cmd=argv[0], cwd=str(folder)), argv, what)
     said = [printed.one_line(redact_agreed(x), 160) for x in against[:5]]
@@ -438,8 +438,9 @@ def _request(a, argv: list[str], what: str) -> dict:
         folder = Path(".")
     words, rest = [], iter(argv)
     # the file with the task, as it can be read from anywhere
-    named = {v: str(Path(v).resolve()) for k in ("brief_file", "user_task_file", "user_words_file")
-             if isinstance(v := getattr(a, k, None), str) and v != "-" and _from_here(v, True)}
+    named = {v: str(Path(v).resolve()) if _from_here(v, True) else v for k in ("brief_file", "user_task_file", "user_words_file")
+             if isinstance(v := getattr(a, k, None), str) and v != "-"}
+    placed = hasattr(a, "cwd") and not (a.cmd == "run" and a.project)      # that names the folder itself
     for x in rest:
         if hasattr(a, "cwd") and x.partition("=")[0] == "--cwd":
             if x == "--cwd":
@@ -451,10 +452,12 @@ def _request(a, argv: list[str], what: str) -> dict:
             if x in named and words and words[-1].startswith("--"):
                 x = named[x]
             elif eq and v in named and flag.startswith("--"):
-                x = f"{flag}={named[v]}"
+                words.append(flag)
+                x = named[v]
             words += x.split("=") if re.fullmatch(r"--max-tokens=\d+", x) else [x]      # not taken for a token (`redact_agreed`)
-    parts = [x if re.fullmatch(r"--?[a-z][a-z-]*(=[A-Za-z0-9._:/-]+)?", x) else printed.word(x) for x in words]
-    if hasattr(a, "cwd"):                                   # the person's terminal is somewhere else
+    parts = [x if re.fullmatch(r"--?[a-z][a-z-]*(=[A-Za-z0-9._:/-]+)?", x) else printed.word(x) or (
+        f'"{x}"' if x in named.values() and printed.inside_quotes(x) == x else None) for x in words]
+    if placed:                                              # the person's terminal is somewhere else
         at = str(folder)
         at += "\\" * (len(at) - len(at.rstrip("\\")))         # one before the closing quote would take it along
         parts += ["--cwd", f'"{at}"' if printed.inside_quotes(at) == at else None]
@@ -471,7 +474,7 @@ def _request(a, argv: list[str], what: str) -> dict:
     # with a key in it, no line to copy: whole it would show the key, masked it would be another command
     line = None if None in parts or shown != said else " ".join(["ccx", *parts])
     short = [x if re.fullmatch(r"[A-Za-z0-9._:/=-]{1,60}", x) and x in shown.split() else "…" for x in words]
-    return {"id": sha256(f"{said}\n{folder if hasattr(a, 'cwd') else ''}".encode("utf-8", "replace")).hexdigest()[:12], "what": what,
+    return {"id": sha256(f"{said}\n{folder if placed else ''}".encode("utf-8", "replace")).hexdigest()[:12], "what": what,
             "line": line, "said": printed.one_line(shown, 300), "short": " ".join(["ccx", *short[:8], *(
                 ["…", *[x for x in short[8:] if x.startswith("--")][:8]] if len(short) > 8 else [])]),
             "folder": str(folder), "at": time.time()}

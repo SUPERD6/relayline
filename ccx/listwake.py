@@ -30,8 +30,8 @@ class Watch:
 
     def __init__(self, p, root: Path, how: dict, came: dict | None, once: bool = False):
         """`how`: {"args", "said" (when a person did), "cwd", "session", "agreed" ({id: what it says} of the
-        pieces for which a person agreed to these args in the Windows Hello window)} to start it again; `came`:
-        unattended.came() of this one, or None; `once`: a person wants no more than this round."""
+        pieces for which a person agreed to these args in the Windows Hello window), "no_lift" (what was typed raised
+        no cap)} to start it again; `came`: unattended.came() of this one, or None; `once`: a person wants no more than this round."""
         self.p, self.key, self.root, self.once = p, key(root), canonical(root), once
         self.stop, self.thread, self.begun, self.said = threading.Event(), None, False, False
         self.came, self.off = bool(came) and came.get("why") != "news", False   # off: called off right after the alarm started it
