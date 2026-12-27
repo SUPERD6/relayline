@@ -109,7 +109,7 @@ from .viewdata import (
     CONV_FIELD, CONV_MSG_CHARS, CONV_MSGS_MAX, INTERNAL, JUDGE_FILES_MAX, UNDO_LIST_MAX, _activity_ts,
     _board_ts, brief_of, catalog_of, check_view, cli_of, _clip, _field, handoff_history, is_demo, is_scratch,
     _max_machine, month_start, project_key, _q, _reply_address, _resolved, run_activity, scratch_roots, _session_file,
-    _short, shown_project, shown_root, ui_lang, undo_state, _waits,
+    _short, background_start, shown_project, shown_root, ui_lang, undo_state, _waits,
 )
 from .viewreader import Reader, _later, board_entries
 from .waitcount import WAITING_TTL_S, waiting_hint  # noqa: F401  (moved so a session start skips this module; ui.waiting_hint stays, #1686)
@@ -844,6 +844,14 @@ def _run_of(it: dict, recs: dict) -> str | None:
     return live if live in recs else it.get("run")
 
 
+def _queued_piece(it, title):
+    return {"id": _sid(it["id"]), "run_id": it.get("run"), "title": title, "worker": it.get("agent") or it.get("to"),
+            "model": "", "status": "queued", "step": STEP["sent"], "skip": [], "secs": 0,
+            "usd": float(it.get("cost_usd") or 0), "tokens": 0, "live": False, "summary": it.get("summary") or "",
+            "files": [], "check": None, "review": None, "verdict": None, "attempts": 0, "rungs": [], "native": [],
+            "act": None, "ctl": [], "ts": it.get("added")}
+
+
 def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, now: float) -> list[dict]:
     items, earlier = q["items"], _earlier(rd)
 
@@ -854,11 +862,7 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
         if rec:
             pc = piece_of_run(rd, rec, verdicts.get(rec["run_id"]), now, title, earlier)
         else:
-            pc = {"id": _sid(it["id"]), "run_id": it.get("run"), "title": title, "worker": it.get("agent") or it.get("to"),
-                  "model": "", "status": "queued", "step": STEP["sent"], "skip": [], "secs": 0,
-                  "usd": float(it.get("cost_usd") or 0), "tokens": 0, "live": False, "summary": it.get("summary") or "",
-                  "files": [], "check": None, "review": None, "verdict": None, "attempts": 0, "rungs": [], "native": [],
-                  "act": None, "ctl": [], "ts": it.get("added")}
+            pc = _queued_piece(it, title)
         pc["id"], pc["qid"] = _sid(it["id"]), it["id"]
         pc["usd"] = round(float(it.get("cost_usd") or pc["usd"] or 0), 6)
         st = it.get("status")
@@ -1180,21 +1184,32 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     booked = {r.get("run_id"): r for r in rows if not r.get("type")}
     verdicts = ledger.last_verdicts(rows)
     recs: dict[str, dict] = {}
+    scratch, starts, unread_starts = scratch_roots(p), {}, 0
     if p.runs.exists():
         for d in p.runs.iterdir():
             f = d / "run.json"
             try:
                 if f.stat().st_mtime < since:
                     continue
+            except FileNotFoundError:
+                try:
+                    if start := background_start(d, now, since, scratch):
+                        starts[d.name] = start
+                except (OSError, ValueError, RuntimeError):
+                    unread_starts += 1
+                continue
             except OSError:
+                unread_starts += 1
                 continue
             rec = rd.json_file(f)
+            if (not isinstance(rec, dict) or rec.get("run_id") != d.name) and (d / "bg.pending").exists():
+                unread_starts += 1           # a damaged first record must not bring the pending row back
+                continue
             if isinstance(rec, dict) and rec.get("run_id"):
                 if rec["run_id"] in booked and rec.get("state") != "running":
                     rec = {**rec, "quota_units": ledger.row_quota(booked[rec["run_id"]])}
                 recs[rec["run_id"]] = rec
     proj = project.resolve() if project else None
-    scratch = scratch_roots(p)
     shown = {rid: r for rid, r in recs.items()
              if not r.get("ephemeral") and not str(r.get("label") or "").startswith(INTERNAL)}
     mine = {s for r in recs.values() for s in [r.get("session_id"), *[a.get("session_id") for a in r.get("attempts") or []]] if s}
@@ -1211,6 +1226,8 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
 
     for r in shown.values():
         roots.setdefault(root_of(r), {})
+    for start in starts.values():
+        roots.setdefault(start.root, {})
     catalog = catalog_of(rd)                           # K6: every project `ccx projects` knows, by its folder
     for root in catalog:                             # ... a queue there shows even without a recent run here
         if root not in roots and wq.journal(root, p).exists():
@@ -1260,6 +1277,19 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             "budget": q["budget_usd"] if is_finite_num(q.get("budget_usd")) else None, "pieces": pieces,
             "ctl": [_btn("b_budget", ["ccx", "q", "budget", "{usd}", "--cwd", str(root)])],
             "hist": sorted(hist, key=lambda h: h.get("ts") or 0)[-40:]})
+
+    for rid, start in starts.items():
+        root, at = start.root, start.at
+        if root not in roots or rid in in_queue:
+            continue
+        if start.gone:
+            unread_starts += 1
+            continue
+        title = f"{rid} · {start.title(ui_lang(cfg))}"
+        pc = _queued_piece({"id": rid, "run": rid, "added": at}, title)
+        tasks_by_root[root].append({"id": _sid(f"run-{rid}"), "kind": "run", "title": title,
+                                    "asked": at, "last": at, "lead": {"agent": None, "model": ""}, "helpers": [],
+                                    "spent": 0, "spent_unknown": 0, "budget": None, "pieces": [pc], "ctl": [], "hist": []})
 
     # the rest: one task per lead conversation (or per run when no lead is known)
     chains: dict[str, str] = {}
@@ -1413,7 +1443,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         sugs, n_sugs = [], 0
     return {
         "v": 1, "generated": now, "lang": ui_lang(cfg), "poll_s": POLL_S, "beat_s": BEAT_S, "demo": is_demo(p),
-        "unreadable_lines": sum(rd.skipped.values()) + unread,
+        "unreadable_lines": sum(rd.skipped.values()) + unread + unread_starts,
         "asks": asks,
         "billing": {"mode": billing["mode"]},
         "start": start_hint(),                   # what an empty overview tells a new user to do first

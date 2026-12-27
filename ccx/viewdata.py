@@ -13,9 +13,9 @@ import re
 import shlex
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
-from . import agents, board, printed, projects, sessions, tidy
+from . import agents, board, ledger, printed, projects, runners, sessions, tidy
 from .assessment import task_program
 from .gitpaths import _group, worktree_repo
 from .happened import UNDO_LISTS
@@ -55,6 +55,54 @@ def shown_project(home: Path) -> Path:
 def shown_root(cwd: str | None) -> Path | None:
     home = project_root(cwd)
     return home and shown_project(home)
+
+
+class BackgroundStart(NamedTuple):
+    root: Path
+    at: float
+    gone: bool
+
+    def title(self, lang) -> str:
+        if self.gone:
+            return "后台进程已退出，未找到运行记录" if lang == "zh" else "Background process gone without a run record"
+        return "后台任务准备中，等待首条运行记录" if lang == "zh" else "Background start awaiting its first run record"
+
+
+def background_start(folder: Path, now: float, since: float, scratch: list) -> BackgroundStart | None:
+    """Only for a missing run.json. A reservation alone is not a job. A recent launch that cannot be
+    attributed to a project is counted as unreadable, never assigned to the project being viewed."""
+    if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{4}", folder.name) or folder.is_symlink():
+        return None
+    marker = folder / "bg.pending"
+    cutoff = max(since, now - STALE_MIN * 60)
+    if marker.is_symlink():
+        raise ValueError("invalid background start")
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        try:
+            if (folder / "bg.log").stat().st_mtime < cutoff:
+                return None
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        raise ValueError("unknown background start") from None
+    if not isinstance(data, dict) or data.get("run_id") != folder.name or not ledger.is_finite_num(data.get("ts")):
+        raise ValueError("invalid background start")
+    at, cwd = data["ts"], data.get("cwd")
+    if at < cutoff or data.get("hidden") is True:
+        return None
+    if at > now + STALE_MIN * 60 or not isinstance(cwd, str) or not Path(cwd).is_absolute():
+        raise ValueError("unknown background start")
+    root = project_root(cwd)
+    if not root or not root.is_dir():
+        raise ValueError("unknown project")
+    if is_scratch(root, scratch):
+        return None
+    by = data.get("started_by") or {}
+    pid = by.get("pid") if isinstance(by, dict) else None
+    gone = type(pid) is int and 0 < pid < 2**31 and runners.starting(data) is False
+    # A fast child may have published and exited since the scan's first stat. Don't report that as a crash.
+    return BackgroundStart(root, at, gone and not (folder / "run.json").exists())
 
 
 def scratch_roots(p: Paths) -> list[Path]:

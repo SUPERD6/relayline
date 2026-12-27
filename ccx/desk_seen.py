@@ -257,6 +257,8 @@ def report(p, index: dict, days: float, *, seen: bool = False, offset: int = 0, 
                         "`--seen` added starts it."))
     since = max((m["at"] for m in projects.values() if m), default=None) if status == "ok" else None
     out = page(hits, names, status, since, days, offset, limit, notes)
+    if index.get("incomplete"):
+        out["incomplete"] = index["incomplete"]
     if status == "ok" and hits and not seen:        # #1307: without it an assistant showed the list and never marked it
         out["next"] = ("`changes` is what is new since the person last looked on this machine, so do not call it the last "
                        f"{days:g} days (it only looks at most {days:g} days back, `--days`). After showing it to them, run "

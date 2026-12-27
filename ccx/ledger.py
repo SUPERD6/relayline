@@ -21,7 +21,7 @@ from pathlib import Path
 from . import happened, hookbudget, oslock
 from .config import SUBAGENT_SWITCHES, Paths, load_config
 from .gitpaths import canonical, worktree_repo
-from .jsonfile import atomic_text
+from .jsonfile import atomic_json, atomic_text
 from .logfile import loads_line, log_lines, open_append, read_log_text, replace, to_disk, write_log_text
 from .metering import (_bad_num, _count, is_finite_num, _is_num, _ok_num, _token_total,  # noqa: F401 — moved there, old names kept (#1589)
                        attempts_of, billing_config, cost_unknown, day_lost, day_part, quota_units, usage_unread)
@@ -718,6 +718,20 @@ def look_record(f: Path, wait: float = 3.0, patience: Patience | None = None) ->
     except (ValueError, RecursionError):
         return None, DAMAGED
     return (rec, None) if isinstance(rec, dict) else (None, DAMAGED)
+
+
+def note_background(folder: Path, cwd, hidden: bool, pid: int | None, start: str | None) -> None:
+    """For lists only: a child exists, but it might not have written run.json yet. Never record its arguments.
+    Nothing here may turn a successful detach into a failure (and a retry launching the same job twice)."""
+    try:
+        data = {"run_id": folder.name, "ts": time.time(), "hidden": hidden}
+        if cwd and not hidden:
+            data["cwd"] = str(canonical(cwd))
+            if type(pid) is int:
+                data["started_by"] = {"host": socket.gethostname(), "pid": pid, "start": start}
+        atomic_json(folder / "bg.pending", data, until=time.monotonic(), cache=True)
+    except (OSError, ValueError, RuntimeError):
+        pass                            # the recent log still tells a list its scan is incomplete
 
 
 def record_files(p: Paths) -> list[Path]:

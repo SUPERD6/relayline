@@ -432,6 +432,7 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
     rd.skipped.clear()                               # counted again below, for the files this page shows
     events = ledger.last_verdicts(rd.ledger_rows())
     runs, observed, locations = defaultdict(dict), {}, {}
+    starts = defaultdict(dict)
     incomplete = 0
     try:
         folders = list(rd.p.runs.iterdir())
@@ -443,7 +444,14 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
     for d in folders:
         try:
             f = d / "run.json"
-            st = f.stat()
+            try:
+                st = f.stat()
+            except FileNotFoundError:
+                start = viewdata.background_start(d, now, since, scratch)
+                if start and (not scope or group(start.root) == group(scope)):
+                    roots.add(start.root)
+                    starts[start.root][d.name] = start
+                continue
             record = rd.json_file(f, stat=st)
             recent = st.st_mtime >= since
             if not recent:
@@ -488,6 +496,14 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
                     rows[-1].row["actions"] = []
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
                 incomplete += 1           # e.g. a deeply nested end.json or undo.json: this entry only
+        for rid, start in starts[root].items():
+            if rid not in linked:
+                # A display-only row. No record, receipt, command or implied evidence of execution.
+                entry = _run_entry(rd, root, rid, {}, {}, {}, now)
+                entry.row.update(run_id=rid, status="stale" if start.gone else "queued", at=start.at,
+                                 owner_alive=False if start.gone else None, facts=assess(None),
+                                 title=start.title(viewdata.ui_lang(cfg)))
+                rows.append(entry)
         for rid, rec in runs[root].items():
             if rid not in linked:
                 try:

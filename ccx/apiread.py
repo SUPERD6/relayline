@@ -314,10 +314,11 @@ class Reads:
                 rows[jid] = f.job.project, f.row(*of.get(jid, ()))
             except DAMAGED:
                 rows[jid] = f.job.project, unreadable(f.job, lang, self.p)
-        rows.update({jid: (None, unreadable(job, lang, self.p)) for jid, job in bad.items()})
+        rows.update({jid: (job.project if job.awaiting_record is not None else None, unreadable(job, lang, self.p))
+                     for jid, job in bad.items()})
         everything = {"facts": good, "rows": rows, "agents": ais, "needs": needs,
                       "spend": self._try("spend", lambda: self._spend(good), {"day": datetime.now().strftime("%Y-%m-%d"), "spent": {"unpriced": 1}}),
-                      "projects": self._try("projects", lambda: self._projects(good, rows), [])}
+                      "projects": self._try("projects", lambda: self._projects(good, rows, bad), [])}
         said = ("why", "fix", "ask", "title", "yourself")              # sentences in the caller's language are no news
         parts = {part: (None, [part in self.unread, value if part == "spend" else [unsaid({k: v for k, v in x.items() if k not in said}) for x in value]])
                  for part, value in {**everything, "projects": self._same_for_all(everything["projects"])}.items() if part in PARTS}
@@ -339,13 +340,19 @@ class Reads:
         rest = {k: v for k, v in row.items() if k not in ("proof_why", "step")}
         return unsaid(rest) | ({"list": f.listed} if f and f.listed else {}) | ({"at": f.rec.get("current"), "doing": f.doing()} if f and f.running else {})
 
-    def _projects(self, good, rows) -> list[dict]:
+    def _projects(self, good, rows, bad) -> list[dict]:
         last, open_, roots = {}, {}, {}
         for f in good.values():
             pid = f.job.project
             roots[pid] = f.job.root
             last[pid] = max(last.get(pid, 0), *(when(r.get("ts")) or 0 for r in f.job.runs))
             open_[pid] = open_.get(pid, 0) + (rows[f.job.id][1]["lane"] != "ended")
+        for job in bad.values():
+            if start := job.awaiting_record:
+                pid = job.project
+                roots[pid] = job.root
+                last[pid] = max(last.get(pid, 0), when(start.at) or 0)
+                open_[pid] = open_.get(pid, 0) + (not start.gone)
         named = {}
         for folder, e in self.catalog().items():
             root = viewdata.shown_project(folder)

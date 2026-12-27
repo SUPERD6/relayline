@@ -124,6 +124,7 @@ class Job:
     asides: list[dict] = field(default_factory=list)       # messages answered in its conversation
     reviewer: dict | None = None                           # the record of a review of it that is under way
     unreadable: bool = False
+    awaiting_record: viewdata.BackgroundStart | None = None
 
     @property
     def last(self) -> dict:
@@ -144,6 +145,7 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
     or mode, which starts a run whose record names none."""
     scratch, demo, places, homes = viewdata.scratch_roots(rd.p), viewdata.is_demo(rd.p), {}, {}
     seen, reviews, broken = {}, {}, []
+    starts, now = {}, time.time()
     for f in ledger.record_files(rd.p):
         rid = f.parent.name
         try:
@@ -151,6 +153,8 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
             if rec is None:
                 if f.exists():
                     broken.append(rid)
+                elif start := viewdata.background_start(f.parent, now, float("-inf"), scratch):
+                    starts[rid] = Job(rid, _group(start.root), unreadable=True, awaiting_record=start)
                 continue
             of = str(rec.get("label") or "")
             if of.startswith("review:") and rec.get("state") == "running":
@@ -158,7 +162,7 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
             if found := workbench._read_run(rd, rid, scratch, demo, places, rec):
                 root = homes.get(found[0]) or homes.setdefault(found[0], _group(found[0]))
                 seen[rid] = root, found[1]
-        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
             broken.append(rid)
     jobs: dict[str, Job] = {}
     depth: dict[str, int] = {}
@@ -182,6 +186,7 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
     for job in jobs.values():                                 # begun in the same second: what goes on from a run comes after it
         job.runs.sort(key=lambda r: (when(r.get("ts")) or 0, depth[r["run_id"]]))
     jobs.update({rid: Job(rid, None, unreadable=True) for rid in broken})
+    jobs.update(starts)
     return jobs
 
 
@@ -815,6 +820,11 @@ class Facts:
 
 def unreadable(job: Job, lang: str | None, p) -> dict:
     """The row of a job whose record cannot be read: nothing else about it is certain."""
+    if start := job.awaiting_record:
+        return {"id": job.id, "rev": "r-gone" if start.gone else "r-starting", "title": job.id, "project": job.project,
+                "state": "unreadable", "lane": "ended" if start.gone else "doing", "proof": "unknown",
+                "proof_why": start.title(lang), "check": "unknown", "review": "unknown", "started_at": when(start.at),
+                "spent": {}, "can": []}
     return {"id": job.id, "rev": "r-unreadable", "title": job.id, "state": "unreadable", "lane": "ended", "proof": "unknown",
             "proof_why": say("api_why_unreadable", p, lang=lang), "check": "unknown", "review": "unknown", "spent": {}, "can": []}
 
