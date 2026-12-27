@@ -365,6 +365,8 @@ ccx batch plan.json                   # independent tasks in parallel; parallel 
                                       # `deps` / `depends_on` are NOT read (output: deps_ignored): use `ccx q add --plan`
                                       # (`ccx q add --plan` does not keep per-task cwd / tier / model / effort / review, and warns)
 ccx q add "title" --brief "..." [--dep q1] [--check CMD] [--minutes 30] [--budget 1]   # the project's work queue
+ccx q add "part" --parent 1           # 1 means q1. If an older version stored the parent as 1, repeating this
+                                      # returns the pending piece unchanged. Use --again for another copy.
 ccx q run | resume | tree | done q3 --ok 1   # run every ready piece in parallel; a piece too big splits itself
 ccx q add --plan plan.json            # a whole plan: {"tasks": ...} or task-split's {"pieces": ...} (depends_on, files)
 ccx q add ... --request-id KEY        # not sure an earlier `q add` arrived? ask again with the same KEY: what is already
