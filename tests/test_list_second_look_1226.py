@@ -183,8 +183,8 @@ class TestTheSameWorkTwice(QEnv):
         same = {"title": "a", "brief": "do a", "deps": []}
         ids = wq.add_split(self.work, whole, [same, {**same}, {"title": "b", "brief": "do b", "deps": [1]}])
         items = self.items()
-        self.assertEqual((ids[0], len(set(ids)), len(items)), (ids[1], 2, 3))
-        self.assertEqual((items[ids[2]]["deps"], items[ids[0]]["budget_usd"]), ([ids[0]], 0.5))
+        self.assertEqual((ids, len(items)), (["q2", "q3"], 3))
+        self.assertEqual((items["q3"]["deps"], items["q2"]["budget_usd"]), (["q2"], 0.5))
         whole = wq.add(self.work, "more", "more", mode="read", budget_usd=1.2)
         ids = wq.add_split(self.work, whole, [{**same, "deps": [1]}, {"title": "b", "brief": "do b", "deps": []}, {**same, "deps": [1]}])
         self.assertEqual({i: self.items()[i]["budget_usd"] for i in ids}, {i: 0.4 for i in ids})

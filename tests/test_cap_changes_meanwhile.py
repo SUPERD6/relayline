@@ -118,7 +118,7 @@ def test_a_list_that_goes_on_by_itself_holds_to_it_too(root, monkeypatch, capsys
 
 def test_the_parts_of_a_piece_keep_the_lower_one_too(root, monkeypatch):
     add(root)
-    assert queue.add_split(root, queue.load(root)["items"]["q1"], [{"title": "a", "brief": "a", "deps": []}] * 2) == ["q2", "q3"]
+    assert queue.add_split(root, queue.load(root)["items"]["q1"], [{"title": x, "brief": x, "deps": []} for x in "ab"]) == ["q2", "q3"]
     queue.update(root, "q1", cap_of=10, cap_of_at=time.time())
     meanwhile(monkeypatch, "_lifts", lambda: queue.update(root, "q1", cap_of=5, cap_of_at=time.time()))
     cli.main(["q", "run", "--once", "--max-usd", "8"])

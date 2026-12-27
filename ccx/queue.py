@@ -1656,7 +1656,8 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
     takes the parent's check and where it came from (ccx/plan_check.py: a check typed as `ccx q add --check` runs as
     given, one from a plan runs only a listed command); with none, the parts have none (not verified).
     The parts and the parent's own row (split, plus `fields`) are written in one step, so a refused write leaves the
-    parent as it was (#1639). `still(parent as it is now)` is asked under the lock: False -> None, nothing written."""
+    parent as it was (#1639). Two that ask for the same work are one, so fewer ids may come back. `still(parent as it is
+    now)` is asked under the lock: False -> None, nothing written."""
     ids: list[str] = []
     with _lock(root):
         q = load(root)
@@ -1676,7 +1677,7 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
         rows = [{**r, "budget_usd": share} for r in rows] if share is not None else rows
         _append_many(root, [*rows, {"ev": "update", "id": parent["id"], **fields, "status": "split",
                                     "summary": f"split into {', '.join(dict.fromkeys(ids))}"}])
-    return ids
+    return list(dict.fromkeys(ids))
 
 
 def _piece_brief(t: dict, plan_title: str, titles: dict[str, str], deps: list[str]) -> str:

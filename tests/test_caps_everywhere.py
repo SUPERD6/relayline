@@ -16,6 +16,7 @@ from test_queue_pipeline import QEnv  # noqa: E402
 
 TINY = "0.0000001"
 FAILS = f'"{sys.executable}" -c "raise SystemExit(1)"'
+ELSE = f'"{sys.executable}" -c "import uuid; raise SystemExit(uuid.uuid4().hex)"'      # never the same error twice: that would end the piece
 
 
 class TestOnePlace(unittest.TestCase):
@@ -147,7 +148,9 @@ class TestQueue(QEnv):
         self.assertEqual((self.ran_with(kids[0]), self.item(kids[0])["status"], self.item(kids[1])["status"]), (0.5, "done", "blocked"))
 
     def test_a_piece_put_under_another_by_hand_is_no_part_of_it(self):
-        i = self.add("--check", FAILS)
+        (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text("[defaults]\nqueue_failure_limit = 9\n", encoding="utf-8")
+        i = self.add("--check", ELSE)
         wq.update(self.work, i, parent="q0")                              # by hand, or of a piece that had no cap
         for typed in ("0.1", "0.5"):
             self.q("run", "--from", "claude", "--once", "--max-usd", typed)
@@ -178,7 +181,7 @@ class TestQueue(QEnv):
         self.assertEqual(jobs._cap_for(last), 0.5)
 
     def test_every_run_of_a_piece_counts(self):
-        i = self.add("--check", FAILS)
+        i = self.add("--check", ELSE)
         self.q("run", "--from", "claude")
         self.assertEqual(self.item(i)["status"], "todo")                 # no cap: as before
         n, cost = len(self.calls()), self.item(i)["cost_usd"]
