@@ -143,11 +143,10 @@ def _only_commits(root: Path, was: str) -> bool:
             at, _, how = line.partition(" ")
             if at == was:
                 return True
-            if how.startswith(("cherry-pick", "revert", "merge ")):
-                if how.partition(": ")[2].lower().startswith("fast-forward"):
-                    return False                        # on to a commit made elsewhere
-            elif not how.startswith("commit"):
+            if not how.startswith(("commit", "cherry-pick", "revert", "merge ")):
                 return False
+            if how == "cherry-pick: fast-forward" or how.startswith("merge ") and ": Fast-forward" in how:
+                return False                            # on to a commit made elsewhere
     return False
 
 

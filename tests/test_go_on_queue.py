@@ -769,9 +769,9 @@ class TheList(Alarmed):
         self.git("config", "log.showSignature", "true")
         self.assertIsNone(listwake.elsewhere(self.work, e), "one picked there")
         here = self.says("rev-parse", "HEAD")
-        for how in (["merge", "-q", "ahead"], ["merge", "-q", "-m", "x", "ahead"], ["cherry-pick", "--ff", "ahead"]):
+        for how in (["merge", "-q", "ahead"], ["merge", "-q", "-m", "x", "ahead"], ["merge", "-q", "ahead^{/a: b}"], ["cherry-pick", "--ff", "ahead"]):
             with self.subTest(how):
-                self.git("branch", "-f", "ahead", self.says("-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "ahead"))
+                self.git("branch", "-f", "ahead", self.says("-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "a: b"))
                 self.git(*how)
                 self.assertIsNotNone(listwake.elsewhere(self.work, e), "moved on to commits made elsewhere")
                 self.git("checkout", "-q", e["branch"])
