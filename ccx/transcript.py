@@ -29,11 +29,17 @@ from .osproc import git_exe
 
 
 class _Later:
-    """A pattern, compiled when it is first used. All of them take 0.1 s, and ccx loads this module at every message the
-    person sends, mostly with nothing to mask (#1379)."""
+    """A pattern, compiled when it is first used. All of them take 0.3 s, and ccx loads this module at every message the
+    person sends, mostly with nothing to mask (#1379).
 
-    def __init__(self, pattern: str, flags: int = 0):
-        self._how = pattern, flags
+    `begins`: how it begins, given apart for a long one, which alone takes 40 ms. A text that has not even that has nothing it
+    finds, so while it is not compiled yet it need not be for that text (`not_in`): most jobs name no password."""
+
+    def __init__(self, pattern: str, flags: int = 0, begins: str = ""):
+        self._how, self._begins = (begins + pattern, flags), begins
+
+    def not_in(self, text: str) -> bool:
+        return bool(self._begins) and "_made" not in vars(self) and not re.search(self._begins, text, self._how[1])
 
     @cached_property
     def _made(self) -> re.Pattern:
@@ -172,17 +178,18 @@ def _in_words() -> tuple[_Later, ...]:
     auth = rf"""(?!{opens}|\\|https?:|[&>]){next_word}[^\s"'`\\,;|{end}]+"""
     a_pass = r"(?-i:(?<=_)PASS)|(?<![a-z0-9])(?:db|sql|smtp|imap|mail|root|user|admin|ftp|ssh|redis|mongo|postgres|pg|rabbitmq)_pass(?![a-z])"
     folder = r"(?!(?:(?<![a-z_;])(?<!;\s)(?<!;\s\s)|(?<=\bOLD))pwd=(?:\.{0,2}[\\/]|~(?:/|\s|$)|\$\(|(?-i:\$\{?[A-Z_]+\}?)(?:[/\s]|$)|[a-z]:[\\/]))"     # not a password
-    return tuple(_Later(x, re.I) for x in (
+    then = "\0"                                                                        # before it: how a long one begins (`_Later`)
+    return tuple(_Later(rest, re.I, begins) for begins, _, rest in (x.rpartition(then) for x in (
         r"(?=[acpst]|(?-i:[A-Z]_KEY))" + folder + r"(?:(?<!by)(?<!com)pass(?:word|wd|phrase)?|pwd|secret|token|(?:api|access|private|secret)[_-]?key|credentials?|(?-i:[A-Z]_KEY))"
-        rf"[=\uff1d]{is_type}{value}",
-        *(rf"{option}(?=--?[\w-]{{0,40}}(?:{names})(?:[ \t]*[=\uff1d](?:[ \t]+{next_word})?|[ \t]+(?![=\uff1d]){next_word}){v})"
+        rf"[=\uff1d]{then}{is_type}{value}",
+        *(rf"{option}(?=--?[\w-]{{0,40}}(?:{names})[ \t=\uff1d]){then}(?=--?[\w-]{{0,40}}(?:{names})(?:[ \t]*[=\uff1d](?:[ \t]+{next_word})?|[ \t]+(?![=\uff1d]){next_word}){v})"
           for names, v in ((r"(?<!by)pass(?:word|wd|phrase)?|secret", value), ("token|key", of_a_key))),
-        rf"(?=[dms]){word}(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]{{0,500}}?(?<!mkdir)\s(?-i:-p)(?:[ \t]+{next_word})?"
+        rf"(?=[dms]){word}(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s){then}[^\n;|&]{{0,500}}?(?<!mkdir)\s(?-i:-p)(?:[ \t]+{next_word})?"
         rf"(?!{numbers}){value}",
         # in quotes to their end; else two words, for the first may be the name of a scheme
-        rf"""(?=a){word}authorization(?:\\?["'`*])*[ \t]*[=:](?:[ \t]|{opens})*(?P<v>\[redacted\](?!\S)|{auth}(?:[ \t]+(?:{opens}*{auth}|{chinese}))?|{with_digit})""",
+        rf"""(?=a){word}authorization(?:\\?["'`*])*[ \t]*[=:]{then}(?:[ \t]|{opens})*(?P<v>\[redacted\](?!\S)|{auth}(?:[ \t]+(?:{opens}*{auth}|{chinese}))?|{with_digit})""",
         rf"""(?P<q>["'])(?:proxy-)?authorization[ \t]*:[ \t]*(?P<v>[^"'\\\n]+)(?=\\?(?P=q))""",
-        *(where + user + pair for where in (option + r"(?:(?-i:-u)|--(?:proxy-)?user(?![\w-]))", "(?=c)" + word + r"curl(?=\s)[^\n;|&]{0,500}?\s(?-i:-U)")
+        *(where + then + user + pair for where in (option + r"(?:(?-i:-u)|--(?:proxy-)?user(?![\w-]))", "(?=c)" + word + r"curl(?=\s)[^\n;|&]{0,500}?\s(?-i:-U)")
           for pair in (rf"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'`])*:(?!\$\(){value}""", r"""\\?(?P<q>["'])[^\s:"']*:(?P<v>[^"'\n]+)""")),
         # in a tag of the person's own, which stays
         r"<(?P<tag>[\w.-]{0,40}(?:(?<!by)(?<!com)pass(?:word|wd|phrase)?|secret|token|(?:api|access|private)[_-]?key|credentials?))>"
@@ -196,9 +203,9 @@ def _in_words() -> tuple[_Later, ...]:
         rf"""(?:password|passwd|secret|api[_-]?key)["'*`]*[ \t]*[:=\uff1a\uff1d]\**[ \t]*(?P<v>{with_digit}{wide})""",
         # `d`: Markdown around the name, as in a list of parameters, or a key or `=`: a word of letters alone behind it is about the
         # thing, but for a password that ends its line. A key is no name of a variable and no file
-        rf"""(?=[acdfimprstu])(?:password|passwd|{a_pass}|(?P<k>(?:api|access|private|secret)[ _-]?key|(?P<t>token))|secret)(?:(?P<d>[*`]+[ \t]*[:\uff1a]\**|[ \t]*[:\uff1a]\*+|(?<=key)[ \t]*[:\uff1a\uff1d]|[ \t]*=)|(?(k)(?!)|[ \t]*[:\uff1a\uff1d]))[ \t]*+(?(k)(?!`+(?-i:[A-Z]+(?:_[A-Z]+)+)`|(?:~|\.\.?|[a-z]:)[\\/]))"""
+        rf"""(?=[acdfimprstu])(?:password|passwd|{a_pass}|(?P<k>(?:api|access|private|secret)[ _-]?key|(?P<t>token))|secret)(?:(?P<d>[*`]+[ \t]*[:\uff1a]\**|[ \t]*[:\uff1a]\*+|(?<=key)[ \t]*[:\uff1a\uff1d]|[ \t]*=)|(?(k)(?!)|[ \t]*[:\uff1a\uff1d])){then}[ \t]*+(?(k)(?!`+(?-i:[A-Z]+(?:_[A-Z]+)+)`|(?:~|\.\.?|[a-z]:)[\\/]))"""
         rf"""(?P<v>{_in_quotes(end)}|{curly}|{ticks}|(?!{types}\b){next_word}(?(d)(?=[^\s"',;|{end}]{{0,200}}(?:[0-9!@#$%^&+=]|(?(k)(?!)|[ \t]*(?:$|[\r\n]|\\n))))(?(t)(?=[^\s"',;|{end}]{{0,200}}[a-z])))"""
-        rf"""(?:[^\s"',;|{end}]+{with_digit}|[^\s"',;|{end}]{{6,}}){wide})"""))
+        rf"""(?:[^\s"',;|{end}]+{with_digit}|[^\s"',;|{end}]{{6,}}){wide})""")))
 
 
 _ANY_WORD = rf"[^\s{_WORD_END}]{{6,}}(?:{_WITH_DIGIT})?|\S{{6,}}"
@@ -345,6 +352,8 @@ _DONE = re.compile(rf"""(?:{_CALLED})?\[redacted\](?=[^\w\s]*(?:$|[{_CHINESE}])|
 def _found(kind: re.Pattern, text: str):
     """(from, to) of each secret `kind` finds: its group `v`, else all of it. What is masked already is none, and the
     search goes on right after it."""
+    if isinstance(kind, _Later) and kind.not_in(text):
+        return
     at, group = 0, "v" if "v" in kind.groupindex else 0
     while m := kind.search(text, at):
         done = _DONE.match(text, *m.span(group))
