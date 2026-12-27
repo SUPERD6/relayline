@@ -697,8 +697,7 @@ class TheList(Alarmed):
         self.ccx("config", "set", "run.go_on", "false")
         _, was, said = self.answered_elsewhere()
         self.assertIn("does not go on by itself", said["next"])
-        self.assertIn(f"only once branch {was} is checked out again", said["next"])
-        self.assertIn("there, too, somebody has to run that", said["next"])
+        self.assertIn(f"with `ccx q run`, once branch {was} is checked out again (now: branch mine)", said["next"])
         self.assertEqual((self.resumed, self.lists()), ([], {}))
 
     def test_the_page_says_the_same(self):
@@ -714,15 +713,20 @@ class TheList(Alarmed):
         self.git("checkout", "-q", "-b", "mine")
         came = {"why": "news", "n": 0}
         watch = listwake.Watch(self.p, self.work, {}, came)
-        self.assertIn("goes on by itself only once", watch.elsewhere())
-        self.assertIn("by itself only once", self.ccx("q", "ls")[1])
+        with mock.patch.dict(os.environ, {"CCX_NO_ALARM": "1"}):            # in the shell that asks, not where the alarm rings
+            self.assertIn("by itself only once", self.ccx("q", "ls")[1])
         with (self.hub / "ccx" / "tiers.toml").open("a", encoding="utf-8") as f:        # by hand, while its entry is there
             f.write("\n[routing]\nauto_paid = true\n")
-        self.assertIn("does not go on by itself", watch.elsewhere())
-        self.assertNotIn("by itself", self.ccx("q", "ls")[1])
+        ls = self.ccx("q", "ls")[1]
+        self.assertNotIn("by itself", ls)
+        self.assertIn("goes on with `ccx q run`, once", ls)
+        with mock.patch.object(listwake, "load_config", lambda p: {"run": 1}):
+            self.assertFalse(listwake.comes(self.p, self.work))
         yes = nod.standing(wq.load(self.work))
         yes.elsewhere = watch.elsewhere
-        self.assertIn("does not go on by itself", yes.over(wq.load(self.work))["ask"])
+        ask = yes.over(wq.load(self.work))["ask"]
+        self.assertIn("the list goes on with `ccx q run`, once", ask)
+        self.assertNotIn("by itself", ask)
 
     def test_an_answer_promises_nothing_when_the_list_cannot_go_on_anyway(self):
         with mock.patch.object(nod, "due", lambda *a, **k: {"next": "no", "why": "budget"}):
@@ -764,13 +768,20 @@ class TheList(Alarmed):
         self.git("cherry-pick", "--allow-empty", "HEAD")
         self.git("config", "log.showSignature", "true")
         self.assertIsNone(listwake.elsewhere(self.work, e), "one picked there")
-        self.git("branch", "ahead", self.says("-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "ahead"))
-        self.git("merge", "-q", "ahead")
-        self.assertIsNotNone(listwake.elsewhere(self.work, e), "moved on to commits made elsewhere")
+        here = self.says("rev-parse", "HEAD")
+        for how in (["merge", "-q", "ahead"], ["merge", "-q", "-m", "x", "ahead"], ["cherry-pick", "--ff", "ahead"]):
+            with self.subTest(how):
+                self.git("branch", "-f", "ahead", self.says("-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "ahead"))
+                self.git(*how)
+                self.assertIsNotNone(listwake.elsewhere(self.work, e), "moved on to commits made elsewhere")
+                self.git("checkout", "-q", e["branch"])
+                self.git("cherry-pick", "--allow-empty", here)
+        self.git("commit", "-qm", "Allow Fast-forward", "--allow-empty")
+        self.assertIsNone(listwake.elsewhere(self.work, e))
         self.git("checkout", "-q", e["branch"])
         self.assertIsNone(listwake.elsewhere(self.work, e))
         self.git("checkout", "-q", later)
-        self.assertIn(f"now: commit {later[:10]}", listwake.elsewhere(self.work, e), "a later one that was checked out")
+        self.assertIn(f"commit {later[:10]}", listwake.elsewhere(self.work, e), "a later one that was checked out")
         self.assertIsNone(listwake.elsewhere(self.work, {**e, "branch": None}), "one from before ccx kept it")
 
     def test_what_happens_after_the_alarm_rang_counts_too(self):

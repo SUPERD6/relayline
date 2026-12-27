@@ -45,8 +45,8 @@ class Watch:
         self.entry = {**how, "root": str(self.root), "at": None, "n": (came or {}).get("n", 0), "branch": was}
 
     def elsewhere(self) -> str | None:
-        why = elsewhere(self.root, self.entry) if self.itself else None
-        return why and told(why, not self.once and comes(self.p, self.root))
+        """For Nod.elsewhere. Whether it goes on by itself, only `end` can say."""
+        return (at := elsewhere(self.root, self.entry) if self.itself else None) and by_hand(at)
 
     def begin(self) -> None:
         """This process holds the queue now. ValueError: it was called off since the alarm started it."""
@@ -143,37 +143,45 @@ def _only_commits(root: Path, was: str) -> bool:
             at, _, how = line.partition(" ")
             if at == was:
                 return True
-            if not how.startswith(("commit", "cherry-pick", "revert", "merge ")) or how.endswith("Fast-forward"):
+            if how.startswith(("cherry-pick", "revert", "merge ")):
+                if how.partition(": ")[2].lower().startswith("fast-forward"):
+                    return False                        # on to a commit made elsewhere
+            elif not how.startswith("commit"):
                 return False
     return False
 
 
-def elsewhere(root: Path, e: dict) -> str | None:
-    """When that list goes on with nobody there, in words, if something else is checked out than when it stopped; None: it is as
-    it was, or nobody knows."""
+def elsewhere(root: Path, e: dict) -> tuple[str, str] | None:
+    """(what was checked out when that list stopped, what is now), in words, if that is something else; None: it is as it was, or
+    nobody knows."""
     if not (was := e.get("branch")) or was == (now := checked_out(root)):
         return None
     if now and "refs/" not in was + now and _only_commits(root, was):
         return None                                     # on no branch, then and now: a piece committed there
     was, now = (x and (f"branch {x.removeprefix('refs/heads/')}" if x.startswith("refs/") else f"commit {x[:10]}") for x in (was, now))
-    return f"only once {was} is checked out again (now: {now or 'nothing git can name'}); to go on here, a person runs `ccx q run`"
+    return was, now or "nothing git can name"
 
 
-def held_up(root: Path, e: dict, left_alone=lambda: False) -> str | None:
+def held_up(root: Path, e: dict, left_alone=lambda: False) -> tuple[str, str] | None:
     """`elsewhere`, for a list with a piece that would change files there."""
     q = wq.load(root)
     return elsewhere(root, e) if (yes := nod.standing(q, left_alone)) and yes.writes(q) else None
 
 
 def comes(p, root: Path) -> bool:
-    """Does an alarm start lists there: is that on, and is this one not billed per token?"""
-    cfg = load_config(p)
-    return standby.on(p, cfg) and not paid(root, cfg)
+    """Will the alarm start a list it has an entry for: is that switched on, and is this one not billed per token?"""
+    with contextlib.suppress(OSError, ValueError, AttributeError, TypeError):       # settings nobody can read: not promised
+        cfg = load_config(p)
+        return cfg["run"].get("go_on") is True and not paid(root, cfg)
+    return False
 
 
-def told(why: str, itself: bool) -> str:
-    """What to say of a list that is held up (`why`): `itself`: it goes on with nobody there once its branch is back."""
-    return f"the list goes on by itself {why}" if itself else f"the list does not go on by itself: it goes on {why}, and there, too, somebody has to run that"
+def by_itself(at: tuple[str, str]) -> str:
+    return f"by itself only once {at[0]} is checked out again (now: {at[1]}); to go on here, a person runs `ccx q run`"
+
+
+def by_hand(at: tuple[str, str]) -> str:
+    return f"with `ccx q run`, once {at[0]} is checked out again (now: {at[1]}) or, if a person wants that, here"
 
 
 def _put_off(at: float) -> dict:
@@ -188,11 +196,13 @@ def wait(p, root: Path, e: dict) -> None:
 
 
 def words(p, e: dict, left_alone=lambda: False) -> str | None:
-    """When it goes on by itself, as its entry, its folder and the settings are now; None: it does not."""
-    if not e.get("at") or not comes(p, root := Path(e["root"])):
+    """How it goes on, as its entry, its folder and the settings are now; None: it does not wait."""
+    if not e.get("at"):
         return None
-    when = held_up(root, e, left_alone) or f"at {clock(e['at'])}"
-    return f"by itself {when}; not wanted: ccx q nod --off"
+    at = held_up(root := Path(e["root"]), e, left_alone)
+    if not comes(p, root):
+        return at and by_hand(at)
+    return f"{by_itself(at) if at else 'by itself at ' + clock(e['at'])}; not wanted: ccx q nod --off"
 
 
 def agreed(p, root: Path, args: list[str]) -> dict:

@@ -65,9 +65,10 @@ def held_up(root: Path) -> dict | None:
     with contextlib.suppress(Exception):
         p = paths()
         cfg, e = load_config(p), listwake.begun(p, root)
-        if nod.due(p, root, cfg, left_alone(root))["next"] == "now" and (when := listwake.held_up(root, e, left_alone(root))):
+        if nod.due(p, root, cfg, left_alone(root))["next"] == "now" and (at := listwake.held_up(root, e, left_alone(root))):
             itself = bool(waitlist.lists(p).get(listwake.key(root), {}).get("at")) and listwake.comes(p, root)
-            return {"itself": itself, "say": "nothing to do now: " * itself + listwake.told(when, itself)}
+            return {"itself": itself, "say": f"nothing to do now: the list goes on {listwake.by_itself(at)}" if itself else
+                    f"the list does not go on by itself: it goes on {listwake.by_hand(at)}"}
     return None
 
 
