@@ -1,0 +1,1 @@
+- Keep queue snapshot temporary names short so a long temporary directory on Windows can still hold the demo and its export (#2202).
