@@ -421,14 +421,18 @@ def _image_files(a, prev: dict | None = None) -> tuple[images.Image, ...]:
             raise ValueError(f"--image cannot go with --{key.replace('_', '-')}. Use a direct foreground Codex run")
     if getattr(a, "subagents", "auto") not in ("auto", "off"):
         raise ValueError("--image does not support sub-agents")
+    images.check_context(vars(a))
     if prev is None:
         if a.to != "codex":
             raise ValueError(images.ONLY_CODEX)
         a.new = True                       # never send an attachment to an implicitly reused conversation
         cwd = a.cwd or os.getcwd()
     else:
-        if prev.get("to") != "codex" or prev.get("provider") or not prev.get("session_id") or not prev.get("cwd"):
+        images.check_context(prev)
+        if prev.get("to") != "codex" or prev.get("provider") or not prev.get("cwd"):
             raise ValueError(images.ONLY_CODEX)
+        if not prev.get("session_id"):
+            raise ValueError(images.manual(prev))
         cwd = prev["cwd"]
     return images.check(Path(cwd), a.images)
 
@@ -896,7 +900,7 @@ def _run_task(a, admission, held) -> int:
     try:
         before = after.begin(p, a)
         if before and ledger.had_images(p, before):
-            raise ValueError(f"--after cannot forward images. {images.FOLLOW_UP}")
+            raise ValueError(f"--after cannot forward images. {images.manual(before)}")
     except (OSError, ValueError) as e:           # under --bg a finished record too, for whoever waits for it
         _bg_refused(p, a, _caller(a.caller), str(e), next_step="put right what it names, then run it again")
         raise
@@ -1934,7 +1938,7 @@ def _cmd_resume(a, admission=None) -> int:
         _user_task(a)
         prev = ledger.load_run(p, a.run_id)          # an unknown run id fails here, not in the detached child
         if ledger.had_images(p, prev):
-            raise ValueError(images.FOLLOW_UP)
+            raise ValueError(images.manual(prev))
         if a.check:                                  # the same check the child makes, before anything detaches
             _check_names_real_tests(a.check, Path(prev.get("cwd") or os.getcwd()))
         sweep(p)

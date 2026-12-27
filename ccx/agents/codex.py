@@ -14,7 +14,8 @@ import tomllib
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe, codex_home
-from ..cliparts import (ASK_TIMEOUT, AUTH_HINTS, Invocation, Outcome, _json_from_text, classify, login_refused,
+from ..cliparts import (ASK_TIMEOUT, AUTH_HINTS, DENIED_TEXT, DISK_FULL, LAUNCH_MARKERS,
+                        Invocation, Outcome, _json_from_text, classify, login_refused,
                         converse, decode_output, match_hint, usage_dict)
 from . import bin_argv, cli_version, codex_log
 from .base import Adapter, ends_with
@@ -360,6 +361,86 @@ WINDOWS_SHELL = ("[ccx note: Windows] Your shell is Windows PowerShell 5.1. File
                  "`*` for python or pytest: name the files. Python with quotes, non-ASCII text or several statements "
                  "goes into a temporary .py file that you run; not `python -c`, heredocs (<<'EOF') or here-strings. "
                  "Put rg patterns in single quotes.\n\n")
+
+
+def image_event(line: str) -> str:
+    """Rebuild only the JSONL fields used by ccx, before a live callback, parsing or logging.
+
+    Physical wraps and malformed lines have no safe boundary for a payload. A final message has
+    two levels of JSON escaping: remove data only after decoding both, preserving status and IDs.
+    """
+    from ..images import without_data
+
+    try:
+        event = loads_deep_safe(line)
+    except ValueError:
+        return ""
+    if not isinstance(event, dict):
+        return ""
+    kind = event.get("type")
+    out = {"type": kind}
+    if kind == "thread.started":
+        sid = event.get("thread_id")
+        if not isinstance(sid, str) or without_data(sid) != sid:
+            return ""
+        out["thread_id"] = sid
+    elif kind == codex_log.TURN_DONE:
+        used = codex_log.turn_usage(event)
+        if used:
+            out["usage"] = {"input_tokens": used["input"], "cached_input_tokens": used["cached"],
+                            "output_tokens": used["output"]}
+    elif kind in ("error", codex_log.TURN_FAILED):
+        error = event.get("error")
+        message = event.get("message") or (error.get("message") if isinstance(error, dict) else error)
+        # Some wrappers report each physical line as a separate error, including bare base64 continuations.
+        if not isinstance(message, str):
+            message = "Codex error"
+        elif re.fullmatch(r"[A-Za-z0-9+/_=-]+", message.strip()):
+            message = image_diagnostic(message).strip() or "Codex error"
+        out["message"] = without_data(message)
+    elif kind == "item.completed" and isinstance(item := event.get("item"), dict):
+        what = item.get("type")
+        if what in ("agent_message", "assistant_message"):
+            text = item.get("text")
+            result = _json_from_text(text) if isinstance(text, str) else None
+            if not result:
+                return ""
+            kept = {}
+            for key in ("task_id", "dispatch_id", "status", "summary", "verification", "next_step"):
+                if isinstance(value := result.get(key), str):
+                    kept[key] = without_data(value)
+            for key in ("commands_run", "files_changed", "open_questions"):
+                if isinstance(values := result.get(key), list):
+                    # A list can itself be the chunks of a single image.
+                    kept[key] = [v for v in values if isinstance(v, str)]
+                    if any(without_data(v) != v for v in kept[key]):
+                        kept[key] = ["[image omitted]"]
+            if not kept:
+                return ""
+            out["item"] = {"type": what, "text": json.dumps(kept)}
+        elif what == "command_execution":
+            # Keep permission-denial evidence, without keeping arbitrary tool output.
+            output = str(item.get("aggregated_output") or "").lower()
+            refused = next((x for x in DENIED_TEXT if x in output), "")
+            code = item.get("exit_code")
+            out["item"] = {"type": what, "exit_code": code if type(code) is int else None, "aggregated_output": refused}
+        else:
+            return ""
+    elif kind != "turn.started":
+        return ""
+    return json.dumps(out) + "\n"
+
+
+def image_diagnostic(line: str) -> str:
+    """stderr is unframed. Keep only recognized diagnostic categories, never arbitrary lines or continuations."""
+    lower = line.lower()
+    if "--image" in lower:
+        return "Codex reported an --image problem. Check native image support and file access.\n"
+    for marker in (*LAUNCH_MARKERS, *DISK_FULL):
+        if marker in lower:
+            return marker + (": 1223\n" if ": 1223" in lower else "\n")
+    return {"auth": "not logged in\n", "quota": "usage limit reached\n",
+            "model": "unsupported model\n"}.get(classify(line), "")
 
 
 def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Outcome:

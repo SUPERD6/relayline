@@ -1878,13 +1878,16 @@ def _image_scope(req: Request, prev: dict | None, cfg: dict, p: Paths) -> None:
     """Apply to the effective request, including settings inherited on a resume."""
     if not req.images:
         if prev and ledger.had_images(p, prev):
-            raise ValueError(images.FOLLOW_UP)
+            raise ValueError(images.manual(prev))
         return
+    if prev:
+        images.check_context(prev)
+    images.check_context(vars(req))
     if (req.to != "codex" or req.provider or provider_of(cfg, req.to)
             or prev and (not prev.get("session_id") or req.session_of != "codex" or not req.explicit_session)):
         raise ValueError(images.ONLY_CODEX)
     if (req.handover or req.continued or req.fork_lead or req.pipeline or req.queue_run or req.task or req.worktree
-            or req.label.startswith("q:") or req.review_round or req.side_message or req.parallel):
+            or req.label.startswith("q:") or req.side_message or req.parallel):
         raise ValueError(images.STAYS)
     images.check_review(req.mode, req.review, req.reviewer)
     req.fallback, req.stays, req.allow_subagents = False, images.STAYS, False

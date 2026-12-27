@@ -3,6 +3,8 @@ import base64
 import json
 import os
 import struct
+import sys
+import time
 import zlib
 from pathlib import Path
 from unittest import mock
@@ -11,8 +13,11 @@ import pytest
 
 from test_adapters import AdapterEnv
 
-from ccx import delegate, images, queue, same_task
+from ccx import delegate, envfail, images, leadview, needsyou, queue, receipt, runners, same_task, standby, stop
+from ccx.agents import codex
 from ccx.cli import parse
+from ccx.cliparts import Invocation
+from ccx.credential_guard import observed_denials
 from ccx.commands.delegation import _image_files, dispatch_op
 
 
@@ -25,6 +30,8 @@ def png(pixel=b"\x23\x45\x67"):
 
 
 READ = ("--from", "user", "--to", "codex", "--tier", "T2", "--mode", "read")
+ENCODED = base64.b64encode(png()).decode()
+PARTS = (ENCODED[:27], ENCODED[27:61], ENCODED[61:])
 
 
 def attached(call):
@@ -87,6 +94,31 @@ class TestImageInput(AdapterEnv):
         self.assertEqual(attached(first), [str(self.shot.resolve())])
         self.assertEqual(attached(again), attached(first))
 
+    def test_wrapped_echo_never_reaches_the_run_logs_or_receipt(self):
+        wrapped = "\r\n".join(PARTS)
+        echo = "data:image/png;base64," + wrapped
+        out = self.j("run", *READ, "--image", self.shot.name, "Read",
+                     env={"FAKE_SUMMARY": "Answer before " + wrapped, "FAKE_ERROR_EVENT": echo,
+                          "FAKE_COMMAND_OUTPUT": echo, "FAKE_ERROR_ITEM": wrapped})
+        self.assertIn("Answer before", out["summary"])
+        self.assertTrue(out["ok"])
+        folder = self.hub / "ccx" / "runs" / out["run_id"]
+        self.assertTrue(list(folder.glob("events.*.log")))
+        for part in PARTS:
+            self.assertNotIn(part, json.dumps(out))
+            for f in folder.rglob("*"):
+                if f.is_file():
+                    self.assertNotIn(part.encode(), f.read_bytes(), f)
+
+    def test_inherited_route_cannot_accept_an_image(self):
+        rid = self.j("run", *READ, "Read")["run_id"]
+        original = self.rec(rid)
+        path = self.hub / "ccx" / "runs" / rid / "run.json"
+        for previous in SPECIAL:
+            with self.subTest(previous=previous):
+                path.write_text(json.dumps({**original, **previous}), encoding="utf-8")
+                self.refused("resume", rid, "--image", self.shot.name, "Again")
+
     def test_changed_file_stops_write_retry(self):
         out = self.j("run", "--to", "codex", "--tier", "T2", "--mode", "write", "--review", "off",
                      "--image", self.shot.name, "Fix the button", code=2,
@@ -102,6 +134,25 @@ class TestImageInput(AdapterEnv):
         self.assertTrue(rec["no_fallback"])
         self.assertIn("--image", json.dumps(rec["quota_no_switch"]))
         self.assertNotIn("relay", rec)
+        self.assertIn(f"ccx resume {out['run_id']} --image", out["hint"])
+
+    def test_when_no_session_started_reselect_the_images_in_a_new_run(self):
+        out = self.j("run", *READ, "--image", self.shot.name, "Read", code=2,
+                     env={"FAKE_STATUS_CODEX": "quota", "FAKE_NO_THREAD": "1"})
+        self.assertNotIn("ccx resume", out["hint"])
+        self.assertIn("ccx run --to codex", out["hint"])
+        self.assertIn("--image", out["hint"])
+        self.refused("resume", out["run_id"], "--image", self.shot.name, "Again", why="ccx run --to codex")
+        self.refused("resume", out["run_id"], "Again", why="ccx run --to codex")
+
+    def test_sandbox_failure_keeps_the_cause_and_requires_the_files_again(self):
+        out = self.j("run", *READ, "--image", self.shot.name, "Read", env={"FAKE_STATUS_CODEX": "env"})
+        self.assertEqual(out["kind"], "env")
+        self.assertIs(out["ok"], False)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertIn("1223", out["hint"])
+        for receipt_text in (out["hint"], out["recap"], out["needs_lead"]):
+            self.assertIn(f"ccx resume {out['run_id']} --image FILE --env-fixed", receipt_text)
 
     def test_never_share_through_implicit_reuse_or_handoff(self):
         self.env["CCX_LEAD_SESSION"] = "synthetic-lead"
@@ -223,3 +274,146 @@ def test_sends_no_text_only_packet_even_when_relay_is_available(tmp_path):
         req.images = ()
         delegate._quota_relay(req, tmp_path, "session", "", {}, {}, tmp_path)
         capture.assert_called_once()
+
+
+SPECIAL = ({"route": {"role": "build"}}, {"label": "seat:desk"}, {"caller": "ccx-review"},
+           {"caller": "ccx-test-review"}, {"label": "review:parent"}, {"review_round": 1})
+
+
+@pytest.mark.parametrize("previous", SPECIAL)
+def test_effective_image_scope_rechecks_the_loaded_run(tmp_path, previous):
+    (tmp_path / "shot.png").write_bytes(png())
+    req = delegate.Request(to="codex", brief="Read", mode="read", images=images.check(tmp_path, ["shot.png"]),
+                           session_of="codex", explicit_session=True)
+    with pytest.raises(ValueError, match="--image"):
+        delegate._image_scope(req, {"session_id": "s", **previous}, {}, None)
+
+
+def test_only_structured_output_reaches_the_live_stream(tmp_path):
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(png())
+    wrapped = "data:image/png;base64," + "\n".join(PARTS)
+    fake = tmp_path / "fake.py"
+    fake.write_text(
+        "import json,sys\n"
+        f"echo = {wrapped!r}\n"
+        "print(echo, file=sys.stderr)\n"
+        "print(echo)\n"
+        "print(json.dumps({'type':'thread.started','thread_id':'sid'}))\n"
+        "print(json.dumps({'type':'other','parts':echo.splitlines()}))\n"
+        "for part in echo.splitlines(): print(json.dumps({'type':'error','message':part}))\n"
+        "print(json.dumps({'type':'error','message':'429 Too Many Requests ' + echo}))\n"
+        "print(json.dumps({'type':'turn.completed','usage':{'input_tokens':123,'output_tokens':4}}))\n",
+        encoding="utf-8")
+    live, sessions = [], []
+    call = Invocation([sys.executable, str(fake), "--image", str(shot)], "", tmp_path)
+    result, stdout, stderr = runners.execute("codex", call, 20, dict(os.environ), on_line=live.append,
+                                             on_session=sessions.append)
+    assert result.kind == "quota" and result.usage["input_tokens"] == 123
+    assert sessions == ["sid"]
+    for part in PARTS:
+        for output in (stdout, stderr, "".join(live), result.error):
+            assert part not in output
+
+
+def test_embedded_result_keeps_identifiers_and_safe_fields_only():
+    answer = {"task_id": "original", "dispatch_id": "turn", "status": "done", "summary": "Read the chart",
+              "commands_run": list(PARTS), "files_changed": [], "other": PARTS[1]}
+    event = {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(answer),
+                                              "payload": PARTS[2]}, "data": PARTS[1]}
+    line = codex.image_event(json.dumps(event))
+    parsed = codex.parse_codex(line, "", 0, None)
+    assert parsed.ok
+    for field in ("summary", "status", "task_id", "dispatch_id"):
+        assert parsed.result[field] == answer[field]
+    assert not any(part in line for part in PARTS)
+    assert not codex.image_event('{"type": "error", "message": "' + PARTS[0])
+    assert not codex.image_event(PARTS[1])
+    assert not codex.image_event(PARTS[2] + '"}')
+
+
+def test_diagnostic_categories_do_not_copy_arbitrary_output():
+    event = {"type": "item.completed", "item": {"type": "command_execution", "exit_code": 1,
+                                              "aggregated_output": "permission denied\n" + ENCODED}}
+    line = codex.image_event(json.dumps(event))
+    assert observed_denials("codex", line, None) == {"access_denied_commands": 1}
+    assert ENCODED not in line
+    assert codex.image_diagnostic("disk quota exceeded " + ENCODED).strip() == "disk quota exceeded"
+    assert "--image" in codex.image_diagnostic("unexpected argument '--image'")
+
+
+def image_record(tmp_path, kind, sid="sid"):
+    return {"run_id": "task1", "kind": kind, "state": "finished", "tier": "T2", "to": "codex",
+            "mode": "read", "images": ["private.png"], "ok": False, "session_id": sid,
+            "attempts": [], "ts": time.time(), "error": kind, "cwd": str(tmp_path)}
+
+
+def test_needs_write_never_offers_a_text_only_dispatch(tmp_path):
+    rec = image_record(tmp_path, "needs_write")
+    card = needsyou._act(rec, None, time.time(), None)
+    assert not any(b.get("spends") for b in card["buttons"])
+    assert any(b["label"] == "b_not_needed" for b in card["buttons"])
+    strings = json.loads((Path(__file__).parents[1] / "ccx/ui_static/strings.json").read_text(encoding="utf-8"))
+    for text in [receipt.compact(rec)["hint"], *(lang[card["why"][0]] for lang in strings.values())]:
+        for word in ("--image", "--to codex", "--mode write", "--review off"):
+            assert word in text
+    del rec["images"]
+    assert any(b.get("spends") for b in needsyou._act(rec, None, time.time(), None)["buttons"])
+
+
+@pytest.mark.parametrize("sid", ["sid", None])
+def test_no_automatic_restart_or_unattached_resume_even_from_an_old_record(sid, tmp_path):
+    rec = image_record(tmp_path, "quota", sid)
+    rec.update(quota_stop={"resets_at": time.time() + 1800}, go_on={"at": time.time() + 2000})
+    assert not standby.own(rec)
+    assert standby.back_at(rec)[0] is None
+    receipt_text = receipt.compact(rec)
+    assert "by itself at" not in receipt_text.get("go_on", "")
+    for kind in ("quota", "interrupted", "timeout", "capacity", "user_stopped"):
+        current = {**rec, "kind": kind}
+        card = needsyou._act(current, None, time.time(), None)
+        assert not card.get("alone") and not any(b.get("spends") for b in card["buttons"])
+        if kind in ("quota", "timeout", "capacity"):
+            assert card["why"] == ["w_image_retry", {"cmd": images.command(current), "at": ""}]
+        for text in (receipt.compact(current)["hint"], stop.way_on(current)):
+            assert ("ccx resume task1" if sid else "ccx run --to codex") in text
+            assert "--image" in text and "private.png" not in text
+    with mock.patch.object(standby.ledger, "load_run", return_value=rec):
+        assert not isinstance(standby._due(None, {}, "task1", {"at": 1}, {}, time.time()), dict)
+
+
+def test_no_watch_registration_or_settlement_for_images(tmp_path, monkeypatch):
+    monkeypatch.delenv("CCX_PARENT_RUN", raising=False)
+    beat = mock.Mock(record=image_record(tmp_path, "quota"))
+    with (mock.patch.object(standby, "load_config", return_value={"run": {"go_on": True}}),
+          mock.patch.object(standby, "may", return_value=True),
+          mock.patch.object(standby.Watch, "_start"), mock.patch.object(standby, "waitlist") as listing):
+        watch = standby.Watch(None, beat)
+        watch._begin()
+        watch.end()
+        assert not listing.mock_calls
+        assert "go_on" not in beat.record
+
+
+@pytest.mark.parametrize("sid", ["sid", None])
+def test_follow_up_hints_choose_a_supported_image_command(tmp_path, sid):
+    for kind in ("env", "over_budget", "no_changes", "no_answer", "check_failed"):
+        rec = {**image_record(tmp_path, kind, sid), "mode": "write", "check": {"cmd": "pytest", "exit": 1, "passed": False}}
+        hint = receipt.compact(rec)["hint"]
+        expected = "ccx resume task1" if sid else "ccx run --to codex --mode write"
+        assert expected + " --image FILE --review off" in hint
+        if kind == "env":
+            assert ("--env-fixed" in hint) == bool(sid)
+            assert expected + " --image FILE" in envfail.env_refusal(rec)["needs_lead"]
+            assert expected + " --image FILE" in needsyou._act(rec, None, time.time(), None)["why"][1]["cmd"]
+
+
+def test_clean_lead_line_keeps_only_image_metadata(monkeypatch, tmp_path):
+    monkeypatch.setenv("CCX_LEAD_VIEW", "line")
+    rec = {**image_record(tmp_path, "ok"), "ok": True, "result": {"status": "done", "summary": "Read it"},
+           "check": {"cmd": "pytest -q", "passed": True, "exit": 0}, "images": ["private.png", "second.png"]}
+    out, short = leadview.render(receipt.compact(rec), {})
+    assert short
+    assert out["image_input"]["count"] == 2
+    assert out["image_input"]["channel"] == "codex --image"
+    assert ".png" not in json.dumps(out)

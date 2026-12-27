@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import holds, jobcost, leadview, ledger, livecap, notin, owed, own_files, wholejob
+from . import holds, images, jobcost, leadview, ledger, livecap, notin, owed, own_files, wholejob
 from .assessment import asks, files_before, late_problems, open_issues, review_of, review_shown
 from .config import Paths
 from .ledger import is_eval
@@ -144,6 +144,16 @@ def raised_cap(rec: dict) -> list[str]:
 
 
 def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
+    act = _actions(rec, verdict, now, beat)
+    if act and images.attached(rec):
+        # The page cannot select local files. Keep decisions, but no runnable or copyable text-only retry.
+        for i, button in enumerate(act["buttons"]):
+            if button.get("cmd", "").startswith("ccx resume "):
+                act["buttons"][i] = _btn(button["label"], images.manual(rec), button["style"], prose=True)
+    return act
+
+
+def _actions(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
     rid = rec["run_id"]
     res = rec.get("result") or {}
     kind = rec.get("kind")
@@ -169,13 +179,15 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
                 "why": ["w_git_held_unkept" if unkept else "w_git_held", {"keys": ", ".join(keys[:10]), "rid": rid}],
                 "buttons": [show] if unkept else [show, ok]}
     if kind == "needs_write":
-        return {"kind": "decide", "what": "a_needs_write", "why": ["w_needs_write", {}],
-                "buttons": [show, _btn("b_allow_write",
-                                       ["ccx", "run", "--mode", "write", "--cwd", rec.get("cwd") or ".",
-                                        f"Make the changes run {rid} listed as needed (see ccx show {rid})"],
-                                       "primary"),
-                            _btn("b_not_needed", ["ccx", "verify", rid, "--ok", "0", "--reason", "other", "--note",
-                                                  "not needed"])]}
+        buttons = [show]
+        if not images.attached(rec):
+            buttons.append(_btn("b_allow_write",
+                                ["ccx", "run", "--mode", "write", "--cwd", rec.get("cwd") or ".",
+                                 f"Make the changes run {rid} listed as needed (see ccx show {rid})"], "primary"))
+        buttons.append(_btn("b_not_needed", ["ccx", "verify", rid, "--ok", "0", "--reason", "other", "--note",
+                                            "not needed"]))
+        why = "w_needs_write_images" if images.attached(rec) else "w_needs_write"
+        return {"kind": "decide", "what": "a_needs_write", "why": [why, {}], "buttons": buttons}
     if kind == "review_failed":
         return _found(rid, rec.get("review") or {}, show)
     if kind == "main_moved" and not rec["remote_main"].get("not_kept"):
@@ -225,6 +237,9 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
         ra = ((rec.get("attempts") or [{}])[-1]).get("retry_after")
         # a stalled run (run.stall_minutes, #339) is kept as kind "timeout": named as what stopped it (#343)
         name = "stalled" if kind == "timeout" and rec.get("stalled") else kind
+        if images.attached(rec):
+            return {"kind": "decide", "what": "a_" + name,
+                    "why": ["w_image_retry", {"cmd": images.command(rec), "at": ra or ""}], "buttons": [show]}
         on = rec["go_on"].get("at") if isinstance(rec.get("go_on"), dict) else None
         if ledger.is_finite_num(on) and now < on + 3600:           # past that something kept it from going on
             return {"kind": "decide", "what": "a_" + name, "why": ["w_goes_on", {"when": clock(on)}], "alone": True,
@@ -265,6 +280,10 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
             why = "w_env_newer"
         elif env_cause(err, agent):                   # Codex's sandbox UAC prompt cancelled: named as the hint names it
             why = "w_env_codex_uac"
+        if images.attached(rec):
+            return {"kind": "decide", "what": "a_env",
+                    "why": ["w_image_env", {"cmd": images.command(rec, fixed=True), "err": said(err)}],
+                    "buttons": [show, _btn("b_doctor", "ccx doctor", "primary")]}
         return {"kind": "decide", "what": "a_env_newer" if why == "w_env_newer" else "a_env",
                 "why": [why, {"agent": agent, "err": said(err), "rid": rid}],
                 "buttons": [show, _btn("b_doctor", "ccx doctor", "primary")]}

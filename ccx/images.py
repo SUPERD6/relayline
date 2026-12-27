@@ -21,9 +21,53 @@ HELP = ("experimental: attach a PNG within the run folder to Codex only (repeat 
         "Foreground, no handoff. Write runs require --review off")
 
 
-def without_data(line: str) -> str:
-    """Drop inline image payloads echoed in a CLI event or diagnostic before the stream is logged."""
-    return re.sub(r"(?:data:image/[\w.+-]+;base64,|iVBORw0KGgo)[A-Za-z0-9+/_=-]+", "[image omitted]", line)
+def attached(record: dict) -> bool:
+    """A full run or its ledger entry. Neither authorizes replay of any file."""
+    return bool(record.get("images") or record.get("image_count"))
+
+
+def _write(record: dict) -> bool:
+    return record.get("mode") == "write" or record.get("kind") == "needs_write"
+
+
+def command(record: dict, *, fixed: bool = False, force_images: bool = False) -> str:
+    """A foreground template only. Never carry file names over, even within the same session."""
+    start = f"ccx resume {record.get('run_id') or 'RUN_ID'}"
+    if not (force_images or attached(record)):
+        return start + (" --env-fixed" if fixed else "")
+    if not record.get("session_id") or record.get("kind") == "needs_write":
+        start = "ccx run --to codex --mode " + ("write" if _write(record) else "read")
+        fixed = False         # only resume accepts --env-fixed
+    return start + " --image FILE" + (" --review off" if _write(record) else "") + (" --env-fixed" if fixed else "")
+
+
+def manual(record: dict) -> str:
+    again = "resume manually" if record.get("session_id") else "no saved session, start a new run"
+    if record.get("kind") == "needs_write":
+        again = "if you approve edits, start a new write run"
+    review = " and arrange a separate review" if _write(record) else ""
+    how = command(record, fixed=record.get("kind") == "env", force_images=True)
+    return (f"{again} in the foreground. Reselect the files for this turn{review}. "
+            f"In the original folder use `{how}` and supply the task")
+
+
+def check_context(record: dict) -> None:
+    """Both the previous session and the effective request must be direct, non-review work."""
+    route = record.get("route") or {}
+    if (not isinstance(route, dict) or route.get("role") or record.get("role") or record.get("seat")
+            or str(record.get("label") or "").startswith(("seat:", "review:"))
+            or record.get("caller") in ("ccx-review", "ccx-test-review")
+            or record.get("review_round") or record.get("review_of")):
+        raise ValueError("--image cannot be used with a role, seat or review task. Start a direct ccx run --to codex")
+
+
+_INLINE = re.compile(r"(?i:data\s*:\s*image)|i\s*V\s*B\s*O\s*R\s*w\s*0\s*K|\\x89PNG|\x89PNG")
+
+
+def without_data(value: str) -> str:
+    """Only for a decoded string field. An inline image can span the entire remainder of that field."""
+    hit = _INLINE.search(value)
+    return value[:hit.start()] + "[image omitted]" if hit else value
 
 
 @dataclass(frozen=True)

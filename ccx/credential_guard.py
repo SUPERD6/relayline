@@ -10,6 +10,7 @@ import tomllib
 import uuid
 from pathlib import Path
 
+from .cliparts import DENIED_TEXT
 from .config import loads_deep_safe
 from .readsearch import keep_out
 
@@ -29,9 +30,6 @@ CODEX_REFUSED = ("--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--a
 CODEX_REFUSED_SHORT = ("-s", "-p")             # also glued to their value: -sread-only, -pwork
 # characters Codex treats as glob syntax in deny keys: a literal path containing them would match something else
 GLOB_CHARS = set("[]?{}")
-# What a refused read looks like in a command's output (Windows ACL, POSIX errno, PowerShell exception)
-DENIED_TEXT = ("access is denied", "permission denied", "operation not permitted", "unauthorizedaccessexception",
-               "拒绝访问")
 
 
 def launch_warning(cli: str) -> str:

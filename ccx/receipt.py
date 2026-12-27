@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, printed, remotemain, staging, wholejob
+from . import childenv, gitconfig, images, learn, ledger, livecap, owed, own_files, printed, remotemain, staging, wholejob
 from .assessment import assess, files_before, open_issues, receipt_ok, review_of, review_word
 from .check_baseline import BASELINE_FAILED
 from .cliparts import left_of
@@ -75,7 +75,9 @@ def alone(record: dict) -> dict:
             came.get("why"), "the computer had gone down under it")
         n = f", for the {came['n']}. time in this job" if (came.get("n") or 0) > 1 else ""
         out["went_on"] = f"started by itself at {clock(came.get('at'))}: {why}{n}"
-    if isinstance(on, dict):
+    if isinstance(on, dict) and images.attached(record):
+        out["go_on"] = "not by itself: " + images.manual(record)
+    elif isinstance(on, dict):
         out["go_on"] = (f"by itself at {clock(on['at'])}; not wanted: ccx stop {record['run_id']}" if on.get("at") else
                         f"not by itself: {on.get('why')}")
     return out
@@ -229,9 +231,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["rung_why"] = record["rung_why"]
     if record.get("brief_warnings"):
         out["brief_warnings"] = record["brief_warnings"]
-    if record.get("images"):
-        from .images import summary
-        out.update(summary(len(record["images"])))
+    if images.attached(record):
+        out.update(images.summary(len(record["images"]) if record.get("images") else record["image_count"]))
     if record.get("fix_round_not_started"):
         out["fix_round_not_started"] = record["fix_round_not_started"]
     if record.get("disk_full") and record.get("kind") != "env":     # #1876 (kind env says it in its hint)
@@ -298,21 +299,21 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     blocked = sum(a.get("kind") == "policy" for a in atts)
     if blocked:
         out["policy_blocked"] = blocked
-    env_ok = " --env-fixed" if gitconfig.not_kept(record) else ""          # #1656: without it that resume is refused
+    resume = images.command(record, fixed=gitconfig.not_kept(record))
     if record.get("kind") and record["kind"] != "ok":
         out["kind"] = record["kind"]
         if record["kind"] == "over_budget":
             out["hint"] = ((record.get("error") or "stopped over the sub-agent spending cap") +
                            f"; what it did so far: `ccx show {record['run_id']}`; to go on under a new cap: "
-                           f"`ccx resume {record['run_id']}{env_ok} --budget USD`")
+                           f"`{resume} --budget USD`")
         if record["kind"] == "check_failed" and record["check"].get("reason") == "namecheck":
             out["hint"] = (f"the changed code uses names no scope defines (see namecheck; `{record['check']['cmd']}` "
-                           f"re-runs it); fix them: ccx resume {record['run_id']} \"fix the undefined names\"")
+                           f"re-runs it); fix them: {resume} \"fix the undefined names\"")
         elif record["kind"] == "check_failed":
             login = record["check"].get("login_hint")
             out["hint"] = (f"the sub-agent reported done, but the check failed (exit {record['check']['exit']}); " +
                            (f"first: {login}. If it is the code after all: " if login else "") +
-                           f"see `ccx show {record['run_id']}`, or continue: ccx resume {record['run_id']} "
+                           f"see `ccx show {record['run_id']}`, or continue: {resume} "
                            f"\"the check fails: fix it\"")
         if record["kind"] == BASELINE_FAILED:
             out["needs_lead"] = "check_baseline_failed: all identified failures also occur on the baseline"
@@ -321,14 +322,14 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             why = masked(record["check"].get("broken") or "the check tested nothing")
             out["needs_lead"] = "check_broken: " + why.split(";")[0]
             out["hint"] = own_files.then(record) if record["check"].get("own_files_changed") else (
-                           f"{why}; give it a check that tests the change: `ccx resume {record['run_id']} "
+                           f"{why}; give it a check that tests the change: `{resume} "
                            "--brief-file FILE --check \"...\"` (FILE: what to test)")
         if record["kind"] == "no_changes":
             st = r.get("status") or "done"
             out["hint"] = (f"the sub-agent said {st} but changed nothing (no edit, no new file, no commit) since the "
                            f"run started" + ("; its check " + NO_CHANGES_NOTE if record.get("check") else "") +
                            " (files .gitignore'd or outside the repo are not seen): if the task was already met, "
-                           f"accept it; otherwise `ccx resume {record['run_id']} "
+                           f"accept it; otherwise `{resume} "
                            f"\"nothing was changed: make the change\"`")
             out["needs_lead"] = f"no_changes: status {st}, nothing changed"
         if record["kind"] == "no_answer":
@@ -336,7 +337,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["hint"] = (f"the sub-agent said {r.get('status') or 'done'} but its answer is empty; " +
                            ("ask again (one-off session: nothing to resume), on another agent or model, or read it "
                             "yourself" if record.get("ephemeral") else
-                            f"ask again on a stronger tier (`ccx resume {record['run_id']} \"answer the question\" "
+                            f"ask again on a stronger tier (`{resume} \"answer the question\" "
                             f"--tier T2`) or read it yourself"))
         if record["kind"] == SELF_CHECKED:
             # P0-8: passed, but on the sub-agent's own yardstick (still ok, exit 0): the lead checks it against the task.
@@ -348,12 +349,12 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["hint"] = (("the review held it against the task text and passed; " if reviewed_ok(record) else "") +
                            "hold the change against the task text yourself (each name, signature, return value, error "
                            "and case it states), or give it a check on tests that existed before the run: "
-                           f"`ccx resume {record['run_id']} --brief-file FILE --check \"...\"`")
+                           f"`{resume} --brief-file FILE --check \"...\"`")
         if record["kind"] == "model" and record.get("model_refusal"):
             out["hint"] = record["model_refusal"]
         if record["kind"] == "needs_write":
-            out["hint"] = ("read-only run: the sub-agent says it needs to edit files (see summary). If you agree, "
-                           f"run it again with --mode write")
+            out["hint"] = ("read-only run: the sub-agent says it needs to edit files (see summary). " +
+                           (images.manual(record) if images.attached(record) else "If you agree, run it again with --mode write"))
         if record["kind"] == "env":
             out["hint"] = env_hint(record)
             # the lead's cue to stop (2026-10-31 eval pg1: the lead resumed "the shell failure may be transient"
@@ -361,7 +362,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             if not record.get("git_held"):           # that one is said below, by gitconfig.note
                 out["needs_lead"] = ("env: " + (env_cause(record.get("env_error"), record.get("to")) or "the sub-agent "
                                      "could not start a process here") + "; tell the person, and only after they "
-                                     "fixed it " + (f"`ccx resume {record['run_id']} --env-fixed`" if not
+                                     "fixed it " + (f"`{images.command(record, fixed=True)}`" if not
                                                     record.get("ephemeral") else "ask again"))
         if record["kind"] in ("quota", "capacity", "timeout", "user_stopped", "interrupted"):
             why = ("ccx stop" if record["kind"] == "user_stopped" else
@@ -369,12 +370,16 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             from .stop import stopped_hint          # here: pages and `ccx now` load this module for its sums alone (#1379)
             out["hint"] = (stopped_hint(record) if record["kind"] == "user_stopped" else
                            env_hint(record) if gitconfig.not_kept(record) else       # #1656: that resume is refused
+                           f"stopped by {why}. {images.manual(record)}" if images.attached(record) else
                            f"stopped by {why}; continue later with `ccx resume {record['run_id']}`")
             ra = last.get("retry_after")
             if ra:
                 out["retry_after"] = ra
         if record["kind"] == "error" and isinstance(record.get("stopped_midway"), dict):
-            out.update(_midway(record["run_id"], record["stopped_midway"], record.get("diffstat") not in (None, "", "no changes")))
+            if images.attached(record):
+                out["hint"] = "Codex stopped before returning a result. " + images.manual(record)
+            else:
+                out.update(_midway(record["run_id"], record["stopped_midway"], record.get("diffstat") not in (None, "", "no changes")))
     if record.get("agent_not_proven"):
         out["agent_not_proven"] = record["agent_not_proven"]
     if record.get("review"):
@@ -523,7 +528,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["needs_lead"] = (f"max_usd: budget cap reached, the {m['stopped_before']} did not run"
                              + (f"; {out['needs_lead']}" if out.get("needs_lead") else ""))
         queue = capped_piece(record)                                          # its queue goes on with it, not a run beside it
-        on = queue or f"ccx resume {record['run_id']}{env_ok} --brief-file FILE"
+        on = queue or f"{resume} --brief-file FILE"
         out["hint"] = ((f"{livecap.said(m)}: the {m['stopped_before']} did not run; `{on}` {livecap.go_on(m)}" if m.get("day") else
                         f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
                         "run; check the work yourself, or go on with "
@@ -707,7 +712,7 @@ def _next(record: dict) -> str:
     if record.get("git_held"):
         return f"a person {gitconfig.way_out(record).replace('`', '')} (see hint)"
     if record.get("kind") == "env":
-        return f"tell the person to fix the environment, or what the hint names; after their fix ccx resume {record['run_id']} --env-fixed"
+        return f"tell the person to fix the environment, or what the hint names; after their fix {images.command(record, fixed=True)}"
     return f"ccx show {record['run_id']}"
 
 

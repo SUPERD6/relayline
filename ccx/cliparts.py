@@ -42,6 +42,14 @@ def decode_output(data: bytes) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+# A filtered event stream must still identify refused reads, failed launches and a full disk.
+DENIED_TEXT = ("access is denied", "permission denied", "operation not permitted", "unauthorizedaccessexception",
+               "拒绝访问")
+LAUNCH_MARKERS = ("shellexecuteexw", "createprocesswithlogonw", "orchestrator_helper_launch",
+                  "failed to launch setup helper")
+DISK_FULL = ("no space left on device", "disk quota exceeded", "disc quota exceeded",      # ENOSPC, EDQUOT (macOS: Disc)
+             "[winerror 112]", "not enough space on the disk")
+
 AUTH_HINTS = ("401", "unauthorized", "not logged in", "login", "authenticate", "api key")
 QUOTA_HINTS = ("429", "rate limit", "rate_limit", "usage limit", "quota", "resource_exhausted", "too many requests",
                "limit reached", "credits", "exhausted your capacity")

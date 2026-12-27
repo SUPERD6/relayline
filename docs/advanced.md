@@ -186,15 +186,21 @@ The first command starts a fresh session. On a follow-up to an image run, specif
 Codex may keep earlier turns. ccx records relative names in the full run record and reports the count and channel in
 `image_input`. It passes file paths via Codex's native `--image` option, without putting images in the brief or making
 attachment copies. Ordinary project snapshots and the tool's own session history still apply.
+Even a one-line receipt carries the count and channel. For image turns ccx keeps selected structured Codex
+events and diagnostic categories. It omits raw tool output, unstructured lines and inline image data.
 
 Use up to four non-interlaced `.png` files, each up to 5 MiB, 16 megapixels and 16384 pixels per side. Paths must be
 inside the working directory (`--cwd` or the original run's folder on resume). Avoid links, commas, `..`, `.git` and
 `.ccx`. Keep files in place while Codex opens them. ccx checks readability and PNG content before starting and
 rechecks the file before each attempt. Only a retry in the same session can resend it.
+After a stop, ccx cannot select images for you or restart automatically. Use the foreground in the original
+folder and choose the files again. Use `resume` if a Codex session started, otherwise start a new `run`.
+If a read-only task needs edits, start a new `run --to codex --mode write` only if you approve them.
 
 Use a direct foreground run. Other agents, providers, automatic routing, roles, named seats, project lookup, worktree
 creation, background runs, grants, proposals, checkpoint steps, pipelines, handoffs, sub-agent requests and separate
-review sessions cannot take these attachments. For writes, choose `--review off` explicitly and arrange review separately.
+review sessions cannot take these attachments, including on resume. For writes, choose `--review off` explicitly
+and arrange review separately.
 Batch and queue plans containing `image` or `images` are refused before any piece starts. Checked against
 `codex exec --help` and `codex exec resume --help` in codex-cli 0.177.3. Live image delivery remains unverified.
 

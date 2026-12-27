@@ -14,7 +14,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import alarm, awake, jobcost, ledger, notin, paidreview, waitlist
+from . import alarm, awake, images, jobcost, ledger, notin, paidreview, waitlist
 from .config import load_config
 from .fixrounds import NOTHING_RAN
 from .gitpaths import unquoted
@@ -73,7 +73,7 @@ def own(rec: dict) -> bool:
     """Work somebody gave ccx, that ccx alone goes on with: not a question, a review, a piece of a queue (`ccx q run` goes
     on with those), or a run inside another one."""
     label = str(rec.get("label") or "")
-    return not (rec.get("ephemeral") or rec.get("parent_run") or rec.get("pipeline")
+    return not (images.attached(rec) or rec.get("ephemeral") or rec.get("parent_run") or rec.get("pipeline")
                 or rec.get("queue_dispatch_id") or label.startswith((*ledger.OWN_LABELS, "q:"))
                 or str(rec.get("caller") or "").startswith("ccx"))
 
@@ -209,6 +209,8 @@ def back_at(rec: dict) -> tuple[float | None, str | None]:
     """(when a run that a usage limit stopped may go on, why it cannot by itself)."""
     if rec.get("state") == "running" or rec.get("kind") != "quota":
         return None, None
+    if images.attached(rec):
+        return None, images.manual(rec)
     # when several vendors had the job, the first of them that is back: the last one is asked, has none left, and hands it on
     ats = [x.get("resets_at") for k in ("quota_stop", "quota_no_switch") if isinstance(x := rec.get(k), dict)]
     at = min((x for x in ats if ledger.is_finite_num(x) and x > (rec.get("ts") or 0)), default=None)
@@ -245,6 +247,8 @@ def _due(p, cfg: dict, rid: str, e: dict, verdicts: dict, now: float) -> dict | 
         return ""
     if rec.get("state") == "running":
         return None                                     # at work, or its ccx cannot be asked: the next sweep closes it
+    if images.attached(rec):                            # an older release may have put it on the list
+        return images.manual(rec)
     at, _ = back_at(rec)
     if not e.get("at") and at and at > now:              # none kept: its ccx ended before it could, or was cut off again
         return None

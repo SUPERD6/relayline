@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import re
 
-from . import gitconfig
-from .cliparts import CANNOT_READ
+from . import gitconfig, images
+from .cliparts import CANNOT_READ, DISK_FULL, LAUNCH_MARKERS
 from .prompts import is_policy_line
 
 
@@ -17,12 +17,8 @@ from .prompts import is_policy_line
 # fails must still climb. Only the launcher's own markers count; a generic "CreateProcess ... failed" (one command
 # the model picked that could not start, say a missing `rg`) is the model's problem and still climbs.
 # A full disk is the one plain error among them: every other rung would meet it too.
-DISK_FULL = ("no space left on device", "disk quota exceeded", "disc quota exceeded",      # ENOSPC, EDQUOT (macOS: Disc)
-             "[winerror 112]", "not enough space on the disk")            # Windows, as Python and as Rust print it
 OFFLINE = "no network on this computer"      # ccx looked itself (ccx/netlook.py): no tool's service could be reached
-ENV_MARKERS = ("shellexecuteexw", "createprocesswithlogonw", "orchestrator_helper_launch",
-               "failed to launch setup helper",
-               *DISK_FULL,
+ENV_MARKERS = (*LAUNCH_MARKERS, *DISK_FULL,
                "ccx launch failed",      # runners.execute: the agent's own process could not be started (#585: WinError 206)
                "ccx launch refused",     # runners.execute: a .cmd shim would hand cmd.exe text it re-interprets (#713, `!` #729) or a line past its length limit (#728)
                CANNOT_READ.lower())      # a newer release says it in another form: another model of the same CLI, too
@@ -87,17 +83,18 @@ def env_cause(err: str | None, agent: str | None = "codex") -> str:
 
 def env_hint(record: dict) -> str:
     agent, rid = record.get("to") or "the agent", record["run_id"]
+    again = images.command(record, fixed=True)
     if record.get("git_held") and record.get("ephemeral"):          # one shot, as `ccx ask`
         return (f"first a person {gitconfig.way_out(record)}; after that ask again: a one-shot run is not "
                 "resumed" + ("; what it answered is in the summary" if record.get("attempts") else ""))
     if record.get("git_held") and not record.get("attempts") and not record.get("review_of"):   # #1681: nothing ran yet
         return (f"no sub-agent was started and nothing was changed; first a person {gitconfig.way_out(record)}; after "
-                f"that `ccx resume {rid}{' --env-fixed' if gitconfig.not_kept(record) else ''}` starts it, with what "
+                f"that `{images.command(record, fixed=gitconfig.not_kept(record))}` starts it, with what "
                 "this run was asked")
     if record.get("git_held"):
         return ("the sub-agent's own answer is in the summary, its work is where it left it and nothing checked it; "
                 f"first a person {gitconfig.way_out(record)}; after that "
-                f"`ccx resume {rid}{' --env-fixed' if gitconfig.not_kept(record) else ''}` goes on and checks it, or "
+                f"`{images.command(record, fixed=gitconfig.not_kept(record))}` goes on and checks it, or "
                 f"`ccx verify {rid} --ok 1|0` says what came of it")
     if record.get("disk_full"):                 # #1876: found by ccx itself, not said by the sub-agent
         ran, one_shot = record.get("attempts"), record.get("ephemeral")
@@ -109,7 +106,7 @@ def env_hint(record: dict) -> str:
                  if ran else "the disk was full, and no sub-agent was started") +
                 ". Free space where this folder, the hub and the temp folder are; after that " +
                 ("ask again: a one-shot run is not resumed" if one_shot else
-                 f"`ccx resume {rid} --env-fixed` " + (
+                 f"`{again}` " + (
                      f"goes on and checks it, or `ccx verify {rid} --ok 1|0` says what came of it" if ran else
                      "starts it, with what this run was asked")))
     if record.get("offline"):                   # as above
@@ -117,13 +114,13 @@ def env_hint(record: dict) -> str:
                 "they would fail the same way" + (". The files it wrote are where it left them" if
                                                   record.get("mode") == "write" else "") +
                 ". Once the network is back, " + ("ask again: a one-shot run is not resumed" if record.get("ephemeral") else
-                                                  f"`ccx resume {rid} --env-fixed` goes on"))
+                                                  f"`{again}` goes on"))
     why = record.get("env_error") or "a process could not be started"
     if why.startswith(CANNOT_READ):
         return (f"{agent} ran and ended, but {why}. What it did is where it left it, not checked or "
                 "reviewed. Another model would meet the same, so ccx did not go on. Update ccx (or go back to the "
                 f"{agent} version that worked); after that " + ("ask again: a one-shot run is not resumed" if
-                                                                record.get("ephemeral") else f"`ccx resume {rid} --env-fixed`"))
+                                                                record.get("ephemeral") else f"`{again}`"))
     cause = env_cause(record.get("env_error"), agent)
     if disk_full(why):
         fix = "free space (or raise the quota) where this folder, the hub and the temp folder are"
@@ -152,7 +149,7 @@ def env_hint(record: dict) -> str:
     return ((cause[0].upper() + cause[1:] + ". " if cause else "") +
             f"{agent} {'could not write' if disk_full(why) else 'could not start a process'} on this machine ({why}): an environment problem, not the task, so "
             f"ccx did not move up to a pricier model, retry or resume. Tell the person; once they fixed it: "
-            f"{fix}; then `ccx resume {rid} --env-fixed`")
+            f"{fix}; then `{again}`")
 
 
 def env_refusal(prev: dict) -> dict | None:
@@ -164,12 +161,13 @@ def env_refusal(prev: dict) -> dict | None:
     if not unkept and (prev.get("kind") != "env" or prev.get("git_held")):
         return None
     rid = prev["run_id"]
+    again = images.command(prev, fixed=True)
     cause = ("ccx could not write down that git is held there until a person has looked" if unkept else
              env_cause(prev.get("env_error"), prev.get("to")) or "the sub-agent could not start a process here")
     return {"run_id": rid, "ok": False, "kind": "env", "resumed": False, "env_error": prev.get("env_error"),
             "needs_lead": f"env: {cause}; not resumed (nothing was spent): tell the person, and once they fixed "
-                          f"it, `ccx resume {rid} --env-fixed`",
+                          f"it, `{again}`",
             "hint": env_hint(prev),
             "recap": f"ccx resume {rid}: refused, its run stopped on "
                      f"{'a changed git config' if unkept else 'an environment problem'} (kind {prev.get('kind')}); "
-                     f"next: tell the person, after their fix `ccx resume {rid} --env-fixed`"}
+                     f"next: tell the person, after their fix `{again}`"}
