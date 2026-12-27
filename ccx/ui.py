@@ -2746,10 +2746,11 @@ class UI:
                     return self._cannot(why)
                 return self._send(200, json.dumps(ui.api.attach(dict(parse_qsl(urlsplit(self.path).query)), data)).encode())
 
-            def _cannot(self, why: str):
+            def _cannot(self, why: str, call: str = ""):
                 """An answer of the shared interface that is given before it is asked."""
                 from .apispec import load
-                self._send(200, json.dumps({"version": load()["version"], "at": round(time.time()), "ok": False,
+                rule = load()["calls"].get(call)
+                self._send(200, json.dumps({"version": load()["version"], "at": round(time.time()), **({"stage": rule["stage"]} if rule else {}), "ok": False,
                                             "error": {"code": "cannot", "say": why}}).encode())
 
             def _v1(self, name: str):
@@ -2764,7 +2765,7 @@ class UI:
                     return self._send(400, b'{"error":"bad_request"}')
                 ui.beat(hidden=ui.hidden)                  # a page that asks is open, whatever else it sends
                 if not ui.made_up and (why := hub_away(ui.p)):
-                    return self._cannot(why)
+                    return self._cannot(why, name)
                 try:
                     ui._person_gate("/api/v1/" + name[:40], ui.api.kind(name))
                     out = ui.api.call(name, asked)

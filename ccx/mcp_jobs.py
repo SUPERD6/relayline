@@ -228,7 +228,7 @@ class Jobs:
                                "changed INTEGER, PRIMARY KEY(room, run_id))")
         finally:
             box.db.close()
-        if level != "look":
+        if level != "look" and not config.hub_away(self.p):
             self._sweep()                                  # a job that died in another container would hold it at look
         self.inside = nested.inside_job(self.p, lasting=True) if level != "look" else None
         self.level = "look" if self.inside else level
@@ -275,8 +275,7 @@ class Jobs:
     def call(self, name: str, args, cancel: threading.Event | None = None) -> dict:
         check_args(self.specs[name]["inputSchema"], args)
         cancel = cancel or threading.Event()
-        if why := config.hub_away(self.p):
-            raise Rejected(f"nothing was done: {why}")
+        self._has_its_hub()
         if name == "ccx_show" and args.get("wait"):
             return self._within(args, cancel)
         return {"ccx_run": self.run, "ccx_show": self.show, "ccx_decide": self.decide, "ccx_note": self.note}[name](args, cancel)
@@ -1073,14 +1072,20 @@ class Jobs:
 
     # ---- reading ----
 
+    def _has_its_hub(self) -> None:
+        if why := config.hub_away(self.p):
+            raise Rejected(f"nothing was done: {why}")
+
     def _sweep(self) -> None:
         from . import snapshots
+        self._has_its_hub()                                  # it may be moved while a call waits
         snapshots.sweep(self.p)                              # a job whose ccx process died is closed as interrupted
 
     def _follow(self, rid: str) -> tuple[dict | None, bool]:
         """(the last record of the job, is it still going): a review's fix round is part of the job."""
         from .fixrounds import fix_round_due, fix_round_finishing, follow_chain
         if not (self.p.runs / rid / "run.json").exists():
+            self._has_its_hub()
             if not (self.p.runs / rid).exists():           # its folder is made before its row, so somebody removed it
                 return {"run_id": rid, "state": "finished", "ok": False, "kind": "gone", "error": "its record is gone"}, False
             if why := self._never_began(rid):

@@ -512,7 +512,7 @@ class Does:
                 try:
                     accept.as_it_ended(self.p, root, row)
                 except (filemoves.Cannot, OSError) as exc:             # who put it right by hand says so in a terminal
-                    raise Refused("cannot", self._say("not_taken", a, why=self._told(exc, a)), f'ccx q accept {name} --cwd {printed.folder(root)}') from None
+                    raise Refused("cannot", self._say("not_taken", a, why=f"{self._told(exc, a)} ({root})"), f'ccx q accept {name} --cwd {printed.folder(root)}') from None
                 got = self._ccx(f, caller, "q", "accept", name, "--cwd", str(root))
                 if not got.get("accepted"):
                     why = "; ".join(str(x.get("why")) for x in got.get("refused") or []) or got.get("error") or "not merged"

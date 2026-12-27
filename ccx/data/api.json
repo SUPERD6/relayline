@@ -626,7 +626,7 @@
    "en": "The first page: what each AI does, quota, spending, the list, what waits for you. No model is asked",
    "zh": "第一屏：各家在干什么、额度、花费、清单、等你的事。不调模型",
    "confirm": [],
-   "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found", "changed"],
+   "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found", "changed", "cannot"],
    "in": {
     "only": {"type": "list:word:list", "optional": true, "en": "Only these parts; missing: all", "zh": "只要这几块；不写就全要"},
     "project": {"type": "id", "optional": true, "en": "Jobs and needs of this one only; quota and spending stay for all", "zh": "清单和等你的事只看这个项目；额度和花费还是全部的"},
@@ -653,7 +653,7 @@
    "en": "What is new since then. After one `look`, this is enough to keep a page right",
    "zh": "从那以后有什么变化。先 look 一次，之后只问它，页面就一直是对的",
    "confirm": [],
-   "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found"],
+   "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found", "cannot"],
    "in": {
     "since": {"type": "text", "en": "The `upto` of the last answer", "zh": "上次的 upto"},
     "project": {"type": "id", "optional": true, "en": "Only this one", "zh": "只看一个项目"},

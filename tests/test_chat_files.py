@@ -100,6 +100,7 @@ def test_only_the_page_itself_can_hand_one_in(served, monkeypatch):  # noqa: F81
         gone = {"code": "cannot", "say": "/drive/hub is not there"}
         assert send(served, PNG)[1]["error"] == gone
         away.setattr(served.api, "call", None)                                  # it is not asked, so nothing is written
+        away.setattr(served, "_person_gate", None)
         assert send(served, b'{"trial": true, "plan": "p1"}', to="v1/start", kind="application/json")[1]["error"] == gone
         away.setattr(served, "made_up", True)
         assert send(served, PNG)[1]["ok"]

@@ -300,6 +300,8 @@ class Reads:
     def _now(self, lang, *, since: str | None = None) -> dict:
         """All parts, the same for every caller: {part: value}, with `rows` {id: (project, row)} and `news`, what changed after
         `since`."""
+        if why := hub_away(self.p):                            # moved while a caller waits
+            raise Refused("cannot", why)
         self.unread, began = set(), time.monotonic()
         good, bad = self._facts(lang)
         ais = self._try("agents", lambda: self._agents(good, lang), [])

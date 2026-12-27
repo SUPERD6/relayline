@@ -529,7 +529,7 @@
   let lost = 0;
   function offline(e) {
     lost = e ? lost || clock() : 0; $("offline").hidden = !e;
-    if (e) $("offline").textContent = t(e.code === "ended" ? "ended" : e.code !== "net" || clock() - lost < 20 ? "offline" : "offline_long");
+    if (e) $("offline").textContent = e.code === "cannot" && e.say || t(e.code === "ended" ? "ended" : e.code !== "net" || clock() - lost < 20 ? "offline" : "offline_long");
   }
   let loads = 0;
   async function load() {

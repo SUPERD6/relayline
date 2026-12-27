@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from ccx import api, apiread, config, delegate, doctor, firstchange, latereview, learn, quotaprobe, stop, ui, waitlist
+from ccx import agents, api, apiread, config, delegate, doctor, firstchange, latereview, learn, ledger, quotaprobe, stop, ui, waitlist
 from ccx.commands import go_on, list_on
 from test_ccx import Env
 from test_mcp_jobs import JobsEnv
@@ -231,6 +231,25 @@ class TestWhatCcxPassesOn(Env):
                     self.assertIn(said, json.loads(no.exception.read())["error"])
         self.assertFalse(mine.exists())
 
+    def test_what_waits_while_the_hub_is_moved_makes_no_new_one_either(self):
+        mine = self.work.parent / "mine"
+        (mine / "ccx").mkdir(parents=True)
+        self.file.write_text(f"hub = '{mine}'\n")
+        p, me = config.paths(), apiread.Caller("person")
+        ledger.append_event(p, {"type": "x", "ts": time.time()})
+        page = api.Api(p)
+        upto, got = page.call("look", {"trial": True}, me)["data"]["upto"], []
+        waits = threading.Thread(target=lambda: got.append(page.call("changes", {"trial": True, "since": upto, "wait": 20}, me)))
+        waits.start()
+        time.sleep(0.5)
+        self.assertEqual(got, [])
+        mine.rename(self.work.parent / "moved")
+        waits.join(20)
+        self.assertEqual(got[0]["error"]["code"], "cannot")
+        self.assertIn(str(mine), got[0]["error"]["say"])
+        agents.cache_login(p, "claude", True)
+        self.assertFalse(mine.exists())
+
     def test_nothing_goes_on_by_itself(self):
         p = config.paths()
         self.file.write_text(BROKEN)
@@ -350,7 +369,10 @@ class TestConnected(JobsEnv):
         mine.mkdir()
         self.file.write_text(f"hub = '{mine}'\n")
         c = self.client("write")
+        waits = c.begin("show", since=c.call("show")["upto"], wait=20)
+        time.sleep(0.5)
         mine.rename(moved)
+        self.assertIn(mine.name, c.end(waits, fail=True)["error"])
         for text, said in ((f"hub = '{mine}'\n", mine.name), (f"hub = '{moved}'\n", "start the program again")):
             self.file.write_text(text)
             for name, more in (("run", {"task": "add half.py", "to": "claude"}), ("show", {}), ("note", {"to": "codex", "text": "hello"})):
