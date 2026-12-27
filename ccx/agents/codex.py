@@ -363,7 +363,18 @@ WINDOWS_SHELL = ("[ccx note: Windows] Your shell is Windows PowerShell 5.1. File
                  "Put rg patterns in single quotes.\n\n")
 
 
-def image_event(line: str) -> str:
+IMAGE_REFUSED = "Codex rejected or ignored an --image input. Check native image support and the selected files."
+_IMAGE = re.compile(r"(?:--image\b|\bimages?\b|\bpng\b)", re.I)
+_REJECTION = re.compile(
+    r"\b(?:unsupported|invalid|unrecognized|unexpected|ignored?|ignoring|skipped|skipping|discarded|dropped|"
+    r"rejected|refused|unreadable|missing|failed|failure|unable|cannot|can't|couldn't|not (?:be )?(?:found|available|"
+    r"supported|allowed|accepted|included|attached|sent|provided|loaded|read|processed|support|open|load|attach|"
+    r"decoded?|received?|uploaded|opened)|"
+    r"doesn't support|no such file|permission denied|too large|too big|exceeds? the size limit|"
+    r"no image support|omitted|discarding)\b", re.I)
+
+
+def image_event(line: str, expected: dict | None = None) -> str:
     """Rebuild only the JSONL fields used by ccx, before a live callback, parsing or logging.
 
     Physical wraps and malformed lines have no safe boundary for a payload. A final message has
@@ -374,10 +385,16 @@ def image_event(line: str) -> str:
     try:
         event = loads_deep_safe(line)
     except ValueError:
-        return ""
+        # An older CLI can reject the flag before it starts emitting JSON.
+        if image_diagnostic(line).strip() != IMAGE_REFUSED:
+            return ""
+        event = {"type": "error", "message": IMAGE_REFUSED}
     if not isinstance(event, dict):
         return ""
     kind = event.get("type")
+    item = event.get("item")
+    if kind == "item.completed" and isinstance(item, dict) and item.get("type") in ("error", "warning"):
+        event, kind = item, item["type"]
     out = {"type": kind}
     if kind == "thread.started":
         sid = event.get("thread_id")
@@ -389,16 +406,17 @@ def image_event(line: str) -> str:
         if used:
             out["usage"] = {"input_tokens": used["input"], "cached_input_tokens": used["cached"],
                             "output_tokens": used["output"]}
-    elif kind in ("error", codex_log.TURN_FAILED):
+    elif kind in ("error", "warning", codex_log.TURN_FAILED):
+        # Never copy diagnostic text. Even a short, prefixed message can be a middle or last chunk.
         error = event.get("error")
-        message = event.get("message") or (error.get("message") if isinstance(error, dict) else error)
-        # Some wrappers report each physical line as a separate error, including bare base64 continuations.
-        if not isinstance(message, str):
-            message = "Codex error"
-        elif re.fullmatch(r"[A-Za-z0-9+/_=-]+", message.strip()):
-            message = image_diagnostic(message).strip() or "Codex error"
-        out["message"] = without_data(message)
-    elif kind == "item.completed" and isinstance(item := event.get("item"), dict):
+        fields = [event.get("message"), event.get("code"), event.get("detail")]
+        fields += [error.get("message"), error.get("code")] if isinstance(error, dict) else [error]
+        safe = image_diagnostic(" ".join(s for s in fields if isinstance(s, str))).strip()
+        if kind == "warning" and safe != IMAGE_REFUSED:
+            return ""
+        out = {"type": codex_log.TURN_FAILED if kind == codex_log.TURN_FAILED else "error",
+               "message": safe or "Codex error"}
+    elif kind == "item.completed" and isinstance(item, dict):
         what = item.get("type")
         if what in ("agent_message", "assistant_message"):
             text = item.get("text")
@@ -406,7 +424,14 @@ def image_event(line: str) -> str:
             if not result:
                 return ""
             kept = {}
-            for key in ("task_id", "dispatch_id", "status", "summary", "verification", "next_step"):
+            for key in ("task_id", "dispatch_id"):
+                if key in result:
+                    # Only null/empty/absent can be missing. Keep contradictions as an invalid, non-null
+                    # value for the common receipt check, without logging arbitrary echoed objects or strings.
+                    value = result[key]
+                    valid = isinstance(value, str) and (expected is None or value == expected.get(key))
+                    kept[key] = value if value in (None, "") or valid and without_data(value) == value else False
+            for key in ("status", "summary", "verification", "next_step"):
                 if isinstance(value := result.get(key), str):
                     kept[key] = without_data(value)
             for key in ("commands_run", "files_changed", "open_questions"):
@@ -433,14 +458,30 @@ def image_event(line: str) -> str:
 
 def image_diagnostic(line: str) -> str:
     """stderr is unframed. Keep only recognized diagnostic categories, never arbitrary lines or continuations."""
+    from ..images import without_data
+    line = without_data(line)
+    lower = line.lower().replace("_", " ")
+    if "blocked by policy" in lower and ("exec command" in lower or "rejected:" in lower):
+        return "blocked by policy\n"
+    subject = lower.replace("[image omitted]", "")
+    if _IMAGE.search(subject) and (_REJECTION.search(subject) or "blocked by policy" in subject):
+        return IMAGE_REFUSED + "\n"
+    if "blocked by policy" in lower:
+        return "blocked by policy\n"
     lower = line.lower()
-    if "--image" in lower:
-        return "Codex reported an --image problem. Check native image support and file access.\n"
     for marker in (*LAUNCH_MARKERS, *DISK_FULL):
         if marker in lower:
             return marker + (": 1223\n" if ": 1223" in lower else "\n")
-    return {"auth": "not logged in\n", "quota": "usage limit reached\n",
-            "model": "unsupported model\n"}.get(classify(line), "")
+    category = classify(line)
+    if category == "quota":
+        from ..quota_signals import parse_reset_time
+        at = parse_reset_time(line)
+        try:
+            when = time.strftime(", try again at %b %d, %Y %I:%M %p", time.localtime(at)) if at else ""
+        except (ValueError, OSError, OverflowError):
+            when = ""
+        return "usage limit reached" + when + "\n"
+    return {"auth": "not logged in\n", "model": "unsupported model\n"}.get(category, "")
 
 
 def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Outcome:
@@ -471,6 +512,12 @@ def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Ou
     if {} not in turns:              # else out.usage stays {}: unknown, not the part that could be read (#1564)
         tot = {k: sum(u[k] for u in turns) for k in ("input", "cached", "output")}
         out.usage = usage_dict(fresh=tot["input"] - tot["cached"], cached=tot["cached"], out=tot["output"])
+    if last_file is None and (IMAGE_REFUSED in errors or IMAGE_REFUSED in stderr.splitlines()):
+        # A successful text answer (even with exit code zero) cannot satisfy an explicitly refused image.
+        out.kind, out.error = "image_refused", IMAGE_REFUSED
+        if not turns:
+            out.usage = {}
+        return out
     text = ""
     if last_file and last_file.exists():
         text = decode_output(last_file.read_bytes()).strip()     # UTF-8, else the locale's code page (#335)

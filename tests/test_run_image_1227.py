@@ -13,10 +13,11 @@ import pytest
 
 from test_adapters import AdapterEnv
 
-from ccx import delegate, envfail, images, leadview, needsyou, queue, receipt, runners, same_task, standby, stop
+from ccx import credential_guard, delegate, envfail, images, leadview, needsyou, queue, receipt, runners, same_task, standby, stop
 from ccx.agents import codex
 from ccx.cli import parse
 from ccx.cliparts import Invocation
+from ccx.config import Paths
 from ccx.credential_guard import observed_denials
 from ccx.commands.delegation import _image_files, dispatch_op
 
@@ -94,6 +95,69 @@ class TestImageInput(AdapterEnv):
         self.assertEqual(attached(first), [str(self.shot.resolve())])
         self.assertEqual(attached(again), attached(first))
 
+    def test_image_failure_overrides_a_successful_answer_and_zero_exit(self):
+        for name, message in (("FAKE_ERROR_ITEM", "Could not attach image. Ignoring this input."),
+                              ("FAKE_ERROR_EVENT", "Image input is not supported by this model.")):
+            with self.subTest(name=name):
+                before = len(self.calls())
+                out = self.j("run", *READ, "--image", self.shot.name, "Inspect", code=2,
+                             env={name: message, "FAKE_SUMMARY": "success despite refusal"})
+                self.assertFalse(out["ok"])
+                self.assertEqual(out["kind"], "image_refused")
+                self.assertIn("--image", out["summary"])
+                self.assertNotIn("success despite refusal", json.dumps(out))
+                self.assertEqual(out["image_input"]["status"], "rejected")
+                self.assertEqual(len(self.calls()), before + 1)
+
+    def test_prefixed_chunks_in_diagnostics_are_not_kept(self):
+        for exit_code in (0, 1):
+            with self.subTest(exit_code=exit_code):
+                out = self.j("run", *READ, "--image", self.shot.name, "--no-escalate", "Read", code=2 if exit_code else 0,
+                             env={"FAKE_ERROR_EVENT": "chunk 2: " + PARTS[1], "FAKE_ERROR_ITEM": "last chunk: " + PARTS[2],
+                                  "FAKE_COMMAND_OUTPUT": "start: " + PARTS[0], "FAKE_EXIT": str(exit_code)})
+                self.assertEqual(out["ok"], not exit_code)
+                folder = self.hub / "ccx" / "runs" / out["run_id"]
+                for part in PARTS:
+                    self.assertNotIn(part, json.dumps(out))
+                    for f in folder.rglob("*"):
+                        if f.is_file():
+                            self.assertNotIn(part.encode(), f.read_bytes(), f)
+                self.assertEqual(out["image_input"]["status"], "requested")
+
+    def test_invalid_receipt_id_cannot_become_missing(self):
+        rid = self.j("run", *READ, "Read")["run_id"]
+        bad = {"task_id": self.rec(rid)["task_id"], "dispatch_id": 123}
+        out = self.j("resume", rid, "--image", self.shot.name, "Again", code=2, env={"FAKE_RECEIPT": json.dumps(bad)})
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["kind"], "stale_receipt")
+        self.assertNotIn("receipt", self.rec(out["run_id"]))
+        missing = self.j("run", *READ, "--image", self.shot.name, "Read", env={"FAKE_RECEIPT": "{}"})
+        self.assertEqual(self.rec(missing["run_id"])["receipt"], "missing")
+
+    def test_policy_retry_keeps_the_session_rung_and_files(self):
+        out = self.j("run", *READ, "--image", self.shot.name, "Read", env={"FAKE_STATUS": "policy_then_done"})
+        self.assertEqual(out["status"], "done")
+        self.assertNotIn("escalated", out)
+        self.assertEqual(out["policy_blocked"], 1)
+        first, again = self.calls()
+        rec = self.rec(out["run_id"])
+        self.assertEqual([a["kind"] for a in rec["attempts"]], ["policy", "ok"])
+        self.assertEqual(len({a["rung"] for a in rec["attempts"]}), 1)
+        self.assertEqual(again["argv"][:3], ["exec", "resume", rec["session_id"]])
+        self.assertEqual(attached(first), [str(self.shot.resolve())])
+        self.assertEqual(attached(again), attached(first))
+        self.assertIn("blocked by policy", again["prompt"])
+        self.assertNotIn("Get-Content README.md", again["prompt"])
+
+    def test_write_resume_must_opt_out_of_automatic_review_again(self):
+        out = self.j("run", "--to", "codex", "--tier", "T2", "--mode", "write", "--review", "off",
+                     "--image", self.shot.name, "Edit", env={"FAKE_WRITE": "a.py=x"})
+        rid = out["run_id"]
+        self.refused("resume", rid, "--image", self.shot.name, "Edit more", why="--review off")
+        self.j("resume", rid, "--review", "off", "--image", self.shot.name, "Edit more",
+               env={"FAKE_WRITE": "a.py=y"})
+        self.assertEqual(len(self.calls()), 2)
+
     def test_wrapped_echo_never_reaches_the_run_logs_or_receipt(self):
         wrapped = "\r\n".join(PARTS)
         echo = "data:image/png;base64," + wrapped
@@ -118,6 +182,21 @@ class TestImageInput(AdapterEnv):
             with self.subTest(previous=previous):
                 path.write_text(json.dumps({**original, **previous}), encoding="utf-8")
                 self.refused("resume", rid, "--image", self.shot.name, "Again")
+
+    def test_text_resume_does_not_erase_handoff_origin(self):
+        rid = self.j("run", *READ, "Read")["run_id"]
+        follow = self.j("resume", rid, "Read more")["run_id"]
+        path = self.hub / "ccx" / "runs" / rid / "run.json"
+        path.write_text(json.dumps({**self.rec(rid), "went_on_from": {"run": "x"}}), encoding="utf-8")
+        self.refused("resume", follow, "--image", self.shot.name, "Again")
+
+    def test_guard_applies_to_the_cli_before_preview_or_launch(self):
+        rid = self.j("run", *READ, "Read")["run_id"]
+        Paths(self.hub).user_tiers.write_text(
+            '[security]\ncredential_guard = true\ncredential_dirs = ["shot.png"]\n', encoding="utf-8")
+        for cmd in (["run", *READ], ["run", *READ, "--dry-run"], ["resume", rid]):
+            with self.subTest(command=cmd):
+                self.refused(*cmd, "--image", self.shot.name, "Again", why="protected")
 
     def test_changed_file_stops_write_retry(self):
         out = self.j("run", "--to", "codex", "--tier", "T2", "--mode", "write", "--review", "off",
@@ -277,7 +356,9 @@ def test_sends_no_text_only_packet_even_when_relay_is_available(tmp_path):
 
 
 SPECIAL = ({"route": {"role": "build"}}, {"label": "seat:desk"}, {"caller": "ccx-review"},
-           {"caller": "ccx-test-review"}, {"label": "review:parent"}, {"review_round": 1})
+           {"caller": "ccx-test-review"}, {"label": "review:parent"}, {"review_round": 1},
+           {"route": {"carried_on": {"from": "abc"}}}, {"route": {"proposal": "example"}},
+           {"went_on_from": {"run": "earlier", "agent": "codex"}})
 
 
 @pytest.mark.parametrize("previous", SPECIAL)
@@ -289,6 +370,94 @@ def test_effective_image_scope_rechecks_the_loaded_run(tmp_path, previous):
         delegate._image_scope(req, {"session_id": "s", **previous}, {}, None)
 
 
+@pytest.mark.parametrize("previous", [False, True, "dry-run"])
+def test_protected_image_refused_before_open(tmp_path, previous):
+    root = tmp_path / "work"
+    folder = root / "private"
+    folder.mkdir(parents=True)
+    file = folder / "shot.png"
+    file.write_bytes(png())
+    prev = {"cwd": str(root), "to": "codex", "mode": "read", "session_id": "sid"} if previous is True else None
+    args = ["resume", "r1"] if prev else ["run", *READ, "--cwd", str(root)]
+    if previous == "dry-run":
+        args.append("--dry-run")
+    a = parse([*args, "--image", "private/shot.png", "Read"])
+    for extra in ("private", str(folder), "pri*e", str(file), "private/*.png"):
+        cfg = {"security": {"credential_guard": True, "credential_dirs": [extra]}}
+        with (mock.patch("ccx.commands.delegation.load_config", return_value=cfg),
+              mock.patch.object(Path, "open", side_effect=AssertionError("opened a protected file"))):
+            with pytest.raises(ValueError, match="protected"):
+                _image_files(a, prev)
+
+
+def test_image_aliases_use_one_task_key_with_order_preserved(tmp_path):
+    (tmp_path / "shot.png").write_bytes(png())
+    (tmp_path / "two.png").write_bytes(png())
+
+    def task_key(names):
+        a = parse(["run", *READ, "--cwd", str(tmp_path), "Read"])
+        a._image_files = images.check(tmp_path, names)
+        return same_task.key(a, "Read")
+
+    normal = task_key(["shot.png", "two.png"])
+    assert normal != task_key(["two.png", "shot.png"])
+    if not (tmp_path / "SHOT.PNG").exists():
+        (tmp_path / "SHOT.PNG").write_bytes(png())
+    assert (normal == task_key(["SHOT.PNG", "two.png"])) == (tmp_path / "shot.png").samefile(tmp_path / "SHOT.PNG")
+
+
+def test_recheck_respects_child_paths_and_changed_protected_aliases(tmp_path):
+    folder = tmp_path / "private"
+    folder.mkdir()
+    shot = folder / "auth-chart.png"
+    shot.write_bytes(png())
+    files = images.check(tmp_path, [str(shot)])
+    named = tmp_path / "alias"
+    try:
+        named.symlink_to(folder, target_is_directory=True)
+    except OSError:
+        named = folder
+    for env, extra in (({"CODEX_HOME": str(folder)}, []), ({}, [str(named)]), ({}, ["pri*/auth*"])):
+        cfg = {"security": {"credential_guard": True, "credential_dirs": extra}}
+        protected = credential_guard.image_targets(cfg, tmp_path, tmp_path, env)
+        for attempts in ([], [{}]):
+            with mock.patch.object(Path, "open", side_effect=AssertionError("opened a protected file")):
+                why = images.before_launch(files, tmp_path, "codex", "s", {"attempts": attempts, "session_id": "s"},
+                                           protected=protected)
+                assert "protected" in why
+    assert not credential_guard.image_targets({}, tmp_path, tmp_path, {"CODEX_HOME": str(folder)})
+
+
+@pytest.mark.parametrize("value", [123, False, [], {"part": PARTS[1]}, "part: " + PARTS[2]])
+def test_invalid_receipt_values_remain_contradictions_without_echoing_them(value):
+    obj = {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(
+        {"task_id": value, "dispatch_id": "dispatch1", "summary": "read it", "status": "done"})}}
+    line = codex.image_event(json.dumps(obj), {"task_id": "task1", "dispatch_id": "dispatch1"})
+    answer = codex.parse_codex(line, "", 0, None).result
+    assert answer["task_id"] not in (None, "", "task1")
+    assert answer["dispatch_id"] == "dispatch1"
+    assert not any(part in line for part in PARTS)
+
+
+def test_refusals_and_recoverable_diagnostics_are_distinct():
+    event = {"type": "item.completed", "item": {"type": "agent_message", "text": '{"status":"done"}'}}
+    result = codex.image_event(json.dumps(event))
+    for msg in ("failed to load image", "input image ignored", "unexpected argument '--image'",
+                "model does not support images", "invalid_image", "Image could not be decoded",
+                "Input image omitted", "image too large", "--image blocked by policy"):
+        warning = codex.image_event(json.dumps({"type": "warning", "message": msg}))
+        for out, err in ((result + warning, ""), (result, codex.image_diagnostic(msg))):
+            answer = codex.parse_codex(out, err, 0, None)
+            assert not answer.ok and answer.kind == "image_refused" and answer.result is None, msg
+    for msg in ("reconnecting after a failed request", "transient error " + PARTS[1],
+                "connection failed, retrying: data:image/png;base64," + ENCODED):
+        diagnostic = codex.image_event(json.dumps({"type": "error", "message": msg}))
+        assert codex.parse_codex(result + diagnostic, "", 0, None).ok, msg
+        assert not any(part in diagnostic for part in PARTS)
+    assert codex.image_diagnostic("exec_command failed: read shot.png rejected: blocked by policy").strip() == "blocked by policy"
+    assert "try again at" in codex.image_diagnostic("Usage limit reached, try again at Mar 19th, 2035 2:15 PM")
+
+
 def test_only_structured_output_reaches_the_live_stream(tmp_path):
     shot = tmp_path / "shot.png"
     shot.write_bytes(png())
@@ -298,10 +467,13 @@ def test_only_structured_output_reaches_the_live_stream(tmp_path):
         "import json,sys\n"
         f"echo = {wrapped!r}\n"
         "print(echo, file=sys.stderr)\n"
+        "for part in echo.splitlines(): print('part: ' + part, file=sys.stderr)\n"
         "print(echo)\n"
         "print(json.dumps({'type':'thread.started','thread_id':'sid'}))\n"
         "print(json.dumps({'type':'other','parts':echo.splitlines()}))\n"
         "for part in echo.splitlines(): print(json.dumps({'type':'error','message':part}))\n"
+        "for part in echo.splitlines(): print(json.dumps({'type':'error','message':'part: ' + part}))\n"
+        "print(json.dumps({'type':'turn.failed','error':{'message':'last: ' + echo.splitlines()[-1]}}))\n"
         "print(json.dumps({'type':'error','message':'429 Too Many Requests ' + echo}))\n"
         "print(json.dumps({'type':'turn.completed','usage':{'input_tokens':123,'output_tokens':4}}))\n",
         encoding="utf-8")

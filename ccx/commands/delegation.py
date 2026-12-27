@@ -428,13 +428,19 @@ def _image_files(a, prev: dict | None = None) -> tuple[images.Image, ...]:
         a.new = True                       # never send an attachment to an implicitly reused conversation
         cwd = a.cwd or os.getcwd()
     else:
-        images.check_context(prev)
+        ledger.check_image_history(paths(), prev)
         if prev.get("to") != "codex" or prev.get("provider") or not prev.get("cwd"):
             raise ValueError(images.ONLY_CODEX)
         if not prev.get("session_id"):
             raise ValueError(images.manual(prev))
+        images.check_review(prev.get("mode"), a.review, a.reviewer)
         cwd = prev["cwd"]
-    return images.check(Path(cwd), a.images)
+    from ..credential_guard import image_targets
+    root = Path(cwd)
+    if root.drive.startswith("\\\\"):
+        raise ValueError("--image requires a local run folder")
+    protected = image_targets(load_config(paths()), root.absolute(), root.absolute(), os.environ)
+    return images.check(root, a.images, protected=protected)
 
 
 @quota.reading_scope()

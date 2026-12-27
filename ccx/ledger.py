@@ -871,6 +871,31 @@ def rows(p: Paths) -> list[dict]:
     return read(p.ledger, lambda: _read_rows(p))
 
 
+def check_image_history(p: Paths, record: dict) -> None:
+    """A text follow-up does not erase the origin of a role, proposal, handoff or review session."""
+    from .images import check_context
+    from .gitpaths import path_stays_inside
+
+    seen = set()
+    cannot_verify = "--image cannot verify the previous session. Start a direct ccx run --to codex"
+    while True:
+        if not isinstance(record, dict):
+            raise ValueError(cannot_verify)
+        check_context(record)
+        previous = record.get("resumed_from")
+        if not previous:
+            return
+        if (not isinstance(previous, str) or previous in seen or Path(previous).name != previous
+                or previous in (".", "..") or ":" in previous
+                or not path_stays_inside(p.runs / previous / "run.json", p.runs)):
+            raise ValueError(cannot_verify)
+        seen.add(previous)
+        try:
+            record = load_run(p, previous)
+        except (OSError, ValueError) as exc:
+            raise ValueError(cannot_verify) from exc
+
+
 def had_images(p: Paths, record: dict, history: list[dict] | None = None) -> bool:
     """An earlier run id can name the same conversation as a later turn that attached images."""
     if record.get("images") or record.get("image_count"):

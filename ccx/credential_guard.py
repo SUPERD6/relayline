@@ -191,14 +191,8 @@ def _rules(path: str, *, shell: bool = True) -> list[str]:
             *([f"Bash(*{p}*)" for p in _spellings(path)] if shell else [])]
 
 
-def protect(cli: str, inv, cfg: dict, project: Path, env: dict, state: Path | None = None) -> dict | None:
-    """Add launch-time controls and return additive evidence, or None when disabled. `state`: ccx's own folder, where
-    what a Codex run on Windows will leave on files is written down (deny_marks).
-
-    Claude command-pattern denies are defense in depth, not an OS sandbox: shell
-    aliases, arbitrary programs and MCP can bypass them. Codex gets a permission profile with filesystem deny
-    entries (see _protect_codex); other adapters are Unknown.
-    """
+def _extra(cfg: dict) -> list[str] | None:
+    """None when disabled. An empty list still protects the built-in paths."""
     settings = cfg.get("security") or {}
     enabled = settings.get("credential_guard", False)
     if not isinstance(enabled, bool):
@@ -208,6 +202,34 @@ def protect(cli: str, inv, cfg: dict, project: Path, env: dict, state: Path | No
     extra = settings.get("credential_dirs", [])
     if not isinstance(extra, list) or any(not isinstance(p, str) or not p.strip() for p in extra):
         raise ValueError("security.credential_dirs must be a list of nonempty paths")
+    return extra
+
+
+def _codex_targets(project: Path, cwd: Path, env: dict, extra: list[str]) -> list[str]:
+    # On Windows the deny stays on the file, and ssh is strict about who is named on a key.
+    paths = protected_dirs(project, cwd, env, extra, ssh_keys=not IS_WINDOWS)
+    if any(GLOB_CHARS & set(p) for p in paths):
+        raise ValueError("credential guard: a protected path contains [ ] ? { or }, which Codex reads as glob syntax")
+    return paths
+
+
+def image_targets(cfg: dict, project: Path, cwd: Path, env: dict) -> list[str]:
+    """Apply the Codex exclusions before ccx itself opens an image, including before a dry run."""
+    extra = _extra(cfg)
+    return [] if extra is None else _codex_targets(project, cwd, env, extra)
+
+
+def protect(cli: str, inv, cfg: dict, project: Path, env: dict, state: Path | None = None) -> dict | None:
+    """Add launch-time controls and return additive evidence, or None when disabled. `state`: ccx's own folder, where
+    what a Codex run on Windows will leave on files is written down (deny_marks).
+
+    Claude command-pattern denies are defense in depth, not an OS sandbox: shell
+    aliases, arbitrary programs and MCP can bypass them. Codex gets a permission profile with filesystem deny
+    entries (see _protect_codex); other adapters are Unknown.
+    """
+    extra = _extra(cfg)
+    if extra is None:
+        return None
     if cli == "codex":
         return _protect_codex(inv, project, env, extra, state)
     if cli != "claude":
@@ -394,10 +416,7 @@ def _protect_codex(inv, project: Path, env: dict, extra: list[str], state: Path 
     if IS_WINDOWS and backend != "elevated":
         raise ValueError('credential guard needs Codex\'s elevated Windows sandbox (windows.sandbox = "elevated"); '
                          f"found {backend!r}: unelevated refuses deny-read entries and other values were not measured")
-    # on Windows the deny stays on the file, and ssh is strict about who is named on a key
-    paths = protected_dirs(project, inv.cwd, env, extra, ssh_keys=not IS_WINDOWS)
-    if any(GLOB_CHARS & set(p) for p in paths):
-        raise ValueError("credential guard: a protected path contains [ ] ? { or }, which Codex reads as glob syntax")
+    paths = _codex_targets(project, inv.cwd, env, extra)
     # only what is there: Codex may put something in the place of a missing file, and its owner then cannot make it
     paths = [p for p in paths if _there(Path(p))]
     gone = [x for x in extra if not any(_there(p) for p in _aliases(x, project))]

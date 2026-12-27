@@ -1,6 +1,7 @@
 """Explicit, turn-local PNG inputs. Only the native Codex CLI opens the files for delivery."""
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import os
 import re
@@ -54,6 +55,9 @@ def manual(record: dict) -> str:
 def check_context(record: dict) -> None:
     """Both the previous session and the effective request must be direct, non-review work."""
     route = record.get("route") or {}
+    if (record.get("went_on_from") or record.get("went_on") or record.get("proposal")
+            or isinstance(route, dict) and (route.get("carried_on") or route.get("proposal"))):
+        raise ValueError("--image cannot continue a handoff, automatic restart or proposal. Start a direct ccx run --to codex")
     if (not isinstance(route, dict) or route.get("role") or record.get("role") or record.get("seat")
             or str(record.get("label") or "").startswith(("seat:", "review:"))
             or record.get("caller") in ("ccx-review", "ccx-test-review")
@@ -74,6 +78,7 @@ def without_data(value: str) -> str:
 class Image:
     path: Path
     digest: bytes
+    identity: tuple[int, int] | str
 
 
 def _png(raw: bytes) -> bool:
@@ -115,7 +120,7 @@ def _png(raw: bytes) -> bool:
     return False
 
 
-def _one(root: Path, name: str, number: int, previous: Image | None = None) -> Image:
+def _one(root: Path, name: str, number: int, protected: list[str], previous: Image | None = None) -> Image:
     label = f"--image #{number}"
     path = root / name
     # Reject UNC/device paths and alternate streams before looking up the file. Some Codex versions split on commas.
@@ -127,6 +132,13 @@ def _one(root: Path, name: str, number: int, previous: Image | None = None) -> I
     if path.suffix.lower() != ".png":
         raise ValueError(f"{label} must be a .png file")
     try:
+        # The launcher denies both a target and its descendants. Check lexical and filesystem spellings
+        # (including Windows short names) here, before any open, digest or PNG inspection.
+        canonical = path.resolve(strict=True)
+        if protected and any(fnmatch.fnmatch(candidate.as_posix(), pattern)
+                             for alias in (path, canonical) for candidate in (alias, *alias.parents)
+                             for pattern in protected):
+            raise ValueError(f"{label} is in a protected location and cannot be attached")
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError(f"{label} must be a regular file without links")
@@ -138,7 +150,8 @@ def _one(root: Path, name: str, number: int, previous: Image | None = None) -> I
             raw = f.read(MAX_BYTES + 1)
     except OSError as e:
         raise ValueError(f"{label} cannot be read ({e.strerror or type(e).__name__})") from e
-    item = Image(path, hashlib.sha256(raw).digest())
+    identity = (info.st_dev, info.st_ino) if info.st_ino else os.path.normcase(str(canonical))
+    item = Image(path, hashlib.sha256(raw).digest(), identity)
     if len(raw) != info.st_size or previous and item != previous:
         raise ValueError(f"{label} changed since it was checked. Check the file and request it again")
     if not previous and not _png(raw):
@@ -146,27 +159,28 @@ def _one(root: Path, name: str, number: int, previous: Image | None = None) -> I
     return item
 
 
-def check(root: Path, names: list[str]) -> tuple[Image, ...]:
+def check(root: Path, names: list[str], *, protected: list[str] | None = None) -> tuple[Image, ...]:
     if len(names) > MAX_COUNT:
         raise ValueError("--image accepts at most 4 files")
     if root.drive.startswith("\\\\"):
         raise ValueError("--image requires a local run folder")
     root = root.resolve(strict=True)
-    return tuple(_one(root, name, i) for i, name in enumerate(names, 1))
+    return tuple(_one(root, name, i, protected or []) for i, name in enumerate(names, 1))
 
 
-def check_review(mode: str, review: str, reviewer: str | None) -> None:
+def check_review(mode: str | None, review: str | None, reviewer: str | None) -> None:
     if reviewer or review == "on" or mode == "write" and review != "off":
         raise ValueError("--image cannot go to a separate review session. Use read mode or, for writes, "
                          "explicitly choose --review off and arrange review separately")
 
 
-def summary(count: int) -> dict:
-    return {"image_input": {"count": count, "channel": "codex --image", "scope": STAYS}} if count else {}
+def summary(count: int, *, rejected: bool = False) -> dict:
+    return {"image_input": {"count": count, "channel": "codex --image", "scope": STAYS,
+                            "status": "rejected" if rejected else "requested"}} if count else {}
 
 
 def before_launch(files: tuple[Image, ...], cwd: Path, agent: str, session: str | None,
-                  record: dict) -> str | None:
+                  record: dict, *, protected: list[str] | None = None) -> str | None:
     """A check or an earlier attempt can change a file. Never send a replacement or start a different session."""
     if agent != "codex":
         return ONLY_CODEX
@@ -174,7 +188,7 @@ def before_launch(files: tuple[Image, ...], cwd: Path, agent: str, session: str 
         return "--image cannot be sent to a new session on retry. Start a new run explicitly"
     try:
         for i, item in enumerate(files, 1):
-            _one(cwd, str(item.path), i, item)
+            _one(cwd, str(item.path), i, protected or [], item)
     except ValueError as e:
         return str(e)
     return None

@@ -785,7 +785,7 @@ def kind_history(state: dict, agents: list[str], kind: str | None) -> dict | Non
 
 # attempt failures that say nothing about the model's ability: record_outcomes skips them, and so does the backfill
 NOT_ABILITY = ("quota", "capacity", "auth", "timeout", "model", "policy", "needs_write", "split", "over_budget",
-               "max_usd", "user_stopped", "killed", "interrupted", "refused",      # refused: the settings stopped it
+               "max_usd", "user_stopped", "killed", "interrupted", "refused", "image_refused",
                "mcp")       # it named an MCP server the attempt went without: ccx went on once with them on
 
 

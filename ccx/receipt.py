@@ -232,7 +232,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     if record.get("brief_warnings"):
         out["brief_warnings"] = record["brief_warnings"]
     if images.attached(record):
-        out.update(images.summary(len(record["images"]) if record.get("images") else record["image_count"]))
+        out.update(images.summary(len(record["images"]) if record.get("images") else record["image_count"],
+                                  rejected=record.get("kind") == "image_refused"))
     if record.get("fix_round_not_started"):
         out["fix_round_not_started"] = record["fix_round_not_started"]
     if record.get("disk_full") and record.get("kind") != "env":     # #1876 (kind env says it in its hint)

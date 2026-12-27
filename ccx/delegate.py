@@ -1874,6 +1874,18 @@ def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_
         req.before_start = None
 
 
+def _check_receipt(p: Paths, record: dict, oc: Outcome, expected: dict) -> None:
+    """Use the same check for text and image turns. Only a missing echo may be absent from a result."""
+    if oc.receipt is None:
+        return
+    if any(oc.receipt.get(key) in (None, "") for key in expected):
+        record["receipt"] = "missing"
+    if not receipt_matches(p, record, oc.receipt, record["run_id"]):
+        record.pop("receipt", None)
+        oc.result, oc.ok, oc.kind = None, False, "stale_receipt"
+        oc.error = "ignored a receipt with a mismatched task_id or dispatch_id"
+
+
 def _image_scope(req: Request, prev: dict | None, cfg: dict, p: Paths) -> None:
     """Apply to the effective request, including settings inherited on a resume."""
     if not req.images:
@@ -1881,7 +1893,7 @@ def _image_scope(req: Request, prev: dict | None, cfg: dict, p: Paths) -> None:
             raise ValueError(images.manual(prev))
         return
     if prev:
-        images.check_context(prev)
+        ledger.check_image_history(p, prev)
     images.check_context(vars(req))
     if (req.to != "codex" or req.provider or provider_of(cfg, req.to)
             or prev and (not prev.get("session_id") or req.session_of != "codex" or not req.explicit_session)):
@@ -1922,6 +1934,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     prev = ledger.load_run(p, req.resume_run) if req.resume_run else None
     not_held = None
     if prev:
+        if req.images:
+            images.check_context(prev)
+            # A previous --review off is not consent to disable review on the new image turn.
+            images.check_review(prev.get("mode"), req.review, req.reviewer)
         if not req.handover:                 # another agent takes the job over: the one before need not be there
             _agent_is_there(prev, cfg)
         # #1216: held from here, before anything is prepared, until this call returns (_with_beat lets go)
@@ -2705,10 +2721,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if handed is not None:            # kept to be read later: prompt.md is what the first agent was sent
             handed["prompt"], handed = takeover.keep_prompt(run_dir, text), None
         if req.images:
-            if why := images.before_launch(req.images, cwd, to, resume_id, record):
-                daymoney.give(record)
-                oc, kept_back = Outcome(ok=False, kind="refused", error=why), why
-                break
             kw["images"] = tuple(item.path for item in req.images)
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
                            prompt=text,
@@ -2743,8 +2755,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if req.mode == "write":
             main_watch = main_watch or remotemain.begin(cwd, cfg)
             main_watch.env(child_env)
-        from .credential_guard import protect
+        from .credential_guard import image_targets, protect
         try:
+            if req.images:
+                protected = image_targets(cfg, req.cwd, inv.cwd, child_env)
+                if why := images.before_launch(req.images, cwd, to, resume_id, record, protected=protected):
+                    daymoney.give(record)
+                    oc, kept_back = Outcome(ok=False, kind="refused", error=why), why
+                    break
             guard = protect(cli, inv, cfg, req.cwd, child_env, p.state)
         except ValueError as e:
             record.update(state="finished", ok=False, kind="error", error=f"credential guard configuration: {e}")
@@ -2863,15 +2881,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # one attempt ahead of a recovered attempt's copy (rare; recover.close_dead keeps the launch evidence)
         note_denials(record, guard, observed_denials(cli, so, oc.permission_denials) if guard is not None else {})
         from . import capacity
-        if oc.receipt is not None:
-            # This process owns the worker's stdout. Missing echoes are diagnostic;
-            # an explicit contradiction is evidence of a replay.
-            if any(oc.receipt.get(k) in (None, "") for k in inv.receipt):
-                record["receipt"] = "missing"
-            if not receipt_matches(p, record, oc.receipt, run_id):
-                record.pop("receipt", None)
-                oc.result, oc.ok, oc.kind = None, False, "stale_receipt"
-                oc.error = "ignored a receipt with a mismatched task_id or dispatch_id"
+        _check_receipt(p, record, oc, inv.receipt)
         capacity_signal = None
         if oc.kind != "stale_receipt" and not env_failure((oc.result or {}).get("status"), oc.ok, oc.kind, se, oc.error):
             capacity_signal = capacity.signal(cfg, oc, so, se)
@@ -3044,7 +3054,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 oc = _disk_stop(oc, record, diskroom.FULL)
             _write_record(run_dir, record)
             break
-        if oc.kind in ("stale_receipt", "max_usd"):
+        if oc.kind in ("stale_receipt", "image_refused", "max_usd"):
             break
         if oc.kind == "quota":
             try:                       # H2: what made this a quota stop, kept to check the call later
@@ -3519,7 +3529,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                          and not record.get("max_usd")
                                          and review_status(record) in ("passed", "missing", "skipped", "not-independent", "part"))
     if oc.kind not in ("quota", "capacity", "auth", "timeout", "model", "needs_write", "split", "over_budget", "user_stopped",
-                       "max_usd", "review_issues", "review_failed", "env", "stale_receipt", "main_moved") and record.get("kind") not in ("check_broken", BASELINE_FAILED, "no_changes", "no_answer") and (status in ("blocked", "failed") or not oc.ok
+                       "max_usd", "review_issues", "review_failed", "env", "stale_receipt", "image_refused", "main_moved") and record.get("kind") not in ("check_broken", BASELINE_FAILED, "no_changes", "no_answer") and (status in ("blocked", "failed") or not oc.ok
                                                         or (status == "done" and verified)):
         try:
             learn.record_outcomes(p, record, final_ok=oc.ok and status == "done" and check_passed is not False)
