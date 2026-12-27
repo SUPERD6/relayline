@@ -318,7 +318,7 @@ def check_listed(p: Paths, cfg: dict, choice: dict, cwd: Path, caller: str) -> N
     from . import quotaprobe
     from .available import why_not_paid
     from .tiermodels import tier_spec_safe
-    from .delegate import ModelNotAllowed, Request, SessionBusy, check_listed as first_rung_listed
+    from .delegate import ModelNotAllowed, Request, check_listed as first_rung_listed
     quotaprobe.maybe_refresh(p, cfg, [agent for _, agent, _ in steps_of(choice)])
     for step, agent, mode in steps_of(choice):
         try:
@@ -430,6 +430,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
     import uuid
     from . import review
     from .check_shell import refuse_unless_every_line_runs
+    from .delegate import SessionBusy
     from .review_task import name_edit_of_run, rules_of_run
     refuse_unless_every_line_runs(check)
     if runner is None:

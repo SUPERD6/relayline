@@ -130,9 +130,10 @@ class TestFixNotStarted(unittest.TestCase):
     def test_the_build_and_what_the_planner_found_stay(self):
         import tempfile
         from ccx import diskroom, ways
+        from ccx.delegate import SessionBusy
         from ccx.plan import DayUsedUp, NoRungLeft
         for why in (diskroom.DiskFull("not started: 60 MB more"), DayUsedUp("not started: nothing left today"),
-                    NoRungLeft("not started: its plan goes on for money")):
+                    NoRungLeft("not started: its plan goes on for money"), SessionBusy("run bld is over, but its agent itself still runs")):
             with self.subTest(why=type(why).__name__), tempfile.TemporaryDirectory() as t:
                 def runner(**kw):
                     if kw.get("resume_run"):
