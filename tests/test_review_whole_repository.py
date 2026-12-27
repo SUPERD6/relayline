@@ -276,6 +276,8 @@ def test_in_a_worktree_of_its_own_everything_is_the_run_s(repo, tmp_path, monkey
 
 @pytest.mark.parametrize("answer, stands", [
     ("REVIEW: pass", "unknown"), ("REVIEW: pass\nNOT OPENED: none", "passed"), ("REVIEW: pass, all good.\n**NOT OPENED:** `none`.", "passed"),
+    ("REVIEW: pass. NOT OPENED: none.", "passed"), ("REVIEW: pass\nNOT OPENED: none (I read all of them)", "passed"),
+    ("REVIEW: pass\nNOT OPENED: none, but a.py was too long", "unknown"), ("REVIEW: pass\nNOT OPENED: none — shared/b.py aside", "unknown"),
     ("REVIEW: pass\nNOT OPENED: shared/b.py", "unknown"), ("REVIEW: pass\nNOT OPENED: none of the shared ones", "unknown")])
 def test_what_the_diff_shown_leaves_out_is_named_and_a_pass_without_it_is_in_doubt(tmp_path, monkeypatch, repo, answer, stands):
     snap = undo_snapshot(repo / "sub")
@@ -284,6 +286,7 @@ def test_what_the_diff_shown_leaves_out_is_named_and_a_pass_without_it_is_in_dou
     given, got = reviewed(tmp_path, monkeypatch, repo, snap, ["sub/a.py", "shared/b.py"], answer=answer)
     assert "+x = 3" not in given and "`sub/a.py`, `shared/b.py`" in given and given.rstrip().endswith("those you did not.")
     assert review_status({"review": got}) == stands
+    assert "`../` from the folder you are in" in given
     assert got["not_opened"] == ([] if stands == "passed" else ["shared/b.py"] if "shared/b.py" in answer else ["sub/a.py", "shared/b.py"])
     assert ("shared/b.py" in str(got.get("notes"))) is (stands != "passed")
 
@@ -295,7 +298,7 @@ def test_a_long_new_file_is_named_too_and_a_change_that_is_all_there_asks_for_no
     assert "NOT OPENED" not in given and "not_opened" not in got and review_status({"review": got}) == "passed"
     put(repo, "sub/new.py", "n = 1\n" * 1000)
     given, got = reviewed(tmp_path / "two", monkeypatch, repo, snap, ["sub/a.py", "sub/new.py"])
-    assert "Not whole in what is shown here: `sub/new.py`." in given and got["not_opened"] == ["sub/new.py"]
+    assert "Not whole in what is shown here: `sub/new.py` (paths" in given and got["not_opened"] == ["sub/new.py"]
 
 
 DIFF = ("diff --git a/x y.py b/x y.py\nindex 1..2\n--- a/x y.py\n+++ b/x y.py\n@@ -1 +1 @@\n--- a\n+++ b\n"
@@ -310,13 +313,28 @@ def test_the_files_of_a_diff():
     assert [name for name, _, _ in review_seen.sections(DIFF)] == names
     assert "".join(text for _, _, text in review_seen.sections(DIFF)).replace("\n", "") == DIFF.replace("\n", "")
     for n in range(1, len(DIFF)):
-        left = review_seen.not_whole(DIFF, n)
+        left = [x for x in review_seen.not_whole(DIFF, n) if x != "i.png" or n < DIFF.index("diff --git a/gone")]
         assert left == names[len(names) - len(left):] and left, n
-    assert review_seen.not_whole(DIFF, len(DIFF)) == []
+    assert review_seen.not_whole(DIFF, len(DIFF)) == ["i.png"]
+    assert "`gone.py` (deleted), `n.py`" in (said := review_seen.named(["gone.py", "n.py"], DIFF)) and "nothing to open" in said and "nothing to open" not in review_seen.named(["n.py"], DIFF)
     many = "".join(f"\n--- /dev/null\n+++ b/f{i}.py\n+x\n" for i in range(review_seen.MOST + 1))
     said = {"verdict": "pass"}
     review_seen.settle(said, review_seen.not_whole(many, 1), {"summary": "REVIEW: pass\nNOT OPENED: none"})
     assert said["status"] == "not all seen" and "and 1 more" in review_seen.named(review_seen.not_whole(many, 1))
+
+
+def test_a_file_whose_text_no_diff_gives_is_named_and_a_key_file_only_by_ccx(repo):
+    snap = undo_snapshot(repo)
+    put(repo, "logo.png", "")
+    (repo / "logo.png").write_bytes(b"\0\1\2")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@e.invalid"]
+    subprocess.run([*git, "add", "logo.png"], cwd=repo, check=True)
+    (repo / "to").symlink_to("logo.png")
+    put(repo, "deploy.env", "PASSWORD=x\n")
+    put(repo, "notes.py", f"# {changed.KEY_FILE}\n" + "x = 1\n" * 1000)       # a file that says so of itself is not one
+    names = review_seen.not_whole(changed.changes(repo, snap)[1], 100_000)
+    assert names == ["logo.png", "notes.py"]
+    assert not review_seen.UNSEEN.search("\n+Binary files a and b differ\n Binary files a and b differ\nBinary files a/x and /dev/null differ\n")
 
 
 @pytest.mark.parametrize("seen, left", [(True, ["b.py"]), (False, ["a.py", "b.py", "c.py"])])

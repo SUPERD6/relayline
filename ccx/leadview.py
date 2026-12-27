@@ -430,6 +430,8 @@ def line(res: dict) -> dict:
         out["review"] = {k: res["review"][k] for k in ("verdict", "by", "skipped", "passed_over") if res["review"].get(k)}
         if res["review"].get("independent") is False:      # #1315: a same-vendor review is not a cross-vendor one
             out["review"].update({k: v for k, v in res["review"].items() if k in ("independent", "note")})
+        if res["review"].get("status", "done") != "done":  # its reviewer did not have all of the change: no clear pass
+            out["review"]["status"] = res["review"]["status"]
     if (res.get("route") or {}).get("role_effort_reason") or (res.get("route") or {}).get("self_first"):
         out["route"] = res["route"]
     notes = receipt_notes(res)

@@ -41,6 +41,13 @@ class TestWays(WayEnv):
         self.assertEqual((out["way"], out["state"]), ("solo", "done"))
         self.assertEqual([s["step"] for s in out["steps"]], ["build"])
 
+    def test_an_acceptance_that_did_not_see_all_of_it_says_so(self):
+        out = self.j("way", "--risk", "visible", "--with", "codex,claude", "change x to 2",
+                     env={"FAKE_WRITE_CODEX": "a.py=x = 2 #" + "y" * 15000, "FAKE_REVIEW": "pass", "FAKE_NOT_OPENED": "NOT OPENED: a.py"})
+        got = out["acceptance"]
+        self.assertEqual((got["verdict"], got["status"], got["not_opened"]), ("pass", "not all seen", ["a.py"]))
+        self.assertIn("did not open these", got["notes"][0])
+
     def test_visible_plans_builds_and_accepts_with_one_fix(self):
         out = self.j("way", "--risk", "visible", "--with", "codex,claude", "change x to 2",
                      env={"FAKE_WRITE": "a.py=x = 2\n", "FAKE_REVIEW": "issues,pass"})

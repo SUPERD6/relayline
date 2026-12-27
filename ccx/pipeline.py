@@ -1231,12 +1231,13 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             said += ("(changed while the build's ccx was cut off or had stopped: by the builder or by hand, "
                      "nobody can tell: "
                      f"{_said(unclear)})\n")
-        rs["not_whole"] = {**(rs.get("not_whole") or {}), name: rv.review_seen.not_whole(diff, max_diff)}
+        left = rv.review_seen.not_whole(diff, max_diff)
+        rs["not_whole"] = {**(rs.get("not_whole") or {}), name: left}
         text = rv.brief(build["run_id"], task, reference(_cut((build.get("result") or {}).get("summary"),
                                                               SUMMARY_CHARS)),
                         diff, max_diff, as_judged(build).get("check"), covers=(build.get("check") or {}).get("covers"),
                         plan=reference(plan) if plan else "", whole=True,
-                        static=rules_of_run(p, build, rs.get("rules_commit")))
+                        static=rules_of_run(p, build, rs.get("rules_commit")), unseen=rv.review_seen.named(left, diff, cwd))
         if said:                  # beside the diff, not in its max_diff budget
             head, sep, answer = text.rpartition("\n## Answer\n")
             text = head + "\n## About this change\n" + said + sep + answer if sep else said + text
@@ -1250,9 +1251,9 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         made["review"] = marked(build, v, rec, name)
         row = row_of(name)
         row["verdict"] = v["verdict"]
-        row.update({k: made["review"][k] for k in ("independent", "note") if k in made["review"]})     # it does not count
-        if check or v["verdict"] == "issues":
-            # on the build's record, as `ccx way` does; not a pass without a check: the headline would read it as
+        row.update({k: made["review"][k] for k in rv.OF_ITS_WORTH if k in made["review"]})     # it may not count
+        if check or v["verdict"] == "issues" or made["review"].get("not_opened"):
+            # on the build's record, as `ccx way` does; not a clear pass without a check: the headline would read it as
             # verified (#917 §7)
             build["review"] = made["review"]
             _note_in(p, build, "review")
@@ -1312,8 +1313,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             refs = [f"## The plan\n{reference(plan)}"] if plan else []
             refs.append(f"## What was built\n{reference(built)}")
             refs.append(f"## The change (from before the build stage to now)\n{reference(_diff(p, first, max_diff))}")
-            v = made.get("review")
-            if v:
+            if v := made.get("review"):
                 said = "\n".join([f"REVIEW: {review_word(v)}", *(f"- {x}" for x in v.get("issues_full") or v.get("issues")
                                                                 or [])])
                 refs.append(f"## The review\n{reference(_cut(said, REVIEW_CHARS))}")

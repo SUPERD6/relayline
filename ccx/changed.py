@@ -30,6 +30,7 @@ OLD_TEXT_UNKNOWN = ("(ccx: git did not track this file before the run, so its ol
 # Stands for the text of a file that looks like it holds a key (keyfiles.py): a diff goes to another company's model.
 KEY_FILE = ("ccx: going by its name, or the one it had, it may hold a key or a password, so only that it changed is said "
             "here, not how. Do not open it; say so if the person should look at it")
+NOT_GIVEN = ", so its text is not given here"
 _KEY_LINES = re.compile(r"[-\\] ?" + re.escape(KEY_FILE) + r" \((\d+) lines changed\)$")
 
 
@@ -180,7 +181,7 @@ def diff_base(cwd: Path, snap: dict) -> str:
     return snap.get("start_tree") or _git(cwd, "hash-object", "-t", "tree", "--stdin").strip()
 
 
-def _inside(cwd: Path, failed: list[str] | None = None) -> str:
+def inside(cwd: Path, failed: list[str] | None = None) -> str:
     """The run's folder, as git's names from the repository's top begin with it; "" when it is the top."""
     return _git(cwd, "rev-parse", "--show-prefix", failed=failed).rstrip("\n")
 
@@ -188,7 +189,7 @@ def _inside(cwd: Path, failed: list[str] | None = None) -> str:
 def beside(cwd: Path, snap: dict | None, failed: list[str] | None = None) -> list[str]:
     """The files outside the run's folder that git does not track and that are new or not as they were since the snapshot.
     `changes` leaves them out: another session may have made them, and what is in them goes to nobody then. `failed`: as there."""
-    if not snap or not (here := _inside(cwd, failed)):
+    if not snap or not (here := inside(cwd, failed)):
         return []
     before, top = _known(snap.get("untracked")), Path(snap["repo"])
     new = z_names(_said(top, "ls-files", "--others", "--exclude-standard", "--full-name", failed=failed))
@@ -240,24 +241,26 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
         f, note = repo / n, ""
         try:
             if behind_link(repo, [n]):       # git lists files behind a Windows junction
-                return "\\ ccx: its folder is a link, so its text is not given here\n"
+                return f"\\ ccx: its folder is a link{NOT_GIVEN}\n"
             if f.is_symlink():                     # what git would show; never the text of a file outside
                 return f"+{os.readlink(f)}\n"
             if f.exists() and not f.is_file():     # a pipe in a file's place: opening it would wait for a writer
-                return "\\ ccx: not a regular file now, so its text is not given here\n"
+                return f"\\ ccx: not a regular file now{NOT_GIVEN}\n"
             with open(f, encoding="utf-8", errors="replace") as h:
                 body = h.read(UNTRACKED_READ_CHARS + 1)
                 if len(body) > UNTRACKED_READ_CHARS:
                     size = os.fstat(h.fileno()).st_size
                     note = (cut_note(size, UNTRACKED_READ_CHARS, "bytes") if size > 1 << 20 else
                             cut_note(len(body) + len(h.read()), UNTRACKED_READ_CHARS))
-        except OSError:
+        except FileNotFoundError:
             body = ""
+        except OSError:
+            return f"\\ ccx: it could not be read{NOT_GIVEN}\n"
         return "".join(f"+{ln}\n" for ln in body[:UNTRACKED_READ_CHARS].splitlines()) + note
 
     diff, rest, lines, unsure = "", "", {}, []
     if not names_only and not why:                 # without the names nobody can say whose text to leave out
-        out, here = (":(top,exclude).ccx", *left_out(keys)), _inside(cwd, failed)
+        out, here = (":(top,exclude).ccx", *left_out(keys)), inside(cwd, failed)
 
         def said_of(where: list[str]) -> str:
             return _git(cwd, *q, "diff", "--no-relative", base, "--", *where, *out, attrs=base, failed=failed)
@@ -298,7 +301,7 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
             diff += f"\n--- /dev/null\n+++ b/{n}\n" + text_now(n)
     if old:
         # as with new files, only those in the run's folder: another one may be someone else's work, unrelated
-        here = _inside(cwd, unsure)
+        here = inside(cwd, unsure)
         if unsure:
             old = {}
             if failed is not None:

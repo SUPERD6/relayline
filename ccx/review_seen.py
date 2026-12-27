@@ -5,18 +5,26 @@ from __future__ import annotations
 
 import re
 
-from .changed import KEY_FILE
+from pathlib import Path
+
+from .changed import KEY_FILE, NOT_GIVEN, inside
 from .printed import file_name
 
 MOST = 100                                   # names in a brief; of more than these nobody can say that all were opened
 SECTION = re.compile(r"diff --git |--- (?=[^\n]*\n\+\+\+ )")
 CUT = re.compile(r"\n\\ ccx: only the first \d+ (?:characters )?of \d+ \w+ are shown here")          # changed.cut_note
-SAID = re.compile(r"(?im)^[ \t*_`>-]*(?:\[note\] *)?[*_`]*NOT[ _]OPENED[*_`]*[ \t]*[:：][ \t*_`]*(.*?)[ \t*_`.。]*$")
-NONE = re.compile(r"(?i)none|nothing|no files?|无|没有")          # and no more words: "none of the tests" is some
-NAMED = ("\nNot whole in what is shown here: {files}. They are part of the change. Open each and judge it as well; one that is "
-         "not there any more was deleted or renamed.")
+UNSEEN = re.compile(rf"\n(?:Binary files (?![^\n]* and /dev/null differ)[^\n]* differ|\\\\ ccx: [^\n]*{re.escape(NOT_GIVEN)})(?=\n|\Z)")
+KEY = re.compile(rf"--- [^\n]*\n\+\+\+ [^\n]*\n(?:-|\\\\ ){re.escape(KEY_FILE)}")         # changed.key_file_notes: at its place, not in a text
+GONE = re.compile(r"(?m)^(?:deleted file mode |\+\+\+ /dev/null$)")
+SAID = re.compile(r"(?im)(?:^|(?<=[.;。；])[ \t]*)[ \t*_`>-]*(?:\[note\] *)?[*_`]*NOT[ _]OPENED[*_`]*[ \t]*[:：][ \t*_`]*(.*?)[ \t*_`.。]*$")
+NONE = re.compile(r"(?i)(?:none|nothing|no files?|无|没有)[*_`]*(?:[ \t]*(?:[(（,，;；—–]|-+ )(.*))?")         # "none of the tests" is some
+BUT = re.compile(r"(?i)\b(?:but|except\w*|besides|apart|other|only|not|could|un\w+|skip\w*)\b|n't|除|但|只|没|未|不")
+NAMED = ("\nNot whole in what is shown here: {files}{where}. They are part of the change. Open each and judge it as well"
+         "{gone}.")
+WHERE = " (paths from the top of the repository, which is `{top}` from the folder you are in)"
+DELETED = "; of one marked as deleted there is nothing to open: judge whether it may go"
 ASK = ("\nBecause not all of the change is shown here, end summary with a line of its own: `NOT OPENED: none` when you opened and "
-       "read every file named as not whole, else `NOT OPENED: ` and the names of those you did not.")
+       "read every file named as not whole that is still there, else `NOT OPENED: ` and the names of those you did not.")
 
 
 def sections(diff: str) -> list[tuple[str, int, str]]:
@@ -45,21 +53,31 @@ def _name(text: str) -> str:
 
 
 def not_whole(diff: str, limit: int, focus: dict | None = None) -> list[str]:
-    """The files of the change of which a brief with this limit does not hold all. One that looks as if it held a key is none:
-    nobody is to open it. `focus`: see review.brief; its `seen`: the reviewer before had the rest."""
+    """The files of the change of which a brief with this limit does not hold all, or whose text no diff gives. One that looks as if
+    it held a key is none: nobody is to open it. `focus`: see review.brief; its `seen`: the reviewer before had the rest."""
     if focus and len(diff) > limit:
         if focus.get("seen"):
             return not_whole(focus.get("delta") or "", limit)
         limit = 0
-    out = [name for name, end, text in sections(diff) if KEY_FILE not in text and (end > limit and len(diff) > limit or CUT.search(text))]
+    out = [name for name, end, text in sections(diff)
+           if not KEY.match(text) and (end > limit and len(diff) > limit or CUT.search(text) or UNSEEN.search(text))]
     return [*dict.fromkeys(out)]
 
 
-def named(files: list[str]) -> str:
+def named(files: list[str], diff: str = "", cwd: Path | None = None) -> str:
+    """What a brief says of `files`. `diff`: the whole change, for which of them are gone; `cwd`: where its reader is at work."""
     if not files:
         return ""
+    gone = {name for name, _, text in sections(diff) if GONE.search(text.split("\n@@ ", 1)[0])}
     more = f" and {len(files) - MOST} more" if len(files) > MOST else ""
-    return NAMED.format(files=", ".join(f"`{file_name(f)}`" for f in files[:MOST]) + more)
+    here = inside(cwd) if cwd else ""
+    return NAMED.format(files=", ".join(f"`{file_name(f)}`" + (" (deleted)" if f in gone else "") for f in files[:MOST]) + more,
+                        where=WHERE.format(top="../" * here.count("/")) if here else "", gone=DELETED if gone.intersection(files) else "")
+
+
+def _none(word: str, files: list[str]) -> bool:
+    m = NONE.fullmatch(word.strip())
+    return bool(m) and not (m[1] and (BUT.search(m[1]) or any(f.rsplit("/", 1)[-1] in m[1] for f in files)))
 
 
 def is_word(item: str) -> bool:
@@ -72,12 +90,14 @@ def settle(review: dict, files: list[str], result: dict | None) -> None:
     if not files or review.get("verdict") == "not-run":
         return
     said = SAID.findall("\n".join(map(str, [(result or {}).get("summary") or "", *((result or {}).get("open_questions") or [])])))
-    if said and all(NONE.fullmatch(x.strip()) for x in said) and len(files) <= MOST:
+    none = bool(said) and all(_none(x, files) for x in said)
+    if none and len(files) <= MOST:
         review["not_opened"] = []
         return
     left = [f for f in files if any(f in x for x in said)] or files
     review["not_opened"] = left
     names = ", ".join(map(file_name, left[:20])) + (f" and {len(left) - 20} more" if len(left) > 20 else "")
-    how = "the reviewer says it did not open these" if said and left is not files else "the reviewer did not say that it opened these"
+    how = (f"more than {MOST} files, so not each was named to the reviewer:" if none else
+           "the reviewer says it did not open these" if said and left is not files else "the reviewer did not say that it opened these")
     review["notes"] = [f"[ccx] {how}, which were not whole in what it was shown: {names}", *(review.get("notes") or [])]
     review["status"] = "not all seen"

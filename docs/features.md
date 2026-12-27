@@ -2314,9 +2314,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   The size of the change, and the diff a review is given, go by the `.gitattributes` the run started from (git 2.41
   or newer; an older git goes by the files as they are now). The size is never less than by the current ones. A new
   file longer than the 4000 characters a review is given of it, and a diff over `[review] max_diff_chars`, end with a
-  line that says how much is shown. The files that this leaves out, wholly or in part, are named to the reviewer, who is asked to
+  line that says how much is shown. The files that this leaves out, wholly or in part, and those whose text no diff gives (a picture,
+  a file behind a link), are named to the reviewer, who is asked to
   open them and to end with `NOT OPENED: none`, or with those it did not open; a pass that does not say so is taken as in doubt, not as
-  reviewed. When git cannot give the change, the review is recorded as `not-run` with the
+  reviewed, in the stages of `ccx way` too: the next stage still runs, and the receipt says that the pass is in doubt. What was
+  taken out of a file is not seen by opening it: for a long change that mostly removes, raise `max_diff_chars`. When git cannot give the change, the review is recorded as `not-run` with the
   reason.
   A file that git did not track before the run counts too when the run changes or deletes it (#1558). Its earlier text
   is not in the record the review goes by, only a hash (or its size and write time), so the reviewer is given the whole file as it is now, up to the
