@@ -52,7 +52,7 @@ from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, ask_read_gu
                                   repo_settings_state, setting_sources_check, settle_read_guard)
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total, launch_kw  # noqa: F401
 from .plan import NoRungLeft, _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
-from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, MCP_RETRY, PROMPT,  # noqa: F401
+from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, HAND_ON_LEAD, LEAD_NOTE, hand_on, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, MCP_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
                       for_antigravity_read, for_no_shell_read, with_project_notes,
@@ -2049,12 +2049,15 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if shared:
             (run_dir / "shared-context.md").write_text(shared, encoding="utf-8")
             brief += "\n\n" + shared
+    from .nested import levels_below
+    # a read run could otherwise start one that writes; --no-subagents means nobody else
+    below = levels_below(cfg) if req.mode == "write" and req.allow_subagents else 0
     # "you are the implementer" only where it is true and the block it refers to is there: a write run with the
     # lead's shared context attached; never ccx's read-only reviewer or a read task
-    lead_note = LEAD_NOTE if shared and req.mode == "write" and not reviewer else ""
+    lead_note = LEAD_NOTE + HAND_ON_LEAD * (below > 0) if shared and req.mode == "write" and not reviewer else ""
     guidance_line = GUIDANCE_LINE.format(path=guidance_path) if slim else ""
     def make_fresh_prompt(brief=brief):
-        return (PROMPT_SLIM if slim else PROMPT).format(
+        return hand_on(PROMPT_SLIM if slim else PROMPT, below).format(
             guidance_line=guidance_line,
             run_id=run_id, caller=req.caller, cwd=cwd, brief=brief,
             mode_text=mode_text, selfcheck=selfcheck, lead_note=lead_note,
@@ -2065,7 +2068,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         )
     fresh_prompt = None
     if cont:
-        first_prompt = (CONTINUE_SLIM if slim else CONTINUE).format(
+        first_prompt = hand_on(CONTINUE_SLIM if slim else CONTINUE, below).format(
             run_id=run_id, caller=req.caller, cwd=cwd, brief=brief, mode_text=mode_text, selfcheck=selfcheck,
             lead_note=lead_note, guidance_line=guidance_line)
     elif prev and not restart and not next_leg:
@@ -2488,7 +2491,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         elif cli == "claude":
             # clean: the Agent tool's definition only when --parallel asked for sub-agents (B3 item 4)
             perm += claude_slim_flags(cfg, req.mode, readmcp.own(req.mcp), agent_tool=req.allow_subagents and not foreign
-                                      and (req.parallel or not clean_claude))
+                                      and (req.parallel or not clean_claude),
+                                      no_skills=bool(spec["lean"] or clean_claude or foreign))
         if req.ephemeral and not req.keep_session:
             perm += {"claude": ["--no-session-persistence"], "codex": ["--ephemeral"]}.get(cli, [])
         if cli == "codex" and foreign:
