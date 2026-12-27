@@ -41,6 +41,13 @@ class TestWays(WayEnv):
         self.assertEqual((out["way"], out["state"]), ("solo", "done"))
         self.assertEqual([s["step"] for s in out["steps"]], ["build"])
 
+    def test_an_acceptance_that_did_not_see_all_of_it_says_so(self):
+        out = self.j("way", "--risk", "visible", "--with", "codex,claude", "change x to 2",
+                     env={"FAKE_WRITE_CODEX": "a.py=x = 2 #" + "y" * 15000, "FAKE_REVIEW": "pass", "FAKE_NOT_OPENED": "NOT OPENED: a.py"})
+        got = out["acceptance"]
+        self.assertEqual((got["verdict"], got["status"], got["not_opened"]), ("pass", "not all seen", ["a.py"]))
+        self.assertIn("did not open these", got["notes"][0])
+
     def test_visible_plans_builds_and_accepts_with_one_fix(self):
         out = self.j("way", "--risk", "visible", "--with", "codex,claude", "change x to 2",
                      env={"FAKE_WRITE": "a.py=x = 2\n", "FAKE_REVIEW": "issues,pass"})
@@ -53,9 +60,20 @@ class TestWays(WayEnv):
         self.assertIn("[step] add helper in util.py", build_prompt)
         accept = [x for x in self.prompts("claude") if "[ccx review" in x]
         self.assertIn("## The plan it was given", accept[0])
+        self.assertNotIn("Existing tests edited", accept[0])
         # the fix is a follow-up of the first build: H9 counts that piece as rework
         rec = json.loads((self.hub / "ccx" / "runs" / out["run_id"] / "run.json").read_text(encoding="utf-8"))
         self.assertEqual(rec["review_of"], out["steps"][1]["run_id"])
+
+    def test_a_test_by_the_projects_own_rule_that_is_gone_is_named_to_who_accepts(self):
+        (self.work / "pytest.ini").write_text("[pytest]\npython_files = check_*.py\n", encoding="utf-8")
+        (self.work / "check_a.py").write_text("def test_a():\n    pass\n", encoding="utf-8")
+        g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*g, "add", "pytest.ini", "check_a.py"], cwd=self.work, check=True)
+        subprocess.run([*g, "commit", "-qm", "tests"], cwd=self.work, check=True)
+        self.j("way", "--risk", "visible", "--with", "codex,claude", "change x to 2",
+               env={"FAKE_WRITE_CODEX": "a.py=x = 2\n", "FAKE_DELETE": "check_a.py", "FAKE_REVIEW": "pass"})
+        self.assertIn("Existing tests edited: check_a.py", next(x for x in self.prompts("claude") if "[ccx review" in x))
 
     def test_critical_needs_yes_then_two_versions_and_a_pick(self):
         r = self.ccx("way", "--risk", "critical", "--with", "codex,claude,gemini", "--cwd", str(self.work), "x")

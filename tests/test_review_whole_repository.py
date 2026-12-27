@@ -3,16 +3,18 @@ name what it is not given."""
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from ccx import changed, delegate, review
+from ccx import changed, delegate, pipeline, review, review_seen
 from ccx.assessment import review_status
 from ccx.config import Paths
 from ccx.delegate import Request
 from ccx.receipt import evidence
-from ccx.workspace import undo_snapshot
+from ccx.workspace import fix_delta, full_tree, undo_snapshot, write_end_tree
 
 
 def git(cwd, *args):
@@ -38,7 +40,7 @@ def repo(tmp_path):
     return top
 
 
-def reviewed(tmp_path, monkeypatch, repo, snap, claimed, folder="sub", asked_in=None, **more):
+def reviewed(tmp_path, monkeypatch, repo, snap, claimed, folder="sub", asked_in=None, answer="REVIEW: pass", cfg=None, **more):
     """(what the reviewer is given, record["review"])"""
     p, asked = Paths(tmp_path / "hub"), []
     (p.runs / "r1").mkdir(parents=True)
@@ -48,10 +50,10 @@ def reviewed(tmp_path, monkeypatch, repo, snap, claimed, folder="sub", asked_in=
     def reviewer(req, _):
         asked.append(req.brief)
         return {"ok": True, "agent": req.to, "run_id": "r", "attempts": [],
-                "result": {"status": "done", "summary": "REVIEW: pass", "open_questions": []}}
+                "result": {"status": "done", "summary": answer, "open_questions": []}}
     rec = {"run_id": "r1", "to": "codex", "agent": "codex", "attempts": [], "ok": True, "cwd": str(repo / folder), "review": None,
            "result": {"status": "done", "summary": "s", "files_changed": claimed}, **more}
-    review.review_run(Request(to="codex", brief="b", mode="write", cwd=asked_in or repo / folder, review="on"), p, {}, rec, repo / folder,
+    review.review_run(Request(to="codex", brief="b", mode="write", cwd=asked_in or repo / folder, review="on"), p, cfg or {}, rec, repo / folder,
                       p.runs / "r1", run_agent=reviewer)
     assert len(asked) == 1 and rec["review"]["verdict"] == "pass"
     return asked[0], rec["review"]
@@ -272,3 +274,121 @@ def test_in_a_worktree_of_its_own_everything_is_the_run_s(repo, tmp_path, monkey
     monkeypatch.setattr(review, "worktree_repo", lambda *a, **k: repo)
     text, _ = reviewed(tmp_path, monkeypatch, repo, snap, [])
     assert "+made = 1" in text and "Not in the diff above" not in text
+
+
+@pytest.mark.parametrize("answer, stands", [
+    ("REVIEW: pass", "unknown"), ("REVIEW: pass\nNOT OPENED: none", "passed"), ("REVIEW: pass, all good.\n**NOT OPENED:** `none`.", "passed"),
+    ("REVIEW: pass. NOT OPENED: none.", "passed"), ("REVIEW: pass, NOT OPENED: none", "passed"), ("REVIEW: pass\nNOT OPENED: none (unit by unit)", "passed"),
+    ("REVIEW: pass\nNOT OPENED: none (unable to read a big one)", "unknown"), ("REVIEW: pass\nNOT OPENED: none (I read all of them)", "passed"),
+    ("REVIEW: pass\nNOT OPENED: none, but a.py was too long", "unknown"), ("REVIEW: pass\nNOT OPENED: none — shared/b.py aside", "unknown"),
+    ("REVIEW: pass\nNOT OPENED: shared/b.py", "unknown"), ("REVIEW: pass\nNOT OPENED: none of the shared ones", "unknown")])
+def test_what_the_diff_shown_leaves_out_is_named_and_a_pass_without_it_is_in_doubt(tmp_path, monkeypatch, repo, answer, stands):
+    snap = undo_snapshot(repo / "sub")
+    put(repo, "sub/a.py", "".join(f"a{i} = {i}\n" for i in range(2000)))
+    put(repo, "shared/b.py", "x = 3\n")
+    given, got = reviewed(tmp_path, monkeypatch, repo, snap, ["sub/a.py", "shared/b.py"], answer=answer)
+    assert "+x = 3" not in given and "`sub/a.py`, `shared/b.py`" in given and given.rstrip().endswith("those you did not.")
+    assert review_status({"review": got}) == stands
+    assert "`../` from the folder you are in" in given
+    assert got["not_opened"] == ([] if stands == "passed" else ["shared/b.py"] if "shared/b.py" in answer else ["sub/a.py", "shared/b.py"])
+    assert ("shared/b.py" in str(got.get("notes"))) is (stands != "passed")
+
+
+def test_a_long_new_file_is_named_too_and_a_change_that_is_all_there_asks_for_nothing(tmp_path, monkeypatch, repo):
+    snap = undo_snapshot(repo / "sub")
+    put(repo, "sub/a.py", "x = 2\n")
+    given, got = reviewed(tmp_path, monkeypatch, repo, snap, ["sub/a.py"])
+    assert "NOT OPENED" not in given and "not_opened" not in got and review_status({"review": got}) == "passed"
+    put(repo, "sub/new.py", "n = 1\n" * 1000)
+    given, got = reviewed(tmp_path / "two", monkeypatch, repo, snap, ["sub/a.py", "sub/new.py"])
+    assert "Not whole in what is shown here: `sub/new.py` (paths" in given and got["not_opened"] == ["sub/new.py"]
+
+
+DIFF = ("diff --git a/x y.py b/x y.py\nindex 1..2\n--- a/x y.py\n+++ b/x y.py\n@@ -1 +1 @@\n--- a\n+++ b\n"
+        "diff --git a/old.py b/new.py\nsimilarity index 100%\nrename from old.py\nrename to new.py\n"
+        "diff --git a/i.png b/i.png\nindex 1..2\nBinary files a/i.png and b/i.png differ\n"
+        "diff --git a/gone.py b/gone.py\ndeleted file mode 100644\n--- a/gone.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+        "\n--- /dev/null\n+++ b/n.py\n+--- q\n+++ r\n+a\n")
+
+
+def test_the_files_of_a_diff():
+    names = ["x y.py", "new.py", "i.png", "gone.py", "n.py"]
+    assert [name for name, _, _ in review_seen.sections(DIFF)] == names
+    assert "".join(text for _, _, text in review_seen.sections(DIFF)).replace("\n", "") == DIFF.replace("\n", "")
+    for n in range(1, len(DIFF)):
+        left = [x for x in review_seen.not_whole(DIFF, n) if x != "i.png" or n < DIFF.index("diff --git a/gone")]
+        assert left == names[len(names) - len(left):] and left, n
+    assert review_seen.not_whole(DIFF, len(DIFF)) == ["i.png"]
+    assert "`gone.py` (deleted), `n.py`" in (said := review_seen.named(["gone.py", "n.py"], DIFF)) and "nothing to open" in said and "nothing to open" not in review_seen.named(["n.py"], DIFF)
+    many = "".join(f"\n--- /dev/null\n+++ b/f{i}.py\n+x\n" for i in range(review_seen.MOST + 1))
+    said = {"verdict": "pass"}
+    review_seen.settle(said, review_seen.not_whole(many, 1), {"summary": "REVIEW: pass\nNOT OPENED: none"})
+    assert said["status"] == "not all seen" and "and 1 more" in review_seen.named(review_seen.not_whole(many, 1))
+
+
+def test_another_commit_of_a_submodule_shows_nothing_of_what_changed():
+    text = "diff --git a/lib b/lib\n--- a/lib\n+++ b/lib\n@@ -1 +1 @@\n-Subproject commit " + "a" * 40 + "\n+Subproject commit " + "b" * 40 + "-dirty\n"
+    assert review_seen.not_whole(text, 10_000) == ["lib"]
+
+
+def test_however_the_person_s_git_shows_a_submodule(repo, tmp_path):
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@e.invalid"]
+
+    def at(commit):
+        subprocess.run([*git, "update-index", "--add", "--cacheinfo", f"160000,{commit * 40},lib"], cwd=repo, check=True)
+    (repo / "lib").mkdir()
+    at("a")
+    subprocess.run([*git, "commit", "-qm", "lib"], cwd=repo, check=True)
+    subprocess.run([*git, "config", "diff.submodule", "log"], cwd=repo, check=True)
+    snap, before = undo_snapshot(repo), full_tree(repo)
+    (tmp_path / "runs").mkdir()
+    write_end_tree(tmp_path / "runs", repo)
+    at("b")
+    assert review_seen.not_whole(changed.changes(repo, snap)[1], 100_000) == ["lib"]
+    assert review_seen.not_whole(fix_delta(SimpleNamespace(runs=tmp_path), "runs", repo), 100_000) == ["lib"]
+    assert "Subproject commit " + "b" * 40 in pipeline._tree_diff(repo, before, full_tree(repo))
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="such a name cannot be given to a file there")
+def test_a_file_whose_name_is_no_text_is_not_shown_as_empty(repo):
+    snap = undo_snapshot(repo)
+    with open(os.fsencode(repo) + b"/caf\xe9.py", "wb") as f:
+        f.write(b"x = 1\n")
+    names = review_seen.not_whole(changed.changes(repo, snap)[1], 100_000)
+    assert names == ["caf\ufffd.py"]
+
+
+@pytest.mark.parametrize("word, some", [("uninspected: a.py", True), ("a.py unread", True), ("listed under docs", False), ("until now", False), ("unless generated ones count", True), ("the unit files too", False)])
+def test_nothing_was_left_out_and_yet_something_was(word, some):
+    said = {"verdict": "pass"}
+    review_seen.settle(said, ["a.py"], {"summary": f"REVIEW: pass\nNOT OPENED: none ({word})"})
+    assert (said.get("status") == "not all seen") == some, said
+
+
+def test_a_file_whose_text_no_diff_gives_is_named_and_a_key_file_only_by_ccx(repo):
+    snap = undo_snapshot(repo)
+    put(repo, "logo.png", "")
+    (repo / "logo.png").write_bytes(b"\0\1\2")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@e.invalid"]
+    subprocess.run([*git, "add", "logo.png"], cwd=repo, check=True)
+    (repo / "to").symlink_to("logo.png")
+    put(repo, "deploy.env", "PASSWORD=x\n")
+    put(repo, "notes.py", f"# {changed.KEY_FILE}\n" + "x = 1\n" * 1000)       # a file that says so of itself is not one
+    names = review_seen.not_whole(changed.changes(repo, snap)[1], 100_000)
+    assert names == ["logo.png", "notes.py"]
+    assert not review_seen.UNSEEN.search("\n+Binary files a and b differ\n Binary files a and b differ\nBinary files a/x and /dev/null differ\n")
+
+
+@pytest.mark.parametrize("seen, left", [(True, ["b.py"]), (False, ["a.py", "b.py", "c.py"])])
+def test_the_fix_alone_stands_for_the_change_only_after_one_who_saw_it_all(seen, left):
+    """[review] fix_rereview = "focus", for a change that is longer than a brief."""
+    part = {n: f"\n--- /dev/null\n+++ b/{n}.py\n" + "+x\n" * 40 for n in "abc"}
+    focus = {"issues": ["[must] a.py:1"], "delta": part["a"] + part["b"], "seen": seen}
+    text = review.brief("r", "t", "s", "".join(part.values()), 200, focus=focus)
+    assert review_seen.not_whole("".join(part.values()), 200, focus) == left and ", ".join(f"`{n}`" for n in left) in text
+
+
+def test_the_line_about_what_was_not_opened_is_no_problem_found():
+    got = review.verdict({"status": "done", "summary": "REVIEW: issues", "open_questions": ["[must] a.py:1", "NOT OPENED: b.py"]})
+    assert got["issues"] == ["[must] a.py:1"] and "notes" not in got
+    assert review.verdict({"status": "done", "summary": "no word", "open_questions": ["NOT OPENED: none"]})["verdict"] == "unclear"

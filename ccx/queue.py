@@ -967,6 +967,7 @@ class DecisionRuns:
     target: str
     verdict: dict | None
     error: str | None
+    aside: dict | None = None           # `ccx verify --dismiss`, of the `run` named in it: an accept goes over one from before it, not one given meanwhile
 
 
 def judge_runs(p, q: dict, ids, *, dry_run=False) -> dict[str, DecisionRuns]:
@@ -1029,8 +1030,9 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
     For a decision, report the runs we could confirm per piece, even before a rejection. This lets the
     caller detect a lost resume on a later read and lock just the runs involved in each decision. Check their
     records too: a verdict can be saved before its ledger entry (#1414)."""
+    from . import notin
     from .assessment import MUTUAL, assess, why_stop
-    from .wholejob import whole
+    from .wholejob import only_an_answer, said as said_of, whole
 
     also = set(also)
     items = {i: it for i, it in q["items"].items() if it.get("run") and (it.get("status") == "done" or i in also)}
@@ -1119,12 +1121,13 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
         if not rejected and bound == first and decision_runs is None and item_id not in also:
             continue
         found, missing = redos(item_id, first)
-        rejected = rejected or any(assess(rec(r))["decision"] == "rejected" for _, r in found)
+        did = [x for x in found if not only_an_answer(rec(x[1]), rec(first))]
+        rejected = rejected or any(assess(rec(r))["decision"] == "rejected" for _, r in did)
         ids = frozenset(r for _, r in found) | {first}
         if not isinstance(bound, str) or bound not in ids:
             missing = bound or first
             bound = first
-        new = latest(first, found) if rejected else bound
+        new = latest(first, did) if rejected else bound
         if decision_runs is not None or item_id in also:
             if not rec(first):
                 missing = first
@@ -1135,14 +1138,17 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
                     missing = first
             error = f"cannot confirm run {missing} for {item_id}, check its record and retry" if missing else None
             if decision_runs is not None:
-                decision_runs[item_id] = DecisionRuns(ids, new, (rec(new) or {}).get("verdict"), error)
+                mine = [x for _, r in sorted(did, reverse=True) if (x := rec(r)) and (said_of(x) or notin.stands(p.runs / r, x))]
+                out = notin.put_aside(x for x in (*mine, rec(first)) if x)         # not a leftover that changed nothing
+                aside = {**notin.aside(out), "run": out.get("run_id")} if out else None
+                decision_runs[item_id] = DecisionRuns(ids, new, (rec(new) or {}).get("verdict"), error, aside)
             elif error:  # q done preview
                 raise ValueError(error)
         if new != first:
             it["latest_run"] = new
         if not rejected or it["status"] != "done":
             continue
-        last = whole(p, rec(new))                # a question asked after it was rejected is not work done again
+        last = whole(p, rec(new))
         said_now, by = assess(last), (last or {}).get("work_run") or new
         if said_now["decision"] == "rejected":
             it["rejected"] = (f"you rejected this run (`ccx verify {by} --ok 0`): send it back "

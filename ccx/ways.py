@@ -533,9 +533,10 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             if unfinished(("build", "fix")[rnd], build):
                 break
             diff = _diff(p, build, failed=(failed := []))
+            left = review.review_seen.not_whole(diff, max_diff)
             acc_brief = review.brief(build["run_id"], brief, (build.get("result") or {}).get("summary", ""), diff,
-                                     max_diff, build.get("check"), covers=(build.get("check") or {}).get("covers"),
-                                     plan=plan_text, static=rules_of_run(p, build))
+                                     max_diff, build.get("check"), review.tests_edited(p, build, diff), covers=(build.get("check") or {}).get("covers"),
+                                     plan=plan_text, static=rules_of_run(p, build), unseen=review.review_seen.named(left, diff, cwd))
             acc = {} if failed else step("accept", runner(to=roles["planner"], brief=acc_brief, mode="read",
                                                           review="off", allow_subagents=False, fallback=False,
                                                           ephemeral=True, label=f"review:{build['run_id']}", **common))
@@ -545,10 +546,11 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             # the acceptance is this build's independent review: probable verdicts and H9 read it from the record
             # (marked when it is not: the build may have moved to the planner's vendor, out of quota say, #1796)
             build["review"] = review.stage_review(build, v, acc, reason="planner acceptance (plan_build)",
-                                                  by=roles["planner"], usd=round(_usd(acc), 6))
+                                                  by=roles["planner"], usd=round(_usd(acc), 6),
+                                                  not_whole=left)
             name_edit_of_run(p, build, build["review"])
-            out["acceptance"] = {**{k: x for k, x in build["review"].items() if k in ("independent", "note")},
-                                 **v, "by": roles["planner"], "round": rnd}
+            out["acceptance"] = {**v, **{k: x for k, x in build["review"].items() if k in review.OF_ITS_WORTH},
+                                 "by": roles["planner"], "round": rnd}
             _save_record(p, build)
             if stopped("accept", acc):
                 break

@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_ccx import Env  # noqa: E402
 from test_ui import put_run  # noqa: E402
 
-from ccx import changed, latereview, pipeline, repofiles, review, testrules, ui  # noqa: E402
+from ccx import changed, latereview, pipeline, repofiles, review, review_seen, testrules, ui  # noqa: E402
 from ccx.check_baseline import LOG_BYTES, failed_cases  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.transcript import redact, without_keys  # noqa: E402
@@ -83,6 +83,10 @@ def test_a_diff_names_them_and_shows_the_rest(repo):
     assert "+x = 2" in diff and "+seen as ever" in diff
     assert sorted(names) == sorted(["a.py", "had.env", "gone.pem", "notes.txt", "sub dir/n\u00e9w.env", "plain.txt", "loose.env", "loose2.env"])
     assert changed.changes(repo, snap, names_only=True) == (names, "")
+    # and no reviewer is asked to open one, however little of the diff it is given
+    for limit, focus in ((1, None), (len(diff) - 1, None), (1, {"delta": "", "issues": []})):
+        assert set(review_seen.not_whole(diff, limit, focus)) <= {"a.py", "plain.txt"}, (limit, focus)
+    assert set(review_seen.not_whole(diff, 1)) == {"a.py", "plain.txt"}
 
 
 def test_no_text_when_git_cannot_say_which_files_changed(repo, monkeypatch):

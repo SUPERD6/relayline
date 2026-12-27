@@ -148,13 +148,18 @@ def ui_lang(cfg: dict) -> str | None:
 
 def _q(s: str) -> str:
     """One argument of the copied command line, for bash, PowerShell and cmd: in double quotes when a shell would not
-    keep it whole, with look-alikes for what is not kept between quotes (printed.inside_quotes). Only the copied text:
+    keep it whole, with look-alikes for what is not kept between quotes (printed.one_word). Only the copied text:
     a button runs its argv."""
-    s = printed.inside_quotes(str(s))
+    s = printed.one_word(str(s))
     if s and not re.search(r"\s|[&|<>^;'(){},*?\[\]\\" + printed.SINGLE_MARKS + r"]|^[#~@=]|^-.*\.", s):
         return s
     tail = len(s) - len(s.rstrip("\\"))             # a \ just before the closing quote would take it along
     return '"' + s + "\\" * tail + '"'
+
+
+def _at(folder: str) -> str:
+    """`_q` for a folder, which is never written as another one: printed.folder's word for it then."""
+    return _q(folder) if printed.folder(folder, "") else printed.folder(folder)
 
 
 def undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:

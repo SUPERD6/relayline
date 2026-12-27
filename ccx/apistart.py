@@ -14,7 +14,7 @@ from contextlib import closing, suppress
 from pathlib import Path
 from statistics import quantiles
 
-from . import firstchange, handoff_store, holds, lead, learn, personcheck, pipeline, projects, review_tests, viewdata
+from . import firstchange, handoff_store, holds, joblimits, lead, learn, personcheck, pipeline, projects, review_tests, viewdata
 from .agents import NAMES, find_bin
 from .apijobs import Facts, clean, kept, line, state_word, told, when, worker
 from .apiread import DAMAGED, Caller, Reads, Refused
@@ -62,7 +62,7 @@ def request(a: dict) -> str:
 
 def in_folder(p, root: Path, checks: dict, cap: float) -> dict:
     """{place: Starts} for one project. Its room is made when it is first needed."""
-    state, room = p.state / "api-jobs", viewdata.project_key(root)
+    state, room = p.state / joblimits.ROOMS, viewdata.project_key(root)
     handoff_store.init(state, room, root, PLACES)
     return {x: Starts(state, room, x, "write", checks=checks, max_usd=cap, rules_ok=True) for x in PLACES}
 
@@ -123,18 +123,15 @@ class Plans:
 
     def hold(self, caller: Caller, request: str, wish: dict) -> None:
         """Noted before the job begins, under the request that begins it: a crash in between loses none of it."""
-        kept_ = {k: wish[k] for k in ("not_these", "reviewer", "no_review", "check") if wish.get(k)}
+        kept_ = {k: wish[k] for k in joblimits.WISHES if wish.get(k)}
+        if cmd := self.checks.get(kept_.get("check")):     # for whoever goes on with it elsewhere, where the name says nothing
+            kept_["check_cmd"] = cmd
         with closing(self._db()) as db:
             db.execute("INSERT OR REPLACE INTO wished VALUES (?,?,?)", (place(caller), request, json.dumps(kept_)))
 
-    def held(self, jobs: Starts, runs: list[str]) -> dict | None:
-        """What holds for the job of these runs, oldest first: what the last of them that was asked for here began with. None:
-        that is not on record."""
-        with closing(self._db()) as db:
-            for row in filter(None, (jobs._row("jobs", "run_id=?", r) for r in reversed(runs))):
-                if found := db.execute("SELECT wish FROM wished WHERE caller=? AND request=?", (row["sender"], row["request_id"])).fetchone():
-                    return json.loads(found[0])
-        return None
+    def held(self, runs: list[dict]) -> dict | None:
+        """What holds for the job of these runs, oldest first, wherever the last of them was asked for. None: that is not on record."""
+        return joblimits.noted(self.p, reversed(runs))
 
     def jobs(self, root: Path, caller: Caller) -> Starts:
         if caller.kind == "ai":                            # an AI's jobs come from its own connection (ccx/mcp_jobs.py)

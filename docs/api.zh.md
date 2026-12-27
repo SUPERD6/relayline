@@ -129,7 +129,7 @@
 | `upto` | `text` | 之后问变化从这里起 |
 | `unread` | `list:word:list`, 可能没有 | 这几块里有读不出来的东西，给出来的可能不全 |
 
-可能回的错：`bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `changed`。
+可能回的错：`bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `changed`, `cannot`。
 
 <a id="changes"></a>
 
@@ -154,7 +154,7 @@
 | `upto` | `text` | 下次传它 |
 | `more` | `flag` | 还有，马上再问 |
 
-可能回的错：`bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`。
+可能回的错：`bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `cannot`。
 
 <a id="job"></a>
 

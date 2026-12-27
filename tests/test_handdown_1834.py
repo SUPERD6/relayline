@@ -340,6 +340,45 @@ class TestText(unittest.TestCase):
         self.assertIn("> state: no record of a run that can be read: NOT CHECKED here; the lead accepted it\n> said: done by hand", got)
         self.assertEqual(got.count("no record of a run"), 2)
 
+    def test_of_a_check_that_ran_no_test_it_says_so(self):
+        self.piece("q1", {"mode": "write", "check": {"cmd": "pytest --co", "passed": True, "weak": "it only lists tests", "none_ran": "it only lists tests"}})
+        self.piece("q2", deps=["q1"])
+        self.assertIn("the check passed, but ran no test", self.told("q2"))
+
+    def test_nor_are_two_asked_by_runs_that_might_have_changed_files(self):
+        self.piece("q1", {"mode": "write", "ts": 1.0, "result": {"status": "partial", "summary": "HALF OF IT"}})
+        self.piece("q2", deps=["q1"])
+        first = json.loads((self.p.runs / "r-q1" / "run.json").read_text(encoding="utf-8"))
+        for n in (1, 2):
+            d = self.p.runs / f"r-q1-{n}"
+            d.mkdir()
+            (d / "undo.json").write_text(json.dumps({"began": "h t", "ended": "h t"}), encoding="utf-8")
+            (d / "run.json").write_text(json.dumps({**first, "run_id": d.name, "resumed_from": f"r-q1-{n - 1}" if n > 1 else "r-q1", "resume_chain": n, "ts": 1.0 + n,
+                                                    "result": {"status": "done", "summary": "AN ANSWER"}}), encoding="utf-8")
+            self.assertIn("HALF OF IT", self.told("q2"))
+            self.assertNotIn("AN ANSWER", self.told("q2"))
+
+    def test_a_question_asked_since_is_no_newer_state_of_it(self):
+        def plain(text):
+            return re.sub(r"ccx-ref \w+", "ccx-ref", text)
+        self.piece("q1", {"mode": "write", "ts": 1.0, "ok": False, "kind": "check_failed", "check": {"cmd": "x", "passed": False},
+                          "result": {"status": "done", "summary": "THE WORK"}}, worktree="/w/tree")
+        self.piece("q2", deps=["q1"])
+        alone = plain(self.told("q2"))
+        self.assertIn("not in this folder but in /w/tree", alone)
+        first = json.loads((self.p.runs / "r-q1" / "run.json").read_text(encoding="utf-8"))
+        d = self.p.runs / "r-z-asked"
+        d.mkdir()
+        for more in ({}, {"verdict": {"ok": True, "ts": 3.0}}, {"mode": "write", "resume_chain": 0}):
+            (d / "run.json").write_text(json.dumps({**first, "run_id": "r-z-asked", "resumed_from": "r-q1", "ts": 2.0, "ok": True, "kind": None,
+                                                    "check": None, "mode": "read", "result": {"status": "done", "summary": "AN ANSWER"}, **more}), encoding="utf-8")
+            self.assertEqual(plain(self.told("q2")), alone)
+        again = self.p.runs / "r-y-again"                          # done again meanwhile, and the question was about the first
+        again.mkdir()
+        (again / "run.json").write_text(json.dumps({**first, "run_id": "r-y-again", "resumed_from": "r-q1", "ts": 1.5, "ok": True, "kind": None,
+                                                    "check": {"cmd": "x", "passed": True}, "result": {"status": "done", "summary": "DONE AGAIN"}}), encoding="utf-8")
+        self.assertIn("DONE AGAIN", self.told("q2"))
+
     def test_a_change_that_is_not_in_this_folder_is_said_to_be_elsewhere(self):
         self.piece("q1", {"mode": "write", "result": {"status": "done", "summary": "x"}}, worktree="/w/tree", verdict=True)
         self.piece("q2", deps=["q1"])

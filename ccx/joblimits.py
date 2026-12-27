@@ -1,0 +1,143 @@
+"""What the person said of a whole job at the page: who takes no part in it, who reviews it or that nobody does, and what
+checks it. The page notes it before the job begins (hold in ccx/apistart.py). It holds for whatever goes on with that job,
+also from a terminal (`ccx run --after`, `ccx run --carry-on`, `ccx resume`) or through an AI's tool (`ccx_run`), and stays in the record of each
+such run (`job_limits`). What is named anew there counts from then on: an agent named to do the work takes part again."""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import closing
+
+from . import happened, ledger
+from .config import load_config
+from .handoff_store import DATABASE, open_db
+from .rungs import split_spec
+from .tiermodels import whose
+
+WISHES = ("not_these", "reviewer", "no_review", "check", "check_cmd")
+ROOMS, SEEN = "api-jobs", "api.db"           # in the state folder: the jobs begun at the page, and what was wished of them
+
+
+def asked(p, run: str) -> dict | None:
+    """What was said of the job at the page when it began this run. None: the page did not begin it, or noted nothing."""
+    rooms = p.state / ROOMS
+    if not run or not (rooms / DATABASE).is_file():
+        return None
+    try:
+        with closing(open_db(rooms, "ro")) as db:
+            row = db.execute("SELECT sender, request_id FROM jobs WHERE run_id=?", (run,)).fetchone()
+        if not row:
+            return None
+        if not (p.state / SEEN).is_file():
+            raise ValueError(f"{SEEN} is gone")
+        with closing(sqlite3.connect((p.state / SEEN).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)) as db:
+            found = db.execute("SELECT wish FROM wished WHERE caller=? AND request=?", tuple(row)).fetchone()
+        wish = json.loads(found[0]) if found else None
+    except (sqlite3.Error, ValueError) as e:
+        if "no such table" in str(e):
+            return None
+        raise ValueError(f"what was said at the page of the job of run {run} cannot be read ({e}), so it may not go on as if nothing "
+                      "had been said; try again, or give the work as a new task") from None
+    return wish if isinstance(wish, dict) else None
+
+
+def noted(p, runs: Iterable[dict]) -> dict | None:
+    """What holds for the job of these runs, newest first: what the last of them that has something on record says. None: nothing is."""
+    for rec in runs:
+        if isinstance(rec.get("job_limits"), dict):
+            return rec["job_limits"]
+        if (wish := asked(p, str(rec.get("run_id") or ""))) is not None:
+            return wish
+    return None
+
+
+def of(p, rec: dict) -> dict | None:
+    """`noted` for the job of this run, back to where it began."""
+    return noted(p, _back(p, rec))
+
+
+def _back(p, rec: dict) -> Iterator[dict]:
+    """A run whose record cannot be read is passed on by its id alone: that is what the page knows it by."""
+    seen: set = set()
+    while rec.get("run_id") not in seen:
+        rid = rec.get("run_id")
+        seen.add(rid)
+        yield rec
+        up = rec.get("resumed_from") if len(rec) > 1 else happened.after(p.runs / str(rid)) if rid else None
+        if not up or rec.get("continued"):                # a new task in an old session: what was said of the old one is not said of it
+            return
+        try:
+            rec = {**ledger.load_run(p, up), "run_id": up}
+        except (OSError, ValueError, TypeError, RecursionError):
+            rec = {"run_id": up}
+
+
+def stays_with(p, prev: dict, model: str | None = None) -> str | None:
+    """Who goes on with the job when nobody is named for it: the one who was at it, where somebody is to take no part.
+    model: named without its AI, so it is that one's; ValueError when that is one of those."""
+    barred = (of(p, prev) or {}).get("not_these")
+    if not barred:
+        return None
+    if whose_model := model and whose(p, load_config(p), model):
+        if whose_model in barred:
+            raise ValueError(f"{model} is a model of {whose_model}, which is to take no part in this job, as was said at the page: "
+                             f"name it with --to {whose_model} if it is to come back in")
+        return whose_model
+    return prev.get("provider") or prev.get("agent") or prev.get("to")
+
+
+def go_on(p, req, prev: dict, model_of: Callable[[str], str] | None = None) -> None:
+    """Put into `req`, which goes on with the job of `prev`, what holds for that job and is not said anew in it.
+    model_of: the model ccx picks for a reviewer of whom only the effort was said; ValueError when it knows none."""
+    begun_here = asked(p, req.run_id or os.environ.get("CCX_RUN_ID") or "")
+    held = begun_here if begun_here is not None else of(p, prev)
+    if held is None:
+        return
+    now, who = {k: held[k] for k in WISHES if held.get(k)}, req.provider or req.to
+    if barred := [x for x in now.pop("not_these", []) if x != who]:
+        now["not_these"], req.fallback = barred, False
+    req.job_limits = now
+    if req.review_round or req.side_message:              # ccx's own fix round has all that from the run it fixes
+        return
+    if begun_here is None:                                # else the page has worked it out already
+        if req.reviewer:
+            agent, model, effort = split_spec(req.reviewer)
+            now["reviewer"] = {k: v for k, v in (("agent", agent), ("model", model), ("effort", effort)) if v}
+        if req.reviewer or req.review == "on":
+            now.pop("no_review", None)
+        elif req.review == "off":
+            now["no_review"] = True
+        if req.check:                                     # the one named at the page is not asked for any more
+            now.pop("check", None), now.pop("check_cmd", None)
+    by = now.get("reviewer") or {}
+    if by.get("agent") in barred:
+        raise ValueError(f"{by['agent']} is to take no part in this job, as was said at the page: name another --reviewer")
+    if req.mode != "write":
+        return
+    if not req.check and not req.check_not_run and now.get("check_cmd"):
+        req.check, req.check_origin = now["check_cmd"], "flag"          # one of those the person had listed for the page
+    if now.get("no_review"):
+        req.review = "off"
+    elif by and by["agent"] != who and not req.reviewer and req.review != "off":             # it does not judge its own work
+        req.reviewer, req.reviewer_kept, req.review = _spec(by, model_of), True, "on"           # as a name always does
+    elif req.review is None and prev.get("review_mode") == "off":
+        req.review = "auto"                               # nobody had said so: it was for want of one who may review
+
+
+def _spec(by: dict, model_of) -> str:
+    """The reviewer as a run takes it. An effort counts only beside a model."""
+    model = by.get("model")
+    if not model and by.get("effort") and model_of:
+        try:
+            model = model_of(by["agent"])
+        except ValueError:                                # the review says it, when it comes to that
+            pass
+    return ":".join(x for x in (by["agent"], *((model, by.get("effort")) if model else ())) if x)
+
+
+def within(cfg: dict, limits: dict | None) -> dict:
+    """The settings, by which nobody reviews who is to take no part in the job (review.reviewers and same_vendor_reviewers)."""
+    barred = (limits or {}).get("not_these")
+    return {**cfg, "review": {**(cfg.get("review") or {}), "takes_no_part": barred}} if barred else cfg

@@ -36,6 +36,12 @@ def parent(rec: dict) -> str | None:
     return rec.get("resumed_from") or rec.get("review_of")
 
 
+def only_an_answer(rec: dict | None, first: dict | None) -> bool:
+    """Did `rec`, which goes on from the write run `first`, only read, or answer a message? Then it is no newer version of that
+    work, whatever was said of it: a yes to it is a yes to what it told."""
+    return is_side(rec or {}) or (rec or {}).get("mode") == "read" and (first or {}).get("mode") != "read"
+
+
 def said(rec: dict) -> bool | None:
     """What a person or the lead said of this run; None also when only ccx has drawn its own conclusion."""
     v = rec.get("verdict")
@@ -54,6 +60,11 @@ def _worked(rec: dict) -> bool:
     return rec.get("mode") == "write" and rec.get("kind") not in NOTHING_RAN
 
 
+def is_work(rec: dict) -> bool:
+    """Did it change files for its job? The answer to a question or to a message is no work."""
+    return _worked(rec) and not is_side(rec)
+
+
 def _word_before(work: dict, rec: dict) -> bool:
     """Was `work` judged before `rec` was asked for?"""
     try:
@@ -63,8 +74,9 @@ def _word_before(work: dict, rec: dict) -> bool:
 
 
 def _closed(work: dict, rec: dict) -> bool:
-    """Was `work` accepted before `rec` was asked for? Then nothing about it is open, and `rec` speaks for itself."""
-    return said(work) is True and _word_before(work, rec)
+    """Was `work` accepted before `rec` was asked for? Then nothing about it is open, and `rec` speaks for itself. A yes to an
+    answer is none to the work that it was about."""
+    return said(work) is True and work.get("mode") != "read" and _word_before(work, rec)
 
 
 def _ids(runs) -> list[str]:
@@ -137,6 +149,25 @@ def _work(p, rec: dict) -> dict | None:
 def work_before(p, rec: dict) -> dict | None:
     """The same for one record: the run that changed files last before this one, which only read."""
     return _work(p, rec) if only_looked(rec) else None
+
+
+def works_of(p, rec: dict, all_of_them: bool = False) -> tuple[list[dict], str]:
+    """For whoever goes on from `rec`: the runs of its job that did the work, newest first, itself included when it is one; and what
+    is to be known of that beside their records: "taken back" (`ccx undo`), "not known" (the record of one before it cannot be read, and
+    there is none that can) or "". The answer to a question or to a message is no work. Whether somebody judged them is not
+    asked here: what they said they did not do is not done by that. `all_of_them`: also those that changed nothing in the end."""
+    try:
+        runs = [rec, *_earlier(p, rec, went_on_from)]
+        works = [r for r in runs if is_work(r)]
+        if not works:
+            up = went_on_from(runs[-1])
+            return [], "not known" if up is not None and up not in _ids(runs) else ""
+        works = works if all_of_them else in_work(p, works)
+        if works[0] is not rec:
+            works[0] = last_that_ran(p, works[0])
+        return works, "taken back" if _gone(p, works[0], _ids(runs)) else ""
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):     # a damaged record
+        return [], "not known"
 
 
 def mode_of_job(p, rec: dict) -> str | None:
@@ -239,11 +270,11 @@ def _open_before(p, runs: list[dict], joined: bool, fix: bool, snapshot_of, fixe
     Those of the work itself come before those of a message answered on the way, which say nothing of it."""
     of_the_answer = None
     for run in runs:
+        if run.get("mode") != "write":                     # a yes to an answer settles nothing of the work
+            continue
         aside = is_side(run)                               # a message that was answered: it settles nothing but itself
         if said(run) is True and not aside:
             return of_the_answer
-        if run.get("mode") != "write":
-            continue
         if said(run) is not True and not _gone(p, run, _ids(runs)):
             if (left := found_in(run)) and (not fix or left.get("run") != run.get("run_id")):
                 left = {**left, "joined": bool(left.get("joined") and joined)}
@@ -275,6 +306,38 @@ def its_own(record: dict) -> bool:
 def before(rec: dict) -> str | None:
     """The run whose work this one goes on with, by its record; one that took over a conversation (`--carry-on`) has none."""
     return None if rec.get("continued") else rec.get("resumed_from") or rec.get("review_of")
+
+
+def went_on_from(rec: dict) -> str | None:
+    """The same, but one that took over a conversation of ccx's own names the run that was in it (delegate.carried_on)."""
+    on = rec["route"].get("carried_on") if isinstance(rec.get("route"), dict) else None
+    return before(rec) or (on.get("run") if isinstance(on, dict) else None)
+
+
+def _cut_off(run: dict) -> bool:
+    """Did it end before it was done, on a quota or killed for one? A check or a review comes after that. Whether nothing was left to do
+    is not known from a later run that changed nothing: a question ends the same way."""
+    return run.get("state") != "finished" or run.get("kind") not in (*CHECK_KINDS, "review_issues", "review_failed", "no_changes")
+
+
+def _only_told(run: dict, work: dict) -> bool:
+    """Is what `run` says, which changed no file since `work`, an answer, or a word that nothing here bears out? Not when its own
+    check or review looked at the work again, unless that was said not to be done, or was turned down: then it is as it was."""
+    if run.get("state") != "finished" or run.get("ok") is not True or said(run) is not None or run.get("kind") not in (None, "ok", "ok_self_checked", "no_changes"):
+        return False
+    word = (work.get("result") or {}).get("status")
+    if word in ("partial", "blocked", "failed") or said(work) is False or run.get("kind") == "no_changes" or not word and _cut_off(work):
+        return True
+    looked = (run.get("review") or {}).get("verdict") not in (None, "not-run", "skipped")
+    return not looked and (not (run.get("check") or {}).get("cmd") or found_in(work) is not None)
+
+
+def in_work(p, works: list[dict]) -> list[dict]:
+    """Of the runs that worked at one job, the newest first: without those at the front that changed nothing and only told something. A
+    question asked with `ccx resume` may change files, as the work it is about. One whose changes were taken back is not left out."""
+    at = next((i for i, r in enumerate(works) if not notin.only_spoke(p.runs / str(r.get("run_id")), r)), 0)
+    first = next((i for i, r in enumerate(works[:at]) if not _only_told(r, works[at])), at)
+    return works[first:]
 
 
 def work_so_far(p, record: dict, prev: dict, job: list[dict], up: list[dict] | None = None) -> list[dict]:
@@ -341,7 +404,7 @@ class Earlier:
             up, job, lost = self._job(rec)
             runs = work_so_far(self.p, rec, up[0], job, up) if up else []
             note_before(self.p, rec, [self(r) for r in reversed(runs)][::-1], _snap(self.p, rec), _snap)
-            lost = None if any(said(r) is True for r in up) else lost          # what came before work that was accepted is settled
+            lost = None if any(said(r) is True and r.get("mode") == "write" and not is_side(r) for r in up) else lost          # what came before work that was accepted is settled
         except Exception as e:  # noqa: BLE001 — a damaged record hides no other
             lost = f"{type(e).__name__}: {str(e)[:200]}"
         if lost and not rec.get("open_before"):

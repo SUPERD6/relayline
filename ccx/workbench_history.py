@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import ledger, notin, workspace
 from .gitpaths import _owner
-from .wholejob import asked_about, asked_of, is_side, parent, speaks
+from .wholejob import asked_about, asked_of, is_side, parent, said as heard, speaks
 
 
 def side_derived(rid, observed):
@@ -121,9 +121,10 @@ def same_work(observed, dropped=frozenset()):
         since = {}
         for n, tip in enumerate(tips):   # a question asked after the work does not speak for it
             line = _line(tip, observed)
-            work = asked_about(line) if tip in dropped else speaks(line)
+            answered = line[-1].get("mode") == "read" and heard(line[-1]) is not None        # a word on that is none on the work
+            work = asked_about(line) if tip in dropped or answered else speaks(line)
             tips[n] = work["run_id"] if work else tip
-            since[tips[n]] = (work if work and tip in dropped else asked_of(line)).get("ts"), observed[tips[n]][1].get("ts")
+            since[tips[n]] = (work if work and (tip in dropped or answered) else asked_of(line)).get("ts"), observed[tips[n]][1].get("ts")
         tips = list(dict.fromkeys(i for i in tips if i not in dropped)) or tips       # one is left: what it was about is not known here
         latest = tips[0] if len(tips) == 1 else None
         if len(tips) > 1:

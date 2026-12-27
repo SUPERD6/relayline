@@ -33,7 +33,7 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, check_shell, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
-from . import (firstchange, folders, handover, happened, jobcost, ledger, livecap, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
+from . import (firstchange, folders, handover, happened, jobcost, joblimits, ledger, livecap, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
                recover, repofiles, snapshots, standby, stayin, subagents, unattended, walk, wholejob)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
@@ -1778,6 +1778,30 @@ def _codex_write_args(perm: list[str], mode: str, cfg: dict, reach: str, provide
     return perm
 
 
+def hold_limits(p: Paths, req: Request, prev: dict, cfg: dict) -> dict:
+    """What was said of the whole job of `prev`, put into the request that goes on with it; the settings that go with it."""
+    from .review import named_reviewer
+    joblimits.go_on(p, req, prev, lambda agent: named_reviewer(cfg, agent, agents.find_bin)[1])
+    return joblimits.within(cfg, req.job_limits)
+
+
+def carried_on(p: Paths, req: Request, cfg: dict) -> tuple[dict | None, dict]:
+    """(ccx's own last run in the conversation that `--carry-on` goes on with: the same job. None: there is none, or its record
+    cannot be read; the settings that go with what was said of it, which holds then too, as for work that is begun anew)."""
+    on = (req.route or {}).get("carried_on") or {}
+    session = on.get("session")
+    if not session and (again := (req.route or {}).get("again_of")):      # the same step or piece begun anew
+        try:
+            prev = {**ledger.load_run(p, again), "run_id": again}
+        except (OSError, ValueError):
+            prev = {"run_id": again}
+        return None, hold_limits(p, req, prev, cfg)
+    if last := jobcost.last_id(p, session):
+        on["run"] = last                         # for wholejob.went_on_from: whose work this goes on with
+    carried = jobcost.last_in(p, session) if last else None
+    return carried, hold_limits(p, req, carried or {"run_id": last}, cfg) if last else cfg
+
+
 def _before_anything(p: Paths, cfg: dict, parent: str | None, cwd: str) -> None:
     """The stops that hold for every run, then a look at the project's queue."""
     from .stop import dispatch_guard
@@ -1878,6 +1902,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # of the task, and its row with a lead_session would be picked by find_continuable as the one to continue
         if not req.side_message:
             req.lead_session = req.lead_session or prev.get("lead_session")
+        cfg = hold_limits(p, req, prev, cfg)
         # a check typed for the run before is kept; a plan's is resolved again from its own words, and one from a
         # record that does not say where it came from runs only when listed (ccx/plan_check.py::from_record)
         if not req.check and not req.check_not_run:
@@ -1915,6 +1940,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if req.tier == "auto":
             req.tier = prev.get("tier", "T2")
 
+    carried, cfg = (None, cfg) if prev else carried_on(p, req, cfg)
     if req.review is None:                 # nothing to inherit from (a fresh run, or a new task in an old session)
         req.review = "auto"
     if req.reviewer and not (req.reviewer_kept or req.review_round):    # refused before a run folder is made; work
@@ -1928,10 +1954,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     check_listed(req, p, cfg)    # #1059: before a run folder or a worktree is made
     check_shell.refuse_unless_every_line_runs(req.check)
     reach = codex_write_reach(cfg) if req.mode == "write" else ""       # a wrong value stops it here too
-    carried = ((req.route or {}).get("carried_on") or {}).get("session")
     jobcost.usual(req, cfg)
     if not told:
-        jobcost.take_over(p, req, None if cont else prev or jobcost.last_in(p, carried))
+        jobcost.take_over(p, req, None if cont else prev or carried)
     check_left(req, p, cfg)      # nor for one that has no budget or quota left
     firstchange.free(req.cwd, req.mode, req.own_folder)    # held until a person has looked (#1656), or agreed that AIs change this project
     require_space(cfg, p, req.cwd)
@@ -2165,6 +2190,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # the review the person asked for, which a later resume inherits; a review fix round (forced "on")
         # keeps the setting of the run it fixes
         **({"reviewer": req.reviewer} if req.reviewer else {}),
+        **({"job_limits": req.job_limits} if req.job_limits is not None else {}),
         "review_mode": ((prev or {}).get("review_mode") or "auto") if req.review_round else req.review,
         "shared_context": shared_meta,
         "user_words": words_meta,
@@ -3458,9 +3484,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # test files it ran and which of them this run changed or wrote (display only)
             diff, ed = None, record.get("edited_tests") or []
             try:
-                from .review import changes, edited_tests
+                from .review import changes
                 diff = changes(cwd, snap)[1]
-                ed = ed or edited_tests(diff)
+                ed = ed or coverage.edited_here(diff, chk.get("cmd"), cwd, Path(snap.get("repo") or cwd))
             except Exception:  # noqa: BLE001 — weak evidence only
                 pass
             if want_cov and diff is not None:
@@ -3632,13 +3658,14 @@ def _self_checked_now(p: Paths, record: dict, cwd: Path, chk: dict, independent:
     """Whether every test file the check just ran is one this run wrote or changed (coverage.summarize, P0-8);
     Unknown is conservative for cheap dispatch; the ordinary path retains its prior behavior."""
     try:
-        from .review import changes, edited_tests
+        from .review import changes
         snap = run_snapshot(p, record)
         if not snap or not chk.get("cmd") or chk.get("reason") == "namecheck":
             return independent
         diff = changes(cwd, snap)[1]
-        covers = coverage.summarize(chk["cmd"], cwd, Path(snap.get("repo") or cwd),
-                                                        edited_tests(diff), coverage.new_tests(diff),
+        repo = Path(snap.get("repo") or cwd)
+        covers = coverage.summarize(chk["cmd"], cwd, repo,
+                                                        coverage.edited_here(diff, chk["cmd"], cwd, repo), coverage.new_tests(diff),
                                                         coverage.added_to_tests(diff), coverage.rewritten_tests(diff),
                                                         nothing=chk.get("none_ran") or "")
         return (bool(dispatch.tainted(covers) or covers.get("unknown") or covers.get("partial") or not covers.get("files"))

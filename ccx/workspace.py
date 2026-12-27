@@ -1460,6 +1460,14 @@ def keep_start(run_dir: Path, snap: dict, cwd: Path) -> None:
     keep_snapshot(run_dir, snap)
 
 
+def _how_it_is(cwd: Path, repo: Path) -> dict:
+    """What undo.json keeps of the files when a run ends: what git tracks and the names of the rest, and what is in those."""
+    after = tree_state(cwd)
+    new = (after or {}).get("untracked") or []
+    read = blobs(repo, new)
+    return {"after": after, "end_blobs": read, "end_stamps": undoback.stamps(repo, new, read)}
+
+
 def mark_run_end(run_dir: Path, cwd: Path) -> None:
     """Add to a write run's undo.json how it left the tree, so a resume can tell whether anything changed since, and
     whether it left a merge open (`merging`, beside `after`: a resume compares `after` as a whole)."""
@@ -1468,13 +1476,11 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
         if f.exists():
             snap = json.loads(f.read_text(encoding="utf-8"))
             with keptgit.kept(snap):
-                snap["after"] = tree_state(cwd)
-                snap["end_blobs"] = blobs(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [])
+                snap.update(_how_it_is(cwd, Path(str(snap["repo"]))))
                 snap["end_raw"] = undoback.exact(Path(str(snap["repo"])), snap["end_blobs"])
                 snap["end_ts"] = time.time()
                 if not snap.get("store"):                       # there the branch is one of ccx's own copy
                     snap["end_branch"] = _git(cwd, "symbolic-ref", "-q", "HEAD")[1]             # "": on none
-                snap["end_stamps"] = undoback.stamps(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [], snap["end_blobs"])
                 if worktree_repo(cwd):                          # what is taken in later is to be what was there now
                     snap["end_big"] = undoback.big_blobs(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [], snap["end_blobs"])
                 # #1210: the index as the run left it (beside `after`, not in it: a resume compares `after` as a whole),
@@ -1599,7 +1605,7 @@ def fix_delta(p: Paths, prev_id: str | None, cwd: Path, attrs: str | None = None
         keys = key_files(top, end["tree"], now)
         if keys is None:
             return None
-        r = subprocess.run([git_exe(cwd), "-c", "core.quotepath=off", "diff", end["tree"], now, "--", ":(top)", *left_out(keys)],
+        r = subprocess.run([git_exe(cwd), "-c", "core.quotepath=off", "diff", "--submodule=short", end["tree"], now, "--", ":(top)", *left_out(keys)],
                            cwd=top, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", stdin=subprocess.DEVNULL, env=real_objects(attrs=attrs))
     except OSError:
@@ -1642,8 +1648,10 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
     # chain_gap is about how *that* run broke away from its predecessor, not about this link
     # chain_gap_error is likewise about how that run broke away (#948), not about this link's own check
     snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error", "end_index", "wrote",
-                                                            "end_marks", "end_blobs", "end_raw", "end_texts", "end_texts_tree", "end_ts", "end_stamps", "end_big", "began", "ended")}
+                                                            "end_marks", "end_blobs", "end_raw", "end_texts", "end_texts_tree", "end_ts", "end_stamps", "end_big", "began", "began_as", "ended")}
     _marks_for_next(snap, inherited.get("end_marks"))
+    if not after:                          # that one was killed: how it left the files is in no record, so how they are now is noted
+        snap["began_as"] = _how_it_is(cwd, Path(snap["repo"]))
     if held := _key_blobs(Path(snap["repo"]), (state or now)["untracked"]):      # what was written into one since
         snap["key_blobs"] = [*(snap.get("key_blobs") or []), *held]
     snap["chain_from"] = inherited.get("chain_from") or prev_id

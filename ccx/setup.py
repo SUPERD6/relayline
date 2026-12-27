@@ -15,6 +15,7 @@ import os
 import sys
 from pathlib import Path
 
+from . import printed
 from .config import hub_dir, keep_hub_words, paths, user_config_file
 from .plugintag import (PLUGIN_COMMANDS, plugin_commands, plugin_manual, plugin_pin_note,  # noqa: F401
                         plugin_switch_manual, release_tag, tag_problem, unpinned_reason)     # (moved there, #1589)
@@ -367,7 +368,7 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
     lent = not hub and bool(os.environ.get("CCX_HUB")) and where == hub_dir()
     if lent:
         w.say(f'  From CCX_HUB: it is not saved as your hub, but what is wired into the tools (`ccx sync --apply`) names it all the '
-              f'same: the memory block, links to skills of this hub, its MCP servers. To save this one: ccx setup --hub "{where}"')
+              f'same: the memory block, links to skills of this hub, its MCP servers. To save this one: ccx setup --hub {printed.folder(where)}')
     if hub and _replaces(where):
         w.say(f"  this replaces the hub set before ({_replaces(where)}); nothing in it is moved or deleted")
     if not already:
@@ -378,7 +379,7 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
         return _plan_only(w, where, agents, logged_out, lent)
     if (w.yes or w.quick) and hub and _replaces(where):
         # --yes (and the recommended-settings answer) answers every question, so it would switch hubs unasked (as a walkthrough's temp hub once did)
-        w.say(f'  Stopped: --yes does not switch hubs. To switch: ccx init --hub "{where}" --force, then ccx setup.')
+        w.say(f'  Stopped: --yes does not switch hubs. To switch: ccx init --hub {printed.folder(where)} --force, then ccx setup.')
         return 1
 
     w.step(3, "Create the hub skeleton (only adds files, never changes existing ones)")
@@ -587,7 +588,7 @@ def _plan_only(w: Wizard, where: Path, agents: list[str], logged_out: list[str],
     w.say("\n  Not on a terminal, so setup changes nothing here. The remaining steps as commands (run them yourself,")
     w.say("  or let your agent run them; `ccx setup` in a terminal of your own asks before each change instead):")
     steps = [*_login_todo(logged_out),
-             'create the hub skeleton (only adds files): ccx init' + ("" if lent else f' --hub "{where}"' + _force(where)),
+             'create the hub skeleton (only adds files): ccx init' + ("" if lent else f' --hub {printed.folder(where)}' + _force(where)),
              "preview the wiring (session-start hook, skills, MCP): ccx sync",
              "make those changes (each changed file is backed up; `ccx uninstall` removes them): ccx sync --apply",
              "health check: ccx doctor",
@@ -600,6 +601,6 @@ def _plan_only(w: Wizard, where: Path, agents: list[str], logged_out: list[str],
     w.say("  Then your first delegation:")
     for line in first_lines(agents, "    "):
         w.say(line)
-    w.say("  Or accept every step at once: ccx setup --yes" + ("" if lent else f' --hub "{where}"'))
+    w.say("  Or accept every step at once: ccx setup --yes" + ("" if lent else f' --hub {printed.folder(where)}'))
     w.say("  Nothing was changed.")
     return 0

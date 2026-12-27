@@ -13,7 +13,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from ccx import adopt, apidoes, apijobs, events, filemoves, handoff_store, keptgit, ledger, notin, onlyperson, owed, queue, stop, ui, whochanged
+from ccx import adopt, apidoes, apijobs, events, filemoves, handoff_store, joblimits, keptgit, ledger, mcp_jobs, notin, onlyperson, owed, queue, stop, ui, whochanged
 from ccx.api import Api
 from ccx.apistart import Starts
 from test_api_starts import LINE, ME, Caller, Calls
@@ -117,6 +117,111 @@ class TestGoOn(Writes):
                 self.ask("go_on", job=row["id"], seen=row["rev"], say="yes, do it", mode="write", request_id=f"g{n}")
             row, rec = self.ended(row["id"]), ledger.load_run(self.p, self.rounds()[-1])
             self.assertEqual((row["reviewer"], rec["check"]["passed"]), ({"agent": "claude", "model": "opus", "effort": "high"}, True))
+
+    def told_first(self, **wish):
+        """A job that has only said what it means to do so far; the run to go on from."""
+        plan = self.ask("plan", wish={"task": "add x to a.py", "to": {"agent": "codex"}, "tell_first": True, **wish})["plan"]
+        return self.ended(self.ask("start", plan=plan["id"], request_id="1")["done"]["job"]["id"])
+
+    def terminal(self, *args, what="a.py=" + "x = 1\n" * 60, code=0, **env):
+        with writes(what, **env):
+            r = subprocess.run([sys.executable, str(Path(__file__).parents[1] / "ccx.py"), *args], cwd=self.work, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, code, r.stderr + r.stdout)
+        return json.loads(r.stdout) if r.stdout.startswith("{") else r.stdout
+
+    def by_an_ai(self, **a):
+        """Through the tool that an AI has in this project, to its end."""
+        state = self.p.state / "handoff"
+        self.terminal("autonomy", "set", "L2", "--project", str(self.work))
+        handoff_store.init(state, "one", self.work, ("claude", "codex"))
+        jobs = mcp_jobs.Jobs(state, "one", "claude", "write", rules_ok=True)
+        with writes("a.py=" + "x = 2\n" * 60):
+            rid = jobs.run(a, threading.Event())["id"]
+            while (now := jobs.show({"id": rid, "wait": 20}, threading.Event()))["state"] == "running":
+                pass
+        self.assertEqual(now["state"], "done", now)
+        return ledger.load_run(self.p, rid)
+
+    def claude_ran(self):
+        return [r for r in self.runs() if ledger.load_run(self.p, r).get("agent") == "claude"]
+
+    def test_it_holds_too_when_the_job_goes_on_elsewhere(self):
+        """From a terminal or an AI's tool: who takes no part, the reviewer and the check are those of the job."""
+        row = self.told_first(not_these=["claude"], check="fine")
+        for to in ((), ("--to", "codex")):
+            rec = self.terminal("run", "--after", self.rounds()[-1], *to, "--mode", "write", "--force", "do it, in both modules")
+            self.assertEqual((rec["agent"], rec["check"]["passed"]), ("codex", True))
+        self.terminal("resume", self.rounds()[-1], "and once more", what="a.py=" + "x = 3\n" * 60)
+        for more in ({"mode": "write"}, {"mode": "read"}, {"mode": "write", "to": "codex"}):
+            rec = self.by_an_ai(task="and more", after=self.rounds()[-1], **more)
+            self.assertEqual((rec["agent"], rec["job_limits"]["not_these"]), ("codex", ["claude"]))
+        self.assertEqual(rec["check"]["cmd"], "exit 0")
+        self.assertEqual(self.claude_ran(), [])
+        row = self.ask("job", id=row["id"])["job"]
+        with writes("a.py=x = 9"):                         # and at the page again
+            self.ask("go_on", job=row["id"], seen=row["rev"], say="the last bit", request_id="g")
+        self.ended(row["id"])
+        self.assertEqual((self.claude_ran(), len(self.rounds())), ([], 8))
+        self.assertIn("claude is to take no part", self.terminal("resume", self.rounds()[-1], "--reviewer", "claude", "more", code=3)["error"])
+        self.terminal("run", "--after", self.rounds()[-1], "--to", "claude", "--mode", "write", "--force", "you do it", what="a.py=x = 4")
+        self.assertEqual(ledger.load_run(self.p, self.rounds()[-1])["job_limits"].get("not_these"), None)          # named, it takes part again
+        row = self.ask("job", id=row["id"])["job"]
+        self.assertEqual(row["by"]["agent"], "claude")
+        with writes("a.py=x = 5"):
+            self.ask("go_on", job=row["id"], seen=row["rev"], say="more", request_id="h")
+        self.assertEqual(self.ended(row["id"])["by"]["agent"], "claude")
+
+    def test_the_reviewer_of_the_job_reviews_what_goes_on_elsewhere(self):
+        self.told_first(reviewer={"agent": "claude", "model": "opus", "effort": "high"})
+        for go_on in (lambda: self.terminal("run", "--after", self.rounds()[-1], "--mode", "write", "--force", "do it"),
+                      lambda: self.by_an_ai(task="and more", after=self.rounds()[-1], mode="write")):
+            go_on()
+            rec = ledger.load_run(self.p, self.rounds()[-1])
+            self.assertEqual((rec["reviewer"], rec["review"]["by"]), ("claude:opus:high", "claude:opus:high"))
+
+    def test_a_reviewer_of_whom_only_the_effort_was_said_reviews_what_goes_on_elsewhere(self):
+        self.told_first(reviewer={"agent": "claude", "effort": "high"})
+        self.terminal("run", "--after", self.rounds()[-1], "--mode", "write", "--force", "do it")
+        self.assertRegex(ledger.load_run(self.p, self.rounds()[-1])["review"]["by"], "^claude:[^:]+:high$")
+
+    def test_nobody_reviews_what_goes_on_elsewhere_when_that_was_said(self):
+        self.told_first(no_review=True)
+        self.terminal("run", "--after", self.rounds()[-1], "--mode", "write", "--force", "do it")
+        self.assertEqual((ledger.load_run(self.p, self.rounds()[-1])["review_mode"], self.claude_ran()), ("off", []))
+        self.terminal("run", "--after", self.rounds()[-1], "--mode", "write", "--force", "--review", "on", "more", what="a.py=" + "x = 7\n" * 60)
+        self.assertEqual(len(self.claude_ran()), 1)
+
+    def test_what_was_said_of_the_job_cannot_be_read(self):
+        self.told_first(not_these=["claude"])
+        (self.p.state / joblimits.SEEN).write_bytes(b"no database" * 200)
+        self.assertIn("cannot be read", self.terminal("run", "--after", self.rounds()[-1], "--mode", "write", "--force", "do it", code=3)["error"])
+        self.assertEqual(len(self.rounds()), 1)
+
+    def test_a_model_named_alone_and_an_ai_s_word_let_nobody_in_again(self):
+        self.told_first(not_these=["claude"])
+        first, state = self.rounds()[0], self.p.state / "handoff"
+        go_on = ("run", "--after", first, "--mode", "write", "--force")
+        self.assertIn("is a model of claude", self.terminal(*go_on, "--model", "opus", "do it", code=3)["error"])
+        said = self.terminal(*go_on, "--dry-run", "do it")
+        self.assertEqual((said["to"], said["job_limits"]["not_these"]), ("codex", ["claude"]))
+        self.assertEqual(self.terminal(*go_on, "--dry-run", "--model", "opus", "--to", "claude", "do it")["to"], "claude")
+        handoff_store.init(state, "one", self.work, ("claude", "codex"))
+        for plan_only in (True, False):
+            with self.assertRaisesRegex(ValueError, f"takes no part in this job.*--after {first} --to claude"):
+                mcp_jobs.Jobs(state, "one", "codex", "write", rules_ok=True).run(
+                    {"task": "do it", "after": first, "to": "claude", "mode": "write", "plan_only": plan_only}, threading.Event())
+        self.assertEqual(self.rounds(), [first])
+
+    def test_a_record_that_cannot_be_read_hides_none_of_it(self):
+        self.told_first(not_these=["claude"])
+        first = self.rounds()[0]
+        later = {"run_id": "later", "resumed_from": first}
+        (self.p.runs / first / "run.json").write_text("{", encoding="utf-8", newline="")
+        self.assertEqual(joblimits.of(self.p, later)["not_these"], ["claude"])
+        self.assertIsNone(joblimits.of(self.p, {**later, "continued": True}))             # a new task in that session
+        (self.p.state / joblimits.SEEN).rename(self.p.state / "moved.db")
+        with self.assertRaisesRegex(ValueError, "cannot be read"):
+            joblimits.of(self.p, later)
 
     def test_no_reviewer_for_want_of_one_is_not_the_person_s_no(self):
         nobody = mock.patch("ccx.apistart.same_vendor_reviewers", lambda *a, **k: [])

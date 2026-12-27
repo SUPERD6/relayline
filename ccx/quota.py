@@ -291,7 +291,7 @@ def codex_readings(days: float = 8, p=None, home: Path | None = None, now: float
     of logs was read whole before, 9.65 of `ccx route`'s 10 s, PR #30). With a hub `p`, each file's readings are
     kept by (path, mtime, size) in <hub>/ccx/codex-quota-cache.json, so a later call re-reads only changed files.
     The key relies on Codex rollout files being append-only (a new reading always changes the size)."""
-    from .config import codex_home
+    from .config import codex_home, hub_away
     now = now or time.time()
     files = []
     from .usage import CODEX_DIRS, _scan_path, codex_rollouts
@@ -354,7 +354,7 @@ def codex_readings(days: float = 8, p=None, home: Path | None = None, now: float
         source.bad_lines += bad
         new_cache[str(f)] = [mtime, size, rs, bad, "paid"]
         out += rs
-    if write_cache and cf and new_cache != cache:
+    if write_cache and cf and new_cache != cache and not hub_away(p):
         try:
             atomic_json(cf, new_cache, cache=True)
         except OSError:

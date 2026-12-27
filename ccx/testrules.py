@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+from collections.abc import Callable
 
 from .changed import CODE_SUFFIXES, OLD_TEXT_UNKNOWN, _norm, is_test_file
 
@@ -30,7 +31,7 @@ _SCRIPT = re.compile(r'"((?:pre|post)?test(?::[\w:-]+)?)"\s*:\s*"((?:[^"\\]|\\.)
 _RUNS_TESTS = re.compile(r"\b(?:pytest|unittest|nose2?)\b(?![-\[])(?!\s*[<>=~!])")   # tox.ini, noxfile.py: taken out
 _DEPENDS = re.compile(r"deps\s*=|(?:\w+\.)?\w*install\s*\(|.*\bpip3? install\b")
 _NAME = r"[\"'][\w.\[\]][\w.\[\]-]*[\"']"
-_JS_CODE = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx")
+JS_CODE = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx")
 # A mark that switches a test off. skipif is left out: it is how a test is kept to the systems it is for
 _OFF = re.compile(r"\bmark\.(?:skip|xfail)\b|@(?:unittest\.)?(?:skip|expectedFailure)\b|\bpytest\.(?:skip|xfail)\("
                   r"|\bskipTest\(|\bSkipTest\b|#\[ignore|\bt\.Skip(?:Now|f)?\(")
@@ -112,7 +113,7 @@ def _around(lines: list[str], i: int, is_head: re.Pattern) -> int | None:
 def _marks_an_old_test(name: str, lines: list[str]) -> bool:
     """A line was added that switches off a test that was there. What it switches off is found by its place: the `def`
     (or `it("...")`) below a decorator, else the one around it; when that is a line of this change too, it is new."""
-    js = name.endswith(_JS_CODE)
+    js = name.endswith(JS_CODE)
     off, is_head = (_OFF_JS, _HEAD_JS) if js else (_OFF, _HEAD)
     for i, ln in enumerate(lines):
         if not ln.startswith("+"):
@@ -210,12 +211,18 @@ def _may_not_run(old: str, new: str) -> bool:
     return was[0] != now[0] or kind != posixpath.splitext(now[1])[1].lower() or bool(called - _called(now[1]))
 
 
-def edited_tests(diff: str) -> list[str]:
+def js_settings(name: str) -> bool:
+    """Is it a settings file of a JavaScript test runner?"""
+    return bool(_JS.search(name))
+
+
+def edited_tests(diff: str, lost: Callable[[str, str], bool] | None = None) -> list[str]:
     """Files whose change can make the earlier tests pass without the code being right, deleted ones included:
     - test files that existed before the run and lost or changed lines, or in which a test that was there got a mark that
       switches it off (skip, xfail, another one's `.only`), or that have a name now by which they may not be run any
-      more, without a changed line too; other additions to old ones are fine, and so are new test
-      files without an `.only`, which with some runners stops every other file too.
+      more (`lost` is asked too, of the old and the new name, "" for none: for what only the project itself says), without a changed
+      line too; other additions to old ones are fine, and so are new test files without an `.only`, which with some
+      runners stops every other file too.
       Round 5: a builder rewrote an existing regression test's assertion to fit its misreading of the task, and the
       passing check then proved nothing;
     - test settings (pytest.ini, pyproject.toml, conftest.py, package.json, jest.config.js ...) with a changed line that
@@ -227,9 +234,12 @@ def edited_tests(diff: str) -> list[str]:
         elif old and is_test_file(old) and (any(ln.startswith("-") for ln in lines) or _norm(old).endswith(
                 CODE_SUFFIXES) and not is_test_settings(old) and _marks_an_old_test(_norm(old), lines)):
             name = old
-        elif old and new and old != new and is_test_file(old) and not is_test_settings(old) and _may_not_run(old, new):
+        elif old and new and old != new and not is_test_settings(old) and (
+                is_test_file(old) and _may_not_run(old, new) or lost and lost(old, new)):
             name = old
-        elif new and old is None and is_test_file(new) and new.lower().endswith(_JS_CODE) and any(
+        elif old and new is None and lost and not is_test_file(old) and lost(old, ""):          # gone, or moved by hand
+            name = old
+        elif new and old is None and is_test_file(new) and new.lower().endswith(JS_CODE) and any(
                 ln.startswith("+") and _ONLY_JS.search(ln) for ln in lines):
             name = new
         else:

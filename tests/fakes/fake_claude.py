@@ -233,7 +233,9 @@ if "[ccx review" in prompt:   # F1 reviewer: FAKE_REVIEW="issues,pass" = the ans
     n = int(open(cf).read()) if os.path.exists(cf) else 0
     open(cf, "w").write(str(n + 1))
     v = seq[min(n, len(seq) - 1)]
-    res.update(status="done", summary=f"REVIEW: {v}",
+    # it opens what it is told to open, unless FAKE_NOT_OPENED says what it answers ("" = not a word about it)
+    seen = os.environ.get("FAKE_NOT_OPENED", "NOT OPENED: none") if "NOT OPENED: none" in prompt else ""
+    res.update(status="done", summary=f"REVIEW: {v}" + (f"\n{seen}" if seen else ""),
                open_questions=[os.environ.get("FAKE_REVIEW_MUST") or "[must] a.py:3 — off by one in the loop"]
                if v == "issues" else [])
 if stream and os.environ.get("FAKE_TOOL_INPUT"):

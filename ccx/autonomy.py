@@ -31,7 +31,7 @@ from . import ledger, oslock, projects, staging
 from .assessment import assess
 from .config import Paths, keep_hub_words, load_config, paths
 from .jsonfile import atomic_json, read_json
-from .printed import _is_run_id, plain_name, shown
+from .printed import _is_run_id, folder, plain_name, shown
 from .project import find_root, git_dirs
 from .runners import git_exe, real_objects
 
@@ -98,7 +98,7 @@ def _row(p: Paths, name: str, own) -> tuple[dict, str, str]:
         at = at if at and (_entry(p, at) or {}).get("name") == name else name       # what `set` takes, for this entry
         return {}, ODD_ENTRY, (
             f"what {store(p)} holds for {name} is not a level ccx knows, so it counts as L0: set it again with "
-            f'`ccx autonomy set LEVEL --project "{at}"` (这个项目的级别读不懂，按 L0 算，重设一次就行)')
+            f'`ccx autonomy set LEVEL --project {folder(at)}` (这个项目的级别读不懂，按 L0 算，重设一次就行)')
 
 
 def _place(path) -> str:
@@ -433,7 +433,7 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
         if home and (at := _folder(row)) and _place(at) != _place(home):
             if not level:                      # leaving that level behind would loosen this one
                 raise ValueError(f"nothing was set. The level that counts here was set for {at}: give the level as well, "
-                                 f'`ccx autonomy set LEVEL --project "{project}" --auto-merge on|off` (请把级别一起写上)')
+                                 f'`ccx autonomy set LEVEL --project {folder(project)} --auto-merge on|off` (请把级别一起写上)')
             kept = min([row, *([rows.pop(at)] if at in rows else [])],     # another folder that is there had the name: it
                        key=lambda x: _strictest(p, {at: x}, [at])["level"] or "L9")                 # keeps its level
             rows = data["projects"] = {at: kept, **rows}                   # first: nobody set that folder itself now
@@ -550,7 +550,7 @@ def _numstat(wt: Path, base: str) -> tuple[int, list[str]]:
 
 
 def _next_step(wt: Path, run_id: str) -> str:
-    return (f"see what changed with `git -C \"{wt}\" status`, then merge it yourself. `ccx resume {run_id} "
+    return (f"see what changed with `git -C {folder(wt)} status`, then merge it yourself. `ccx resume {run_id} "
             "--brief-file FILE --review on` runs the check and a review again, but after an edit or a commit made outside a "
             "run the merge is still yours: that review sees only what the resume itself changes (#1071)")
 
@@ -657,7 +657,7 @@ def key_commits(repo: Path, tip: str, own: str, branch: str, wt: Path) -> tuple[
         "If not: " + (f"the project has {named(both)} too, so put the project's one back in the worktree first, or ccx "
                       "commits this one as a change to it (项目里也有同名文件，先换回项目的那份). Then "
                       if (both := [n for n in keys if n in there]) else "")
-        + f"`git -C \"{wt}\" reset --soft {meet[:12]}` turns the commits, all that are not in the project yet, back into "
+        + f"`git -C {folder(wt)} reset --soft {meet[:12]}` turns the commits, all that are not in the project yet, back into "
         "uncommitted work; then the same command again, and ccx commits that as one, without them (of a file that was "
         "moved and changed, the old place is deleted all the same). ")
     return (f"the commits of {branch} add {named(keys)}, which by the name may hold a key; a merge brings the whole "
@@ -751,7 +751,7 @@ def _not_straight(p: Paths, rec: dict, run_id: str, start: dict | None, repo: Pa
     if rc == 1 and not meet:
         return [f"{branch} and the project's branch have no commit in common (运行分支和项目分支没有共同的提交), so it cannot "
                 "be merged as it is, by ccx or by hand: look at it with "
-                f"`git -C \"{repo}\" log {branch}` and decide what to do with its work"]
+                f"`git -C {folder(repo)} log {branch}` and decide what to do with its work"]
     merges = _merge_commits(repo, ref, branch, wt)
     if merges or (start and start.get("unknown")):       # an unknown start is refused with its own reason already
         return merges
@@ -792,9 +792,9 @@ def _not_straight(p: Paths, rec: dict, run_id: str, start: dict | None, repo: Pa
 
 
 def by_hand(repo: Path, branch: str, wt: Path) -> str:
-    return (f"To merge it yourself: commit what `git -C \"{wt}\" status` still lists (no file with keys in it), run "
-            f"`git -C \"{repo}\" merge --no-ff --no-commit {branch}`, look at what it changes with `git -C \"{repo}\" diff --cached`, then "
-            f"`git -C \"{repo}\" commit`, or `git -C \"{repo}\" merge --abort` to leave it")
+    return (f"To merge it yourself: commit what `git -C {folder(wt)} status` still lists (no file with keys in it), run "
+            f"`git -C {folder(repo)} merge --no-ff --no-commit {branch}`, look at what it changes with `git -C {folder(repo)} diff --cached`, then "
+            f"`git -C {folder(repo)} commit`, or `git -C {folder(repo)} merge --abort` to leave it")
 
 
 def _failed(m: dict) -> str:
@@ -825,7 +825,7 @@ def back_out_text(repo: Path, name: str, word: str, head: str, frm: str) -> str:
     parent), checks first that HEAD is an ancestor of the merge commit `head`: it stops at that check when the branch
     has commits after the merge (line 1's revert is one), at the switch while line 1's revert is stopped on a
     conflict (git refuses to switch then), and moves a branch already put back before the merge to `frm`."""
-    g, h, f = f'git -C "{repo}"', head[:12], frm[:12]
+    g, h, f = f"git -C {folder(repo)}", head[:12], frm[:12]
     return (f"run ONE of the two git lines below, not both (lines starting with # are notes); they join commands "
             f"with `&&`, which Windows PowerShell 5.1 does not take: there split the line at each `&&`, run the first "
             f"part, then each next part only when the one before worked (只运行下面两行 git 命令里的一行，二选一，"
@@ -936,7 +936,7 @@ def landed(repo: Path, sha: str, target: str, head0: str, patterns: list[str], m
                 return None
     # #1125: each warning is one string that may be pasted whole, like `undo`: it starts with `# ` (a note line, see
     # `back_out_text`) and shows branch names through `shown`
-    log = f"`git -C \"{repo}\" log --graph -5 --oneline --all`"
+    log = f"`git -C {folder(repo)} log --graph -5 --oneline --all`"
     meant = f"it was meant for {shown(target)} at {head0[:12]}"
     if len(found) != 1:
         return {"into": "?", "from": None, "head": None, "warning": (

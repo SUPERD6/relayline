@@ -17,7 +17,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 from .. import (allowlist, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson,
-               personcheck, plan_check, quota, quotaprobe, router, usage, wholejob)
+               personcheck, plan_check, printed, quota, quotaprobe, router, usage, wholejob)
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of, require_hub
 from ..tiermodels import tier_spec_safe
@@ -556,7 +556,7 @@ def merge_asking(p, run_id: str, cfg: dict, named: dict | None = None, flag: str
                         "folder it is in to projects.roots, then `ccx projects scan`")
         elif not named:
             said.append("the repository of this run is not in the list of projects itself: add "
-                        f"--project \"{around['name']}\", the listed one it goes by")
+                        f"--project {printed.folder(around['name'], 'PROJECT')}, the listed one it goes by")
         out["why_not"] += dict.fromkeys(said)
     return info, out
 
@@ -1173,7 +1173,8 @@ def _run_task(a, admission, held) -> int:
                   before_start=admission.start if admission else None, caps_agreed=bool(admission),
                   progress=not os.environ.get("CCX_RUN_ID"), **asked)    # not the detached child of --bg
     if dry_run:
-        return _dry_run(p, cfg, req, route)
+        from ..delegate import carried_on, hold_limits
+        return _dry_run(p, hold_limits(p, req, before, cfg) if before else cfg if prev else carried_on(p, req, cfg)[1], req, route)
     if preauth:
         try:         # #1059: before the one-run pre-authorisation is used up, not after run() refused the model
             check_listed(req, p, cfg)
@@ -1266,7 +1267,7 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
     reviewer = None
     if req.reviewer:
         from ..review import check_reviewer
-        reviewer = check_reviewer(cfg, req)
+        reviewer = req.reviewer if req.reviewer_kept else check_reviewer(cfg, req)
     plan, requested, cheap, pv_env, before_budget = first_plan(req, p, cfg, max_escalations(req, cfg))
     if req.route and req.route.get("role_effort_auto"):        # as run() does before its reasons
         from ..roles import effort_receipt
@@ -1278,7 +1279,7 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
     _out({"dry_run": True, "delegated": False, "to": plan[0]["agent"],
           "planned_first_rung": why["planned_first_rung"], "first_rung": why["first_rung"],
           "rungs": [x["rung"] for x in plan], "mode": req.mode, "rung_why": why,
-          **({"reviewer": reviewer} if reviewer else {}),
+          **({"reviewer": reviewer} if reviewer else {}), **({"job_limits": req.job_limits} if req.job_limits else {}),
           # #1059: only when security.allowed_models limits an agent (without it: no such key, the output as before)
           **({"model_allowlist": req.allowlist_note} if req.allowlist_note is not None else {}),
           # #1060: only with a cap and a rung that has no price (without: no such key, the output as before)
@@ -1615,11 +1616,21 @@ def _cmd_task(a, held) -> int:
     if quota_out:
         # the old session's agent is (probably) still out of quota: a fresh session on the other agent,
         # handed the checkpoint brief + the diff, instead of waiting
-        from ..delegate import other
-        to = other(last["to"], load_config(p))
+        from ..agents import others
+        from .. import joblimits
+        try:
+            rec = ledger.load_run(p, last["run_id"])
+        except (OSError, ValueError, KeyError):
+            rec = {"run_id": last.get("run_id")}
+        barred = (joblimits.of(p, rec) or {}).get("not_these") or ()        # ccx's own pick is no word of the person that lets one in again
+        there = others(last["to"], load_config(p))
+        to = next((x for x in there if x not in barred), None)
         if to is None:          # no other tool installed: none is named (#1199 step 4)
-            raise ValueError(f"{last['to']} stopped on its quota and no other tool is installed to continue on: "
-                             f"wait for its quota, or continue on it with --same")
+            kept = [x for x in there if x in barred]
+            why = (f"of the other tools only {', '.join(kept)} is installed, which was to take no part in this job; to let it in after all: "
+                   f"ccx run --after {last['run_id']} --to {kept[0]} \"go on\". Else" if kept else
+                   "no other tool is installed to continue on:")
+            raise ValueError(f"{last['to']} stopped on its quota and {why} wait for its quota, or continue on it with --same")
         text =(f"Continue step {nxt['n']} ({nxt['title']}) of a task another agent started and was cut off "
                 f"by its quota. Do not redo finished steps. Look at `git diff` for work already done.\n\n{brief}")
         from .. import sessions

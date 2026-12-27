@@ -13,6 +13,7 @@ from .gitpaths import canonical
 from .modes import resolve_mode
 from .queueruns import asked_to_stop, item_runs, runner
 from .osproc import pid_alive
+from .printed import folder
 
 
 def root_of(a) -> Path:
@@ -382,6 +383,9 @@ def _redone(p, record: dict, it: dict) -> tuple[bool, str | None]:
     nothing else has a repair."""
     if it.get("verdict") is not False:
         return False, None
+    first = ledger.look_record(p.runs / str(it.get("run")) / "run.json")[0] if p else None
+    if first and wholejob.only_an_answer(record, first):    # a question about it, or a message answered in its session, repairs nothing
+        return False, None
     redo, unknown = _redo_of(p, record, _settled(it))
     return (True, None) if redo or it.get("run") and _redo_of(p, record, it["run"])[0] else (False, unknown)
 
@@ -398,6 +402,7 @@ def _not_the_last(p, root: Path, item_id: str, record: dict) -> dict | None:
                 "next": f"the verdict on {rid} is written; {item_id} stays rejected. Once that record can be read, give "
                         f"the verdict again: ccx verify {rid} --ok 1"}
     others = {r: rec for r in found.ids if r != rid and (rec := ledger.look_record(p.runs / r / "run.json")[0])
+              and not wholejob.only_an_answer(rec, record)
               and (rec.get("state") == "running" or not ledger.never_sent(rec))}     # ended before it began: no work
 
     def at(rec: dict) -> float:
@@ -427,7 +432,7 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
         if head := merged_by_hand(p, root, {"run": rid, "worktree": record["cwd"]}):
             return {**out, "in_project": f"its changes are in {root} already ({head[:12]})"}
         out["not_in_project"] = {"why": f"judged right; its changes are still only in its own copy, not in {root} "
-                                        "(判过没问题了，改动还没放进项目)", "next": f"ccx q accept {rid} --cwd \"{root}\""}
+                                        "(判过没问题了，改动还没放进项目)", "next": f"ccx q accept {rid} --cwd {folder(root)}"}
     return out or None
 
 

@@ -120,10 +120,19 @@ class TestAQuestionAfterTheReview(Whole):
         self.assertEqual(again["ok"], True)
 
     def test_verify_of_the_question(self):
-        asked = self.ask_about(self.work_with_problems()["run_id"])
-        self.ccx("verify", asked["run_id"], "--ok", "1")
-        self.assertEqual(needsyou.waiting_runs(self.p), {})
-        self.assertNotIn("Stuck or failed", self.ccx("now").stdout)
+        """A yes to an answer is none to the work it was about: that one still waits, until somebody says something of it."""
+        for ok in "10":
+            work = self.work_with_problems()["run_id"]
+            waited = needsyou.waiting_runs(self.p)
+            asked = self.ask_about(work)
+            self.ccx("verify", asked["run_id"], "--ok", ok, "--note", "n")
+            self.assertEqual(set(needsyou.waiting_runs(self.p)), set(waited))
+            self.assertIn("Stuck or failed", self.ccx("now").stdout)
+            self.ccx("verify", self.ask_about(asked["run_id"])["run_id"], "--ok", "1")
+            self.assertEqual(set(needsyou.waiting_runs(self.p)), set(waited))
+            for run in waited:
+                self.ccx("verify", run, "--ok", "1")
+            self.assertEqual(needsyou.waiting_runs(self.p), {})
 
     def test_a_later_correction_may_write(self):
         """"Change it again" after a question: the job is one that changes files, so what is sent is no question."""
@@ -436,6 +445,29 @@ class TestRecordsOfAnEarlierCcx(Whole):
         self.ccx("verify", third["run_id"], "--ok", "1")
         self.assertTrue(self.accepted(third["run_id"]))
 
+    def test_a_yes_to_an_answer_in_between_settles_no_work(self):
+        """`old`: the record of an earlier ccx; one of this one has it written when the run begins."""
+        for old in (False, True):
+            with self.subTest(old=old):
+                n = f"{old}".lower()
+                first = self.work_with_problems("--worktree", write=f"{n}.py=x = 1")["run_id"]
+                asked = self.ask_about(first)["run_id"]
+                self.ccx("verify", asked, "--ok", "1")
+                (Path(self.rec(first)["cwd"]) / "old.py").write_text(f"old = '{n}'\n", encoding="utf-8", newline="")
+                last = self.run_it("run", "--from", "user", "--to", "codex", "--mode", "write", "--review", "on", *CHECK, "--after", asked,
+                                   "and y", write=f"{n}-y.py=y = 1", review="pass")["run_id"]
+                if old:
+                    self.earlier(last)
+                self.assertEqual((self.show(last)["headline"], self.show(last)["open_issues"]["run"]), ("REVIEW_ISSUES", first))
+                self.assertEqual((self.accepted(last), (self.work / f"{n}.py").exists()), (False, False))
+                again = self.ask_about(last)["run_id"]
+                self.ccx("verify", again, "--ok", "1")
+                self.assertEqual(self.show(self.ask_about(again)["run_id"])["headline"], "REVIEW_ISSUES")     # nor for the next question
+                self.ccx("verify", first, "--ok", "1")
+                self.assertNotIn("open_issues", self.show(last) if old else {})
+                self.ccx("verify", last, "--ok", "1")
+                self.assertTrue(self.accepted(last))
+
     def test_through_several_of_them(self):
         first, last = self.second()
         _, last = self.second(n="c", of=last)
@@ -517,8 +549,10 @@ class TestRecordsOfAnEarlierCcx(Whole):
         """That was settled with it, as for a new run."""
         runs = {"r2": _rec("r2", resumed_from="r1", verdict={"ok": True}, ts=2.0), "r3": _rec("r3", resumed_from="r2", ts=3.0)}
         self.assertNotIn("files_before_error", wholejob.Earlier(P, runs)(runs["r3"]))
-        runs["r2"].pop("verdict")
-        self.assertIn("files_before_error", wholejob.Earlier(P, runs)(runs["r3"]))
+        for more in ({"verdict": None}, {"mode": "read"}, {"resume_chain": 0}):              # no yes, or one to an answer
+            runs["r2"] |= more
+            self.assertIn("files_before_error", wholejob.Earlier(P, runs)(runs["r3"]), more)
+            runs["r2"] = _rec("r2", resumed_from="r1", verdict={"ok": True}, ts=2.0)
 
     def test_many_of_them_are_read_once(self):
         runs = {f"r{i:03}": {**_rec(f"r{i:03}", ts=float(i)), **({"resumed_from": f"r{i - 1:03}"} if i else {"review": BAD})} for i in range(45)}
@@ -810,7 +844,7 @@ def test_who_speaks_for_a_job():
     assert wholejob.speaks([{**work, "verdict": {"ok": True, "ts": 1.5}}, ask]) is None
     assert wholejob.speaks([{**work, "verdict": {"ok": True, "ts": 2.5}}, ask]) is not None
     assert wholejob.speaks([work, {**work, "run_id": "r3", "kind": "never_began"}, ask]) is work
-    assert wholejob.speaks([work, {**ask, "verdict": {"ok": True, "ts": 2.5}}, {**ask, "run_id": "r3", "ts": 3.0}]) is None      # settled at the first
+    assert wholejob.speaks([work, {**ask, "verdict": {"ok": True, "ts": 2.5}}, {**ask, "run_id": "r3", "ts": 3.0}]) is work      # a yes to an answer
 
 
 @pytest.mark.parametrize("own", [{"ok": False, "kind": "quota"}, {"result": {"status": "blocked"}}, {"verdict": {"ok": False}}])

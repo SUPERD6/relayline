@@ -7,7 +7,7 @@ fails, or when somebody switched the project or committed meanwhile (#1112). A m
 done <id> --ok 1` would (its run gets the lead's verdict, what waited on it is released) and the merge goes into the
 ledger (`q_accept` rows, runs/<run>/merge.json).
 
---all-ready skips unverified pieces and names them (`left_unverified`). Naming one in `q accept` manually accepts it
+--all-ready skips unverified pieces and those put aside (`ccx verify --dismiss`) and names them (`left_unverified`, `left_aside`). Naming one in `q accept` manually accepts it
 and lands its branch, if any. Alternatively, `ccx verify <run_id> --ok 1` confirms the run
 first. Use `q accept` for any branch still outstanding.
 Refused, each with why: a piece that is not done (running, failed, no_changes, review_failed, blocked, still
@@ -21,10 +21,11 @@ from __future__ import annotations
 import json
 import os
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, leftcopy, ledger, notin, own_files, plan_check,
-               queue as wq, staging, stillthere, unfinished, wholejob)
+               printed, queue as wq, staging, stillthere, unfinished, wholejob)
 from .assessment import assess, late_problems, open_issues
 from .config import paths
 from .jsonfile import read_json
@@ -297,7 +298,7 @@ def off_branch(p, it: dict, why: str | None) -> str:
     noted, run = it.get("branch") or "", it.get("run")
     ours = [f"ccx/{i}" for i in autonomy.run_chain(p, _rec(p, run) or {}, run) or [run]]
     branch = noted if noted.startswith("ccx/") else f"ccx/{run}"
-    back = (f"switch it back (`git -C \"{it['worktree']}\" switch {branch}`) and accept again, or "
+    back = (f"switch it back (`git -C {printed.folder(it['worktree'])} switch {branch}`) and accept again, or "
             if branch in ours and autonomy.plain_name(branch) else "")
     return f"{why}: {back}merge it by hand and `{_by_hand_said(it)}`; look first that its commits add no file with keys"
 
@@ -555,7 +556,7 @@ def merge_not_recorded(root: Path, ids: list[str]) -> tuple[str | None, list[str
 
     def named(these: list[str]) -> str:
         """`ccx verify` takes a run id, so it may have been typed in another project's folder."""
-        return " ".join(these) + ("" if canonical(Path.cwd()) == canonical(root) else f' --cwd "{root}"')
+        return " ".join(these) + ("" if canonical(Path.cwd()) == canonical(root) else f' --cwd {printed.folder(root)}')
     if not landing.landing_busy(p, top):
         items = wq.load(root)["items"]
         left = {i: found for i in ids if i in items and (found := unfinished.of_piece(p, root, top, items[i]))}
@@ -787,6 +788,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     else:
         known = None
         wq.judged(p, q)  # match the grant's preview
+    put_aside = {i for i in asked if all_ready and known and i in known and known[i].aside}
+    asked = [i for i in asked if i not in put_aside]           # "all of them" is no word about one that the person did not want
     if pinned is not None and not dry_run:
         from .grantcheck import merge_change
         if ref != pinned["ref"] or tip != pinned["tip"] or asked != list(pinned["pieces"]):
@@ -813,6 +816,9 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         out["left_unverified"] = [
             {"id": i, "why": (check_not_counted(_rec(p, items[i].get("run"))) or "it is not verified yet")
              + f"; read its changes, then `ccx q accept {i}`"} for i in q["order"] if items[i]["status"] == "unverified"]
+    if put_aside:
+        out["left_aside"] = [{"id": i, "why": f"it was put aside; `ccx q accept {i}` takes it in all the same"}
+                             for i in q["order"] if i in put_aside]
     ok_ids: list[str] = []
     for i in asked:
         tree = pinned["pieces"][i].get("tree") if pinned is not None else None
@@ -1176,7 +1182,7 @@ def _by_hand(root: Path, branch: str, head: str, prev: str, keep: str = "") -> s
     and then lines to run (see `autonomy.back_out_text`). Only what is also in a commit is to be put back or deleted;
     no file name is written into a command. `keep`: the piece, when its merge may stay instead."""
     root = _top(root)
-    g, ref, say = f"git -C \"{root}\"", f"refs/heads/{branch}", []
+    g, ref, say = f"git -C {printed.folder(root)}", f"refs/heads/{branch}", []
     began = rebasing(root, ref)
     if keep and (False, began) == _look(root, ref):     # HEAD and the files are the rebase's: no steps from them
         return (f"finish or abort the rebase of {autonomy.shown(branch)} first, then, with the project on that branch, "
@@ -1227,7 +1233,7 @@ def _by_hand(root: Path, branch: str, head: str, prev: str, keep: str = "") -> s
 def _take_out(root: Path, target: str, tip: str, mixed: set[str]) -> str:
     """How to take a piece's files out of `target` again when no merge commit has them (so nothing to revert)."""
     root = _top(root)
-    g, had = f"git -C \"{root}\"", _names(root, "ls-tree", "-r", "--name-only", tip)
+    g, had = f"git -C {printed.folder(root)}", _names(root, "ls-tree", "-r", "--name-only", tip)
     say = [f"on {autonomy.shown(target)}, with nothing else uncommitted"]
     for how, files in ((f"checkout {tip} --", mixed & had), ("rm --", mixed - had)):
         if files:
@@ -1271,10 +1277,12 @@ def _decision_view(p, root, i, known, *, locked=False):
             raise ValueError(now.error)
         if before and (not now or before.target != now.target):
             raise ValueError(f"the run for {k} changed during acceptance, retry")
+        if before and k == i and now.aside and now.aside != before.aside:
+            raise ValueError(f"you put run {now.aside['run']} aside during acceptance (`ccx verify --dismiss`)")
         if before and (missing := before.ids - now.ids):
             raise ValueError(f"run {min(missing)} for {k} could not be confirmed again. "
                              "Check its record before retrying.")
-    known.update(current)
+    known.update({k: replace(now, aside=known[k].aside) if k in known else now for k, now in current.items()})
     return q, deps, set().union(*(run.ids for run in current.values()))
 
 
@@ -1677,7 +1685,7 @@ def _elsewhere(p, root: Path, row: dict, event: dict, where: dict, target: str, 
         _by_hand(root, ref[11:], head, prev) if one else
         f"no branch holds the merge {head[:12]}: switch back to {autonomy.shown(target)} and it is left behind "
         "(没有分支带着它，切回去就行)" if head and into == "?" else
-        f"`git -C \"{root}\" log --graph -8 --oneline --all` shows where it is (请自己看一眼它在哪)")
+        f"`git -C {printed.folder(root)} log --graph -8 --oneline --all` shows where it is (请自己看一眼它在哪)")
     # the words `ccx autonomy merge` uses for this (#1108)
     ledger.append_event(p, {**event, "into": into, "confirmed_into": target, "off_target": True, "from": prev,
                             "result": "rollback_failed", "head": head, "check": None, "rollback_error": "not tried"})

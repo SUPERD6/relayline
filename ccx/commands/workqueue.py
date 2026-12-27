@@ -391,7 +391,7 @@ def _confirm(a, root: Path) -> int:
     if not out["to_confirm"]:
         _out({"to_confirm": []})
         return 0
-    ask = " ".join(["ccx q confirm", *([f'--cwd "{root}"'] if a.cwd else []), *(a.ids or ["--all"])])
+    ask = " ".join(["ccx q confirm", *([f"--cwd {printed.folder(root)}"] if a.cwd else []), *(a.ids or ["--all"])])
     what = out["to_confirm"][0]["what"]
     why, no = {
         "deleted": ("the queue file is gone from the project, and ccx has its own copy. " + (
@@ -660,18 +660,18 @@ def _unfinished_next(u: dict) -> str:
     branch = str(u.get("branch") or "?")
     name = printed.shown(branch)     # this line also has commands to copy
     if u.get("previous"):
-        return f'{name}: inspect first, then if no longer needed `git worktree remove "{u["worktree"]}"`'
+        return f'{name}: inspect first, then if no longer needed `git worktree remove {printed.folder(u["worktree"])}`'
     masked = "" if name == branch else " (other characters show as ?, the worktree has the exact name)"
     where = f"its work is on branch {name}{masked} (worktree {u['worktree']})"
     if u.get("why") in (PARTIAL, wq.STOPPED):
         return where
-    wt = u["worktree"]
+    wt = printed.folder(u["worktree"])
     if u.get("status") in ("todo", "dep_blocked"):
         return (f'unfinished: {where}; next q run retries when ready. Before taking over manually, '
                 f'park it with `ccx q done {u["id"]} --ok 0`')
-    return (f'unfinished: {where}; look with `git -C "{wt}" status` and `git -C "{wt}" show --stat HEAD`, go on with '
+    return (f'unfinished: {where}; look with `git -C {wt} status` and `git -C {wt} show --stat HEAD`, go on with '
             f'`ccx resume {u.get("run") or "<run>"} --brief-file FILE` (what is left), or if you do not need its changes: '
-            f'`git worktree remove "{wt}"` (the branch stays)')
+            f'`git worktree remove {wt}` (the branch stays)')
 
 
 def _partial_next(item_id: str, run_id: str, worktree: str | None) -> str:

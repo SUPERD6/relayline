@@ -23,7 +23,7 @@ import os
 import time
 from pathlib import Path
 
-from . import autonomy, landing
+from . import autonomy, landing, printed
 from .gitpaths import canonical
 from .jsonfile import atomic_json, read_json
 
@@ -231,7 +231,7 @@ def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str,
     check = rec.get("check")
     there = str(rec["root"]) if own and rec.get("root") and _place(rec["root"]) != _place(own) else None
     again = f"`ccx q accept {i}`" + (f" in {there}, whose queue has it (在那个文件夹里运行)" if there else "") + (f" with the same check as before (it was running: {check})" if check else "")
-    g = f'git -C "{top}"'
+    g = f"git -C {printed.folder(top)}"
     switch = (f"with the project on {name} (项目在 {name} 上；不在就先切回去: `{g} switch --no-guess {branch}`)"
               if autonomy.plain_name(branch) else f"with the project on {name} (项目先切回 {name})")
     if on_tip(root, tip, head, prev, sha):

@@ -797,7 +797,7 @@ def _tree_diff(cwd: Path, before: str, after: str, leave_out=()) -> str | None:
         if keys is None:
             return None
         # the prefixes are given: the person's diff.noprefix / diff.srcPrefix would change the headers matched below
-        rc, text = _git(cwd, "-c", "core.quotePath=false", "diff", "--no-color", "--no-renames", "--no-relative",
+        rc, text = _git(cwd, "-c", "core.quotePath=false", "diff", "--no-color", "--no-renames", "--no-relative", "--submodule=short",
                         "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", before, after)
     except OSError:
         return None
@@ -1176,10 +1176,10 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                    + (f"; the limit resets at {_when(reset)}" if reset else "")
                    + git_said)
 
-    def marked(build: dict, v: dict, rec: dict) -> dict:
+    def marked(build: dict, v: dict, rec: dict, name: str) -> dict:
         """The verdict `v` of the review run `rec`, saying so when it is no independent one."""
         said = rv.stage_review(build, v, rec, reason="preset review stage", by=seat["review"].agent,
-                               usd=round(_usd(rec), 6))
+                               usd=round(_usd(rec), 6), not_whole=(rs.get("not_whole") or {}).get(name) or [])
         name_edit_of_run(p, build, said, rs.get("rules_commit"))
         return said
 
@@ -1189,7 +1189,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if name in rs["done"]:                            # `ccx resume`: its verdict stands, and was written back
             rec = _record(p, rs["runs"][name])
             v = rv.verdict(rec.get("result"))
-            made["review"] = marked(build, v, rec)
+            made["review"] = marked(build, v, rec, name)
             return v
         failed: list[str] = []
         builds = ("build", "build (fix)")[:rnd + 1]
@@ -1232,11 +1232,13 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             said += ("(changed while the build's ccx was cut off or had stopped: by the builder or by hand, "
                      "nobody can tell: "
                      f"{_said(unclear)})\n")
+        left = rv.review_seen.not_whole(diff, max_diff)
+        rs["not_whole"] = {**(rs.get("not_whole") or {}), name: left}
         text = rv.brief(build["run_id"], task, reference(_cut((build.get("result") or {}).get("summary"),
                                                               SUMMARY_CHARS)),
-                        diff, max_diff, as_judged(build).get("check"), covers=(build.get("check") or {}).get("covers"),
+                        diff, max_diff, as_judged(build).get("check"), rv.tests_edited(p, build, diff), covers=(build.get("check") or {}).get("covers"),
                         plan=reference(plan) if plan else "", whole=True,
-                        static=rules_of_run(p, build, rs.get("rules_commit")))
+                        static=rules_of_run(p, build, rs.get("rules_commit")), unseen=rv.review_seen.named(left, diff, cwd))
         if said:                  # beside the diff, not in its max_diff budget
             head, sep, answer = text.rpartition("\n## Answer\n")
             text = head + "\n## About this change\n" + said + sep + answer if sep else said + text
@@ -1247,19 +1249,19 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if rec is None:
             return None
         v = rv.verdict(rec.get("result"))
-        made["review"] = marked(build, v, rec)
+        made["review"] = marked(build, v, rec, name)
         row = row_of(name)
         row["verdict"] = v["verdict"]
-        row.update({k: made["review"][k] for k in ("independent", "note") if k in made["review"]})     # it does not count
-        if check or v["verdict"] == "issues":
-            # on the build's record, as `ccx way` does; not a pass without a check: the headline would read it as
+        row.update({k: made["review"][k] for k in rv.OF_ITS_WORTH if k in made["review"]})     # it may not count
+        if check or v["verdict"] == "issues" or made["review"].get("not_opened"):
+            # on the build's record, as `ccx way` does; not a clear pass without a check: the headline would read it as
             # verified (#917 §7)
             build["review"] = made["review"]
             _note_in(p, build, "review")
             for r in out["stages"]:                       # its receipt line now says what its record says
                 if r["run_id"] == build.get("run_id"):
                     r["headline"] = receipt_headline(compact(as_judged(build), cfg))
-        elif v["verdict"] == "pass" and its_own(build):
+        elif v["verdict"] == "pass" and its_own(build) and not made["review"].get("not_opened"):
             # for whoever goes on from it: what it was sent to fix is fixed
             build["pipeline"]["passed"] = True
             _note_in(p, build, "pipeline")
@@ -1312,8 +1314,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             refs = [f"## The plan\n{reference(plan)}"] if plan else []
             refs.append(f"## What was built\n{reference(built)}")
             refs.append(f"## The change (from before the build stage to now)\n{reference(_diff(p, first, max_diff))}")
-            v = made.get("review")
-            if v:
+            if v := made.get("review"):
                 said = "\n".join([f"REVIEW: {review_word(v)}", *(f"- {x}" for x in v.get("issues_full") or v.get("issues")
                                                                 or [])])
                 refs.append(f"## The review\n{reference(_cut(said, REVIEW_CHARS))}")
