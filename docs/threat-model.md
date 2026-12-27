@@ -125,7 +125,7 @@ desktop.
   nothing does the work again, and "waiting for you" shows the line to type once you have looked (`ccx held "FOLDER" --kind main --ok`). ccx cannot tell the job from you or
   another session that pushed from the same repository, and puts nothing back. A job that failed anyway keeps its
   own ending and may be tried again; its receipt and the list say this as well. When the branch moved and nothing here shows who did it, only the receipt says that: it may have
-  been anybody, this job too. The AI starts once the remote has answered, which mostly takes less than a second, and after 5 seconds at the latest. When there was no answer by then, none within 10 seconds, or there is no network, the receipt says that nobody looked, unless a later answer shows that the branch moved. Not covered: other branches, the
+  been anybody, this job too. The AI starts once the remote has answered, which mostly takes less than a second, and after 5 seconds at the latest. When it has not answered by then, or not within 10 seconds once the work is done, or there is no network, the receipt says that nobody looked, unless a later answer shows that the branch moved. Not covered: other branches, the
   remotes of submodules, and a ccx that was itself ended midway.
 - **Saying yes for you, or judging work** is not done for an AI ccx started either: `--approved`, `--autonomy`,
   `--proposal` and `--rules-ok` on `ccx run`, `--no-copy` on `ccx run` and `ccx resume`, `--approved` on `ccx q run` and `ccx q resume`, `ccx q done`, `ccx q decide`,
