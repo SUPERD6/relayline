@@ -1175,10 +1175,10 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                    + (f"; the limit resets at {_when(reset)}" if reset else "")
                    + git_said)
 
-    def marked(build: dict, v: dict, rec: dict) -> dict:
+    def marked(build: dict, v: dict, rec: dict, name: str) -> dict:
         """The verdict `v` of the review run `rec`, saying so when it is no independent one."""
         said = rv.stage_review(build, v, rec, reason="preset review stage", by=seat["review"].agent,
-                               usd=round(_usd(rec), 6))
+                               usd=round(_usd(rec), 6), not_whole=(rs.get("not_whole") or {}).get(name) or [])
         name_edit_of_run(p, build, said, rs.get("rules_commit"))
         return said
 
@@ -1188,7 +1188,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if name in rs["done"]:                            # `ccx resume`: its verdict stands, and was written back
             rec = _record(p, rs["runs"][name])
             v = rv.verdict(rec.get("result"))
-            made["review"] = marked(build, v, rec)
+            made["review"] = marked(build, v, rec, name)
             return v
         failed: list[str] = []
         builds = ("build", "build (fix)")[:rnd + 1]
@@ -1231,6 +1231,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             said += ("(changed while the build's ccx was cut off or had stopped: by the builder or by hand, "
                      "nobody can tell: "
                      f"{_said(unclear)})\n")
+        rs["not_whole"] = {**(rs.get("not_whole") or {}), name: rv.review_seen.not_whole(diff, max_diff)}
         text = rv.brief(build["run_id"], task, reference(_cut((build.get("result") or {}).get("summary"),
                                                               SUMMARY_CHARS)),
                         diff, max_diff, as_judged(build).get("check"), covers=(build.get("check") or {}).get("covers"),
@@ -1246,7 +1247,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if rec is None:
             return None
         v = rv.verdict(rec.get("result"))
-        made["review"] = marked(build, v, rec)
+        made["review"] = marked(build, v, rec, name)
         row = row_of(name)
         row["verdict"] = v["verdict"]
         row.update({k: made["review"][k] for k in ("independent", "note") if k in made["review"]})     # it does not count
@@ -1258,7 +1259,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             for r in out["stages"]:                       # its receipt line now says what its record says
                 if r["run_id"] == build.get("run_id"):
                     r["headline"] = receipt_headline(compact(as_judged(build), cfg))
-        elif v["verdict"] == "pass" and its_own(build):
+        elif v["verdict"] == "pass" and its_own(build) and not made["review"].get("not_opened"):
             # for whoever goes on from it: what it was sent to fix is fixed
             build["pipeline"]["passed"] = True
             _note_in(p, build, "pipeline")

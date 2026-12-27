@@ -240,6 +240,7 @@ work = [
     "review",
     "review_contract",
     "review_pipeline",
+    "review_seen",
     "review_task",
     "review_tests",
     "roles",

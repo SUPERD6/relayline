@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import changed, delegate, review
+from ccx import changed, delegate, review, review_seen
 from ccx.assessment import review_status
 from ccx.config import Paths
 from ccx.delegate import Request
@@ -38,7 +38,7 @@ def repo(tmp_path):
     return top
 
 
-def reviewed(tmp_path, monkeypatch, repo, snap, claimed, folder="sub", asked_in=None, **more):
+def reviewed(tmp_path, monkeypatch, repo, snap, claimed, folder="sub", asked_in=None, answer="REVIEW: pass", cfg=None, **more):
     """(what the reviewer is given, record["review"])"""
     p, asked = Paths(tmp_path / "hub"), []
     (p.runs / "r1").mkdir(parents=True)
@@ -48,10 +48,10 @@ def reviewed(tmp_path, monkeypatch, repo, snap, claimed, folder="sub", asked_in=
     def reviewer(req, _):
         asked.append(req.brief)
         return {"ok": True, "agent": req.to, "run_id": "r", "attempts": [],
-                "result": {"status": "done", "summary": "REVIEW: pass", "open_questions": []}}
+                "result": {"status": "done", "summary": answer, "open_questions": []}}
     rec = {"run_id": "r1", "to": "codex", "agent": "codex", "attempts": [], "ok": True, "cwd": str(repo / folder), "review": None,
            "result": {"status": "done", "summary": "s", "files_changed": claimed}, **more}
-    review.review_run(Request(to="codex", brief="b", mode="write", cwd=asked_in or repo / folder, review="on"), p, {}, rec, repo / folder,
+    review.review_run(Request(to="codex", brief="b", mode="write", cwd=asked_in or repo / folder, review="on"), p, cfg or {}, rec, repo / folder,
                       p.runs / "r1", run_agent=reviewer)
     assert len(asked) == 1 and rec["review"]["verdict"] == "pass"
     return asked[0], rec["review"]
@@ -272,3 +272,63 @@ def test_in_a_worktree_of_its_own_everything_is_the_run_s(repo, tmp_path, monkey
     monkeypatch.setattr(review, "worktree_repo", lambda *a, **k: repo)
     text, _ = reviewed(tmp_path, monkeypatch, repo, snap, [])
     assert "+made = 1" in text and "Not in the diff above" not in text
+
+
+@pytest.mark.parametrize("answer, stands", [
+    ("REVIEW: pass", "unknown"), ("REVIEW: pass\nNOT OPENED: none", "passed"), ("REVIEW: pass, all good.\n**NOT OPENED:** `none`.", "passed"),
+    ("REVIEW: pass\nNOT OPENED: shared/b.py", "unknown"), ("REVIEW: pass\nNOT OPENED: none of the shared ones", "unknown")])
+def test_what_the_diff_shown_leaves_out_is_named_and_a_pass_without_it_is_in_doubt(tmp_path, monkeypatch, repo, answer, stands):
+    snap = undo_snapshot(repo / "sub")
+    put(repo, "sub/a.py", "".join(f"a{i} = {i}\n" for i in range(2000)))
+    put(repo, "shared/b.py", "x = 3\n")
+    given, got = reviewed(tmp_path, monkeypatch, repo, snap, ["sub/a.py", "shared/b.py"], answer=answer)
+    assert "+x = 3" not in given and "`sub/a.py`, `shared/b.py`" in given and given.rstrip().endswith("those you did not.")
+    assert review_status({"review": got}) == stands
+    assert got["not_opened"] == ([] if stands == "passed" else ["shared/b.py"] if "shared/b.py" in answer else ["sub/a.py", "shared/b.py"])
+    assert ("shared/b.py" in str(got.get("notes"))) is (stands != "passed")
+
+
+def test_a_long_new_file_is_named_too_and_a_change_that_is_all_there_asks_for_nothing(tmp_path, monkeypatch, repo):
+    snap = undo_snapshot(repo / "sub")
+    put(repo, "sub/a.py", "x = 2\n")
+    given, got = reviewed(tmp_path, monkeypatch, repo, snap, ["sub/a.py"])
+    assert "NOT OPENED" not in given and "not_opened" not in got and review_status({"review": got}) == "passed"
+    put(repo, "sub/new.py", "n = 1\n" * 1000)
+    given, got = reviewed(tmp_path / "two", monkeypatch, repo, snap, ["sub/a.py", "sub/new.py"])
+    assert "Not whole in what is shown here: `sub/new.py`." in given and got["not_opened"] == ["sub/new.py"]
+
+
+DIFF = ("diff --git a/x y.py b/x y.py\nindex 1..2\n--- a/x y.py\n+++ b/x y.py\n@@ -1 +1 @@\n--- a\n+++ b\n"
+        "diff --git a/old.py b/new.py\nsimilarity index 100%\nrename from old.py\nrename to new.py\n"
+        "diff --git a/i.png b/i.png\nindex 1..2\nBinary files a/i.png and b/i.png differ\n"
+        "diff --git a/gone.py b/gone.py\ndeleted file mode 100644\n--- a/gone.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+        "\n--- /dev/null\n+++ b/n.py\n+--- q\n+++ r\n+a\n")
+
+
+def test_the_files_of_a_diff():
+    names = ["x y.py", "new.py", "i.png", "gone.py", "n.py"]
+    assert [name for name, _, _ in review_seen.sections(DIFF)] == names
+    assert "".join(text for _, _, text in review_seen.sections(DIFF)).replace("\n", "") == DIFF.replace("\n", "")
+    for n in range(1, len(DIFF)):
+        left = review_seen.not_whole(DIFF, n)
+        assert left == names[len(names) - len(left):] and left, n
+    assert review_seen.not_whole(DIFF, len(DIFF)) == []
+    many = "".join(f"\n--- /dev/null\n+++ b/f{i}.py\n+x\n" for i in range(review_seen.MOST + 1))
+    said = {"verdict": "pass"}
+    review_seen.settle(said, review_seen.not_whole(many, 1), {"summary": "REVIEW: pass\nNOT OPENED: none"})
+    assert said["status"] == "not all seen" and "and 1 more" in review_seen.named(review_seen.not_whole(many, 1))
+
+
+@pytest.mark.parametrize("seen, left", [(True, ["b.py"]), (False, ["a.py", "b.py", "c.py"])])
+def test_the_fix_alone_stands_for_the_change_only_after_one_who_saw_it_all(seen, left):
+    """[review] fix_rereview = "focus", for a change that is longer than a brief."""
+    part = {n: f"\n--- /dev/null\n+++ b/{n}.py\n" + "+x\n" * 40 for n in "abc"}
+    focus = {"issues": ["[must] a.py:1"], "delta": part["a"] + part["b"], "seen": seen}
+    text = review.brief("r", "t", "s", "".join(part.values()), 200, focus=focus)
+    assert review_seen.not_whole("".join(part.values()), 200, focus) == left and ", ".join(f"`{n}`" for n in left) in text
+
+
+def test_the_line_about_what_was_not_opened_is_no_problem_found():
+    got = review.verdict({"status": "done", "summary": "REVIEW: issues", "open_questions": ["[must] a.py:1", "NOT OPENED: b.py"]})
+    assert got["issues"] == ["[must] a.py:1"] and "notes" not in got
+    assert review.verdict({"status": "done", "summary": "no word", "open_questions": ["NOT OPENED: none"]})["verdict"] == "unclear"

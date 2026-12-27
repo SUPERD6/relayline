@@ -1,0 +1,2 @@
+- When a change is too long to be shown whole to the reviewer, the files that were left out or cut are named, and the reviewer is asked to open them and to say at the end which
+  ones it did not. A pass that does not say it counts as in doubt, not as reviewed. No extra review is started for it.

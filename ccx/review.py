@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from . import allowlist, fence, learn, ledger, owed
+from . import allowlist, fence, learn, ledger, owed, review_seen
 from .assessment import files_before, task_program
 from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, beside, changes, cut_note, noted_lines,  # noqa: F401
                       diff_base, is_test_file)                                    # (moved there, #1589)
@@ -486,14 +486,16 @@ def mark_independence(review: dict, writers: tuple[Writer, ...], reviewed: dict,
         review.update(independent=False, note=(review["note"] + ". " if same else "") + UNKNOWN_WRITERS_NOTE)
 
 
-def stage_review(build: dict, said: dict, reviewed: dict, **more) -> dict:
+def stage_review(build: dict, said: dict, reviewed: dict, not_whole: list[str] = [], **more) -> dict:
     """`build`'s review when a stage of its own made it (`ccx way`: the planner's acceptance, a preset's review stage):
-    `said`, the verdict in `reviewed`'s answer, marked like any other review when the writer's own vendor gave it."""
+    `said`, the verdict in `reviewed`'s answer, marked like any other review when the writer's own vendor gave it.
+    `not_whole`: as in brief."""
     review = {**said, **more, "run_id": reviewed.get("run_id")}
     if said.get("verdict") != "not-run":
         history = dict(build)                       # reading who wrote may add a mark: not to the build's own record
         writers = implementation_writers(None, history, {})
         mark_independence(review, writers, reviewed, bool(history.get("writer_history_incomplete")))
+        review_seen.settle(review, not_whole, reviewed.get("result"))
     return review
 
 
@@ -1010,7 +1012,7 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
           edited: list[str] | None = None, static: str = "", cwd: Path | None = None,
           focus: dict | None = None, covers: dict | None = None, rubric: bool = True,
           repro: bool = False, self_checked: bool = False, plan: str = "", whole: bool = False,
-          others: list[str] | None = None) -> str:
+          others: list[str] | None = None, not_whole: list[str] | None = None) -> str:
     """The reviewer's brief. `plan` (`ccx way` plan_build): its own section after the task, never cut (the task's
     limit is not shared with it, #921).
     `whole` (a `ccx way --preset` review stage, #917): the task is not cut, and `summary` is used as given (the caller
@@ -1022,10 +1024,12 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
     `cwd` (the reviewed tree): add the code around the change, in what is left of `max_chars` after the diff.
     `focus` ({issues, delta}: [review] fix_rereview = "focus", a fix round's review): see FOCUS_HEAD.
     `self_checked` (P0-8): the check ran only tests the agent wrote or changed: SELF_CHECKED_LINE under Checks.
-    `others` (not_named): changed files that may be another session's, said after the diff (#832)."""
+    `others` (not_named): changed files that may be another session's, said after the diff (#832).
+    `not_whole` (default: review_seen.not_whole): the files of which not all is shown, for the reviewer to open."""
+    not_whole = review_seen.not_whole(diff, max_chars, focus) if not_whole is None else not_whole
     if focus:
         return _focus_brief(run_id, task, summary, diff, max_chars, check, edited, static, focus, covers, rubric,
-                            repro, self_checked, plan, others)
+                            repro, self_checked, plan, others, not_whole)
     edited = edited_tests(diff) if edited is None else edited
     ed = (f"\nExisting tests edited: {_named(edited)} — check the task requires it; an existing assertion "
           f"changed to fit the new code without the task asking for it is a [must] (b)." if edited else "")
@@ -1076,21 +1080,21 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
     summary = without_keys(summary or "")
     said = summary if whole else f"{SAID_NOTE}\n{fence.block(summary[:800] or '(nothing)')}"
     return BRIEF.format(mark=MARK, run_id=run_id, task=task, summary=said,
-                        diff=fence.block(shown or "(empty)") + (_not_named_note(others) if others else ""), cut=cut, check=ran, edited=ed + static, context=context,
-                        coverage=COVERAGE_RUBRIC if rubric else NO_COVERAGE_RUBRIC)
+                        diff=fence.block(shown or "(empty)") + (_not_named_note(others) if others else "") + review_seen.named(not_whole), cut=cut, check=ran, edited=ed + static, context=context,
+                        coverage=COVERAGE_RUBRIC if rubric else NO_COVERAGE_RUBRIC) + (review_seen.ASK if not_whole else "")
 
 
 def _focus_brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check: dict | None,
                  edited: list[str] | None, static: str, focus: dict, covers: dict | None = None,
                  rubric: bool = True, repro: bool = False, self_checked: bool = False, plan: str = "",
-                 others: list[str] | None = None) -> str:
+                 others: list[str] | None = None, not_whole: list[str] | None = None) -> str:
     """brief() for a fix round's review with [review] fix_rereview = "focus": the whole change (or, past max_chars,
     a note that only the fix is shown), then the first review's problems and the fix alone, and FOCUS_ANSWER."""
     edited = edited_tests(diff) if edited is None else edited
     too_big = len(diff) > max_chars
     full = brief(run_id, task, summary, FOCUS_TOO_BIG.format(n=max_chars) if too_big else diff, max_chars, check,
                  edited, static, covers=covers, rubric=rubric, repro=repro, self_checked=self_checked, plan=plan,
-                 others=others)
+                 others=others, not_whole=not_whole or [])
     delta = focus.get("delta") or ""
     dmax = max_chars if too_big else max(4000, max_chars - len(diff))
     dcut = f"; cut to {dmax} characters, open the files for the rest" if len(delta) > dmax else ""
@@ -1263,7 +1267,10 @@ def fix_passed(p: Paths, fix: dict) -> bool:
     if not rid or ran.get("build (fix)") != fix.get("run_id"):
         return False
     rec = ledger.look_record(p.runs / str(rid) / "run.json")[0] or {}
-    return rec.get("state") == "finished" and rec.get("ok") is True and said(rec) is not False and verdict(rec.get("result"))["verdict"] == "pass"
+    answer = verdict(rec.get("result"))
+    review_seen.settle(answer, (rs.get("not_whole") or {}).get(again) or [], rec.get("result"))
+    return (rec.get("state") == "finished" and rec.get("ok") is True and said(rec) is not False and answer["verdict"] == "pass"
+            and not answer.get("not_opened"))
 
 
 def verdict(result: dict | None) -> dict:
@@ -1282,7 +1289,7 @@ def verdict(result: dict | None) -> dict:
         # under a pass only a line of its own: "REVIEW: pass, [must] from round 1 is fixed" names no problem
         lines = _TAG_SPLIT.split(s)[1:] if v == "pass" else [s]
         in_summary = [x for x in _items(lines)[1] if x.startswith("[must]")]
-    full = [cut(x, ISSUE_FULL_CHARS) for x in in_summary + full]
+    full = [cut(x, ISSUE_FULL_CHARS) for x in in_summary + full if not review_seen.is_word(x)]
     must_full = [x for x in full if x.lstrip().lower().startswith("[must]")]
     non_notes = [x for x in full if not x.lstrip().lower().startswith("[note]")]
     lenient = False
@@ -1541,7 +1548,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         except Exception:  # noqa: BLE001 — without the fix alone the review is the full one
             delta = None
         if delta is not None:
-            focus = {"issues": list(req.prior_issues), "delta": delta}
+            first = (ledger.look_record(p.runs / str(req.resume_run) / "run.json")[0] or {}).get("review") or {}
+            focus = {"issues": list(req.prior_issues), "delta": delta, "seen": first.get("not_opened") == []}
     # P1-10: only when ccx's own check passed (the review of a run whose check failed does not count anyway)
     # off where a passed check is weak evidence: edited pre-existing tests, a command that passed wrong work before,
     # or a check on the agent's own tests only (P0-8)
@@ -1549,15 +1557,16 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     task, task_unread = find_task(p, req)
     if task_unread:
         task = f"[ccx: {task_unread}]\n\n{task}"
-    text = rv.brief(record["run_id"], task, res.get("summary", ""), diff,
-                    int(rc.get("max_diff_chars", 12000)), record.get("check"), edited,
+    limit = int(rc.get("max_diff_chars", 12000))
+    not_whole = review_seen.not_whole(diff, limit, focus)
+    text = rv.brief(record["run_id"], task, res.get("summary", ""), diff, limit, record.get("check"), edited,
                     (saved.note if saved else "") + nck.brief_note(nc) + walk.brief_note(record.get("walk")) + _before_note(before)
                     + _left_note(files_before(record)) + project_rules(cwd, snap)
                     + (NOT_SHOWN.format(files=_names_of(not_shown)) if not_shown else ""),
                     cwd=cwd if rc.get("context", False) else None, **({"focus": focus} if focus else {}),
                     repro=repro_mode != "off",
                     rubric=coverage_rubric(rc), self_checked=selfc, others=rv.not_named(p, record, cwd, actual),
-                    covers=covers or _covers(chk or None, cwd, snap, edited, diff))
+                    covers=covers or _covers(chk or None, cwd, snap, edited, diff), not_whole=not_whole)
     from .livecap import tokens
     used = tokens([])                         # for --max-tokens and the receipt (#1616)
     # unknown (#1060, #1124): attempts with no price, learn.cost_unknown; unread (#1769): with tokens not read
@@ -1662,6 +1671,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     if task_unread:                       # beside the reviewer's own notes: the receipt and the page show those
         record["review"]["notes"] = [f"[ccx] {task_unread}", *(record["review"].get("notes") or [])]
     _unseen(record["review"], not_shown, own_words(p, record)[2])
+    review_seen.settle(record["review"], not_whole, reviewed.get("result"))
     name_rules_edit(record["review"], cwd, snap)
     if unseen := reviewed.get("read_guard_unchecked"):
         from .agents.claude_start import not_checked

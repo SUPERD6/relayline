@@ -540,7 +540,8 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             # the acceptance is this build's independent review: probable verdicts and H9 read it from the record
             # (marked when it is not: the build may have moved to the planner's vendor, out of quota say, #1796)
             build["review"] = review.stage_review(build, v, acc, reason="planner acceptance (plan_build)",
-                                                  by=roles["planner"], usd=round(_usd(acc), 6))
+                                                  by=roles["planner"], usd=round(_usd(acc), 6),
+                                                  not_whole=review.review_seen.not_whole(diff, max_diff))
             name_edit_of_run(p, build, build["review"])
             out["acceptance"] = {**{k: x for k, x in build["review"].items() if k in ("independent", "note")},
                                  **v, "by": roles["planner"], "round": rnd}
