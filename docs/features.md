@@ -508,7 +508,8 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    `conftest.py`, `package.json`, `jest.config.*` ...) where a line that chooses which tests run or what counts as a
    failure changed (in a new settings file: only what leaves tests out: a pytest option, `collect_ignore`,
    a collecting or reporting hook, a skip for every test, `testIgnore`, `grepInvert`), and an `.only` in a new test file, and an
-   old test with a new name by which this project may not find it any more (its `python_files`, the check's `-k` or pattern); such a
+   old test with a new name by which this project may not find it any more (its `python_files`; the check's `-k`, `--ignore`, `--deselect` or file patterns; what the settings
+   or the command of a JavaScript test runner pick or leave out); such a
    run is reviewed like one that edited a test. It is recognised by the words in the changed lines, so a rule kept
    elsewhere (a Makefile, a CI file, a script), a changed entry of a list over several lines and what is past the first
    4000 characters of a new file are not seen. In UI task cards, an explicit

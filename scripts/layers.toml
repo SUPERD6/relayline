@@ -263,6 +263,7 @@ work = [
     "swap",
     "takeout",
     "takeover_run",
+    "jstests",
     "testrules",
     "timeouts",
     "trial",

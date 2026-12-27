@@ -20,19 +20,20 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import NamedTuple
 
+from . import jstests
 from .assessment import review_of, review_shown
 from .changed import is_test_file
 from .check_shell import needs_bash, only_commands
 from .gitpaths import SIBLING_WORKTREE_DIR
 from .runners import git_exe
-from .testrules import _JS_CODE, edited_tests, is_test_settings, picks_files
+from .testrules import _JS_CODE, edited_tests, is_test_settings
 
 SHOWN = 20                                # file names kept in the record; n_files has the full count
 WALK_CAP = 5000                           # files looked at when a folder is not in git (then the count is a floor)
 # options that take a value as the next token (so that value is not a path)
 _PYTEST_VAL = {"-k", "-m", "-p", "-c", "-o", "-W", "-n", "--rootdir", "--deselect", "--ignore", "--ignore-glob",
                "--maxfail", "--tb", "--junitxml", "--junit-xml", "--basetemp", "--confcutdir", "--override-ini",
-               "--timeout", "--log-level", "--cov", "--cov-report", "--cov-config", "--durations", "--import-mode",
+               "--timeout", "--log-level", "--config-file", "--cov", "--cov-report", "--cov-config", "--durations", "--import-mode",
                "--capture", "--log-cli-level", "--dist", "--reruns", "--reruns-delay", "--html", "--randomly-seed",
                "--log-file", "--log-format", "--color", "--count", "--workers", "--tests-per-worker"}
 _PYTEST_SHORT_VAL = set("kmpcoWn")        # -xk EXPR: a cluster ending in one of these takes the next token
@@ -185,9 +186,10 @@ def _common(cwd: Path, words: list[str]) -> Path:
         return cwd
 
 
-def addopts(folder: Path, top: Path) -> list[str]:
-    """The options pytest's settings file adds to each run in `folder`, and which files it takes for tests, as one more of them."""
-    found = _settings_for(folder, top)
+def addopts(folder: Path, top: Path, named: Path | None = None) -> list[str]:
+    """The options pytest's settings file (`named`: the one given by `-c`) adds to each run in `folder`, and which files it takes for
+    tests, as one more of them."""
+    found = _settings_for(folder, top) if named is None else _settings_in(named, "pytest" if named.suffix != ".cfg" else "tool:pytest") or {}
     said, files = found.get("addopts") or "", _file_rules(found.get("python_files"))
     return [*(_added(said) if isinstance(said, str) else [str(x) for x in said]), *(["-o", FILES + " ".join(files)] if files else [])]
 
@@ -204,30 +206,34 @@ def _settings_for(folder: Path, top: Path) -> dict:
     folder, top = folder.resolve(), top.resolve()
     for d in (folder, *(folder.parents if folder.is_relative_to(top) else ())):
         for name, at, ends in _SETTINGS:
-            try:
-                text = (d / name).read_text(encoding="utf-8-sig")
-                if name.endswith(".toml"):
-                    found = tomllib.loads(text)
-                    for key in at:
-                        found = found.get(key) or {}
-                    found = {**found, **(found.get("ini_options") or {})}
-                else:
-                    ini = configparser.RawConfigParser(strict=False)
-                    ini.read_string(text)
-                    found = dict(ini[at[0]]) if ini.has_section(at[0]) else {}
-            except (OSError, ValueError, AttributeError, TypeError, configparser.Error):
-                continue
-            if found or ends:
+            found = _settings_in(d / name, *at)
+            if found or ends and found is not None:
                 return found
         if d == top:
             break
     return {}
 
 
-def asked(cmd: str, settings: Callable[[str, list[str]], list[str]] | None = None) -> Asked:
+def _settings_in(f: Path, *at: str) -> dict | None:
+    """What this file says to pytest, in the table or section `at`; None when it cannot be read."""
+    try:
+        text = f.read_text(encoding="utf-8-sig")
+        if f.suffix == ".toml":
+            found = tomllib.loads(text)
+            for key in at if len(at) > 1 or "pytest" in found else ("tool", "pytest"):
+                found = found.get(key) or {}
+            return {**found, **(found.get("ini_options") or {})}
+        ini = configparser.RawConfigParser(strict=False)
+        ini.read_string(text)
+        return dict(ini[at[0]]) if ini.has_section(at[0]) else {}
+    except (OSError, ValueError, AttributeError, TypeError, configparser.Error):
+        return None
+
+
+def asked(cmd: str, settings: Callable[[str, list[str], str], list[str]] | None = None) -> Asked:
     """What the command's pytest / unittest runs are told to do, as far as the command says it. A `cd DIR` before one
     makes its paths DIR/... `settings`: gives what pytest's settings add to a run in such a folder ("" is where the check
-    runs) with such words."""
+    runs) with such words and such a `-c`."""
     out: list[str] = []
     filters: list[str] = []
     left_out: list[tuple[str, str]] = []
@@ -258,14 +264,14 @@ def asked(cmd: str, settings: Callable[[str, list[str]], list[str]] | None = Non
             continue
         kind, args = r
         given, words = _options(kind, [*(always if kind == "pytest" else []), *_drop_redirects(args)])
+        its = settings(base, words, next((v for o, v in given if o in ("-c", "--config-file") and v), "")) if settings and kind == "pytest" else []
         for opt, val in given[:]:             # what the settings file adds, given here instead
             if kind == "pytest" and opt in ("-o", "--override-ini") and (val or "").startswith("addopts="):
                 given += _options(kind, _added(val[8:]))[0]
-                given += [x for x in _options(kind, settings(base, words) if settings else [])[0] if (x[1] or "").startswith(FILES)]
+                given += [x for x in _options(kind, its)[0] if (x[1] or "").startswith(FILES)]
                 break
         else:
-            if kind == "pytest" and settings:
-                given += _options(kind, settings(base, words))[0]
+            given += _options(kind, its)[0]
         if any(opt in _NO_RUN[kind] for opt, _ in given):
             lists += 1
             continue
@@ -372,6 +378,11 @@ def _resolve(t: str, cwd: Path) -> Path | None:
     return None
 
 
+def _a_test(n: str, patterns: Iterable[str]) -> bool:
+    """_wanted, but a project that lets pytest look into every file has not said that each is a test."""
+    return _wanted(n, [x for x in patterns if x != "*.py"]) or "*.py" in patterns and is_test_file(n)
+
+
 def _wanted(n: str, patterns: Iterable[str]) -> bool:
     """Is this file one of those, as pytest goes by python_files: by its name, or with a `/` in the pattern by its path?"""
     return any(fnmatch.fnmatch(f"/{n}", f"*/{x}") if "/" in x else fnmatch.fnmatch(n.rsplit("/", 1)[-1], x) for x in patterns)
@@ -385,7 +396,7 @@ def _folder_tests(d: Path, patterns: Iterable[str] = PYTEST_FILES) -> tuple[list
                            capture_output=True, timeout=20)
         if r.returncode == 0:
             names = [n for n in r.stdout.decode("utf-8", "replace").split("\0") if n]
-            return [d / n for n in sorted(names) if _wanted(n, patterns)
+            return [d / n for n in sorted(names) if _a_test(n, patterns)
                     and not set(n.split("/")[:-1]) & skip_dirs], True
     except (OSError, subprocess.SubprocessError):
         pass
@@ -396,7 +407,7 @@ def _folder_tests(d: Path, patterns: Iterable[str] = PYTEST_FILES) -> tuple[list
             seen += 1
             if seen > WALK_CAP:
                 return found, False
-            if _wanted((Path(root) / n).relative_to(d).as_posix(), patterns):
+            if _a_test((Path(root) / n).relative_to(d).as_posix(), patterns):
                 found.append(Path(root) / n)
     return found, True
 
@@ -466,19 +477,17 @@ def edited_here(diff: str, cmd: str | None, cwd: Path, repo: Path) -> list[str]:
 
 def _lost(old: str, new: str, cmd: str, cwd: Path, repo: Path) -> bool:
     """Is a test that was called `old` (from the top of the repository) perhaps not run any more now that it is called `new`:
-    by which files pytest's settings take for tests, or by what the command picks? Of the settings of a JavaScript test
-    runner only that they pick files at all is known."""
+    by which files the settings of the test runner take for tests, or by what the command picks?"""
     was, now = (_rel(repo / f, cwd) or f for f in (old, new))
     if old.lower().endswith(_JS_CODE):
-        words = [t.lower() for part in _parts(cmd) for t in part if not t.startswith("-")]
-        return is_test_file(old) and (_picks_js(repo / old, repo) or any(w in was.lower() and w not in now.lower() for w in words))
+        return jstests.lost(old, new, cmd, _parts, cwd, repo, is_test_file(old))
     if not old.lower().endswith(".py"):
         return False
-    told = asked(cmd, lambda base, words: addopts(_common(cwd / base, words), repo))
-    names = {*told.collects, *(f[8:] for f in told.filters if f.startswith("pattern ")),
-             *_file_rules(_settings_for((repo / old).parent, repo).get("python_files"))}         # for a check that says nothing of it
+    told = asked(cmd, lambda base, words, conf: addopts(_common(cwd / base, words), repo, cwd / base / conf if conf else None))
+    names = ({*told.collects, *(f[8:] for f in told.filters if f.startswith("pattern "))}
+             or {*_file_rules(_settings_for((repo / old).parent, repo).get("python_files"))})         # for a check that says nothing of it
     own = [x for x in names if _wanted(old, [x])]
-    if any(not _wanted(new, [x]) for x in own if is_test_file(old) or x != "*.py"):
+    if any(is_test_file(old) or x != "*.py" for x in own) and not _wanted(new, names):
         return True
     if any(x != "*.py" for x in own) and posixpath.dirname(old) != posixpath.dirname(new):
         return True                           # one that the project calls a test: in another folder it may not be looked for
@@ -486,24 +495,17 @@ def _lost(old: str, new: str, cmd: str, cwd: Path, repo: Path) -> bool:
         return False
     if any(fnmatch.fnmatch(was, x) and not fnmatch.fnmatch(now, x) for x in told.paths if set(x) & set("*?[")):
         return True
-    if _ignored([new], told.left_out, cwd, repo, told.paths) or f"--deselect {now}" in told.filters:
+    if _ignored([new], told.left_out, cwd, repo, told.paths) or _conftest_ignores([new], repo):
+        return True
+    gone = [f[11:].split("::")[0].strip("./") for f in told.filters if f.startswith("--deselect ")]
+    if any(f"/{x}/" in f"/{new}/" for x in gone if x):         # a file, or a folder of them
         return True
     was, now = was.lower(), now.lower()
-    picked = [re.findall(r"\b(not\s+)?(?!(?:and|or|not)\b)([\w.-]+)", f[3:].lower()) for f in told.filters if f.startswith("-k ")]
-    return any((w in now and w not in was) if no else (w in was and w not in now) for words in picked for no, w in words)
-
-
-def _picks_js(f: Path, top: Path) -> bool:
-    """Does a settings file of a JavaScript test runner, from this file's folder up to `top`, say itself which files are tests?"""
-    for d in f.parents:
-        try:
-            for x in d.iterdir() if d.is_dir() else ():
-                if picks_files(x.name) and picks_files(x.name, x.read_text(encoding="utf-8", errors="replace")):
-                    return True
-        except OSError:
-            pass
-        if d == top:
-            break
+    for f in (f[3:].lower() for f in told.filters if f.startswith("-k ")):
+        for no, w in re.findall(r"\b(not\s+)?(?!(?:and|or|not)\b)([\w.-]+)", f):
+            came, went = w in now and w not in was, w in was and w not in now
+            if came and (no or re.search(r"\bnot\s*\(", f)) or went and not no:
+                return True
     return False
 
 
@@ -589,7 +591,7 @@ def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[
     "touched"?} when the command is not pytest / unittest or runs no test (`nothing`: what none_ran said) ("touched": what the run wrote or changed of the files the
     command names, `named` (named_in), and of the tests). `rewritten` (rewritten_tests; default: all of `edited`): the
     edited files that count as the sub-agent's own yardstick for self_authored."""
-    r = asked(cmd, lambda base, words: addopts(_common(cwd / base, words), repo))
+    r = asked(cmd, lambda base, words, conf: addopts(_common(cwd / base, words), repo, cwd / base / conf if conf else None))
     if nothing := nothing or none_ran(cmd):
         return {"unknown": nothing, "none_ran": True}
     if not r.runs or r.unsure:

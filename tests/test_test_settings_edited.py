@@ -376,8 +376,20 @@ API = "[pytest]\npython_files = test_api_*.py\n"
     ({"package.json": '{"jest": {"testRegex": "api"}}\n'}, "npm test", "src/api.test.js", "src/old.test.js", True),
     ({"vitest.config.ts": "export default { test: { include: ['src/api*.test.ts'] } }\n"}, "npx vitest run", "src/api.test.ts", "src/old.test.ts", True),
     ({"package.json": '{"scripts": {"test": "jest"}}\n'}, "npm test", "src/api.test.js", "src/old.test.js", False),
-    ({}, "npx jest api", "src/api.test.js", "src/old.test.js", True)])
+    ({}, "npx jest api", "src/api.test.js", "src/old.test.js", True),
+    ({"pytest.ini": API.replace("*.py", "*.py test_*.py")}, "pytest", "tests/test_api_a.py", "tests/test_b.py", False),      # by the other pattern
+    ({"ci.ini": API}, "pytest -c ci.ini", "tests/test_api_a.py", "tests/test_b.py", True),
+    ({"ci.toml": "[tool.pytest.ini_options]\naddopts = '-k api'\n"}, "pytest -c ci.toml", "tests/test_api_a.py", "tests/test_b.py", True),
+    ({"tests/conftest.py": "collect_ignore = ['test_b.py']\n"}, "pytest", "tests/test_a.py", "tests/test_b.py", True),
+    ({}, "pytest -k 'not (slow or net)'", "tests/test_a.py", "tests/test_net.py", True),
+    ({}, "pytest -k 'not (slow or net)'", "tests/test_a.py", "tests/test_b.py", False),
+    ({}, "pytest --deselect tests/test_b.py::test_x", "tests/test_a.py", "tests/test_b.py", True),
+    ({}, "cd sub && pytest --deselect tests/test_b.py", "sub/tests/test_a.py", "sub/tests/test_b.py", True)])
 def test_a_name_by_which_this_project_does_not_find_its_tests(tmp_path, files, check, old, new, seen):
+    assert renamed(tmp_path, files, check, old, new) == ([old] if seen else [])
+
+
+def renamed(tmp_path, files, check, old, new):
     from ccx.coverage import edited_here
     git(tmp_path, "init", "-q")
     for name, text in {**files, old: "".join(f"line {i}\n" for i in range(30))}.items():
@@ -387,4 +399,36 @@ def test_a_name_by_which_this_project_does_not_find_its_tests(tmp_path, files, c
     git(tmp_path, "commit", "-qm", "init")
     (tmp_path / new).parent.mkdir(parents=True, exist_ok=True)
     git(tmp_path, "mv", old, new)
-    assert edited_here(git(tmp_path, "diff", "HEAD"), check, tmp_path, tmp_path) == ([old] if seen else [])
+    return edited_here(git(tmp_path, "diff", "HEAD"), check, tmp_path, tmp_path)
+
+
+JEST = {"package.json": '{"scripts": {"test": "jest --testPathPattern=api", "unit": "npm run only -- --ci", "only": "mocha \'src/**/*.unit.js\'"}}\n'}
+A, B = "src/api.test.js", "src/old.test.js"
+
+
+@pytest.mark.parametrize("files, check, old, new, seen", [
+    ({}, "npx jest --testPathPattern=api", A, B, True), ({}, "npx jest --testPathPatterns 'api|db'", A, B, True),
+    ({}, "npx jest --testPathPattern=api", A, "src/api2.test.js", False),
+    ({}, "npx jest --testMatch='**/api*.test.js'", A, B, True), ({}, "npx jest --testMatch='**/?(*.)+(spec|test).[jt]s?(x)'", A, B, False),
+    ({}, "npx jest --testPathIgnorePatterns old", A, B, True), ({}, "npx vitest run --exclude '**/old*'", A, B, True),
+    ({}, "npx vitest run --reporter verbose", A, B, False), ({}, "npx playwright test", "e2e/a.test.ts", "e2e/a.spec.ts", False),
+    ({}, "npx mocha 'src/**/*.unit.js'", "src/a.unit.js", "src/a.js", True),            # a test only by what the command says
+    ({}, "npx mocha 'src/**/*.unit.js'", "src/a.unit.js", "src/b.unit.js", False),
+    ({}, "npx mocha 'src/**/*.{unit,db}.js'", "src/x/a.unit.js", "src/x/a.db.js", False),
+    ({}, "npx jest api", "src/api.js", "src/core.js", False), ({}, "make test", "src/a.test.js", "src/a.spec.js", False),
+    (JEST, "npm test", A, B, True), (JEST, "npm run unit", "src/a.unit.js", "src/a.js", True), (JEST, "npm run lint", A, B, False),
+    (JEST, "yarn jest src/api", A, B, True), (JEST, "npm run only -- --exclude src/old.unit.js", "src/a.unit.js", "src/old.unit.js", True),
+    ({"web/package.json": JEST["package.json"]}, "cd web && npm test", "web/" + A, "web/" + B, True),
+    ({"web/package.json": JEST["package.json"]}, "npm --prefix web test", "web/" + A, "web/" + B, True),
+    ({"jest.config.js": "const m = ['x'];\nmodule.exports = { testMatch: m }\n"}, "npx jest", A, B, True),        # worked out: nobody can say
+    ({"jest.config.js": "module.exports = { testMatch: ['**/*.test.js'] }\n"}, "npx jest", A, B, False),
+    ({"jest.config.js": "module.exports = { testMatch: ['**/*.check.js'] }\n"}, "npx jest", "src/a.check.js", "src/a.js", True),
+    ({"jest.config.js": "module.exports = { testMatch: ['**/*.check.js'] }\n"}, "npx jest", "src/a.js", "src/b.js", False),
+    ({"jest.config.js": "module.exports = { testPathIgnorePatterns: ['/node_modules/', 'old'] }\n"}, "npx jest", A, B, True),
+    ({"package.json": '{"jest": {"testRegex": ["\\\\.unit\\\\.js$"]}}\n'}, "npx jest", "src/a.unit.js", "src/a.js", True),
+    ({"ci.config.js": "module.exports = { testMatch: ['**/api*.js'] }\n"}, "npx jest --config ci.config.js", A, B, True),
+    ({".mocharc.yml": "spec:\n  - test/**/*.unit.js\n"}, "npx mocha", "test/a.unit.js", "test/a.js", True),
+    ({"playwright.config.ts": "export default { testMatch: /.*\\.e2e\\.ts/, testIgnore: '**/old/**' }\n"}, "npx playwright test", "e2e/a.e2e.ts", "e2e/a.ts", True),
+    ({"vite.config.ts": "export default { optimizeDeps: { include: ['src/api'] }, test: { coverage: { include: ['src/a*'] } } }\n"}, "npx vitest", A, B, False)])
+def test_a_javascript_test_that_its_runner_may_not_find_any_more(tmp_path, files, check, old, new, seen):
+    assert renamed(tmp_path, files, check, old, new) == ([old] if seen else [])

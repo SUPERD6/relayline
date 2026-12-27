@@ -211,12 +211,9 @@ def _may_not_run(old: str, new: str) -> bool:
     return was[0] != now[0] or kind != posixpath.splitext(now[1])[1].lower() or bool(called - _called(now[1]))
 
 
-def picks_files(name: str, text: str | None = None) -> bool:
-    """Is it a settings file of a JavaScript test runner; with its text: does it say by itself which files are tests?"""
-    if not _JS.search(name):
-        return False
-    return text is None or bool(re.search(r"\btest(?:Match|Regex)\b|[sS]pecPattern", text)
-                                or name != "package.json" and re.search(r"\b(?:include|spec)[\"']?\s*:", text))
+def js_settings(name: str) -> bool:
+    """Is it a settings file of a JavaScript test runner?"""
+    return bool(_JS.search(name))
 
 
 def edited_tests(diff: str, lost: Callable[[str, str], bool] | None = None) -> list[str]:
