@@ -47,8 +47,9 @@ MAX_CHARS = 6000            # about one page (~1.5k tokens); --max-chars to chan
 _EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "edit", "write")       # the tool calls that change a file, in Claude Code and dsh
 # before it no letter or digit, but the end of what JSON writes for a new line or for a Chinese character is none
 _AT = r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4}))"
+_ABSK = r"ABSK[A-Za-z0-9+/]{40,}={0,2}"
 _PLAIN = (r"ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abp]-[A-Za-z0-9-]{10,}"
-          r"|(?i:bearer)\s+(?:ABSK[A-Za-z0-9+/]{40,}={0,2}[A-Za-z0-9._-]*|[A-Za-z0-9._-]{20,})"
+          r"|(?i:bearer)\s+[A-Za-z0-9._-]{20,}"
           r"|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}"
           r"|(?<![/\w])1//0[A-Za-z0-9_-]{30,}|\b[0-9a-f]{32}\.[A-Za-z0-9]{16}\b"
           # what may not stand in the middle of a word. The first letter is looked at first: the rest takes four times as long
@@ -57,13 +58,14 @@ _PLAIN = (r"ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[
           r"|(?<![_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}"
           # Hugging Face, npm, xAI, Groq; GitLab; Google (a sign-in, what renews it, a client's secret); Bedrock; Z.ai
           r"|(?:(?:hf|npm|gsk)_|xai-)[A-Za-z0-9]{20,}|gl(?:pat|dt|rt|cbt|ptt|ft|soat|imt|agent|oas)-[A-Za-z0-9_.-]{20,}"
-          r"|ya29\.[A-Za-z0-9_.-]{20,}|GOCSPX-[A-Za-z0-9_-]{20,}|ABSK[A-Za-z0-9+/]{40,}={0,2}"
+          r"|ya29\.[A-Za-z0-9_.-]{20,}|GOCSPX-[A-Za-z0-9_-]{20,}|" + _ABSK +
           # what renews a ChatGPT sign-in: with a digit and a capital, so not a long name in code
           r"|rt[_.](?=[\w.-]{0,200}[0-9])(?=[\w.-]{0,200}[A-Z])[A-Za-z0-9_.-]{24,})")
 _PEM = r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
 _KEY = _PLAIN + "|" + _PEM + r"(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[\s\S]*)"
-KEYS = _Later(_KEY)         # by their looks alone; `_SECRET` also takes a commit's number, and what is called a password,
-#                             but of a key of several lines only the first word, where a name is before it (`secret: -----BEGIN …`)
+KEYS = _Later(_KEY)         # by their looks alone; `_SECRET` also takes a commit's number, and what is called a password
+# looked for by themselves as well: a name before a key of several lines, or "bearer" before this one, takes only its beginning
+_ALONE = KEYS, _Later(_AT + _ABSK)
 # For what a program printed: a private key that is only begun takes the lines that can belong to it, not all that follows
 _PEM_FIRST, _PEM_LAST = re.compile(_PEM), re.compile(r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
 _ROW = re.compile(r"(?:\\[nr]|[\r\n])*((?:(?!\\[nr])[^\r\n])*)")                  # a new line may be written as \n
@@ -72,7 +74,7 @@ _ROW_OF_KEY = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}(?:[ \t,]+(?:[A-Za-z0-9+/]{1,
 _END_OF_KEY = re.compile(r"(?P<before>.*?)\b(?P<v>[A-Za-z0-9+/]{1,39})={0,2}\W*")
 _WORD, _RANDOM, _MIXED = (re.compile(x) for x in (r"[A-Za-z]{5}", r"[A-Z0-9+]", r"[a-z0-9]+[A-Z]|[A-Z]+[a-z0-9]"))
 _HEAD_OF_KEY = re.compile(r"\b(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset): \S+")
-_KEYS_OF_ONE_LINE = _Later(_PLAIN)
+_KEYS_OF_ONE_LINE = _Later(_PLAIN), _ALONE[1]
 # the secret half of an AWS key has no look of its own, only its name and its length
 _AWS_SECRET = re.compile(r"""(?i:secret_?access_?key\\?["']?\s*[=:]\s*\\?["']?)(?P<v>[A-Za-z0-9+/]{40})(?![A-Za-z0-9+/])""")
 _CALLED = r"(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)"
@@ -196,7 +198,7 @@ def _in_words() -> tuple[_Later, ...]:
 
 
 _ANY_WORD = rf"[^\s{_WORD_END}]{{6,}}(?:{_WITH_DIGIT})?|\S{{6,}}"
-_WORD_SECRETS = (_secret(_ANY_WORD), _Later(_CALLED + _in_quotes(_WORD_END)), KEYS, *_in_words())
+_WORD_SECRETS = (_secret(_ANY_WORD), _Later(_CALLED + _in_quotes(_WORD_END)), *_ALONE, *_in_words())
 _LONGER = r"|\b[0-9a-f]{41,}\b"                    # than a commit's number
 _BUT_COMMITS = (_secret(_ANY_WORD, _LONGER), *_WORD_SECRETS[1:])
 _AGREED_TO = (*_BUT_COMMITS, _secret(r"\S{6,}", _LONGER), _SECRET_QUOTED, *COMMAND_SECRETS)
@@ -234,7 +236,7 @@ def command_line(words: list[str]) -> str:
 
 
 def redact(text: str, *more: re.Pattern) -> str:
-    return redacted(text or "", _SECRET, _SECRET_QUOTED, KEYS, *more)
+    return redacted(text or "", _SECRET, _SECRET_QUOTED, *_ALONE, *more)
 
 
 def redact_all(text: str) -> str:
@@ -326,7 +328,7 @@ def redact_agreed(text: str) -> str:
 def without_keys(text: str) -> str:
     """What a program printed, for someone who has to work with it: only what looks like a key is taken out. A commit's
     number stays, and so does what is merely called a token (`assert token == 'abc'`), unlike with `redact`."""
-    return redacted(_without_private_keys(text), _KEYS_OF_ONE_LINE, _AWS_SECRET)
+    return redacted(_without_private_keys(text), *_KEYS_OF_ONE_LINE, _AWS_SECRET)
 
 
 # a mask that is there already: all of a value but for marks, up to where the next thing begins

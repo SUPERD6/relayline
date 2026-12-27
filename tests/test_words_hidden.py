@@ -287,6 +287,8 @@ def test_a_bearer_token_with_signs_and_padding_goes_whole():
     said = "password=abcdef，bearer ABSK" + "a1B2" * 5 + "+" + "c3D4e" * 5 + "/x== then"
     for mask in (redact, redact_words, redact_agreed, redact_all, without_keys):
         assert "c3D4" not in mask(said) and mask(said).endswith("] then"), mask(said)
+    after = redact("Bearer ABSK" + "a1B2" * 10 + "==-----BEGIN RSA PRIVATE KEY-----\n" + "MIIEabc0" * 5)
+    assert "MIIE" not in after and "hunter22" not in redact("Bearer ABSK" + "a1B2" * 10 + "/api_key=hunter22")
     for sign in "._-":
         assert "c3D4" not in redact("Bearer ABSK" + "a1B2" * 10 + sign + "c3D4e" * 3)
     path = "fix bearer src/auth/middleware_of_the_api.py"
