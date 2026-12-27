@@ -326,7 +326,8 @@ def test_only_the_window_the_unreadable_usage_falls_in_is_unknown(monkeypatch, e
 
 
 def test_a_self_run_of_unknown_usage_is_left_out_of_a_trial(monkeypatch):
-    row = {"type": "selfrun", "trial": "t1", "usage4": {}, "ae_usd": None, "ts": 1.0, "ok": True, "bucket": "b", "agent": "codex"}
+    row = {"type": "selfrun", "trial": "t1", "usage4": {}, "ae_usd": None, "ts": 1.0, "ok": True, "bucket": "b", "agent": "codex",
+           "by_request": True, "messages": 1, "lead_session": "own"}
     monkeypatch.setattr(ledger, "rows", lambda p: [row, {**row, "usage4": usage.usage_dict(fresh=5), "ae_usd": 0.1}])
     got = trial.samples(paths(), {"id": "t1"})
     assert ["form this ccx does not know" in x.get("unmeasured", "") for x in got] == [True, False]
@@ -336,7 +337,7 @@ def test_a_self_run_of_unknown_cost_is_not_a_free_one_in_the_reports_ab_check():
     from ccx import report
     p = paths()
     row = {"type": "selfrun", "ts": time.time() - 5, "agent": "codex", "ok": True, "b": 3, "usage4": usage.usage_dict(fresh=5),
-           "ae_usd": 1.0}
+           "ae_usd": 1.0, "by_request": True, "messages": 1, "lead_session": "own"}
     for r in (row, {**row, "usage4": {}, "ae_usd": None}, {**row, "b": 5, "usage4": {}, "ae_usd": None}):
         ledger.append_event(p, r)
     for rid, used in (("r1", GOOD), ("r2", FORMS["input renamed"])):

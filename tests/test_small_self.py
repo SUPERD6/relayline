@@ -180,6 +180,11 @@ class TestSmallSelf(ReportEnv):
         for files, ctx, usd in (("1", "105000", 0.0216), ("3", "90000", 0.0077)):
             est = self.j(*ROUTE, "--files", files, "--lead", "claude:haiku:low", "--lead-ctx", ctx)["small_self"]["self_cost"]
             self.assertAlmostEqual(est["usd"], usd, places=3)
+        from ccx import plan
+        from ccx.config import Paths
+        cfg = {"routing": {"small_self_overhead_requests": 0}}                  # edited by hand
+        none = plan.self_cost(Paths(self.hub), cfg, "claude:sonnet:medium", 1, None, 0)
+        self.assertEqual(none["overhead_usd"], 0.035)
 
     def test_plain_terminal_is_priced_on_the_reference(self):
         self.on()

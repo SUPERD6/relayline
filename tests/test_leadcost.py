@@ -314,6 +314,8 @@ class TestCodex(Env):
         self.assertEqual([x["why"] for x in c["breaks"]], [["the conversation was compacted"]])
         write(f, [*rows, rows[-1]])                                              # Codex writes the same line once more
         self.assertEqual(leadcost.cache_breaks(p, "codex", f), c)
+        write(f, [*rows, {"type": "event_msg", "payload": {"type": "token_count", "info": None}}, rows[-1]])      # a quota line between
+        self.assertEqual(leadcost.cache_breaks(p, "codex", f), c)
 
     def test_effort_only_break_is_labelled(self):
         def tc(ts, inp, cached):

@@ -145,7 +145,7 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
     if selfruns:                 # one whose cost is not known, or has another task's in it, is none to compare with
         from . import trial
         times = trial.task_times(every, jobcost.whole(p, every), time.time())
-        selfruns = [{**r, "ae_usd": None} if trial.left_out(p, r, times) else r for r in selfruns]
+        selfruns = [{**r, "ae_usd": None} if trial.left_out(r, times) else r for r in selfruns]
     sub_sessions = ledger.run_sessions(every)
     unread: list = []          # compressed Codex session files in the window whose usage is not counted in full
     failed: list = []          # (tool, why): a tool whose reader failed, left out of the lead usage (#1199)
@@ -377,7 +377,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
     # J5: what the same lead turns would have cost one model rung down (the switch itself is ignored here)
     from .tiermodels import _rung_of
     ladders = tiermodels.ladder(cfg)
-    down_saving = 0.0
+    down_saving = None if lead_turns and all(x[2] for x in lead_turns) else 0.0
     for e in (x for x in data["events"] if x["role"] == "lead"):
         rung, ladder = _rung_of(e["agent"], e.get("model") or "", ladders), ladders.get(e["agent"], [])
         if rung and rung != ladder[-1]:
@@ -406,15 +406,17 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
 
     # per-task cost: Claude Code's own sub-agents (one transcript = one task) vs ccx sub-agent runs
     per_task: dict[str, list[float]] = defaultdict(list)
-    builtin: dict[tuple, float] = defaultdict(float)
+    builtin: dict[tuple, float | None] = defaultdict(float)         # None: not all of its cost is known
     for e in data["events"]:
         if e["role"] == "builtin":
-            builtin[(e["agent"], e["session"])] += e["ae"]
+            had = builtin[key := (e["agent"], e["session"])]
+            builtin[key] = None if had is None or e.get("open") else had + e["ae"]
     for t in tasks:
         if not t["open"]:
             per_task[f"ccx → {sub_runs[t['id']]['agent']}"].append(t["ae"])
     for (agent, _), v in builtin.items():
-        per_task[f"{agent.capitalize()} built-in sub-agent"].append(v)
+        if v is not None:
+            per_task[f"{agent.capitalize()} built-in sub-agent"].append(v)
     compare = [{"kind": k, "tasks": len(v), "mean_ae": round(sum(v) / len(v), 5),
                 "median_ae": round(sorted(v)[len(v) // 2], 5)} for k, v in sorted(per_task.items()) if v]
 
@@ -456,7 +458,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                    "reasons": data["reasons"],
                    "cps": round(known_ae / known_done, 5) if known_done else None,
                    **({"runs_cost_open": len(unsure)} if unsure else {}),
-                   **({"lead_requests_cost_open": lead_open} if (lead_open := sum(bool(e.get("open")) for e in data["events"])) else {}),
+                   **({"requests_cost_open": n} if (n := sum(bool(e.get("open")) for e in data["events"])) else {}),
                    "cache_read_share": round(cached / tot_in, 3) if tot_in else None,
                    "saving": (round(tr["saving_per_task_usd"] * n_delegated, 4) if measured
                               else round(sum(savings), 4) if savings else None),
@@ -471,7 +473,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                    "saving_note": None if measured else MEASURED_NOTE, "quota_stops": limit_hits,
                    "lead_turns": len(lead_turns), "lead_turn_tokens_median": mid[0] if mid else None,
                    "lead_turn_ae_median": round(mid[1], 4) if mid and not mid[2] else None,
-                   "lead_one_rung_down_saving": round(down_saving, 2) if lead_turns else None},
+                   "lead_one_rung_down_saving": round(down_saving, 2) if lead_turns and down_saving is not None else None},
         "streams": [{"agent": s[0], "role": s[1], "label": _label(s), "ae": round(v["ae"], 5),
                      "quota_units": round(v["quota_units"], 6),
                      "events": v["n"], **{k: v[k] for k, _ in BUCKETS},
@@ -697,7 +699,10 @@ def render_html(s: dict) -> str:
     subscription = (s.get("billing") or {}).get("mode") == "subscription"
     days = s["quota_days_series"] if subscription else s["days_series"]
     ci, gap = t.get("saving_ci95"), t.get("runs_cost_open")
-    any_gap = gap or t.get("lead_requests_cost_open")
+    any_gap = gap or t.get("requests_cost_open")
+
+    def part(text: str, k: str, who: str) -> str:           # who: a role, or an agent
+        return _part(text, t[k], any(x.get("runs_cost_open") for x in s["streams"] if who in (x["role"], x["agent"])))
     saving_note = (f"95% CI {_usd(ci[0])} … {_usd(ci[1])} · n={t['saving_n']}" if ci else
                    f"n={t['saving_n']} (CI needs ≥3 tasks)")
     measured = t.get("saving_kind") == "measured"
@@ -709,8 +714,9 @@ def render_html(s: dict) -> str:
                     + ". Measured (H11): what the lead saves is the requests it doesn't make — about one per small "
                     "task, only when it trusts ccx's check. Measure yours with `ccx trial start`")
     tiles = [
-        ("Total spend (AE$)", _part(_usd(t["ae"]), t["ae"], any_gap), f"last {s['days']} days · lead {_usd(t['lead_ae'])}"
-         + (f", its own sub-agents {_usd(t['builtin_ae'])}" if "builtin_ae" in t else "")
+        ("Total spend (AE$)", _part(_usd(t["ae"]), t["ae"], any_gap),
+         f"last {s['days']} days · lead {part(_usd(t['lead_ae']), 'lead_ae', 'lead')}"
+         + (f", its own sub-agents {part(_usd(t['builtin_ae']), 'builtin_ae', 'builtin')}" if "builtin_ae" in t else "")
          if s["lead_seen"] else f"last {s['days']} days · sub-agents only"),
         ("Sub-agent spend", _part(_usd(t["sub_ae"]), t["sub_ae"], gap),
          f"{t['runs']} run{'' if t['runs'] == 1 else 's'} · cost/success {_usd(t['cps'])}"
@@ -726,7 +732,8 @@ def render_html(s: dict) -> str:
             f"(`ccx lead --suggest`)" if t.get("lead_one_rung_down_saving") else "")),
         ("Cache-read share", "–" if t["cache_read_share"] is None else f"{t['cache_read_share'] * 100:.0f}%",
          "of all input tokens"),
-        ("Codex credits", f"{t['codex_credits']:,}", f"AE$ × {CREDITS_PER_USD} · quota stops {t['quota_stops']}"),
+        ("Codex credits", part(f"{t['codex_credits']:,}", "codex_credits", "codex"),
+         f"AE$ × {CREDITS_PER_USD} · quota stops {t['quota_stops']}"),
         # after what was spent: a saving only when `ccx trial` measured it. Until then no model figure is shown
         # (P1-4); `ccx stats --summary` still carries the labelled model for scripts.
         ("Saving (measured)", _usd(t["saving"]), saving_note) if measured else

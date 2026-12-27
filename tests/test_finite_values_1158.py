@@ -207,7 +207,8 @@ class TestReaders(Base):
 
     def test_a_selfrun_with_a_bad_amount(self):
         def selfrun(ae):
-            return {"type": "selfrun", "run_id": "s", "ts": time.time(), "b": 3, "ae_usd": ae}
+            return {"type": "selfrun", "run_id": "s", "ts": time.time(), "b": 3, "ae_usd": ae,
+                    "by_request": True, "messages": 1, "lead_session": "own"}
         # an amount that is no number is unknown, not $0 (#1564): counted apart, and the mean is the known one's
         known = {**selfrun(0.5), "run_id": "known"}
         for kind, bad in BAD.items():

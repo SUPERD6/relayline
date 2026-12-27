@@ -995,7 +995,7 @@ def self_cost(p: Paths, cfg: dict, lead: str, files: int, requests: float | None
     def priced(rung: str, usage: dict, n: float) -> float | None:         # n times one request of that length (n: 3.5)
         agent, model, _ = split_spec(rung or "")
         model = model or str((cfg.get("lead") or {}).get(agent) or "")
-        usd = context.request_usd(p, agent, model, {k: v / n for k, v in usage.items()})
+        usd = context.request_usd(p, agent, model, {k: v / n for k, v in usage.items()} if n > 0 else {})
         return None if usd is None else n * usd
 
     if requests:

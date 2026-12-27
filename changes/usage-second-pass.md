@@ -3,14 +3,15 @@
   `--suggest`, `--cache`, `--hint`), `ccx ab done`, `ccx verify --builtin --agent-id`, the helpers on the token page,
   the "do it yourself" estimate of `ccx route` and "one model rung down" in `ccx report` now count both. A model
   without a known price is shown as unknown (`null`), not as $0; `ccx report` says "+ unknown" next to a total that
-  leaves out such requests of the lead (`lead_requests_cost_open`).
+  leaves out such requests of the lead or its helpers (`requests_cost_open`).
 - **`ccx lead --suggest` reads what a reply used in the end.** Claude Code writes a reply as several lines and the
   first one has only the start of its output; the last one is taken now. `ccx lead --cache` no longer takes a Codex
   line that is written twice for a second break.
 - **`ccx trial`: a turn of the lead counts for one task.** With two tasks open at once, the turns in both times were
-  counted twice; they count for the one the lead began last. A self-run in whose time another task was begun is left
-  out of the comparison and says why; so is one of an older ccx, and the delegated task it began in, where the row does
-  not say enough (whose turns it has, or what its long requests cost). `ccx report` leaves out the same self-runs.
+  counted twice; they count for the one the lead began last. A self-run in whose time another task was begun, or
+  of which no turn was found, is left out of the comparison and says why. So is every self-run and `ccx trial tag` row
+  of an older ccx (it took one price for all requests), and a delegated task in whose time such a self-run began.
+  `ccx report` leaves out the same self-runs.
 - **A self-run sample (`defaults.ab_self_rate`) counts its own conversation only**, as one of `ccx trial` did; the
   turns of other conversations open at the time were in it too.
 - **A Codex helper keeps its own use** when the total it inherited is written once more before its first answer (its
