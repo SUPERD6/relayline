@@ -193,7 +193,7 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
     had = own if work is record else _dict(work.get("check"))
     check = own if own.get("cmd") and had.get("cmd") in (None, own["cmd"]) else had     # its own is the newer word on the same files
     pack["from"], since = _who(work, check), _who(record, own)
-    if other and pack["from"]["state"] == "finished":
+    if other == "taken back" or other and pack["from"]["state"] == "finished":
         pack["from"]["state"] = other
     if work is not record and pack["from"]["state"] == "finished":
         pack["from"] = {**since, "state": "finished"} if since["state"] == "no changes" else since       # there was nothing more to change

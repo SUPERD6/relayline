@@ -1213,13 +1213,16 @@ def test_a_run_only_spoke_when_nothing_is_other_than_the_one_before_left_it(tmp_
         assert not notin.only_spoke(tmp_path / "r3", rec), snap
 
 
-def test_what_was_taken_back_is_not_passed_on_as_done_or_as_still_there(tmp_path):
-    for n, (work, chain) in enumerate(((PARTIAL, "r1"), (QUOTA, "r1"), (PARTIAL, None), ({}, None))):
+def test_what_was_taken_back_is_said_to_be(tmp_path):
+    asked = "h t"                                                                  # it changed nothing
+    for n, (work, chain, ended, state) in enumerate((
+            (PARTIAL, "r1", "h u", "finished"), (QUOTA, "r1", "h u", "finished"), (PARTIAL, None, "h u", "finished"), ({}, None, "h u", "finished"),
+            (PARTIAL, "r1", asked, "reported partial"), (QUOTA, "r1", asked, "quota"), ({}, "r1", asked, "finished"))):
         d = tmp_path / str(n)
         a_job(d, work, CHECKED)
         p = Paths(d / "hub")
-        (p.runs / "r2" / "undo.json").write_text(json.dumps({"began": "h t", "ended": "h u", "chain_from": chain}), encoding="utf-8")
-        assert relaypack.build(p, ledger.load_run(p, "r2"), d)["from"]["state"] == "finished"
+        (p.runs / "r2" / "undo.json").write_text(json.dumps({"began": "h t", "ended": ended, "chain_from": chain}), encoding="utf-8")
+        assert relaypack.build(p, ledger.load_run(p, "r2"), d)["from"]["state"] == state
         (p.runs / "r2" / "undone.json").write_text(json.dumps({"ts": 9}), encoding="utf-8")
         assert relaypack.build(p, ledger.load_run(p, "r2"), d)["from"]["state"] == "taken back", n
 
