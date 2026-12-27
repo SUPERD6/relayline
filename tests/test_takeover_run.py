@@ -362,7 +362,8 @@ class TestRun(AdapterEnv):
         It is a copy of bash, which waits by itself for a line that never comes. A copy of `sleep` ends at once where all of
         coreutils are one program that goes by its own name (Ubuntu 26.04)."""
         named = Path(tempfile.mkdtemp(dir=self.tmp2)) / "codex"
-        shutil.copy2(shutil.which("bash"), named)
+        shutil.copyfile(shutil.which("bash"), named)            # its flags stay behind: macOS lets nobody set those of its own files
+        named.chmod(0o755)
         os.mkfifo(named.with_name("codex.wait"))
 
         def pids():
