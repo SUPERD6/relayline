@@ -35,11 +35,17 @@ def test_capture_cleanup():
     check_child()
 
 
+_patch_finished = False
+
+
 def test_change_then_put_back():
+    global _patch_finished
     # The next test's check exercises pytest's cleanup between two tests in this private probe.
     with mock.patch.dict(os.environ, {"TEST_ADDED": "remove me"}):
         pass  # patch.dict restores the dictionary by clearing and updating it
+    _patch_finished = True
 
 
 def test_after_pytest_cleanup():
+    assert _patch_finished, "test_change_then_put_back must run before the cleanup check"
     check_child()
