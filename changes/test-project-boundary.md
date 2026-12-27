@@ -1,2 +1,3 @@
-- Tests no longer use an enclosing Git checkout or ccx project's queue when the temporary directory is inside it.
-  They try the system temp folder instead and reject an explicit pytest temp base inside a project (#2172).
+- This repository's test suite tries the system temp folder when the configured one is inside a Git checkout or
+  ccx project, keeping scratch queues out of that project. Pytest rejects an explicit temp base inside a project
+  before clearing it, including with `--import-mode=importlib` (#2172).

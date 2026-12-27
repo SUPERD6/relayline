@@ -4,20 +4,26 @@ real ~/.ccx hub, ~/.codex, ~/.claude or ~/.dsh of the machine it runs on, and te
 other. No test finds a real agent CLI on its own either (e.g. a desktop app's bundled dsh from the registry):
 CCX_NO_LOCATE is set before any test, so the ccx processes the tests start inherit it (CCX_NO_START_SUMMARY too).
 Nor does a test write into the checkout's own .ccx/ (tests/_ccx_repo_outputs.py, issue #506)."""
+import importlib.util
 import os
 import shutil
 import sys
 import tempfile
+from pathlib import Path
 
 import pytest
 
-try:    # eval scripts copy this file alone to older checkouts
-    import _test_temp
-except ModuleNotFoundError as e:
-    if e.name != "_test_temp":
-        raise
+# pytest --import-mode=importlib need not put tests/ on sys.path. Load only our sibling
+# and let any failure inside it stop collection. Old eval checkouts get this file alone.
+_guard = Path(__file__).with_name("_test_temp.py")
+try:
+    _guard.lstat()
+except FileNotFoundError:
     _test_temp = None
 else:
+    _spec = importlib.util.spec_from_file_location("_test_temp", _guard)
+    _test_temp = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_test_temp)
     _test_temp.isolate_temp()  # before imports create folders, and before pytest chooses its tmp_path base
 
 os.environ["CCX_NO_LOCATE"] = "1"
