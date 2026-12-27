@@ -314,18 +314,23 @@ class Reads:
                 rows[jid] = f.job.project, f.row(*of.get(jid, ()))
             except DAMAGED:
                 rows[jid] = f.job.project, unreadable(f.job, lang, self.p)
-        rows.update({jid: (job.project if job.awaiting_record is not None else None, unreadable(job, lang, self.p))
-                     for jid, job in bad.items()})
-        everything = {"facts": good, "rows": rows, "agents": ais, "needs": needs,
+        # No API lane describes a start without a record: "doing" would claim an AI is already working.
+        starts = {jid: job for jid, job in bad.items() if job.awaiting_record or job.unknown_start}
+        rows.update({jid: (None, unreadable(job, lang, self.p)) for jid, job in bad.items() if jid not in starts})
+        everything = {"facts": good, "rows": rows, "starts": starts, "agents": ais, "needs": needs,
                       "spend": self._try("spend", lambda: self._spend(good), {"day": datetime.now().strftime("%Y-%m-%d"), "spent": {"unpriced": 1}}),
-                      "projects": self._try("projects", lambda: self._projects(good, rows, bad), [])}
+                      "projects": self._try("projects", lambda: self._projects(good, rows, starts), [])}
         said = ("why", "fix", "ask", "title", "yourself")              # sentences in the caller's language are no news
         parts = {part: (None, [part in self.unread, value if part == "spend" else [unsaid({k: v for k, v in x.items() if k not in said}) for x in value]])
                  for part, value in {**everything, "projects": self._same_for_all(everything["projects"])}.items() if part in PARTS}
         everything["upto"], everything["news"] = "0.0", None           # when nothing can be kept: `changes` then says "all of it again"
         try:
+            listed = {jid: (pid, self._neutral(good.get(jid), row)) for jid, (pid, row) in rows.items()}
+            # Notify a waiting reader to look again when the first record is pending, published or overdue.
+            listed.update({jid: (job.project, {"awaiting": True, "gone": job.awaiting_record and job.awaiting_record.gone})
+                           for jid, job in starts.items()})
             at, everything["upto"], everything["news"] = self.seen.note(
-                [("jobs", {jid: (pid, self._neutral(good.get(jid), row)) for jid, (pid, row) in rows.items()}, True), ("part", parts, False)], since)
+                [("jobs", listed, True), ("part", parts, False)], since)
             for jid, (_, row) in rows.items():
                 row["changed_at"] = round(at["jobs", jid])
             self.shared.looked = max(self.shared.looked, began)
@@ -340,19 +345,20 @@ class Reads:
         rest = {k: v for k, v in row.items() if k not in ("proof_why", "step")}
         return unsaid(rest) | ({"list": f.listed} if f and f.listed else {}) | ({"at": f.rec.get("current"), "doing": f.doing()} if f and f.running else {})
 
-    def _projects(self, good, rows, bad) -> list[dict]:
+    def _projects(self, good, rows, starts) -> list[dict]:
         last, open_, roots = {}, {}, {}
         for f in good.values():
             pid = f.job.project
             roots[pid] = f.job.root
             last[pid] = max(last.get(pid, 0), *(when(r.get("ts")) or 0 for r in f.job.runs))
             open_[pid] = open_.get(pid, 0) + (rows[f.job.id][1]["lane"] != "ended")
-        for job in bad.values():
-            if start := job.awaiting_record:
-                pid = job.project
-                roots[pid] = job.root
-                last[pid] = max(last.get(pid, 0), when(start.at) or 0)
-                open_[pid] = open_.get(pid, 0) + (not start.gone)
+        for job in starts.values():
+            pid, start = job.project, job.awaiting_record
+            if not start:
+                continue
+            roots[pid] = job.root
+            last[pid] = max(last.get(pid, 0), when(start.at) or 0)
+            open_[pid] = open_.get(pid, 0) + (not start.gone)
         named = {}
         for folder, e in self.catalog().items():
             root = viewdata.shown_project(folder)
@@ -591,7 +597,8 @@ class Reads:
         if a.get("project"):
             self._known(everything, scope, lang)
         lost = scope and any(pid is None for pid, _ in everything["rows"].values())        # a record nobody can tell the project of
-        bad = [x for x in PARTS if x in only and (x in everything["unread"] or x == "jobs" and lost)]
+        pending = any(job.unknown_start or scope in (None, job.project) for job in everything["starts"].values())
+        bad = [x for x in PARTS if x in only and (x in everything["unread"] or x == "jobs" and (lost or pending))]
         out: dict = {"upto": everything["upto"], **({"unread": bad} if bad else {})}
         if "projects" in only:
             out["projects"] = [x for x in everything["projects"]
@@ -655,7 +662,9 @@ class Reads:
                     continue
                 return {"jobs": [], "again": list(PARTS), "upto": everything["upto"], "more": False}
             # a record that broke says no more whose it is: whoever asks for one project reads the list again
-            news = [(kind, k, n) for kind, k, n in news if kind == "part" or k not in rows or scope is None or rows[k][0] in (scope, None)]
+            starts = everything["starts"]
+            news = [(kind, k, n) for kind, k, n in news if kind == "part" or scope is None or
+                    (starts[k].project in (scope, None) if k in starts else k not in rows or rows[k][0] in (scope, None))]
             page, more = news[:NEWS], len(news) > NEWS
             since = f"{since.partition('.')[0]}.{page[-1][2]}" if more else everything["upto"]
             if page or not rest():
@@ -675,6 +684,8 @@ class Reads:
     def _one(self, jid: str, caller: Caller, lang) -> tuple[Facts, dict]:
         scope = caller.scope(None)
         everything = self._now(lang)
+        if (job := everything["starts"].get(jid)) and job.awaiting_record and scope in (None, job.project):
+            raise Refused("unreadable", job.awaiting_record.title(lang))
         f = everything["facts"].get(jid) or next((f for f in everything["facts"].values() if jid in f.job.ids), None)
         if f is None and jid in everything["rows"] and scope is None:
             raise Refused("unreadable", say("api_why_unreadable", self.p, lang=lang))

@@ -135,8 +135,16 @@ def _background(argv: list[str], p, procs: list | None = None, piped: str | None
     # its stdout is a log the waiting parent reads (_child_extras): always the whole result there; the parent hands
     # the lead the one line (ccx/leadview.py)
     word = personcheck.hand_on(p, [onlyperson.CAP_BG])
-    proc = detach(_without_wait(argv), log, {"CCX_RUN_ID": run_id, "CCX_LEAD_VIEW": "full",
-                                             **({onlyperson.CAP_BG: word} if word != "1" else {})}, piped=piped)
+    try:
+        proc = detach(_without_wait(argv), log, {"CCX_RUN_ID": run_id, "CCX_LEAD_VIEW": "full",
+                                                 **({onlyperson.CAP_BG: word} if word != "1" else {})}, piped=piped)
+    except OSError:
+        # This ID was reserved above with no log. Opening the log before a failed Popen left an
+        # empty file that other commands mistook for a successful detach.
+        with suppress(OSError):
+            if not log.is_symlink() and log.stat().st_size == 0:
+                log.unlink()
+        raise
     pid = getattr(proc, "pid", None)
     start = proc_start(pid) if type(pid) is int else None
     ledger.note_background(log.parent, cwd, hidden, pid, start)

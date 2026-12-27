@@ -125,6 +125,7 @@ class Job:
     reviewer: dict | None = None                           # the record of a review of it that is under way
     unreadable: bool = False
     awaiting_record: viewdata.BackgroundStart | None = None
+    unknown_start: bool = False       # recent launch but no trustworthy project or run record
 
     @property
     def last(self) -> dict:
@@ -148,10 +149,12 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
     starts, now = {}, time.time()
     for f in ledger.record_files(rd.p):
         rid = f.parent.name
+        missing = False
         try:
             rec = rd.json_file(f)
             if rec is None:
-                if f.exists():
+                missing = not f.exists()
+                if not missing:
                     broken.append(rid)
                 elif start := viewdata.background_start(f.parent, now, float("-inf"), scratch):
                     starts[rid] = Job(rid, _group(start.root), unreadable=True, awaiting_record=start)
@@ -163,7 +166,10 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
                 root = homes.get(found[0]) or homes.setdefault(found[0], _group(found[0]))
                 seen[rid] = root, found[1]
         except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
-            broken.append(rid)
+            if missing:
+                starts[rid] = Job(rid, None, unreadable=True, unknown_start=True)
+            else:
+                broken.append(rid)
     jobs: dict[str, Job] = {}
     depth: dict[str, int] = {}
     for rid, (root, rec) in sorted(seen.items(), key=lambda x: (when(x[1][1].get("ts")) or 0, x[0])):
@@ -820,11 +826,6 @@ class Facts:
 
 def unreadable(job: Job, lang: str | None, p) -> dict:
     """The row of a job whose record cannot be read: nothing else about it is certain."""
-    if start := job.awaiting_record:
-        return {"id": job.id, "rev": "r-gone" if start.gone else "r-starting", "title": job.id, "project": job.project,
-                "state": "unreadable", "lane": "ended" if start.gone else "doing", "proof": "unknown",
-                "proof_why": start.title(lang), "check": "unknown", "review": "unknown", "started_at": when(start.at),
-                "spent": {}, "can": []}
     return {"id": job.id, "rev": "r-unreadable", "title": job.id, "state": "unreadable", "lane": "ended", "proof": "unknown",
             "proof_why": say("api_why_unreadable", p, lang=lang), "check": "unknown", "review": "unknown", "spent": {}, "can": []}
 

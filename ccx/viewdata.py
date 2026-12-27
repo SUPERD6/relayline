@@ -75,10 +75,14 @@ def background_start(folder: Path, now: float, since: float, scratch: list) -> B
         return None
     marker = folder / "bg.pending"
     cutoff = max(since, now - STALE_MIN * 60)
-    if marker.is_symlink():
-        raise ValueError("invalid background start")
     try:
+        if marker.is_symlink():
+            raise ValueError("invalid background start")
         data = json.loads(marker.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("run_id") != folder.name or not ledger.is_finite_num(data.get("ts")):
+            raise ValueError("invalid background start")
+        if data["ts"] > now + STALE_MIN * 60:
+            raise ValueError("invalid background time")
     except FileNotFoundError:
         try:
             if (folder / "bg.log").stat().st_mtime < cutoff:
@@ -86,21 +90,26 @@ def background_start(folder: Path, now: float, since: float, scratch: list) -> B
         except (FileNotFoundError, NotADirectoryError):
             return None
         raise ValueError("unknown background start") from None
-    if not isinstance(data, dict) or data.get("run_id") != folder.name or not ledger.is_finite_num(data.get("ts")):
-        raise ValueError("invalid background start")
+    except (OSError, ValueError, RecursionError):
+        # No trustworthy launch time. Even a damaged marker must age out of a project scan.
+        if marker.lstat().st_mtime < cutoff:
+            return None
+        raise
     at, cwd = data["ts"], data.get("cwd")
     if at < cutoff or data.get("hidden") is True:
         return None
-    if at > now + STALE_MIN * 60 or not isinstance(cwd, str) or not Path(cwd).is_absolute():
+    if not isinstance(cwd, str) or not Path(cwd).is_absolute():
         raise ValueError("unknown background start")
+    if is_scratch(worktree_repo(cwd) or cwd, scratch):     # as for run.json, before folding into the project
+        return None
     root = project_root(cwd)
     if not root or not root.is_dir():
         raise ValueError("unknown project")
-    if is_scratch(root, scratch):
-        return None
     by = data.get("started_by") or {}
     pid = by.get("pid") if isinstance(by, dict) else None
     gone = type(pid) is int and 0 < pid < 2**31 and runners.starting(data) is False
+    if gone and runners.win_unread(pid, by.get("start")):
+        gone = False        # Windows can deny the process query. Leave liveness unknown.
     # A fast child may have published and exited since the scan's first stat. Don't report that as a crash.
     return BackgroundStart(root, at, gone and not (folder / "run.json").exists())
 

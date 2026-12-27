@@ -2,6 +2,8 @@
 import json
 import os
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import pytest
@@ -37,6 +39,14 @@ def overview(p, root, monkeypatch):
     return ui.collect(p, root)
 
 
+def api(p, monkeypatch):
+    reads = apiread.Reads(p)
+    monkeypatch.setattr(reads, "_agents", lambda *a: [])
+    monkeypatch.setattr(reads, "_needs", lambda *a: [])
+    monkeypatch.setattr(reads, "_spend", lambda *a: {})
+    return reads
+
+
 def test_started_ids_have_no_authority_and_keep_their_project(start, monkeypatch):
     p, project, launch, spawn = start
     other = project.with_name("unrelated")
@@ -62,16 +72,41 @@ def test_started_ids_have_no_authority_and_keep_their_project(start, monkeypatch
     piece, = home["projects"][0]["tasks"][0]["pieces"]
     assert piece["run_id"] == d.name and not piece["ctl"] and not piece["act"]
     assert not home["running"] and unrelated.name not in json.dumps(home)
-    reads = apiread.Reads(p)
-    monkeypatch.setattr(reads, "_agents", lambda *a: [])
-    monkeypatch.setattr(reads, "_needs", lambda *a: [])
-    monkeypatch.setattr(reads, "_spend", lambda *a: {})
+    reads = api(p, monkeypatch)
     caller = apiread.Caller("ai", "codex", project)
     out = reads.look({"project": caller.project, "only": ["jobs", "projects"]}, caller)
     assert unrelated.name not in json.dumps(out)
     assert out["projects"][0]["open"] == 1
-    job, = out["jobs"]
-    assert job["id"] == d.name and job["proof"] == "unknown" and not job["can"] and job["lane"] == "doing"
+    assert out["unread"] == ["jobs"] and not out["jobs"] and not any(out["counts"].values())
+    with pytest.raises(apiread.Refused, match="first run record") as pending:
+        reads.job({"id": d.name, "lang": "en"}, caller)
+    assert pending.value.code == "unreadable"
+    with pytest.raises(apiread.Refused) as outside:
+        reads.job({"id": unrelated.name}, caller)
+    assert outside.value.code == "not_found"
+
+
+def test_api_poll_refreshes_the_affected_project_before_and_after_publication(start, monkeypatch):
+    p, project, launch, _ = start
+    reads = api(p, monkeypatch)
+    mine = apiread.Caller("ai", "codex", project)
+    other = apiread.Caller("ai", "codex", project.with_name("other"))
+    query = {"only": ["jobs"]}
+    before = reads.look(query, mine)
+    d = launch()
+    notice = reads.changes({"since": before["upto"]}, mine)
+    assert "jobs" in notice["again"] and not notice["jobs"]
+    pending = reads.look(query, mine)
+    assert pending["unread"] == ["jobs"] and not pending["jobs"]
+    outside = reads.look(query, other)
+    assert not outside.get("unread") and not outside["jobs"]
+    ledger.atomic_json(d / "run.json", dict(run_id=d.name, cwd=str(project), state="running",
+                                           ts=1800000000, mode="read", to="codex"))
+    os.utime(d / "run.json", (1800000000, 1800000000))
+    news = reads.changes({"since": pending["upto"]}, mine)
+    assert [j["id"] for j in news["jobs"]] == [d.name]
+    after = reads.look(query, mine)
+    assert not after.get("unread") and [j["id"] for j in after["jobs"]] == [d.name]
 
 
 def test_published_run_wins_even_on_the_same_polling_reader(start, monkeypatch):
@@ -97,20 +132,44 @@ def test_published_run_wins_even_on_the_same_polling_reader(start, monkeypatch):
 
 
 def test_missing_identity_expiry_and_window(start):
-    p, project, launch, spawn = start
+    p, project, launch, _ = start
     d = launch()
     rd = viewreader.Reader(p)
     for days, at in ((1 / 86400, 1800000002), (None, 1800000000 + viewdata.STALE_MIN * 60 + 1)):
         index, _ = workbench.collect(rd, project, days, now=at)
         assert not index["tasks"] and not index["incomplete"]
-    (d / "bg.pending").write_text("{", encoding="utf-8")
+    marker = d / "bg.pending"
+    marker.write_text("{", encoding="utf-8")
+    os.utime(marker, (1800000000, 1800000000))
     index, _ = workbench.collect(rd, project, None)
     assert index["incomplete"] == 1 and not index["tasks"] and d.name not in json.dumps(index)
     assert desk_seen.report(p, index, 7)["incomplete"] == 1
+    expired, _ = workbench.collect(rd, project, None, now=1800000000 + viewdata.STALE_MIN * 60 + 1)
+    assert not expired["incomplete"] and not expired["tasks"]
+
+
+def test_spawn_failure_does_not_suggest_a_missing_job(start):
+    p, project, launch, spawn = start
     spawn.side_effect = OSError("could not launch")
     with pytest.raises(OSError):
         launch()
-    assert not workbench.collect(rd, project, None)[0]["tasks"]
+    for file in p.runs.glob("*/bg.log"):        # time.time() is mocked, file stamps are not
+        os.utime(file, (1800000000, 1800000000))
+    index, _ = workbench.collect(viewreader.Reader(p), project, None)
+    assert not index["tasks"] and not index["incomplete"]
+
+
+def test_project_trial_is_hidden_but_an_inside_worktree_is_shown(start):
+    p, project, launch, _ = start
+    (project / ".git").mkdir()
+    trial = project / ".ccx" / "trial"
+    checkout = project / ".ccx" / "worktrees" / "real"
+    trial.mkdir(parents=True)
+    checkout.mkdir(parents=True)
+    hidden, real = launch(trial), launch(checkout)
+    card = now.collect(p, project, offline=True)
+    assert [r["run_id"] for r in card["items"]] == [real.name]
+    assert not card["incomplete"] and hidden.name not in json.dumps(card)
 
 
 def test_dead_child_is_not_reported_as_running_or_finished(start, monkeypatch):
@@ -118,6 +177,7 @@ def test_dead_child_is_not_reported_as_running_or_finished(start, monkeypatch):
     spawn.return_value.pid = 42
     monkeypatch.setattr(delegation, "proc_start", lambda pid: "first")
     monkeypatch.setattr(runners, "ccx_alive", lambda rec: False)
+    monkeypatch.setattr(runners, "win_unread", lambda *a: False)
     d = launch()
     events = desk_seen.report(p, desk_events.collect(p, project, 7), 7)
     change, = events["changes"]
@@ -125,6 +185,17 @@ def test_dead_child_is_not_reported_as_running_or_finished(start, monkeypatch):
     row, = now.collect(p, project, offline=True)["items"]
     assert row["status"] == "stale" and row["facts"]["execution"] == "unknown"
     assert not (d / "run.json").exists()
+
+
+def test_an_unreadable_process_is_not_known_to_have_exited(start, monkeypatch):
+    p, project, launch, spawn = start
+    spawn.return_value.pid = 42
+    monkeypatch.setattr(delegation, "proc_start", lambda pid: "nt:123")
+    monkeypatch.setattr(runners, "ccx_alive", lambda rec: False)
+    monkeypatch.setattr(runners, "win_unread", lambda *a: True)
+    launch()
+    row, = desk_events.collect(p, project, 7)["tasks"]
+    assert row["owner_alive"] is None and row["event"]["state"] == "unknown"
 
 
 def test_unknown_scope_and_write_failure_never_launch_twice(start, monkeypatch):
@@ -139,6 +210,8 @@ def test_unknown_scope_and_write_failure_never_launch_twice(start, monkeypatch):
         card = now.collect(p, root, offline=True)
         assert card["incomplete"] == 1 and d.name not in json.dumps(card)
     assert overview(p, other, monkeypatch)["unreadable_lines"] == 1
+    result = api(p, monkeypatch).look({"only": ["jobs"]}, apiread.Caller("person"))
+    assert result.get("unread") == ["jobs"] and not result["jobs"] and d.name not in json.dumps(result)
 
 
 def test_reserved_ids_and_hidden_launches_are_not_work(start):
@@ -162,13 +235,71 @@ def test_dispatch_uses_the_parsed_project_not_its_own_folder(start, monkeypatch,
     assert row["run_id"] == answer["run_id"]
 
 
-def test_no_silent_loss_of_a_batch(start):
+def test_no_silent_loss_of_a_batch(start, monkeypatch):
     p, project, launch, _ = start
     folders = [launch() for _ in range(20)]
     ids = {d.name for d in folders}
-    for d in folders[:16]:
+    def publish(d):
         rec = dict(run_id=d.name, cwd=str(project), state="running", ts=1800000000)
-        (d / "run.json").write_text(json.dumps(rec), encoding="utf-8")
-    card = now.collect(p, project, offline=True)
-    assert not card["incomplete"] and len(card["items"]) == 20
-    assert {i["run_id"] for i in card["items"]} == ids
+        ledger.atomic_json(d / "run.json", rec)
+        os.utime(d / "run.json", (1800000000, 1800000000))
+    for d in folders[:16]:
+        publish(d)
+    # Pause the scan on the first missing record. Publish the other three on a writer thread,
+    # then let the scan finish. No scheduler luck, no sleep, no repeated launch of a real process.
+    barrier = threading.Barrier(2, timeout=10)
+    read, paused = viewdata.background_start, []
+    def during(folder, *args):
+        if not paused:
+            paused.append(folder)
+            barrier.wait()
+            barrier.wait()
+        return read(folder, *args)
+    def write():
+        barrier.wait()
+        for d in folders[16:]:
+            if d != paused[0]:
+                publish(d)
+        barrier.wait()
+    monkeypatch.setattr(viewdata, "background_start", during)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        done = pool.submit(write)
+        mid = now.collect(p, project, offline=True)
+        done.result()
+    assert [r["run_id"] for r in mid["items"] if r["status"] == "queued"] == [paused[0].name]
+    publish(paused[0])
+    final = now.collect(p, project, offline=True)
+    for card in (mid, final):
+        assert not card["incomplete"] and len(card["items"]) == 20
+        assert {i["run_id"] for i in card["items"]} == ids
+    assert {r["status"] for r in final["items"]} == {"running"}
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check the background start in the workbench")
+def test_workbench_does_not_send_a_background_start_to_the_queue(tmp_path, monkeypatch):
+    from test_ui_runs import HeadlessBrowser
+    from test_workbench import _serve
+    p, project = Paths(tmp_path / "hub"), tmp_path / "work"
+    project.mkdir()
+    monkeypatch.setenv("CCX_HUB", str(p.hub))
+    rid = ledger.new_run_id(p)
+    ledger.note_background(p.runs / rid, project, False, None, None)
+    srv = ui.UI(p, project=project, idle_s=60, workbench=True)
+    thread, browser = _serve(srv), None
+    try:
+        browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for("!!document.querySelector('#detail h1')")
+        for lang, expected in (("en", "first run record"), ("zh", "首条运行记录")):
+            browser.evaluate(f"localStorage.setItem('ccx-lang', '{lang}')")
+            browser.call("Page.reload", {})
+            browser.wait_for(f"document.documentElement.lang === '{lang}' && !!document.querySelector('#detail .panel')")
+            text = browser.evaluate("document.querySelector('#detail .panel').innerText")
+            assert expected in text and "queue" not in text and "原队列" not in text
+            assert rid in browser.evaluate("document.querySelector('#detail').innerText")
+            assert not browser.evaluate("!!document.querySelector('#decision')")
+    finally:
+        if browser:
+            browser.close()
+        srv.stop()
+        thread.join(5)
