@@ -220,7 +220,7 @@ def edited_tests(diff: str, lost: Callable[[str, str], bool] | None = None) -> l
     """Files whose change can make the earlier tests pass without the code being right, deleted ones included:
     - test files that existed before the run and lost or changed lines, or in which a test that was there got a mark that
       switches it off (skip, xfail, another one's `.only`), or that have a name now by which they may not be run any
-      more (`lost` is asked too, of the old and the new name: for what only the project itself says), without a changed
+      more (`lost` is asked too, of the old and the new name, "" for none: for what only the project itself says), without a changed
       line too; other additions to old ones are fine, and so are new test files without an `.only`, which with some
       runners stops every other file too.
       Round 5: a builder rewrote an existing regression test's assertion to fit its misreading of the task, and the
@@ -236,6 +236,8 @@ def edited_tests(diff: str, lost: Callable[[str, str], bool] | None = None) -> l
             name = old
         elif old and new and old != new and not is_test_settings(old) and (
                 is_test_file(old) and _may_not_run(old, new) or lost and lost(old, new)):
+            name = old
+        elif old and new is None and lost and not is_test_file(old) and lost(old, ""):          # gone, or moved by hand
             name = old
         elif new and old is None and is_test_file(new) and new.lower().endswith(_JS_CODE) and any(
                 ln.startswith("+") and _ONLY_JS.search(ln) for ln in lines):

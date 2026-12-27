@@ -389,6 +389,16 @@ def test_a_name_by_which_this_project_does_not_find_its_tests(tmp_path, files, c
     assert renamed(tmp_path, files, check, old, new) == ([old] if seen else [])
 
 
+@pytest.mark.parametrize("files, check, old, seen", [
+    ({"pytest.ini": "[pytest]\npython_files = check_*.py\n"}, "pytest", "tests/check_a.py", True),
+    ({"pytest.ini": "[pytest]\npython_files = check_*.py\n"}, "pytest", "src/a.py", False), ({}, "pytest", "src/a.py", False),
+    ({"jest.config.js": "module.exports = { testMatch: ['**/*.check.js'] }\n"}, "npx jest", "src/a.check.js", True),
+    ({"jest.config.js": "module.exports = { testMatch: ['**/*.check.js'] }\n"}, "npx jest", "src/a.js", False),
+    ({"jest.config.js": "const m = ['x'];\nmodule.exports = { testMatch: m }\n"}, "npx jest", "src/a.js", False)])
+def test_one_that_only_this_project_calls_a_test_is_gone(tmp_path, files, check, old, seen):
+    assert renamed(tmp_path, files, check, old, None) == ([old] if seen else [])
+
+
 def renamed(tmp_path, files, check, old, new):
     from ccx.coverage import edited_here
     git(tmp_path, "init", "-q")
@@ -397,8 +407,11 @@ def renamed(tmp_path, files, check, old, new):
         (tmp_path / name).write_text(text, encoding="utf-8")
     git(tmp_path, "add", ".")
     git(tmp_path, "commit", "-qm", "init")
-    (tmp_path / new).parent.mkdir(parents=True, exist_ok=True)
-    git(tmp_path, "mv", old, new)
+    if new:
+        (tmp_path / new).parent.mkdir(parents=True, exist_ok=True)
+        git(tmp_path, "mv", old, new)
+    else:
+        (tmp_path / old).unlink()
     return edited_here(git(tmp_path, "diff", "HEAD"), check, tmp_path, tmp_path)
 
 
@@ -429,6 +442,10 @@ A, B = "src/api.test.js", "src/old.test.js"
     ({"ci.config.js": "module.exports = { testMatch: ['**/api*.js'] }\n"}, "npx jest --config ci.config.js", A, B, True),
     ({".mocharc.yml": "spec:\n  - test/**/*.unit.js\n"}, "npx mocha", "test/a.unit.js", "test/a.js", True),
     ({"playwright.config.ts": "export default { testMatch: /.*\\.e2e\\.ts/, testIgnore: '**/old/**' }\n"}, "npx playwright test", "e2e/a.e2e.ts", "e2e/a.ts", True),
-    ({"vite.config.ts": "export default { optimizeDeps: { include: ['src/api'] }, test: { coverage: { include: ['src/a*'] } } }\n"}, "npx vitest", A, B, False)])
+    ({"vite.config.ts": "export default { optimizeDeps: { include: ['src/api'] }, test: { coverage: { include: ['src/a*'] } } }\n"}, "npx vitest", A, B, False),
+    ({}, "npx jest --maxWorkers 2", "src/a2.test.js", "src/b.test.js", False), ({}, "bun test api", A, B, True),
+    ({}, "npx cypress run --config specPattern=cy/*.e2e.js", "cy/a.e2e.js", "cy/a.js", True),
+    ({"cy.js": "module.exports = { e2e: { specPattern: 'cy/*.e2e.js' } }\n"}, "npx cypress run --config-file cy.js", "cy/a.e2e.js", "cy/a.js", True),
+    ({"jest.config.js": "module.exports = { testRegex: '(a+)+$' }\n"}, "npx jest", "src/" + "a" * 60 + ".test.js", B, True)])
 def test_a_javascript_test_that_its_runner_may_not_find_any_more(tmp_path, files, check, old, new, seen):
     assert renamed(tmp_path, files, check, old, new) == ([old] if seen else [])

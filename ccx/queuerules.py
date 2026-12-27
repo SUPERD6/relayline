@@ -377,8 +377,8 @@ def _redone(p, record: dict, it: dict) -> tuple[bool, str | None]:
     nothing else has a repair."""
     if it.get("verdict") is not False:
         return False, None
-    first = ledger.look_record(p.runs / str(it.get("run")) / "run.json")[0] if p and record.get("mode") == "read" else None
-    if first and wholejob.only_an_answer(record, first):    # a question about it repairs nothing
+    first = ledger.look_record(p.runs / str(it.get("run")) / "run.json")[0] if p else None
+    if first and wholejob.only_an_answer(record, first):    # a question about it, or a message answered in its session, repairs nothing
         return False, None
     redo, unknown = _redo_of(p, record, _settled(it))
     return (True, None) if redo or it.get("run") and _redo_of(p, record, it["run"])[0] else (False, unknown)

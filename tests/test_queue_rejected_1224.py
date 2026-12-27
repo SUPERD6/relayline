@@ -262,6 +262,17 @@ class TestTheNewestRunDecides(RejectEnv):
         self.assertIs(self.items()[a].get("verdict"), True)
         self.assertEqual([x["id"] for x in self.accept(a)["accepted"]], [a])
 
+    def test_a_yes_to_a_message_answered_in_its_session_lets_no_rejected_work_in(self):
+        self.repo()
+        a = self.piece("one", {"a.txt": "a\n"})
+        run = self.items()[a]["run"]
+        self.verdict(run, False)
+        answer = self.redo(run, "20271029-120500-msg", resume_chain=0, result={"status": "done", "summary": "hello"})    # it may write, as `run` could
+        self.verdict(answer, True)
+        self.assertIs(self.items()[a].get("verdict"), False)
+        self.assertIn(f"you rejected this run (`ccx verify {run} --ok 0`)", self.accept(a, code=2)["refused"][0]["why"])
+        self.assertFalse((self.work / "a.txt").exists())
+
     def test_a_no_to_an_answer_turns_no_work_down(self):
         a, b, run = self.first_done_second_waiting()
         self.verdict(self.asked(run, "20271029-120500-ask"), False)

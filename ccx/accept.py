@@ -7,7 +7,7 @@ fails, or when somebody switched the project or committed meanwhile (#1112). A m
 done <id> --ok 1` would (its run gets the lead's verdict, what waited on it is released) and the merge goes into the
 ledger (`q_accept` rows, runs/<run>/merge.json).
 
---all-ready skips unverified pieces and names them (`left_unverified`). Naming one in `q accept` manually accepts it
+--all-ready skips unverified pieces and those put aside (`ccx verify --dismiss`) and names them (`left_unverified`, `left_aside`). Naming one in `q accept` manually accepts it
 and lands its branch, if any. Alternatively, `ccx verify <run_id> --ok 1` confirms the run
 first. Use `q accept` for any branch still outstanding.
 Refused, each with why: a piece that is not done (running, failed, no_changes, review_failed, blocked, still
@@ -768,6 +768,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     else:
         known = None
         wq.judged(p, q)  # match the grant's preview
+    put_aside = {i for i in asked if all_ready and known and i in known and known[i].aside}
+    asked = [i for i in asked if i not in put_aside]           # "all of them" is no word about one that the person did not want
     if pinned is not None and not dry_run:
         from .grantcheck import merge_change
         if ref != pinned["ref"] or tip != pinned["tip"] or asked != list(pinned["pieces"]):
@@ -794,6 +796,9 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         out["left_unverified"] = [
             {"id": i, "why": (check_not_counted(_rec(p, items[i].get("run"))) or "it is not verified yet")
              + f"; read its changes, then `ccx q accept {i}`"} for i in q["order"] if items[i]["status"] == "unverified"]
+    if put_aside:
+        out["left_aside"] = [{"id": i, "why": f"it was put aside; `ccx q accept {i}` takes it in all the same"}
+                             for i in q["order"] if i in put_aside]
     ok_ids: list[str] = []
     for i in asked:
         tree = pinned["pieces"][i].get("tree") if pinned is not None else None

@@ -493,6 +493,14 @@ def test_a_check_that_shows_nothing_does_not_make_a_piece_done(monkeypatch, why)
     assert out["results"][0]["ok"] and out["results"][0]["check"].items() >= why.items()           # as in a queue: a review saw all of it
 
 
+@pytest.mark.parametrize("word", ["partial", "failed"])
+def test_after_a_check_that_shows_nothing_its_own_word_counts(monkeypatch, word):
+    M = {**rec("M", None, f"[a] {word}: x\n[b] done: x"), "review": {"verdict": "pass", "independent": True}}
+    out, fake = _finish(monkeypatch, M, [req("a", check="c"), req("b", check="d")], checks=[NOTHING, True, NOTHING, NOTHING, True],
+                        runs=[(None, f"[a] {word}: still"), (None, "")])
+    assert fake.started and not (out["results"][0]["ok"] and not out["results"][0].get("spun_off")), out["results"][0]
+
+
 def test_nor_when_it_is_run_again_or_did_the_piece_on_its_own(monkeypatch):
     fake = _Fake(monkeypatch, [NOTHING, False, False, True], [(None, "")] * 2)
     usual = fake._run

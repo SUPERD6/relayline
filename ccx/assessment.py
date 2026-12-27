@@ -94,6 +94,7 @@ import re
 # vendor's CLI installed, or the others have no usable rung configured): no review was possible, which is the
 # same as no review being asked for (not a review that broke).
 NO_REVIEWER = "no reviewer from another vendor installed"
+KEPT_OUT = "nobody can review it but "                # who is there was to take no part in the job (joblimits.py): the same
 
 # The optional "Ran pytest <arguments>: " prefix (fewer accepted rather than more). Arguments are separated by
 # single spaces and each must be one of:
@@ -201,7 +202,7 @@ def task_program(check: dict) -> str:
 
 def _no_reviewer(review: dict) -> bool:
     if review.get("verdict") == "not-run":
-        return review.get("error") == NO_REVIEWER
+        return review.get("error") == NO_REVIEWER or str(review.get("error")).startswith(KEPT_OUT)
     # tests-mode review (review_tests.py): starts as this "unknown" and is replaced once a reviewer runs
     return (review.get("verdict") == "unknown" and review.get("unknown_reasons") == [NO_REVIEWER]
             and not review.get("reviewer_calls"))

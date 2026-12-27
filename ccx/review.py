@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from . import allowlist, fence, learn, ledger, owed, review_seen
-from .assessment import files_before, task_program
+from .assessment import KEPT_OUT, files_before, task_program
 from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, beside, changes, cut_note, noted_lines,  # noqa: F401
                       diff_base, is_test_file)                                    # (moved there, #1589)
 from .config import provider_of
@@ -1014,6 +1014,18 @@ def _task_cut_note(n: int) -> str:
             "asked: name in one [note] that part of the task was not visible to you.)")
 
 
+def tests_edited(p: Paths, record: dict, diff: str) -> list[str]:
+    """`edited` of `brief` for a review that a stage of its own makes of what `record`'s run did."""
+    from .coverage import edited_here
+    from .workspace import run_snapshot
+    cwd = Path(record.get("cwd") or ".")
+    try:
+        repo = Path((run_snapshot(p, record) or {}).get("repo") or cwd)
+    except Exception:  # noqa: BLE001 — a damaged record: the names are read from the folder it ran in
+        repo = cwd
+    return edited_here(diff, (record.get("check") or {}).get("cmd"), cwd, repo)
+
+
 def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check: dict | None = None,
           edited: list[str] | None = None, static: str = "", cwd: Path | None = None,
           focus: dict | None = None, covers: dict | None = None, rubric: bool = True,
@@ -1487,7 +1499,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             said = {str(rung).split(":")[0] for rung, no in unusable.items() if no == NOT_LISTED}      # said there
             passed_over += _left_out([x for x in unlisted if x.split(":")[0] not in said], cands)
     nobody = ("no reviewer from another vendor installed" if not rc.get("takes_no_part") else
-              f"nobody can review it but {', '.join(rc['takes_no_part'])}, who is to take no part in this job") if not unlisted else (
+              f"{KEPT_OUT}{', '.join(rc['takes_no_part'])}, who is to take no part in this job") if not unlisted else (
         f"every reviewer candidate ({', '.join(dict.fromkeys(unlisted))}) is outside security.allowed_models: "
         "nothing was started; list a model of another vendor, or review it yourself")
     if late:

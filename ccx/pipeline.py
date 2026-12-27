@@ -1235,7 +1235,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         rs["not_whole"] = {**(rs.get("not_whole") or {}), name: left}
         text = rv.brief(build["run_id"], task, reference(_cut((build.get("result") or {}).get("summary"),
                                                               SUMMARY_CHARS)),
-                        diff, max_diff, as_judged(build).get("check"), covers=(build.get("check") or {}).get("covers"),
+                        diff, max_diff, as_judged(build).get("check"), rv.tests_edited(p, build, diff), covers=(build.get("check") or {}).get("covers"),
                         plan=reference(plan) if plan else "", whole=True,
                         static=rules_of_run(p, build, rs.get("rules_commit")), unseen=rv.review_seen.named(left, diff, cwd))
         if said:                  # beside the diff, not in its max_diff budget

@@ -597,7 +597,8 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      replaced. What was said of the job on the `ccx ui --chat` page holds as well, also after `ccx resume`,
      with `--carry-on` of a conversation ccx had in that job, and in an AI's `ccx_run`: an agent that is to take no part neither
      works, takes over nor reviews until you name it, at the page or with `--to` in a terminal (`ccx_run` refuses it, as does a
-     `--model` of its without `--to`); the reviewer and the check named there stay, and so does "no review". For a conversation ccx did not start, see `--carry-on`.
+     `--model` of its without `--to`; an AI that types the command in your terminal cannot be told from you for certain, so it is not stopped);
+     the reviewer and the check named there stay, and so does "no review", until you give `--review on` or a `--reviewer`. For a conversation ccx did not start, see `--carry-on`.
    - A timeout or crash: `ccx resume <run_id>` continues (as does `ccx task resume` for a checkpointed task),
      keeping the run's label, acceptance check and review setting (`ccx resume` takes `--check` / `--review` to
      change them; `ccx task resume` always keeps them). When somebody committed or edited in the folder since, its review
@@ -1817,7 +1818,8 @@ plan `files` stays the routing estimate) run as one run of up to `max_pieces` (5
 That run never escalates and starts no sub-agents of its own. Afterwards each piece is judged on its own: by its
 `check` when it has one (whatever the run's overall status), else by its own `[id] done|partial|failed` line in the
 summary; a piece with neither is `unconfirmed` (not done, not redone: look at the diff). A piece whose check
-passed but ran no test (`--collect-only`, say) is `unverified`: not done unless a review passed the whole diff, and not redone. Pieces not done get one
+passed but ran no test (`--collect-only`, say) is `unverified`: not done unless a review passed the whole diff, and not redone; what
+its own line calls failed or partial stays that and is redone. (A piece that found no other to be merged with runs and is told of like any run.) Pieces not done get one
 follow-up in the same session; a piece whose check still fails, or that still reports failed or partial, becomes a
 run of its own on the usual ladder. If the run stopped for a reason a retry would meet again (quota, login, `ccx
 stop`, timeout, the machine, budget), nothing more starts: those pieces are `not_run`, for `ccx resume` of the run
@@ -2429,7 +2431,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   file: its answer has `not_in_project` with the accept to type, and `ccx now` and the page keep it under what waits for you
   until it is in, with what stood in the way of the last try. Merged it yourself: the verdict notices (its commits are in
   the branch), or accept it once more. Not wanted after all: `ccx verify <run id> --dismiss` takes it off the list, the
-  verdict stays. A later run takes its place in the lists only when it went on with that work and still counts; another
+  verdict stays, and neither `ccx autonomy merge` nor `ccx q accept --all-ready` puts it in. A yes to the answer of a question about the work is none to the work:
+  it goes on waiting for yours. A later run takes its place in the lists only when it went on with that work and still counts; another
   version of the task, in a copy of its own, does not. Runs of an older ccx are not brought up. Each time `ccx q accept` gets as far
   as merging is a line `accept` in the run's `events.jsonl` (a look, or a refusal before that, leaves none): by whom (`page`, `line`, `ai`, `ccx` for an automatic merge, `unknown`), into which branch, from which commit, or what stood in the way.
   After a `git revert` of a merge git still counts the piece as merged: when you run `q accept` again on a piece with

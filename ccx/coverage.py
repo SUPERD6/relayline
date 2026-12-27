@@ -471,12 +471,13 @@ def _conftest_ignores(files: list[str], repo: Path) -> list[str]:
 
 
 def edited_here(diff: str, cmd: str | None, cwd: Path, repo: Path) -> list[str]:
-    """testrules.edited_tests, which here also knows a file that was given a name by which this project's tests are not found."""
+    """testrules.edited_tests, which here also knows a file that only this project calls a test, when it is gone or was given a name
+    by which the tests are not found."""
     return edited_tests(diff, lambda old, new: _lost(old, new, cmd or "", Path(cwd), Path(repo)))
 
 
 def _lost(old: str, new: str, cmd: str, cwd: Path, repo: Path) -> bool:
-    """Is a test that was called `old` (from the top of the repository) perhaps not run any more now that it is called `new`:
+    """Is a test that was called `old` (from the top of the repository) perhaps not run any more now that it is called `new` ("": gone):
     by which files the settings of the test runner take for tests, or by what the command picks?"""
     was, now = (_rel(repo / f, cwd) or f for f in (old, new))
     if old.lower().endswith(_JS_CODE):

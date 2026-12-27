@@ -276,7 +276,8 @@ def test_in_a_worktree_of_its_own_everything_is_the_run_s(repo, tmp_path, monkey
 
 @pytest.mark.parametrize("answer, stands", [
     ("REVIEW: pass", "unknown"), ("REVIEW: pass\nNOT OPENED: none", "passed"), ("REVIEW: pass, all good.\n**NOT OPENED:** `none`.", "passed"),
-    ("REVIEW: pass. NOT OPENED: none.", "passed"), ("REVIEW: pass\nNOT OPENED: none (I read all of them)", "passed"),
+    ("REVIEW: pass. NOT OPENED: none.", "passed"), ("REVIEW: pass, NOT OPENED: none", "passed"), ("REVIEW: pass\nNOT OPENED: none (unit by unit)", "passed"),
+    ("REVIEW: pass\nNOT OPENED: none (unable to read a big one)", "unknown"), ("REVIEW: pass\nNOT OPENED: none (I read all of them)", "passed"),
     ("REVIEW: pass\nNOT OPENED: none, but a.py was too long", "unknown"), ("REVIEW: pass\nNOT OPENED: none — shared/b.py aside", "unknown"),
     ("REVIEW: pass\nNOT OPENED: shared/b.py", "unknown"), ("REVIEW: pass\nNOT OPENED: none of the shared ones", "unknown")])
 def test_what_the_diff_shown_leaves_out_is_named_and_a_pass_without_it_is_in_doubt(tmp_path, monkeypatch, repo, answer, stands):

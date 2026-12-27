@@ -78,6 +78,7 @@ def begin(p, a, held) -> dict | None:
     if not getattr(a, "carry_on", None):
         return None
     from ..lead import lead_session_id
+    from ..snapshots import sweep
     from .common import _brief, _caller
     cwd = Path(a.cwd or os.getcwd())
     if not cwd.is_dir():
@@ -85,6 +86,7 @@ def begin(p, a, held) -> dict | None:
     if a.bg and a.brief == ["-"] and not a.brief_file:
         raise ValueError("--carry-on with --bg does not pass stdin on: give what you add as text or --brief-file")
     words = _brief(a).strip() if a.brief or a.brief_file else ""
+    sweep(p)                                    # a run whose ccx was killed: what was said of its job is found by its row
     held.enter_context(_folder(p, a, cwd, f"carrying on from {a.carry_on} with {a.to}", a.bg or a.dry_run))
     tool, _, session = a.carry_on.partition(":")
     session = session or found or _the_one(p, tool, cwd, lead_session_id(_caller(a.caller)) or "", a.to)

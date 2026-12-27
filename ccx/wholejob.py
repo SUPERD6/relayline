@@ -37,9 +37,9 @@ def parent(rec: dict) -> str | None:
 
 
 def only_an_answer(rec: dict | None, first: dict | None) -> bool:
-    """Did `rec`, which goes on from the write run `first`, only read? Then it is no newer version of that work, whatever was said
-    of it: a yes to it is a yes to what it told."""
-    return (rec or {}).get("mode") == "read" and (first or {}).get("mode") != "read"
+    """Did `rec`, which goes on from the write run `first`, only read, or answer a message? Then it is no newer version of that
+    work, whatever was said of it: a yes to it is a yes to what it told."""
+    return is_side(rec or {}) or (rec or {}).get("mode") == "read" and (first or {}).get("mode") != "read"
 
 
 def said(rec: dict) -> bool | None:
@@ -58,6 +58,11 @@ def only_looked(rec: dict) -> bool:
 
 def _worked(rec: dict) -> bool:
     return rec.get("mode") == "write" and rec.get("kind") not in NOTHING_RAN
+
+
+def is_work(rec: dict) -> bool:
+    """Did it change files for its job? The answer to a question or to a message is no work."""
+    return _worked(rec) and not is_side(rec)
 
 
 def _word_before(work: dict, rec: dict) -> bool:
@@ -152,10 +157,10 @@ def works_of(p, rec: dict) -> tuple[list[dict], str]:
     there is none that can) or "". The answer to a question or to a message is no work. Whether somebody judged them is not
     asked here: what they said they did not do is not done by that."""
     try:
-        runs = [rec, *_earlier(p, rec, before)]
-        works = [r for r in runs if _worked(r) and not is_side(r)]
+        runs = [rec, *_earlier(p, rec, went_on_from)]
+        works = [r for r in runs if is_work(r)]
         if not works:
-            up = before(runs[-1])
+            up = went_on_from(runs[-1])
             return [], "not known" if up is not None and up not in _ids(runs) else ""
         if works[0] is not rec:
             works[0] = last_that_ran(p, works[0])
@@ -300,6 +305,12 @@ def its_own(record: dict) -> bool:
 def before(rec: dict) -> str | None:
     """The run whose work this one goes on with, by its record; one that took over a conversation (`--carry-on`) has none."""
     return None if rec.get("continued") else rec.get("resumed_from") or rec.get("review_of")
+
+
+def went_on_from(rec: dict) -> str | None:
+    """The same, but one that took over a conversation of ccx's own names the run that was in it (delegate.carried_on)."""
+    on = rec["route"].get("carried_on") if isinstance(rec.get("route"), dict) else None
+    return before(rec) or (on.get("run") if isinstance(on, dict) else None)
 
 
 def work_so_far(p, record: dict, prev: dict, job: list[dict], up: list[dict] | None = None) -> list[dict]:

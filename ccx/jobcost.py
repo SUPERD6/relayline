@@ -125,8 +125,13 @@ def last_in(p, session: str | None, until: dict | None = None) -> dict | None:
     return _load(p, last) if last else None
 
 
+def _talked_in(row: dict) -> list:
+    """The conversations that a run of this ledger row worked in; of one that was cut off early only the one it went on with is known."""
+    return [*(row["sessions"] if isinstance(row.get("sessions"), list) else ()), row.get("session_id")]
+
+
 def last_id(p, session: str | None, until: dict | None = None) -> str | None:
-    rows = [r for r in ledger.rows(p) if not r.get("type") and r.get("run_id") and session in (r.get("sessions") or ())
+    rows = [r for r in ledger.rows(p) if not r.get("type") and r.get("run_id") and session in _talked_in(r)
             and (until is None or when(r) < when(until))] if session else []
     return max(rows, key=when)["run_id"] if rows else None
 
@@ -205,8 +210,8 @@ def whole(p, rows: list[dict]) -> dict[str, list[dict]]:
     jobs that are over: it reads a record only of a run that goes on with another, once."""
     by_id, came, talks = ledger.runs_by_id(rows), {}, {}
     for r in sorted(by_id.values(), key=when):
-        for sid in r["sessions"] if isinstance(r.get("sessions"), list) else ():
-            if isinstance(sid, str):
+        for sid in dict.fromkeys(x for x in _talked_in(r) if isinstance(x, str)):
+            if sid:
                 talks.setdefault(sid, []).append(when(r))
     for rid, r in by_id.items():
         def last(session) -> str | None:            # as last_id, without going through the ledger for each

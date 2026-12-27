@@ -13,12 +13,12 @@ from .printed import file_name
 MOST = 100                                   # names in a brief; of more than these nobody can say that all were opened
 SECTION = re.compile(r"diff --git |--- (?=[^\n]*\n\+\+\+ )")
 CUT = re.compile(r"\n\\ ccx: only the first \d+ (?:characters )?of \d+ \w+ are shown here")          # changed.cut_note
-UNSEEN = re.compile(rf"\n(?:Binary files (?![^\n]* and /dev/null differ)[^\n]* differ|\\\\ ccx: [^\n]*{re.escape(NOT_GIVEN)})(?=\n|\Z)")
-KEY = re.compile(rf"--- [^\n]*\n\+\+\+ [^\n]*\n(?:-|\\\\ ){re.escape(KEY_FILE)}")         # changed.key_file_notes: at its place, not in a text
+UNSEEN = re.compile(rf"\n(?:Binary files (?![^\n]* and /dev/null differ)[^\n]* differ|\\ ccx: [^\n]*{re.escape(NOT_GIVEN)})(?=\n|\Z)")
+KEY = re.compile(rf"--- [^\n]*\n\+\+\+ [^\n]*\n(?:-|\\ ){re.escape(KEY_FILE)}")         # changed.key_file_notes: at its place, not in a text
 GONE = re.compile(r"(?m)^(?:deleted file mode |\+\+\+ /dev/null$)")
-SAID = re.compile(r"(?im)(?:^|(?<=[.;。；])[ \t]*)[ \t*_`>-]*(?:\[note\] *)?[*_`]*NOT[ _]OPENED[*_`]*[ \t]*[:：][ \t*_`]*(.*?)[ \t*_`.。]*$")
+SAID = re.compile(r"(?im)(?:^|(?<=[.,;。，；])[ \t]*)[ \t*_`>-]*(?:\[note\] *)?[*_`]*NOT[ _]OPENED[*_`]*[ \t]*[:：][ \t*_`]*(.*?)[ \t*_`.。]*$")
 NONE = re.compile(r"(?i)(?:none|nothing|no files?|无|没有)[*_`]*(?:[ \t]*(?:[(（,，;；—–]|-+ )(.*))?")         # "none of the tests" is some
-BUT = re.compile(r"(?i)\b(?:but|except\w*|besides|apart|other|only|not|could|un\w+|skip\w*)\b|n't|除|但|只|没|未|不")
+BUT = re.compile(r"(?i)\b(?:but|except\w*|besides|apart|other|only|not|could|un(?!i)\w+|skip\w*)\b|n't|除|但|只|没|未|不")
 NAMED = ("\nNot whole in what is shown here: {files}{where}. They are part of the change. Open each and judge it as well"
          "{gone}.")
 WHERE = " (paths from the top of the repository, which is `{top}` from the folder you are in)"

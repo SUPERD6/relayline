@@ -314,6 +314,17 @@ class TestAResume(Moves):
             self.assertEqual("weaker" in out, weaker, (out, rec["attempts"]))
         self.assertNotIn("weaker", rec)
 
+    def test_a_step_is_not_handed_to_one_who_is_to_take_no_part(self):
+        task = subprocess.run([sys.executable, str(CHECKPOINT), "init", "--title", "job", "--step", "part a"], cwd=self.work,
+                              env=self.env, check=True, capture_output=True, text=True).stdout.strip()
+        _, rec = self.go("run", "--from", "user", "--to", "codex", "--mode", "read", "--new", "--task", task, "--step", "1", "part a",
+                         env={"FAKE_STATUS_CODEX": "quota_real", "FAKE_STATUS_CLAUDE": "quota"})
+        f = self.hub / "ccx" / "runs" / rec["run_id"] / "run.json"
+        f.write_text(json.dumps({**rec, "job_limits": {"not_these": ["claude", "codex", "gemini", "antigravity"]}}), encoding="utf-8")
+        r = self.ccx("task", "resume", task)
+        self.assertNotIn('"handoff"', r.stdout)
+        self.assertIn("no other tool is installed", r.stdout + r.stderr)
+
     def test_no_fallback_of_the_first_run_holds_for_every_later_one(self):
         rid = self.go("resume", self.first("--no-fallback"), "go on")[1]["run_id"]
         self.not_moved(*self.go("resume", rid, "and on", env=OUT), "started to stay with this agent (--no-fallback")

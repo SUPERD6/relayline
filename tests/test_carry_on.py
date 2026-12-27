@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import socket
 import shlex
 import shutil
 import subprocess
@@ -20,7 +21,7 @@ from test_ccx import FAKES
 from test_takeover import (CSID, DONE_CLAUDE, DONE_CODEX, HOUR, QUOTA_CLAUDE, QUOTA_CODEX, SID, TOOL, Base,
                            claude_lines, codex_lines)
 
-from ccx import delegate, folderhold, leadview, ledger, nested, oslock, sessionguard, whereabouts
+from ccx import delegate, folderhold, leadview, ledger, nested, oslock, sessionguard, whereabouts, wholejob
 from ccx.cli import main
 from ccx.commands import carry_on
 from ccx.config import Paths
@@ -104,9 +105,26 @@ class TestWhatIsCarriedOn(Case):
     def test_what_was_said_of_the_job_holds_here_too(self):
         rec = self.on_with({"not_these": ["claude"], "check_cmd": "exit 0"}, "--review", "on")
         self.assertEqual((rec["job_limits"]["not_these"], rec["check"]["cmd"], rec["check"]["passed"]), (["claude"], "exit 0", True))
+        self.assertEqual([r["run_id"] for r in wholejob.works_of(Paths(self.hub), {**rec, "mode": "read"})[0]], [])
+        before = Paths(self.hub).runs / "20260101-000000-abc1" / "run.json"              # whoever hands it on finds the work it took over
+        before.write_text(json.dumps({**json.loads(before.read_text(encoding="utf-8")), "mode": "write"}), encoding="utf-8")
+        self.assertEqual([r["run_id"] for r in wholejob.works_of(Paths(self.hub), rec)[0]], [rec["run_id"], "20260101-000000-abc1"])
         self.assertNotIn("claude", str((rec["review"] or {}).get("by")))
         self.assertTrue(rec["no_fallback"])
         self.assertEqual([c for c in self.calls() if "review" in c.get("prompt", "") and c.get("agent") == "claude"], [])
+
+    def test_it_holds_when_the_ccx_of_that_run_was_killed(self):
+        said = {"not_these": ["claude"]}
+        with contextlib.suppress(FileExistsError):
+            self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
+        rid = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() - HOUR)) + "-abc1"
+        ledger.write_record(Paths(self.hub).runs / rid, {
+            "run_id": rid, "agent": "claude", "to": "claude", "mode": "read", "session_id": CSID, "ts": time.time() - HOUR, "cwd": self.cwd,
+            "state": "running", "attempts": [], "ccx_pid": 2 ** 22 + 7, "pid": None, "host": socket.gethostname(), "job_limits": said})
+        self.env.update(FAKE_WRITE=f"{self.work / 'parser.py'}=" + "x = 2\n" * 60, FAKE_TOUCH="1")
+        r = self.ccx("run", "--from", "user", "--to", "codex", "--tier", "T1", "--mode", "write", "--again", "--carry-on", f"claude:{CSID}", "--cwd", self.cwd)
+        self.assertTrue(r.stdout.startswith("{"), r.stderr)
+        self.assertEqual(ledger.load_run(Paths(self.hub), json.loads(r.stdout)["run_id"])["job_limits"]["not_these"], ["claude"])
 
     def test_nobody_reviews_it_here_either_when_that_was_said(self):
         self.assertEqual(self.on_with({"no_review": True})["review_mode"], "off")

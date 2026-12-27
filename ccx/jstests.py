@@ -18,6 +18,7 @@ KEYS = re.compile(r"""\b(testMatch|testRegex|specPattern|include|spec|testPathIg
 ELSE = re.compile(r"""(?:coverage|optimizeDeps)["']?\s*:\s*\{[^{}]*$""")         # an `include` in here picks no tests
 TOKEN = re.compile(r""""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|/(?![/*])(?:[^/\\\n]|\\.)+/[a-z]*|[\[\](){},;]|[\w$.]+""")
 NOT = re.compile(r"(?i)ignore|exclude|invert")
+SAID = re.compile(r"^(?:e2e\.|component\.|test\.)?(testMatch|testRegex|specPattern|include|spec)=(.+)")       # one setting, given in the command
 
 Pattern = tuple[str, str]                             # ("glob", "regex" or "word", the text)
 
@@ -50,10 +51,26 @@ def _glob(p: str) -> str:
     return rf"(?:^|/){out}$"
 
 
+def _slow(kind: str, p: str) -> bool:
+    """A repeat of a repeat, as in `(a+)+`: such an expression may take for ever, so it is not tried."""
+    text, open_, was = re.sub(r"\\.|\[[^\]]*\]", "x", _glob(p) if kind == "glob" else p), [False], False
+    for i, c in enumerate(text):
+        if c == "(":
+            open_.append(False)
+        elif c == ")":
+            was = len(open_) > 1 and open_.pop()
+            open_[-1] = open_[-1] or was
+            if was and text[i + 1:i + 2] in ("*", "+", "{"):
+                return True
+        elif c in "*+{":
+            open_[-1] = True
+    return False
+
+
 def _hits(patterns: list[Pattern], path: str) -> bool:
     for kind, p in patterns:
         try:
-            if p.lower() in path.lower() if kind == "word" else re.search(_glob(p) if kind == "glob" else p.replace("<rootDir>/", ""), path, re.I):
+            if p.lower() in path.lower() if kind == "word" else not _slow(kind, p) and re.search(_glob(p) if kind == "glob" else p.replace("<rootDir>/", ""), path, re.I):
                 return True
         except re.error:
             continue
@@ -103,6 +120,8 @@ def _settings(folders: list[Path], more: list[Path]) -> Iterator[tuple[str, list
             got = _values(text, m.end(), f.suffix in (".yml", ".yaml"))
             if m[1] in ("testRegex", "testPathIgnorePatterns"):
                 got = got and [("regex", p) for _, p in got]
+            if got and any(_slow(*x) for x in got):
+                got = None
             yield m[1], got, m[1] in ("testMatch", "testRegex", "specPattern") or f.name.startswith(("vitest.", ".mocharc"))
 
 
@@ -129,6 +148,9 @@ def _runs(cmd: str, parts: Callable[[str], list[list[str]]], folder: Path, top: 
         if toks[at].rsplit("/", 1)[-1].lower().removesuffix(".cmd") not in PACKAGES:
             yield folder, toks[at:]
             continue
+        if toks[at:][:2] == ["bun", "test"]:                      # its own runner, whatever the scripts are
+            yield folder, toks[at:]
+            continue
         rest, here = toks[at + 1:], folder
         while rest and (rest[0].startswith("-") or rest[0] in ("run", "run-script")):
             opt = rest.pop(0)
@@ -153,9 +175,11 @@ def _told(words: list[str]) -> tuple[list[tuple[str, bool]], list[str]]:
         rest = rest[1:]
     for w in rest:
         name, eq, value = w.partition("=") if w.startswith("-") else (opt, "=", w)
-        if eq and name in ("-c", "--config"):
-            configs.append(value)
-        elif eq and value:
+        if eq and name in ("-c", "--config", "--config-file"):
+            said = [m[2] for x in value.split(",") if (m := SAID.match(x))]
+            out += [(x, False) for x in said]
+            configs += [] if said else [value]
+        elif eq and value and not value.isdigit():               # `--maxWorkers 2` picks no file
             out.append((value, bool(NOT.search(name))))
         opt = name if w.startswith("-") and not eq else opt if NOT.search(opt) else ""      # one that leaves out may be given several
     return out, configs

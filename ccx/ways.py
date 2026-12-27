@@ -530,7 +530,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             diff = _diff(p, build, failed=(failed := []))
             left = review.review_seen.not_whole(diff, max_diff)
             acc_brief = review.brief(build["run_id"], brief, (build.get("result") or {}).get("summary", ""), diff,
-                                     max_diff, build.get("check"), covers=(build.get("check") or {}).get("covers"),
+                                     max_diff, build.get("check"), review.tests_edited(p, build, diff), covers=(build.get("check") or {}).get("covers"),
                                      plan=plan_text, static=rules_of_run(p, build), unseen=review.review_seen.named(left, diff, cwd))
             acc = {} if failed else step("accept", runner(to=roles["planner"], brief=acc_brief, mode="read",
                                                           review="off", allow_subagents=False, fallback=False,

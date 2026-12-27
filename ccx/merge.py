@@ -242,7 +242,9 @@ def _summary_lines(p, rec: dict) -> dict[str, str]:
 
 
 def _judge(x: dict, said: dict[str, str]) -> None:
-    """A piece's state from its check (when it has one) or its own line."""
+    """A piece's state from its check (when it has one) or its own line. After a check that shows nothing, what its own line says is
+    not done stays so."""
+    st = said.get(x["id"]) or x.get("said")
     if x.get("check"):
         x["ok"] = bool(x["check"]["passed"])
         if x["check"].get("own_files_changed"):
@@ -250,6 +252,8 @@ def _judge(x: dict, said: dict[str, str]) -> None:
             return
         if x["ok"] and shows_nothing(x["check"]):
             x["ok"], x["state"] = False, UNVERIFIED
+            if st in ("partial", "failed"):
+                x["said"] = x["state"] = st
             return
         x["state"] = "done" if x["ok"] else BASELINE_FAILED if only_baseline(x["check"]) else "check_failed"
         return
@@ -370,7 +374,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             if x.get("check_cmd"):
                 if not (git_held or rec.get("git_held")):
                     x["check"] = _check(checks, x["check_cmd"], pieces)
-                _judge(x, {})
+                _judge(x, fsaid)
             else:
                 # its line in the follow-up, else what it said before (a failed / partial stays that)
                 _judge(x, {x["id"]: fsaid.get(x["id"]) or said.get(x["id"])} if (fsaid.get(x["id"]) or said.get(

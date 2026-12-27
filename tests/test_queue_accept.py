@@ -268,6 +268,17 @@ class TestAccept(AcceptEnv):
         self.assertEqual([x["id"] for x in self.accept(odd)["accepted"]], [odd])                 # named: your yes
         self.assertEqual([x["id"] for x in self.accept("--all-ready")["left_unverified"]], [none])
 
+    def test_all_ready_leaves_out_what_was_put_aside(self):
+        self.repo()
+        a, b = (self.piece(x, {f"{x}.txt": f"{x}\n"}) for x in ("one", "two"))
+        self.assertEqual(self.ccx("verify", self.items()[a]["run"], "--dismiss").returncode, 0)
+        for more in (["--dry-run"], []):
+            out = self.accept("--all-ready", *more)
+            self.assertEqual([x["id"] for x in out["left_aside"]], [a])
+        self.assertEqual([x["id"] for x in out["accepted"]], [b])
+        self.assertFalse((self.work / "one.txt").exists())
+        self.assertEqual([x["id"] for x in self.accept(a)["accepted"]], [a])                      # named: taken in
+
     def test_never_into_a_protected_branch_without_a_yes(self):
         q1, _, _ = self.batch()
         git(self.work, "checkout", "-q", "-b", "main")

@@ -349,12 +349,17 @@ class TestText(unittest.TestCase):
         alone = plain(self.told("q2"))
         self.assertIn("not in this folder but in /w/tree", alone)
         first = json.loads((self.p.runs / "r-q1" / "run.json").read_text(encoding="utf-8"))
-        d = self.p.runs / "r-asked"
+        d = self.p.runs / "r-z-asked"
         d.mkdir()
         for more in ({}, {"verdict": {"ok": True, "ts": 3.0}}, {"mode": "write", "resume_chain": 0}):
-            (d / "run.json").write_text(json.dumps({**first, "run_id": "r-asked", "resumed_from": "r-q1", "ts": 2.0, "ok": True, "kind": None,
+            (d / "run.json").write_text(json.dumps({**first, "run_id": "r-z-asked", "resumed_from": "r-q1", "ts": 2.0, "ok": True, "kind": None,
                                                     "check": None, "mode": "read", "result": {"status": "done", "summary": "AN ANSWER"}, **more}), encoding="utf-8")
             self.assertEqual(plain(self.told("q2")), alone)
+        again = self.p.runs / "r-y-again"                          # done again meanwhile, and the question was about the first
+        again.mkdir()
+        (again / "run.json").write_text(json.dumps({**first, "run_id": "r-y-again", "resumed_from": "r-q1", "ts": 1.5, "ok": True, "kind": None,
+                                                    "check": {"cmd": "x", "passed": True}, "result": {"status": "done", "summary": "DONE AGAIN"}}), encoding="utf-8")
+        self.assertIn("DONE AGAIN", self.told("q2"))
 
     def test_a_change_that_is_not_in_this_folder_is_said_to_be_elsewhere(self):
         self.piece("q1", {"mode": "write", "result": {"status": "done", "summary": "x"}}, worktree="/w/tree", verdict=True)

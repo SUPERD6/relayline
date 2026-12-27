@@ -1509,8 +1509,14 @@ def _cmd_task(a, held) -> int:
     if quota_out:
         # the old session's agent is (probably) still out of quota: a fresh session on the other agent,
         # handed the checkpoint brief + the diff, instead of waiting
-        from ..delegate import other
-        to = other(last["to"], load_config(p))
+        from ..agents import others
+        from .. import joblimits
+        try:
+            rec = ledger.load_run(p, last["run_id"])
+        except (OSError, ValueError, KeyError):
+            rec = {"run_id": last.get("run_id")}
+        barred = (joblimits.of(p, rec) or {}).get("not_these") or ()        # ccx's own pick is no word of the person that lets one in again
+        to = next((x for x in others(last["to"], load_config(p)) if x not in barred), None)
         if to is None:          # no other tool installed: none is named (#1199 step 4)
             raise ValueError(f"{last['to']} stopped on its quota and no other tool is installed to continue on: "
                              f"wait for its quota, or continue on it with --same")

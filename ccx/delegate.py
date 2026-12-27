@@ -1758,8 +1758,10 @@ def hold_limits(p: Paths, req: Request, prev: dict, cfg: dict) -> dict:
 def carried_on(p: Paths, req: Request, cfg: dict) -> tuple[dict | None, dict]:
     """(ccx's own last run in the conversation that `--carry-on` goes on with: the same job. None: there is none, or its record
     cannot be read; the settings that go with what was said of it, which holds then too)."""
-    session = ((req.route or {}).get("carried_on") or {}).get("session")
-    last = jobcost.last_id(p, session)
+    on = (req.route or {}).get("carried_on") or {}
+    session = on.get("session")
+    if last := jobcost.last_id(p, session):
+        on["run"] = last                         # for wholejob.went_on_from: whose work this goes on with
     carried = jobcost.last_in(p, session) if last else None
     return carried, hold_limits(p, req, carried or {"run_id": last}, cfg) if last else cfg
 
