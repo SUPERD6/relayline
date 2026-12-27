@@ -1,0 +1,1 @@
+- Tests only: `tests/test_full_disk_1876.py` passes on its own too; its stand-in for `os.open` says that it takes `dir_fd`.
