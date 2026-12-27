@@ -101,7 +101,11 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   `ccx verify` 的 `--ok 1`、`--dismiss`、`--sample`，`ccx held --ok`，还有 `ccx mem accept`。ccx 让它把问题写进结果，不列进「等你处理」。这几件分不清时放行，因为你用来主导的 AI 整天在敲。
 - **这样的 AI 打开的网页**（`ccx ui`、`--workbench`、`--chat`）只能看：在上面按什么都不办（对做完的活说的话，只记成那个 AI 的看法），请你自己另开一个。
   **验收命令启动的程序**也算这样的 AI，不管是谁让 ccx 跑的验收：验收命令再用 ccx 派活，那件活会被拒绝。
-- **你用来主导的那个 AI** 就在你自己的终端里敲命令，ccx 没法确定地把它和你分开，所以除了上面的第一次改，都不拦。它改了能花多少（接着做的活调高上限、新活的上限高过 `[run]` 里设的，也算）、AI 能做
+- **你用来主导的那个 AI** 就在你自己的终端里敲命令，ccx 没法确定地把它和你分开，所以只拦两样：上面的第一次改，和给接着做的活调高上限。
+  后一样包括 `ccx resume`、`ccx run --after`、`ccx run --carry-on`、`ccx resume w-...`，单子里各块和整张单子的上限（`ccx q run`、`ccx q resume`、`ccx q budget`，
+  还有办完以后能花得更多的 `ccx q confirm`），以及把 `run.max_usd`、`run.max_tokens`、`run.paid_daily_usd` 调高。接着做的活写的 `--budget` 也算，那是它自己再派的 AI 的上限。本人验证开没开都一样：你没在窗口里同意，就不办、不开工；
+  没开的，还有 `ccx q confirm`（开没开都是），要你自己敲那条命令。等你的照上面那样列进「等你处理」；队列文件被删那一种不列进去，`ccx q ls` 和 `ccx q confirm` 会说。调低、第一次设上限，都不拦。这个 AI 打开的网页上也一样。
+  它改了别的能花多少（新活的上限高过 `[run]` 里设的，也算）、AI 能做
   什么或能自己开什么，改了验收和审查、安全、往 GitHub 发什么、开工那几行说不说全（`lead.slim_context`、
   `hooks.antigravity_start`、`hooks.timeout_s`）这几类设置，换了谁来做、谁来审（`ccx roles set`、`ccx models use`），
   或把活放进受保护的分支，下次开工会说一次。

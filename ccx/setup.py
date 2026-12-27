@@ -15,7 +15,7 @@ import os
 import sys
 from pathlib import Path
 
-from .config import hub_dir, paths, user_config_file
+from .config import hub_dir, keep_hub_words, paths, user_config_file
 from .plugintag import (PLUGIN_COMMANDS, plugin_commands, plugin_manual, plugin_pin_note,  # noqa: F401
                         plugin_switch_manual, release_tag, tag_problem, unpinned_reason)     # (moved there, #1589)
 from .agents import bin_argv, find_bin
@@ -358,6 +358,8 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
             return 0
 
     w.step(2, "Your hub (personal folder for memory, skills, MCP and the ledger)")
+    if not hub:
+        keep_hub_words()                     # else the default hub would be written into the file in place of yours
     already = user_config_file().exists() and not hub
     where = Path(hub or (str(hub_dir()) if already else w.text("Where should it live?", str(hub_dir())))).expanduser()
     w.say(f"  hub: {where}" + ("  (already set; `ccx setup --hub <path>` to change)" if already else ""))
@@ -528,6 +530,7 @@ def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool
     from .restored import left_for_you, plain
     if hub or advanced:
         raise ValueError("--restore goes with --yes only: it puts the data into the hub this computer already uses")
+    keep_hub_words()
     p, path = paths(), Path(pack).expanduser().resolve()
     w = Wizard(yes, sys.stdin.isatty())
     gives = backup.brings(p, path)

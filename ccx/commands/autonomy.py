@@ -7,7 +7,7 @@ from pathlib import Path
 from .. import autonomy, ledger, onlyperson, project, projects, queue
 from ..config import load_config, paths
 from ..gitpaths import canonical
-from .common import _out
+from .common import OneProject, _out
 from .delegation import merge_asking
 
 
@@ -97,14 +97,14 @@ def cmd_autonomy(a) -> int:
 def register(sub) -> None:
     au = sub.add_parser("autonomy", help="how much the project manager does without asking: L0 propose, "
                                          "L1 ask before edits, L2 merge small checked branches")
-    au.add_argument("--project", help="a project from the catalog (default: the overall level)")
+    au.add_argument("--project", action=OneProject, help="a project from the catalog (default: the overall level)")
     aus = au.add_subparsers(dest="autonomy_cmd", action=_KeepsProject)
     st = aus.add_parser("set", help="set the default level, or one project's level and merge permission")
     st.add_argument("level", nargs="?", choices=list(autonomy.LEVELS))
-    st.add_argument("--project", help="this project only (kept in the hub, on this machine)")
+    st.add_argument("--project", action=OneProject, help="this project only (kept in the hub, on this machine)")
     st.add_argument("--auto-merge", choices=["on", "off"], help="with --project: may L2 merge its small branches")
     mg = aus.add_parser("merge", help="L2: may this worktree run's branch be merged? --apply merges it")
     mg.add_argument("run_id")
-    mg.add_argument("--project", help="also ask this project; the one the run was in is always asked")
+    mg.add_argument("--project", action=OneProject, help="also ask this project; the one the run was in is always asked")
     mg.add_argument("--apply", action="store_true")
     au.set_defaults(fn=cmd_autonomy)

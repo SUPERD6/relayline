@@ -624,6 +624,7 @@ def sync_due(root: Path, claim: bool = False) -> bool:
         st = _json(sf)
         due = time.time() - max(float(st.get("pulled", 0)), float(st.get("started", 0))) >= GH_EVERY
         if due and claim:
+            _ensure_ignored(root)            # first: the pull may fail before it gets to that
             _save(sf, {**st, "started": time.time()})
     return due
 

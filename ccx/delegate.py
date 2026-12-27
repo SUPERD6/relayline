@@ -39,7 +39,7 @@ from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, 
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
 from .config import (DELEGATE_AGENTS, MODULES, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
-                     codex_home, codex_repo_settings_off, codex_write_reach, require_hub, subagent_switches)
+                     codex_home, codex_repo_settings_off, codex_write_reach, subagent_switches)
 from .cliparts import Outcome, usage_dict
 from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_start, wall_now, without_launcher_vars
 from .rungs import split_rung
@@ -1766,7 +1766,6 @@ def _codex_write_args(perm: list[str], mode: str, cfg: dict, reach: str, provide
 def _before_anything(p: Paths, cfg: dict, parent: str | None, cwd: str) -> None:
     """The stops that hold for every run, then a look at the project's queue."""
     from .stop import dispatch_guard
-    require_hub()                            # else the caps and the settings of the hub that is meant would not hold
     dispatch_guard(p, parent)
     depth_guard(cfg, p)
     queuecopy.begin(p, cwd=cwd)              # before an agent can write in a project: what its queue holds now is known
@@ -1805,7 +1804,7 @@ def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_
 @quota.reading_scope()
 @_with_beat
 def run(req: Request, p: Paths, beat: threading.Event) -> dict:
-    from .stop import DispatchStopped, dispatch_guard
+    from .stop import DispatchStopped, HubUnknown, dispatch_guard
     cfg = load_config(p)
     parent = req.queue_run or os.environ.get("CCX_PARENT_RUN")
     _before_anything(p, cfg, parent, req.cwd)
@@ -2181,12 +2180,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     else:
         publish()
     beat.record = record
+    unknown_hub = None
     # A stop may have scanned the hub during preparation, before this record became visible.
     try:
         dispatch_guard(p, parent)
-    except DispatchStopped:
+    except DispatchStopped as e:
         if not (run_dir / "stop.request").exists():
-            atomic_json(run_dir / "stop.request", {"ts": time.time(), "who": "ccx", "why": "what started it was stopped"})
+            unknown_hub = str(e) if isinstance(e, HubUnknown) else None
+            atomic_json(run_dir / "stop.request", {"ts": time.time(), "who": "ccx", "why": unknown_hub or "what started it was stopped"})
 
     _start_beat(run_dir, beat)
     board_run({**record, "label": req.label or asked}, "started")      # as the UI shows it: what was asked
@@ -2352,7 +2353,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if (run_dir / "final.lock").exists():
             return _closed_by_another(p, run_id, run_dir)
         if stop_file.exists():                    # stopped between attempts: start nothing more
-            oc = Outcome(ok=False, kind="user_stopped", error="stopped by `ccx stop`") if not (oc and oc.ok) else oc
+            oc = Outcome(ok=False, kind="user_stopped", error=unknown_hub or "stopped by `ccx stop`") if not (oc and oc.ok) else oc
             break
         if look_at_git_config():      # #1656: since the last look, a review may have been ended or a quota read
             oc = _git_stop(oc or Outcome(ok=False, kind="error"), record)
@@ -3486,8 +3487,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             write_end_tree(run_dir, cwd)       # the tree before the fix, so its review can show the fix alone
         try:
             fix = run(fix_request(req, record, git_config, walking.setup), p)
-        except DispatchStopped:
-            record["stop_requested"] = True
+        except DispatchStopped as e:
+            record |= {"fix_round_not_started": str(e)} if isinstance(e, HubUnknown) else {"stop_requested": True}
             _write_record(run_dir, record)
             return record
         except holds.Held:                 # #1656: nothing started: the review's issues stay the final result

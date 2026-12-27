@@ -13,8 +13,8 @@ from pathlib import Path
 
 from . import modules, overflow
 from .agents import NAMES, acp
-from .config import (WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, Paths, check_names, day_usd, load_config, modules_agreed, modules_on,
-                     read_modules, worktree_fetch_timeout)
+from .config import (WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, Paths, check_names, day_usd, keep_hub_words, load_config,
+                     modules_agreed, modules_on, read_modules, worktree_fetch_timeout)
 from .jsonfile import atomic_json
 from .rungs import parse_list
 
@@ -533,6 +533,7 @@ def set_setting(p: Paths, key: str, raw: str) -> dict:
     if spec.after:
         spec.after(key, val)
     from . import oslock
+    keep_hub_words(p)
     # #1401: the file is read, changed and written whole; a second `ccx config set` (or the web page) in between would
     # put this change back. Busy after the wait: nothing written.
     with oslock.hold(p.state / "settings.lock", LOCK_WAIT_S, "ccx's settings"):

@@ -832,7 +832,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      The cap counts the whole job: what `ccx resume`, `ccx run --after`, a hand-over and a later review spent on it, too, whichever
      AI did it. The cap named last with `--max-usd` or `--max-tokens` stays with the job, so a resume need not name it again; one that
      comes from the settings is read anew each time. When the job has used it up, nothing is started, and the message says
-     how much was used: go on with a higher `--max-usd` (0 = no limit). `ccx task resume` keeps a cap that was
+     how much was used: go on with a higher `--max-usd` (0 = no limit), which only you can give, no AI ([what only you decide](threat-model.md#what-only-you-decide)). `ccx task resume` keeps a cap that was
      named for the step it goes on with. Another task given to a session that had finished
      (without `--new`) and a message (`ccx send`) start at zero. A queue piece is a job: all its runs count, also those that failed. At its cap it
      is `blocked`, no `ccx q run` starts it by itself, and `ccx q run --retry ID --max-usd N` goes on with it (`ccx q run --max-usd` caps

@@ -25,7 +25,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import holds, oslock, readscope, tailread
-from .config import Paths, data_dir
+from .config import Paths, data_dir, hub_env
 from .ledger import Patience, read_record
 from .metering import REFUSED_ON_THE_SPOT, _no_price, cost_unknown, used_tokens_unpriced  # noqa: F401 — moved there, old names kept (#1589)
 from .agents import cli_version
@@ -51,8 +51,9 @@ def _skill_file(p: Paths | None, name: str) -> Path:
 
 
 @lru_cache(maxsize=None)
-def _load(path: str, hub: str):
-    os.environ.setdefault("CCX_HUB", hub)      # learned state goes to the hub, not the skill folder
+def _load(path: str, p: Paths):
+    if not os.environ.get("CCX_HUB"):
+        os.environ.update(hub_env(p))          # learned state goes to the hub, not the skill folder
     spec = importlib.util.spec_from_file_location(f"ccx_skill_{Path(path).stem}", path)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
@@ -66,7 +67,7 @@ def module(p: Paths, name: str):
     # A report call prices tens of thousands of requests: where the skill script is (a layout read plus a few stat
     # calls) is looked up once per call (readscope: in memory, that call only; outside one, every time as before, so
     # a long-running process never keeps an old location).
-    return readscope.held(("skill-module", str(p.hub), name), lambda: _load(str(_skill_file(p, name)), str(p.hub)))
+    return readscope.held(("skill-module", str(p.hub), name), lambda: _load(str(_skill_file(p, name)), p))
 
 
 # #1526: the learned state files (routing, split) are written by ccx and by the task-routing script's own `record`:
@@ -206,7 +207,7 @@ def not_routine(p: Paths, agent: str, model: str, effort: str, failed=None) -> s
                 own = _skill_file(None, "routing")
                 if not at and _skill_file(p, "routing").samefile(own):
                     break
-                tr = module(p, "routing") if at else _load(str(own), str(p.hub))
+                tr = module(p, "routing") if at else _load(str(own), p)
                 rows = [r for r in _table(tr)["rungs"] if (r["agent"], r["model"]) == (agent, model)]
                 if any(r["effort"] == effort for r in rows):
                     break

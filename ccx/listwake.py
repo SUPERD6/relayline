@@ -33,8 +33,9 @@ class Watch:
 
     def __init__(self, p, root: Path, how: dict, came: dict | None, once: bool = False, left_alone=lambda: False):
         """`how`: {"args", "said" (when a person did), "cwd", "session", "agreed" ({id: what it says} of the
-        pieces for which a person agreed to these args in the Windows Hello window)} to start it again; `came`:
-        unattended.came() of this one, or None; `once`: a person wants no more than this round; `left_alone`: for nod.standing."""
+        pieces for which a person agreed to these args in the Windows Hello window), "no_lift" (what was typed raised
+        no cap)} to start it again; `came`: unattended.came() of this one, or None; `once`: a person wants no more than this
+        round; `left_alone`: for nod.standing."""
         self.left_alone = left_alone
         self.p, self.key, self.root, self.once = p, key(root), canonical(root), once
         self.stop, self.thread, self.begun, self.said = threading.Event(), None, False, False
@@ -365,7 +366,7 @@ def due(p, cfg: dict, failed, works, again: float, left_alone) -> list[dict]:
                 if e.get("at") or e.get("new") or e.get("cut"):         # a person started one, which does not go by the yes
                     _put(p, k, {**e, "at": again, "quiet": True, "new": None}, e)
                 continue
-            one = _due(p, cfg, k, e, now, again, left_alone)
+            one = _due(p, cfg, k, e, now, left_alone, again)
             if one is None:
                 _put(p, k, None, e)
             elif one:
@@ -373,8 +374,8 @@ def due(p, cfg: dict, failed, works, again: float, left_alone) -> list[dict]:
     return go
 
 
-def _due(p, cfg: dict, k: str, e: dict, now: float, again: float, left_alone) -> dict | None:
-    """What goes on, {}: it waits, None: it never will."""
+def _due(p, cfg: dict, k: str, e: dict, now: float, left_alone, again: float | None = None) -> dict | None:
+    """What goes on, {}: it waits, None: it never will. `again`: the next look at one that waits for its branch."""
     root = Path(e["root"])
     cut = e.get("cut")
     since = cut or e.get("since")
@@ -387,7 +388,7 @@ def _due(p, cfg: dict, k: str, e: dict, now: float, again: float, left_alone) ->
     if said["next"] == "no" or paid(root, cfg):
         return None
     if held_up(root, e, left_alone(root)):
-        _put(p, k, {**e, **_put_off(again), "since": since}, e)
+        _put(p, k, {**e, **_put_off(again or now + HELD_S), "since": since}, e)
         return {}
     if said["next"] == "at" and said["at"] > now:
         later = _when(root, cfg, said)[0]
