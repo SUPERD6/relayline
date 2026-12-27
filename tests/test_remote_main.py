@@ -258,7 +258,8 @@ class TestWhatMoved(Project):
         _, rec = self.work_on(f"git|-C|{self.origin}|branch|-f|main|feature", code=0)                     # merged over there
         self.assertEqual([x["here"] for x in rec["remote_main"]["moved"]], [False])
 
-    # In the next two the branch moves over there: a newer git notes a push by address, too, and what it noted is said whenever it was.
+    # In the next two the branch moves over there: a newer git notes a push by address, too, and what it noted while the job ran is said
+    # even when the first answer came after it (the third).
     def test_the_first_look_is_over_before_the_work_begins(self):
         """A remote that takes its time: what the job does at once is no part of the first answer."""
         git(self.repo, "commit", "-q", "--allow-empty", "-m", "new")
@@ -289,6 +290,20 @@ class TestWhatMoved(Project):
                 watch.asked.of["origin"][0].wait()
                 self.assertFalse(watch.settle("r", record))
                 self.assertEqual(record["remote_main"], found)
+
+    def test_a_push_that_git_here_noted_counts_when_the_first_answer_came_after_it(self):
+        answers = Path(self.tmp.name) / "answers"
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "new")
+        git(self.repo, "config", "remote.origin.uploadpack",
+            f"i=0; while ! test -e '{answers.as_posix()}' && test $i -lt 600; do sleep 0.1; i=$((i+1)); done; git-upload-pack")
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(remotemain, "FIRST", 0.0), mock.patch.object(remotemain, "TIMEOUT", 60.0):
+            watch, record = remotemain.Watch(self.repo, load_config()), {}
+            watch.env({})
+            git(self.repo, "push", "-q", "origin", "HEAD:main")
+            answers.touch()
+            watch.asked.of["origin"][0].wait()
+            self.assertTrue(watch.settle("r", record))
+        self.assertEqual(record["remote_main"], {"moved": [{"branch": "origin/main", "from": None, "to": self.tip(), "here": True}]})
 
     def test_a_fix_round_keeps_what_was_seen_before_it(self):
         first = {"remote_main": {"moved": [{"branch": "origin/main", "from": "a", "to": "b", "here": False}], "not_checked": ["x"]}}
