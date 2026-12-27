@@ -24,6 +24,7 @@ MAX_POINTS = 5
 POINT_CHARS = 300
 SUMMARY_CHARS = 500
 ROLES = ("proposer", "critic", "judge")
+ASKED_AGAIN = ("critic", "judge")          # once, when the answer is not in the format (see `missing`)
 
 BRIEF = """{mark} {did} role={role} round={rnd}/{rounds}] Models from different vendors are talking a decision through
 for {caller}; you are the {role}. You may read files in the workspace; do not edit anything.
@@ -118,8 +119,9 @@ def roles(names: list[str]) -> dict[str, str]:
 
 
 def _clip(s: str, n: int) -> str:
+    from .transcript import cut
     s = " ".join(str(s or "").split())
-    return s if len(s) <= n else s[: n - 1] + "…"
+    return s if len(s) <= n else cut(s, n - 1) + "…"
 
 
 def points(result: dict | None) -> tuple[str, list[str]]:
@@ -309,8 +311,8 @@ def check_quota(p: Paths, cfg: dict, names: list[str], tier: str | dict = "T2") 
 def estimate(p: Paths, names: list[str], rounds: int, *, tier: str | dict = "T2", cfg: dict | None = None,
              question: str = "", context: str = "") -> dict:
     """What a discussion may cost, turn by turn: price of each agent's model at `tier` x (start-up overhead +
-    question + the points passed so far), for the longest talk (every round, then the judge) and the shortest
-    (agreement in round 1). Earlier discuss turns on the same rung, when the ledger has some, replace the model."""
+    question + the points passed so far), for the longest talk (every round, then the judge; `max`: with each of its
+    `RULE` turns asked for once more because the format was missing) and the shortest (agreement in round 1). Earlier discuss turns on the same rung, when the ledger has some, replace the model."""
     from .config import load_config
     cfg = cfg or load_config(p)
     rl = roles(names)
@@ -321,14 +323,17 @@ def estimate(p: Paths, names: list[str], rounds: int, *, tier: str | dict = "T2"
     usd, calls = [], {}
     for k, role in enumerate(seq):
         a = rl[role]
-        calls[a] = calls.get(a, 0) + 1
+        calls[a] = calls.get(a, 0) + (2 if role in ASKED_AGAIN else 1)
         usd.append(sum(seen[a]) / len(seen[a]) if seen[a] else _modelled(p, cfg, a, rungs[a][0], base + k * TURN_CHARS))
     short = [usd[0], usd[1], usd[-1]]
     known = all(x is not None for x in usd)
+    again = [x for role, x in zip(seq, usd) if role in ASKED_AGAIN]
     missing = sorted({rl[r] for r, x in zip(seq, usd) if x is None})
-    return {"roles": rl, "tier": {a: _tier_of(tier, a) for a in rungs}, "calls_max": len(seq), "calls": calls,
+    return {"roles": rl, "tier": {a: _tier_of(tier, a) for a in rungs}, "calls_planned": len(seq), "calls_max": len(seq) + len(again),
+            "calls": calls,
             "models": {a: f"{m} {e}" for a, (m, e) in rungs.items()},
-            "usd_max_est": round(sum(usd), 4) if known else None,
+            "usd_max_est": round(sum(usd) + sum(again), 4) if known else None,
+            "usd_planned_est": round(sum(usd), 4) if known else None,
             "usd_min_est": round(sum(short), 4) if known else None,
             "basis": {a: (f"measured: mean of {len(seen[a])} earlier discuss turn(s) on {a}:{m}:{e}" if seen[a]
                           else f"modelled: start-up overhead + brief at {m}'s price") for a, (m, e) in rungs.items()}
@@ -369,7 +374,8 @@ def run(p: Paths, question: str, names: list[str], *, rounds: int = MAX_ROUNDS, 
         try:
             rec = runner(agent, text, label, resume=resume) if resume else runner(agent, text, label)
         except Exception as e:  # noqa: BLE001 — one failed turn ends the talk, the record keeps what was said
-            rec = {"ok": False, "error": f"{type(e).__name__}: {e}"[:300]}   # some exceptions have no message
+            from .transcript import masked
+            rec = {"ok": False, "error": masked(f"{type(e).__name__}: {e}")[:300]}   # some exceptions have no message
         usd = sum(a.get("ae_usd") or 0 for a in rec.get("attempts") or [])
         d["usd"] = round(d["usd"] + usd, 6)
         if n := sum(map(cost_unknown, rec.get("attempts") or [])):       # its cost is not (all) known (#1564)

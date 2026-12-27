@@ -18,7 +18,7 @@ from .happened import UNDO_LISTS
 
 # what a record says of the work, not of who was asked about it
 OF_THE_WORK = ("mode", "ok", "kind", "error", "review", "review_skip", "review_mode", "reviewer", "risk", "fix_round_not_started",
-               "max_usd", "files_before", "files_before_error", "open_before", "stop_requested", "namecheck", "edited_tests", "verdict")
+               "max_usd", "git_held", "files_before", "files_before_error", "open_before", "stop_requested", "namecheck", "edited_tests", "verdict")
 OF_THE_CHECK = ("check", "check_not_run", "check_baseline", "checked_tree")
 CHECK_KINDS = (None, "ok", "ok_self_checked", "check_failed", "check_broken", "check_baseline_failed")
 SPENT = ("usd", "used", "usd_unknown", "used_unknown")
@@ -107,9 +107,14 @@ def _earlier(p, rec: dict, up=parent):
         before = up(run)
 
 
+def asked_about(runs: list[dict]) -> dict | None:
+    """Of the runs of one job, oldest first: the work that the last one asked about."""
+    return _last_work(reversed(runs[:-1]), runs[-1])
+
+
 def speaks(runs: list[dict]) -> dict | None:
     """Of the runs of one job, oldest first: the one its state is read from when that is not the last. None: the last."""
-    return _last_work(reversed(runs[:-1]), runs[-1]) if runs and only_looked(runs[-1]) else None
+    return asked_about(runs) if runs and only_looked(runs[-1]) else None
 
 
 def asked_of(runs: list[dict]) -> dict:

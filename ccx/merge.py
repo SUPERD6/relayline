@@ -260,7 +260,7 @@ def _judge(x: dict, said: dict[str, str]) -> None:
 
 
 def _unseen(check: dict, run_id: str) -> str:
-    return f"{NOT_COUNTED}{shows_nothing(check)}; nothing shows it is right: look at the diff (`ccx show {run_id} --full`)"
+    return f"{NOT_COUNTED}{shows_nothing(check)}; nothing shows it is right: look at the files `ccx show {run_id}` names, with `git diff`"
 
 
 def _own_files(pieces: list[dict]) -> bool:
@@ -511,11 +511,11 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             elif held:
                 out["kind"] = held
                 out["hint"] = (f"ccx or its review turned down the merged run as a whole ({held}): its pieces are not "
-                               f"taken as done; see `ccx show {rec['run_id']} --full`")
+                               f"taken as done; see `ccx show {rec['run_id']}`")
             elif x["state"] == "unconfirmed":
                 out["kind"] = "unconfirmed"
                 out["hint"] = ("no check and no line of its own in the summary: nothing shows it was done; look at "
-                               f"the diff (`ccx show {rec['run_id']} --full`)" + (f"; {unbegun}" if unbegun and not asked else ""))
+                               f"the files `ccx show {rec['run_id']}` names, with `git diff`" + (f"; {unbegun}" if unbegun and not asked else ""))
             elif x["state"] == UNVERIFIED:
                 out["kind"], out["hint"] = UNVERIFIED, _unseen(x["check"], rec["run_id"])
             elif _own_files([x]):
@@ -523,7 +523,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             else:
                 out["kind"] = x["state"]
                 out["hint"] = (f"not done, and {unbegun}. Run this piece again when that is put right" if unbegun else
-                               "not done after the merged run and its follow-up") + f"; see `ccx show {rec['run_id']} --full`"
+                               "not done after the merged run and its follow-up") + f"; see `ccx show {rec['run_id']}`"
         if x.get("fixed_in"):
             out["piece_fix"] = x["fixed_in"]
         results.append(out)

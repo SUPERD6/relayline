@@ -422,6 +422,7 @@ def sample_soft(p: Paths, n: int = 5, days: float = 7, seed: int | None = None,
     what changed, so the person can say ok or wrong. Their answers are what `ledger.soft_trust` counts."""
     import random
     import math
+    from .transcript import masked
     from .verify_list import matches
     if not math.isfinite(days) or days < 0:
         raise ValueError("--days must be a finite non-negative number (0 = all history)")
@@ -453,9 +454,9 @@ def sample_soft(p: Paths, n: int = 5, days: float = 7, seed: int | None = None,
         check = rec.get("check") or {}
         out.append({"run_id": rid, "probable": "right" if soft[rid].get("ok") else "wrong",
                     "label": rec.get("label") or "", "who": (rec.get("attempts") or [{}])[-1].get("rung") or rec.get("to"),
-                    "summary": (res.get("summary") or "")[:400], "files": list(res.get("files_changed") or [])[:12],
+                    "summary": masked(res.get("summary") or "")[:400], "files": list(res.get("files_changed") or [])[:12],
                     "check": f"{check.get('cmd')}: {'passed' if check.get('passed') else 'failed'}" if check else None,
-                    "verification": (res.get("verification") or "")[:200],
+                    "verification": masked(res.get("verification") or "")[:200],
                     "why": (rec.get("verdict") or {}).get("note", "")})
     return out
 

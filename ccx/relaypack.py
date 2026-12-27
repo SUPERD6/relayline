@@ -240,7 +240,7 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
     if spent_usd is not None:
         pack["spent_usd"] = round(spent_usd, 4)
     if record.get("run_id"):
-        pack["more"] = f"ccx show {record['run_id']} --full"
+        pack["more"] = f"ccx show {record['run_id']}"
     return pack
 
 

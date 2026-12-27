@@ -119,10 +119,15 @@ class _Heard:
                 self.first, self.tasks, self.rest = False, self.tasks + 1, self.rest + 1
                 self.later = self.later or bool(_WHEN.search(self.plain[at:b]))
                 self.listing = self.listing or bool(m and m[0].strip()[-1:] in (":", "："))
-                parts.append(at)
+                if not _THANKS.fullmatch(self.plain[at:b]):
+                    parts.append(at)
             if not m or _ENDS.search(m[0]):              # "new users post, no review, it goes out at once": perhaps what is to be built
-                self.unreviewed = [(a, e) for a, e in self.unreviewed if not (parts and parts[0] < a < parts[-1] or _ITEM.match(text, text.rfind("\n", 0, a) + 1))]
-                parts = []
+                sure = [(a, e) for a, e in self.unreviewed if not (parts and parts[0] < a < parts[-1] or _ITEM.match(text, text.rfind("\n", 0, a) + 1))]
+                if len(sure) < len(self.unreviewed):
+                    self.asks.append({"about": "no_review", "agents": []})
+                    if not sure:
+                        self.orders.pop("no_review", None)
+                self.unreviewed, parts = sure, []
             if m and _ENDS.search(m[0]):
                 self.tasks, self.later, self.listing = 0, False, False
             at = end
@@ -178,10 +183,12 @@ class _Heard:
 
     def nameless(self, flat: str, now: bool) -> str | None:
         """The order the clause is, by its key; None when it is none, or not one for now."""
+        mark = _ITEM.match(flat)
         for key, value, rule in _ORDERS:
-            if not rule.fullmatch(flat):
+            item = key == "no_review" and mark and rule.fullmatch(flat[mark.end():].strip())            # "- no review", a line of the list
+            if not item and not rule.fullmatch(flat):
                 continue
-            if key == "no_review" and (not now or self.tasks > 1):       # "buttons Approve, Reject, Skip review"
+            if key == "no_review" and (item or not now or self.tasks > 1):       # "buttons Approve, Reject, Skip review"
                 self.asks.append({"about": "no_review", "agents": []})
                 return None
             if now:

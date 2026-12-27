@@ -10,7 +10,7 @@ import time
 import uuid
 from pathlib import Path
 
-from .. import autonomy, lead, listwake, nod, overflow, personcheck, queue as wq, unattended
+from .. import autonomy, firstchange, lead, listwake, nod, overflow, personcheck, queue as wq, unattended
 from ..childenv import INBOX
 from ..config import load_config, paths
 from ..queueruns import runner
@@ -55,6 +55,27 @@ def news(root: Path, **more: str) -> bool:
             start(p, root, e, came, {"lone": True}, **more)
             return True
     return False
+
+
+def not_allowed() -> list[Path]:
+    """The lists in whose project no AI may change files yet: they may have stopped for that."""
+    found = []
+    with contextlib.suppress(Exception):
+        for root in listwake.all_begun(paths()):
+            with contextlib.suppress(Exception):
+                found += [root] if firstchange.needed(root) else []
+    return found
+
+
+def allowed(before: list[Path]) -> bool:
+    """The person said yes. Does one of `before` (`not_allowed` until then) that the yes is for go on by itself?"""
+    on = False
+    for root in before:
+        with contextlib.suppress(Exception):
+            if not firstchange.needed(root):
+                nod.look_again(root)
+                on = news(root) or on
+    return on
 
 
 def afterwards(root: Path) -> bool:

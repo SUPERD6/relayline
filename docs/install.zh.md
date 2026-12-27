@@ -282,7 +282,7 @@ ccx archive --restore <run>         # 部分恢复失败后，用同一运行编
                                     # DSH 尝试归档后若 workspace.json 暂时缺失，共享该会话的运行都要等文件恢复。
                                     # 文件回来后，用 --apply 重试归档。恢复失败的那次运行用 --restore <run> 重试。
                                     # 从未用过桌面端的会话在缺少该文件时仍无需归档。
-ccx batch plan.json                 # 互不依赖的任务并行；多个写任务自动分到不同 worktree（有未提交改动时共用项目目录：先提交）；
+ccx batch plan.json                 # 互不依赖的任务并行；多个写任务自动分到不同 worktree（有未提交改动时共用项目目录，一个做完再做下一个：先提交）；
                                     # 不认 deps / depends_on（输出里 deps_ignored 会点名）：有先后关系用 ccx q add --plan
                                     # （队列不保留每个任务的 cwd / tier / model / effort / review，加进去时会警告；队列自己路由，审查按默认的 auto）
 ccx q add "标题" --brief "..." [--dep q1] [--check CMD]   # 项目的待办队列；--plan plan.json 一次加整份计划

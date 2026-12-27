@@ -9,7 +9,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import delegate, handdown, happened, jobcost, ledger, pipeline, wholejob, workbench_history
+from ccx import delegate, handdown, happened, jobcost, ledger, pipeline, wholejob, workbench, workbench_history
 from ccx.config import Paths
 from test_pipeline_resume_917 import PY_OK, StopResume, preset
 from test_whole_job import BAD, FOUND, Whole, _rec
@@ -251,6 +251,44 @@ def test_a_question_about_one_of_two_attempts_makes_no_older_one_the_newest(tmp_
     runs = [_rec("r1", ts=1.0, **step, **yes.get("r1", {})), _rec("r2", ts=2.0, **step, **yes.get("r2", {})), _rec("r3", ts=3.0, mode="read", resumed_from=about, **step)]
     (group, latest), = workbench_history.same_work({r["run_id"]: (tmp_path, r) for r in runs})[1]
     assert (sorted(group), latest) == (["r1", "r2", "r3"], stands)
+
+
+STOPPED = {"mode": "read", "ok": False, "result": {"status": "blocked", "open_questions": ["Which?"]}}
+
+
+def _statuses(tmp_path, *runs, **step) -> dict:
+    """What the workbench says of these runs; `ts`: seconds after the first."""
+    p, root, t = Paths(tmp_path / "hub"), tmp_path / "work", time.time() - 100
+    (root / ".git").mkdir(parents=True)
+    for more in runs:
+        rec = {"cwd": str(root), "to": "codex", "kind": "ok", "ok": True, "state": "finished", "attempts": [], "mode": "write",
+               "result": {"status": "done", "summary": "x"}, **step, **more, "ts": t + more["ts"]}
+        if "verdict" in rec:
+            rec["verdict"] = {**rec["verdict"], "ts": t + rec["verdict"]["ts"]}
+        (p.runs / rec["run_id"]).mkdir(parents=True)
+        ledger.write_record(p.runs / rec["run_id"], rec)
+    return {r["run_id"]: r["status"] for r in workbench.Desk(p, root, 7).snapshot()["tasks"]}
+
+
+@pytest.mark.parametrize("answered", [False, True])
+@pytest.mark.parametrize("ok", [True, False])
+@pytest.mark.parametrize("running", [False, True])
+def test_a_question_that_nobody_waits_for_hides_no_newer_attempt(tmp_path, ok, running, answered):
+    """It broke off, and then the attempt that it was about was judged: that one is still older than the next attempt.
+    `answered`: it went on from a question that was answered and then dismissed, which the workbench does not list."""
+    between = [{"run_id": "r0", "ts": 1.5, "mode": "read", "resumed_from": "r1", "dismissed": True}] if answered else []
+    rows = _statuses(tmp_path, {"run_id": "r1", "ts": 0, "verdict": {"ok": ok, "ts": 50}},
+                     {"run_id": "r2", "ts": 1, **({"state": "running", "ccx_pid": os.getpid()} if running else {})}, *between,
+                     {"run_id": "r3", "ts": 2, "resumed_from": "r0" if answered else "r1", **STOPPED}, task="t", step=1)
+    assert (rows["r1"], rows["r3"]) == ("history", "history") and rows["r2"] == ("running" if running else "unverified"), rows
+
+
+@pytest.mark.parametrize("first", [STOPPED, {"mode": "read"}])
+def test_two_questions_about_work_that_was_judged_between_are_no_conflict(tmp_path, first):
+    """Both are as new as that work. The last one was asked when it was settled, and so speaks for itself."""
+    rows = _statuses(tmp_path, {"run_id": "r1", "ts": 0, "verdict": {"ok": True, "ts": 50 if first is STOPPED else 0.5}},
+                     {"run_id": "r2", "ts": 1, "resumed_from": "r1", **first}, {"run_id": "r3", "ts": 60, "mode": "read", "resumed_from": "r1"})
+    assert "conflict" not in rows.values() and (rows["r2"], rows["r3"]) == ("history", "unverified"), rows
 
 
 @pytest.mark.skipif(not hasattr(time, "tzset"), reason="no way to set the time zone of this process")

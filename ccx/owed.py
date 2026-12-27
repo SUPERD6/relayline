@@ -115,8 +115,9 @@ def able(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> tuple[list, 
 
 def mark(why: str | None, said: str, waiting: list[dict], **more) -> dict:
     """The review of a run that has none yet. `said`: why nobody could, in words. `waiting`: from `able`."""
+    from .transcript import cut
     ends = [x["until"] for x in waiting if x.get("until")]
-    return {"verdict": "not-run", "owed": True, "reason": why, "error": f"not reviewed yet: {said}"[:400],
+    return {"verdict": "not-run", "owed": True, "reason": why, "error": cut(f"not reviewed yet: {said}", 400),
             "since": int(time.time()), "waiting_for": [x["who"] for x in waiting],
             **({"until": int(min(ends))} if ends else {}), **more}
 

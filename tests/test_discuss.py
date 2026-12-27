@@ -77,7 +77,7 @@ class TestDiscuss(DiscussEnv):
 
     def test_dry_run_runs_nothing(self):
         out = self.j("discuss", "--with", "codex,claude,gemini", "--rounds", "2", "--dry-run", "x?")
-        self.assertEqual(out["calls_max"], 5)
+        self.assertEqual((out["calls_planned"], out["calls_max"]), (5, 8))      # each critique, and the verdict, may be asked for once more
         self.assertGreater(out["usd_max_est"], out["usd_min_est"])   # modelled: no discuss turns recorded yet
         self.assertEqual(out["models"]["claude"], "sonnet medium")    # auto, no quota readings: T2
         self.assertEqual(set(out["tier_why"]), {"codex", "claude", "gemini"})
@@ -157,6 +157,8 @@ class TestDiscuss(DiscussEnv):
         self.assertIn("RECOMMEND", out["result"]["unparsed"])
         self.assertEqual(out["result"]["recommendation"], "Use one queue file with a lock.")
         self.assertEqual(len([c for c in self.discuss_prompts() if "format-again]" in c["prompt"]]), 3)
+        said = self.j("discuss", "--with", "codex,claude,gemini", "--rounds", "2", "--dry-run", "x?")          # as it was told before it began
+        self.assertEqual((len(self.discuss_prompts()), sum(said["calls"].values())), (said["calls_max"],) * 2)
 
     def test_show_list_and_the_page(self):
         out = self.j("discuss", "--with", "codex,claude", "--rounds", "1", "which lock?")
@@ -253,11 +255,11 @@ class TestEstimate(unittest.TestCase):
 
     def test_replay_r1_within_two_times(self):
         e = discuss.estimate(self.p, ["codex", "claude"], 3, tier="T2", question=R1_QUESTION)
-        self.assertEqual(e["calls_max"], 7)
+        self.assertEqual((e["calls_planned"], e["calls_max"]), (7, 11))
         self.assertEqual(e["models"], {"codex": "gpt-6.1-sol medium", "claude": "sonnet medium"})
         self.assertTrue(all(v.startswith("modelled") for v in e["basis"].values()))
         self.assertLessEqual(e["usd_min_est"], R1_USD)
-        for est in (e["usd_max_est"], e["usd_min_est"]):
+        for est in (e["usd_planned_est"], e["usd_min_est"]):                    # no turn of it had to be asked for again
             self.assertTrue(0.5 <= R1_USD / est <= 2, (est, R1_USD))
 
     def test_measured_turns_on_the_same_rung_win(self):
@@ -272,8 +274,9 @@ class TestEstimate(unittest.TestCase):
         e = discuss.estimate(self.p, ["codex", "claude"], 3, tier="T2", question=R1_QUESTION)
         self.assertIn("measured: mean of 3", e["basis"]["codex"])
         codex, claude = (sum(u for a, _, u in R1_TURNS if a == n) / k for n, k in (("codex", 3), ("claude", 2)))
-        self.assertAlmostEqual(e["usd_max_est"], 4 * codex + 3 * claude, places=3)
-        self.assertTrue(0.5 <= R1_USD / e["usd_max_est"] <= 2)
+        self.assertAlmostEqual(e["usd_planned_est"], 4 * codex + 3 * claude, places=3)
+        self.assertAlmostEqual(e["usd_max_est"], 5 * codex + 6 * claude, places=3)
+        self.assertTrue(0.5 <= R1_USD / e["usd_planned_est"] <= 2)
         t1 = discuss.estimate(self.p, ["codex", "claude"], 3, tier="T1", question=R1_QUESTION)
         self.assertTrue(all(v.startswith("modelled") for v in t1["basis"].values()))
         self.assertEqual(t1["models"], {"codex": "gpt-6-luna low", "claude": "haiku low"})

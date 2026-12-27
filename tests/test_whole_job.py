@@ -11,7 +11,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import accept, apijobs, assessment, coverage, delegate, handoff_store, ledger, needsyou, review, review_task, ui, wholejob
+from ccx import accept, apijobs, assessment, coverage, delegate, handoff_store, ledger, needsyou, review, review_task, ui, wholejob, workbench
 from ccx.config import Paths
 from ccx.mcp_jobs import Jobs
 from test_api_writes import Writes
@@ -228,6 +228,51 @@ class TestAQuestionThatStopped(Whole):
                     self.assertEqual((self.rec(first)["verdict"]["ok"], self.rec(asked).get("verdict")), (True, None))
                     self.assertEqual([n for n in self.ask("look")["needs"] if n.get("job") == page["id"]], [])        # that drops the question
                     self.assertNotIn(asked, needsyou.waiting_runs(self.p))
+                    rows = {r["run_id"]: r for r in workbench.Desk(self.p, self.work, 7).snapshot()["tasks"]}
+                    self.assertEqual((rows[asked]["status"], "answer_with" in rows[asked]), ("history", False))
+                    self.assertNotEqual(rows[first]["status"], "history")                 # the work stands for both
+                    if where == "--in-place":
+                        self.assertEqual(rows[first]["status"], "accepted")
+                        rec = self.rec(first)                                        # a review that came later found something
+                        ledger.write_record(self.p.runs / first, {**rec, "fix_round_not_started": "x", "review": {
+                            "by": "claude", "verdict": "issues", "issues": ["[must] x"], "late": True, "at": time.time() + 60}})
+                        rows = {r["run_id"]: r for r in workbench.Desk(self.p, self.work, 7).snapshot()["tasks"]}
+                        self.assertEqual(rows[first]["status"], "rework")
+                        ledger.write_record(self.p.runs / first, rec)
+
+    def test_the_work_stands_for_questions_in_a_row(self):
+        """One was answered, the next one stopped, then the work was judged: that is what is left to see, and what a later review finds in it."""
+        rows = lambda: {r["run_id"]: r for r in workbench.Desk(self.p, self.work, 7).snapshot()["tasks"]}
+        for status, more in (("blocked", {}), ("quota", {}), ("quota", {"kind": "user_stopped", "stop_requested": True})):
+            with self.subTest(status, **more):
+                first = self.work_with_problems(review="pass", write=f"{status}{len(more)}.py=x = 1")["run_id"]
+                answered = self.ask_about(first)["run_id"]
+                asked = self.stopped(answered, status)
+                ledger.write_record(self.p.runs / asked, {**self.rec(asked), **more})
+                self.assertNotEqual(rows()[asked]["status"], "history")
+                self.ccx("verify", first, "--ok", "1")
+                now = rows()
+                self.assertEqual([(now[i]["status"], now[i]["actions"]) for i in (first, answered, asked)], [("accepted", []), ("history", []), ("history", [])])
+                rec = self.rec(first)
+                ledger.write_record(self.p.runs / first, {**rec, "fix_round_not_started": "x", "review": {
+                    "by": "claude", "verdict": "issues", "issues": ["[must] x"], "late": True, "at": time.time() + 60}})
+                self.assertEqual(rows()[first]["status"], "rework")
+
+    def test_a_dropped_question_whose_work_is_not_on_the_page(self):
+        first = self.work_with_problems(review="pass")["run_id"]
+        asked = self.stopped(first, "blocked")
+        rows = lambda: {r["run_id"]: r for r in workbench.Desk(self.p, self.work, 7).snapshot()["tasks"]}
+        for more in ({"result": {"status": "partial", "summary": "half"}}, {"kind": "check_failed", "result": {"status": "done", "summary": "x"}}):
+            ledger.write_record(self.p.runs / asked, {**self.rec(asked), "ok": False, **more})
+            self.assertNotEqual(rows()[asked]["status"], "history")
+        self.ccx("verify", first, "--ok", "1")
+        long_ago = time.time() - 30 * 86400
+        os.utime(self.p.runs / first / "run.json", (long_ago, long_ago))
+        for more in ({"kind": None, "result": {"status": "partial", "summary": "half"}}, {"kind": "check_failed", "result": {"status": "done", "summary": "x"}}):
+            ledger.write_record(self.p.runs / asked, {**self.rec(asked), "ok": False, **more})
+            now = rows()
+            self.assertNotIn(first, now)
+            self.assertEqual((now[asked]["status"], now[asked]["actions"]), ("history", []))
 
     def test_a_question_that_was_stopped(self):
         """Nothing waits for the person then, and the button is there all the same: so are the problems."""
