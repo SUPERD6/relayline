@@ -197,27 +197,41 @@ def _entry(row: tuple[bytes, bytes]) -> str:
     return os.fsdecode(b"%s %s 0" % row)
 
 
-def staged_by_runs(repo: Path, runs: list[dict], index) -> dict[str, str]:
-    """{name: its entry in the index before that} of those that these `runs` (their undo.json, first to last) gave another one,
-    which is there still. What somebody staged between two of them is not theirs, and it is as far back as this goes.
-    `index(names)`: {name: its entries} now."""
-    if not all(s.get("index_began") and s.get("end_index") for s in runs):         # then nobody can tell whose it is
-        return {}
-    names = set()
-    for snap in runs:
-        names |= {os.fsdecode(n) for n in _git(repo, "diff-tree", "-r", "-z", "--name-only", "--no-renames", snap["index_began"], snap["end_index"]).split(b"\0") if n}
+def _staged(repo: Path, snap: dict) -> list[str]:
+    """The files that this run gave another entry in the index."""
+    if not snap.get("index_began") or not snap.get("end_index"):                   # nobody can tell
+        return []
+    said = _git(repo, "diff-tree", "-r", "-z", "--name-only", "--no-renames", snap["index_began"], snap["end_index"])
+    return [os.fsdecode(n) for n in said.split(b"\0") if n]
+
+
+def staged_by_runs(repo: Path, runs: list[dict], index) -> dict[str, tuple[str, str | None]]:
+    """{name: (its entry in the index before that, the tree of the files as the round before that left them)} of those that these
+    `runs` (their undo.json, first to last) gave another one, which is there still. What somebody staged between two of them is not
+    theirs, and it is as far back as this goes; no tree: before all of them, or that cannot be told. `index(names)`: {name: its entries} now."""
+    names = {n for snap in runs for n in _staged(repo, snap)}
     now = {n: x[0] for n, x in (index(sorted(names)) or {}).items() if len(x) == 1 and not x[0].startswith("160000")} if names else {}
-    trees = [[_rows(repo, snap[k], sorted(now)) for k in ("index_began", "end_index")] for snap in reversed(runs)] if now else []
+    rounds = [([_rows(repo, snap[k], sorted(now)) if snap.get(k) else None for k in ("index_began", "end_index")], (snap.get("after") or {}).get("tree"))
+              for snap in reversed(runs)] if now else []
     out = {}
     for n, entry in now.items():
-        at = entry
-        for was, left in trees:
-            if at != (_entry(left[n]) if n in left else ""):                       # somebody's own from here on
+        at, tree = entry, None
+        for (was, left), ended in rounds:
+            if was is None or left is None or at != (_entry(left[n]) if n in left else ""):          # somebody's own from here on
+                tree = ended
                 break
             at = _entry(was[n]) if n in was else ""
         if at and at != entry:
-            out[n] = at
+            out[n] = (at, tree)
     return out
+
+
+def with_work_in(repo: Path, base: str, held: dict[str, tuple[str, str | None]]) -> list[str]:
+    """Those of these (from `staged_by_runs`) that the runs had changed when somebody staged them: their work may be in that version."""
+    was, out = _rows(repo, base, sorted(held)) if held else {}, []
+    for tree in {x for _, x in held.values() if x}:
+        out += [n for n, row in _rows(repo, tree, [n for n, x in held.items() if x[1] == tree]).items() if n in was and row != was[n]]
+    return sorted(out)
 
 
 def as_left(rounds: list[dict], ours: dict[str, tuple]) -> dict[str, tuple]:
@@ -229,29 +243,65 @@ def as_left(rounds: list[dict], ours: dict[str, tuple]) -> dict[str, tuple]:
     return out
 
 
-def only_staged(repo: Path, names: list[str], trees: list[str | None], runs: list[dict]) -> list[str]:
-    """Those of which the index holds a version that nothing else has: not the file as it is now, not any of these trees, and
-    none of these `runs` (their undo.json) put it there."""
+def only_staged(repo: Path, names: list[str], trees: list[str | None], runs: list[dict], held: dict[str, tuple[str, str | None]], index_tree) -> list[str]:
+    """Those of which the index holds a version that nothing else has, or did until one of these `runs` staged the file again (`held`, from
+    `staged_by_runs`): not the file as it is now, not any of these trees, and no run put it there. `index_tree()`: a tree of the index."""
     entries, left = b"", {}
     for i in range(0, len(names), 100):
         entries += _git(repo, "ls-files", "-s", "-z", "--full-name", "--", *names[i:i + 100])
     for row in entries.split(b"\0"):
         said, _, name = row.partition(b"\t")
-        if name and said[:6] != b"160000" and said.endswith(b" 0") and (blob := said.split()[1]) not in EMPTY:
-            left[os.fsdecode(name)] = blob
+        if name and said[:6] != b"160000" and said.endswith(b" 0"):
+            mode, blob, _ = (os.fsencode(held[n][0]) if (n := os.fsdecode(name)) in held else said).split()
+            left[n] = (mode, blob)
+    if empty := [n for n, x in left.items() if x[1] in EMPTY and n not in held]:           # `git add -N` says so of a file, and stages nothing
+        there = _rows(repo, tree, empty) if (tree := index_tree()) else {}
+        left = {n: x for n, x in left.items() if n not in empty or n in there or not tree}
+    left = _only_there(repo, left, trees, runs)
+    now = blobs(repo, sorted(left)) if left else {}
+    return sorted(n for n, x in left.items() if (now.get(n, "").encode(), _runs(repo / n)) != (x[1], x[0] == b"100755"))
+
+
+def _runs(f: Path) -> bool:
+    try:
+        return os.name != "nt" and bool(os.lstat(undo_path(f)).st_mode & 0o100) and not f.is_symlink()
+    except OSError:
+        return False
+
+
+def _only_there(repo: Path, left: dict[str, tuple[bytes, bytes]], trees: list[str | None], runs: list[dict]) -> dict[str, tuple[bytes, bytes]]:
+    """Of these entries of the index those that none of these trees has, and none of these `runs` put there."""
     for tree in dict.fromkeys(t for t in trees if t):
         if not left:
             break
         with suppress(OSError, subprocess.CalledProcessError):         # git has cleaned it up
             has = _rows(repo, tree, sorted(left))
-            left = {n: blob for n, blob in left.items() if n not in has or has[n][1] != blob}
+            left = {n: x for n, x in left.items() if has.get(n) != x}
     for snap in runs if left else ():
         if snap.get("index_began") and snap.get("end_index"):          # else nobody can tell who staged it
             with suppress(OSError, subprocess.CalledProcessError):
                 was, then = (_rows(repo, snap[k], sorted(left)) for k in ("index_began", "end_index"))
-                left = {n: blob for n, blob in left.items() if was.get(n) == then.get(n) or then.get(n, ("", ""))[1] != blob}
-    now = blobs(repo, sorted(left)) if left else {}
-    return sorted(n for n, blob in left.items() if now.get(n, "").encode() != blob)
+                left = {n: x for n, x in left.items() if was.get(n) == then.get(n) or then.get(n) != x}
+    return left
+
+
+def replaced(repo: Path, runs: list[dict], later: list[dict], names: set[str], trees: list[str | None], kept) -> dict[str, list[str]]:
+    """{name: git's ids} of the versions that somebody had staged and nothing else has, when one of these `runs` (first to last), or for
+    these `names` a `later` one, staged the file again: not in `trees`, and not what the index is to have (`kept(names)`: {name: its entry})."""
+    those, runs = len(runs), [*runs, *later]
+    ids = list(dict.fromkeys(x for s in runs for k in ("index_began", "end_index") if (x := s.get(k))))
+    said = _git(repo, "cat-file", "--batch-check=%(objectname)", data="".join(f"{x}^{{tree}}\n" for x in ids).encode()).decode().splitlines() if ids else []
+    tree, out = dict(zip(ids, said)), {}
+    for i, snap in enumerate(runs):
+        if tree.get(snap.get("index_began")) == tree.get(snap.get("end_index")):           # it staged nothing
+            continue
+        with suppress(OSError, subprocess.CalledProcessError):         # git has cleaned it up
+            again = sorted(n for n in _staged(repo, snap) if i < those or n in names)
+            to_be = kept(again) if again else {}
+            was = {n: x for n, x in _rows(repo, snap["index_began"], again).items() if x[0] != b"160000" and to_be.get(n) != _entry(x)} if again else {}
+            for n, x in _only_there(repo, was, trees, runs).items():
+                out.setdefault(n, []).append(os.fsdecode(x[1]))
+    return {n: list(dict.fromkeys(x)) for n, x in sorted(out.items())}
 
 
 def _where(repo: Path, ours: dict[str, tuple[Path, str | list]]) -> dict[str, tuple[bytes, bytes]]:
@@ -333,10 +383,12 @@ def _mode(new: Path, old: Path, runs: bool) -> None:
 class Join:
     """The files as they would be without what these runs did in them, where the later changes are in other lines (ccx/without.py)."""
 
-    def __init__(self, repo: Path, base: str, ends: list[dict] | None, runs: list[dict], began: Path, start: str | None, loose: dict[str, tuple]):
+    def __init__(self, repo: Path, base: str, ends: list[dict] | None, runs: list[dict], began: Path, start: str | None, loose: dict[str, tuple],
+                 held: dict[str, tuple[str, str | None]]):
         """`ends`: how the last runs left the files; `runs`: the undo.json of all of them, the last one last; `began`: the run that began it; `start`: names the
-        index then; `loose`: those that git did not track, from `touched`."""
-        self.repo, self.base, self.began, self.start, self.loose = repo, base, began, start, loose
+        index then; `loose`: those that git did not track, from `touched`; `held`: those that somebody had staged before one of the runs
+        did it again, from `staged_by_runs`: that version is the one that counts."""
+        self.repo, self.base, self.began, self.start, self.loose, self.held = repo, base, began, start, loose, held
         self.end, self.sizes = ends[-1] if ends else {}, {}
         for said in runs:
             self.sizes |= {n: mark[0] for n, mark in (said.get("wrote") or {}).items() if mark}
@@ -355,9 +407,11 @@ class Join:
             index = self._entries(names)
             began = _rows(self.repo, self.start, names) if self.start else {}
             was = lineends.were(self.repo, self.base, tracked, self.began)
+            staged_on = {tree: _rows(self.repo, tree, names) for tree in {x for n, (_, x) in self.held.items() if x and n in names}}
             for n in names:
                 if n in before and n in left:
-                    got = self._one(n, before[n], left[n], index.get(n), began.get(n), was.get(n))
+                    then = staged_on.get(self.held[n][1], {}).get(n) if n in self.held else None
+                    got = self._one(n, before[n], left[n], index.get(n), began.get(n), was.get(n), then)
                     if got:
                         out[n] = got
                     elif got is not None:
@@ -382,8 +436,9 @@ class Join:
     def _text(self, blob: bytes | str) -> bytes:
         return _git(self.repo, "cat-file", "blob", os.fsdecode(blob))
 
-    def _one(self, n: str, before: tuple, left: tuple, entry: list[str] | None, began: tuple | None, was: bytes | None) -> tuple | None:
-        """() when it is out already, None when it does not fit."""
+    def _one(self, n: str, before: tuple, left: tuple, entry: list[str] | None, began: tuple | None, was: bytes | None,
+             then: tuple | None) -> tuple | None:
+        """() when it is out already, None when it does not fit. `then`: how the runs had left it when somebody staged it (`held`)."""
         if not {before[0], left[0]} <= {b"100644", b"100755"}:
             return None
         with (far(self.repo) / n).open("rb") as h:
@@ -407,18 +462,21 @@ class Join:
             return None
         row = None
         if entry:
-            mode, blob, stage = entry[0].split()
+            mode, blob, stage = (self.held[n][0] if n in self.held else entry[0]).split()
             if len(entry) > 1 or stage != "0" or mode not in ("100644", "100755"):
                 return None
-            to_mode = os.fsdecode(before[0]) if n not in self.loose and os.fsencode(mode) == left[0] else mode
+            to_mode = os.fsdecode(before[0]) if n not in self.loose and os.fsencode(mode) == (then or left)[0] else mode
             if began and began[1] != before[1] and os.fsencode(blob) == left[1]:        # the run staged it over what was staged
-                row = f"{os.fsdecode(began[0])} {os.fsdecode(began[1])} 0"
+                to_mode, blob = map(os.fsdecode, began)
             elif os.fsencode(blob) not in (before[1], began[1] if began else None):
-                was_in = self._text(blob)
-                if (to := without.join(end, was_in, start)) is None:
+                if then and then[0] not in (b"100644", b"100755"):
                     return None
-                if to != was_in or to_mode != mode:
-                    row = f"{to_mode} {_git(self.repo, 'hash-object', '-w', '--stdin', data=to).decode('ascii').strip()} 0"
+                was_in = self._text(blob)
+                if (to := without.join(self._text(then[1]) if then else end, was_in, start)) is None:
+                    return None
+                if to != was_in:
+                    blob = _git(self.repo, "hash-object", "-w", "--stdin", data=to).decode("ascii").strip()
+            row = row if (row := f"{to_mode} {blob} 0") != entry[0] else None
         to_run = runs if os.name == "nt" or n in self.loose or runs != (left[0] == b"100755") else before[0] == b"100755"
         said = [hashlib.sha256(x).hexdigest() + ("+x" if r else "") for x, r in ((now, runs), (text, to_run))]
         return (said[0], text, said[1], row) if said[0] != said[1] or row else ()

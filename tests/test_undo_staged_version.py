@@ -221,3 +221,136 @@ def test_what_fails_puts_the_index_back(proj, monkeypatch):  # noqa: F811
     with mock.patch.object(workspace, "_git_said", return_value=(1, "no room")):
         out = workspace.undo(Paths(proj.hub), run, True)
     assert out["applied"] is False and proj.git("ls-files", "-s") == was and (proj.work / "a.txt").read_bytes() == now, out
+
+
+def test_a_later_round_stages_over_what_somebody_had_staged(proj):  # noqa: F811
+    start(proj)
+    run = write(proj, sets("a.txt", 10, b"two\n"))
+    stage_and_put_back(proj, 30, b"mine\n")
+    go_on(proj, run, "open('b.txt','w').write('b'); " + ADDS)
+    assert "mine" not in staged(proj)
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and (proj.work / "a.txt").read_bytes() == LINES and not (proj.work / "b.txt").exists(), out
+    assert staged(proj).encode() == LINES.replace(b"line 30\n", b"mine\n").strip(), out
+
+
+@pytest.mark.parametrize("last", [False, True])
+def test_a_later_round_goes_on_in_the_same_file_and_stages_it(proj, last):  # noqa: F811
+    """What the second round did is not in the version that was staged before it, though it is in the line of the first."""
+    start(proj)
+    run = write(proj, sets("a.txt", 10, b"two\n"))
+    stage_and_put_back(proj, 30, b"mine\n")
+    go_on(proj, run, sets("a.txt", 10, b"three\n") + "; " + ADDS)
+    go_on(proj, run, "open('b.txt','w').write('b'); " + ADDS)
+    if last:
+        person(proj.work, "a.txt", 50, b"later\n")
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and (proj.work / "a.txt").read_bytes() == (LINES.replace(b"line 50\n", b"later\n") if last else LINES), out
+    assert staged(proj).encode() == LINES.replace(b"line 30\n", b"mine\n").strip(), out
+
+
+def test_a_later_round_takes_its_work_back_and_stages_the_file(proj):  # noqa: F811
+    start(proj)
+    run = write(proj, sets("a.txt", 10, b"two\n") + "; open('b.txt','w').write('b')")
+    stage_and_put_back(proj, 30, b"mine\n")
+    go_on(proj, run, sets("a.txt", 10, b"line 10\n") + "; " + ADDS)
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and (proj.work / "a.txt").read_bytes() == LINES, out
+    assert staged(proj).encode() == LINES.replace(b"line 30\n", b"mine\n").strip(), out
+
+
+def test_a_later_round_stages_over_the_same_line(proj):  # noqa: F811
+    start(proj)
+    run = write(proj, sets("a.txt", 10, b"two\n"))
+    stage_and_put_back(proj, 10, b"mine\n")
+    held = proj.git("rev-parse", ":a.txt")
+    go_on(proj, run, "open('b.txt','w').write('b'); " + ADDS)
+    now = proj.git("ls-files", "-s")
+    refused(proj, run, "a.txt")
+    out = undo(proj, run)[1]
+    assert held[:12] in out["apply_blocked"] and proj.git("ls-files", "-s") == now, out
+    assert "mine" in proj.git("cat-file", "blob", held[:12])
+
+
+@pytest.mark.parametrize("later", [False, True])
+def test_an_empty_version_that_somebody_staged(proj, later):  # noqa: F811
+    start(proj)
+    run = write(proj, sets("a.txt", 10, b"two\n") + "; open('new.txt','w').write('n')")
+    was = (proj.work / "a.txt").read_bytes()
+    (proj.work / "a.txt").write_bytes(b"")
+    proj.git("add", "a.txt")
+    (proj.work / "a.txt").write_bytes(was)
+    if later:
+        go_on(proj, run, "open('b.txt','w').write('b'); " + ADDS)
+    now = proj.git("ls-files", "-s")
+    refused(proj, run, "a.txt")
+    assert proj.git("ls-files", "-s") == now and (later or staged(proj) == "")
+
+
+def test_a_file_that_git_was_only_told_of(proj):  # noqa: F811
+    """`git add -N` stages no text: it stops nothing."""
+    start(proj)
+    run = write(proj, sets("a.txt", 10, b"two\n") + "; open('new.txt','w').write('n')")
+    proj.git("rm", "-q", "--cached", "a.txt")
+    proj.git("add", "-N", "a.txt")
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and (proj.work / "a.txt").read_bytes() == LINES and not (proj.work / "new.txt").exists(), out
+
+
+@pytest.mark.parametrize("later", [False, True])
+def test_that_a_file_can_be_run_was_only_staged(proj, later):  # noqa: F811
+    start(proj)
+    run = write(proj, sets("a.txt", 10, b"two\n"))
+    proj.git("update-index", "--chmod=+x", "a.txt")
+    if later:
+        go_on(proj, run, "open('b.txt','w').write('b'); " + ADDS)
+        if os.name == "nt":                                   # git takes it from the index there, and it stays
+            return
+        assert proj.git("ls-files", "-s", "a.txt").startswith("100644")
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and (proj.work / "a.txt").read_bytes() == LINES, out
+    assert proj.git("ls-files", "-s", "a.txt").startswith("100755") and staged(proj).encode() == LINES.strip(), out
+
+
+@pytest.mark.parametrize("which", ["first", "second"])
+def test_a_later_run_of_its_own_stages_over_it(proj, which):  # noqa: F811
+    """Undoing the later one puts it back; undoing the first alone leaves what the later one staged, and says what is gone."""
+    start(proj)
+    first = write(proj, sets("a.txt", 10, b"two\n"))
+    stage_and_put_back(proj, 30, b"mine\n")
+    held = proj.git("rev-parse", ":a.txt")
+    second = write(proj, "open('b.txt','w').write('b'); " + ADDS)
+    code, out = undo(proj, first if which == "first" else second, "--apply")
+    assert code == 0, out
+    if which == "second":
+        assert proj.git("rev-parse", ":a.txt") == held and "git cat-file" not in out["warning"], out
+    else:
+        assert held[:12] in out["warning"] and (proj.work / "a.txt").read_bytes() == LINES, out
+        code, out = undo(proj, second, "--apply")
+        assert code == 0 and (proj.git("rev-parse", ":a.txt") == held or held[:12] in out["warning"]), out
+
+
+def test_what_somebody_staged_is_told_when_there_are_new_commits(proj):  # noqa: F811
+    start(proj)
+    proj.put({"c.txt": LINES})
+    proj.git("add", "c.txt")
+    proj.git("commit", "-qm", "c")
+    run = write(proj, sets("a.txt", 10, b"two\n"))
+    stage_and_put_back(proj, 30, b"mine\n", "c.txt")
+    held = proj.git("rev-parse", ":c.txt")
+    go_on(proj, run, "open('b.txt','w').write('b'); " + ADDS)
+    proj.put({"d.txt": b"d\n"})
+    proj.git("add", "d.txt")
+    proj.git("commit", "-qm", "d", "--", "d.txt")
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and (proj.git("rev-parse", ":c.txt") == held or held[:12] in out["warning"]), out
+
+
+def test_nothing_is_said_of_versions_that_are_not_lost(proj):  # noqa: F811
+    start(proj)
+    run = write(proj, sets("a.txt", 10, b"half\n") + "; " + ADDS)
+    proj.git("add", "a.txt")
+    go_on(proj, run, sets("a.txt", 10, b"two\n") + "; " + ADDS)
+    write(proj, sets("a.txt", 40, b"other\n") + "; " + ADDS)
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and "git cat-file" not in str(out) and (proj.work / "a.txt").read_bytes() == LINES.replace(b"line 40\n", b"other\n"), out
