@@ -1184,6 +1184,7 @@ def test_a_review_s_problems_that_the_person_took_leave_it_done(tmp_path):
 
 PARTIAL, CHECKED = {"result": {"status": "partial"}}, {"check": {"cmd": "pytest", "passed": True}}
 REFUSED = {"kind": "review_issues", "review": {"verdict": "issues", "issues": ["[must] a.py:1 wrong"], "independent": True}}
+QUOTA = {"state": "failed", "ok": False, "kind": "quota", "result": None}
 AFTER = {"head": "h", "tree": "t", "untracked": ["a.py", "big.bin"]}
 LEFT = {"chain_from": "r1", "after": AFTER, "end_blobs": {"a.py": "1"}, "end_stamps": {"big.bin": [9, 1]}}
 
@@ -1203,7 +1204,7 @@ def test_a_run_only_spoke_when_nothing_is_other_than_the_one_before_left_it(tmp_
     assert notin.only_spoke(tmp_path / "r3", rec) is spoke
     assert notin.stands(tmp_path / "r3", rec)                    # not known well enough to leave its files unlooked at
     same = {"repo": str(tmp_path), "began": "h t", "ended": "h t"}
-    for snap, known in ((same, True), ({**same, "after": {"untracked": ["sub/"]}}, False), ({"repo": str(tmp_path), **LEFT, "found": LEFT}, True),
+    for snap, known in ((same, True), ({**same, "after": {"untracked": ["sub/"]}}, False), ({**same, "after": {"untracked": [".ccx/worktrees/x/"]}}, True), ({"repo": str(tmp_path), **LEFT, "found": LEFT}, True),
                         ({"repo": str(tmp_path), **LEFT, "found": {**LEFT, "end_blobs": {"a.py": "0"}}}, False)):
         (tmp_path / "r3" / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
         (tmp_path / ".gitmodules").unlink(missing_ok=True)
@@ -1212,24 +1213,23 @@ def test_a_run_only_spoke_when_nothing_is_other_than_the_one_before_left_it(tmp_
         assert not notin.only_spoke(tmp_path / "r3", rec), snap
 
 
-def test_one_that_was_taken_back_alone_leaves_the_work_before_it(tmp_path):
-    """Somebody committed between the two, so an undo of the later one is of that one alone."""
-    for since in ({}, CHECKED):
-        d = tmp_path / str(len(since))
-        a_job(d, PARTIAL, since)
+def test_what_was_taken_back_is_not_passed_on_as_done_or_as_still_there(tmp_path):
+    for n, (work, chain) in enumerate(((PARTIAL, "r1"), (QUOTA, "r1"), (PARTIAL, None), ({}, None))):
+        d = tmp_path / str(n)
+        a_job(d, work, CHECKED)
         p = Paths(d / "hub")
-        (p.runs / "r2" / "undo.json").write_text(json.dumps({"began": "h t", "ended": "h u"}), encoding="utf-8")
+        (p.runs / "r2" / "undo.json").write_text(json.dumps({"began": "h t", "ended": "h u", "chain_from": chain}), encoding="utf-8")
         assert relaypack.build(p, ledger.load_run(p, "r2"), d)["from"]["state"] == "finished"
         (p.runs / "r2" / "undone.json").write_text(json.dumps({"ts": 9}), encoding="utf-8")
-        assert relaypack.build(p, ledger.load_run(p, "r2"), d)["from"]["state"] == "reported partial"
+        assert relaypack.build(p, ledger.load_run(p, "r2"), d)["from"]["state"] == "taken back", n
 
 
 @pytest.mark.parametrize("work, since, state", [
     (PARTIAL, {}, "reported partial"), (PARTIAL, CHECKED, "reported partial"), (PARTIAL, {"verdict": {"ok": True, "ts": 9}}, "finished"),
-    (PARTIAL, {"state": "failed", "ok": False, "kind": "quota", "result": None}, "quota"),
+    (PARTIAL, QUOTA, "quota"),
     ({"verdict": {"ok": False, "ts": 1.5}}, CHECKED, "turned down"), ({"check": {"cmd": "pytest", "passed": False}}, {}, "check failed"),
-    ({"check": {"cmd": "pytest", "passed": False}}, CHECKED, "finished"), ({"state": "failed", "ok": False, "kind": "quota", "result": None}, {}, "quota"),
-    ({"state": "failed", "ok": False, "kind": "quota", "result": None}, CHECKED, "quota"),
+    ({"check": {"cmd": "pytest", "passed": False}}, CHECKED, "finished"), (QUOTA, {}, "quota"),
+    (QUOTA, CHECKED, "quota"),
     ({"result": None, "check": {"cmd": "pytest", "passed": False}, "kind": "check_failed", "ok": False}, CHECKED, "finished"),
     ({}, {}, "finished"), ({}, {"kind": "no_changes"}, "finished"), ({}, CHECKED | {"kind": "no_changes"}, "finished"),
     (PARTIAL, CHECKED | {"kind": "ok_self_checked"}, "reported partial"), (REFUSED, CHECKED, "review issues"),

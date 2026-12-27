@@ -117,13 +117,12 @@ def stands(run_dir: Path, rec: dict) -> bool:
     snap = snapshot(run_dir)         # not its diffstat: that counts from the start of the chain, the runs before it too
     if snap.get("began") and snap["began"] == snap.get("ended"):
         return False
-    return not put_back(run_dir)
-
-
-def put_back(run_dir: Path) -> bool:
-    """Was this run taken back whole? As far as its own undone.json tells: an undo is noted at one run of a chain."""
     done = undone(run_dir)
-    return bool(done) and "ts" in done and not any(done.get(k) for k in UNDO_LISTS)
+    return done is None or "ts" not in done or any(done.get(k) for k in UNDO_LISTS)
+
+
+def _not_ccx(names) -> set[str]:
+    return {n for n in names or [] if "/.ccx/" not in "/" + str(n).lstrip('"')}
 
 
 def _left(snap: dict) -> tuple | None:
@@ -131,7 +130,7 @@ def _left(snap: dict) -> tuple | None:
     after, seen = snap.get("after"), [snap.get("end_blobs") or {}, snap.get("end_stamps") or {}]
     if not isinstance(after, dict) or not after.get("tree") or not all(isinstance(x, dict) for x in seen):
         return None
-    new = {n for n in after.get("untracked") or [] if "/.ccx/" not in "/" + str(n).lstrip('"')}
+    new = _not_ccx(after.get("untracked"))
     if any(n not in seen[0] and n not in seen[1] for n in new):
         return None                                      # a link, a record of an older ccx: what is in there is not noted
     return {**after, "untracked": new}, [{n: x[n] for n in new if n in x} for x in seen]
@@ -142,7 +141,7 @@ def only_spoke(run_dir: Path, rec: dict) -> bool:
     how the run found the files, so what it left is held against what the one before it left (workspace.chain_snapshot). It is
     nothing to put files into a project by."""
     snap = snapshot(run_dir)
-    names = (snap.get("after") or {}).get("untracked") or []
+    names = _not_ccx((snap.get("after") or {}).get("untracked"))
     if (Path(str(snap.get("repo"))) / ".gitmodules").exists() or any(str(n).strip('"').endswith("/") for n in names):
         return False                                     # another repository is in there: git tells of its commits only
     if snap.get("began"):

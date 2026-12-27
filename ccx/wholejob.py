@@ -315,7 +315,8 @@ def went_on_from(rec: dict) -> str | None:
 
 
 def _cut_off(run: dict) -> bool:
-    """Did it end before it was done, on a quota or killed for one? A check or a review comes after that."""
+    """Did it end before it was done, on a quota or killed for one? A check or a review comes after that. Whether nothing was left to do
+    is not known from a later run that changed nothing: a question ends the same way."""
     return run.get("state") != "finished" or run.get("kind") not in (*CHECK_KINDS, "review_issues", "review_failed", "no_changes")
 
 
@@ -332,11 +333,10 @@ def _only_told(run: dict, work: dict) -> bool:
 
 
 def in_work(p, works: list[dict]) -> list[dict]:
-    """Of the runs that worked at one job, the newest first: without those at the front that changed nothing and only told something, or
-    were taken back alone. A question asked with `ccx resume` may change files, as the work it is about."""
-    back = [notin.put_back(p.runs / str(r.get("run_id"))) for r in works]
-    at = next((i for i, r in enumerate(works) if not back[i] and not notin.only_spoke(p.runs / str(r.get("run_id")), r)), 0)
-    first = next((i for i, r in enumerate(works[:at]) if not back[i] and not _only_told(r, works[at])), at)
+    """Of the runs that worked at one job, the newest first: without those at the front that changed nothing and only told something. A
+    question asked with `ccx resume` may change files, as the work it is about. One whose changes were taken back is not left out."""
+    at = next((i for i, r in enumerate(works) if not notin.only_spoke(p.runs / str(r.get("run_id")), r)), 0)
+    first = next((i for i, r in enumerate(works[:at]) if not _only_told(r, works[at])), at)
     return works[first:]
 
 
