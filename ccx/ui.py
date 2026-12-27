@@ -3210,6 +3210,8 @@ class UI:
             raise LookupError("undo plan changed: preview again")
         if not self._same_work_folders(job):
             raise LookupError("content changed: preview again")
+        if argv[1:3] == ["q", "accept"]:                       # what the box was shown for may have been changed since
+            merge_preview(self.p, argv)
         with self._confirmed(job, enabled, "/api/act/run") as command:
             out = execute(self.p, command, background=job["spends"] or bool(job.get("bg")))
             if job.get("gid"):

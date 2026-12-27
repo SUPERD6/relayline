@@ -95,7 +95,7 @@ def big_blobs(repo: Path, names: list[str], read: dict) -> dict[str, str]:
     rest = [n for n in map(unquoted, filter(_readable, names)) if n not in read and not n.endswith("/") and not n.startswith(".ccx/")]
     out, plain = {}, []
     if rest:
-        digest = hashlib.sha1 if _git(repo, "rev-parse", "--show-object-format").strip() == b"sha1" else hashlib.sha256
+        digest = hashlib.sha1 if len(_git(repo, "hash-object", "--stdin", data=b"").strip()) == 40 else hashlib.sha256
     for n in rest:
         with suppress(OSError, ValueError, subprocess.CalledProcessError):
             f = undo_path(repo / n)
@@ -271,7 +271,9 @@ def with_work_in(repo: Path, base: str, held: dict[str, tuple[str, str | None]])
     """Those of these (from `staged_by_runs`) that the runs had changed when somebody staged them: their work may be in that version."""
     was, out = _rows(repo, base, sorted(held)) if held else {}, []
     for tree in {x for _, x in held.values() if x}:
-        out += [n for n, row in (_rows_if(repo, tree, [n for n, x in held.items() if x[1] == tree]) or {}).items() if n in was and row != was[n]]
+        those = [n for n, x in held.items() if x[1] == tree and n in was]
+        rows = _rows_if(repo, tree, those)                                         # None: git has cleaned it up, so it may be
+        out += [n for n in those if rows is None or rows.get(n, was[n]) != was[n]]
     return sorted(out)
 
 
@@ -301,9 +303,10 @@ def only_staged(repo: Path, base: str, names: list[str], trees: list[str | None]
         left = {n: x for n, x in left.items() if n not in empty or n in there or not tree}
     left = dict(_only_there(repo, {*left.items()}, [base, *trees], runs))
     now, was = (blobs(repo, sorted(left)), _rows_if(repo, base, sorted(left)) or {}) if left else ({}, {})
-    # who may run it counts for a file that was there before, where the disk has that too
+    # who may run it counts for a file that was there before; where the disk does not have that, another than it had then
     sees = bool(left) and os.name != "nt" and _git(repo, "config", "--type=bool", "--default=true", "core.fileMode").strip() == b"true"
-    return sorted(n for n, x in left.items() if now.get(n, "").encode() != x[1] or n in was and (sees and _runs(repo / n)) != (x[0] == b"100755"))
+    may_run = {n: _runs(repo / n) if sees else row[0] == b"100755" for n, row in was.items()}
+    return sorted(n for n, x in left.items() if now.get(n, "").encode() != x[1] or may_run.get(n, x[0] == b"100755") != (x[0] == b"100755"))
 
 
 def _runs(f: Path) -> bool:
@@ -318,7 +321,7 @@ def _only_there(repo: Path, left: set[tuple], trees: list[str | None], runs: lis
     for tree in dict.fromkeys(t for t in trees if t):
         if left and (has := _rows_if(repo, tree, sorted({n for n, _ in left}))):
             left = {(n, x) for n, x in left if has.get(n) != x}
-    for snap in runs if left else ():
+    for snap in (s for s in runs if left and not s.get("cut_off")):
         was, then = (_rows_if(repo, snap.get(k), sorted({n for n, _ in left})) for k in ("index_began", "end_index"))
         if was is not None and then is not None:    # else nobody can tell who staged it
             left = {(n, x) for n, x in left if was.get(n) == then.get(n) or then.get(n) != x}

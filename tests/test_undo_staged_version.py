@@ -23,9 +23,10 @@ def staged(proj, name="a.txt"):
     return proj.git("show", f":{name}")
 
 
-def start(proj):
-    proj.put({"a.txt": LINES})
-    proj.git("commit", "-qam", "start")
+def start(proj, c=False):
+    proj.put({"a.txt": LINES, **({"c.txt": LINES} if c else {})})
+    proj.git("add", "-A")
+    proj.git("commit", "-qm", "start")
 
 
 def stage_and_put_back(proj, i, to, name="a.txt"):
@@ -326,6 +327,8 @@ def test_a_later_run_of_its_own_stages_over_it(proj, which):  # noqa: F811
     assert code == 0, out
     if which == "second":
         assert proj.git("rev-parse", ":a.txt") == held and "staged_lost_note" not in out, out
+        code, out = undo(proj, first, "--apply")                       # and then the one before: it takes only its own out
+        assert code == 0 and staged(proj).encode() == LINES.replace(b"line 30\n", b"mine\n").strip() and "staged_lost_note" not in out, out
     else:
         assert held[:12] in out["staged_lost_note"] and (proj.work / "a.txt").read_bytes() == LINES, out
         code, out = undo(proj, second, "--apply")
@@ -333,10 +336,7 @@ def test_a_later_run_of_its_own_stages_over_it(proj, which):  # noqa: F811
 
 
 def test_what_somebody_staged_is_told_when_there_are_new_commits(proj):  # noqa: F811
-    start(proj)
-    proj.put({"c.txt": LINES})
-    proj.git("add", "c.txt")
-    proj.git("commit", "-qm", "c")
+    start(proj, c=True)
     run = write(proj, sets("a.txt", 10, b"two\n"))
     stage_and_put_back(proj, 30, b"mine\n", "c.txt")
     held = proj.git("rev-parse", ":c.txt")
@@ -396,6 +396,11 @@ def test_a_commit_after_a_start_with_changes_loses_nothing(proj):  # noqa: F811
     assert code == 0 and "staged_lost_note" not in out, out
 
 
+def cut_off(proj, note, *gone):  # noqa: F811
+    snap = json.loads(note.read_text(encoding="utf-8"))
+    note.write_text(json.dumps({k: v for k, v in snap.items() if k not in ("end_index", *gone)}), encoding="utf-8")
+
+
 @pytest.mark.parametrize("gone", ["end_index", "after"])
 def test_a_round_that_was_cut_off_after_it_had_staged(proj, gone):  # noqa: F811
     start(proj)
@@ -403,19 +408,17 @@ def test_a_round_that_was_cut_off_after_it_had_staged(proj, gone):  # noqa: F811
     stage_and_put_back(proj, 30, b"mine\n")
     held = proj.git("rev-parse", ":a.txt")
     go_on(proj, run, "open('b.txt','w').write('b'); " + ADDS)
-    note = max(proj.runs.glob("*/undo.json"))
-    snap = json.loads(note.read_text(encoding="utf-8"))
-    note.write_text(json.dumps({k: v for k, v in snap.items() if k not in ("end_index", gone)}), encoding="utf-8")
+    cut_off(proj, max(proj.runs.glob("*/undo.json")), gone)
     code, out = undo(proj, run, "--apply")
     assert code == 0 and (held[:12] in out.get("staged_lost_note", "") or "mine" in staged(proj)), out
 
 
-def test_git_has_cleaned_up_what_the_index_was_at_the_end(proj):  # noqa: F811
+@pytest.mark.parametrize("gone", ["index_began", "end_index"])
+def test_git_has_cleaned_up_what_the_index_was(proj, gone):  # noqa: F811
     start(proj)
     run = write(proj, sets("a.txt", 10, b"two\n") + "; open('b.txt','w').write('b'); " + ADDS)
     note = proj.runs / run / "undo.json"
-    snap = json.loads(note.read_text(encoding="utf-8"))
-    note.write_text(json.dumps({**snap, "end_index": "1" * 40}), encoding="utf-8")
+    note.write_text(json.dumps({**json.loads(note.read_text(encoding="utf-8")), gone: "1" * 40}), encoding="utf-8")
     code, out = undo(proj, run, "--apply")
     assert code == 0 and (proj.work / "a.txt").read_bytes() == LINES and not (proj.work / "b.txt").exists(), out
 
@@ -439,3 +442,52 @@ def test_who_may_run_it_was_staged_before_the_run_did_the_same(proj):  # noqa: F
     person(proj.work, "a.txt", 30, b"mine\n")
     code, out = undo(proj, run, "--apply")
     assert code == 0 and proj.git("ls-files", "-s", "a.txt").startswith("100755"), out
+
+
+@pytest.mark.parametrize("then", ["open('b.txt','w').write('b'); ", "import os; os.remove('c.txt'); "])
+def test_a_round_was_cut_off_before_somebody_staged(proj, then):  # noqa: F811
+    start(proj, c=True)
+    run = write(proj, sets("a.txt", 10, b"two\n"))
+    cut_off(proj, proj.runs / run / "undo.json", "after")
+    stage_and_put_back(proj, 30, b"mine\n", "c.txt")
+    held = proj.git("rev-parse", ":c.txt")
+    go_on(proj, run, then + ADDS)
+    code, out = undo(proj, run, "--apply")
+    assert code == 0, out
+    if "remove" in then:
+        assert held[:12] in out["staged_lost_note"] and "cut off" in out["staged_lost_note"], out
+    else:
+        assert proj.git("rev-parse", ":c.txt") == held and "staged_lost_note" not in out, out
+
+
+def test_nothing_is_left_to_undo_but_a_version_was_staged_over(proj):  # noqa: F811
+    start(proj, c=True)
+    run = write(proj, sets("a.txt", 10, b"two\n"))
+    stage_and_put_back(proj, 30, b"mine\n", "c.txt")
+    held = proj.git("rev-parse", ":c.txt")
+    rec, r = proj.run_it(sets("a.txt", 10, b"line 10\n") + "; " + ADDS, "resume", run, "--mode", "write", "--review", "off", "go on")
+    assert rec["kind"] == "no_changes", r.stdout
+    code, out = undo(proj, run)
+    assert held[:12] in out["nothing_to_undo"], out
+
+
+def test_a_version_that_a_round_committed_is_not_lost(proj):  # noqa: F811
+    start(proj, c=True)
+    run = write(proj, sets("a.txt", 10, b"two\n"))
+    stage_and_put_back(proj, 30, b"mine\n", "c.txt")
+    commits = "import subprocess as s; s.run(['git','commit','-qm','x'], check=True); "
+    go_on(proj, run, commits + "open('b.txt','w').write('b')")
+    go_on(proj, run, ADDS + "; " + commits.replace("'x'", "'y'"))
+    code, out = undo(proj, run)
+    assert "git cat-file" not in str(out), out
+
+
+def test_a_script_where_no_file_says_whether_it_can_be_run(proj):  # noqa: F811
+    start(proj)
+    proj.git("config", "core.fileMode", "false")
+    proj.git("update-index", "--chmod=+x", "a.txt")
+    proj.git("commit", "-qm", "a script")
+    run = write(proj, sets("a.txt", 10, b"two\n") + "; " + ADDS)
+    cut_off(proj, proj.runs / run / "undo.json", "after")
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and (proj.work / "a.txt").read_bytes() == LINES, out

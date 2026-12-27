@@ -266,7 +266,7 @@ def changed_since(copy: Path, base: str, tree: str, snap: dict) -> tuple[list[st
     edited = [n for n, c in diff.items() if n not in there and c[0] != "000000"
               and not (c[1] == "000000" and (any(x.startswith(n + "/") for x in new)       # git's own note missed that it became a folder,
                                              or any(up.as_posix() in new for up in Path(n).parents)))]                # or its folder a link
-    edited += [n for n in new if not n.startswith(".ccx/") and (n not in there or texts.get(n, there[n][3]) != there[n][3])]
+    edited += [n for n in new if ".ccx" not in n.split("/")[:-1] and (n not in there or texts.get(n, there[n][3]) != there[n][3])]
     late = [n for n in diff if n not in there and n not in edited]
     if late:                                               # one that the job had deleted is there again
         edited += [n for n, c in _changes(copy, base, after["tree"]).items() if c[1] == "000000" and n in late]
@@ -281,8 +281,11 @@ def as_it_ended(p, copy: Path, rec: dict | None) -> None:
     snap, tree = run_snapshot(p, rec) or {} if rec else {}, full_tree(copy)
     if not tree or not isinstance(snap.get("after"), dict) or not snap["after"].get("tree"):
         raise Cannot(f"ccx has no record of how the last run left {copy}, so it cannot tell whether anything was changed there since", "copy_no_record", at=copy)
-    if late := _as_left(copy, git_base(snap), tree, snap):
-        raise Cannot(f"new in its copy after it ended: {few(late)}", "copy_edited", files=few(late))
+    late, edited, unsure = changed_since(copy, git_base(snap), tree, snap)
+    if late or edited:
+        raise Cannot(f"new or changed in its copy after it ended: {few([*edited, *late])}", "copy_edited", files=few([*edited, *late]))
+    if unsure:                                             # (an older ccx, or they could not be read then)
+        raise Cannot(f"whether these were changed in its copy after it ended cannot be told: {few(unsure)}", "copy_not_told", files=few(unsure))
 
 
 def _changes(repo: Path, a: str, b: str) -> dict[str, tuple[str, str, str, str]]:
@@ -462,7 +465,7 @@ def note_undo(p, run_id: str, out: dict, repo: Path) -> None:
 def _as_the_run_left(p, runs: list[str], repo: Path, name: str, copy: Path) -> bool:
     """Is this copy, byte for byte, what one of these runs left at `name`?"""
     first = _json(p.runs / runs[0] / "undo.json").get("chain_from")
-    for rid in dict.fromkeys([*runs, *([first] if first else [])]):
+    for rid in sorted({*runs, *([first] if first else [])}, reverse=True):                           # the last one that knows of it
         snap = _json(p.runs / rid / "undo.json")
         size, raw = (snap.get("wrote") or {}).get(name), (snap.get("end_raw") or {}).get(name) or (snap.get("end_blobs") or {}).get(name)
         with contextlib.suppress(OSError, Cannot):
