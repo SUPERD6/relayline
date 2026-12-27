@@ -289,7 +289,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | `quota.routing`（`on`）、`quota.avoid_above`（0.8）、`quota.auto_refresh_min`（60）、`quota.probe_timeout`（15） | 优先还有余量的订阅，独立审查也一样：额度紧的（超过 `avoid_above`，或照这速度撑不到重置）排到别家后面，`[review] by` 写明的除外，`quota.routing` 设为 `off` 时也不排；额度用完或没登录的排最后；回执的 `review.passed_over` 写明是谁、为什么（`review.tests_model` 点名的照点名的审）；环境变量 `CCX_NO_QUOTA_PROBE=1` | 实验性（真的换过一次，2026-12-23：Antigravity 的活换给 Claude，当时还没写任何文件；额度排序和其他情况只有假 CLI 和重放样本） |
 | `quota.paid_overflow`（空） | 你对「套餐用完接着付费」说的话：`agent=off` / `on`（你看过开关），`agent=ok` 或日期（同意接着花真钱）；[细节](features.zh.md#用完套餐接着付费) | 只用假命令行试过 |
 | `billing.mode`（`api`） | `subscription` 先显示额度单位；路由和美元上限不变 | 普通功能 |
-| `report.publish_dir`（空） | 你私有仓库的本地克隆，给 `ccx report --publish`。只发 `usage/index.html` 和 `usage/summary.json` 两份；那里有别的已暂存文件或没推的提交，就停下并说明；放在 GitHub 上的必须是私有仓库，靠 `gh` 去问（这时要装 `gh`）。别的网站没法问，要你自己先确认这个地址是私有的才推：`ccx config set report.publish_dir "<克隆> private=<远端地址>"`（被拦时会把这一行写给你；换了地址要重新确认；派出去的 AI 不能替你写）。远端就是本机文件夹的照旧，不用确认 | 普通功能 |
+| `report.publish_dir`（空） | 你私有仓库的本地克隆，给 `ccx report --publish`。只发 `usage/index.html` 和 `usage/summary.json` 两份；那里有别的已暂存文件或没推的提交，就停下并说明；放在 GitHub 上的必须是私有仓库，靠 `gh` 去问（这时要装 `gh`）。别的网站没法问，要你自己先确认这个地址是私有的才推：`ccx config set report.publish_dir "<克隆> private=<远端地址>"`（被拦时会把这一行写给你；换了地址要重新确认；派出去的 AI 不能替你写）。远端就是本机文件夹的照旧，不用确认（带盘符的网络盘也算本机） | 普通功能 |
 | `ui.lang`（未设） | `ccx ui` 和 ccx 写进对话的那些行用 `zh` 还是 `en` | 普通功能 |
 | `ui.agent_friendly`（`off`） | 给桌面 agent 用的固定布局 `ccx ui`（[功能](features.zh.md)） | 实验性（还没有真的桌面 agent 点过一遍） |
 | 环境变量 `CCX_NO_BENCH_REFRESH=1` | 开局不做每周一次的公开基准刷新 | 普通功能 |

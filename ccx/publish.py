@@ -3,6 +3,7 @@ of its two files. Whatever else waits in that repository, staged or committed, i
 published, and the error says what it is."""
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -18,8 +19,8 @@ from .transcript import COMMAND_SECRETS, redact, redact_agreed
 
 FILES = ("usage/index.html", "usage/summary.json")
 FOLDER = "a folder"
-_HTTP = re.compile(r"[a-z][a-z0-9+.-]*://(?:[^/]*@)?(?P<host>[^/:]+)(?::\d+)?/+(?P<path>.+)", re.I)
-_SSH = re.compile(r"(?:[^/@:]+@)?\[?(?P<host>[^/:\]]{2,})\]?:(?!//)/*(?P<path>.+)")         # git's short form; `C:\...` is a folder
+_HTTP = re.compile(r"[a-z][a-z0-9+.-]*://(?:[^/?#]*@)?(?P<host>[^/:?#]+)(?::\d+)?/+(?P<path>.+)", re.I)
+_SSH = re.compile(r"(?:[^/@:]+@)?\[?(?P<host>[^/:\]]+)\]?:(?!//)/*(?P<path>.+)")         # git's short form
 
 
 def publish(p: Paths, page: Path, summary: Path) -> dict:
@@ -109,14 +110,15 @@ def _said(r: subprocess.CompletedProcess) -> str:
 def _place(url: str) -> str:
     """Where a push to `url` goes. "": to a repository that GitHub says is PRIVATE. FOLDER: to one on this machine. Else the
     address, without a login: nobody can be asked there. Raises for GitHub's others, and when it cannot be known."""
-    if re.match(r"file:", url, re.I):
-        path = re.sub(r"^file:(?://)?", "", url, flags=re.I)
-        return FOLDER if re.match(r"/(?!/)|[A-Za-z]:", path) else url                     # `file://server/share`
+    # as git reads it: a folder has no colon before its first slash, but for a drive's on Windows; `//server/share` is no folder here
+    path = re.sub(r"^file://", "", url)
+    if path != url and not path.startswith("/") or re.match(r"/?(?:[\\/]|%2f|%5c){2}", path, re.I):
+        return url
+    if path != url or ":" not in url.split("/")[0] or os.name == "nt" and re.match(r"[A-Za-z]:[\\/]", url):
+        return FOLDER
     m = None if re.match(r"[\w+.-]+::", url) else (_SSH if "://" not in url else _HTTP).fullmatch(url)       # `x::`: git's helper x
     if not m:
-        drive = re.match(r"[A-Za-z]:[\\/]", url)
-        far = re.match(r"[\\/]{2}|[\w+.-]+:", url)                                         # a share; an address of another kind
-        return FOLDER if drive or not far else url
+        return url
     over_ssh = "://" not in url or re.match(r"(?:git\+)?ssh(?:\+git)?:", url, re.I) is not None
     host = _real_host(m["host"]) if over_ssh else m["host"].lower()
     if host not in ("github.com", "www.github.com", "ssh.github.com"):
@@ -134,8 +136,10 @@ def _place(url: str) -> str:
 def _unsaid(folder: str, places: list[str]) -> str:
     """What the person has to say before ccx sends anything to these addresses."""
     value = " ".join([folder, *(f"private={x}" for x in places)])
-    can = inside_quotes(value) == value == redact_agreed(value) and not any(re.search(r"\s", x) for x in places)
-    return (f"{redact(', '.join(places), *COMMAND_SECRETS)} is not on GitHub, so ccx cannot ask whether it is private. Only the "
+    plain = [re.sub(r"(?<=ssh://)[\w.-]+@", "", x) for x in places]              # a user's name is no secret: `_place` took the password
+    hidden = redact_agreed(" ".join(plain)) != " ".join(plain)
+    can = not hidden and inside_quotes(value) == value and not any(re.search(r"\s|\\", x) for x in places)       # bash halves `\\\\`
+    return (f"{redact(', '.join(plain), *COMMAND_SECRETS) if hidden else ', '.join(places)} is not on GitHub, so ccx cannot ask whether it is private. Only the "
             "person can say that it is, once for each address: ccx config set report.publish_dir "
             + (f'"{value}"' if can else '"<the clone> private=<the address>"'))
 

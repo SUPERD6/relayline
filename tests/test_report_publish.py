@@ -1,4 +1,5 @@
 """`ccx report --publish` sends its two files and nothing else that happens to wait in that repository."""
+import os
 from pathlib import Path
 import subprocess
 
@@ -247,7 +248,7 @@ def test_the_page_of_that_command(tmp_path, monkeypatch, usage, capsys):
     assert git(remote, "show", "HEAD:usage/index.html") == (out / "week.html").read_text(encoding="utf-8").strip()
 
 
-SEEN = {"gh-work": "github.com", "github.com-work": "github.com", "box": "box.example.com"}
+SEEN = {"gh-work": "github.com", "g": "github.com", "github.com-work": "github.com", "box": "box.example.com"}
 
 
 @pytest.fixture
@@ -275,7 +276,7 @@ def github(monkeypatch):
 
 
 @pytest.mark.parametrize("url", ["https://github.com/me/usage.git", "git@github.com:me/usage", "ssh://git@github.com:22/me/usage.git/",
-                                 "https://name@GitHub.com/me/usage", "git@github.com-work:me/usage.git", "gh-work:me/usage.git",
+                                 "https://name@GitHub.com/me/usage", "git@github.com-work:me/usage.git", "gh-work:me/usage.git", "g:me/usage",
                                  "ssh://git@ssh.github.com:443/me/usage.git", "https://me:p@ss" + "@github.com/me/usage",
                                  "[github.com]:me/usage", "ssh+git://gh-work/me/usage"])
 def test_github_is_asked(github, url):
@@ -283,38 +284,42 @@ def test_github_is_asked(github, url):
     assert publishing._place(url) == "" and asked == ["me/usage"]
 
 
-@pytest.mark.parametrize("url", ["/srv/github.com/me/usage.git", "C:\\github.com\\me", "C:/x/usage.git", "file:///srv/github.com/me/x",
-                                 "file:///C:/x", "../usage", "./a:b", "/srv/a:b"])
+@pytest.mark.parametrize("url", ["/srv/github.com/me/usage.git", *(["C:\\github.com\\me", "C:/x/usage.git"] if os.name == "nt" else []),
+                                 "file:///srv/github.com/me/x", "file:///C:/x", "../usage", "./a:b", "/srv/a:b"])
 def test_a_folder_on_this_machine(github, url):
     assert publishing._place(url) == publishing.FOLDER and github[0] == []
 
 
 @pytest.mark.parametrize("url, address", [
     *[(x, x) for x in ("https://mygithub.com/me/usage", "https://mirror.example/github.com/me/usage.git", "nas:me/usage", "x:me/usage",
-                       "git@github.company.com:me/usage", "\\\\nas\\me", "//nas/me", "file://nas/me", "file:////nas/me", "https://host",
+                       "git@github.company.com:me/usage", "\\\\nas\\me", "//nas/me", "file://nas/me", "file:////nas/me", "https://host", "file:/srv/x.git", "file:srv", "file:///%2Fnas/me", "file:///\\nas\\me", *(["n:/srv/x.git"] if os.name != "nt" else []),
                        "gcrypt::git@github.com:me/x", "codecommit::us-east-1://x")],
-    ("box:me/usage", "box.example.com:me/usage"), ("https://me:p@ss" + "@Git.example/me/x", "https://git.example/me/x"),
+    ("https://else?" + "@github.com/me/x", "https://else?" + "@github.com/me/x"), ("box:me/usage", "box.example.com:me/usage"), ("https://me:p@ss" + "@Git.example/me/x", "https://git.example/me/x"),
     ("https://word" + "@git.example/me/x", "https://git.example/me/x"), ("ssh://me:word" + "@box/me/x", "ssh://me@box.example.com/me/x")])
 def test_what_is_not_on_github(github, url, address):
     assert publishing._place(url) == address and github[0] == []
 
 
-def test_elsewhere_the_person_says_that_it_is_private(usage, github, monkeypatch):
+@pytest.mark.parametrize("url, address", [("https://me:word" + "@git.example/me/x", "https://git.example/me/x"),
+                                          ("ssh://git:word" + "@git.example:2222/me/x", "ssh://git@git.example:2222/me/x"),
+                                          ("git@box:me/x", "git@box.example.com:me/x")])
+def test_elsewhere_the_person_says_that_it_is_private(usage, github, monkeypatch, url, address):
     publish, clone, remote = usage
     said = {"report": {"publish_dir": str(clone)}}
     monkeypatch.setattr(publishing, "load_config", lambda p: said)
-    place, now = publishing._place, ["https://me:word" + "@git.example/me/x"]
+    place, now = publishing._place, [url]
     monkeypatch.setattr(publishing, "_place", lambda url: place(now[0]))
     before = git(remote, "rev-parse", "HEAD")
-    with pytest.raises(ValueError, match="nothing was published: https://git.example/me/x is not on GitHub") as e:
+    with pytest.raises(ValueError) as e:
         publish()
-    value = f"{clone} private=https://git.example/me/x"
+    value = f"{clone} private={address}"
+    assert f"nothing was published: {address} is not on GitHub" in str(e.value)
     assert f'ccx config set report.publish_dir "{value}"' in str(e.value) and "word" not in str(e.value)
     assert not (clone / "usage").exists()
     said["report"]["publish_dir"] = value
     assert publish()["private"] == "you said so" and sent(remote, before) == TWO
-    before, now[0] = git(remote, "rev-parse", "HEAD"), "https://git.example/me/x2"
-    with pytest.raises(ValueError, match="/me/x2 is not on GitHub"):
+    before, now[0] = git(remote, "rev-parse", "HEAD"), url + "2"
+    with pytest.raises(ValueError, match="me/x2 is not on GitHub"):
         publish("b")
     assert git(remote, "rev-parse", "HEAD") == before
 
