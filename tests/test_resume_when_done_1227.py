@@ -70,6 +70,18 @@ class TestWhenDone(AdapterEnv):
         self.wait_until_idle()
         self.assertEqual(len(self.calls()), 1)
 
+    def test_reserved_background_run_asks_for_retry_without_claiming_success(self):
+        rid = ledger.new_run_id(self.p)
+        (self.p.runs / rid / "bg.log").touch()
+        reply = self.j("resume", rid, "next", "--when-done", code=3)
+        self.assertFalse(reply["queued"])
+        self.assertTrue(reply["retryable"])
+        self.assertIn("--when-done", reply["next"])
+        self.assertFalse(queue.follow_ups(self.p)["items"])
+        self.assertEqual(len(self.calls()), 1)
+        unknown = self.j("resume", "unknown", "next", "--when-done", code=3)
+        self.assertNotIn("retryable", unknown)
+
     def test_live_background_job_publishes_its_session_after_enqueue(self):
         self.write(self.done)
         gate = self.work.parent / "gated.py"

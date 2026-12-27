@@ -412,6 +412,8 @@ Windows 上，子智能体和它启动的程序都放在一个 Job Object 里（
 `ccx resume RUN "顺便检查示例" --when-done`。把 RUN 换成运行编号。还在跑时，ccx 把这句话或
 `--brief-file` 的当前内容保存在本机共享目录，马上返回排队编号，转到后台等。重复提交同一条待办会返回原编号。
 已经结束时按普通续做处理。省略 `--when-done` 时，正在跑的任务仍会拒绝续做。
+如果 `--bg` 刚返回，运行记录还没写出，`queued: false` 和 `retryable: true` 表示简报尚未保存。
+等运行记录出现后，请用原文重试。
 
 - 用 `ccx show RUN` 或项目里的 `ccx q ls` 查看排队内容和停下的原因。列表加 `--long` 输出 JSON。
   用 `ccx resume RUN --cancel-follow-up q1` 取消还没发出的那一句，把 q1 换成列表里的编号。

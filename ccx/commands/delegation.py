@@ -1876,7 +1876,15 @@ def cmd_resume(a) -> int:
         if getattr(a, "follow_up", None) != "enqueue":
             from .records import RunWaiter
             return follow_ups.manage(p, a, _run_resume, RunWaiter)
-        prev = ledger.load_run(p, a.run_id)
+        try:
+            prev = ledger.load_run(p, a.run_id)
+        except FileNotFoundError:
+            if not (p.runs / a.run_id / "bg.log").is_file():
+                raise
+            _out({"run_id": a.run_id, "queued": False, "retryable": True,
+                  "error": "the background job has no first record yet, so the brief was not saved",
+                  "next": f"retry ccx resume {a.run_id} --when-done with the same brief once the run appears"})
+            return 3
         if prev.get("state") == "running":
             cfg = load_config(p)
             return follow_ups.enqueue(p, a, prev, cfg, caps(a, cfg), _brief(a))

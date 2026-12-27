@@ -924,6 +924,8 @@ standalone run, use `ccx resume RUN "Check the examples too" --when-done`. When 
 (or the contents of `--brief-file`) in the hub, returns a queue ID immediately and waits in the background.
 The same pending request gets the same ID. When the run is already over, the command resumes as usual.
 Plain `ccx resume` still refuses a busy run.
+If `--bg` just returned and the first record is missing, `queued: false` and `retryable: true` mean
+the brief was not saved. Retry with the same text when the run appears.
 
 - See the turns and any reason for waiting in `ccx show RUN` or the project's `ccx q ls` (`--long` for JSON).
   Cancel an unsent turn with `ccx resume RUN --cancel-follow-up q1`, using the ID shown for that turn.
