@@ -730,11 +730,16 @@ def done_before(p, before: tuple[str, float | None] | None) -> str | None:
     return said
 
 
+def _inside(p, rid: str | None) -> bool:
+    """Was this process started, however far down, by the sub-agent of that run?"""
+    from ..stop import _ancestors
+    return bool(rid) and rid in _ancestors(p, os.environ.get("CCX_PARENT_RUN"))
+
+
 def _still_going(p, a, held) -> tuple[bool, str | None]:
     """Hold the task of this run until it has ended (#1588) -> (False, the run id drawn for it, when one was); (True,
     None) after telling the lead that another run is doing this same task."""
     from .. import same_task
-    from ..stop import _ancestors
     child = os.environ.get("CCX_RUN_ID")         # the detached half of --bg has its id already
     name = same_task.key(a, _brief(a))
     before = None if child or a.again else same_task.last(p, name)
@@ -754,7 +759,7 @@ def _still_going(p, a, held) -> tuple[bool, str | None]:
         return False, None if child else rid
     except same_task.Going as e:
         first = e.run_id
-        if a.again or first and first in _ancestors(p, os.environ.get("CCX_PARENT_RUN")):
+        if a.again or _inside(p, first):
             return False, None                   # a sub-agent of that run: waiting for it would never end; depth_guard's
         _being_done(p, a, e)
         return True, None
@@ -793,11 +798,15 @@ def _ask_the_person(p, a, cfg, before: dict | None, mode: str, *, cap: bool = Fa
         raise
 
 
-def _step_key(task: str, step, cwd, *, resumed: bool = False) -> str:
+PARTS = range(1, 9)             # so many runs of one step at once are seen; more of them run as well
+
+
+def _step_key(task: str, step, cwd, part: int = 0) -> str:
+    """`part`: 0 for a `ccx task resume`, which does the whole step, else for one of the runs of it."""
     from .. import same_task
     cwd = cwd or os.getcwd()
     root = _home_of(task, cwd) or canonical(learn.cp_root(Path(cwd)))
-    return same_task.key_of({"brief": f"{'resume ' if resumed else ''}step {step} of {task}"}, root)
+    return same_task.key_of({"brief": f"{f'part {part} of ' if part else ''}step {step} of {task}"}, root)
 
 
 @contextmanager
@@ -807,14 +816,31 @@ def step_held(p, task: str, step, cwd, rid: str | None, *, again: bool = False, 
     the whole step, it does not (same_task.Going), but `again`, and what that one's own sub-agent gives out. `look`: only that."""
     from .. import same_task
     with ExitStack() as held:
+        for part in () if look else PARTS:       # before the look: of two that begin at once one sees the other, or both do
+            with suppress(same_task.Going):
+                held.enter_context(same_task.hold_here(p, _step_key(task, step, cwd, part), rid, inside=True))
+                break
         try:
-            if not look:
-                held.enter_context(same_task.hold_here(p, _step_key(task, step, cwd), rid, inside=True))
-        except same_task.Going:
-            look = True
-        if look and not again and not os.environ.get("CCX_PARENT_RUN"):
-            with same_task.hold(p, _step_key(task, step, cwd, resumed=True)):
+            with same_task.hold(p, _step_key(task, step, cwd)):
                 pass
+        except same_task.Going as e:
+            if not again and not _inside(p, e.run_id):
+                raise
+        yield
+
+
+@contextmanager
+def _step_of(p, prev: dict, *, look: bool = False):
+    """The same for `ccx resume` of a run that was given out for a step."""
+    from ..delegate import SessionBusy
+    from ..same_task import Going
+    with ExitStack() as held:
+        if prev.get("task") and prev.get("step"):
+            try:
+                held.enter_context(step_held(p, prev["task"], prev["step"], prev.get("cwd"), os.environ.get("CCX_RUN_ID"), look=look))
+            except Going as e:
+                raise SessionBusy(f"`ccx task resume {prev['task']}` is going on with step {prev['step']}, which this run was for"
+                                  + (f": wait for it with `ccx show {e.run_id} --wait`" if e.run_id else ": `ccx now` lists its run")) from None
         yield
 
 
@@ -1520,7 +1546,10 @@ def _cmd_task(a, held) -> int:
     from .. import nested, same_task
     from ..delegate import refuse_if_busy
     try:
-        notes = [held.enter_context(same_task.hold(p, _step_key(a.task, nxt["n"], root, resumed=mark))) for mark in (False, True)]
+        note = held.enter_context(same_task.hold(p, _step_key(a.task, nxt["n"], root)))
+        for part in PARTS:
+            with same_task.hold(p, _step_key(a.task, nxt["n"], root, part)):
+                pass                             # a look: a run that begins from now on sees this one
     except same_task.Going as e:
         raise ValueError(f"somebody is going on with step {nxt['n']} of {a.task} right now"
                          + (f", run {e.run_id}: `ccx show {e.run_id} --wait`" if e.run_id else ": `ccx now` lists its run")) from None
@@ -1529,8 +1558,7 @@ def _cmd_task(a, held) -> int:
         """The id of the run, drawn when it is sure that one starts, for whoever is turned away meanwhile."""
         rid = ledger.new_run_id(p)
         held.callback(lambda: _drop_empty(p, rid))
-        for note in notes:
-            note(rid)
+        note(rid)
         return rid
     for rec in its(nested.look(p)[0]):           # one that has just started has no session yet, and is no less at work
         refuse_if_busy(p, rec, then=f"ccx task resume {a.task}")
@@ -1840,7 +1868,7 @@ def _cmd_resume(a, admission=None) -> int:
         from ..delegate import check_resumable, refuse_if_busy
         refuse_if_busy(p, prev, claims=True, not_agent=tuple(getattr(a, "not_agent", None) or ()))
         from . import carry_on
-        with carry_on.resumed(p, a, prev, only_look=True):
+        with carry_on.resumed(p, a, prev, only_look=True), _step_of(p, prev, look=True):
             pass
         check_resumable(p, prev)                     # #1215: a run that never had a session, as the child would
         jobcost.look(p, prev, caps(a, load_config(p)))
@@ -1868,7 +1896,8 @@ def _cmd_resume(a, admission=None) -> int:
     try:
         with carry_on.resumed(p, a, before := _resumed(p, a)):
             _ask_the_person(p, a, load_config(p), before, before.get("mode"))
-            rec = run(req, p)
+            with _step_of(p, before):
+                rec = run(req, p)
     except DispatchStopped as e:
         _bg_refused(p, a, req.caller, str(e), cwd=str(req.cwd), to=req.to, next_step=str(e))
         raise

@@ -5,11 +5,12 @@ import os
 import random
 import subprocess
 import sys
+from contextlib import ExitStack
 from unittest.mock import patch
 
 import pytest
 
-from ccx import cli, delegate, queue as wq, runners
+from ccx import cli, delegate, queue as wq, runners, same_task
 from ccx.commands import delegation
 from ccx.config import Paths, paths
 from ccx.ledger import write_record
@@ -171,6 +172,10 @@ class TestTheSameWorkTwice(QEnv):
 
         again = self.q("add", "--plan", self.file({"tasks": [{**x, "model": "a"}, {**x, "model": "b"}]}))
         self.assertEqual((again["added"], sorted(again["already_queued"])), ([], sorted(out["added"])))
+        y = {"brief": "review y", "mode": "read"}
+        plan = self.file({"tasks": [{**y, "model": "a"}, {**y, "model": "a"}, {**y, "model": "b"}]})
+        self.assertEqual(len(self.q("add", "--plan", plan)["added"]), 2)
+        self.assertEqual(self.q("add", "--plan", plan)["added"], [])
 
     def test_a_part_named_twice_is_one_part(self):
         whole = wq.add(self.work, "all", "all", mode="read", budget_usd=1.0)
@@ -179,6 +184,9 @@ class TestTheSameWorkTwice(QEnv):
         items = self.items()
         self.assertEqual((ids[0], len(set(ids)), len(items)), (ids[1], 2, 3))
         self.assertEqual((items[ids[2]]["deps"], items[ids[0]]["budget_usd"]), ([ids[0]], 0.5))
+        whole = wq.add(self.work, "more", "more", mode="read", budget_usd=1.2)
+        ids = wq.add_split(self.work, whole, [{**same, "deps": [1]}, {"title": "b", "brief": "do b", "deps": []}, {**same, "deps": [1]}])
+        self.assertEqual({i: self.items()[i]["budget_usd"] for i in ids}, {i: 0.4 for i in ids})
 
     def test_in_a_plan(self):
         x = {"brief": "do x", "mode": "read"}
@@ -276,14 +284,46 @@ class TestAStepThatIsBeingPrepared(Busy):
         one = {"brief": "look at b.py", "mode": "read", "to": "codex", "task": task, "step": 1, "review": "off", "minutes": 60}
         plan.write_text(json.dumps({"tasks": [one]}), encoding="utf-8")
         self.assertIn("same_task", json.loads(self.ccx("batch", str(plan), "--from", "claude").stdout)["results"][0])
+        first = next(d.name for d in (self.hub / "ccx" / "runs").iterdir() if d.name != out["same_task"] and (d / "run.json").exists())
+        for how in ([], ["--bg"]):
+            r = self.ccx("resume", first, *how, "go on")
+            self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
         self.assertEqual(len(list(self.top.glob("seen-*"))), 1)
-        with patch.dict(os.environ, {**self.env, "CCX_PARENT_RUN": "r1"}), delegation.step_held(paths(), task, 1, self.work, "r2"):
+        with patch.dict(os.environ, {**self.env, "CCX_PARENT_RUN": out["same_task"]}), delegation.step_held(paths(), task, 1, self.work, "r2"):
             pass                                                     # what its own sub-agent gives out is part of it
+        with patch.dict(os.environ, {**self.env, "CCX_PARENT_RUN": first}), self.assertRaises(same_task.Going):
+            with delegation.step_held(paths(), task, 1, self.work, "r2"):
+                pass
         self.go_file.touch()
         r = self.ccx("run", *more, "--again", "look at a.py")
         self.assertEqual((r.returncode, len(list(self.top.glob("seen-*")))), (0, 2), r.stdout + r.stderr)
         self.assertEqual(at_work.wait(timeout=60), 0)
         self.assertEqual([d.name for d in (self.hub / "ccx" / "runs").iterdir() if not any(d.iterdir())], [])
+
+    def test_no_agent_session_yet_and_gone_on_with_by_either_command(self):
+        """Then no session is taken that would keep the two apart."""
+        task, _ = self.cut_off()
+        f = next((self.hub / "ccx" / "runs").glob("*/run.json"))
+        with patch.dict(os.environ, self.env), same_task.hold(paths(), delegation._step_key(task, 1, self.work)) as note:
+            note("r2")
+            r = self.ccx("resume", f.parent.name, "go on")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("`ccx show r2 --wait`", r.stdout + r.stderr)
+        self.assertEqual(list(self.top.glob("seen-*")), [])
+
+    def test_the_second_of_two_parts_is_seen_when_the_first_has_ended(self):
+        task, _ = self.cut_off()
+        self.go_file.touch()
+        with patch.dict(os.environ, self.env), ExitStack() as one, same_task.hold(paths(), delegation._step_key(task, 1, self.work, 1)) as note:
+            note("r1")
+            one.enter_context(delegation.step_held(paths(), task, 1, self.work, "r2"))
+            r = self.ccx("task", "resume", task)
+            self.assertIn("right now, run r1", r.stdout + r.stderr)
+        with patch.dict(os.environ, self.env), same_task.hold(paths(), delegation._step_key(task, 1, self.work, 2)) as note:
+            note("r2")                                               # the first one is over
+            r = self.ccx("task", "resume", task)
+        self.assertIn("right now, run r2", r.stdout + r.stderr)
+        self.assertEqual(list(self.top.glob("seen-*")), [])
 
     def test_from_a_folder_of_the_project_and_inside_a_run(self):
         task, _ = self.cut_off()

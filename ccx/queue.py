@@ -1637,7 +1637,6 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
     The parts and the parent's own row (split, plus `fields`) are written in one step, so a refused write leaves the
     parent as it was (#1639). `still(parent as it is now)` is asked under the lock: False -> None, nothing written."""
     ids: list[str] = []
-    share = _share(parent.get("budget_usd"), parent.get("cost_usd"), len({json.dumps([p["title"], p["brief"], p["deps"]]) for p in pieces}))        # of the cap: worked out at each start, may_cost
     with _lock(root):
         q = load(root)
         if still and not still(q["items"][parent["id"]]):
@@ -1647,11 +1646,13 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
             deps = [ids[d] for d in p["deps"] if 0 <= d < len(ids)]
             it = new_item(q, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
                            check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"),
-                           to=parent.get("to"), budget_usd=share, files=parent.get("files"), uses=parent.get("uses"),
+                           to=parent.get("to"), files=parent.get("files"), uses=parent.get("uses"),
                            once=True, among=tuple(ids))         # a part named twice is one part
             ids.append(it["id"])
             if not it.get("twin"):
                 rows.append({"ev": "add", **it, "part": True})  # ccx split it, nobody typed `q add --parent`
+        share = _share(parent.get("budget_usd"), parent.get("cost_usd"), len(rows))      # of the cap: worked out at each start, may_cost
+        rows = [{**r, "budget_usd": share} for r in rows] if share is not None else rows
         _append_many(root, [*rows, {"ev": "update", "id": parent["id"], **fields, "status": "split",
                                     "summary": f"split into {', '.join(dict.fromkeys(ids))}"}])
     return ids
@@ -1752,6 +1753,7 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
     ids: dict[str, str] = {}
     rows = []
     before = list(q["items"])
+    way = {k: json.dumps([t.get(f) for f in NOT_KEPT_FIELDS], default=str) for k, t in zip(keys, tasks)}
     there: set[str] = set()
     twins: list[str] = []
     for k in order:
@@ -1760,8 +1762,7 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
         brief = own if t.get("brief") else _piece_brief(t, plan_title, titles, deps[k])
         files = [str(f) for f in t.get("files") or []] or None
         uses = ([str(t["uses"])] if isinstance(t.get("uses"), str) else [str(u) for u in t.get("uses") or []]) or None
-        ways = {json.dumps([o.get(f) for f in NOT_KEPT_FIELDS], default=str) for o in tasks
-                 if (o.get("brief"), o.get("title")) == (t.get("brief"), t.get("title"))}
+        others = {o for o, u in zip(keys, tasks) if (u.get("brief"), u.get("title")) == (t.get("brief"), t.get("title")) and way[o] != way[k]}
         it = new_item(q, str(t.get("title") or _title(own)), brief,
                        deps=[ids.get(d, d) for d in deps[k]], check=t.get("check"), minutes=t.get("minutes"),
                        check_from="plan" if t.get("check") not in (None, "") else None,   # ccx/plan_check.py
@@ -1769,8 +1770,8 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
                        mode_from=None if t.get("brief") else own,     # read or write: from the piece's own words
                        budget_usd=t.get("budget_usd", t.get("budget")),
                        piece_of=(request_id, digest, k) if digest else None, once=once and not t.get("again"),
-                       # told apart in this plan by what was dropped: each may be one that was there before, no two the same one
-                       among=[i for i in before if i not in ids.values()] if len(ways) > 1 else None)
+                       # told apart in this plan by what was dropped: no two of those are the same piece, here or on the list
+                       among=[*(ids[o] for o in ids if way[o] == way[k]), *(i for i in before if i not in ids.values())] if others else None)
         ids[k] = it["id"]
         if it.get("already_queued"):
             there.add(k)
