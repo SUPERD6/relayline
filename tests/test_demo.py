@@ -861,12 +861,17 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path):
     root = base / "projects" / demo.SHOP
     passed = {"cmd": "fixture", "passed": True, "exit": 0}
     review = {"by": "claude:sonnet:medium", "verdict": "pass"}
-    cases = [("implicit", passed, None), ("explicit", passed, {"verdict": "skipped", "skipped": "clean"}),
+    skipped = {"verdict": "skipped", "skipped": "clean"}
+    unknown = {**passed, "covers": {"unknown": "not python"}}
+    cases = [("implicit", passed, None), ("explicit", passed, skipped),
+             ("uncovered", unknown, skipped), ("independent", unknown, review),
+             ("edited", {**passed, "covers": {"files": ["tests/test_other.py"], "n_files": 1}}, review),
              ("verified", passed, review), ("unstarted", {**passed, "started": False}, review),
              ("nonzero", {**passed, "exit": 1}, review)]
     for i, (name, check, rv) in enumerate(cases):
         demo._run(p, "demo-" + name, root, "Delivery " + name, time.time() - 300 - i, check=check,
-                  review_mode="auto", **({"review": rv} if rv else {}))
+                  review_mode="auto", **({"review": rv} if rv else {}),
+                  **({"edited_tests": ["tests/test_old.py"]} if name == "edited" else {}))
 
     for page in ("chat", "workbench", "overview"):
         chat = page == "chat"
@@ -880,7 +885,7 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path):
             b.call("Page.navigate", {"url": srv.url})
             language = {"chat": "#lang", "workbench": "#language", "overview": "[data-do=lang]"}[page]
             for name, _, _ in cases:
-                ready = name in ("verified", "explicit")
+                ready = name in ("verified", "explicit", "independent")
                 if chat:
                     selector, title = "#jobs .item", "#jobTop h2"
                 elif page == "workbench":
@@ -897,6 +902,12 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path):
                     b.evaluate(f"document.documentElement.lang.startsWith('{lang}') || document.querySelector('{language}').click()")
                     b.wait_for(f"document.documentElement.lang.startsWith('{lang}')")
                     override = "Accept anyway" if lang == "en" else "仍要收下（例外）"
+                    if name in ("uncovered", "edited"):
+                        messages = {"uncovered": ("coverage is unknown", "覆盖范围未知"),
+                                    "edited": ("Existing tests changed", "已有测试被修改")}
+                        area = {"chat": "#jobTop", "workbench": "#decision", "overview": "#drawer"}[page]
+                        message = messages[name][lang == "zh"]
+                        assert message in b.evaluate(f"document.querySelector('{area}').innerText"), (name, page, lang)
                     if chat:
                         primary = b.evaluate("document.querySelector('#jobTop .acts .primary')?.dataset.f")
                         assert primary == ("accept" if ready else "more"), (name, lang, primary)
@@ -929,7 +940,7 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path):
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 @pytest.mark.skipif(not HAS_GIT, reason="the file comparison needs git")
-@pytest.mark.parametrize("draft", [False, True])
+@pytest.mark.parametrize("draft", [False, True, "ime"])
 def test_late_mismatch_retires_an_open_accept_even_with_focus(server, tmp_path, monkeypatch, draft):
     from ccx import ledger
     from test_ui_runs import HeadlessBrowser
@@ -967,10 +978,42 @@ def test_late_mismatch_retires_an_open_accept_even_with_focus(server, tmp_path, 
             b.evaluate("document.querySelector('#drawer [data-btn=a0]').click()")
             b.wait_for("!!document.querySelector('#drawer .primary[data-do=act-run]')")
             b.evaluate("document.querySelector('#drawer [data-do=act-run]').focus()")
+        if draft == "ime":
+            # A preview may still be open when the person goes back to typing a return reason.
+            b.evaluate("document.querySelector('#drawer [data-btn=a0]').click()")
+            b.wait_for("!!document.querySelector('#drawer .primary[data-do=act-run]')")
+            b.evaluate("""(() => {
+                const note = document.querySelector('#rnote'), reasons = note.closest('#reasons');
+                note.value = '';
+                note.focus();
+                window.ime = {note, started:false, ended:false, detached:false};
+                note.addEventListener('compositionstart', () => ime.started = true);
+                note.addEventListener('compositionend', () => ime.ended = true);
+                new MutationObserver(changes => {
+                    if (changes.some(c => [...c.removedNodes].some(n => n === reasons || n.contains(note))))
+                        ime.detached = true;
+                }).observe(document.body, {childList:true, subtree:true});
+                const json = Response.prototype.json;
+                Response.prototype.json = async function() {
+                    const data = await json.call(this);
+                    if (data.mismatch) ime.received = true;
+                    return data;
+                };
+            })()""")
+            b.call("Input.imeSetComposition", {"text": "hedui", "selectionStart": 5, "selectionEnd": 5})
+            b.wait_for("ime.started")
         release.set()
+        if draft == "ime":
+            b.wait_for("ime.received && !document.querySelector('#drawer [data-do=act-run]')")
+            assert b.evaluate("!ime.detached && !ime.ended && ime.note.isConnected && document.activeElement === ime.note")
+            b.call("Input.insertText", {"text": "核对价格"})
+            b.wait_for("ime.ended")
         b.wait_for("!!document.querySelector('#drawer .mismatch')")
         assert not b.evaluate("!!document.querySelector('#drawer [data-do=act-run]')")
         assert not b.evaluate("document.querySelector('#drawer [data-btn=a0]').matches('.good,.primary')")
+        if draft == "ime":
+            assert b.evaluate("document.activeElement === ime.note && ime.note.value === '核对价格'")
+            return
         if draft:
             assert b.evaluate("document.activeElement.id === 'rnote' && document.activeElement.value === 'check prices'")
             return

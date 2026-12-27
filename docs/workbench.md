@@ -125,6 +125,8 @@ the findings with the actual changes. Fix the problems or fill in the missing ch
 permissions. A human override does not turn a failed check into a pass.
 For a write, an automatic review that never triggered leaves a gap. A recorded policy skip counts as a skip.
 If the check never started, run it again. A nonzero exit code means it failed.
+If coverage is unknown and the review was skipped, confirm which changes the tests cover.
+When existing tests changed, inspect their diff even if the other tests passed.
 
 - If the workbench offers only **Preview return**, describe what needs changing. Confirmation records a return.
   Arrange rework separately. For **Preview accepting anyway**, check the note requirements. A changed or unknown

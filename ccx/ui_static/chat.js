@@ -475,7 +475,8 @@
     unseen = j => j.proof === "not_reviewed" || j.proof === "unfinished" && j.mode !== "read" && !["passed", "skipped"].includes(j.review);
   function needsCheck(d) {
     const j = d.job;
-    return takes(j) && (d.review_gap || j.check !== "passed" || !["reviewed", "own_word"].includes(j.proof) ||
+    const incomplete = d.acceptance_hint != null && d.acceptance_hint !== "ready";
+    return takes(j) && (incomplete || d.review_gap || j.check !== "passed" || !["reviewed", "own_word"].includes(j.proof) ||
       !["passed", "skipped"].includes(j.review) || ODD.includes(j.state) || (d.findings || []).some(f => f.fixed !== "yes"));
   }
   function buttons(j, exception) {
@@ -517,7 +518,8 @@
       h("p.small", [j.by && [name(j.by.agent), j.by.model].filter(Boolean).join(" "), place(j.project), age(j)].filter(Boolean).join(" · "), j.moved && [h("br"), moved(j)]),
       job.asked && job.asked !== j.title && h("div.mine", job.asked),
       need && needCard(need, j), j.state === "running" && h("div", h("h3", t("so_far")), way(j)), j.state === "stopped" && h("p", t("stopped_line")), over || takes(j) ? result(job) : heed(job),
-      exception && !form && h("p.proof.warm", t("before_override"), " ", t(j.in_folder === "yes" ? "override_here" : "override_files")),
+      exception && !form && h("p.proof.warm",
+        t(job.acceptance_hint === "coverage" ? "before_coverage" : job.acceptance_hint === "edited_tests" ? "before_edited_tests" : "before_override"), " ", t(j.in_folder === "yes" ? "override_here" : "override_files")),
       confirm && confirm.job === j.id ? confirmCard(confirm) : !form && acts.length > 0 && h("div.acts", acts)];
   }
   /* A long text of the job as it is, a part at a time; which there are the interface says when asked. */

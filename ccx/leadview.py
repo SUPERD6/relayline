@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import os
 
-from .assessment import assess, files_before, open_issues, review_shown, task_program
+from .assessment import assess, check_status, files_before, open_issues, review_gap, review_shown, task_program
 from .testrules import edited_before
 
 SUMMARY_CHARS = 300
@@ -369,6 +369,23 @@ def record_headline(record: dict) -> str:
                              "status": "running" if record.get("state") == "running" else
                              (record.get("result") or {}).get("status"),
                              "assessment": assess(record)})
+
+
+def acceptance_hint(record: dict, *, headline: str | None = None) -> str:
+    """Which action to highlight on the three decision pages. Never used to allow or deny an action."""
+    if check_status(record) != "passed" or review_gap(record):
+        return "verify"
+    if record.get("edited_tests") or edited_before(record):
+        return "edited_tests"
+    if not isinstance(record.get("result"), dict):
+        return "verify"
+    if (headline or record_headline(record)) == "DONE":
+        return "ready"
+    # An independent review can support DONE even if coverage could not be determined.
+    check = record["check"]
+    if check.get("covers_unknown") or (check.get("covers") or {}).get("unknown"):
+        return "coverage"
+    return "verify"
 
 
 def with_assessment(res: dict, assessment: dict) -> dict:

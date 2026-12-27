@@ -1159,7 +1159,7 @@
   /* ---------- the side panel: details, and for a red/amber block the reason, evidence and buttons ---------- */
   // Presentation only. Keep the server's button numbers, commands and merge warning intact.
   function verified(p) {
-    return p.headline === "DONE" && p.review_gap === false && p.check_status === "passed" && !JUDGE[judgeKey(p)]?.mismatch;
+    return p.acceptance_hint === "ready" && !JUDGE[judgeKey(p)]?.mismatch;
   }
   function decisionButton(p, b) {
     if (!b || !["b_ok", "b_q_merge", "b_accept_anyway", "b_see_change"].includes(b.label)) return b;
@@ -1221,7 +1221,10 @@
     if (p.native && p.native.length) h += `<h3>${t("d_native", {w: agentName(p.worker)})}</h3><ul class="nlist">${p.native.map(x => `<li><span class="mono">${esc(x.id)}</span><div class="m">${tok(x.tokens)} tokens</div></li>`).join("")}</ul>`;
     if (a || ctl.length) {
       const actions = (a?.buttons || []).map(b => decisionButton(p, b)), controls = ctl.map(b => decisionButton(p, b));
-      if ([...actions, ...controls].some(b => b.exception)) h += `<p class="warn">${t("j_check_first")}</p>`;
+      if ([...actions, ...controls].some(b => b.exception)) {
+        const hint = p.acceptance_hint;
+        h += `<p class="warn">${t(hint === "coverage" ? "j_coverage" : hint === "edited_tests" ? "j_edited_tests" : "j_check_first")}</p>`;
+      }
       const one = (b, id) => `<button class="btn ${esc(b.style || "")}" data-btn="${id}" data-key="${esc(key)}">${t(b.label)}${b.run && !SNAP ? (b.spends ? " ▸" : "") : ""}</button>`;
       /* undo sits beside the change (judgeHTML), the rest here */
       const order = actions.map((_, i) => i);
@@ -1238,7 +1241,7 @@
       h += `<div id="reasons"></div><div class="cmd" data-actbox="${esc(key)}" hidden></div><div class="cmd" id="cmd" hidden></div>`;
     }
     d.innerHTML = h;
-    wantJudge(p);
+    wantJudge(p, key);
     paintAct();
     if (ACT && ACT.key === key) return;
     if (a && chosen && chosen.sel === p.id) fillCmd(chosen.label, chosen.cmd, chosen.prose);
@@ -1248,16 +1251,23 @@
      Every name, output and diff line is data written by others (a file may be called <img onerror=...>): esc() always. */
   const JUDGE = {}, JBUSY = {}, JFILES = 40;
   function judgeKey(p) { return p && p.run_id ? p.run_id + ":" + p.status + ":" + (p.attempts || 0) + ":" + (p.rounds || 0) : ""; }
-  function wantJudge(p) {
+  function wantJudge(p, key) {
     const k = judgeKey(p);
     if (SNAP || !k || p.live || JUDGE[k] || JBUSY[k]) return;
     JBUSY[k] = 1;
     api("/api/judge/" + encodeURIComponent(p.run_id))
       .then(j => { JUDGE[k] = j; }, e => { JUDGE[k] = {error: (e && e.message) || "?"}; })
-      .then(() => {
+      .then(async () => {
         delete JBUSY[k];
+        // Expire an ordinary confirmation immediately. Rebuilding the drawer can interrupt an IME.
+        const sameRun = cur => cur && sel === p.id && judgeKey(findPiece(cur.list, sel)?.p) === k;
+        if (ACT?.key === key && staleAcceptance(p, ACT.label) && sameRun(currentList())) {
+          ACT = null;
+          paintAct();
+        }
+        await composed();
         const cur = currentList(), d = $("drawer");
-        if (!cur || sel !== p.id || !d || judgeKey(findPiece(cur.list, sel)?.p) !== k) return;
+        if (!sameRun(cur) || !d) return;
         const focused = document.activeElement;
         if (d.contains(focused) && !JUDGE[k].mismatch) return;
         // Refresh the decision even with focus in the drawer, preserving a draft return reason.

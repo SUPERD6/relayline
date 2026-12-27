@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import check_reach, filemoves, handdown, keptgit, ledger, notin, projects, recover, remotemain, viewdata, workbench
+from . import check_reach, filemoves, handdown, keptgit, leadview, ledger, notin, projects, recover, remotemain, viewdata, workbench
 from .assessment import asks, check_status, files_before, open_issues, own_review, review_gap, review_of, review_status
 from .folders import in_git
 from .gitpaths import _group, worktree_repo
@@ -761,6 +761,7 @@ class Facts:
             "asked": self.asked(), "said": clean(res.get("summary")), "problem": problem, "heed": self.heed() or None, "why_review": self.why_review(), "files": files,
             "files_from": source, "check_ran": clean(_dict(self.of.get("check")).get("cmd")), "reached": self.reached, "findings": self.findings(),
             "review_gap": review_gap(self.of) if self.began and not self.running else None,
+            "acceptance_hint": leadview.acceptance_hint(self.of) if self.began and not self.running else None,
             "reviewer_said": clean(review_of(self.of).get("summary")), "views": self.views() or None, "steps": self.steps() or None,
             "folder": self.work["cwd"] if self.apart else None, "sessions": self.sessions() or None})
 
