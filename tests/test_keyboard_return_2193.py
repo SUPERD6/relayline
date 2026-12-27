@@ -295,3 +295,64 @@ def test_escape_outside_the_composer_keeps_the_explicit_project_and_agent(chat, 
     press(b, "Enter")
     b.wait_for("plans.length===3")
     assert b.evaluate("plans[2].project") == "p-docs"
+
+
+@pytest.mark.parametrize("change", ["target_finished", "previous_gone", "poll_late", "cancel"])
+def test_opening_a_job_across_a_chat_poll(chat, served, change):
+    b, demo = chat, served.api.api
+    setup_page(b, 1440, "en", "lang")
+    b.evaluate("document.querySelector('[data-f=s4]').focus()")
+    press(b, "Enter")
+    b.wait_for("document.activeElement.id==='job'")
+    if change == "cancel":
+        b.evaluate("document.querySelector('#job [data-f=more]').click()")
+        b.call("Input.insertText", {"text": "keep this edit"})
+    # Delay the first detail for the running job. Also control which side of the next poll it reaches.
+    b.evaluate("""(() => {
+        const fetch = window.fetch;
+        window.fetch = async (u,o) => {
+            const r = await fetch(u,o);
+            if (u.endsWith('/look') && window.holdPoll && !window.releasePoll)
+                await new Promise(resolve => window.releasePoll = resolve);
+            if (!u.endsWith('/job') || JSON.parse(o.body).id !== 's2' || window.release) return r;
+            const old = await r.json();
+            window.beforePoll = old.data.job.state;
+            await new Promise(resolve => window.release = resolve);
+            return Response.json(old);
+        };
+        document.querySelector('[data-f=s2]').focus();
+    })()""")
+    press(b, "Enter")
+    b.wait_for("window.beforePoll==='running' && !!window.release")
+    if change == "poll_late":
+        b.evaluate("window.holdPoll = true")
+    # Wake the real /changes long poll in the in-memory demo. No button refresh or synthetic DOM updates.
+    with demo.lock:
+        if change == "previous_gone":
+            demo.jobs.remove(demo._find("s4"))
+            demo._stop({"job": "s3"})
+        else:
+            demo._stop({"job": "s2"})
+    if change == "poll_late":
+        b.wait_for("!!window.releasePoll")
+        b.evaluate("release()")
+        b.wait_for("!!document.querySelector('#job [data-f=stop]')")
+        b.evaluate("releasePoll()")
+        b.wait_for("!!document.querySelector('.broken [data-f=s2]') && !!document.querySelector('#job [data-f=goon]')")
+        return
+    if change == "previous_gone":
+        b.wait_for("!document.querySelector('[data-f=s4]')")
+    else:
+        b.wait_for("!!document.querySelector('.broken [data-f=s2]')")
+    if change == "cancel":
+        press(b, "Escape")
+    b.evaluate("release(); new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))")
+    if change == "cancel":
+        assert b.evaluate("document.querySelector('[data-f=s4]').getAttribute('aria-current')==='true'")
+        assert b.evaluate("document.activeElement.dataset.f==='s2'")
+        assert b.evaluate("document.getElementById('words').value") == "keep this edit"
+    else:
+        b.wait_for("document.querySelector('[data-f=s2]').getAttribute('aria-current')==='true'")
+        assert b.evaluate("document.activeElement.id==='job'")
+        action = "goon" if change == "target_finished" else "stop"
+        assert b.evaluate(f"!!document.querySelector('#job [data-f={action}]')")
