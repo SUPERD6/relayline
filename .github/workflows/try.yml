@@ -1,0 +1,27 @@
+name: try
+on:
+  push:
+    branches: [try/stand-in-mac]
+permissions:
+  contents: read
+jobs:
+  one-file:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+          which -a bash; sw_vers
+          python -m pip install pytest pytest-xdist
+      - run: python -m pytest tests/test_takeover_run.py -n auto -q -rs -o faulthandler_timeout=600
+        env:
+          PYTHONUTF8: "1"
