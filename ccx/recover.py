@@ -194,6 +194,24 @@ def so_far(cli: str, session: str | None, stdout: str, cwd: Path, since: float, 
     return own + (livecap.children(cli, session, cwd, since, home, kids) if session and kids is not None else [])
 
 
+def _its_end(cli: str | None, run_dir: Path, n) -> dict:
+    """Of an attempt whose ccx was gone: had its AI ended its turn all the same, and how? So that it is counted as one that
+    worked on the task (nod.py)."""
+    from . import livecap
+    from .agents import NAMES, get
+    if cli not in NAMES:
+        return {}
+    try:
+        printed = (run_dir / f"events.{int(n)}.log").read_text(encoding="utf-8", errors="replace")
+    except (OSError, TypeError, ValueError):
+        return {}
+    if not livecap.over(cli, printed):
+        return {}
+    got = read_back(get(cli).parse, printed, "", 0)
+    said = got.how_it_went().get("said")
+    return {"ended": "ok" if got.ok else got.kind, **({"said": said} if said else {})}
+
+
 def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
                attempt_kind: str | None = None, *, claim_guard=None) -> dict | None:
     """Close a run whose own ccx process is gone: the attempt it was in the middle of becomes one attempt with the
@@ -276,7 +294,7 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
             "seconds": round(max(0.0, time.time() - since), 1) if since is not None else 0.0, "usage": u,
             **({"seconds_unknown": True} if since is None else {}),
             "cost_usd": None, "ae_usd": round(ae, 6) if ae is not None else None, "error": why,
-            "auth_problem": False, "retry_after": None, "session_id": sid, "recovered": True,
+            "auth_problem": False, "retry_after": None, "session_id": sid, "recovered": True, **_its_end(cli, run_dir, cur.get("n", 0)),
             **({"usage_partial": True} if short else {}),
             **({"usage_partial": True, "subagents_unread": {"n": len(unread), "note": livecap.blind_note(len(unread))}}
                if unread else {}),

@@ -59,7 +59,7 @@ class TestWhereAPieceGoesOn(ListEnv):
         out = self.run_list(0, *args)
         self.assertEqual(self.state(one, two), ["done"] * 2, out)
         self.assertEqual([len(self.asked(w)) for w in ("one", "two")], [2, 2])
-        self.assertEqual([self.asked(w)[1]["resuming"] for w in ("one", "two")], [False, True])
+        self.assertEqual([self.asked(w)[1]["resuming"] for w in ("one", "two")], [False, True], self.item(two).get("tries"))
         self.assertFalse(self.item(one).get("tries") or self.item(one).get("failures"))
         self.assertNotIn("could not start", json.dumps(out))
         self.assertTrue(self.item(one)["worktree"])

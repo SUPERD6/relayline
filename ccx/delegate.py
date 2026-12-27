@@ -33,7 +33,7 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, check_shell, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
-from . import (firstchange, folders, handover, happened, jobcost, ledger, livecap, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
+from . import (firstchange, folders, handover, happened, jobcost, joblimits, ledger, livecap, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
                recover, remotemain, repofiles, snapshots, standby, stayin, subagents, unattended, walk, wholejob)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
@@ -52,7 +52,7 @@ from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, ask_read_gu
                                   repo_settings_state, setting_sources_check, settle_read_guard)
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total, launch_kw  # noqa: F401
 from .plan import NoRungLeft, _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
-from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, MCP_RETRY, PROMPT,  # noqa: F401
+from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, HAND_ON_LEAD, LEAD_NOTE, hand_on, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, MCP_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
                       for_antigravity_read, for_no_shell_read, with_project_notes,
@@ -64,7 +64,7 @@ from .fixrounds import FIX_ROUND_STEP, fix_brief
 from .jsonfile import atomic_json
 from .relaypack import task_text
 from .request import Request
-from .review import review_run as _review
+from .review import cost_of, review_run as _review
 from .review_task import ASKED_THEN, rules_from
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
                        verify_builtin)
@@ -85,13 +85,15 @@ def _busy(p: Paths, prev: dict, scan: int = 300) -> str | None:
 
 
 def _in_session(p: Paths, prev: dict, scan: int = 300, not_agent: tuple[int, ...] = ()
-                ) -> tuple[str, tuple[int, bool] | None] | None:
+                ) -> tuple[str, tuple[int, bool] | str | None] | None:
     """(run id, None) for a run still alive in prev's session; else (run id, (pid, sure)) for one whose ccx process is
-    gone while its sub-agent may still run (#1213, recover.left_running); else None. not_agent: the numbers the person
+    gone while its sub-agent may still run (#1213, recover.left_running), or (run id, words) for one that is over while its
+    agent itself still runs (takeover_run.itself_since); else None. not_agent: the numbers the person
     looked at and said are not the sub-agent (`ccx resume --not-agent`, once for each): not counted when they could
     not be checked."""
     from .recover import left_running
-    from .runners import ccx_alive
+    from .runners import ccx_alive, starting
+    from .takeover_run import itself_since
     sid, rid = prev.get("session_id"), prev.get("run_id")
     try:
         dirs = sorted((d for d in p.runs.iterdir() if d.is_dir()), reverse=True)[:scan]
@@ -103,17 +105,20 @@ def _in_session(p: Paths, prev: dict, scan: int = 300, not_agent: tuple[int, ...
             rec = ledger.read_record(d / "run.json") or {}
         except (OSError, ValueError):            # no record yet, or one being replaced
             continue
-        if rec.get("ccx_pid") == os.getpid():
+        by = rec.get("started_by")
+        if os.getpid() in (rec.get("ccx_pid"), by.get("pid") if isinstance(by, dict) else None):
             continue
         same = d.name == rid or (sid and rec.get("session_id") == sid) or rec.get("resumed_from") == rid
-        if not same and (rec.get("state") == "running" or rec.get("pid")) and rec.get("cwd") == prev.get("cwd") \
+        if not same and (rec.get("state") == "running" or rec.get("pid") or rec.get("agent_running")) and rec.get("cwd") == prev.get("cwd") \
                 and rec.get("mode") == prev.get("mode") == "write":       # another agent at work on the same job (`--after`)
             same = whole is not None and jobcost.root(p, {**rec, "run_id": d.name}) == whole
         if not same:
             continue
-        if rec.get("state") == "running" and ccx_alive(rec):
+        if rec.get("state") == "running" and (ccx_alive(rec) or starting(rec)):
             return rec.get("run_id") or d.name, None
-        if rec.get("pid") and (left is None or not left[1][1]):
+        if left is None and (itself := itself_since({**rec, "run_id": d.name}, not_agent)):
+            left = d.name, itself
+        if rec.get("pid") and (left is None or not isinstance(left[1], str) and not left[1][1]):
             try:
                 got = left_running(rec, d)
             except (OSError, ValueError):
@@ -136,6 +141,10 @@ def _stuck(req: Request, oc, status: str | None, cheap: bool) -> bool:
     return status == "failed" or not oc.ok and oc.kind == "error"
 
 
+def _enough(req: Request, record: dict) -> bool:
+    return bool(req.enough and req.enough(record))
+
+
 class SessionBusy(RuntimeError):
     """Resuming a session in which another run is still working."""
 
@@ -151,6 +160,9 @@ def refuse_if_busy(p: Paths, prev: dict, claims: bool = False, not_agent: tuple[
     from .stop import asked, queue_piece, way_on
     sid = prev.get("session_id")
     # the hold and the claim are read before the records: a run that writes its record in between is then still seen
+    from .takeover_run import itself_since
+    if itself := itself_since(prev, not_agent):
+        raise SessionBusy(itself)
     held = sessionguard.held_elsewhere(p, session_key(prev))       # #1216: another ccx is preparing or running in it
     other = sessionguard.foreign_claim(p, sid) if claims and sid else None
     found = _in_session(p, prev, not_agent=not_agent)
@@ -162,6 +174,8 @@ def refuse_if_busy(p: Paths, prev: dict, claims: bool = False, not_agent: tuple[
             "in the same session now would fail (Codex: 'thread already has an active writer'), and beside it in the same "
             "folder two agents would change the same files.")
     mine = prev.get("run_id")          # the run the person is resuming; `busy` is the one that left the process
+    if found and isinstance(found[1], str):
+        raise SessionBusy(found[1])
     if found and found[1][1]:
         busy, (pid, _) = found
         raise SessionBusy(
@@ -253,6 +267,19 @@ def _main_stop(oc: Outcome, record: dict) -> Outcome:
     return Outcome(**{**oc.__dict__, "ok": False, "kind": remotemain.MOVED, "error": record["error"]})
 
 
+def _nothing_changed(record: dict) -> None:
+    """r5: an apply_patch that failed was reported as ok, and a check passed on the untouched tree. Only a label (no retry: the
+    task may already have been met): not a success, the lead decides. A failed or broken check, or review issues, keep their own
+    kind; the check is marked as run on the unchanged tree."""
+    record["no_changes"] = True
+    if record.get("check"):
+        record["check"]["unchanged_tree"] = True
+    if record.get("kind") in (None, "ok"):
+        record["kind"] = "no_changes"
+    elif record["kind"] == remotemain.MOVED and record["main_moved_from"] == "ok":
+        record["main_moved_from"] = "no_changes"
+
+
 def _git_stop(oc: Outcome, record: dict) -> Outcome:
     """#1656: the repository is held (gitconfig.settle). The work is neither accepted nor refused: like a machine
     that has to be put right first (kind env), nothing more starts until a person has looked. A run that stopped for
@@ -273,28 +300,36 @@ def _start_review(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, ru
     from .workspace import _check_doubt
     shadow = dict(record, result=result)
     shadow["check"] = {"cmd": req.check, "passed": True, **_check_doubt(req.check, cwd)}
-    cancel = threading.Event()
+    cancel, asked = threading.Event(), []
 
     def go() -> None:
-        _timed_review(req, p, cfg, shadow, cwd, run_dir, cancel=cancel, background=True)
+        _timed_review(req, p, cfg, shadow, cwd, run_dir, cancel=cancel, background=True, asked=asked)
 
     t = threading.Thread(target=go, name=f"ccx-review-{record['run_id']}", daemon=True)
     t.start()
-    return {"thread": t, "cancel": cancel, "shadow": shadow, "run_id": record["run_id"]}
+    return {"thread": t, "cancel": cancel, "shadow": shadow, "run_id": record["run_id"], "asked": asked, "req": req}
 
 
 def _timed_review(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, cancel=None,
-                  background: bool = False) -> None:
+                  background: bool = False, asked: list | None = None) -> None:
     """Run the review (review_run) and, when it recorded one, stamp record["review"] with when it started and ended
     (wall clock, UTC ISO 8601), how long it took (monotonic `seconds`) and whether it ran beside the check (#392).
     A review that can't run never fails the work itself: it is recorded as not-run, timed the same way."""
     before = record.get("review")
     started, t0 = wall_now(), time.perf_counter()
+    asked = [] if asked is None else asked
+
+    def ask(*of) -> dict:
+        asked.append(run(*of))
+        return asked[-1]
     try:
-        _review(req, p, cfg, record, cwd, run_dir, run_agent=run, **({"cancel": cancel} if cancel is not None else {}))
+        _review(req, p, cfg, record, cwd, run_dir, run_agent=ask, **({"cancel": cancel} if cancel is not None else {}))
     except Exception as e:  # noqa: BLE001 — a review that can't run never fails the work itself
         record["review"] = {"verdict": "not-run", "error": f"{type(e).__name__}: {e}"[:200]}
     rv = record.get("review")
+    if asked and (rv is before or "usd" not in (rv or {})):         # called off between two reviewers, or it broke: what they cost
+        rv = record["review"] = {"verdict": "not-run", "error": "it was called off before it was over",
+                                 **(rv if rv is not before else {}), **cost_of(asked, req)}
     # identity, not equality: review_run (and review_tests.run_review) always assign a new dict to record["review"]
     # when they record a review, so the same object as before means no review was recorded this time. If one ever
     # updates record["review"] in place instead, this check must change (it would then leave that review untimed)
@@ -326,8 +361,11 @@ def _finish_review(bg: dict, record: dict, p: Paths, keep: bool, wait: float = 1
     """keep: the check passed (or was not run anew), so the review's outcome goes into the record. Otherwise the
     review is stopped and whatever it found is dropped, as when it never ran."""
     t, shadow = bg["thread"], bg["shadow"]
+    if bg.get("settled"):                 # what it cost is counted once
+        return
     if keep:
         t.join()
+        bg["settled"] = True
         for k in ("review", "edited_tests", "max_usd", "review_test_mode", "review_skip"):
             if k in shadow:
                 record[k] = shadow[k]
@@ -339,7 +377,11 @@ def _finish_review(bg: dict, record: dict, p: Paths, keep: bool, wait: float = 1
     while t.is_alive() and time.time() < end:
         _stop_reviews(p, bg["run_id"])
         t.join(0.5)
+    bg["settled"] = True
     rv, was = shadow.get("review") or {}, record.get("review_dropped") or {}
+    if t.is_alive():                      # one that does not stop: what it comes to is not known, those before it are
+        rv = cost_of(bg["asked"], bg["req"])
+        rv.update({k: rv.get(k, 0) + 1 for k in ("usd_unknown", "used_unknown")})
     unknown = {k: (was.get(k) or 0) + int(rv[k]) for k in ("usd_unknown", "used_unknown") if rv.get(k)}
     if rv.get("usd") or rv.get("used") or unknown:   # what it cost all the same
         record["review_dropped"] = {"usd": round((was.get("usd") or 0) + (rv.get("usd") or 0), 4),
@@ -353,7 +395,7 @@ def _time_check(attempt: dict, chk: dict, started_at: str) -> None:
     check_started_at (wall clock) and check_seconds (the check's own measure; None when no command ran)."""
     attempt["check_started_at"] = started_at
     attempt["check_seconds"] = chk.get("seconds")
-    if not chk.get("passed"):                           # why this one did not do, also when a stronger model goes on (nod.py)
+    if not chk.get("passed") and not chk.get("stopped"):         # why this one did not do, also when a stronger model goes on (nod.py)
         attempt["check_said"] = {k: chk[k] for k in ("tail", "exit", "tail_cut") if chk.get(k) is not None}
 
 
@@ -375,6 +417,16 @@ def depth_guard(cfg: dict, p: Paths) -> None:
         raise PermissionError(
             f"ccx: refusing to delegate from inside a sub-agent ({said or f'CCX_DEPTH={depth}'}). "
             "Do the work yourself or report it in open_questions.")
+
+
+def _levels(cfg: dict, req: Request, resumed: dict | None) -> int | None:
+    """How many more times this job may be handed on (nested.levels_below). A read run could otherwise start one that writes;
+    --no-subagents means nobody else, also when that job is resumed."""
+    from .nested import levels_below
+    left, held = levels_below(cfg), (resumed or {}).get("held_to")
+    alone = (req.mode != "write" or not req.allow_subagents
+             or isinstance(held, dict) and held.get("allow_subagents") is False)
+    return 0 if left and alone else left
 
 
 def _namecheck(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path) -> dict | None:
@@ -1283,7 +1335,7 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
         return record
     room.mark()
     run_id, run_dir, why = record["run_id"], room.dir, f"{diskroom.FULL} ({e})"
-    if beat.review and beat.review["thread"].is_alive():
+    if beat.review:
         _finish_review(beat.review, record, p, keep=False)
     cur = record.pop("current", None) or {}
     if not beat.closing and (run_dir / "final.lock").exists():
@@ -1709,6 +1761,7 @@ def fix_request(req: Request, record: dict, git_config: dict | None = None, walk
                    budget_usd=req.budget_usd, mcp=req.mcp,
                    step=req.step, label=req.label, namecheck=req.namecheck, progress=req.progress, whole_task=req.whole_task,
                    queue_run=req.queue_run, asks_person=req.asks_person,
+                   enough=req.enough and (lambda now: req.enough(now, record)),
                    prior_issues=list(record["review"].get("issues_full") or record["review"].get("issues")
                                      or []),
                    merge_of=req.merge_of or (record["run_id"] if req.finish_note else None),
@@ -1753,6 +1806,30 @@ def _codex_write_args(perm: list[str], mode: str, cfg: dict, reach: str, provide
     if mode == "write":
         perm = write_reach(reach, cfg, provider, record) + perm         # first: what the person wrote outranks it
     return perm
+
+
+def hold_limits(p: Paths, req: Request, prev: dict, cfg: dict) -> dict:
+    """What was said of the whole job of `prev`, put into the request that goes on with it; the settings that go with it."""
+    from .review import named_reviewer
+    joblimits.go_on(p, req, prev, lambda agent: named_reviewer(cfg, agent, agents.find_bin)[1])
+    return joblimits.within(cfg, req.job_limits)
+
+
+def carried_on(p: Paths, req: Request, cfg: dict) -> tuple[dict | None, dict]:
+    """(ccx's own last run in the conversation that `--carry-on` goes on with: the same job. None: there is none, or its record
+    cannot be read; the settings that go with what was said of it, which holds then too, as for work that is begun anew)."""
+    on = (req.route or {}).get("carried_on") or {}
+    session = on.get("session")
+    if not session and (again := (req.route or {}).get("again_of")):      # the same step or piece begun anew
+        try:
+            prev = {**ledger.load_run(p, again), "run_id": again}
+        except (OSError, ValueError, TypeError, RecursionError):
+            prev = {"run_id": again}
+        return None, hold_limits(p, req, prev, cfg)
+    if last := jobcost.last_id(p, session):
+        on["run"] = last                         # for wholejob.went_on_from: whose work this goes on with
+    carried = jobcost.last_in(p, session) if last else None
+    return carried, hold_limits(p, req, carried or {"run_id": last}, cfg) if last else cfg
 
 
 def _before_anything(p: Paths, cfg: dict, parent: str | None, cwd: str) -> None:
@@ -1855,6 +1932,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # of the task, and its row with a lead_session would be picked by find_continuable as the one to continue
         if not req.side_message:
             req.lead_session = req.lead_session or prev.get("lead_session")
+        cfg = hold_limits(p, req, prev, cfg)
         # a check typed for the run before is kept; a plan's is resolved again from its own words, and one from a
         # record that does not say where it came from runs only when listed (ccx/plan_check.py::from_record)
         if not req.check and not req.check_not_run:
@@ -1892,6 +1970,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if req.tier == "auto":
             req.tier = prev.get("tier", "T2")
 
+    carried, cfg = (None, cfg) if prev else carried_on(p, req, cfg)
     if req.review is None:                 # nothing to inherit from (a fresh run, or a new task in an old session)
         req.review = "auto"
     if req.reviewer and not (req.reviewer_kept or req.review_round):    # refused before a run folder is made; work
@@ -1905,10 +1984,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     check_listed(req, p, cfg)    # #1059: before a run folder or a worktree is made
     check_shell.refuse_unless_every_line_runs(req.check)
     reach = codex_write_reach(cfg) if req.mode == "write" else ""       # a wrong value stops it here too
-    carried = ((req.route or {}).get("carried_on") or {}).get("session")
     jobcost.usual(req, cfg)
     if not told:
-        jobcost.take_over(p, req, None if cont else prev or jobcost.last_in(p, carried))
+        jobcost.take_over(p, req, None if cont else prev or carried)
     check_left(req, p, cfg)      # nor for one that has no budget or quota left
     firstchange.free(req.cwd, req.mode, req.own_folder)    # held until a person has looked (#1656), or agreed that AIs change this project
     require_space(cfg, p, req.cwd)
@@ -2032,12 +2110,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if shared:
             (run_dir / "shared-context.md").write_text(shared, encoding="utf-8")
             brief += "\n\n" + shared
+    below = _levels(cfg, req, None if cont else prev)
     # "you are the implementer" only where it is true and the block it refers to is there: a write run with the
     # lead's shared context attached; never ccx's read-only reviewer or a read task
-    lead_note = LEAD_NOTE if shared and req.mode == "write" and not reviewer else ""
+    lead_note = (LEAD_NOTE + (HAND_ON_LEAD if below else "")) if shared and req.mode == "write" and not reviewer else ""
     guidance_line = GUIDANCE_LINE.format(path=guidance_path) if slim else ""
     def make_fresh_prompt(brief=brief):
-        return (PROMPT_SLIM if slim else PROMPT).format(
+        return hand_on(PROMPT_SLIM if slim else PROMPT, below).format(
             guidance_line=guidance_line,
             run_id=run_id, caller=req.caller, cwd=cwd, brief=brief,
             mode_text=mode_text, selfcheck=selfcheck, lead_note=lead_note,
@@ -2048,7 +2127,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         )
     fresh_prompt = None
     if cont:
-        first_prompt = (CONTINUE_SLIM if slim else CONTINUE).format(
+        first_prompt = hand_on(CONTINUE_SLIM if slim else CONTINUE, below).format(
             run_id=run_id, caller=req.caller, cwd=cwd, brief=brief, mode_text=mode_text, selfcheck=selfcheck,
             lead_note=lead_note, guidance_line=guidance_line)
     elif prev and not restart and not next_leg:
@@ -2142,6 +2221,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # the review the person asked for, which a later resume inherits; a review fix round (forced "on")
         # keeps the setting of the run it fixes
         **({"reviewer": req.reviewer} if req.reviewer else {}),
+        **({"job_limits": req.job_limits} if req.job_limits is not None else {}),
         "review_mode": ((prev or {}).get("review_mode") or "auto") if req.review_round else req.review,
         "shared_context": shared_meta,
         "user_words": words_meta,
@@ -2269,6 +2349,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     spared = req.reviewed_by if fix_round else tuple(dict.fromkeys(
         [*([req.reviewer.split(":", 1)[0]] if req.reviewer else []), *(takeover.reviewers(prev) if follow_up or next_leg else ())]))
     handed = None                        # the entry of the record about a hand-over whose first text is still to be sent
+    itself = None                        # that because the agent before it is not over (takeover_run.itself_at_work)
     kept_back = None                     # why the next attempt was not started, when `oc` still is the one before it
     ended = (None, None, record)         # the last agent's process: (pid, its start, its run)
     quota_move = None                    # how many attempts there were when a quota stop moved the job to another agent
@@ -2366,6 +2447,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             oc, kept_back = oc or Outcome(ok=False, kind="refused", error=why), why
             _write_record(run_dir, record)
             break
+        if (had := record["attempts"]) and had[-1]["agent"] != spec["agent"] and (why := takeover.itself_at_work(record, ended, cli)):
+            kept_back = itself = why
+            if not moving and quota_move != len(had) and oc.kind != "capacity":        # those say it below
+                takeover.nobody_went_on(record, {"from": had[-1]["agent"], "itself": True, "not_switched": f"nobody took over: {why}"[:300]})
+            _write_record(run_dir, record)
+            break
         to = spec["agent"]
         if why := _module_refused(req, to, cwd, cfg, record):      # again: this may be a worktree, or another agent than the one asked for
             oc, kept_back = oc or Outcome(ok=False, kind="refused", error=why), why       # the last attempt's kind stays, as above
@@ -2433,7 +2520,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             prompt, session, dispatch_phase, i = anew(oc) + still_asked(oc.result), None, "escalation", i + 1 + unpaid["skip"]
             print(f"ccx: {unpaid['why']}; going on with {plan[i]['rung']}", file=sys.stderr, flush=True)
             continue
-        if day and req.ephemeral and not req.keep_session:        # what it spends while it works is read from its session file (ccx/recover.py)
+        # what it spends while it works is read from its session file (ccx/recover.py), which a cap needs
+        if req.ephemeral and not req.keep_session and (day or livecap.needs_session(req, cli)):
             req.keep_session = record["session_kept"] = True
         if unpaid:
             kept_back, oc = unpaid["why"], _unpaid_stop(oc, unpaid)
@@ -2464,7 +2552,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         elif cli == "claude":
             # clean: the Agent tool's definition only when --parallel asked for sub-agents (B3 item 4)
             perm += claude_slim_flags(cfg, req.mode, readmcp.own(req.mcp), agent_tool=req.allow_subagents and not foreign
-                                      and (req.parallel or not clean_claude))
+                                      and (req.parallel or not clean_claude),
+                                      no_skills=bool(spec["lean"] or clean_claude or foreign or not req.allow_subagents))
         if req.ephemeral and not req.keep_session:
             perm += {"claude": ["--no-session-persistence"], "codex": ["--ephemeral"]}.get(cli, [])
         if cli == "codex" and foreign:
@@ -2607,10 +2696,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             for k in [k for k in child_env if k.upper() == "GIT_CONFIG_PARAMETERS"]:
                 child_env.pop(k)
         if req.mode == "write":
-            if main_watch is None:
-                main_watch = remotemain.Watch(cwd, cfg)
-                if line := main_watch.beforehand():
-                    print(f"ccx: {line}", file=sys.stderr, flush=True)
+            main_watch = main_watch or remotemain.begin(cwd, cfg)
             main_watch.env(child_env)
         from .credential_guard import protect
         try:
@@ -2950,11 +3036,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # the sandbox, not the model, stopped it: says nothing about ability, and a stronger model won't help
             record["attempts"][-1]["kind"] = "policy"
             _write_record(run_dir, record)
-            if not policy_retried and session:
+            if not policy_retried and session and not _enough(req, record):
                 policy_retried = True
                 prompt = POLICY_RETRY.format(run_id=run_id, rejected="\n".join(rejected))
                 continue                          # same rung, same session
-        wanted = readmcp.go_on(record, oc.result, status, ended_early or stop_file.exists(), spec["rung"])
+        wanted = readmcp.go_on(record, oc.result, status, ended_early or stop_file.exists(), spec["rung"], _enough(req, record))
         if wanted:                            # a server it went without: once a run, the same rung with them on
             _write_record(run_dir, record)
             prompt = MCP_RETRY.format(run_id=run_id, servers=", ".join(wanted)) if session else anew(oc)
@@ -3117,7 +3203,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             insensitive_retry = (dispatch.sensitivity_retry(cfg, chk, cheap_dispatch, dispatch_phase)
                                  and spec["rung"] != requested["rung"])
             if (dispatch.unverified(cfg, chk, cheap_dispatch, dispatch_phase) and spec["rung"] != requested["rung"]
-                    and not _self_checked_now(p, record, cwd, chk)):
+                    and not _enough(req, record) and not _self_checked_now(p, record, cwd, chk)):
                 if bg_review is not None:
                     _finish_review(bg_review, record, p, keep=False)
                     bg_review = None
@@ -3133,7 +3219,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 dispatch_phase = "escalation"
                 i += 1
                 continue
-            if (not chk["passed"] and not chk.get("broken") and (not only_baseline(chk) or insensitive_retry)
+            if (not chk["passed"] and not chk.get("broken") and not _enough(req, record) and (not only_baseline(chk) or insensitive_retry)
                     and (not cheap_dispatch or dispatch.may_escalate(
                         chk, _self_checked_now(p, record, cwd, chk), insensitive=insensitive_retry))):
                 if bg_review is not None:
@@ -3174,7 +3260,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 dispatch_phase = "escalation"
                 i += 1
                 continue
-            if (chk["passed"] and req.mode == "write" and left is not True
+            if (chk["passed"] and req.mode == "write" and left is not True and not _enough(req, record)
                     and (cheap_dispatch or on_self_checked(cfg) == "rung")
                     and not any(a.get("kind") == SELF_CHECKED for a in record["attempts"][:-1])
                     and _self_checked_now(p, record, cwd, chk, independent=cheap_dispatch)):
@@ -3194,7 +3280,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 i += 1
                 continue
         beside = takeover.not_over(oc, ended, cfg) if takeover.fell_silent(oc) and not stop_file.exists() else None
-        stuck = not beside and _stuck(req, oc, status, cheap_dispatch)
+        stuck = not beside and _stuck(req, oc, status, cheap_dispatch) and not _enough(req, record)
         if stuck and i + 1 < len(plan) and plan[i + 1]["agent"] == to and (session or cheap_dispatch) and not oc.auth_problem:
             prompt = (ESCALATE.format(run_id=run_id, status=status or "error",
                                      summary=((oc.result or {}).get("summary") or oc.error or "")[:400])
@@ -3208,8 +3294,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             dispatch_phase = "escalation"
             i += 1
             continue
-        wide = None if stop_file.exists() else takeover.way_on(cfg, to, oc, req.ephemeral)
-        if wide is not None or beside and cheap_dispatch and i + 1 < len(plan):      # no result and no rung of its own left: another vendor's agent goes on from the files as they are
+        wide = None if stop_file.exists() or _enough(req, record) else takeover.way_on(cfg, to, oc, req.ephemeral)
+        if wide is not None or beside and cheap_dispatch and i + 1 < len(plan) and not _enough(req, record):      # no result and no rung of its own left: another vendor's agent goes on from the files as they are
             note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200], **takeover.stopped_as(oc)}
             stay = "; ".join(filter(None, (stays, beside)))
             left = None if stay or takeover.fell_silent(oc) else takeover.still_running(*ended)
@@ -3251,6 +3337,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["stopped_midway"] = takeover.by_hand(req, record, oc, session, could, ended)
         except Exception as e:  # noqa: BLE001 — a hint only: the run has ended and its result still has to be written
             print(f"ccx: no command to go on with was worked out ({type(e).__name__}: {e})", file=sys.stderr)
+    if oc and record["attempts"] and not itself:     # for who goes on with the job in another run: they look again, so no wait here
+        takeover.itself_at_work(record, ended, cli, wait=0)
+        if record.get("agent_running"):              # the checks and reviews below may take long, and be cut off
+            _write_record(run_dir, record)
     kept_back = kept_back or (oc.error if oc else None) or "stopped before it started"
     takeover.crowd_not_left(record, kept_back)
     readmcp.not_gone_on(record)
@@ -3365,16 +3455,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # answer and the receipt said ok. A read run's answer is its summary: none is not a success
         record["kind"] = "no_answer"
     if no_change:
-        # r5: an apply_patch that failed was reported as ok, and a check passed on the untouched tree. Only a label
-        # (no retry: the task may already have been met): not a success, the lead decides. A failed or broken
-        # check, or review issues, keep their own kind; the check is marked as run on the unchanged tree.
-        record["no_changes"] = True
-        if record.get("check"):
-            record["check"]["unchanged_tree"] = True
-        if record.get("kind") in (None, "ok"):
-            record["kind"] = "no_changes"
-        elif record["kind"] == remotemain.MOVED and record["main_moved_from"] == "ok":
-            record["main_moved_from"] = "no_changes"
+        _nothing_changed(record)
     if (run_dir / "final.lock").exists():     # a review can outlive abandonment too
         return _closed_by_another(p, run_id, run_dir)
     if req.task and req.step and oc.kind != "stale_receipt":
@@ -3434,9 +3515,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # test files it ran and which of them this run changed or wrote (display only)
             diff, ed = None, record.get("edited_tests") or []
             try:
-                from .review import changes, edited_tests
+                from .review import changes
                 diff = changes(cwd, snap)[1]
-                ed = ed or edited_tests(diff)
+                ed = ed or coverage.edited_here(diff, chk.get("cmd"), cwd, Path(snap.get("repo") or cwd))
             except Exception:  # noqa: BLE001 — weak evidence only
                 pass
             if want_cov and diff is not None:
@@ -3503,8 +3584,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                       "wanted": getattr(e, "wanted", None), "why": str(e), "action": "stop"})
             _write_record(run_dir, record)
             return record
-        except (NoRungLeft, NotInstalled, diskroom.NotStarted) as e:
-            # #1687, today's budget, or no space (#1876): nothing started, the issues go to the lead
+        except (NoRungLeft, NotInstalled, diskroom.NotStarted, SessionBusy) as e:
+            # #1687, today's budget, no space (#1876), or its agent itself is still at work: nothing started, the issues go to the lead
             record["fix_round_not_started"] = str(e)
             _write_record(run_dir, record)
             return record
@@ -3608,13 +3689,14 @@ def _self_checked_now(p: Paths, record: dict, cwd: Path, chk: dict, independent:
     """Whether every test file the check just ran is one this run wrote or changed (coverage.summarize, P0-8);
     Unknown is conservative for cheap dispatch; the ordinary path retains its prior behavior."""
     try:
-        from .review import changes, edited_tests
+        from .review import changes
         snap = run_snapshot(p, record)
         if not snap or not chk.get("cmd") or chk.get("reason") == "namecheck":
             return independent
         diff = changes(cwd, snap)[1]
-        covers = coverage.summarize(chk["cmd"], cwd, Path(snap.get("repo") or cwd),
-                                                        edited_tests(diff), coverage.new_tests(diff),
+        repo = Path(snap.get("repo") or cwd)
+        covers = coverage.summarize(chk["cmd"], cwd, repo,
+                                                        coverage.edited_here(diff, chk["cmd"], cwd, repo), coverage.new_tests(diff),
                                                         coverage.added_to_tests(diff), coverage.rewritten_tests(diff),
                                                         nothing=chk.get("none_ran") or "")
         return (bool(dispatch.tainted(covers) or covers.get("unknown") or covers.get("partial") or not covers.get("files"))

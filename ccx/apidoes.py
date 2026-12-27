@@ -179,7 +179,7 @@ class Does:
             elif args["mode"] != f.job.last.get("mode"):   # another mode is a new session; the same one goes on in it
                 args["to"] = named({"agent": rec.get("agent") or rec.get("to")})
             args |= {k: v for k, v in (("reviewer", named(a["reviewer"]) if a.get("reviewer") else None), ("check", a.get("check"))) if v}
-            held = self.plans.held(jobs, [r["run_id"] for r in f.job.runs])
+            held = self.plans.held(f.job.runs)
             was_off = f.work.get("review_mode") == "off"
             if held is None and was_off and args["mode"] == "write" and not a.get("reviewer") and caller.kind != "ai":
                 args["flags"] = ["--review", "off"]        # the person said so of this job; an AI's own going on is looked at
@@ -460,7 +460,9 @@ class Does:
             self._note(a, caller, kept={"run": rec["run_id"], "landed": f.landed, "taken": f.taken})
         if ok:
             key = "taken_read" if f.work.get("mode") != "write" else "taken_here"
-            if f.waits or f.cut_off or begun and f.apart:
+            if f.partly and not (f.waits or f.cut_off):
+                key, words = "partly", {"files": ", ".join(f.partly)[:300]}
+            elif f.waits or f.cut_off or begun and f.apart:
                 n = self._bring_in(f, a, caller)
                 key, words = "taken_merged" if n is None else "taken_in", {"n": n, "where": f.job.root.name}
         self.reads.seen.note_came(f.job.id, "accept", source(caller))
@@ -734,4 +736,4 @@ class Does:
         if list_on.news(to[1]):
             return self._done(need.get("job"), caller, a, "answer_goes_on")
         it = next(q["items"][i] for i, asked in decisions.held(q).items() if asked["id"] == to[2])
-        return self._done(need.get("job"), caller, a, "answer_kept", cmd=self.reads.list_goes_on(to[1], nod.standing(q), it))
+        return self._done(need.get("job"), caller, a, "answer_kept" if not (moved := list_on.held_up(to[1])) else "answer_waits" if moved["itself"] else "answer_branch", cmd=self.reads.list_goes_on(to[1], nod.standing(q), it))

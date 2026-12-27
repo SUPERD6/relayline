@@ -230,6 +230,7 @@ class Facts:
         self.under, self.half_in = [], False               # the rounds before it that are there while this one is not
         its = job.runs[:job.runs.index(self.work) + 1]
         self.unread = filemoves.unread(self.p, its) if self.apart else None        # the note of a round, damaged or gone
+        self.partly = filemoves.partly(self.p, its) if self.apart else []
         self.cut_off = "to" in self.copy                   # ccx was killed while its files were moved: `accept` or `undo` finishes that
         self.landed = self.work["run_id"] in landed or bool(self.copy.get("in")) or self.work["run_id"] in merged
         self.taken_from = merged.get(self.work["run_id"]) if not self.copy else None
@@ -459,7 +460,7 @@ class Facts:
     def in_folder(self) -> str | None:
         if self.work.get("mode") != "write" or not self.began:
             return None
-        if self.cut_off or self.unread or self.undo.get("undo_unreadable"):
+        if self.cut_off or self.unread or self.partly or self.undo.get("undo_unreadable"):
             return "unknown"
         if self.taken_out:
             return "yes" if self.stays else "no"
@@ -737,6 +738,8 @@ class Facts:
     def heed(self) -> str:
         """What the receipts of its runs tell the person to know, however well it went."""
         out = [self.say("unread", file=str(self.unread))] if self.unread else []
+        if self.partly:
+            out.append(self.say("partly", files=line(", ".join(self.partly), 300)))
         for rec in (*self.job.asides, *self.job.runs):
             if why := rec.get("paid_overflow"):
                 out.append(self.say("heed_paid", why=self.told(line(why, 400))))

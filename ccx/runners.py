@@ -584,6 +584,18 @@ def win_left(pid: int | None, recorded: str | None) -> list[tuple[int, str, str]
         return []
 
 
+def win_unread(pid: int, recorded: str | None) -> bool:
+    """Windows: is `win_left`'s [] only that nothing could be read (no start recorded, no list of the processes, something that
+    refuses holds the number)?"""
+    if os.name != "nt":
+        return False
+    try:
+        table = _win_table() if isinstance(recorded, str) and recorded.startswith("nt:") else None
+        return not table or pid in table and _win_start_int(pid) is None and pid in (_win_table() or {pid: None})
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def left_others(pid: int | None, recorded: str | None) -> list[tuple[int, str, str]]:
     """#1236: what a sub-agent that ended itself left running, (number, program name, start as UTC text) each: on Linux and
     macOS the other members of the process group its number names (group_left), on Windows the processes that began
@@ -1129,6 +1141,15 @@ def ccx_alive(rec: dict) -> bool:
     if pid == os.getpid() or rec.get("host") != socket.gethostname():
         return True
     return same_process(pid, rec.get("ccx_start"))
+
+
+def starting(rec: dict) -> bool | None:
+    """Of a record whose agent has not started: is the ccx process that prepares it still there? Before that only `started_by`
+    names the process. None: it does not say, or names one of another machine."""
+    by = rec.get("started_by")
+    if rec.get("ccx_pid") or not isinstance(by, dict) or by.get("host") != socket.gethostname():
+        return None
+    return ccx_alive({"ccx_pid": by.get("pid"), "ccx_start": by.get("start"), "host": by["host"]})
 
 
 def wall_now() -> str:

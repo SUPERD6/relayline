@@ -10,10 +10,10 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import diskroom, events, folders, merge  # noqa: E402
+from ccx import diskroom, events, folders, merge, pieces  # noqa: E402
 from ccx.plan import DayUsedUp, NoRungLeft  # noqa: E402
 from ccx.config import Paths  # noqa: E402
-from ccx.delegate import Request  # noqa: E402
+from ccx.delegate import Request, SessionBusy  # noqa: E402
 from test_adapters import AdapterEnv  # noqa: E402
 
 FAIL = 'python -c "import sys; sys.exit(1)"'
@@ -316,6 +316,16 @@ class TestBatchMerge(AdapterEnv):
         self.assertTrue(json.loads(self.ccx("undo", run_id, "--piece", "p0", "--apply").stdout)["applied"])
         self.assertEqual([(self.work / f"src/{x}.txt").exists() and (self.work / f"src/{x}.txt").read_text() for x in "abc"], ["old", "new b", False])
 
+    def test_a_path_spelled_another_way_is_the_same_file(self):
+        rec = {"run_id": "r", "pieces": [{"id": "p0", "paths": ["src"]}, {"id": "p1", "paths": ["src/./b.txt"]}, {"id": "p2", "paths": ["./src//c.txt", "src/x/../d.txt"]}]}
+        names = ["src/a.txt", "src/b.txt", "src/c.txt", "src/d.txt"]
+        got = {x: merge.restrict(names, merge.piece_files(rec, x), pieces.of_others(rec, x)) for x in ("p0", "p1", "p2")}
+        self.assertEqual(got, {"p0": names[:1], "p1": names[1:2], "p2": names[2:]})
+        rec["pieces"][0]["paths"] = ["src//b.txt"]
+        with self.assertRaisesRegex(ValueError, "undo the whole run"):
+            merge.piece_files(rec, "p0")
+        self.assertEqual(merge.restrict(["b.txt"], ["../b.txt", ""], []), [])            # outside of the project, or nothing
+
     def test_undo_piece_restores_only_that_pieces_paths(self):
         for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",
                                      "-m", "init"]):
@@ -365,7 +375,7 @@ class _Fake:
 
     def _check(self, cmd):
         ok = self.checks.pop(0)
-        return {"cmd": cmd, "passed": ok, "exit": 0 if ok else 1, "tail": "boom"}
+        return {"cmd": cmd, "passed": bool(ok), "exit": 0 if ok else 1, "tail": "boom", **(ok if isinstance(ok, dict) else {})}
 
     def _run(self, r, p):
         kind, summary = self.runs.pop(0)
@@ -439,6 +449,31 @@ def test_a_piece_reported_failed_stays_failed_when_the_follow_up_does_not_mentio
     assert fake.started[1][1].label == "b"
 
 
+@pytest.mark.parametrize("held", [False, True])
+def test_what_passed_before_git_was_held_is_not_done(monkeypatch, held):
+    """The run of its own of the last piece had git's settings changed: nothing runs there now, so what the first one's check said before that is not said again."""
+    fake = _Fake(monkeypatch, [False] * 4 + [True], [(None, "")] * 3)
+    usual, kept = fake._run, {}
+
+    def run(r, p):
+        out = usual(r, p)
+        out.update({} if r.resume_run else {"check": {"cmd": "c", "passed": True, "exit": 0}})
+        out.update({"git_held": ["core.hooksPath"], "ok": False, "kind": "env"} if held and r.label == "b" else {})
+        fake.records[out["run_id"]] = dict(out)
+        return out
+    monkeypatch.setattr("ccx.delegate.run", run)
+    monkeypatch.setattr("ccx.ledger.write_record", lambda d, r: kept.update({d.name: r}))
+    monkeypatch.setattr(Path, "runs", Path("runs"), raising=False)
+    out = merge.finish(rec("M", None, ""), [req("a", check="c"), req("b", check="c")], [{}, {}], Path("."), CFG)
+    a, b = out["results"]
+    assert (a["spun_off"], a["ok"], b["ok"]) == (True, not held, not held)
+    assert len(fake.checks) == (1 if held else 0)                        # none ran after that
+    if held:
+        assert a["kind"] == "env" and "not checked again" in a["check_not_run"] and not a.get("check")
+        assert "check" not in kept["R2"] and "not checked again" in kept["R2"]["check_not_run"]
+        assert [x["ok"] for x in fake.records["events"][-1]["pieces"]] == [False, False]
+
+
 def test_no_network_in_a_piece_done_again_starts_no_other(monkeypatch):
     fake = _Fake(monkeypatch, [False] * 6, [(None, ""), ("env", "")])
     usual = fake._run
@@ -450,7 +485,8 @@ def test_no_network_in_a_piece_done_again_starts_no_other(monkeypatch):
 
 @pytest.mark.parametrize("why", [diskroom.DiskFull("not started: 60 MB more must be free"), folders.NoCopy("not started: 60 MB more ... no copy"),
                                  DayUsedUp("not started: 60 MB more ... today"),
-                                 NoRungLeft("not started: 60 MB more ... its plan goes on for money")])
+                                 NoRungLeft("not started: 60 MB more ... its plan goes on for money"),
+                                 SessionBusy("60 MB more ... run M is over, but its agent itself still runs")])
 @pytest.mark.parametrize("nth", [1, 2])                             # the follow-up; a piece on its own
 def test_no_space_or_money_for_a_later_run_keeps_what_is_done(monkeypatch, nth, why):
     fake = _Fake(monkeypatch, [False] * 9, [(None, "")] * 3)
@@ -475,6 +511,59 @@ def test_a_check_that_passed_is_run_again_after_later_runs(monkeypatch):
                         checks=[True, False, True, False, True], runs=[(None, "")])
     # a: passed, then after the follow-up (which fixed b) its check fails: the last result counts
     assert out["results"][0]["ok"] is False and out["results"][0]["check"]["passed"] is False
+
+
+NOTHING = {"none_ran": "it only lists tests", "weak": "it only lists tests", "note": "says nothing"}
+
+
+@pytest.mark.parametrize("why", [NOTHING, {"program_from_task_dir": "check.sh"}])
+def test_a_check_that_shows_nothing_does_not_make_a_piece_done(monkeypatch, why):
+    M = rec("M", None, "[a] done: x\n[b] done: x")
+    out, fake = _finish(monkeypatch, M, [req("a", check="c"), req("b", check="d")], checks=[why, True])
+    a, b = out["results"]
+    assert (a["ok"], a["piece_state"], a["kind"], a["status"], b["ok"]) == (False, "unverified", "unverified", "unverified", True)
+    assert "is not counted" in a["hint"] and "ccx show M" in a["hint"] and why.items() <= a["check"].items()
+    assert fake.started == []                                       # the work is not done again for it
+    assert [x["state"] for x in fake.records["events"][0]["pieces"]] == ["unverified", "done"]
+    out, _ = _finish(monkeypatch, {**M, "review": {"verdict": "pass", "independent": True}}, [req("a", check="c")], checks=[why])
+    assert out["results"][0]["ok"] and out["results"][0]["check"].items() >= why.items()           # as in a queue: a review saw all of it
+
+
+@pytest.mark.parametrize("word", ["partial", "failed"])
+def test_after_a_check_that_shows_nothing_its_own_word_counts(monkeypatch, word):
+    M = {**rec("M", None, f"[a] {word}: x\n[b] done: x"), "review": {"verdict": "pass", "independent": True}}
+    out, fake = _finish(monkeypatch, M, [req("a", check="c"), req("b", check="d")], checks=[NOTHING, True, NOTHING, NOTHING, True],
+                        runs=[(None, f"[a] {word}: still"), (None, "")])
+    assert fake.started and not (out["results"][0]["ok"] and not out["results"][0].get("spun_off")), out["results"][0]
+
+
+def test_a_follow_up_that_did_the_rest_takes_that_word_back(monkeypatch):
+    M = rec("M", None, "[a] partial: x\n[b] failed: x")
+    out, fake = _finish(monkeypatch, M, [req("a", check="c"), req("b", check="d")], checks=[NOTHING, False, NOTHING, True, NOTHING, True],
+                        runs=[(None, "[a] done: the rest\n[b] done: x")])
+    a, _ = out["results"]
+    assert len(fake.started) == 1 and a["piece_state"] == "unverified", out["results"]
+    brief = fake.started[0][1].brief
+    assert "[a] you reported it as partial; its check `c` passed" in brief and "[b] `d` failed (exit" in brief
+
+
+def test_nor_when_it_is_run_again_or_did_the_piece_on_its_own(monkeypatch):
+    fake = _Fake(monkeypatch, [NOTHING, False, False, True], [(None, "")] * 2)
+    usual = fake._run
+    monkeypatch.setattr("ccx.delegate.run", lambda r, p: usual(r, p) | ({} if r.resume_run else {"mode": "write", "check": {"cmd": "c", "passed": True, "exit": 0, **NOTHING}}))
+    out = merge.finish(rec("M"), [req("a", check="c"), req("b", check="d")], [{}, {}], Path("."), CFG)
+    a, b = out["results"]
+    assert (a["ok"], a["piece_state"]) == (True, "done") and len(fake.started) == 2        # its last check ran tests
+    assert (b["ok"], b["kind"], b["spun_off"]) == (False, "unverified", True) and "ccx show R2" in b["hint"]
+
+
+def test_nor_when_only_the_last_look_at_a_piece_ran_no_test(monkeypatch):
+    fake = _Fake(monkeypatch, [False, False, False, False, NOTHING], [(None, "")] * 3)
+    usual = fake._run
+    monkeypatch.setattr("ccx.delegate.run", lambda r, p: usual(r, p) | ({} if r.resume_run else {"mode": "write", "check": {"cmd": "c", "passed": True, "exit": 0}}))
+    out = merge.finish(rec("M"), [req("a", check="c"), req("b", check="d")], [{}, {}], Path("."), CFG)
+    a, b = out["results"]
+    assert (a["ok"], a["kind"], a["spun_off"]) == (False, "unverified", True) and b["ok"]
 
 
 def test_a_run_without_a_result_leaves_unchecked_pieces_not_run(monkeypatch):

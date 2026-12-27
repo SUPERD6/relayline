@@ -29,6 +29,7 @@ from .newname import rename_new
 from .gitpaths import SIBLING_WORKTREE_DIR, _known, _readable, unquoted, canonical, worktree_repo, z_names
 from .jsonfile import atomic_json
 from .keyfiles import is_key
+from .outlived import outlived
 from .recover import _look_for_undo
 from .verdicts import _hard_verdict, verify
 from .runners import git_exe, real_objects
@@ -1460,6 +1461,14 @@ def keep_start(run_dir: Path, snap: dict, cwd: Path) -> None:
     keep_snapshot(run_dir, snap)
 
 
+def _how_it_is(cwd: Path, repo: Path) -> dict:
+    """What undo.json keeps of the files when a run ends: what git tracks and the names of the rest, and what is in those."""
+    after = tree_state(cwd)
+    new = (after or {}).get("untracked") or []
+    read = blobs(repo, new)
+    return {"after": after, "end_blobs": read, "end_stamps": undoback.stamps(repo, new, read)}
+
+
 def mark_run_end(run_dir: Path, cwd: Path) -> None:
     """Add to a write run's undo.json how it left the tree, so a resume can tell whether anything changed since, and
     whether it left a merge open (`merging`, beside `after`: a resume compares `after` as a whole)."""
@@ -1468,13 +1477,11 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
         if f.exists():
             snap = json.loads(f.read_text(encoding="utf-8"))
             with keptgit.kept(snap):
-                snap["after"] = tree_state(cwd)
-                snap["end_blobs"] = blobs(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [])
+                snap.update(_how_it_is(cwd, Path(str(snap["repo"]))))
                 snap["end_raw"] = undoback.exact(Path(str(snap["repo"])), snap["end_blobs"])
                 snap["end_ts"] = time.time()
                 if not snap.get("store"):                       # there the branch is one of ccx's own copy
                     snap["end_branch"] = _git(cwd, "symbolic-ref", "-q", "HEAD")[1]             # "": on none
-                snap["end_stamps"] = undoback.stamps(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [], snap["end_blobs"])
                 if worktree_repo(cwd):                          # what is taken in later is to be what was there now
                     snap["end_big"] = undoback.big_blobs(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [], snap["end_blobs"])
                 # #1210: the index as the run left it (beside `after`, not in it: a resume compares `after` as a whole),
@@ -1599,7 +1606,7 @@ def fix_delta(p: Paths, prev_id: str | None, cwd: Path, attrs: str | None = None
         keys = key_files(top, end["tree"], now)
         if keys is None:
             return None
-        r = subprocess.run([git_exe(cwd), "-c", "core.quotepath=off", "diff", end["tree"], now, "--", ":(top)", *left_out(keys)],
+        r = subprocess.run([git_exe(cwd), "-c", "core.quotepath=off", "diff", "--submodule=short", end["tree"], now, "--", ":(top)", *left_out(keys)],
                            cwd=top, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", stdin=subprocess.DEVNULL, env=real_objects(attrs=attrs))
     except OSError:
@@ -1642,8 +1649,10 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
     # chain_gap is about how *that* run broke away from its predecessor, not about this link
     # chain_gap_error is likewise about how that run broke away (#948), not about this link's own check
     snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error", "end_index", "wrote",
-                                                            "end_marks", "end_blobs", "end_raw", "end_texts", "end_texts_tree", "end_ts", "end_stamps", "end_big", "began", "ended")}
+                                                            "end_marks", "end_blobs", "end_raw", "end_texts", "end_texts_tree", "end_ts", "end_stamps", "end_big", "began", "began_as", "ended")}
     _marks_for_next(snap, inherited.get("end_marks"))
+    if not after:                          # that one was killed: how it left the files is in no record, so how they are now is noted
+        snap["began_as"] = _how_it_is(cwd, Path(snap["repo"]))
     if held := _key_blobs(Path(snap["repo"]), (state or now)["untracked"]):      # what was written into one since
         snap["key_blobs"] = [*(snap.get("key_blobs") or []), *held]
     snap["chain_from"] = inherited.get("chain_from") or prev_id
@@ -3199,7 +3208,7 @@ def chain_running(p: Paths, run_id: str, patience: ledger.Patience | None = None
         rec, unread = _look_for_undo(d, patience)
         if unread:
             unsure = unsure or (d.name, d.name)
-        if rec is None or rec.get("state") != "running":
+        if rec is None or rec.get("state") != "running" and not outlived({**rec, "run_id": d.name}):
             continue
         snap = _json_or_none(d / "undo.json")
         if isinstance(snap, dict) and snap.get("chain_from") == run_id:
@@ -3216,23 +3225,30 @@ def chain_running(p: Paths, run_id: str, patience: ledger.Patience | None = None
     return unsure
 
 
-def undo_blocked_by(p: Paths, run_id: str) -> tuple[str, bool, str | None] | None:
-    """(the run that is running, whether it is this very run, None) when undoing `run_id` now would change files under
+def undo_blocked_by(p: Paths, run_id: str) -> tuple[str, bool, str | None, str | None] | None:
+    """(the run that is running, whether it is this very run, None, None) when undoing `run_id` now would change files under
     a working agent: its run.json says `running`, or a run that goes on from it does. The third is the run whose record
-    cannot be read when that is why nobody can tell (#1566). None when nothing is in the way.
+    cannot be read when that is why nobody can tell (#1566), the fourth
+    says of one that is over that its agent still runs. None when nothing is in the way.
     `ccx undo --apply` refuses then (#888), as the page's Undo button always did."""
     patience = ledger.Patience()                 # one for all the records it looks at
     rec, unread = _look_for_undo(p.runs / run_id, patience)
     if unread or rec and rec.get("state") == "running":
-        return run_id, True, run_id if unread else None
-    busy = chain_running(p, run_id, patience)
-    return (busy[0], False, busy[1]) if busy else None
+        return run_id, True, run_id if unread else None, None
+    if rec and (said := outlived({**rec, "run_id": run_id})):
+        return run_id, True, None, said
+    if not (busy := chain_running(p, run_id, patience)):
+        return None
+    later = None if busy[1] else ledger.look_record(p.runs / busy[0] / "run.json", patience=patience)[0] or {}
+    return busy[0], False, busy[1], later and later.get("state") != "running" and outlived({**later, "run_id": busy[0]}) or None
 
 
-def _undo_running_text(run_id: str, busy: str, own: bool, unread: str | None = None) -> str:
+def _undo_running_text(run_id: str, busy: str, own: bool, unread: str | None = None, left: str | None = None) -> str:
     """Why `ccx undo --apply` is refused now, and the way out: `ccx stop` ends it. It usually closes a record whose
     ccx process is gone too (a crash, a power cut, a closed window); a case it does not close is #1045."""
     again = f"run `ccx undo {run_id} --apply` again"
+    if left:
+        return f"{left}. End it or wait until it ends, then {again}"
     if unread and unread != busy:
         return (f"run {busy} is running and goes on from run {unread}, but {ledger.cannot_read(unread)}, so ccx cannot "
                 f"tell whether run {busy} works on the files of run {run_id}. Stop it with `ccx stop {busy}` or wait "
@@ -3253,10 +3269,10 @@ def _undo_running_text(run_id: str, busy: str, own: bool, unread: str | None = N
             "stop it again then")
 
 
-def undo_refused(run_id: str, blocked: tuple[str, bool, str | None]) -> dict:
+def undo_refused(run_id: str, blocked: tuple[str, bool, str | None, str | None]) -> dict:
     """The answer to an --apply that undo_blocked_by stands in the way of; also of a grant that asks for one.
     `running` names only a run that is known to be running, `unreadable` the one whose record cannot be read."""
-    busy, _, unread = blocked
+    busy, _, unread, _ = blocked
     return {"run_id": run_id, "applied": False, **({"running": busy} if busy != unread else {}),
             **({"unreadable": unread} if unread else {}),
             "refused": "not applied, nothing was changed: " + _undo_running_text(run_id, *blocked)}
@@ -3839,15 +3855,14 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             except OSError:
                 not_restored.append(rel)
         work = p.runs / run_id / "undo-work"
-        if own_hand:
-            try:
-                for rel in over:
-                    _copy_aside(repo / rel, _backup_path(repo, trash / rel, repo / rel, leftovers=leftovers))
-                back = undoback.Back(repo, loose, joined_in, work, trash)
-            except (OSError, swap.Cannot) as e:
-                undoback.clear(work)
-                return {**out, "refused": f"not applied, no file was put back or moved: {e}. The copies already made are in {trash}"}
-            backed_up += over
+        try:
+            for rel in over:
+                _copy_aside(repo / rel, _backup_path(repo, trash / rel, repo / rel, leftovers=leftovers))
+            back = undoback.Back(repo, loose, joined_in, work, trash, base, [x for x in candidates if x not in ours and x not in not_restored])
+        except (OSError, swap.Cannot, subprocess.CalledProcessError) as e:
+            undoback.clear(work)
+            return {**out, "refused": f"not applied, no file was put back or moved: {e}" + (f". The copies already made are in {trash}" if backed_up or over else "")}
+        backed_up += over
         if leftovers:
             out["warning"] += f". Could not remove temporary backup folders: {_names(leftovers)}"
         # #895: the copies can take seconds: look again right before the checkout. All of `restore`, not only what
@@ -3944,26 +3959,30 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                     return {**out, "not_restored": not_restored, **({"backed_up": backed_up} if backed_up else {}), "refused": f"not applied, no file was put back or moved: undoing only a part would leave the rest of this run in. "
                                               f"{why}. Run {again} once that is dealt with"
                                               + (f". The copies already made are in {trash}" if backed_up else "")}
-                steps = undoback.Steps(repo, base, trash, todo, planned, lambda: _undo_index(repo, [*todo, *planned, *joined_in, *restaged]), back if own_hand else None,
+                steps = undoback.Steps(repo, base, trash, todo, planned, lambda: _undo_index(repo, [*todo, *planned, *joined_in, *restaged]), back,
                                        {**{n: x for n, x in {**{n: first[n] for n in todo if n in first}, **restaged}.items()
                                            if (index_at_plan or {}).get(n) != [x]},
-                                        **{n: x[3] for n, x in joined_in.items() if x[3]}})
-                if own_hand:
-                    back.do()
+                                        **{n: x[3] for n, x in joined_in.items() if x[3]}}, [x for x in todo if x not in same_entry])
+                if steps.entries is None:
+                    raise undoback.Stop("git could not say what is in its index")
                 # that took time: is there still what was copied, and nothing where nothing was?
-                if saved_since := [*(x for x, was in stamps.items() if [_stamp(repo / x), _stamp(trash / x)] != was),
-                                   *(x for x, state in _kinds(repo, bare).items() if state != "gone")]:
-                    raise undoback.Stop(_not_put_back(saved_since, set(saved_since), set(), set(), [], []), not_restored=saved_since)
+                # Of what only the index has, undo takes the entry out and no more: a file that is back may be in a folder of that name, or be it (case)
+                for done, copy_only in (((), ()), (back.git_has, gone)):
+                    if saved_since := [*(x for x, was in stamps.items() if x not in done and (
+                                           _stamp(trash / x) != was[1] or x not in copy_only and _stamp(repo / x) != was[0])),
+                                       *(x for x, state in _kinds(repo, [x for x in bare if x not in done]).items() if state != "gone"), *back.saved_since()]:
+                        raise undoback.Stop(_not_put_back(saved_since, set(saved_since), set(), set(), [], []), not_restored=saved_since)
+                    if not back.done:
+                        back.do()
                 steps.git_wrote = True
                 steps.join_index()
-                # The working files that keep their index entry go first: right after the check that nothing is there, and,
-                # with a git that has no `restore` (before 2.23), before anything is written.
-                for act, names in ((("restore", f"--source={base}", "--worktree"), [x for x in todo if x in same_entry and x not in ours]),
-                                   (("checkout", base), [x for x in todo if x not in same_entry and x not in ours])):
+                # what is left for git: links, and repositories inside this one
+                for act, names in ((("restore", f"--source={base}", "--worktree"), [x for x in todo if x in same_entry and x not in ours and x not in back.git_has]),
+                                   (("checkout", base), [x for x in todo if x not in same_entry and x not in ours and x not in back.git_has])):
                     # a name git does not know (#896) or a locked index stops it before it writes anything, a file in use half-way
                     if names and (said := _git_said(repo, "--literal-pathspecs", *act, "--", *names))[0]:
                         raise undoback.Stop(f"git {act[0]} failed: {said[1] or f'exit {said[0]}, git said nothing'}")
-                not_compared = lineends.put_back(repo, base, todo, p.runs / began_in)
+                not_compared = lineends.put_back(repo, base, todo, p.runs / began_in, steps.again, back.git_has)
                 # one that only had to get its line ends back, and did not (in use, on Windows), is as the run left it
                 if stuck := [x for x in not_compared if x in ours]:
                     raise undoback.Stop(_not_put_back(stuck, set(), set(), set(), [], stuck), not_restored=stuck)

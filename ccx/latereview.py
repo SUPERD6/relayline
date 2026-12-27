@@ -27,7 +27,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
-from . import diskroom, holds, jobcost, ledger, oslock, owed, waitlist, wholejob
+from . import diskroom, holds, jobcost, joblimits, ledger, oslock, owed, waitlist, wholejob
 from .assessment import check_status, given_up, own_review, review_shown, review_status, review_word
 from .check_baseline import remove_tree
 from .config import Paths, load_config, require_hub
@@ -236,6 +236,7 @@ def _plan(p: Paths, cfg: dict, rec: dict) -> tuple[list[dict] | None, list[dict]
     reviews it, `rung`; NotNow's `waiting` and `by_hand`, should they turn out not to be). NotNow when neither can."""
     from .agents import find_bin
     from .review import at_full_effort, named_reviewer, reviewers
+    cfg = joblimits.within(cfg, rec.get("job_limits"))
     seen = dict(rec)                                     # reading who wrote may add a mark to it
     writers = implementation_writers(None, seen, cfg)
     if rec.get("reviewer"):
@@ -283,6 +284,7 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
     if (later := _went_on(p, rec["run_id"], whole=True)) and (said := _said_there(p, later)):
         said.update(_together(list((note.get("parts_done") or {}).values())))
         return said, "review_failed" if said["verdict"] == "issues" else None          # its fix round is over
+    cfg = joblimits.within(cfg, rec.get("job_limits"))
     parts, waiting, nobody = _plan(p, cfg, rec)
     snap = run_snapshot(p, rec)
     if not snap or not note.get("tree"):
@@ -376,11 +378,11 @@ def _said_there(p: Paths, later: dict) -> dict | None:
 
 
 def _together(reviews: list[dict]) -> dict:
-    """What these cost: {"usd", "used", "usd_unknown"}: the tokens only when they were counted, and how many agents had
-    no known cost when there were any."""
-    used, unknown = _used(*reviews), sum(int(r.get("usd_unknown") or 0) for r in reviews)
+    """What these cost: {"usd", "used", "usd_unknown", "used_unknown"}: the tokens only when they were counted, and how many
+    agents had no known cost, or tokens that were not read, when there were any."""
+    used, unknown = _used(*reviews), {k: n for k in ("usd_unknown", "used_unknown") if (n := sum(int(r.get(k) or 0) for r in reviews))}
     return {"usd": round(sum(r.get("usd") or 0 for r in reviews), 4), **({"used": used} if used else {}),
-            **({"usd_unknown": unknown} if unknown else {})}
+            **unknown}
 
 
 def _used(*reviews: dict) -> dict:
@@ -422,7 +424,7 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict, cost: list[dict]
             raise Stopped
         today, out = ledger.midnight(), run(asked, hub)
         cost.append({"usd": sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(out)), "usd_unknown": _unknown(out),
-                     "used": _tokens(out) if capped else {}})
+                     "used_unknown": sum(map(ledger.usage_unread, ledger.attempts_of(out))), "used": _tokens(out) if capped else {}})
         day = (out.get("max_usd") or {}).get("day")
         if day and not day.get("unreadable"):             # a record that cannot be read now can be in a moment
             owed.day_over(p, day, today)
@@ -628,7 +630,7 @@ class _Copy:
             raise RuntimeError("the kept change cannot be read (git diff)")
         if leave:
             start, keys = self.without(leave, start, end), [x for x in keys if any(n and n not in leave for n in x)]
-        return self.differ(start, end), key_file_notes(keys) + self.git("-c", "core.quotepath=off", "diff", start, end, "--", ":(top)", *left_out(keys))
+        return self.differ(start, end), key_file_notes(keys) + self.git("-c", "core.quotepath=off", "diff", "--submodule=short", start, end, "--", ":(top)", *left_out(keys))
 
     def unseen(self, start: str | None, end: str, shown: list[str]) -> list[str]:
         """What may not be as it was at `start` in `end` although the diff of `change` (which names `shown`) does not have it: that

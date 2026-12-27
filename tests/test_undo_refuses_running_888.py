@@ -11,8 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from ccx import cli, ledger, ui
+from ccx import cli, filemoves, ledger, ui
 from ccx.config import Paths
+from ccx.runners import proc_start
 from ccx.stop import stop
 from ccx.workspace import chain_snapshot, mark_run_end, undo, undo_blocked_by, undo_snapshot
 
@@ -285,6 +286,51 @@ def test_an_unreadable_neighbour_record_is_skipped(env):
     assert undo(p, FIRST, apply=True)["applied"] is True
 
 
+# ---- a run that is over, and its agent is not -----------------------------------------------------------------------
+@pytest.fixture
+def agent():
+    """One that goes on by itself after its run ended."""
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL)
+    yield proc
+    proc.kill()
+    proc.wait()
+
+
+def leaves(p, rid, proc):
+    d = p.runs / rid
+    rec = json.loads((d / "run.json").read_text(encoding="utf-8"))
+    ledger.write_record(d, {**rec, "cwd": json.loads((d / "undo.json").read_text(encoding="utf-8"))["repo"], "host": socket.gethostname(),
+                            "agent_running": [{"pid": proc.pid, "name": "codex", "started": "", "start": proc_start(proc.pid)}]})
+
+
+@pytest.mark.parametrize("last", [FIRST, SECOND])
+def test_an_agent_that_outlived_its_run_may_write_it_all_again(env, agent, last):
+    repo, p = env
+    make_run(repo, p, FIRST, "finished")
+    make_run(repo, p, SECOND, "finished", prev=FIRST)
+    leaves(p, last, agent)
+    out = undo(p, FIRST, apply=True)
+    assert out["refused"].startswith(f"not applied, nothing was changed: run {last} is over, but its agent itself still runs") and f"codex ({agent.pid})" in out["refused"], out
+    assert f"`ccx undo {FIRST} --apply` again" in out["refused"] and chain_untouched(repo, p)
+    with pytest.raises(LookupError, match=str(agent.pid) if last == FIRST else "or its agent still is"):
+        ui.undo_preview(p, FIRST)
+    agent.kill()
+    agent.wait()
+    assert undo(p, FIRST, apply=True)["applied"] is True and text(repo / "mine.py") == "orig\n"
+
+
+def test_nor_is_an_undo_taken_back_beside_it(env, agent):
+    repo, p = env
+    make_run(repo, p, FIRST, "finished")
+    assert (out := undo(p, FIRST, apply=True))["applied"] is True
+    filemoves.note_undo(p, FIRST, out, repo)
+    make_run(repo, p, today := time.strftime("%Y%m%d-%H%M%S-r888b"), "finished")
+    leaves(p, today, agent)
+    with pytest.raises(filemoves.Busy, match=f"codex \\({agent.pid}\\)"):
+        filemoves.bring_back(p, FIRST)
+    assert text(repo / "mine.py") == f"by {today}\n" and not (repo / "new_a.py").exists()
+
+
 # ---- the page: same judgment, same words --------------------------------------------------------------------------
 def test_the_page_still_refuses_with_its_own_words(env):
     repo, p = env
@@ -300,4 +346,4 @@ def test_the_page_still_names_the_running_resume(env):
     make_run(repo, p, SECOND, "running", prev=FIRST)
     with pytest.raises(LookupError) as e:
         ui.undo_preview(p, FIRST)
-    assert str(e.value) == f"run {SECOND} goes on from this one and is running: undo after it has finished"
+    assert str(e.value) == f"run {SECOND} goes on from this one and is running, or its agent still is: undo after it has finished"

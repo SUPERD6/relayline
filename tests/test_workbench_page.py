@@ -32,7 +32,7 @@ class El {
   append(...k) { this.kids.push(...k); }
   replaceChildren(...k) { this.own = ""; this.kids = k; }
   *all() { for (const k of this.kids) if (k instanceof El) { yield k; yield* k.all(); } }
-  setAttribute() {} focus() {} setSelectionRange() {}
+  setAttribute() {} focus() {} setSelectionRange() {} addEventListener() {}
   querySelector() { return null; }
   showModal() { this.open = true; }
   close() { this.open = false; this.onclose?.(); }

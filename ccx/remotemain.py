@@ -16,6 +16,7 @@ import fnmatch
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -270,3 +271,11 @@ class Watch:
         if not any(at == commit and not what.startswith("update by push") for _, _, at, what, _ in log):
             return True
         return any(at == commit and (what.startswith(("commit", "cherry-pick", "revert")) or "Merge made by" in what) and when >= self.began for _, _, at, what, when in self._log("--branches", "HEAD"))
+
+
+def begin(cwd: Path, cfg: dict) -> Watch:
+    """At the first start of a run that may change files, and said to whoever started it."""
+    watch = Watch(cwd, cfg)
+    if line := watch.beforehand():
+        print(f"ccx: {line}", file=sys.stderr, flush=True)
+    return watch

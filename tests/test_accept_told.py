@@ -78,6 +78,7 @@ def test_a_conflict_stays_in_the_list_with_its_reason(proj):  # noqa: F811
     assert not waits(proj)
     assert json.loads((proj.runs / run / "run.json").read_text(encoding="utf-8"))["verdict"]["ok"] is True
     proj.git("revert", "--no-edit", "HEAD")
+    assert not proj.accept("--all-ready")["accepted"] and (proj.work / "a.txt").read_text() != "two\n"
     assert proj.accept(run)["accepted"] and (proj.work / "a.txt").read_text() == "two\n"
     assert len(proj.items()) == 1
 

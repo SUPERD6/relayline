@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from ccx import archive, ledger
-from ccx.assessment import NO_REVIEWER, assess, positive_self_report
+from ccx.assessment import KEPT_OUT, NO_REVIEWER, assess, positive_self_report
 from ccx.config import Paths
 from ccx.verdicts import soft_verdicts
 from test_ways import WayEnv
@@ -180,6 +180,7 @@ def test_self_checked_pass_with_task_review_still_gets_a_probable_verdict(tmp_pa
 
 NO_REVIEWER_REVIEWS = [
     {"verdict": "not-run", "reason": "weak", "error": NO_REVIEWER},                      # review.py
+    {"verdict": "not-run", "reason": "weak", "error": f"{KEPT_OUT}claude, who is to take no part in this job"},
     {"verdict": "unknown", "issues": [], "review_mode": "tests", "unknown_reasons": [NO_REVIEWER],
      "independent": False, "reviewer_calls": []},                                       # review_tests.py
 ]

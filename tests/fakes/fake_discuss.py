@@ -34,7 +34,8 @@ def review(prompt: str, agent: str, log: str | None) -> dict | None:
     n = int(open(cf).read()) if os.path.exists(cf) else 0
     open(cf, "w").write(str(n + 1))
     v = seq[min(n, len(seq) - 1)]
-    return {"status": "done", "summary": f"REVIEW: {v}", "files_changed": [], "commands_run": [],
+    seen = os.environ.get("FAKE_NOT_OPENED", "NOT OPENED: none") if "NOT OPENED: none" in prompt else ""
+    return {"status": "done", "summary": f"REVIEW: {v}" + (f"\n{seen}" if seen else ""), "files_changed": [], "commands_run": [],
             "verification": "not-run", "next_step": "",
             "open_questions": ["[must] a.py:3 — off by one in the loop"] if v == "issues" else []}
 

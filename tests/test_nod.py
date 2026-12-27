@@ -525,7 +525,7 @@ class TestWhenItGoesOn(NodEnv):
             wq.update(self.work, i, status="doing", live=None, cuts=n - 1)
             self.assertEqual(self.due()["next"], "now")
             if n < 3:
-                self.assertEqual(nod.cut(nod.standing(wq.load(self.work)), self.item(i), load_config(paths())), {"cuts": n})
+                self.assertEqual(nod.cut(nod.standing(wq.load(self.work)), self.item(i), {}, load_config(paths())), {"cuts": n})
         out = self.run_list()
         self.assertEqual(self.item(i)["status"], "failed")
         self.assertIn("gone 3 times", out["given_up"][i]["why"])

@@ -10,6 +10,7 @@ import stat
 import subprocess
 import tempfile
 import time
+from collections.abc import Iterable
 from contextlib import suppress
 from pathlib import Path
 
@@ -295,9 +296,11 @@ def hidden(repo: Path, names: set[str]) -> list[str]:
         return []
 
 
-def put_back(repo: Path, base: str, names: list[str], run_dir: Path) -> list[str]:
-    """After git wrote these files as they are in `base`: make them what they were on disk when the run of `run_dir` began, byte
-    for byte. -> those of which that cannot be said: their text is back, their line ends are as git writes them. Never raises."""
+def put_back(repo: Path, base: str, names: list[str], run_dir: Path, wrote: dict[str, str] | None = None, fresh: Iterable[str] = ()) -> list[str]:
+    """After these files were written as they are in `base`: make them what they were on disk when the run of `run_dir` began, byte
+    for byte. -> those of which that cannot be said: their text is back, their line ends are as git writes them. Never raises.
+    `wrote`: gets the print of each that is written again. `fresh`: those that git did not write itself, so its index has another size of them."""
+    wrote = {} if wrote is None else wrote
     left, done, ids = dict.fromkeys(names), [], {}
     try:
         then = _Then(repo, base, names, run_dir) if names else None
@@ -307,16 +310,16 @@ def put_back(repo: Path, base: str, names: list[str], run_dir: Path) -> list[str
         own = _own(repo, list(ids))
         for rel, text, texts in then.each(list(ids)) if then else ():
             with suppress(*FAILS):
-                if text is not None and rel not in own and _one(then, rel, text, texts, done):
+                if text is not None and rel not in own and _one(then, rel, text, texts, done, wrote):
                     del left[rel]
     except FAILS:                                   # those not looked at yet are among the names that are said
         pass
     with suppress(*FAILS):                          # the index is in use: only `git status` is off
-        _look_again(repo, done, ids)
+        _look_again(repo, [n for n in dict.fromkeys([*done, *fresh]) if n in ids], ids)
     return list(left)
 
 
-def _one(then: _Then, rel: str, text: bytes, texts: dict, done: list[str]) -> bool:
+def _one(then: _Then, rel: str, text: bytes, texts: dict, done: list[str], wrote: dict[str, str]) -> bool:
     repo, f = then.repo, undo_path(then.repo / rel)
     st = os.lstat(f)
     if blocked_parents(repo, [rel]) or not stat.S_ISREG(st.st_mode):
@@ -333,6 +336,7 @@ def _one(then: _Then, rel: str, text: bytes, texts: dict, done: list[str]) -> bo
     if was is None or _lf(now) != _lf(text):        # the last: somebody wrote it meanwhile
         return False
     if now != was:
+        wrote[rel] = hashlib.sha256(was).hexdigest()                      # before it is: a Ctrl+C may come right after
         _write(f, was, st, now)
         done.append(rel)
     return f.read_bytes() == was

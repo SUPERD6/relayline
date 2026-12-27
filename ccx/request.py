@@ -40,6 +40,7 @@ class Request:
     keep_session: bool = False      # ephemeral for ccx, but the tool keeps its session (a discuss turn resumed once)
     check: str | None = None        # acceptance command: the sub-agent runs it, then ccx runs it again
     check_not_run: str | None = None   # why a check from a plan or an agent was not run (ccx/plan_check.py)
+    job_limits: dict | None = None  # what was said of the whole job at the page: who takes no part, who reviews (joblimits.py)
     check_origin: str = "flag"      # where `check` came from: "flag" (typed) or "plan" (a plan, a split: plan_check)
     check_spec: object = None       # a plan's check in its own words (resolved again on resume; shown to the agent)
     mode_source: str = "explicit"   # explicit | inferred | default (ccx/modes.py)
@@ -87,6 +88,7 @@ class Request:
     pipeline: dict | None = None    # #917: {id, stage} of the `ccx way --preset` stage this run is; kept on a resume
     queue_run: str | None = None    # runner that owns this piece, independent of its task or session
     asks_person: bool = False       # the brief says that ccx asks the person (nod.ASK_HINT): a question ends the run
+    enough: Callable | None = None  # of a queue's piece (nod.enough): asked with the record before another AI goes on after one failed
     caps_agreed: bool = False       # the person's one-time yes (--grant) named the caps typed with it
     before_start: Callable | None = None  # after all admission checks, before reserving a run folder
     user_words_text: str | None = None  # the exact file contents checked for this dispatch

@@ -12,15 +12,24 @@ from ..logfile import log_lines
 from ..osproc import ask
 
 
-def claude_slim_flags(cfg: dict, mode: str, mcp: bool | None = None, agent_tool: bool = False) -> list[str]:
+def claude_slim_flags(cfg: dict, mode: str, mcp: bool | None = None, agent_tool: bool = False,
+                      no_skills: bool = False) -> list[str]:
     """Shrink a headless Claude start: fewer tool definitions, no MCP tool schemas unless wanted, and a
     system prompt that doesn't change per folder (so the prompt cache is reused across runs and projects).
-    `agent_tool`: a write run may use Claude's own sub-agents (F12; their spend is read while it runs)."""
+    `agent_tool`: a write run may use Claude's own sub-agents (F12; their spend is read while it runs).
+    `no_skills`: ccx does not add `Skill`, whatever the switch says (a lean rung, [subagent] clean, a provider's
+    --bare, --no-subagents: a skill may start a sub-agent, `context: fork`, without the Agent tool)."""
     c = cfg.get("claude_subagent") or {}
     out = []
     tools = c.get("tools_read" if mode == "read" else "tools_write")
     if tools and agent_tool and mode != "read" and "Agent" not in tools.split(","):
         tools += ",Agent"
+    # Without `Skill` in --tools Claude Code tells the model of no skill at all (2.1.358). Not in --allowed-tools as well: a
+    # plain skill loads without it, and one that gives itself tools or hooks (its front matter) is then refused. A read run
+    # keeps its list: the project's skills are left out of it on purpose (read_ignore_repo_settings).
+    named = [t.strip() for t in (tools or "").split(",")]
+    if tools and mode != "read" and c.get("skills", True) and not no_skills and "Skill" not in named:
+        tools += ",Skill"
     if tools:
         out += ["--tools", tools]
     if c.get("exclude_dynamic", True):

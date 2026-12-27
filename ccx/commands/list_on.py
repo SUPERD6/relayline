@@ -10,7 +10,7 @@ import time
 import uuid
 from pathlib import Path
 
-from .. import autonomy, firstchange, lead, listwake, nod, overflow, personcheck, queue as wq, unattended
+from .. import autonomy, firstchange, lead, listwake, nod, overflow, personcheck, queue as wq, unattended, waitlist
 from ..childenv import INBOX
 from ..config import hub_env, load_config, paths
 from ..queueruns import runner
@@ -52,10 +52,25 @@ def news(root: Path, **more: str) -> bool:
             listwake.news_file(p, root).touch()             # it may be about to end, or do a single piece: `afterwards`
             return True if runner(root) else afterwards(root)       # it has looked for that file already
         if e.get("ended") and nod.due(p, root, cfg, left_alone(root))["next"] == "now" and not listwake.paid(root, cfg):
+            if listwake.held_up(root, e, left_alone(root)):
+                listwake.wait(p, root, e)
+                return False
             came = {"at": time.time(), "why": "news", "n": 1, "session": e.get("session"), "said": e.get("said")}
             start(p, root, e, came, {"lone": True}, **more)
             return True
     return False
+
+
+def held_up(root: Path) -> dict | None:
+    """After `news` said no: could the list go on, were its branch checked out? {"itself": it does so then, "say": in words}."""
+    with contextlib.suppress(Exception):
+        p = paths()
+        cfg, e = load_config(p), listwake.begun(p, root)
+        if nod.due(p, root, cfg, left_alone(root))["next"] == "now" and (at := listwake.held_up(root, e, left_alone(root))):
+            itself = bool(waitlist.lists(p).get(listwake.key(root), {}).get("at")) and listwake.comes(p, root)
+            return {"itself": itself, "say": f"nothing to do now: the list goes on {listwake.by_itself(at)}" if itself else
+                    f"the list does not go on by itself: it goes on {listwake.by_hand(at)}"}
+    return None
 
 
 def not_allowed() -> list[Path]:

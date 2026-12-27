@@ -484,6 +484,13 @@ def go_on_row(p: Paths) -> tuple[str, str] | None:
     return "ok", f"{waits} at work or waiting" + (f", alarm {alarm.name(p.hub)}" if left else "")
 
 
+def day_money_row(p: Paths) -> tuple[str, str] | None:
+    """A limit of real money a day that is written wrong: nothing starts with the agents it holds. None: all are right."""
+    from . import daymoney
+    wrong = daymoney.wrong(load_config(p))
+    return ("WARN", "; ".join(dict.fromkeys(wrong.values()))) if wrong else None
+
+
 def worktree_row(p: Paths) -> tuple[str, str]:
     """Placement for new worktrees; existing runs keep the cwd saved in their records."""
     from .workspace import SIBLING_WORKTREE_DIR
@@ -646,6 +653,8 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
             + (f", external sync: {lay['external_sync']}" if lay.get("external_sync") else ""))
     if row := go_on_row(p):
         add("goes on by itself", *row)
+    if row := day_money_row(p):
+        add("daily limits", *row)
     add("routing prior", *routing_prior(p))
     add("tier policy", *tier_policy_check(p))
     if lay is None:

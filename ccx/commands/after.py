@@ -20,7 +20,7 @@ def begin(p, a) -> dict | None:
     the folder, the mode and the review. None without --after."""
     if not getattr(a, "after", None):
         return None
-    from .. import fixrounds, ledger
+    from .. import fixrounds, joblimits, ledger
     from ..snapshots import sweep
     if Path(a.after).name != a.after or a.after == "..":
         raise ValueError(f"--after {a.after}: that is no run id")
@@ -34,6 +34,8 @@ def begin(p, a) -> dict | None:
     if not Path(prev["cwd"]).is_dir():
         raise ValueError(f"the folder of run {rid}, {prev['cwd']}, is gone: there is nothing to go on from")
     a.cwd, a.mode, a.new = prev["cwd"], a.mode or prev["mode"], True
+    if getattr(a, "to", None) == "auto" and not getattr(a, "provider", None):
+        a.to = joblimits.stays_with(p, prev, getattr(a, "model", None)) or a.to
     a.no_fallback = bool(getattr(a, "no_fallback", False) or prev.get("no_fallback"))         # as `ccx resume` keeps it
     if "--review" not in getattr(a, "_explicit", ()):
         a.review = None                 # as the job has it

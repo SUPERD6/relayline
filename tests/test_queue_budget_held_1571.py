@@ -150,6 +150,14 @@ class TestSideBySide(Loops):
         self.run_queue(how)
         self.assertEqual(sorted(self.started), sorted([bad, *good]))         # the real _one reports `bad` as failed
 
+    def test_a_plan_whose_budget_is_no_amount_is_not_taken(self):
+        for raw in ("NaN", "Infinity", "-1", "true", '"$3"'):
+            with self.subTest(raw), self.assertRaisesRegex(ValueError, "plan task b: budget_usd = .* is no amount"):
+                wq.add_plan(self.root, json.loads('[{"id": "a", "title": "t"}, {"id": "b", "title": "t", "budget_usd": %s}]' % raw))
+        self.assertEqual(wq.load(self.root)["order"], [], "none of it")
+        wq.add_plan(self.root, [{"title": "t", "budget_usd": 0}, {"title": "u", "budget": 2.5}])
+        self.assertEqual([it["budget_usd"] for it in wq.load(self.root)["items"].values()], [0, 2.5])
+
     @both
     def test_costs_that_are_never_known_do_not_put_the_queue_in_line(self, how):
         self.add(0, 4)
@@ -314,14 +322,16 @@ class TestSideBySide(Loops):
         self.run_queue()
         self.assertEqual(self.trees, {ids[0]: False})
 
-    def test_writers_one_after_another_in_a_folder_with_changes_do_not_share_it(self):
-        self.writers(2, clean=False)
+    @both
+    def test_writers_in_a_folder_with_changes_work_one_after_another(self, how):
+        self.together = range(1, 2)
+        ids = self.writers(2, clean=False)
         wq.set_budget(self.root, 20)
         shared: list = []
-        orig = workqueue._refill
-        with mock.patch.object(workqueue, "_refill", lambda *a: orig(*a, shared=shared)):
-            self.run_queue()
-        self.assertEqual((self.peak, shared), (1, []))
+        name = "_" + how
+        with mock.patch.object(workqueue, name, lambda *a, orig=getattr(workqueue, name): orig(*a, shared=shared)):
+            self.run_queue(how)
+        self.assertEqual((self.peak, sorted(set(shared))), (1, sorted(ids)))
 
     def test_a_raised_budget_is_seen_with_once_too(self):
         self.raised("refill", once=True)

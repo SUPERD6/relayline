@@ -74,7 +74,8 @@ class Late(AdapterEnv):
 
     def reviews(self):
         f = self.plan / "reviews.jsonl"
-        return [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
+        got = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
+        return [{**x, "prompt": x["prompt"].replace(os.linesep, "\n")} for x in got]          # as ccx had it before runners sent it
 
     def quota(self, agent, used, paid=False):
         """What is on record here about its quota from now on. `paid`: it goes on for money once its plan is used up."""

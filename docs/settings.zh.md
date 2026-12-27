@@ -23,7 +23,7 @@
 | `security.allowed_models` | 只限制列表里点名的那一家：它只能用列出的模型（`agent:model`，用 `;` 分隔）。没点名的**不受限**：只写了 `codex:` 的项时，`claude`、`dsh` 用什么模型都行。子智能体自己再开的子智能体也不受这个名单限制 | 空（不限） | 有些模型不能用 |
 | `projects.roots` | 去哪些目录找你的项目（用 `;` 分隔） | 空 | 想让 `ccx projects`、`ccx where` 找得到 |
 | `ui.lang` | `ccx ui` 和 ccx 写进对话的话用 `zh` 还是 `en` | 不设（页面跟浏览器，写进对话的是英文） | 想要中文，或固定一种语言 |
-| `providers.<name>.daily_usd` | 按量付费的模型来源每天最多花多少美元；dsh 用你自己的密钥时是 `pay_per_token.dsh.daily_usd` | `1.0` | 用了这类来源、想换上限 |
+| `providers.<name>.daily_usd` | 按量付费的模型来源每天最多花多少美元；dsh 用你自己的密钥时是 `pay_per_token.dsh.daily_usd`；0 到 10000 | `1.0` | 用了这类来源、想换上限 |
 
 ## 三个容易误会的
 

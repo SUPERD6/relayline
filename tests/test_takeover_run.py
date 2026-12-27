@@ -16,11 +16,11 @@ from unittest import mock
 
 import pytest
 
-from ccx import doctor, relaypack, takeover_run
+from ccx import doctor, ledger, queue, receipt, relaypack, takeover_run
 from ccx.config import Paths, load_config
 from ccx.assessment import review_status
 from ccx.cliparts import Outcome
-from ccx.runners import pid_alive, proc_start
+from ccx.runners import pid_alive, proc_start, unreaped
 from _own_procs import end_own, noted
 from test_adapters import AdapterEnv
 from test_ccx import FAKES
@@ -41,6 +41,16 @@ if work:
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"], stdin=q, stdout=q, stderr=q,
                                  start_new_session="CRASH_SESSION" in os.environ)
         Path(os.environ["CRASH_CHILD"]).write_text(str(child.pid))
+    if os.environ.get("CRASH_OWN") and name == "codex":             # the real one, which this small program only starts
+        import subprocess
+        q = subprocess.DEVNULL
+        own = subprocess.Popen([os.environ["CRASH_OWN"], "-c", 'exec 3<>"$0.wait"; read -t 120 -u 3', os.environ["CRASH_OWN"]],
+                               stdin=q, stdout=q, stderr=q)
+        with open(os.environ["CRASH_OWN"] + ".pid", "a") as f:
+            f.write(str(own.pid) + " ")
+    if os.environ.get("CRASH_LINGER") and name == "codex":          # its answer is out, and it is not over yet
+        import atexit, time
+        atexit.register(lambda: (sys.stdout.flush(), os.close(1), os.close(2), time.sleep(1.5)))
     if n in {crash_on!r}:
         sys.stdin.buffer.read()
         Path("half.py").write_text("def half():\\n    # written before it was cut off\\n", encoding="utf-8")
@@ -81,6 +91,44 @@ class TestRun(AdapterEnv):
     def calls_of(self, agent):
         f = self.tmp2 / agent
         return int(f.read_text()) if f.exists() else 0
+
+    def test_a_question_asked_with_resume_does_not_finish_the_work(self):
+        """In the project's own folder, as runs are without --worktree."""
+        said = {"FAKE_STATUS_CODEX": "partial", "FAKE_WRITE_CODEX": "half.py=x = 1"}
+        for new in ("half.py", ".git/info/exclude"):           # git does not know the file; it knows it, and the change was committed
+            first = self.rec(json.loads(self.write("--review", "off", env=said).stdout)["run_id"])
+            if new != "half.py":
+                subprocess.run(["git", "add", "half.py"], cwd=self.repo, check=True)
+                subprocess.run(["git", "commit", "-qm", "x"], cwd=self.repo, check=True)
+            rid = first["run_id"]
+            for n in range(2):
+                rec = self.rec(rid := json.loads(self.ccx("resume", rid, "why so?").stdout)["run_id"])
+                got = relaypack.build(Paths(self.hub), rec, self.repo)
+                self.assertEqual((rec["mode"], got["from"]["run"], got["from"]["state"]), ("write", first["run_id"], "reported partial"), (new, n))
+            said["FAKE_WRITE_CODEX"] = "half.py=x = 2"
+        rec = self.rec(json.loads(self.ccx("resume", rid, "do the rest", env={"FAKE_WRITE_CODEX": "half.py=x = 3"}).stdout)["run_id"])
+        self.assertEqual(relaypack.build(Paths(self.hub), rec, self.repo)["from"]["state"], "finished")
+
+    def test_so_it_is_when_its_own_test_passes_again_or_the_work_was_cut_off(self):
+        test = f'"{sys.executable}" -m pytest -q -p no:cacheprovider test_half.py'
+        for cut in (False, True):
+            out = self.write("--review", "off", "--check", test,
+                             env={"FAKE_STATUS_CODEX": "partial", "FAKE_WRITE_CODEX": f"test_half.py=def test_a(): assert {1 + cut};big.bin={'x' * 9}{cut}"})
+            first = json.loads(out.stdout)["run_id"]
+            d = self.hub / "ccx" / "runs" / first
+            if cut:                                            # as ccx leaves it when it is killed
+                snap = json.loads((d / "undo.json").read_text(encoding="utf-8"))
+                (d / "undo.json").write_text(json.dumps({k: v for k, v in snap.items() if k != "after" and not k.startswith("end_")}), encoding="utf-8")
+                (d / "run.json").write_text(json.dumps({**self.rec(first), "state": "interrupted", "ok": False, "kind": "interrupted", "result": None}), encoding="utf-8")
+            rec = self.rec(json.loads(self.ccx("resume", first, "why so?").stdout)["run_id"])
+            got = relaypack.build(Paths(self.hub), rec, self.repo)
+            self.assertEqual((rec["ok"], got["from"]["run"], got["from"]["state"]), (True, first, "stopped" if cut else "reported partial"), rec["kind"])
+            self.assertEqual(rec["kind"], "ok_self_checked")
+            snap = json.loads((self.hub / "ccx" / "runs" / rec["run_id"] / "undo.json").read_text(encoding="utf-8"))
+            self.assertEqual(("began_as" in snap, "began" in snap), (cut, False))
+            if cut:                                            # one that did change something is work
+                rec = self.rec(json.loads(self.ccx("resume", first, "go on", env={"FAKE_WRITE_CODEX": "more.py=x = 1"}).stdout)["run_id"])
+                self.assertEqual(relaypack.build(Paths(self.hub), rec, self.repo)["from"]["state"], "finished")
 
     def test_another_vendor_goes_on_and_is_told_how_far_it_got(self):
         self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
@@ -289,19 +337,239 @@ class TestRun(AdapterEnv):
             takeover_run.note_left(rec := {"attempts": [{"agent": "codex"}]}, (1, None, rec))
         self.assertNotIn("left_running", rec["attempts"][0])
 
-    def run_here(self, codex="crash", **patches):
+    def run_here(self, codex="crash", review="off", **patches):
         """One write job of codex's in this process, whose `patches` ({"module.name": wrapper of the real one}) act
         between ccx's looks. (record, how often claude was started)"""
         from ccx import delegate
-        self.crashing("codex", "fake_codex.py", tuple(range(1, 9)) if codex == "crash" else ())
+        self.crashing("codex", "fake_capacity.py" if codex == "capacity" else "fake_codex.py", tuple(range(1, 9)) if codex == "crash" else ())
         self.crashing("claude", "fake_claude.py", ())
-        with mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS_CODEX": codex}), contextlib.ExitStack() as stack:
+        with mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS_CODEX": codex, "FAKE_CAPACITY_MODELS": "all"}), contextlib.ExitStack() as stack:
             for name, wrap in patches.items():
                 module = importlib.import_module("ccx." + name.split(".")[0])
                 stack.enter_context(mock.patch.object(module, name.split(".")[1], wrap(getattr(module, name.split(".")[1]))))
             rec = delegate.run(delegate.Request(to="codex", brief="write half.py", cwd=self.repo, mode="write",
-                                                caller="user", review="off"), Paths(self.hub))
+                                                caller="user", review=review), Paths(self.hub))
         return rec, self.calls_of("claude")
+
+    def test_nobody_starts_before_the_agent_itself_is_over(self):
+        """What it started may run on beside the next one (above); the agent may not, also one that has said its last word."""
+        pids, alive = [], []
+
+        def one_at_a_time(real):
+            def wrapped(*a, on_start, **kw):
+                alive.extend(pid for pid in pids if pid_alive(pid))
+                return real(*a, on_start=lambda pid: (pids.append(pid), on_start(pid)), **kw)
+            return wrapped
+        for limit in ("quota", "capacity"):
+            with self.subTest(limit=limit), mock.patch.dict(self.env, CRASH_LINGER="1"):
+                pids.clear()
+                rec, claude = self.run_here(limit, **{"delegate.execute": one_at_a_time})
+                self.assertEqual((claude, alive, [a["agent"] for a in rec["attempts"]][-1]), (1, [], "claude"), rec)
+                (Path(self.env["CRASH_LOG"]) / "claude").unlink()
+
+    def test_nobody_goes_on_while_the_agent_s_own_program_runs_on(self):
+        """Codex from npm is a small program that starts the real one: the first can be over and the second not."""
+        def left(name):
+            return lambda real: lambda *a, **kw: ([(4242, name, "")], True)
+        with mock.patch.object(takeover_run, "WAIT_S", 0.3):
+            for limit in ("quota", "capacity"):
+                for name in ("codex", "codex.exe", "Codex.exe"):
+                    with self.subTest(limit=limit, name=name):
+                        rec, claude = self.run_here(limit, **{"takeover_run._left_by": left(name)})
+                        self.assertEqual((claude, [a["agent"] for a in rec["attempts"]][-1], rec["ok"]), (0, "codex", False), rec)
+                        said = rec["quota_no_switch"]["why"] if limit == "quota" else rec["capacity_recovery"][-1]["why"]
+                        self.assertRegex(said, r"codex itself still runs .*\(4242\)")
+                        self.assertNotIn("quota_fallback", rec)
+                        self.assertIn("codex itself still runs", json.dumps(receipt.compact(rec)))
+                with self.subTest(limit=limit, name="node"):               # a server it started
+                    rec, claude = self.run_here(limit, **{"takeover_run._left_by": left("node")})
+                    self.assertEqual(claude, 1, rec)
+                    (Path(self.env["CRASH_LOG"]) / "claude").unlink()
+
+    def test_nobody_goes_on_when_ccx_could_not_look(self):
+        with mock.patch.object(takeover_run, "WAIT_S", 0.3):
+            for limit in ("quota", "capacity"):
+                with self.subTest(limit=limit):
+                    rec, claude = self.run_here(limit, **{"takeover_run._left_by": lambda real: lambda *a, **kw: ([], False)})
+                    self.assertEqual((claude, rec["ok"]), (0, False), rec)
+                    self.assertIn("not certain that codex itself is over", json.dumps(receipt.compact(rec)))
+
+    @contextlib.contextmanager
+    def itself(self):
+        """Codex as npm gives it: what ccx starts ends, and a program of its name works on. (their numbers, what ends them)
+        It is a copy of bash, which waits by itself for a line that never comes. A copy of `sleep` ends at once where all of
+        coreutils are one program that goes by its own name (Ubuntu 26.04)."""
+        named = Path(tempfile.mkdtemp(dir=self.tmp2)) / "codex"
+        shutil.copy2(shutil.which("bash"), named)
+        os.mkfifo(named.with_name("codex.wait"))
+
+        def pids():
+            f = named.with_name("codex.pid")
+            return [int(x) for x in f.read_text().split()] if f.exists() else []
+
+        def end():
+            for pid in pids():
+                end_own(pid, None)
+            self.assertTrue(wait_for(lambda: not any(pid_alive(pid) and not unreaped(pid) for pid in pids()), 10))
+        try:
+            with mock.patch.dict(self.env, CRASH_OWN=str(named)):
+                yield pids, end
+        finally:
+            end()
+
+    def of_another_ccx(self, rec):
+        f = Paths(self.hub).runs / rec["run_id"] / "run.json"
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "ccx_pid": 1}), encoding="utf-8")
+
+    @unittest.skipIf(os.name == "nt", "a program of that name is made from bash")
+    def test_nobody_goes_on_later_while_it_runs_on_either(self):
+        from ccx import delegate, folderhold
+        p = Paths(self.hub)
+        for codex in ("quota", "blocked", "ok"):                  # the last two: nobody else was asked to go on
+            with self.subTest(codex=codex), self.itself() as (pids, end), mock.patch.object(takeover_run, "WAIT_S", 0.3):
+                rec, claude = self.run_here(codex)
+                self.assertEqual((claude, sorted(x["pid"] for x in rec["agent_running"])), (0, sorted(pids())), rec)
+                with self.assertRaisesRegex(delegate.SessionBusy, "agent itself still runs"):
+                    delegate.refuse_if_busy(p, rec)
+                delegate.refuse_if_busy(p, rec, not_agent=tuple(pids()))                    # the person looked
+                self.of_another_ccx(rec)
+                self.assertIn("agent itself still runs", folderhold.at_work(p, self.repo) or "")
+                end()
+                delegate.refuse_if_busy(p, rec)
+                self.assertIsNone(folderhold.at_work(p, self.repo))
+
+    def test_one_that_ended_and_one_that_cannot_be_told(self):
+        me, gone = os.getpid(), {"unreaped": True}
+        rec = {"run_id": "r1", "agent_running": [{"pid": me, "name": "codex", "started": "", "start": proc_start(me)}]}
+        self.assertIn(f"codex ({me})", takeover_run.itself_since(rec))
+        self.assertIn(f"codex ({me})", takeover_run.itself_since(rec, doubts=False))
+        with mock.patch("ccx.runners.unreaped", lambda pid: gone["unreaped"]):       # over, and nobody took note (a container)
+            self.assertIsNone(takeover_run.itself_since(rec))
+        self.assertIsNone(takeover_run.itself_since({**rec, "host": "another machine"}))
+        rec["agent_running"][0]["start"] = None
+        self.assertIn(f"codex ({me})", takeover_run.itself_since(rec))
+        self.assertIsNone(takeover_run.itself_since(rec, doubts=False))
+        self.assertIsNone(takeover_run.itself_since({**rec, "agent_running": "?"}))
+
+    def test_windows_nothing_read_is_not_nothing_left(self):
+        from ccx import runners
+        table = {7: (1, "node.exe")}
+        for recorded, listed, start, unread in ((None, table, None, True), ("nt:5", None, None, True), ("nt:5", table, None, False),
+                                                ("nt:5", {**table, 42: (1, "x")}, None, True), ("nt:5", {**table, 42: (1, "x")}, 9, False)):
+            with self.subTest(recorded=recorded, listed=listed), mock.patch.object(runners, "_win_table", lambda listed=listed: listed), \
+                    mock.patch.object(runners, "_win_start_int", lambda pid, start=start: start), mock.patch.object(runners.os, "name", "nt"):
+                got = runners.win_unread(42, recorded)
+            self.assertEqual(got, unread)
+        with mock.patch.object(takeover_run, "WAIT_S", 0.3):
+            rec, claude = self.run_here("quota", **{"runners.win_unread": lambda real: lambda *a: True})
+        self.assertEqual(claude, 0)
+        self.assertIn("not certain that codex itself is over", rec["quota_no_switch"]["why"])
+
+    @unittest.skipIf(os.name == "nt", "a program of that name is made from bash")
+    def test_a_task_and_the_queue_wait_for_it_too(self):
+        self.work = self.repo
+        self.crashing("codex", "fake_codex.py", ())
+        self.crashing("claude", "fake_claude.py", ())
+        cp = [sys.executable, str(Path(takeover_run.__file__).parents[1] / "skills" / "task-checkpoint" / "scripts" / "checkpoint.py")]
+        tid = subprocess.run([*cp, "init", "--title", "long", "--step", "a"], cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()
+        with self.itself() as (pids, end), mock.patch.dict(self.env, FAKE_STATUS_CODEX="quota"):
+            r = self.write("--no-fallback", "--review", "off", "--task", tid, "--step", "1")
+            self.assertEqual([x["pid"] for x in self.rec(json.loads(r.stdout)["run_id"])["agent_running"]], pids())
+            r = self.ccx("task", "resume", tid)
+            self.assertEqual((r.returncode != 0, self.calls_of("claude")), (True, 0), r.stdout + r.stderr)
+            self.assertIn("agent itself still runs", r.stdout + r.stderr)
+            end()
+            r = self.ccx("task", "resume", tid)
+            self.assertEqual(self.calls_of("claude"), 1, r.stdout + r.stderr)
+        self.assertEqual(self.ccx("q", "add", "one", "--brief", "one", "--to", "codex", "--mode", "write").returncode, 0)
+        before = self.calls_of("codex")
+        with self.itself(), mock.patch.dict(self.env, FAKE_STATUS_CODEX="quota"):
+            self.ccx("q", "run", "--from", "user")
+            began = self.calls_of("codex")
+            r = self.ccx("q", "run", "--from", "user")
+            self.assertEqual((began > before, self.calls_of("codex")), (True, began), r.stdout + r.stderr)
+            self.assertIn("the AI of q1 is still at work in the project folder although its run has ended", r.stdout)
+
+    @unittest.skipIf(os.name == "nt", "a program of that name is made from bash")
+    def test_a_named_retry_waits_for_it_too(self):
+        self.work = self.repo
+        self.crashing("codex", "fake_codex.py", ())
+        self.crashing("claude", "fake_claude.py", ())
+        self.assertEqual(self.ccx("q", "add", "one", "--brief", "one", "--to", "codex", "--mode", "write").returncode, 0)
+        with self.itself() as (_pids, end), mock.patch.dict(self.env, FAKE_STATUS_CODEX="blocked"):
+            self.ccx("q", "run", "--from", "user")
+            queue.update(self.repo, "q1", status="failed", resume=False)
+            began = self.calls_of("codex")
+            r = self.ccx("q", "run", "--from", "user", "--retry", "q1", "--force", "--reason", "again")          # said by one who has not looked at that agent
+            self.assertEqual(self.calls_of("codex"), began, r.stdout + r.stderr)
+            self.assertIn("the AI of q1 is still at work", r.stdout)
+            end()
+            r = self.ccx("q", "run", "--from", "user", "--retry", "q1", "--force", "--reason", "again")
+            self.assertGreater(self.calls_of("codex"), began, r.stdout + r.stderr)
+
+    @unittest.skipIf(os.name == "nt", "a program of that name is made from bash")
+    def test_the_fix_round_waits_for_it_and_the_receipt_stays(self):
+        """The review found something; the one that is to fix it is still at work. It is on disk before the review is over."""
+        self.env["FAKE_REVIEW"] = "issues"
+        on_disk = []
+
+        def reviewed(real):
+            def wrapped(req, p, cfg, record, cwd, run_dir, *a, **kw):
+                on_disk.append(json.loads((run_dir / "run.json").read_text(encoding="utf-8")).get("agent_running"))
+                return real(req, p, cfg, record, cwd, run_dir, *a, **kw)
+            return wrapped
+        with self.itself() as (pids, _end):
+            rec, _ = self.run_here("ok", review="on", **{"delegate._review": reviewed})
+            self.assertEqual((rec["kind"], self.calls_of("codex")), ("review_issues", 1), rec)
+            self.assertIn("agent itself still runs", rec["fix_round_not_started"])
+            self.assertEqual([[x["pid"] for x in rows or []] for rows in on_disk], [pids()])
+            self.assertIn("agent itself still runs", receipt.compact(rec)["fix_round_not_started"])
+
+    @unittest.skipIf(os.name == "nt", "a program of that name is made from bash")
+    def test_the_next_piece_of_a_lane_starts_its_own_session(self):
+        self.work = self.repo
+        self.crashing("codex", "fake_codex.py", ())
+        self.crashing("claude", "fake_claude.py", ())
+        f = self.tmp2 / "plan.json"
+        f.write_text(json.dumps({"tasks": [{"id": f"p{i}", "to": "codex", "tier": "T1", "mode": "read", "brief": f"read {i}"}
+                                           for i in range(2)]}), encoding="utf-8")
+        for i in range(2):
+            self.ccx("q", "add", f"look {i}", "--brief", f"look {i}", "--to", "codex", "--mode", "read")
+        for argv in (("batch", str(f), "--from", "user", "--lanes", "1"), ("q", "run", "--from", "user", "--max", "1", "--lanes", "1")):
+            with self.subTest(argv=argv[0]), self.itself():
+                r = self.ccx(*argv)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual([x.get("warm") for x in json.loads(r.stdout)["results"]], [False, False])
+
+    def test_the_rest_of_a_list_sees_it_in_the_project_folder(self):
+        from ccx.commands import workqueue
+        me = os.getpid()
+        rec = {"run_id": "r1", "cwd": str(self.repo), "ok": False, "kind": "quota", "attempts": [{"kind": "quota"}]}
+        for running, seen in (([{"pid": me, "name": "codex", "started": "", "start": proc_start(me)}], ["q1"]), (None, [])):
+            with self.subTest(seen=seen):
+                st = {"left": {}, "busy": {}}
+                workqueue._note_left(st, {"id": "q1", "mode": "write"}, {**rec, **({"agent_running": running} if running else {})}, {"status": "todo"})
+                self.assertEqual(workqueue._left_inside(Paths(self.hub), st, self.repo), seen)
+                if seen:
+                    self.assertIn("agent itself still runs", st["busy"]["q1"])
+
+    def test_a_stronger_agent_does_not_start_beside_it_either(self):
+        """Not a limit: the work was not good enough, and the next step up is another vendor's agent."""
+        other = {}
+
+        def plan(real):
+            def wrapped(*a, **kw):
+                steps, *rest = real(*a, **kw)
+                other.update(rung="claude:x", agent="claude", model="claude-opus-5-6", effort="high", tier=steps[0].get("tier"))
+                return [steps[0], {**steps[0], **other}], *rest
+            return wrapped
+        with mock.patch.object(takeover_run, "WAIT_S", 0.3):
+            rec, claude = self.run_here("blocked", **{"delegate.first_plan": plan,
+                                                     "takeover_run._left_by": lambda real: lambda *a, **kw: ([(4242, "codex", "")], True)})
+        self.assertEqual((claude, [a["agent"] for a in rec["attempts"]]), (0, ["codex"]), rec)
+        note = receipt.compact(rec)["takeover"]
+        self.assertEqual(takeover_run.how_noted(note), "codex is not over")
+        self.assertIn("nobody took over: codex itself still runs", note["not_switched"])
 
     def changes_a_hook(self, real):
         """`real`, and while it works something writes a git hook."""
@@ -1084,6 +1352,164 @@ def test_only_what_is_done_is_called_done(tmp_path, result, check, state):
     assert got["from"]["state"] == state and text.startswith(relaypack.HEADER)
     assert "Done by" not in text and f"Not finished by: codex ({state}: " in text
     assert "- which database?" in text and 'Its last words: "half of it"' in text
+
+
+def a_job(tmp_path, *runs):
+    """The packet after the last of these runs, r1, r2, ...: each went on from the one before it."""
+    p = Paths(tmp_path / "hub")
+    for i, run in enumerate(runs, 1):
+        rec = {"run_id": f"r{i}", "ts": i, "task_id": "r1", "mode": "write", "state": "finished", "ok": True, "kind": "ok", "agent": f"a{i}",
+               "resumed_from": f"r{i - 1}" if i > 1 else None, "resume_chain": i - 1, **run}
+        rec["result"] = {"status": "done", "summary": f"words of {i}", "open_questions": [f"question {i}?"], "next_step": ""} | run.get("result", {}) \
+            if run.get("result", {}) is not None else None
+        ledger.write_record(p.runs / f"r{i}", rec)
+    got = relaypack.build(p, rec, tmp_path)
+    return got, relaypack.render(got)
+
+
+ASKED = {"mode": "read"}
+ENDED = [{"agent": "a1", "kind": "ok"}]
+
+
+@pytest.mark.parametrize("work, state", [
+    ({"result": {"status": "partial"}}, "reported partial"), ({"result": {"status": "blocked"}}, "reported blocked"),
+    ({"result": {"status": "failed"}}, "reported failed"), ({"check": {"cmd": "pytest", "passed": False, "tail": "2 failed"}}, "check failed"),
+    ({"verdict": {"ok": False, "ts": 9, "note": "no tests"}}, "turned down"), ({"result": {"status": "partial"}, "verdict": {"ok": True, "ts": 1.5}}, "reported partial"),
+    ({"ok": False, "kind": "review_issues", "review": {"verdict": "issues", "issues": ["[must] a.py:1 wrong"]}}, "review issues"),
+    ({"ok": False, "kind": "review_failed", "review": {"verdict": "issues", "issues": ["[must] a.py:1 wrong"]}}, "review failed"),
+    ({"ok": False, "kind": "no_changes"}, "no changes"), ({"ok": False, "kind": "no_answer"}, "no answer"),
+    # as delegate.run writes them: the agent did come to its end, and so says its attempt
+    ({"kind": "review_issues", "attempts": ENDED, "review": {"verdict": "issues", "issues": ["[must] a.py:1 wrong"]}}, "review issues"),
+    ({"kind": "review_failed", "attempts": ENDED, "review": {"verdict": "issues", "issues": ["[must] a.py:1 wrong"]}}, "review failed"),
+    ({"kind": "no_changes", "attempts": ENDED}, "no changes"),
+    ({"kind": "review_failed", "attempts": ENDED, "review": {"verdict": "issues", "issues": ["[must] a.py:1 wrong"]}, "verdict": {"ok": False, "ts": 1.5}}, "turned down"),
+    ({"state": "failed", "ok": False, "kind": "quota", "result": None}, "quota")])
+@pytest.mark.parametrize("since", [(ASKED,), (ASKED, ASKED), ({"resume_chain": 0},), (ASKED | {"verdict": {"ok": True, "ts": 9}},)],
+                         ids=["asked", "asked twice", "a message", "the answer was accepted"])
+def test_an_answer_about_the_work_does_not_finish_it(tmp_path, work, state, since):
+    got, text = a_job(tmp_path, work, *since)
+    last = len(since) + 1
+    assert (got["from"]["state"], got["from"]["agent"], got["asked"]["agent"]) == (state, "a1", f"a{last}")
+    assert text.startswith(relaypack.HEADER) and "Done by" not in text and f'who said: "words of {last}"' in text
+    assert ("question 1?" in text) == (state != "quota") and f"question {last}?" not in text
+    assert ("a.py:1 wrong" in text) == ("review" in work)
+    if state != "quota":
+        assert 'Its last words: "words of 1"' in text and "What was left open (unless answered since):" in text
+
+
+def test_work_that_is_done_stays_done_after_a_question(tmp_path):
+    for i, work in enumerate(({}, {"check": {"cmd": "pytest", "passed": True}}, {"mode": "read"})):
+        got, text = a_job(tmp_path / str(i), work, ASKED)
+        assert text.startswith(relaypack.DONE) and "\nDone by: a2 (finished)" in text and "asked" not in got and "open" not in got
+    got, text = a_job(tmp_path / "again", {"result": {"status": "partial"}}, ASKED, {}, ASKED)      # it was finished on the way
+    assert "\nDone by: a4 (finished)" in text and "question" not in text
+
+
+def test_a_review_s_problems_that_the_person_took_leave_it_done(tmp_path):
+    bad = {"ok": False, "kind": "review_failed", "review": {"verdict": "issues", "issues": ["[must] a.py:1 wrong"]}}
+    assert a_job(tmp_path, bad | {"verdict": {"ok": True, "ts": 9}})[0]["from"]["state"] == "finished"
+    assert a_job(tmp_path / "3", bad | {"ok": True, "attempts": ENDED, "verdict": {"ok": True, "ts": 9}})[0]["from"]["state"] == "finished"
+    assert "which did no more of it" not in a_job(tmp_path / "2", {}, {"resume_chain": 0, "result": {"status": "blocked"}})[1]
+
+
+PARTIAL, CHECKED = {"result": {"status": "partial"}}, {"check": {"cmd": "pytest", "passed": True}}
+REFUSED = {"kind": "review_issues", "review": {"verdict": "issues", "issues": ["[must] a.py:1 wrong"], "independent": True}}
+QUOTA = {"state": "failed", "ok": False, "kind": "quota", "result": None}
+AFTER = {"head": "h", "tree": "t", "untracked": ["a.py", "big.bin"]}
+LEFT = {"chain_from": "r1", "after": AFTER, "end_blobs": {"a.py": "1"}, "end_stamps": {"big.bin": [9, 1]}}
+
+
+@pytest.mark.parametrize("was, now, spoke", [
+    ({}, {}, True), ({}, {"after": AFTER | {"untracked": ["a.py", "big.bin", ".ccx/x"]}}, True), ({}, {"end_blobs": {"a.py": "2"}}, False),
+    ({}, {"end_stamps": {"big.bin": [9, 2]}}, False), ({}, {"after": AFTER | {"tree": "u"}}, False),
+    ({"end_blobs": None, "end_stamps": None}, {"end_blobs": None, "end_stamps": None}, False),              # an older record
+    ({"after": AFTER | {"untracked": ["sub/"]}}, {"after": AFTER | {"untracked": ["sub/"]}}, False), ({"after": None}, {}, False)])
+def test_a_run_only_spoke_when_nothing_is_other_than_the_one_before_left_it(tmp_path, was, now, spoke):
+    from ccx import notin
+    for rid, snap in (("r1", {**LEFT, "chain_from": None, **was}), ("r3", {**LEFT, **now})):
+        (tmp_path / rid).mkdir()
+        (tmp_path / rid / "undo.json").write_text(json.dumps({"repo": str(tmp_path), **snap}), encoding="utf-8")
+    ledger.write_record(tmp_path / "r2", {"run_id": "r2", "mode": "read", "resumed_from": "r1"})
+    rec = {"run_id": "r3", "mode": "write", "resumed_from": "r2"}
+    assert notin.only_spoke(tmp_path / "r3", rec) is spoke
+    assert notin.stands(tmp_path / "r3", rec)                    # not known well enough to leave its files unlooked at
+    same = {"repo": str(tmp_path), "began": "h t", "ended": "h t"}
+    for snap, known in ((same, True), ({**same, "after": {"untracked": ["sub/"]}}, False), ({**same, "after": {"untracked": [".ccx/worktrees/x/"]}}, True), ({"repo": str(tmp_path), **LEFT, "began_as": LEFT}, True),
+                        ({"repo": str(tmp_path), **LEFT, "began_as": {**LEFT, "end_blobs": {"a.py": "0"}}}, False)):
+        (tmp_path / "r3" / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
+        (tmp_path / ".gitmodules").unlink(missing_ok=True)
+        assert notin.only_spoke(tmp_path / "r3", rec) is known, snap
+        (tmp_path / ".gitmodules").write_text("", encoding="utf-8")
+        assert not notin.only_spoke(tmp_path / "r3", rec), snap
+
+
+def test_what_was_taken_back_is_said_to_be(tmp_path):
+    asked = "h t"                                                                  # it changed nothing
+    for n, (work, chain, ended, state) in enumerate((
+            (PARTIAL, "r1", "h u", "finished"), (QUOTA, "r1", "h u", "finished"), (PARTIAL, None, "h u", "finished"), ({}, None, "h u", "finished"),
+            (PARTIAL, "r1", asked, "reported partial"), (QUOTA, "r1", asked, "quota"), ({}, "r1", asked, "finished"))):
+        d = tmp_path / str(n)
+        a_job(d, work, CHECKED)
+        p = Paths(d / "hub")
+        (p.runs / "r2" / "undo.json").write_text(json.dumps({"began": "h t", "ended": ended, "chain_from": chain}), encoding="utf-8")
+        assert relaypack.build(p, ledger.load_run(p, "r2"), d)["from"]["state"] == state
+        (p.runs / "r2" / "undone.json").write_text(json.dumps({"ts": 9}), encoding="utf-8")
+        assert relaypack.build(p, ledger.load_run(p, "r2"), d)["from"]["state"] == "taken back", n
+
+
+@pytest.mark.parametrize("work, since, state", [
+    (PARTIAL, {}, "reported partial"), (PARTIAL, CHECKED, "reported partial"), (PARTIAL, {"verdict": {"ok": True, "ts": 9}}, "finished"),
+    (PARTIAL, QUOTA, "quota"),
+    ({"verdict": {"ok": False, "ts": 1.5}}, CHECKED, "turned down"), ({"check": {"cmd": "pytest", "passed": False}}, {}, "check failed"),
+    ({"check": {"cmd": "pytest", "passed": False}}, CHECKED, "finished"), (QUOTA, {}, "quota"),
+    (QUOTA, CHECKED, "quota"),
+    ({"result": None, "check": {"cmd": "pytest", "passed": False}, "kind": "check_failed", "ok": False}, CHECKED, "finished"),
+    ({}, {}, "finished"), ({}, {"kind": "no_changes"}, "finished"), ({}, CHECKED | {"kind": "no_changes"}, "finished"),
+    (PARTIAL, CHECKED | {"kind": "ok_self_checked"}, "reported partial"), (REFUSED, CHECKED, "review issues"),
+    (REFUSED, CHECKED | {"review": {"verdict": "pass", "independent": True}}, "finished"),
+    ({}, {"kind": "no_changes", "resume_chain": 0}, "finished"), (PARTIAL, {"kind": "no_changes"}, "reported partial")])
+def test_one_that_changed_nothing_does_not_finish_what_was_left_undone(tmp_path, work, since, state):
+    """A question asked with `ccx resume` has the mode of the work. Nor does it make work that is done undone."""
+    a_job(tmp_path, work, since)
+    p = Paths(tmp_path / "hub")
+    (p.runs / "r2" / "undo.json").write_text(json.dumps({"began": "h t", "ended": "h t"}), encoding="utf-8")
+    rec = ledger.load_run(p, "r2")
+    got = relaypack.build(p, rec, tmp_path)
+    assert got["from"]["state"] == state
+    assert ("asked" in got) == (state != "finished" and rec["state"] == "finished")
+    if "kind" not in since:
+        (p.runs / "r2" / "undo.json").write_text(json.dumps({"began": "h t", "ended": "h t2"}), encoding="utf-8")
+        assert relaypack.build(p, rec, tmp_path)["from"]["agent"] == "a2"
+
+
+def test_a_question_that_waits_or_broke_off_hides_no_other(tmp_path):
+    got, text = a_job(tmp_path / "1", {"result": {"status": "partial"}}, ASKED | {"result": {"status": "blocked"}})
+    assert got["from"]["state"] == "reported partial" and got["open"] == ["question 1?", "question 2?"]
+    got, text = a_job(tmp_path / "2", {}, ASKED | {"result": {"status": "blocked"}})
+    assert got["from"]["state"] == "reported blocked" and got["open"] == ["question 2?"] and "Done by" not in text
+
+
+def test_one_that_was_cut_off_without_a_word_passes_on_what_was_left_open(tmp_path):
+    got, text = a_job(tmp_path, {"result": {"status": "partial", "next_step": "ask"}}, {"state": "failed", "ok": False, "kind": "quota", "result": None})
+    assert (got["from"]["state"], got["from"]["agent"], got["told"], got["next"]) == ("quota", "a2", "words of 1", "ask")
+    assert "- question 1?" in text and 'The one before it said: "words of 1"' in text and "Its last words" not in text
+
+
+def test_a_newer_check_of_the_same_command_counts(tmp_path):
+    failed = {"check": {"cmd": "pytest", "passed": False}}
+    for i, (cmd, state) in enumerate((("pytest", "finished"), ("true", "check failed"))):
+        assert a_job(tmp_path / str(i), failed, ASKED | {"check": {"cmd": cmd, "passed": True}})[0]["from"]["state"] == state
+
+
+def test_work_that_was_taken_back_or_cannot_be_read_is_not_done(tmp_path):
+    p = Paths(tmp_path / "hub")
+    a_job(tmp_path, {}, ASKED)
+    (p.runs / "r1" / "undone.json").write_text(json.dumps({"deleted": ["a.py"]}), encoding="utf-8")
+    rec = ledger.load_run(p, "r2")
+    assert relaypack.build(p, rec, tmp_path)["from"]["state"] == "taken back"
+    (p.runs / "r1" / "run.json").write_text("{", encoding="utf-8")
+    got = relaypack.build(p, rec, tmp_path)
+    assert got["from"]["state"] == "not known" and "Done by" not in relaypack.render(got)
 
 
 def pack(tmp_path, **rec):

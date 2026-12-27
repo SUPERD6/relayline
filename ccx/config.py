@@ -390,6 +390,7 @@ def module_names() -> set[str]:
 
 
 DAILY_USD = 1.0                          # of an agent billed per token whose settings name no daily_usd
+MOST_DAILY_USD = 10000.0                 # more is a slip of the pen (or `inf`): it would hold nothing
 BUILT_IN = DELEGATE_AGENTS
 MODULES = modules_on()
 MODULES_HUB = str(paths().hub) if MODULES else ""        # whose they are: another hub's configuration has none of them
@@ -628,12 +629,35 @@ def billing_table(cfg: dict, agent: str) -> dict | None:
     return own
 
 
+class LimitWrong(ValueError):
+    """A limit of real money in the settings is no amount: nothing it holds starts until that is right."""
+
+
 def daily_cap(cfg: dict, agent: str) -> float | None:
     """USD a pay-per-token agent may spend per day: [providers.<name>] daily_usd, or [pay_per_token.<agent>]
     daily_usd for an agent billed per token by itself (dsh); DAILY_USD where it is not written. None = no cap
     (subscription agents)."""
     own = billing_table(cfg, agent)
-    return None if own is None else float(own.get("daily_usd", DAILY_USD))
+    if own is None:
+        return None
+    return day_usd(f"{agent}: daily_usd", own.get("daily_usd", DAILY_USD))
+
+
+def paid_total(cfg: dict) -> float:
+    """`[run] paid_daily_usd`: what all agents billed per token may cost together a day; 0 = no total."""
+    total = (cfg.get("run") or {}).get("paid_daily_usd")
+    return day_usd("[run] paid_daily_usd", total) if total else 0.0
+
+
+def day_usd(name: str, value) -> float:
+    """A limit of real money a day, as it is written in the settings. One that would hold nothing (inf, nan) is an error."""
+    try:
+        usd = float("nan") if isinstance(value, bool) else float(value)
+    except (TypeError, ValueError, OverflowError):
+        usd = float("nan")
+    if not 0 <= usd <= MOST_DAILY_USD:
+        raise LimitWrong(f"{name} = {str(value)[:40]} is not a limit for a day: write a number of USD from 0 to {MOST_DAILY_USD:g}")
+    return usd
 
 
 def daily_cap_written(cfg: dict, agent: str) -> bool:
@@ -648,7 +672,7 @@ def unknown_run_usd(cfg: dict, agent: str) -> float:
         return 0.0
     usd = ((cfg.get("pay_per_token") or {}).get(agent) or {}).get("unknown_run_usd", cap)
     if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not 0 <= usd < float("inf"):
-        raise ValueError(f"[pay_per_token.{agent}] unknown_run_usd = {usd!r} is not an amount: write a number of USD, 0 or more")
+        raise LimitWrong(f"[pay_per_token.{agent}] unknown_run_usd = {usd!r} is not an amount: write a number of USD, 0 or more")
     return float(usd)
 
 

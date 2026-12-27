@@ -3,12 +3,13 @@ and if not, why. `delegate.run` does the switch; `ccx/takeover.py` is something 
 another tool's own stopped conversation."""
 from __future__ import annotations
 
-import os
+import sys
 import time
 from pathlib import Path
 
 from .cliparts import left_of, left_rows
 from .metering import attempts_of
+from .outlived import itself_since, said_left  # noqa: F401  (moved there)
 from .plan import NOT_KNOWN, who
 from .printed import SINGLE_MARKS, one_line, word
 from .unattended import keep_limits
@@ -58,9 +59,9 @@ def not_over(oc, ended: tuple, cfg: dict) -> str | None:
         return why_beside(said_left(left))
     if doubt := oc.tree_job or ("" if whole else "ccx could not look at all programs it may have left running"):
         return f"it is not certain that all of it has ended ({doubt})"
-    deep = int(os.environ.get("CCX_DEPTH", "0") or 0) + 1 < int((cfg.get("defaults") or {}).get("max_depth", 1))
+    from .nested import levels_below
     # a run of its own, and what that left, are none of the programs above
-    return "it may have delegated part of the job (defaults.max_depth), and ccx cannot tell whether that is over" if deep else None
+    return "it may have delegated part of the job (defaults.max_depth), and ccx cannot tell whether that is over" if levels_below(cfg) else None
 
 
 def why_beside(left: list[str]) -> str:
@@ -127,10 +128,6 @@ def still_running(*ended, wait: float | None = None) -> list[str]:
     return said_left(left_by(*ended, wait=wait))
 
 
-def said_left(left) -> list[str]:
-    return [f"{name or 'process'} ({number})" for number, name, _ in left[:3]]
-
-
 def still_left(record: dict) -> list[tuple[int, str, str]]:
     """What was named for one of its agents (`note_left`, a stop) and whose number is still in use."""
     from .runners import pid_alive
@@ -142,6 +139,36 @@ def note_left(record: dict, ended: tuple) -> None:
     the receipt and (not on Windows) the clean-up. It keeps nobody from going on: a server that was meant to stay would hold up the job."""
     if left := left_by(*ended):
         record["attempts"][-1]["left_running"] = left_rows(left)
+
+
+def itself_at_work(record: dict, ended: tuple, cli: str, wait: float | None = None) -> str | None:
+    """Why no other agent may start: it is not certain that the one before (its CLI was `cli`) is over. What it left running
+    (`note_left`) keeps nobody from going on, the agent itself does. ccx has waited for the program it started; that one may be
+    a small one that started the real one (Codex from npm), which is known by its name. It is noted in the record's
+    `agent_running`, for whoever goes on with the job later (`itself_since`)."""
+    from .agents import NAMES, find_bin
+    from .runners import pid_alive, proc_start, same_process, unreaped, win_unread
+    pid, start = ended[:2]
+    names = {Path(str(x)).stem.lower() for x in (cli, record.get("child"), find_bin(cli) if cli in NAMES else None) if x}
+    names -= {"python", "python3", "node", "cmd", "py", Path(sys.executable).stem.lower()}        # they run anything
+    late = time.monotonic() + (WAIT_S if wait is None else wait)
+    record.pop("agent_running", None)
+    while True:
+        if pid and pid_alive(pid) and not unreaped(pid) and start and same_process(pid, start):
+            still, whole = [(pid, cli, "")], True
+        else:
+            left, whole = _left_by(*ended, wait=0)
+            whole = whole and not (pid and win_unread(pid, start))
+            still = [x for x in left if Path(x[1] or "").stem.lower() in names]
+        if not still and whole:
+            return None
+        if time.monotonic() >= late:
+            break
+        time.sleep(0.25)
+    if not still:
+        return f"it is not certain that {cli} itself is over: ccx could not look at all programs. Look for one, then go on"
+    record["agent_running"] = [x for row in left_rows(still) if (x := {**row, "start": proc_start(row["pid"])})["start"] or pid_alive(row["pid"])]
+    return f"{cli} itself still runs and may edit the files: {', '.join(said_left(still))}. End it, then go on"
 
 
 def _arg(s: str) -> str | None:
@@ -248,6 +275,8 @@ def stopped_as(oc) -> dict:
 
 def how_noted(note: dict) -> str:
     """The same in words."""
+    if note.get("itself"):
+        return f"{note.get('from')} is not over"
     end = "login" if note.get("logged_out") else "stalled" if note.get("stalled") else "error"
     return how_left({"agent": note.get("from"), "end": end})
 

@@ -7,7 +7,7 @@ fails, or when somebody switched the project or committed meanwhile (#1112). A m
 done <id> --ok 1` would (its run gets the lead's verdict, what waited on it is released) and the merge goes into the
 ledger (`q_accept` rows, runs/<run>/merge.json).
 
---all-ready skips unverified pieces and names them (`left_unverified`). Naming one in `q accept` manually accepts it
+--all-ready skips unverified pieces and those put aside (`ccx verify --dismiss`) and names them (`left_unverified`, `left_aside`). Naming one in `q accept` manually accepts it
 and lands its branch, if any. Alternatively, `ccx verify <run_id> --ok 1` confirms the run
 first. Use `q accept` for any branch still outstanding.
 Refused, each with why: a piece that is not done (running, failed, no_changes, review_failed, blocked, still
@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, leftcopy, ledger, notin, own_files, plan_check,
@@ -242,6 +243,11 @@ def own_end(p, root: Path, it: dict) -> tuple[str | None, str | None, str | None
     if runs is None and any(x.get("worktree") and canonical(x["worktree"]) == canonical(wt) for x in items):
         return None, None, ("ccx cannot read the record of every run here, so another piece may have changed this worktree since "
                             f"(有一次运行的记录读不出来): look for a damaged run.json in {p.runs}, then accept this again")
+    if gone := next(((x["id"], r) for x in items if not x.get("merged") and x.get("verdict") is not True and x.get("worktree") and canonical(x["worktree"]) == canonical(wt)
+                     for r in (x.get("run"), x.get("latest_run")) if r and r > run and r not in mine and _rec(p, r) is None), None):
+        return None, None, (f"the record of run {gone[1]} is gone, which piece {gone[0]} had in the same worktree after it, so ccx cannot tell its changes from "
+                            f"these (后来在同一个副本里做的 {gone[0]}，运行记录不见了，分不开): put {Path(p.runs) / gone[1]} back from a backup, or merge what "
+                            f"you want by hand, and then `{_by_hand_said(it)}`")
     after, back, unclear = [], False, []
     for r in sorted(r for r in runs or () if r > run and notin.stands(Path(p.runs) / r, _rec(p, r) or {})):
         line = autonomy.run_chain(p, _rec(p, r) or {}, r, hops=9999)
@@ -334,7 +340,12 @@ def _runs_in(p, wt: Path, chain: list[str]) -> list[str] | None:
     home, out = canonical(wt), list(chain)
     try:
         for d in Path(p.runs).iterdir():            # ids start with their time: no run before the first one counts
-            if d.name <= chain[-1] or d.name in chain or not (d / "run.json").is_file():
+            if d.name <= chain[-1] or d.name in chain:
+                continue
+            if not (d / "run.json").is_file():
+                began = (read_json(d / "undo.json")[0] or {}).get("repo")
+                if isinstance(began, str) and canonical(began) == home:         # its record is gone, and it changed files here
+                    return None
                 continue
             rec = _rec(p, d.name)
             if rec is None:
@@ -787,6 +798,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     else:
         known = None
         wq.judged(p, q)  # match the grant's preview
+    put_aside = {i for i in asked if all_ready and known and i in known and known[i].aside}
+    asked = [i for i in asked if i not in put_aside]           # "all of them" is no word about one that the person did not want
     if pinned is not None and not dry_run:
         from .grantcheck import merge_change
         if ref != pinned["ref"] or tip != pinned["tip"] or asked != list(pinned["pieces"]):
@@ -813,6 +826,9 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         out["left_unverified"] = [
             {"id": i, "why": (check_not_counted(_rec(p, items[i].get("run"))) or "it is not verified yet")
              + f"; read its changes, then `ccx q accept {i}`"} for i in q["order"] if items[i]["status"] == "unverified"]
+    if put_aside:
+        out["left_aside"] = [{"id": i, "why": f"it was put aside; `ccx q accept {i}` takes it in all the same"}
+                             for i in q["order"] if i in put_aside]
     ok_ids: list[str] = []
     for i in asked:
         tree = pinned["pieces"][i].get("tree") if pinned is not None else None
@@ -1271,10 +1287,12 @@ def _decision_view(p, root, i, known, *, locked=False):
             raise ValueError(now.error)
         if before and (not now or before.target != now.target):
             raise ValueError(f"the run for {k} changed during acceptance, retry")
+        if before and k == i and now.aside and now.aside != before.aside:
+            raise ValueError(f"you put run {now.aside['run']} aside during acceptance (`ccx verify --dismiss`)")
         if before and (missing := before.ids - now.ids):
             raise ValueError(f"run {min(missing)} for {k} could not be confirmed again. "
                              "Check its record before retrying.")
-    known.update(current)
+    known.update({k: replace(now, aside=known[k].aside) if k in known else now for k, now in current.items()})
     return q, deps, set().union(*(run.ids for run in current.values()))
 
 

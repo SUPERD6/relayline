@@ -360,6 +360,15 @@ class Jobs:
         from .delegate import not_installed
         if agent and (gone := not_installed(config.load_config(self.p), agent)):       # before the person is asked anything
             raise Rejected(f"to: {agent} is not installed on this machine: {gone} ccx_show with part agents says who can work", "not_installed", who=agent)
+        if last and agent and not self.program:
+            from . import joblimits
+            try:
+                barred = (joblimits.of(self.p, last) or {}).get("not_these") or ()
+            except ValueError as e:
+                raise Rejected(str(e)) from None
+            if agent in barred:
+                raise Rejected(f"to: the person said that {agent} takes no part in this job. Only they let it in again: at the page, or "
+                               f"with `ccx run --after {last['run_id']} --to {agent}` in a terminal. Omit `to`, or name another")
         from .delegate import require_space
         try:
             require_space(config.load_config(self.p), self.p, Path(last["cwd"]) if last else self.project)

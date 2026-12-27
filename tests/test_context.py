@@ -53,6 +53,16 @@ class TestHint(Env):
         hook = {"session_id": "s1", "transcript_path": str(self.work / "t.jsonl")}
         transcript(self.work / "t.jsonl", 30, 200_000, "claude-haiku-5-5")
         self.assertIn("≈ $0.010 a turn", context.hint(p, "claude", hook))            # 200k cached: not $0.002
+        for old, new in (('"cache_creation_input_tokens": 500', '"cache_creation_input_tokens": 200000'),
+                         ('"cache_read_input_tokens": 200000', '"cache_creation": {"ephemeral_1h_input_tokens": 200000}')):
+            f = self.work / "t.jsonl"
+            f.write_text(f.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+        from ccx.agents.sessions_claude import _last_turn_claude_whole
+        for got in (context.hint(p, "claude", {**hook, "session_id": "s2"}),
+                    context.advice({"agent": "claude", "turns": 1, "last_turn_tokens": 200_000,
+                                    "usd_per_turn": context.request_usd(p, "claude", "claude-haiku-5-5",
+                                                                        _last_turn_claude_whole(f)[0])})):
+            self.assertIn("≈ $0.20", got)                                     # written to be kept for an hour: not $0.125
         transcript(self.work / "t.jsonl", 60, 200_000, "claude-unheard-of-9")
         text = context.hint(p, "claude", hook)
         self.assertIn("what a turn costs is not known, 60 turns", text)
