@@ -302,6 +302,7 @@ def test_regular_page_distinguishes_an_exit_from_a_damaged_record(start, monkeyp
     task, = page["projects"][0]["tasks"]
     piece, = task["pieces"]
     assert gone.name == piece["run_id"] and gone.name in task["title"]
+    assert piece["status"] == "start_gone"
     assert not piece["live"] and not piece["act"] and not piece["ctl"] and not task["ctl"]
     assert gone.name not in json.dumps(overview(p, project.parent / "elsewhere", monkeypatch))
     f = gone / "run.json"
@@ -309,6 +310,11 @@ def test_regular_page_distinguishes_an_exit_from_a_damaged_record(start, monkeyp
     os.utime(f, (time.time(), time.time()))
     damaged = overview(p, project, monkeypatch)
     assert damaged["unreadable_lines"] == 1 and not damaged["projects"]
+    ledger.atomic_json(f, dict(run_id=gone.name, cwd=str(project), state="running", ts=time.time()))
+    os.utime(f, (time.time(), time.time()))
+    published = overview(p, project, monkeypatch)
+    assert not published["unreadable_lines"] and [r["run_id"] for r in published["running"]] == [gone.name]
+    assert len(published["projects"][0]["tasks"]) == 1
 
 
 def test_an_unreadable_process_is_not_known_to_have_exited(start, monkeypatch):
@@ -320,6 +326,8 @@ def test_an_unreadable_process_is_not_known_to_have_exited(start, monkeypatch):
     launch()
     row, = desk_events.collect(p, project, 7)["tasks"]
     assert row["owner_alive"] is None and row["event"]["state"] == "unknown"
+    page = overview(p, project, monkeypatch)
+    assert not page["unreadable_lines"] and page["projects"][0]["tasks"][0]["pieces"][0]["status"] == "starting"
 
 
 def test_unknown_scope_and_write_failure_never_launch_twice(start, monkeypatch):
@@ -505,7 +513,7 @@ def test_regular_ui_shows_stop_and_read_only_exited_start_in_both_languages(tmp_
         browser.wait_for("!!document.querySelector('#main .pcard')")
         links = browser.evaluate("[...document.querySelectorAll('#nav .task')].map(a => a.innerText)")
         assert len(links) == 33 and all(any(rid in title for title in links) for rid in pending)
-        button, = browser.evaluate("[...document.querySelectorAll('.runrow [data-rbtn]')].map(b => b.dataset)")
+        button, = browser.evaluate("[...document.querySelectorAll('.runrow [data-rbtn]')].map(b => ({...b.dataset}))")
         pr, task, piece = button["key"].split("|")
         target = srv.find_button(dict(project=pr, task=task, piece=piece, btn=button["rbtn"]))
         assert target["argv"] == ["ccx", "stop", live]
@@ -516,7 +524,7 @@ def test_regular_ui_shows_stop_and_read_only_exited_start_in_both_languages(tmp_
         for lang, word in (("en", "exited"), ("zh-CN", "已退出")):
             if browser.evaluate("document.documentElement.lang") != lang:
                 browser.evaluate("document.querySelector('[data-do=lang]').click(); true")
-            for where in ("#main h1", "#drawer"):
+            for where in ("#nav .task.cur", "#main h1", "#drawer"):
                 text = browser.evaluate(f"document.querySelector('{where}').innerText")
                 assert gone in text and word in text
             assert word in browser.evaluate("document.querySelector('#drawer .st').innerText")

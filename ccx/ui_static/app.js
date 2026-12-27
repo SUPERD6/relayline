@@ -115,7 +115,11 @@
   function findProject(id) { return ((D && D.projects) || []).find(x => x.id === id); }
   function findTask(pr, id) { return pr && pr.tasks.find(x => x.id === id); }
   function findPiece(list, id) { let hit = null; walk(list, (p, ch) => { if (p.id === id) hit = {p, chain: ch}; }); return hit; }
-  function taskTitle(tk) { return (tk.title || (tk.kind === "queue" ? t("queue_task") : t("untitled"))) + (tk.folder ? " · " + tk.folder : ""); }
+  function startStatus(p) { return p.status === "start_gone" ? t("st_start_gone") : t("st_starting"); }
+  function taskTitle(tk) {
+    if (tk.kind === "start") return tk.pieces[0].run_id + " · " + startStatus(tk.pieces[0]);
+    return (tk.title || (tk.kind === "queue" ? t("queue_task") : t("untitled"))) + (tk.folder ? " · " + tk.folder : "");
+  }
   function href(parts, s) { return "#/" + parts.map(encodeURIComponent).join("/") + (s ? "?sel=" + encodeURIComponent(s) : ""); }
 
   /* ---------- side bar ---------- */
@@ -1033,7 +1037,6 @@
   /* ---------- a task page (or a split piece's own page): the org chart, the to-dos on it, the side panel ---------- */
   const SHOW = 4, NEEDS_SHOWN = 6;
   function statusHTML(p) {
-    if (p.awaiting_record) return `<span class="st">${t("st_starting")}</span>`;
     const verdict = p.verdict;
     if (verdict && verdict.ok != null && !verdict.soft) {
       const judged = {...p, status: verdict.ok ? "done" : "fail"};
@@ -1081,6 +1084,14 @@
     return [...groups.keys()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b)).map(k => [k, groups.get(k)]);
   }
   function renderTask(pr, tk, chainIds) {
+    if (tk.kind === "start") {  // no record to establish a lead, a worker, or a workflow yet
+      const p = tk.pieces[0];
+      $("main").innerHTML = banner() + `<div class="crumbs"><a href="#/all">${t("overview")}</a> › <a href="${href([pr.id])}">${esc(pr.name)}</a></div>
+        <section class="card" id="drawer"><h1 class="what">${esc(p.run_id)} · <span class="st">${startStatus(p)}</span></h1>
+        <p class="lead">${p.status === "start_gone" ? t("start_check") : t("start_wait")}</p>
+        <details><summary class="piece">${t("start_details")}</summary><p class="mono btext">${esc(pr.path)} · ${clock(tk.asked)}</p></details></section>`;
+      return;
+    }
     let node = null, chain = [];
     if (chainIds.length) {
       const f = findPiece(tk.pieces, chainIds[chainIds.length - 1]);
@@ -1187,7 +1198,6 @@
     if (p.children) h += `<dt>${t("d_inside")}</dt><dd>${t("in_split", {n: p.children.length, d: p.children.filter(x => x.status === "done").length, r: p.children.filter(x => x.status === "run").length, k: below(p)})}<br><a href="${href(base.concat([p.id]))}">${t("open_level")}</a></dd>`;
     if (p.run_id) h += `<dt>${t("d_run")}</dt><dd class="mono" style="font-size:12px">${esc(p.run_id)}</dd>`;
     h += `</dl>`;
-    if (p.awaiting_record) { d.innerHTML = h; return; }
     const ctl = p.ctl || [], key = base[0] + "|" + base[1] + "|" + p.id;
     h += judgeHTML(p, key);
     if (p.review && p.review.issues && p.review.issues.length) h += `<h3>${t("issues")}</h3><ul class="files">${p.review.issues.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;

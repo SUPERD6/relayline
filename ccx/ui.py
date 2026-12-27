@@ -1278,13 +1278,10 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         root, at = start.root, start.at
         if root not in roots or rid in in_queue:
             continue
-        if start.gone:
-            unread_starts += 1
-            continue
         title = f"{rid} · {start.title(ui_lang(cfg))}"
-        pc = _queued_piece({"id": rid, "run": rid, "added": at}, title)
-        pc["awaiting_record"] = True
-        tasks_by_root[root].append({"id": _sid(f"run-{rid}"), "kind": "run", "title": title,
+        pc = _queued_piece({"id": rid, "run": rid, "added": at}, rid)
+        pc["status"] = "start_gone" if start.gone else "starting"
+        tasks_by_root[root].append({"id": _sid(f"run-{rid}"), "kind": "start", "title": title,
                                     "asked": at, "last": at, "lead": {"agent": None, "model": ""}, "helpers": [],
                                     "spent": 0, "spent_unknown": 0, "budget": None, "pieces": [pc], "ctl": [], "hist": []})
 
@@ -1376,7 +1373,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
                 t["hist"] = sorted(t["hist"] + extra, key=lambda h: h.get("ts") or 0)[-40:]
         projects.append({"id": project_key(top), "name": (e or {}).get("name") or top.name or str(top), "path": str(top),
                          "folders": [str(r) for r in homes if r != top],
-                         "tasks": tasks[:30], "test": is_scratch(top, scratch) or all(t["test"] for t in tasks),
+                         "tasks": _visible_tasks(tasks), "test": is_scratch(top, scratch) or all(t["test"] for t in tasks),
                          "rules": _rules(rd, e) if e else [], "level": _level(rd, e), "lead_switch": sw})
     projects.sort(key=lambda pr: -max(t["last"] or t["asked"] or 0 for t in pr["tasks"]))
     running = running_now(projects)
@@ -1467,6 +1464,18 @@ def today_view(rd: Reader, records, cfg: dict, scratch: list, now: float) -> dic
             "usd": round(sum(_usd(r) for r in runs), 4), **_usd_unknown(runs),
             "quota_units": round(sum(_quota_units(r, cfg) for r in runs), 6), "runs": len(runs),
             "waiting": waiting(rd.p, rd=rd), "scope": "delegated_runs", "basis": "run_start_local_date"}
+
+
+def _visible_tasks(tasks: list[dict]) -> list[dict]:
+    """Keep the newest 30 ordinary tasks, every start, and every older task with a stop target."""
+    visible, recent = [], 0
+    for task in tasks:  # already newest first across the project's worktrees
+        if task["kind"] != "start":
+            recent += 1
+            if recent > 30 and not any(pc.get("live") for pc in _walk(task["pieces"])):
+                continue
+        visible.append(task)
+    return visible
 
 
 def running_now(projects: list[dict]) -> list[dict]:
