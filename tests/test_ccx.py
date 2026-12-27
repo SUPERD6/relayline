@@ -3,6 +3,7 @@ import contextlib
 import errno
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,9 @@ ROOT = Path(__file__).resolve().parent.parent
 FAKES = ROOT / "tests" / "fakes"
 sys.path.insert(0, str(ROOT))
 
-from _restore_env import restore_env  # noqa: E402
+# The tests folder is not on the import path under pytest --import-mode=importlib.
+restore_env = runpy.run_path(str(Path(__file__).with_name("_restore_env.py")))["restore_env"]
+
 from ccx import memory, router  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
 from ccx.runners import pid_alive, same_process, unreaped  # noqa: E402

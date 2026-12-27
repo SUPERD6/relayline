@@ -11,12 +11,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import runpy
 import shutil
 import sys
 import tempfile
 from pathlib import Path
 
-from _restore_env import restore_env
+restore_env = runpy.run_path(str(Path(__file__).with_name("_restore_env.py")))["restore_env"]
 
 FAKES = Path(__file__).resolve().parent / "fakes"
 ENV_KEYS = ("HOME", "USERPROFILE", "CODEX_HOME", "DSH_HOME", "GIT_CONFIG_GLOBAL", "CCX_AGENT_HOME",

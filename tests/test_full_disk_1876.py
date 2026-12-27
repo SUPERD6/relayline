@@ -18,8 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from _restore_env import restore_env  # noqa: E402
-from test_ccx import FAKES, Env  # noqa: E402
+from test_ccx import FAKES, Env, restore_env  # noqa: E402
 
 from ccx import cli, delegate, diskroom, ledger, metering, recover  # noqa: E402
 from ccx.config import paths  # noqa: E402

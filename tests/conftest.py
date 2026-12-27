@@ -5,6 +5,7 @@ other. No test finds a real agent CLI on its own either (e.g. a desktop app's bu
 CCX_NO_LOCATE is set before any test, so the ccx processes the tests start inherit it (CCX_NO_START_SUMMARY too).
 Nor does a test write into the checkout's own .ccx/ (tests/_ccx_repo_outputs.py, issue #506)."""
 import os
+import runpy
 import shutil
 import sys
 import tempfile
@@ -45,16 +46,16 @@ except ModuleNotFoundError as e:
     if e.name != "_ccx_repo_outputs":     # a broken helper must not switch the guard off unseen
         raise
 
+_restore_file = os.path.join(os.path.dirname(__file__), "_restore_env.py")
 try:
-    from _restore_env import restore_env
-except ModuleNotFoundError as e:
-    if e.name != "_restore_env":
-        raise
-
+    os.lstat(_restore_file)
+except FileNotFoundError:
     def restore_env(env):   # old eval checkouts get this conftest alone, without the test helpers
         for var in os.environ.keys() - env.keys():
             os.environ.pop(var, None)
         os.environ.update({k: v for k, v in env.items() if os.environ.get(k) != v})
+else:
+    restore_env = runpy.run_path(_restore_file)["restore_env"]
 
 
 # The temp folders of tests that passed go when the run ends. Before, a full run left hundreds from
