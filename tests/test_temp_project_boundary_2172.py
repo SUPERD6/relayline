@@ -1,6 +1,5 @@
 """#2172: a scratch project must never become part of a project above the test temp folder."""
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -52,12 +51,8 @@ def configure(base):
 
 @pytest.mark.parametrize("mode", [[], ["--import-mode=importlib"]], ids=["default", "importlib"])
 def test_pytest_entry_refuses_a_project_base_during_collection(tmp_path, mode):
-    # A tiny checkout with no imports of its own. In importlib mode tests/ is not on sys.path.
-    tests = tmp_path / "tests"
-    tests.mkdir()
-    for name in ("conftest.py", "_test_temp.py"):
-        shutil.copyfile(Path(__file__).with_name(name), tests / name)
-    (tests / "test_probe.py").write_text("def test_probe(): pass\n", encoding="utf-8")
+    # Collect the actual fixture, not an empty probe: it needs the same helper without tests/ on sys.path.
+    root = Path(__file__).resolve().parents[1]
     project.init(tmp_path / "project")
     base = tmp_path / "project" / "scratch"
     base.mkdir()
@@ -69,8 +64,8 @@ def test_pytest_entry_refuses_a_project_base_during_collection(tmp_path, mode):
 
     def collect(folder):
         args = [sys.executable, "-B", "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", *mode,
-                "--basetemp", str(folder), "tests/test_probe.py"]
-        return subprocess.run(args, env=env, cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=60)
+                "--basetemp", str(folder), "tests/test_ccx.py"]
+        return subprocess.run(args, env=env, cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=60)
 
     safe = collect(tmp_path / "safe")
     assert safe.returncode == 0, safe.stdout + safe.stderr

@@ -3,6 +3,7 @@ import contextlib
 import errno
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -12,10 +13,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _test_temp import isolate_temp
-
 ROOT = Path(__file__).resolve().parent.parent
 FAKES = ROOT / "tests" / "fakes"
+# Standalone unittest and pytest's importlib mode don't share a module search path.
+isolate_temp = runpy.run_path(str(Path(__file__).with_name("_test_temp.py")))["isolate_temp"]
 sys.path.insert(0, str(ROOT))
 
 from ccx import memory, router  # noqa: E402
