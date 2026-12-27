@@ -405,7 +405,9 @@ def _l0_around(p, cfg, inside: list[Path], seen: set[str], mine: dict | None, ow
 
 def set_level(p: Paths, level: str | None, project: str | None = None, auto_merge: bool | None = None) -> dict:
     """`ccx autonomy set`: the default (in the hub's settings) or one project's level and merge permission."""
-    if not project:
+    if project is not None and not project.strip():
+        raise ValueError("nothing was set: the name of the project is empty")
+    if project is None:
         if auto_merge is not None:
             raise ValueError("--auto-merge is per project: add --project NAME")
         from .settings import set_setting

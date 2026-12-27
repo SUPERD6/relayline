@@ -33,7 +33,7 @@ from ..runners import proc_start
 from ..rungs import split_rung
 from ..stop import DispatchStopped, dispatch_guard
 from ..workspace import canonical, missing_test_paths
-from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
+from .common import (OneProject, SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
     apply_mode, auto_agents, auto_pool, cash_ready, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
     picked_tier,
     resolve, tier_policy)
@@ -517,7 +517,7 @@ def merge_asking(p, run_id: str, cfg: dict, named: dict | None = None, flag: str
     named = named or next((e for f, e in known.items() if f in {repo, *(x.resolve() for x in autonomy.git_tops(repo))}), None)
 
     def rules(e: dict, f) -> list[dict]:
-        return projects.approval_rules(projects.with_rules_now(e, f))
+        return projects.approval_rules(projects.with_rules_now(e, f, cat))
     asked = [(named["name"], autonomy.level_for(named, p, cfg, flag=flag), rules(named, named["path"])) if named else
              (None, autonomy.level_for(None, p, cfg, flag=flag), [])]
     for f in folders:
@@ -1705,7 +1705,7 @@ def _pipeline_resume(a, p) -> int:
                          "--max-usd (experimental); the stages keep what they were started with")
     cfg = load_config(p)
     cap = pipeline_resume.KEEP if a.max_usd is None else max_usd(a, cfg)        # 0: no cap
-    res = pipeline_resume.resume(p, cfg, a.run_id, yes=a.yes, max_usd=cap,
+    res = pipeline_resume.resume(p, cfg, a.run_id, yes=a.yes, max_usd=cap, no_lift=getattr(a, "no_lift", False),
                                  say=lambda lines: print("\n".join(lines), file=sys.stderr, flush=True))
     _out(res)
     if "stages" in res and res.get("state"):
@@ -2645,7 +2645,7 @@ def register(sub) -> None:
                         "(analysis verbs -> read, edit verbs -> write, unclear -> write); with --carry-on: read when that "
                         "conversation was only to read, else write")
     r.add_argument("--cwd")
-    adv.add_argument("--project", help="run in a project from the catalog: its name, an alias or a sentence "
+    adv.add_argument("--project", action=OneProject, help="run in a project from the catalog: its name, an alias or a sentence "
                                      "(`ccx where`); several fit -> an error listing them")
     adv.add_argument("--rules-ok", action="store_true", help="with --project: you read the project's approval rules "
                                                           "ccx showed and they allow this task")
@@ -2793,7 +2793,7 @@ def register(sub) -> None:
     vadv.add_argument("--include-evals", action="store_true", help="with --list or --sample: evaluation runs too")
     vadv.add_argument("--list", action="store_true", help="list unjudged runs as JSON; with --sample: print picks instead of asking")
     vadv.add_argument("--days", type=float, default=7, help="with --list or --sample: last N days (default 7; 0 = all history)")
-    vadv.add_argument("--project", help="with --list or --sample: exact project folder name or path")
+    vadv.add_argument("--project", action=OneProject, help="with --list or --sample: exact project folder name or path")
     vadv.add_argument("--state", help="with --list or --sample: result status, e.g. done, partial, blocked, failed")
     vadv.add_argument("--builtin", metavar="RUNG", help="work your own built-in sub-agent did, e.g. "
                       "claude-builtin:haiku:low")

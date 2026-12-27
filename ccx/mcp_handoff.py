@@ -316,6 +316,12 @@ def named_check(text):
     return name, command.strip()
 
 
+def _folder(name: str) -> Path:
+    if not name.strip():
+        raise argparse.ArgumentTypeError("the folder of the project is empty")
+    return Path(name)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -324,7 +330,7 @@ def main():
         sub.add_argument("--state", type=Path, required=True, help="Trusted private directory outside the project")
         sub.add_argument("--room", required=True, help="Stable operator-selected project alias")
         if verb == "init":
-            sub.add_argument("--project", type=Path, required=True)
+            sub.add_argument("--project", type=_folder, required=True)
             sub.add_argument("--members", nargs="+", required=True)
         else:
             sub.add_argument("--actor", required=True)
