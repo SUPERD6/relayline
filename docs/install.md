@@ -125,18 +125,21 @@ little quota of the AI that does it.
 
 <a id="first-change"></a>
 **9. The first job that changes files: ccx asks you once.** An AI is about to edit files in this project, so ccx wants a yes from you, the
-person, first. It asks once for each project; jobs that only read never ask, nor do projects where ccx did such jobs before it had this question.
+person, first. After a yes it does not ask again for that project. Jobs that only read are not asked about. A project where ccx already did jobs that may
+change files, before it had this question, is not either.
 
-- You type `ccx run` in a terminal: it asks right there, `May AIs change it from now on?` Answer `y` and the job goes on. Anything else, and nothing starts.
+- You type `ccx run` in a terminal: it asks right there, `May AIs change it from now on?` Answer `y` and the job goes on. Anything else, and nothing starts; it asks again next time.
 - Your AI types it for you: the job does not start. You should see `held:` and a line like this one, with your folder in it:
 
 ```bash
 ccx held "FOLDER" --kind first --ok
 ```
 
-Type it yourself, in a terminal; an AI cannot say yes for you. It starts nothing: have the job given out again.
-In a folder that is not a git project the yes also covers the folders in it.
+Type it in a terminal window of your own and answer `y`; an AI cannot say yes for you. You should see `send the job again`: the job does not start by itself, have it
+given out again. Lost the line? `ccx now` shows it for three days.
+In a folder that is not a git project the yes also covers the folders in it, but not a git project in it, which is asked about on its own.
 
+<a id="take-it-out"></a>
 **Take it out again.**
 
 ```bash
@@ -149,16 +152,18 @@ The first line only shows what would be removed, the second removes it from the 
 all projects included; the third removes the program. If it says `WARN` and that a server is still in a file, run it again before the third line; if that does not help, close the tool and
 delete the entry of that name in that file by hand. (Installed with uv: `uv tool uninstall relayo` in place of the third line; with pip: `python -m pip uninstall relayo`; in a virtual environment: delete its folder.)
 A `note:` names an entry of a project folder that is not there now. If that folder comes back, run the second line again before the third.
-**Your records stay.** ccx deletes none of them; the end of what the first two lines print names what is left on your machine, where it is and how to remove it:
+**Your records stay.** ccx deletes none of them; the end of what the first two lines print names what it knows is left on your machine, where it is and how to remove it:
 
-- `~/.ccx-hub`: the record of every job, the shared memory, the settings of ccx. Delete the folder if you want none of it; it cannot be brought back. (Did you put it
-  elsewhere, or keep things of your own in it? Then go by what the command prints.) `~/.ccx/config.toml` only says where that folder is.
+- `~/.ccx-hub`: the record of every job, with the copies `ccx undo` needs, the shared memory, the skills and the list of MCP servers kept there, the settings of ccx. Take out
+  what you want to keep, then delete the folder; it cannot be brought back. (You put it elsewhere, or keep other things in it? Then go by what the command prints.)
+  `~/.ccx/config.toml` only says where that folder is.
 - `.ccx` folders in your projects (notes, hand-offs), and copies of a project that ccx made for jobs, maybe with work you have not taken over yet.
 - the `.ccx-backup-` copies of your settings, and files that ccx had to create, now empty.
-- the plugin, if you installed it: `claude plugin remove relayo@relayo`, `codex plugin remove relayo@relayo`.
+- the plugin, if you installed it: `claude plugin remove relayo@relayo` and `claude plugin marketplace remove relayo`; for Codex the same two with `codex`.
 
 MCP servers of yours that step 5 gave to the other tool go too, if they are as ccx added them. One you changed since, or that an older ccx added, stays, and a `WARN` line names it
-(`claude mcp remove -s user NAME` takes it out).
+(`claude mcp remove -s user NAME` takes it out). If that line names one server twice, the one marked `(codex)` is your own original: leave that one. Links to skills that an older
+ccx made stay too and are named in a `WARN`; remove them before the third line, they lead nowhere after it.
 
 ## Windows source ZIP stops partway through extraction
 

@@ -102,7 +102,7 @@ only if the run left `README.md` untouched; ccx runs it itself.
 `ccx setup` changes files outside your project (hooks, a marked block in each tool's rules, links to the skills, MCP servers,
 its own folder `~/.ccx-hub`). After your yes it prints each change, and it backs up each file before it edits it; MCP servers are
 added by the tools' own commands, without a copy. How to see the list first, and how to take it all out again (your records in `~/.ccx-hub` stay until you delete them), is on the
-[install page](https://github.com/SUPERD6/relayo/blob/main/docs/install.md). If the shell says `ccx` is not found, write
+[install page](https://github.com/SUPERD6/relayo/blob/main/docs/install.md#take-it-out). If the shell says `ccx` is not found, write
 `python -m ccx` instead. [What setup changes, and the first run line by line](https://github.com/SUPERD6/relayo/blob/main/docs/daily-use.md).
 
 Then the job ccx is for, a chore with a check that says whether it is done (in your project, with your test command; the test file the `--check` names must already exist, or ccx stops before starting the sub-agent):
@@ -112,9 +112,9 @@ ccx run --to codex --check "python -m pytest -q tests/test_dates.py" --review on
 ccx undo <run_id>            # if you don't want it: shows what would be restored; --apply restores it
 ```
 
-The first time a job may change files in a project, ccx asks you first, because an AI is about to edit your files; it asks once for each project.
+The first time a job may change files in a project, ccx asks you first, because an AI is about to edit your files; after a yes it does not ask again for that project.
 In your own terminal it asks right there (`[y/N]`). When your AI typed the command, the job stops with `held:` and a line
-that starts with `ccx held`: type that line in a terminal yourself, then have the job given out again. [More on this](https://github.com/SUPERD6/relayo/blob/main/docs/install.md#first-change).
+that starts with `ccx held`: type that line in a terminal of your own, answer `y`, then have the job given out again. [More on this](https://github.com/SUPERD6/relayo/blob/main/docs/install.md#first-change).
 
 You need not type these yourself: in Claude Code or Codex, say "have Codex do this" and your AI calls ccx. Whichever way a job
 started, this is what there is to know:
