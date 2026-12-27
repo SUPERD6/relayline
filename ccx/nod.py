@@ -272,8 +272,8 @@ def _try(it: dict, rec: dict, error: str | None = None) -> dict:
 
 
 def _how(x: dict) -> str | None:
-    """How the AI's own part of an attempt ended, also where ccx was gone before it could note that."""
-    return x.get("ended") or x.get("kind") if x.get("kind") in CUT_OFF else x.get("kind")
+    """How the AI's own part of an attempt ended, also where ccx was gone before it could note that, or it named a server it went without."""
+    return x.get("ended") or x.get("kind") if x.get("kind") in (*CUT_OFF, "mcp") else x.get("kind")
 
 
 def _round(it: dict, rec: dict, x: dict, error: str | None = None) -> dict:

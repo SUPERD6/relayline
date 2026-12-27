@@ -85,8 +85,7 @@ def go_on(record: dict, result, status, ended: bool, rung, last: bool = False) -
     wanted = [] if status == "done" or ended else mcp_asked_for(record.get("mcp_off"), result)
     if wanted:
         record["mcp_asked"] = record["attempts"][-1].get("agent") or True
-        if not last:                         # else it stays the try it was: how it ended says whether it is the same error again
-            record["attempts"][-1]["kind"] = "mcp"
+        record["attempts"][-1].update(ended=record["attempts"][-1].get("kind"), kind="mcp")      # `ended`: for whether it is the same error again (nod._how)
         record["mcp_retry"] = {"servers": wanted, "off": list(record["mcp_off"]), "from": rung,
                                "attempt": len(record["attempts"])}
         if last:

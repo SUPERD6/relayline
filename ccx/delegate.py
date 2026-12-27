@@ -3167,7 +3167,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             insensitive_retry = (dispatch.sensitivity_retry(cfg, chk, cheap_dispatch, dispatch_phase)
                                  and spec["rung"] != requested["rung"])
             if (dispatch.unverified(cfg, chk, cheap_dispatch, dispatch_phase) and spec["rung"] != requested["rung"]
-                    and not _self_checked_now(p, record, cwd, chk)):
+                    and not _enough(req, record) and not _self_checked_now(p, record, cwd, chk)):
                 if bg_review is not None:
                     _finish_review(bg_review, record, p, keep=False)
                     bg_review = None
@@ -3224,7 +3224,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 dispatch_phase = "escalation"
                 i += 1
                 continue
-            if (chk["passed"] and req.mode == "write" and left is not True
+            if (chk["passed"] and req.mode == "write" and left is not True and not _enough(req, record)
                     and (cheap_dispatch or on_self_checked(cfg) == "rung")
                     and not any(a.get("kind") == SELF_CHECKED for a in record["attempts"][:-1])
                     and _self_checked_now(p, record, cwd, chk, independent=cheap_dispatch)):

@@ -298,6 +298,8 @@ def test_when_a_run_calls_no_other_ai():
     assert not once({"attempts": [row("quota"), row("auth")]})                    # those say nothing about the work
     assert once({"attempts": [two, row("error", error="gone silent")]})           # nor does one of another company go on then
     assert nod.enough({"failures": 3}, CFG)({"attempts": [one]})                  # tried once more by hand: once
+    asks = {"said": {"status": "blocked", "summary": "no papers"}}                # it named a server it went without, and says the same with it
+    assert new({"attempts": [row("mcp", ended="ok", **asks), row("ok", **asks)]})
 
 
 @pytest.mark.parametrize("last, ended", [
