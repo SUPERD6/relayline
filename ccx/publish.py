@@ -15,7 +15,7 @@ from .ghpriv import check_private
 from .osproc import which
 from .printed import inside_quotes
 from .runners import git_exe
-from .transcript import COMMAND_SECRETS, redact, redact_agreed
+from .transcript import redact_agreed, redact_all
 
 FILES = ("usage/index.html", "usage/summary.json")
 FOLDER = "a folder"
@@ -104,7 +104,7 @@ def _few(names: set[str]) -> str:
 
 
 def _said(r: subprocess.CompletedProcess) -> str:
-    return redact(r.stderr or r.stdout or f"exit {r.returncode}", *COMMAND_SECRETS).strip()[-300:]
+    return redact_all(r.stderr or r.stdout or f"exit {r.returncode}").strip()[-300:]
 
 
 def _place(url: str) -> str:
@@ -121,11 +121,13 @@ def _place(url: str) -> str:
     if not m:
         return url
     over_ssh = "://" not in url or re.match(r"(?:git\+)?ssh(?:\+git)?:", url, re.I) is not None
-    host, port = _real_host(m["host"]) if over_ssh else (m["host"].lower(), "")
+    host, port = _real_host(m["host"].rstrip(".")) if over_ssh else (m["host"].lower(), "")
     if host.rstrip(".") not in ("github.com", "www.github.com", "ssh.github.com"):
         address = url[:m.start("host")] + host + url[m.end("host"):]
         if port and not m.groupdict().get("port"):                                        # as ~/.ssh/config has it for this name
-            address = f"ssh://{url[:m.start('host')].split('://')[-1]}{host}:{port}/{m['path']}"
+            path = url[m.end("host"):].lstrip("]") if "://" in url else url[m.end("host"):].split(":", 1)[1]
+            path = path if path.startswith("/") else "/~/" + path                         # from the home folder there
+            address = f"ssh://{url[:m.start('host')].split('://')[-1].rstrip('[')}{host}:{port}{path}"
         return re.sub(r"(://[^/:@]*):[^/]*@", r"\1@", address) if over_ssh else re.sub(r"(?<=://)[^/]*@", "", address)
     name = re.sub(r"(?:\.git)?/*$", "", m["path"])
     try:
@@ -144,10 +146,11 @@ def _unsaid(folder: str, places: list[str]) -> str:
     hidden = redact_agreed(" ".join(plain)) != " ".join(plain)
     if hidden or inside_quotes(value) != value or any(re.search(r"\s|\\", x) for x in places):
         value = "<the clone>#private=<the address>"
-    say = value if re.fullmatch(r"[\w./:#@%+~=-]+", value) else f"<the value>, which is, in double quotes: {value}"
-    shown = redact(", ".join(plain), *COMMAND_SECRETS) if hidden else ", ".join(places)
+    say = value if re.fullmatch(r"[\w./:#@%+~=-]+", value) else "<the value>"
+    shown = redact_agreed(", ".join(plain)) if hidden else ", ".join(places)
     return (f"{shown} is no repository on GitHub, so ccx cannot ask whether it is private. Only the person can say that it is, "
-            f"once for each address: ccx config set report.publish_dir {say}")
+            f"once for each address: `ccx config set report.publish_dir {say}`"
+            + (f"; the value, in double quotes, is `{value}`" if say != value else ""))
 
 
 def _real_host(host: str) -> tuple[str, str]:

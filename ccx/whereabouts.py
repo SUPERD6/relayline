@@ -296,7 +296,7 @@ def _plain(said: str) -> str:
         return said
     cmd = args.get("cmd") or args.get("command")
     if not isinstance(cmd, (str, list)) or not cmd:
-        cmd = "\n".join(x if isinstance(x, str) else " ".join(map(str, x)) for x in args.values()
+        cmd = "\n".join(x if isinstance(x, str) else command_line([str(y) for y in x]) for x in args.values()
                         if isinstance(x, (str, list)))
     elif isinstance(cmd, list):                         # ["bash", "-lc", "cd x && make"], ["git", "-C", "x", ...]
         cmd = command_line([str(x) for x in cmd])

@@ -282,7 +282,7 @@ def github(monkeypatch):
 @pytest.mark.parametrize("url", ["https://github.com/me/usage.git", "git@github.com:me/usage", "ssh://git@github.com:22/me/usage.git/",
                                  "https://name@GitHub.com/me/usage", "git@github.com-work:me/usage.git", "gh-work:me/usage.git", "g:me/usage",
                                  "ssh://git@ssh.github.com:443/me/usage.git", "https://me:p@ss" + "@github.com/me/usage",
-                                 "[github.com]:me/usage", "https://github.com./me/usage", "ssh+git://gh-work/me/usage"])
+                                 "[github.com]:me/usage", "https://github.com./me/usage", "git@github.com.:me/usage", "ssh+git://gh-work/me/usage"])
 def test_github_is_asked(github, url):
     asked, says = github
     assert publishing._place(url) == "" and asked == ["me/usage"]
@@ -298,8 +298,8 @@ def test_a_folder_on_this_machine(github, url):
     *[(x, x) for x in ("https://mygithub.com/me/usage", "https://mirror.example/github.com/me/usage.git", "nas:me/usage", "x:me/usage",
                        "git@github.company.com:me/usage", "\\\\nas\\me", "//nas/me", "file://nas/me", "file:////nas/me", "https://host", "file:/srv/x.git", "file:srv", "file:///%2Fnas/me", "file:///\\nas\\me", *(["n:/srv/x.git"] if os.name != "nt" else []),
                        "gcrypt::git@github.com:me/x", "codecommit::us-east-1://x")],
-    ("https://else?" + "@github.com/me/x", "https://else?" + "@github.com/me/x"), ("box:me/usage", "box.example.com:me/usage"), ("one:me/x", "ssh://localhost:2201/me/x"),
-    ("git@two:me/x", "ssh://git@localhost:2202/me/x"), ("ssh://git@two/me/x", "ssh://git@localhost:2202/me/x"), ("https://me:word" + "@[::1]:3000/x", "https://[::1]:3000/x"), ("https://me:p@ss" + "@Git.example/me/x", "https://git.example/me/x"),
+    ("https://else?" + "@github.com/me/x", "https://else?" + "@github.com/me/x"), ("box:me/usage", "box.example.com:me/usage"), ("one:me/x", "ssh://localhost:2201/~/me/x"), ("one:/me/x", "ssh://localhost:2201/me/x"), ("[one]:me/x", "ssh://localhost:2201/~/me/x"),
+    ("git@two:me/x", "ssh://git@localhost:2202/~/me/x"), ("ssh://git@two/me/x", "ssh://git@localhost:2202/me/x"), ("https://me:word" + "@[::1]:3000/x", "https://[::1]:3000/x"), ("https://me:p@ss" + "@Git.example/me/x", "https://git.example/me/x"),
     ("https://word" + "@git.example/me/x", "https://git.example/me/x"), ("ssh://me:word" + "@box/me/x", "ssh://me@box.example.com/me/x")])
 def test_what_is_not_on_github(github, url, address):
     assert publishing._place(url) == address and github[0] == []
@@ -319,7 +319,7 @@ def test_elsewhere_the_person_says_that_it_is_private(usage, github, monkeypatch
         publish()
     value = f"{clone}#private={address}"
     assert f"nothing was published: {address} is no repository on GitHub" in str(e.value) and "word" not in str(e.value)
-    line = json.dumps(str(e.value), ensure_ascii=False).split(": ccx ")[1].split(". The page itself")[0]                  # as it is printed
+    line = json.dumps(str(e.value), ensure_ascii=False).split("`ccx ")[1].split("`")[0]                                          # as it is printed
     assert shlex.split(line) == ["config", "set", "report.publish_dir", value.replace("\\", "/") if os.name == "nt" else value]
     assert not (clone / "usage").exists()
     said["report"]["publish_dir"] = value
@@ -332,7 +332,7 @@ def test_elsewhere_the_person_says_that_it_is_private(usage, github, monkeypatch
 
 def test_a_folder_with_spaces_stands_behind_the_line():
     assert publishing._unsaid("/srv/my usage", ["https://git.example/x"]).endswith(
-        "report.publish_dir <the value>, which is, in double quotes: /srv/my usage#private=https://git.example/x")
+        "report.publish_dir <the value>`; the value, in double quotes, is `/srv/my usage#private=https://git.example/x`")
 
 
 def test_every_address_of_the_remote_needs_that_word(usage, github, monkeypatch):
@@ -344,7 +344,7 @@ def test_every_address_of_the_remote_needs_that_word(usage, github, monkeypatch)
         publish()
 
 
-@pytest.mark.parametrize("url", ["https://git.example/$(x)/y", "https://git.example/x?token=abcd1234efgh"])
+@pytest.mark.parametrize("url", ["https://git.example/$(x)/y", "https://git.example/x?token=abcd1234efgh", "https://git.example/x?pwd=abcd1234efgh", "https://git.example/x?APP_KEY=abcd1234efgh"])
 def test_an_address_that_cannot_be_copied_gives_no_line(usage, github, url):
     publish, clone, _ = usage
     git(clone, "remote", "set-url", "--push", "origin", url)
