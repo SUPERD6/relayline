@@ -1195,6 +1195,20 @@ def test_changed_inherited_check_stops_before_merge(page):
     assert not (root / "piece.txt").exists()
 
 
+def test_a_copy_that_was_changed_after_the_preview_is_not_merged(page):
+    from test_queue_accept import AcceptEnv
+    srv, root, _ = page
+    env = AcceptEnv()
+    env.work, env.hub = root, srv.p.hub
+    env.repo()
+    item = env.piece("deliver", {"piece.txt": "done"})
+    r = preview(srv, ["ccx", "q", "accept", item, "--cwd", str(root)])
+    (Path(queue.load(root)["items"][item]["worktree"]) / "piece.txt").write_text("other", encoding="utf-8")
+    code, out = confirm(srv, r)
+    assert code != 200 and "piece.txt" in str(out) and "ccx q accept" in str(out), out
+    assert not (root / "piece.txt").exists()
+
+
 def test_own_check_changed_after_the_preview_refuses_the_real_merge(page):
     from ccx import plan_check
     from test_queue_accept import AcceptEnv

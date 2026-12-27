@@ -7,7 +7,7 @@ import tomllib
 from pathlib import Path
 
 from . import printed
-from .config import DEFAULT_TIERS, ROLE_DEFAULTS, ROLE_STRICTNESS, ROLE_UNSET, Paths, _deep_merge, load_config
+from .config import DEFAULT_TIERS, ROLE_DEFAULTS, ROLE_STRICTNESS, ROLE_UNSET, Paths, _deep_merge, keep_hub_words, load_config
 from .inplace import read, rewrite
 from .rungs import EFFORT_NAMES, split_rung
 
@@ -205,6 +205,8 @@ def set_role(p: Paths, cwd: Path, name: str, value: str | None, *, project: bool
     """Edit a role assignment; check both the whole parsed file and every byte outside role sections."""
     from .workspace import canonical
     role_name(name)
+    if not project:
+        keep_hub_words(p)
     if value is not None:
         parse(value, load_config(p))
     path = canonical(project_root(cwd) / ".ccx" / "roles.toml" if project else p.user_tiers)

@@ -1336,6 +1336,18 @@ class Saved(NamedTuple):
     note: str = ""                               # what the reviewer has to know about it
 
 
+def cost_of(runs: list[dict], req: Request | None = None) -> dict:
+    """What a review by these runs cost, as record["review"] says it: `usd`; how many attempts have no price (`usd_unknown`,
+    #1060, #1124) or tokens that were not read (`used_unknown`, #1769); under a cap of `req` the tokens, too (`used`, #1616)."""
+    from .livecap import tokens
+    from .metering import attempts_of
+    attempts = [a for r in runs for a in attempts_of(r)]
+    unknown, unread = sum(map(learn.cost_unknown, attempts)), sum(map(ledger.usage_unread, attempts))
+    return {"usd": round(sum(a.get("ae_usd") or 0 for a in attempts), 6),
+            **({"usd_unknown": unknown} if unknown else {}), **({"used_unknown": unread} if unread else {}),
+            **({"used": tokens([a.get("usage") for a in attempts])} if req and (req.max_usd is not None or req.max_tokens is not None) else {})}
+
+
 def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, cancel=None, *,
                run_agent: Callable[[Request, Paths], dict], saved: Saved | None = None) -> None:
     """F1: maybe have another vendor's cheap model review this write run's diff; sets record["review"]. When the
@@ -1558,10 +1570,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                     repro=repro_mode != "off",
                     rubric=coverage_rubric(rc), self_checked=selfc, others=rv.not_named(p, record, cwd, actual),
                     covers=covers or _covers(chk or None, cwd, snap, edited, diff))
-    from .livecap import tokens
-    used = tokens([])                         # for --max-tokens and the receipt (#1616)
-    # unknown (#1060, #1124): attempts with no price, learn.cost_unknown; unread (#1769): with tokens not read
-    usd, tried, unknown, unread = 0.0, [], 0, 0
+    runs: list[dict] = []                     # the reviewers' own runs, for what the review cost
+    tried: list[str] = []
     spent: list[tuple[str, str]] = []         # reviewers that stopped on their quota
     stopped, no_money = "none could be", []
     for agent, model, effort in cands:
@@ -1571,7 +1581,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             return
         if any(_same_quota(cfg, agent, model, *x) for x in spent):
             continue                  # another model on the quota that just ran out would stop the same way
-        within, nothing_left = limits(p, cfg, agent, model, req, record, usd)
+        within, nothing_left = limits(p, cfg, agent, model, req, record, cost_of(runs)["usd"])
         if nothing_left:
             stopped = f"{agent}:{model}:{effort}: {nothing_left}"
             unusable[f"{agent}:{model}:{effort}"] = nothing_left
@@ -1581,11 +1591,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                           caller="ccx-review", escalate=False, fallback=False, review="off", allow_subagents=False,
                           **within, pinned=bool(req.reviewer), ephemeral=True, private=record.get("shared_notes") == "left out",
                           label=f"review:{record['run_id']}"), p)
-        attempts = attempts_of(rev)
-        usd += sum(a.get("ae_usd") or 0 for a in attempts)
-        used = {k: used[k] + v for k, v in tokens([a.get("usage") for a in attempts]).items()}
-        unknown += sum(1 for a in attempts if learn.cost_unknown(a))
-        unread += sum(1 for a in attempts if ledger.usage_unread(a))
+        runs.append(rev)
         tried.append(f"{agent}:{model}:{effort}")
         if rev.get("kind") == "max_usd" and within and not (rev.get("max_usd") or {}).get("day"):        # its own words name --max-usd, which nobody may have set
             rev["error"] = f"stopped at what a review by {agent} could still cost: ${within['max_usd']:.4f}"
@@ -1626,7 +1632,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             others = [] if req.reviewer else rv.reviewers(cfg, worker, find_bin, p, coauthors=writers[1:])
             others = [c for c in with_room_first(p, cfg, others)[0] if ":".join(c) in also]
             more = next(((c, within) for c in at_full_effort(p, cfg, others) if ":".join(c) not in tried
-                         for within, nothing_left in [limits(p, cfg, c[0], c[1], req, record, usd)] if not nothing_left), None)
+                         for within, nothing_left in [limits(p, cfg, c[0], c[1], req, record, cost_of(runs)["usd"])] if not nothing_left), None)
             if more and not (cancel is not None and cancel.is_set()):
                 (agent, model, effort), within = more
                 items = "\n".join(f"{i}. {x}" for i, x in enumerate(rv._musts(v), 1))
@@ -1637,11 +1643,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                    **within,
                                    allow_subagents=False, ephemeral=True, private=record.get("shared_notes") == "left out",
                                    label=f"review:{record['run_id']}"), p)
-                attempts = attempts_of(crev)
-                usd += sum(a.get("ae_usd") or 0 for a in attempts)
-                used = {k: used[k] + v for k, v in tokens([a.get("usage") for a in attempts]).items()}
-                unknown += sum(1 for a in attempts if learn.cost_unknown(a))
-                unread += sum(1 for a in attempts if ledger.usage_unread(a))
+                runs.append(crev)
                 tried.append(f"{agent}:{model}:{effort}")
                 cv = rv.verdict(crev.get("result")) if crev.get("ok") else {
                     "verdict": "not-run", "error": cut(crev.get("error") or "all reviewers failed", 300)}
@@ -1654,10 +1656,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                     adopted = confirmation
         v = rv.downgrade(v)               # whatever still has no repro does not start a fix round
         repro_note["downgraded"] = v.get("downgraded", 0)
-    record["review"] = {**v, "reason": why, **(adopted or first), "run_id": reviewed["run_id"], "usd": round(usd, 4),
-                        **({"usd_unknown": unknown} if unknown else {}),
-                        **({"used_unknown": unread} if unread else {}),
-                        **({"used": used} if req.max_usd is not None or req.max_tokens is not None else {})}
+    record["review"] = {**v, "reason": why, **(adopted or first), "run_id": reviewed["run_id"], **cost_of(runs, req)}
     mark_independence(record["review"], writers, reviewed, bool(record.get("writer_history_incomplete")), unlisted)
     if task_unread:                       # beside the reviewer's own notes: the receipt and the page show those
         record["review"]["notes"] = [f"[ccx] {task_unread}", *(record["review"].get("notes") or [])]

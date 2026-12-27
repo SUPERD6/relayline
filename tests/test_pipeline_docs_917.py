@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from ccx import pipeline  # noqa: E402
 from ccx.config import Paths  # noqa: E402
+from ccx.delegate import SessionBusy  # noqa: E402
 from test_pipeline_run_917 import Base  # noqa: E402
 
 
@@ -293,9 +294,10 @@ def test_an_os_error_after_the_run_started_counts_its_cost_as_unknown():
     assert out["cost"].startswith("at least $0.0300")
 
 
-def test_a_refusal_before_the_run_started_costs_nothing_whatever_other_runs_appear():
+@pytest.mark.parametrize("why", [ValueError("not in security.allowed_models"), SessionBusy("its agent itself still runs")])
+def test_a_refusal_before_the_run_started_costs_nothing_whatever_other_runs_appear(why):
     with tempfile.TemporaryDirectory() as tmp:
-        out, asked = _run(tmp, at="docs", error=ValueError("not in security.allowed_models"))
+        out, asked = _run(tmp, at="docs", error=why)
         reserved = Path(tmp) / "hub" / "ccx" / "runs" / asked[-1]
         assert not reserved.exists()                       # the empty folder it reserved is gone
     assert (out["state"], out["stopped_at"]) == ("failed", "docs")

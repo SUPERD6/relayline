@@ -824,7 +824,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      the request that reaches the cap (kind `max_usd`, `stopped_before: "rest of the attempt"`), nothing it changed is
      undone, and `ccx resume` goes on in its session once it is given a higher cap (below). So the total can go over by the requests that were under way. How the usage
      of finished requests is read: Claude Code and Codex, their session files, those of
-     their own sub-agents included; Antigravity and `dsh`, their output. Gemini CLI
+     their own sub-agents included (so a one-off question to Codex, `ccx ask` say, keeps its session file when it has a cap); Antigravity and `dsh`, their output. Gemini CLI
      reports only at its end, and a model without a price (most Antigravity ones) cannot be counted in dollars at all: ccx says so
      before it starts, in `--dry-run` and on the receipt (`max_usd_late`, `max_usd_unpriced`), and only the time limit
      (`defaults.timeout_sec`, 30 min) ends a long attempt there. A running review finishes (a review stage of `ccx way --preset` is stopped like any attempt). Cache reads count at their own lower
@@ -832,7 +832,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      The cap counts the whole job: what `ccx resume`, `ccx run --after`, a hand-over and a later review spent on it, too, whichever
      AI did it. The cap named last with `--max-usd` or `--max-tokens` stays with the job, so a resume need not name it again; one that
      comes from the settings is read anew each time. When the job has used it up, nothing is started, and the message says
-     how much was used: go on with a higher `--max-usd` (0 = no limit). `ccx task resume` keeps a cap that was
+     how much was used: go on with a higher `--max-usd` (0 = no limit), which only you can give, no AI ([what only you decide](threat-model.md#what-only-you-decide)). `ccx task resume` keeps a cap that was
      named for the step it goes on with. Another task given to a session that had finished
      (without `--new`) and a message (`ccx send`) start at zero. A queue piece is a job: all its runs count, also those that failed. At its cap it
      is `blocked`, no `ccx q run` starts it by itself, and `ccx q run --retry ID --max-usd N` goes on with it (`ccx q run --max-usd` caps
@@ -1414,14 +1414,12 @@ watch prices each built-in helper request by its own prompt length too (#814: a 
 counted at the long tier, so it is cut off at the right time) and counts only the helper requests stamped at or after
 the attempt's start (#819: a resumed session's earlier attempts no longer count; a row with no usable timestamp is
 kept, as in #813; a message logged on several lines counts once, with its last line's output). The watch runs with
-the default $2 cap when `max_usd` is unset, so this applies there too. Still at the flat
-rate, because no per-request usage is at hand: two calls that record real spend,
-`verify_builtin` in `ccx/verdicts.py` (reads a built-in sub-agent's cost from its transcript and feeds routing
-learning) and the A/B self-run rows written by `ccx/commands/delegation.py` (their `ae_usd` goes into the ledger).
-Still at the flat rate because the number is a what-if: the estimates of `ccx trial`, `ccx context`, `ccx tokenflow`,
-`ccx lead`, `ccx discuss` (`discuss.py`), the plan's cost estimate (`plan.py`), the saving and ladder figures in
-`report.py`, and `scripts/eval/j0_baseline.py`. The quota probe is one small request far below 100k tokens, so it needs
-no tier. None of these changes a pass/fail verdict, only dollar figures; a ledger row written before #794 is not
+the default $2 cap when `max_usd` is unset, so this applies there too. So do `ccx verify --builtin --agent-id`, the
+self-run rows of `ccx ab done`, `ccx trial`, `ccx lead` (every form of it), the helpers' cost on the
+token page, the "do it yourself" estimate of `ccx route`, and "one model rung down" in `ccx report`. Still at the flat
+rate, because no per-request usage is at hand: what `ccx discuss` expects a turn to cost (`discuss.py`), the plan's cost
+estimate per rung (`plan.py`), and the saving in `report.py` (a sub-agent's work at the lead's price). The quota probe
+is one small request far below 100k tokens, so it needs no tier. None of these changes a pass/fail verdict, only dollar figures; a ledger row written before #794 is not
 rewritten. Since #813 the dead-run close counts only the killed attempt: it reads the session transcript's rows stamped at or
 after that attempt's start (`current.t0`, `time.time()` seconds on this machine), so a run that continued an earlier
 session no longer counts that session's earlier requests (a row with no readable timestamp is kept; no transcript or
@@ -1429,8 +1427,8 @@ nothing in the window gives no usage). Still limited: a process killed hard may 
 transcript's last rows, which cannot be checked; an `ephemeral` run has no transcript; and `sessions.archive=after_run`
 moves the transcript away once a run is final, so only a close right after the kill finds it.
 The evaluation's lead cost (`LeadCost` in `scripts/eval/p4_long_session.py`, #791) is the CLI's own `total_cost_usd`,
-not `price_usd`, so it already includes the tier and is not affected; `ccx/leadcost.py` is the display of `ccx lead`
-and prices hypothetical reads and writes at the flat rate.
+not `price_usd`, so it already includes the tier and is not affected; a part of the start-up in `ccx lead --breakdown`
+is priced as a part of the first request, by the length of all of it.
 Other models and vendors have no such tier in the table and are priced exactly as before.
 
 `--mcp` loads the machine's MCP tool definitions into every request (the run in #759 loaded about 351 of them).
@@ -1613,7 +1611,8 @@ tasks next to the old one ([bench/try_model.py](../bench/README.md#is-a-new-mode
 DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, deepseek-v4-pro · max for T4.
 
 **Pay-per-token agents** (the providers in `[providers.*]`, `dsh` and modules billed `per_token`) spend real money, so each has a `daily_usd` cap
-(default $1, also for a provider you added without one). Every `[providers.*]` entry counts as billed per token, one that
+(default $1, also for a provider you added without one; from 0 to 10000: with anything else nothing starts
+with that agent, or for `paid_daily_usd` with any that is billed per token; ccx and `ccx doctor` say which setting it is). Every `[providers.*]` entry counts as billed per token, one that
 uses a sign-in or a server of your own too: its models need a price (`prices."<model>"`; 0 for a free server), and
 `daily_usd` can say more. Agents that use the same key are one account: `deepseek`, `deepseek-codex` and `dsh` cost at most one
 `daily_usd` together (with different ones, each stops at its own). ccx tells by the name of the key's variable and the
@@ -2043,6 +2042,13 @@ other agent with its own reason. The rules:
   their own are found by this run's number in their environment (macOS hides that of its own programs); on Windows only
   those of the last attempt whose chain of parents is unbroken. Not looked for: when a ladder goes on on another vendor after `blocked` or
   `failed`, or in a read run after a limit (#2064; tried with fake CLIs only).
+  The agent itself is another matter: no other vendor's agent starts before it is over, whatever the reason and also in those
+  two cases. ccx waits for the program it started to end; when one named like that CLI still runs after 5 seconds (Codex from npm
+  is a small program that starts the real one), nobody goes on, and `quota_no_switch`, `capacity_recovery` or
+  `takeover.not_switched` names it. The same when ccx could not look at all programs. While it still runs, `ccx resume`,
+  `ccx task resume`, `--carry-on` and the queue do not go on with that job either; `--not-agent PID` (with `ccx resume` and
+  `--carry-on`) says that you looked and it is another program.
+  On Windows a program of its own that ccx may not read is passed over.
 - **An automatic review** whose reviewer is out of quota is not tried again on another model of the same quota: the next
   vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)
   Not yet with `[review] mode = "tests"`: there only the first reviewer is asked.
@@ -2352,6 +2358,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   uncommitted and accept again, which leaves the file out, or merge by hand when it does belong in the project.
   Only names are looked at: a key written into an ordinary file is not noticed. When a piece cannot be committed,
   `not_committed` says why.
+  Files in the worktree that are not as the last run there left them come in too, since you may have put something right by hand:
+  `changed_after` names them, or says that it cannot be told. On the page such a piece is not taken in; the answer has the command for the terminal.
   Two pieces in one worktree (warm lanes) share a branch: accept the first one before the second, or both in one call.
   The first one comes in as it ended: `not_with_it` names the later run whose work stays out until its own piece is accepted.
   The merge must be what git computed for it beforehand; when `branch.<name>.mergeOptions` or a merge hook made it

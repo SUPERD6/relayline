@@ -7,8 +7,8 @@
           (<DSH_HOME>/storages/workspace.json, global.archivedSessionIds) and taken out again on restore.
   Gemini  no archive command yet: left alone (reported).
 
-One-shot runs (`ccx ask`, `ccx selftest`) are never saved in the first place (--ephemeral /
---no-session-persistence). `sessions.archive` decides when the others go (the user's request, 2026-10-25):
+One-shot runs (`ccx ask`, `ccx selftest`) are not saved in the first place (--ephemeral /
+--no-session-persistence), except where a cap needs the session file (livecap.needs_session; the record says `session_kept`). `sessions.archive` decides when the others go (the user's request, 2026-10-25):
   after_run (default)  as soon as a run's result is final: done and checked (its --check passed, or it checked
                        itself), or judged by `ccx verify`. Anything that may still be continued stays: a quota,
                        timeout, stop, kill, blocked or failed check; named seats; discussions and reviews. A session

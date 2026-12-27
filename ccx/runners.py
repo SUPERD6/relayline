@@ -584,6 +584,18 @@ def win_left(pid: int | None, recorded: str | None) -> list[tuple[int, str, str]
         return []
 
 
+def win_unread(pid: int, recorded: str | None) -> bool:
+    """Windows: is `win_left`'s [] only that nothing could be read (no start recorded, no list of the processes, something that
+    refuses holds the number)?"""
+    if os.name != "nt":
+        return False
+    try:
+        table = _win_table() if isinstance(recorded, str) and recorded.startswith("nt:") else None
+        return not table or pid in table and _win_start_int(pid) is None and pid in (_win_table() or {pid: None})
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def left_others(pid: int | None, recorded: str | None) -> list[tuple[int, str, str]]:
     """#1236: what a sub-agent that ended itself left running, (number, program name, start as UTC text) each: on Linux and
     macOS the other members of the process group its number names (group_left), on Windows the processes that began

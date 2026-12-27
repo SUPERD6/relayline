@@ -16,7 +16,7 @@ from contextlib import closing
 from contextvars import copy_context
 from pathlib import Path, PurePosixPath
 
-from . import (agents, decisions, filemoves, handoff_store, landed, ledger, listwake, nod, notin, onlyperson, oslock, runners, stillthere,
+from . import (accept, agents, decisions, filemoves, handoff_store, landed, ledger, listwake, nod, notin, onlyperson, oslock, runners, stillthere,
                stop, viewdata, waitlist, workspace, without)
 from .apijobs import Facts, clean, line, told
 from .apiread import Caller, Reads, Refused
@@ -34,7 +34,7 @@ CHECKS = re.compile(r"(^|/)(conftest\.py|pytest\.ini|tox\.ini|setup\.cfg|pyproje
                     r"\.pre-commit-config\.yaml|\.gitattributes|noxfile\.py|\.mcp\.json|\.envrc|\.cursorrules|claude\.local\.md)$|(^|/)(git)?hooks/", re.I)
 UNDO_LISTS = ("restore", "move_aside", "unstage", "aliases", "also_undone")
 NOT_BACK = ("cannot_undo", "not_checked")           # what an undo says of files it has no copy of
-SAID = (*NOT_BACK, "joined_note")                   # and of those that were changed again since
+SAID = (*NOT_BACK, "joined_note", "staged_lost_note")      # and of those that were changed or staged again since
 
 
 def touchy(names: list[str]) -> list[str]:
@@ -509,6 +509,10 @@ class Does:
             merged |= {it["run"] for it in rows if it.get("merged")}
             if row and not row.get("merged"):
                 name = row["id"] if row["run"] == rid else rid               # of an earlier round: git takes along what came since
+                try:
+                    accept.as_it_ended(self.p, root, row)
+                except (filemoves.Cannot, OSError) as exc:             # who put it right by hand says so in a terminal
+                    raise Refused("cannot", self._say("not_taken", a, why=self._told(exc, a)), f'ccx q accept {name} --cwd "{root}"') from None
                 got = self._ccx(f, caller, "q", "accept", name, "--cwd", str(root))
                 if not got.get("accepted"):
                     why = "; ".join(str(x.get("why")) for x in got.get("refused") or []) or got.get("error") or "not merged"
@@ -730,4 +734,4 @@ class Does:
         if list_on.news(to[1]):
             return self._done(need.get("job"), caller, a, "answer_goes_on")
         it = next(q["items"][i] for i, asked in decisions.held(q).items() if asked["id"] == to[2])
-        return self._done(need.get("job"), caller, a, "answer_kept", cmd=self.reads.list_goes_on(to[1], nod.standing(q), it))
+        return self._done(need.get("job"), caller, a, "answer_kept" if not (moved := list_on.held_up(to[1])) else "answer_waits" if moved["itself"] else "answer_branch", cmd=self.reads.list_goes_on(to[1], nod.standing(q), it))

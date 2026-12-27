@@ -20,7 +20,7 @@ from .. import cliparts, decisions, diskroom, gitconfig, grants, handdown, holds
 from ..assessment import assess, late_problems, open_issues, review_of, review_status
 from ..budget_hold import Holds, left_of
 from ..check_shell import refuse_unless_every_line_runs
-from ..config import load_config, paths, require_hub
+from ..config import LimitWrong, load_config, paths, require_hub
 from ..delegate import ModuleHeld, NotInstalled, Request, SessionBusy, not_installed, refuse_if_busy, require_space, run
 from ..gitstate import TURNS_WHY, clean as _clean, in_git as _in_git
 from ..lead import lead_session_id
@@ -36,7 +36,7 @@ from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_che
 from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches
 from ..workspace import canonical, worktree_repo
 from .common import _caller, _out, answer_out, other_mode, resolve, user_file
-from .list_on import BG, afterwards, left_alone, news
+from .list_on import BG, afterwards, held_up, left_alone, news
 from ..gitconfig import said_held
 from ..jsonfile import atomic_json
 
@@ -68,6 +68,8 @@ def _cmd_q(a) -> int:
         # own state too, outside the project, where the queue file is (ccx/plan_check.py::mark_typed). Not while the piece
         # waits for `ccx q confirm`: nobody can tell then who typed it, so its check is held to the rules for a plan's
         refuse_unless_every_line_runs(a.check)
+        if a.budget is not None and not 0 <= a.budget < math.inf:
+            raise ValueError("--budget has to be an amount in dollars, 0 or more")
         it = wq.add(root, a.title, a.brief or a.title, deps=a.dep or [], parent=a.parent, check=a.check,
                     check_from=plan_check.FLAG if a.check else None,
                     minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget,
@@ -84,6 +86,8 @@ def _cmd_q(a) -> int:
         said = decisions.shown(decisions.decide(root, a.id, a.answer))
         if news(root):
             said["next"] = "nothing to do: the list goes on by itself with this answer"
+        elif moved := held_up(root):
+            said["next"] = moved["say"]
         elif nod.due(paths(), root, load_config(paths()), left_alone(root))["next"] == "now":
             said["next"] = "ccx q run --bg: the person's yes to the list stands, it goes on with this answer"
         _out(said)
@@ -94,7 +98,7 @@ def _cmd_q(a) -> int:
         sweep(paths())                  # as `ccx stats` does: a run whose ccx was killed shows as interrupted
         q = wq.view(wq.judged(paths(), wq.load(root)), wq.failure_limit(load_config(paths())))
         yes = nod.standing(wq.load(root), left_alone(root))
-        on = listwake.words(waitlist.lists(paths()).get(listwake.key(root), {}))
+        on = listwake.words(paths(), waitlist.lists(paths()).get(listwake.key(root), {}), left_alone(root))
         strange = [*_strange(root), *(yes.line(q) if yes else []), *([f"goes on {on}"] if on else [])]
         if a.q_cmd == "tree":
             print("\n".join([*(wq.tree(q) or ["(queue empty)"]), *strange]))
@@ -254,9 +258,10 @@ def _with_nod(a, root: Path, yes: nod.Nod, came: dict | None) -> int:
     agreed = listwake.agreed(p, root, how) if came else {
         i: said for i, (said, _) in yes.covered.items()} if getattr(a, "person_agreed", False) else {}
     again = {"args": how, "said": a.cap_since or time.time(), "cwd": os.getcwd(), "session": a.lead_session,
-             "agreed": agreed if came or getattr(a, "agreed_later", False) else {}}
+             "agreed": agreed if came or getattr(a, "agreed_later", False) else {}, "no_lift": getattr(a, "no_lift", False)}
     yes.capped = agreed if personcheck.asks() else None
-    a.watch = listwake.Watch(p, root, again, came, bool(a.once))
+    a.watch = listwake.Watch(p, root, again, came, bool(a.once), left_alone(root))
+    yes.elsewhere = a.watch.elsewhere
 
     def refused(why: str) -> None:              # before it began: `_run` leaves word itself
         if not (a.ended or a.watch.off):
@@ -326,11 +331,11 @@ def _moved_words(says: dict, ok) -> tuple[str, str]:
                "With this ccx does not ask about that one again, and its queue stays as it is")), "it is another project"
 
 
-def _money(root: Path) -> tuple[float, float, dict, float, set] | None:
+def _money(root: Path, q: dict | None = None) -> tuple[float, float, dict, float, set] | None:
     """(what the queue may spend, what it has spent, {piece: (what it may by its two limits, what it has spent)}, what a piece
     without its own cap may, the parts with one of their own); None: that cannot be read. An ended piece too: it can be put back to be done."""
     try:
-        q, usual = wq.load(root), jobcost.from_settings(load_config(paths())) or math.inf
+        q, usual = q or wq.load(root), jobcost.from_settings(load_config(paths())) or math.inf
         return (math.inf if q["budget_usd"] is None else float(q["budget_usd"]), wq.spent(q),
                 {i: ((wq.shared_cap(q, it, usual) or math.inf) if it.get("part") else
                      usual if it.get("max_usd") is None else float(it["max_usd"]) or math.inf,
@@ -365,8 +370,12 @@ def _confirm(a, root: Path) -> int:
     if a.all and a.ids:
         raise ValueError("name the pieces or give --all, not both")
     was, moved = _money(root), bool(a.code) and _asks_whose(root)
+
+    def may(now: dict, q: dict) -> None:                    # under the lock: `was` may be old by then
+        if (who := onlyperson.an_ai()) and _more(_money(root, now), _money(root, q)):
+            raise ValueError(f"nothing was taken over: {onlyperson.NOT_YOURS.format(who)}: `ccx q confirm`")
     try:
-        out = wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None)
+        out = wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None, may=may)
     except BaseException:                                   # it can have been written already
         if was and _more(was, _money(root)) or moved and not _asks_whose(root):
             onlyperson.did(f"ccx q confirm --ok {int(a.ok)}", ok=False)
@@ -897,7 +906,7 @@ def _one(*a, **k) -> dict:
 
 def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got: dict | None = None,
          worktree: bool = False, user_force: bool = False, max_usd: float | None = None,
-         cap_since: float | None = None) -> dict:
+         cap_since: float | None = None, no_lift: bool = False) -> dict:
     """Route and run one queue item; write its outcome back. Never raises (a thread must report).
     warm: a lane's last run (ccx/lanes.py), whose session takes this item as a new task; got["rec"]: its record.
     worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`).
@@ -965,8 +974,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             route.pop("not_considered", None)     # said about that pick (#1757)
         kw = nod.last_start(p, standing, it, kw, cfg)
         if warm and (resume or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
-                     or other_mode(last, spec["mode"], kw["to"])):
-            warm = None                    # its own session, another agent's (#1612), or one that keeps the other mode
+                     or other_mode(last, spec["mode"], kw["to"]) or takeover_run.itself_since(last)):
+            warm = None                    # its own session, another agent's (#1612), one that keeps the other mode, or still in use
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
         # (ledger.new_run_id makes its folder: two pieces started in the same second can no longer draw one id and
         # share a run folder and a ccx/<run> branch)
@@ -1006,6 +1015,9 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         def can_start(q, current):
             if batch and current["status"] != it["status"]:
                 raise wq.StartRefused("piece status changed, check ccx q ls")
+            if max_usd is not None and (no_lift or standing and not standing.raises(it)) and onlyperson.lifts(
+                    q, [current], max_usd, cfg, cap_since, alone="_retry_reason" in it):
+                raise wq.StartRefused("its spending cap is lower now than when this was typed, and stays: look at `ccx q ls`, then type it again")
             if batch and (stop := _budget_stop(q, batch)):              # it also looks at a standing yes anew
                 got["stop"] = stop
                 raise wq.StartRefused(stop["stopped"])
@@ -1165,7 +1177,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             got["stop"] = {"stopped": "dispatch stopped", "ask": why}
         return {"id": it["id"], "skipped": why, **left}
     except Exception as e:  # noqa: BLE001
-        if (isinstance(e, (holds.Held, NotInstalled, NoRungLeft, diskroom.NotStarted)) and not isinstance(rec, dict)
+        if (isinstance(e, (holds.Held, NotInstalled, NoRungLeft, LimitWrong, diskroom.NotStarted)) and not isinstance(rec, dict)
                 and (not live or _dropped_empty_run(p, live)
                      # the prompt is written before a stand-in turns out not to be here; the record is not
                      or not isinstance(e, holds.Held) and not (Path(p.runs) / live / "run.json").exists())):
@@ -1182,6 +1194,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                 return {**_not_here(it, why, e.refused), **left}
             if isinstance(e, DayUsedUp):
                 return {**_no_day_money(it, why), **left}
+            if isinstance(e, LimitWrong):
+                return {**_not_here(it, why, "setting"), **left}
             if isinstance(e, NoRungLeft):            # no budget or quota left for it: the pieces for others still run
                 return {**_not_here(it, why, "module" if isinstance(e, ModuleHeld) else "no_quota"), **left,
                         **({"resets_at": e.resets_at} if e.resets_at else {})}
@@ -1388,7 +1402,7 @@ def _in_the_way(it: dict, there: list[dict], root: Path, st: dict) -> bool:
 
 def _still_there(st: dict) -> str:
     ai = [i for i, left in st["busy"].items() if isinstance(left, str)]
-    said = [f"the AI of {', '.join(ai)} is still at work in the project folder although its `ccx q run` has ended"] if ai else []
+    said = [f"the AI of {', '.join(ai)} is still at work in the project folder although its run has ended"] if ai else []
     return "; ".join(said + [
         f"{', '.join(takeover_run.said_left(left))}, started by the AI of {i}, still runs although that run was ended, and may "
         f"still write: `ccx q run` goes on once it has ended (if it does not end, end it yourself)"
@@ -1416,6 +1430,11 @@ def _cut_short(rec: dict | None) -> str | None:
     return str([*tries, {}][ended[-1]].get("started_at") or "~") if ended else None
 
 
+def _may_go_on(rec: dict | None) -> bool:
+    """Is it worth a look whether something of this run still writes: it was cut short, or its agent was not over with it?"""
+    return bool(rec and (rec.get("agent_running") or _cut_short(rec)))
+
+
 def _left_by(rec: dict) -> list[tuple[int, str, str]]:
     if not (until := _cut_short(rec)):
         return []
@@ -1423,7 +1442,7 @@ def _left_by(rec: dict) -> list[tuple[int, str, str]]:
 
 
 def _note_left(st: dict, it: dict, rec: dict | None, row: dict) -> None:
-    if _writer(it) and row.get("status") != "done" and _cut_short(rec):
+    if _writer(it) and row.get("status") != "done" and _may_go_on(rec):
         st["left"][it["id"]] = rec
 
 
@@ -1539,7 +1558,7 @@ def _queue_stop(a) -> dict | None:
 def _of_command(a) -> dict:
     """What this `ccx q run` says about every piece it starts."""
     said = {"user_force": getattr(a, "_user_force", False) or None, "max_usd": getattr(a, "max_usd", None),
-            "cap_since": getattr(a, "cap_since", None)}
+            "cap_since": getattr(a, "cap_since", None), "no_lift": getattr(a, "grant", None) is None and getattr(a, "no_lift", False) or None}
     return {k: v for k, v in said.items() if v is not None}
 
 
@@ -2064,10 +2083,11 @@ def _run(a, root: Path) -> int:
 
 def _keep_typed(a, root: Path, cfg: dict, batch) -> None:
     """`--max-usd` without --retry: one cap for all the parts of each split piece (queue.typed_for_list), where it may be raised."""
-    typed, since = getattr(a, "max_usd", None), getattr(a, "cap_since", None)
+    typed, since, no_lift = getattr(a, "max_usd", None), getattr(a, "cap_since", None), "no_lift" in _of_command(a)
     if typed is not None and getattr(a, "retry", None) is None:
-        wq.typed_for_list(root, jobcost.usd(typed) or 0, since, lambda q, parts: not isinstance(batch, nod.Nod) or all(
-            batch.raises(it) or not onlyperson.lifts(q, [it], typed, cfg, since) for it in parts))
+        wq.typed_for_list(root, jobcost.usd(typed) or 0, since, lambda q, parts: all(
+            not no_lift and (not isinstance(batch, nod.Nod) or batch.raises(it)) or not onlyperson.lifts(q, [it], typed, cfg, since)
+            for it in parts))
 
 
 def _locked_run(a, root: Path) -> tuple[dict, int]:
@@ -2148,9 +2168,12 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     batch.recovered(it, progress)
     q = wq.load(root)
     left = {it["id"]: rec for it in q["items"].values() if _writer(it) and it["status"] != "done"       # see _left_inside
-            and (rec := _run_record(p, it.get("live") or it.get("run"))) and (it["status"] == "doing" or _cut_short(rec))}
+            and (rec := _run_record(p, it.get("live") or it.get("run")))
+            and (it["status"] == "doing" or _may_go_on(rec))}
     if getattr(a, "retry", None) is not None:
-        left.pop(wq.norm_id(a.retry, q["items"]), None)                 # the person said so
+        named = wq.norm_id(a.retry, q["items"])
+        if not takeover_run.itself_since(left.get(named) or {}, doubts=False):        # that agent is surely at work: not beside it
+            left.pop(named, None)                                       # the person said so
     width = int(a.max or cfg["defaults"].get("max_parallel", 3))
     if getattr(a, "retry", None) is not None:
         a.once = True

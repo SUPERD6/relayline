@@ -353,7 +353,7 @@ def _record_unreadable(run_id: str) -> str:
     return f'ccx cannot read this run\'s undo record: use "ccx undo {run_id}" in a terminal to check it or undo there'
 
 
-UNDO_SAYS = ("cannot_undo", "not_checked", "only_its_copy", "still_in_project_note", "joined_note")      # whole lines of the confirm box
+UNDO_SAYS = ("cannot_undo", "not_checked", "only_its_copy", "still_in_project_note", "joined_note", "staged_lost_note")      # whole lines of the confirm box
 
 
 def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
@@ -452,6 +452,8 @@ def merge_preview(p: Paths, argv: list[str]) -> None:
                           + (f". What to do: {left['next']}" if left else ""))
     if not out.get("plan"):
         raise LookupError("there is nothing to merge for this piece: reload")
+    if since := next((s["changed_after"] for s in out["plan"] if s.get("changed_after")), None):         # by hand, maybe: then a terminal is the place
+        raise LookupError(f"{since}. Look at it, and when it is right, in a terminal: {_action_preview(argv)}")
 
 
 def _earlier(rd: Reader) -> wholejob.Earlier:
@@ -703,7 +705,7 @@ def _rules(rd: Reader, e: dict) -> list[dict]:
     def look():
         now = e
         with suppress(OSError):                # a folder that cannot be looked at now: those of the last scan
-            now = projects.with_rules_now(e, e["path"])
+            now = projects.with_rules_now(e, e["path"], projects.load(rd.p))
         return [{"file": Path(r["file"]).name, "line": r["line"], "text": r["text"]} for r in projects.approval_rules(now, 6)]
     return rd.every(f"rules:{e['path']}", MONTH_EVERY_S, look)
 
@@ -2069,10 +2071,12 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
     One that records something runs now and its answer comes back; one that starts a sub-agent runs in the
     background (its run record shows on the page). Each is one line in <hub>/ccx/ui-actions.jsonl."""
     import subprocess
-    from .config import ccx_argv
+    from .config import ccx_argv, require_hub
     from .winproc import BACKGROUND, CREATE_NO_WINDOW
     if _op(argv) is None:                            # the last guard: only RUNS commands, whatever called this
         raise ValueError("not a command the page may run")
+    if background:
+        require_hub(p)
     real = [*ccx_argv(), *argv[1:]]
     p.state.mkdir(parents=True, exist_ok=True)
     row = {"ts": time.time(), "argv": argv[1:], "background": background}
@@ -2245,10 +2249,12 @@ def execute_chat(p: Paths, argv: list[str], root: Path) -> dict:
     """
     import subprocess
     from . import ledger
-    from .config import ccx_argv
+    from .config import ccx_argv, hub_env, require_hub
     from .winproc import BACKGROUND
     if len(argv) < 3 or argv[0] != "ccx" or argv[1] not in ("run", "discuss", "show"):
         raise ValueError("not a confirmed dialogue command")
+    if argv[1] != "show":
+        require_hub(p)
     rid = ledger.new_run_id(p) if argv[1] == "run" else None
     ident = rid or secrets.token_hex(8)
     # The CLI's detached-refusal path needs bg.log to persist a not_delegated record before any agent starts.
@@ -2256,7 +2262,7 @@ def execute_chat(p: Paths, argv: list[str], root: Path) -> dict:
     log.parent.mkdir(parents=True, exist_ok=True)
     status_file = p.state / "ui-actions" / f"chat-{ident}.json"
     status_file.parent.mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, lead.BEHIND: "page", "CCX_HUB": str(p.hub), "PYTHONUTF8": "1"}
+    env = {**os.environ, lead.BEHIND: "page", **hub_env(p), "PYTHONUTF8": "1"}
     env.pop("CCX_RUN_ID", None)
     if rid:
         env["CCX_RUN_ID"] = rid
@@ -3208,6 +3214,8 @@ class UI:
             raise LookupError("undo plan changed: preview again")
         if not self._same_work_folders(job):
             raise LookupError("content changed: preview again")
+        if argv[1:3] == ["q", "accept"]:                       # what the box was shown for may have been changed since
+            merge_preview(self.p, argv)
         with self._confirmed(job, enabled, "/api/act/run") as command:
             out = execute(self.p, command, background=job["spends"] or bool(job.get("bg")))
             if job.get("gid"):

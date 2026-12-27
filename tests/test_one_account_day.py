@@ -12,9 +12,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import daymoney, ledger, livecap, metering, needsyou, queue, recover, snapshots  # noqa: E402
+from ccx import daymoney, ledger, livecap, metering, needsyou, plan, queue, recover, snapshots  # noqa: E402
 from ccx.commands import workqueue  # noqa: E402
-from ccx.config import Paths, load_config  # noqa: E402
+from ccx.config import LimitWrong, Paths, daily_cap, load_config, paid_total  # noqa: E402
 from test_live_cap_1616 import OTHERS  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
@@ -144,6 +144,60 @@ class TestNoLimitWritten(Day):
         self.assertEqual(self.calls(), before)
         self.mine('prices.dear = { input = 9000, cached = 9000, output = 9000 }\ndaily_usd = 5000\n')
         self.assertEqual(daymoney.limits(self.cfg(), "mine")[0][0], 5000)
+
+    def test_what_is_no_limit_starts_nothing(self):
+        self.env["MINE_KEY"] = KEY
+        priced = 'prices.dear = { input = 9000, cached = 9000, output = 9000 }\n'
+        for raw in ("inf", "-inf", "nan", "1e999", "1e300", "10000.01", "-1", "true"):
+            with self.subTest(raw):
+                self.mine(f"{priced}daily_usd = {raw}\n")
+                r = self.ccx(*self.argv("claude", "--provider", "mine", "--model", "dear"))
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("is not a limit for a day: write a number of USD from 0 to 10000", r.stdout + r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+        for raw in ("inf", "nan", "1e300", "-1", "true"):
+            with self.subTest(total=raw):
+                self.mine(f"{priced}daily_usd = 1\n[run]\npaid_daily_usd = {raw}\n")
+                for argv in (self.argv("claude", "--provider", "mine", "--model", "dear"), ["agents"]):
+                    r = self.ccx(*argv)
+                    self.assertIn("is not a limit for a day", r.stdout + r.stderr)
+                    self.assertNotIn("Traceback", r.stderr)
+        for price in ("-9000", "nan", "inf"):
+            with self.subTest(price=price):                        # it would take from what the others spent
+                self.mine(f"prices.dear = {{ input = {price}, cached = 1, output = 1 }}\n")
+                self.assertNotEqual(self.ccx(*self.argv("claude", "--provider", "mine", "--model", "dear")).returncode, 0)
+        self.assertFalse([c for c in self.calls() if c["prompt"]])
+
+    def test_one_that_is_wrong_holds_up_only_its_own_agent(self):
+        self.mine('daily_usd = inf\n')
+        rows = {r["agent"]: r for r in self.go("agents")["agents"]}
+        self.assertIn("mine: daily_usd = inf is not a limit", rows["mine"]["daily_usd_wrong"])
+        self.assertEqual(rows["deepseek"]["daily_usd"], 1)
+        self.assertIn("mine: daily_usd = inf is not a limit", self.ccx("doctor", "--verbose").stdout)
+        two = [{"agent": "mine", "model": "x"}, {"agent": "codex", "model": "gpt-6-luna"}]
+        self.assertEqual([x["agent"] for x in plan._within_budget(self.p, self.cfg(), two)], ["codex"])
+        with self.assertRaisesRegex(plan.NoRungLeft, "is not a limit"):            # not a try of a piece of a queue
+            plan._within_budget(self.p, self.cfg(), two[:1])
+
+    def test_a_module_with_a_wrong_one_counts_as_when_it_started(self):
+        with mock.patch.object(daymoney, "MODULES", ("mod",)), \
+                mock.patch.object(daymoney, "unknown_run_usd", side_effect=LimitWrong("mod: daily_usd = inf is not a limit")):
+            self.assertEqual(daymoney._unsaid({}, "mod", 0.7), 0.7)
+
+    def test_a_piece_of_a_queue_has_not_failed_by_it(self):
+        self.cap(1)
+        f = self.hub / "ccx" / "tiers.toml"
+        f.write_text(f.read_text(encoding="utf-8").replace("[pay_per_token.dsh]", "[run]\npaid_daily_usd = nan\n[pay_per_token.dsh]"), encoding="utf-8")
+        self.ccx("q", "add", "t", "--to", "deepseek", "--mode", "read")
+        self.ccx("q", "run", "--from", "user")
+        it = queue.load(self.work)["items"]["q1"]
+        self.assertEqual((it["status"], it["failures"]), ("todo", 0))
+        self.assertIn("is not a limit for a day", it["summary"])
+
+    def test_none_and_the_highest_are_limits(self):
+        for raw, usd in (("0", 0), ("10000", 10000)):
+            self.mine(f"daily_usd = {raw}\n[run]\npaid_daily_usd = {raw}\n")
+            self.assertEqual((daily_cap(self.cfg(), "mine"), paid_total(self.cfg())), (usd, usd))
 
     def test_a_model_without_a_price_does_not_start(self):
         self.env["MINE_KEY"] = KEY

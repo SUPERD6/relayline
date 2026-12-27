@@ -452,14 +452,14 @@ def config_row(p: Paths) -> tuple[str, str]:
     back to the default hub, or stops), WARN when a value holds a control character ("C:\\new" in double quotes)."""
     import tomllib
     from .config import has_control_chars, toml_problem, user_config_file
-    files = [f for f in (user_config_file(), p.hub / "ccx" / "layout.toml") if f.exists()]
+    files = [f for f in (user_config_file(), p.hub / "ccx" / "layout.toml") if os.path.lexists(f)]
     warn = []
     for f in files:
         try:
             data = tomllib.loads(f.read_text(encoding="utf-8-sig" if f == user_config_file() else "utf-8"))
         except tomllib.TOMLDecodeError as e:
             return "FAIL", toml_problem(f, e)
-        except OSError as e:
+        except (OSError, ValueError) as e:
             return "FAIL", f"{f}: {e}"
         bad = sorted(k for k, v in data.items() if has_control_chars(v))
         if bad:
@@ -480,6 +480,13 @@ def go_on_row(p: Paths) -> tuple[str, str] | None:
     if left and (alarm.there(p.hub) is False or left.get("wake") and alarm.there(p.hub, wake=True) is False):
         return "WARN", f"{waits} wait, but Windows has no alarm for them: go on with `ccx resume` or `ccx q run`"
     return "ok", f"{waits} at work or waiting" + (f", alarm {alarm.name(p.hub)}" if left else "")
+
+
+def day_money_row(p: Paths) -> tuple[str, str] | None:
+    """A limit of real money a day that is written wrong: nothing starts with the agents it holds. None: all are right."""
+    from . import daymoney
+    wrong = daymoney.wrong(load_config(p))
+    return ("WARN", "; ".join(dict.fromkeys(wrong.values()))) if wrong else None
 
 
 def worktree_row(p: Paths) -> tuple[str, str]:
@@ -644,6 +651,8 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
             + (f", external sync: {lay['external_sync']}" if lay.get("external_sync") else ""))
     if row := go_on_row(p):
         add("goes on by itself", *row)
+    if row := day_money_row(p):
+        add("daily limits", *row)
     add("routing prior", *routing_prior(p))
     add("tier policy", *tier_policy_check(p))
     if lay is None:

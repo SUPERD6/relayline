@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from .. import discuss
-from ..config import load_config, paths
+from ..config import load_config, paths, require_hub
 from .common import _caller, answer_out as _out, detach, read_user_text
 
 
@@ -29,6 +29,7 @@ def cmd_discuss(a) -> int:
         _out({"discussions": [{k: d.get(k) for k in ("id", "state", "question", "ts", "usd")}
                               for d in discuss.recent(p)[:20]]})
         return 0
+    require_hub()
     question = " ".join(a.question).strip()
     if a.question_file:
         question = read_user_text(a.question_file, "--question-file", or_text=True).strip()

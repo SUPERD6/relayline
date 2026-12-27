@@ -453,8 +453,8 @@ def test_without_a_decoder_the_commands_say_what_they_said_before(capsys):
     assert run(capsys, "lead")["sessions"] == [] and not cache_dir().exists()
 
 
-def delegated(p, t, run_id, lead):
-    ledger.append_event(p, {"run_id": run_id, "ts": time.time() - 120, "seconds": 60, "caller": "codex",
+def delegated(p, t, run_id, lead, ago=120):
+    ledger.append_event(p, {"run_id": run_id, "ts": time.time() - ago, "seconds": 60, "caller": "codex",
                             "to": "claude", "lead_session": lead, "trial": t["id"], "bucket": "code:b4",
                             "ae_usd": 0.01, "status": "done", "sessions": [f"sub-{run_id}"],
                             "usage4": {"input_tokens": 100, "output_tokens": 10}})
@@ -497,7 +497,7 @@ def trial_without_lead_session(fake, runs=2):
     cut = zst(2, rows=rollout(UUID.format(2), ts=time.time() - 100))
     fake.outcomes[cut.name] = ("partial", "truncated")
     for n in range(runs):
-        delegated(p, t, f"r{n}", None)
+        delegated(p, t, f"r{n}", None, 120 - 40 * n)      # the lead's turn is before the second: whose it is, is known
     return p
 
 

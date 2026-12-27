@@ -130,9 +130,10 @@ class TestFixNotStarted(unittest.TestCase):
     def test_the_build_and_what_the_planner_found_stay(self):
         import tempfile
         from ccx import diskroom, ways
+        from ccx.delegate import SessionBusy
         from ccx.plan import DayUsedUp, NoRungLeft
         for why in (diskroom.DiskFull("not started: 60 MB more"), DayUsedUp("not started: nothing left today"),
-                    NoRungLeft("not started: its plan goes on for money")):
+                    NoRungLeft("not started: its plan goes on for money"), SessionBusy("run bld is over, but its agent itself still runs")):
             with self.subTest(why=type(why).__name__), tempfile.TemporaryDirectory() as t:
                 def runner(**kw):
                     if kw.get("resume_run"):
@@ -212,6 +213,44 @@ class TestTrack(unittest.TestCase):
             self.assertFalse(c["enough"])
             self.assertEqual(tr["read"]["claude"]["first_right"], 1.0)
             self.assertNotIn("r1", [x["run_id"] for x in ways.pieces(p)])
+
+    def test_a_piece_another_agent_carried_on_is_one(self):
+        from ccx import accuracy
+        with tempfile.TemporaryDirectory() as td:
+            p = Paths(Path(td))
+            def went(rid, to, sid, ok=None, **more):
+                _run(p, rid, to, **more)
+                ledger.append_event(p, {"run_id": rid, "to": to, "sessions": [sid], "session_id": sid, "ts": time.time()})
+                if ok is not None:
+                    ledger.append_event(p, {"type": "verify", "run_id": rid, "ok": ok})
+            on = {"kind": "code", "p": 0.9, "carried_on": {"from": "claude", "session": "s1"}}
+            went("20260101-000001-a", "claude", "s1", False, route={"kind": "code", "p": 0.9})
+            went("20260101-000002-b", "codex", "s2", True, route=on)
+            went("20260101-000003-c", "codex", "s3", True, route={**on, "carried_on": {"session": "the-person's"}})
+            a, c = sorted(ways.pieces(p), key=lambda x: x["run_id"])
+            self.assertEqual((a["agent"], a["ok"], a["follow_ups"], a["first_right"]), ("claude", True, 1, False))
+            self.assertEqual((c["run_id"][-1], c["first_right"]), ("c", True))         # not from a run of ccx's: its own
+            got = accuracy.calibration([a], time.time())["this"]
+            self.assertEqual((got["n"], got["brier"]), (1, 0.81))
+
+    def test_a_damaged_row_does_not_stop_it(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Paths(Path(td))
+            ledger.append_event(p, {"run_id": "20260101-000000-z", "to": "codex", "sessions": 5, "ts": time.time()})
+            _run(p, "20260101-000001-a", "codex", route={"kind": "code", "carried_on": {"session": "s1"}})
+            self.assertEqual(len(ways.pieces(p)), 1)
+
+    def test_an_answer_to_a_message_is_no_follow_up(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Paths(Path(td))
+            route = {"kind": "code", "p": 0.9}
+            _run(p, "20260101-000001-a", "codex", route=route)
+            ledger.append_event(p, {"type": "verify", "run_id": "20260101-000001-a", "ok": True})
+            _run(p, "20260101-000002-b", "codex", route=route, resumed_from="20260101-000001-a", resume_chain=0)
+            a, = ways.pieces(p)
+            self.assertEqual((a["follow_ups"], a["first_right"]), (0, True))
+            _run(p, "20260101-000003-c", "codex", route=route, resumed_from="20260101-000002-b", resume_chain=1)
+            self.assertEqual([x["follow_ups"] for x in ways.pieces(p)], [1])      # work that went on after it is one
 
     def test_a_new_task_in_a_resumed_session_is_its_own_piece(self):
         """`continued`: another task in the same session. Its verdict was given to the task before it as well."""

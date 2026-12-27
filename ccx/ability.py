@@ -15,7 +15,7 @@ from statistics import median
 
 from . import ledger
 from .agents import vendor as agent_vendor
-from .config import Paths, load_config, toml_string
+from .config import Paths, keep_hub_words, load_config, toml_string
 from .jsonfile import atomic_json, atomic_text
 from .rungs import split_rung
 from .oslock import wait_lock as _lock  # used here; also kept as ability._lock for older callers (#1527)
@@ -325,6 +325,7 @@ def set_override(p: Paths, vendor_model: str, task: str, value: str) -> None:
     vendor, model = vendor_model.split(".", 1)
     if not vendor or not model or any(c in vendor_model for c in "\n\r\0"):
         raise ValueError("expected vendor.model")
+    keep_hub_words(p)
     with _lock(p):
         path = p.state / "ability-overrides.toml"
         overrides(p)  # Validate before editing; never overwrite malformed user data.

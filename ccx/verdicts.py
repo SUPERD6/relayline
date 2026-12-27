@@ -264,7 +264,7 @@ def learn_pending_sweep(p: Paths) -> list[str]:
 def verify_builtin(p: Paths, rung: str, b: float, ok: bool, agent_id: str | None = None, note: str = "") -> dict:
     """Verdict on work the lead gave its OWN built-in sub-agent (ccx did not run it, so there is no run record).
     With the sub-agent's id its real cost is read from its transcript; routing learns from both."""
-    from . import sessions
+    from . import context, sessions
     cost = None
     if agent_id:
         since = time.time() - 7 * 86400
@@ -275,7 +275,7 @@ def verify_builtin(p: Paths, rung: str, b: float, ok: bool, agent_id: str | None
                 and any(e["usage"].values())]                     # a line without tokens (an API error) costs nothing
         if mine:
             agent = rung.split("-")[0]
-            each = [learn.price_usd(p, agent, e["model"], e["usage"]) for e in mine]
+            each = [context.request_usd(p, agent, e["model"], e["usage"]) for e in mine]
             cost = None if None in each else round(sum(each), 6)
     learned = learn.record_builtin(p, rung, b, ok, cost)
     ledger.append_event(p, {"type": "builtin_verdict", "rung": rung, "b": b, "ok": ok, "cost_usd": cost,

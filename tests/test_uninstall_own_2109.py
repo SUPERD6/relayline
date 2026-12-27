@@ -2,12 +2,17 @@
 nothing else. Fake CLIs that keep their servers in the files the real ones do."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
+import re
 import shutil
+from unittest import mock
 
 from test_ccx import Env
 
+from ccx.commands import install
 from ccx.config import Paths
 from ccx.sync import sync_all
 
@@ -97,6 +102,105 @@ class TestUninstallOwn(Env):
         self.assertTrue(self.link.exists() and "docs" in self.claude_servers())
         self.assertRegex(out, r"WARN .*no record")                                         # an older ccx may have made them
         self.assertIn(str(self.link), out)
+
+    def test_a_link_of_the_person_s_to_a_skill_of_ccx_stays(self):
+        from ccx.config import data_dir
+        from ccx.sync import _link, _unlink
+        ours = data_dir("skills") / "agent-delegate"
+        _link(ours, self.link)
+        self.sync()
+        made = self.link.with_name("agent-delegate")
+        self.assertTrue(made.exists())
+        turned = self.link.with_name("task-split")                                         # made by the sync, led elsewhere since
+        _unlink(turned)
+        _link(ours, turned)
+        self.p.skills.mkdir(parents=True, exist_ok=True)
+        shared = self.p.skills / "in-the-hub"
+        _link(ours, shared)
+        out = self.uninstall()
+        self.assertTrue(shared.exists())
+        self.assertRegex(out, r"WARN .*in-the-hub")
+        self.assertFalse(os.path.lexists(made))
+        self.assertTrue(self.link.exists() and turned.exists())
+        self.assertRegex(out, r"WARN .*no record.*" + self.link.name)
+        self.assertRegex(out, r"WARN .*task-split was made by ccx and leads to")
+
+    def test_a_link_nobody_noted_stays_also_with_the_skill_s_own_name(self):
+        from ccx.config import data_dir
+        from ccx.sync import _link
+        skill = data_dir("skills") / "agent-delegate"
+        same = self.home_codex / "skills" / "agent-delegate"
+        _link(skill, same)                                                                 # named as ccx names its own
+        self.sync()
+        out = self.uninstall()
+        self.assertTrue((same / "SKILL.md").exists())
+        self.assertIn(str(same), out)
+        self.assertFalse(os.path.lexists(self.home_claude / "skills" / "agent-delegate"))
+
+    def test_the_folder_put_aside_comes_back_when_ccx_stands_elsewhere_by_now(self):
+        from ccx.config import data_dir
+        old = self.work / "old" / "skills"
+        shutil.copytree(data_dir("skills"), old)
+        own = self.p.skills / "agent-delegate"
+        own.mkdir(parents=True)
+        (own / "SKILL.md").write_text("mine", encoding="utf-8")
+        from ccx.sync import _link
+        unnoted = self.home_codex / "skills" / "task-split"
+        _link(old / "task-split", unnoted)
+        with mock.patch("ccx.commands.install.data_dir", lambda *a: old), contextlib.redirect_stdout(io.StringIO()):
+            install._skills_install(self.p, True, apply=True)
+        self.assertNotEqual((own / "SKILL.md").read_text(encoding="utf-8"), "mine")
+        out = self.uninstall()
+        self.assertEqual((own / "SKILL.md").read_text(encoding="utf-8"), "mine")
+        self.assertRegex(out, "restore .*skill-backups")
+        self.assertRegex(out, "no record.*" + re.escape(str(unnoted)))
+        self.assertTrue(unnoted.exists())
+
+    def test_a_link_an_older_ccx_made_elsewhere_stays_and_what_it_put_aside_is_named(self):
+        from ccx.config import data_dir
+        from ccx.sync import _link
+        old = self.work / "old" / "ccx" / "_skills"                                        # as a pip install has them
+        shutil.copytree(data_dir("skills"), old)
+        aside = self.p.state / "skill-backups" / "task-split-20260101000000"
+        aside.mkdir(parents=True)
+        link, other = self.p.skills / "task-split", self.home_codex / "skills" / "agent-delegate"
+        _link(old / "task-split", link)
+        _link(old / "agent-delegate", other)
+        out = self.uninstall()
+        self.assertTrue(link.exists() and other.exists() and aside.is_dir())
+        self.assertRegex(out, "no record.*" + re.escape(str(other)) + ".*" + re.escape(str(link)))
+        self.assertRegex(out, "put aside for it is " + re.escape(str(aside)))
+
+    def test_links_of_the_person_s_own_sync_are_not_called_unknown(self):
+        from ccx.sync import _link
+        layout = self.hub / "ccx" / "layout.toml"
+        layout.parent.mkdir(parents=True, exist_ok=True)
+        layout.write_text('[layout]\nexternal_sync = "tools/sync.py"\n', encoding="utf-8")
+        self.assertTrue(Paths(self.hub).layout.get("external_sync"))
+        mine = self.p.skills / "task-split"
+        mine.mkdir(parents=True)
+        (mine / "SKILL.md").write_text(SKILL, encoding="utf-8")
+        _link(mine, self.home_claude / "skills" / "task-split")
+        self.assertNotIn("no record", self.uninstall())
+
+    def put_back(self, was):
+        self.settings.write_bytes(was)
+        self.sync()
+        self.assertIn(b"ccx", self.settings.read_bytes())
+        self.uninstall()
+        self.assertEqual(self.settings.read_bytes(), was)
+
+    def test_empty_hooks_are_put_back(self):
+        self.put_back(b'{"language":"zh","hooks":{}}')
+
+    def test_an_empty_list_of_hooks_is_put_back(self):
+        self.put_back(b'{"hooks":{"SessionStart":[]},"language":"zh"}')
+
+    def test_nothing_but_empty_hooks_is_put_back(self):
+        self.put_back(b'{"hooks":{"UserPromptSubmit":[],"Stop":[]}}')
+
+    def test_an_empty_file_is_put_back(self):
+        self.put_back(b"")
 
     def test_a_record_that_cannot_be_read_takes_nothing_away(self):
         self.sync()

@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ccx import diskroom, events, folders, merge  # noqa: E402
 from ccx.plan import DayUsedUp, NoRungLeft  # noqa: E402
 from ccx.config import Paths  # noqa: E402
-from ccx.delegate import Request  # noqa: E402
+from ccx.delegate import Request, SessionBusy  # noqa: E402
 from test_adapters import AdapterEnv  # noqa: E402
 
 FAIL = 'python -c "import sys; sys.exit(1)"'
@@ -450,7 +450,8 @@ def test_no_network_in_a_piece_done_again_starts_no_other(monkeypatch):
 
 @pytest.mark.parametrize("why", [diskroom.DiskFull("not started: 60 MB more must be free"), folders.NoCopy("not started: 60 MB more ... no copy"),
                                  DayUsedUp("not started: 60 MB more ... today"),
-                                 NoRungLeft("not started: 60 MB more ... its plan goes on for money")])
+                                 NoRungLeft("not started: 60 MB more ... its plan goes on for money"),
+                                 SessionBusy("60 MB more ... run M is over, but its agent itself still runs")])
 @pytest.mark.parametrize("nth", [1, 2])                             # the follow-up; a piece on its own
 def test_no_space_or_money_for_a_later_run_keeps_what_is_done(monkeypatch, nth, why):
     fake = _Fake(monkeypatch, [False] * 9, [(None, "")] * 3)

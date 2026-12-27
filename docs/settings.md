@@ -24,7 +24,7 @@ Change one with `ccx config set <key> <value>` (`ccx config get <key>` shows it)
 | `security.allowed_models` | limits the agents it names to the models listed for them (`agent:model`, `;` between). An agent it does not name is **not** limited: with only `codex:` entries, `claude` and `dsh` may use any model. Nor does it limit sub-agents that a sub-agent starts itself | empty (no limit) | some models must not be used |
 | `projects.roots` | folders searched for your projects (`;` between) | empty | you want `ccx projects` and `ccx where` to find them |
 | `ui.lang` | `zh` or `en` for `ccx ui` and the lines ccx writes into conversations | unset (the page follows the browser, the lines are English) | you want Chinese, or one fixed language |
-| `providers.<name>.daily_usd` | most a pay-per-token provider may spend in a day; for dsh with your own key it is `pay_per_token.dsh.daily_usd` | `1.0` | you use such a provider and want another limit |
+| `providers.<name>.daily_usd` | most a pay-per-token provider may spend in a day; for dsh with your own key it is `pay_per_token.dsh.daily_usd`; 0 to 10000 | `1.0` | you use such a provider and want another limit |
 
 ## Three that are easy to misread
 

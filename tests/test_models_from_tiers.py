@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import leadcost, learn, plan, report, tiermodels  # noqa: E402
+from ccx import context, leadcost, plan, report, tiermodels  # noqa: E402
 from ccx.commands.common import resolve  # noqa: E402
 from ccx.config import DEFAULT_TIERS, Paths, load_config  # noqa: E402
 from ccx.delegate import Request  # noqa: E402
@@ -50,7 +50,7 @@ class Table(Env):
         return report.summarize(self.p, data)["totals"]["lead_one_rung_down_saving"]
 
     def saving_to(self, model: str) -> float:
-        return round(10.0 - learn.price_usd(self.p, "claude", model, USAGE), 2)
+        return round(10.0 - context.request_usd(self.p, "claude", model, USAGE), 2)
 
     # ---- the sub-agent model ccx sets for Codex when its quota is tight
     def tight_codex_run(self, *how: str) -> list[str]:
