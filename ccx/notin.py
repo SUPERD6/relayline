@@ -117,8 +117,13 @@ def stands(run_dir: Path, rec: dict) -> bool:
     snap = snapshot(run_dir)         # not its diffstat: that counts from the start of the chain, the runs before it too
     if snap.get("began") and snap["began"] == snap.get("ended"):
         return False
+    return not put_back(run_dir)
+
+
+def put_back(run_dir: Path) -> bool:
+    """Was this run taken back whole? As far as its own undone.json tells: an undo is noted at one run of a chain."""
     done = undone(run_dir)
-    return done is None or "ts" not in done or any(done.get(k) for k in UNDO_LISTS)
+    return bool(done) and "ts" in done and not any(done.get(k) for k in UNDO_LISTS)
 
 
 def _left(snap: dict) -> tuple | None:
@@ -127,8 +132,8 @@ def _left(snap: dict) -> tuple | None:
     if not isinstance(after, dict) or not after.get("tree") or not all(isinstance(x, dict) for x in seen):
         return None
     new = {n for n in after.get("untracked") or [] if "/.ccx/" not in "/" + str(n).lstrip('"')}
-    if any(n not in seen[0] and n not in seen[1] for n in new) or (Path(str(snap.get("repo"))) / ".gitmodules").exists():
-        return None                                      # a link, a repository in it, a record of an older ccx: what is in there is not noted
+    if any(n not in seen[0] and n not in seen[1] for n in new):
+        return None                                      # a link, a record of an older ccx: what is in there is not noted
     return {**after, "untracked": new}, [{n: x[n] for n in new if n in x} for x in seen]
 
 
@@ -137,8 +142,13 @@ def only_spoke(run_dir: Path, rec: dict) -> bool:
     how the run found the files, so what it left is held against what the one before it left (workspace.chain_snapshot). It is
     nothing to put files into a project by."""
     snap = snapshot(run_dir)
+    names = (snap.get("after") or {}).get("untracked") or []
+    if (Path(str(snap.get("repo"))) / ".gitmodules").exists() or any(str(n).strip('"').endswith("/") for n in names):
+        return False                                     # another repository is in there: git tells of its commits only
     if snap.get("began"):
         return snap["began"] == snap.get("ended")
+    if isinstance(found := snap.get("found"), dict):     # the one before it was killed
+        return (left := _left(found)) is not None and left == _left(snap)
     if not snap.get("chain_from"):
         return bool(snap) and rec.get("no_changes") is True
     for _ in range(5):                                   # one that only read has no snapshot

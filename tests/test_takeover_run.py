@@ -102,8 +102,8 @@ class TestRun(AdapterEnv):
     def test_so_it_is_when_its_own_test_passes_again_or_the_work_was_cut_off(self):
         test = f'"{sys.executable}" -m pytest -q -p no:cacheprovider test_half.py'
         for cut in (False, True):
-            out = self.write("--review", "off", *([] if cut else ["--check", test]),
-                             env={"FAKE_STATUS_CODEX": "partial", "FAKE_WRITE_CODEX": f"test_half.py=def test_a(): assert {1 + cut}"})
+            out = self.write("--review", "off", "--check", test,
+                             env={"FAKE_STATUS_CODEX": "partial", "FAKE_WRITE_CODEX": f"test_half.py=def test_a(): assert {1 + cut};big.bin={'x' * 9}{cut}"})
             first = json.loads(out.stdout)["run_id"]
             d = self.hub / "ccx" / "runs" / first
             if cut:                                            # as ccx leaves it when it is killed
@@ -113,7 +113,12 @@ class TestRun(AdapterEnv):
             rec = self.rec(json.loads(self.ccx("resume", first, "why so?").stdout)["run_id"])
             got = relaypack.build(Paths(self.hub), rec, self.repo)
             self.assertEqual((rec["ok"], got["from"]["run"], got["from"]["state"]), (True, first, "stopped" if cut else "reported partial"), rec["kind"])
-            self.assertIn(rec["kind"], ("ok", None) if cut else ("ok_self_checked",))
+            self.assertEqual(rec["kind"], "ok_self_checked")
+            snap = json.loads((self.hub / "ccx" / "runs" / rec["run_id"] / "undo.json").read_text(encoding="utf-8"))
+            self.assertEqual(("found" in snap, "began" in snap), (cut, False))
+            if cut:                                            # one that did change something is work
+                rec = self.rec(json.loads(self.ccx("resume", first, "go on", env={"FAKE_WRITE_CODEX": "more.py=x = 1"}).stdout)["run_id"])
+                self.assertEqual(relaypack.build(Paths(self.hub), rec, self.repo)["from"]["state"], "finished")
 
     def test_another_vendor_goes_on_and_is_told_how_far_it_got(self):
         self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
@@ -1197,8 +1202,26 @@ def test_a_run_only_spoke_when_nothing_is_other_than_the_one_before_left_it(tmp_
     rec = {"run_id": "r3", "mode": "write", "resumed_from": "r2"}
     assert notin.only_spoke(tmp_path / "r3", rec) is spoke
     assert notin.stands(tmp_path / "r3", rec)                    # not known well enough to leave its files unlooked at
-    (tmp_path / ".gitmodules").write_text("", encoding="utf-8")
-    assert not notin.only_spoke(tmp_path / "r3", rec)
+    same = {"repo": str(tmp_path), "began": "h t", "ended": "h t"}
+    for snap, known in ((same, True), ({**same, "after": {"untracked": ["sub/"]}}, False), ({"repo": str(tmp_path), **LEFT, "found": LEFT}, True),
+                        ({"repo": str(tmp_path), **LEFT, "found": {**LEFT, "end_blobs": {"a.py": "0"}}}, False)):
+        (tmp_path / "r3" / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
+        (tmp_path / ".gitmodules").unlink(missing_ok=True)
+        assert notin.only_spoke(tmp_path / "r3", rec) is known, snap
+        (tmp_path / ".gitmodules").write_text("", encoding="utf-8")
+        assert not notin.only_spoke(tmp_path / "r3", rec), snap
+
+
+def test_one_that_was_taken_back_alone_leaves_the_work_before_it(tmp_path):
+    """Somebody committed between the two, so an undo of the later one is of that one alone."""
+    for since in ({}, CHECKED):
+        d = tmp_path / str(len(since))
+        a_job(d, PARTIAL, since)
+        p = Paths(d / "hub")
+        (p.runs / "r2" / "undo.json").write_text(json.dumps({"began": "h t", "ended": "h u"}), encoding="utf-8")
+        assert relaypack.build(p, ledger.load_run(p, "r2"), d)["from"]["state"] == "finished"
+        (p.runs / "r2" / "undone.json").write_text(json.dumps({"ts": 9}), encoding="utf-8")
+        assert relaypack.build(p, ledger.load_run(p, "r2"), d)["from"]["state"] == "reported partial"
 
 
 @pytest.mark.parametrize("work, since, state", [
@@ -1206,6 +1229,8 @@ def test_a_run_only_spoke_when_nothing_is_other_than_the_one_before_left_it(tmp_
     (PARTIAL, {"state": "failed", "ok": False, "kind": "quota", "result": None}, "quota"),
     ({"verdict": {"ok": False, "ts": 1.5}}, CHECKED, "turned down"), ({"check": {"cmd": "pytest", "passed": False}}, {}, "check failed"),
     ({"check": {"cmd": "pytest", "passed": False}}, CHECKED, "finished"), ({"state": "failed", "ok": False, "kind": "quota", "result": None}, {}, "quota"),
+    ({"state": "failed", "ok": False, "kind": "quota", "result": None}, CHECKED, "quota"),
+    ({"result": None, "check": {"cmd": "pytest", "passed": False}, "kind": "check_failed", "ok": False}, CHECKED, "finished"),
     ({}, {}, "finished"), ({}, {"kind": "no_changes"}, "finished"), ({}, CHECKED | {"kind": "no_changes"}, "finished"),
     (PARTIAL, CHECKED | {"kind": "ok_self_checked"}, "reported partial"), (REFUSED, CHECKED, "review issues"),
     (REFUSED, CHECKED | {"review": {"verdict": "pass", "independent": True}}, "finished"),

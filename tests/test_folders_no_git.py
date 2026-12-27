@@ -406,6 +406,19 @@ def test_a_follow_up_is_undone_with_the_first_or_alone(home):
     assert now["a.py"] == before["a.py"] and "b.py" not in now, said
 
 
+def test_one_after_a_run_that_was_killed_keeps_no_more_than_that_one(home):
+    home.put({".env": FAKE, "big.bin": b"b" * (sn.BIG_BYTES + 1)})
+    one, _ = home.run_it("open('a.py','w').write('1')")
+    f = home.runs / one["run_id"] / "undo.json"
+    snap = json.loads(f.read_text(encoding="utf-8"))
+    f.write_text(json.dumps({k: v for k, v in snap.items() if k != "after" and not k.startswith("end_")}), encoding="utf-8")
+    two, r = home.run_it("", "resume", one["run_id"], "why so?")
+    assert two and two["ok"], r.stdout + r.stderr
+    kept = json.loads((home.runs / two["run_id"] / "undo.json").read_text(encoding="utf-8"))
+    assert kept["chain_from"] == one["run_id"] and "found" in kept
+    assert not any(b"not-a-real-one" in x or len(x) > sn.BIG_BYTES for x in home.objects())
+
+
 def test_the_persons_edit_after_the_run_is_theirs(home):
     one, _ = home.run_it("open('a.py','w').write('agent')")
     home.put({"a.py": b"mine, later\n"})

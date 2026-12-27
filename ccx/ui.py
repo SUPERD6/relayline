@@ -1887,7 +1887,7 @@ def judge(p: Paths, run_id: str) -> dict:
         listed, more, ok = _git_read(repo, ["diff", "-z", *RAW, "-M", base, end_tree], 16_000_000)
         keys = key_files_of(listed, snap)              # the page hands this diff to a reviewer too: they are only named there
         diff, cut, ok = (b"", False, False) if more or not ok else _git_read(repo, [
-            "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative", base, end_tree,
+            "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative", "--submodule=short", base, end_tree,
             *(spec or ["--", "."] if keys else spec), *left_out(keys)], JUDGE_DIFF_MAX)
     if ok:
         keys = [pair for pair in keys if not {n for n in pair if n} <= {*was_untracked}]

@@ -9,12 +9,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from ccx import changed, delegate, review, review_seen
+from ccx import changed, delegate, pipeline, review, review_seen
 from ccx.assessment import review_status
 from ccx.config import Paths
 from ccx.delegate import Request
 from ccx.receipt import evidence
-from ccx.workspace import fix_delta, undo_snapshot, write_end_tree
+from ccx.workspace import fix_delta, full_tree, undo_snapshot, write_end_tree
 
 
 def git(cwd, *args):
@@ -340,12 +340,13 @@ def test_however_the_person_s_git_shows_a_submodule(repo, tmp_path):
     at("a")
     subprocess.run([*git, "commit", "-qm", "lib"], cwd=repo, check=True)
     subprocess.run([*git, "config", "diff.submodule", "log"], cwd=repo, check=True)
-    snap = undo_snapshot(repo)
+    snap, before = undo_snapshot(repo), full_tree(repo)
     (tmp_path / "runs").mkdir()
     write_end_tree(tmp_path / "runs", repo)
     at("b")
     assert review_seen.not_whole(changed.changes(repo, snap)[1], 100_000) == ["lib"]
     assert review_seen.not_whole(fix_delta(SimpleNamespace(runs=tmp_path), "runs", repo), 100_000) == ["lib"]
+    assert "Subproject commit " + "b" * 40 in pipeline._tree_diff(repo, before, full_tree(repo))
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="such a name cannot be given to a file there")
