@@ -45,7 +45,9 @@ there is written in that folder too. The server stops on its own after the page 
   stay separate. On a narrow screen, choose a project first, then a task. Reloading the tab keeps the selection.
 - **Right: the record.** Evidence shows the check command, exit status, review and the recorded diff. Handoff shows
   the working directory, session, related runs and a command to inspect the run. Usage separates this run's attempts
-  from a recorded repair chain. Missing readings stay unknown; the API-equivalent cost is an estimate, not a bill.
+  from a recorded repair chain. During a run, totals show “at least” because only finished attempts count.
+  If an attempt's duration was lost, “at least” applies to the time recorded for the others. Missing readings stay
+  unknown. The API-equivalent cost is an estimate. Check your provider's bill for actual charges.
 
 ## What changed since you last looked
 

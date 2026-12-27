@@ -70,8 +70,10 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 managed block in `CLAUDE.md` and Codex's `AGENTS.md`, links to the skills, MCP servers added through each tool's own
 CLI, and its hub folder (default `~/.ccx-hub`). To see most of that first, run `ccx sync`: without `--apply` it only
 prints what it would change and writes nothing. Setup's one question does not list the files; after you say yes it
-prints each change and makes it, backing up every changed file first (`ccx uninstall` removes it again).
+prints each change and makes it, backing up every changed file first.
 `ccx setup --advanced` prints the same list and asks "Make these changes?" before it writes.
+`ccx uninstall` only previews what would be removed. `ccx uninstall --apply` removes the listed integrations
+and leaves the program and your hub data in place.
 
 The last line of that block is a read-only first try: Codex reads the `README.md` in your current folder and answers in three lines, on the cheapest model. Run it inside a git project that has its own `README.md` and no unstaged edits to it; elsewhere the `--check` fails, or passes while Codex summarises a file that is not there. The `--check` passes only if the run left `README.md` untouched; ccx runs it itself.
 From your own terminal (no Claude Code or Codex session around ccx), `--to` delegates even a task that scores as very small, with one stderr line that doing it yourself is cheaper (a larger task gets no such line; with `--project` or `--autonomy` it is a manager's dispatch, and a task that small is turned back, unless you also name the model, the provider or a tier above T0);
@@ -87,7 +89,13 @@ The plugin is optional: `ccx run` does not need it, and `ccx setup` never instal
 first). Codex has a plugin too ([install guide](https://github.com/SUPERD6/relayline/blob/main/docs/install.md)); where a plugin is enabled, `ccx setup`
 leaves it the skills (in Claude Code also the hooks).
 
-Then the job ccx is for, a chore with a check that says whether it is done (in your project, with your test command; the test file the `--check` names must already exist, or ccx stops before starting the sub-agent):
+**First edit in a new project.** The read-only example skips this step. Before the first job that can edit files,
+`ccx run` asks for your permission and remembers your approval for this project. In your own terminal it asks
+`[y/N]` even with `--bg`, or uses Windows Hello if enabled. If an AI or background script cannot get your
+confirmation, the job does not start. Check the folder in the message. If you agree, run the displayed command
+in your own terminal, e.g. `ccx held "FOLDER" --kind first --ok`. Answer `y` when prompted, then retry the original run.
+
+Try an edit with your own test command. The test file named by `--check` must already exist or ccx stops before starting the sub-agent.
 
 ```bash
 ccx run --to codex --check "python -m pytest -q tests/test_dates.py" --review on "parse_date() rejects ISO dates that end in Z; make it accept them and add a case for it to tests/test_dates.py"
@@ -155,7 +163,12 @@ ccx run --to codex --brief-file task.md
 - Autonomy, per project (`ccx autonomy set`; it gates a project's dispatches, `ccx run --project` / `--autonomy`, not a
   plain `ccx run`): **L0** only proposes; **L1** (the default) runs read-only work and stops
   before anything that may edit files; **L2** also edits, and (only with `--auto-merge on`) may merge a small, checked, reviewed
-  worktree branch locally, never into `main` / `master` / a release branch and never a push.
+  worktree branch locally. Auto-merge skips protected branches such as `main`, `master` and `release/*` and does not push.
+- **Merging into main.** Permission to edit does not authorize the sub-agent to push to the remote main branch.
+  ccx tries to block ordinary `git push` commands to the project's remotes, but cannot block every push.
+  To merge a finished queue item's worktree branch into local `main`, review the changes, check out `main` and
+  run `ccx q accept --into-protected q1` with your item's ID (experimental). This does not push.
+  If you decide to update the remote, push it yourself.
 - In `ccx ui`, every button that changes something shows the exact `ccx` command first and runs it only on a second
   click.
 
