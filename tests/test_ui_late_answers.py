@@ -100,6 +100,57 @@ def confirmed(page):
     return b
 
 
+def test_a_button_shows_a_late_refusal_without_posting_again(page):
+    b = two(page)
+    b.evaluate("held[1].ok({cmd: 'ccx run button-B', nonce: 'B', spends: true}); true")
+    b.wait_for(f"{BOX}.includes('button-B')")
+    b.evaluate("press('[data-do=act-run]'); true")
+    b.wait_for("held.length === 3")
+    b.evaluate("""(() => {
+      const base = window.fetch;
+      window.reads = 0;
+      window.fetch = (path, options) => path !== '/api/chat/result/writing' ? base(path, options)
+        : Promise.resolve(new Response(JSON.stringify(++reads === 1 ? {pending:true, ok:true}
+          : {ok:false, pending:false, delegated:false, reason:'busy <b>elsewhere</b>'}), {status:200}));
+      held[2].ok({ok:true, started:true, cmd:'ccx run button-B', pending:true, result_url:'/api/chat/result/writing'});
+      return true;
+    })()""")
+    b.wait_for("text('#main').includes('busy <b>elsewhere</b>')")
+    assert b.evaluate("reads === 2 && held.length === 3")
+    assert "button-B" in b.evaluate("text('#main')")
+
+
+def test_two_button_results_keep_their_own_commands_after_switching_piece(page):
+    b = two(page)
+    b.evaluate("""(() => {
+      const base = window.fetch;
+      window.fetch = (path, options) => {
+        const receipt = path === '/api/chat/result/b' ? {delegated:false, reason:'first refused'}
+          : path === '/api/chat/result/c' ? {ok:true, href:'/runs/only-c'} : null;
+        return receipt ? Promise.resolve(new Response(JSON.stringify({pending:false, ...receipt}))) : base(path, options);
+      };
+      held[1].ok({cmd:'ccx run button-B', nonce:'B', spends:true});
+      return true;
+    })()""")
+    b.wait_for(f"{BOX}.includes('button-B')")
+    b.evaluate("press('[data-do=act-run]'); true")
+    b.wait_for("held.length === 3")
+    b.evaluate("""press('.piece[data-sel="demo-r-ok"]'); press('[data-btn][data-key$="|demo-r-ok"].bad'); true""")
+    b.wait_for("held.length === 4")
+    b.evaluate("held[3].ok({cmd:'ccx run button-C', nonce:'C', spends:true}); true")
+    b.wait_for("""text('[data-actbox$="|demo-r-ok"]').includes('button-C')""")
+    b.evaluate("press('[data-do=act-run]'); true")
+    b.wait_for("held.length === 5")
+    b.evaluate("""held[4].ok({ok:true, started:true, pending:true, cmd:'ccx run button-C', result_url:'/api/chat/result/c'});
+                  held[2].ok({ok:true, started:true, pending:true, cmd:'ccx run button-B', result_url:'/api/chat/result/b'});
+                  true""")
+    b.wait_for("""document.querySelector('a[href="/runs/only-c"]') && text('#main').includes('first refused')""")
+    assert b.evaluate("""document.querySelector('a[href="/runs/only-c"]').closest('[role=status]').innerText.includes('button-C')""")
+    assert b.evaluate("""[...document.querySelectorAll('.banner')].some(n =>
+                           n.innerText.includes('first refused') && n.innerText.includes('button-B') && !n.querySelector('a'))""")
+    assert b.evaluate("held.length === 5")
+
+
 def test_what_ran_is_not_called_failed_because_the_page_could_not_be_read_again(page):
     b = confirmed(page)
     b.evaluate("window.down = true; held[2].ok({ok: true, cmd: 'ccx about-B'}); true")

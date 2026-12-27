@@ -644,6 +644,40 @@ def test_execute_chat_is_argv_no_shell_and_audits_without_duplicate_cost(fixture
     assert all(r["via"] == "ui" and r.get("ae_usd") is None for r in ledger.rows(p))
 
 
+def test_allow_write_button_reports_a_refusal_without_a_run(server, monkeypatch, tmp_path):
+    """Real prepare, confirm, process, receipt lookup. Only the final command is a stand-in."""
+    import sys
+    srv, p, root = server
+    put_run(p.hub, "need-a-write", root, mode="read", kind="needs_write", ok=True,
+            result={"status": "blocked", "summary": "NEEDS_WRITE: x.py line 3"})
+    stub = tmp_path / "refuse.py"
+    stub.write_text(
+        'import sys\n'
+        'assert sys.argv[1:4] == ["run", "--mode", "write"]\n'
+        'print(\'{"delegated":false,"advice":"same task already running"}\')\n'
+        'sys.exit(2)\n', encoding="utf-8")
+    monkeypatch.setattr("ccx.config.ccx_argv", lambda: [sys.executable, "-I", "-B", "-S", str(stub)])
+    pr, task = next((pr, task) for pr in ui.collect(p)["projects"] for task in pr["tasks"]
+                    if any(pc["id"] == "need-a-write" for pc in ui._walk(task["pieces"])))
+    code, prep = request(srv, "/api/act/prepare", {"project": pr["id"], "task": task["id"],
+                                                  "piece": "need-a-write", "btn": "a1"})
+    assert code == 200 and prep["spends"], prep
+    code, started = request(srv, "/api/act/run", {"nonce": prep["nonce"]})
+    assert code == 200 and started.get("pending") and not started.get("href"), started
+    assert request(srv, "/api/act/run", {"nonce": prep["nonce"]})[0] == 409
+    end = time.monotonic() + 15
+    while True:
+        code, answer = request(srv, started["result_url"])
+        assert code == 200
+        if not answer["pending"]:
+            break
+        assert time.monotonic() < end
+        time.sleep(0.05)
+    assert answer["delegated"] is False and answer["reason"] == "same task already running", answer
+    assert not answer.get("href")
+    assert not (p.runs / started["run_id"] / "run.json").exists()
+
+
 def test_t0_dialogue_refusal_exposes_route_and_reason_without_a_dead_link(server, monkeypatch):
     """The real ccx entry point runs in the fixture project, outside the repository; every agent binary is fake."""
     srv, p, root = server
