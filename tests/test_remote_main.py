@@ -258,6 +258,33 @@ class TestWhatMoved(Project):
         _, rec = self.work_on(f"git|-C|{self.origin}|branch|-f|main|feature", code=0)                     # merged over there
         self.assertEqual([x["here"] for x in rec["remote_main"]["moved"]], [False])
 
+    def test_the_first_look_is_over_before_the_work_begins(self):
+        """A remote that takes its time: what the job does at once is no part of the first answer."""
+        git(self.repo, "config", "remote.origin.uploadpack", "sleep 1; git-upload-pack")
+        _, rec = self.work_on(f"{COMMIT}other:git|push|{self.origin}|HEAD:main", code=2)
+        self.assertEqual(rec["kind"], "main_moved")
+
+    def test_a_first_answer_that_comes_too_late_is_no_look_before(self):
+        answers, first = Path(self.tmp.name) / "answers", self.tip()             # the remote says nothing until this file is there
+        git(self.repo, "config", "remote.origin.uploadpack", f"while ! test -e '{answers.as_posix()}'; do sleep 0.1; done; git-upload-pack")
+        for pushed_before_it, found in ((True, {"moved": [], "not_checked": ["origin"]}),
+                                        (False, {"moved": [{"branch": "origin/main", "from": first, "to": mock.ANY, "here": True}]})):
+            with self.subTest(pushed_before_it), mock.patch.object(remotemain, "FIRST", 0.0), mock.patch.object(remotemain, "TIMEOUT", 60.0), \
+                    mock.patch.object(remotemain, "LEFT", 60.0):
+                answers.unlink(missing_ok=True)
+                git(self.origin, "update-ref", "refs/heads/main", first)
+                git(self.repo, "commit", "-q", "--allow-empty", "-m", "work")
+                watch, record = remotemain.Watch(self.repo, load_config()), {}
+                watch.env({})
+                self.assertEqual(watch.late, {"origin"})
+                if not pushed_before_it:
+                    answers.touch()
+                    watch.asked.of["origin"][0].wait()
+                subprocess.run(["git", "push", "-q", str(self.origin), "HEAD:main"], cwd=self.repo, check=True)
+                answers.touch()
+                self.assertEqual(watch.settle("r", record), not pushed_before_it)
+                self.assertEqual(record["remote_main"], found)
+
     def test_a_fix_round_keeps_what_was_seen_before_it(self):
         first = {"remote_main": {"moved": [{"branch": "origin/main", "from": "a", "to": "b", "here": False}], "not_checked": ["x"]}}
         for fix in ({}, {"remote_main": {"moved": [], "not_checked": ["x", "y"]}}):
