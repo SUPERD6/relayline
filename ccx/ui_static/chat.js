@@ -233,7 +233,7 @@
     const moved = own && inside() !== p.project;
     if (moved || attached("box").attached?.join() !== sent.attached?.join()) { toast(t("e_replan")); return again(moved ? where() : undefined); }       // not what was planned
     const used = [...bag("box")];
-    onItsWay.box = {say: sent.text};
+    const mail = onItsWay.box = {say: sent.text};
     busy = true; draw();
     try {
       if (first && !p.wish.tell_first) {
@@ -247,11 +247,20 @@
       const {done} = await write("start", {plan: p.plan.id});
       bags.box = bag("box").filter(f => !used.includes(f));
       if (mine === seq) { reset(); $("say").value = ""; }
-      else if (addedTo("box", $("say").value) !== $("say").value) { reset(); $("say").value = addedTo("box", $("say").value); }      // the rest is the next job
+      else if (onItsWay.box === mail && holds(mail, $("say").value)) {      // the rest is the next job: what was planned with the sent words is over, what was clicked is not
+        const kept = beside;
+        seq++; answer = sent = null; busy = acting; beside = {};
+        if (Object.keys(kept).length) later.unshift(() => choose(kept));
+        $("say").value = $("say").value.slice(mail.say.length);
+        if (!acting) idle();
+      }
       draw();
       await took(done);
     } catch (e) {
-      if (mine !== seq) return toast(t("e_start", {why: why(e)}));             // the text has changed since: it is still said
+      if (mine !== seq) {                                                      // the text has changed since: it is still said
+        if (onItsWay.box !== mail || !holds(mail, $("say").value)) { setAside(e, mail.say); return draw(); }
+        return toast(t("e_start", {why: why(e)}));
+      }
       busy = false;
       if (e.code === "changed") { toast(t("e_replan")); return replan(p.wish); }
       resend(e, "box", sent);
@@ -379,11 +388,16 @@
     if (jobId) { $("job").scrollTop = 0; $("job").focus({preventScroll: true}); if (innerWidth <= 1000) scrollTo(0, 0); }
   }
   function hide() { const was = jobId; asked++; jobId = job = form = null; draw(); [...$("jobs").querySelectorAll("[data-f]")].find(n => n.dataset.f === was)?.focus(); }
-  /* What was sent from a box last, by its key; what was written in it since: what was added, or all of it where the sent words themselves were changed. */
+  /* What was sent from a box last, by its key; what was written in it since: what was added, or all of it where the sent words are not there.
+     anew: the box was emptied since, or all that was sent was put over: what is in it now is new, however it begins. */
   const onItsWay = {};
-  const addedTo = (k, w) => !onItsWay[k].anew && w.startsWith(onItsWay[k].say) ? w.slice(onItsWay[k].say.length) : w;
-  const changing = (k, box) => { if (onItsWay[k] && box.selectionStart < onItsWay[k].say.length) onItsWay[k].anew = true; };
-  const typed = (k, box) => { if (onItsWay[k] && !box.value.startsWith(onItsWay[k].say)) onItsWay[k].anew = true; };
+  const holds = (mail, w) => !mail.anew && w.startsWith(mail.say), addedTo = (k, w) => holds(onItsWay[k], w) ? w.slice(onItsWay[k].say.length) : w;
+  const changing = (k, box) => { if (onItsWay[k] && !box.selectionStart && box.selectionEnd >= onItsWay[k].say.length) onItsWay[k].anew = true; };
+  const typed = (k, box) => { if (onItsWay[k] && !box.value) onItsWay[k].anew = true; };
+  /* Words that did not get there, when their box holds others by now: in sight until the person puts them away. */
+  let aside = [];
+  function setAside(e, say) { if (say.trim()) aside = [...aside, {why: t(UNSURE.includes(e.code) ? "aside_maybe" : "aside_no", {why: why(e)}), say, secret: e.code === "secret"}]; }
+  const asideView = () => aside.map((x, i) => h("section.card", h("p.line", x.why), h("pre", x.say), h("div.acts", h("button.quiet", {"data-f": "aside" + i, onclick: () => { aside = aside.filter(y => y !== x); draw(); }}, t("put_away")))));
   let arrived = null;              // what a form sent and ccx took, until the form lets go of it: not to be put away as unsent
   async function act(name, body, files) {
     if (busy) return false;
@@ -394,7 +408,7 @@
       ok = true;
       if (files) arrived = {k: files, say: body.say || "", ids: body.attached || []};
       if (name === "stop") { ok = !out.failed.length; const s = stoppedSay(out); if (out.failed.length) toast(s); await load(); } else await took(out.done, true);
-    } catch (e) { if (e.code === "secret") { acting = false; idle(); throw e; } if (name === "answer" && UNSURE.includes(e.code)) maybe[body.need] = true; oops(e); resend(e, files, body); await load(); }
+    } catch (e) { if (files && !holds(onItsWay[files], drafts[files] || "")) setAside(e, onItsWay[files].say); if (e.code === "secret") { acting = false; idle(); throw e; } if (name === "answer" && UNSURE.includes(e.code)) maybe[body.need] = true; oops(e); resend(e, files, body); await load(); }
     acting = false; idle();
     return ok;
   }
@@ -524,7 +538,7 @@
     put("agents", [data.agents, data.spend, open.quota], agents);
     put("pick", [w, here().map(a => [a.agent, a.models])], picker);
     put("files", fileSign("box"), () => [filesView("box")]);
-    put("reply", [answer, stray && confirm], () => [stray && confirmCard(confirm), answer && (answer.secret ? secretCard() : answer.plan ? planCard(answer) : askCard(answer.ask))]);
+    put("reply", [answer, stray && confirm, aside], () => [asideView(), stray && confirmCard(confirm), answer && (answer.secret ? secretCard() : answer.plan ? planCard(answer) : askCard(answer.ask))]);
     put("jobs", [data.jobs, data.needs, data.unread, jobId, minute], list);
     $("main").classList.toggle("open", !!(job || form)); $("job").hidden = !job && !form;
     put("jobTop", [job, data.needs, form && formKey(form), confirm, minute, innerWidth <= 1000], () => job ? jobTop() : form ? [jobHead(form.loose.ask, closeForm), form.loose.why && h("p.small", form.loose.why)] : []);
@@ -572,6 +586,7 @@
     if (!left.planned) pick = left.wish; else if ($("say").value === left.text) sent = {text: left.text, wish: left.wish};
     wanted = left.project; own = left.own;
     Object.assign(drafts, Object.fromEntries(left.written)); Object.assign(unanswered, left.unanswered);
+    aside = left.aside || [];
     for (const [k, l] of left.files) bags[k] = l.filter(f => f.id);
     lostFiles(left.files.flatMap(([, l]) => l.filter(f => !f.id)));
   }
@@ -582,8 +597,8 @@
     const asked = keyed.size ? {} : Object.fromEntries(Object.entries(unanswered).filter(([, u]) => Date.now() - u.at < AGAIN_MS));
     const {task, ...picked} = wish(), planned = !!(text && (answer?.plan || sent && !answer));          // sent and no answer: a plan that is to come back
     const at = form || left?.form, done = mail && at && formKey(at) === mail.k && !written.some(([k]) => k === mail.k) && !files.some(([k]) => k === mail.k);
-    const all = {text, files, written, unanswered: asked, wish: planned ? wish() : picked, planned, own, project: inside(), form: at && !done ? {...at, secret: undefined} : null};
-    store(sessionStorage, LEFT, text || files.length || written.length || all.form || all.own || Object.keys(all.wish).length || Object.keys(asked).length ? JSON.stringify(all) : "");
+    const kept = aside.filter(x => !x.secret), all = {text, files, written, aside: kept, unanswered: asked, wish: planned ? wish() : picked, planned, own, project: inside(), form: at && !done ? {...at, secret: undefined} : null};
+    store(sessionStorage, LEFT, text || files.length || written.length || kept.length || all.form || all.own || Object.keys(all.wish).length || Object.keys(asked).length ? JSON.stringify(all) : "");
   }
   async function takeOut() {
     while (left && !data) { await new Promise(r => setTimeout(r, 1500)); await load(); }

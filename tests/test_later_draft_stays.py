@@ -56,7 +56,8 @@ KEPT = "[...document.querySelectorAll('#detail .block')].find(n=>/not written|�
 
 
 @pytest.mark.parametrize("texts,left", [(["the second"], "the second"), (["", "the first"], "the first"), (["the first."], "."),
-                                        (["the first.", "the first"], None)], ids=["other words", "the same again", "added", "nothing in the end"])
+                                        (["the first.", "the first"], None), (["the xfirst", "the first"], None)],
+                         ids=["other words", "the same again", "added", "nothing in the end", "changed and changed back"])
 def test_written_while_the_preview_is_made(bench, texts, left):
     b, root, keys = bench
     look_at(b, keys["a"])
@@ -74,6 +75,38 @@ def test_written_while_the_preview_is_made(bench, texts, left):
     b.wait_for("document.querySelector('#draftError')?.classList.contains('good') && !document.querySelector('#draft')")      # answered
     assert b.evaluate(KEPT) == left
     assert [e["text"] for e in board.entries(root) if e["from"] == "user"] == ["the first"]
+
+
+def over(b, box, text):
+    """All that is in the box is selected and one thing put over it, as a paste does."""
+    b.evaluate(f"(()=>{{const w=document.querySelector('{box}');w.focus();w.select()}})()")
+    b.call("Input.insertText", {"text": text})
+
+
+def test_words_put_over_the_first_are_new_and_the_first_stay_when_cancelled(bench):
+    b, root, keys = bench
+    look_at(b, keys["a"])
+    write(b, "#draft", "the first")
+    b.evaluate(PREVIEW)
+    b.wait_for("held.length===1")
+    over(b, "#draft", "the first, but later")
+    b.evaluate("held[0].go()")
+    b.wait_for("document.querySelector('#confirm').open")
+    b.evaluate("document.querySelector('#cancel').click()")
+    b.wait_for("!document.querySelector('#confirm').open && !!document.querySelector('#decision .block pre')")
+    assert b.evaluate(DRAFT) == "the first, but later" and b.evaluate("document.querySelector('#decision .block pre').textContent") == "the first"
+
+
+def test_a_preview_that_is_refused_keeps_the_first_too(bench):
+    b, root, keys = bench
+    look_at(b, keys["a"])
+    write(b, "#draft", "the first")
+    b.evaluate(PREVIEW)
+    b.wait_for("held.length===1")
+    write(b, "#draft", "the second")
+    b.evaluate("held[0].no('too_long')")
+    b.wait_for("!!document.querySelector('#decision .block pre')")
+    assert b.evaluate("document.querySelector('#decision .block pre').textContent") == "the first" and b.evaluate(DRAFT) == "the second"
 
 
 def test_what_was_sent_is_gone_and_what_was_cancelled_stays(bench):
@@ -132,6 +165,7 @@ def test_a_draft_about_an_item_that_left_the_list_is_above_the_list(bench):
     board.post(root, "codex:one", "claude:lead", "and shipped", "c")
     b.evaluate("document.querySelector('#refresh').click()")
     b.wait_for("document.querySelector('#tasks').innerText.includes('well done')")
+    assert "one · c · #" in b.evaluate("document.querySelector('#tasks .block').innerText")                 # which it was
     b.evaluate("document.querySelector('#tasks .block .outline:last-child').click()")
     b.wait_for("!document.querySelector('#tasks').innerText.includes('well done')")
     assert note
@@ -146,7 +180,27 @@ def test_the_box_stays_while_the_record_is_read_again(bench):
     board.post(root, "codex:one", "all", "@person proceed? I am waiting", "a")
     b.evaluate("document.querySelector('#refresh').click()")
     b.wait_for("!!window.slow || document.querySelector('#tasks').innerText.includes('half a sen')")
-    assert b.evaluate("document.activeElement.id==='draft' && document.activeElement.selectionStart") == 4
+    caret = "document.activeElement.id==='draft' && document.activeElement.selectionStart"
+    assert b.evaluate(caret) == 4
+    if b.evaluate("!!window.slow"):
+        b.evaluate("(()=>{window.old=document.querySelector('#draft');slow()})()")
+        b.wait_for("!old.isConnected")
+        assert b.evaluate(caret) == 4 and b.evaluate(DRAFT) == "half a sen"
+
+
+def test_a_word_that_is_being_composed_is_not_broken_off(bench):
+    b, root, keys = bench
+    look_at(b, keys["a"])
+    b.evaluate("document.querySelector('#draft').focus()")
+    b.call("Input.imeSetComposition", {"text": "ni", "selectionStart": 2, "selectionEnd": 2})
+    b.evaluate("window.old=document.querySelector('#draft')")
+    board.post(root, "codex:one", "claude:lead", "built", "c")
+    b.evaluate("(()=>{const f=window.fetch;window.reads=0;window.fetch=(u,o)=>{reads++;return f(u,o)}})()")
+    b.evaluate("new Promise(r=>setTimeout(r,5600))")          # the page looks every 5 s
+    assert b.evaluate("old.isConnected && reads") == 0
+    b.call("Input.insertText", {"text": "你"})
+    b.wait_for("document.querySelector('#tasks').innerText.includes('built')")
+    assert b.evaluate(DRAFT) == "你"
 
 
 def test_only_the_preview_asked_for_last_is_shown(bench):
@@ -172,6 +226,48 @@ def test_written_while_the_board_page_sends(page, texts, left):  # noqa: F811
     write(b, "#saytext", *texts)
     b.evaluate(SENT)
     assert b.evaluate("document.querySelector('#saytext').value") == left
+
+
+def test_the_first_stays_while_its_preview_is_there_and_the_next_is_typed(page):  # noqa: F811
+    b = reply(page)
+    b.evaluate(SENT)
+    first, ask = "[...document.querySelectorAll('#saybox pre')].map(n=>n.textContent)", "press('[data-do=say-prep]')"
+    write(b, "#saytext", "one")
+    b.evaluate(ask)
+    b.wait_for("held.length===3")
+    over(b, "#saytext", "one, but later")
+    b.evaluate("held[2].ok({nonce:'n',to:'claude',reply_to:1,thread:'x',cmd:'ccx reply'})")
+    b.wait_for("!!document.querySelector('[data-do=say-run]')")
+    write(b, "#saytext", "one, but later!")
+    assert b.evaluate(first) == ["one"] and b.evaluate("!!document.querySelector('[data-do=say-run]')")
+    b.evaluate(ask)                                              # the next is asked for: the first was not sent
+    b.wait_for("held.length===4")
+    assert b.evaluate(first) == ["one"]
+    write(b, "#saytext", "", "three")
+    b.evaluate("held[3].no('no')")
+    b.wait_for("document.querySelectorAll('#saybox pre').length===2")
+    assert b.evaluate(first) == ["one", "one, but later!"] and b.evaluate("document.querySelector('#saytext').value") == "three"
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_what_ran_is_named_beside_the_next_preview(page, fails):  # noqa: F811
+    b, _ = page
+    b.evaluate("""(()=>{const real=window.fetch;window.wait={};window.fetch=(u,o)=>/chat\\/(prepare|run)$/.test(u)?
+        new Promise(d=>wait[u.split('/').pop()]=(x,s)=>d(new Response(JSON.stringify(x),{status:s||200}))):real(u,o)})()""")
+    for cmd in ("ccx list", "ccx board"):
+        write(b, "#chat-input", cmd)
+        b.evaluate("(()=>{wait.prepare=null;document.querySelector('[data-chat=preview]').disabled=false;document.querySelector('[data-chat=preview]').click()})()")
+        b.wait_for("!!wait.prepare")
+        b.evaluate("wait.prepare({nonce:'n',cmd:%s,argv:['ccx'],brief:''})" % json.dumps(cmd))
+        b.wait_for("document.querySelector('.ui-chat .cmd pre')?.textContent===" + json.dumps(cmd))
+        if cmd == "ccx list":
+            b.evaluate("document.querySelector('[data-chat=confirm]').click()")
+            b.wait_for("!!wait.run")
+    b.evaluate("wait.run({error:'no'},500)" if fails else "wait.run({href:'/runs/r-1'})")
+    b.wait_for("!!document.querySelector('.ui-chat [role=status]')")
+    assert "ccx list" in b.evaluate("document.querySelector('.ui-chat [role=status]').innerText")
+    assert b.evaluate("document.querySelector('.ui-chat .cmd pre').textContent") == "ccx board"
+    assert b.evaluate("!!document.querySelector('[data-chat=confirm]')")
 
 
 def test_that_a_command_was_started_is_said_though_the_next_is_being_typed(page):  # noqa: F811
@@ -236,8 +332,7 @@ def test_words_put_over_the_sent_ones_are_new_though_they_begin_alike(chat):
     write(b, "#words", "yes")
     b.evaluate("document.querySelector('#job [data-f=sendform]').click()")
     b.wait_for("held.length===1")
-    b.evaluate("(()=>{const w=document.querySelector('#words');w.focus();w.select()})()")
-    b.call("Input.insertText", {"text": "yes, but rename it"})                     # one change, as from an input method
+    over(b, "#words", "yes, but rename it")
     b.evaluate("held[0].go()")
     b.wait_for("!document.querySelector('#words') && !!document.querySelector('#job [data-f=stopsay]')")
     b.evaluate("document.querySelector('#job [data-f=stopsay]').click()")
@@ -258,3 +353,72 @@ def test_written_while_a_job_is_started(chat, texts, left):
     b.evaluate("go()")
     b.wait_for("document.querySelector('#jobs').innerText.includes('ix the footer')")          # it was started
     assert b.evaluate("document.querySelector('#say').value") == left
+
+
+def started(b, first):
+    b.evaluate("(()=>{const f=window.fetch;window.starts=[];window.fetch=(u,o)=>u.endsWith('/start')?new Promise((d,no)=>starts.push({go:()=>d(f(u,o)),"
+               "no:()=>d(new Response(JSON.stringify({ok:false,error:{code:'limit',say:'too much'}})))})):f(u,o)})()")
+    start(b, first, 1)
+
+
+def start(b, text, n):
+    write(b, "#say", "", text)
+    b.evaluate("document.querySelector('#box').requestSubmit()")
+    b.wait_for("!!document.querySelector('[data-f=start]') && document.querySelector('#send').getAttribute('aria-disabled')==='false'")
+    b.evaluate("document.querySelector('[data-f=start]').click()")
+    b.wait_for(f"starts.length==={n}")
+
+
+def test_two_starts_at_once_each_keep_their_own_words(chat):
+    b = chat
+    started(b, "Codex writes. Fix the footer")
+    start(b, "Codex writes. Fix the title", 2)
+    b.evaluate("starts[0].go()")
+    b.wait_for("document.querySelector('#jobs').innerText.includes('ix the footer')")
+    assert b.evaluate("document.querySelector('#say').value") == "Codex writes. Fix the title"
+    b.evaluate("starts[1].no()")
+    b.wait_for("document.querySelector('#send').getAttribute('aria-disabled')==='false'")
+    assert b.evaluate("document.querySelector('#say').value") == "Codex writes. Fix the title" and b.evaluate("!!document.querySelector('[data-f=start]')")
+
+
+def test_a_job_that_did_not_start_is_in_sight_beside_the_next(chat):
+    b = chat
+    started(b, "Codex writes. Fix the footer")
+    write(b, "#say", "", "Another job")
+    b.evaluate("starts[0].no()")
+    b.wait_for("!!document.querySelector('#reply pre')")
+    assert b.evaluate("document.querySelector('#reply pre').textContent") == "Codex writes. Fix the footer"
+    assert "too much" in b.evaluate("document.querySelector('#reply').innerText") and b.evaluate("document.querySelector('#say').value") == "Another job"
+    b.call("Page.reload")
+    b.wait_for("document.querySelector('#say')?.value==='Another job' && !!document.querySelector('#reply pre')")
+    b.evaluate("document.querySelector('[data-f=aside0]').click()")
+    b.wait_for("!document.querySelector('#reply pre')")
+
+
+def test_who_was_picked_for_the_next_job_stays(chat):
+    b = chat
+    started(b, "Fix the footer")
+    write(b, "#say", "Fix the footer, and the title")
+    who = "document.querySelector('#who').textContent"
+    auto = b.evaluate(who)
+    b.evaluate("document.querySelector('#who').click()")
+    b.evaluate("[...document.querySelectorAll('#pick-to button')].find(n=>/codex/i.test(n.textContent)).click()")
+    picked = b.evaluate(who)
+    assert picked != auto
+    b.evaluate("starts[0].go()")
+    b.wait_for("document.querySelector('#say').value===', and the title'")
+    assert b.evaluate(who) == picked
+
+
+def test_the_words_of_a_reply_that_was_refused_stay_in_sight(chat):
+    b, more = chat, "document.querySelector('#job [data-f=more]')"
+    b.evaluate("document.querySelector('[data-f=s4]').click()")
+    b.wait_for(f"!!{more}")
+    b.evaluate(more + ".click()")
+    write(b, "#words", "yes")
+    b.evaluate("document.querySelector('#job [data-f=sendform]').click()")
+    b.wait_for("held.length===1")
+    write(b, "#words", "no")
+    b.evaluate("held[0].cut()")
+    b.wait_for("!!document.querySelector('#reply pre')")
+    assert b.evaluate("document.querySelector('#reply pre').textContent") == "yes" and b.evaluate("document.querySelector('#words').value") == "no"

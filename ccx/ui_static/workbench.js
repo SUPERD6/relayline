@@ -23,6 +23,7 @@
   let online = false, fetching = false, generation = 0;
   let toastId, lastIndex = "", lastList = "", force = false;
   let idleOpen = false;                                 // projects with no recent task: folded into one line
+  let composing = null;
   let job = null, saving = false, asked = null;         // the open preview; a confirmation on its way; the preview asked for last
   let armed = null, marking = false;                    // "all seen": first click arms it for a few seconds; writing
   let activeStream = null, activeStreamRunId = "", activeStreamHost = null, activeStreamHead = null;
@@ -534,13 +535,14 @@
     try {
       const info = await request(api+"/"+row.key);
       if (id !== generation) return;
+      if (quiet && composing?.isConnected) { lastIndex = ""; return; }
       if (info.key !== row.key || info.revision !== row.revision || info.status !== row.status) throw Error("changed");
       detail = info;
       panel();
       if (user) $("detail").focus({preventScroll:true});
     } catch(e) {
       if (id !== generation) return;
-      if ((preserveStream || quiet) && e.message === "changed") {
+      if ((preserveStream || quiet) && (e.message === "changed" || document.activeElement?.id === "draft")) {
         // Retry on the next refresh tick so header metadata catches up once disk writes settle.
         lastIndex = "";
         return;
@@ -644,10 +646,10 @@
     hint.id = "draftHint"; input.setAttribute("aria-describedby","draftHint draftError");
     // the version as recorded now: a preview in between may have moved it on
     // a draft already removed (written, or discarded) starts again from the record as it is now
-    const save = () => drafts.set(r.key,{text:input.value, reason:$("reason")?.value || "",
+    const save = () => drafts.set(r.key,{about:about(r), text:input.value, reason:$("reason")?.value || "",
                                          revision:drafts.get(r.key)?.revision || (detail?.key===r.key ? detail : r).revision});
-    input.onbeforeinput = () => { if (asked?.key===r.key && input.selectionStart < asked.text.length) asked.anew = true; };
-    input.oninput = () => { if (asked?.key===r.key && !input.value.startsWith(asked.text)) asked.anew = true; save(); };
+    input.addEventListener("beforeinput",() => { if (asked?.key===r.key && !input.selectionStart && input.selectionEnd >= asked.text.length) asked.anew = true; });
+    input.oninput = () => { if (asked?.key===r.key && !input.value) asked.anew = true; save(); };
     box.append(field,input,hint);
     if (draft.text && draft.revision!==r.revision)
       box.append(dom("p","small",t("你写草稿之后这条记录有了变化。预览前请先看一眼最新内容。","This record changed after you began the draft. Check the latest before previewing.")));
@@ -688,8 +690,16 @@
   // Words about an item that left the list: nothing opens it any more, so they stand above the list.
   function strays() {
     const listed = new Set(data.tasks.map(r=>r.key));
-    return [...new Set([...unsent.keys(),...drafts.keys()])].filter(k => !listed.has(k)).flatMap(k => [...unsentBlocks(k,renderList),
-      ...(drafts.get(k)?.text ? [draftBlock(drafts.get(k).text,notes.get(k)?.unknown,()=>{ drafts.delete(k); renderList(); })] : [])]);
+    return [...new Set([...unsent.keys(),...drafts.keys()])].filter(k => !listed.has(k)).flatMap(k => [
+      ...unsentBlocks(k,renderList).map((b,i) => named(b,unsent.get(k)[i].about)),
+      ...(drafts.get(k)?.text ? [named(draftBlock(drafts.get(k).text,notes.get(k)?.unknown,()=>{ drafts.delete(k); renderList(); }),drafts.get(k).about)] : [])]);
+  }
+  const about = r => (projectOf(r.project)?.name || "")+" · "+(r.source==="message" ? r.thread+" · #"+r.message_id : r.title);
+  const named = (b, title) => { b.firstChild.after(dom("p","small",title)); return b; };
+  // What was to be written and was not (or maybe): when the box no longer holds it, it stays in sight.
+  function setAside(r, was, unknown=false) {
+    if (was.text && !holds(was,drafts.get(r.key)?.text || ""))
+      unsent.set(r.key,[...(unsent.get(r.key) || []),{text:was.text, unknown, about:about(r)}]);
   }
   function messages(r, target) {
     const original = r.messages.find(m=>m.id===r.message_id);
@@ -922,15 +932,16 @@
   async function preview(r, action) {
     const text = $("draft")?.value ?? "", reason = action==="reject" ? $("reason")?.value || "" : "";
     const mine = asked = {key:r.key, text, anew:false};
-    drafts.set(r.key,{text, reason:$("reason")?.value || "", revision:drafts.get(r.key)?.revision || r.revision});
+    drafts.set(r.key,{about:about(r), text, reason:$("reason")?.value || "", revision:drafts.get(r.key)?.revision || r.revision});
     notes.delete(r.key); $("draftError").textContent = ""; $("draftError").className = "note";
     document.querySelectorAll("[data-action=preview]").forEach(b => { b.disabled = true; });
     try {
       const p = await request(api+"/prepare",{key:r.key, revision:r.revision, action, text, reason});
-      if (asked !== mine) return;               // another preview was asked for since: that one is shown
+      if (asked !== mine) { setAside(r,mine); if (selected===r.key) panel(); return; }      // another preview was asked for since: that one is shown
       if (drafts.has(r.key)) drafts.set(r.key,{...drafts.get(r.key), revision:r.revision});   // previewed against this version
       job = {preview:p, row:r, sent:mine}; showPreview(p);
     } catch(e) {
+      setAside(r,mine);
       notes.set(r.key,{text:()=>writeError(e,action), kind:"bad"});
       panel();
       if (asked === mine && ["note_required","text_required","too_long"].includes(e.message)) $("draft")?.focus();
@@ -1011,7 +1022,7 @@
       const refused = Object.hasOwn(refusals,e.message) && !maybe.includes(e.message);
       const text = () => refused || maybe.includes(e.message) ? writeError(e) : t(...refusals.receipt_unknown);
       const here = holds(sent,drafts.get(r.key)?.text || "");
-      if (!here) unsent.set(r.key,[...(unsent.get(r.key) || []),{text:sent.text, unknown:!refused}]);
+      setAside(r,sent,!refused);
       notes.set(r.key,{text, kind:"bad", unknown:!refused && here});
       $("confirmError").textContent = text(); $("cancel").disabled = false;
       $("commit").disabled = true; job = null;               // never the same confirmation twice from here
@@ -1022,8 +1033,11 @@
     }
   }
 
+  // While an input method composes a word a redraw would break it off.
+  document.addEventListener("compositionstart",e=>{ composing = e.target; });
+  document.addEventListener("compositionend",()=>{ composing = null; });
   async function refresh(manual=false) {
-    if (fetching || saving || $("confirm").open) { force ||= manual; return; }
+    if (fetching || saving || $("confirm").open || !manual && composing?.isConnected) { force ||= manual; return; }
     fetching=true;
     try {
       const next=await request(api);
@@ -1051,7 +1065,7 @@
   $("commit").onclick=commit;
   $("cancel").onclick=()=>{ if (!saving) $("confirm").close(); };
   $("confirm").oncancel=e=>{ if (saving) e.preventDefault(); };          // Esc: like Cancel, never mid-write
-  $("confirm").onclose=()=>{ job=null; panel(); refresh(true); $("draft")?.focus({preventScroll:true}); };
+  $("confirm").onclose=()=>{ if (job) setAside(job.row,job.sent); job=null; panel(); refresh(true); $("draft")?.focus({preventScroll:true}); };
   $("query").oninput=renderList;
   $("projectQuery").oninput=()=>{ if (data) sidebar(data.tasks.filter(r=>!project || r.project===project)); };
   $("skip").onclick=e=>{ e.preventDefault(); body.classList.remove("showMenu","showItem"); $("tasks").focus(); };

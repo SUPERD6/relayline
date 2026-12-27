@@ -709,8 +709,9 @@
      reply goes through the same two steps as a button: prepare (the server answers what it will write and a nonce),
      then a second click writes it once, as the person, via ui. It is a message on the board, never a command. */
   let CONV = null, CONVKEY = "", CONVSIG = "", CONVBUSY = false, CONVERR = "", SAY = null;
-  const DRAFT = {}, UNSENT = {};          /* being written; did not get there, until the person puts it away */
+  const DRAFT = {}, UNSENT = {};          /* being written; did not get there and is not in the box, until the person puts it away */
   /* written since s.text was sent: what was added to it, or all of it where the sent words themselves were changed */
+  /* s.anew: the box was emptied since, or all that was sent was put over: what is in it now is new, however it begins */
   const holds = (s, w) => !s.anew && w.startsWith(s.text), addedTo = (s, w) => holds(s, w) ? w.slice(s.text.length) : w;
   function convs() { return (D && D.conversations) || []; }
   function convTodos() { const out = []; for (const c of convs()) for (const x of c.todos || []) out.push({c, x}); return out; }
@@ -748,8 +749,13 @@
     const flags = (x.stuck ? ` <span class="warn">${t("conv_stuck", {n: x.run})}</span>` : "") + ((x.asks || []).length ? ` <span class="warn">${t("conv_asks_badge")}</span>` : "");
     return `<h2>${open ? esc(x.thread) : `<a href="${convHref(pid, x.key)}">${esc(x.thread)}</a>`} <span class="cost">${t("conv_msgs", {n: x.n})} · ${clock(x.last)}</span>${flags}</h2>`;
   }
+  /* A message that is given up for the next one: when the box no longer holds its words, they stay in sight. */
+  function setAside(s) {
+    if (s && s.text && !holds(s, DRAFT[s.key] || "")) (UNSENT[s.key] = UNSENT[s.key] || []).push(s);
+    if (SAY === s) SAY = null;
+  }
   function sayBox(key) {
-    return (UNSENT[key] || []).map(s => `<div class="k"><span class="warn">${t("conv_unsent", {e: s.msg || ""})}</span></div><pre class="says btext mono">${esc(s.text)}</pre>`).join("")
+    return (UNSENT[key] || []).map(s => `<div class="k"><span class="warn">${t(s.sent ? "conv_unsent" : "conv_not_sent", {e: s.msg || ""})}</span></div><pre class="says btext mono">${esc(s.text)}</pre>`).join("")
       + (UNSENT[key] ? `<div class="acts"><button class="btn" data-do="say-drop">${t("conv_drop")}</button></div>` : "") + sayNow(key);
   }
   function sayNow(key) {
@@ -813,11 +819,12 @@
     const ta = $("saytext"); if (!ta || !CONV || SNAP || (SAY && SAY.stage === "busy" && SAY.sent)) return;      /* one at a time */
     const key = ta.dataset.saykey, cut = key.indexOf("|"), pid = key.slice(0, cut), thread = key.slice(cut + 1);
     const x = CONV.threads.find(z => z.key === thread), text = DRAFT[key] = ta.value;
+    setAside(SAY);
     const s = SAY = {key, stage: "busy", text}; paintSay();
     try {
       const r = await post("/api/say/prepare", {project: pid, thread, reply_to: x ? x.reply.id : null, text});
-      Object.assign(s, {stage: "confirm", nonce: r.nonce, to: r.to, id: r.reply_to, thread: r.thread, cmd: r.cmd});
-    } catch (e) { Object.assign(s, {stage: "err", msg: e.message}); }
+      Object.assign(s, {stage: "confirm", apart: !holds(s, DRAFT[s.key] || ""), nonce: r.nonce, to: r.to, id: r.reply_to, thread: r.thread, cmd: r.cmd});
+    } catch (e) { Object.assign(s, {stage: "err", msg: e.message}); if (SAY === s && !holds(s, DRAFT[s.key] || "")) setAside(s); }
     paintSay();
   }
   async function runSay() {
@@ -836,7 +843,7 @@
     } catch (e) {
       const ta = $("saytext"), here = ta && ta.dataset.saykey === s.key;
       Object.assign(s, {stage: "err", msg: e.message});
-      if (!holds(s, DRAFT[s.key] || "")) { (UNSENT[s.key] = UNSENT[s.key] || []).push(s); SAY = null; }      /* the box has the next text already */
+      if (!holds(s, DRAFT[s.key] || "")) setAside(s);      /* the box has the next text already */
       if (here) paintSay(); else { FLASH = {ok: false, html: t("conv_reply_to", {to: toName(s.to), id: s.id}) + " — " + t("act_failed", {e: e.message || ""})}; render(); }
     }
   }
@@ -1402,7 +1409,8 @@
     if (!CHATRESULT) return "";
     const body = CHATRESULT.delegated === false ? `${t("chat_not_delegated")} · ${esc(CHATRESULT.decision)}<pre>${esc(CHATRESULT.reason)}</pre>`
       : esc(CHATRESULT.error || (CHATRESULT.demo ? t("act_demo") : t("chat_sent")));
-    return `<div role="status">${body} ${CHATRESULT.href ? `<a href="${esc(CHATRESULT.href)}">${t("runs_open")}</a>` : ""}</div>`;
+    const of = CHATRESULT.of ? `<p class="cost">${esc(CHATRESULT.of.project)} · <code class="mono">${esc(CHATRESULT.of.cmd)}</code></p>` : "";      /* another may be in the box by now */
+    return `<div role="status">${of}${body} ${CHATRESULT.href ? `<a href="${esc(CHATRESULT.href)}">${t("runs_open")}</a>` : ""}</div>`;
   }
   async function refreshChatResult() {
     if (!CHATRESULT || !CHATRESULT.pending || !CHATRESULT.result_url || SNAP) return false;
@@ -1479,7 +1487,11 @@
     btn.disabled = true;
     try {
       if (btn.dataset.chat === "preview") { await previewChat(); }
-      else if (CHATPREP) { const nonce = CHATPREP.nonce; CHATPREP = null; CHATRESULT = await post("/api/chat/run", {nonce}); }
+      else if (CHATPREP) {
+        const {nonce, cmd} = CHATPREP, of = {cmd, project: ((D.projects || []).find(p => p.id === CHATPROJECT) || {}).name || ""};
+        CHATPREP = null;
+        try { CHATRESULT = {...await post("/api/chat/run", {nonce}), of}; } catch (err) { CHATRESULT = {error: err.message, of}; }      /* a preview made meanwhile stays */
+      }
     } catch (err) { CHATRESULT = {error: err.message}; CHATPREP = null; }
     repaintChat();
   });
@@ -1546,7 +1558,7 @@
     if (el.dataset.do === "say-prep") { prepSay(); return; }
     if (el.dataset.do === "say-run") { runSay(); return; }
     if (el.dataset.do === "say-drop") { const ta = $("saytext"); if (ta) { delete UNSENT[ta.dataset.saykey]; paintSay(); } return; }
-    if (el.dataset.do === "say-cancel") { SAY = null; paintSay(); return; }
+    if (el.dataset.do === "say-cancel") { setAside(SAY); SAY = null; paintSay(); return; }
     if (el.dataset.sug !== undefined) { if (!SNAP && !el.disabled) decideSug(el.dataset.sug, el.dataset.ok === "1"); return; }
     if (el.dataset.do === "act-cancel") { ACT = null; paintAct(); return; }
     if (el.dataset.do === "next-wait") { stepWaiting(1); return; }
@@ -1614,13 +1626,14 @@
     if (e.target.id === "saytext") {
       const key = e.target.dataset.saykey, max = (CONV && CONV.say_max) || 4000;
       DRAFT[key] = e.target.value;
-      if (SAY && SAY.key === key && !e.target.value.startsWith(SAY.text)) SAY.anew = true;
+      if (SAY && SAY.key === key && SAY.stage === "busy" && !e.target.value) SAY.anew = true;
       const n = $("saycount"); if (n) n.textContent = t("conv_chars", {n: e.target.value.length, m: max});
-      if (SAY && SAY.key === key && SAY.stage !== "busy" && SAY.text !== e.target.value) { SAY = null; paintSay(); }
+      if (SAY && SAY.key === key && SAY.stage !== "busy" && !SAY.apart && SAY.text !== e.target.value) { SAY = null; paintSay(); }
     }
   });
   document.addEventListener("beforeinput", (e) => {
-    if (e.target.id === "saytext" && SAY && SAY.key === e.target.dataset.saykey && e.target.selectionStart < SAY.text.length) SAY.anew = true;
+    const w = e.target;
+    if (w.id === "saytext" && SAY && SAY.key === w.dataset.saykey && SAY.stage === "busy" && !w.selectionStart && w.selectionEnd >= SAY.text.length) SAY.anew = true;
   });
   document.addEventListener("toggle", (e) => {
     const ds = e.target.dataset || {};
@@ -1681,7 +1694,12 @@
     const el = $("announce");
     if (el && fresh.length) el.textContent = t("todo_new", {n: fresh.length}) + " " + fresh.slice(0, 3).join("; ");
   }
+  /* While an input method composes a word a redraw would break it off. */
+  let COMPOSING = null;
+  document.addEventListener("compositionstart", e => { COMPOSING = e.target; });
+  document.addEventListener("compositionend", () => { COMPOSING = null; });
   async function poll() {
+    if (COMPOSING && COMPOSING.isConnected) return setTimeout(poll, 500);
     try {
       let changed = await refresh();
       changed = (await refreshChatResult()) || changed;
