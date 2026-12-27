@@ -136,6 +136,40 @@ BASE_TIP = ("ccx: tip: --base upstream (or `ccx config set worktree.base upstrea
             "upstream instead")
 
 
+def _local_git_env() -> dict:
+    # A partial clone may otherwise fetch missing objects while inspecting a ref or checking out the tree.
+    return {**real_objects(), "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none", "GIT_TERMINAL_PROMPT": "0"}
+
+
+def branch_start(cwd: Path, name: str, *, mode: str = "write", worktree: bool = True) -> dict:
+    """Only literal, existing branch refs. No DWIM, symbolic aliases, rev expressions or upstream refresh."""
+    if mode != "write" or worktree is not True:
+        raise ValueError("--from-branch requires a write run with --worktree")
+    heads, remotes = "refs/heads/", "refs/remotes/"
+    if not isinstance(name, str) or not name or not name.isprintable() or name != name.strip():
+        raise ValueError("--from-branch needs a nonempty branch name")
+    short = name.removeprefix(heads) if name.startswith(heads) else name.removeprefix(remotes)
+    if (name.startswith("refs/") and not name.startswith((heads, remotes))
+            or short.startswith("-") or short in ("HEAD", "@") or not short
+            or name.startswith(remotes) and "/" not in short
+            or _git(cwd, "check-ref-format", heads + short)[0]):
+        raise ValueError(f"invalid branch name {name!r}")
+    refs = [name] if name.startswith("refs/") else [heads + name] + ([remotes + name] if "/" in name else [])
+    # A for-each-ref pattern also matches children. Compare the exact full names, including case.
+    r = subprocess.run([git_exe(cwd), "for-each-ref", "--format=%(refname)%09%(symref)%09%(objecttype)%09%(objectname)",
+                        *refs], cwd=cwd, env=_local_git_env(), stdin=subprocess.DEVNULL, capture_output=True)
+    wanted = {ref.encode("utf-8") for ref in refs}
+    matches = [row.split(b"\t") for row in r.stdout.splitlines() if row.partition(b"\t")[0] in wanted]
+    if r.returncode or not matches:
+        raise ValueError(f"branch {name!r} not found locally or unavailable (no fetch)")
+    if len(matches) != 1:
+        raise ValueError(f"ambiguous branch {name!r}: use {heads}{name} or {remotes}{name}")
+    ref, alias, kind, sha = matches[0]
+    if alias or kind != b"commit" or not re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha):
+        raise ValueError(f"branch {name!r} must point directly to a local commit")
+    return {"worktree_base": "branch", "base_ref": ref.decode("utf-8"), "base_sha": sha.decode("ascii")}
+
+
 def base_preview(cwd: str | Path, base: str | None = None) -> dict:
     """What a worktree started now would be based on, from local refs only (no fetch): for the parent of
     `ccx run --bg --worktree`, which tells the person before detaching (the detached child fetches and warns again,
@@ -216,9 +250,10 @@ def _resolve_base(root: Path, cfg: dict, base: str) -> tuple[str | None, dict]:
 
 
 def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | None = None,
-                  base: str | None = None) -> Path:
+                  base: str | None = None, from_branch: str | None = None) -> Path:
     """A new worktree on branch ccx/<run_id> in the configured location (beside the repo by default), started from
     `base`: head = the local HEAD, upstream = the current branch's upstream; None = [worktree] base (default head).
+    `from_branch` instead pins an existing local or remote-tracking branch without fetching.
     Threads of this process (the writers of one `ccx q run`
     or `ccx batch`) add theirs one at a time, so they never meet git's race above. Another process (a second ccx, a
     `ccx run --bg --worktree` beside it) still can: then this one tries again, up to `tries` times, on the branch git
@@ -232,11 +267,17 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
     root = canonical(top.stdout.strip())
     cfg = load_config()
     location = worktree_location(cfg)
-    if base is None:
-        base = worktree_base(cfg)
-    elif base not in WORKTREE_BASES:
-        raise ValueError("--base must be head or upstream")
-    start, info = _resolve_base(root, cfg, base)
+    if from_branch is not None:
+        if base is not None:
+            raise ValueError("choose either --base or --from-branch")
+        info = branch_start(root, from_branch)
+        start = info["base_sha"]
+    else:
+        if base is None:
+            base = worktree_base(cfg)
+        elif base not in WORKTREE_BASES:
+            raise ValueError("--base must be head or upstream")
+        start, info = _resolve_base(root, cfg, base)
     if base_info is not None:
         base_info.update(info)
     wt = worktree_path(root, run_id, location)
@@ -251,9 +292,13 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
         # start is a commit, which never sets up tracking; --no-track stays as a guard (branch.autoSetupMerge)
         args = ["--no-track", "-b", branch, str(wt), start] if start else ["-b", branch, str(wt)]
         for n in range(tries):
-            r = subprocess.run([git_exe(root), "worktree", "add", *args], cwd=root, env=real_objects(),
+            r = subprocess.run([git_exe(root), "worktree", "add", *args], cwd=root,
+                               env=_local_git_env() if from_branch is not None else real_objects(),
                                capture_output=True, text=True, encoding="utf-8", errors="replace")
             if r.returncode == 0:
+                if from_branch is not None and (_git(wt, "rev-parse", "HEAD") != (0, start)
+                                                or _git(wt, "symbolic-ref", "HEAD") != (0, f"refs/heads/{branch}")):
+                    raise RuntimeError(f"worktree {wt} did not start on {branch} at {start}; nothing was dispatched")
                 return wt
             if n + 1 == tries or not _WT_RACE.search(r.stderr or ""):
                 break

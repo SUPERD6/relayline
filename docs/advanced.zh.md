@@ -154,7 +154,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | 分组 | 选项 | 标签 |
 |---|---|---|
 | 任务 | `brief ...`（或 `--brief-file`、标准输入）、`--user-task-file`、`--label`、`--cwd`、`--project`、`--rules-ok`、`--after 编号`（同一件活的下一段，换一家或换读写方式）、`--carry-on 哪家[:会话]`、`--old-stopped`、`--not-agent 编号`（接着做停在这里的一段对话，见[功能](features.zh.md)） | 普通功能；这四个实验性（假 CLI；`--carry-on` 另在真的 Claude Code、Antigravity 会话上各试过一次） |
-| 做什么、在哪做 | `--mode read\|write`、`--worktree`、`--no-worktree`、`--base head\|upstream`、`--new`、`--fork`、`--seat 名字`、`--mcp` | 普通功能；`--seat` 实验性（seat：只有假 CLI） |
+| 做什么、在哪做 | `--mode read\|write`、`--worktree`、`--no-worktree`、`--base head\|upstream`、`--from-branch 名字`、`--new`、`--fork`、`--seat 名字`、`--mcp` | 普通功能。`--from-branch`、`--seat` 实验性（仅用模拟 CLI 验证） |
 | 验收 | `--check CMD`、`--review auto\|on\|off`、`--reviewer 哪家[:型号[:强度]]`、`--namecheck warn\|fail\|off`、`--strict-brief` | `--reviewer`（目前只用假 CLI 测过）和 `--strict-brief` 实验性；其余普通功能 |
 | 后台 | `--bg`、`--wait 秒` | 普通功能 |
 | 谁来做 | `--to`、`--from`、`--provider`、`--role`、`--model`、`--effort`（只和 `--model` 或 `--provider` 一起才生效）、`--tier T0..T4`、`--tradeoff save\|balanced\|fast\|cheapest`、`--no-escalate`、`--no-fallback`（只拦转别家，这次运行以后每次 `ccx resume` 也算，不拦换型号；`ask --no-fallback` 两样都拦） | `--tradeoff save` 是发布的默认值（没有测量把它和其他档位比过）；`--role` 实验性（角色：只有假 CLI）；`--provider` 用于 Kimi、GLM、Qwen、OpenRouter 时实验性（已适配，没真跑过；只有 DeepSeek 真跑过）；额度用完时默认切换到另一个智能体（`--no-fallback` 可关，该选项本身仍是普通功能）实验性（真的额度用完时换过一次，Antigravity 换到 Claude，当时还没写任何文件；其余只有假 CLI）；其余普通功能 |
@@ -164,7 +164,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | 自主和队列 | `--autonomy L0\|L1\|L2`、`--approved`、`--proposal`、`--task`、`--step`、`--quota 智能体=已用`、`--force`、`--again`（同一件活还在跑也再跑一份；和 `--carry-on` 一起用时，那段对话已经有运行接过也再接一次）、`--no-ab` | 普通功能（L0/L1）；`--autonomy L2` 实验性（自动合并的端到端尚未验证）；`--quota` 实验性（额度排序和改派：只有假 CLI 和回放样本） |
 | 先看看 | `--dry-run`：显示会试哪几档；什么也不跑 | 普通功能 |
 
-上面表里没写的其他命令选项：`ccx q add`（`--brief --dep --parent --check --minutes --mode --kind --to --budget --request-id --again --plan`）、
+上面表里没写的其他命令选项：`ccx q add`（`--brief --dep --parent --check --minutes --mode --from-branch --kind --to --budget --request-id --again --plan`）、
 `q ls`（`--gate --long`）、`q run` 和 `q resume`（`--max --once --lanes --gate --from --force --bg`）、`q accept`（`--all-ready --check --dry-run --into-protected`）、
 `q done`（`--ok --note`）、`q confirm`（`--all --ok --code`）、`q nod`（`--off`）、`verify` 的抽查（`--sweep --after-h --sample --list --days --project --state --include-evals
 --builtin --b --agent-id`）、`route` 和 `propose`（`--lead --ctx-files --ctx-tokens --lead-ctx --turns-left --requests

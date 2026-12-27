@@ -182,9 +182,10 @@ def carry(before: dict, record: dict) -> None:
 class Watch:
     """From before the sub-agent starts until its run has ended. Never the end of a run: what cannot be looked at is said."""
 
-    def __init__(self, cwd: Path, cfg: dict):
+    def __init__(self, cwd: Path, cfg: dict, *, local_only: bool = False):
         from .autonomy import settings
         self.cwd, self.patterns = cwd, settings(cfg)["protected"]
+        self.local_only = local_only
         self.remotes, self.more, self.pairs, self.asked, self.failed, self.noted = [], [], [], None, False, set()
         self.began, self.late = int(time.time()) - 1, None
         try:
@@ -194,7 +195,9 @@ class Watch:
             self.remotes, self.more = names[:REMOTES], names[REMOTES:]
             self.pairs = _no_push(cwd, found)
             self.noted = set(self._log())
-            self.asked = _Asked(cwd, self.remotes, self.patterns)
+            # A named worktree base uses only local refs. Keep the push guard and local reflog checks.
+            if not local_only:
+                self.asked = _Asked(cwd, self.remotes, self.patterns)
         except Exception:  # noqa: BLE001
             self.failed = True
 
@@ -211,6 +214,9 @@ class Watch:
         if not self.pairs or _told:
             return None
         _told = True
+        if self.local_only:
+            return ("an ordinary project push is blocked. With --from-branch ccx checks local push records only, "
+                    "without contacting remotes")
         return ("an ordinary `git push` to this project's remotes does not go through from a job that may change files; ccx looks before and "
                 "after whether their main branch moved")
 
@@ -288,9 +294,9 @@ class Watch:
         return any(at == commit and (what.startswith(("commit", "cherry-pick", "revert")) or "Merge made by" in what) and when >= self.began for _, _, at, what, when in self._log("--branches", "HEAD"))
 
 
-def begin(cwd: Path, cfg: dict) -> Watch:
+def begin(cwd: Path, cfg: dict, *, local_only: bool = False) -> Watch:
     """At the first start of a run that may change files, and said to whoever started it."""
-    watch = Watch(cwd, cfg)
+    watch = Watch(cwd, cfg, local_only=local_only)
     if line := watch.beforehand():
         print(f"ccx: {line}", file=sys.stderr, flush=True)
     return watch

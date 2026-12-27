@@ -18,6 +18,7 @@ class Request:
     resume_run: str | None = None   # earlier ccx run id to continue
     worktree: bool = False
     worktree_base: str | None = None   # head | upstream; None = [worktree] base (default head)
+    from_branch: str | None = field(default=None, kw_only=True)  # explicit local or remote-tracking worktree base
     escalate: bool | int | None = None
     label: str = ""
     model: str | None = None        # explicit model/effort (from task-routing or --model/--effort);

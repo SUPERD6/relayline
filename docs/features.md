@@ -2290,7 +2290,21 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `--skip-git-repo-check`). `ccx doctor` shows the selected placement. Existing runs keep their recorded paths, so
   changing the setting does not move them or change where undo, stop, resume or session archiving act; remove a
   finished worktree with `git worktree remove <path>` when its changes are safe to discard.
-  Before creating a worktree, ccx fetches only the current branch's upstream (default `[worktree] fetch = true`,
+  **Start on another branch (experimental, tested with fake agents).** Use
+  `ccx run --mode write --worktree --from-branch topic/next "edit the parser"` or name a remote-tracking
+  branch already here, such as `origin/topic`. This option excludes `--base`. It uses local refs only, even
+  with fetching enabled. It creates a fresh `ccx/<id>` branch without tracking or switching your checkout.
+  The push guard stays on. For this dispatch ccx checks local push records only and lists remotes under
+  `remote_main.not_checked`. This does not put the agent itself offline.
+  A missing or ambiguous name stops dispatch. Use `refs/heads/origin/topic` or `refs/remotes/origin/topic` to
+  disambiguate. Tags, symbolic refs and revision expressions are not starting branches.
+  `ccx q add --mode write --from-branch topic/next "edit the parser"` requests isolation even for one writer.
+  In `ccx batch` and `ccx q add --plan`, set `"from_branch": "topic/next"` on a write task. It implies
+  `"worktree": true`. The name is checked before dispatch and resolved when creating the worktree. The run
+  records `worktree_base: "branch"`, the full `base_ref` and the pinned commit `base_sha`. Inspection and undo
+  use that starting snapshot even if the name moves. Both merge commands require the target to contain that commit.
+
+  For the usual `head` and `upstream` bases, ccx fetches only the current branch's upstream (default `[worktree] fetch = true`,
   `fetch_timeout = 15` seconds), warns if the local branch is behind, and still starts from the local HEAD;
   a failed or timed-out fetch prints one warning and does not stop the run; timeouts stop Git and its helper
   processes together. Upstream lookup uses the full branch reference even when a tag has the same name.
@@ -2305,7 +2319,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   to HEAD with a note, never an error; after a failed fetch it uses the last-fetched upstream and records no
   distance; local commits not in the upstream get a warning (`local_ahead`). The worktree starts from the
   upstream's commit, recorded as `base_sha` beside `base_ref`. The record gains `worktree_base` (and
-  `worktree_base_fallback` on a fallback) only when upstream was asked for (flag or config). Every warning comes
+  `worktree_base_fallback` on a fallback) when upstream was asked for (flag or config). Every warning comes
   before the sub-agent starts; with `--bg`, the parent says it before detaching (stderr, and `base_preview` in the receipt), from
   local refs only, since the fetch happens in the detached child. ccx never fetches more than that one upstream
   and never pulls. Merging such a run back (`ccx autonomy merge`, `ccx q accept`) counts lines and files from
@@ -2315,7 +2329,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   those commits in too, an implicit pull. A resumed run uses the base of the run it continued; when that resume
   chain breaks (a record missing or unreadable, a loop, over 20 resumes), the merge is refused with `cannot tell
   where this run started` rather than measured from the merge-base.
-  Both merges (for `--base head` and upstream runs alike) take the branch the run's worktree has checked out, and
+  Both merges take the branch the run's worktree has checked out, and
   only when it is `ccx/<id>` of the run or of a run up its resume chain; a worktree on a detached HEAD or moved to
   another branch is refused (`the worktree is not on a branch` / `the worktree is on X, not ...`) rather than merged
   by the branch name the queue noted when the run ended; `ccx q accept` then says to switch the worktree back
