@@ -308,7 +308,7 @@ class TestWhatMoved(Project):
     def test_a_job_given_up_while_the_first_answer_is_waited_for_starts_no_ai(self):
         asked, answers, waits = (Path(self.tmp.name) / x for x in ("asked", "answers", "waits.py"))
         root = str(Path(__file__).resolve().parent.parent)         # a slow computer needs more than 5 seconds to give it up in
-        waits.write_text(f"import runpy, sys\nsys.path.insert(0, {root!r})\nfrom ccx import remotemain\nremotemain.FIRST = 60.0\n"
+        waits.write_text(f"import runpy, sys\nsys.path.insert(0, {root!r})\nfrom ccx import remotemain\nremotemain.FIRST = remotemain.TIMEOUT = 60.0\n"
                          f"runpy.run_path({os.path.join(root, 'ccx.py')!r}, run_name='__main__')\n", encoding="utf-8")
         git(self.repo, "config", "remote.origin.uploadpack", f"touch '{asked.as_posix()}'; i=0; "
             f"while ! test -e '{answers.as_posix()}' && test $i -lt 600; do sleep 0.1; i=$((i+1)); done; git-upload-pack")
