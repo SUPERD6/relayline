@@ -1380,6 +1380,8 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     if first_event:
         oc.first_event_at = first_event[0][0]
         oc.startup_seconds = round(max(0.0, first_event[0][1] - t_launch), 3)
+    if oc.plain_reply and (timed_out or stopped or stop_file and stop_file.exists()):
+        oc.ok, oc.result, oc.plain_reply = False, None, False
     if timed_out and not oc.ok:
         oc.error, oc.kind = f"timed out after {timeout}s", "timeout"
     if not stopped and stop_file and stop_file.exists() and not oc.ok:

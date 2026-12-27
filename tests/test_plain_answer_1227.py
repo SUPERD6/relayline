@@ -1,0 +1,134 @@
+"""#2177: only a module's clean last turn may supply a plain, unverified answer."""
+import json
+
+import pytest
+
+from ccx import assessment, leadview, modules, receipt, review, verdicts
+from ccx.agents import antigravity, declared
+from ccx.cliparts import read_back
+from test_ccx import FAKES
+from test_modules import plugin, put
+from test_queue_pipeline import QEnv
+
+
+def event(name, **fields):
+    return json.dumps({"type": "acp." + name, **fields}) + "\n"
+
+
+def reply(text, *, rc=0, before="", parse=None, stop="end_turn", **fields):
+    if parse is None:
+        agent = modules.check(plugin(error_marks=["Service failure"]), "demo", set(), "0.8.2")
+        parse = declared.adapter(agent).parse
+    stream = event("session", session_id="s") + before + event("result", text=text, stop_reason=stop, **fields)
+    return read_back(parse, stream, "", rc)
+
+
+def test_plain_answer_is_not_a_review_or_a_builtin_result():
+    text = "REVIEW: pass"
+    assert not reply(text, parse=antigravity.ADAPTER.parse).ok
+    oc = reply(text)
+    assert oc.ok and oc.result["summary"] == text
+    assert review.verdict(oc.result)["verdict"] != "pass"
+
+
+@pytest.mark.parametrize("text", ["", "  \n", "{}", '{"status": "done"}', '{"status":', "[]",
+                                  "broken: {bad}", "Service failure: try again", "Error: failed to start",
+                                  "Traceback (most recent call last):\nRuntimeError: failed", "RuntimeError: offline",
+                                  "429 Too many requests", "```json\nnot valid\n```"])
+def test_not_plain(text):
+    assert not reply(text).ok
+
+
+@pytest.mark.parametrize("opts", [dict(rc=1), dict(stop="cancelled"), dict(stop="max_tokens"),
+                                  dict(error="offline", kind="rpc"), dict(before=event("denied", tool="write")),
+                                  dict(denied=1), dict(kind="timeout")])
+def test_no_recovery_from_failure(opts):
+    assert not reply("It looks fine.", **opts).ok
+
+
+def test_structured_reports_keep_their_own_status_and_receipt():
+    report = dict(status="partial", summary="Not finished", files_changed=[], commands_run=[],
+                  verification="not-run", open_questions=[], next_step="", task_id="a", dispatch_id="b")
+    oc = reply(json.dumps(report))
+    assert oc.ok and oc.result == report and not oc.plain_reply
+    assert verdicts.how_it_ended({"ok": True, "result": oc.result}) == ("blocked", "partial")
+    for wrong in (dict(status="ok"), dict(summary=3), dict(files_changed="x"), dict(open_questions=[None])):
+        assert not reply(json.dumps({**report, **wrong})).ok
+
+
+class TestPlain(QEnv):
+    def setUp(self):
+        super().setUp()
+        self.env.update(CCX_DEMO_BIN=str(FAKES / "fake_acp.py"), FAKE_STATUS_ANTIGRAVITY="plain")
+        put(self.hub / "modules")
+        self.j("config", "set", "modules.on", "demo")
+
+    def test_read_and_write_wait_for_explicit_acceptance(self):
+        ids = [self.q("add", mode, "--brief", "calculate the answer", "--to", "demo", "--mode", mode)["id"]
+               for mode in ("read", "write")]
+        dep = self.q("add", "next", "--brief", "use the answer", "--mode", "read",
+                     "--dep", ids[0], "--dep", ids[1])["id"]
+        out = self.q("run", "--from", "claude")
+        assert out.get("unverified") == ids, out
+        for i in ids:
+            rec = self.rec(self.items()[i]["run"])
+            assert rec["result"]["summary"] == "The answer is 42.\nSee the calculation above."
+            assert "JSON" in rec["result"]["verification"]
+            assert leadview.record_headline(rec) == "UNVERIFIED"
+            compact = receipt.compact(rec)
+            assert leadview.receipt_headline(compact) == "UNVERIFIED"
+            assert assessment.why_stop(compact["assessment"], ok=compact["ok"])
+            assert verdicts.evidence(rec) is None and receipt.evidence(rec)["evidence_level"] == "unverified"
+            assert not rec.get("verdict") and not rec.get("learned")
+        assert [row["id"] for row in self.q("accept", "--all-ready")["left_unverified"]] == ids
+        self.q("accept", ids[1], "--check", "python missing_check.py", code=2)
+        assert self.items()[ids[1]]["status"] == "unverified"
+        for i in ids:
+            assert self.q("ls", "--long")["ready"] == []
+            self.q("accept", i)
+        assert self.q("ls", "--long")["ready"] == [dep]
+
+    def test_the_check_still_decides(self):
+        for code in (1, 0):
+            out = self.j("run", "--from", "claude", "--to", "demo", "--force", "--mode", "read",
+                         "--no-escalate", "--no-fallback", "--review", "off", "--check",
+                         f'python -c "raise SystemExit({code})"', "calculate the answer")
+            rec = self.rec(out["run_id"])
+            assert rec["check"]["exit"] == code
+            assert verdicts.how_it_ended(rec)[0] == ("failed" if code else "done")
+            assert out["ok"] == (not code)
+            assert leadview.record_headline(rec) == ("CHECK_FAILED" if code else "DONE")
+
+    def test_a_passed_check_does_not_supply_the_leads_approval(self):
+        item = self.q("add", "read", "--brief", "calculate the answer", "--to", "demo", "--mode", "read",
+                      "--check", "python -c pass")["id"]
+        dep = self.q("add", "next", "--brief", "use the answer", "--mode", "read", "--dep", item)["id"]
+        self.q("run", "--from", "claude", "--gate")
+        assert self.items()[item]["status"] == "done"
+        assert self.q("ls", "--long", "--gate")["ready"] == []
+        self.q("done", item, "--ok", "1")
+        assert self.q("ls", "--long", "--gate")["ready"] == [dep]
+
+    def test_short_answer_keeps_the_warning(self):
+        out = self.j("ask", "--from", "claude", "--to", "demo", "calculate the answer")
+        assert "42" in out["summary"] and "JSON" in out["hint"] and "unverified" in out["hint"]
+
+    def test_module_exits_nonzero_after_its_last_message(self):
+        self.env["FAKE_STATUS_ANTIGRAVITY"] = "plain_then_error"
+        out = self.j("run", "--from", "claude", "--to", "demo", "--force", "--mode", "read",
+                     "--no-escalate", "--no-fallback", "--check", "python -c pass", "calculate the answer", code=2)
+        rec = self.rec(out["run_id"])
+        assert not rec["ok"] and not rec.get("check") and not rec.get("plain_reply")
+        assert "exit code 3" in rec["error"]
+
+    def test_failing_check_uses_the_next_configured_attempt(self):
+        (self.hub / "ccx" / "tiers.toml").write_text(
+            '[tiers.T1]\ndemo = { model = "some-model", effort = "low" }\n'
+            '[tiers.T2]\ndemo = { model = "some-model", effort = "high" }\n', encoding="utf-8")
+        out = self.j("run", "--from", "claude", "--to", "demo", "--tier", "T1", "--mode", "read",
+                     "--review", "off", "--no-fallback", "--check", 'python -c "raise SystemExit(1)"',
+                     "calculate the answer")
+        rec = self.rec(out["run_id"])
+        assert [a["effort"] for a in rec["attempts"]] == ["low", "high"]
+        assert rec["attempts"][0]["kind"] == rec["kind"] == "check_failed"
+        assert not out["ok"] and verdicts.how_it_ended(rec)[0] == "failed"

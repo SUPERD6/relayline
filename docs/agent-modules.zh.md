@@ -36,6 +36,20 @@ ccx config set modules.on ""              # 全关
 - 角色和 `security.allowed_models` 里可以留着关掉的那家的名字，用到它时才会拒绝。
 - 坏掉的文件会被跳过并说一行，别家照常。已经在跑的程序（`ccx ui`、MCP 服务）要重启才看得到变化。
 
+## 程序最后要回什么
+
+ACP 最后一条消息应当是一个 [JSON 结果对象](../config/result.schema.json)。`status` 填 `done`、`partial`、
+`blocked` 或 `failed`。把答案写在 `summary`，用文字写 `verification`（没检查填 `not-run`）和 `next_step`。
+`files_changed`、`commands_run` 和 `open_questions` 都是字符串列表。要求回传 `task_id` 和 `dispatch_id` 时，原样返回。
+
+仅对这些试用模块，如果程序正常结束一轮（`end_turn`）、退出码为零，最后只回了普通文字，ccx 会把原话留在
+`summary`，并提醒缺少 JSON 格式。没有核实依据时，回执标题为 `UNVERIFIED`，交付状态保留为 `partial`。
+只写一句“REVIEW: pass”不能让审查通过。检查、重试和审批沿用原规则。没有核实依据的只读和写入任务都会在队列里
+标成 `unverified`，依赖它们的任务继续等。`ccx q accept --all-ready` 会跳过它们。看过答案、核实工作后再点名收下。
+
+空回复、结构有误的结果对象、请求被拒后只回普通文字、提前停止、超时、退出码非零仍算失败。像登录、额度或模型
+报错的文字也按错误处理。用 `error_marks` 标明程序自己的报错前缀。答案容易被误认成报错或损坏的 JSON 时，请按格式返回。
+
 ## 文件怎么写
 
 放在 `<hub>/modules/demo/plugin.json`，用公开的 [Agent Plugins](https://agent-plugins.org) 格式。ccx 只读 `extensions` 里自己那一段，

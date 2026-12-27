@@ -44,6 +44,24 @@ That list is for every sub-agent, so the others get the key too: signing in insi
 - A file that cannot be used is left out with a line; the other agents go on. A program that was already running
   (`ccx ui`, the MCP server) sees a change after a restart.
 
+## What the program must return
+
+End the ACP turn with one [JSON result object](../config/result.schema.json). Use `done`, `partial`, `blocked` or
+`failed` for `status`. Include the answer in `summary`, strings for `verification` (`not-run` if unchecked) and
+`next_step`, and lists of strings for `files_changed`, `commands_run` and `open_questions`. Echo `task_id` and
+`dispatch_id` unchanged when requested.
+
+Only for these experimental modules, a plain final answer on a clean `end_turn` with exit code zero stays in
+`summary` with a JSON format warning. Without evidence, the headline is `UNVERIFIED` and the delivery stays
+`partial`. A plain “REVIEW: pass” cannot pass a review. The usual check, retry and approval rules apply.
+Both read and write pieces without evidence wait as `unverified`. Their dependents wait too. `ccx q accept --all-ready`
+skips them. Read the answer and check the work before accepting a piece by name.
+
+Empty replies, malformed result objects, denied requests followed only by prose, early stops, timeouts and nonzero
+exits still fail. ccx also leaves suspected diagnostics (including login, quota and model errors) on the error path.
+Set `error_marks` for the program's own error prefixes. Use the JSON format for answers that could look like errors or
+damaged JSON.
+
 ## The file
 
 `<hub>/modules/demo/plugin.json`, in the open [Agent Plugins](https://agent-plugins.org) format. ccx reads its own part,

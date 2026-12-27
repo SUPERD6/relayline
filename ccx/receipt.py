@@ -589,6 +589,11 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     note = stop_note(record)
     if note:
         out["hint"] = ((out["hint"] + "; ") if out.get("hint") else "") + note
+    if record.get("plain_reply"):
+        # Short views such as ccx ask keep the hint but omit the self-report.
+        out["plain_reply"] = True
+        warning = "Plain reply instead of JSON. The reply itself is unverified."
+        out["hint"] = ((out["hint"] + "; ") if out.get("hint") else "") + warning
     from .leadview import receipt_status
     status = receipt_status(out)
     if status != out["status"]:

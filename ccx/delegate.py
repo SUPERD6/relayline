@@ -68,6 +68,7 @@ from .review import cost_of, review_run as _review
 from .review_task import ASKED_THEN, rules_from
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
                        verify_builtin)
+from .verdicts import evidence as delivery_evidence
 from .writers import BASE_CONTENT_CHECK, HANDOFF_CONTENT_CHECK, implementation_writers, inherit_writers
 from .workspace import (HANDOFF_TIMEOUT, _git, bash_form, chain_snapshot, commit_state, diffstat,  # noqa: F401
                         handoff_content_matches, handoff_visible, handover_border, keep_start, make_worktree, mark_run_end,
@@ -3448,14 +3449,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         oc = _main_stop(oc, record)        # no fix round before the person looked either; what failed says so itself
     room.give()                    # nothing more is started: from here on ccx writes how it ended
     beat.outcome = oc
-    res_now = oc.result or {}
-    if (req.mode == "read" and oc.ok and status in ("done", "partial") and record.get("kind") in (None, "ok")
-            and not str(req.label or "").startswith("discuss") and no_answer(res_now, req.user_task)):
-        # 2026-10-31 install walkthrough: the README's first example (a read run on T1) came back 4/4 with an empty
-        # answer and the receipt said ok. A read run's answer is its summary: none is not a success
-        record["kind"] = "no_answer"
     if no_change:
         _nothing_changed(record)
+    status = _answer_status(req, record, oc, status)
     if (run_dir / "final.lock").exists():     # a review can outlive abandonment too
         return _closed_by_another(p, run_id, run_dir)
     if req.task and req.step and oc.kind != "stale_receipt":
@@ -3650,6 +3646,19 @@ def _asked_for(word: str, task: str) -> bool:
     if re.search(_ASKED_FOR + w + r"(?![\w])", t):
         return True
     return bool(re.search(_ASKED_FOR_ZH + w, t))
+
+
+def _answer_status(req: Request, record: dict, oc: Outcome, status: str | None) -> str | None:
+    if (req.mode == "read" and oc.ok and status in ("done", "partial") and record.get("kind") in (None, "ok")
+            and not str(req.label or "").startswith("discuss") and no_answer(oc.result or {}, req.user_task)):
+        # A read run's answer is its summary: none is not a success.
+        record["kind"] = "no_answer"
+    if oc.plain_reply and oc.ok and oc.result:
+        record["plain_reply"] = True
+        # The module supplied no status. Only the usual evidence can complete this delivery.
+        if record.get("kind") == "ok" and delivery_evidence(record) is not None:
+            status = record["result"]["status"] = "done"
+    return status
 
 
 def no_answer(res: dict, task: str | None = None) -> bool:

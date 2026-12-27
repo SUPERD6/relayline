@@ -73,14 +73,14 @@ def how_it_ended(rec: dict) -> tuple[str, str | None]:
         return "failed", None
     if status == "blocked":
         return "blocked", None
-    if status == PARTIAL:
+    if status == PARTIAL and not rec.get("plain_reply"):
         return "blocked", PARTIAL       # not done: nothing that waits on it may start
     said = assess(rec)
     if said["check"] in ("failed", "broken") or said["review"] == "issues" and not open_issues(rec):
         return "failed", None
     if open_issues(rec):                # found in the work before it, no review since: a person looks, nothing does it again
         return "unverified", None
-    if unverified_write(rec) or said["review"] in ("owed", "mutual"):
+    if status == PARTIAL or unverified_write(rec) or said["review"] in ("owed", "mutual"):
         return "unverified", None
     return "done", None
 

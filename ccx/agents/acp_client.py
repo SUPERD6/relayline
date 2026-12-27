@@ -2,7 +2,7 @@
 itself and an agent CLI that speaks it (`agy acp`, ...). Standard library only; nothing here is about one vendor.
 
     python -I acp_client.py [--session ID] [--model M] [--effort E] [--mode A [--mode B]] [--quota NAME]
-                            [--usage-log JSON] [--setting NAME=VALUE ...]
+                            [--module NAME] [--usage-log JSON] [--setting NAME=VALUE ...]
                             [--repo-top DIR --repo-file NAME ... --repo-own FILE ...]
                             -- <agent argv...>
 
@@ -842,15 +842,22 @@ class Client:
                 break
             text = FOLLOW_UP.format(what="; ".join(dict.fromkeys(f"{r['tool']} ({r['title']})" for r in new))[:800])
         self.busy = False
-        if self.log:
+        module = self.opts.get("module")
+        if self.log or module:
             self.agent.close()               # its last line is written on the way out
+        # The ACP client can exit zero even when the program died after sending its last words.
+        if module and self.agent.proc.returncode != 0:
+            emit("result", session_id=self.session, stop_reason=None, text="", usage=self.used(),
+                 error=f"{module} did not exit cleanly (exit code {self.agent.proc.returncode})", kind="error",
+                 denied=len(self.refused), model=self.model_name())
+            return
         emit("result", session_id=self.session, stop_reason=reason, text=answer, usage=self.used(), turns=turns,
              denied=len(self.refused), model=self.model_name())
 
 
 def parse_args(argv: list[str]) -> tuple[dict, list[str]]:
     opts: dict = {"session": None, "model": None, "effort": None, "quota": None, "usage-log": None, "mode": [], "setting": [],
-                  "repo-top": None, "repo-file": [], "repo-own": []}
+                  "module": None, "repo-top": None, "repo-file": [], "repo-own": []}
     i = 0
     while i < len(argv) and argv[i] != "--":
         key = argv[i][2:] if argv[i].startswith("--") else ""
