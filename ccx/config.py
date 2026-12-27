@@ -438,23 +438,29 @@ def models_in_use(p) -> dict:
 
 def _read_override(path: Path) -> dict | None:
     # During replacement Windows may deny even the lookup. lexists alone would call that missing.
-    retry = os.name == "nt" and path.name == "settings.toml"
-    if not retry and not os.path.lexists(path):
+    windows_settings = os.name == "nt" and path.name == "settings.toml"
+    if not windows_settings and not os.path.lexists(path):
         return None
-    for attempt in range(4):
+    retries = 3 if windows_settings else 0
+    may_be_missing = windows_settings
+    while True:
         try:
             fh = open(path, "rb")
         except FileNotFoundError:
-            if retry and not attempt and not os.path.lexists(path):  # neither a dangling link nor a failed retry
-                return None
-            raise
-        except PermissionError:
-            if not retry or attempt == 3:
+            if not may_be_missing:
                 raise
+            if not os.path.lexists(path):
+                return None
+            # The first save may have landed since open. Reopen once, immediately, even for a dangling link.
+        except PermissionError:
+            if not retries:
+                raise
+            retries -= 1
             time.sleep(0.01)
         else:
             with fh:
                 return tomllib.load(fh)
+        may_be_missing = False  # after any failed open, disappearance is an error
 
 
 def load_config(p: Paths | None = None, *, documents: dict | None = None, unread: list | None = None) -> dict:
