@@ -67,7 +67,7 @@ def test_a_type_and_the_next_word_are_no_password(text):
     ("**Token：** hunter2secret", "**Token：** [redacted]"), ("`token`：`hunter2secret`. Next", "`token`：[redacted]. Next"), ("**API Key:** hunter2secret", "**API Key:** [redacted]"),
     ("SMTP_PASS: hunter2", "SMTP_PASS: [redacted]"), ('$env:DB_PASS = "hunter2" x', "$env:DB_PASS = [redacted] x"), ('{"db_pass": "hunter2"}', '{"db_pass": "[redacted]"}'), ("--token 测试hunter2 x", "--token [redacted] x"),
     ('docker run -e "DB_PASSWORD=my hunter2" x', 'docker run -e "DB_PASSWORD=[redacted]" x'), ("--password 小猫爱吃鱼 x", "--password [redacted] x"), ("**Password:** 2024202420", "**Password:** [redacted]"), ("**Password:** correcthorse", "**Password:** [redacted]"),
-    ("API key: hunter2secret", "API key: [redacted]"), ("""-e "DB_PASSWORD=it's hunter2" x""", """-e "DB_PASSWORD=[redacted]" x"""), ('-e \\"DB_PASSWORD=my hunter2\\" x', '-e \\"DB_PASSWORD=[redacted]\\" x'),
+    ("API key: hunter2secret", "API key: [redacted]"), ("Secret access key: /wJal2hunter2/K7MDENG", "Secret access key: [redacted]"), ("**Password:** `HUNTER_HORSE`", "**Password:** [redacted]"), ("""-e "DB_PASSWORD=it's hunter2" x""", """-e "DB_PASSWORD=[redacted]" x"""), ('-e \\"DB_PASSWORD=my hunter2\\" x', '-e \\"DB_PASSWORD=[redacted]\\" x'),
     # in backticks, as Markdown has it
     ("tool --password `hunter2` x", "tool --password [redacted] x"), ("--password=`hunter2` x", "--[redacted] x"), ("--password `hunter2 and more` x", "--password [redacted] x"),
     ("--password `小猫爱吃鱼`，然后", "--password [redacted]，然后"), ("--password ``hunter2`` x", "--password [redacted] x"), ("--password `hunter2", "--password [redacted]"),
@@ -184,7 +184,8 @@ def test_a_long_line_takes_no_long_time():
     began = time.process_time()
     transcript.redact_words("run curl it, then mysql docs. " * 8000)         # 240,000 characters; 20 s when each looked to the end
     transcript.redact_words("Authorization: " + "*(" * 4000)
-    for begun in ("--password “", "--password 小猫爱吃鱼", "`a` password=`x ", '"password": "', "password：", "https://a:b", "https://:::", "**Token:** x", "password：`小猫", "https://a:b！c", "password*:", "token:*", "API key:", "`a` password=`x23456789012345678901 "):
+    transcript.redact_words("**Password:**" + " " * 60000 + "x y password =" + " " * 60000)
+    for begun in ("--password “", "--password 小猫爱吃鱼", "`a` password=`x ", '"password": "', "password：", "https://a:b", "https://:::", "**Token:** x", "password：`小猫", "https://a:b！c", "password*:", "token:*", "API key:", '\\\\"token=x', "`a` password=`x23456789012345678901 "):
         transcript.redact_words(begun * 3000)
     assert time.process_time() - began < 5
 
