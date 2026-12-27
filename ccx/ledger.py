@@ -487,6 +487,8 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
                                        "lead_session", "continue_depth", "ephemeral", "mode_source")}
     if record.get("asked_by"):
         slim["asked_by"] = record["asked_by"]
+    if record.get("images"):
+        slim["image_count"] = len(record["images"])
     if record.get("session_kept"):            # a review billed per token: its session can be archived
         slim["session_kept"] = True
     slim["role"] = record.get("role") or (record.get("route") or {}).get("role")
@@ -867,6 +869,17 @@ WEAK_CHECK_NOTE = "this acceptance command has let wrong work through before: lo
 def rows(p: Paths) -> list[dict]:
     from .readscope import read
     return read(p.ledger, lambda: _read_rows(p))
+
+
+def had_images(p: Paths, record: dict, history: list[dict] | None = None) -> bool:
+    """An earlier run id can name the same conversation as a later turn that attached images."""
+    if record.get("images") or record.get("image_count"):
+        return True
+    sid = record.get("session_id")
+    if not sid or record.get("to") != "codex":
+        return False
+    return any(r.get("image_count") and sid == r.get("session_id")
+               for r in reversed(rows(p) if history is None else history))
 
 
 def read_row(line: str) -> dict | None:

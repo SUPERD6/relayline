@@ -229,6 +229,9 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["rung_why"] = record["rung_why"]
     if record.get("brief_warnings"):
         out["brief_warnings"] = record["brief_warnings"]
+    if record.get("images"):
+        from .images import summary
+        out.update(summary(len(record["images"])))
     if record.get("fix_round_not_started"):
         out["fix_round_not_started"] = record["fix_round_not_started"]
     if record.get("disk_full") and record.get("kind") != "env":     # #1876 (kind env says it in its hint)

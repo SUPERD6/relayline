@@ -57,7 +57,7 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
                       for_antigravity_read, for_no_shell_read, with_project_notes,
                       is_policy_line, review_permission, still_asked)
-from . import check_reach, coverage
+from . import check_reach, coverage, images
 from .coverage import SELF_CHECKED, on_self_checked
 from .assessment import assess, files_before, positive_self_report, review_status
 from .fixrounds import FIX_ROUND_STEP, fix_brief
@@ -988,6 +988,10 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         if not kept:
             raise NoRungLeft(_reviewer_rungs_text(req))
         plan = kept
+    if req.images:
+        plan = [x for x in plan if x["agent"] == "codex"]
+        if not plan:
+            raise NoRungLeft(images.ONLY_CODEX)
     if req.only_there:
         kept = [x for x in plan if x["agent"] == req.session_of]
         if not kept:
@@ -1870,6 +1874,36 @@ def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_
         req.before_start = None
 
 
+def _image_scope(req: Request, prev: dict | None, cfg: dict, p: Paths) -> None:
+    """Apply to the effective request, including settings inherited on a resume."""
+    if not req.images:
+        if prev and ledger.had_images(p, prev):
+            raise ValueError(images.FOLLOW_UP)
+        return
+    if (req.to != "codex" or req.provider or provider_of(cfg, req.to)
+            or prev and (not prev.get("session_id") or req.session_of != "codex" or not req.explicit_session)):
+        raise ValueError(images.ONLY_CODEX)
+    if (req.handover or req.continued or req.fork_lead or req.pipeline or req.queue_run or req.task or req.worktree
+            or req.label.startswith("q:") or req.review_round or req.side_message or req.parallel):
+        raise ValueError(images.STAYS)
+    images.check_review(req.mode, req.review, req.reviewer)
+    req.fallback, req.stays, req.allow_subagents = False, images.STAYS, False
+
+
+def _quota_relay(req: Request, cwd: Path, session, output: str, cfg: dict, record: dict, run_dir: Path) -> None:
+    """#525: a text relay cannot carry attachments into another conversation."""
+    if req.images or req.ephemeral or req.caller == "ccx-review":
+        return
+    try:
+        from . import relay
+        notice = relay.capture_from_run(cwd, "codex", session or "", output, req.user_task or req.brief, cfg)
+        if notice:
+            record["relay"] = notice
+            _write_record(run_dir, record)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 @quota.reading_scope()
 @_with_beat
 def run(req: Request, p: Paths, beat: threading.Event) -> dict:
@@ -1973,6 +2007,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     carried, cfg = (None, cfg) if prev else carried_on(p, req, cfg)
     if req.review is None:                 # nothing to inherit from (a fresh run, or a new task in an old session)
         req.review = "auto"
+    _image_scope(req, prev or carried, cfg, p)
     if req.reviewer and not (req.reviewer_kept or req.review_round):    # refused before a run folder is made; work
         # already under way goes on, and its review says when the one named at the start cannot be asked any more
         from .review import check_reviewer
@@ -2158,6 +2193,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     why_rung = rung_why(req, plan, requested, cheap_dispatch, before_budget)   # after role_effort_reason
     record = {
         "run_id": run_id, "label": req.label, "to": plan[0]["agent"], "caller": req.caller,
+        **({"images": [str(item.path.relative_to(cwd)) for item in req.images]} if req.images else {}),
         **({"asked_by": asked_by} if asked_by else {}), **({"shared_notes": "left out"} if private else {}),
         **({"parent_run": parent} if parent else {}),
         "task_id": task_id, "dispatch_id": run_id,
@@ -2665,6 +2701,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         text = deadline_prompt(user_words.attach(sent, words), cfg, timeout)
         if handed is not None:            # kept to be read later: prompt.md is what the first agent was sent
             handed["prompt"], handed = takeover.keep_prompt(run_dir, text), None
+        if req.images:
+            if why := images.before_launch(req.images, cwd, to, resume_id, record):
+                daymoney.give(record)
+                oc, kept_back = Outcome(ok=False, kind="refused", error=why), why
+                break
+            kw["images"] = tuple(item.path for item in req.images)
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
                            prompt=text,
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
@@ -3109,16 +3151,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 session = None
                 i += 1
                 continue
-        if oc.kind == "quota" and cli == "codex" and to == "codex" and not foreign                 and not req.ephemeral and req.caller != "ccx-review":
-            try:                       # #525: no fallback took it, so keep a relay packet for `ccx relay continue`
-                from . import relay
-                notice = relay.capture_from_run(cwd, "codex", oc.session_id or session or "", so,
-                                                req.user_task or req.brief, cfg)
-                if notice:
-                    record["relay"] = notice
-                    _write_record(run_dir, record)
-            except Exception:  # noqa: BLE001
-                pass
+        if oc.kind == "quota" and cli == "codex" and to == "codex" and not foreign:
+            _quota_relay(req, cwd, oc.session_id or session, so, cfg, record, run_dir)
         if oc.kind == "model" and swaps < 2:
             # this account can't use the model: remember it, move to the cheapest usable model at least as able.
             # Fresh session (the failed one holds nothing), and drop later rungs on the same model.

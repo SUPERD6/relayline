@@ -1280,7 +1280,14 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
                 on_start(proc.pid)
             except Exception:  # noqa: BLE001 — bookkeeping must never kill the run
                 pass
-        t_err = threading.Thread(target=lambda: err_chunks.extend(decode_output(raw) for raw in proc.stderr),
+        if agent == "codex" and "--image" in inv.argv:
+            from .images import without_data
+
+            def decode(raw):
+                return without_data(decode_output(raw))
+        else:
+            decode = decode_output
+        t_err = threading.Thread(target=lambda: err_chunks.extend(decode(raw) for raw in proc.stderr),
                                  daemon=True)
         t_err.start()
         # UTF-8 with the platform's line ending, as the former text-mode pipe wrote it
@@ -1341,7 +1348,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
             last_event[0] = awake.now()
             if not first_event:
                 first_event.append((wall_now(), time.perf_counter()))
-            line = decode_output(raw)
+            line = decode(raw)
             out_lines.append(line)
             if on_line:
                 try:

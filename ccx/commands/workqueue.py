@@ -929,6 +929,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         return {"id": it["id"], "status": "ignored", "why": "stale_receipt", **lanes.commit_said(rec or {})}
 
     try:
+        from ..images import refuse_plan
+        refuse_plan(it)
         if it.get("budget_usd") is not None and float(it.get("cost_usd") or 0) >= float(it["budget_usd"]):
             wq.update(root, it["id"], status="blocked", summary="its budget is used up")
             return {"id": it["id"], "status": "blocked", "why": "budget"}

@@ -1,0 +1,141 @@
+"""Explicit, turn-local PNG inputs. Only the native Codex CLI opens the files for delivery."""
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import stat
+import struct
+import zlib
+from dataclasses import dataclass
+from pathlib import Path
+
+from .gitpaths import path_stays_inside
+
+MAX_COUNT = 4
+MAX_BYTES = 5 * 1024 * 1024
+ONLY_CODEX = "--image requires a direct Codex run (--to codex) or an existing Codex session, without a provider"
+STAYS = "--image is for this Codex session only, no fallback or handoff"
+FOLLOW_UP = "this run used --image. To continue, use ccx resume with explicit --image files for this turn"
+HELP = ("experimental: attach a PNG within the run folder to Codex only (repeat up to 4, 5 MiB each). "
+        "Foreground, no handoff. Write runs require --review off")
+
+
+def without_data(line: str) -> str:
+    """Drop inline image payloads echoed in a CLI event or diagnostic before the stream is logged."""
+    return re.sub(r"(?:data:image/[\w.+-]+;base64,|iVBORw0KGgo)[A-Za-z0-9+/_=-]+", "[image omitted]", line)
+
+
+@dataclass(frozen=True)
+class Image:
+    path: Path
+    digest: bytes
+
+
+def _png(raw: bytes) -> bool:
+    """Check the container, dimensions and bounded scanline stream of a non-interlaced PNG.
+    Pixel decoding belongs to the receiving tool."""
+    if not raw.startswith(b"\x89PNG\r\n\x1a\n") or raw[8:16] != b"\0\0\0\rIHDR" or len(raw) < 33:
+        return False
+    width, height, bits, color, compression, filtering, interlace = struct.unpack(">IIBBBBB", raw[16:29])
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color)
+    if (not channels or not 0 < width * height <= 16_000_000 or max(width, height) > 16384
+            or compression or filtering or interlace or bits not in (1, 2, 4, 8, 16)
+            or bits < 8 and color not in (0, 3) or bits == 16 and color == 3):
+        return False
+    stride = 1 + (width * channels * bits + 7) // 8
+    data = bytearray()
+    pos, palette = 8, False
+    while pos + 12 <= len(raw):
+        size, kind = struct.unpack_from(">I4s", raw, pos)
+        end = pos + 8 + size
+        if end + 4 > len(raw) or zlib.crc32(raw[pos + 4:end]) != struct.unpack_from(">I", raw, end)[0]:
+            return False
+        if kind == b"IDAT":
+            data.extend(raw[pos + 8:end])
+        elif kind == b"PLTE":
+            palette = True
+        elif kind == b"IEND":
+            if size or end + 4 != len(raw) or (color == 3 and not palette):
+                return False
+            stream = zlib.decompressobj()
+            try:
+                rows = stream.decompress(data, stride * height + 1)
+            except zlib.error:
+                return False
+            return (stream.eof and not stream.unused_data and len(rows) == stride * height
+                    and max(rows[::stride]) <= 4)
+        elif pos != 8 and not kind[0] & 32:     # another header or an unknown critical chunk
+            return False
+        pos = end + 4
+    return False
+
+
+def _one(root: Path, name: str, number: int, previous: Image | None = None) -> Image:
+    label = f"--image #{number}"
+    path = root / name
+    # Reject UNC/device paths and alternate streams before looking up the file. Some Codex versions split on commas.
+    if (path.drive.startswith("\\\\") or ":" in path.as_posix()[len(path.drive):]
+            or "," in str(path) or any(ord(c) < 32 for c in str(path))
+            or any(part.casefold() in ("..", ".git", ".ccx") for part in path.parts)
+            or not path_stays_inside(path, root)):
+        raise ValueError(f"{label} must be inside the run folder, without links, .., .git, .ccx or commas")
+    if path.suffix.lower() != ".png":
+        raise ValueError(f"{label} must be a .png file")
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"{label} must be a regular file without links")
+        if not 0 < info.st_size <= MAX_BYTES:
+            raise ValueError(f"{label} must be nonempty and at most 5 MiB")
+        with path.open("rb") as f:
+            if not os.path.samestat(info, os.fstat(f.fileno())):
+                raise ValueError(f"{label} changed while opening")
+            raw = f.read(MAX_BYTES + 1)
+    except OSError as e:
+        raise ValueError(f"{label} cannot be read ({e.strerror or type(e).__name__})") from e
+    item = Image(path, hashlib.sha256(raw).digest())
+    if len(raw) != info.st_size or previous and item != previous:
+        raise ValueError(f"{label} changed since it was checked. Check the file and request it again")
+    if not previous and not _png(raw):
+        raise ValueError(f"{label} needs a valid non-interlaced PNG (up to 16 megapixels, 16384 per side)")
+    return item
+
+
+def check(root: Path, names: list[str]) -> tuple[Image, ...]:
+    if len(names) > MAX_COUNT:
+        raise ValueError("--image accepts at most 4 files")
+    if root.drive.startswith("\\\\"):
+        raise ValueError("--image requires a local run folder")
+    root = root.resolve(strict=True)
+    return tuple(_one(root, name, i) for i, name in enumerate(names, 1))
+
+
+def check_review(mode: str, review: str, reviewer: str | None) -> None:
+    if reviewer or review == "on" or mode == "write" and review != "off":
+        raise ValueError("--image cannot go to a separate review session. Use read mode or, for writes, "
+                         "explicitly choose --review off and arrange review separately")
+
+
+def summary(count: int) -> dict:
+    return {"image_input": {"count": count, "channel": "codex --image", "scope": STAYS}} if count else {}
+
+
+def before_launch(files: tuple[Image, ...], cwd: Path, agent: str, session: str | None,
+                  record: dict) -> str | None:
+    """A check or an earlier attempt can change a file. Never send a replacement or start a different session."""
+    if agent != "codex":
+        return ONLY_CODEX
+    if record["attempts"] and (not session or session != record.get("session_id")):
+        return "--image cannot be sent to a new session on retry. Start a new run explicitly"
+    try:
+        for i, item in enumerate(files, 1):
+            _one(cwd, str(item.path), i, item)
+    except ValueError as e:
+        return str(e)
+    return None
+
+
+def refuse_plan(*items: object) -> None:
+    if any(isinstance(t, dict) and ("images" in t or "image" in t) for t in items):
+        raise ValueError("queue and batch plans do not support image inputs. Use ccx run --to codex --image FILE")

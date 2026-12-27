@@ -1,0 +1,1 @@
+| 2026-12-27 | Limit explicit PNG inputs to one Codex session | 显式 PNG 附件只交给指定的 Codex 会话 | Avoid unintended forwarding and silent loss where no native channel is verified / 防止转发到其他会话或在没有明确传图参数时丢图 | `ccx/images.py`, `docs/advanced.md` |

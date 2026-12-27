@@ -42,7 +42,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `doctor --codex-rule` | print a rule that lets a sandboxed Codex lead run ccx outside its sandbox | Experimental (not yet checked on a real run) |
 | `run` | delegate one task to the other agent (all options below) | Measured: see [Measured](measured.md) |
 | `show` | show a run: `--full`, `--wait [SECONDS]`, `--any` for several ids | Shipped |
-| `resume` | follow up in the same sub-session. `--bg --wait`, `--env-fixed`, `--model --effort`, `--review`, `--reviewer`, `--check`, `--tier`, `--no-escalate`, `--no-fallback`, `--budget`, `--max-usd`, `--max-tokens`, `--namecheck`, `--from`, `--brief-file`, `--user-task-file` | Shipped |
+| `resume` | follow up in the same sub-session. `--bg --wait`, `--env-fixed`, `--model --effort`, `--review`, `--reviewer`, `--check`, `--tier`, `--no-escalate`, `--no-fallback`, `--budget`, `--max-usd`, `--max-tokens`, `--namecheck`, `--from`, `--brief-file`, `--user-task-file`, `--image FILE` | Shipped except experimental `--image` (Codex only) |
 | `stop` | stop a running delegation (its whole process tree). `--wait`. A run counts as stopped only when its process is confirmed gone; otherwise `status: stop_unknown`, exit 2, with what to check next (#1340). `--abandon`: stop tracking the run without ending its process, recorded as `abandoned` (experimental, fake CLIs only) | Shipped |
 | `undo` | put back the files a write run changed, or take its accepted work out of the project; a dry run unless `--apply`; `--wrong` also records a verdict; `--piece` for a merged batch run; `--apply` in the run's copy is refused while the run, or a run that goes on from it, is running (`ccx stop` it first; the dry run still works and says so; #888) | Shipped |
 | `ui` | live page: `--project`, `--no-open`, `--port`, `--days`, `--export FILE`, `--demo`, `--keep`; `--chat` opens the [chat page](chat-page.md), with `--demo` on made-up data, `--window` in a window of its own, `--icon` for a desktop icon on Windows (experimental); `--workbench` opens the [workbench](workbench.md) instead, where a reply, an accept or a return is previewed, then written on a second click (experimental) | Shipped (`--workbench`: experimental) |
@@ -172,6 +172,31 @@ Most runs need only the task, `--check` and sometimes `--mode`, `--worktree`, `-
 | Context | `--context auto\|on\|off`, `--user-words-file PATH` | `--context` Measured, best case by design (tasks built to need the lead's context; one A/B, 42 pairs; [shared-context A/B](research/2026-10-25-shared-context-ab.md), [Measured](measured.md)); `--user-words-file` Experimental |
 | Autonomy and queue | `--autonomy L0\|L1\|L2`, `--approved`, `--proposal`, `--task`, `--step`, `--quota AGENT=USED`, `--force`, `--again` (run it although the same task is still going; with `--carry-on`, although a run has gone on with that session already), `--no-ab` | Shipped (L0/L1); `--autonomy L2` Experimental (auto-merge end to end is not verified); `--quota` Experimental (quota ordering and reassignment: fake CLIs and replayed samples only) |
 | Look first | `--dry-run`: the rungs it would try; runs nothing | Shipped |
+| Local images | `--image FILE` once per PNG, with `--to codex` | Experimental (fake CLIs only) |
+
+### Attach a screenshot to a Codex turn
+
+```sh
+ccx run --to codex --mode read --image before.png --image after.png "Compare the menus"
+ccx resume RUN_ID --image detail.png "Check the text in this close-up"
+```
+
+Replace `RUN_ID` with the ID from the first command. **This sends the selected images to your configured Codex service.**
+The first command starts a fresh session. On a follow-up to an image run, specify the files for that turn again.
+Codex may keep earlier turns. ccx records relative names in the full run record and reports the count and channel in
+`image_input`. It passes file paths via Codex's native `--image` option, without putting images in the brief or making
+attachment copies. Ordinary project snapshots and the tool's own session history still apply.
+
+Use up to four non-interlaced `.png` files, each up to 5 MiB, 16 megapixels and 16384 pixels per side. Paths must be
+inside the working directory (`--cwd` or the original run's folder on resume). Avoid links, commas, `..`, `.git` and
+`.ccx`. Keep files in place while Codex opens them. ccx checks readability and PNG content before starting and
+rechecks the file before each attempt. Only a retry in the same session can resend it.
+
+Use a direct foreground run. Other agents, providers, automatic routing, roles, named seats, project lookup, worktree
+creation, background runs, grants, proposals, checkpoint steps, pipelines, handoffs, sub-agent requests and separate
+review sessions cannot take these attachments. For writes, choose `--review off` explicitly and arrange review separately.
+Batch and queue plans containing `image` or `images` are refused before any piece starts. Checked against
+`codex exec --help` and `codex exec resume --help` in codex-cli 0.177.3. Live image delivery remains unverified.
 
 Other commands' options not in the tables above: `ccx q add` (`--brief --dep --parent --check --minutes --mode --kind --to
 --budget --request-id --again --plan`), `q ls` (`--gate --long`), `q run` and `q resume` (`--max --once --lanes --gate --from --force --bg`), `q accept` (`--all-ready --check --dry-run

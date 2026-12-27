@@ -748,6 +748,8 @@ def new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = None
     `piece_of`: (the plan's request id and digest, this piece's id in the plan), given by add_plan.
     `once`: so is one that asks for the same as a piece still to be done; under a request id of its own only within the plan.
     `among`: only the pieces with these ids are looked at."""
+    from .images import refuse_plan
+    refuse_plan(extra)
     deps = [norm_id(d, q["items"]) for d in deps]           # `--dep 1` means q1
     n = 1 + max((int(i[1:]) for i in q["items"] if i[1:].isdigit()), default=0)
     while f"q{n}" in q.get("taken", {}):                    # one that waits for `ccx q confirm` keeps its number
@@ -1710,7 +1712,9 @@ def add_plan(root: Path, plan, request_id: str | None = None, once: bool = False
     for the same as one still to be done is that one, unless it says `"again": true`.
     -> {"added": [queue ids in plan order], "ids": {plan id: queue id}, "already_queued": [queue ids] and
     "warnings": [...] when there are any}"""
+    from .images import refuse_plan
     tasks = plan if isinstance(plan, list) else (plan.get("tasks") or plan.get("pieces") or [])
+    refuse_plan(plan, *tasks)
     plan_title = "" if isinstance(plan, list) else str(plan.get("title") or "")
     if not tasks:
         raise ValueError('the plan has no tasks: give {"tasks": [...]} or task-split\'s {"pieces": [...]}')

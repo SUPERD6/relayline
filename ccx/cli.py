@@ -218,7 +218,8 @@ def _split_value(ap: argparse.ArgumentParser, cmd: str, argv: list[str], brief: 
     """(option, word) when a bare brief word comes right after the value of a free-text option (one value, no
     choices, not a number), else None. A brief word or a value with a space was quoted, so neither runs on."""
     sub = next(x for x in ap._actions if isinstance(x, argparse._SubParsersAction)).choices[cmd]
-    free = {o for act in sub._actions for o in act.option_strings if o != "--role"
+    # The file after --image must itself be a verified PNG. A single word after it can be the whole follow-up.
+    free = {o for act in sub._actions for o in act.option_strings if o not in ("--role", "--image")
             if act.nargs is None and act.choices is None and act.type not in (int, float) and (not only or o in only)}
     words = {w for w in brief if " " not in w.strip()}
     for i, tok in enumerate(argv):

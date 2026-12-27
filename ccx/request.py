@@ -6,6 +6,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .images import Image
+
 
 @dataclass
 class Request:
@@ -100,3 +102,4 @@ class Request:
     only_there: str = ""                # ... and why no other agent can go on with it
     reviewer_rungs: list[str] | None = None     # #1687: the rungs first_plan left out of a fix round for that
     private: bool = False           # add nothing of the person's own (see delegate._asked_by): a review of such a run
+    images: tuple[Image, ...] = ()  # this turn only, verified by the caller and checked again before each launch

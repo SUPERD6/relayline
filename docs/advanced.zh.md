@@ -40,7 +40,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `doctor --codex-rule` | 打印一条规则，让沙箱里的 Codex 主导能在沙箱外运行 ccx | 实验性（还没在真实运行里核对过） |
 | `run` | 把一件事交给另一个智能体（全部选项见下） | 实测：见[实测](measured.zh.md) |
 | `show` | 查看一次运行：`--full`、`--wait [秒]`、`--any`（多个 id） | 普通功能 |
-| `resume` | 在同一个子会话里接着做。`--bg --wait`、`--env-fixed`、`--model --effort`、`--review`、`--reviewer`、`--check`、`--tier`、`--no-escalate`、`--no-fallback`、`--budget`、`--max-usd`、`--max-tokens`、`--namecheck`、`--from`、`--brief-file`、`--user-task-file` | 普通功能 |
+| `resume` | 在同一个子会话里接着做。`--bg --wait`、`--env-fixed`、`--model --effort`、`--review`、`--reviewer`、`--check`、`--tier`、`--no-escalate`、`--no-fallback`、`--budget`、`--max-usd`、`--max-tokens`、`--namecheck`、`--from`、`--brief-file`、`--user-task-file`、`--image FILE` | `--image` 仅限 Codex，实验性。其余是普通功能 |
 | `stop` | 停掉正在跑的委派（整棵进程树）。`--wait`。只有确认进程已经退出才算停了；确认不了就返回 `status: stop_unknown`、退出码 2，并写明下一步查什么（#1340）。`--abandon`：不再管这个运行，不结束它的进程，记成 `abandoned`（实验性，只用假 CLI 测过） | 普通功能 |
 | `undo` | 把可写运行改过的文件放回去，已经收进项目的就从项目里撤；不带 `--apply` 只演练；`--wrong` 同时记一个判定；`--piece` 用于合并批次的运行；运行本身或接续它的运行还在跑时，在副本里的 `--apply` 会被拒绝（先 `ccx stop`；不带 `--apply` 的预演照常，并说明这一点；#888） | 普通功能 |
 | `ui` | 实时页面：`--project`、`--no-open`、`--port`、`--days`、`--export FILE`、`--demo`、`--keep`；`--chat` 打开[聊天页](chat-page.zh.md)，加 `--demo` 用虚构数据，`--window` 开成单独窗口，`--icon` 在 Windows 桌面放图标（实验性）；`--workbench` 改开[工作台](workbench.zh.md)，回复、验收、退回先预览、第二次点击才写（实验性） | 普通功能（`--workbench` 为实验性） |
@@ -163,6 +163,29 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | 上下文 | `--context auto\|on\|off`、`--user-words-file 路径` | `--context` 实测，按设计是最好情形（任务专门要用到主会话上下文；一次 A/B，42 对；[共享上下文 A/B](research/2026-10-25-shared-context-ab.md)，见[实测](measured.zh.md)）；`--user-words-file` 实验性 |
 | 自主和队列 | `--autonomy L0\|L1\|L2`、`--approved`、`--proposal`、`--task`、`--step`、`--quota 智能体=已用`、`--force`、`--again`（同一件活还在跑也再跑一份；和 `--carry-on` 一起用时，那段对话已经有运行接过也再接一次）、`--no-ab` | 普通功能（L0/L1）；`--autonomy L2` 实验性（自动合并的端到端尚未验证）；`--quota` 实验性（额度排序和改派：只有假 CLI 和回放样本） |
 | 先看看 | `--dry-run`：显示会试哪几档；什么也不跑 | 普通功能 |
+| 本地图片 | 配合 `--to codex`，每张 PNG 写一次 `--image FILE` | 实验性，只用假 CLI 测过 |
+
+### 给 Codex 附上截图
+
+```sh
+ccx run --to codex --mode read --image before.png --image after.png "比较两个菜单"
+ccx resume RUN_ID --image detail.png "检查这张局部图上的文字"
+```
+
+把第二行的 `RUN_ID` 换成第一行返回的运行编号。**这会把你选的图片发给你配置的 Codex 服务。**
+第一次会新开会话。接着做带图任务时，要重新写出本轮要发的图片。Codex 可能保留之前的对话。
+ccx 通过 Codex 自带的 `--image` 参数传文件路径，完整记录只记图片的相对路径，回执里的 `image_input` 写明数量和渠道。
+ccx 不把图塞进简报，也不另存附件副本。原有的项目快照和工具自身的会话记录仍然适用。
+
+一次最多 4 张非交错的 `.png`，每张最多 5 MiB、1600 万像素，任一边最多 16384 像素。
+图片必须在工作目录内，运行时以 `--cwd` 指定的目录为准，恢复时以原任务目录为准。
+路径不能含链接、逗号、`..`、`.git` 或 `.ccx`。ccx 开工前检查能否读取和 PNG 内容，每次尝试前再核对文件。
+只有在同一会话重试时才会重发。Codex 打开文件前，请保持文件原样。
+
+只支持在前台直接指定 Codex。其他工具、另选服务商、自动选工具、角色、固定席位、按项目名查找、新建工作树、后台、
+授权票、提案、断点步骤、流水线、接力、另派子任务和独立审查会话都不接收这些附件。
+写入任务需要显式指定 `--review off` 并另外安排审查。批量和队列计划含 `image` 或 `images` 时，整份计划会在启动前被拒绝。
+已核对 codex-cli 0.177.3 的 `codex exec --help` 和 `codex exec resume --help`。真实模型收图尚未验证。
 
 上面表里没写的其他命令选项：`ccx q add`（`--brief --dep --parent --check --minutes --mode --kind --to --budget --request-id --again --plan`）、
 `q ls`（`--gate --long`）、`q run` 和 `q resume`（`--max --once --lanes --gate --from --force --bg`）、`q accept`（`--all-ready --check --dry-run --into-protected`）、

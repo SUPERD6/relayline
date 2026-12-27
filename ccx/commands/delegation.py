@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from .. import (allowlist, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson, remotemain,
+from .. import (allowlist, daymoney, diskroom, folders, grants, holds, images, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson, remotemain,
                personcheck, plan_check, printed, quota, quotaprobe, router, usage, wholejob)
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of, require_hub
@@ -411,8 +411,32 @@ def _preauth_for_run(p, cfg: dict, proposal: str, spec: dict) -> dict | None:
     return pre
 
 
+def _image_files(a, prev: dict | None = None) -> tuple[images.Image, ...]:
+    """Only the foreground CLI can supply attachments. Never infer them from an earlier record."""
+    if not getattr(a, "images", None):
+        return ()
+    for key in ("bg", "grant", "proposal", "role", "provider", "project", "seat", "task", "worktree", "fork",
+                "after", "carry_on", "parallel", "allow_subagents"):
+        if getattr(a, key, None):
+            raise ValueError(f"--image cannot go with --{key.replace('_', '-')}. Use a direct foreground Codex run")
+    if getattr(a, "subagents", "auto") not in ("auto", "off"):
+        raise ValueError("--image does not support sub-agents")
+    if prev is None:
+        if a.to != "codex":
+            raise ValueError(images.ONLY_CODEX)
+        a.new = True                       # never send an attachment to an implicitly reused conversation
+        cwd = a.cwd or os.getcwd()
+    else:
+        if prev.get("to") != "codex" or prev.get("provider") or not prev.get("session_id") or not prev.get("cwd"):
+            raise ValueError(images.ONLY_CODEX)
+        cwd = prev["cwd"]
+    return images.check(Path(cwd), a.images)
+
+
 @quota.reading_scope()
 def cmd_run(a) -> int:
+    if getattr(a, "images", None):
+        a._image_files = _image_files(a)
     rid = os.environ.get("CCX_RUN_ID")          # the detached child of --bg (run() takes the variable away)
     if rid:                                      # nobody reads its stdout: tell the lead, however it ends (wake.py)
         from ..wake import after_bg
@@ -588,6 +612,8 @@ def dispatch_op(a, root: Path, *, project: str | None = None, executor: str | No
             payload[key] = getattr(a, key)
     if getattr(a, "no_copy", False):
         payload["no_copy"] = True
+    if files := getattr(a, "_image_files", ()):
+        payload["images"] = [{"path": str(f.path.relative_to(cwd)), "sha256": f.digest.hex()} for f in files]
     return {"kind": "cli_dispatch", "project": project or cwd, "executor": executor, "payload": payload}
 
 
@@ -869,6 +895,8 @@ def _run_task(a, admission, held) -> int:
     cfg = load_config(p)
     try:
         before = after.begin(p, a)
+        if before and ledger.had_images(p, before):
+            raise ValueError(f"--after cannot forward images. {images.FOLLOW_UP}")
     except (OSError, ValueError) as e:           # under --bg a finished record too, for whoever waits for it
         _bg_refused(p, a, _caller(a.caller), str(e), next_step="put right what it names, then run it again")
         raise
@@ -930,6 +958,9 @@ def _run_task(a, admission, held) -> int:
     text = _brief(a)
     # Cache stdin too; check the caller's task before role/project/context wrapping and before detaching.
     a.brief = [text]
+    files = getattr(a, "_image_files", ())
+    if files:
+        images.check_review(apply_mode(_run_spec(a, text))["mode"], a.review, a.reviewer)
     # what the project's role files ask for and this run does not do: said here, before --bg detaches
     runs_with = {**vars(a), "check": typed, "mode": apply_mode(_run_spec(a, text))["mode"]} if role else {}
     if not_taken := role and roles.notice(role_settings, runs_with):
@@ -1061,6 +1092,8 @@ def _run_task(a, admission, held) -> int:
     # Tier pre-authorisation and a tier's "self" plan are not a person's yes.
     person_proposal = a.proposal if not preauth and not tier_self else None
     if kw is not None:
+        if files and (kw["to"] != "codex" or kw.get("provider") or provider_of(cfg, kw["to"])):
+            raise ValueError(images.ONLY_CODEX)
         _check_reviewer(p, a, cfg, caller, mode["mode"], kw.get("provider") or kw["to"], a.reviewer, a.review)
         if a.fork:
             if kw["to"] != "claude" or caller != "claude" or not os.environ.get("CLAUDE_CODE_SESSION_ID"):
@@ -1071,7 +1104,7 @@ def _run_task(a, admission, held) -> int:
         # all that decides where the run starts, for the look below and for the run itself
         asked = dict(mode=mode["mode"], mode_source=mode["source"], mode_why=mode["why"], cwd=Path(a.cwd or os.getcwd()), caller=caller,
                      escalate=False if a.no_escalate else None, label=f"seat:{a.seat}" if a.seat else (a.label or ""),
-                     fallback=not a.no_fallback, handover=bool(before), check=a.check, review=a.review, reviewer=a.reviewer,
+                     fallback=not (a.no_fallback or files), images=files, handover=bool(before), check=a.check, review=a.review, reviewer=a.reviewer,
                      risk=a.risk, given=given, **kw)
         if not dry_run:
             _ask_the_person(p, a, cfg, before, mode["mode"])
@@ -1277,6 +1310,7 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
     unpriced = livecap.unpriced(p, req.max_usd, plan, minutes, req.max_tokens)
     late = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, minutes, req.max_tokens, daymoney.held(cfg, plan))
     _out({"dry_run": True, "delegated": False, "to": plan[0]["agent"],
+          **images.summary(len(req.images)),
           "planned_first_rung": why["planned_first_rung"], "first_rung": why["first_rung"],
           "rungs": [x["rung"] for x in plan], "mode": req.mode, "rung_why": why,
           **({"reviewer": reviewer} if reviewer else {}), **({"job_limits": req.job_limits} if req.job_limits else {}),
@@ -1867,7 +1901,11 @@ def cmd_resume(a) -> int:
     p = paths()
     from .. import pipeline_resume
     if pipeline_resume.is_id(p, a.run_id) and getattr(a, "grant", None) is None:
+        if getattr(a, "images", None):
+            raise ValueError("--image cannot be sent to a pipeline. Resume a direct Codex run")
         return _pipeline_resume(a, p)
+    if getattr(a, "images", None):
+        a._image_files = _image_files(a, _resumed(p, a))
     if getattr(a, "yes", False):        # never ignored: it would look as if something had been agreed to
         raise ValueError("--yes goes only with a pipeline id (w-..., from `ccx way --preset`); a run is resumed "
                          "without it")
@@ -1895,6 +1933,8 @@ def _cmd_resume(a, admission=None) -> int:
             _brief(a)
         _user_task(a)
         prev = ledger.load_run(p, a.run_id)          # an unknown run id fails here, not in the detached child
+        if ledger.had_images(p, prev):
+            raise ValueError(images.FOLLOW_UP)
         if a.check:                                  # the same check the child makes, before anything detaches
             _check_names_real_tests(a.check, Path(prev.get("cwd") or os.getcwd()))
         sweep(p)
@@ -1914,6 +1954,7 @@ def _cmd_resume(a, admission=None) -> int:
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, piped=piped)
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
+                  images=getattr(a, "_image_files", ()),
                   not_agent=tuple(getattr(a, "not_agent", None) or ()),
                   user_task=_user_task(a), before_start=admission.start if admission else None, caps_agreed=bool(admission),
                   restart_task=admission.files.get("restart_task") if admission else None,
@@ -2056,6 +2097,7 @@ def cmd_batch(a) -> int:
         plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
     caller = _caller(a.caller)
     tasks = plan["tasks"]
+    images.refuse_plan(plan, *tasks)
     for t in tasks:
         apply_mode(t)                            # a task without "mode" gets it from its brief
     twins, asked = {}, {}                        # {the number of a task that asks for the same as an earlier one: that one's name}
@@ -2837,6 +2879,8 @@ def register(sub) -> None:
     r.add_argument("--role", type=role_name,
                    help="experimental: configured role: agent/model/effort and optional run defaults")
     r.add_argument("--brief-file")
+    r.add_argument("--image", dest="images", metavar="FILE", action="append", default=argparse.SUPPRESS,
+                   help=images.HELP + ". Use --to codex. Starts a new session")
     r.add_argument("--strict-brief", action="store_true", help="experimental: refuse dispatch on static brief "
                    "warnings (default: warn on stderr and in the receipt, then continue)")
     r.add_argument("--preflight-files", action=argparse.BooleanOptionalAction, default=None,
@@ -3035,6 +3079,8 @@ def register(sub) -> None:
                     "--yes and --max-usd are taken")
     rs.add_argument("brief", nargs="*")
     rs.add_argument("--brief-file")
+    rs.add_argument("--image", dest="images", metavar="FILE", action="append", default=argparse.SUPPRESS,
+                    help=images.HELP + ". Give the files for this turn explicitly")
     rs.add_argument("--grant", metavar="ID", help="one-use verified spend grant for this run and follow-up")
     rs.add_argument("--user-task-file", help="UTF-8 original task for test review; otherwise keep the saved task")
     rs.add_argument("--bg", action="store_true", help="run detached, as ccx run --bg (needs the text, "

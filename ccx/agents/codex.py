@@ -298,16 +298,22 @@ def mcp_asked_for(off, result) -> list[str]:
 
 def codex_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, prompt: str,
                      run_dir: Path, resume_id: str | None = None, lean: bool = False,
-                     memories: bool = True, repo_settings: bool = True, mcp: bool = True) -> Invocation:
+                     memories: bool = True, repo_settings: bool = True, mcp: bool = True,
+                     images: tuple[Path, ...] = ()) -> Invocation:
     """memories=False ([subagent] codex_memories = false): Codex memories off with the same three settings the
     evaluation's clean room uses (MEMORIES_OFF), and nothing else: --ignore-user-config would also drop the person's
     provider and sandbox settings.
     repo_settings=False (a read run): see without_repo_settings.
     mcp=False ([codex_subagent] mcp = false and no --mcp): the MCP servers of ~/.codex/config.toml are turned off
     for this run and the prompt says which; nothing changes when the user config is not loaded (lean, isolate)."""
-    last = run_dir / "last_message.json"
-    common = ["--json", "-m", model, "-c", f'model_reasoning_effort="{effort}"', *perm,
-              "--skip-git-repo-check", "--output-schema", str(RESULT_SCHEMA), "-o", str(last)]
+    # For image turns take the final agent message from the filtered JSON stream. No second, unfiltered copy.
+    last = None if images else run_dir / "last_message.json"
+    # codex-cli 0.177.3 exec / exec resume --help. Follow the variable-length exec option with a flag, never stdin.
+    common = [arg for path in images for arg in ("--image", str(path))]
+    common += ["--json", "-m", model, "-c", f'model_reasoning_effort="{effort}"', *perm,
+               "--skip-git-repo-check", "--output-schema", str(RESULT_SCHEMA)]
+    if last:
+        common += ["-o", str(last)]
     if not repo_settings:
         common += without_repo_settings(cwd, perm)
     isolate = os.environ.get("CCX_CODEX_ISOLATE") == "1"
@@ -330,7 +336,7 @@ def codex_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pro
         argv = [*bin_argv("codex"), "exec", *common, "-C", str(cwd), "-"]
         if os.name == "nt":
             prompt = WINDOWS_SHELL + prompt
-    return Invocation(argv, prompt, cwd, last, mcp_off=off or None)
+    return Invocation(argv, prompt, cwd, last, spill_dir=run_dir if images else None, mcp_off=off or None)
 
 
 # Codex's exec_command returns {output, exit_code?, session_id?}; a command still running when the yield ends

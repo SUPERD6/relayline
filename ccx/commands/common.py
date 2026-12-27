@@ -140,7 +140,8 @@ def find_continuable(p, lead: str | None, cwd: Path, to: str, mode: str | None =
     from ..archive import archived_ids
     gone = archived_ids(p, after_run=False)     # archived right after its run: it comes back when continued
     here = str(cwd.resolve())
-    for r in reversed(ledger.rows(p)):
+    history = ledger.rows(p)
+    for r in reversed(history):
         if r.get("type") or r.get("lead_session") != lead:
             continue
         if time.time() - (r.get("ts") or 0) > CONTINUE_WINDOW_SEC:
@@ -149,7 +150,7 @@ def find_continuable(p, lead: str | None, cwd: Path, to: str, mode: str | None =
             continue
         # env: a session whose sub-agent could not start a process here is not continued (the next task would meet
         # the same wall in it); the new run starts fresh, and a resume of that run needs --env-fixed
-        if r.get("kind") in CUT_SHORT or not r.get("session_id") or r["run_id"] in gone:
+        if r.get("kind") in CUT_SHORT or not r.get("session_id") or r["run_id"] in gone or ledger.had_images(p, r, history):
             return None
         if int(r.get("continue_depth") or 0) + 1 >= CONTINUE_MAX_DEPTH:
             return None
@@ -221,12 +222,15 @@ def find_seat(p, seat: str, cwd: Path, to: str, mode: str | None = None) -> str 
     from ..archive import archived_ids
     gone = archived_ids(p)
     here = str(cwd.resolve())
-    for r in reversed(ledger.rows(p)):
+    history = ledger.rows(p)
+    for r in reversed(history):
         if r.get("type") or r.get("label") != f"seat:{seat}" or r.get("cwd") != here or r.get("to") != to:
             continue
         if time.time() - (r.get("ts") or 0) > SEAT_WINDOW_SEC or r["run_id"] in gone or not r.get("session_id"):
             return None
         if r.get("kind") in CUT_SHORT or int(r.get("continue_depth") or 0) + 1 >= SEAT_MAX_DEPTH or other_mode(r, mode, to):
+            return None
+        if ledger.had_images(p, r, history):
             return None
         return r["run_id"]
     return None

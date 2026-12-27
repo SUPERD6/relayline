@@ -30,6 +30,7 @@ base = [
     "holds",
     "hookbudget",
     "hooktimeout",
+    "images",
     "inplace",
     "jsonfile",
     "keptgit",
