@@ -317,6 +317,25 @@ class TestReviewOfPR1252(KilledEnv):
         git(self.work, "commit", "-qm", "by hand")
         self.assertIn("unfinished_cleared", self.accept(q2, "--check", PASS))
 
+    def test_given_another_name_and_written_anew_it_may_still_be_there(self):
+        """git no longer knows it by its text; the commits in between say where it went."""
+        text = "".join(f"line {n} that nobody checked\n" for n in range(20))
+        _, q2, _ = self.killed(files={"a.txt": "a\n", "b \u00fc.txt": text})
+        (self.work / "a.txt").unlink()
+        git(self.work, "mv", "b \u00fc.txt", "c.txt")
+        git(self.work, "commit", "-qam", "by hand")
+        git(self.work, "mv", "c.txt", "d.txt")
+        git(self.work, "commit", "-qm", "by hand")
+        (self.work / "d.txt").write_text(text[:60] + "".join(f"quite another {n}\n" for n in range(40)), encoding="utf-8", newline="")
+        git(self.work, "commit", "-qam", "by hand")
+        records = sorted(Paths(self.hub).state.glob("land-*.open.json"))
+        out = self.next_accept(q2, "--check", PASS, code=2)
+        self.assertIn("d.txt", out["unfinished"]["why"])
+        self.assertEqual((sorted(Paths(self.hub).state.glob("land-*.open.json")), out["accepted"]), (records, []))
+        git(self.work, "rm", "-q", "d.txt")
+        git(self.work, "commit", "-qm", "by hand")
+        self.assertIn("unfinished_cleared", self.accept(q2, "--check", PASS))
+
     def test_a_part_taken_out_can_be_put_back_and_checked(self):
         q1, q2, prev = self.killed(files={"a.txt": "a\n", "a2.txt": "a2\n"})
         (self.work / "a.txt").unlink()

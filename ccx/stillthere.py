@@ -6,6 +6,7 @@ import contextlib
 from pathlib import Path
 
 from . import autonomy, events, ledger
+from .gitpaths import unquoted
 from .jsonfile import read_json
 
 
@@ -19,8 +20,12 @@ def record(p, run_id: str | None) -> dict | None:
         return None
 
 
+def git(root: Path, *args) -> tuple[int, str]:
+    return autonomy._git(root, *args)
+
+
 def names(root: Path, *args) -> set[str]:
-    rc, out = autonomy._git(root, "-c", "core.quotepath=false", *args)
+    rc, out = git(root, "-c", "core.quotepath=false", *args)
     return {x for x in out.split("\n") if x} if rc == 0 else set()       # git quotes a "\n" in a name, and no other line end
 
 
@@ -160,11 +165,26 @@ def out_again(root: Path, base: str, work: str, tip: str) -> tuple[bool | None, 
     if not files:                                                               # under another name and edited there
         moved = (x.split("\t") for x in names(root, "diff-tree", "-r", "-M", "--diff-filter=R", "--no-abbrev", work, tip))
         files = {new for _, old, new in moved if old in brought}
+    if files or brought:
+        renamed = _renamed_since(root, {*map(unquoted, brought)}, work, tip)
+        if renamed is None or renamed - {*map(unquoted, files)}:                                  # too much was changed in it to know it by its text
+            return None, files | (renamed or set())
     if not files:
         known = _apart(root, base, tip) is not None and _apart(root, base, work) == bool(brought)
         return True if known else None, files
     tree = merge_tree(root, tip, base, f"--merge-base={work}")          # would taking it out change nothing?
     return _is_tree(root, tree, tip) if tree else None, files
+
+
+def _renamed_since(root: Path, brought: set[str], work: str, tip: str) -> set[str] | None:
+    """The other names, there in `tip`, that commits since `work` gave these files; None: git cannot tell."""
+    rc, out = git(root, "log", "--reverse", "--topo-order", "-M", "--diff-filter=R", "--name-status", "-z", "--format=", f"{work}..{tip}")
+    rows, new = iter([x for x in out.split("\0") if x]), set()
+    for _, old, name in zip(rows, rows, rows):
+        if old in brought or old in new:
+            new.add(name)
+    there = git(root, "ls-tree", "-r", "-z", "--name-only", tip) if new else (0, "")
+    return None if rc or there[0] else (new - brought) & {*there[1].split("\0")}
 
 
 def not_all_there(p, root: Path, it: dict, sha: str, tip: str) -> str | None:
