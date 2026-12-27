@@ -120,6 +120,46 @@ def test_a_button_shows_a_late_refusal_without_posting_again(page):
     assert "button-B" in b.evaluate("text('#main')")
 
 
+def button_receipts(page):
+    b = confirmed(page)
+    b.evaluate("""(() => {
+      const base = window.fetch;
+      window.receipts = [];
+      window.fetch = (path, options) => path !== '/api/chat/result/edit' ? base(path, options)
+        : new Promise(resolve => receipts.push((body, status = 200) => resolve(new Response(JSON.stringify(body), {status}))));
+      held[2].ok({ok:true, started:true, cmd:'ccx run edit', pending:true, result_url:'/api/chat/result/edit'});
+      return true;
+    })()""")
+    b.wait_for("receipts.length === 1")
+    return b
+
+
+def test_a_button_refusal_waits_for_the_chat_input_to_lose_focus(page):
+    b = button_receipts(page)
+    b.evaluate("location.hash = '#/'; true")
+    b.wait_for("!!document.querySelector('#chat-input')")
+    b.evaluate("""document.querySelector('#chat-input').focus(); write('#chat-input', 'still typing');
+                  Date.real = Date.now; receipts[0]({pending:false, delegated:false, reason:'already busy'});
+                  new Promise(r => setTimeout(r, 100))""")
+    assert "already busy" not in b.evaluate("text('#main')")
+    b.evaluate("Date.now = () => Date.real() + 60000; document.querySelector('#chat-input').blur(); true")
+    b.wait_for("text('#main').includes('already busy')")
+    assert b.evaluate("receipts.length === 1 && held.length === 3 && document.querySelector('#chat-input').value === 'still typing'")
+
+
+def test_a_button_retries_only_the_receipt_after_a_failed_read(page):
+    b = button_receipts(page)
+    b.evaluate("receipts[0]({pending:true, href:'/runs/started'}); true")
+    b.wait_for("""!!document.querySelector('a[href="/runs/started"]') && receipts.length === 2""")
+    b.evaluate("receipts[1]({}, 503); true")
+    b.wait_for("receipts.length === 3")
+    status = b.evaluate("""document.querySelector('a[href="/runs/started"]').closest('[role=status]').innerText""")
+    assert ("Could not confirm" in status or "暂时无法确认" in status) and "Didn't work" not in status and "没成功" not in status
+    b.evaluate("receipts[2]({ok:true, pending:false, href:'/runs/started'}); true")
+    b.wait_for("!text('#main').includes('Could not confirm') && !text('#main').includes('暂时无法确认')")
+    assert b.evaluate("""!!document.querySelector('a[href="/runs/started"]') && held.length === 3""")
+
+
 def test_two_button_results_keep_their_own_commands_after_switching_piece(page):
     b = two(page)
     b.evaluate("""(() => {

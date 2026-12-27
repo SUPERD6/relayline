@@ -607,9 +607,11 @@
   }
   function buttonNotice(a) {
     const cmd = `<code class="mono">${esc(a.cmd)}</code>`, r = a.result;
+    if (!r.pending && !a.shown && !document.hidden) a.shown = Date.now();
     const link = r.href && /^\/runs\/[A-Za-z0-9_-]+$/.test(r.href) ? `<a href="${esc(r.href)}">${t("runs_open")}</a>` : "";
     const reason = r.reason || r.error;
-    const text = r.delegated === false ? t("chat_not_delegated") + (reason ? " · " + esc(reason) : "")
+    const text = a.unconfirmed ? t("act_unconfirmed")
+      : r.delegated === false ? t("chat_not_delegated") + (reason ? " · " + esc(reason) : "")
       : reason ? t("act_failed", {e: String(reason).slice(-300)})
       : r.pending ? t("act_checking") : link ? "" : t("act_unconfirmed");
     return `<div class="banner" role="status">${cmd} ${text} ${link}</div>`;
@@ -617,16 +619,22 @@
   async function refreshButtonResults() {
     let changed = false;
     await Promise.all(Array.from(buttonRuns, async ([url, a]) => {
-      if (a.done) {
-        if (Date.now() - a.done >= 20000) { buttonRuns.delete(url); changed = true; }
+      if (!a.result.pending) {
+        if (!a.shown) changed = true;  /* render may have deferred the notice while the person was typing */
+        else if (Date.now() - a.shown >= 20000) { buttonRuns.delete(url); changed = true; }
         return;
       }
       let result;
       try { result = await api(url); }
-      catch (e) { result = {pending: false, error: t("act_unconfirmed")}; }
+      catch (e) {
+        /* A failed read says nothing about the task. Keep its link and poll the receipt again. */
+        if (!a.unconfirmed) changed = true;
+        a.unconfirmed = true;
+        return;
+      }
       if (buttonRuns.get(url) !== a) return;
-      if (!result.pending) a.done = Date.now();
-      if (a.done || result.href !== a.result.href) changed = true;
+      if (a.unconfirmed || !result.pending || result.href !== a.result.href) changed = true;
+      a.unconfirmed = false;
       a.result = result;
     }));
     return changed;

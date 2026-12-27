@@ -383,7 +383,8 @@ leftover from "waits for you" without counting it right or wrong, and routing ne
 
 After you confirm **Let it edit**, the page checks the dispatch receipt. If the command is refused, the page
 shows the reason. When a run record is available, use its link to check progress. If the page cannot confirm
-the outcome, check **Runs** before trying again. A status check never resends the task.
+the outcome, it retries the lookup and keeps any existing run link. Check **Runs** before trying again.
+A status check never resends the task.
 
 Screenshots: `ccx demo`'s data, taken by `python scripts/make_shots.py`.
 
