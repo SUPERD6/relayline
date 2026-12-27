@@ -1748,6 +1748,22 @@ def _codex_write_args(perm: list[str], mode: str, cfg: dict, reach: str, provide
     return perm
 
 
+def hold_limits(p: Paths, req: Request, prev: dict, cfg: dict) -> dict:
+    """What was said of the whole job of `prev`, put into the request that goes on with it; the settings that go with it."""
+    from .review import named_reviewer
+    joblimits.go_on(p, req, prev, lambda agent: named_reviewer(cfg, agent, agents.find_bin)[1])
+    return joblimits.within(cfg, req.job_limits)
+
+
+def carried_on(p: Paths, req: Request, cfg: dict) -> tuple[dict | None, dict]:
+    """(ccx's own last run in the conversation that `--carry-on` goes on with: the same job. None: there is none, or its record
+    cannot be read; the settings that go with what was said of it, which holds then too)."""
+    session = ((req.route or {}).get("carried_on") or {}).get("session")
+    last = jobcost.last_id(p, session)
+    carried = jobcost.last_in(p, session) if last else None
+    return carried, hold_limits(p, req, carried or {"run_id": last}, cfg) if last else cfg
+
+
 def _before_anything(p: Paths, cfg: dict, parent: str | None, cwd: str) -> None:
     """The stops that hold for every run, then a look at the project's queue."""
     from .stop import dispatch_guard
@@ -1849,8 +1865,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # of the task, and its row with a lead_session would be picked by find_continuable as the one to continue
         if not req.side_message:
             req.lead_session = req.lead_session or prev.get("lead_session")
-        joblimits.go_on(p, req, prev)
-        cfg = joblimits.within(cfg, req.job_limits)
+        cfg = hold_limits(p, req, prev, cfg)
         # a check typed for the run before is kept; a plan's is resolved again from its own words, and one from a
         # record that does not say where it came from runs only when listed (ccx/plan_check.py::from_record)
         if not req.check and not req.check_not_run:
@@ -1888,6 +1903,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if req.tier == "auto":
             req.tier = prev.get("tier", "T2")
 
+    carried, cfg = (None, cfg) if prev else carried_on(p, req, cfg)
     if req.review is None:                 # nothing to inherit from (a fresh run, or a new task in an old session)
         req.review = "auto"
     if req.reviewer and not (req.reviewer_kept or req.review_round):    # refused before a run folder is made; work
@@ -1901,10 +1917,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     check_listed(req, p, cfg)    # #1059: before a run folder or a worktree is made
     check_shell.refuse_unless_every_line_runs(req.check)
     reach = codex_write_reach(cfg) if req.mode == "write" else ""       # a wrong value stops it here too
-    carried = ((req.route or {}).get("carried_on") or {}).get("session")
     jobcost.usual(req, cfg)
     if not told:
-        jobcost.take_over(p, req, None if cont else prev or jobcost.last_in(p, carried))
+        jobcost.take_over(p, req, None if cont else prev or carried)
     check_left(req, p, cfg)      # nor for one that has no budget or quota left
     firstchange.free(req.cwd, req.mode, req.own_folder)    # held until a person has looked (#1656), or agreed that AIs change this project
     require_space(cfg, p, req.cwd)

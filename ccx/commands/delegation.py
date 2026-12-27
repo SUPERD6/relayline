@@ -1090,7 +1090,8 @@ def _run_task(a, admission, held) -> int:
                   before_start=admission.start if admission else None,
                   progress=not os.environ.get("CCX_RUN_ID"), **asked)    # not the detached child of --bg
     if dry_run:
-        return _dry_run(p, cfg, req, route)
+        from ..delegate import carried_on, hold_limits
+        return _dry_run(p, hold_limits(p, req, before, cfg) if before else cfg if prev else carried_on(p, req, cfg)[1], req, route)
     if preauth:
         try:         # #1059: before the one-run pre-authorisation is used up, not after run() refused the model
             check_listed(req, p, cfg)
@@ -1183,7 +1184,7 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
     reviewer = None
     if req.reviewer:
         from ..review import check_reviewer
-        reviewer = check_reviewer(cfg, req)
+        reviewer = req.reviewer if req.reviewer_kept else check_reviewer(cfg, req)
     plan, requested, cheap, pv_env, before_budget = first_plan(req, p, cfg, max_escalations(req, cfg))
     if req.route and req.route.get("role_effort_auto"):        # as run() does before its reasons
         from ..roles import effort_receipt
@@ -1195,7 +1196,7 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
     _out({"dry_run": True, "delegated": False, "to": plan[0]["agent"],
           "planned_first_rung": why["planned_first_rung"], "first_rung": why["first_rung"],
           "rungs": [x["rung"] for x in plan], "mode": req.mode, "rung_why": why,
-          **({"reviewer": reviewer} if reviewer else {}),
+          **({"reviewer": reviewer} if reviewer else {}), **({"job_limits": req.job_limits} if req.job_limits else {}),
           # #1059: only when security.allowed_models limits an agent (without it: no such key, the output as before)
           **({"model_allowlist": req.allowlist_note} if req.allowlist_note is not None else {}),
           # #1060: only with a cap and a rung that has no price (without: no such key, the output as before)

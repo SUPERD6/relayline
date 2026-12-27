@@ -179,6 +179,11 @@ class TestGoOn(Writes):
             rec = ledger.load_run(self.p, self.rounds()[-1])
             self.assertEqual((rec["reviewer"], rec["review"]["by"]), ("claude:opus:high", "claude:opus:high"))
 
+    def test_a_reviewer_of_whom_only_the_effort_was_said_reviews_what_goes_on_elsewhere(self):
+        self.told_first(reviewer={"agent": "claude", "effort": "high"})
+        self.terminal("run", "--after", self.rounds()[-1], "--mode", "write", "--force", "do it")
+        self.assertRegex(ledger.load_run(self.p, self.rounds()[-1])["review"]["by"], "^claude:[^:]+:high$")
+
     def test_nobody_reviews_what_goes_on_elsewhere_when_that_was_said(self):
         self.told_first(no_review=True)
         self.terminal("run", "--after", self.rounds()[-1], "--mode", "write", "--force", "do it")
@@ -191,6 +196,32 @@ class TestGoOn(Writes):
         (self.p.state / joblimits.SEEN).write_bytes(b"no database" * 200)
         self.assertIn("cannot be read", self.terminal("run", "--after", self.rounds()[-1], "--mode", "write", "--force", "do it", code=3)["error"])
         self.assertEqual(len(self.rounds()), 1)
+
+    def test_a_model_named_alone_and_an_ai_s_word_let_nobody_in_again(self):
+        self.told_first(not_these=["claude"])
+        first, state = self.rounds()[0], self.p.state / "handoff"
+        go_on = ("run", "--after", first, "--mode", "write", "--force")
+        self.assertIn("is a model of claude", self.terminal(*go_on, "--model", "opus", "do it", code=3)["error"])
+        said = self.terminal(*go_on, "--dry-run", "do it")
+        self.assertEqual((said["to"], said["job_limits"]["not_these"]), ("codex", ["claude"]))
+        self.assertEqual(self.terminal(*go_on, "--dry-run", "--model", "opus", "--to", "claude", "do it")["to"], "claude")
+        handoff_store.init(state, "one", self.work, ("claude", "codex"))
+        for plan_only in (True, False):
+            with self.assertRaisesRegex(ValueError, f"takes no part in this job.*--after {first} --to claude"):
+                mcp_jobs.Jobs(state, "one", "codex", "write", rules_ok=True).run(
+                    {"task": "do it", "after": first, "to": "claude", "mode": "write", "plan_only": plan_only}, threading.Event())
+        self.assertEqual(self.rounds(), [first])
+
+    def test_a_record_that_cannot_be_read_hides_none_of_it(self):
+        self.told_first(not_these=["claude"])
+        first = self.rounds()[0]
+        later = {"run_id": "later", "resumed_from": first}
+        (self.p.runs / first / "run.json").write_text("{", encoding="utf-8", newline="")
+        self.assertEqual(joblimits.of(self.p, later)["not_these"], ["claude"])
+        self.assertIsNone(joblimits.of(self.p, {**later, "continued": True}))             # a new task in that session
+        (self.p.state / joblimits.SEEN).rename(self.p.state / "moved.db")
+        with self.assertRaisesRegex(ValueError, "cannot be read"):
+            joblimits.of(self.p, later)
 
     def test_no_reviewer_for_want_of_one_is_not_the_person_s_no(self):
         nobody = mock.patch("ccx.apistart.same_vendor_reviewers", lambda *a, **k: [])

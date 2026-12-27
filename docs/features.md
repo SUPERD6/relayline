@@ -594,9 +594,10 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      now"` (experimental, fake CLIs only). It gets the task as first given, what was asked since and a page on what is there now,
      and works in the same folder. It stays the same job: label, check, review and mode go on unless you name others, and the review
      and `ccx undo` cover the work of all its runs, as with a resume. A named reviewer that now does the work itself is
-     replaced. What was said of the job on the `ccx ui --chat` page holds as well, also after `ccx resume` and in an AI's `ccx_run`: an
-     agent that is to take no part neither works, takes over nor reviews until you name it with `--to`; the reviewer and the check
-     named there stay, and so does "no review". For a conversation ccx did not start, see `--carry-on`.
+     replaced. What was said of the job on the `ccx ui --chat` page holds as well, also after `ccx resume`,
+     with `--carry-on` of a conversation ccx had in that job, and in an AI's `ccx_run`: an agent that is to take no part neither
+     works, takes over nor reviews until you name it, at the page or with `--to` in a terminal (`ccx_run` refuses it, as does a
+     `--model` of its without `--to`); the reviewer and the check named there stay, and so does "no review". For a conversation ccx did not start, see `--carry-on`.
    - A timeout or crash: `ccx resume <run_id>` continues (as does `ccx task resume` for a checkpointed task),
      keeping the run's label, acceptance check and review setting (`ccx resume` takes `--check` / `--review` to
      change them; `ccx task resume` always keeps them). When somebody committed or edited in the folder since, its review

@@ -35,7 +35,7 @@ def begin(p, a) -> dict | None:
         raise ValueError(f"the folder of run {rid}, {prev['cwd']}, is gone: there is nothing to go on from")
     a.cwd, a.mode, a.new = prev["cwd"], a.mode or prev["mode"], True
     if getattr(a, "to", None) == "auto" and not getattr(a, "provider", None):
-        a.to = joblimits.stays_with(p, prev) or a.to
+        a.to = joblimits.stays_with(p, prev, getattr(a, "model", None)) or a.to
     a.no_fallback = bool(getattr(a, "no_fallback", False) or prev.get("no_fallback"))         # as `ccx resume` keeps it
     if "--review" not in getattr(a, "_explicit", ()):
         a.review = None                 # as the job has it

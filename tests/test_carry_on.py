@@ -84,6 +84,39 @@ class TestWhatIsCarriedOn(Case):
         rec = ledger.read_record(self.hub / "ccx" / "runs" / out["run_id"] / "run.json")
         self.assertEqual((rec["mode"], rec["route"]["carried_on"]["session"]), ("write", CSID))
 
+    def on_with(self, said, *args, readable=True):
+        """Goes on with a conversation that a run of ccx's had, of whose job this was said; the record of the run that did."""
+        with contextlib.suppress(FileExistsError):
+            self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
+        p, rid = Paths(self.hub), "20260101-000000-abc1"
+        (p.runs / rid).mkdir(parents=True, exist_ok=True)
+        rec = {"run_id": rid, "agent": "claude", "to": "claude", "mode": "read", "session_id": CSID, "ts": time.time() - HOUR,
+               "cwd": self.cwd, "job_limits": said}
+        (p.runs / rid / "run.json").write_text(json.dumps(rec) if readable else "{", encoding="utf-8", newline="")
+        ledger.append(p, {k: rec[k] for k in ("run_id", "agent", "mode", "ts")} | {"attempts": [{"session_id": CSID}]})
+        self.env.update(FAKE_WRITE=f"{self.work / 'parser.py'}=" + "x = 2\n" * 60, FAKE_TOUCH="1")
+        r = self.ccx("run", "--from", "user", "--to", "codex", "--tier", "T1", "--mode", "write", "--again", *args, "--carry-on",
+                     f"claude:{CSID}", "--cwd", self.cwd)
+        self.assertTrue(r.stdout.startswith("{"), r.stderr)
+        out = json.loads(r.stdout)
+        return ledger.load_run(p, out["run_id"]) if out.get("run_id") else out
+
+    def test_what_was_said_of_the_job_holds_here_too(self):
+        rec = self.on_with({"not_these": ["claude"], "check_cmd": "exit 0"}, "--review", "on")
+        self.assertEqual((rec["job_limits"]["not_these"], rec["check"]["cmd"], rec["check"]["passed"]), (["claude"], "exit 0", True))
+        self.assertNotIn("claude", str((rec["review"] or {}).get("by")))
+        self.assertTrue(rec["no_fallback"])
+        self.assertEqual([c for c in self.calls() if "review" in c.get("prompt", "") and c.get("agent") == "claude"], [])
+
+    def test_nobody_reviews_it_here_either_when_that_was_said(self):
+        self.assertEqual(self.on_with({"no_review": True})["review_mode"], "off")
+        self.assertEqual(self.on_with({"no_review": True}, "--review", "on")["review_mode"], "on")
+
+    def test_the_reviewer_named_for_the_job_reviews_it_here_too(self):
+        rec = self.on_with({"reviewer": {"agent": "claude", "effort": "high"}})
+        self.assertRegex(rec["reviewer"], "^claude:[^:]+:high$")              # no git here, so there is nothing it could look at
+        self.assertEqual((rec["review_mode"], rec["review"]["reason"]), ("on", "asked"))
+
     def test_codex_stopped_and_claude_goes_on(self):
         self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
         r = self.ccx("run", "--from", "user", "--to", "claude", "--tier", "T1", "--review", "off", "--carry-on", "codex")

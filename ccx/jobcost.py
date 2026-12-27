@@ -121,11 +121,11 @@ def _day_before(found: dict) -> str:
 
 def last_in(p, session: str | None, until: dict | None = None) -> dict | None:
     """The last run of ccx's in this conversation, begun before the run `until`: what `--carry-on` goes on with."""
-    last = _last_id(p, session, until)
+    last = last_id(p, session, until)
     return _load(p, last) if last else None
 
 
-def _last_id(p, session: str | None, until: dict | None = None) -> str | None:
+def last_id(p, session: str | None, until: dict | None = None) -> str | None:
     rows = [r for r in ledger.rows(p) if not r.get("type") and r.get("run_id") and session in (r.get("sessions") or ())
             and (until is None or when(r) < when(until))] if session else []
     return max(rows, key=when)["run_id"] if rows else None
@@ -133,12 +133,12 @@ def _last_id(p, session: str | None, until: dict | None = None) -> str | None:
 
 def carried_from(p, rec: dict) -> str | None:
     """The run in whose conversation this one began with `--carry-on`."""
-    return _last_id(p, _carried(rec), rec)
+    return last_id(p, _carried(rec), rec)
 
 
 def _before(p, rec: dict) -> tuple[str | None, dict | None]:
     """(the run this one is said to go on from, its record when there is one)."""
-    up = _up(rec) or _last_id(p, _carried(rec), rec)
+    up = _up(rec) or last_id(p, _carried(rec), rec)
     return up, _load(p, up) if up else None
 
 
@@ -152,7 +152,7 @@ def _from(p, rid: str, rec: dict | None) -> str | None:
     if rec is not None:
         return _before(p, rec)[0]
     row = next((r for r in ledger.rows(p) if r.get("run_id") == rid and not r.get("type")), {})
-    return happened.after(p.runs / rid) or _last_id(p, row.get("carried_on"), {"run_id": rid, "ts": row.get("ts")})
+    return happened.after(p.runs / rid) or last_id(p, row.get("carried_on"), {"run_id": rid, "ts": row.get("ts")})
 
 
 def root(p, rec: dict) -> str | None:
@@ -209,7 +209,7 @@ def whole(p, rows: list[dict]) -> dict[str, list[dict]]:
             if isinstance(sid, str):
                 talks.setdefault(sid, []).append(when(r))
     for rid, r in by_id.items():
-        def last(session) -> str | None:            # as _last_id, without going through the ledger for each
+        def last(session) -> str | None:            # as last_id, without going through the ledger for each
             before = talks.get(session, []) if isinstance(session, str) else []
             at = bisect.bisect_left(before, when(r))        # noqa: B023 — used in this round only
             return before[at - 1][-1] if at else None
