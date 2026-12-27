@@ -100,7 +100,7 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 managed block in `CLAUDE.md` and Codex's `AGENTS.md`, links to the skills, MCP servers added through each tool's own
 CLI, and its hub folder (default `~/.ccx-hub`). To see most of that first, run `ccx sync`: without `--apply` it only
 prints what it would change and writes nothing. Setup's one question does not list the files; after you say yes it
-prints each change and makes it, backing up every changed file first. `ccx uninstall --apply` takes these changes out again; your records in `~/.ccx-hub` stay until you delete that folder ([what stays, and where](https://github.com/SUPERD6/relayo/blob/main/docs/install.md)).
+prints each change and makes it, backing up each file before it edits it (MCP servers are added by the tools' own commands, without a copy). `ccx uninstall --apply` takes these changes out again; your records in `~/.ccx-hub` stay until you delete that folder ([what stays, and where](https://github.com/SUPERD6/relayo/blob/main/docs/install.md#take-it-out)).
 `ccx setup --advanced` prints the same list and asks "Make these changes?" before it writes.
 
 The last line of that block is a read-only first try: Codex reads the `README.md` in your current folder and answers in three lines, on the cheapest model. Run it inside a git project that has its own `README.md` and no unstaged edits to it; elsewhere the `--check` fails, or passes while Codex summarises a file that is not there. The `--check` passes only if the run left `README.md` untouched; ccx runs it itself.
@@ -126,9 +126,9 @@ ccx run --to codex --check "python -m pytest -q tests/test_dates.py" --review on
 ccx undo <run_id>            # if you don't want it: shows what would be restored; --apply restores it
 ```
 
-The first time a job may change files in a project, ccx asks you first, because an AI is about to edit your files; it asks once for each project.
+The first time a job may change files in a project, ccx asks you first, because an AI is about to edit your files; after a yes it does not ask again for that project.
 In your own terminal it asks right there (`[y/N]`). When your AI typed the command, the job stops with `held:` and a line
-that starts with `ccx held`: type that line in a terminal yourself, then have the job given out again. [More on this](https://github.com/SUPERD6/relayo/blob/main/docs/install.md#first-change).
+that starts with `ccx held`: type that line in a terminal of your own, answer `y`, then have the job given out again. [More on this](https://github.com/SUPERD6/relayo/blob/main/docs/install.md#first-change).
 
 ccx passes the run only when your `--check` passes when ccx runs it itself; `--review on` has another vendor's model
 read the diff; the JSON result carries the run id and the `check`, plus a `review` verdict when a review ran; the cost is

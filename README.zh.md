@@ -90,7 +90,7 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 `ccx setup` 会改你项目之外的文件：`~/.claude/settings.json` 和 Codex 的 `config.toml` 里的 hook，`CLAUDE.md` 和
 Codex 的 `AGENTS.md` 里的一段受管内容，技能的链接，经各工具自己的命令行加上的 MCP 服务器，以及它自己的 hub 文件夹
 （默认 `~/.ccx-hub`）。想先看大部分改动，运行 `ccx sync`：不带 `--apply` 时它只打印会改什么，不写任何东西。setup 的那
-一个问题不会列出这些文件；你答应后它会逐项打印并立刻改，改每个文件前先备份。`ccx uninstall --apply` 能把这些改动再撤掉；`~/.ccx-hub` 里的记录会留着，要你自己删那个文件夹（[留下什么、在哪](docs/install.zh.md)）。
+一个问题不会列出这些文件；你答应后它会逐项打印并立刻改，改每个文件前先备份（MCP 服务器是用各工具自己的命令加的，不留备份）。`ccx uninstall --apply` 能把这些改动再撤掉；`~/.ccx-hub` 里的记录会留着，要你自己删那个文件夹（[留下什么、在哪](docs/install.zh.md#take-it-out)）。
 `ccx setup --advanced` 会打印同样的清单，并在写入前问「Make these changes?」。
 
 上面代码块的最后一行是只读的第一次试用：Codex 读当前文件夹里的 `README.md`，用最便宜的模型三行作答。请在自带 `README.md`、且它没有未暂存修改的 git 项目里运行。换个地方，`--check` 会失败，或者在 Codex 总结的文件根本不存在时仍显示通过。`--check` 只在这次运行没改动 `README.md` 时才通过，由 ccx 自己再跑一遍。命令里的提示词保持英文，和英文版一致。你在自己的终端里用 `--to`
@@ -112,8 +112,8 @@ ccx run --to codex --check "python -m pytest -q tests/test_dates.py" --review on
 ccx undo <run_id>            # 不想要：先显示会还原什么；加 --apply 才真还原
 ```
 
-在一个项目里第一次派能改文件的活时，ccx 会先问你一次，因为接下来 AI 要动你的文件；每个项目只问一次。你自己在终端里敲的，它当场问（`[y/N]`）。
-你的 AI 替你敲的，活会停下，写着 `held:` 和一行 `ccx held` 开头的命令：这行要你自己在终端里敲，敲完让它把活再派一次。[细说](docs/install.zh.md#first-change)。
+在一个项目里第一次派能改文件的活时，ccx 会先问你，因为接下来 AI 要动你的文件；你答应过一次，这个项目就不再问。你自己在终端里敲的，它当场问（`[y/N]`）。
+你的 AI 替你敲的，活会停下，写着 `held:` 和一行 `ccx held` 开头的命令：这行要你在自己的终端窗口里敲，答 `y`，再让它把活派一次。[细说](docs/install.zh.md#first-change)。
 
 只有 ccx 自己跑你的 `--check` 通过了，这次运行才算过；`--review on` 让另一家的模型读改动；JSON 结果里有运行 id 和 `check`，跑过审查时还有 `review` 结论；花费在
 最后一个字段 `recap` 里（`... check=passed review=pass cost=~$0.0026`，API 等价估算；CLI 自己报了金额且显示不同时，`recap` 会附上 `(cli $0.52)`，见[花费数字从哪来](docs/features.zh.md#一次运行的花费数字从哪来759)）。可能改文件、却没给 `--check` 的运行，会在 stderr 提醒一行。
