@@ -252,7 +252,7 @@ def test_a_staged_new_file_edited_after_the_run_ended_is_left_whole(env):
     assert read(repo / "new.txt") == "from the run\nyours, after it\n" and "new.txt" in index(repo)
 
 
-def test_a_failed_checkout_says_what_git_said_and_changes_no_file(env):
+def test_a_git_that_fails_says_why_and_no_file_is_changed(env):
     repo, p, run_dir = env
     start(repo, run_dir)
     write(repo / "mine.py", "by the run\n")
@@ -260,12 +260,12 @@ def test_a_failed_checkout_says_what_git_said_and_changes_no_file(env):
     git(repo, "add", "new.txt")
     end(repo, p, run_dir, ["mine.py", "new.txt"])
     lock = Path(git(repo, "rev-parse", "--absolute-git-dir").strip()) / "index.lock"
-    lock.write_text("", encoding="utf-8")                   # another git command is running: checkout must fail
+    lock.write_text("", encoding="utf-8")                   # another git command is running: ours must fail
     try:
         out = undo(p, RID, apply=True)
     finally:
         lock.unlink()
-    assert out["applied"] is False and "git checkout failed" in out["refused"] and "index.lock" in out["refused"]      # git's own reason
+    assert out["applied"] is False and "git update-index failed" in out["refused"] and "index.lock" in out["refused"]      # git's own reason
     assert "every file is as it was" in out["refused"] and str(trash(repo)) in out["refused"]
     assert read(repo / "mine.py") == "by the run\n" and read(repo / "new.txt") == "from the run\n"
     assert "new.txt" in index(repo) and not (run_dir / "undone.json").exists()

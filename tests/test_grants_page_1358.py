@@ -3,6 +3,7 @@ import json
 import os
 import shlex
 import shutil
+import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -1195,18 +1196,22 @@ def test_changed_inherited_check_stops_before_merge(page):
     assert not (root / "piece.txt").exists()
 
 
-def test_a_copy_that_was_changed_after_the_preview_is_not_merged(page):
+@pytest.mark.parametrize("name", ["piece.txt", "a rather long name of a file " * 4 + ".txt"], ids=["short", "long"])
+def test_a_copy_that_was_changed_after_the_preview_is_not_merged(page, name):
+    """The page cuts what it says at 300 characters: the command to type is whole."""
     from test_queue_accept import AcceptEnv
     srv, root, _ = page
     env = AcceptEnv()
     env.work, env.hub = root, srv.p.hub
     env.repo()
-    item = env.piece("deliver", {"piece.txt": "done"})
+    subprocess.run(["git", "config", "core.longpaths", "true"], cwd=root, check=True)             # Windows
+    item = env.piece("deliver", {name: "done"})
     r = preview(srv, ["ccx", "q", "accept", item, "--cwd", str(root)])
-    (Path(queue.load(root)["items"][item]["worktree"]) / "piece.txt").write_text("other", encoding="utf-8")
+    (Path(queue.load(root)["items"][item]["worktree"]) / name).write_text("other", encoding="utf-8")
     code, out = confirm(srv, r)
-    assert code != 200 and "piece.txt" in str(out) and "ccx q accept" in str(out), out
-    assert not (root / "piece.txt").exists()
+    assert code != 200 and name[:20] in str(out), out
+    assert f"accept {item} --cwd {root}" in out["error"].replace("'", "").replace('"', ""), out
+    assert not (root / name).exists()
 
 
 def test_own_check_changed_after_the_preview_refuses_the_real_merge(page):

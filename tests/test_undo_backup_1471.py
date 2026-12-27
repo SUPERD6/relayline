@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ccx import workspace
+from ccx import undoback, workspace
 from ccx.config import Paths
 from test_undo_chain_gap_890 import FIRST, SECOND, env, run  # noqa: F401 (env is a fixture)
 from test_undo_long_paths_1467 import RID, _extended, _units
@@ -180,7 +180,7 @@ def test_link_backup_verifies_the_published_link_itself(env, monkeypatch, result
     src, dst = repo / NAME, trash / NAME
     links = {src: "relative-target"}
     published = []
-    lstat, rename, readlink = os.lstat, os.rename, os.readlink
+    lstat, rename, readlink, copy2 = os.lstat, os.rename, os.readlink, shutil.copy2
 
     def link_stat(path, *args, **kwargs):
         st = lstat(path, *args, **kwargs)
@@ -190,12 +190,16 @@ def test_link_backup_verifies_the_published_link_itself(env, monkeypatch, result
         return st
 
     def copy_link(source, tmp, *, follow_symlinks):
-        assert source == src and not follow_symlinks
+        assert not follow_symlinks
+        if source != src:                            # what git made, a plain file: it goes where the link is
+            links.pop(src, None)
+            return copy2(source, tmp, follow_symlinks=False)
         tmp.write_bytes(WORK)
         links[tmp] = "different-target" if result == "wrong-text" else links[src]
 
     def publish(tmp, target):
-        assert target == dst
+        if target != dst:
+            return rename(tmp, target)
         published.append(links[tmp])
         if result == "earlier-link":
             dst.write_bytes(b"earlier backup")
@@ -214,7 +218,7 @@ def test_link_backup_verifies_the_published_link_itself(env, monkeypatch, result
         patch.setattr(os, "rename", publish)
         out = workspace.undo(p, RID, apply=True)
     if result == "ok":
-        assert out["backed_up"] == [NAME] and links[dst] == links[src] and src.read_bytes() == b"base"
+        assert out["backed_up"] == [NAME] and links[dst] == "relative-target" and src.read_bytes() == b"base"
     else:
         _unchanged(repo, False)
         _refused(repo, p, out, NAME, other=False)
@@ -368,7 +372,8 @@ def test_parent_folders_stay_in_place_during_the_write_and_are_released(env, mon
 
     def copy(src, tmp, **kwargs):
         assert kwargs["follow_symlinks"] is False
-        check(Path(tmp))
+        if str(trash) in str(tmp):                   # the backup copy
+            check(Path(tmp))
         return copy2(src, tmp, **kwargs)
 
     monkeypatch.setattr(Path, "write_bytes", write)
@@ -571,7 +576,7 @@ def test_reviewing_another_copy_cannot_lose_a_new_edit_to_the_first(env, monkeyp
     first.rename(repo.parent / "after-apply")  # no handle remains held
 
 
-@pytest.mark.parametrize("when", ["after-copy", "after-checkout"])
+@pytest.mark.parametrize("when", ["after-copy", "after-the-files"])
 def test_a_newer_index_entry_survives_the_old_backup(env, monkeypatch, when):
     repo, p = env
     trash = _prepare(repo, p, True, other=True)
@@ -585,7 +590,7 @@ def test_a_newer_index_entry_survives_the_old_backup(env, monkeypatch, when):
         staged.append(True)
 
     save = workspace._save_index_entry
-    act = workspace._git_said
+    write = undoback.Back.do
 
     def after_copy(*args):
         ok = save(*args)
@@ -593,18 +598,17 @@ def test_a_newer_index_entry_survives_the_old_backup(env, monkeypatch, when):
             change_index()
         return ok
 
-    def after_checkout(*args):
-        result = act(*args)
-        if when == "after-checkout" and "checkout" in args:
+    def after_the_files(back):
+        write(back)
+        if when == "after-the-files":
             change_index()
-        return result
 
     monkeypatch.setattr(workspace, "_save_index_entry", after_copy)
-    monkeypatch.setattr(workspace, "_git_said", after_checkout)
+    monkeypatch.setattr(undoback.Back, "do", after_the_files)
     out = workspace.undo(p, RID, apply=True)
     assert staged == [True] and (trash / NAME).read_bytes() == STAGED
     assert NAME in index(repo) and git(repo, "show", f":0:{NAME}") == "updated"
-    _refused(repo, p, out, NAME)                  # also after the checkout: that is taken back
+    _refused(repo, p, out, NAME)                  # also after the files are back: that is undone
 
 
 def test_an_index_backup_edited_during_the_other_checks_leaves_the_index_intact(env, monkeypatch):
@@ -643,15 +647,13 @@ def test_a_staged_file_lost_during_checkout_stays_in_the_index(env, monkeypatch)
         (repo / "mine.py").write_bytes(WORK)
 
     run(repo, p, RID, work)
-    act = workspace._git_said
+    write = undoback.Back.do
 
-    def during_checkout(*args):
-        result = act(*args)
-        if "checkout" in args:
-            path.rename(repo.parent / "moved-out")
-        return result
+    def meanwhile(back):
+        write(back)
+        path.rename(repo.parent / "moved-out")
 
-    monkeypatch.setattr(workspace, "_git_said", during_checkout)
+    monkeypatch.setattr(undoback.Back, "do", meanwhile)
     out = workspace.undo(p, RID, apply=True)
     assert (repo.parent / "moved-out").read_bytes() == STAGED
     assert path.name in index(repo) and git(repo, "show", f":0:{path.name}").encode() == STAGED
@@ -735,11 +737,14 @@ def test_a_git_that_cannot_put_the_working_file_back_changes_nothing_and_undo_ca
         other.write_bytes(b"from the run")
 
     run(repo, p, RID, work)
-    act = workspace._git_said
+    act = undoback.subprocess.run
     with monkeypatch.context() as m:
-        m.setattr(workspace, "_git_said",
-                  lambda *a: (1, "git: 'restore' is not a git command") if "restore" in a else act(*a))
-        assert "git restore failed" in workspace.undo(p, RID, apply=True)["refused"]
+        def run_it(argv, **kw):
+            if "checkout-index" in argv:
+                raise undoback.subprocess.CalledProcessError(128, argv, b"", b"git: 'checkout-index' is not a git command")
+            return act(argv, **kw)
+        m.setattr(undoback.subprocess, "run", run_it)
+        assert "git could not make these files as they were: git: 'checkout-index' is not" in workspace.undo(p, RID, apply=True)["refused"]
     assert other.read_bytes() == b"from the run" and not path.exists()
     assert not (p.runs / RID / "undone.json").exists()
     assert workspace.undo(p, RID, apply=True)["applied"]
@@ -772,17 +777,15 @@ def test_an_in_place_change_to_a_staged_file_during_checkout_preserves_both_vers
         (repo / "mine.py").write_bytes(WORK)
 
     run(repo, p, RID, work)
-    act = workspace._git_said
+    write = undoback.Back.do
 
-    def during_checkout(*args):
-        result = act(*args)
-        if "checkout" in args:
-            old = path.stat()
-            path.write_bytes(b"x" * len(STAGED))
-            os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
-        return result
+    def meanwhile(back):
+        write(back)
+        old = path.stat()
+        path.write_bytes(b"x" * len(STAGED))
+        os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
 
-    monkeypatch.setattr(workspace, "_git_said", during_checkout)
+    monkeypatch.setattr(undoback.Back, "do", meanwhile)
     out = workspace.undo(p, RID, apply=True)
     assert path.read_bytes() == b"x" * len(STAGED)
     assert git(repo, "show", f":0:{path.name}").encode() == STAGED
@@ -799,15 +802,13 @@ def test_unstaging_a_separate_file_during_checkout_keeps_the_file(env, monkeypat
         (repo / "mine.py").write_bytes(WORK)
 
     run(repo, p, RID, work)
-    act = workspace._git_said
+    write = undoback.Back.do
 
-    def after_checkout(*args):
-        result = act(*args)
-        if "checkout" in args:
-            git(repo, "restore", "--staged", "--", path.name)
-        return result
+    def meanwhile(back):
+        write(back)
+        git(repo, "restore", "--staged", "--", path.name)
 
-    monkeypatch.setattr(workspace, "_git_said", after_checkout)
+    monkeypatch.setattr(undoback.Back, "do", meanwhile)
     out = workspace.undo(p, RID, apply=True)
     assert path.name not in index(repo)
     assert path.read_bytes() == STAGED

@@ -59,6 +59,11 @@ def print_of(f: Path) -> str | None:
         return hashlib.file_digest(text, "sha256").hexdigest() + ("+x" if os.name != "nt" and st.st_mode & 0o100 else "")
 
 
+def same_text(a: str | None, b: str | None) -> bool:
+    """Of two such prints. Whether a file may be run is not looked at: there are disks where all may, or none."""
+    return (a or "").removesuffix("+x") == (b or "").removesuffix("+x")
+
+
 def copy_file(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dst, follow_symlinks=False)
@@ -116,6 +121,10 @@ def _put(new: Path, target: Path) -> None:
 class Saved(Cannot):
     """Somebody saved this file at the very moment it was to be changed; it is as they have it."""
 
+    def __init__(self, name: str, also: str = ""):
+        super().__init__("changed since: " + name + also)
+        self.also = also
+
 
 def switch(new: Path | None, target: Path, was: str | None) -> None:
     """The file `new` (None: nothing) in the place of `target`, which is `was`. What is there is moved away first and looked at
@@ -133,7 +142,7 @@ def switch(new: Path | None, target: Path, was: str | None) -> None:
                 put(new, target)
             if print_of(old) == was and (new or not os.path.lexists(target)):
                 return _gone(old)
-        raise Saved("changed since: " + target.name)
+        raise Saved(target.name)
     except BaseException as exc:
         with no_stop():
             if not os.path.lexists(old):
@@ -147,7 +156,7 @@ def switch(new: Path | None, target: Path, was: str | None) -> None:
             else:                                          # saved in both
                 also = f" (what was saved in it before that is in {old})"
         if also or isinstance(exc, (FileExistsError, FileNotFoundError)):
-            raise Saved("changed since: " + target.name + also) from exc
+            raise Saved(target.name, also) from exc
         raise
 
 
@@ -236,6 +245,7 @@ def swap(top: Path, moves: list[tuple], kept: str = "") -> None:
     except BaseException as exc:
         if isinstance(exc, Saved):
             begun.remove(name)
+            exc = Saved(name, exc.also)                     # with the folder it is in
         with no_stop():
             going = [m for m in todo if m[0] in begun]
             with contextlib.suppress(OSError):             # one that was in use as it was to go (Windows) would stop that
@@ -246,7 +256,7 @@ def swap(top: Path, moves: list[tuple], kept: str = "") -> None:
                           f"what they held is kept {kept or f'with the records of the job ({todo[0][2].parent.name})'}") from exc
         if isinstance(exc, OSError):
             raise Cannot(f"{exc.strerror or type(exc).__name__}: {name}") from exc
-        raise
+        raise exc
 
 
 def put_back(top: Path, moves: list[tuple]) -> list[str]:
@@ -256,7 +266,7 @@ def put_back(top: Path, moves: list[tuple]) -> list[str]:
         try:
             if (there := print_of(top / name) or None) == was:
                 continue
-            if there != to:
+            if not same_text(there, to):
                 left.append(name)
             else:
                 place(old, top / name, there) if was else remove(top, top / name, there)
