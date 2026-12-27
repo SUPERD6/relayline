@@ -171,7 +171,13 @@ def test_a_ccx_among_them_is_left_out_with_all_that_is_its(work):
         below, = recorded(work / "late.pid")                 # what its ccx started, as a check of a delegation
         assert runners.still_at_work(RUN) == ([], True)
         assert below not in runners.under(os.getpid()) and shell.pid in runners.under(os.getpid())
-        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], env=env, start_new_session=True)
+        # Wait for this interpreter to start, not for the process scan to give the desired answer (#2206).
+        separate = work / "other"
+        separate.mkdir()
+        other = subprocess.Popen([sys.executable, "-c", LATE], cwd=separate, env=env, start_new_session=True)
+        ready = separate / "late.pid"
+        assert wait_for(lambda: ready.exists() or other.poll() is not None)
+        assert recorded(ready) == [other.pid] and other.poll() is None
         assert [n for n, _, _ in runners.still_at_work(RUN)[0]] == [other.pid]
         assert runners.still_at_work(RUN[:-1]) == ([], True) == runners.still_at_work(None)
         # a number that another program has now is not the one that was seen
