@@ -108,7 +108,8 @@ def test_a_file_cut_inside_its_last_frame_is_counted(need_node, tmp_path):
 def test_read_events_and_peek_pass_the_count_on(need_node, tmp_path, monkeypatch):
     line = json.dumps({"type": "user/message", "time": 1_792_000_000_000, "data": {"content": [
         {"type": "text", "text": "Keep the CSV header."}]}}).encode() + b"\n"
-    f = write(tmp_path, raw_zstd(line) + garbage_frame())
+    where = json.dumps({"type": "session", "cwd": str(tmp_path / "work")}).encode() + b"\n"
+    f = write(tmp_path, raw_zstd(where + line) + garbage_frame())
     evs = cs.read_events("dsh", f)
     assert [e["text"] for e in evs if e["kind"] == "ask"] == ["Keep the CSV header."]
     assert evs.unreadable_frames == 1
@@ -121,6 +122,8 @@ def test_read_events_and_peek_pass_the_count_on(need_node, tmp_path, monkeypatch
     monkeypatch.setattr(cs, "_sub_sessions", lambda p: set())
     out = cs.peek(None, "dsh", work)
     assert out["ok"] and out["unreadable_frames"] == 1 and "could not read 1 damaged stretch(es)" in out["text"]
+    monkeypatch.setattr(zstdlines, "_node", lambda: None)              # nor can it be read where it was opened
+    assert "no Node >= 22.15" in cs.peek(None, "dsh", work)["why"]
 
 
 def test_without_a_node_nothing_changes(tmp_path, monkeypatch):

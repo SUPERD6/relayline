@@ -38,8 +38,8 @@ def codex_events(cwd: str, sid: str = "019a-main", originator: str = "codex_desk
     ]
 
 
-def claude_events() -> list[dict]:
-    return [
+def claude_events(cwd=None) -> list[dict]:
+    said = [
         {"type": "user", "message": {"content": "<command-name>/clear</command-name>"}},
         {"type": "user", "isCompactSummary": True, "message": {"content": "This session is being continued..."}},
         {"type": "user", "message": {"content": '<artifact-view-context a="1">{"mode":"edit"}</artifact-view-context>'}},
@@ -55,6 +55,7 @@ def claude_events() -> list[dict]:
         {"type": "assistant", "isSidechain": True, "message": {"content": [{"type": "text", "text": "sub-agent"}]}},
         {"type": "assistant", "message": {"content": [{"type": "text", "text": "Steps renamed; docs next."}]}},
     ]
+    return [{**x, "cwd": str(cwd)} for x in said] if cwd else said
 
 
 class TestRead(unittest.TestCase):
@@ -248,7 +249,7 @@ class TestCommand(Env):
 
     def test_unknown_format_falls_back_to_a_model(self):
         slug = re.sub(r"[^A-Za-z0-9]", "-", str(self.work.resolve()))
-        _w(self.home_claude / "projects" / slug / "new.jsonl", [{"kind": "turn", "who": "person", "said": "hi"}])
+        _w(self.home_claude / "projects" / slug / "new.jsonl", [{"kind": "turn", "who": "person", "said": "hi", "cwd": str(self.work)}])
         out_file = self.work / ".ccx" / "handoff-by-model.md"
         env = {"FAKE_WRITE": f"{out_file}=## Goal\nparse the logs (from the model) {SECRET}"}
         r = self.ccx("handoff", "--from-transcript", "claude", "--to", "codex", env=env)
@@ -264,7 +265,7 @@ class TestCommand(Env):
 
     def test_claude_from_transcript_and_missing(self):
         slug = re.sub(r"[^A-Za-z0-9]", "-", str(self.work.resolve()))
-        _w(self.home_claude / "projects" / slug / "abc.jsonl", claude_events())
+        _w(self.home_claude / "projects" / slug / "abc.jsonl", claude_events(self.work))
         r = self.ccx("handoff", "--from-transcript", "claude", "--to", "codex")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("update docs (in_progress)", (self.work / ".ccx" / "handoff.md").read_text(encoding="utf-8"))
@@ -274,7 +275,7 @@ class TestCommand(Env):
 
     def test_handoff_lists_the_conversations_ccx_runs(self):
         slug = re.sub(r"[^A-Za-z0-9]", "-", str(self.work.resolve()))
-        _w(self.home_claude / "projects" / slug / "abc.jsonl", claude_events())
+        _w(self.home_claude / "projects" / slug / "abc.jsonl", claude_events(self.work))
         mine = json.loads(self.ccx("run", "--to", "codex", "--tier", "T1", "--mode", "read", "--check", "exit 0",
                                    "look at x", env={"CCX_LEAD_SESSION": "abc"}).stdout)["run_id"]
         other = json.loads(self.ccx("run", "--to", "codex", "--tier", "T1", "--mode", "read", "look at y",
@@ -295,8 +296,8 @@ class TestCommand(Env):
         wt.mkdir(parents=True)
         slug = lambda d: re.sub(r"[^A-Za-z0-9]", "-", str(d.resolve()))  # noqa: E731
         _w(self.home_claude / "projects" / slug(self.work) / "other.jsonl",
-           [{"type": "user", "message": {"content": "Someone else's work in the main checkout."}}])
-        _w(self.home_claude / "projects" / slug(wt) / "mine.jsonl", claude_events())
+           [{"type": "user", "cwd": str(self.work), "message": {"content": "Someone else's work in the main checkout."}}])
+        _w(self.home_claude / "projects" / slug(wt) / "mine.jsonl", claude_events(wt))
         r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), "handoff", "--from-transcript", "claude", "--to",
                             "codex", "--no-model"], cwd=wt, env=self.env, capture_output=True, text=True,
                            encoding="utf-8")
@@ -311,7 +312,7 @@ class TestFresh(Env):
     def test_fresh_hands_over_to_the_same_tool(self):
         """J4: a long Claude conversation hands over to a fresh Claude conversation, which sees it once."""
         slug = re.sub(r"[^A-Za-z0-9]", "-", str(self.work.resolve()))
-        _w(self.home_claude / "projects" / slug / "abc.jsonl", claude_events())
+        _w(self.home_claude / "projects" / slug / "abc.jsonl", claude_events(self.work))
         out = json.loads(self.ccx("fresh", "--as", "claude", "--no-model", "--note", "start with the docs").stdout)
         self.assertIn('claude "Continue the work', out["next"])
         doc = (self.work / ".ccx" / "handoff.md").read_text(encoding="utf-8")
@@ -324,7 +325,7 @@ class TestFresh(Env):
 
     def test_fresh_preserves_handwritten_latest_and_lists_new_handoff_once(self):
         slug = re.sub(r"[^A-Za-z0-9]", "-", str(self.work.resolve()))
-        _w(self.home_claude / "projects" / slug / "abc.jsonl", claude_events())
+        _w(self.home_claude / "projects" / slug / "abc.jsonl", claude_events(self.work))
         latest = self.work / ".ccx" / "handoff.md"
         latest.parent.mkdir(parents=True, exist_ok=True)
         original = b"Personal notes\r\nkeep these bytes\x00\n"
