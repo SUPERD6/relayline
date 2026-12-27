@@ -9,22 +9,7 @@ concurrency:
   group: try-remote-main
   cancel-in-progress: true
 jobs:
-  look:
-    strategy:
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
-    env:
-      GIT_AUTHOR_NAME: ci
-      GIT_AUTHOR_EMAIL: ci@example.com
-      GIT_COMMITTER_NAME: ci
-      GIT_COMMITTER_EMAIL: ci@example.com
-    steps:
-      - uses: actions/checkout@v4
-      - run: python try/look.py
   tests:
-    if: false
     strategy:
       fail-fast: false
       matrix:
