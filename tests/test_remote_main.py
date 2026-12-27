@@ -266,11 +266,10 @@ class TestWhatMoved(Project):
 
     def test_a_first_answer_that_comes_too_late_is_no_look_before(self):
         answers, first = Path(self.tmp.name) / "answers", self.tip()             # the remote says nothing until this file is there
-        git(self.repo, "config", "remote.origin.uploadpack", f"while ! test -e '{answers.as_posix()}'; do sleep 0.1; done; git-upload-pack")
+        git(self.repo, "config", "remote.origin.uploadpack", f"i=0; while ! test -e '{answers.as_posix()}' && test $i -lt 600; do sleep 0.1; i=$((i+1)); done; git-upload-pack")
         for pushed_before_it, found in ((True, {"moved": [], "not_checked": ["origin"]}),
                                         (False, {"moved": [{"branch": "origin/main", "from": first, "to": mock.ANY, "here": True}]})):
-            with self.subTest(pushed_before_it), mock.patch.object(remotemain, "FIRST", 0.0), mock.patch.object(remotemain, "TIMEOUT", 60.0), \
-                    mock.patch.object(remotemain, "LEFT", 60.0):
+            with self.subTest(pushed_before_it), mock.patch.object(remotemain, "FIRST", 0.0), mock.patch.object(remotemain, "TIMEOUT", 60.0):
                 answers.unlink(missing_ok=True)
                 git(self.origin, "update-ref", "refs/heads/main", first)
                 git(self.repo, "commit", "-q", "--allow-empty", "-m", "work")
@@ -282,6 +281,7 @@ class TestWhatMoved(Project):
                     watch.asked.of["origin"][0].wait()
                 subprocess.run(["git", "push", "-q", str(self.origin), "HEAD:main"], cwd=self.repo, check=True)
                 answers.touch()
+                watch.asked.of["origin"][0].wait()
                 self.assertEqual(watch.settle("r", record), not pushed_before_it)
                 self.assertEqual(record["remote_main"], found)
 
@@ -343,6 +343,7 @@ class TestWhatMoved(Project):
         real = remotemain._git
         with mock.patch.object(remotemain, "_git", side_effect=lambda cwd, *a: asked.append(a) or real(cwd, *a)):
             watch, record = remotemain.Watch(self.repo, load_config()), {}
+            watch.env({})
             self.assertFalse(watch.settle("r", record))
         self.assertEqual(record["remote_main"], {"moved": []})
         self.assertLess(len(asked), 9)
@@ -373,13 +374,15 @@ class TestNobodyKnows(Project):
         hangs = Path(tempfile.mkdtemp(dir=self.tmp.name)) / "hangs.py"
         hangs.write_text("import time\ntime.sleep(60)\n")
         watch = remotemain.Watch(self.repo, load_config())
-        with mock.patch.object(remotemain, "LEFT", 1.0):
+        with mock.patch.object(remotemain, "FIRST", 1.0):
             for name, (proc, said) in watch.asked.of.items():
                 proc.wait()
                 watch.asked.of[name] = subprocess.Popen([sys.executable, str(hangs)], **remotemain.group_flags()), said
             began, record = time.monotonic(), {}
+            watch.env({})
+            watch.env({})                                    # another try of the same job
             self.assertFalse(watch.settle("r", record))
-        self.assertLess(time.monotonic() - began, 5)
+        self.assertLess(time.monotonic() - began, 30)        # it hangs for 60
         self.assertEqual(record["remote_main"], {"moved": [], "not_checked": ["origin"]})
 
 

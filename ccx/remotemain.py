@@ -8,7 +8,7 @@ and a sub-agent is told not to push. Three things go with that:
   repository shows that it was pushed from here, it waits for the person (`holds.py`) and a run that went well ends as
   `main_moved` (nothing does the work again): this run pushed it, or somebody else at work here did. Else the receipt says that it moved.
 - the first answers are waited for before the sub-agent starts: what it does could be in a later one. Of a remote that does not answer in
-  time the receipt says that nobody looked, unless a later answer shows a move all the same. No start waits longer than FIRST.
+  time the receipt says that nobody looked, unless a later answer shows a move all the same; it is waited for once, for FIRST seconds.
 
 Nothing is fetched and no ref is written; git may not ask for a login. ccx puts nothing back."""
 from __future__ import annotations
@@ -29,9 +29,8 @@ from .runners import git_exe
 KIND = "main"                   # of the hold
 MOVED = "main_moved"            # how such a run ends
 NO_WAY = "ccx-leaves-pushing-to-the-lead://"       # git: "'remote-ccx-leaves-…' is not a git command"
-TIMEOUT = 10.0                  # for the remotes to answer, all of them together; also all that the end of a run waits for them
-FIRST = 5.0                     # of it, for the first answers before the work begins; most take less than one
-LEFT = 5.0                      # of it, for the first answers when the work is done already
+TIMEOUT = 10.0                  # for the remotes to answer, all of them together, when the work is done
+FIRST = 5.0                     # for the first answers before it begins; most take less than one
 REMOTES = 8                     # asked; of any more the receipt says that nobody looked
 NOTED = 400                     # of what git here noted about the remotes' branches, the newest
 LOGIN = re.compile(r"(?i)(https?|ftps?)://[^/]*@|[^/]*://[^/@]*:[^/@]*@")      # an address with a login in it
@@ -169,7 +168,7 @@ def note(out: dict, record: dict) -> None:
         line = f"moved meanwhile: {', '.join(map(_shown, there))}. Nothing here shows who did it: this run, or anybody else"
         out["remote_main"] = "; ".join(dict.fromkeys(x for x in (out.get("remote_main"), line) if x))
     if found.get("not_checked"):
-        out["remote_main_not_checked"] = f"nobody looked whether the main branch moved on {', '.join(map(holds.plain, found['not_checked']))}: no answer in time"
+        out["remote_main_not_checked"] = f"nobody looked whether the main branch moved on {', '.join(map(holds.plain, found['not_checked']))}: no answer, or none in time"
 
 
 def carry(before: dict, record: dict) -> None:
@@ -239,7 +238,7 @@ class Watch:
         """(the branches that are elsewhere now, the remotes of which nobody knows)."""
         end = time.monotonic()
         if self.asked:
-            self.asked.until = min(self.asked.until, end + LEFT)
+            self.asked.until = end                           # it was waited for already
         before = self.asked.answer() if self.asked else {}
         known = [x for x in self.remotes if before.get(x) is not None]
         after = _Asked(self.cwd, known, self.patterns, end + TIMEOUT).answer() if known else {}
