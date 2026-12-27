@@ -1406,6 +1406,11 @@ def _cut_short(rec: dict | None) -> str | None:
     return str([*tries, {}][ended[-1]].get("started_at") or "~") if ended else None
 
 
+def _may_go_on(rec: dict | None) -> bool:
+    """Is it worth a look whether something of this run still writes: it was cut short, or its agent was not over with it?"""
+    return bool(rec and (rec.get("agent_running") or _cut_short(rec)))
+
+
 def _left_by(rec: dict) -> list[tuple[int, str, str]]:
     if not (until := _cut_short(rec)):
         return []
@@ -1413,7 +1418,7 @@ def _left_by(rec: dict) -> list[tuple[int, str, str]]:
 
 
 def _note_left(st: dict, it: dict, rec: dict | None, row: dict) -> None:
-    if _writer(it) and row.get("status") != "done" and (_cut_short(rec) or rec and rec.get("agent_running")):
+    if _writer(it) and row.get("status") != "done" and _may_go_on(rec):
         st["left"][it["id"]] = rec
 
 
@@ -2137,8 +2142,8 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     batch.recovered(it, progress)
     q = wq.load(root)
     left = {it["id"]: rec for it in q["items"].values() if _writer(it) and it["status"] != "done"       # see _left_inside
-            and (rec := _run_record(p, it.get("live") or it.get("run"))) 
-            and (it["status"] == "doing" or _cut_short(rec) or rec.get("agent_running"))}
+            and (rec := _run_record(p, it.get("live") or it.get("run")))
+            and (it["status"] == "doing" or _may_go_on(rec))}
     if getattr(a, "retry", None) is not None:
         left.pop(wq.norm_id(a.retry, q["items"]), None)                 # the person said so
     width = int(a.max or cfg["defaults"].get("max_parallel", 3))

@@ -1180,7 +1180,7 @@ ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
   （macOS 不让看它自带程序的环境）；Windows 上只认得出最后一次尝试里父进程链没断的。不看的情形：`blocked` 或 `failed` 后升档升到另一家，以及只读的活因额度或满载换家（#2064；只用假 CLI 试过）。
   前一家的 AI 自己不在此列：不管因为什么换，也包括上面两种不看的情形，它没停就不开始下一家。ccx 会等自己启动的那个程序结束；5 秒后还有和它的命令行同名的程序在跑
   （npm 装的 Codex 是一个小程序，再由它启动真正的那个），就谁也不接，`quota_no_switch`、`capacity_recovery` 或 `takeover.not_switched` 会点名。ccx 没能看全所有程序时也一样不换。
-  它还在跑的时候，`ccx resume`、`ccx task resume`、`--carry-on` 和队列也不会接着做这件活；你看过、确认那是别的程序，就给 `ccx resume` 或 `--carry-on` 加 `--not-agent 编号`。Windows 上读不到的程序当作没有。
+  它还在跑的时候，`ccx resume`、`ccx task resume`、`--carry-on` 和队列也不会接着做这件活；你看过、确认那是别的程序，就给 `ccx resume` 或 `--carry-on` 加 `--not-agent 编号`。
 - **自动审查**的审查者额度用完时，不再试共用同一份额度的另一个型号，直接问下一家的审查者；没有别家时审查记 `not-run` 并写明原因。
   （Antigravity 的两份额度算两份。）`[review] mode = "tests"` 时还没做到：那里只问第一个审查者。
 

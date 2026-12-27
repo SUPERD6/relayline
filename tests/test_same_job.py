@@ -1,6 +1,7 @@
 """A job stays one job whoever goes on with it: `ccx run --after` (another agent, another mode), and the caps `--max-usd` /
 `--max-tokens`, which count all of its runs. Fake CLIs only."""
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -15,6 +16,7 @@ from ccx.commands import after, workqueue  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.mcp_jobs import Jobs  # noqa: E402
 from ccx.request import Request  # noqa: E402
+from ccx.runners import proc_start  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
 CHECKPOINT = Path(__file__).resolve().parent.parent / "skills" / "task-checkpoint" / "scripts" / "checkpoint.py"
@@ -158,6 +160,21 @@ class TestNextLeg(Job):
             delegate.refuse_if_busy(self.p, {**self.rec(one), "mode": "read"})     # a look does not get in its way
             other = self.first("--review", "off", write="d.py=d = 1")
             delegate.refuse_if_busy(self.p, self.rec(other))                       # another job is not in its way
+
+    def test_not_beside_an_agent_of_the_same_job_that_is_not_over_itself(self):
+        """Its run is over, a program of its own is not (takeover_run.itself_at_work): whichever run of the job is named."""
+        one = self.first("--review", "off")
+        two = self.after(one)["run_id"]
+        three = self.go("resume", two, "go on")["run_id"]
+        f = self.p.runs / three / "run.json"
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        f.write_text(json.dumps({**rec, "agent_running": [
+            {"pid": os.getpid(), "name": "codex", "started": "", "start": proc_start(os.getpid())}]}), encoding="utf-8")
+        for rid in (one, two, three):
+            with self.subTest(rid=rid), self.assertRaisesRegex(delegate.SessionBusy, f"run {three} is over, but its agent itself still runs"):
+                delegate.refuse_if_busy(self.p, self.rec(rid))
+            delegate.refuse_if_busy(self.p, self.rec(rid), not_agent=(os.getpid(),))
+        delegate.refuse_if_busy(self.p, self.rec(self.first("--review", "off", write="d.py=d = 1")))
 
     def test_cut_off_before_it_had_a_session_it_starts_again_with_all_of_it(self):
         one = self.first("--review", "off")

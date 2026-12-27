@@ -85,13 +85,15 @@ def _busy(p: Paths, prev: dict, scan: int = 300) -> str | None:
 
 
 def _in_session(p: Paths, prev: dict, scan: int = 300, not_agent: tuple[int, ...] = ()
-                ) -> tuple[str, tuple[int, bool] | None] | None:
+                ) -> tuple[str, tuple[int, bool] | str | None] | None:
     """(run id, None) for a run still alive in prev's session; else (run id, (pid, sure)) for one whose ccx process is
-    gone while its sub-agent may still run (#1213, recover.left_running); else None. not_agent: the numbers the person
+    gone while its sub-agent may still run (#1213, recover.left_running), or (run id, words) for one that is over while its
+    agent itself still runs (takeover_run.itself_since); else None. not_agent: the numbers the person
     looked at and said are not the sub-agent (`ccx resume --not-agent`, once for each): not counted when they could
     not be checked."""
     from .recover import left_running
     from .runners import ccx_alive
+    from .takeover_run import itself_since
     sid, rid = prev.get("session_id"), prev.get("run_id")
     try:
         dirs = sorted((d for d in p.runs.iterdir() if d.is_dir()), reverse=True)[:scan]
@@ -106,14 +108,16 @@ def _in_session(p: Paths, prev: dict, scan: int = 300, not_agent: tuple[int, ...
         if rec.get("ccx_pid") == os.getpid():
             continue
         same = d.name == rid or (sid and rec.get("session_id") == sid) or rec.get("resumed_from") == rid
-        if not same and (rec.get("state") == "running" or rec.get("pid")) and rec.get("cwd") == prev.get("cwd") \
+        if not same and (rec.get("state") == "running" or rec.get("pid") or rec.get("agent_running")) and rec.get("cwd") == prev.get("cwd") \
                 and rec.get("mode") == prev.get("mode") == "write":       # another agent at work on the same job (`--after`)
             same = whole is not None and jobcost.root(p, {**rec, "run_id": d.name}) == whole
         if not same:
             continue
         if rec.get("state") == "running" and ccx_alive(rec):
             return rec.get("run_id") or d.name, None
-        if rec.get("pid") and (left is None or not left[1][1]):
+        if left is None and (itself := itself_since({**rec, "run_id": d.name}, not_agent)):
+            left = d.name, itself
+        if rec.get("pid") and (left is None or not isinstance(left[1], str) and not left[1][1]):
             try:
                 got = left_running(rec, d)
             except (OSError, ValueError):
@@ -165,6 +169,8 @@ def refuse_if_busy(p: Paths, prev: dict, claims: bool = False, not_agent: tuple[
             "in the same session now would fail (Codex: 'thread already has an active writer'), and beside it in the same "
             "folder two agents would change the same files.")
     mine = prev.get("run_id")          # the run the person is resuming; `busy` is the one that left the process
+    if found and isinstance(found[1], str):
+        raise SessionBusy(found[1])
     if found and found[1][1]:
         busy, (pid, _) = found
         raise SessionBusy(
@@ -2263,6 +2269,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     spared = req.reviewed_by if fix_round else tuple(dict.fromkeys(
         [*([req.reviewer.split(":", 1)[0]] if req.reviewer else []), *(takeover.reviewers(prev) if follow_up or next_leg else ())]))
     handed = None                        # the entry of the record about a hand-over whose first text is still to be sent
+    itself = None                        # that because the agent before it is not over (takeover_run.itself_at_work)
     kept_back = None                     # why the next attempt was not started, when `oc` still is the one before it
     ended = (None, None, record)         # the last agent's process: (pid, its start, its run)
     quota_move = None                    # how many attempts there were when a quota stop moved the job to another agent
@@ -2361,7 +2368,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             _write_record(run_dir, record)
             break
         if (had := record["attempts"]) and had[-1]["agent"] != spec["agent"] and (why := takeover.itself_at_work(record, ended, cli)):
-            kept_back = why
+            kept_back = itself = why
             if not moving and quota_move != len(had) and oc.kind != "capacity":        # those say it below
                 takeover.nobody_went_on(record, {"from": had[-1]["agent"], "itself": True, "not_switched": f"nobody took over: {why}"[:300]})
             _write_record(run_dir, record)
@@ -3245,8 +3252,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["stopped_midway"] = takeover.by_hand(req, record, oc, session, could, ended)
         except Exception as e:  # noqa: BLE001 — a hint only: the run has ended and its result still has to be written
             print(f"ccx: no command to go on with was worked out ({type(e).__name__}: {e})", file=sys.stderr)
-    if oc and not oc.ok and record["attempts"] and "agent_running" not in record:
-        takeover.itself_at_work(record, ended, cli)          # for who goes on with the job in another run
+    if oc and record["attempts"] and not itself:     # for who goes on with the job in another run; one that did the work is asked once
+        takeover.itself_at_work(record, ended, cli, 0 if oc.ok and (oc.result or {}).get("status") == "done" else None)
     kept_back = kept_back or (oc.error if oc else None) or "stopped before it started"
     takeover.crowd_not_left(record, kept_back)
     readmcp.not_gone_on(record)
