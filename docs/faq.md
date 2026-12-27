@@ -46,7 +46,8 @@ command it names (`pipx uninstall relayline` when pipx installed it).
 **Read-only or allowed to edit?** An explicit `--mode read` or `--mode write` always wins. Otherwise ccx guesses from
 the task. Review and explanation usually mean read-only. Fixes and additions usually allow edits.
 It treats “Fix looks good, don't touch the tests” as read-only. “Implement pagination in the list view.
-Don't touch the tests” asks for a change and limits its scope. “Don't edit any files” keeps the task read-only.
+Don't touch the tests” asks for a change and limits its scope. If the same request says “Don't touch tests
+or edit any files”, ccx keeps it read-only. A ban on all files takes priority.
 
 This is a guess. With no clear signal at all, ccx keeps its default (edit) and says so. Use `--mode read` when
 you want to be sure. If a read-only sub-agent needs to edit, it stops with `needs_write` and leaves the decision to you.

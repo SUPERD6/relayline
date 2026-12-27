@@ -4,6 +4,25 @@ import pytest
 from ccx.modes import resolve_mode
 
 
+@pytest.mark.parametrize(("orders", "limits", "separator"), [
+    (("给列表加个分页", "把标题改成蓝色再测一下", "修复无法发布"),
+     ("别改测试也不要改任何文件", "别改测试也别动代码", "别改测试或修改任何文件",
+      "不要修改测试和删除代码", "别改测试和源码", "别动任何文件"), "，"),
+    (("Implement pagination in the list view", "Please update from Python 3.11 to Python 3.12"),
+     ("Don't touch tests or edit any files", "Don't touch tests or modify the code",
+      "Don't touch tests and edit any files", "Don't touch tests and modify nothing",
+      "Don't touch tests or change anything", "Don't touch tests or delete any files",
+      "Don't touch tests or any files", "Don't touch the tests. Never modify files"), ". "),
+])
+def test_a_global_ban_in_either_position_blocks_even_an_edit_order(orders, limits, separator):
+    # Keep the original read-only pagination cases and cover other edit verbs
+    # with the same ban, including a second object that brings its own verb.
+    for order in orders:
+        for limit in limits:
+            for text in (order + separator + limit, limit + separator + order):
+                assert resolve_mode(None, text)["mode"] == "read", text
+
+
 @pytest.mark.parametrize("text", [
     "Change nothing, and don't touch the tests",
     "Change nothing and don't touch the tests",
@@ -15,6 +34,7 @@ from ccx.modes import resolve_mode
     "Fix already deployed, don't touch the tests",
     "Fix for the login bug is deployed. Never touch the tests.",
     "Update from the client: don't touch the tests",
+    "Update from the client and don't touch the tests",
     "Update from Alice to Bob: don't touch the tests",
     "Update from the client: fix login, don't touch the tests",
     "Update from the client on Python 3.11 to Python 3.12, don't touch the tests",
@@ -26,6 +46,7 @@ from ccx.modes import resolve_mode
     "修复已经上线了，别改测试",
     "修复已经上线了，别动测试",
     "修复已发布，别改测试",
+    "修复已发布，其他的不要改",
     "修复已正式发布，别改测试",
     "修复已成功上线，别改测试",
     "想看修复无法发布的进展，别改测试",
@@ -51,17 +72,24 @@ def test_a_report_opinion_or_request_for_text_is_not_an_edit(text):
     "修复无法发布，别改测试",
     "修复无法上线，别改测试",
     "把标题改成蓝色再测一下，别改测试",
+    "把标题改成蓝色再测一下，其他的不要改",
+    "其他的不要改，把标题改成蓝色再测一下",
     "请把标题换成蓝色再测试一下，别改测试",
     "Please update from Python 3.11 to Python 3.12, don't touch the tests",
+    "Please update from Python 3.11 to Python 3.12 and don't touch the tests",
+    "Please update from Python 3.11 to Python 3.12 and never touch the tests",
     "Update from Node.js v18 to v20. Don't touch the tests.",
     "Update from v1 to v2, don't touch the tests",
     "Update from v1 to v2, don't touch docs",
     "Update from v1-beta to v2-beta, don't touch tests",
+    "Don't touch the tests and fix the footer",
+    "Don't touch the tests, edit the code",
     "Fix deployed code, don't touch the tests",
     "Fix looks good. Update the docs, don't touch the tests",
 ])
 def test_an_actual_order_beside_status_words_still_counts(text):
     assert resolve_mode(None, text)["mode"] == "write"
+    assert resolve_mode("read", text)["mode"] == "read"
 
 
 @pytest.mark.parametrize("limit", [
@@ -99,6 +127,13 @@ def test_a_change_to_a_list_view_is_not_a_request_for_a_list(text):
 
 @pytest.mark.parametrize("text", [
     "给列表加个分页，别改列表",
+    "给列表加个分页，别改页面",
+    "能否给列表加个分页？禁止修改列表",
+    "Never touch reviews, Please update from Python 3.11 to Python 3.12, don't touch docs",
+    "Implement pagination in the list view. Don't touch ListView.",
+    "Implement pagination in the list view. Don't touch the pager.",
+    "Please update from Python 3.11 to Python 3.12 and don't touch Python",
+    "把标题改成蓝色再测一下，其他的不要改，别改标题",
     "把标题改成蓝色再测一下，别改标题文字",
     "把首页标题改成蓝色再测一下，别改标题",
     "把首页标题改成蓝色再测一下，别改标题文字",

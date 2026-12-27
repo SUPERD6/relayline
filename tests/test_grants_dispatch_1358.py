@@ -497,6 +497,12 @@ class TestRunAndResume(DispatchEnv):
     def test_limits_in_the_grant_run_and_sandbox_agree(self):
         # #2046: the same words occur in orders and reports. No mode is supplied here.
         for text, mode in [
+            ("给列表加个分页，别改测试也不要改任何文件", "read"),
+            ("Implement pagination in the list view. Don't touch tests or edit any files.", "read"),
+            ("给列表加个分页，别改别的", "write"),
+            ("Implement pagination in the list view. Don't touch the tests.", "write"),
+            ("Please update from Python 3.11 to Python 3.12 and don't touch the tests", "write"),
+            ("把标题改成蓝色再测一下，其他的不要改", "write"),
             ("Please update from Python 3.11 to Python 3.12, don't touch the tests", "write"),
             ("Please update from Python 3.11 to Python 3.12, don't touch these tests", "write"),
             ("Please update from Python 3.11 to Python 3.12, don't touch the Python version", "read"),

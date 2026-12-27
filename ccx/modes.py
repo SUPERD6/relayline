@@ -111,7 +111,7 @@ _NOT_AN_EDIT = re.compile(
     r"|" + _PLEASE + r"(?:修(?:复.{0,32}(?:上线|发布|完成|好了|好啦)|好[了啦])[了啦。！\s]*$"
     r"|改成.{1,32}(?:好看|不错|挺好|很好)|把.+测(?:试)?一下|写一篇)", re.I)
 
-# Exceptions to the reports above, only for a whole order with a clearly unrelated limit.
+# Exceptions to the reports above, matched on an individual order clause.
 # Require a version marker after a product name, not "team 1 to team 2". Repeating the
 # product is optional. In Chinese, distinguish a failed release and an edit before a test.
 _DIRECT_EDIT = re.compile(
@@ -120,12 +120,14 @@ _DIRECT_EDIT = re.compile(
     + r"|" + _PLEASE + r"(?:修复(?P<component>\w{0,16})(?:无法|不能|没法)(?:正常)?(?P<action>发布|上线|完成)"
     r"|把(?P<subject>\w{1,24})[改换][成为](?P<value>\w{1,24})再测(?:试)?一下)", re.I)
 
-# "list" usually names text to return (_TELLS). Only recognise a direct request for a list-view
-# change when the whole remaining request fits and the limit clearly spares something else.
+# The only new write case: one list-view order plus one simple limit. Do not infer
+# permission from failing to find a conflict in arbitrary text or a compound limit.
 _LIST_EDIT = re.compile(
     r"(?:please\s+)?(?:implement|add)\s+pagination\s+(?:in|to|on)\s+(?:the\s+)?list\s+view"
     r"|(?:请|帮我)?给(?:这个|该)?列表(?:页|视图)?加(?:上|一?个)?分页(?:功能)?", re.I)
-_LIST_TARGETS = ("list", "view", "pagination", "paging", "interface", "frontend", "ui", "列表", "视图", "分页", "界面", "前端")
+_LIST_LIMIT = re.compile(
+    r"(?:(?:the|these|those)\s+)?tests?|(?:any|every)thing else|the rest|(?:any )?other files"
+    r"|测试(?:文件)?|(?:别的|其他|其它|其余)(?:文件)?", re.I)
 _UNCLEAR_SCOPE = re.compile(
     r"\b(?:except|outside|besides|but|other\s+than|(?:this|that) part)\b|以外|之外|除了|除.{1,40}外|[这那](?:部分|块|里)", re.I)
 
@@ -149,7 +151,7 @@ def _built(t: str):
     return next((m for c in _CLAUSE.split(t) if (m := _BUILD.match(c)) and not _ASKED.search(c) and not _TELLS.search(c, m.end())), None)
 
 
-def _orders(t: str, *, direct_edit: bool = False) -> bool:
+def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
     """Is a change of the project ordered, and not only asked or talked about ("explain how to add a button")?"""
     asks = [s for s in _SENTENCE.findall(t) if s.rstrip()[-1:] in ("?", "？") and not _REQUEST.search(s)]
     first = _LAST.sub("", t)
@@ -172,9 +174,14 @@ def _orders(t: str, *, direct_edit: bool = False) -> bool:
                 talk = talk or bool(told or _HOW.search(c))
                 continue
             broken = m and _WRONG.search(c) and not _REPAIR.search(re.sub("修改", "", m.group(0)))
-            report = not direct_edit and (news or _NOT_AN_EDIT.match(c))
-            if m and (not looks or mends) and not (report or talk or told or broken or _ASKED.search(c) or _WHEN.search(c)):
-                return True
+            if m and (not looks or mends) and not (talk or told or broken or _ASKED.search(c) or _WHEN.search(c)):
+                # A report can veto an existing order, never create one. Check just its
+                # clause: "and" and a fronted object like "其他的" belong to the limit.
+                if not (news or _NOT_AN_EDIT.match(c)):
+                    return True
+                direct = _DIRECT_EDIT.fullmatch(c.rstrip(" .。;；!！\n"))
+                if direct and not _conflicts(direct, protected):
+                    return True
             talk = talk or bool(told or _HOW.search(c))
     return False
 
@@ -183,71 +190,67 @@ def _spares(t: str, m) -> tuple[str, int]:
     """What the phrase m leaves alone ("all", "rest" or "part"), and where that ends."""
     start = v.end() if (v := _VERBS.match(t, m.end())) else m.end()
     end = _OBJECT_ENDS.search(t, start).start()
-    named = _AND.split(t[start:end])
+    # A later object can have its own verb: "tests or edit any files". Apply
+    # the same scope check to "any files" as to a standalone prohibition.
+    named = _AND.split(_VERBS.sub(",", t[start:end]))
+    # "and" can start a new order ("and fix the footer"). If it continues the
+    # ban with a universal object instead, include that object in the scope check.
+    if t[end:end + 1].isspace() and (verb := _VERBS.match(t, end)):
+        tail = t[verb.end():_OBJECT_ENDS.search(t, verb.end()).start()].strip()
+        if re.match(r"(?:any|every|all\b|nothing\b)", tail, re.I):
+            named.append(tail)
     kinds = {"rest" if _REST.search(x) else "all" if _ALL.match(x) else "part" for x in (re.sub(r"[*`_]", "", x) for x in named)}
     if kinds == {"all"} and not "".join(named).strip():    # "其他的不要改": it stands before
         kinds = {"rest" if _BEFORE.search(t[:m.start()]) else "all"}
     return next(k for k in ("all", "part", "rest") if k in kinds), end
 
 
-def _conflicts(targets: tuple, protected: list[str]) -> bool:
-    """Compare objects, not the follow-up step ("再测试一下" is not an edit to tests).
-
-    A shared two-character term in Chinese compounds (首页标题 / 标题文字) may name the
-    same object. For English, compare whole words so "UI" does not match "build".
-    """
-    for target in targets:
-        if not target:
-            continue
-        terms = re.findall(r"(?=([\u4e00-\u9fff]{2}))", target)
-        pattern = "|".join(terms) if terms else r"(?<![a-z0-9])" + re.escape(target) + r"(?![a-z0-9])"
-        if any(re.search(pattern, part, re.I) for part in protected):
-            return True
-    return False
+def _conflicts(direct, protected: tuple[str, ...]) -> bool:
+    """Compare the target, not the follow-up test. Treat overlapping names conservatively."""
+    scope = " ".join(protected).casefold()
+    targets = [word.casefold() for word in direct.groups() if word]
+    if direct["product"]:
+        targets.extend(("version", "版本"))
+    # A shared term in Chinese compounds (首页标题 / 标题文字) may name the same object.
+    terms = re.findall(r"(?=([\u4e00-\u9fff]{2}))", " ".join(targets))
+    return bool(_UNCLEAR_SCOPE.search(scope)) or any(word in scope for word in targets + terms)
 
 
 def _limits(t: str) -> tuple[str, str]:
     """-> ("read" or "write" when a phrase about what may change decides it, that phrase), else ("", "")."""
-    left, at, last = "", 0, ""
-    protected = []
-    unclear = False
-    check_parts = None
+    limits = []
     for m in _READ_ONLY.finditer(t):
-        if m.start() < at:
-            continue
+        # Even inside a previous object, an explicit ban on all files wins.
         spared, end = _spares(t, m)
         if re.match(r"read|只|change nothing", m.group(0), re.I) or spared == "all":
             return "read", m.group(0)
-        if _ONLY_OF_ALL.match(m.group(0)):
-            # Normally "never touch X" / "别动 X" falls through to the general verb check.
-            # That would count the verbs in news and bypass the list-view conflict check.
-            if check_parts is None:
-                check_parts = any(_NEWS.match(c) or _NOT_AN_EDIT.match(c) or _LIST_EDIT.match(c.lstrip())
-                                  for s in _SENTENCE.findall(t) for c in _CLAUSE.split(s))
-            if not check_parts:
-                continue
-        # _spares already distinguishes "the rest" from named parts. An exception such as
-        # "anything except the docs" restricts what *may* change, so don't assume it fits.
-        objects = t[m.end():end]
-        if _UNCLEAR_SCOPE.search(objects):
-            unclear = True
-        if spared == "part":
-            protected.append(objects)
+        limits.append((m, end))
+    if not limits:
+        return "", ""
+
+    protected = tuple(t[m.end():end].strip() for m, end in limits)
+    first, stop = limits[0]
+    if len(limits) == 1:
+        # Require one complete order on one side and nothing else on the other.
+        before, after = (s.strip(" \t\r\n.,，。;；!！") for s in (t[:first.start()], t[stop:]))
+        if not (before and after) and _LIST_EDIT.fullmatch(before or after):
+            return ("write" if _LIST_LIMIT.fullmatch(protected[0]) else "read"), first.group(0)
+
+    # Keep the original order detector's input: removing extra clauses can hide
+    # a request to review or explain and turn a read into a write.
+    left, at, last = "", 0, ""
+    for m, end in limits:
+        if m.start() < at or _ONLY_OF_ALL.match(m.group(0)):
+            continue
         left, at, last = left + t[at:m.start()] + " ", end, last or m.group(0)
     if not last:
+        # "never touch X" / "别动 X" alone normally falls through to the general verb
+        # check. For the ambiguous cases above, only veto a write, never grant one.
+        if any(_NEWS.match(c) or _NOT_AN_EDIT.match(c) or _LIST_EDIT.search(c)
+               for s in _SENTENCE.findall(t) for c in _CLAUSE.split(s)) and not _orders(t, protected):
+            return "read", first.group(0)
         return "", ""
-    left += t[at:]
-    order = left.strip(" \t\r\n.,，。;；!！")
-    if _LIST_EDIT.fullmatch(order):
-        return ("read" if unclear or _conflicts(_LIST_TARGETS, protected) else "write"), last
-    direct = _DIRECT_EDIT.fullmatch(order)
-    if direct:
-        targets = direct.groups()
-        if direct["product"]:
-            targets += ("version", "versions", "版本")
-        if unclear or _conflicts(targets, protected):
-            return "read", last
-    if _orders(left, direct_edit=bool(direct)):
+    if _orders(left + t[at:], protected):
         return "write", last
     return "read", last
 
