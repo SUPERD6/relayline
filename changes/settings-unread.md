@@ -6,3 +6,11 @@
   meanwhile.
 - `ccx turn`: when a pull of the private message copy fails in a new project, the board's own files are already in
   `.gitignore`.
+- A higher spending cap for work that goes on is the person's to give: a job, a pipeline, a queue and its pieces, and the
+  usual caps of `[run]`. The AI you lead with no longer does it; the line waits under "waiting for you", or the person
+  check asks where it is on. A lower or a first cap is as before.
+- A cap lowered in another window after `ccx q run --max-usd`, `ccx q resume --max-usd` or `ccx resume w-... --max-usd`
+  was typed stays, and that work does not start until you look again.
+- `--project` with an empty name, or given twice with two names, is refused by every command that takes one, and
+  nothing is done.
+- A worktree in a folder with rules of its own goes by these too, also when its repository is elsewhere.

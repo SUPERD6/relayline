@@ -125,7 +125,11 @@ desktop.
   finished job is noted as that AI's view). Open one of your own. **What a check starts** counts as such an AI's, too, whoever had
   ccx run the check: a ccx job that a check tries to start is refused.
 - **The AI you lead with** types at your own terminal, and ccx cannot tell it from you for certain. It is not stopped, but
-  for a first change (above). When it changes what may be spent (a higher cap for a job that goes on, or one above your `[run]` caps for a new one, too), what AIs may do or start, a setting
+  for a first change (above) and for a higher cap for work that goes on: `ccx resume`, `ccx run --after`, `ccx run --carry-on`, `ccx resume w-...`, the pieces and the
+  limit of a queue (`ccx q run`, `ccx q resume`, `ccx q budget`, and `ccx q confirm` when more could be spent after it), and a higher `run.max_usd`, `run.max_tokens` or
+  `run.paid_daily_usd`. Nothing of that is done or started, whether the person check is on or off, unless you agree in its window; with it off, and for `ccx q confirm`
+  always, you type the line yourself. What waits is listed under "waiting for you" as above. A lower or a first cap is not held back. On a page that this AI opened, the same.
+  When it changes something else that may be spent (a cap above your `[run]` caps for a new job, too), what AIs may do or start, a setting
   for checks and reviews, for safety, for what goes to GitHub or for whether a start reports in full
   (`lead.slim_context`, `hooks.antigravity_start`, `hooks.timeout_s`), names another AI or model for the work or its review
   (`ccx roles set`, `ccx models use`), or lands work in a protected branch, the next
