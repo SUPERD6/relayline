@@ -90,6 +90,25 @@ def test_a_counter_that_began_at_zero_is_not_dropped_from_the_report(fake):
     assert [tuple(e["usage"][k] for k in KEYS) for e in events] == [(25, 5, 3)]
 
 
+@pytest.mark.parametrize("asked", [[], [(32, 11000, 5000, 200), (22, 8000, 4000, 145)]])
+def test_a_repeated_total_does_not_end_the_copied_history(fake, asked):
+    """Codex writes the inherited total once more (a rate limit's refresh), then its counter begins at zero."""
+    rows = [_request(*r) for r in asked] + [tokens(time.time() - ago, *n) for ago, *n in (
+        (60, 50000, 12000, 2000), (35, 50000, 12000, 2000), (20, 19000, 9000, 345), (19, 19000, 9000, 345))]
+    assert _write(bad=sorted(rows, key=lambda r: r["timestamp"])) == {CHILD: {"input": 19000, "cached": 9000, "output": 345}}
+
+
+def test_a_counter_that_began_at_zero_and_passed_the_inherited_total(fake):
+    """Its first total is the first request itself, so nothing was before it."""
+    rows = [tokens(time.time() - 60, 10_000, 0, 0), tokens(time.time() - 20, 12_000, 0, 0)]
+    for r in rows:
+        info = r["payload"]["info"]
+        info["last_token_usage"] = dict(info["total_token_usage"])
+    assert _write(bad=rows)[CHILD]["input"] == 12_000
+    rows.insert(1, {**rows[0], "timestamp": iso(time.time() - 30)})              # the parent's one request, once more: not its own
+    assert _write(bad=rows)[CHILD]["input"] == 12_000
+
+
 def test_a_request_that_was_cut_short_stays_on_its_own_time_and_model(fake):
     turn = lambda ago, model: {"timestamp": iso(time.time() - ago), "type": "turn_context", "payload": {"model": model}}      # noqa: E731
     def used():

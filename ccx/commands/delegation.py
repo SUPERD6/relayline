@@ -69,6 +69,7 @@ def _run_spec(a, text: str) -> dict:
 
 def cmd_ab(a) -> int:
     """Close an A/B self-run sample: sum the lead's own usage since the sample opened."""
+    from .. import context
     p = paths()
     f = p.state / "ab" / f"{a.ab_id}.json"
     if not f.exists():
@@ -77,10 +78,15 @@ def cmd_ab(a) -> int:
     subs = ledger.run_sessions(ledger.rows(p))
     w = usage.window_usage(s["caller"], s["ts"], None, subs, s.get("lead_session"))
     model = w["model"] or load_config(p).get("lead", {}).get(s["caller"], "")
-    ae = learn.price_usd(p, s["caller"], model, w["usage"]) if w["usage"] else None     # {}: unknown (#1564)
+    # each request at its own model's price and length, as the lead's turns around a delegated task (ccx/trial.py)
+    each = [context.request_usd(p, s["caller"], m, u) for m, u in w["requests"]]
+    each = each if w["usage"] else [None]           # {}: unknown (#1564)
+    ae = None if None in each else sum(each)
     row = {"type": "selfrun", "ab_id": s["id"], "agent": s["caller"], "model": model, "b": s["b"],
            "would_route": s["would_route"], "ok": bool(a.ok), "usage4": w["usage"],
-           "messages": w["messages"], "ae_usd": None if ae is None else round(ae, 6),
+           "messages": w["messages"], "ae_usd": None if ae is None else round(ae, 6), "by_request": True,
+           "lead_session": s.get("lead_session"),
+           **({"no_price": w["requests"][each.index(None)][0] or "unknown"} if w["usage"] and ae is None else {}),
            "seconds": round(time.time() - s["ts"], 1), "ts": time.time(),
            **{k: s[k] for k in ("trial", "bucket", "kind", *SIZE_SIGNALS) if s.get(k)}}
     if s.get("coupling") or s.get("clarity"):      # where scripts/eval/routing_calibration.py reads them for a run

@@ -18,7 +18,8 @@ def _delegated(run_id, **over):
 
 
 def _selfrun(run_id, ae, **over):
-    return {"type": "selfrun", "run_id": run_id, "ts": time.time(), "ae_usd": ae, **over}
+    return {"type": "selfrun", "run_id": run_id, "ts": time.time(), "ae_usd": ae,
+            "by_request": True, "messages": 1, "lead_session": "own", **over}
 
 
 class TestBadDifficulty(Base):

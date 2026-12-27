@@ -989,12 +989,14 @@ def self_cost(p: Paths, cfg: dict, lead: str, files: int, requests: float | None
     against that one, and the extra your longer conversation adds to each of those requests is added, so what
     decides is your requests and file reads against delegating's few, not the model. A lead with no price (a plain
     terminal, an unknown model) is priced on the reference model."""
+    from . import context
     rc = cfg.get("routing") or {}
 
-    def priced(rung: str, usage: dict) -> float | None:
+    def priced(rung: str, usage: dict, n: float) -> float | None:         # n times one request of that length (n: 3.5)
         agent, model, _ = split_spec(rung or "")
         model = model or str((cfg.get("lead") or {}).get(agent) or "")
-        return learn.price_usd(p, agent, model, usage)
+        usd = context.request_usd(p, agent, model, {k: v / n for k, v in usage.items()} if n > 0 else {})
+        return None if usd is None else n * usd
 
     if requests:
         reqs, reqs_from = float(requests), "--requests"
@@ -1015,17 +1017,17 @@ def self_cost(p: Paths, cfg: dict, lead: str, files: int, requests: float | None
                 "output_tokens": int(ro * per_out)}
 
     ref = str(rc.get("small_self_overhead_on") or "claude:sonnet")
-    rung, usd = lead, priced(lead, mine)
+    rung, usd = lead, priced(lead, mine, reqs)
     if usd is None:
-        rung, usd = ref, priced(ref, mine)
+        rung, usd = ref, priced(ref, mine, reqs)
         if usd is None:
             return None
     overhead = _rnum(rc, "small_self_overhead_usd", 0.035)
-    at_ref, at_mine = priced(ref, delegating(fresh)), priced(rung, delegating(fresh))
+    at_ref, at_mine = priced(ref, delegating(fresh), ro), priced(rung, delegating(fresh), ro)
     if at_ref and at_mine:                      # no price for the reference model: the constant as it is
         overhead = overhead * at_mine / at_ref
     if ctx > fresh:                             # those requests re-read your longer conversation too
-        overhead += priced(rung, {"cached_input_tokens": int(ro * (ctx - fresh))}) or 0.0
+        overhead += (priced(rung, delegating(ctx), ro) or 0.0) - (at_mine or 0.0)
     agent, model, _ = split_spec(rung or "")
     model = model or str((cfg.get("lead") or {}).get(agent) or "")
     return {"usd": round(usd, 5), "requests": round(reqs, 1), "requests_from": reqs_from, "ctx_tokens": int(ctx),

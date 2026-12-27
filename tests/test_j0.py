@@ -110,6 +110,18 @@ class TestJ0Real(ReportEnv):
         self.assertEqual((r["project"], r["lead"]["claude"]["sessions"]), (str(proj), 2))
         self.assertEqual(self.real()["lead"]["claude"]["sessions"], 3)
 
+    def test_a_request_without_a_price_is_counted_apart(self):
+        _claude(self.home_claude, "a", time.time() - 3600, "claude-desktop", 300_000, write=200_000)
+        known = self.real()["lead"]["claude"]
+        self.assertEqual(known["requests_without_price"], 0)
+        f = self.home_claude / "projects" / "-work" / "a.jsonl"
+        first, one, two, last = f.read_text(encoding="utf-8").splitlines()
+        f.write_text("\n".join([first, one, two, last.replace("claude-opus-5-5", "claude-unheard-of-9")]) + "\n", encoding="utf-8")
+        got = self.real()["lead"]["claude"]
+        self.assertEqual((got["requests"], got["requests_without_price"]), (3, 1))
+        self.assertEqual(got["mean_request_usd"], known["median_request_usd"])         # of the two alike, not of three
+        self.assertEqual((got["lead_cache"]["breaks"], got["lead_cache"]["breaks_without_price"]), (1, 1))
+
     def test_earlier_window_and_compare(self):
         week = 7 * 86400
         before_t = time.time() - week - 2 * 86400
