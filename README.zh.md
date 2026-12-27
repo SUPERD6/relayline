@@ -127,6 +127,10 @@ ccx run --to codex --brief-file task.md
 **不用账号先试：** `ccx demo` 在临时文件夹里用编出来的项目、运行、便签和花费打开 `ccx ui`（离线可用，不用登录 Claude 或 Codex，
 不碰你自己的设置）。
 
+在 `ccx ui` 的“一张图”里，派活框默认选中眼前的项目。点地图上的项目标签切换时，草稿分项目保留，刷新页面后清空。
+要把同一份任务改派给别的项目，用派活框里的下拉框。目标项目已有草稿时，会先显示它自己的草稿。
+每次切换后都要重新预览，切回来也一样。点“确认执行”前，核对按钮上的项目名。
+
 <table><tr>
 <td width="50%"><img alt="ccx ui 首页：一个项目一张图；本周按实际档位分开的花费、共享记忆连到带了便签的派活、智能体和它们的对话、每次派活一张收据和它的 check 覆盖（ccx demo 数据）" src="docs/assets/ui/map-zh.png"></td>
 <td width="50%"><img alt="ccx ui 任务页：一件任务画成组织图；右边是一次派活的收据：谁做的、花费、ccx 重跑的验收、审查、结论、实际改动的文件（ccx demo 数据）" src="docs/assets/ui/task-zh.png"></td>

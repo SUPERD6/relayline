@@ -182,6 +182,11 @@ ccx run --to codex --brief-file task.md
 **Try it without accounts:** `ccx demo` opens `ccx ui` on made-up projects, runs, notes and costs in a temporary
 folder (offline, no Claude or Codex login; your own setup is not touched).
 
+On the `ccx ui` map, the task box starts on the project you see. Switch maps to leave a draft with its project
+until you reload the page. To send the same task elsewhere, change the project in the box. If that project already
+has a draft, you see it instead. Preview again after every switch, even when going back, and check the project name
+on **Confirm execution**.
+
 <table><tr>
 <td width="50%"><img alt="ccx ui home page: one project on one map; this week's spend by the rung each run used, shared memory linked to the runs that carried a note, the agents and what they said to each other, one receipt per run with what its check covered (ccx demo data)" src="https://raw.githubusercontent.com/SUPERD6/relayline/main/docs/assets/ui/map-en.png"></td>
 <td width="50%"><img alt="ccx ui, one hand-off's receipt: Codex gpt-6-luna low did it, cost $0.0051 with its review, the check ccx ran again passed, Claude haiku's review passed, the files actually changed from ccx's own snapshots (ccx demo data)" src="https://raw.githubusercontent.com/SUPERD6/relayline/main/docs/assets/ui/task-en.png"></td>
