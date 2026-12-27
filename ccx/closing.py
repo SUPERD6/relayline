@@ -80,14 +80,15 @@ def closed(p: Paths, entries: list[dict]) -> dict[str, float]:
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):
             continue
         for path, at in list(out.items()):
-            if ts > at and guardrails.belongs(cwd, workspace.canonical(path)):
+            if ts > at and guardrails.belongs(cwd, workspace.canonical(path), asked_in=rec.get("asked_in")):
                 out.pop(path)
     return out
 
 
 # ------------------------------------------------------------------ what there is
-def _runs(root: Path, p: Paths) -> list[dict]:
-    return guardrails._scan_runs(workspace.canonical(root), p, keep_days=0, now_ts=time.time())[0]["here"]
+def _runs(root: Path, p: Paths) -> tuple[list[dict], list[str]]:
+    scan = guardrails._scan_runs(workspace.canonical(root), p, keep_days=0, now_ts=time.time())[0]
+    return scan["here"], scan["uncertain"]
 
 
 def _starting(p: Paths) -> list[str]:
@@ -101,8 +102,10 @@ def _starting(p: Paths) -> list[str]:
     return out
 
 
-def _busy(p: Paths, here: list[dict]) -> str:
+def _busy(p: Paths, here: list[dict], uncertain: list[str]) -> str:
     """What is at work, with the way on; "" when nothing is."""
+    if uncertain:
+        return f"cannot tell whether active run {uncertain[0]} belongs to this project: check the worktree or wait and try again"
     if at_work := [r["run_id"] for r in here if r["at_work"]]:
         return f"runs are at work ({len(at_work)}): `ccx stop {at_work[0]}` first, or wait"
     if new := _starting(p):
@@ -283,7 +286,7 @@ def preview(root: Path, p: Paths, *, worktrees: bool = True, cwd: Path | None = 
 
 def _look(root: Path, p: Paths, worktrees: bool, cwd: Path | None) -> tuple[dict, frozenset[Path], list[str], list[str]]:
     """(the list, the worktrees that must stay, the runs with conversations to archive, those with output to pack)."""
-    here = _runs(root, p)
+    here, uncertain = _runs(root, p)
     unfinished, leave, going_on = _open_work(root, p, here, cwd)
     places, _, later = needed(root, p)
     leave |= places
@@ -339,7 +342,7 @@ def _look(root: Path, p: Paths, worktrees: bool, cwd: Path | None) -> tuple[dict
         **({"reminders": r} if (r := _reminders(root)) else {}), **tidy.packs_of(root, _NAMED_MAX)})
     if errors := _errors(got):
         said.update(errors=errors[:_NAMED_MAX], errors_total=len(errors))
-    said["next"] = _busy(p, here) or command(
+    said["next"] = _busy(p, here, uncertain) or command(
         root, cwd, "project close --apply" + ("" if worktrees else " --no-worktrees") + (" --anyway" if unfinished else ""),
         "what is unfinished stays where it is" if unfinished else "")
     return said, leave, mine, [r["run_id"] for r in out]
@@ -418,7 +421,7 @@ def close(root: Path, p: Paths, *, anyway: bool = False, worktrees: bool = True,
 def _close(root: Path, p: Paths, anyway: bool, worktrees: bool, cwd: Path | None) -> dict:
     said, leave, mine, runs = _look(root, p, worktrees, cwd)
     # asked again: looking takes seconds in a big project, and a run may have begun meanwhile
-    busy = _busy(p, _runs(root, p))
+    busy = _busy(p, *_runs(root, p))
     if busy or (said["unfinished_total"] and not anyway):
         return {**said, "mode": "refused", "why": "running" if busy else "unfinished", **({"next": busy} if busy else {})}
     old = marks(p).get(_key(root)) or {}
@@ -460,7 +463,8 @@ def _lost(root: Path, p: Paths, cwd: Path | None) -> str:
     bad = tailread.damaged(_marks_file(p))
     if not bad:
         return ""
-    runs = sorted((r["run_id"] for r in _runs(root, p) if _output_packed(p, r["run_id"])), reverse=True)
+    here, _ = _runs(root, p)
+    runs = sorted((r["run_id"] for r in here if _output_packed(p, r["run_id"])), reverse=True)
     said = f" (runs here with their output put away: {', '.join(runs[:20])}" + (" ...)" if runs[20:] else ")") if runs else ""
     return (
         f"the list of closed projects was damaged ({', '.join(map(str, bad))}). What was put away is still there: "

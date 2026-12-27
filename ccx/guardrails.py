@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple
 
-from . import (assessment, gitpaths, handoff_receipt, handoff_receipt_store, ledger, oslock, owed, packs, project, readscope, recover, runners,
+from . import (assessment, gitpaths, handoff_receipt, handoff_receipt_store, holds, ledger, oslock, owed, packs, project, readscope, recover, runners,
                tidy, workspace)
 from .cliparts import left_of
 from .config import Paths
@@ -401,9 +401,11 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
     """Read-only inventory of hub runs tied to this project; returns active cwds, protected ids, and seen run dirs.
     `output` in the first (prune_project takes it out): the finished ones with raw output, for `_run_output`. `here`
     (taken out too): every run of the project, {run_id, cwd, state, at_work, resumed_from, settled, waits_for, only, review, by_hand, judged}
-    (`review`: owed.unsettled). `no_review` (taken out too): where the runs of any project worked whose review is owed."""
+    (`review`: owed.unsettled). `uncertain`: active runs whose worktree might be ours, kept out of `here` and `output`.
+    `no_review` (taken out too): where the runs of any project worked whose review is owed."""
     output: list[dict] = []
     here: list[dict] = []
+    uncertain: list[str] = []
     no_review: list[Path] = []
     cutoff = now_ts - keep_days * 86400.0
     active_cwds: list[Path] = []
@@ -423,11 +425,12 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
             "keep_runs_days": keep_days,
             "output": output,
             "here": here,
+            "uncertain": uncertain,
             "no_review": no_review,
         }, active_cwds, protected_run_ids, seen_run_dirs
 
     root_can = workspace.canonical(root)
-    ours: dict[Path, bool] = {}                 # by folder: does a run there belong to this project?
+    ours: dict[tuple[Path, str | None], bool | None] = {}  # one worktree path can have served different projects
 
     for d in p.runs.iterdir():
         if not d.is_dir() or gitpaths.is_link_or_reparse(d):
@@ -457,11 +460,21 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
             continue
         if (review := owed.unsettled(p, rec)) == "owed":
             no_review.append(cwd_path)
-        if cwd_path not in ours:
-            ours[cwd_path] = belongs(cwd_path, root_can)
-        if not ours[cwd_path]:
+        asked = rec.get("asked_in")
+        if asked is not None and not isinstance(asked, str):
+            asked = ""  # malformed, not the same as a record without this field
+        key = (cwd_path, asked)
+        if key not in ours:
+            ours[key] = _ownership(cwd_path, root_can, asked)
+        if ours[key] is False:
             continue
         at_work = _at_work(p, rec, d)
+        if ours[key] is None:
+            if at_work:
+                uncertain.append(d.name)
+                active_cwds.append(cwd_path)
+                protected_run_ids.add(d.name)
+            continue
         here.append({"run_id": d.name, "cwd": cwd_path, "state": state, "at_work": at_work,
                      "resumed_from": _went_on_from(p, rec),
                      "settled": bool(rec.get("verdict") or rec.get("dismissed")), "waits_for": waits_for(rec), "only": _only(rec),
@@ -489,6 +502,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
         "keep_runs_days": keep_days,
         "output": output,
         "here": here,
+        "uncertain": uncertain,
         "no_review": no_review,
     }, active_cwds, protected_run_ids, seen_run_dirs
 
@@ -507,30 +521,26 @@ def _at_work(p: Paths, rec: dict, d: Path) -> bool:
     return bool(left) or not whole and any(runners.pid_alive(n) for n, _, _ in told)
 
 
-def belongs(cwd: Path, root: Path) -> bool:
+def belongs(cwd: Path, root: Path, *, asked_in: str | None = None) -> bool:
     """Is a run that worked in `cwd` one of the project at `root` (both canonical)? In it or in a worktree ccx made for it,
     and not in a project of its own that lies inside this one. Neither folder need exist any more."""
+    return _ownership(cwd, root, asked_in) is True
+
+
+def _ownership(cwd: Path, root: Path, asked_in: str | None) -> bool | None:
+    """None: possibly a linked worktree of ours, but not enough evidence to put this run away."""
     beside = workspace.canonical(root.parent / workspace.SIBLING_WORKTREE_DIR / root.name)
     if not (_same_or_inside(cwd, root) or _same_or_inside(cwd, beside)):
-        # The inside worktree directory can link outside the project. Resolve the directory itself, not a child
-        # whose name might happen to be another link. A run can outlive the worktree it was made in.
         try:
             inside = readscope.held(("inside", root), lambda: workspace.worktree_path(root, "", "inside"))
         except (OSError, RuntimeError):  # e.g. a circular link on Python 3.11
             return False
         if inside not in cwd.parents:
             return False
-        for d in (cwd, *cwd.parents):
-            if d == inside:
-                break
-            if d.parent == inside and (d / ".git").is_file():
-                # A copy of our context is fine. With a separate git dir only Git knows the checkout it belongs to.
-                if (root / ".git").is_file():
-                    return d in readscope.held((checkouts, root), lambda: checkouts(root))
-                return gitpaths._group(d) == root
-            if (d / ".ccx" / "context.md").exists() or (d / ".git").exists():
-                return False
-        return True
+        try:
+            return _linked_owner(cwd, root, inside, asked_in)
+        except (OSError, RuntimeError, ValueError):
+            return None
     # A worktree holds a copy of its project's context file when that is in git: ask about the checkout it was made from.
     at = gitpaths.worktree_repo(cwd)
     if not (at and _same_or_inside(at, root)):
@@ -538,6 +548,56 @@ def belongs(cwd: Path, root: Path) -> bool:
         at = gitpaths._group(linked) if linked else cwd
         at = cwd if at == linked else at                # a submodule is no worktree
     return not any((d / ".ccx" / "context.md").exists() for d in (at, *at.parents) if _strictly_inside(d, root))
+
+
+def _nested_project(cwd: Path, top: Path) -> bool:
+    for d in (cwd, *cwd.parents):
+        if d == top:
+            break
+        if (d / ".ccx" / "context.md").exists() or (d / ".git").exists():
+            return True
+    return False
+
+
+def _linked_owner(cwd: Path, root: Path, inside: Path, asked_in: str | None) -> bool | None:
+    """The target of the inside link can be shared, even another project's root. Its name proves nothing."""
+    tree = inside / cwd.relative_to(inside).parts[0]
+    if _nested_project(cwd, tree):
+        return False
+    # delegate records the original request folder, including on resume. Don't follow a link that replaced it.
+    if asked_in is not None:
+        if not isinstance(asked_in, str) or not (asked := Path(asked_in)).is_absolute():
+            return None
+        if not asked.is_relative_to(root):
+            return False
+        if ".." in asked.parts or workspace.canonical(asked) != asked:
+            return None
+        if _nested_project(asked, root):
+            return False
+    marker = tree / ".git"
+    if marker.is_file():
+        # The shared git dir need not be called .git or even lie in the project. Check both ends of the link
+        # without relying on a successful worktree list, or mistaking a copy of the context for a nested project.
+        repo = readscope.held(("git-dirs", root), lambda: holds.repo_dirs(root))
+        linked = holds.repo_dirs(tree)
+        if not linked or linked[0] != tree or not repo or repo[0] != root:
+            return None
+        _, common, own = linked
+        if common != repo[1] or own == common:
+            return False
+        return True if workspace.canonical(own / holds.path_in(own / "gitdir")) == marker else None
+    if marker.is_dir():
+        return False
+    if not tree.exists():
+        return True if asked_in is not None else None  # a removed tree needs a record of the original request
+    # A folder without .git may be an ordinary folder of another project, or a damaged worktree (even its
+    # copy of context.md can still be there). Only rule it out if Git answered and the record does not point here.
+    if asked_in is not None:
+        return None
+    if not (root / ".git").exists() and ((inside / ".ccx" / "context.md").exists() or (inside / ".git").exists()):
+        return False
+    registered = readscope.held((checkouts, root), lambda: checkouts(root))
+    return False if registered and tree not in registered else None
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
@@ -958,6 +1018,7 @@ def prune_project(
         runs, _, _, _ = _scan_runs(root_can, p, keep_days=keep_runs_days, now_ts=now_ts)
         worktrees = {"skipped": True, "candidates": [], "kept": [], "removed": [], "errors": []}
     runs.pop("here")
+    runs.pop("uncertain")
     runs.pop("no_review")
     output = _run_output(p, runs.pop("output"), apply=apply and run_output, keep_days=keep_output_days,
                          max_mb=max_output_mb, now_ts=now_ts)

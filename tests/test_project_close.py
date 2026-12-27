@@ -772,15 +772,18 @@ def test_worktrees_ccx_did_not_make_are_listed_for_the_person_and_stay(proj):
     assert closing.preview(root, p)["worktrees_you_decide"]["by_state"]["merged"]["count"] == 1
 
 
-def _linked_inside_worktree(root):
-    store = root.parent / "store"
-    store.mkdir()
-    link = root / ".ccx" / "worktrees"
+def _link_folder(link, store):
     if os.name == "nt":
         import _winapi
         _winapi.CreateJunction(str(store), str(link))
     else:
-        link.symlink_to("../../store", target_is_directory=True)
+        link.symlink_to(os.path.relpath(store, link.parent), target_is_directory=True)
+
+
+def _linked_inside_worktree(root):
+    store = root.parent / "store"
+    store.mkdir()
+    _link_folder(root / ".ccx" / "worktrees", store)
     wt = workspace.worktree_path(root, "r-a", "inside")
     assert wt == store / "r-a"
     git(root, "worktree", "add", "-q", "-b", "ccx/r-a", str(wt), "HEAD")
@@ -828,7 +831,10 @@ def test_inside_link_counts_only_its_worktrees(proj):
     assert not guardrails.belongs(nested / "src", root)
     assert not guardrails.belongs(wt.parent, root)
     assert not guardrails.belongs(root.parent / "store-other" / "r-a", root)
-    assert guardrails.belongs(wt.parent / "r-gone", root)
+    assert guardrails.belongs(wt.parent / "r-gone", root, asked_in=str(root))
+    assert not guardrails.belongs(wt.parent / "r-gone", root)
+    assert not guardrails.belongs(wt.parent / "r-gone", root, asked_in=str(other))
+    assert not guardrails.belongs(wt.parent / "r-gone", root, asked_in=str(root / ".." / "other"))
 
 
 def test_inside_link_when_git_dir_is_separate(proj):
@@ -836,6 +842,94 @@ def test_inside_link_when_git_dir_is_separate(proj):
     git(root, "init", "-q", "--separate-git-dir", str(root.parent / "gd"))
     wt = _linked_inside_worktree(root)
     assert guardrails.belongs(wt, root)
+
+
+def test_inside_link_to_another_project_does_not_take_its_runs(proj, monkeypatch):
+    root, p = proj
+    monkeypatch.chdir(root)
+    other = root.parent / "other"
+    src = other / "src"
+    src.mkdir(parents=True)
+    project.init(other)
+    _link_folder(root / ".ccx" / "worktrees", other)
+    record(p, src, "r-live", state="running", ccx_pid=os.getpid())
+    talk = chat(p, src, "r-other", "11111111-2222-3333-4444-555555555555")
+    out = cli(p, "project", "close", "--apply", "--cwd", str(root))
+    assert out.returncode == 0 and json.loads(out.stdout)["mode"] == "applied", out.stdout + out.stderr
+    assert talk.exists() and (p.runs / "r-other" / "events.0.log").exists()
+
+
+def test_inside_link_in_a_shared_store_uses_each_runs_origin(proj, monkeypatch):
+    root, p = proj
+    monkeypatch.chdir(root)
+    other, store = root.parent / "other", root.parent / "store"
+    project.init(other)
+    plain = store / "src"
+    plain.mkdir(parents=True)
+    for repo in (root, other):
+        _link_folder(repo / ".ccx" / "worktrees", store)
+    record(p, plain, "r-plain-live", state="running", ccx_pid=os.getpid())
+    gone = store / "r-gone"
+    untouched = []
+    for i, (rid, cwd, asked) in enumerate([("r-plain", plain, None), ("r-other", gone, other), ("r-unknown", gone, None)]):
+        untouched.append(chat(p, cwd, rid, f"11111111-2222-3333-4444-{i:012d}"))
+        untouched.append(p.runs / rid / "events.0.log")
+        if asked:
+            change(p.runs / rid, asked_in=str(asked))
+    before = {f: f.read_bytes() for f in untouched}
+    own = printed(p, gone, "r-own", asked_in=str(root / "src"))
+    assert group(closing.preview(root, p), "runs")["count"] == 1
+    assert [r["run_id"] for r in guardrails.prune_project(root, p)["run_output"]["candidates"]] == ["r-own"]
+    out = cli(p, "project", "close", "--apply", "--cwd", str(root))
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert all(f.read_bytes() == data for f, data in before.items())
+    assert not (own / "events.0.log").exists() and json.loads(out.stdout)["run_output"] == 1
+    record(p, gone, "later", asked_in=str(other), ts=time.time() + 5)
+    assert closing.closed(p, [{"path": str(root)}])
+    record(p, gone, "later", asked_in=str(root), ts=time.time() + 5)
+    assert not closing.closed(p, [{"path": str(root)}])
+
+
+@pytest.mark.parametrize("layout", ["git-link", "list-failed", "unknown", "missing-marker"])
+def test_inside_link_live_run_never_allows_close_on_missing_git_evidence(proj, layout, monkeypatch, capsys):
+    from ccx.cli import main
+
+    root, p = proj
+    monkeypatch.chdir(root)
+    gd = root.parent / "gd"
+    if layout == "git-link":
+        (root / ".git").rename(gd)
+        _link_folder(root / ".git", gd)
+    elif layout == "list-failed":
+        git(root, "init", "-q", "--separate-git-dir", str(gd))
+    wt = _linked_inside_worktree(root)
+    a = report(root, "a.log")
+    hs = [_write_handoff(root, "codex", "claude", f"## Next\n- {i}\n", i + 1) for i in range(2)]
+    read(root, *hs)
+    record(p, wt, "r-a", state="running", ccx_pid=os.getpid())
+    if layout == "list-failed":
+        real = guardrails._git
+
+        def silent(cwd, *args):
+            if args[:2] == ("worktree", "list"):
+                return subprocess.CompletedProcess([], 128, "", "boom")
+            return real(cwd, *args)
+        monkeypatch.setattr(guardrails, "_git", silent)
+    elif layout == "unknown":
+        with (wt / ".git").open("r+b") as f:  # Git may set the hidden attribute on Windows
+            f.write(b"gitdir: missing\n")
+            f.truncate()
+    elif layout == "missing-marker":
+        (wt / ".git").rename(wt / "missing-marker")
+    rc = main(["project", "close", "--apply", "--anyway", "--cwd", str(root)])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 1 and out["mode"] == "refused" and out["why"] == "running", out
+    assert "r-a" in out["next"]
+    if layout in ("unknown", "missing-marker"):
+        assert "try again" in out["next"] and "ccx stop" not in out["next"]
+    else:
+        assert "ccx stop r-a" in out["next"]
+    assert not closing.marks(p) and a.exists() and all(h.exists() for h in hs)
 
 
 def test_a_project_inside_is_left_alone(proj):
