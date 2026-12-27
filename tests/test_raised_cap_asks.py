@@ -5,6 +5,7 @@ import os
 import shlex
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -155,6 +156,13 @@ def test_a_line_is_given_only_when_every_shell_reads_it_the_same(root, name, giv
     argv = ["run", "--project", "demo", "--carry-on", "claude", "--max-usd", "9", "--brief-file", name, "--user-task-file", "C:\\b c.md"]
     line = onlyperson._request(cli.parse(argv), argv, "cap")["line"]
     assert (line is not None) is given and (not given or shlex.split(line)[1:] == argv)
+
+
+@pytest.mark.parametrize("name, given", [("my notes", True), ("a\u00a0b", False), pytest.param(
+    "a\\\\b", False, marks=pytest.mark.skipif(os.name == "nt", reason="two folders there"))])
+def test_the_folder_in_the_line_is_read_the_same_too(root, name, given):
+    a = SimpleNamespace(cmd="q", cwd=str(root / name))
+    assert (onlyperson._request(a, ["q", "budget", "5"], "cap")["line"] is not None) is given
 
 
 @pytest.mark.parametrize("line, whole", [
