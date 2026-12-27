@@ -56,6 +56,8 @@ enough; with neither `--minutes` nor `--files` the size counts as uncertain. Thr
 | `fast` | everything yourself |
 | `cheapest` | `direct`: ccx with no acceptance by you; tell the person the result may be wrong |
 
+A small task (one source file) comes first and stays with you in every tier: "Small tasks yourself" below.
+
 Only the person picks a tier, in their own settings: `ccx config set policy.picked <tier>` (`none` = off,
 shipped). Then `ccx propose` (with no `--tradeoff`, or that same tier) pre-authorises what the tier delegates:
 `authorized: true` with `worth_offering: true`; tell the person its `say` line and run its `next` (it picks the
@@ -87,19 +89,22 @@ advice/receipt. Eligibility does not authorize delegation or bypass existing che
 override and `routing.mode=off` still wins. Policies remain unchanged; no matching condition also prevents
 a picked tier's proposal pre-authorization. See `docs/self-first.md` in the ccx repository.
 
-**Small tasks yourself** (`routing.small_self`, off as shipped; the person turns it on): with no tier picked,
+**Small tasks yourself** (`routing.small_self`, on as shipped; the person can turn it off): whatever tier is picked,
 `ccx route` / `ccx propose` advise `do-it-yourself` when doing the task yourself costs less than delegating's fixed
 cost. By `small_self_by = "files"` (default): at most `small_self_files` (1) source files. By `"cost"`
 (experimental): requests (`--requests`, else 2 + 1.5 per `--files`, else per file the
-brief names) x what each re-reads (your conversation, `--lead-ctx` or read as `ccx lead` does, else 25k) at your
+brief names, documents alone not counted) x what each re-reads (your conversation, `--lead-ctx` or read as `ccx lead` does, else 25k) at your
 model's price, plus the files written into the cache, against `small_self_overhead_usd` ($0.035: the pg1 median of
 the lead's own share of a delegation on a fresh Sonnet conversation, scaled to your model and plus what your longer
 conversation adds to its ~3 requests); `small_self.self_cost` shows both. With the shipped constants it comes to
-about one file on any model and context; `--requests` and big file reads move it. `--minutes` does not gate it. Not when the person picked a tier, `--needs` asks for what only ccx gives, your context reaches
+about one file on any model and context; `--requests` and big file reads move it. Not with `--mode read`,
+when `--minutes` reaches `policy.bands.large_minutes` (45), when `--needs` asks for what only ccx gives, your context reaches
 `lead_ctx_large`, or your quota reaches `small_self_quota` (0.9) (a lead with no price is priced on Sonnet):
-`small_self.why` says which. The rung, ladder and tier plan are shown as before; `ccx run` is unchanged. Basis:
+`small_self.why` says which. A task the person gives to a named agent goes there
+whatever its size (agent-delegate section 0). The rung, ladder and tier plan are shown as before; `ccx run` is
+unchanged. Basis:
 pg1 put 82 % of a delegation's spend on the lead's side, so the question is whether doing it yourself is dear,
-not how hard the task is (provisional until a measured round).
+not how hard the task is; the 1-file limit itself has not been measured against others.
 
 **Lead model by task** (off unless the person runs `ccx config set lead.model_by_task on`): a running
 conversation keeps its model (switching drops its cache). From the same b, `ccx route` / `ccx propose` add

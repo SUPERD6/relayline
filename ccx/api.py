@@ -14,6 +14,7 @@ from pathlib import Path
 from . import apispec, lead, viewdata
 from .apidoes import Does
 from .apiread import Caller, Reads, Refused, Seen, Shared
+from .config import hub_away
 from .lang import LANGS, current, say
 
 __all__ = ["Api", "At", "Caller", "broke"]
@@ -60,9 +61,9 @@ class Desk:
 
 
 class Api:
-    def __init__(self, p, checks: dict | None = None):
-        """checks: {name: command}, the checks a caller of this connection may name."""
-        self.p, self.checks, self.spec, self.shared = p, checks, apispec.load(), Shared()
+    def __init__(self, p, checks: dict | None = None, here: Path | None = None):
+        """checks: {name: command}, the checks a caller of this connection may name. here: the project the page was opened in."""
+        self.p, self.checks, self.spec, self.shared = p, checks, apispec.load(), Shared(here)
         self.free = [Desk(p, checks, self.shared)]
 
     @contextlib.contextmanager
@@ -118,6 +119,8 @@ class Api:
             raise Refused("bad_request", say("api_on_trial", self.p, lang=lang, call=name))
         if rule["who"] == "person" and caller.kind == "ai":
             raise Refused("not_allowed", say("api_not_yours", self.p, lang=lang))
+        if why := hub_away(self.p):
+            raise Refused("cannot", why)
         if name not in LOOKS and viewdata.is_demo(self.p):
             raise Refused("cannot", say("api_only_made_up", self.p, lang=lang))
         page = lead.acting_for(who="page") if caller.kind == "person" else contextlib.nullcontext()       # in what is written down

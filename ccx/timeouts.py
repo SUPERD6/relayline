@@ -171,7 +171,7 @@ def left_by(top: str, snap: dict | None, theirs: set[str] | None) -> tuple[set[s
 
 def left_as_found(top: str, first: dict | None, own: dict | None, found: dict) -> tuple[set[str], bool]:
     """As `left_by`, of what one that took over (`own`: its snapshot) had written down as there before it: `found`
-    (testrules.files_before), several runs' work, the first of which began with `first`. Without what was committed since
+    (assessment.files_before), several runs' work, the first of which began with `first`. Without what was committed since
     as it then was, or put back."""
     from .gitpaths import unquoted
     from .workspace import git_base

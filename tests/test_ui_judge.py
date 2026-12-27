@@ -60,6 +60,16 @@ class RepoEnv(Env):
 
 
 class TestJudge(RepoEnv):
+    def test_a_submodule_is_shown_the_same_however_the_person_s_git_does(self):
+        git(self.work, "config", "diff.submodule", "log")
+        (self.work / "lib").mkdir()
+        git(self.work, "update-index", "--add", "--cacheinfo", f"160000,{'a' * 40},lib")
+        git(self.work, "commit", "-qm", "lib")
+        run_dir = self.run_with_snapshots(end=False)
+        git(self.work, "update-index", "--cacheinfo", f"160000,{'b' * 40},lib")
+        workspace.write_end_tree(run_dir, self.work)
+        self.assertIn("+Subproject commit " + "b" * 40, ui.judge(self.p, "r1")["diff"])
+
     def test_real_change_from_snapshots_with_new_files(self):
         self.run_with_snapshots()
         j = ui.judge(self.p, "r1")
@@ -289,6 +299,25 @@ class TestHiddenTab(Env):
         self.assertFalse(srv.should_stop(t0 + 650))
         self.assertTrue(srv.should_stop(t0 + 661))                       # visible: back to 60 s
 
+    def test_the_time_the_computer_slept_is_not_held_against_the_page(self):
+        srv, clock = self.make(), [1_000_000.0]
+        srv.beat(clock[0])
+        turns = iter([1, 1, 7200, 15, 15, 15, 15])              # seconds until the watcher looks again; the page never says a word
+
+        def wait(_):
+            clock[0] += next(turns)
+            return False
+        srv._done = mock.Mock(wait=wait)
+        srv.httpd.shutdown = lambda: None
+        with mock.patch("ccx.ui.time.time", side_effect=lambda: clock[0]), mock.patch("ccx.latereview.kick"), mock.patch.object(srv, "observe_runs"):
+            srv._watch()
+        self.assertEqual((list(turns), srv.why_stopped), ([], "page closed"))
+        # the page spoke first after the sleep: its word is not moved into the time to come
+        with mock.patch("ccx.ui.time.time", side_effect=lambda: clock[0]):
+            srv.beat(clock[0])
+            srv.woke(28800)
+            self.assertTrue(srv.should_stop(clock[0] + 61))
+
     def test_no_beats_stops_as_before_and_a_closed_hidden_tab_still_ends_it(self):
         srv, t0 = self.make(), 1_000_000.0
         srv.beat(t0)
@@ -349,6 +378,24 @@ class TestRunningNow(Env):
         self.addCleanup(srv.httpd.server_close)
         b = srv.find_button({"project": run["project"], "task": run["task"], "piece": run["piece"], "btn": run["btn"]})
         self.assertEqual((b["label"], b["argv"], b["spends"]), ("b_stop", ["ccx", "stop", "r-run"], False))
+
+    def test_a_piece_of_the_queue_is_listed_while_it_runs_and_can_be_stopped(self):
+        now = time.time()
+        wq.add(self.work, "slow piece", "q")
+        put_run(self.hub, "r-old", self.work, label="q:q1", ts=now - 900, ok=False, result={"status": "failed", "summary": "x"})
+        put_run(self.hub, "r-new", self.work, label="q:q1", state="running", result=None, ok=False, attempts=[], ts=now - 90)
+        for before in (None, "r-old"):                                   # its first run, and one begun anew
+            wq.update(self.work, "q1", status="doing", run=before, live="r-new")
+            d = ui.collect(self.p, quota_wait=False)
+            self.assertEqual([r["run_id"] for r in d["running"]], ["r-new"])
+            run = d["running"][0]
+            self.assertEqual((run["title"], run["cmd"]), ("slow piece", "ccx stop r-new"))
+            srv = ui.UI(self.p, idle_s=30)
+            self.addCleanup(srv.httpd.server_close)
+            b = srv.find_button({k: run[k] for k in ("project", "task", "piece", "btn")})
+            self.assertEqual(b["argv"], ["ccx", "stop", "r-new"])
+            task = d["projects"][0]["tasks"][0]
+            self.assertEqual([len(d["projects"][0]["tasks"]), len(task["pieces"]), task["pieces"][0]["qid"]], [1, 1, "q1"])
 
     def test_tokens_when_the_session_file_says(self):
         sid = "019a0000-0000-7000-8000-0000000000aa"

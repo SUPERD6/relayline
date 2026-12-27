@@ -180,7 +180,8 @@ def test_the_command_exits_3_with_the_reason(env, monkeypatch, capsys):
 
 # ---- a later run's lists: only the sentence about it ---------------------------------------------------------------
 def later_run(env):
-    """Run 1, an edit to a tracked file (so run 2 counts on its own), run 2: files are left for run 1's undo."""
+    """Run 1, an edit to a tracked file (so run 2 counts on its own), run 2, which changes a file of run 1 again: run 1 is
+    not undone before it."""
     repo, p = env
     first_run(repo, p)
     put(repo / "other.txt", "the lead's edit\n")
@@ -192,18 +193,18 @@ def later_run(env):
 def test_a_later_runs_bad_record_does_not_stop_the_undo_or_change_what_it_touches(env, change):
     repo, p = later_run(env)
     intact = undo(p, FIRST)
-    assert "mine.py" in intact["left_alone"]                      # the later run's record is read for these
+    assert intact["changed_since"] == ["mine.py"]                 # the later run's record is read for what else it says
     edit(p, SECOND, change)
     dry = undo(p, FIRST)
-    assert {k: dry[k] for k in ("restore", "move_aside", "left_alone")} \
-        == {k: intact[k] for k in ("restore", "move_aside", "left_alone")}
-    assert SECOND in dry["warning"] and "went on from this one" in dry["warning"]
+    assert {k: v for k, v in dry.items() if k != "apply_blocked"} == {k: v for k, v in intact.items() if k != "apply_blocked"}
+    why = dry["apply_blocked"]
+    assert SECOND in why and "went on from this one" in why
     # its tracked changes are still named, and that this may not be all of them
-    assert "changed there: " in dry["warning"] and "what else they changed cannot be told" in dry["warning"]
-    assert "cannot be told" not in intact["warning"].split("went on from this one")[1]
-    assert undo(p, FIRST, apply=True)["applied"] is True
+    assert "changed there: " in why and "what else they changed cannot be told" in why
+    assert "cannot be told" not in intact["apply_blocked"].split("went on from this one")[1]
+    assert undo(p, FIRST, apply=True)["applied"] is False         # and nothing of it is touched
     assert text(repo / "mine.py") == "by b\n" and text(repo / "other.txt") == "the lead's edit\n"
-    assert text(repo / "resume_b.py") == "resume new\n" and not (repo / "new_a.py").exists()
+    assert text(repo / "resume_b.py") == "resume new\n" and text(repo / "new_a.py") == "first new\n"
 
 
 # ---- what is not read is not looked at: as before ------------------------------------------------------------------
@@ -239,7 +240,7 @@ def test_a_run_whose_end_record_has_the_wrong_shape_is_still_not_taken_along(env
     repo, p, _ = after_cache(env)
     edit(p, SECOND, SHAPES[0])
     dry = undo(p, FIRST)
-    assert "also_undone" not in dry and "mine.py" in dry["left_alone"]
+    assert "also_undone" not in dry and dry["changed_since"] == ["mine.py"]
 
 
 @pytest.mark.parametrize("change", [lambda r: r.pop("after"), lambda r: r.update(after=None),
@@ -341,8 +342,8 @@ def test_a_real_name_that_is_not_utf8_only_in_a_later_runs_record_stays_where_it
     put(repo / "other.txt", "the lead's edit\n")
     path = not_utf8(repo)
     resume(repo, p, SECOND, FIRST)
-    assert undo(p, FIRST, apply=True)["applied"] is True
-    assert os.path.exists(path) and not (repo / "new_a.py").exists()
+    assert undo(p, FIRST, apply=True)["changed_since"] == ["mine.py"]
+    assert os.path.exists(path) and text(repo / "new_a.py") == "first new\n"
 
 
 @linux

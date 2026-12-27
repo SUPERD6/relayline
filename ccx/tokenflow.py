@@ -185,7 +185,8 @@ def claude_kids(session: str, since: float = 0.0, until: float | None = None,
         t = {"fresh": u["input_tokens"], "cached": u["cached_input_tokens"], "cache_write": u["cache_write_tokens"],
              "output": u["output_tokens"]}
         t["total"] = sum(t.values())
-        out.append({"id": f.stem, "vendor": "claude", "model": model, "tokens": t, "usage": u})
+        out.append({"id": f.stem, "vendor": "claude", "model": model, "tokens": t, "usage": u,
+                    "requests": [(m.get("model"), m["usage"]) for m in msgs.values()]})
     return out
 
 
@@ -423,7 +424,7 @@ class Flow:
         return out + claude
 
     def run_item(self, r: dict, kids: list[dict] | None) -> dict:
-        from . import learn
+        from .context import request_usd
         unknown, kids = kids is None, kids or []
         t = tokens_of(r)
         model = _model(r)
@@ -432,7 +433,9 @@ class Flow:
         for c in kids:
             _add(ct, c["tokens"])
         for c in sorted(kids, key=lambda c: -c["tokens"]["total"])[:KIDS_MAX]:
-            usd = learn.price_usd(self.p, c["vendor"], c.get("model") or model, c["usage"])
+            each = [request_usd(self.p, c["vendor"], m or c.get("model") or model, u)  # by its own model and length
+                    for m, u in c.get("requests") or [(None, c["usage"])]]
+            usd = None if None in each else sum(each)
             shown.append({"id": clip(c["id"], 80), "vendor": c["vendor"], "tokens": c["tokens"],
                           "usd": None if usd is None else round(usd, 5)})
         return {"run_id": clip(r.get("run_id"), 80), "agent": clip(r.get("to"), 40), "model": clip(model, 60),

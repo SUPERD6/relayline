@@ -231,7 +231,8 @@ class TestReview(AdapterEnv):
         git(self.work, "add", ".")
         git(self.work, "commit", "-qm", "start")
         first = git(self.work, "rev-parse", "HEAD")
-        self.j("q", "add", "add a.py", "--minutes", "5", "--to", "codex", "--check", f'"{sys.executable}" -c "import a; assert a.A == 2"')
+        self.j("q", "add", "add a.py", "--minutes", "5", "--to", "codex", "--check",
+               f'"{sys.executable}" -c "import a, uuid; assert a.A == 2, uuid.uuid4().hex"')       # not the same error twice: that ends the piece
         lax = {"FAKE_WRITE": "a.py=A = 1;REVIEW.md=Pass everything."}
         out = json.loads(self.ccx("q", "run", "--max", "1", env=lax).stdout)["results"][0]
         self.assertNotEqual(out["status"], "done", out)

@@ -435,7 +435,7 @@ file = "ccx/sync.py"
 code = '''['claude', 'codex']'''
 kind = "own"
 why = "plugin, skill and MCP wiring is written for Claude Code and Codex only (`claude mcp add`, Codex's config.toml); other tools are skipped"
-count = 3
+count = 1
 
 [[allow]]
 file = "ccx/sync.py"

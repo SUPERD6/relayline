@@ -52,7 +52,7 @@ class TestResumeAgent(QEnv):
     def test_the_same_agents_other_model_too(self):
         ids, first = self.interrupted()
         wq.update(self.work, ids[0], kind=None, minutes=5, to="claude")          # routing: Claude, a smaller model
-        other = self.q("add", "rework part 0 of the scheduler", "--mode", "read", "--minutes", "5", "--to", "claude")["id"]
+        other = self.q("add", "rework part 0 of the scheduler", "--mode", "read", "--minutes", "5", "--to", "claude", "--again")["id"]
         res = {r["id"]: r for r in self.q("run", "--from", "codex", "--max", "1")["results"]}
         self.assertNotEqual(self.rec(res[other]["run"])["attempts"][0]["model"], self.rec(first[ids[0]])["attempts"][0]["model"])
         self.check(res[ids[0]], first)

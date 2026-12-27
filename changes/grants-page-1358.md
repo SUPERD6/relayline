@@ -14,4 +14,5 @@
   escapes when shortening project paths.
   An incomplete reply without a final or pending receipt leaves the outcome unknown.
   A pending receipt must identify the run or its log and agree with the recorded state.
-  Previews reserve space before drafting and report the grant's lifetime. This build has no verifier and stays copy-only (#1358).
+  Previews reserve space before drafting and report the grant's lifetime. Without a
+  verifier on the machine, or with the check switched off, the page stays copy-only (#1358).

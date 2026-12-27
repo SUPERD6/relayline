@@ -29,8 +29,11 @@ def new(p: Paths, route: dict, text: str, lead_session: str | None) -> dict:
                    tier_explicit=bool(tp.get("explicit")), estimate_minutes=(tp.get("signals") or {}).get("minutes"),
                    estimate_files=(tp.get("signals") or {}).get("files"))
         # a tier the person picked decided this one: no offer, nobody is asked (left out of the H12 chain in stats)
-        if tp.get("explicit") and tp.get("mode") in ("ccx2", "direct") and route.get("routing_mode") != "off":
+        if tp.get("explicit") and tp.get("mode") in ("ccx2", "direct") and route.get("routing_mode") != "off" \
+                and not any((route.get(k) or {}).get("applied") for k in ("small_self", "self_first")):
             row["preauthorized"] = True
+    if (route.get("small_self") or {}).get("applied"):     # do it yourself (routing.small_self): nothing was offered
+        row["small_self"] = True
     if route.get("routing_mode") == "off":     # routing.mode=off said do it yourself: nothing was offered
         row["routing_mode"] = "off"
     if route.get("self_first"):
@@ -92,7 +95,7 @@ def preauthorized(p: Paths, proposal: str) -> dict | None:
 
 def answer(p: Paths, proposal: str, yes: bool, source: str = "person") -> dict:
     """source: "person" (a yes or no to the offer), "tier" (the run of a proposal the picked tier pre-authorised,
-    written when it starts) or "lead" (a proposal the picked tier planned self, sent out by the lead anyway)."""
+    written when it starts) or "lead" (one the picked tier planned self, or a small task's, sent out by the lead anyway)."""
     from . import ledger
     prop = _row(p, proposal)
     if not prop:
@@ -107,9 +110,10 @@ def answer(p: Paths, proposal: str, yes: bool, source: str = "person") -> dict:
 
 
 def tier_decided(r: dict) -> bool:
-    """A proposal the person's picked tier decided (pre-authorised, or planned self): never offered to the person.
+    """A proposal the person's picked tier decided (pre-authorised, or planned self), or one routing.small_self kept
+    with the lead: never offered to the person, so a run of it is not the person's yes.
     A picked tier whose plan failed (no planned_mode) fell back to offer-first and stays an offer."""
-    return bool(r.get("preauthorized") or (r.get("tier_explicit") and r.get("planned_mode") == "self"))
+    return bool(r.get("preauthorized") or r.get("small_self") or (r.get("tier_explicit") and r.get("planned_mode") == "self"))
 
 
 def stats(p: Paths, days: float = 7.0, now: float | None = None) -> dict:
@@ -126,7 +130,7 @@ def stats(p: Paths, days: float = 7.0, now: float | None = None) -> dict:
         if r.get("type") == "verify" and r.get("run_id") in runs_by:
             verdicts[r["run_id"]] = r                                  # the last one wins
     # the H12 chain counts offers only: a proposal a picked tier decided (preauthorized, or tier_explicit and
-    # planned self) was never put to the person
+    # planned self), or a small task's (small_self), was never put to the person
     in_window = [r for r in rows if r.get("type") == "proposal" and float(r.get("ts") or 0) >= since]
     props = {r["proposal"]: r for r in in_window if not tier_decided(r)}
     answers = {r["proposal"]: r["yes"] for r in rows if r.get("type") == "proposal_answer" and r["proposal"] in props

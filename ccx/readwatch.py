@@ -18,6 +18,7 @@ from pathlib import Path
 
 from . import holds
 from .git_pending import guard_env
+from .gitpaths import canonical, places
 from .runners import git_exe
 from .workspace import record_name, run_tree
 
@@ -41,12 +42,16 @@ def look(cwd: Path, scratch: Path) -> dict | None:
                           timeout=max(0.1, until - time.monotonic()))
             return r.stdout if r.returncode == 0 else None
 
-        def folder(where: Path, what: str) -> Path | None:
-            out = git(where, "rev-parse", what)
-            return where / os.fsdecode(out).rstrip("\r\n") if out else None
-        repo = folder(cwd, "--show-toplevel")
-        shared, own = (folder(repo, "--git-common-dir"), folder(repo, "--git-dir")) if repo else (None, None)
-        names = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard") if shared and own else None
+        def say(*args: str) -> str | None:
+            return os.fsdecode(out) if (out := git(cwd, *args)) else None
+        found = places(say, cwd, ("--show-toplevel",), ("--git-common-dir",), ("--git-dir",))
+        if found is None:
+            return None
+        repo, *found = found
+        # by its name in the project where it is that one: a `.git` that is a link may lead elsewhere at the next look
+        link = repo / ".git"
+        shared, own = (link if x == canonical(link) else x for x in found)
+        names = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
         if names is None:
             return None
         hooks = [f for f in (shared / "hooks").rglob("*") if not f.is_dir()]

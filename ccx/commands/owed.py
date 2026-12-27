@@ -1,12 +1,14 @@
 """`ccx owed`: the work that is not reviewed yet, and the later review of it (ccx/owed.py, ccx/latereview.py)."""
 from __future__ import annotations
 
+import contextlib
 import time
 
-from .. import latereview, ledger, oslock, owed
+from .. import latereview, ledger, oslock, owed, queuerules
 from ..assessment import review_word
 from ..config import load_config, paths
-from .common import _out
+from .common import answer_out as _out
+from .list_on import news
 
 
 def _row(p, rec: dict) -> dict:
@@ -22,6 +24,13 @@ def _row(p, rec: dict) -> dict:
     return {k: v for k, v in row.items() if v not in (None, "", [])}
 
 
+def _lists(p, run_id: str, due: bool) -> None:
+    """What waited for this review goes on by itself, where the person said yes to the whole list."""
+    with contextlib.suppress(OSError, ValueError):
+        for root in queuerules.lists_of(ledger.load_run(p, run_id)):
+            news(root, **({latereview.OFF: ""} if due else {}))          # set for this process, not for the work of the list
+
+
 def cmd_owed(a) -> int:
     p = paths()
     cfg = load_config(p)
@@ -32,7 +41,7 @@ def cmd_owed(a) -> int:
             else {"next": "[review] late is off, so nothing happens by itself: `ccx owed --run`"}
         _out({"not_reviewed_yet": rows, **said})
         return 0
-    if latereview.agent_around():        # its run would be refused, and count as a try that failed
+    if latereview.agent_around(p):        # its run would be refused, and count as a try that failed
         if a.due:
             return 0
         raise ValueError("a sub-agent does not start the reviews that are waiting: the lead or the person does")
@@ -41,7 +50,7 @@ def cmd_owed(a) -> int:
     if a.due and not owed.on(cfg):
         return 0
     try:
-        done = latereview.pay_all(p, cfg, only=a.id, due=a.due)
+        done = latereview.pay_all(p, cfg, only=a.id, due=a.due, then=lambda run_id: _lists(p, run_id, a.due))
     except oslock.Busy:
         _out({"reviewed": [], "next": "another ccx is making these reviews right now"})
         return 0

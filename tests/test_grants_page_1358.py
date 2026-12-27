@@ -3,6 +3,7 @@ import json
 import os
 import shlex
 import shutil
+import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -769,6 +770,20 @@ def test_browser_undo_shows_a_newline_in_one_name_as_one_entry(undo_page, tmp_pa
         browser.close()
 
 
+@pytest.mark.parametrize("odd", ["\u3164", "\u2800", "\u05d0", "\u22c5", "\uff02", "\u200b"])
+def test_an_odd_letter_of_a_title_is_written_out_in_the_window(odd):
+    op = {"project": "app", "executor": "q accept", "payload": {"ids": ["q1"]}}
+    text = grant_actions._describe(op, {"pieces": {"q1": {"title": f"整理，好 {odd} x", "check": "y"}}})
+    assert odd not in text and f"整理，好 \\u{ord(odd):04x} x" in text
+
+
+def test_a_long_branch_name_does_not_push_out_that_the_branch_is_protected():
+    op = {"project": "p" * 90, "executor": "q accept", "payload": {"ids": ["q1"], "into_protected": True}}
+    for branch in ("\u0436" * 200, "b" * 240):
+        text = grants._dialog(grant_actions._describe(op, {"branch": branch, "tip": "abcdef0123", "pieces": {}}), "01234567")
+        assert "protected branch allowed" in text and "abcdef01" in text and text.endswith("#01234567")
+
+
 def test_dialog_options_separators_and_omissions(page):
     srv, root, _ = page
     r = preview(srv, ["ccx", "run", "--cwd", str(root), "--tier", "T1", "--model", "large",
@@ -1040,6 +1055,34 @@ def test_browser_distinguishes_ledger_error_from_cancelled_check(page, tmp_path,
         browser.close()
 
 
+def test_the_answer_says_that_the_person_pressed_cancel(page):
+    srv, _, check = page
+    for answer, more in ("hello:Canceled", {"canceled": True}), ("hello:RetriesExhausted", {}):
+        check.answer = answer
+        srv.prompts.retry_at = 0
+        assert confirm(srv, preview(srv)) == (403, {"error": "not_verified", **more})
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_browser_says_only_that_the_person_pressed_cancel(page, tmp_path, lang):
+    srv, _, check = page
+    settings.set_setting(srv.p, "ui.lang", lang)
+    check.answer, table = "hello:Canceled", agent_words()[lang]
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "canceled")
+    try:
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for("!!document.querySelector('#decisions button') && !refresh.disabled")
+        browser.evaluate("document.querySelector('#decisions button').click()")
+        browser.wait_for("!!preview.querySelector('button') && !refresh.disabled")
+        browser.evaluate("preview.querySelector('button').click()")
+        browser.wait_for("!refresh.disabled && !preview.querySelector('button')")
+        said = browser.evaluate("receipt.textContent")
+        assert table["af_canceled"] in said and table["af_not_verified"] not in said
+    finally:
+        browser.close()
+
+
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 def test_browser_classic_runs_page_only_copies(page, tmp_path):
     srv, _, check = page
@@ -1151,6 +1194,24 @@ def test_changed_inherited_check_stops_before_merge(page):
         with pytest.raises(grants.Refused, match="changed"):
             accept._accept(srv.p, config.load_config(srv.p), root, [item], False, None, False, False, None, pin)
     assert not (root / "piece.txt").exists()
+
+
+@pytest.mark.parametrize("name", ["piece.txt", "a rather long name of a file " * 4 + ".txt"], ids=["short", "long"])
+def test_a_copy_that_was_changed_after_the_preview_is_not_merged(page, name):
+    """The page cuts what it says at 300 characters: the command to type is whole."""
+    from test_queue_accept import AcceptEnv
+    srv, root, _ = page
+    env = AcceptEnv()
+    env.work, env.hub = root, srv.p.hub
+    env.repo()
+    subprocess.run(["git", "config", "core.longpaths", "true"], cwd=root, check=True)             # Windows
+    item = env.piece("deliver", {name: "done"})
+    r = preview(srv, ["ccx", "q", "accept", item, "--cwd", str(root)])
+    (Path(queue.load(root)["items"][item]["worktree"]) / name).write_text("other", encoding="utf-8")
+    code, out = confirm(srv, r)
+    assert code != 200 and name[:20] in str(out), out
+    assert f"accept {item} --cwd {root}" in out["error"].replace("'", "").replace('"', ""), out
+    assert not (root / name).exists()
 
 
 def test_own_check_changed_after_the_preview_refuses_the_real_merge(page):
@@ -1333,7 +1394,19 @@ def test_protected_undo_shows_even_the_last_file(undo_page):
     assert out["undo"]["move_aside"] == plan["move_aside"]
 
 
-@pytest.mark.parametrize("change", [{"move_aside": ["new", "other"]}, {"unstage": []}])
+def test_protected_undo_names_what_git_ignores_and_stays(undo_page):
+    """The page asks with that in words; what it is compared with later is the plan as git gave it."""
+    srv, check, plan = undo_page
+    plan["left_ignored"] = ["build.log"]
+    code, r = post(srv, "/api/act/prepare", {})
+    assert code == 200, r
+    assert "build.log" in r["undo"]["not_checked"]
+    with mock.patch.object(ui, "execute", return_value={"ok": True, "exit": 0}) as execute:
+        assert confirm(srv, r)[0] == 200
+    assert len(check.calls) == execute.call_count == 1
+
+
+@pytest.mark.parametrize("change", [{"move_aside": ["new", "other"]}, {"unstage": []}, {"left_ignored": ["build.log"]}])
 def test_undo_plan_changed_before_prompt_stops_without_approval(undo_page, change):
     srv, check, plan = undo_page
     code, r = post(srv, "/api/act/prepare", {})

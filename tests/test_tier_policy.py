@@ -173,7 +173,7 @@ class TestProposeTiers(ReportEnv):
         small = self.j("propose", "--minutes", "5", "--files", "1", *self.LEAD, "rename a flag")
         self.assertEqual((small["recommend"], small["authorized"], small["worth_offering"]), ("self", False, False))
         self.pick("cheapest")
-        cheap = self.j("propose", "--minutes", "5", "--files", "1", *self.LEAD, "rename a flag")
+        cheap = self.j("propose", "--minutes", "20", "--files", "2", *self.LEAD, "rename a flag")
         self.assertEqual((cheap["recommend"], cheap["may_be_wrong"], cheap["worth_offering"]), ("direct", True, True))
         self.assertIn("may be wrong", cheap["next"])
         self.assertIn("--review off", cheap["next"])

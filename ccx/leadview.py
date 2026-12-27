@@ -19,8 +19,8 @@ from __future__ import annotations
 import json
 import os
 
-from .assessment import assess, review_shown, task_program
-from .testrules import edited_before, files_before
+from .assessment import assess, files_before, open_issues, review_shown, task_program
+from .testrules import edited_before
 
 SUMMARY_CHARS = 300
 COMMIT_FILES = 5     # a --worktree run's uncommitted files kept in the one line (#350); the rest as a count
@@ -150,7 +150,7 @@ def who_changed(rec: dict, agent: str | None, model: str | None) -> str | None:
         if n + 1 < len(had) and x["end"] in LEFT and not (full_ones and x["end"] == "capacity"):
             left.append(how_left(x))
     left += [f"{m} was at capacity" for m in moves if m.split(":")[0] not in [x["agent"] for x in had]]
-    here = sum(x["end"] in ("quota", "error", "login") for x in hands({**rec, "hands_before": None})[:-1])       # in this round
+    here = sum(x["end"] in ("quota", "error", "login", "stalled") for x in hands({**rec, "hands_before": None})[:-1])       # in this round
     for name, end in (("quota_fallback", "quota"), ("takeover", "error")):                          # a record of before that list
         if (move := entry(rec.get(name))).get("to") and not any(x.startswith(f"{move.get('from')} ") for x in left):
             left.append(how_left({"agent": move.get("from"), "end": end}))
@@ -173,7 +173,8 @@ def move_note(res: dict) -> str | None:
     if quota_reassigned(res):
         return f"reassigned {fallback['from']}→{fallback['to']} (quota)"
     if (res.get("takeover") or {}).get("to"):
-        return f"{res['takeover']['from']} {'was logged out' if res['takeover'].get('logged_out') else 'stopped midway'}, {res['takeover']['to']} went on"
+        from .takeover_run import how_noted
+        return f"{how_noted(res['takeover'])}, {res['takeover']['to']} went on"
     if crowded := next((m for m in reversed(res.get("capacity_recovery") or []) if m.get("to") and not m.get("same_vendor")
                         and m["to"].split(":")[0] == res.get("agent")), None):        # it did start
         return f"reassigned {crowded['from'].split(':')[0]}→{crowded['to'].split(':')[0]} (its model at capacity)"
@@ -200,6 +201,10 @@ def receipt_notes(res: dict) -> list[str]:
         notes.append(not_checked(res["read_guard_unchecked"]))
     if res.get("stay_in_folder"):
         notes.append("stay_in_folder is " + res["stay_in_folder"])
+    if res.get("remote_main"):                      # who did it is in the receipt, as far as that is known
+        notes.append("the remote's main branch moved meanwhile")
+    if res.get("remote_main_not_checked"):
+        notes.append(res["remote_main_not_checked"])
     pending = res.get("git_pending") or {}
     if pending.get("steps"):
         notes.append("Git pending: " + "; ".join(pending["steps"]))
@@ -210,7 +215,8 @@ def receipt_notes(res: dict) -> list[str]:
     took = res.get("takeover") or {}
     for x in (took, took.get("then") or {}):
         if x.get("not_switched"):
-            notes.append(f"{x['from']} {'was logged out' if x.get('logged_out') else 'stopped midway'}; {x['not_switched']}")
+            from .takeover_run import how_noted
+            notes.append(f"{how_noted(x)}; {x['not_switched']}")
     if (res.get("quota_no_switch") or {}).get("why"):
         notes.append(f"{res['quota_no_switch']['from']} out of quota, nobody went on: {res['quota_no_switch']['why']}")
     if res.get("went_on"):
@@ -235,7 +241,8 @@ def receipt_notes(res: dict) -> list[str]:
             notes.append(unseen)
     if review_not_run(res) and not (cap and cap.get("stopped_before") == "review"):
         why = " ".join(str(review.get("error") or review.get("reason") or "all reviewers failed").split())
-        why = why if len(why) <= 80 else why[:77] + "..."
+        from .transcript import cut
+        why = why if len(why) <= 80 else cut(why, 77) + "..."
         notes.append(why if review.get("owed") else f"review not run ({why})")
     missed = res.get("namecheck_not_checked")       # #1188: the recap is all a `tail` or a wake-up shows
     if missed:
@@ -271,7 +278,7 @@ def receipt_status(res: dict) -> str | None:
 
 
 def receipt_outcome(res: dict) -> str:
-    if res.get("kind") in ("check_failed", "check_broken", "check_baseline_failed"):
+    if res.get("kind") in ("check_failed", "check_broken", "check_baseline_failed", "main_moved"):
         return f"outcome={res['kind']}"
     if not res.get("ok"):
         return "ok=false"
@@ -311,8 +318,10 @@ def receipt_headline(res: dict) -> str:
         return "WAITING_FOR_YOU"
     if res.get("kind") == "user_stopped":          # #848: the person stopped it; a failed check above still shows
         return "STOPPED"
-    if (res.get("review") or {}).get("verdict") in ("issues", "fail"):
+    if (res.get("review") or {}).get("verdict") in ("issues", "fail") or res.get("open_issues"):
         return "REVIEW_ISSUES"
+    if res.get("kind") == "main_moved":            # the work may be right: the person looks
+        return "MAIN_MOVED"
     status = receipt_status(res)
     if status not in ("partial", "blocked", "failed", "stopped", "running") and said.get("execution") == "running":
         status = "running"
@@ -355,7 +364,7 @@ def record_headline(record: dict) -> str:
     if check.get("unchanged_tree") and check.get("passed"):
         check["passed"] = None
     return receipt_headline({**record, "check": check, "edited_tests_before": edited_before(record),
-                             "files_before": files_before(record),
+                             "files_before": files_before(record), "open_issues": open_issues(record),
                              "ok": receipt_ok({"ok": False, **record}),
                              "status": "running" if record.get("state") == "running" else
                              (record.get("result") or {}).get("status"),
@@ -403,7 +412,8 @@ def line(res: dict) -> dict:
               "continued_from", "chain", "escalated", "quota_fallback", "quota_no_switch", "takeover", "capacity_recovery", "role", "role_receipt",
               "went_through", "needs_login", "review_void",
               "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked",
-              "not_read_only", "paid_overflow", "passed_over"):
+              "not_read_only", "paid_overflow", "passed_over", "open_issues", "work_run",
+              "remote_main", "remote_main_not_checked"):
         if res.get(k):
             out[k] = res[k]
     if res.get("planned_first_rung") and res.get("actual_first_rung") and \
@@ -427,6 +437,8 @@ def line(res: dict) -> dict:
         out["review"] = {k: res["review"][k] for k in ("verdict", "by", "skipped", "passed_over") if res["review"].get(k)}
         if res["review"].get("independent") is False:      # #1315: a same-vendor review is not a cross-vendor one
             out["review"].update({k: v for k, v in res["review"].items() if k in ("independent", "note")})
+        if res["review"].get("status", "done") != "done":  # its reviewer did not have all of the change: no clear pass
+            out["review"]["status"] = res["review"]["status"]
     if (res.get("route") or {}).get("role_effort_reason") or (res.get("route") or {}).get("self_first"):
         out["route"] = res["route"]
     notes = receipt_notes(res)

@@ -63,6 +63,13 @@ class TestProbeEntry(Base):
                 self.assertEqual(row["readings"], 0, row)
 
 
+    def test_an_answer_in_another_form_is_named(self):
+        with mock.patch.object(quotaprobe, "parse_claude", side_effect=AttributeError("made up")):
+            row = self.probe([GOOD_EVENT])
+        self.assertEqual((row["readings"], row["ae_usd"]), (1, None))
+        self.assertIn("newer than this ccx knows", row["error"])
+
+
 class TestSaveClaude(Base):
     def test_non_dict_events_are_skipped(self):
         events = [[], 3, None, "x", json.loads(GOOD_EVENT)]

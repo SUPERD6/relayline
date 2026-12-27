@@ -9,6 +9,7 @@ used is a problem, unless the person wrote a list of choices (or left the stage 
 then what was passed over is said; once running, a stage that does not pass stops the pipeline."""
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import json
 import os
@@ -19,14 +20,16 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from statistics import median
 
-from . import agents, allowlist, gitconfig, holds, learn, ledger, livecap, own_files, roles
+from . import agents, allowlist, gitconfig, holds, learn, ledger, livecap, own_files, remotemain, roles
 from .assessment import review_word
+from .check_shell import refuse_unless_every_line_runs
 from .config import Paths, provider_env, provider_of
 from .metering import cost_words
 from .pipeline_lock import _Lock
 from .printed import file_name
 from .review_task import name_edit_of_run, rules_edited, rules_of_run
 from .rungs import split_rung
+from .wholejob import its_own
 
 KINDS = ("plan", "build", "review", "docs")          # the only shape: each at most once, in this order, build always
 MODES = {"plan": "read", "build": "write", "review": "read", "docs": "write"}      # by the kind, not configurable
@@ -612,6 +615,23 @@ def _prune_listings(folder: Path, rs: dict) -> None:
                 pass
 
 
+def _note_in(p: Paths, rec: dict, *keys: str) -> None:
+    """Write what the pipeline found, `keys` of `rec`, into the record of a run that has ended. The person may have judged it
+    while a review or a check was at work (`ccx verify`): that is on the disk only, and stays."""
+    from .ways import _save_record
+    rid = str(rec.get("run_id"))
+    with contextlib.ExitStack() as held:
+        for _ in range(8):                  # 2 s each when somebody has it: a verdict may hold it for more than 10 s
+            try:
+                held.enter_context(ledger.verdict_lock(p, rid))
+                break
+            except (OSError, ValueError):   # at last a folder that takes no locks: what was found is written all the same
+                pass
+        now = ledger.look_record(p.runs / rid / "run.json")[0] or rec
+        rec.update({k: v for k, v in now.items() if k not in keys})
+        _save_record(p, {**{k: v for k, v in now.items() if k not in keys}, **{k: rec[k] for k in keys if k in rec}})
+
+
 def _record(p: Paths, run_id: str) -> dict:
     return ledger.load_run(p, run_id)
 
@@ -645,6 +665,7 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
     its record with where it came from (`max_usd_from`) for `ccx resume`.
     What `ccx resume w-...` needs is written to the pipeline's folder at the start and the end of every stage."""
     from .workspace import full_tree
+    refuse_unless_every_line_runs(check)
     wid = "w-" + time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     folder = p.state / "ways" / wid
     folder.mkdir(parents=True, exist_ok=True)
@@ -754,7 +775,7 @@ NAME_CHARS = 120              # each such name, at most
 def _few(names, n: int = FEW) -> list[str]:
     """File names as data for a receipt or a brief: at most `n`, the rest as a count, control characters escaped."""
     names = [re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m.group()):02x}", str(x)) for x in names]
-    names = [x if len(x) <= NAME_CHARS else x[:NAME_CHARS] + "…" for x in names]
+    names = [x if len(x) <= NAME_CHARS else file_name(x, NAME_CHARS + 1) for x in names]
     return names[:n] + ([f"(and {len(names) - n} more)"] if len(names) > n else [])
 
 
@@ -767,16 +788,23 @@ def _tree_diff(cwd: Path, before: str, after: str, leave_out=()) -> str | None:
     """The text change from tree `before` to tree `after` (both from full_tree), or None when git cannot give it.
     `leave_out`: paths from the repository's top (as the listings name them) kept out of it. No pathspec: the two
     trees are the whole repository whatever folder the pipeline runs in, and thousands of names would not fit on a
-    command line; the whole diff is taken and those files' sections dropped."""
+    command line; the whole diff is taken and those files' sections dropped. So are those of files that look like they
+    hold a key, which are named instead (changed.KEY_FILE)."""
+    from .changed import key_file_notes, key_files, plain
     from .workspace import _git
     try:
+        keys = key_files(cwd, before, after)
+        if keys is None:
+            return None
         # the prefixes are given: the person's diff.noprefix / diff.srcPrefix would change the headers matched below
-        rc, text = _git(cwd, "-c", "core.quotePath=false", "diff", "--no-color", "--no-renames", "--no-ext-diff",
-                        "--src-prefix=a/", "--dst-prefix=b/", before, after)
+        rc, text = _git(cwd, "-c", "core.quotePath=false", "diff", "--no-color", "--no-renames", "--no-relative", "--submodule=short",
+                        "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", before, after)
     except OSError:
         return None
     if rc != 0:
         return None
+    theirs, leave_out = {*leave_out}, [*leave_out, *(plain(n) for pair in keys for n in pair if n)]
+    keys = [pair for pair in keys if not {plain(n) for n in pair if n} <= theirs]
     if not leave_out:
         return text
     drop = set()
@@ -790,7 +818,7 @@ def _tree_diff(cwd: Path, before: str, after: str, leave_out=()) -> str | None:
             on = line not in drop
         if on:
             keep.append(line)
-    return "\n".join(keep)
+    return key_file_notes(keys) + "\n".join(keep)
 
 
 def _c_quote(name: str) -> str:
@@ -816,9 +844,10 @@ def _drop_listings(folder: Path) -> None:
 def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: float | None, runner) -> dict:
     from . import review as rv
     from .assessment import why_stop
+    from .delegate import SessionBusy
     from .leadview import receipt_headline, waits_for_the_person
     from .receipt import compact
-    from .ways import _attempts, _diff, _save_record, _unknown_n, _usd
+    from .ways import _attempts, _diff, _unknown_n, _usd
     from .workspace import full_tree
     if runner is None:
         from .delegate import Request, run as delegate_run
@@ -874,10 +903,13 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             if why:
                 return end("failed", name, why)
             rs["recheck"].remove(name)
-            if nothing_ok and nothing_changed(rec):
+            nothing, res = nothing_ok and nothing_changed(rec), compact(rec, cfg)
+            if nothing:
                 say_nothing(name)
-            passed(name)
-            return rec
+            if nothing or not why_stop(res.get("assessment"), ok=res.get("ok")):
+                passed(name)
+                return rec
+            # what it changed is in order now, but it had not done all of it: it goes on
         spent = _spent(rs)
         if prior and name in rs.get("judge", {}):
             # its run had ended when its ccx was cut off, before the pipeline wrote down how (#1256): judged now as
@@ -914,6 +946,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if max_usd:
             req.update(max_usd=max_usd, usual_cap=not str(rs.get("max_usd_from")).startswith("--max-usd"), chain_usd=spent["usd"], chain_unknown=spent["unknown"])
         req["run_id"] = rid = ledger.new_run_id(p)   # named here: an error on the way can tell whether it started
+        if name == "build (fix)":
+            req["pipeline"]["run"] = rid             # a run somebody else sends on from it has the rest of this too
         if s.mode == "write":
             # each run of a write stage, from the tree it started on to the one it left (#1265): what changed in a
             # run is the stage's, what changed between two of its runs was done by hand, and a run whose end was
@@ -925,13 +959,15 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         at["running"] = True                      # left True only by an error that cuts the run off
         try:
             rec = runner(**req)
-        except (ValueError, OSError) as e:
+        except (ValueError, OSError, SessionBusy) as e:
             at["running"] = False
             rs["running"] = None
             sp = (rs.get("spans") or {}).get(name) or []
             if not (p.runs / rid / "run.json").exists():    # refused before it started (allowed_models, ...)
                 if sp and sp[-1].get("run") == rid:
                     sp.pop()                      # it never ran: what changes before the next run is by hand
+                if name == "docs" and (docs := rs["docs"]["runs"]) and docs[-1][1] is None:
+                    docs.pop()
                 try:
                     (p.runs / rid).rmdir()        # the empty folder new_run_id reserved; left if anything is in it
                 except OSError:
@@ -1070,9 +1106,9 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                     f"{', '.join(_few(got['unclear']))}"]
         both = sorted(set(got["own"]) & set(got["hand"]))      # still differs from the start: undo would matter
         if both:
-            row["undo_note"] = (f"also edited by hand: {', '.join(_few(both))}. `ccx undo` leaves such a file as it "
-                                "is (it changed after the run ended) and says so in its preview: take the stage's part "
-                                "of it back by hand")
+            row["undo_note"] = (f"also edited by hand: {', '.join(_few(both))}. `ccx undo` of this stage changes nothing while "
+                                "that is so (all of a run or nothing), and says so in its preview: take the stage's part "
+                                "back by hand")
         same = same_model(s.model, rec.get("actual_model"), _aliases(cfg, s.agent))
         if same is False:
             row["model_mismatch"] = True                  # said, not a reason to stop (#917 §4)
@@ -1081,6 +1117,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if res.get("files_changed") and s.mode == "write":
             row.update({k: res[k] for k in ("files_changed", "files_changed_more") if k in res})
         gitconfig.note(row, rec.get("git_config_changed"), rec.get("git_held"))
+        remotemain.note(row, rec)
         own_files.note(row, own_files.of_run(rec))
         if s.kind == "review":
             row["executed"] = "nothing: a read-only review judges from the diff and the files"
@@ -1140,10 +1177,10 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                    + (f"; the limit resets at {_when(reset)}" if reset else "")
                    + git_said)
 
-    def marked(build: dict, v: dict, rec: dict) -> dict:
+    def marked(build: dict, v: dict, rec: dict, name: str) -> dict:
         """The verdict `v` of the review run `rec`, saying so when it is no independent one."""
         said = rv.stage_review(build, v, rec, reason="preset review stage", by=seat["review"].agent,
-                               usd=round(_usd(rec), 6))
+                               usd=round(_usd(rec), 6), not_whole=(rs.get("not_whole") or {}).get(name) or [])
         name_edit_of_run(p, build, said, rs.get("rules_commit"))
         return said
 
@@ -1153,7 +1190,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if name in rs["done"]:                            # `ccx resume`: its verdict stands, and was written back
             rec = _record(p, rs["runs"][name])
             v = rv.verdict(rec.get("result"))
-            made["review"] = marked(build, v, rec)
+            made["review"] = marked(build, v, rec, name)
             return v
         failed: list[str] = []
         builds = ("build", "build (fix)")[:rnd + 1]
@@ -1196,11 +1233,13 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             said += ("(changed while the build's ccx was cut off or had stopped: by the builder or by hand, "
                      "nobody can tell: "
                      f"{_said(unclear)})\n")
+        left = rv.review_seen.not_whole(diff, max_diff)
+        rs["not_whole"] = {**(rs.get("not_whole") or {}), name: left}
         text = rv.brief(build["run_id"], task, reference(_cut((build.get("result") or {}).get("summary"),
                                                               SUMMARY_CHARS)),
-                        diff, max_diff, as_judged(build).get("check"), covers=(build.get("check") or {}).get("covers"),
+                        diff, max_diff, as_judged(build).get("check"), rv.tests_edited(p, build, diff), covers=(build.get("check") or {}).get("covers"),
                         plan=reference(plan) if plan else "", whole=True,
-                        static=rules_of_run(p, build, rs.get("rules_commit")))
+                        static=rules_of_run(p, build, rs.get("rules_commit")), unseen=rv.review_seen.named(left, diff, cwd))
         if said:                  # beside the diff, not in its max_diff budget
             head, sep, answer = text.rpartition("\n## Answer\n")
             text = head + "\n## About this change\n" + said + sep + answer if sep else said + text
@@ -1211,18 +1250,22 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if rec is None:
             return None
         v = rv.verdict(rec.get("result"))
-        made["review"] = marked(build, v, rec)
+        made["review"] = marked(build, v, rec, name)
         row = row_of(name)
         row["verdict"] = v["verdict"]
-        row.update({k: made["review"][k] for k in ("independent", "note") if k in made["review"]})     # it does not count
-        if check or v["verdict"] == "issues":
-            # on the build's record, as `ccx way` does; not a pass without a check: the headline would read it as
+        row.update({k: made["review"][k] for k in rv.OF_ITS_WORTH if k in made["review"]})     # it may not count
+        if check or v["verdict"] == "issues" or made["review"].get("not_opened"):
+            # on the build's record, as `ccx way` does; not a clear pass without a check: the headline would read it as
             # verified (#917 §7)
             build["review"] = made["review"]
-            _save_record(p, build)
+            _note_in(p, build, "review")
             for r in out["stages"]:                       # its receipt line now says what its record says
                 if r["run_id"] == build.get("run_id"):
                     r["headline"] = receipt_headline(compact(as_judged(build), cfg))
+        elif v["verdict"] == "pass" and its_own(build) and not made["review"].get("not_opened"):
+            # for whoever goes on from it: what it was sent to fix is fixed
+            build["pipeline"]["passed"] = True
+            _note_in(p, build, "pipeline")
         save()
         return v
 
@@ -1272,8 +1315,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             refs = [f"## The plan\n{reference(plan)}"] if plan else []
             refs.append(f"## What was built\n{reference(built)}")
             refs.append(f"## The change (from before the build stage to now)\n{reference(_diff(p, first, max_diff))}")
-            v = made.get("review")
-            if v:
+            if v := made.get("review"):
                 said = "\n".join([f"REVIEW: {review_word(v)}", *(f"- {x}" for x in v.get("issues_full") or v.get("issues")
                                                                 or [])])
                 refs.append(f"## The review\n{reference(_cut(said, REVIEW_CHARS))}")
@@ -1369,7 +1411,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if said in ("broken", "failed") and rec.get("kind") in (None, "ok", "no_changes"):
             rec["kind_before_check"] = rec.get("kind")
             rec["kind"] = "check_broken" if said == "broken" else "check_failed"
-        _save_record(p, rec)
+        _note_in(p, rec, "check", "kind", "kind_before_check")
         row = row_of("docs")
         row["check"] = said
         gitconfig.note(row, chk.get("git_config_changed"), chk.get("git_held"))

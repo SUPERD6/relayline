@@ -39,7 +39,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import r2  # noqa: E402
 import seven_ab as S  # noqa: E402
-from common import ROOT, append_jsonl, archive_hub, boot_ci, lead_env, make_repo, parse_stream, read_jsonl, run_tree, score, sign_test  # noqa: E402
+from common import ROOT, append_jsonl, archive_hub, boot_ci, lead_env, make_repo, may_change, parse_stream, read_jsonl, run_tree, score, sign_test  # noqa: E402
 from tasks_r3 import HARD, by_id  # noqa: E402
 
 from ccx import ledger  # noqa: E402
@@ -345,6 +345,7 @@ def run_unit(u: dict, a, work: Path) -> dict:
         r2._rmtree(d)
     make_repo(task, repo)
     hinfo = make_hub(hub)
+    may_change(repo, hub)
     env = {**lead_env(), "CCX_HUB": str(hub), "CCX_NO_QUOTA_PROBE": "1", "BASH_DEFAULT_TIMEOUT_MS": "600000",
            "BASH_MAX_TIMEOUT_MS": "900000"}
     prompt = lead_prompt(task, u["arm"], u["label"])

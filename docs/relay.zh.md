@@ -95,7 +95,7 @@ ccx 命令退出码为 2。记录中的 `exit_code` 仍指子进程，所以可�
 |---|---|
 | 包已准备好（没带 `--launch`） | `0` |
 | 启动的子进程以状态 `exited` 结束、子进程退出码为零、没有检查失败 | `0` |
-| 检查失败或 broken、`no_changes`、`changes_unknown`、`quota_stopped`、`rate_limit_unconfirmed`、`interrupted`（监督进程被中断、超过时间预算）、`check_interrupted`、`postprocess_error`，或子进程退出码非零 | `2` |
+| 检查失败或 broken、`no_changes`、`changes_unknown`、`quota_stopped`、`rate_limit_unconfirmed`、`interrupted`（监督进程被中断、超过时间预算）、`check_interrupted`、`postprocess_error`、`main_moved`（期间有提交从这个仓库推上了远端主线），或子进程退出码非零 | `2` |
 
 检查通过也不会把上面任何一个 `2` 的结果变成 `0`。用法错误（参数不对、缺少 `--old-stopped` 这类确认、`relay.enabled` 没开）是 CLI 在任何东西启动前就报错退出。
 2026-11-05 重新核对 **Claude Code 2.1.316 --help**：即使使用 `acceptEdits`，

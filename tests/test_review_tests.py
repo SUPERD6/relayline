@@ -9,7 +9,7 @@ import tarfile
 from unittest import mock
 
 from test_ccx import Env, ROOT
-from ccx import review, review_tests
+from ccx import firstchange, review, review_tests
 from ccx.config import Paths, load_config
 from ccx.delegate import Request
 
@@ -60,6 +60,50 @@ class TestTestReview(Env):
         ledger = Paths(self.hub).ledger.read_text(encoding="utf-8")
         self.assertNotIn("self.assertEqual", ledger)
 
+    def test_the_folder_it_makes_for_itself_is_no_new_project(self):
+        self.env.pop("PYTHONPATH", None)             # without conftest's yes for every folder (tests/agreed/)
+        firstchange.agree(self.work, hub=Path(self.hub))
+        out, rec, code = self.go()
+        self.assertEqual((code, out["review"]["verdict"]), (0, "pass"), out)
+        self.assertEqual(json.loads(self.ccx("held").stdout)["held"], [])
+
+    def test_key_files_stay_out_of_the_reviewers_folder_and_are_named(self):
+        for name in ("prod.pem", "conf/credentials.json", ".env", "tests/b.pem", "gone.pem"):
+            (self.work / name).parent.mkdir(exist_ok=True)
+            (self.work / name).write_text("PLACEHOLDER", encoding="utf-8")
+        for name in ("conf/settings.json", "sample.env"):
+            (self.work / name).write_text("{}", encoding="utf-8")
+        self.git("add", "-f", "prod.pem", "gone.pem", "conf/settings.json", "sample.env")
+        self.git("commit", "-qm", "more")
+        (self.work / "gone.pem").unlink()
+        copy = Path(self.tmp.name) / "copy"
+        self.assertEqual(review_tests.copy_source(self.work, copy), ["conf/credentials.json", "prod.pem"])     # the rest never came along
+        copied = sorted(f.relative_to(copy).as_posix() for f in copy.rglob("*") if f.is_file())
+        self.assertEqual(copied, ["a.py", "conf/settings.json", "sample.env"])
+        named = "`conf/credentials.json`, `prod.pem`"
+
+        out, rec, _ = self.go()                                          # a pass stays one
+        self.assertEqual((out["review"]["verdict"], rec["review"]["left_out"], rec["review"]["unknown_reasons"]),
+                         ("pass", ["conf/credentials.json", "prod.pem"], []), out)
+        said, = self.asked()
+        self.assertIn(f"## Not in this folder\n{named}: ", said)
+
+        out, rec, _ = self.go("wrong-test", x=4)                         # the one that settles a failure is told, too
+        self.assertEqual(out["review"]["verdict"], "unknown", out)
+        self.assertIn(f"Unknown: left out of the reviewer's folder, as they may hold a key: {named}; a test may have needed one; ",
+                      out["needs_lead"])
+        for said in self.asked()[1:]:
+            self.assertIn(named, said)
+        self.assertNotIn("PLACEHOLDER", "".join(self.asked()))
+
+    def test_nothing_is_said_when_no_key_file_is_there(self):
+        out, rec, _ = self.go("wrong-test", x=4)
+        self.assertNotIn("left_out", rec["review"])
+        self.assertNotIn("may hold a key", "".join(self.asked()) + json.dumps(rec["review"]))
+
+    def asked(self):
+        return [c["prompt"] for c in self.calls() if "[ccx test review]" in c["prompt"]]
+
     def test_the_persons_notes_stay_out_of_what_goes_on_from_a_job_without_them(self):
         index = Paths(self.hub).memory_index
         index.parent.mkdir(parents=True, exist_ok=True)
@@ -83,6 +127,15 @@ class TestTestReview(Env):
         self.assertTrue(Path(ev["file"]).is_file())
         self.assertIn("4 != 2", Path(ev["output"]).read_text(encoding="utf-8"))
         self.assertIn(ev["output"], out["review"]["issues"][0])
+
+    def test_what_a_test_prints_is_kept_and_handed_on_without_a_key(self):
+        out, rec, _ = self.go("prints", x=4)
+        self.assertEqual(out["review"]["verdict"], "issues", out)
+        kept = Path(rec["review"]["evidence"][0]["output"]).read_text(encoding="utf-8")
+        for said in (kept, self.asked()[-1]):
+            self.assertIn("key [redacted]", said)
+            self.assertIn("4 != 2", said)
+            self.assertNotIn("Ab3dEf6hIj9k", said)
 
     def test_environment_error_is_unknown_without_blocking(self):
         out, rec, code = self.go("error")

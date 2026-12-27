@@ -91,7 +91,7 @@ ccx ui --changes --reader listener --limit 3 --seen
 | `running` | 工作台显示任务正在运行，最近有动静。 |
 | `said_done` | 助手报告完成，缺独立验证，包括 `ok_self_checked`。 |
 | `checked` | 检查通过，或审查通过且明确记录 `independent: true`，没有相冲突的同厂标记。只有审查通过、缺独立标记的完成记录归入 `said_done`。是否批准、当前文件如何、是否合并要另查。 |
-| `needs_you` | 有待回答的问题，需统筹判断（例如 `review_failed`），或队列任务正等验收、许可。 |
+| `needs_you` | 有待回答的问题（队列任务的、留言里的，或直接派的活停下来问的），需统筹判断（例如 `review_failed`），或队列任务正等验收、许可。 |
 | `stuck` | 附 `stuck_reason`、`stuck_basis` 和 `stuck_since`（Unix 秒）。本机进程未检测到（`process_gone`）或已有 10 分钟没动静（`inactive`）取最后一次活动时间。明确失败（`failure`）或留言达到连续发言上限（`board_limit`）取对应记录时间。只能据此定位证据，不能断定故障发生的准确时刻。 |
 | `unknown` | 证据不足或记录冲突。仅凭在队列中不能断定在等批准。 |
 

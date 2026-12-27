@@ -12,16 +12,19 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import Counter
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from . import agents, available, holds, jobcost, ledger, livecap, nod, projects, queue, review_tests, viewdata, waiting
-from .apijobs import LANES, Facts, clean, collect, kept, line, recent, unreadable, when
-from .decisions import describe
+from . import agents, apispec, available, holds, jobcost, joblimits, ledger, livecap, nod, projects, queue, review_tests, viewdata, waiting
+from .apijobs import LANES, Facts, clean, collect, kept, line, recent, told, unreadable, when
+from .config import hub_away
+from .decisions import describe, shown
 from .lang import say
 from .leadview import waits_for_the_person
 from .metering import cost_unknown
+from .needsyou import answer_line, raised_cap
 from .runroot import capped_piece, in_folder
 from .viewreader import Reader
 
@@ -30,7 +33,7 @@ KINDS = {"job": "only_you", "big": "only_you", "held": "look", "queue": "look", 
 LIMIT, MOST, NEWS = 30, 200, 100
 TEXT = 20000
 DAMAGED = (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, sqlite3.Error)
-NEED_DAYS = 7                   # an older job waits for nobody any more, as in `ccx ui`
+NEED_DAYS = 7                   # a job that stopped longer ago waits for nobody any more, unless it asks something
 POLL = 1.5
 MINUTES = {name: n for n, name in available.WINDOWS.items()}
 
@@ -53,12 +56,24 @@ class Refused(Exception):
         self.code, self.then = code, then
 
 
+# Two versions of ccx may answer at once (a page that was open during an update). They make a row in two ways, so each would find
+# all rows of the other changed, for ever (#2029): each way has digests and numbers of its own. Read when this file is loaded.
+def _form() -> str:
+    files = sorted([*Path(__file__).parent.rglob("*.py"), apispec.FILE])
+    return hashlib.sha256(repr([(str(f), s.st_size, s.st_mtime_ns) for f in files for s in (f.stat(),)]).encode()).hexdigest()[:8]
+
+
+FORM = _form()
+FORMS = 4                       # kept; an older one that comes back finds every row changed once
+
+
 class Seen:
     """The digest each part of the answers had when it was last read, and a number that goes up with every change. One file
     for all callers, so none of them has to remember anything but its `upto`."""
+    form = FORM
 
     def __init__(self, p):
-        self.file, self.patience = p.state / "api.db", 10.0          # seconds, when another process writes to it
+        self.p, self.file, self.patience = p, p.state / joblimits.SEEN, 10.0          # seconds, when another process writes to it
 
     @contextlib.contextmanager
     def hurry(self):
@@ -79,11 +94,13 @@ class Seen:
 
     def _db(self, *more: str):
         """A connection, with its own tables and those the caller names."""
+        if why := hub_away(self.p):
+            raise sqlite3.OperationalError(why)
         self.file.parent.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(self.file, timeout=self.patience, isolation_level=None)
         try:
             for table in ("store (id TEXT)", "went_on (run TEXT PRIMARY KEY, after TEXT)", "came (job TEXT, call TEXT, at REAL, came TEXT)",
-                          "seen (kind TEXT, key TEXT, project TEXT, digest TEXT, n INTEGER, at REAL, PRIMARY KEY(kind, key))", *more):
+                          "noted (form TEXT, kind TEXT, key TEXT, project TEXT, digest TEXT, n INTEGER, at REAL, PRIMARY KEY(form, kind, key))", *more):
                 db.execute(f"CREATE TABLE IF NOT EXISTS {table}")
         except BaseException:                              # left open, Windows would let nobody move or delete the file
             db.close()
@@ -101,7 +118,7 @@ class Seen:
         with closing(self._db()) as db:
             for begin in ("BEGIN", "BEGIN IMMEDIATE"):     # most often nothing changed, and then nobody is kept waiting
                 db.execute(begin)
-                old = {(kind, k): (d, at) for kind, k, d, at in db.execute("SELECT kind, key, digest, at FROM seen")}
+                old = {(kind, k): (d, at) for kind, k, d, at in db.execute("SELECT kind, key, digest, at FROM noted WHERE form=?", (self.form,))}
                 changed = [x for x in new if old.get(x, ("",))[0] != new[x][1]]
                 gone = [x for x in old if x[0] in whole and x not in new and old[x][0]]
                 if not changed and not gone or begin != "BEGIN":
@@ -110,22 +127,28 @@ class Seen:
             now = time.time()
             if (changed or gone) and not db.execute("SELECT id FROM store").fetchone():
                 db.execute("INSERT INTO store VALUES (?)", (uuid.uuid4().hex[:8],))
-            for x in (*changed, *gone):
-                db.execute("INSERT OR REPLACE INTO seen SELECT ?,?,?,?,coalesce(max(n),0)+1,? FROM seen", (*x, *new.get(x, (None, "")), now))
-            store = (db.execute("SELECT id FROM store").fetchone() or ("0",))[0]
-            last = db.execute("SELECT coalesce(max(n),0) FROM seen").fetchone()[0]
+            n = db.execute("SELECT coalesce(max(n), 0) FROM noted").fetchone()[0]
+            db.executemany("INSERT OR REPLACE INTO noted VALUES (?,?,?,?,?,?,?)",
+                           [(self.form, *x, *new.get(x, (None, "")), n + i, now) for i, x in enumerate((*changed, *gone), 1)])
+            if changed and not old:
+                db.execute("DELETE FROM noted WHERE form NOT IN (SELECT form FROM noted GROUP BY form ORDER BY max(at) DESC, max(n) DESC LIMIT ?)", (FORMS,))
+            store, _, last = self._stands(db).partition(".")
             news = None
             if since is not None:
                 of, _, n = str(since).partition(".")
-                if n.isdecimal() and len(n) <= 15 and of == store and int(n) <= last:
-                    news = db.execute("SELECT kind, key, n FROM seen WHERE n>? ORDER BY n", (int(n),)).fetchall()
+                if n.isdecimal() and len(n) <= 15 and of == store and int(n) <= int(last):
+                    news = db.execute("SELECT kind, key, n FROM noted WHERE form=? AND n>? ORDER BY n", (self.form, int(n))).fetchall()
             db.execute("COMMIT")
             return {x: now if x in changed else old[x][1] for x in new}, f"{store}.{last}", news
+
+    def _stands(self, db) -> str:
+        store, n = db.execute("SELECT (SELECT id FROM store), coalesce(max(n), 0) FROM noted WHERE form=?", (self.form,)).fetchone()
+        return f"{store}-{self.form}.{n}" if store else f"0.{n}"
 
     def upto(self) -> str:
         """The number everything stands at, as it was last noted by anybody."""
         with closing(self._db()) as db:
-            return "{}.{}".format(*db.execute("SELECT coalesce((SELECT id FROM store), '0'), coalesce(max(n), 0) FROM seen").fetchone())
+            return self._stands(db)
 
     def came(self) -> dict[str, dict[str, list]]:
         """{job: {call: [(when, where from)]}}: what was asked for through this interface."""
@@ -150,12 +173,13 @@ class Seen:
 
 class Caller:
     """Who asks, told from the connection and never from an argument. kind: `person` (at the page of this computer), `line`
-    (the command line, where an AI can type too) or `ai`, which sees its own project and may do less."""
+    (the command line, where an AI can type too) or `ai`, which sees its own project and may do less. `opened_by`: the AI that
+    opened the person's page, "" when none did."""
 
-    def __init__(self, kind: str, name: str | None = None, project: Path | None = None):
+    def __init__(self, kind: str, name: str | None = None, project: Path | None = None, opened_by: str = ""):
         if kind not in ("person", "line", "ai") or kind == "ai" and not (name and project):
             raise ValueError("no such caller")
-        self.kind, self.name = kind, name
+        self.kind, self.name, self.opened_by = kind, name, opened_by
         self.project = viewdata.project_key(viewdata.shown_root(str(project)) or viewdata.shown_project(project)) if project else None
 
     def scope(self, asked: str | None, lang: str | None = None) -> str | None:
@@ -170,10 +194,12 @@ class Caller:
 class Shared:
     """What those who answer at the same time tell each other."""
 
-    def __init__(self):
+    def __init__(self, here: Path | None = None):
         self.turn = threading.Lock()                       # of those who wait for news one looks, for all of them
         self.looked = 0.0                                  # when the last look at everything began, once it is over
         self.agents: dict = {"at": -1e9, "ended": None, "rows": {}}        # rows: {language: what `available` said}, all of the same moment
+        self.here: Path | None = here                      # the project the page was opened in
+        self.found: dict[str, tuple[Path, bool]] = {}      # folders a sentence named that no scan has seen, and whether each looks like a project
 
 
 class Reads:
@@ -182,6 +208,8 @@ class Reads:
     def __init__(self, p, *, does=(), shared: Shared | None = None):
         self.unread: set[str] = set()                      # the parts of the last answer that hold something ccx could not read
         self.p, self.rd, self.seen, self.shared = p, Reader(p, keep_last=False), Seen(p), shared or Shared()
+        self.listed: dict[str, str] = {}                   # the projects every caller has, by the name they have for all
+        self.guessed: set[str] = set()                     # projects known only because a sentence named a folder without any mark of one
         self.queues, self.about = {}, {}                   # about: {id of a need: what an answer to it goes to}
         self.does = set(does)                              # does: the calls whose buttons are named
 
@@ -272,6 +300,8 @@ class Reads:
     def _now(self, lang, *, since: str | None = None) -> dict:
         """All parts, the same for every caller: {part: value}, with `rows` {id: (project, row)} and `news`, what changed after
         `since`."""
+        if why := hub_away(self.p):                            # moved while a caller waits
+            raise Refused("cannot", why)
         self.unread, began = set(), time.monotonic()
         good, bad = self._facts(lang)
         ais = self._try("agents", lambda: self._agents(good, lang), [])
@@ -290,7 +320,7 @@ class Reads:
                       "projects": self._try("projects", lambda: self._projects(good, rows), [])}
         said = ("why", "fix", "ask", "title", "yourself")              # sentences in the caller's language are no news
         parts = {part: (None, [part in self.unread, value if part == "spend" else [unsaid({k: v for k, v in x.items() if k not in said}) for x in value]])
-                 for part, value in everything.items() if part in PARTS}
+                 for part, value in {**everything, "projects": self._same_for_all(everything["projects"])}.items() if part in PARTS}
         everything["upto"], everything["news"] = "0.0", None           # when nothing can be kept: `changes` then says "all of it again"
         try:
             at, everything["upto"], everything["news"] = self.seen.note(
@@ -324,9 +354,33 @@ class Reads:
             last[pid] = max(last.get(pid, 0), when(e.get("last_active")) or 0)
             if root == folder or pid not in named:
                 named[pid] = str(e.get("name") or "")
-        return sorted((kept({"id": pid, "name": line(named.get(pid) or root.name, 80) or str(root), "folder": str(root),
-                             "last_at": last.get(pid) or None, "git": (root / ".git").exists(), "open": open_.get(pid, 0)})
+        here = self.shared.here and viewdata.project_key(self.shared.here)
+        self.guessed = {pid for pid, (root, marked) in self.shared.found.items() if not marked and pid not in (here, *roots) and not projects.is_one(root)}
+        known = {*roots}
+        for root in (*([self.shared.here] if here else []), *(root for root, _ in self.shared.found.values())):
+            if root.is_dir():
+                roots.setdefault(viewdata.project_key(root), root)
+        names = {pid: line(named.get(pid) or root.name, 80) or str(root) for pid, root in roots.items()}
+        self.listed = {pid: names[pid] for pid in known}
+        for longer in (lambda root: line(f"{root.parent.name}/{root.name}", 80), str):       # two with one name cannot be told apart by it
+            often = Counter(x.casefold() for x in names.values())
+            names = {pid: longer(roots[pid]) if often[x.casefold()] > 1 else x for pid, x in names.items()}
+        return sorted((kept({"id": pid, "name": names[pid], "folder": str(root),
+                             "last_at": last.get(pid) or None, "git": (root / ".git").exists(), "open": open_.get(pid, 0), "here": pid == here or None})
                        for pid, root in roots.items()), key=lambda x: (-x.get("last_at", 0), x["name"].casefold()))
+
+    def _same_for_all(self, rows: list[dict]) -> list[dict]:
+        """The projects as every ccx on this computer lists them, for the digest: where this page was opened and what was named in
+        it are its own, and two open pages would find each other's changed for ever."""
+        return sorted(({**{k: v for k, v in x.items() if k != "here"}, "name": self.listed[x["id"]]} for x in rows if x["id"] in self.listed), key=lambda x: x["id"])
+
+    def look_for(self, text: str, rows: dict) -> bool:
+        """Does the text name a folder that is no known project yet? From now on it is one of the projects."""
+        cfg = self.cfg()
+        roots = projects.configured_roots(cfg) or [str(r) for r in projects.load(self.p).get("roots") or []]
+        new = self._try("projects", lambda: projects.named_new(text, roots, [Path(x["folder"]) for x in rows.values()], projects.excluded(cfg)), [])
+        self.shared.found.update({viewdata.project_key(root): (root, marked) for root, marked in new})
+        return bool(new)
 
     def used_up(self, agent: str) -> bool:
         """Whether it has no quota left, as the rows of `_agents` were last read."""
@@ -397,9 +451,10 @@ class Reads:
                 if rec.get("state") == "running" and (when(rec.get("ts")) or day.timestamp()) >= day.timestamp():
                     for a in ledger.attempts_of(rec):
                         x = a.get("ae_usd")
-                        if ledger.is_finite_num(x) and x >= 0 and not cost_unknown(a):
+                        number = ledger.is_finite_num(x) and x >= 0
+                        if number:
                             usd = (usd or 0) + x
-                        elif x is not None or cost_unknown(a):
+                        if cost_unknown(a) or x is not None and not number:
                             unpriced += 1
                     unpriced += 1                          # the step it is at
         if usd is not None and not math.isfinite(usd):
@@ -427,17 +482,18 @@ class Reads:
                 need("sign_in", r["agent"], "sign_in", words={"who": r["agent"]}, since=at, yourself=clean(r["log_in"]))
         for f in good.values():
             rec, rid = f.rec, f.rec["run_id"]
-            if f.running or f.verdict or f.undone or not recent(rec, NEED_DAYS):
+            if f.running or f.settled or f.undone or not recent(rec, NEED_DAYS) and (f.no_folder or not f.asks()):
                 continue
             of = {"project": f.job.project, "job": f.job.id, "since": f.ended_at() or when(rec.get("ts"))}
             cap = rec.get("max_usd") or rec.get("kind") in ("over_budget", "max_usd")
             day = isinstance(cap, dict) and cap.get("day")
             if f.state == "needs_the_person":
-                need("look", rid, "look", **of, why=clean(rec.get("error")), yourself=clean(waits_for_the_person(rec) or rec.get("error")))
+                need("look", rid, "look", **of, why=f.told(rec.get("error")), yourself=f.told(waits_for_the_person(rec) or rec.get("error")))
             elif f.listed and f.asks():
                 continue                                   # its list has that question, or the answer
             elif asked := f.asks():
-                goes_on = "go_on" in f.can() and not f.no_folder and not any(holds.held(x, "git") for x in f.folders)
+                goes_on = ("go_on" in f.can() and not f.no_folder and not raised_cap(rec)              # a higher cap is typed
+                           and not any(holds.held(x, "git") for x in f.folders))
                 need("question", rid, " ".join(asked), said=True, to=("job", f.job.id), now=goes_on, **of, yourself=self._to_type(f, lang, "answer"))
             elif cap:
                 need("cap", rid, "day" if day else "cap", **of, yourself=self._to_type(f, lang, "cap"))
@@ -448,7 +504,7 @@ class Reads:
             for it in q["items"].values():
                 if held := queue.open_question(it):
                     need("question", f"{root} {held['id']}", clean(held.get("question")) or describe(held), said=True, to=("queue", root, held["id"]),
-                         options=[{"key": o, "say": clean(o)} for o in held.get("options") or []], project=viewdata.project_key(viewdata.shown_project(root)),
+                         options=[{"key": o, "say": clean(o)} for o in shown(held)["options"]], project=viewdata.project_key(viewdata.shown_project(root)),
                          job=of_run.get(it.get("run")), since=when(it.get("updated")), why=line(it.get("title"), 200),
                          yourself=say("api_do_answer", self.p, lang=lang, cmd=f'ccx q{in_folder(root)} decide {held["id"]} --answer "..."'))
         # what is no run and no piece: `ccx now` and the workbench list the same
@@ -456,8 +512,8 @@ class Reads:
         for x in asks:
             if not x["test"]:
                 job = of_run.get(x["id"]) if x["kind"] == "held" else None
-                need(KINDS[x["kind"]], f"{x['kind']} {x['id']} {x['of']}", x["kind"], words={"what": line(x["title"], 200), "who": x["who"] or "AI"},
-                     project=viewdata.project_key(viewdata.shown_project(x["root"])) if x["root"] else None, since=when(x["at"]), why=clean(x["why"]),
+                need("only_you" if x["need"] == "held_first" else KINDS[x["kind"]], f"{x['kind']} {x['id']} {x['of']}", x["need"] if x["need"] == "held_main" else x["kind"], words={"what": line(x["title"], 200, commits=True), "who": x["who"] or "AI"},
+                     project=viewdata.project_key(viewdata.shown_project(x["root"])) if x["root"] else None, since=when(x["at"]), why=clean(x["why"]) if x["kind"] == "issue" else told(x["why"] + (f"; speaks against it: {x['against']}" if x.get("against") else ""), self.p, lang),       # its title: somebody wrote that
                      job=job if job and not good[job].running else None, yourself=self._to_do(x, lang))
         if lost:
             self.unread.add("needs")
@@ -469,7 +525,7 @@ class Reads:
             return say("api_no_folder", self.p, lang=lang)
         rec, cmd, n = f.rec, f"ccx resume {f.rec['run_id']}", "N"
         if what == "answer":
-            return say("api_do_answer", self.p, lang=lang, cmd=f'{cmd} "..."')
+            return say("api_do_answer_file", self.p, lang=lang, cmd=answer_line(rec))
         if what == "go_on":
             return say("api_do_go_on", self.p, lang=lang, cmd=f.listed or cmd)
         cap = rec["max_usd"] if isinstance(rec.get("max_usd"), dict) else {}
@@ -479,6 +535,8 @@ class Reads:
             cmd, there = piece, "" if " --cwd " in piece else say("api_do_there", self.p, lang=lang)
         if day := cap.get("day"):
             name = isinstance(day, dict) and day.get("setting")
+            if isinstance(day, dict) and day.get("unreadable"):
+                return clean(say("api_do_day_unreadable", self.p, lang=lang, cmd=cmd) + there)
             return clean(say("api_do_day", self.p, lang=lang, cmd=cmd, setting=name or "daily_usd") + there)
         with contextlib.suppress(TypeError, ValueError, AttributeError, OverflowError):              # a damaged record
             more = jobcost.raised(rec)
@@ -491,7 +549,7 @@ class Reads:
         after = "ask_leave" if x["kind"] == "big" else "ask_again" if x["kind"] == "job" and x["need"] not in ("job_other", "job_again") else None
         return clean(" ".join(filter(None, (say("ask_" + x["need"], self.p, lang=lang, **words), x["cmd"] and f"`{x['cmd']}`",
                                             x["url"] or x["kind"] == "issue" and x["id"],
-                                            after and say(after, self.p, lang=lang, **words)))))
+                                            after and say(after, self.p, lang=lang, **words)))), commits=True)
 
     # ---- for one caller ----
 

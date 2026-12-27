@@ -1,11 +1,13 @@
 """Which folder a path really is, and which repository a worktree belongs to, without a git process. For a ccx worktree
-the path alone says it, so the worktree need not exist any more; for any other the `.git` file in it does."""
+the path alone says it, so the worktree need not exist any more; for any other the `.git` file in it does. What only
+git knows, `places` asks it in one go."""
 from __future__ import annotations
 
 import os
 import shutil
 import stat
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 SIBLING_WORKTREE_DIR = ".ccx-worktrees"
@@ -19,6 +21,23 @@ def canonical(path: str | Path) -> Path:
     elif resolved.startswith("\\\\?\\"):
         resolved = resolved[4:]
     return Path(resolved)
+
+
+def places(ask: Callable[..., str | None], cwd: Path, *wanted: tuple[str, ...]) -> list[Path] | None:
+    """The path git names for each of `wanted` (`("--show-toplevel",)`, `("--git-path", "index")`, ...), in one git
+    process: on Windows starting one costs more than its answer (#1999). `ask` runs `git <its arguments>` in `cwd` and
+    gives what it printed, None (or it raises) when git failed; then so does this.
+
+    An answer that is not one absolute path for each (git before 2.31 prints --path-format back and gives relative
+    paths; a folder's name may hold a line break) is asked again one at a time."""
+    said = ask("rev-parse", "--path-format=absolute", *(x for one in wanted for x in one))
+    if said is None:
+        return None
+    found = [Path(x.rstrip("\r")) for x in said.removesuffix("\n").split("\n")]
+    if len(found) == len(wanted) and all(x.is_absolute() for x in found):
+        return found
+    out = [ask("rev-parse", *one) for one in wanted]
+    return None if None in out else [cwd / x.rstrip("\r\n") for x in out]
 
 
 def remove_tree(d: Path) -> list[str]:

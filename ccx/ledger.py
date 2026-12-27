@@ -592,7 +592,7 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
         cov = c.get("covers") or {}
         if cov:                                     # P1-10: how many test files it ran; did the run change them
             slim["check"]["covers_n"] = None if cov.get("unknown") else cov.get("n_files")
-            for k in ("basis_changed", "own_tests_only", "filtered", "added_to", "self_authored"):
+            for k in ("basis_changed", "own_tests_only", "filtered", "may_leave_out", "added_to", "self_authored"):
                 if cov.get(k):
                     slim["check"][k] = True
     return slim

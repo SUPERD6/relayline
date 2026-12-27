@@ -154,7 +154,8 @@ class TestMemoryCommands(Env):
 
     def test_stale_and_report_with_a_time_that_is_not_text(self):
         now = time.strftime("%Y-%m-%dT%H:%M:%S")                # inside the report's window, whenever this runs
-        p, _ = self.journal(NOTE, {**NOTE, "seq": 2, "ts": 5}, ["a list"], {"seq": 3}, {**NOTE, "seq": 4, "ts": now})
+        p, _ = self.journal(NOTE, {**NOTE, "seq": 2, "ts": 5, "text": "second"}, ["a list"], {"seq": 3},
+                            {**NOTE, "seq": 4, "ts": now, "text": "third"})
         write(p.memory / "journal.archive.jsonl", ["null", "5", '"a seq string"', json.dumps(NOTE)])
         write(p.memory / "journal-meta.jsonl", [["a list"], {"ev": "used", "ts": 5, "seq": 1}])
         self.assertEqual([e["seq"] for e in memory.unused(p)], [1, 2])

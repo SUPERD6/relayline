@@ -43,7 +43,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import seven_ab as S  # noqa: E402
-from common import HIDDEN, ROOT, append_jsonl, ccx_verify, git, lead_env, make_repo, read_jsonl, run_tree, score  # noqa: E402
+from common import HIDDEN, ROOT, append_jsonl, ccx_verify, git, lead_env, make_repo, may_change, read_jsonl, run_tree, score  # noqa: E402
 from tasks_r2 import COMPOUND, PAR10, PIECES, QUEUE, TRAPS, TRAPS2, by_id, piece_brief  # noqa: E402
 
 from ccx import ledger  # noqa: E402
@@ -233,6 +233,7 @@ def direct(u: dict, a, work: Path, pick: list[str], brief: str | None = None, st
     repo, hub = _paths(u, work)
     make_repo(task, repo)
     hinfo = make_hub(hub, state)
+    may_change(repo, hub)
     argv = ["run", "--mode", "write", "--new", "--no-ab", "--force", "--label", u["label"],
             "--minutes", str(MINUTES.get(u["task"], 15)), *(["--check", check] if check else []), *pick,
             *(extra or []), brief or task["brief"]]
@@ -254,6 +255,7 @@ def way_unit(u: dict, a, work: Path, risk: str) -> dict:
     repo, hub = _paths(u, work)
     make_repo(task, repo)
     hinfo = make_hub(hub)
+    may_change(repo, hub)
     bf = work / f"{repo.name}.brief.md"
     bf.write_text(task["brief"], encoding="utf-8")
     argv = ["way", "--risk", risk, "--with", "codex,claude", "--check", ACCEPT, "--from", "user", "--label",
@@ -291,6 +293,7 @@ def draft_unit(u: dict, a, work: Path) -> dict:
     repo, hub = _paths(u, work)
     make_repo(task, repo)
     hinfo = make_hub(hub)
+    may_change(repo, hub)
     m = str(MINUTES.get(u["task"], 15))
     base = ["run", "--new", "--no-ab", "--force", "--review", "off", "--no-escalate", "--no-fallback", "--minutes", m]
     wid = u["label"].replace(":", "-")
@@ -336,6 +339,7 @@ def batch_unit(u: dict, a, work: Path, n: int) -> dict:
     repo, hub = _paths(u, work)
     make_repo(PAR10, repo)
     hinfo = make_hub(hub)
+    may_change(repo, hub)
     groups = [PIECES[i::n] for i in range(n)]
     plan = {"tasks": [{"id": f"{u['label']}:{k}", "brief": piece_brief(g), "to": "codex", "model": "gpt-6-luna",
                        "effort": "low", "mode": "write", "check": ACCEPT, "cwd": str(repo), "minutes": 5}
@@ -382,6 +386,7 @@ def queue_unit(u: dict, a, work: Path) -> dict:
     repo, hub = _paths(u, work)
     make_repo(QUEUE, repo)
     hinfo = make_hub(hub)
+    may_change(repo, hub)
     pf = work / "queue-plan.json"
     pf.write_text(json.dumps({"tasks": [{**it, "title": it["id"], "to": "claude", "minutes": 5} for it in QUEUE["items"]]}),
                   encoding="utf-8")
@@ -461,6 +466,7 @@ def learn_unit(u: dict, a, work: Path) -> dict:
         info_f.write_text(json.dumps(make_hub(hub, a.state)), encoding="utf-8")
     repo = work / f"learn-{u['arm']}-{u['task']}"
     make_repo(task, repo)
+    may_change(repo, hub)
     before = sha(hub / "ccx" / "routing-state.json")
     argv = ["run", "--mode", "write", "--new", "--no-ab", "--force", "--label", u["label"], "--minutes",
             str(MINUTES.get(u["task"], 15)), "--check", ACCEPT, "--to", "auto", "--review", "off", task["brief"]]

@@ -223,7 +223,7 @@ def install_snapshot(tmp_path: Path, monkeypatch) -> dict:
             mock.patch.object(doctor, "doctor", lambda *a, **k: True), \
             mock.patch.object(setup, "cold_start", lambda w, p: w.say("  (notes scan stubbed)")), \
             mock.patch.object(inst, "cmd_selftest", lambda a: print(json.dumps({"selftest": []}))):
-        rc, text = setup_text(yes=True)
+        rc, text = setup_text(yes=True, hub=str(p.hub))     # named: what CCX_HUB lends gets two lines more (#2107)
         out["setup_yes"] = {"rc": rc, "text": text}
         rc, text = setup_text(yes=False, hub=str(tmp_path / "plan-hub"))
         out["setup_plan"] = {"rc": rc, "text": text}

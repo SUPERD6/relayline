@@ -8,9 +8,13 @@ import subprocess
 from pathlib import Path
 
 from .config import git_auto_stage
+from .gitpaths import places
 from .runners import git_exe
 
 MAX_FILE_BYTES = 4 * 1024 * 1024
+# what git keeps in its folder while an operation waits to be finished, and which operation
+UNDER_WAY = (("MERGE_HEAD", "merge"), ("rebase-merge", "rebase"), ("rebase-apply", "rebase"),
+             ("CHERRY_PICK_HEAD", "cherry-pick"))
 
 
 def guard_env(scratch: Path | None) -> dict[str, str] | None:
@@ -88,7 +92,11 @@ def inspect(cwd: Path, before: dict | None = None, *, only: str | None = None, s
     before = before or {}
     try:
         env = guard_env(scratch)
-        root = cwd if only is not None else Path(_git(cwd, "rev-parse", "--show-toplevel", env=env).strip())
+        if only is None:
+            root, *where = places(lambda *args: _git(cwd, *args, env=env), cwd, ("--show-toplevel",),
+                                  *(("--git-path", name) for name, _ in UNDER_WAY))
+        else:
+            root, where = cwd, []
         types = _types(root, only, env)
         unmerged = set(types)
         known = set(before.get("unmerged") or [])
@@ -124,17 +132,8 @@ def inspect(cwd: Path, before: dict | None = None, *, only: str | None = None, s
                      and types.get(name, prior_types[name]) in ("UU", "AA")}
         resolved = (changed & supported) - markers - unsafe - set(unknown)
         manual = eligible - resolved - markers - unsafe - set(unknown)
-        operations = []
-        if only is None:
-            for op, names in (("merge", ("MERGE_HEAD",)), ("rebase", ("rebase-merge", "rebase-apply")),
-                              ("cherry-pick", ("CHERRY_PICK_HEAD",))):
-                for name in names:
-                    location = Path(_git(root, "rev-parse", "--git-path", name, env=env).strip())
-                    if not location.is_absolute():
-                        location = root / location
-                    if location.exists():
-                        operations.append(op)
-                        break
+        # where they would be was asked above; whether they are there, only here
+        operations = list(dict.fromkeys(op for f, (_, op) in zip(where, UNDER_WAY) if f.exists()))
         steps = []
         if markers:
             steps.append("resolve conflict markers")

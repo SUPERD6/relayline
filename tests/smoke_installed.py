@@ -54,6 +54,7 @@ def panels(cwd, env):
 
 
 def main(ccx: str) -> int:
+    from ccx import firstchange
     with tempfile.TemporaryDirectory() as d:
         t = Path(d)
         for sub in ("hub", "codex", "claude", "work"):
@@ -80,6 +81,7 @@ def main(ccx: str) -> int:
         run("ui", "--export", str(snapshot))
         page = snapshot.read_text(encoding="utf-8")
         assert "ccx-snapshot" in page and "/panels/" not in page and "/api/panel/" not in page
+        firstchange.agree(t / "work", "made by this script", t / "hub")        # nobody sits here who could be asked
         out = json.loads(run("run", "--from", "claude", "--to", "codex", "--tier", "T2", "implement thing"))
         assert out["status"] == "done", out
         assert not list((t / "hub").rglob("cli-check*")), "the self-check ran"      # it would still write there afterwards

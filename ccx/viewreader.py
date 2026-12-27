@@ -90,6 +90,18 @@ class Reader:
         self._json[f] = (key, val)
         return val
 
+    def current(self, f: Path) -> bool:
+        """What `json_file` last gave of this file is what it holds now, not the last good copy of one that was locked or half-written."""
+        try:
+            st = f.stat()
+        except OSError:
+            return False
+        return self._json.get(f, (None,))[0] == (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
+
+    def settled(self, f: Path) -> bool:
+        """Not to be read again until it changes: what `json_file` gave is what it holds, or it is damaged, not locked, and there is no old copy."""
+        return self.current(f) or f not in self._json and f not in self._locked
+
     def lines(self, f: Path, fold, start, *, strict=False):
         """Fold each new complete line into a running state (fold(state, line) -> state); returns the state."""
         try:
@@ -142,12 +154,13 @@ class Reader:
                     t["state"] = fold(t["state"], line)
         return t["state"]
 
-    def records(self, f: Path, read_line) -> list[dict]:
+    def records(self, f: Path, read_line, *, partial: bool = False) -> list[dict]:
         """Every record of a ledger, board or queue file, reading only what was added since the last call. The file's
         owner says what a line is: `read_line(line)` -> a record, or None when it cannot be read. Those lines are
         counted in `skipped`, and so is a file that cannot be opened (named in `shut`; meanwhile it gives what was read
         before). A last line without its newline is a record once it is whole, as in the owner's own
-        reading; half of one is still being written: no record, not counted."""
+        reading; half of one is still being written: no record, not counted. `partial`: the caller could not get rows that
+        belong with these, so a file that is there counts as not opened."""
         key = (f, _fold_record.__name__)                # one state per file: it has one owner
         last = self._tail.get(key)
         self.shut.discard(f)
@@ -171,6 +184,8 @@ class Reader:
                     return []
                 break
         t = self._tail[key]
+        if partial:
+            self.shut.add(f)
         self.skipped[f] = t["state"]["bad"] + (f in self.shut)
         rest = t["rest"].decode("utf-8", errors="surrogateescape")
         if rest.strip() and (row := read_line(rest)) is not None:
@@ -186,8 +201,8 @@ class Reader:
                 f, rows, self.skipped[f] = ledger.rows_with_side(self.p)
                 self.shut.discard(f)
                 return rows
-            except OSError:
-                pass                    # it cannot be opened: said below, with what was read before
+            except OSError:             # it cannot be opened: said, with what was read before
+                return self.records(self.p.ledger, ledger.read_row, partial=True)
         return self.records(self.p.ledger, ledger.read_row)
 
     def cfg(self) -> dict:

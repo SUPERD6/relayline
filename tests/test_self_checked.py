@@ -1,15 +1,18 @@
 """P0-8: a check that passed only on tests the sub-agent wrote or changed in the run is not plain ok
 (kind ok_self_checked), and [escalate] on_self_checked sends it to review (default) or one rung up."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ccx import coverage as cv  # noqa: E402
+from ccx import delegate  # noqa: E402
 from ccx import review as rv  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
@@ -196,6 +199,17 @@ class TestSelfCheckedRun(Env):
         rec = self.record(out["run_id"])
         self.assertEqual(sum(a.get("kind") == "ok_self_checked" for a in rec["attempts"]), 1, rec["attempts"])
         self.assertEqual(len(rec["attempts"]), 2)
+
+    def test_no_other_ai_when_the_piece_was_tried_as_often_as_it_may_be(self):
+        self.assertEqual(self.ccx("config", "set", "escalate.on_self_checked", "rung").returncode, 0)
+        paths = Paths(self.hub)
+        for enough, n in ((True, 1), (False, 2)):
+            with mock.patch.dict(os.environ, {**self.env, "FAKE_WRITE": self.writes(WRONG)}, clear=True):
+                rec = delegate.run(delegate.Request(to="codex", caller="claude", brief=TASK, cwd=self.work, tier="T1", mode="write",
+                                                    review="off", fallback=False, check=self.check, enough=lambda r, e=enough: e), paths)
+            self.assertEqual((len(rec["attempts"]), rec["kind"]), (n, "ok_self_checked"), rec["attempts"])
+            for f in ("a.py", "test_own.py"):
+                (self.work / f).unlink()
 
     def test_an_existing_test_in_the_check_keeps_it_plain(self):
         g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]

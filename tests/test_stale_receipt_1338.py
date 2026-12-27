@@ -179,26 +179,50 @@ class TestReceipts(QEnv):
         self.assertEqual(rec["result"]["dispatch_id"], b["dispatch_id"])
         self.assertEqual(out["status"], "done")
 
-    def test_first_worker_returns_after_redispatch(self):
-        # Hold the first worker's return until a second dispatch has finished. Both use
-        # the real CLI and fake Codex, with no sleeps or timing-dependent thread race.
+    def first_worker_with(self, meanwhile):
+        """The first worker does the piece; `meanwhile()` happens after its run, before the queue hears of it. Both use
+        the real CLI and fake Codex, with no sleeps or timing-dependent thread race."""
         def delayed(req, p):
             args = ("run", "--to", "codex", "--mode", "read", "--tier", "T1", "--new",
                     "--label", req.label, "--review", "off", req.brief)
             old = self.j(*args, env={"CCX_RUN_ID": req.run_id, "FAKE_SUMMARY": "old"})
             self.assertEqual(old["run_id"], req.run_id)
-            queue.update(self.work, self.qid, status="todo")
-            self.q("run", env={"FAKE_SUMMARY": "current"})
-            self.current = self.items()[self.qid]
+            meanwhile(req.run_id)
             return self.rec(req.run_id)
 
         with patch.object(workqueue, "run", side_effect=delayed), \
                 patch.object(workqueue, "resolve", return_value=({"to": "codex"}, {})):
-            row = workqueue._one(self.item, self.work, "claude", self.p, {})
+            return workqueue._one(self.item, self.work, "claude", self.p, {})
+
+    def test_first_worker_returns_after_redispatch(self):
+        def meanwhile(first):
+            # In other words, so it is not the task the first worker still holds (the next test).
+            queue.update(self.work, self.qid, status="todo", brief="look at x once more")
+            self.q("run", env={"FAKE_SUMMARY": "current"})
+            self.current = self.items()[self.qid]
+
+        row = self.first_worker_with(meanwhile)
         self.assertEqual(self.current["status"], "done")
         self.assertEqual(self.items()[self.qid]["summary"], "current")
         self.assertEqual(self.items()[self.qid], self.current)
         self.assertEqual(row["why"], "stale_receipt")
+        self.assertEqual(len(self.stale()), 1)
+
+    def test_the_same_piece_waits_for_its_first_worker_and_is_not_stuck_after_it(self):
+        def meanwhile(first):
+            queue.update(self.work, self.qid, status="todo")
+            out = self.q("run", env={"FAKE_SUMMARY": "current"})
+            self.assertEqual([(r["id"], r["status"], r.get("same_task")) for r in out["results"]],
+                             [(self.qid, "todo", first)])
+            self.assertIn(f"wait for that one (`ccx show {first} --wait`), then give the same `ccx q` command again",
+                          out["results"][0]["skipped"])
+            self.assertIn(self.qid, out["open"])
+
+        self.assertEqual(self.first_worker_with(meanwhile)["why"], "stale_receipt")
+        self.assertEqual(self.items()[self.qid]["status"], "todo")          # what the first said is not taken over
+        self.q("run", env={"FAKE_SUMMARY": "current"})
+        item = self.items()[self.qid]
+        self.assertEqual((item["status"], item["summary"]), ("done", "current"))
         self.assertEqual(len(self.stale()), 1)
 
     def test_resume_ignores_a_later_dated_old_receipt(self):

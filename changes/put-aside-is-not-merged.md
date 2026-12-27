@@ -1,0 +1,2 @@
+- `ccx verify RUN --dismiss` (the button that says a change is not wanted) also stops a merge that is under way, when the run had been judged right before; a change put aside is
+  never merged automatically, and `ccx q accept` leaves out one that is put aside while it works, `ccx q accept --all-ready` also one from before it (`left_aside` names it), whichever run of the piece that was said of; a yes to a later run takes it back. Accepting it afterwards puts it in after all, as before.

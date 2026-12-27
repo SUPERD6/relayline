@@ -212,7 +212,8 @@ def queue_ended(p, cfg: dict, out: dict | None, lead: str | None, session: str |
     What to do has room of its own, so a long list never pushes it out. A lead waiting on one of the runs is told too, unless the batch leaves
     nothing to do: its wait shows that run, not the pieces that now wait for it."""
     from .board import MARK
-    out = {"ask": f"it ended without a result: {crash!r}"[:300]} if out is None else out
+    from .transcript import masked
+    out = masked({"ask": f"it ended without a result: {crash!r}"} if out is None else out)        # cut below
     ids: dict[str, list] = {}
     for r in out.get("results") or []:
         kind = r.get("status") or ("split" if r.get("split_into") else "skipped" if r.get("skipped") else "other")
@@ -257,20 +258,23 @@ def final_line(p, run_id: str, error: BaseException | None = None) -> str:
     from . import ledger
     from .fixrounds import follow_chain
     from .receipt import compact, recap
+    from .transcript import masked
     try:
         rec, _ = follow_chain(p, ledger.load_run(p, run_id))
     except Exception:  # noqa: BLE001 — no readable record: said below
         rec = None
     if not rec or rec.get("state") == "running":
-        why = f": {error!r}"[:300] if error is not None else ""
-        return f"ccx run {run_id}: ended without a result{why}; see `ccx show {run_id} --full` and its bg.log"
+        why = masked(f": {error!r}")[:300] if error is not None else ""
+        return f"ccx run {run_id}: ended without a result{why}; see `ccx show {run_id}` and its bg.log"
     said = rec.get("error") if rec.get("kind") == "refused" else None        # #1613: its recap would give no reason
     if not said:
         try:
-            return recap(rec, compact(rec))
+            from .wholejob import whole
+            told = whole(p, rec)
+            return masked(recap(told, compact(told)))
         except Exception:  # noqa: BLE001 — a refusal / not-delegated record is not a run's: say what it says
             said = rec.get("error") or rec.get("summary") or rec.get("advice") or ""
-    said = " ".join(str(said).split())
+    said = masked(" ".join(str(said).split()))
     if not said.startswith("held: "):          # a hold (ccx/holds.py) ends with what the person has to type
         said = said[:400]
     return (f"ccx run {run_id}: ok={str(bool(rec.get('ok'))).lower()} {said}; "
@@ -309,14 +313,16 @@ def after_bg(p, run_id: str):
             pass
 
 
-def take(p, agent: str, session: str | None, cwd: Path | None = None) -> list[str]:
+def take(p, agent: str, session: str | None, cwd: Path | None = None, save=None) -> list[str]:
     """For the per-turn hook: the pending notices for this lead, removed as they are shown (once). A notice for
     another session is left alone; one without a session goes to the first lead of its vendor in its folder. A file
-    that cannot be read is removed, so it never costs a turn its other lines."""
+    that cannot be read is removed, so it never costs a turn its other lines. `save(lines, then)` (the hook) keeps the
+    lines as the output of a turn that is cut off, then runs `then`, which removes the notices: a cut costs a repeat at
+    the next turn, never a notice (#2018)."""
     d = _dir(p)
     if not d.is_dir():
         return []
-    out = []
+    found, out = [], []
     now = time.time()
     from .board import vendor_of
     me = vendor_of(agent)
@@ -356,9 +362,15 @@ def take(p, agent: str, session: str | None, cwd: Path | None = None) -> list[st
                 if _rm(f):
                     hooktimeout.note(e, "damaged run notice")
                 continue
-        if _rm(f):                            # shown only when it could be taken away (else it would show every turn)
-            out.append(str(n.get("line") or ""))
-    return [x for x in out if x]
+        found.append((f, str(n.get("line") or "")))
+
+    def remove():       # said only when it could be taken away (else it would show every turn)
+        out.extend(line for f, line in found if _rm(f) and line)
+    if save and found:
+        save([line for _, line in found if line], remove)
+    else:
+        remove()
+    return out
 
 
 def _rm(f: Path) -> bool:

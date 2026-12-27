@@ -9,7 +9,7 @@ follow it, and have a third one review it. They are a thin layer over `ccx run`,
 | Tool | What it does |
 |---|---|
 | `ccx_run` | starts a job and returns its id at once: who does it, and why that AI, model and effort. `to` and `reviewer` name them yourself (`to` is who starts: when that AI runs out of quota, is logged out or stops midway another may go on, [as in `ccx run`](features.md#quota-awareness). `only_to: true` keeps the others out: for a person who said "only this one" ("only Codex"); just a name, or a named model, is not that. A named model may still climb to a stronger one of the same AI; `ccx run --no-escalate` prevents that and lets another AI go on, with `--no-fallback` too the job waits instead (a model the account lacks may still be swapped, and the answer says which one did it). The plan and the start answer show it, and it stays so for what goes on from this job with `after`: to let others in again, start a new job), `after` goes on from a finished job (the same AI in the same mode keeps its session, another one gets the task and a summary; it stays one job: its review covers what was done before, too), `plan_only` starts nothing |
-| `ccx_show` | with an id: state, summary, files, check, review, cost; `wait` waits for the end; `part` gives the review, diff, check output or answer in full. Without an id: open jobs and notes for you; with `since`, only what is new; with `part: agents`, which AI can take work now (as `ccx agents --now`; no model is asked) |
+| `ccx_show` | with an id: state, summary, files, check, review, cost; `wait` waits for the end; `part` gives the review, diff, check output or answer in full. Without an id: open jobs and notes for you; with `since`, only what is new, new notes in full (in the list a long one is cut, with the `since` that gives all of it); with `part: agents`, which AI can take work now (as `ccx agents --now`; no model is asked) |
 | `ccx_decide` | records this AI's view (accept or reject) or stops a job it started |
 | `ccx_note` | leaves a short note for another AI |
 
@@ -22,7 +22,7 @@ python -I -S -B ccx/mcp_handoff.py init --project ./sample-project --state ../pr
 python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work --actor claude --jobs write --check "tests=python -m pytest -q"
 ```
 
-`config` prints the entry for that client; it does not edit your settings. Make one entry per client. `--actor` is the
+`config` prints the entry for that client; it does not edit your settings. Make one entry per client; `ccx sync` does not copy it to another one. `--actor` is the
 AI that connects, by its name in ccx, or [a program of your own](#connect-a-program-of-your-own).
 
 | Option | Meaning |
@@ -59,12 +59,12 @@ on it keeps its meaning, so a program can go by it. (`plan_only` answers `plan`:
 |---|---|
 | `running` | in progress, or a stop was asked for and it has not ended yet (`stop` says so) |
 | `needs the person` | not started: the project's rules or level ask for you. `why` and `rules` are the reason, `decide` is the question for you, `only_the_person` is the step no AI can take for you. Or settings in the repository have to be looked at first: then `for_the_person` holds the lines for you. For these `wait` does not wait: once you have done it the same call is sent again, and starts under a new id. When an earlier job changed settings that make git start a program, `why` ends with the line to type, and the job waits under its id as it does for the project's rules |
-| `done` | finished, and no check or review found a problem. `check` and `review` say whether there was one. After a check that passed, `check_reached` says whether it tested this change: `yes`, `no`, or `unknown` (also when nobody looked; [how](check-baseline.md#did-the-check-test-this-change-experimental-default-off)). When no AI of another company could review it, a fresh session of the one that did the work does (with `review.late` on, see `not reviewed yet`). That, and a review where ccx does not know everyone who wrote the files, reads `pass (not independent: counts as not reviewed)`. `passed_over` says which reviewers were left out or asked last, and why |
+| `done` | finished, and no check or review found a problem. `check` and `review` say whether there was one. After a check that passed, `check_reached` says whether it tested this change: `yes`, `no`, or `unknown` (also when nobody looked; [how](check-baseline.md#did-the-check-test-this-change-experimental-default-off)). When no AI of another company could review it, a fresh session of the one that did the work does (with `review.late` on, see `not reviewed yet`). That, and a review where ccx does not know everyone who wrote the files, reads `pass (not independent: counts as not reviewed)`. `passed_over` says which reviewers were left out or asked last, and why. When the main branch of the project's remote moved meanwhile and nothing here shows by whom, or nobody could look, `main_branch` says so; also with another state, when commits were pushed from this project to it |
 | `partial` | the AI says it did part of it |
-| `blocked` | the AI says it could not go on; `questions` and `summary` say why |
+| `blocked` | the AI says it could not go on; `questions` and `summary` say why. Or commits were pushed from this project to the main branch of its remote meanwhile: then `problem` says so, the person looks first, and the work is not sent again |
 | `failed` | it ended without a usable result; `problem` says why |
 | `check failed` | the acceptance check did not pass |
-| `review found problems` | the reviewer found problems and they were not corrected; see `findings` |
+| `review found problems` | the reviewer found problems and they were not corrected; see `findings`. It stays so after a question about the job, and after a part that went on without anybody reviewing the earlier work again |
 | `stopped` | stopped on request, withdrawn before it began, or cut short by its spending cap (then `cost_cap` says what did not run) |
 | `interrupted` | its ccx process ended in the middle |
 | `not started` | nothing ran; `why` says why. The same call may be sent again. With `same_as` the request has another job now: ask `ccx_show` with that id |
@@ -82,7 +82,8 @@ AI is gone the entry stays until then: ccx cannot see from outside that you did 
 after a time-out or a restart, and `ccx_show` with `request_id` asks what became of it without sending the task again. Only a job of which nothing ran,
 or whose start you cancelled and whose AI has stopped, is started anew. When another job is doing the same task in the same folder at that moment,
 nothing is started and `same_as` names that job: wait for it with `ccx_show`
-(when both came at the same moment, `why` names it). A different task that changes files gets a
+(when both came at the same moment, `why` names it). When the same task ended within the last hour, it runs, and
+`done_before` in the answer names the run that did it. A different task that changes files gets a
 copy of the project of its own meanwhile (`own_copy`).
 
 A `ccx_run` that ends in an error says in `started` whether a job may be running: `no`, or `unknown` when ccx cannot tell
@@ -103,8 +104,11 @@ When another AI took over, `moved` says from whom to whom (after more than one m
 ccx asked for left no sign of having worked in this job ([threat-model.md](threat-model.md)); the job is not failed by it.
 For a job that goes on from another one, `usd` is this part and `usd_whole_job` all of it; the cap counts the whole job. Once that
 is used up, `after` starts nothing more: raising it is up to you (a higher `--max-usd` in the entry of the client, or a higher `[run] max_usd` when the entry has none).
+`left_running` (Linux, macOS) names programs that the AI had started and that still ran when it was stopped, or when another AI went on after a limit (that also on Windows); ccx does not end them.
 `before_it` names files the earlier parts left changed that this part's review did not see, because something was
-committed or edited in the folder in between.
+committed or edited in the folder in between. A pass of that review then reads `pass (only what this run changed: …)` and
+counts as no review of the whole job.
+With `after` and no `mode`, a job that changes files goes on changing files, also when the last thing asked of it was only a question.
 
 To follow all jobs at once, ask for what is new. An answer of `ccx_show` without an id has an `upto`; send it back as
 `since` and you get only the jobs of this project whose state changed after that (`jobs`, oldest first; also those

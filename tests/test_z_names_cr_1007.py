@@ -21,7 +21,7 @@ RAW = b"\0".join(n.encode("utf-8") for n in CR_NAMES) + b"\0"
 
 
 def _fake_run(monkeypatch, stdout=RAW, rc=0):
-    """Every `-z` git call gets `stdout` as bytes (what a real one returns without text mode); any other git call is
+    """Every `-z` git call gets the names of `stdout` as bytes (what a real one returns without text mode); any other git call is
     answered with an empty text result. Returns the list of calls."""
     calls = []
 
@@ -32,7 +32,9 @@ def _fake_run(monkeypatch, stdout=RAW, rc=0):
                 # what a text-mode read does to the bytes: CR LF and lone CR become LF
                 return subprocess.CompletedProcess(argv, rc, stdout.decode("utf-8", "replace").replace("\r\n", "\n")
                                                    .replace("\r", "\n"), b"")
-            return subprocess.CompletedProcess(argv, rc, stdout, b"")
+            meta = b":100644 100644 " + b"1" * 40 + b" " + b"2" * 40 + b" M\0"          # `diff --raw`: before each name
+            said = b"".join(meta + n + b"\0" for n in stdout.split(b"\0") if n) if "--raw" in argv else stdout
+            return subprocess.CompletedProcess(argv, rc, said, b"")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -59,7 +61,7 @@ def test_review_changes_lists_tracked_and_new_names_with_their_cr(monkeypatch, t
     _fake_run(monkeypatch)
     snap = {"repo": str(tmp_path), "base": "abc", "untracked": []}
     names, _diff = review.changes(tmp_path, snap)
-    # the same bytes answer `diff --name-only` and `ls-files --others`: each name shows up once from each
+    # the same names answer `diff --raw` and `ls-files --others`: each name shows up once from each
     assert names == CR_NAMES + CR_NAMES
 
 

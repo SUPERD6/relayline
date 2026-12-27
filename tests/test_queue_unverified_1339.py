@@ -114,7 +114,7 @@ class TestUnverified(QEnv):
         rec = {"ok": True, "mode": "write", "kind": "ok", "result": {"status": "done"}, "check": ok}
         ran = {**rec, "check": {**ok, "program_from_task_dir": "build.bat"}}
         for r, right, said in (
-                (rec, True, False), (ran, False, True),
+                (rec, True, False), (ran, False, True), ({**rec, "check": {**ok, "weak": "none", "none_ran": "build.bat only lists"}}, False, True),
                 ({**rec, "check": {**ok, "programs_passed_over": ["ruff.exe"]}}, True, False),    # it did not run
                 ({**rec, "check": {**ok, "weak": "tests nothing new"}}, True, False),
                 ({**rec, "check": {**ok, "unchanged_tree": True}}, True, False),

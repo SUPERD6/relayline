@@ -245,7 +245,7 @@ class Three(moves.Moves):
                 "codex looks logged out: log in once with `codex login`"])
 
     def test_one_that_ran_out_of_time_is_not_left(self):
-        """It may still be writing: the job stops there, as before."""
+        """It was still at work: the job may just be too long (one that was silent: test_stuck_moves_on.py)."""
         for kind, way in (("timeout", None), ("env", None), ("error", "crash"), ("auth", "quota")):
             oc = Outcome(ok=False, kind=kind, exit_code=1, login_refused=True)
             self.assertEqual(takeover_run.way_on({"defaults": {"crash_fallback": True}}, "codex", oc), way, kind)

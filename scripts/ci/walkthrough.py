@@ -194,7 +194,8 @@ class Walk:
             if bad:
                 return "setup printed: " + bad[0].strip()
             return "" if Path(self.env["CCX_CONFIG"]).is_file() else "setup --yes wrote no config file"
-        self.run("setup-apply", [self.ccx, "setup", "--yes"], expect=applied)
+        # named: a hub that only CCX_HUB lends is not saved (#2107)
+        self.run("setup-apply", [self.ccx, "setup", "--yes", "--hub", self.env["CCX_HUB"]], expect=applied)
         return self.ok()
 
     def step_doctor(self) -> bool:

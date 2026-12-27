@@ -16,9 +16,9 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import board, decisions as queue_decisions, desk_seen, holds, ledger, needsyou, queue, runners, runroot, viewdata, viewreader
-from . import notin, waiting, workbench_history, workspace
-from .assessment import assess
+from . import board, decisions as queue_decisions, desk_seen, holds, ledger, metering, needsyou, queue, runners, runroot, viewdata, viewreader
+from . import notin, waiting, wholejob, workbench_history, workspace
+from .assessment import asks, assess, review_of
 from .gitpaths import _group
 from .workbench_history import parent as _parent
 
@@ -45,7 +45,7 @@ def _dict(x) -> dict:
 
 
 def _text(x, limit=2000) -> str:
-    return viewdata._clip(str(x or ""), limit)
+    return viewdata._clip(viewdata.said(x), limit)
 
 
 def _modified(path):
@@ -80,11 +80,12 @@ def _metered(attempt):
 
 
 def _totals(rec: dict) -> dict:
-    """Own attempts only. A missing meter is not a free run. Don't add cached writes twice."""
+    """Own attempts only. A missing meter is not a free run. Don't add cached writes twice. `at_least`: of some attempt only a
+    part could be read (`usage_partial`), so what was used is that much or more (#2084)."""
     attempts = rec.get("attempts") or []
     tokens = cost = seconds = None
     if attempts and all(isinstance(a, dict) for a in attempts):
-        if all(_metered(a) for a in attempts):
+        if all(_metered(a) and (a.get("usage_partial") or not metering.usage_unread(a)) for a in attempts):
             try:
                 u = ledger.sum_usage(attempts)
                 tokens = u["input"] + u["cached"] + u["output"]
@@ -94,7 +95,8 @@ def _totals(rec: dict) -> dict:
             cost = _number(round(sum(a["ae_usd"] for a in attempts), 6))
         if all(_number(a.get("seconds")) is not None and a["seconds"] >= 0 for a in attempts):
             seconds = _number(round(sum(a["seconds"] for a in attempts), 1))
-    return {"tokens": tokens, "ae_usd": cost, "seconds": seconds, "count": len(attempts)}
+    least = any(isinstance(a, dict) and a.get("usage_partial") for a in attempts)
+    return {"tokens": tokens, "ae_usd": cost, "seconds": seconds, "count": len(attempts), **({"at_least": True} if least else {})}
 
 
 def _state(rec, item, facts, now, beat, conflict, undone, verdict=None, apart=False):
@@ -127,11 +129,15 @@ def _state(rec, item, facts, now, beat, conflict, undone, verdict=None, apart=Fa
         return "blocked", []  # the run passed, but q accept must still land the branch
     if facts["decision"] in ("accepted", "rejected"):
         return facts["decision"], []
+    if asks(rec) and rec.get("kind") != "needs_write" and not rec.get("git_held") and facts["execution"] == "finished" and item.get("status") not in ("doing", "todo", "split", "dep_blocked"):
+        return "asks", []
     if rec.get("kind") in ("quota", "capacity", "over_budget", "max_usd") or rec.get("max_usd"):
         return "quota", []
     if (facts["execution"] != "finished" or rec.get("stop_requested")
             or item.get("status") in ("doing", "todo", "split", "dep_blocked")):
         return "stale", []
+    if rec.get("kind") == "main_moved":             # the person looks at the remote first
+        return "blocked", []
     if facts["delivery"] == "partial":
         return "partial", ["reject"]
     if facts["delivery"] != "done":
@@ -149,12 +155,14 @@ def _state(rec, item, facts, now, beat, conflict, undone, verdict=None, apart=Fa
     return "unverified" if facts["check"] != "passed" or facts["review"] == "owed" else "review", [*yes, "reject"]
 
 
-def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
+def _run_entry(rd, root, rid, rec, item, event, now, conflict=False, earlier=None):
     run_dir = rd.p.runs / rid if rec else None
     label = str(rec.get("label") or "")
     if label.startswith("q:") and label[2:] != item.get("id"):
         conflict = True
     undone = viewdata.undo_state(rd, rec)[1] if rec else {}
+    own = rec
+    rec = (earlier or wholejob.Earlier(rd.p, load=rd.json_file))(rec) if rec else rec
     if run_dir and not undone and (run_dir / "undone.json").exists():
         undone = {"undo_unreadable": True}
     result = _dict(rec.get("result"))
@@ -205,6 +213,11 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
         apart = (notin.waits(run_dir, rec, verdict) if facts["decision"] == "accepted" else
                  notin.project_of(rec) if Path(str(rec.get("cwd"))).is_dir() else None)
     status, actions = _state(rec, item, facts, now, live, conflict, undone, verdict, bool(apart))
+    # a question that waits or broke off, about work that was judged since: that dropped it, and the work speaks for itself
+    dropped = (status in ("asks", "quota", "blocked", "partial", "stale", "rework") and not queue.open_question(item) and item.get("status") not in ("todo", "doing", "dep_blocked")
+               and not wholejob.only_looked(own) and wholejob.about_open_work(rd.p, own))
+    if dropped:
+        status, actions = "history", []
     worker = current if current else last
     title = item.get("title") or rec.get("label")
     if not title and run_dir:
@@ -223,11 +236,15 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
            "model": _text(worker.get("model") or rec.get("model"), 128), "mode": rec.get("mode") or item.get("mode"),
            "facts": facts}
     if pending := queue.open_question(item):
+        pending = queue_decisions.shown(pending)
         # A new question is news even when the person has seen this piece before.
         row.update(key=_digest(pid, "question", pending["id"]),
                    status=status if status in ("conflict", "rework") else "asks", actions=[],
-                   at=item.get("updated"), title=queue_decisions.describe(pending), held=pending)
-    return Entry(root, row, rec, item, apart=apart, verdict=verdict, receipts=receipts, undo=undone, checkpoint=checkpoint, end=end,
+                   at=item.get("updated"), title=queue_decisions.describe(pending), held=pending,
+                   answer_with=f'ccx q{runroot.in_folder(root)} decide {pending["id"]} --answer "..."')
+    elif status == "asks":
+        row.update(key=_digest(pid, "question", rid), question=viewdata.said(" ".join(asks(rec))), answer_with=needsyou.answer_line(rec))
+    return Entry(root, row, rec, item, dropped=dropped, apart=apart, verdict=verdict, receipts=receipts, undo=undone, checkpoint=checkpoint, end=end,
                  after=_dict(undo.get("after")))
 
 
@@ -289,6 +306,7 @@ class Entry:
     after: dict | None = None
     messages: list | None = None
     parent: dict | None = None
+    dropped: bool = False                # a question about work that was judged since
 
     def to_land(self) -> str | None:
         """The command that merges a finished piece whose files are still only on its own branch, as far as the queue
@@ -296,12 +314,12 @@ class Entry:
         is missing. None: nothing to land."""
         it = self.item or {}
         if self.apart:
-            return (f"ccx q accept {self.row['run_id']} --cwd {viewdata._q(str(self.apart))}"
+            return (f"ccx q accept {self.row['run_id']} --cwd {viewdata._at(str(self.apart))}"
                     if self.row["status"] in ("blocked", "unverified", "review") else None)
         if (self.row["status"] not in ("blocked", "unverified") or self.row["facts"]["delivery"] != "done"
                 or it.get("status") not in ("done", "unverified") or not it.get("worktree") or it.get("merged")):
             return None
-        return f"ccx q accept {viewdata._q(str(it['id']))} --cwd {viewdata._q(str(self.root))}"
+        return f"ccx q accept {viewdata._q(str(it['id']))} --cwd {viewdata._at(str(self.root))}"
 
     def detail(self, rd: viewreader.Reader, entries: dict) -> dict:
         if self.parent:
@@ -315,7 +333,9 @@ class Entry:
                  "text": _text(m.get("text"), viewdata.CONV_MSG_CHARS)} for m in messages],
                 "omitted": len(self.messages) - len(messages)}
         rec, item = self.record or {}, self.item or {}
-        result, review = _dict(rec.get("result")), _dict(rec.get("review"))
+        result, review = _dict(rec.get("result")), review_of(rec)
+        check = _dict(rec.get("check"))
+        check = viewdata.check_view(check and {**check, "tail": viewdata.said(check.get("tail"))})         # before it is cut there
         verdict = self.verdict or {}
         related = []
         for other in entries.values():
@@ -331,8 +351,9 @@ class Entry:
                 "summary": _text(result.get("summary") or rec.get("error") or item.get("summary"), 6000),
                 "next": _text(result.get("next_step") or item.get("why")),
                 "files": (result.get("files_changed") or [])[:viewdata.JUDGE_FILES_MAX],
-                "verification": _text(result.get("verification")), "check": viewdata.check_view(_dict(rec.get("check"))),
-                "reviewer": _text(review.get("by")), "issues": (review.get("issues") or [])[:50],
+                "verification": _text(result.get("verification")),
+                "check": check and {k: viewdata.said(v) if isinstance(v, str) else v for k, v in check.items()},
+                "reviewer": _text(review.get("by")), "issues": [viewdata.said(x) if isinstance(x, str) else x for x in (review.get("issues") or [])[:50]],
                 "note": _text(verdict.get("note")), "reason": verdict.get("reason"),
                 "receipts": self.receipts, "undo": self.undo,
                 "side_step": bool(self.row.get("side_step") or workbench_history.is_side(rec)),
@@ -341,7 +362,7 @@ class Entry:
                 "checked_tree": rec.get("checked_tree"), "end_tree": self.end, "related": related,
                 "tracked_tree": (self.after or {}).get("tree"),
                 "handoffs": viewdata.handoff_history(rd, self.root)[-5:],
-                "attempts": [{k: a.get(k) for k in ("agent", "model", "effort", "seconds", "ae_usd")}
+                "attempts": [{k: a.get(k) for k in ("agent", "model", "effort", "seconds", "ae_usd", "usage_partial")}
                              for a in rec.get("attempts") or [] if isinstance(a, dict)],
                 "usage": _totals(rec), "chain": _dict(rec.get("cost_chain")) or None}
 
@@ -440,7 +461,7 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
             continue
         except (OSError, ValueError, TypeError, AttributeError, RuntimeError):      # RuntimeError: also a symlink loop
             incomplete += 1
-    entries, shown, visible = {}, {}, {}
+    entries, shown, visible, earlier = {}, {}, {}, wholejob.Earlier(rd.p, load=rd.json_file)
     for root in sorted(roots):
         rows = []
         try:
@@ -462,7 +483,7 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
                         observed[rid] = found
                         rec = found[1]
                 rows.append(_run_entry(rd, root, rid, rec or {}, item, events.get(rid, {}), now,
-                                       conflict=bool(rid and (not rec or linked[rid] != 1))))
+                                       conflict=bool(rid and (not rec or linked[rid] != 1)), earlier=earlier))
                 if held:
                     rows[-1].row["actions"] = []
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
@@ -471,7 +492,7 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
             if rid not in linked:
                 try:
                     # A queue label alone never proves which run is bound to the item today.
-                    rows.append(_run_entry(rd, root, rid, rec, {}, events.get(rid, {}), now))
+                    rows.append(_run_entry(rd, root, rid, rec, {}, events.get(rid, {}), now, earlier=earlier))
                 except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
                     incomplete += 1
         visible[root] = rows

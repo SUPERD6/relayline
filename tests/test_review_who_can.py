@@ -166,9 +166,9 @@ def test_no_reason_when_the_two_to_ask_stay_the_same(monkeypatch):
 
 def test_a_reading_that_fails_leaves_the_order_alone(monkeypatch):
     installed(monkeypatch, ["codex", "gemini"])
-    cfg = {**settings(), "quota": {"avoid_above": "80%"}}
+    monkeypatch.setattr("ccx.quota.is_tight", lambda *a: float("80%"))
     codex_quota(90)
-    assert review.with_room_first(paths(), cfg, [CODEX, GEMINI]) == ([CODEX, GEMINI], [])
+    assert review.with_room_first(paths(), settings(), [CODEX, GEMINI]) == ([CODEX, GEMINI], [])
 
 
 def test_a_model_the_tiers_do_not_name_is_judged_by_its_quota_not_by_the_tiers(monkeypatch):

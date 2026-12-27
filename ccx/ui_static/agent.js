@@ -88,6 +88,7 @@
     [/^verification_busy$/, "af_prompt_busy"],
     [/^verification_cooldown$/, "af_cooldown"],
     [/^not_verified$/, "af_not_verified"],
+    [/^canceled$/, "af_canceled"],
     [/^verification_error$/, "af_verification_error"],
     [/^expired$/, "af_err_expired"],
     [/^not_executed$/, "af_not_executed"],
@@ -138,7 +139,7 @@
       throw Object.assign(Error(message), {refusal: true, copy: data.copy});
     }
     if (!res.ok || data.ok === false || data.delegated === false || data.error) {
-      const reason = data.reason || data.error || data.err || data.out;
+      const reason = data.canceled === true ? "canceled" : data.reason || data.error || data.err || data.out;
       if (reason === "outcome_unknown") throw Object.assign(Error(reason), {unknown: true});
       if (data.grant_state === "refused" || (verifiedRun && reason === "changed")) {
         throw Object.assign(Error(reason === "refused" ? t("af_not_executed") : reasonText(reason)), {denied: true});
@@ -248,7 +249,7 @@
         }
       }
       if (r.undo.chain_from) add(box, "p", t("undo_chain", {r: r.undo.chain_from}));
-      for (const said of [r.undo.cannot_undo, r.undo.not_checked, r.undo.only_its_copy, r.undo.still_in_project_note]) if (said) add(box, "p", said);
+      for (const said of [r.undo.cannot_undo, r.undo.not_checked, r.undo.only_its_copy, r.undo.still_in_project_note, r.undo.joined_note, r.undo.staged_lost_note]) if (said) add(box, "p", said);
     }
     if (r.fingerprint) grantPreview(box, r);
     const confirm = t(r.fingerprint ? "af_verify" : kind === "say" ? "af_send" : r.spends ? "af_spend" : "af_confirm");
@@ -285,7 +286,7 @@
   function copyDraft(box, path, text, commands) {
     // A backslash in a POSIX name is literal. Only drive and UNC paths have Windows separators.
     const cwd = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path) ? path.replaceAll("\\", "/") : path;
-    if ([cwd, text].some(s => /["“”„$!`%\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s)) || text === "-") {
+    if ([cwd, text].some(s => /["“”„$!`%\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s) || /[&|<>^]/.test(s) && !/\s/.test(s)) || text === "-") {
       add(box, "p", t("af_manual"));
       return;
     }
@@ -463,10 +464,24 @@
     }
   }
 
+  /* what waits for the person and is no run, piece or message (data.asks), as the ordinary overview tells it */
+  function renderAsk(box, a) {
+    const p = {w: a.who, look: a.look_at, do: a.do, path: a.path}, row = add(box, "article");
+    add(row, "strong", t("ask_t_" + (a.need === "held_main" ? a.need : a.kind), p));
+    add(row, "p", [a.project, a.title].filter(Boolean).join(" · "));
+    if (a.against) add(row, "p", t("ask_against", {what: a.against}));
+    add(row, "p", t("ask_" + a.need, p));
+    if (a.cmd) add(row, "code", a.cmd);
+    if (a.url) add(row, "p", a.url);
+    if (a.kind === "job" && !["job_other", "job_again"].includes(a.need)) add(row, "p", t("ask_again", p));
+    if (a.kind === "big") add(row, "p", t("ask_leave"));
+  }
+
   function renderDecisions(data) {
     const box = $("decisions");
     try {
       box.replaceChildren();
+      for (const a of data.asks) if (!a.test) renderAsk(box, a);
       eachPiece(data, (pr, task, p) => {
         if (!p.act) return;
         const row = add(box, "article");
@@ -482,7 +497,8 @@
       }
     } catch (_) { unavailable(box); }
     keepReplies(box);
-    if (!box.childElementCount) add(box, "p", t("af_clear"));
+    if (data.unreadable_lines) add(box, "p", t("unreadable_lines", {n: data.unreadable_lines}));
+    else if (!box.childElementCount) add(box, "p", t("af_clear"));
   }
 
   function renderTasks(data) {
@@ -546,8 +562,8 @@
       for (const pr of data.projects) {
         for (const task of pr.tasks) {
           if (task.budget == null) continue;
-          const left = (task.budget - (task.spent || 0)).toFixed(2);
-          add(box, "p", taskTitle(pr, task) + " · $" + left);
+          const left = "$" + (task.budget - (task.spent || 0)).toFixed(2);
+          add(box, "p", taskTitle(pr, task) + " · " + (task.spent_unknown ? t("af_left_most", {left, count: task.spent_unknown}) : left));
         }
       }
       if (!box.childElementCount) add(box, "p", t("af_unlimited"));

@@ -14,6 +14,7 @@ import uuid
 
 from .config import codex_write_reach, load_config, paths, relay_enabled
 from . import allowlist, childenv, folderhold, lang, quota_signals, relay_state as state
+from .check_shell import refuse_unless_every_line_runs
 from .relay_lock import WorkspaceLock, known_writers
 from .agents import bin_argv
 from .agents.codex import reach_args, reach_note
@@ -50,6 +51,23 @@ def require_enabled(cfg: dict) -> None:
         raise ValueError("experimental relay is disabled; set relay.enabled true explicitly")
 
 
+def without(groups: list, mine) -> list:
+    """The hook groups of one event without the handlers whose command is `mine`; a group that had only those goes, every
+    other one stays as it is (even an empty one belongs to its owner)."""
+    out = []
+    for group in groups:
+        handlers = group.get("hooks", []) if isinstance(group, dict) else None
+        if not isinstance(handlers, list):
+            out.append(group)
+            continue
+        keep = [h for h in handlers if not (isinstance(h, dict) and mine(str(h.get("command", ""))))]
+        if len(keep) == len(handlers):
+            out.append(group)
+        elif keep:
+            out.append({**group, "hooks": keep})
+    return out
+
+
 def sync_hook(data: dict, enabled: bool, command: str) -> bool:
     """Update only our handler; preserve third-party handlers even in the same group."""
     before = json.dumps(data, sort_keys=True)
@@ -63,21 +81,8 @@ def sync_hook(data: dict, enabled: bool, command: str) -> bool:
     original_groups = hooks.get("StopFailure", [])
     if not isinstance(original_groups, list):
         return False
-    groups = []
-    removed = False
-    for group in original_groups:
-        if not isinstance(group, dict) or not isinstance(group.get("hooks", []), list):
-            groups.append(group)
-            continue
-        original = group.get("hooks", [])
-        handlers = [h for h in original
-                    if not (isinstance(h, dict) and "ccx" in str(h.get("command", ""))
-                            and " relay capture --hook" in str(h.get("command", "")))]
-        removed = removed or len(handlers) != len(original)
-        if len(handlers) == len(original):
-            groups.append(group)  # even an empty foreign group belongs to its owner
-        elif handlers:
-            groups.append({**group, "hooks": handlers})
+    groups = without(original_groups, lambda c: "ccx" in c and " relay capture --hook" in c)
+    removed = groups != original_groups
     if enabled:
         groups.append({"matcher": "rate_limit", "hooks": [{"type": "command", "command": command, "timeout": 15}]})
     if not enabled and not removed:
@@ -102,6 +107,7 @@ def make_check(cmd: str, source: str) -> dict:
         raise ValueError(f"unknown check source {source!r}")
     if not isinstance(cmd, str) or not cmd.strip() or len(cmd) > CHECK_MAX_CHARS or "\x00" in cmd:
         raise ValueError(f"--check must be a non-empty command of at most {CHECK_MAX_CHARS} characters")
+    refuse_unless_every_line_runs(cmd)
     return {"cmd": cmd, "source": source, "sha256": hashlib.sha256(cmd.encode("utf-8")).hexdigest()}
 
 
@@ -268,7 +274,8 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     from .available import why_not_paid
     if why := why_not_paid(paths(), cfg, target):       # as `ccx run` asks before a start
         raise ValueError(why)
-    from . import repofiles
+    from . import onlyperson, repofiles
+    onlyperson.first_change(cwd)
     if held := repofiles.why_not(target, cwd, "write"):     # as `ccx run` asks before a write run
         raise ValueError(repofiles.for_the_person(target, cwd, held, lang.of_task(cfg, prompt)) or held.why)
     if line := repofiles.notice(target, cwd):
@@ -300,7 +307,10 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     out.update(state="starting", old_writer_stopped=True, started_at=state.utc_now(), **env_report)
     state.atomic_json(run_path, out)
     child = None
-    from . import check_programs, gitconfig
+    from . import check_programs, gitconfig, remotemain
+    main_watch = remotemain.Watch(cwd, cfg)             # as `ccx run` does
+    main_watch.env(env)
+    seen: dict = {}
     from .workspace import full_tree
     git_config = gitconfig.state(cwd)       # #1656: never into the record, there are values in it
     tree = None
@@ -342,6 +352,8 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     if gitconfig.settle(git_config, cwd, None, out, by="a relayed session"):
         from . import relay_usage
         relay_usage.record(cwd, packet, target, run_path.with_suffix(".stdout.log"), out)
+        main_watch.settle(packet_id, seen)
+        remotemain.note(out, seen)
         out.update(state="git_held", message=gitconfig.said_held(out["git_held"]), ended_at=state.utc_now())
         state.atomic_json(run_path, out)
         return _printable({**out, "record": str(run_path)})
@@ -389,6 +401,10 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
             except Exception:
                 pass
             raise
+    if main_watch.settle(packet_id, seen) and out["state"] == "exited" and out["exit_code"] == 0 \
+            and out["verification"] not in ("fail", "broken"):       # what failed keeps its ending
+        out.update(state=remotemain.MOVED, message=remotemain.said(seen))
+    remotemain.note(out, seen)
     out["ended_at"] = state.utc_now()      # same format as started_at; only final-state writes carry it
     state.atomic_json(run_path, out)
     out["record"] = str(run_path)
@@ -430,7 +446,7 @@ def _run_check(cwd: Path, out: dict, base=None) -> None:
         result = {"exit": r["exit"], "seconds": r["seconds"], "tail": r["tail"], "timed_out": timed_out,
                   **{k: r[k] for k in ("broken", "shell_warning", "tree_job", "git_config_changed", "git_held",
                                       "program_from_task_dir", "programs_passed_over", "env_withheld", "login_hint",
-                                      "own_files_changed", "own_files_longer")
+                                      "own_files_changed", "own_files_longer", "none_ran")
                      if k in r}}
     except Exception as exc:  # noqa: BLE001 — the child already ended; record that the check could not run
         verdict = "broken"

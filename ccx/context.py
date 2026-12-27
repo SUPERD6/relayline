@@ -22,8 +22,9 @@ def turn_tokens(u: dict) -> int:
 
 @once
 def sessions(p, hours: float = 24.0, unread: list | None = None, compressed: bool = False) -> list[dict]:
-    """Recent lead conversations, newest first: turns, what the last and the largest turn read, cost per turn."""
-    from . import learn, ledger, usage
+    """Recent lead conversations, newest first: turns, what the last and the largest turn read, cost per turn (None: it
+    is not known, no price for the model)."""
+    from . import ledger, usage
     since = time.time() - hours * 3600
     mine = ledger.run_sessions(ledger.rows(p))
     evs, _ = usage.lead_events(since, mine, unread=unread, compressed=compressed)
@@ -36,22 +37,32 @@ def sessions(p, hours: float = 24.0, unread: list | None = None, compressed: boo
         es.sort(key=lambda e: e["ts"])
         last = es[-1]
         read_only = {k: v for k, v in last["usage"].items() if k != "output_tokens"}
+        spent = [request_usd(p, agent, e.get("model"), e["usage"]) for e in es]
+        turn = request_usd(p, agent, last.get("model"), read_only)
         out.append({"agent": agent, "session": sid, "model": last.get("model"), "turns": len(es),
                     "last_turn_tokens": turn_tokens(last["usage"]),
                     "peak_turn_tokens": max(turn_tokens(e["usage"]) for e in es),
-                    "usd_per_turn": round(learn.price_usd(p, agent, last.get("model") or "", read_only) or 0, 4),
-                    "usd_total": round(sum(learn.price_usd(p, agent, e.get("model") or "", e["usage"]) or 0
-                                           for e in es), 2),
+                    "usd_per_turn": None if turn is None else round(turn, 4),
+                    "usd_total": None if None in spent else round(sum(spent), 2),
                     "last_ts": last["ts"]})
     out.sort(key=lambda s: s["last_ts"], reverse=True)
     return out
+
+
+def request_usd(p, agent: str, model: str | None, usage: dict) -> float | None:
+    """The price of one request, by its own length (some models take more for a long one); None: not known."""
+    from . import learn
+    usd = learn.price_usd(p, agent, model or "", usage, requests=[usage])
+    return usd if any(usage.values()) else 0.0          # an API error's line names no model, and used nothing
 
 
 def advice(s: dict, threshold: int = THRESHOLD) -> str:
     if s["last_turn_tokens"] < threshold:
         return ""
     from .lang import say
-    return say("hint_context", k=f"{s['last_turn_tokens'] / 1000:,.0f}", usd=f"{s['usd_per_turn']:.3f}",
+    usd = s["usd_per_turn"]
+    return say("hint_context", k=f"{s['last_turn_tokens'] / 1000:,.0f}",
+               usd=say("hint_usd_unknown") if usd is None else say("hint_usd", usd=f"{usd:.3f}"),
                turns=s["turns"], agent=s["agent"])
 
 
@@ -123,7 +134,7 @@ def hint(p, agent: str, hook_input: dict, threshold: int = THRESHOLD, every: int
     comes `every` turns after the first, then after twice that gap each time (state in the hub). Nothing on a machine
     turn, which also leaves the schedule as it was. Advice for the lead only: a ccx sub-agent (CCX_DEPTH > 0)
     gets nothing, since handing over to a fresh conversation is not its call."""
-    from . import learn, oslock, sessions
+    from . import oslock, sessions
     if not turn_hint_for(agent) or not hook_input.get("transcript_path") or _in_subagent():
         return ""
     got = sessions.of(agent).last_turn(Path(hook_input["transcript_path"]), p.state / "context-turns.json")
@@ -132,7 +143,7 @@ def hint(p, agent: str, hook_input: dict, threshold: int = THRESHOLD, every: int
     u, model, turns = got
     read_only = {k: v for k, v in u.items() if k != "output_tokens"}
     s = {"agent": agent, "turns": turns, "last_turn_tokens": turn_tokens(u),
-         "usd_per_turn": learn.price_usd(p, agent, model, read_only) or 0.0}
+         "usd_per_turn": request_usd(p, agent, model, read_only)}
     text = advice(s, threshold)
     if not text or _machine_turn(hook_input):     # after the read: its saved offset moves on every turn
         return ""

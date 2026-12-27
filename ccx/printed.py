@@ -4,6 +4,7 @@ every character, so a name is written as it is when it is ordinary, in double qu
 three, and otherwise not into the command at all. Only about what is printed: nothing here changes what ccx runs."""
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 
@@ -45,6 +46,16 @@ def word(s: str) -> str | None:
     return None
 
 
+def folder(path, otherwise: str = "FOLDER") -> str:
+    """A folder as one argument of a command: in double quotes, or `otherwise` when these do not keep it whole in
+    all three shells; the text around the command says which folder it is."""
+    s = str(path)
+    drive = re.fullmatch(r"[A-Za-z]:\\", s)                   # the one folder with a backslash at its end that a person has
+    if not s or s.startswith("-") or not s.isprintable() or re.search(r"[%&|<>^;]|\\\\|\\$", s) and not drive or inside_quotes(s) != s:
+        return otherwise
+    return '"' + s + "\\" * bool(drive) + '"'                 # one alone would take the closing quote along
+
+
 def option(flag: str, value: str) -> str | None:
     """`flag value` for a command shown inside JSON, where a double quote would be printed with a backslash before it
     and the copy would not work: written bare, as `flag=value` when the value starts with `#`, else None (the caller
@@ -71,6 +82,12 @@ def inside_quotes(s: str) -> str:
     return spaced(s)
 
 
+def one_word(s: str) -> str:
+    """`inside_quotes` for one argument of a command: in one without a space, a few more characters have a look-alike."""
+    s = inside_quotes(s)
+    return s if re.search(r"\s", s) else s.translate({ord(c): ord(c) + 0xFEE0 for c in "&|<>^"})
+
+
 def one_line(text, size: int) -> str:
     """Someone else's text as one line to print anywhere: no line breaks, terminal codes or marks that turn the reading
     direction, half characters as "?", cut to `size`."""
@@ -84,7 +101,16 @@ def spaced(s: str) -> str:
     return "".join(" " if unicodedata.category(c) in ("Cc", "Zl", "Zp") else c for c in s)
 
 
+def in_a_window(s: str) -> str:
+    """`s` for the window that asks for the person's yes: ASCII, the common Chinese characters and their marks as they are,
+    any other as `\\uXXXX`: some letters show as a blank, turn the reading direction or look like a separator. So is a
+    backslash that stands before `uXXXX` itself: two different texts never look the same."""
+    return re.sub(r"\\(?=u[0-9a-fA-F]{4})|[^ -~\u2026\u3001\u3002\u4e00-\u9fff\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f]",
+                  lambda m: f"\\u{ord(m[0]):04x}" if m[0] < "\x7f" else json.dumps(m[0])[1:-1], s)
+
+
 def file_name(name, most: int = 200) -> str:
-    """A file's name in the text of a brief: one line, without the backtick that would end a quotation, cut to `most`."""
+    """A file's name in the text of a brief: one line, without the backtick that would end a quotation, cut to `most`,
+    before the word the cut would fall into: half a key would not be known as one."""
     s = spaced(str(name)).replace("`", "'")
-    return s if len(s) <= most else s[:most - 1] + "…"
+    return s if len(s) <= most else re.sub(r"(?:(?<=[^\w.+=-])[\w.+=-]+|(?<=\.)[\w+=-]+)$", "", s[:most - 1]) + "…"

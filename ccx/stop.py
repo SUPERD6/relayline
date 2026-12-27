@@ -1,7 +1,7 @@
 """`ccx stop <run_id>`: stop a running delegation and keep it resumable.
 
-Stop asks, it does not take over: it writes <run>/stop.request and kills the sub-agent's process tree. The run's own
-ccx process sees its child end with the request present and writes the final state itself (state=stopped,
+Stop asks, it does not take over: it writes <run>/stop.request, and the run's own ccx ends the sub-agent's process tree
+(runners.end_tree); if it does not, and on Windows at once, stop kills that tree itself. The run's own ccx writes the final state itself (state=stopped,
 kind=user_stopped), with everything it parsed so far. Only when that process is gone (killed, crashed, closed
 window) does stop close the record and write the ledger row in its place. A run with no ccx_pid yet is still
 preparing (#1046): its heartbeat decides, not the missing pid. ledger.claim_final makes sure only one
@@ -13,8 +13,10 @@ as user_stopped (#828). When nothing was left to run it ends finished with stop_
 A run already closed after its ccx process died whose sub-agent is still running (recover.left_running, its start
 checked) has that one process tree ended; one that cannot be checked is only named (#1213). The same two kinds hold for
 a record still `running` whose ccx process is gone (#1233); while that process is there, it holds the child and the
-number is ended as before. A kill request alone is never proof of exit (#1340). --abandon claims
-the run's final record without sending a request or touching the process.
+number is ended as before. A kill request alone is never proof of exit (#1340). `killed` in an answer: this stop's
+signal reached the sub-agent, or it saw it end. Mostly false when the run's own ccx was first (`kind` still says it was
+stopped), and false where the end could not be confirmed.
+--abandon claims the run's final record without sending a request or touching the process.
 """
 from __future__ import annotations
 
@@ -24,18 +26,24 @@ import socket
 import sys
 import time
 from contextlib import contextmanager, suppress
+from contextvars import copy_context
 from pathlib import Path
 
 from . import happened, lead, ledger, nod, oslock, owed, recover, runners, snapshots
-from .assessment import review_word, task_program
-from .config import Paths
+from .assessment import review_of, review_word, task_program
+from .cliparts import left_of
+from .config import NO_HUB, Paths, no_hub
 from .jsonfile import atomic_json
-from .runners import ccx_alive, kill_tree, same_process
+from .runners import ccx_alive, end_tree, kill_tree, same_process
 from .runroot import queue_piece
 
 
 class DispatchStopped(RuntimeError):
     """A stop request prevented dispatch before an agent was launched."""
+
+
+class HubUnknown(DispatchStopped, ValueError):
+    """Nor does one start while it cannot be told which hub is meant: like a stop, no failure of the work."""
 
 
 def dispatch_mark(p: Paths) -> Path:
@@ -60,6 +68,9 @@ def _ancestors(p: Paths, parent: str | None):
 
 
 def dispatch_guard(p: Paths, parent: str | None = None) -> None:
+    """Every way to give an AI work comes through here."""
+    if why := no_hub(p):                     # the caps and the settings of the hub that is meant would not hold
+        raise HubUnknown(NO_HUB.format(why=why))
     if dispatch_mark(p).exists():
         raise DispatchStopped("Dispatch is paused in this hub. A person can run `ccx stop --lift` to allow it again.")
     for owner in _ancestors(p, parent or os.environ.get("CCX_PARENT_RUN")):
@@ -296,6 +307,119 @@ def _unconfirmed(rec: dict, deadline: float) -> recover.Left | None:
     return recover.Left(pid, False, others)
 
 
+# until then the run's own ccx ends it: it looks for the request every second, and at what runs before it asks
+OWNER_SEC = runners.END_GRACE_SEC + runners.LEFT_SCAN_SEC + 1.5
+
+
+def _end(rec: dict) -> bool:
+    """End the sub-agent of a run whose own ccx is there. Not Windows: that ccx sees the request and asks it to end; a
+    second signal from here would cut short what the agent's CLI does on the first."""
+    pid, start = rec.get("pid"), rec.get("pid_start")
+    if not pid or not same_process(pid, start):
+        return False
+
+    def ended() -> bool:
+        return _gone(pid, start) and not runners.group_left(pid)
+    if os.name != "nt" and not ended():
+        late = time.monotonic() + OWNER_SEC
+        while time.monotonic() < late:
+            time.sleep(0.05)
+            if ended():
+                return True
+    return same_process(pid, start) and kill_tree(pid)
+
+
+def _gone(pid: int, start: str | None) -> bool:
+    with suppress(OSError):
+        return _exited(pid, start)
+    return False
+
+
+def _under(p: Paths, run_id: str) -> dict[int, tuple]:
+    """What the run's sub-agent has at work before it is stopped, as runners.still_at_work wants it."""
+    with suppress(OSError, ValueError, RecursionError):
+        rec = ledger.read_record(p.runs / run_id / "run.json")
+        if isinstance(rec, dict) and rec.get("host") == socket.gethostname() and type(pid := rec.get("pid")) is int \
+                and pid > 1 and same_process(pid, rec.get("pid_start")):
+            return runners.under(pid)
+    return {}
+
+
+def _with_what_goes_on(p: Paths, out: dict, below: dict[int, tuple]) -> dict:
+    """The sub-agent has ended, but what it had started may not have: a command in a session of its own is out of reach of
+    any signal to the sub-agent's group. Then the run is not known to have stopped, and the answer names them. Not ended:
+    they may be meant to stay (a server), and nobody can tell from here."""
+    rid = out.get("run_id")
+    if out.get("status") == "stop_unknown" or out.get("requested") and not out.get("stopped"):
+        return out
+    try:
+        rec = ledger.read_record(p.runs / rid / "run.json")
+        told = left_of(ledger.attempts_of(rec))
+    except (OSError, ValueError, RecursionError, TypeError, AttributeError):
+        return out
+    away = rec.get("host") != socket.gethostname()
+    if away:                                                # its own ccx looked, there
+        left, whole = told, True
+    else:
+        left, whole = runners.still_at_work(rid, below, told, wait=runners.LEFT_GRACE_SEC if out.get("stopped") else 0)
+    if left:
+        return _goes_on(out, left, away)
+    return out if whole else {**out, "note": NOT_ALL_SEEN}
+
+
+NOT_ALL_SEEN = "ccx could not look at all programs it may have left running"
+
+
+def _goes_on(out: dict, left: list[tuple[int, str, str]], away: bool = False) -> dict:
+    before = f"{out['why'].rstrip('.')}. " if out.get("why") else ""
+    return {**out, "status": "stop_unknown", "stopped": False, "why": before + going_on(left, away),
+            "hint": _unknown(out["run_id"], {}, left=recover.Left(0, False, left))["hint"],
+            "left_running": {"sub_agent_ended": True, "ended": False,
+                             "others": [{"pid": n, "name": name, "started": at} for n, name, at in left]}}
+
+
+CUT = ("user_stopped", "interrupted", "killed", "abandoned", "timeout", "over_budget", "max_usd")      # did not end by itself
+
+
+def _ended_but_goes_on(p: Paths, but: set[str]) -> tuple[list[dict], bool]:
+    """For a stop of everything: the runs of this computer that had ended before it and of which something still runs, and
+    whether ccx could look at all programs. An earlier answer named it; that there is no run left to stop does not end it.
+    Of a run that ended by itself only what was named for one of its agents: what else it left may be meant to stay."""
+    rows, seen, whole = [], None, True
+    for d in sorted(p.runs.iterdir()) if os.name != "nt" and p.runs.is_dir() else ():
+        rid = d.name
+        try:
+            if rid in but or not (d / "run.json").is_file():
+                continue
+            rec = ledger.read_record(d / "run.json")
+            if rec.get("run_id") != rid or rec.get("state") == "running" or rec.get("host") != socket.gethostname():
+                continue
+            told, cut = left_of(ledger.attempts_of(rec)), rec.get("kind") in CUT or bool(rec.get("stop_requested"))
+            there = [x for x in told if runners.pid_alive(x[0])]
+            if cut and seen is None:
+                seen, all_ = runners.runs_at_work()
+                whole = whole and all_
+            if not there and not (cut and rid in seen):
+                continue
+            left, all_ = runners.still_at_work(rid if cut else None, None, told)
+            if not all_:                        # those it did not get to: the number is in use, more is not known
+                left, whole = list({x[0]: x for x in (*there, *left)}.values()), False
+        except (OSError, ValueError, RecursionError, TypeError, AttributeError, OverflowError):
+            continue                                        # one that cannot be read has its answer from `_targets`
+        if left:
+            rows.append(_goes_on({"run_id": rid, "state": rec.get("state"), "kind": rec.get("kind"), "why": NOT_RUNNING}, left))
+    return rows, whole
+
+
+def going_on(left: list[tuple[int, str, str]], away: bool = False) -> str:
+    shown = ", ".join(f"{n} ({name or '?'}{', started ' + at if at else ''})" for n, name, at in left[:recover.SHOWN_LEFT])
+    more = f" (+{len(left) - recover.SHOWN_LEFT} more)" if len(left) > recover.SHOWN_LEFT else ""
+    return (f"The sub-agent has ended, but {len(left)} program(s) it started "
+            + ("still ran on its computer when that was written down" if away else "still run") + f": {shown}{more}. ccx does not end them, "
+            "and they may go on changing files. Look at them (`ps -p <number> -o pid,lstart,command`) and end the ones you do "
+            "not want (`kill <number>`) before the work goes on.")
+
+
 def _wait_record(p: Paths, run_id: str, deadline: float) -> dict:
     while True:
         rec = ledger.load_run(p, run_id)
@@ -357,6 +481,7 @@ def _abandon(p: Paths, run_id: str) -> dict:
 
 
 def _single(p: Paths, run_id: str, wait: float, *, abandon: bool = False) -> dict:
+    """Not yet what goes on after it (_with_what_goes_on): that is asked once the runs it had started have ended too."""
     out = stop(p, run_id, wait, abandon=abandon, close_unidentified=False)
     if out.get("process_exited"):
         out["stopped"] = True
@@ -468,11 +593,12 @@ def _stop_members(p: Paths, root: str | None, wait: float, *, done: str | None =
     """done: a run that was stopped already, with an answer of its own; what it started is still looked at."""
     results = []
     selected, queues = _targets(p, root, results)
-    selected = [rid for rid in selected if rid != done]
-    # Let every piece close its record before waiting for the queue that owns it.
-    for rid in sorted(selected, key=queues.__contains__):
+
+    def one(rid: str) -> dict:
         try:
-            row = _queue_result(p, queues[rid], wait) if rid in queues else _single(p, rid, wait)
+            below = {} if rid in queues else _under(p, rid)
+            row = (_queue_result(p, queues[rid], wait) if rid in queues else
+                   _with_what_goes_on(p, _single(p, rid, wait), below))
             if not row.get("stopped") and row.get("status") != "stop_unknown":
                 if row.get("state") in ("finished", "stopped") and not row.get("requested"):
                     row.update(stopped=True, closed_by="already closed during stop")
@@ -480,8 +606,25 @@ def _stop_members(p: Paths, root: str | None, wait: float, *, done: str | None =
                     row.update(stopped=False, status="stop_unknown", hint=f"Check `ccx show {rid}` before retrying.")
         except (OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
             row = _unknown(rid, {}, f"Could not confirm the stop: {e}")
-        results.append(row)
-    return results
+        return row
+    # Let every piece close its record before waiting for the queue that owns it.
+    order = sorted((rid for rid in selected if rid != done), key=queues.__contains__)
+    side: list[str] = []
+    if os.name != "nt" and len(order) > 1:
+        # Each gets its time to end, so they are stopped side by side: the last one would work on through all the others'.
+        # Not a run that started another of them: its end takes the other's ccx along, before that has closed its record.
+        # Nor one that is being reviewed: it cannot close before its reviewer has.
+        above = {a for rid in order for a in _ancestors(p, rid) if a != rid}
+        labels = [(ledger.look_record(p.runs / rid / "run.json")[0] or {}).get("label") for rid in order if rid not in queues]
+        above |= {x[7:] for x in labels if isinstance(x, str) and x.startswith("review:")}
+        side = [rid for rid in order if rid not in queues and rid not in above]
+    rows: dict[str, dict] = {}
+    if side:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(8) as pool:                # each knows who asked, as this thread does
+            asked_for = {rid: pool.submit(copy_context().run, one, rid) for rid in side}
+        rows = {rid: t.result() for rid, t in asked_for.items()}
+    return results + [rows[rid] if rid in rows else one(rid) for rid in order]
 
 
 def stop_all(p: Paths, wait: float) -> dict:
@@ -490,6 +633,8 @@ def stop_all(p: Paths, wait: float) -> dict:
     except OSError as e:
         raise RuntimeError(f"Dispatch mark not written, nothing was stopped: {e}") from e
     rows = _stop_members(p, None, wait)
+    more, whole = _ended_but_goes_on(p, {r["run_id"] for r in rows})
+    rows += more
     for f in (p.state / "queue-runs").glob("q-*.json"):     # left behind by runners that were killed
         try:
             rec = ledger.read_record(f)
@@ -503,6 +648,7 @@ def stop_all(p: Paths, wait: float) -> dict:
     return {"dispatch_paused": True, "lift": "ccx stop --lift",
             "stopped": [r for r in rows if r["stopped"]],
             "stop_unknown": [r for r in rows if not r["stopped"]],
+            **({} if whole else {"note": NOT_ALL_SEEN}),
             "unreachable": ["Agent threads in apps: stop each thread in its app.",
                             "Scheduled tasks in apps: pause or disable them in the app's scheduler.",
                             "Agent sessions ccx did not start: stop them in their original terminal or app.",
@@ -522,10 +668,12 @@ def stop_for_cli(p: Paths, run_id: str, wait: float, *, abandon: bool = False) -
         late = owed.ask_to_stop(p, run_id)         # a finished run whose late review is being made: that is ended
         if late and not _running_fix_round(p, ledger.load_run(p, run_id)):
             return _stop_late(p, run_id, wait)
+        below = _under(p, run_id)
         out = _single(p, run_id, wait)
         # a followed fix round (#847) is `out` itself, not also one of its children: asked twice, a check that takes
         # longer than a moment to end made the same accepted request `stop_unknown`, exit 2 (#1864)
         rows = _stop_members(p, run_id, wait, done=out["run_id"] if "followed_from" in out else None)
+        out = _with_what_goes_on(p, out, below)
     if rows:
         out["children"] = rows
         unknown = next((r for r in rows if not r["stopped"]), None)
@@ -564,6 +712,8 @@ def _stop_late(p: Paths, run_id: str, wait: float) -> dict:
     if unknown:
         out.setdefault("status", "stop_unknown")
         out.setdefault("hint", unknown["hint"])
+    if "followed_from" in out:              # else what was stopped is the review, and what the run left was so before
+        out = _with_what_goes_on(p, out, {})
     return {**out, **({"children": rows} if rows else {})}
 
 
@@ -607,7 +757,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
             # #1213: closed (by the sweep, as interrupted) after its ccx process ended, while the sub-agent it had
             # started kept running (its recorded start matches): end that one process and the ones it started,
             # nothing found by name
-            killed = kill_tree(left[0])
+            killed = end_tree(left[0])
             remaining = _unconfirmed(rec, time.monotonic() + wait)
             if remaining:
                 return _unknown(run_id, rec, left=remaining)
@@ -674,12 +824,12 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
     if parent:
         # #1045: never end a process number that is provably not the recorded sub-agent any more (same_process: unknown
         # = ok, as its own ccx is there and holds the child)
-        killed = bool(rec.get("pid")) and same_process(rec["pid"], rec.get("pid_start")) and kill_tree(rec["pid"])
+        killed = _end(rec)
     else:
         # #1233: its ccx is gone, so nothing vouches for the number any more: #1213's two kinds (recover.left_running).
         # A start that matches is ended with what it started; a number that only looks like it is named, not ended
         left = recover.left_running(rec, run_dir)
-        killed = bool(left and left[1]) and kill_tree(left[0])
+        killed = bool(left and left[1]) and end_tree(left[0])
         if left and not left[1]:
             maybe_pid, maybe_left = left[0], left
             maybe = recover.may_be_left(left, run_id)
@@ -823,12 +973,12 @@ def stopped_hint(record: dict) -> str:
     """#848: the receipt's hint for a run `ccx stop` ended: the check's result as it stood, and what to do next. A
     passed check is not redone: the person looks at the work first (the stop only kept the review and fix round away)."""
     rid, state = record["run_id"], stop_check_state(record)
-    verdict = review_word(record.get("review"))
+    verdict = review_word(review_of(record))
     seen = f"; the review said {verdict}" if verdict != "none" else ""
     if state.startswith("passed"):
         said = "had passed" if state == "passed" else state
         return (f"stopped by ccx stop; the acceptance check {said} and nothing more was started after the stop"
-                f"{seen}: look at the result first (`ccx show {rid} --full`), then decide")
+                f"{seen}: look at the result first (`ccx show {rid}`), then decide")
     what = ("no acceptance check had run" if state == "not run" else
             "the acceptance check was interrupted (no result)" if state.startswith("interrupted") else
             f"the acceptance check {state}")

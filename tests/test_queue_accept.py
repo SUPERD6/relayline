@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ccx import queue as wq
 from ccx.config import Paths
-from ccx.workspace import make_worktree
+from ccx.workspace import make_worktree, mark_run_end
 from test_queue_pipeline import NEW_FILE, QEnv, checked_output
 
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
@@ -49,7 +49,8 @@ class AcceptEnv(QEnv):
         d.mkdir(parents=True, exist_ok=True)
         (d / "run.json").write_text(json.dumps(rec), encoding="utf-8")
         head = git(self.work, "merge-base", "HEAD", f"ccx/{run_id}") if not info.get("base_sha") else info["base_sha"]
-        (d / "undo.json").write_text(json.dumps({"head": head, "base": head, "untracked": []}), encoding="utf-8")
+        (d / "undo.json").write_text(json.dumps({"repo": str(wt), "head": head, "base": head, "untracked": []}), encoding="utf-8")
+        mark_run_end(d, wt)
         wq.update(self.work, it["id"], status=status, run=run_id, agent="codex", cost_usd=0.01, worktree=str(wt),
                   branch=f"ccx/{run_id}", verdict=None)
         return it["id"]
@@ -267,6 +268,49 @@ class TestAccept(AcceptEnv):
             self.assertTrue(why.endswith(f"then `ccx q accept {i}`"), why)
         self.assertEqual([x["id"] for x in self.accept(odd)["accepted"]], [odd])                 # named: your yes
         self.assertEqual([x["id"] for x in self.accept("--all-ready")["left_unverified"]], [none])
+
+    def test_all_ready_leaves_out_what_was_put_aside(self):
+        self.repo()
+        a, b = (self.piece(x, {f"{x}.txt": f"{x}\n"}) for x in ("one", "two"))
+        self.assertEqual(self.ccx("verify", self.items()[a]["run"], "--dismiss").returncode, 0)
+        for more in (["--dry-run"], []):
+            out = self.accept("--all-ready", *more)
+            self.assertEqual([x["id"] for x in out["left_aside"]], [a])
+        self.assertEqual([x["id"] for x in out["accepted"]], [b])
+        self.assertFalse((self.work / "one.txt").exists())
+        self.assertEqual([x["id"] for x in self.accept(a)["accepted"]], [a])                      # named: taken in
+
+    def test_so_it_does_when_that_was_said_of_a_later_run_of_it(self):
+        self.repo()
+        runs = self.hub / "ccx" / "runs"
+
+        def repaired(title, **more):
+            i = self.piece(title, {f"{title}.txt": "1\n"})
+            first = json.loads((runs / self.items()[i]["run"] / "run.json").read_text(encoding="utf-8"))
+            d = runs / (first["run_id"] + "-again")
+            d.mkdir()
+            (d / "run.json").write_text(json.dumps({**first, "run_id": d.name, "resumed_from": first["run_id"], "resume_chain": 1, "ts": 5.0,
+                                                    **more}), encoding="utf-8")
+            return i, first["run_id"], d
+
+        def put_aside(rid):
+            self.assertEqual(self.ccx("verify", rid, "--dismiss").returncode, 0)
+        out_, _, later = repaired("one")
+        put_aside(later.name)
+        in_, first, later = repaired("two")                       # put aside, and what was made of it since is right
+        put_aside(first)
+        self.assertEqual(self.ccx("verify", later.name, "--ok", "1").returncode, 0)
+        idle, _, later = repaired("three")                        # a leftover that changed nothing
+        (later / "undo.json").write_text(json.dumps({"began": "h t", "ended": "h t"}), encoding="utf-8")
+        put_aside(later.name)
+        yes, first, later = repaired("four")                      # looked at again, and right as it is
+        (later / "undo.json").write_text(json.dumps({"began": "h t", "ended": "h t"}), encoding="utf-8")
+        put_aside(first)
+        self.assertEqual(self.ccx("verify", later.name, "--ok", "1").returncode, 0)
+        out = self.accept("--all-ready")
+        self.assertEqual([x["id"] for x in out["left_aside"]], [out_])
+        self.assertEqual([x["id"] for x in out["accepted"]], [in_, idle, yes])
+        self.assertEqual([x["id"] for x in self.accept(out_)["accepted"]], [out_])
 
     def test_never_into_a_protected_branch_without_a_yes(self):
         q1, _, _ = self.batch()

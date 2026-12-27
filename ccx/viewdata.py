@@ -120,8 +120,16 @@ def brief_of(run_dir: Path, rd: Reader | None = None) -> str:
 
 
 def _short(text: str) -> str:
+    from .transcript import redact_words
     line = next((x.strip() for x in (text or "").splitlines() if x.strip()), "")
+    line = redact_words(line[:TITLE_MAX * 20], commits=True)            # before the cut to what is shown
     return line if len(line) <= TITLE_MAX else line[:TITLE_MAX - 1] + "…"
+
+
+def said(text) -> str:
+    """What a person or an AI wrote, as it may be shown or handed on: secrets are masked, which comes before any cut."""
+    from .transcript import redact_words
+    return redact_words(str(text or ""), commits=True)
 
 
 def _clip(s, n: int) -> str:
@@ -140,19 +148,25 @@ def ui_lang(cfg: dict) -> str | None:
 
 def _q(s: str) -> str:
     """One argument of the copied command line, for bash, PowerShell and cmd: in double quotes when a shell would not
-    keep it whole, with look-alikes for what is not kept between quotes (printed.inside_quotes). Only the copied text:
+    keep it whole, with look-alikes for what is not kept between quotes (printed.one_word). Only the copied text:
     a button runs its argv."""
-    s = printed.inside_quotes(str(s))
+    s = printed.one_word(str(s))
     if s and not re.search(r"\s|[&|<>^;'(){},*?\[\]\\" + printed.SINGLE_MARKS + r"]|^[#~@=]|^-.*\.", s):
         return s
     tail = len(s) - len(s.rstrip("\\"))             # a \ just before the closing quote would take it along
     return '"' + s + "\\" * tail + '"'
 
 
+def _at(folder: str) -> str:
+    """`_q` for a folder, which is never written as another one: printed.folder's word for it then."""
+    return _q(folder) if printed.folder(folder, "") else printed.folder(folder)
+
+
 def undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
     """(can be undone, what the card says about an undo): a finished write run with ccx's undo snapshot (undo.json)
     can be put back from the page (`ccx undo <id> --apply`) until there is an undone.json. `undone`: when;
     `undo_left` (#892, #969): what that record says is still there, so the page does not call it undone as a whole;
+    `undo_unsure`: files that are back, but maybe with other line ends; `as_before`: nothing is left and every file was compared;
     `undo_unreadable`: there is a record but it cannot be read, so neither can be said. File reads only, no git."""
     if rec.get("state") == "running" or rec.get("mode") != "write":
         return False, {}
@@ -176,7 +190,10 @@ def undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
             left[f"{k}_n"] = len(v)
     if left and done.get("lists_scope") == "group":                 # #890: the lists of all runs undone together
         left["group"] = True
-    return False, {"undone": float(ts), **({"undo_left": left} if left else {})}
+    unsure = done.get("not_compared")
+    unsure = [n.encode("utf-8", "replace").decode("utf-8") for n in unsure if isinstance(n, str)][:UNDO_LIST_MAX] if isinstance(unsure, list) else []
+    return False, {"undone": float(ts), **({"undo_left": left} if left else {}), **({"undo_unsure": unsure} if unsure else {}),
+                   **({"as_before": True} if done.get("as_before") is True and not left else {})}
 
 
 def catalog_of(rd: Reader) -> dict[Path, dict]:
@@ -316,7 +333,7 @@ def doing(rd: Reader, d: Path, rec: dict, size: int = 80) -> str:
     last thing it "ran", "read" or "changed". "" between two attempts, during ccx's own check or a review, and when the
     log says nothing ccx understands. Read from what its program prints, not from the session it keeps: Codex starts
     commands from scripts, and only there says that one began (codex-cli 0.180.0, 2026-12-24)."""
-    from .transcript import COMMAND_SECRETS, redact
+    from .transcript import redact_all
     now, tried = rec.get("current"), rec.get("attempts") or []
     if rec.get("state") != "running" or not isinstance(now, dict) or not now.get("agent") or not isinstance(tried, list):
         return ""
@@ -335,7 +352,7 @@ def doing(rd: Reader, d: Path, rec: dict, size: int = 80) -> str:
     runs = [e for e in seen if e["kind"] == "command" and e.get("phase") in ("started", "updated") and str(e.get("call_id")) not in ended]
     last, word = (runs[-1], "running") if runs else (seen[-1], words[seen[-1]["kind"]])      # several at once: the newest
     text = _bare(str(last["text"])) if last["kind"] == "command" else str(last["text"])
-    return f"{word} {printed.one_line(redact(text, *COMMAND_SECRETS), size)}"
+    return f"{word} {printed.one_line(redact_all(text), size)}"
 
 
 def check_view(c: dict | None) -> dict | None:

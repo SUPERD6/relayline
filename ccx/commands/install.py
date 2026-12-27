@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from .. import __version__, memory
-from ..config import DELEGATE_AGENTS, Paths, data_dir, load_config, paths
+from ..config import DELEGATE_AGENTS, Paths, data_dir, keep_hub_words, load_config, no_hub, paths
 from ..inplace import read, rewrite
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
@@ -17,6 +17,7 @@ from ..delegate import Request, run
 from ..receipt import compact
 from ..agents import find_bin
 from ..jsonfile import atomic_json
+from ..printed import folder
 from .common import _caller, _out, auto_agents, installed_agents
 
 
@@ -45,7 +46,7 @@ def cmd_selftest(a) -> int:
             req = Request(to=ag, brief="Read hello.py and report in one sentence what add() returns. "
                           "Do not edit anything.", mode="read", cwd=Path(d), caller="user", escalate=False,
                           fallback=False, label=f"selftest-{ag}", model=spec["model"], effort=spec["effort"],
-                          ephemeral=True, provider=provider)     # leaves no session in the tools' history
+                          ephemeral=True, provider=provider)     # leaves no session in the tools' history, unless a cap needs it
             t0 = time.time()
             try:
                 rec = run(req, p)
@@ -70,6 +71,8 @@ def cmd_selftest(a) -> int:
 def cmd_sync(a) -> int:
     from ..sync import sync_all
     parts = a.only.split(",") if a.only else ["skills", "memory", "hooks", "mcp", "command"]
+    if a.apply:
+        keep_hub_words()
     plan = sync_all(paths(), apply=a.apply, parts=parts)
     for x in plan.actions:
         print(x)
@@ -107,9 +110,11 @@ def _skills_install(p, replace: bool, apply: bool = False) -> int:
     """Link the repo's bundled skills into the hub's skills folder, so `git pull` upgrades them in place.
     Existing real folders (e.g. older copies) are kept unless --replace, which backs them up first.
     Dry run unless apply, like `ccx sync`."""
+    from .. import synced
     from ..sync import _is_link, _link
     src_root = data_dir("skills")
     if apply:
+        keep_hub_words(p)
         p.skills.mkdir(parents=True, exist_ok=True)
     rows = []
     will = "" if apply else "[dry-run] "
@@ -134,6 +139,7 @@ def _skills_install(p, replace: bool, apply: bool = False) -> int:
             rows.append({"skill": src.name, "action": f"{will}linked"})
         if apply:
             _link(src, dst)
+            synced.note(p, "links", str(dst), value=str(src))
     _out({"hub_skills": str(p.skills), "skills": rows, "applied": apply,
           "note": ("your sync (ccx sync, or your own external sync) links the hub skills into both tools"
                    if apply else "dry run: add --apply")})
@@ -222,12 +228,11 @@ class HubInUse(Exception):
 def _saved_hub() -> Path | None:
     """The hub ~/.ccx/config.toml names now ($CCX_HUB aside), or None. Raises ValueError when the file is there but
     does not parse (the hub it meant is unknown, so `init --hub` must not overwrite it unasked)."""
-    from ..config import tomllib, user_config_file
+    from ..config import user_config
     try:
-        text = user_config_file().read_text(encoding="utf-8")
+        hub = user_config().get("hub")
     except OSError:
         return None
-    hub = tomllib.loads(text).get("hub")
     return Path(hub).expanduser().resolve() if isinstance(hub, str) and hub else None
 
 
@@ -243,6 +248,10 @@ def init_hub(hub: str | None = None, snapshot: str | None = None, external_sync:
     walkthrough's `ccx init --hub <temp folder>` sent every later record into that temp folder."""
     from ..config import hub_dir, save_hub
     new = Path(hub).expanduser().resolve() if hub else None
+    if not new:
+        keep_hub_words()
+    elif hub == folder(""):                      # a command was copied with the word that stands for a name in it
+        raise ValueError(f"nothing was changed: write the folder of your hub in place of {hub} (or ./{hub}, if that is its name)")
     how = ("add --force (install scripts: .\\install.ps1 -Hub <path> -Force, ./install.sh <path> --force); nothing "
            "in the old hub is moved or deleted")
     try:
@@ -278,6 +287,7 @@ def init_hub(hub: str | None = None, snapshot: str | None = None, external_sync:
                                    "--external-sync values"})
     saved = None
     if new:
+        new.mkdir(parents=True, exist_ok=True)           # first: a file that names a hub which is not there stops every start
         saved = save_hub(new)
     p = paths()
     lay = p.state / "layout.toml"
@@ -307,11 +317,18 @@ def init_hub(hub: str | None = None, snapshot: str | None = None, external_sync:
 
 def cmd_uninstall(a) -> int:
     from ..sync import uninstall
-    plan = uninstall(paths(), apply=a.apply)
+    p = paths()
+    plan = uninstall(p, apply=a.apply)
+    if why := no_hub(p):
+        plan.warnings.append(f"{why}. What ccx put in for that hub (its skills, its MCP servers) may still be there: run this again then")
     for x in plan.actions:
         print(x)
     for x in plan.warnings:
         print("WARN", x)
+    from ..leftover import left
+    print(f"\nWhat {'is still there' if a.apply else 'would stay, as things are now'}: yours to keep or to delete, ccx deletes none of it.")
+    for x in left(p):
+        print("-", x)
     if not a.apply:
         print("\n(dry run — re-run with --apply to remove; your hub data is kept)")
     else:
@@ -325,6 +342,9 @@ def cmd_doctor(a) -> int:
     if a.codex_rule:
         print(codex_lead_rule(), end="")
         return 0
+    if a.person_check:
+        from .. import personcheck
+        return personcheck.by_hand(a.person_check)
     if getattr(a, "backfill_kinds", False):
         from .. import learn
         r = learn.backfill_kinds(paths())
@@ -416,6 +436,9 @@ def register(sub) -> None:
     dr.add_argument("--codex-rule", action="store_true",
                     help="print a Codex rule (for ~/.codex/rules/ccx.rules) that lets a sandboxed Codex lead run this "
                          "ccx's run/ask/resume/discuss outside the sandbox; not yet checked on a real run")
+    dr.add_argument("--person-check", choices=("check", "try"),
+                    help="Windows Hello (experimental). check: is it switched on and can this machine ask; try: ask you "
+                         "once, which allows nothing")
     dr.add_argument("--codex-lead", action="store_true",
                     help="show the 'Codex as lead (sandbox)' row in full: whether a Codex lead's sandbox lets it hand "
                          "work out, and how to set it up (shown in full anyway when Codex runs this)")

@@ -66,7 +66,7 @@ import r2  # noqa: E402
 import r3  # noqa: E402
 import r5  # noqa: E402
 import tasks_batch as TB  # noqa: E402
-from common import ROOT, append_jsonl, archive_hub, ccx_verify, read_jsonl  # noqa: E402
+from common import ROOT, append_jsonl, archive_hub, ccx_verify, may_change, read_jsonl  # noqa: E402
 
 OUT = ROOT / ".ccx" / "eval" / "batch"
 RESULTS = OUT / "results.jsonl"
@@ -729,6 +729,7 @@ def run_unit(u: dict, a, mats: dict, work: Path) -> dict:
         r2._rmtree(hub)
         make_repo(mat, repo)
         hinfo = r3.make_hub(hub)
+        may_change(repo, hub)
         hinfo["memory_empty"] = PF.hub_memory_empty(hub)
         row["hub"] = hinfo
         env = PF.prepare(iso)

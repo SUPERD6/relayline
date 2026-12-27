@@ -21,6 +21,7 @@ from pathlib import Path
 
 from . import shelltext
 from . import takeover as tk
+from .transcript import command_line
 
 FIND_S = 60.0                   # a person waits for it, and it looks through every session file once
 _WORD = r"""((?:"[^"\n]*"|'[^'\n]*'|\\[ ]|[^\s"'`;&|()<>])+)"""      # one word as a shell takes it, quotes in it too
@@ -295,9 +296,8 @@ def _plain(said: str) -> str:
         return said
     cmd = args.get("cmd") or args.get("command")
     if not isinstance(cmd, (str, list)) or not cmd:
-        cmd = "\n".join(x if isinstance(x, str) else " ".join(map(str, x)) for x in args.values()
+        cmd = "\n".join(x if isinstance(x, str) else command_line([str(y) for y in x]) for x in args.values()
                         if isinstance(x, (str, list)))
     elif isinstance(cmd, list):                         # ["bash", "-lc", "cd x && make"], ["git", "-C", "x", ...]
-        cmd = str(cmd[-1]) if len(cmd) > 1 and re.fullmatch(r"-\w*c|/c|-Command", str(cmd[-2]), re.I) else \
-            " ".join(f'"{x}"' if re.search(r"\s", str(x)) else str(x) for x in cmd)
+        cmd = command_line([str(x) for x in cmd])
     return cmd

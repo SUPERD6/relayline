@@ -361,7 +361,7 @@ ccx archive --restore <run>           # retry a partial restore with the same ru
                                       # for the run whose restore failed.
                                       # Sessions that never used the desktop still need no archive when the file is absent.
 ccx batch plan.json                   # independent tasks in parallel; parallel writers get separate worktrees
-                                      # (with uncommitted changes they share the folder: commit first);
+                                      # (with uncommitted changes they share the folder and take turns: commit first);
                                       # `deps` / `depends_on` are NOT read (output: deps_ignored): use `ccx q add --plan`
                                       # (`ccx q add --plan` does not keep per-task cwd / tier / model / effort / review, and warns)
 ccx q add "title" --brief "..." [--dep q1] [--check CMD] [--minutes 30] [--budget 1]   # the project's work queue
@@ -370,6 +370,8 @@ ccx q add --plan plan.json            # a whole plan: {"tasks": ...} or task-spl
 ccx q add ... --request-id KEY        # not sure an earlier `q add` arrived? ask again with the same KEY: what is already
                                       # queued is returned (failed or done too: it is not run again), not added twice;
                                       # the same KEY for other work, or for a changed plan file, is refused
+ccx q add ... --again                 # the list has a piece that asks for the same, word for word, and is still to be done: without
+                                      # this nothing is added and that one is named; with it the work is done once more
 ccx q run --gate                      # dependents start only after your yes (`ccx verify RUN --ok 1` or `ccx q done
                                       # <id> --ok 1`; default off); parallel
                                       # writers get worktrees (clean checkout only), and what waits on one waits for

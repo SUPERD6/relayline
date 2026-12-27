@@ -5,10 +5,11 @@ import json
 import shlex
 import subprocess
 import time
+from types import SimpleNamespace
 
 import pytest
 
-from ccx import autonomy, board, ledger, pagebuttons
+from ccx import autonomy, board, ledger, pagebuttons, workbench_actions
 from ccx.commands import workqueue
 from ccx.config import Paths
 from ccx.workspace import mark_run_end, undo, undo_snapshot
@@ -101,6 +102,19 @@ def test_a_path_with_backslashes_and_a_leading_sign_are_quoted(value):
     assert _copied("run", value) == f'ccx run "{value}"'
 
 
+@pytest.mark.parametrize("c", "&|<>^")
+def test_a_few_more_have_a_look_alike_in_a_value_without_a_space(c):
+    assert _copied("run", f"a{c}b") == f"ccx run a{chr(ord(c) + 0xFEE0)}b"
+    assert _copied("run", f"a {c} b") == f'ccx run "a {c} b"'
+
+
+@pytest.mark.parametrize("name", ["a&b", "a$b", "a b;c"])
+def test_a_folder_is_never_written_as_another_one(name):
+    assert _copied("q", "--cwd", f"/w/{name}", "run") == "ccx q --cwd FOLDER run"
+    entry = SimpleNamespace(row={"message_id": "m1"}, root=f"/w/{name}")
+    assert workbench_actions._command(entry, "reply", "") == "ccx reply m1 --cwd FOLDER"
+
+
 def test_free_text_in_a_copied_command_has_no_character_a_shell_acts_on_inside_quotes():
     text = "one `two` $three four! %five% " + "".join(CURLY) + "\nsix\r\n\tseven \\"
     cmd = _copied("resume", "r1", text)
@@ -115,7 +129,7 @@ def test_ordinary_changed_files_are_in_the_diff_command_as_before():
     assert pagebuttons._diff_cmd(rec) == 'git -C . diff -- ccx/ui.py "my file.txt"'
 
 
-@pytest.mark.parametrize("name", ["a$b.py", "a`b.py", 'a"b.py', "a!b.py", "%a%.py", "a\nb.py",
+@pytest.mark.parametrize("name", ["a$b.py", "a`b.py", 'a"b.py', "a!b.py", "%a%.py", "a\nb.py", "a&b.py",
                                   "a" + CURLY[1] + "b.py"])
 def test_a_name_that_cannot_be_written_as_it_is_leaves_the_whole_record_command(name):
     files = {"run_id": "r1", "cwd": ".", "result": {"files_changed": ["ok.py", name]}}

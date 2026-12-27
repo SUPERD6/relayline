@@ -223,14 +223,42 @@ class TestAccept(OwnEnv):
     def test_two_pieces_in_one_worktree(self):
         q, wt = self.one()
         q2 = self.another(q, "continued", commit_it)
-        self.assertIn(".env", self.stopped(q))
+
+        def in_the_project():
+            return ".env" in git(self.work, "log", "--name-only", "--format=").split() or (self.work / ".env").exists()
         why = self.stopped(q2)
+        self.assertLess(why.index(".env"), why.index("settle that one first"))        # what it is about comes first
+        self.assertNotIn("reset --soft", why)                # that would undo the commits of `q` too
+        out, code = self.take(q)                             # as it ended: the later piece's commit stays out
+        self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [q]), out)
+        self.assertEqual(out["accepted"][0]["not_with_it"], self.item(q2)["run"])
+        self.assertFalse(in_the_project())
+        why = self.stopped(q2)
+        self.assertIn(".env", why)
         self.assertIn("not in the project yet", why)
+        self.assertFalse(in_the_project())
         git(wt, *why.split(f'git -C "{wt}" ')[1].split("`")[0].split())
-        for i in (q, q2):
-            out, code = self.take(i)
-            self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [i]), out)
+        out, code = self.take(q2)
+        self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [q2]), out)
+        self.assertFalse(in_the_project())
+
+    def test_the_first_of_two_pieces_has_it(self):
+        """Its own steps, one after the other, lead on: both come in without the file once the later run is right too."""
+        q, wt = self.one(commit_it)
+        q2 = self.another(q, "continued", lambda wt: (Path(wt) / "two.py").write_text("t = 2\n", encoding="utf-8"))
+        why = self.stopped(q)
+        git(wt, *why.split(f'git -C "{wt}" ')[1].split("`")[0].split())
+        out, code = self.take(q)
+        self.assertEqual(code, 2, out)
+        run = self.item(q2)["run"]
+        self.assertIn("not there as a commit of its own", out["refused"][0]["why"])
+        self.assertIn(f"`ccx verify {run} --ok 1`", out["refused"][0]["why"])
+        f = self.p.runs / run / "run.json"
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "verdict": {"ok": True}}), encoding="utf-8")
+        out, code = self.take(q)
+        self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [q]), out)
         self.assertNotIn(".env", git(self.work, "log", "--name-only", "--format=").split())
+        self.assertEqual(((self.work / ".env").exists(), (self.work / "two.py").exists()), (False, True))
 
     def test_an_earlier_piece_you_rejected_does_not_hide_it(self):
         q, wt = self.one()

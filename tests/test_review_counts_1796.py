@@ -91,7 +91,7 @@ def test_a_pass_that_does_not_count_is_nowhere_a_plain_pass(tmp_path, case):
 
 def test_no_automatic_merge_on_a_review_by_the_writers_own_company(tmp_path):
     said = assessment.assess(_rec(tmp_path, independent=False))
-    assert [x for x in autonomy._assessed(said, {"check"}) if "same vendor" in x]
+    assert [x for x in autonomy.assessed(said, {"check"}) if "same vendor" in x]
 
 
 def test_a_real_pass_reads_as_before(tmp_path):

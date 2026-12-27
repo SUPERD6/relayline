@@ -42,9 +42,9 @@ so doing it takes many requests. Arms (the lead is a fresh headless Claude Code,
            rules (imported from ccx/prompts.py), so ccx2 vs builtin2r tells ccx apart from those rules (fairness C5)
   fast, balanced, save, cheapest
            opt-in tier arms (whole-workflow tiers, docs/DECISIONS.md "tiers"): the unit's hub has the person's
-           `policy.picked = <tier>` (set as `ccx config set` does: that is the person's choice the arm simulates) and
-           the lead is told the person picked it. fast: the lead does it itself; balanced and save: the lead sizes the
-           task with `ccx propose --minutes --files` on the person's request verbatim (the brief its run sends, so
+           `policy.picked = <tier>` (set as `ccx config set` does: that is the person's choice the arm simulates),
+           with `routing.small_self` off so that the tier's own rule is what is measured, and the lead is told the person picked it.
+           fast: the lead does it itself; balanced and save: the lead sizes the task with `ccx propose --minutes --files` on the person's request verbatim (the brief its run sends, so
            the run's own re-plan agrees) and follows its answer (authorized: run its `next` the ccx2 way, --bg +
            show --wait and ccx2's lean acceptance; self, or a run ccx refuses: do it itself). save is ccx2 through
            the tier path, and its run also carries --minutes / --files, so its model pick comes from that
@@ -174,7 +174,7 @@ import r3  # noqa: E402
 import r4  # noqa: E402
 import preflight as PF  # noqa: E402
 import seven_ab as S  # noqa: E402
-from common import ROOT, append_jsonl, archive_hub, ccx_verify, completion_cost_summary, git, read_jsonl  # noqa: E402
+from common import ROOT, append_jsonl, archive_hub, ccx_verify, completion_cost_summary, git, may_change, read_jsonl  # noqa: E402
 from ccx.prompts import KEEP_TESTS, WIRING  # noqa: E402
 import ext_repo  # noqa: E402
 import r5_timeline as TL  # noqa: E402
@@ -1155,12 +1155,15 @@ def direct_unit(u: dict, a, repo: Path, hub: Path, env: dict | None = None, job:
 
 def set_picked(hub: Path, tier: str, env: dict | None = None) -> str:
     """The person's choice the tier arm simulates: `ccx config set policy.picked <tier>` in the unit's hub (ccx's own
-    command, so the setting is written exactly as the person's would be). Returns what the hub now picks."""
-    r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), "config", "set", "policy.picked", tier], cwd=ROOT,
-                       env={**(env or r2.env_for(hub)), "CCX_HUB": str(hub)}, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=120)
-    if r.returncode:
-        raise RuntimeError(f"ccx config set policy.picked {tier} failed: {(r.stderr or r.stdout)[-300:]}")
+    command, so the setting is written exactly as the person's would be), and `routing.small_self off`: the arm measures
+    the tier's own rule, as the earlier rounds did, not the small-task rule that now ships on in every tier. Returns
+    what the hub now picks."""
+    for key, value in (("policy.picked", tier), ("routing.small_self", "off")):
+        r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), "config", "set", key, value], cwd=ROOT,
+                           env={**(env or r2.env_for(hub)), "CCX_HUB": str(hub)}, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=120)
+        if r.returncode:
+            raise RuntimeError(f"ccx config set {key} {value} failed: {(r.stderr or r.stdout)[-300:]}")
     from ccx.config import load_config
     from ccx.commands.common import picked_tier
     got = picked_tier(load_config(r2.Paths(hub)))
@@ -1729,6 +1732,7 @@ def run_unit(u: dict, a, work: Path) -> dict:
             row["ext"] = {"repo": task["repo"], "commit": task["commit"], "date": _EXT[_ext_key(task)]["date"],
                           **(getattr(a, "ext_info", None) or {"python": ext_python(a)})}
         hinfo = r3.make_hub(hub)
+        may_change(repo, hub)
         hinfo["memory_empty"] = PF.hub_memory_empty(hub)
         row["hub"] = hinfo
         if u["arm"] in ("ccx2small", "ccx2cand", "ccx3cand"):

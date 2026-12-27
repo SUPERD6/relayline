@@ -23,12 +23,15 @@
   let online = false, fetching = false, generation = 0;
   let toastId, lastIndex = "", lastList = "", force = false;
   let idleOpen = false;                                 // projects with no recent task: folded into one line
-  let job = null, saving = false;                       // the open preview; a confirmation on its way
+  let job = null, saving = false, asked = null;         // the open preview; a confirmation on its way; the preview asked for last
   let armed = null, marking = false;                    // "all seen": first click arms it for a few seconds; writing
   let activeStream = null, activeStreamRunId = "", activeStreamHost = null, activeStreamHead = null;
   const healthCache = new Map();                        // project key -> {state, data, error}
   // by item key: the person's text; the last answer about it (its text a function, so it follows the language)
-  const drafts = new Map(), notes = new Map();
+  const drafts = new Map(), notes = new Map(), unsent = new Map();      // unsent: [{text, unknown}] that did not get there, when the box has other words by now
+  // Written since `sent.text` was sent: what was added to it, or all of it where the sent words themselves were changed.
+  const holds = (sent, text) => !sent.anew && text.startsWith(sent.text);
+  const addedTo = (sent, text) => holds(sent,text) ? text.slice(sent.text.length) : text;
   const t = (zh, en) => lang === "zh" ? zh : en;
   const statuses = {
     asks:["等你答复","Needs reply","warm","message"], stuck:["等你决定","Needs input","warm","message"],
@@ -50,6 +53,7 @@
     unconfirmed:["回执待核对","Receipt unconfirmed"],
     "not-independent":["不是别家审的，不算审过","Not independent, counts as not reviewed"],
     owed:["还没审","Not reviewed yet"], mutual:["互审：放进主线前要你点头","Reviewed by each other: your word before it goes in"],
+    part:["只审了最后一段","Only the last part reviewed"],
     skipped:["已跳过","Skipped"], "not-run":["未执行","Not run"], weak:["证据不足","Weak evidence"],
     self_checked:["自编检查","Self-authored check"], issues:["有问题","Issues"],
     accepted:["已验收","Accepted"], rejected:["已退回","Returned"], read:["只读","Read"], write:["可写","Write"]
@@ -117,16 +121,23 @@
   };
   const seenChanged = ["列表刚刚更新了。请看一眼新的内容，再点一次。","The list just updated. Look at it again, then press once more."];
   const errorText = e => t(...(Object.hasOwn(errors,e.message) ? errors[e.message] : errors.offline));
+  // While an input method composes a word nothing is redrawn or taken out of its box: that would break it off.
+  let composing = null;
+  document.addEventListener("compositionstart", e => { composing = e.target; });
+  document.addEventListener("compositionend", () => { composing = null; });
+  const composed = async () => { while (composing?.isConnected) await new Promise(r => setTimeout(r, 60)); };
   async function request(path, body) {
     if (!token) throw Error("token");
     const init = {cache:"no-store", headers:{"X-CCX-Token":token}};
     if (body) Object.assign(init, {method:"POST", body:JSON.stringify(body),
                                    headers:{...init.headers, "Content-Type":"application/json"}});
-    const response = await fetch(path, init), result = await response.json();
+    let response, result;
+    try { response = await fetch(path, init); result = await response.json(); } finally { if (body) await composed(); }
     // The server answered: an error it names (changed, token, a write's refusal) or one it does not (server).
     if (!response.ok) {
-      const known = Object.hasOwn(errors,result.error) || Object.hasOwn(refusals,result.error);
-      const e = Error(known ? result.error : "server"); e.info = result; throw e;
+      if (result.away) errors.away = refusals.away = [result.error, result.error];      // in its own words: they name a folder
+      const known = result.away || Object.hasOwn(errors,result.error) || Object.hasOwn(refusals,result.error);
+      const e = Error(result.away ? "away" : known ? result.error : "server"); e.info = result; throw e;
     }
     return result;
   }
@@ -420,6 +431,9 @@
       big_delete:t("它想把文件或记录清走。同意的话，在终端输入：","It wants to clear files or records away. If you agree, type in a terminal:"),
       big_other:t("这条命令没法写成一行放心照抄的。同意的话，你自己在 "+a.path+" 里办。",
         "This command cannot be shown as one line that is safe to copy. If you agree, do it yourself in "+a.path+"."),
+      held_first:t("以后让 AI 改它的话，在终端输入（只问这一次）：","If AIs may change it from now on, type in a terminal (it is asked once):"),
+      held_main:t("先看看那几个提交是不是你想要的（在 "+a.look_at+"）。看过了，在终端输入：",
+        "See whether you want those commits (in "+a.look_at+"). When you have looked, type in a terminal:"),
       held:t("先打开 "+a.look_at+"，把不该有的改掉，再在终端输入：",
         "First open "+a.look_at+" and put right what is not wanted, then type in a terminal:"),
       queue_lines:t("这些不是 ccx 写进去的，认下之前不起作用。在终端输入下面这行先看清楚，看的时候什么也不会改：",
@@ -431,13 +445,15 @@
       issue:t("在这个 issue 里回复，之后 ccx intake pull 会取回来："+a.url,"Answer in this issue; ccx intake pull brings it back later: "+a.url)};
     const titles = {job:t(who+" 想派出去一件活，要你先同意",who+" wants to hand on a job and needs your yes first"),
       big:t("有个 AI 想做一件只有你能定的事","An AI wants something only you may decide"),
+      held_first:t("有个 AI 想第一次改这个项目的文件","An AI wants to change files in this project for the first time"),
+      held_main:t("AI 干活期间，有提交从这个项目推上了远端主线","While an AI worked, commits were pushed from this project to the remote's main branch"),
       held:t("ccx 停在这里，等你看过再继续","ccx stopped here until you have looked"),
       queue:t("这个项目的工作队列里有东西等你认","Something in this project's work queue waits for your word"),
       issue:t("有个问题在 GitHub 上等你回答","A question waits for you on GitHub")};
-    box.append(span(titles[a.kind],"pill warm"),dom("b","",a.title),span(projectOf(a.project)?.name || a.path || "","small"),
-      dom("p","small",say[a.need] || a.do));
+    box.append(span(titles[a.need] || titles[a.kind],"pill warm"),dom("b","",a.title),span(projectOf(a.project)?.name || a.path || "","small"),
+      ...(a.against ? [dom("p","small",t("对它不利的：","Speaks against it: ")+a.against)] : []),dom("p","small",say[a.need] || a.do));
     if (a.cmd) box.append(dom("code","mono",a.cmd));
-    if (a.kind === "big") box.append(dom("p","small",t("不同意就不用管它，3 天后自己消失。","If not, leave it: it goes from this list after 3 days.")));
+    if (a.kind === "big" || a.need === "held_first") box.append(dom("p","small",t("不同意就不用管它，3 天后自己消失。","If not, leave it: it goes from this list after 3 days.")));
     if (a.kind === "job" && say[a.need] && a.need !== "job_again") box.append(dom("p","small",t("做完后（或者已经做过了），让 "+who+" 把同一件活再发一次，它才会开工。",
       "Then, or if you already did, have "+who+" send the same job again: that starts it.")));
     return box;
@@ -457,7 +473,8 @@
       project ? null : new Set(shown.map(r=>r.project)).size + t(" 个项目"," projects"),t("近 ","Last ") + data.days + t(" 天"," days")].filter(Boolean).join(" · ");
     const existing = shown.find(r=>r.key===selected);
     const active = existing || shown[0];
-    const signature = JSON.stringify([lang,project,filter,q,active?.key,shown,asks,data.projects]);
+    const left = strays();
+    const signature = JSON.stringify([lang,project,filter,q,active?.key,shown,asks,data.projects,left.map(b=>b.textContent)]);
     if (lastList !== signature) {
       lastList = signature;
       sidebar(rows);
@@ -487,7 +504,7 @@
         blank.append(button(t("查看全部","Show all"),"outline",()=>choose("","all")));
         list.push(blank);
       }
-      $("tasks").replaceChildren(...list);
+      $("tasks").replaceChildren(...left,...list);
     }
     if (!active) {
       destroyStream();
@@ -511,6 +528,7 @@
     const preserveStream = !user && tab === "stream" && selected === row.key && !row.unreadable &&
       row.source !== "message" && Boolean(activeStream && activeStreamRunId === row.run_id && activeStreamHost && activeStreamHead);
     if (!preserveStream) destroyStream();
+    const quiet = !user && selected === row.key && detail?.key === row.key;      // what is there stays, and what is typed in it, until the new one is
     const id = ++generation;
     history.replaceState(null,"","#task="+row.key);
     if (user) {
@@ -519,20 +537,21 @@
     }
     if (selected !== row.key || user) { tab = "main"; $("detail").scrollTop=0; }
     selected = row.key;
-    if (!preserveStream) {
+    if (!preserveStream && !quiet) {
       detail = null;
       $("detail").replaceChildren(empty(t("正在读取","Loading"),row.title,"clock"));
     }
     try {
       const info = await request(api+"/"+row.key);
       if (id !== generation) return;
+      if (quiet && composing?.isConnected) { lastIndex = ""; return; }
       if (info.key !== row.key || info.revision !== row.revision || info.status !== row.status) throw Error("changed");
       detail = info;
       panel();
       if (user) $("detail").focus({preventScroll:true});
     } catch(e) {
       if (id !== generation) return;
-      if (preserveStream && e.message === "changed") {
+      if ((preserveStream || quiet) && (e.message === "changed" || document.activeElement?.id === "draft")) {
         // Retry on the next refresh tick so header metadata catches up once disk writes settle.
         lastIndex = "";
         return;
@@ -597,6 +616,10 @@
   };
   // Finished work not merged yet, as far as ccx knows (the server says which): what is missing, and how.
   function guide(r) {
+    if (r.answer_with && r.status!=="history") return t("它停下来问：","It stopped to ask: ")+(r.question || r.title)+
+      (r.answer_with.includes("--brief-file FILE")
+        ? t(" 回答以后它才接着做。请把回答写进一个文本文件，再在它的项目里打开命令行，输入这条命令，把 FILE 换成那个文件的路径："," It goes on when you answer. Write the answer in a text file, open a terminal in its project and type this, with the path of that file in place of FILE: ")
+        : t(" 回答以后它才接着做。请在它的项目里打开命令行，把回答写进引号里："," It goes on when you answer. Open a terminal in its project and write the answer between the quotes: "))+r.answer_with;
     if (!r.to_land) return t(...guidance[r.status]);
     return r.facts.decision==="accepted" ?
       t("你已经验收，但没有合并记录，改动可能还只在它自己的分支上。要合并，请在命令行运行：",
@@ -632,9 +655,10 @@
     hint.id = "draftHint"; input.setAttribute("aria-describedby","draftHint draftError");
     // the version as recorded now: a preview in between may have moved it on
     // a draft already removed (written, or discarded) starts again from the record as it is now
-    const save = () => drafts.set(r.key,{text:input.value, reason:$("reason")?.value || "",
+    const save = () => drafts.set(r.key,{about:about(r), text:input.value, reason:$("reason")?.value || "",
                                          revision:drafts.get(r.key)?.revision || (detail?.key===r.key ? detail : r).revision});
-    input.oninput = save;
+    input.addEventListener("beforeinput",() => { if (asked?.key===r.key && !input.selectionStart && input.selectionEnd >= asked.text.length) asked.anew = true; });
+    input.oninput = () => { if (asked?.key===r.key && !input.value) asked.anew = true; save(); };
     box.append(field,input,hint);
     if (draft.text && draft.revision!==r.revision)
       box.append(dom("p","small",t("你写草稿之后这条记录有了变化。预览前请先看一眼最新内容。","This record changed after you began the draft. Check the latest before previewing.")));
@@ -654,20 +678,37 @@
     if (r.actions.includes("reject")) add("reject",t("预览退回","Preview return"),"reject",()=>preview(r,"reject"),"back");
     box.append(actionRow(...buttons),
       dom("p","small hint",t("预览不写任何东西；确认后才写，不会启动助手，也不花钱。","A preview writes nothing; only the confirmation writes, and it starts no agent and costs nothing.")),
-      noteBox(r.key));
+      noteBox(r.key), ...unsentBlocks(r.key));
     return box;
   }
   // A draft or an answer for an item that no longer offers the action: keep it visible, never write it.
   function leftover(r, target) {
     const d = drafts.get(r.key);
     if (notes.has(r.key)) target.append(noteBox(r.key));
-    if (d?.text) {
-      const b = block(notes.get(r.key)?.unknown ? t("你的草稿（不确定是否已写入，请先看记录）","Your draft (maybe written: check the records first)") :
-        t("你的草稿（没有写入）","Your draft (not written)"),dom("pre","",d.text));
-      b.append(actionRow(copyButton(t("复制草稿","Copy draft"),d.text),
-        button(t("丢掉草稿","Discard draft"),"outline",()=>{ drafts.delete(r.key); panel(); },"close")));
-      target.append(b);
-    }
+    target.append(...unsentBlocks(r.key));
+    if (d?.text) target.append(draftBlock(d.text,notes.get(r.key)?.unknown,()=>{ drafts.delete(r.key); panel(); }));
+  }
+  function draftBlock(text, unknown, discard) {
+    const b = block(unknown ? t("你的草稿（不确定是否已写入，请先看记录）","Your draft (maybe written: check the records first)") :
+      t("你的草稿（没有写入）","Your draft (not written)"),dom("pre","",text));
+    b.append(actionRow(copyButton(t("复制草稿","Copy draft"),text), button(t("丢掉草稿","Discard draft"),"outline",discard,"close")));
+    return b;
+  }
+  const unsentBlocks = (key, redraw=panel) => (unsent.get(key) || []).map(x => draftBlock(x.text,x.unknown,()=>{
+    unsent.set(key,unsent.get(key).filter(y => y!==x)); redraw(); }));
+  // Words about an item that left the list: nothing opens it any more, so they stand above the list.
+  function strays() {
+    const listed = new Set(data.tasks.map(r=>r.key));
+    return [...new Set([...unsent.keys(),...drafts.keys()])].filter(k => !listed.has(k)).flatMap(k => [
+      ...unsentBlocks(k,renderList).map((b,i) => named(b,unsent.get(k)[i].about)),
+      ...(drafts.get(k)?.text ? [named(draftBlock(drafts.get(k).text,notes.get(k)?.unknown,()=>{ drafts.delete(k); renderList(); }),drafts.get(k).about)] : [])]);
+  }
+  const about = r => (projectOf(r.project)?.name || "")+" · "+(r.source==="message" ? r.thread+" · #"+r.message_id : r.title);
+  const named = (b, title) => { b.firstChild.after(dom("p","small",title)); return b; };
+  // What was to be written and was not (or maybe): when the box no longer holds it, it stays in sight.
+  function setAside(r, was, unknown=false) {
+    if (was.text && !holds(was,drafts.get(r.key)?.text || ""))
+      unsent.set(r.key,[...(unsent.get(r.key) || []),{text:was.text, unknown, about:about(r)}]);
   }
   function messages(r, target) {
     const original = r.messages.find(m=>m.id===r.message_id);
@@ -719,7 +760,7 @@
       for (const [key,caption] of [["not_undone",t("未撤销","Not undone")],["not_moved",t("未移走","Not moved")],
         ["not_restored",t("未还原","Not restored")],["new_left",t("剩余新文件","New files left")],
         ["left_untracked",t("只从 git 里拿掉","Only taken out of git")],
-        ["left_ignored",t("开工时被忽略，原样留下","Ignored when the run started, left")]]) {
+        ["left_ignored",t("可能原来就在（被 git 忽略等），原样留下","Maybe there before (ignored by git, for one), left")]]) {
         if (left[key]) b.append(line(caption+" · "+left[key+"_n"],left[key].join("\n"),true));
       }
     }
@@ -748,10 +789,11 @@
   function usage(r) {
     const u=r.usage, b=block(t("本次运行","This run"));
     const dollars = v => v==null ? null : "$"+Number(v).toLocaleString("en-US",{maximumFractionDigits:6});
+    const least = (part, v, f) => !part ? f(v) : v ? t("至少 ","at least ")+f(v) : null;       // only a part of it could be read back
     b.append(line(t("尝试次数","Attempts"),u.count), line(t("执行耗时","Execution time"),u.seconds==null?null:u.seconds+" s"),
-      line("Tokens",u.tokens?.toLocaleString()),line(t("API 等价费用","API equivalent"),dollars(u.ae_usd)),
+      line("Tokens",least(u.at_least,u.tokens,v=>v?.toLocaleString())),line(t("API 等价费用","API equivalent"),least(u.at_least,u.ae_usd,dollars)),
       dom("p","small",t("只统计本次执行尝试，缺失数据保留未知。等价费用不代表订阅实际扣款。","Own attempts only. Missing readings stay unknown. API equivalents are not subscription charges.")));
-    for (const a of r.attempts) b.append(line(name(a.agent),[a.model,a.effort,a.seconds == null ? null : a.seconds+" s",dollars(a.ae_usd)].filter(Boolean).join(" · ")));
+    for (const a of r.attempts) b.append(line(name(a.agent),[a.model,a.effort,a.seconds == null ? null : a.seconds+" s",least(a.usage_partial,a.ae_usd,dollars)].filter(Boolean).join(" · ")));
     if (r.chain) {
       b.append(block(t("记录的返工链","Recorded repair chain"),
         line(t("关联运行","Linked runs"),r.chain.runs?.join("\n"),true),line(t("复核次数","Reviews"),r.chain.reviews),
@@ -898,17 +940,20 @@
   // it. commit: the one-time confirmation. A refusal keeps the draft; an unknown result never invites a retry.
   async function preview(r, action) {
     const text = $("draft")?.value ?? "", reason = action==="reject" ? $("reason")?.value || "" : "";
-    drafts.set(r.key,{text, reason:$("reason")?.value || "", revision:drafts.get(r.key)?.revision || r.revision});
+    const mine = asked = {key:r.key, text, anew:false};
+    drafts.set(r.key,{about:about(r), text, reason:$("reason")?.value || "", revision:drafts.get(r.key)?.revision || r.revision});
     notes.delete(r.key); $("draftError").textContent = ""; $("draftError").className = "note";
     document.querySelectorAll("[data-action=preview]").forEach(b => { b.disabled = true; });
     try {
       const p = await request(api+"/prepare",{key:r.key, revision:r.revision, action, text, reason});
-      job = {preview:p, row:r}; showPreview(p);
-      drafts.set(r.key,{...drafts.get(r.key), revision:r.revision});   // previewed against this version
+      if (asked !== mine) { setAside(r,mine); if (selected===r.key) panel(); return; }      // another preview was asked for since: that one is shown
+      if (drafts.has(r.key)) drafts.set(r.key,{...drafts.get(r.key), revision:r.revision});   // previewed against this version
+      job = {preview:p, row:r, sent:mine}; showPreview(p);
     } catch(e) {
+      setAside(r,mine);
       notes.set(r.key,{text:()=>writeError(e,action), kind:"bad"});
       panel();
-      if (["note_required","text_required","too_long"].includes(e.message)) $("draft")?.focus();
+      if (asked === mine && ["note_required","text_required","too_long"].includes(e.message)) $("draft")?.focus();
       if (e.message==="changed") refresh(true);
     }
   }
@@ -971,19 +1016,23 @@
   async function commit() {
     if (!job || saving) return;
     saving = true;
-    const {preview:p, row:r} = job;
+    const {preview:p, row:r, sent} = job;
     $("commit").disabled = true; $("cancel").disabled = true;
     $("confirmError").textContent = t("正在写入…","Writing…");
     try {
       const out = await request(api+"/confirm",{nonce:p.nonce});
-      drafts.delete(r.key); notes.set(r.key,{text:()=>receiptText(out), kind:"good"});
+      const now = drafts.get(r.key), left = now ? addedTo(sent,now.text) : "";      // what was written since the preview was asked for
+      if (left) drafts.set(r.key,{...now, text:left, reason:""}); else drafts.delete(r.key);
+      notes.set(r.key,{text:()=>receiptText(out), kind:"good"});
       job = null; $("confirm").close(); toast(receiptText(out));
     } catch(e) {
       // Refused: nothing was written. Anything else (no answer, an unknown result): it may have been written.
       const maybe = ["receipt_unknown","queue_not_updated","stale"];         // these may have written something
       const refused = Object.hasOwn(refusals,e.message) && !maybe.includes(e.message);
       const text = () => refused || maybe.includes(e.message) ? writeError(e) : t(...refusals.receipt_unknown);
-      notes.set(r.key,{text, kind:"bad", unknown:!refused});
+      const here = holds(sent,drafts.get(r.key)?.text || "");
+      setAside(r,sent,!refused);
+      notes.set(r.key,{text, kind:"bad", unknown:!refused && here});
       $("confirmError").textContent = text(); $("cancel").disabled = false;
       $("commit").disabled = true; job = null;               // never the same confirmation twice from here
       setLabel($("cancel"),t("关闭并刷新","Close and refresh"));
@@ -994,7 +1043,7 @@
   }
 
   async function refresh(manual=false) {
-    if (fetching || saving || $("confirm").open) { force ||= manual; return; }
+    if (fetching || saving || $("confirm").open || !manual && composing?.isConnected) { force ||= manual; return; }
     fetching=true;
     try {
       const next=await request(api);
@@ -1022,7 +1071,7 @@
   $("commit").onclick=commit;
   $("cancel").onclick=()=>{ if (!saving) $("confirm").close(); };
   $("confirm").oncancel=e=>{ if (saving) e.preventDefault(); };          // Esc: like Cancel, never mid-write
-  $("confirm").onclose=()=>{ job=null; panel(); refresh(true); $("draft")?.focus({preventScroll:true}); };
+  $("confirm").onclose=()=>{ if (job) setAside(job.row,job.sent); job=null; panel(); refresh(true); $("draft")?.focus({preventScroll:true}); };
   $("query").oninput=renderList;
   $("projectQuery").oninput=()=>{ if (data) sidebar(data.tasks.filter(r=>!project || r.project===project)); };
   $("skip").onclick=e=>{ e.preventDefault(); body.classList.remove("showMenu","showItem"); $("tasks").focus(); };

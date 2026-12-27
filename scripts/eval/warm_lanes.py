@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import r2  # noqa: E402
-from common import ROOT, append_jsonl, git, make_repo, read_jsonl  # noqa: E402
+from common import ROOT, append_jsonl, git, make_repo, may_change, read_jsonl  # noqa: E402
 from tasks_r2 import PAR10, PIECES, piece_brief  # noqa: E402
 
 OUT = ROOT / ".ccx" / "eval" / "warm"
@@ -32,6 +32,7 @@ def lanes_unit(u: dict, a, work: Path, n: int) -> dict:
     repo, hub = r2._paths(u, work)
     make_repo(PAR10, repo)
     hinfo = r2.make_hub(hub)
+    may_change(repo, hub)
     plan = {"tasks": [{"id": f"{u['label']}:{p['id']}", "brief": piece_brief([p]), "to": "codex",
                        "model": "gpt-6-luna", "effort": "low", "mode": "write", "check": r2.ACCEPT,
                        "cwd": str(repo), "minutes": 5} for p in PIECES]}

@@ -7,6 +7,8 @@ import ast
 import contextlib
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -17,7 +19,7 @@ from unittest import mock
 import pytest
 from _own_sleep import own_sleep
 
-from ccx import agents, cli, learn, ledger, ledger_repair, pipeline, relay_lock, review, review_task, tokenflow, ui, ways, workspace
+from ccx import agents, cli, learn, ledger, ledger_repair, needsyou, pipeline, relay_lock, review, review_task, tokenflow, ui, ways, workspace
 from ccx.commands import delegation
 from ccx.config import Paths
 from ccx.delegate import Request
@@ -360,9 +362,8 @@ def _backfill(p, tmp_path):
 
 def _task_resume(p, tmp_path):
     task = SimpleNamespace(plan={"steps": [{"n": 1, "title": "t", "status": "todo"}]}, dir=tmp_path, save=lambda: None)
-    (tmp_path / "checkpoint.md").write_text("where it stood", encoding="utf-8")
     with (mock.patch.object(delegation, "paths", return_value=p), mock.patch.dict(os.environ),
-          mock.patch.object(learn, "module", return_value=SimpleNamespace(Task=lambda *_: task))):
+          mock.patch.object(learn, "module", return_value=SimpleNamespace(Task=lambda *_: task, render_brief=lambda t: "where it stood"))):
         assert delegation.cmd_task(SimpleNamespace(task_cmd="resume", task="x", cwd=str(tmp_path))) == 0
 
 
@@ -464,6 +465,28 @@ def test_the_page_reader_waits_a_moment_only_when_it_has_no_copy(tmp_path):
     with refused(f, FOREVER) as seen:
         assert rd.json_file(f)["n"] == 1 and seen.waited == 0          # the last good copy, at once
     assert rd.json_file(f)["n"] == 22
+
+
+def test_the_run_list_reads_again_what_was_locked_once(tmp_path):
+    p = Paths(tmp_path / "hub")
+    put_run(p.hub, "one", tmp_path, state="running", result=None, ok=False)
+    rd = ui.Reader(p)
+    assert ui.runs_view(rd)["runs"][0]["running"]
+    put_run(p.hub, "one", tmp_path)                                    # it ended, and nothing is written to it any more
+    with refused(record_of(p, "one"), FOREVER):
+        assert ui.runs_view(rd)["runs"][0]["running"]                  # what is known of it
+    assert not ui.runs_view(rd)["runs"][0]["running"]
+
+
+def test_what_waits_is_counted_again_when_a_record_was_locked_once(tmp_path):
+    p = Paths(tmp_path / "hub")
+    put_run(p.hub, "one", tmp_path, state="running", result=None, ok=False)
+    rd = ui.Reader(p)
+    assert not needsyou.waiting_runs(p, rd=rd)
+    put_run(p.hub, "one", tmp_path, ok=False, result={"status": "blocked", "summary": "x"})
+    with refused(record_of(p, "one"), FOREVER):
+        needsyou.waiting_runs(p, rd=rd)
+    assert list(needsyou.waiting_runs(p, rd=rd)) == ["one"]
 
 
 def test_a_file_that_stays_locked_costs_the_page_one_short_wait_not_one_a_poll(tmp_path):
@@ -668,7 +691,8 @@ def _parsers_in(tree: ast.AST) -> set[str]:
 def file_parsers(source: str) -> set[str]:
     """The functions of a module that parse the file they are given: whoever hands them a run.json parses it."""
     tree = ast.parse(source)
-    return {f.name for f in _functions(tree) if _parses(f, {a.arg for a in f.args.args} - {"self"}, _parsers_in(tree))
+    parsers = _parsers_in(tree)                                 # once: it reads the whole module
+    return {f.name for f in _functions(tree) if _parses(f, {a.arg for a in f.args.args} - {"self"}, parsers)
             and any(isinstance(n, ast.Attribute) and n.attr in ("read_text", "read_bytes", "open") for n in ast.walk(f))}
 
 
@@ -733,3 +757,10 @@ def test_what_another_thread_waits_is_not_counted(tmp_path):
     finally:
         done.set()
         t.join(30)
+
+
+def test_what_subprocess_waits_for_a_program_is_not_counted(tmp_path):
+    """One that has said all it has to say, and ends a moment later."""
+    with refused(tmp_path / "run.json") as seen:
+        r = subprocess.run([sys.executable, "-c", "import os, time; os.close(1); os.close(2); time.sleep(0.5)"], capture_output=True, timeout=60)
+    assert r.returncode == 0 and seen.waited == 0

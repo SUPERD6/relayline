@@ -17,11 +17,12 @@ ccx config set run.keep_awake true   # Windows, macOS: no sleep while a run is a
 | A restart, a shutdown or a power cut while it was at work | when you sign in to Windows |
 
 **A queue goes on too, when you said yes to the whole of it** (`ccx q nod`, [docs/advanced.md](advanced.md)): at the same moments ccx starts
-`ccx q run` for that folder again, which finds out by itself what was cut off and what is left; the `--max-usd`, `--max` and `--lanes` you gave hold again (a cap you name later counts instead, for the pieces that call starts: one with `--retry`, or those it gets to with `--approved` or `--grant`; for the whole list: `ccx q run --max-usd N` without these). A tool that did not say when its limit is
+`ccx q run` for that folder again, which finds out by itself what was cut off and what is left; the `--max-usd`, `--max` and `--lanes` you gave hold again (a cap you name later counts instead, for the pieces that call starts: one with `--retry`, or those it gets to with `--approved` or `--grant`; for the whole list: `ccx q run --max-usd N` without these).
+With the [person check](grants.md#person-check-windows-hello) on, your yes in its window to a `--max-usd` above what the pieces had holds for these starts too, for the pieces your yes to the list covered when that run began, if the window said so (only when `run.go_on` is on and there are such pieces by then, and the command has no `--once`, `--approved` or `--retry`). A piece that has begun keeps the cap it got. A piece you add or change after that, and say yes to, keeps the cap it has; so does every piece when the check was switched on only later. The same command typed again asks you about them. No window comes up while nobody is there. A tool that did not say when its limit is
 back, or another reason why nothing got further: it is tried again after 10 minutes, then after twice as long each time, six times, and the
 computer is not woken for that. So it is when the list got further first and then stopped for another reason, a full disk say. A question a piece asks you, and a piece that needs a yes of its own, keep waiting for you. In a project at
 level L0 your yes to the list does not cover the pieces that change files: raise the level and run `ccx q run` yourself.
-Where nothing is left but pieces that build on one whose review comes later (`review.late`), nothing starts them once it has passed: run `ccx q run` yourself.
+Where nothing is left but pieces that wait for your answer, or for a review that comes later (`review.late`), the list goes on as soon as that is there; that needs no alarm, so it does not depend on `run.go_on` or on Windows.
 
 It goes on through an ordinary `ccx resume` in the same conversation. The caps, permissions, approvals and allowed models are
 those of that moment, and nobody is there to say yes: what needs a yes is refused and waits for you.
@@ -31,6 +32,13 @@ those that had theirs do not get another. Nobody goes on that is weaker than the
 job, and what every vendor used counts towards its one cap; without a cap (`--max-usd`, `[run] max_usd`) every wait may cost one more turn of each.
 What you held the run to stays (`--no-subagents`, `--subagents`, `--budget`, `--no-escalate`, `--no-fallback`, `--review`, `--context off`).
 
+**A queue waits for its branch.** When another branch is checked out in the folder than when the queue stopped, and one of its open
+pieces would change files, it does not go on there, also when you switch while it is at work by itself: it stops before the next
+piece. `ccx q ls` says which branch it waits for; ccx looks again every half hour while the computer is on, for a week. To go on
+where you are now, run `ccx q run` yourself: from then on it is that branch. On no branch (a detached HEAD) it goes by the commit; commits made right there count as the same place.
+Pieces that only read, and folders without git, are not held up. An answer or a review that comes while another branch is there
+waits in the same way; with `run.go_on` off nothing looks again, so go back to the branch and run `ccx q run`.
+
 **Only while plugged in.** On battery nothing is woken, started or kept awake; ccx looks again every half hour while the
 computer is on. Whether an alarm may wake the computer is decided when it is set. Plugged in then and unplugged while asleep: Windows' own
 setting for wake timers on battery decides whether it wakes; no work starts then. On battery then and plugged in later: it is not
@@ -38,7 +46,7 @@ woken, and the work goes on once the computer is on. From the alarm until that w
 sleep, whatever `run.keep_awake` says. Without a network, or with too little room on a disk (`run.min_free_mb`), ccx also looks again every half hour.
 
 **Never by itself:** a run you stopped, judged or went on with yourself; one whose window you closed; one whose folder
-is not as it left it (a file, a commit, `ccx undo`), or where somebody is at work; a write run that goes on from one whose work `ccx undo` took out of the project and that was not put back by then (the answer names those that wait for a limit in `will_not_go_on`); a queue without that yes, or one you ended yourself (`--once`, Ctrl+C, `ccx stop`, also when the computer went down before the stop was confirmed); work that is done and only waits for its review (`review.late`), and reviews and other runs ccx starts itself; anything billed per token
+is not as it left it (a file, a commit, another branch, `ccx undo`), or where somebody is at work; a write run that goes on from one whose work `ccx undo` took out of the project and that was not put back by then (the answer names those that wait for a limit in `will_not_go_on`); a queue without that yes, or one you ended yourself (`--once`, Ctrl+C, `ccx stop`, also when the computer went down before the stop was confirmed); work that is done and only waits for its review (`review.late`), and reviews and other runs ccx starts itself; anything billed per token
 (`--to deepseek`, `--to dsh` and the like, also when only its reviewer, named in the work or in `[review]`, is; for a queue also when `routing.auto_paid` is on); a run in a project at level L0; after `ccx stop --all`; after a week; after three times in a row that got nowhere.
 Nor does it spend money past a plan with nobody there: a tool that is nearly out of quota and would go on for money, or may, waits for its reset, also where you agreed to that
 in `quota.paid_overflow` ([features.md](features.md#paid-use-past-the-plan)); a run you start yourself goes by your yes.

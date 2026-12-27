@@ -171,6 +171,22 @@ class TestRun(Base):
         self.assertTrue(any("UNVERIFIED" in n for n in out["lineup"]["notes"]))
         self.assertNotIn("review", self.rec(out["stages"][1]["run_id"]))
 
+    def test_a_pass_by_one_who_did_not_see_all_of_the_change_stays_in_doubt(self):
+        """It goes on, and says so: in the receipt, in the build's own record, to the stage that comes after."""
+        big = {"FAKE_WRITE_CODEX": f"{self.work / 'a.py'}=" + "x = 2 #" + "y" * 15000}
+        self.conf('[presets.t]\nstages = [{ kind = "build", use = "codex:gpt-6.1-sol:medium" }, { kind = "review", use = "claude:sonnet:low" }, '
+                  '{ kind = "docs", use = "claude:sonnet:low", paths = ["*.md"] }]\n')
+        out = self.go("change x to 2", preset="t", env={**big, "FAKE_NOT_OPENED": ""})
+        row = next(s for s in out["stages"] if s["stage"] == "review")
+        self.assertEqual((out["state"], row["status"], row["not_opened"]), ("done", "not all seen", ["a.py"]))
+        self.assertIn("a.py", str(row["notes"]))
+        self.assertIn("review pass (incomplete or in doubt", "\n".join(pipeline.receipt_lines(out)))
+        self.assertEqual(self.rec(out["stages"][0]["run_id"])["review"]["not_opened"], ["a.py"])
+        self.assertIn("REVIEW: pass (incomplete or in doubt", self.prompts("claude")[-1])
+        clear = self.go("change x to 3", preset="t", env={k: v + "z" for k, v in big.items()})
+        self.assertEqual(next(s for s in clear["stages"] if s["stage"] == "review")["status"], "done")
+        self.assertNotIn("review", self.rec(clear["stages"][0]["run_id"]))
+
     def test_a_quota_stop_hands_nothing_to_another_agent(self):
         out = self.go("change x to 2", env={"FAKE_STATUS_CODEX": "quota"}, code=1)
         self.assertEqual((out["stopped_at"], len(self.runs())), ("build", 2))

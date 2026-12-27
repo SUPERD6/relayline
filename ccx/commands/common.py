@@ -1,6 +1,7 @@
 """Helpers shared by the command modules (output, caller/lead detection, routing resolution)."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import random
@@ -12,6 +13,7 @@ from pathlib import Path
 
 from .. import daymoney, learn, ledger, quota, router
 from ..agents import auto_routed, reads_lead
+from ..config import warn_once
 from ..tiermodels import tier_spec_safe
 from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
 from ..jsonfile import atomic_json
@@ -27,14 +29,21 @@ def _out(obj) -> None:
     print(json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8", "backslashreplace").decode("utf-8"))
 
 
+def answer_out(obj) -> None:
+    """`_out` for what a job hands back to the AI that asked for it: with secrets masked, as over MCP (transcript.masked)."""
+    from ..transcript import masked
+    _out(masked(obj))
+
+
 def lead_out(res: dict, cfg: dict | None = None) -> None:
     """A run's result as the lead is handed it: one JSON line when nothing needs its eyes, else the whole result
     (ccx/leadview.py; `output.lead full` restores the whole one always)."""
     from .. import leadview
+    from ..transcript import masked
     if cfg is None:
         from ..config import load_config, paths
         cfg = load_config(paths())
-    obj, one = leadview.render(res, cfg)
+    obj, one = leadview.render(masked(res), cfg)            # before a long text is cut
     print(leadview.dumps(leadview.with_headline(obj), one))
 
 
@@ -50,18 +59,30 @@ def human_tail(lines: list[str], stream=None) -> None:
         print("\n" + "\n".join(lines), file=stream)
 
 
-def detach(args: list[str], log: Path, env: dict, cwd: str | None = None):
+def detach(args: list[str], log: Path, env: dict, cwd: str | None = None, piped: str | None = None, lone: bool = False):
     """Start `ccx <args>` detached (hidden console), its output into `log`: `ccx run --bg`, `ccx discuss --bg`.
-    Returns the Popen, for a caller that waits on it in the same call (`ccx run --bg --wait N`)."""
+    Returns the Popen, for a caller that waits on it in the same call (`ccx run --bg --wait N`). `piped`: what this
+    process read from its stdin for a `-` among `args`; the detached one reads the same from its own. `lone`: it is no child
+    of this process either (winproc.ON_ITS_OWN), and the Popen is not its own."""
     import subprocess
+    import tempfile
     from .. import lead
     from ..config import ccx_argv
-    from ..winproc import BACKGROUND as kw   # hidden console: its git/codex/claude calls pop no windows
+    from ..winproc import BACKGROUND as kw, ON_ITS_OWN   # hidden console: its git/codex/claude calls pop no windows
+    args = [x for x in args if x != "--bg" and (not (x[:5] == "--usu" and "--usual-cap".startswith(x)) or lead.by_connection())]
     log.parent.mkdir(parents=True, exist_ok=True)
-    with open(log, "w", encoding="utf-8") as lf:
-        return subprocess.Popen([*ccx_argv(), *[x for x in args if x != "--bg"]], stdout=lf,
-                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, lead.BEHIND: lead.hand_on(), **env},
+    with open(log, "w", encoding="utf-8") as lf, contextlib.nullcontext() if piped is None else tempfile.TemporaryFile() as given:
+        if given:
+            given.write(piped.encode(getattr(sys.stdin, "encoding", None) or "utf-8", "surrogateescape"))
+            given.seek(0)
+        proc = subprocess.Popen([*([sys.executable, "-I", "-S", "-c", ON_ITS_OWN] if lone else []), *ccx_argv(), *args], stdout=lf,
+                                stderr=subprocess.STDOUT, stdin=given or subprocess.DEVNULL, env={**os.environ, lead.BEHIND: lead.hand_on(), **env},
                                 cwd=cwd or os.getcwd(), **kw)
+    if lone:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            if proc.wait(30):
+                raise OSError(f"it could not be started: see {log}")
+    return proc
 
 
 def _caller(explicit: str | None) -> str:
@@ -101,6 +122,11 @@ def _session_keeps_mode(agent: str) -> bool:
     return agent in NAMES and get(agent).run_env is not None
 
 
+def other_mode(r: dict, mode: str | None, to: str) -> bool:
+    """Run `r`'s session cannot take a task in `mode`: it keeps the read-only / write it started with."""
+    return bool(mode and r.get("mode") and r["mode"] != mode and _session_keeps_mode(to))
+
+
 # how a run ended whose session the next task does not go on in by itself; `ccx resume` still can
 CUT_SHORT = ("quota", "capacity", "auth", "timeout", "max_usd", "user_stopped", "interrupted", "env")
 
@@ -127,7 +153,7 @@ def find_continuable(p, lead: str | None, cwd: Path, to: str, mode: str | None =
             return None
         if int(r.get("continue_depth") or 0) + 1 >= CONTINUE_MAX_DEPTH:
             return None
-        if mode and r.get("mode") and r["mode"] != mode and _session_keeps_mode(to):
+        if other_mode(r, mode, to):
             return None
         return r["run_id"]
     return None
@@ -189,8 +215,9 @@ SEAT_WINDOW_SEC = 7 * 86400    # a named seat keeps its session a week (re-readi
 SEAT_MAX_DEPTH = 30             # still cheaper than starting over); after 30 tasks it starts fresh
 
 
-def find_seat(p, seat: str, cwd: Path, to: str) -> str | None:
-    """The last run of a named seat ("reviewer") in this folder on this agent: its session takes the next task."""
+def find_seat(p, seat: str, cwd: Path, to: str, mode: str | None = None) -> str | None:
+    """The last run of a named seat ("reviewer") in this folder on this agent: its session takes the next task, unless that
+    is in another mode (`mode`) than the session keeps."""
     from ..archive import archived_ids
     gone = archived_ids(p)
     here = str(cwd.resolve())
@@ -199,7 +226,7 @@ def find_seat(p, seat: str, cwd: Path, to: str) -> str | None:
             continue
         if time.time() - (r.get("ts") or 0) > SEAT_WINDOW_SEC or r["run_id"] in gone or not r.get("session_id"):
             return None
-        if r.get("kind") in CUT_SHORT or int(r.get("continue_depth") or 0) + 1 >= SEAT_MAX_DEPTH:
+        if r.get("kind") in CUT_SHORT or int(r.get("continue_depth") or 0) + 1 >= SEAT_MAX_DEPTH or other_mode(r, mode, to):
             return None
         return r["run_id"]
     return None
@@ -226,8 +253,11 @@ def cash_ready(p, cfg: dict, quota: dict) -> list[str]:
         return []
     out = []
     for ag in provider_agents(cfg):
-        if ag in cash.get("agents", []) and not daymoney.left(p, cfg, ag)[1]:
-            out.append(ag)
+        try:
+            if ag in cash.get("agents", []) and not daymoney.left(p, cfg, ag)[1]:
+                out.append(ag)
+        except ValueError as e:                  # its limit is written wrong: the others may work
+            warn_once(f"{e}. {ag} is left out")
     return out
 
 
@@ -415,9 +445,8 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
                         and not explicit and random.random() < rate)
         if self_run:
             route["ab"] = _ab_open(p, caller, route["b"], pk["rung"], spec.get("brief", ""),
-                                   size=ab_size_signals(route, spec),
-                                   **({"trial": tr["id"], "bucket": route["bucket"], "kind": route["kind"],
-                                       "lead_session": lead_session_id(caller)} if tr else {}))
+                                   size=ab_size_signals(route, spec), lead_session=lead_session_id(caller),
+                                   **({"trial": tr["id"], "bucket": route["bucket"], "kind": route["kind"]} if tr else {}))
             why = (f"the {tr['id']} comparison puts about {tr['rate']:.0%} of tasks on your side" if tr else
                    f"randomly chosen ~{rate:.0%} of tasks")
             route["advice"] = (f"ab-sample: do this one yourself ({why}, to measure what delegating saves), then "

@@ -153,7 +153,7 @@ def test_a_made_up_job_goes_through_its_life():
         row = demo.row(job)
         seen += [] if row["lane"] in seen else [row["lane"]]
         demo.now += 1
-    assert seen == ["doing", "reviewing", "ended"] and (row["state"], row["proof"], row["review"]) == ("done", "checked", "passed") and demo("job", id=job)["reviewer_said"]
+    assert seen == ["doing", "reviewing", "ended"] and (row["state"], row["proof"], row["review"]) == ("done", "reviewed", "passed") and demo("job", id=job)["reviewer_said"]
 
     def act(name, **more):
         return demo(name, job=job, seen=demo.row(job)["rev"], **more)
@@ -174,6 +174,18 @@ def test_a_made_up_job_goes_through_its_life():
     act("go_on")
     assert job in demo("stop", all=True)["stopped"] and not [r for r in demo("look")["jobs"] if r["state"] == "running"]
     assert demo("stop") == "bad_request"                                              # nothing named is not everything
+
+
+def test_another_ai_goes_on_with_a_made_up_job():
+    demo = Demo()
+    row = next(r for r in demo("look")["jobs"] if "go_on" in r["can"] and r["by"]["agent"] != "claude")
+    assert demo("go_on", job=row["id"], seen=row["rev"], to={"agent": "claude"}, say="补一个测试")["done"]        # as the page sends it: no model
+    new = demo.row(row["id"])
+    assert new["state"] == "running" and new["by"]["agent"] == "claude" and new["by"]["model"]
+    assert (new["moved"]["from"]["agent"], new["moved"]["to"]["agent"]) == (row["by"]["agent"], "claude")
+    demo.now += 60
+    row = demo.row(row["id"])
+    assert demo("go_on", job=row["id"], seen=row["rev"], to={"agent": "kimi"}) == "bad_request"                 # it has none of that name
 
 
 def test_a_question_is_answered_with_what_came_back():
@@ -323,6 +335,24 @@ def test_a_deleted_page_is_not_found_and_not_a_crash(served, monkeypatch, tmp_pa
     assert get(served, "/chat.js")[0] == 404 and post(served, API + "look", {})[0] == 200
 
 
+def test_the_demo_page_is_known_as_made_up(monkeypatch):
+    from ccx import cli, ui
+    made = []
+
+    class Page:
+        url = "http://127.0.0.1:1/#k=x"
+
+        def __init__(self, *_, **kw):
+            made.append(bool(kw.get("made_up")))
+
+        def serve(self):
+            return "test"
+    monkeypatch.setattr(ui, "UI", Page)
+    for more in ([], ["--demo"]):
+        assert cli.main(["ui", "--chat", "--no-open", *more]) == 0
+    assert made == [False, True]
+
+
 def test_the_command_is_off_by_default_and_says_what_it_needs(capsys):
     a = cli.build_parser().parse_args(["ui"])
     assert a.chat is False
@@ -342,12 +372,12 @@ def test_both_languages_have_every_word_the_page_asks_for():
         assert any(k.startswith(made) for k in WORDS["en"]), made
     for made, kind, not_there in (("n_", "note", {"no_undo", "cost_unknown"}),              # beside the button and the price
                                   ("cost_", "why_cost", {"expected"}),                       # the plain "About $…"
-                                  ("rev_", "why_review", {"small", "told_not_to", "read", "none_free"}),        # nobody reviews
-                                  ("rev_none_", "why_review", {"named", "big", "if_big", "always"}),            # somebody does
+                                  ("rev_", "why_review", {"small", "told_not_to", "read", "none_free", "no_git"}),        # nobody reviews
+                                  ("rev_none_", "why_review", {"named", "big", "if_big", "always", "no_check"}),            # somebody does
                                   ("no_rev_", "why_review", set()), ("why_", "why", set()), ("taken_", "taken", set()),
                                   ("proof_", "proof", set()), ("step_", "step", set()), ("pace_", "pace", set()), ("by_", "who", set()),
                                   ("raw_", "text_of", set()), ("c_", "confirm_state", {"yours"}),
-                                  ("state_", "state", {"running", "needs_the_person", "done", "stopped"}),      # shown by its place
+                                  ("state_", "state", {"running", "done", "stopped"}),      # shown by its place
                                   ("review_", "review", {"not_yet", "skipped", "not_run", "missing", "unknown"})):
         assert {made + w for w in SPEC["words"][kind]["words"].keys() - not_there} <= WORDS["en"].keys()
     for k in WORDS["en"]:
@@ -474,11 +504,11 @@ def test_a_lost_answer_and_a_job_under_review_in_a_browser(served, tmp_path):
         for check, now in (("not_yet", 0), ("passed", 1)):
             b.evaluate(look % (rev % check))
             b.wait_for(f"[...document.querySelectorAll('#job .way li')].findIndex(n=>n.classList.contains('now'))==={now}")
-        b.evaluate(look % "lane:'done',state:'said_done',reviewer:{agent:'claude'},review:'passed',proof:'checked'")
+        b.evaluate(look % "lane:'done',state:'said_done',reviewer:{agent:'claude'},review:'passed',proof:'reviewed'")
         b.wait_for(f"({shown}).includes('Reviewed, no problem found.')")
         # the named one did not finish it; steps without a price; a problem found later stands beside the result
         b.evaluate(look % "lane:'done',state:'said_done',need:undefined,moved:{from:{agent:'codex'},to:{agent:'claude'},why:'quota',named:true},spent:{usd:null,unpriced:2}")
-        b.wait_for(f"({shown}).includes('You named Codex') && ({shown}).includes('2 more steps without a price')")
+        b.wait_for(f"({shown}).includes('You named Codex') && ({shown}).includes('What 2 more steps cost is not fully known')")
         # clicks beside an open question go along with its answer, also what was taken back, and a new language does not lose them
         text = "document.querySelector('#reply').innerText"
         say = "(()=>{const s=document.getElementById('say');s.value=%s;s.dispatchEvent(new Event('input'));document.getElementById('box').requestSubmit()})()"
@@ -623,6 +653,513 @@ def test_an_answer_that_arrived_without_a_word_back_is_not_called_unsent(served,
         b.wait_for("document.getElementById('jobForm').innerText.includes('no longer waits')")
         said = b.evaluate("document.getElementById('jobForm').innerText")
         assert "probably did" in said and "not sent" not in said and b.evaluate("document.getElementById('words').value") == "the shop"
+    finally:
+        b.close()
+
+
+ASK = "(()=>{const s=document.getElementById('say');s.value=%s;s.dispatchEvent(new Event('input'));document.getElementById('box').requestSubmit()})()"
+FREE = "document.getElementById('send').getAttribute('aria-disabled')==='false'"
+
+
+def _open(served, tmp_path, lang="en"):
+    b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path.parent / (tmp_path.name + "-browser"))
+    b.call("Page.navigate", {"url": served.url})
+    b.wait_for("!!document.querySelector('.item')")
+    b.evaluate(f"document.documentElement.lang.startsWith('{lang}') || document.getElementById('lang').click()")
+    b.wait_for(f"document.documentElement.lang.startsWith('{lang}') && !!document.querySelector('.item')")
+    return b
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_a_question_about_files_that_did_not_pass_shows_what_is_wrong_with_them(served, tmp_path):
+    """The job waits for an answer, and its files wait too (ccx/apijobs.py `beside`): the button is one that takes files, and
+    what the review found stands above it."""
+    b = _open(served, tmp_path)
+    try:
+        b.evaluate("(()=>{const f=window.fetch;window.fetch=async(u,o)=>{const r=await f(u,o);if(!u.endsWith('/job'))return r;const out=await r.json();"
+                   "Object.assign(out.data,{findings:[{say:'off by one in the loop',must:true,fixed:'no'}]});"
+                   "Object.assign(out.data.job,{mode:'write',proof:'failed',review:'issues',in_folder:'no',can:['answer','accept','go_on']},window.more||{});"
+                   "return new Response(JSON.stringify(out),{status:r.status})}})()")
+        b.evaluate("document.querySelector('[data-f=s1]').click()")
+        b.wait_for("document.querySelector('#job')?.innerText.includes('off by one in the loop')")
+        said = b.evaluate("document.querySelector('#job').innerText")
+        assert "Got it" not in said and "Did not pass" in said and "If you accept it as it is, this question is dropped." in said
+        assert b.evaluate("document.querySelector('#job [data-f=accept]').innerText") == "Accept"
+        # it was stopped: nothing waits for the person, and the button is there
+        b.evaluate("document.querySelector('[data-f=close]').click();window.more={state:'stopped',need:undefined,can:['accept','go_on']};"
+                   "document.querySelector('[data-f=s1]').click()")
+        b.wait_for("document.querySelector('#job')?.innerText.includes('Stopped.')")
+        assert "off by one in the loop" in b.evaluate("document.querySelector('#job').innerText")
+        # what the button says and what stands above it, by what is known of the files
+        shown = lambda more: (b.evaluate("document.querySelector('[data-f=close]').click();window.more=" + json.dumps(more) + ";document.querySelector('[data-f=s1]').click()"),
+                              b.wait_for(f"!!document.querySelector('#job [data-f=accept]') && (document.querySelector('#job [data-f=tests]')?.innerText ?? '').includes({more['x']!r})"),
+                              b.evaluate("document.querySelector('#job').innerText"), b.evaluate("document.querySelector('#job [data-f=accept]').innerText"))[2:]
+        said, button = shown({"proof": "unfinished", "review": "missing", "check": "missing", "x": "No tests were run."})
+        assert button == "Accept without a review" and "Not finished" in said
+        said, button = shown({"proof": "unfinished", "review": "skipped", "check": "passed", "x": "Tests passed."})
+        assert button == "Accept" and "Not finished" in said
+        said, button = shown({"proof": "failed", "review": "issues", "check": "passed", "taken": "yes", "x": "Tests passed."})      # accepted, and not in the project yet
+        assert button == "Accept" and "Did not pass" in said and "off by one in the loop" in said and "Accepted." not in said
+        said, button = shown({"mode": "read", "proof": "own_word", "review": "skipped", "in_folder": "yes", "x": ""})
+        assert button == "Got it"
+        said, _ = shown({"proof": "reviewed", "review": "passed", "check": "missing", "state": "done", "x": "No tests were run."})
+        assert "Reviewed" in said and "Checked" not in said and "cover" not in said
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_tests_are_promised_only_where_there_are_some(served, tmp_path):
+    """ccx runs a check only where one is set: elsewhere the plan, the job at work and its result say that nothing is tested."""
+    b, plan = _open(served, tmp_path), "document.querySelector('#reply').innerText"
+    try:
+        assert b.evaluate("document.getElementById('project').value") == "p-shop"          # where the page was opened
+        for project, tested, line, none in (("p-shop", True, "Claude does it, ccx runs the tests", "Only the tests ran."),
+                                            ("p-docs", False, "Claude does it", "ccx had no tests to run either.")):
+            b.evaluate(f"(()=>{{const p=document.getElementById('project');p.value='{project}';p.dispatchEvent(new Event('change'))}})()")
+            b.evaluate(ASK % "'Claude writes, no review. Fix the footer'")
+            b.wait_for(f"!!document.querySelector('[data-f=start]') && {FREE}")
+            said = b.evaluate(plan)
+            assert ("ccx runs the tests afterwards" in said, "it does not test the result" in said) == (tested, not tested), said
+            assert "No separate review, as you asked." in said and "still run" not in said
+            b.evaluate("document.querySelector('[data-f=start]').click()")
+            b.wait_for("!!document.querySelector('#job .way')")
+            assert b.evaluate("document.querySelector('#job .way li').innerText").split("\n")[0] == line
+            b.evaluate("document.querySelector('#job [data-f=stop]').click()")
+            b.wait_for("!!document.querySelector('#job [data-f=goon]')")
+            b.evaluate("document.querySelector('[data-f=close]').click()")
+            # a small change nobody reviewed, as its result says it
+            b.evaluate("(()=>{const f=window.plain=window.plain||window.fetch;window.fetch=async(u,o)=>{const r=await f(u,o);if(!u.endsWith('/job'))return r;const out=await r.json();"
+                       "Object.assign(out.data,{why_review:'small'});Object.assign(out.data.job,{check:'%s',review:'skipped'});return new Response(JSON.stringify(out),{status:r.status})}})()"
+                       % ("passed" if tested else "missing"))
+            b.evaluate("document.querySelector('[data-f=s4]').click()")
+            b.wait_for("document.querySelector('#job')?.innerText.includes('A small change: no separate review.')")
+            assert none in b.evaluate("document.querySelector('#job').innerText")
+            b.evaluate("document.querySelector('[data-f=close]').click();window.fetch=window.plain")
+        # with nothing to test, a small change is reviewed too, and that is the reason
+        b.evaluate(ASK % "'Claude writes. Fix the footer in docs-site'")
+        b.wait_for(f"({plan}).includes('Codex gpt-6.3-astra reviews (ccx has no tests to run here') && {FREE}")
+        assert "test the result" not in b.evaluate(plan)
+    finally:
+        b.close()
+
+
+def test_the_same_words_again_are_not_taken_for_a_new_job_without_a_word():
+    demo = Demo()
+    ask = {"text": "Codex writes, no review. Fix the footer", "open": "p-shop"}
+    first = demo("plan", **ask)["plan"]
+    assert "same_as" not in first
+    jid = demo("start", plan=first["id"])["done"]["job"]["id"]
+    again = demo("plan", **ask)["plan"]
+    assert (again["same_as"], again["notes"][0]) == (jid, "same_running")
+    demo("stop", job=jid)
+    assert "same_as" not in demo("plan", **ask)["plan"]                         # it came to nothing: to be done again
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_the_same_words_again_ask_first(served, tmp_path):
+    b, plan = _open(served, tmp_path, "zh"), "document.querySelector('#reply').innerText"
+    try:
+        for n in (1, 2):
+            b.evaluate(ASK % "'Codex 写，改一下页脚'")
+            b.wait_for(f"!!document.querySelector('[data-f=start]') && {FREE}")
+            if n == 1:
+                assert "再做一遍" not in b.evaluate(plan) and not b.evaluate("!!document.querySelector('[data-f=same]')")
+                b.evaluate("document.querySelector('[data-f=start]').click()")
+                b.wait_for("!!document.querySelector('#job .way')")
+                b.evaluate("document.querySelector('[data-f=close]').click()")
+        said = b.evaluate(plan)
+        assert "同一句话的那件活正在做" in said and "再做一遍" in said and "开工" not in said
+        assert b.evaluate("document.querySelector('#reply .primary').innerText") == "看那一件"
+        b.evaluate("document.querySelector('[data-f=same]').click()")
+        b.wait_for("document.querySelector('#job h2')?.innerText.includes('改一下页脚')")
+    finally:
+        b.close()
+
+
+RELOAD = "(()=>{window.old=1;location.reload()})()"
+FRESH = "window.old===undefined && !!document.querySelector('.item')"
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_what_was_not_sent_is_there_after_a_reload(served, tmp_path):
+    b, say = _open(served, tmp_path), "document.getElementById('say').value"
+    try:
+        # half a sentence, with who was picked and for which project
+        b.evaluate("(()=>{const s=document.getElementById('say');s.value='Fix the foo';s.dispatchEvent(new Event('input'));const p=document.getElementById('project');p.value='p-docs';"
+                   "p.dispatchEvent(new Event('change'));document.getElementById('who').click();document.querySelector('[data-f=to-codex]').click()})()")
+        b.evaluate(RELOAD)
+        b.wait_for(f"{FRESH} && {say}!==''")
+        assert b.evaluate(f"[{say},document.getElementById('project').value]") == ["Fix the foo", "p-docs"]
+        assert "Codex" in b.evaluate("document.getElementById('who').innerText")
+        # a plan that was shown is shown again, as it was picked
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        b.wait_for(f"!!document.querySelector('[data-f=start]') && {FREE}")
+        b.evaluate(RELOAD)
+        b.wait_for(f"{FRESH} && !!document.querySelector('[data-f=start]') && {FREE}")
+        line = b.evaluate("document.querySelector('#reply .line').innerText")
+        assert line.startswith("Codex") and "docs-site" in line
+        # what was started is not
+        b.evaluate("document.querySelector('[data-f=start]').click()")
+        b.wait_for("!!document.querySelector('#job .way')")
+        b.evaluate(RELOAD)
+        b.wait_for(f"{FRESH} && {FREE}")
+        assert b.evaluate(say) == "" and not b.evaluate("!!document.querySelector('#reply .card')")
+        # what is being written about a job, open or closed
+        write = "(()=>{const w=document.getElementById('words');w.value='%s';w.dispatchEvent(new Event('input'))})()"
+        b.evaluate("document.querySelector('[data-f=s4]').click()")
+        b.wait_for("!!document.querySelector('#job [data-f=more]')")
+        b.evaluate("document.querySelector('#job [data-f=more]').click()")
+        b.evaluate(write % "half a sen")
+        b.evaluate(RELOAD)
+        b.wait_for(f"{FRESH} && document.getElementById('words')?.value==='half a sen'")
+        assert b.evaluate("document.activeElement.id") == "words"
+        b.evaluate("document.querySelector('[data-f=closeform]').click()")
+        b.evaluate(RELOAD)
+        b.wait_for(f"{FRESH} && {FREE}")
+        assert b.evaluate("document.getElementById('job').hidden")
+        b.evaluate("document.querySelector('[data-f=s4]').click()")
+        b.wait_for("!!document.querySelector('#job [data-f=more]')")
+        b.evaluate("document.querySelector('#job [data-f=more]').click()")
+        assert b.evaluate("document.getElementById('words').value") == "half a sen"
+        # a key that was turned down is not kept anywhere, in the box or about a job
+        b.evaluate(write % f"use {KEY}")
+        b.evaluate("document.querySelector('[data-f=sendform]').click()")
+        b.wait_for(f"!!document.querySelector('#jobForm [data-f=notsecret]') && {FREE}")
+        b.evaluate("document.querySelector('[data-f=closeform]').click()")
+        b.evaluate(ASK % f"'use {KEY}'")
+        b.wait_for(f"!!document.querySelector('#reply [data-f=notsecret]') && {FREE}")
+        b.evaluate("(()=>{addEventListener('pagehide',()=>localStorage.setItem('seen',JSON.stringify({...sessionStorage})))})()")
+        b.evaluate(RELOAD)
+        b.wait_for(f"{FRESH} && {FREE}")
+        assert b.evaluate("localStorage.getItem('seen').includes('ccx-chat-left')") and KEY not in b.evaluate("localStorage.getItem('seen')") and b.evaluate(say) == ""
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_a_reload_while_ccx_does_not_answer_loses_nothing(served, tmp_path, monkeypatch):
+    b = _open(served, tmp_path)
+    try:
+        b.evaluate("(()=>{const s=document.getElementById('say');s.value='Fix the foo';s.dispatchEvent(new Event('input'))})()")
+        call = served.api.api.call
+        monkeypatch.setattr(served.api.api, "call", lambda name, asked: {"version": 1, "ok": False, "error": {"code": "server", "say": "no"}})
+        b.evaluate(RELOAD)
+        b.wait_for("window.old===undefined && document.getElementById('say')?.value==='Fix the foo' && !document.getElementById('offline').hidden")
+        monkeypatch.setattr(served.api.api, "call", call)
+        b.wait_for(f"!!document.querySelector('.item') && document.getElementById('offline').hidden && {FREE}")
+        assert b.evaluate("document.getElementById('say').value") == "Fix the foo"
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_a_second_reload_before_ccx_answered_loses_nothing(served, tmp_path, monkeypatch):
+    b, say = _open(served, tmp_path), "document.getElementById('say')"
+    off = "window.old===undefined && !document.getElementById('offline').hidden"
+    try:
+        b.evaluate("document.querySelector('[data-f=s4]').click()")
+        b.wait_for("!!document.querySelector('#job [data-f=more]')")
+        b.evaluate("document.querySelector('#job [data-f=more]').click()")
+        b.evaluate("(()=>{const w=document.getElementById('words');w.value='half a sen';w.dispatchEvent(new Event('input'));const s=document.getElementById('say');s.value='Fix the foo';"
+                   "s.dispatchEvent(new Event('input'));const p=document.getElementById('project');p.value='p-docs';p.dispatchEvent(new Event('change'));"
+                   "document.getElementById('who').click();document.querySelector('[data-f=to-codex]').click()})()")
+        call = served.api.api.call
+        monkeypatch.setattr(served.api.api, "call", lambda name, asked: {"version": 1, "ok": False, "error": {"code": "server", "say": "no"}})
+        for _ in range(3):
+            b.evaluate(RELOAD)
+            b.wait_for(off)
+            assert b.evaluate(say + ".value") == "Fix the foo"               # it does not wait for ccx
+        # looked away and back, and written on, while ccx is silent
+        b.evaluate("(()=>{for(const h of [true,false]){Object.defineProperty(document,'hidden',{value:h,configurable:true});document.dispatchEvent(new Event('visibilitychange'))}"
+                   f"const s={say};s.value+='ter';s.dispatchEvent(new Event('input'))}})()")
+        b.evaluate(RELOAD)
+        b.wait_for(off)
+        monkeypatch.setattr(served.api.api, "call", call)
+        b.wait_for(f"!!document.querySelector('.item') && document.getElementById('words')?.value==='half a sen' && {FREE}")
+        assert b.evaluate(f"[{say}.value,document.getElementById('project').value]") == ["Fix the footer", "p-docs"]
+        assert "Codex" in b.evaluate("document.getElementById('who').innerText")
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_a_page_that_loads_unseen_keeps_what_was_written(served, tmp_path):
+    b, say = _open(served, tmp_path), "document.getElementById('say').value"
+    try:
+        b.evaluate(ASK % "'Claude writes, no review. Fix the footer'")
+        b.wait_for(f"!!document.querySelector('[data-f=start]') && {FREE}")
+        b.call("Page.enable")
+        unseen = b.call("Page.addScriptToEvaluateOnNewDocument", {"source": "Object.defineProperty(document,'hidden',{value:true,configurable:true})"})["identifier"]
+        for _ in range(2):
+            b.evaluate(RELOAD)
+            b.wait_for(f"{FRESH} && document.hidden && {say}==='Claude writes, no review. Fix the footer'")
+        b.wait_for(f"!!document.querySelector('[data-f=start]') && {FREE}")
+        b.call("Page.removeScriptToEvaluateOnNewDocument", {"identifier": unseen})
+        b.evaluate("(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'))})()")
+        assert not b.evaluate("sessionStorage.getItem('ccx-chat-left')")                 # in sight it is on the page, and nowhere else
+        b.evaluate(RELOAD)
+        b.wait_for(f"{FRESH} && !!document.querySelector('[data-f=start]') && {FREE} && !sessionStorage.getItem('ccx-chat-left')")
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_a_key_that_was_refused_is_not_put_away_after_a_change_either(served, tmp_path):
+    b = _open(served, tmp_path)
+    more = "(()=>{const w=document.getElementById('%s');w.value+='!';w.dispatchEvent(new Event('input'))})()"
+    seen = "(()=>{dispatchEvent(new Event('pagehide'));return sessionStorage.getItem('ccx-chat-left')||''})()"
+    try:
+        b.evaluate(ASK % f"'use {KEY}'")
+        b.wait_for(f"!!document.querySelector('#reply [data-f=notsecret]') && {FREE}")
+        b.evaluate("document.querySelector('[data-f=takeout]').click()")
+        assert KEY not in b.evaluate(seen)
+        b.evaluate(more % "say")
+        assert KEY not in b.evaluate(seen)
+        b.evaluate("document.querySelector('[data-f=s4]').click()")
+        b.wait_for("!!document.querySelector('#job [data-f=more]')")
+        b.evaluate("document.querySelector('#job [data-f=more]').click()")
+        b.evaluate("document.getElementById('words').value='use %s'" % KEY)
+        b.evaluate(more % "words")
+        b.evaluate("document.querySelector('[data-f=sendform]').click()")
+        b.wait_for(f"!!document.querySelector('#jobForm [data-f=notsecret]') && {FREE}")
+        b.evaluate(more % "words")
+        assert KEY not in b.evaluate(seen)
+        # begun anew it is kept again
+        b.evaluate("(()=>{const s=document.getElementById('say');for(const v of ['','Fix the foo']){s.value=v;s.dispatchEvent(new Event('input'))}})()")
+        assert "Fix the foo" in b.evaluate(seen) and KEY not in b.evaluate(seen)
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_a_plan_comes_back_as_picked_or_not_at_all(served, tmp_path, monkeypatch):
+    b, say, who = _open(served, tmp_path), "document.getElementById('say')", "document.getElementById('who').innerText"
+    off, call = "window.old===undefined && !document.getElementById('offline').hidden", served.api.api.call
+    line = "document.querySelector('#reply .line').innerText"
+
+    def silent(*names):
+        monkeypatch.setattr(served.api.api, "call", lambda name, asked: call(name, asked) if names and name not in names else {"version": 1, "ok": False, "error": {"code": "server", "say": "no"}})
+    try:
+        b.evaluate("(()=>{document.getElementById('who').click();document.querySelector('[data-f=to-codex]').click()})()")
+        b.evaluate(ASK % "'Fix the foo'")
+        b.wait_for(f"!!document.querySelector('[data-f=start]') && {FREE}")
+        # its plan does not come, twice: who was picked is still there, and is who does it
+        silent("plan")
+        for _ in range(2):
+            b.evaluate(RELOAD)
+            b.wait_for(f"{FRESH} && {say}.value==='Fix the foo' && !document.getElementById('toast').hidden && {FREE}")
+            assert "Codex" in b.evaluate(who) and not b.evaluate("!!document.querySelector('#reply .card')")
+        monkeypatch.setattr(served.api.api, "call", call)
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        b.wait_for(f"!!document.querySelector('[data-f=start]') && {FREE}")
+        assert b.evaluate(line).startswith("Codex")
+        # the text was changed while ccx was silent: the old plan is over
+        silent()
+        b.evaluate(RELOAD)
+        b.wait_for(off)
+        b.evaluate(f"(()=>{{const s={say};s.value='Fix the footer';s.dispatchEvent(new Event('input'))}})()")
+        b.evaluate(RELOAD)
+        b.wait_for(off)
+        monkeypatch.setattr(served.api.api, "call", call)
+        b.wait_for(f"!!document.querySelector('.item') && document.getElementById('offline').hidden && {FREE}")
+        assert b.evaluate(say + ".value") == "Fix the footer" and not b.evaluate("!!document.querySelector('#reply .card')")
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        b.wait_for(f"!!document.querySelector('[data-f=start]') && {FREE}")
+        b.evaluate("document.querySelector('[data-f=start]').click()")
+        b.wait_for("document.querySelector('#job h2')?.innerText.includes('Fix the footer')")
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_what_ccx_took_is_not_put_away_as_unsent(served, tmp_path):
+    b, seen = _open(served, tmp_path), "(()=>{dispatchEvent(new Event('pagehide'));return sessionStorage.getItem('ccx-chat-left')||''})()"
+    slow = "(()=>{const real=fetch;window.fetch=async(u,o)=>{if(String(u).includes('%s')){window.asked=1;await new Promise(r=>{window.go=r})}return real(u,o)}})()"
+    try:
+        b.evaluate("document.querySelector('[data-f=s4]').click()")
+        b.wait_for("!!document.querySelector('#job [data-f=more]')")
+        b.evaluate("document.querySelector('#job [data-f=more]').click()")
+        b.evaluate("(()=>{const w=document.getElementById('words');w.value='shorter please';w.dispatchEvent(new Event('input'))})()")
+        assert "shorter please" in b.evaluate(seen)
+        b.evaluate(slow % "/look")                                                       # it was taken; what the page asks next is on its way
+        b.evaluate("document.querySelector('[data-f=sendform]').click()")
+        b.wait_for("window.asked===1")
+        assert "shorter please" not in b.evaluate(seen)
+        b.evaluate("(()=>{const w=document.getElementById('words');w.value+=' and blue';w.dispatchEvent(new Event('input'))})()")
+        left = json.loads(b.evaluate(seen))
+        assert [w for _, w in left["written"]] == [" and blue"]
+        b.evaluate("window.go()")
+        b.wait_for(FREE)
+        # a key is refused after the text was changed: it is in there still
+        b.evaluate(RELOAD)
+        b.wait_for(f"{FRESH} && {FREE}")
+        b.evaluate(slow % "/plan")
+        b.evaluate(ASK % f"'use {KEY}'")
+        b.wait_for("window.asked===1")
+        b.evaluate("(()=>{const s=document.getElementById('say');s.value+='!';s.dispatchEvent(new Event('input'));window.go()})()")
+        time.sleep(1)
+        assert KEY not in b.evaluate(seen)
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_its_plan_first_also_asks_when_that_was_asked_for_before(served, tmp_path):
+    b = _open(served, tmp_path)
+    try:
+        b.evaluate(ASK % "'Codex writes, no review. Fix the footer'")
+        b.wait_for(f"!!document.querySelector('[data-f=first]') && {FREE}")
+        api = served.api
+        shown = api.call("plan", {"text": "Codex writes, no review. Fix the footer", "project": "p-shop"})["data"]
+        plan = api.call("plan", {"text": "Codex writes, no review. Fix the footer", "project": "p-shop", "wish": {**shown["wish"], "tell_first": True}})["data"]["plan"]
+        assert api.call("start", {"plan": plan["id"], "request_id": "other"})["ok"]
+        b.evaluate("document.querySelector('[data-f=first]').click()")
+        b.wait_for(f"!!document.querySelector('[data-f=same]') && {FREE}")
+        assert b.evaluate("document.getElementById('say').value") != ""                  # nothing was started
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_what_was_heard_as_looking_only_can_be_made_a_change(served, tmp_path):
+    b = _open(served, tmp_path)
+    try:
+        b.evaluate(ASK % "'Codex writes. Check the footer links'")
+        b.wait_for(f"document.querySelector('#reply')?.innerText.includes('Changes no file.') && {FREE}")
+        b.evaluate("document.querySelector('[data-f=write]').click()")
+        b.wait_for(f"document.querySelector('#reply')?.innerText.includes('Changes files in shop-api') && {FREE}")
+        assert b.evaluate("document.querySelector('#reply .line b').innerText") == "shop-api" and not b.evaluate("!!document.querySelector('[data-f=write]')")
+        assert b.evaluate("document.querySelector('#reply .line').innerText").startswith("Codex")
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_stopping_is_not_called_stopped(served, tmp_path, monkeypatch):
+    """#2085"""
+    answer = {}
+    monkeypatch.setattr(chatdesk_sample.Sample, "_stop", lambda self, asked: {"stopped": [], "stopping": [], "failed": [], **answer})
+    b = _open(served, tmp_path)
+    try:
+        for given, said in (({"stopping": ["s1"]}, "1 still stopping."), ({"stopped": ["s1", "s2"], "stopping": ["s3"]}, "Stopped 2. 1 still stopping."),
+                            ({"stopped": ["s1"]}, "Stopped 1."), ({}, "Nothing was running."),
+                            ({"failed": [{"job": "s1", "why": "bash (7) still runs."}]}, "bash (7) still runs.")):
+            answer.clear()
+            answer.update(given)
+            b.evaluate("document.querySelector('#toast').textContent = ''; document.querySelector('[data-f=stopall]').click()")
+            b.wait_for("!!document.querySelector('#toast').textContent")
+            assert b.evaluate("document.querySelector('#toast').textContent") == said
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_what_did_not_work_out_is_not_called_finished(served, tmp_path, monkeypatch):
+    row, look = chatdesk_sample.Sample._row, chatdesk_sample.Sample._look
+    as_it_is = {"s4": {"state": "failed", "proof": "unfinished"}, "s5": {"in_folder": "no", "files": 1}, "s6": {"state": "needs_the_person", "proof": "unfinished"},
+                "s3": {"stopping": True}, "s2": {"stopping": True}, "s1": {"need": "n-quota", "state": "failed", "can": ["accept", "go_on"]}}
+    more = [{"id": "n-quota", "kind": "out_of_quota", "ask": "Nobody has quota left", "options": [], "job": "s1", "yourself": "type `ccx resume s1`"},
+            {"id": "n-in", "kind": "sign_in", "ask": "Sign in", "options": [], "yourself": "codex login"}]
+
+    def odd(self, j):
+        new = {**row(self, j), **as_it_is.get(j["id"], {})}
+        if j["id"] == "s6":
+            new.pop("taken")
+        return new
+    monkeypatch.setattr(chatdesk_sample.Sample, "_row", odd)
+    monkeypatch.setattr(chatdesk_sample.Sample, "_look", lambda self, asked: {**look(self, asked), "needs": more})
+    b = _open(served, tmp_path)
+    try:
+        under = "[...document.querySelectorAll('.%s .item')].map(n=>n.dataset.f).sort().join()"
+        assert (b.evaluate(under % "broken"), b.evaluate(under % "done"), b.evaluate(under % "needs")) == ("s4,s6", "s5", "s1")
+        assert b.evaluate("document.querySelector('.broken .grouphead').innerText").split() == "Stopped or not right yet 2".split()
+        assert "Still waits for you" in b.evaluate("document.querySelector('[data-f=s6]').innerText")
+        assert "not in your project yet" in b.evaluate("document.querySelector('[data-f=s5]').innerText")
+        assert "finished first" in b.evaluate("document.querySelector('[data-f=s3]').innerText") and "finished first" not in b.evaluate("document.querySelector('[data-f=s2]').innerText")
+        # nobody had quota: going on is one click here too, and the one to click first
+        b.evaluate("document.querySelector('[data-f=s1]').click()")
+        b.wait_for("!!document.querySelector('#job [data-f=goon]')")
+        assert b.evaluate("[...document.querySelectorAll('#job .primary')].map(n=>n.dataset.f).join()") == "goon"
+        # one thing waits and has no job: "1", not "1 00"
+        monkeypatch.setattr(chatdesk_sample.Sample, "_look", lambda self, asked: {**look(self, asked), "jobs": [], "needs": more[1:]})
+        b.call("Page.reload")
+        b.wait_for("!!document.querySelector('.needs .grouphead') && !document.querySelector('.item')")
+        assert b.evaluate("document.querySelector('.needs .grouphead').innerText").split()[-1] == "1"
+        assert re.sub(r"\D", "", b.evaluate("document.querySelector('.needs .grouphead').innerText")) == "1"
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_what_to_heed_is_shown_while_it_waits_for_an_answer_too(served, tmp_path, monkeypatch):
+    look, one = chatdesk_sample.Sample._look, chatdesk_sample.Sample._job
+    monkeypatch.setattr(chatdesk_sample.Sample, "_look", lambda self, asked: {**look(self, asked), "needs": [
+        {"id": "n-ask", "kind": "question", "ask": "Which one?", "options": [], "job": "s1"}]})
+    monkeypatch.setattr(chatdesk_sample.Sample, "_job", lambda self, asked: (
+        lambda d: {**d, "job": {**d["job"], "need": "n-ask", "state": "needs_the_person"}, "heed": "a note is damaged\nput it back"})(one(self, asked)))
+    b = _open(served, tmp_path)
+    try:
+        b.evaluate("document.querySelector('[data-f=s1]').click()")
+        b.wait_for("!!document.querySelector('#job .ask')")
+        assert b.evaluate("[...document.querySelectorAll('#job .proof.warm div')].map(n=>n.innerText).join('|')") == "a note is damaged|put it back"
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_a_page_whose_ccx_is_gone_says_what_to_do(served, tmp_path, monkeypatch):
+    news = chatdesk_sample.Sample._changes
+    monkeypatch.setattr(chatdesk_sample.Sample, "_changes", lambda self, asked: news(self, {**asked, "wait": .5}))
+    b = _open(served, tmp_path)
+    try:
+        b.evaluate("(()=>{const now=performance.now.bind(performance);window.ahead=0;performance.now=()=>now()+window.ahead;"
+                   "window.fetch=async()=>{throw new Error('gone')}})()")
+        b.wait_for("document.getElementById('offline').innerText.includes('Trying again')")
+        # it does answer, only not well: opening the page again would not help
+        b.evaluate("window.ahead=30000;window.gone=window.fetch;window.fetch=async()=>new Response('{}',{status:500})")
+        time.sleep(2)
+        assert "Trying again" in b.evaluate("document.getElementById('offline').innerText")
+        b.evaluate("window.fetch=window.gone")
+        b.wait_for("document.getElementById('offline').innerText.includes('open the page again')")
+    finally:
+        b.close()
+
+
+def test_a_question_that_is_undone_has_no_result_to_count():
+    """#2030: its first try was there to be undone, and the page got no answer."""
+    demo = Demo()
+    job = next(j for j in demo("look")["jobs"] if j["id"] == "s1")
+    assert "0 file" in demo("undo", job="s1", seen=job["rev"])["done"]["confirm"]["say"]
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_an_ended_job_tells_when_it_ended_also_after_an_update(served, tmp_path, monkeypatch):
+    row, look = chatdesk_sample.Sample._row, chatdesk_sample.Sample._look
+
+    def after_an_update(self, j):                        # the first look by a new version of ccx: it finds a change in every job
+        new = {**row(self, j), "changed_at": self.now()}
+        if j["id"] == "s6":                               # gone on with today, and it did not start: settings want a look first
+            new.update(state="needs_the_person", lane="needs_you", need="n-look")
+            del new["ended_at"]
+        return new
+
+    def with_it(self, asked):
+        out = look(self, asked)
+        return {**out, "needs": [*out["needs"], {"id": "n-look", "kind": "look", "ask": "Look first", "options": [], "job": "s6", "since": self.now() - 630}]}
+    monkeypatch.setattr(chatdesk_sample.Sample, "_row", after_an_update)
+    monkeypatch.setattr(chatdesk_sample.Sample, "_look", with_it)
+    b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path.parent / (tmp_path.name + "-browser"))
+    try:
+        b.call("Page.navigate", {"url": served.url})
+        b.wait_for("!!document.querySelector('[data-f=s4]')")
+        b.evaluate("document.documentElement.lang === 'en' || document.getElementById('lang').click()")
+        b.wait_for("document.querySelector('[data-f=s4] .side')?.innerText.includes('ago')")
+        side = {i: b.evaluate(f"document.querySelector('[data-f={i}] .side').innerText").split(" · ")[-1] for i in ("s1", "s2", "s4", "s5", "s6")}
+        assert side.pop("s1") in ("2 min ago", "3 min ago", "4 min ago") and side == {"s2": "just now", "s4": "1 h ago", "s5": "2 h ago", "s6": "10 min ago"}
+        b.evaluate("document.querySelector('[data-f=s5]').click()")
+        b.wait_for("!!document.querySelector('#job .jobhead + p')")
+        assert b.evaluate("document.querySelector('#job .jobhead + p').innerText").split("\n")[0].endswith("2 h ago")
     finally:
         b.close()
 

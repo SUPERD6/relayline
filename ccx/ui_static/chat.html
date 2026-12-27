@@ -18,13 +18,14 @@
     <button id="lang" class="quiet"></button>
     <button id="theme" class="quiet"></button>
   </header>
+  <div id="aside" aria-live="polite"></div>
   <main id="main">
     <section id="top">
       <div id="agents"></div>
       <h1 id="hello"></h1>
       <form id="box">
         <label id="sayLabel" for="say" class="unseen"></label>
-        <textarea id="say" rows="2"></textarea>
+        <textarea id="say" rows="2" autocomplete="off"></textarea>
         <div id="files"></div>
         <div class="row">
           <label><span id="inWord"></span> <select id="project"></select></label>

@@ -158,6 +158,20 @@ class TestStopped(CapEnv):
         self.assertTrue(more["ok"], more)
         self.assertEqual(self.record(more)["session_id"], self.record(out)["session_id"])
 
+    def test_a_question_to_codex_leaves_its_session_file_only_where_a_cap_needs_it(self):
+        def ask(**env):
+            t0 = time.monotonic()
+            out = json.loads(self.ccx("ask", "--from", "user", "--to", "codex", "look", env=env).stdout)
+            self.assertLess(time.monotonic() - t0, 40)
+            return out, "--ephemeral" in self.calls()[-1]["argv"]
+        self.ccx("config", "set", "run.max_usd", "0.0001")
+        out, gone = ask(FAKE_STATUS="hang", FAKE_HANG_S=LONG)
+        self.assertEqual((out["ok"], out["kind"], gone), (False, "max_usd", False), out)
+        self.assertIs(self.record(out)["session_kept"], True)                       # `ccx archive` looks after it
+        self.ccx("config", "set", "run.max_usd", "0")
+        out, gone = ask()
+        self.assertEqual((out["ok"], gone), (True, True), out)
+
     def test_an_ephemeral_claude_run_counts_what_its_stream_shows(self):
         out = self.go("claude", "0.0001")                               # no transcript: input and cache of the stream
         self.assertEqual(out["kind"], "max_usd")

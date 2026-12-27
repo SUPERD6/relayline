@@ -111,6 +111,8 @@ class Adapter:
     usage_live: str = ""              # #1616: where the usage of its finished requests can be read while it works:
                                       # "session" = its session file (recover.partial_usage), "stream" = `parse` counts
                                       # it in the output so far; "" = only at its end (--max-usd then cannot stop it)
+    home_env: str = ""                # the variable that names the folder it keeps its sessions in (recover.home_of): where
+                                      # ccx looks while a run with a folder of its own works; "" = the usual one
     ended: Callable | None = None     # #1616: (its output so far) -> has it done its work and is only slow to go: the
                                       # cap then no longer stops it (`ends_with` for one whose last line tells)
     turns_after_result: bool = False  # #1616: it can print a result and go on for another turn: one stopped in that
@@ -127,6 +129,9 @@ class Adapter:
                                       # own settings: True, False or None (cannot tell). Without it the readings may
                                       # say so (`paid` on a row, ccx/overflow.py)
     paid_where: str = ""              # where the person sees that switch
+    mcp_servers: Callable | None = None  # () -> {name: settings} of the MCP servers it has for every project, read from
+                                      # its own file; {} = none, or the file cannot be read
+    mcp_remove: tuple = ()            # `<cli> <these> <name>` takes one of them out (`ccx uninstall`, #2109)
     asks_since: tuple = ()            # first version login_argv, ask_quota and ask_models may be run on: an older or
                                       # unreadable version is not asked (agents.can_ask); () = every version
     stand_in: str | None = None       # "module:NAME" of its standin.StandIn: how a self-check after an update

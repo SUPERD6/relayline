@@ -9,7 +9,7 @@ import sys
 import textwrap
 from pathlib import Path
 
-from . import __version__, cmdline, commands, diskroom, hooktimeout, onlyperson
+from . import __version__, cmdline, commands, diskroom, hooktimeout, onlyperson, printed
 
 DESCRIPTION = ("A team of AI coding agents: Claude Code, Codex and DeepSeek hand work to each other as lead or "
                "sub-agent (Gemini CLI: sub-agent adapter, not run for real), sharing memory and working "
@@ -135,6 +135,7 @@ def parse(argv: list[str], *, parser_class=argparse.ArgumentParser) -> argparse.
     a, rest = ap.parse_known_args(argv)
     normalized = _canonical_options(ap, a, argv)
     options = normalized[:normalized.index("--")] if "--" in normalized else normalized
+    _one_project(ap, a, argv)
     if getattr(a, "carry_on", None):
         a._typed = normalized                          # to be given back with the folder named (commands/carry_on.py)
     a._explicit = {x.split("=", 1)[0] for x in options if x.startswith("--")}
@@ -188,6 +189,30 @@ def _canonical_options(ap: argparse.ArgumentParser, args, argv: list[str]) -> li
     return out
 
 
+def _one_project(ap: argparse.ArgumentParser, a, argv: list[str]) -> None:
+    """`--project NAME`: an empty name is no project and not "none given" either (a variable that was never set), and of two
+    different ones argparse takes the last. Both are refused before anything is done."""
+    if not any(isinstance(getattr(a, x, None), str) for x in ("project", "project_before")):     # none given, or it takes no name here
+        return
+    ahead, typed = [x for x in (a.cmd, getattr(a, "autonomy_cmd", None)) if x], []
+    for i, token in enumerate(argv):
+        if token != "--":
+            typed.append(token)
+            ahead = ahead[1:] if ahead[:1] == [token] else ahead
+        elif not ahead:                  # Python 3.13 passes over one before the command: options may still follow it
+            typed += argv[i:]
+            break
+    typed = _canonical_options(ap, a, typed)
+    typed = typed[:typed.index("--")] if "--" in typed else typed
+    named = [typed[i + 1] if token == "--project" else token.removeprefix("--project=") for i, token in enumerate(typed)
+             if token == "--project" and i + 1 < len(typed) or token.startswith("--project=")]
+    if any(not x.strip() for x in named):
+        ap.error("--project: the name is empty, so nothing was done: name the project, or leave --project out")
+    if len(set(named)) > 1 and not (len(named) == 2 and set(named) == {getattr(a, "project_before", None), a.project}):
+        # one before and one after its subcommand: `ccx autonomy` says it
+        ap.error(f"--project is given twice, as {named[0]!r} and as {next(x for x in named if x != named[0])!r}: name one; nothing was done")
+
+
 def _split_value(ap: argparse.ArgumentParser, cmd: str, argv: list[str], brief: list[str],
                  only: set[str] | None = None) -> tuple[str, str] | None:
     """(option, word) when a bare brief word comes right after the value of a free-text option (one value, no
@@ -222,7 +247,7 @@ def _say_left_outside(a) -> None:
         if outer := left_outside(Path(getattr(a, "cwd", None) or os.getcwd()), what):
             print(f"ccx: note: this repository has nothing in its own {what} yet. Older ccx versions used the {what} "
                   f"of the project around it here, unless this repository had its own .ccx/context.md. If you used it from "
-                  f"here, it is still in {outer / '.ccx'}: run the command in {outer} (or with --cwd {outer}, where it "
+                  f"here, it is still in {outer / '.ccx'}: run the command in {outer} (or with --cwd {printed.folder(outer)}, where it "
                   "takes that) to go on with it",
                   file=sys.stderr, flush=True)
     except (OSError, ValueError):       # a folder gone, a name the terminal cannot print: the command itself still runs
@@ -251,6 +276,8 @@ def _with_late_reviews(a, run) -> int:
             if a.cmd != "owed" and not (a.cmd == "setup" and a.restore) and ids(p := paths()):       # it waits for no work to run
                 from .latereview import kick
                 kick(p)
+    if a.cmd == "demo" or getattr(a, "demo", False):       # nothing real is started, nor the real hub read
+        return run()
     look()
     try:
         return run()
@@ -277,7 +304,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if name := hooktimeout.hook_name(argv):          # L4: a slow hook prints nothing instead of holding the turn
             from .config import paths
-            return hooktimeout.run(name, lambda: a.fn(a), paths())
+            return hooktimeout.run(name, lambda: a.fn(a), paths(), as_=getattr(a, "as_", None))
         if "--hook" not in argv:
             _backup_first()
         _say_left_outside(a)

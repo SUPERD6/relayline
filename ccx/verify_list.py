@@ -55,6 +55,7 @@ def pending(p: Paths, days: float = 7, project: str | None = None,
     out = []
     older, oldest = 0, None
     project_match: dict[str, bool] = {}
+    from .transcript import masked
     for file in p.runs.glob("*/run.json"):
         try:
             rec = ledger.read_record(file)
@@ -90,7 +91,7 @@ def pending(p: Paths, days: float = 7, project: str | None = None,
         out.append({"run_id": rid, "ts": rec.get("ts"), "cwd": rec.get("cwd"),
                     "state": result.get("status") or rec.get("status") or rec.get("state"),
                     "kind": rec.get("kind"), "label": rec.get("label") or "",
-                    "summary": (result.get("summary") or "")[:400]})
+                    "summary": masked(result.get("summary") or "")[:400]})
     if older:                               # same unjudged runs, just before the window; absent when there are none
         counts["older"] = older
         if oldest is not None:

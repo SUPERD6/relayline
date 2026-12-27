@@ -18,12 +18,13 @@ class Request:
     resume_run: str | None = None   # earlier ccx run id to continue
     worktree: bool = False
     worktree_base: str | None = None   # head | upstream; None = [worktree] base (default head)
-    escalate: bool | None = None
+    escalate: bool | int | None = None
     label: str = ""
     model: str | None = None        # explicit model/effort (from task-routing or --model/--effort);
     effort: str | None = None       # when set, the escalation path comes from the routing ladder
     route: dict | None = None       # {b, rung, ladder, minutes, rubric, ...} — what learning needs
     fallback: bool = True           # on quota/rate limit, go on with the other agents
+    own_folder: bool = False        # ccx made cwd for this run and throws it away: no project of the person's (firstchange.free). No flag sets it
     no_copy: bool = False           # start in a folder without git although nothing can be undone then (ccx/folders.py)
     stays: str = ""                 # why fallback is off when an earlier run decided it (takeover_run.inherit)
     model_named: bool = False       # the model was named, now or for the run this one goes on from (plan._model_named)
@@ -39,6 +40,7 @@ class Request:
     keep_session: bool = False      # ephemeral for ccx, but the tool keeps its session (a discuss turn resumed once)
     check: str | None = None        # acceptance command: the sub-agent runs it, then ccx runs it again
     check_not_run: str | None = None   # why a check from a plan or an agent was not run (ccx/plan_check.py)
+    job_limits: dict | None = None  # what was said of the whole job at the page: who takes no part, who reviews (joblimits.py)
     check_origin: str = "flag"      # where `check` came from: "flag" (typed) or "plan" (a plan, a split: plan_check)
     check_spec: object = None       # a plan's check in its own words (resolved again on resume; shown to the agent)
     mode_source: str = "explicit"   # explicit | inferred | default (ccx/modes.py)
@@ -85,11 +87,16 @@ class Request:
     pinned: bool = False            # #917: ccx changes neither the agent, the model nor the effort, it stops instead
     pipeline: dict | None = None    # #917: {id, stage} of the `ccx way --preset` stage this run is; kept on a resume
     queue_run: str | None = None    # runner that owns this piece, independent of its task or session
+    asks_person: bool = False       # the brief says that ccx asks the person (nod.ASK_HINT): a question ends the run
+    enough: Callable | None = None  # of a queue's piece (nod.enough): asked with the record before another AI goes on after one failed
+    caps_agreed: bool = False       # the person's one-time yes (--grant) named the caps typed with it
     before_start: Callable | None = None  # after all admission checks, before reserving a run folder
     user_words_text: str | None = None  # the exact file contents checked for this dispatch
     restart_task: str | None = None  # task_so_far as checked for a granted resume without a session
-    whole_task: str | None = None       # what a review goes by when `brief` was written by ccx (go_on.py)
+    whole_task: str | None = None       # what a review goes by when `brief` is not all of it (delegate.asked_here)
     reviewed_by: tuple[str, ...] = ()   # a fix round: who reviewed the run it fixes (takeover_run.reviewers)
     fix_writer: str | None = None       # #1687 ... and who wrote it last (it may have climbed away from `to`)
+    session_of: str | None = None       # a follow-up: the agent whose session it goes on in
+    only_there: str = ""                # ... and why no other agent can go on with it
     reviewer_rungs: list[str] | None = None     # #1687: the rungs first_plan left out of a fix round for that
     private: bool = False           # add nothing of the person's own (see delegate._asked_by): a review of such a run

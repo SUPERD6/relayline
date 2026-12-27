@@ -48,7 +48,7 @@ def fix_round(p, rec: dict) -> dict | None:
             r = ledger.read_record(f)
         except (OSError, ValueError):
             continue
-        if _is_fix_round_of(r, rid):
+        if isinstance(r, dict) and _is_fix_round_of(r, rid):
             return r
     return None
 

@@ -18,6 +18,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FAKES = ROOT / "tests" / "fakes"
+sys.path.insert(0, str(ROOT))
+from ccx import firstchange  # noqa: E402
 
 
 def main() -> int:
@@ -50,6 +52,7 @@ def main() -> int:
             g = ["git", "-c", "user.name=demo", "-c", "user.email=demo@example.com"]
             subprocess.run([*g, "add", "."], cwd=d, check=True)
             subprocess.run([*g, "commit", "-qm", "init"], cwd=d, check=True)
+        firstchange.agree(d, "made by this demo", t / "hub")
         return d
 
     def ccx(cwd: Path, *args: str, **extra) -> dict:

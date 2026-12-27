@@ -188,8 +188,8 @@ def _sentences(text: str) -> list[str]:
 
 
 def _clip(s: str) -> str:
-    from .transcript import redact
-    s = redact(" ".join(s.replace("**", "").split()))
+    from .transcript import redact_words
+    s = redact_words(" ".join(s.replace("**", "").split()))
     return s if len(s) <= MAX_TEXT else s[: MAX_TEXT - 1] + "…"
 
 
@@ -233,20 +233,21 @@ def gather(d: dict, path: Path, limit: int = 8) -> list[dict]:
 def add(p: Paths, cands: list[dict]) -> list[dict]:
     """Keep the new ones (not already a note or a suggestion); returns what was added."""
     from . import memory
-    items = load(p)
-    known = [i["text"] for i in items] + [e["text"] for e in memory.entries(p) if isinstance(e.get("text"), str)]
-    nxt = max((i["id"] for i in items), default=0) + 1
-    added = []
-    for c in cands:
-        if any(_same(c["text"], old) for old in known):
-            continue
-        known.append(c["text"])
-        item = {"id": nxt, "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "status": "pending", **c}
-        items.append(item)
-        added.append(item)
-        nxt += 1
-    _save(p, items)
-    return added
+    with memory.locked(p):
+        items = load(p)
+        known = [i["text"] for i in items] + [e["text"] for e in memory.entries(p) if isinstance(e.get("text"), str)]
+        nxt = max((i["id"] for i in items), default=0) + 1
+        added = []
+        for c in cands:
+            if any(_same(c["text"], old) for old in known):
+                continue
+            known.append(c["text"])
+            item = {"id": nxt, "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "status": "pending", **c}
+            items.append(item)
+            added.append(item)
+            nxt += 1
+        _save(p, items)
+        return added
 
 
 def pending(p: Paths) -> list[dict]:
@@ -266,22 +267,25 @@ def ranked(p: Paths) -> list[dict]:
 def decide(p: Paths, sid: int, accept: bool, text: str | None = None, topic: str | None = None) -> dict:
     """The person's answer. Accepting writes the note (with its source) to shared memory."""
     from . import memory
-    items = load(p)
-    it = next((i for i in items if i["id"] == sid), None)
-    if it is None:
-        raise ValueError(f"no suggestion #{sid}")
-    if it["status"] != "pending":
-        raise ValueError(f"suggestion #{sid} is already {it['status']}")
-    out = {"id": sid}
-    if accept:
-        note = memory.add(p, text or it["text"], "user", (topic or "").strip() or it["kind"], source=it["source"])
-        it["status"], it["note"] = "accepted", note.get("seq")
-        out["note"] = note
-    else:
-        it["status"] = "rejected"
-    out["status"] = it["status"]
-    _save(p, items)
-    return out
+    # Suggestions and the journal share one OS lock (also held by restore). Never take it again on accept.
+    with memory.locked(p):
+        items = load(p)
+        it = next((i for i in items if i["id"] == sid), None)
+        if it is None:
+            raise ValueError(f"no suggestion #{sid}")
+        if it["status"] != "pending":
+            raise ValueError(f"suggestion #{sid} is already {it['status']}")
+        out = {"id": sid}
+        if accept:
+            note = memory.add_locked(p, text or it["text"], "user", (topic or "").strip() or it["kind"],
+                                     source=it["source"])
+            it["status"], it["note"] = "accepted", note.get("seq")
+            out["note"] = note
+        else:
+            it["status"] = "rejected"
+        out["status"] = it["status"]
+        _save(p, items)
+        return out
 
 
 def from_session(p: Paths, agent: str, path: Path, limit: int = 8) -> list[dict]:

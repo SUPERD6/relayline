@@ -62,6 +62,16 @@ class TestSmallRun(ReportEnv):
         self.assertTrue(record["route"]["strict_escalate"]["strict_interface"])
         self.assertNotIn('model_reasoning_effort="low"', self.calls()[0]["argv"])
 
+    def test_a_picked_tier_still_runs_it(self):
+        self.j("config", "set", "routing.small_self_run", "on")
+        self.j("config", "set", "policy.picked", "save")
+        self.assertEqual(self.run_small()["status"], "done")
+        self.j("config", "set", "routing.small_self", "off")         # what propose authorises is not refused after it
+        pr = self.j("propose", "--lead", "claude:sonnet:medium", "--minutes", "5", "--to", "codex", "--files", "1",
+                    "rename value")
+        self.assertTrue(pr["authorized"])
+        self.assertEqual(self.run_small("--proposal", pr["proposal"])["status"], "done")
+
     def test_read_and_worktree_keep_delegating(self):
         self.j("config", "set", "routing.small_self_run", "on")
         out = self.j("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--files", "1",

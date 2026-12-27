@@ -25,7 +25,7 @@ FOLDER = "owed-reviews"
 # what a fix round after a late review needs of the request the run was given and its record does not say
 AGAIN = ("caller", "review_round", "fallback", "stays", "escalate", "allow_subagents", "subagents", "budget_usd", "mcp",
          "step", "finish_note", "merge_of", "max_usd", "usual_cap", "chain_usd", "max_tokens", "chain_tokens", "chain_cache_reads",
-         "chain_unknown", "chain_unread")
+         "chain_unknown", "chain_unread", "asks_person")
 
 
 def on(cfg: dict) -> bool:
@@ -59,7 +59,7 @@ def _not_fixed(record: dict) -> bool:
     if not (record.get("first_review") or {}).get("late") or record.get("dismissed") or verdict and not verdict.get("soft"):
         return False
     done = record.get("ok") and receipt_ok(record) and (record.get("result") or {}).get("status") == "done"
-    return record.get("state") != "running" and not (done and review_status(record) in ("passed", "mutual", "skipped"))
+    return record.get("state") != "running" and not (done and review_status(record) in ("passed", "mutual", "skipped", "part"))     # "part": the fix is what it saw
 
 
 def unsettled(p: Paths, record: dict) -> str:
@@ -115,8 +115,9 @@ def able(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> tuple[list, 
 
 def mark(why: str | None, said: str, waiting: list[dict], **more) -> dict:
     """The review of a run that has none yet. `said`: why nobody could, in words. `waiting`: from `able`."""
+    from .transcript import cut
     ends = [x["until"] for x in waiting if x.get("until")]
-    return {"verdict": "not-run", "owed": True, "reason": why, "error": f"not reviewed yet: {said}"[:400],
+    return {"verdict": "not-run", "owed": True, "reason": why, "error": cut(f"not reviewed yet: {said}", 400),
             "since": int(time.time()), "waiting_for": [x["who"] for x in waiting],
             **({"until": int(min(ends))} if ends else {}), **more}
 
@@ -216,8 +217,7 @@ def parts(p: Paths, record: dict, prev: dict | None, end: str) -> list[dict] | N
     from .workspace import run_snapshot
     out: list[dict] = []
     if record.get("prior_writers") or record.get("writer_history_incomplete"):
-        # only when this run began with the very files that one left: undo.json compares new files by name alone, and a
-        # run that was cut off never said how it left them
+        # only when this run began with the very files that one left: a run that was cut off never said in its undo.json how it left them
         last = _wrote_last(p, prev) or {}
         if ((run_snapshot(p, record) or {}).get("chain_from") and last.get("written_end")
                 and last["written_end"] == record.get("began_tree")):
@@ -262,7 +262,7 @@ def keep(p: Paths, record: dict, cwd: Path, prev: dict | None = None, req=None) 
         if not end:
             record["review"]["not_kept"] = "git could not store the files as they are now"
         dirs = repo_dirs(cwd)
-        write(p, rid, {"run_id": rid, "cwd": str(cwd), "tree": end, "git": str(dirs[1]) if dirs else None,
+        write(p, rid, {"run_id": rid, "cwd": str(cwd), "asked": os.path.abspath(req.cwd) if req else None, "tree": end, "git": str(dirs[1]) if dirs else None,
                        "tries": 0, "next_try": 0, "again": {k: getattr(req, k) for k in AGAIN} if req else None})
     except Exception as e:  # noqa: BLE001 — the mark in the record stands without it
         if is_owed(record):

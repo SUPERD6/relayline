@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import subprocess
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -41,9 +41,9 @@ def test_switch_must_be_a_boolean():
 def test_switch_off_leaves_the_env_exactly_as_before(tmp_path, monkeypatch):
     run = fake_windows(monkeypatch, False)
     workspace.run_check("git diff --check", tmp_path, env={"PATH": "p"})
-    assert run.call_args.kwargs["env"] == {"PATH": "p"}
+    assert run.call_args.kwargs["env"] == {"PATH": "p", "CCX_IN_CHECK": ANY}
     workspace.run_check("git diff --check", tmp_path, env={"PATH": "p", VAR: "0"})
-    assert run.call_args.kwargs["env"] == {"PATH": "p", VAR: "0"}          # a value the person set is kept
+    assert run.call_args.kwargs["env"] == {"PATH": "p", VAR: "0", "CCX_IN_CHECK": ANY}          # a value the person set is kept
 
 
 def test_switch_on_sets_the_variable_for_the_check_only(tmp_path, monkeypatch):
@@ -51,7 +51,7 @@ def test_switch_on_sets_the_variable_for_the_check_only(tmp_path, monkeypatch):
     env = {"PATH": "p", VAR.lower(): "0"}
     workspace.run_check("git diff --check", tmp_path, env=env)
     sent = run.call_args.kwargs["env"]
-    assert sent == {"PATH": "p", VAR: "1"}                                  # one entry, whatever case came in
+    assert sent == {"PATH": "p", VAR: "1", "CCX_IN_CHECK": ANY}             # one entry, whatever case came in
     assert env == {"PATH": "p", VAR.lower(): "0"}                           # the caller's dict is not touched
 
 
@@ -62,7 +62,7 @@ def test_switch_on_changes_nothing_off_windows(tmp_path, monkeypatch):
     run = Mock(return_value=subprocess.CompletedProcess([], 0, "ok", ""))
     monkeypatch.setattr(workspace, "run_tree", run)
     workspace.run_check("echo hi", tmp_path, env={"PATH": "p"})
-    assert run.call_args.kwargs["env"] == {"PATH": "p"}
+    assert run.call_args.kwargs["env"] == {"PATH": "p", "CCX_IN_CHECK": ANY}
 
 
 def test_not_found_hint_names_the_dot_slash_form(tmp_path, monkeypatch):

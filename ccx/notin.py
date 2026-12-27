@@ -23,12 +23,30 @@ def waits(run_dir: Path, rec: dict, verdict: dict | None = None) -> Path | None:
     not brought up again) and for a piece of a queue, which has its own row."""
     said = verdict if verdict is not None else rec.get("verdict") or {}
     if (said.get("ok") is not True or said.get("soft") or rec.get("state") == "running" or rec.get("kind") == "no_changes"
-            or rec.get("left_out") or rec.get("dismissed") or str(rec.get("label") or "").startswith("q:")):
+            or aside(rec) or str(rec.get("label") or "").startswith("q:")):
         return None
     project = project_of(rec)
     if not project or not Path(rec["cwd"]).is_dir() or not (run_dir / events.NAME).is_file():
         return None
     return None if any((run_dir / x).exists() for x in ("merge.json", "undone.json")) or taken_in(run_dir) in ("in", "out") else project
+
+
+def aside(rec: dict) -> dict | None:
+    """What the person said when they did not want this change in the project (`ccx verify RUN --dismiss`, the page's button)."""
+    return rec.get("left_out") or rec.get("dismissed") or None
+
+
+def put_aside(recs) -> dict | None:
+    """Of the runs whose changes are in one copy, the newest first: the one that the person did not want in the project. A yes to a
+    later one, given after that, is one to all that is there."""
+    yes = 0.0
+    for rec in recs:
+        out, said = aside(rec), rec.get("verdict") or {}
+        if out and not (out.get("ts") or 0) < yes:
+            return rec
+        if said.get("ok") is True and not said.get("soft"):
+            yes = max(yes, said.get("ts") or 0)
+    return None
 
 
 def merged(run_dir: Path) -> bool:
@@ -50,18 +68,19 @@ def noted_merge(run_dir: Path, read) -> dict:
     return said if isinstance(said, dict) else {}
 
 
-CUT_OFF = "ccx was cut off while it moved these files into or out of the project folder: ask for it again on the chat page"
+CUT_OFF = ("ccx was cut off while it moved these files into or out of the project folder (the chat page has the button to finish that), only a part of "
+           "them came in, or its note of that is damaged (the chat page says which it is and what to do)")
 
 
 def taken_in(run_dir: Path) -> str | None:
     """Did the chat page put its change into the project folder, uncommitted (ccx/filemoves.py)? "in", "out" (it took it out
-    again), "unclear" (cut off meanwhile, or the note cannot be read), None: never. A later round of the job took it along: what is said there."""
+    again), "unclear" (cut off meanwhile, only a part of it is in, or the note cannot be read), None: never. A later round of the job took it along: what is said there."""
     along, _ = read_json(run_dir / "taken-with.json")
     rid = along.get("run") if isinstance(along, dict) else None
     for at in (*([run_dir.parent / rid] if isinstance(rid, str) and Path(rid).name == rid else []), run_dir):
         state, why = read_json(at / "taken.json")
         if state is not None or why:
-            known = isinstance(state, dict) and "to" not in state and isinstance(state.get("in"), bool)
+            known = isinstance(state, dict) and "to" not in state and isinstance(state.get("in"), bool) and not (state["in"] and state.get("left"))
             if known and not state["in"] and any(merged(run_dir.parent / x) for x in (at.name, *(state.get("with") or []))):
                 return None                                # git merged the copy after that
             return "unclear" if not known else "in" if state["in"] else "out"
@@ -102,10 +121,58 @@ def stands(run_dir: Path, rec: dict) -> bool:
     return done is None or "ts" not in done or any(done.get(k) for k in UNDO_LISTS)
 
 
+def _not_ccx(names) -> set[str]:
+    return {n for n in names or [] if "/.ccx/" not in "/" + str(n).lstrip('"')}
+
+
+def _left(snap: dict) -> tuple | None:
+    """How the run of this snapshot left the files, but for ccx's own folder; None when that is not known of each of them."""
+    after, seen = snap.get("after"), [snap.get("end_blobs") or {}, snap.get("end_stamps") or {}]
+    if not isinstance(after, dict) or not after.get("tree") or not all(isinstance(x, dict) for x in seen):
+        return None
+    new = _not_ccx(after.get("untracked"))
+    if any(n not in seen[0] and n not in seen[1] for n in new):
+        return None                                      # a link, a record of an older ccx: what is in there is not noted
+    return {**after, "untracked": new}, [{n: x[n] for n in new if n in x} for x in seen]
+
+
+def only_spoke(run_dir: Path, rec: dict) -> bool:
+    """Is it known that this write run changed nothing? As `stands`, for whoever tells how far work is: outside a ccx worktree nobody noted
+    how the run found the files, so what it left is held against what the one before it left (workspace.chain_snapshot). It is
+    nothing to put files into a project by."""
+    snap = snapshot(run_dir)
+    names = _not_ccx((snap.get("after") or {}).get("untracked"))
+    if (Path(str(snap.get("repo"))) / ".gitmodules").exists() or any(str(n).strip('"').endswith("/") for n in names):
+        return False                                     # another repository is in there: git tells of its commits only
+    if snap.get("began"):
+        return snap["began"] == snap.get("ended")
+    if isinstance(was := snap.get("began_as"), dict):    # the one before it was killed
+        return (left := _left(was)) is not None and left == _left(snap)
+    if not snap.get("chain_from"):
+        return bool(snap) and rec.get("no_changes") is True
+    for _ in range(5):                                   # one that only read has no snapshot
+        up = rec.get("resumed_from") if isinstance(rec, dict) else None
+        if not isinstance(up, str) or Path(up).name != up:
+            return False
+        if was := snapshot(run_dir.parent / up):
+            return (left := _left(was)) is not None and left == _left(snap)
+        try:
+            rec = ledger.read_record(run_dir.parent / up / "run.json")
+        except (OSError, ValueError, TypeError, RecursionError):
+            return False
+    return False
+
+
 def undo_group(run_dir: Path) -> str:
     """`ccx undo` of a run takes back all the runs of its chain at once: the first of them (workspace.chain_snapshot)."""
     first = snapshot(run_dir).get("chain_from")
     return first if isinstance(first, str) else run_dir.name
+
+
+def begins(run_dir: Path) -> str:
+    """The run where the change of this one, and so its review and its undo, begins: not one in between that only read."""
+    first = snapshot(run_dir).get("began_in")
+    return first if isinstance(first, str) else undo_group(run_dir)
 
 
 def taken_back(runs: Path, rec: dict, among) -> str | None:
@@ -113,7 +180,7 @@ def taken_back(runs: Path, rec: dict, among) -> str | None:
     rid = rec["run_id"]
     for i in (rid, *(x for x in among if x != rid)):
         done = undone(runs / i)
-        if done is None or i != rid and undo_group(runs / i) != undo_group(runs / rid):
+        if done is None or i != rid and undo_group(runs / i) != undo_group(runs / rid) and begins(runs / i) != rid:
             continue
         at, began = done.get("ts"), rec.get("ts")
         if not isinstance(at, (int, float)) or not isinstance(began, (int, float)) or at > began:       # else before it began

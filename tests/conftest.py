@@ -164,6 +164,12 @@ def _own_hub(tmp_path, monkeypatch):
     # the first command on a hub packs its data (ccx/backup.py): in a test every command would be the first one;
     # tests/test_backup.py switches it back on
     monkeypatch.setenv("CCX_UNHEARD", "1")
+    # the person has agreed that AIs change the projects a test makes: here, and in the processes it starts (tests/agreed/);
+    # tests/test_first_change.py is about that question. Not where the eval scripts copied this file alone
+    if os.path.isdir(agreed := os.path.join(os.path.dirname(os.path.abspath(__file__)), "agreed")):
+        from ccx import firstchange
+        monkeypatch.setattr(firstchange, "needed", lambda cwd: False)
+        monkeypatch.setenv("PYTHONPATH", os.pathsep.join(x for x in (agreed, os.environ.get("PYTHONPATH")) if x))
     for var in ("CCX_DEPTH", "CCX_ROLE", "CCX_RUN_ID", "CCX_PARENT_RUN"):     # never inherit a live ccx run
         monkeypatch.delenv(var, raising=False)
     for var in LOGIN_VARS:                             # nor its logins and the addresses they go to

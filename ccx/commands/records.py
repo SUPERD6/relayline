@@ -5,15 +5,16 @@ import os
 import time
 from pathlib import Path
 
-from .. import daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, recover, report, snapshots, whochanged
-from ..config import daily_cap, load_config, paths
+from .. import (daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, publish, recover, report, snapshots, whochanged,
+                wholejob, workspace)
+from ..config import daily_cap, load_config, paid_total, paths
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
 from ..landed import undo
 from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, _fix_may_start, fix_round, fix_round_due, fix_round_finishing,
                          follow_chain)
 from ..pickable import provider_agents
-from .common import _out, lead_out, lead_session_id
+from .common import _out, answer_out, lead_out, lead_session_id
 from ..receipt import compact, recap
 from ..usage import unread_fields, unread_note
 
@@ -37,7 +38,7 @@ def cmd_report(a) -> int:
     res = report.write(p, days=a.days, out=Path(a.out) if a.out else None, include_lead=not a.no_lead,
                        include_evals=a.include_evals)
     if a.publish:
-        res["publish"] = report.publish(p, Path(res["report"]).parent)
+        res["publish"] = publish.publish(p, Path(res["report"]), Path(res["summary"]))
     _out(res)
     return 0
 
@@ -99,12 +100,10 @@ def cmd_undo(a) -> int:
         return run_action(paths(), a)
     out = undo(paths(), a.run_id, a.apply, wrong=a.wrong, piece=getattr(a, "piece", None))
     _out(out)
-    if out.get("refused"):                  # #870: asked to apply, nothing was done: exit 2, as "not done" elsewhere
-        return 2
-    if a.apply and a.wrong:
+    if a.apply and a.wrong:                 # recorded also when no file was touched
         from ..ability import after_verdict
         after_verdict(paths())
-    return 0
+    return workspace.undo_exit(out) if a.apply else 0
 
 
 class RunWaiter:
@@ -184,6 +183,7 @@ def wait_run(p, run_id: str, seconds: float) -> tuple[dict | None, str]:
 
 
 def _result(rec: dict, asked: str, rid: str, full: bool, cfg: dict | None = None) -> dict:
+    rec = wholejob.whole(paths(), rec)
     if full:
         return leadview.with_headline(rec)
     res = compact(rec, cfg)
@@ -201,6 +201,18 @@ def _result(rec: dict, asked: str, rid: str, full: bool, cfg: dict | None = None
         res["chain"] = f"{asked} -> {rid}"          # the review fix round's result is the final one
     res["recap"] = recap(rec, res)
     return leadview.with_headline(res)
+
+
+def _more(res: dict, rec: dict) -> dict:
+    """What a receipt leaves out and sends its reader here for: what the review found in full, the end of a failed check."""
+    rec = wholejob.whole(paths(), rec)
+    if full := (rec.get("review") or {}).get("issues_full"):
+        res["review"] = {**(res.get("review") or {}), "issues": full}
+    check = rec.get("check") or {}
+    if check.get("tail") and check.get("passed") is not True:
+        from ..transcript import check_tail
+        res["check"] = {**(res.get("check") or {}), "tail": check_tail(check)}
+    return res
 
 
 def _doing(p, rec, rid) -> dict:
@@ -236,6 +248,7 @@ def cmd_show(a) -> int:
     ids = a.run_id
     if a.any:
         # several runs in flight: hand back every one that has finished (blocking with --wait until one has)
+        from ..transcript import masked
         t0 = time.time()
         done, running = wait_any(p, ids, a.wait if a.wait is not None else 0.0)
         # running: the ids as asked, so the next call still reports the chain (asked -> fix round) and the lead
@@ -243,12 +256,12 @@ def cmd_show(a) -> int:
         running = [asked for asked, _ in running]
         cfg = load_config(p)
         out = {"finished": [_result(rec, asked, rid, True) if a.full else leadview.with_headline(
-                            leadview.render(_result(rec, asked, rid, False, cfg), cfg)[0]) for asked, rec, rid in done],
+                            leadview.render(masked(_result(rec, asked, rid, False, cfg)), cfg)[0]) for asked, rec, rid in done],
                "running": running,
                "waited_s": round(time.time() - t0, 1)}
         if running:
             out["next"] = f"ccx show {' '.join(running)} --any --wait"
-        _out(out)
+        (_out if a.full else answer_out)(out)
         return 0
     if len(ids) > 1:
         raise ValueError("several run ids need --any (it returns every finished one)")
@@ -282,7 +295,7 @@ def cmd_show(a) -> int:
         raise
     rec, rid = follow_chain(p, rec)
     if a.full:
-        _out(leadview.with_headline(rec))
+        _out(_result(rec, run_id, rid, True))
         if rid != run_id:
             print(f"\nchain: {run_id} -> {rid}")
             print(f"\nlogs of {run_id}: {p.runs / run_id}")
@@ -291,7 +304,7 @@ def cmd_show(a) -> int:
         print(f"\nlogs: {p.runs / rid}")
         print("\n" + "\n".join(_happened(p, rec)))
         return 0
-    res = _result(rec, run_id, rid, False)           # as --wait reports the chain, including role evidence
+    res = _more(_result(rec, run_id, rid, False), rec)       # as --wait reports the chain, including role evidence
     if fix_round_due(p, rec):
         # the review found problems and its fix round is about to start: this record is not the result yet
         res.update(ok=False, fix_round="starting", next=f"ccx show {run_id} --wait")
@@ -306,12 +319,12 @@ def cmd_show(a) -> int:
         # #1132: it ended, but its ledger row could not be written: stats and the caps do not count it
         res["ledger_row_missing"] = recover.ROW_NOTE.format(dir=p.runs / rid, days=recover.SWEEP_DAYS)
     res.update(_doing(p, rec, rid))
-    res["recap"] = recap(rec, res)                # pending fix-round flags must agree with the printed recap
+    res["recap"] = recap(wholejob.whole(p, rec), res)                # pending fix-round flags must agree with the printed recap
     try:
         cfg = load_config(p)
     except (OSError, ValueError):                  # a damaged settings file does not keep a record from being shown
         cfg = {}
-    _out(leadview.with_headline(leadview.whole(res, cfg)))
+    answer_out(leadview.with_headline(leadview.whole(res, cfg)))
     return 0
 
 
@@ -397,6 +410,8 @@ def cmd_lead(a) -> int:
         from ..lead_slim import minimal_context_on
         if minimal_context_on(p):
             return 0
+        from ..hookbudget import plan
+        plan("long-conversation hint")
         try:
             # the hook's JSON as UTF-8 bytes (a BOM dropped), as `ccx turn` reads it: on Windows sys.stdin decodes
             # with the console code page (GBK etc.), which garbles or rejects a non-ASCII path or prompt. Read here,
@@ -500,8 +515,12 @@ def cmd_agents(a) -> int:
             print(available.text(got, choice, current(paths())))
         return 0
     def day(name):
+        try:
+            daymoney.limits(cfg, name)
+        except ValueError as e:                  # nothing starts with it until that is right
+            return {"daily_usd": None, "daily_usd_wrong": str(e)}
         others = [x for x in daymoney.account(cfg, name) if x != name]
-        total = (cfg.get("run") or {}).get("paid_daily_usd")
+        total = paid_total(cfg)
         return {"daily_usd": daily_cap(cfg, name), **({"daily_usd_shared_with": others} if others else {}),
                 **({"paid_daily_usd": total} if total else {})}
 
@@ -514,6 +533,9 @@ def cmd_agents(a) -> int:
              **(day(ad.name) if ad.pay_per_token else {})} for ad in agents.all_adapters()]
     ready = set(provider_agents(cfg))
     for name, pv in (cfg.get("providers") or {}).items():
+        if not isinstance(pv, dict):
+            rows.append({"agent": name, "pay_per_token": True, "ready": False, **day(name)})
+            continue
         rows.append({"agent": name, "vendor": agents.vendor(name, cfg), "support": "community",
                      "provider_of": pv.get("agent", "claude"), "can_work": True, "can_lead": False,
                      "pay_per_token": True, "ready": name in ready, "models": pv.get("models") or [],

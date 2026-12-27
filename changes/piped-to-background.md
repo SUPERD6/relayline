@@ -1,0 +1,1 @@
+- `ccx run --bg -` and `ccx resume --bg -` hand the piped task to the background run; it started with an empty one (#2106).

@@ -169,7 +169,8 @@ def test_the_sweep_goes_by_the_heartbeat_until_a_sub_agent_is_named(hub, dead, a
 def test_stop_goes_by_the_heartbeat_until_a_sub_agent_is_named(hub, dead, alive, host):
     who = {**by(os.getppid() if alive else dead), **({"host": host} if host else {})}
     put(hub, started_by=who)
-    with mock.patch.object(stop_mod, "kill_tree") as kill:
+    kill = mock.Mock()
+    with mock.patch.multiple(stop_mod, kill_tree=kill, end_tree=kill):
         out = stop_mod.stop(hub, RID, wait=0)
         assert out["requested"] and not out["stopped"] and "preparing" in out["why"]
         put(hub, started_by=who, age=recover.STALE_SEC + 60)

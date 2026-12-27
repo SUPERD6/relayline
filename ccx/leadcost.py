@@ -35,9 +35,15 @@ BREAK_MIN = 20_000          # a re-written prefix smaller than this is not worth
 BIG_PART = 2_000            # parts above this get advice
 
 
-def _price_read(p, agent: str, model: str, tokens: float) -> float:
-    from . import learn
-    return learn.price_usd(p, agent, model or "", {"cached_input_tokens": int(tokens)}) or 0.0
+def _price_read(p, agent: str, model: str, tokens: float, of: float) -> float | None:
+    """What re-reading `tokens` costs as a part of a request of `of` tokens: a long one can cost more for all of it."""
+    from .context import request_usd
+    whole = request_usd(p, agent, model, {"cached_input_tokens": int(of)})
+    return None if whole is None else whole * tokens / of if of else 0.0
+
+
+def _times(usd: float | None, n: int = 1, places: int = 3) -> float | None:
+    return None if usd is None else round(n * usd, places)
 
 
 def _lines(path: Path) -> list[dict]:
@@ -216,7 +222,7 @@ def breakdown(p, agent: str, path: Path) -> dict:
     calls = _mcp_calls(agent, evs)
     for x in parts:
         x["share"] = round(x["tokens"] / total, 3) if total else None
-        usd = {"usd_per_100_turns": round(100 * _price_read(p, agent, model, x["tokens"]), 3)}
+        usd = {"usd_per_100_turns": _times(_price_read(p, agent, model, x["tokens"], total), 100)}
         units = ledger.quota_units(cfg, agent, model, {"cached_input_tokens": x["tokens"]})
         quota = {"quota_units": units, "quota_units_per_100_turns": round(100 * units, 6)}
         x.update({**quota, **usd} if subscription else {**usd, **quota})
@@ -235,10 +241,11 @@ def _advice(parts: list[dict], subscription: bool = False) -> list[str]:
     for x in parts:
         if x["tokens"] < BIG_PART:
             continue
-        cost = f"~{x['tokens']:,} tokens every turn (≈ ${x['usd_per_100_turns']:.2f} per 100 turns)"
+        usd = "price unknown" if x["usd_per_100_turns"] is None else f"${x['usd_per_100_turns']:.2f}"
+        cost = f"~{x['tokens']:,} tokens every turn (" + ("≈ " if usd[0] == "$" else "") + f"{usd} per 100 turns)"
         if subscription:
             cost = (f"~{x['tokens']:,} tokens every turn (≈ {x['quota_units_per_100_turns']:,} quota units "
-                    f"per 100 turns; API-equivalent ${x['usd_per_100_turns']:.2f})")
+                    f"per 100 turns; API-equivalent {usd})")
         if x["part"] == "MCP server instructions":
             # The servers' own usage notes, not one server: only worth acting on when some server is unused.
             unused = [m.group(1) for y in parts if (m := MCP_PART.match(y["part"])) and y.get("calls") == 0]
@@ -270,7 +277,9 @@ DOC_EXT = (".md", ".txt", ".rst", ".adoc", ".json", ".toml", ".yml", ".yaml", ".
 
 
 def _claude_turns(evs: list[dict]) -> list[dict]:
-    """Per assistant reply: usage, model and what it did (edited code / edited docs / read or ran / only talked)."""
+    """Per assistant reply: usage, model and what it did (edited code / edited docs / read or ran / only talked). A reply
+    is logged as several lines, one per content block; its last one says what it used in the end."""
+    from .agents.claude import said_usage
     from .cliparts import usage_dict
     out: list[dict] = []
     by_id: dict[str, dict] = {}
@@ -281,15 +290,10 @@ def _claude_turns(evs: list[dict]) -> list[dict]:
         if not m.get("usage") or m.get("model") == "<synthetic>":
             continue
         t = by_id.get(m.get("id"))
-        if t is None:                         # one reply is logged as several lines, one per content block
-            u = m["usage"]
-            t = {"usage": usage_dict(fresh=u.get("input_tokens", 0) or 0,
-                                     write=u.get("cache_creation_input_tokens", 0) or 0,
-                                     cached=u.get("cache_read_input_tokens", 0) or 0,
-                                     out=u.get("output_tokens", 0) or 0),
-                 "model": m.get("model") or "", "work": "talk"}
-            by_id[m.get("id")] = t
+        if t is None:
+            t = by_id[m.get("id")] = {"model": m.get("model") or "", "work": "talk"}
             out.append(t)
+        t["usage"] = usage_dict(*said_usage(m["usage"])[0])
         for c in m.get("content") or []:
             if not isinstance(c, dict) or c.get("type") != "tool_use":
                 continue
@@ -307,7 +311,7 @@ def _claude_turns(evs: list[dict]) -> list[dict]:
 def suggest(p, agent: str, path: Path, turns: int = RECENT_TURNS) -> dict:
     """A model for the lead itself (J5): what the recent turns did, what a turn costs on this model, what it
     would cost one rung down, and how many turns pay back the one cache rewrite a switch costs (J2)."""
-    from .context import turn_tokens
+    from .context import request_usd, turn_tokens
     if agent != "claude":
         return {"agent": agent, "suggestion": None,
                 "note": "only read from Claude Code logs so far (Codex logs don't say what each turn did)"}
@@ -323,14 +327,13 @@ def suggest(p, agent: str, path: Path, turns: int = RECENT_TURNS) -> dict:
         mix[t["work"]] = mix.get(t["work"], 0) + 1
     ctx = sorted(turn_tokens(t["usage"]) for t in ts)[len(ts) // 2]
     out_tok = sorted(int(t["usage"].get("output_tokens", 0) or 0) for t in ts)[len(ts) // 2]
-    from . import learn
-    per_turn = lambda m: learn.price_usd(p, agent, m, {"cached_input_tokens": ctx,  # noqa: E731
-                                                       "output_tokens": out_tok}) or 0.0
-    rows = []
-    priced = {r for r in ladder if learn.price_usd(p, agent, r, {}) is not None}
-    for r in ladder:
-        unknown = priced and r not in priced        # a model from a changed table: no price, which is not $0
-        rows.append({"model": r, "usd_per_turn": None if unknown else round(per_turn(r), 4), "current": r == cur})
+
+    def per_turn(m: str) -> float | None:           # each by its own length: a long one can cost several times the price
+        each = [request_usd(p, agent, m, {"cached_input_tokens": turn_tokens(t["usage"]), "output_tokens": out_tok})
+                for t in ts]
+        return None if None in each else sum(each) / len(each)
+    costs = {r: per_turn(r) for r in ladder}        # None: no price (a model from a changed table), which is not $0
+    rows = [{"model": r, "usd_per_turn": _times(costs[r], places=4), "current": r == cur} for r in ladder]
     code_share = mix.get("code", 0) / len(ts)
     res = {"agent": agent, "model": model, "recent_turns": len(ts), "work": mix, "context_tokens": ctx,
            "models": rows, "suggestion": None}
@@ -338,13 +341,13 @@ def suggest(p, agent: str, path: Path, turns: int = RECENT_TURNS) -> dict:
         res["note"] = "already on the cheapest rung" if cur else f"unknown model {model!r}"
         return res
     down = ladder[ladder.index(cur) + 1]
-    missing = [m for m in (cur, down) if m not in priced]
-    if missing and priced:      # other rungs have prices, so the table was changed: no saving can be worked out
+    missing = [m for m in (cur, down) if costs[m] is None]
+    if missing:                 # no saving can be worked out
         res["note"] = f"no price for {' or '.join(map(repr, missing))}: can't compare {cur} with {down}"
         return res
-    save = per_turn(cur) - per_turn(down)
-    switch = (learn.price_usd(p, agent, down, {"cache_write_tokens": ctx}) or 0.0) \
-        - (learn.price_usd(p, agent, down, {"cached_input_tokens": ctx}) or 0.0)
+    save = costs[cur] - costs[down]
+    hour = any(t["usage"]["cache_write_1h_tokens"] for t in ts)      # how long this conversation's cache is kept
+    switch = _rewrite_usd(p, agent, down, {"cache_write_tokens": ctx, **({"cache_write_1h_tokens": ctx} if hour else {})})
     payback = int(switch / save) + 1 if save > 0 else None
     res.update(saving_per_100_turns=round(100 * save, 2), switch_cost_usd=round(switch, 3), payback_turns=payback)
     if code_share <= 0.2:
@@ -359,8 +362,18 @@ def suggest(p, agent: str, path: Path, turns: int = RECENT_TURNS) -> dict:
     return res
 
 
+def _rewrite_usd(p, agent: str, model: str, used: dict, new: int = 0) -> float | None:
+    """What a request costs more for what it wrote into the cache, or read uncached, than had it been in the cache.
+    `new`: what else was in it, which costs the same both ways but makes it longer."""
+    from .context import request_usd, turn_tokens
+    full, read = (request_usd(p, agent, model, {**u, "input_tokens": u.get("input_tokens", 0) + new})
+                  for u in (used, {"cached_input_tokens": turn_tokens(used)}))
+    return None if full is None or read is None else full - read
+
+
 # ---------------------------------------------------------------- J2
 def _claude_breaks(evs: list[dict]) -> tuple[list[dict], str, int]:
+    from .agents.claude import said_usage
     breaks, prev, model, ttl = [], None, "", CLAUDE_TTL_MIN
     pending: list[str] = []
     shape = None
@@ -412,8 +425,11 @@ def _claude_breaks(evs: list[dict]) -> tuple[list[dict], str, int]:
                     why.append(f"model switched {prev[1]} → {m.get('model')}")
                 why += [x for x in dict.fromkeys(pending) if x != "the tool list changed"] or \
                     [x for x in dict.fromkeys(pending)]
+                hour = said_usage(u)[0][2]
                 breaks.append({"ts": e.get("timestamp"), "rewritten_tokens": w, "read_tokens": r,
-                               "model": m.get("model"), "why": why or ["unknown"]})
+                               "model": m.get("model"), "why": why or ["unknown"],
+                               "used": {"cache_write_tokens": w, "cache_write_1h_tokens": hour, "cached_input_tokens": r},
+                               "new": said_usage(u)[0][0]})
             prev = (ts, m.get("model"), ctx)
             model = m.get("model") or model
             pending = []
@@ -423,7 +439,7 @@ def _claude_breaks(evs: list[dict]) -> tuple[list[dict], str, int]:
 def _codex_breaks(evs: list[dict]) -> tuple[list[dict], str, int]:
     """-> (breaks, model, requests whose usage cannot be read)"""
     breaks, prev_ts, model, prev_model, pending, unread = [], None, "", "", [], 0
-    effort, prev_effort = "", ""
+    effort, prev_effort, said = "", "", None
     from .usage import _ts
     for e in evs:
         pl = e.get("payload") or {}
@@ -435,8 +451,11 @@ def _codex_breaks(evs: list[dict]) -> tuple[list[dict], str, int]:
         elif t == "compacted":
             pending.append("the conversation was compacted")
         elif t == "event_msg" and (count := codex_log.token_count(pl)):
-            unread += count[1] == {}
-            if not count[1] or not count[1]["input"]:
+            line = count[0] or count[1] or (pl.get("info") or pl if count[1] == {} else None)     # None: quota only
+            again = line is not None and line == said
+            unread += count[1] == {} and not again
+            said = line or said
+            if again or not count[1] or not count[1]["input"]:          # again: the same request's line, written once more
                 continue
             inp, cached = count[1]["input"], count[1]["cached"]
             ts = _ts(e.get("timestamp"))
@@ -452,7 +471,8 @@ def _codex_breaks(evs: list[dict]) -> tuple[list[dict], str, int]:
                     why.append(f"effort changed {prev_effort} → {effort}")
                 why += list(dict.fromkeys(pending))
                 b = {"ts": e.get("timestamp"), "rewritten_tokens": fresh, "read_tokens": cached,
-                     "model": model, "why": why or ["unknown"]}
+                     "model": model, "why": why or ["unknown"],
+                     "used": {"input_tokens": fresh, "cached_input_tokens": cached}}
                 if why and all(w.startswith("effort changed") for w in why):
                     b["effort_only"] = True       # the same model at another effort: only the effort broke it
                 breaks.append(b)
@@ -471,24 +491,18 @@ def cause_key(why: str) -> str:
 
 
 def cache_breaks(p, agent: str, path: Path) -> dict:
-    from . import learn
     evs = _lines(path)
     breaks, model, unread = (_claude_breaks if agent == "claude" else _codex_breaks)(evs)
-    extra = 0.0
     for b in breaks:
-        m = b.get("model") or model
-        if agent == "claude":
-            full = learn.price_usd(p, agent, m, {"cache_write_tokens": b["rewritten_tokens"]}) or 0.0
-        else:
-            full = learn.price_usd(p, agent, m, {"input_tokens": b["rewritten_tokens"]}) or 0.0
-        b["extra_usd"] = round(full - _price_read(p, agent, m, b["rewritten_tokens"]), 4)
-        extra += b["extra_usd"]
+        b["extra_usd"] = _times(_rewrite_usd(p, agent, b.get("model") or model, b.pop("used"), b.pop("new", 0)), places=4)
+    extra = [b["extra_usd"] for b in breaks]
     causes: dict[str, int] = {}
     for b in breaks:
         for w in b["why"]:
             key = cause_key(w)
             causes[key] = causes.get(key, 0) + 1
-    return {"agent": agent, "session_file": str(path), "breaks": breaks, "extra_usd": round(extra, 4),
+    return {"agent": agent, "session_file": str(path), "breaks": breaks,
+            "extra_usd": None if None in extra else round(sum(extra), 4),
             "causes": causes, **({"unread_requests": unread} if unread else {}),
             "note": ("a break re-writes the whole conversation into the cache; reads are ~0.1× input, writes "
                      "1.25–2× (Claude) or full input (Codex)"

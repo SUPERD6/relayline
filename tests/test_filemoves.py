@@ -10,7 +10,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import filemoves, workspace
+from ccx import filemoves, swap, untracked, workspace
 from ccx.config import Paths
 
 LINES = "".join(f"line {i}\n" for i in range(30))
@@ -64,6 +64,20 @@ class Copy:
                 if f.is_file() and f.relative_to(self.work).parts[0] not in (".git", ".ccx")}
 
 
+def test_a_later_round_never_goes_out_from_under_an_earlier_one(tmp_path):
+    """It does not know of that round when the record of it cannot be read: then all of it stays, and it says why."""
+    x = Copy(tmp_path, lambda c: (c / "b.txt").write_text("b"))
+    x.take()
+    x.round(lambda c: (c / "c.txt").write_text("c"))
+    x.take()
+    now, note = x.files(), filemoves.taken(x.p, x.runs[-1])
+    with pytest.raises(filemoves.Cannot, match="would stay"):
+        x.move(False)
+    with pytest.raises(filemoves.Cannot, match=x.runs[0]["run_id"]):
+        filemoves.also_changed(x.p, x.runs[-1], [])
+    assert x.files() == now and filemoves.taken(x.p, x.runs[-1]) == note
+
+
 def several(c):
     for i in range(6):
         (c / f"n{i}.txt").write_text(f"{i}\n", encoding="utf-8")
@@ -79,14 +93,14 @@ def mine(x):
 
 def breaks(at, exc, again=False):
     """`_place` that fails at the n-th file (again: and at each one after it)."""
-    real, count = filemoves._place, []
+    real, count = swap.place, []
 
-    def place(src, target):
+    def place(src, target, was):
         count.append(1)
         if len(count) == at or again and len(count) > at:
             raise exc
-        real(src, target)
-    return mock.patch.object(filemoves, "_place", place)
+        real(src, target, was)
+    return mock.patch.object(swap, "place", place)
 
 
 @pytest.mark.parametrize("exc", [OSError(28, "No space left on device"), KeyboardInterrupt()], ids=["full disk", "ctrl-c"])
@@ -118,7 +132,7 @@ def test_line_ends_are_as_the_persons_git_makes_them(tmp_path):
 def test_what_cannot_be_put_back_is_named(tmp_path):
     x = Copy(tmp_path, several)
     before = mine(x)
-    with (breaks(4, OSError(28, "No space left on device")), mock.patch.object(filemoves, "_remove", side_effect=OSError(13, "no")),
+    with (breaks(4, OSError(28, "No space left on device")), mock.patch.object(swap, "remove", side_effect=OSError(13, "no")),
           pytest.raises(filemoves.Halfway, match="n0.txt")):
         x.take()
     assert filemoves.taken(x.p, x.runs[-1])["to"] is True
@@ -129,16 +143,16 @@ KILLED = """
 import json, os, signal, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from ccx import filemoves
+from ccx import filemoves, swap
 from ccx.config import Paths
-real, count = filemoves._place, []
-def place(src, target):
+real, count = swap.place, []
+def place(src, target, was):
     count.append(1)
     if len(count) == 4:
         os.kill(os.getpid(), signal.SIGTERM)
         os._exit(9)
-    real(src, target)
-filemoves._place = place
+    real(src, target, was)
+swap.place = place
 filemoves.take(Paths(Path(sys.argv[2])), json.loads(sys.argv[3]))
 """
 
@@ -239,16 +253,16 @@ def test_nothing_is_written_through_a_link(tmp_path):
 
 def saves(x, name, at, fails=False):
     """While the files come in, the person saves one of them just before the n-th is placed (fails: which then goes wrong)."""
-    real, count = filemoves._place, []
+    real, count = swap.place, []
 
-    def place(src, target):
+    def place(src, target, was):
         count.append(1)
         if len(count) == at:
             (x.work / name).write_text("SAVED\n", encoding="utf-8")
             if fails:
                 raise OSError(28, "No space left on device")
-        real(src, target)
-    return mock.patch.object(filemoves, "_place", place)
+        real(src, target, was)
+    return mock.patch.object(swap, "place", place)
 
 
 def test_what_is_saved_meanwhile_stays(tmp_path):
@@ -265,7 +279,7 @@ def test_what_is_saved_meanwhile_stays(tmp_path):
 def test_a_kill_leaves_nothing_of_its_own(tmp_path):
     x = Copy(tmp_path, several)
     before = x.files()
-    code = KILLED.replace("filemoves._place, []", "filemoves.replace, []").replace("filemoves._place = place", "filemoves.replace = place")
+    code = KILLED.replace("swap.place, []", "swap.put, []").replace("swap.place = place", "swap.put = place").replace("target, was)", "target)")
     subprocess.run([sys.executable, "-c", code, str(Path(filemoves.__file__).parents[1]), str(x.p.hub), json.dumps(x.runs)], capture_output=True)
     assert any(n.startswith(".ccx-") for n in x.files())
     x.move(False)
@@ -341,3 +355,106 @@ def test_a_name_that_is_no_text(tmp_path):
     with pytest.raises(filemoves.Cannot, match="cannot read the names"):          # said, not passed over as "nothing changed"
         x.take()
     assert len(x.files()) == 1
+
+
+def test_what_an_older_ccx_left_out_is_forgotten_when_all_of_it_is_in(tmp_path):
+    """Of two rounds it said so of the first."""
+    x = Copy(tmp_path, lambda c: (c / "b.txt").write_text("b"))
+    x.take()
+    x.round(lambda c: (c / "c.txt").write_text("c"))
+    x.take()
+    f = x.p.runs / x.runs[0]["run_id"] / filemoves.TAKEN
+    f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "left": ["b.txt"]}), encoding="utf-8")
+    assert filemoves.partly(x.p, x.runs) == ["b.txt"]
+    filemoves.move_taken(x.p, x.runs[-1], False, x.runs[:1])
+    assert filemoves.partly(x.p, x.runs) == []
+    x.take()
+    assert filemoves.partly(x.p, x.runs) == [] and {"b.txt", "c.txt"} <= {*x.files()}
+
+
+@pytest.mark.parametrize("came", [0, 3, 7])
+def test_saved_as_it_was_cut_off(tmp_path, monkeypatch, came):
+    """In comes all of it or nothing, wherever it was stopped; out it goes round what the person saved."""
+    x = Copy(tmp_path, several)
+    before, real = x.files(), swap.place
+
+    def killed(top, moves):
+        for name, was, _, _, new in moves[:came]:
+            real(new, top / name, was)
+        raise KeyboardInterrupt
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        m.setattr(filemoves, "swap", killed)
+        x.take()
+    (x.work / "a.txt").write_text(LINES.replace("line 20\n", "MINE\n"), encoding="utf-8", newline="")
+    now, note = x.files(), filemoves.taken(x.p, x.runs[-1])
+    for _ in "12":
+        with pytest.raises(filemoves.Cannot, match="saved since it was cut off: a.txt"):
+            x.take()
+        assert x.files() == now and filemoves.taken(x.p, x.runs[-1]) == note
+    x.move(False)
+    assert x.files() == {**before, "a.txt": now["a.txt"]} and filemoves.taken(x.p, x.runs[-1])["left"] == ["a.txt"]
+    assert x.take() == 7 and len(x.files()) == 7           # accepted anew, it goes round what the person saved
+    assert x.files()["a.txt"].decode() == LINES.replace("line 20\n", "MINE\n").replace("line 3\n", "LINE 3\n")
+    assert "left" not in filemoves.taken(x.p, x.runs[-1])
+
+
+def test_edited_on_top_of_what_came_in(tmp_path, monkeypatch):
+    """Undone, the person's file stays with the job's part in it; accepted anew it does not fit, until that file is out of the way."""
+    x = Copy(tmp_path, several)
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        real = swap.swap
+        m.setattr(filemoves, "swap", lambda *a: (real(*a), (_ for _ in ()).throw(KeyboardInterrupt)))
+        x.take()
+    first = x.files()["a.txt"]
+    (x.work / "a.txt").write_bytes(mine := first.replace(b"line 20\n", b"MINE\n"))
+    x.move(False)
+    now, was = x.files(), filemoves.taken(x.p, x.runs[-1])
+    assert now["a.txt"] == mine
+    with pytest.raises(filemoves.Cannot, match="a.txt"):
+        x.take()
+    assert x.files() == now and filemoves.taken(x.p, x.runs[-1]) == was
+    (x.work / "a.txt").write_text(LINES, encoding="utf-8", newline="")
+    assert x.take() == 7 and x.files()["a.txt"] == first
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["", "an older record"])
+@pytest.mark.parametrize("same_size", [True, False])
+@pytest.mark.parametrize("later", [0, 5_000_000_000])
+def test_a_big_file_that_was_changed_after_the_job(tmp_path, monkeypatch, same_size, known, later):
+    monkeypatch.setattr(untracked, "MARK_HASH_TOTAL", 10)
+    x = Copy(tmp_path, lambda c: (c / "big.bin").write_bytes(b"1" * 20))
+    note = x.p.runs / x.runs[0]["run_id"] / "undo.json"
+    snap = json.loads(note.read_text(encoding="utf-8"))
+    assert "big.bin" not in snap["end_blobs"] and "big.bin" in snap["end_big"]
+    if not known:
+        del snap["end_big"]
+        note.write_text(json.dumps(snap), encoding="utf-8")
+    was, st = x.files(), os.stat(x.copy / "big.bin")
+    (x.copy / "big.bin").write_bytes(b"2" * (20 if same_size else 21))
+    os.utime(x.copy / "big.bin", ns=(st.st_atime_ns, st.st_mtime_ns + later))
+    with pytest.raises(filemoves.Cannot, match="changed in its copy after it ended: big.bin" if known else "no record of what was in these files .*: big.bin"):
+        x.take()
+    assert x.files() == was and not filemoves.taken(x.p, x.runs[-1])
+    (x.copy / "big.bin").write_bytes(b"1" * 20)                       # another time, the same text
+    if not known:
+        with pytest.raises(filemoves.Cannot, match="big.bin"):
+            x.take()
+        return
+    assert x.take() == 1 and x.files() == {**was, "big.bin": b"1" * 20}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links and such names")
+def test_a_link_and_a_strange_name_that_are_as_the_job_left_them(tmp_path):
+    def job(c):
+        (c / "link").symlink_to("a.txt")
+        (c / "two\nlines").write_text("1")
+    x = Copy(tmp_path, job)
+    was = x.files()
+    (x.copy / "link").unlink()
+    (x.copy / "link").symlink_to("b.txt")
+    with pytest.raises(filemoves.Cannot, match="changed in its copy after it ended: link"):
+        x.take()
+    assert x.files() == was
+    (x.copy / "link").unlink()
+    (x.copy / "link").symlink_to("a.txt")
+    assert x.take() == 2 and (x.work / "link").is_symlink()

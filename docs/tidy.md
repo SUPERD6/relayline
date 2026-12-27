@@ -43,8 +43,8 @@ ccx project close --apply --anyway   # although something is unfinished: that st
 ccx project reopen                   # gives it back
 ```
 
-- **It refuses while a run is at work**, also one whose ccx is gone while its sub-agent still works, and while a late review is being made. Without `--anyway` it also
-  refuses when something is unfinished: a run that was cut off and nobody went on with (or set aside with `ccx verify RUN --dismiss`), a run that waits for its review (`ccx owed`), one in which a later review found problems and nobody said since what is to become of it, a piece in the
+- **It refuses while a run is at work**, also one whose ccx is gone while its sub-agent still works or that was stopped while a program it had started goes on (Linux, macOS), and while a late review is being made. Without `--anyway` it also
+  refuses when something is unfinished: a run that was cut off and nobody went on with (or set aside with `ccx verify RUN --dismiss`), one that stopped to ask something or before it was done (quota, a model that is full or not there, login, budget, time, a crash, or something on this computer) and nobody went on with, judged or set aside, a run that waits for its review (`ccx owed`), one in which a later review found problems and nobody said since what is to become of it, a piece in the
   queue, a question nobody answered, a worktree with changes or commits that are not merged, a handoff nobody read. With
   `--anyway` those stay where they are, the worktrees they need too.
 - **What goes into packs**: all handoffs that were read but the newest, all reports, what the tools of runs that are over printed (of
@@ -59,7 +59,7 @@ ccx project reopen                   # gives it back
   "Needs" goes by the runs of all your projects and by this project's queue. A piece still needs its worktree until it is accepted
   (also one judged wrong that is to be put right) or given up, and so does any later run that worked in that worktree
   and could change files (`ccx resume`, `ccx run --after`), whatever its label, until someone says yes to it, sets it aside or says yes to the run that took it over. A worktree made for a piece of another project's queue stays: whether that piece was accepted is not known here. So does one whose run has no record that can be read.
-  When the queue cannot be read, all worktrees stay. After you moved the project and its worktrees to another folder, those made before stay for good, because the records name the old place: remove them yourself with `git worktree remove` once you need them no more. A run that was not for a queue needs no yes: merged and pushed is enough, unless its review is still to be made or found problems nobody has answered. `--no-worktrees` leaves the list out.
+  When the queue cannot be read, all worktrees stay. After you moved the project and its worktrees to another folder, those made before stay for good, because the records name the old place: remove them yourself with `git worktree remove` once you need them no more. A run that was not for a queue needs no yes: merged and pushed is enough, unless its review is still to be made or found problems nobody has answered, or it stopped like that and nobody went on with it, judged it or set it aside. One you stopped yourself (`ccx stop`) is not kept. `--no-worktrees` leaves the list out.
 - **A project inside this one** (a folder below it with its own `.ccx/context.md`) is left alone; close it by itself.
 - **What is not touched**: your own files, your git, `.ccx/context.md`, the records and costs of runs, what `ccx undo` needs
   (`.ccx/undo/` and the snapshots in git are only listed with their size). `reminders` says what in your git is not committed or not pushed.

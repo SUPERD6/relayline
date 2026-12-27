@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import relaypack
+from .review_task import ASKED_THEN
 
 NOW = "\n\nWhat to do now (asked after the work above):\n"
 LOST = "(The task as it was first given can no longer be read. If what is below does not say enough, stop and say so.)"
@@ -33,4 +34,4 @@ def texts(p, prev: dict, cwd: Path, words: str, asked: str) -> tuple[str, str]:
         task = f"{LOST}\n\n{task}".strip()
     pack = relaypack.render(relaypack.build(p, prev, cwd, task=first), with_task=False)
     sent = "\n\n".join(x for x in (task, pack) if x) + NOW + words
-    return sent, f"{task}\n\nAsked after that:\n{words}" if task else words
+    return sent, f"{task}{ASKED_THEN}{words}" if task else words

@@ -350,11 +350,11 @@ class TestQueueRun(QEnv):
         super().setUp()
         self.git_init()
 
-    def piece(self, to):
-        return self.q("add", "piece", "--brief", "BIG: write a piece", "--minutes", "5", "--mode", "write", "--to", to)["id"]
+    def piece(self, to, *more):
+        return self.q("add", "piece", "--brief", "BIG: write a piece", "--minutes", "5", "--mode", "write", "--to", to, *more)["id"]
 
     def test_the_answer_of_a_run_names_it(self):
-        self.piece("codex"), self.piece("codex")             # two writers at a time: each in a worktree
+        self.piece("codex"), self.piece("codex", "--again")             # two writers at a time: each in a worktree
         rows = self.q("run", env={"FAKE_WRITE": ".env=" + FAKE, "FAKE_TOUCH": "1"})["results"]
         self.assertEqual([r["left_out"]["files"] for r in rows], [[".env"]] * 2, rows)
         for r in rows:

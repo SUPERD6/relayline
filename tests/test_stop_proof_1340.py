@@ -64,10 +64,10 @@ class TestStopProof(StopEnv):
     def test_agent_survives_stop(self):
         # Even a reported success from the OS can leave the agent alive. Simulate that
         # boundary in the CLI subprocess (a real SIGKILL cannot be ignored).
-        self.check_unknown("ccx.stop.kill_tree = lambda pid: True")
+        self.check_unknown("ccx.stop.kill_tree = ccx.stop.end_tree = lambda pid: True")
 
     def test_unreadable_process_state(self):
-        self.check_unknown("ccx.stop.kill_tree = lambda pid: False\n"
+        self.check_unknown("ccx.stop.kill_tree = ccx.stop.end_tree = lambda pid: False\n"
                            "def denied(pid, start): raise PermissionError\n"
                            "ccx.stop._exited = denied")
 
@@ -280,7 +280,7 @@ class TestStopRace(StopEnv):
         from ccx.stop import stop
         folder = self.put(current={"agent": "codex", "model": "fake", "rung": "fake", "t0": time.time()})
 
-        def partial(*args):
+        def partial(*args, **kw):
             self.assertTrue((folder / "final.lock").exists())
             lock = oslock.take(folder / "record.lock", 0, lambda: AssertionError("still locked"))
             oslock.let_go(lock)

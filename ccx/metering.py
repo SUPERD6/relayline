@@ -14,6 +14,16 @@ def attempts_of(record) -> list[dict]:
     return [a for a in atts if isinstance(a, dict)] if isinstance(atts, list) else []
 
 
+def of_reviews(rec: dict, key: str):
+    """`key` (usd, usd_unknown, used_unknown) of a run's review and of those it dropped because a check failed, together."""
+    return sum((rec.get(k) or {}).get(key) or 0 for k in ("review", "review_dropped"))
+
+
+def own_usd(rec: dict) -> float:
+    """What this one run cost: its attempts and its reviews (not a review's fix round, which is another run)."""
+    return sum(a.get("ae_usd") or 0 for a in attempts_of(rec)) + of_reviews(rec, "usd")
+
+
 def _is_num(x) -> bool:
     """A number. A bool is not one (`True` is an int to Python, but nobody means 1 by it in a record). The one place
     that says so: the other checks here and in `report` build on it (#1158)."""
@@ -172,6 +182,17 @@ def missing_usage(usage: dict) -> str:
     wrote = _count(usage.get("output_tokens")) > 0
     took = any(_count(v) > 0 for k, v in usage.items() if k != "output_tokens")
     return "" if wrote and took else "part" if wrote or took else "all"
+
+
+def as_said(outcome, partial: bool) -> tuple[dict, bool]:
+    """(what an attempt used as far as it is known, {} for nothing known; whether a part of it is missing)."""
+    usage = outcome.usage
+    gap = missing_usage(usage) if outcome.ok and usage else ""       # #1564: it answered, so a 0 is no count
+    if outcome.usage_short and gap != "all":
+        gap = "part" if any(usage.values()) else "all"
+    if gap == "all":        # one that ran out of quota or its login on the way did something: not the $0 of one refused at once
+        return {}, partial or outcome.usage_short and outcome.kind in REFUSED_ON_THE_SPOT
+    return usage, partial or bool(gap)
 
 
 def cost_words(usd: float, unknown, about: str = "") -> str:

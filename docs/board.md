@@ -27,11 +27,13 @@ same moment can give two messages the same id. The fields of each line:
 | `to` | `claude`, `codex`, `deepseek`, `all`, or one session `claude:<session>` |
 | `thread` | a short name; a reply keeps its parent's thread |
 | `text` | the message |
-| `reply_to` | the id it answers, or none |
+| `reply_to` | local id of the parent, `?` for an unresolved synced reply, or null for a plain message |
 
 Each reader has a cursor in `.ccx/board.cursors.json` (git-ignored). A reader is a vendor, or `vendor:session` when
 the hook knows the session; a session seen for the first time starts at its vendor's cursor, so it does not get
-the whole history.
+the whole history. Messages addressed to that exact session still reach it, even if another session of the same
+vendor has read further. A session catching up on these messages uses the later of its saved starting point
+and its own cursor, including progress made by an older client.
 
 ## Commands
 
@@ -47,11 +49,21 @@ Claude Code and Codex both run a `UserPromptSubmit` hook before every turn (Clau
 `[[hooks.UserPromptSubmit]]` in `config.toml`, plain stdout is added as developer context, the new hook has to be
 trusted once in `/hooks`). ccx puts one command there, `ccx turn --as <tool>`, which prints at most ~300 tokens:
 
-1. board messages for this reader that are new (short ones whole, long ones as a first line + `ccx board`);
+1. new board messages for this reader, oldest first;
 2. the project journal lines the others added (first, when one of them is a handoff to this reader: which file to read if
    the person wants it to go on with that work), and what changed in `.ccx/context.md` since this reader last looked
    (changed lines only, never the whole file);
 3. the existing H10 one-line hint when the conversation gets long.
+
+Messages and project notes each advance in order, only after the hook saves its output. A cut before the mark
+can repeat an item. Messages with the same id are delivered together. Use `ccx board` as the same reader to
+read the remaining messages now. A message too long for its share of the turn shows its opening and a command
+for the full text, usually `ccx board --thread T` (`ccx board --all --limit 0` for an unusable thread name).
+
+Even on a busy board, each turn shows at least the first unread project note. If it does not fit, its opening,
+number and the absolute path of the project journal count as delivery. The reminder for any notes left for
+the next turn names the next number and that same path, including from a subfolder or linked worktree.
+If the changed lines of the shared document do not fit, the hook still says that `.ccx/context.md` changed.
 
 Nothing new → prints nothing → costs nothing. `dsh` has no start or per-turn hook (0.2.1-rc.3, checked
 with `dsh --profile headless --dump-config`: no hook plugin); it reads `AGENTS.md` (its own home's, then the
@@ -158,3 +170,10 @@ in `.ccx/queue/last-wake.json`.
 `gh repo view` and refuses a public one, and refuses the repository the project itself pushes to). `ccx board --sync`
 posts new local messages as comments on one issue and pulls the others' at most every 10 minutes; the hook starts
 that in the background when it is due. Not configured → ccx never touches the network for the board.
+
+Replies keep the sender's `reply_to` in the comment for older clients. The extra `reply_origin` names the computer
+that first wrote the parent and its id there, even when the sender replied to a copy. A pull maps that pair to a
+local id. For old comments only a parent written on the sending computer can be identified. If the reference is
+damaged or the parent has not arrived, the reply answers no questions. The log only appends, so a later arrival
+does not change that reply or repair replies already imported by older clients. On import ccx replaces
+unpaired Unicode surrogates with `�` so the message can be printed and displayed in the UI.

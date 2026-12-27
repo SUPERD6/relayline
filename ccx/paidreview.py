@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from . import daymoney, quota, quotaprobe
-from .config import provider_env, provider_of
+from .config import daily_cap_written, provider_env, provider_of
 from .receipt import _spent
 
 if TYPE_CHECKING:
@@ -33,14 +33,21 @@ def _here(cfg: dict, agent: str, model: str) -> bool:
     return cli in NAMES and bool(find_bin(cli)) and (not model or allowlist.verdict(cfg, agent, model)["allowed"])
 
 
+def _limit_written(cfg: dict, agent: str) -> bool:
+    """Did the person say what it may cost a day (no question for a subscription)? The usual cap that holds without is for work
+    they named it for."""
+    return not per_token(cfg, agent) or daily_cap_written(cfg, agent) or bool((cfg.get("run") or {}).get("paid_daily_usd"))
+
+
 def not_payable(cfg: dict, agent: str, model: str, p: Paths | None) -> str:
     """Why it cannot be asked now: no key, no daily_usd, no price, today's money spent; "" when it can, or is a
     subscription."""
     from .plan import _within_budget
     try:
-        if per_token(cfg, agent) and not daymoney.limits(cfg, agent):
-            return (f"{agent}: billed per token and no daily_usd is set, so nothing would limit what its reviews cost; "
+        if not _limit_written(cfg, agent):
+            return (f"{agent}: billed per token and no daily_usd is set, so nobody said what its reviews may cost; "
                     f"set daily_usd for it in your tiers.toml")
+        daymoney.limits(cfg, agent)              # one that is no amount is said here
         if provider_of(cfg, agent):
             provider_env(cfg, agent)
         if p is not None:
@@ -58,7 +65,7 @@ def done_for_today(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple
     for rung, why in unusable.items():
         agent = str(rung).split(":")[0]
         try:
-            left = daymoney.left(p, cfg, agent)[0] if writer_vendor(agent, writers, cfg) is False else None
+            left = daymoney.left(p, cfg, agent)[0] if writer_vendor(agent, writers, cfg) is False and _limit_written(cfg, agent) else None
             if left is not None and left <= 0:
                 out[agent] = {"who": agent, "why": why if why.startswith(agent) else f"{agent}: {why}"}
         except (TypeError, ValueError):

@@ -4,7 +4,8 @@
            (Windows) / symlink (else). Edit once, both see it.
   memory : Claude  -> ~/.claude/CLAUDE.md block that @imports MEMORY.md (live)
            Codex   -> <CODEX_HOME>/AGENTS.md block with MEMORY.md inlined
-                      (re-rendered on `ccx mem compact` / `ccx sync`)
+                      (re-rendered on `ccx mem compact` / `ccx sync`. A snapshot change from
+                       `ccx mem add --supersedes` refreshes existing blocks only.)
   hooks  : SessionStart in both tools runs `ccx mem delta --as <tool>`
            (prints only the other side's new entries; usually nothing)
   plugin : where the relayline plugin is enabled it brings the bundled skills (and in Claude
@@ -17,6 +18,7 @@ Every file we touch is backed up once per day as <name>.ccx-backup-YYYYMMDD.
 """
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
@@ -30,16 +32,17 @@ from pathlib import Path
 if sys.version_info >= (3, 11):
     import tomllib
 
-from . import bashname, memory, waitlist
+from . import backup, bashname, memory, synced, waitlist
 from .config import Paths, ccx_argv, claude_home, codex_home, data_dir
 from .marked import BEGIN, END, upsert_block
-from .agents import bin_argv, find_bin
+from .agents import all_adapters, bin_argv, find_bin, get
 from .childenv import for_questions
 from .semantic_cli import direct_argv
 
 
 TOML_BEGIN = "# >>> ccx:begin hooks (managed by claude-codex-bridge; edit via `ccx sync`)"
 TOML_END = "# <<< ccx:end hooks"
+BOTH = ["claude", "codex"]
 HOST_SPECIFIC_MCP = {"node_repl", "cua_repl"}   # tied to the Codex desktop app; never shared
 
 
@@ -62,20 +65,30 @@ def _backup(path: Path) -> None:
             shutil.copy2(path, b)
 
 
+def _bytes(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except OSError:                       # not there, or not to be read
+        return None
+
+
 def _write(path: Path, text: str) -> None:
     """Write a tool's file in the line endings it already has (a new file gets LF). Text mode would turn a
     user's LF config.toml into CRLF on Windows (seen live, J12 2026-10-24)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
     crlf = path.exists() and b"\r\n" in path.read_bytes()
-    _backup(path)
     text = text.replace("\r\n", "\n")
+    _write_bytes(path, (text.replace("\n", "\r\n") if crlf else text).encode("utf-8"))
+
+
+def _write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _backup(path)
     if path.is_symlink():                    # keep a linked config a link: replace what it points at
         path = path.resolve()
     # a temp file next to it, then os.replace: an interrupted write leaves the old file whole, not half of a new one
     tmp = path.with_name(f".{path.name}.ccx-tmp-{os.getpid()}")
     try:
-        with open(tmp, "w", encoding="utf-8", newline="") as fh:
-            fh.write(text.replace("\n", "\r\n") if crlf else text)
+        tmp.write_bytes(data)
         if path.exists():
             shutil.copymode(path, tmp)
         os.replace(tmp, path)
@@ -286,7 +299,7 @@ def located_only() -> list[tuple[str, str]]:
     return out
 
 
-def sync_memory(p: Paths, plan: Plan) -> None:
+def sync_memory(p: Paths, plan: Plan, *, existing_only: bool = False) -> None:
     if p.snapshot_external:
         # the tools already load this snapshot themselves (e.g. a shared AGENTS.md); writing blocks into
         # their instruction files would duplicate it or break the setup that loads it
@@ -315,13 +328,15 @@ def sync_memory(p: Paths, plan: Plan) -> None:
         if ad.can_lead and ad.support == "official" and not find_bin(ad.name):
             plan.actions.append(f"(skip) memory: {ad.name} not installed")
     for agent, cf in memory_targets():
+        old = cf.read_text(encoding="utf-8") if cf.exists() else ""
+        if existing_only and END.format(id="memory") not in old.partition(BEGIN.format(id="memory"))[2]:
+            continue  # never add a missing block, including after uninstall
         if agent in IMPORTS:
             body = claude_memory_block(p)
         else:      # snapshot may not exist yet in dry-run; render what it will be
             from .lead_slim import minimal_context_on
             body = lead_memory_block(p, agent) + ("" if p.memory_index.exists() or minimal_context_on(p)
                                                   else "\n" + memory.SNAPSHOT_TEMPLATE)
-        old = cf.read_text(encoding="utf-8") if cf.exists() else ""
         new = upsert_block(old, "memory", body)
         if new != old:
             plan.do(f"{'update managed block in' if cf.exists() else 'create'} {cf}"
@@ -341,20 +356,20 @@ def _is_turn_hook(cmd: str) -> bool:
 PLUGIN = "relayline"       # the plugin this repo publishes as its own marketplace (.claude-plugin/)
 
 
-def plugin_tools() -> set[str]:
-    """The tools where the relayline plugin is enabled ("claude", "codex"). There the plugin brings the four
+def plugin_tools(off: bool = False) -> set[str]:
+    """The tools where the relayline plugin is enabled ("claude", "codex"); `off`: also where it is there and switched off. There the plugin brings the four
     skills (as relayline:<skill>), and in Claude Code also the SessionStart / UserPromptSubmit hooks, so `ccx sync`
     leaves those to it: a hook in settings.json and the same one in a plugin both run (DECISIONS, 2026-10-25)."""
     out = set()
     try:
         data = json.loads((claude_home() / "settings.json").read_text(encoding="utf-8") or "{}")
-        if any(str(k).startswith(PLUGIN + "@") and v for k, v in (data.get("enabledPlugins") or {}).items()):
+        if any(str(k).startswith(PLUGIN + "@") and (v or off) for k, v in (data.get("enabledPlugins") or {}).items()):
             out.add("claude")
     except (OSError, ValueError, AttributeError):
         pass
     try:
         conf = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8"))
-        if any(str(k).startswith(PLUGIN + "@") and (v or {}).get("enabled", True)
+        if any(str(k).startswith(PLUGIN + "@") and ((v or {}).get("enabled", True) or off)
                for k, v in (conf.get("plugins") or {}).items()):
             out.add("codex")
     except (OSError, tomllib.TOMLDecodeError, AttributeError):
@@ -414,17 +429,19 @@ CLAUDE_HOOKS = {"SessionStart": lambda c: "ccx" in c and "mem delta" in c, "User
 
 def drop_claude_hooks(data: dict, *, include_relay: bool = True) -> list[str]:
     """Take ccx's own hooks out of a Claude settings.json dict; -> the events that changed."""
-    from .relay import sync_hook
+    from .relay import sync_hook, without
     changed = ["StopFailure"] if include_relay and sync_hook(data, False, "") else []
     for event, is_mine in CLAUDE_HOOKS.items():
         groups = (data.get("hooks") or {}).get(event, [])
-        keep = [g for g in groups if not any(is_mine(h.get("command", "")) for h in g.get("hooks", []))]
-        if len(keep) != len(groups):
+        if not isinstance(groups, list):
+            continue
+        keep = without(groups, is_mine)
+        if keep != groups:
             data["hooks"][event] = keep
             if not keep:
                 del data["hooks"][event]
             changed.append(event)
-    if changed and not data["hooks"]:
+    if changed and data.get("hooks") == {}:
         del data["hooks"]
     return changed
 
@@ -665,7 +682,7 @@ def sync_skills(p: Paths, plan: Plan) -> None:
                 # the relayline plugin brings it as relayline:<name>; a second copy would trigger twice
                 if _is_link(dst) and _norm(dst.resolve()) == _norm(src.resolve()):
                     plan.do(f"remove skill link {dst}: the relayline plugin brings {name}",
-                            lambda d=dst: _unlink(d))
+                            lambda d=dst: (_unlink(d), synced.note(p, "links", str(d), value=None)))
                 continue
             if dst.exists() or _is_link(dst):
                 try:
@@ -677,7 +694,8 @@ def sync_skills(p: Paths, plan: Plan) -> None:
                     continue  # a real, different skill with the same name: never overwrite
                 plan.warnings.append(f"{dst} links elsewhere; left unchanged")
                 continue
-            plan.do(f"link skill {name}: {dst} -> {src}", lambda s=src, d=dst: _link(s, d))
+            plan.do(f"link skill {name}: {dst} -> {src}",
+                    lambda s=src, d=dst: (_link(s, d), synced.note(p, "links", str(d), value=str(s))))
 
 
 # ------------------------------------------------------------ MCP
@@ -687,7 +705,7 @@ def load_registry(p: Paths) -> dict:
         return {"servers": {}}
     raw = json.loads(p.mcp_registry.read_text(encoding="utf-8"))
     if "mcpServers" in raw:                      # common {"mcpServers": {...}} format
-        return {"servers": {k: {**v, "targets": v.get("targets", ["claude", "codex"])}
+        return {"servers": {k: {**v, "targets": v.get("targets", BOTH)}
                             for k, v in raw["mcpServers"].items()}, "_format": "mcpServers"}
     raw.setdefault("servers", {})
     raw["_format"] = "ccx"
@@ -710,11 +728,14 @@ def import_codex_mcp(p: Paths, plan: Plan, quiet_missing: bool = False) -> None:
             continue
         if "command" not in s:
             continue  # URL servers: add manually with their auth settings
+        if why := _keep_apart(s, BOTH):
+            plan.warnings.append(f"MCP '{name}' was NOT copied from Codex: {why}. Add it yourself in the other tool if it needs it")
+            continue
         # env values often hold tokens: never copy them into the hub or another tool (#645); keep key names only
         env = s.get("env")
         env_keys = sorted(env) if isinstance(env, dict) else []
         reg["servers"][name] = {"command": s["command"], "args": s.get("args", []),
-                                "env": {}, "targets": ["claude", "codex"]}
+                                "env": {}, "targets": BOTH}
         if env_keys:
             skipped_env[name] = env_keys
         added.append(name)
@@ -726,6 +747,20 @@ def import_codex_mcp(p: Paths, plan: Plan, quiet_missing: bool = False) -> None:
         for name, keys in skipped_env.items():
             plan.warnings.append(f"MCP '{name}': its env values ({', '.join(keys)}) were NOT copied; "
                                  "add them yourself in the other tool if it needs them")
+
+
+def _keep_apart(s: dict, targets) -> str:
+    """Why ccx does not hand this server to these tools ("" when it may). Never says what it found."""
+    if not isinstance(args := s.get("args", []), list):
+        return "its arguments are not a list"
+    if backup.key_in_command(s["command"], args):
+        return "its command seems to hold a key or a password"
+    words = " ".join(str(x) for x in (s["command"], *args)).lower()         # Windows finds a file in capitals too
+    options = set(re.findall(r"(?<![\w-])--[\w-]+", words))
+    if ("mcp_handoff" in words or "--actor" in options and options & {"--room", "--folder"}) and (
+            targets not in BOTH if isinstance(targets, str) else len(targets) > 1):
+        return "a connection to ccx is made for one tool, under its name and with its rights"
+    return ""
 
 
 def _run_mcp(argv: list[str], label: str) -> None:
@@ -754,20 +789,42 @@ def _claude_has(name: str) -> bool:
     return r.returncode == 0
 
 
+def _add_mcp(p: Paths, tool: str, name: str, argv: list[str], label: str) -> None:
+    _run_mcp(argv, label)
+    if (server := get(tool).mcp_servers().get(name)) is not None:      # as the tool wrote it down
+        synced.note(p, "mcp", tool, name, value=synced.mark(server))
+
+
+def held_back(p: Paths, reg: dict, plan: Plan) -> set[str]:
+    """Those of the registry ccx registers with no tool, each said by its name: also one both tools have already, for an
+    earlier ccx may have copied it from Codex."""
+    why = {name: _keep_apart(s, s.get("targets", BOTH)) for name, s in reg["servers"].items() if s.get("command")}
+    held = {name for name, x in why.items() if x}
+    plan.warnings += [f"MCP '{name}' in {p.mcp_registry}: {why[name]}, so ccx registers it with no tool. If an earlier `ccx sync` "
+                      "copied it there from Codex, take it out there and from the other tool" for name in why if name in held]
+    return held
+
+
 def sync_mcp(p: Paths, plan: Plan) -> None:
     reg = load_registry(p)
+    held = held_back(p, reg, plan)
+    by_hand = "MCP '{name}' not added to {tool}: ccx only adds one that is started by a command; add it there yourself"
     ct = codex_home() / "config.toml"
     codex_conf = tomllib.loads(ct.read_text(encoding="utf-8")) if ct.exists() else {}
     have_codex = set((codex_conf.get("mcp_servers") or {}).keys())
     for name, s in reg.get("servers", {}).items():
-        targets = s.get("targets", ["claude", "codex"])
+        if name in held:
+            continue
+        targets = s.get("targets", BOTH)
         if "codex" in targets and name not in have_codex:
-            if find_bin("codex"):
+            if not s.get("command"):
+                plan.warnings.append(by_hand.format(name=name, tool="Codex"))
+            elif find_bin("codex"):
                 argv = [*bin_argv("codex"), "mcp", "add", name]
                 for k, v in (s.get("env") or {}).items():
                     argv += ["--env", f"{k}={v}"]
                 argv += ["--", s["command"], *s.get("args", [])]
-                plan.do(f"codex mcp add {name}", lambda a=argv, n=name: _run_mcp(a, f"codex mcp add {n}"))
+                plan.do(f"codex mcp add {name}", lambda a=argv, n=name: _add_mcp(p, "codex", n, a, f"codex mcp add {n}"))
             else:
                 plan.warnings.append(f"codex CLI not found; MCP '{name}' not added to Codex")
         if "claude" in targets:
@@ -776,11 +833,14 @@ def sync_mcp(p: Paths, plan: Plan) -> None:
                 continue
             if _claude_has(name):
                 continue
+            if not s.get("command"):
+                plan.warnings.append(by_hand.format(name=name, tool="Claude"))
+                continue
             cfg = {"type": "stdio", "command": s["command"], "args": s.get("args", []),
                    "env": s.get("env", {})}
             argv = [*bin_argv("claude"), "mcp", "add-json", "-s", "user", name, json.dumps(cfg)]
             plan.do(f"claude mcp add-json -s user {name}",
-                    lambda a=argv, n=name: _run_mcp(a, f"claude mcp add-json -s user {n}"))
+                    lambda a=argv, n=name: _add_mcp(p, "claude", n, a, f"claude mcp add-json -s user {n}"))
 
 
 def run_external_sync(p: Paths, plan: Plan) -> None:
@@ -813,6 +873,7 @@ def sync_all(p: Paths, apply: bool, parts: list[str]) -> Plan:
         if apply:
             sync_mcp(p, plan)
         else:
+            held_back(p, load_registry(p), plan)
             plan.actions.append("[dry-run] register registry servers missing from claude/codex")
     if "command" in parts:
         bashname.add(p, plan)
@@ -820,11 +881,139 @@ def sync_all(p: Paths, apply: bool, parts: list[str]) -> Plan:
 
 
 # ------------------------------------------------------------ uninstall
+def _take_back_links(p: Paths, plan: Plan, made: dict) -> None:
+    """The skill links ccx noted as it made them (`ccx sync`, `ccx skills install`), and those in the hub for which
+    `skills install --replace` put a folder aside, which comes back. One that leads somewhere else by now stays, and so
+    does one nobody noted: an older ccx may have made it, or the person, also one to a skill of ccx's own; a folder put
+    aside for one that stays is named. Those of them that lead to a link taken away here are named as such: they lead nowhere until
+    ccx is there again."""
+    def remove(link, backup):
+        try:
+            _unlink(link)
+            if backup:
+                shutil.move(str(backup), str(link))
+        except OSError as e:
+            plan.warnings.append(f"{link} could not be {'put back as it was from ' + str(backup) if backup else 'removed'}: {e}")
+            return
+        if str(link) in made:
+            synced.note(p, "links", str(link), value=None)
+
+    homes, bridge = [claude_home() / "skills", codex_home() / "skills"], data_dir("skills")
+    own, aside = {_norm(bridge), _norm(bridge.resolve())}, p.state / "skill-backups"
+    unknown, gone, others = [], set(), []
+    for link in sorted({*(Path(x) for x in made), *(x for d in (p.skills, *homes) if d.is_dir() for x in d.iterdir())}):
+        if not _is_link(link):
+            continue
+        to, noted, in_hub = _target(link), made.get(str(link)), _norm(link.parent) == _norm(p.skills)
+        to_own, as_made = _norm(to.parent) in own, bool(noted) and _norm(to) == _norm(Path(noted))
+        put = sorted(aside.glob(f"{glob.escape(link.name)}-{'[0-9]' * 14}")) if in_hub else []
+        kept = put if to.name == link.name else []
+        backups = kept if to_own or as_made else []                                             # as_made: ccx may stand elsewhere by now
+        if as_made or backups:
+            plan.do(f"remove skill link {link}" + (f", restore {backups[-1]}" if backups else ""),
+                    lambda link=link, b=backups[-1] if backups else None: remove(link, b))
+            if not backups:
+                gone.add(_norm(link))
+        elif noted:
+            plan.warnings.append(f"{link} was made by ccx and leads to {to} now; left there"
+                                 + (f". The folder `skills install --replace` put aside for it is {put[-1]}" if put else ""))
+        else:
+            others.append((link, to))
+            shared = _norm(to.parent) in {_norm(p.skills), *map(_norm, homes)}
+            before = (not shared and to.parent.name in ("skills", "_skills") and to.name == link.name       # where ccx may have stood once
+                      and (bridge / to.name).is_dir())
+            if to_own or before or not in_hub and not p.layout.get("external_sync") and shared:
+                unknown.append(str(link))
+            if before and kept:
+                plan.warnings.append(f"{link} leads to {to}, maybe where ccx was once; left there. The folder `skills install "
+                                     f"--replace` put aside for it is {kept[-1]}")
+    nowhere = []
+    while more := [x for x in others if _norm(x[1]) in gone and _norm(x[0]) not in gone]:          # one may lead to another
+        gone |= {_norm(link) for link, _ in more}
+        nowhere += [str(link) for link, _ in more]
+    unknown = [x for x in unknown if x not in nowhere]
+    if nowhere:
+        plan.warnings.append("these links were not made by ccx, or it has no record of it, and lead to a skill link of ccx's that "
+                             "goes away here; left there, they lead nowhere from then on, remove those you do not want: " + ", ".join(nowhere))
+    if unknown:
+        plan.warnings.append("ccx has no record of who made these links to skills of ccx (or of a folder that looks like it), of the "
+                             "hub or of the other tool (you, or an older ccx); left there, remove those you do not want: " + ", ".join(unknown))
+
+
+def _comments_above(config: Path, name: str) -> tuple[str, str]:
+    """(the text before them, the comment lines right above this server's table) in Codex's config.toml. `codex mcp remove`
+    takes them along (codex-cli 0.180.0), and they are the person's: the table may have come below the end of their file."""
+    try:
+        text = config.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return "", ""
+    m = re.search(r"((?:^[ \t]*#.*\n|^[ \t]*\n)*)^\[mcp_servers\.(?:" + re.escape(name) + "|" + re.escape(json.dumps(name)) + r")\]",
+                  text, re.M)
+    return (text[:m.start()], m[1].rstrip("\n")) if m else ("", "")
+
+
+def _comments_back(config: Path, above: tuple[str, str]) -> None:
+    before, comments = above
+    if not comments.strip():
+        return
+    text = config.read_text(encoding="utf-8")
+    rest = text[len(before):]
+    if text.startswith(before) and not rest.lstrip("\n").startswith(comments.lstrip("\n")):
+        _write(config, before + comments + "\n" + rest)
+
+
+def _take_back_mcp(p: Paths, plan: Plan, made: dict) -> None:
+    """The MCP servers a sync added, through each tool's own command, where they are as they were added."""
+    def remove(tool, name, label):
+        above = _comments_above(codex_home() / "config.toml", name)
+        try:
+            _run_mcp([*bin_argv(tool.name), *tool.mcp_remove, name], label)
+            why = "it is still there" if name in tool.mcp_servers() else ""
+        except (RuntimeError, OSError) as e:        # OSError: the program is gone, its file is not
+            why = str(e)
+        try:
+            _comments_back(codex_home() / "config.toml", above)
+        except OSError as e:
+            plan.warnings.append(f"the comments above {name} in {codex_home() / 'config.toml'} went with it and could not be "
+                                 f"put back ({e}); they are in the .ccx-backup copy beside it")
+        if why:
+            plan.warnings.append(f"MCP server {name} was not removed from {tool.name}: {why}. To remove it: {label}")
+        else:
+            synced.note(p, "mcp", tool.name, name, value="")        # known, and gone
+
+    try:
+        registry = load_registry(p)["servers"]
+    except (OSError, ValueError):
+        registry = {}
+    unknown = []
+    for tool in (a for a in all_adapters() if a.mcp_servers and a.mcp_remove):
+        for name, server in tool.mcp_servers().items():
+            label = f"{tool.name} {' '.join(tool.mcp_remove)} {name}"
+            noted = made.get(tool.name, {}).get(name)
+            if noted and noted == synced.mark(server):
+                plan.do(label, lambda t=tool, n=name, x=label: remove(t, n, x))
+            elif noted:
+                plan.warnings.append(f"MCP server {name} in {tool.name} was changed since ccx added it; left there. To remove it: {label}")
+            elif name in registry and not any(name in x for x in made.values()):
+                unknown.append(f"{name} ({tool.name})")
+    if unknown and not p.layout.get("external_sync"):
+        plan.warnings.append("ccx has no record of who added these MCP servers; left there: " + ", ".join(unknown))
+
+
+def tool_files() -> list[Path]:
+    """The files of the AI tools a sync may write in: Claude Code's settings, Codex's, Antigravity's hooks, then the rules."""
+    return list(dict.fromkeys((claude_home() / "settings.json", codex_home() / "config.toml", _agy_hooks_file(),
+                               *(f for _agent, f in memory_targets(include_located=True)))))
+
+
 def uninstall(p: Paths, apply: bool) -> Plan:
     """Remove everything ccx added to the tools and the hub's skill links (restoring what `skills install
-    --replace` backed up). Hub data (memory, ledger, the backups' history) is left alone."""
+    --replace` backed up). Hub data (memory, ledger, the backups' history) is left alone
+    (leftover.py says what and where). What it cannot tell from
+    the person's own stays and is named (synced.py)."""
     plan = Plan(apply=apply)
-    sj = claude_home() / "settings.json"
+    sj, ct, *_ = files = tool_files()
+    found = {f: raw for f in files if (raw := _bytes(f)) is not None}
     if sj.exists():
         try:
             data = json.loads(sj.read_text(encoding="utf-8") or "{}")
@@ -833,7 +1022,6 @@ def uninstall(p: Paths, apply: bool) -> Plan:
         if data is not None and (changed := drop_claude_hooks(data)):
             text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
             plan.do(f"remove ccx {' and '.join(changed)} hook(s) from {sj}", lambda: _write(sj, text))
-    ct = codex_home() / "config.toml"
     if ct.exists():
         old = ct.read_text(encoding="utf-8")
         pat = re.compile(r"\n*" + re.escape(TOML_BEGIN) + r".*?" + re.escape(TOML_END) + r"\n?", re.S)
@@ -857,27 +1045,18 @@ def uninstall(p: Paths, apply: bool) -> Plan:
             new = re.sub(r"\n*" + re.escape(b) + r".*?" + re.escape(e) + r"\n?", "\n", old, flags=re.S)
             if new != old:
                 plan.do(f"remove ccx memory block from {f}", lambda f=f, new=new: _write(f, new))
-    bridge = data_dir("skills").resolve()
-    # hub links to the bundled skills come from `ccx skills install`; put back what --replace backed up
-    gone = set()                          # hub skill paths that will no longer exist
-    if p.skills.is_dir():
-        for link in sorted(p.skills.iterdir()):
-            if _is_link(link) and _norm(_target(link).parent) == _norm(bridge):
-                backups = sorted((p.state / "skill-backups").glob(f"{link.name}-*"))                     if (p.state / "skill-backups").is_dir() else []
-                if backups:
-                    plan.do(f"remove skill link {link}, restore {backups[-1]}",
-                            lambda link=link, b=backups[-1]: (_unlink(link), shutil.move(str(b), str(link))))
-                else:
-                    gone.add(_norm(link))
-                    plan.do(f"remove skill link {link}", lambda link=link: _unlink(link))
-    for d in (claude_home() / "skills", codex_home() / "skills"):
-        if not d.is_dir():
-            continue
-        for link in d.iterdir():
-            # only links straight to ccx's bundled skills, or to a hub skill removed above; links that a
-            # hub sync made to the hub's own (restored) folders stay
-            if _is_link(link) and (_norm(_target(link).parent) == _norm(bridge) or _norm(_target(link)) in gone):
-                plan.do(f"remove skill link {link}", lambda link=link: _unlink(link))
+    made, why = synced.record(p)
+    if why:
+        plan.warnings.append(f"{p.state / synced.NAME} cannot be read ({why}): which skill links and MCP servers ccx made "
+                             "is not known, so those stay, but for a link to a skill of this ccx that `skills install --replace` put a folder aside for")
+    _take_back_links(p, plan, made["links"])
+    _take_back_mcp(p, plan, made["mcp"])
+    for f, was in found.items() if apply else ():
+        try:
+            if _bytes(f) not in (None, was) and (old := synced.before(f)) is not None:
+                _write_bytes(f, old)        # nothing in it but what was there before ccx: its own layout again
+        except OSError as e:
+            plan.warnings.append(f"{f} no longer holds anything of ccx, but its old layout could not be put back: {e}")
     bashname.remove(p, plan)
     if waitlist.left(p):
         plan.do("remove the Windows alarm for work that goes on by itself", lambda: waitlist.clear(p))

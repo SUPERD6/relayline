@@ -19,7 +19,7 @@ from ..changed import is_test_file
 from ..config import paths
 from ..review_task import first_commit
 from ..testrules import edited_before, is_test_settings
-from ..transcript import COMMAND_SECRETS as _SECRETS, redact, redacted
+from ..transcript import COMMAND_SECRETS as _SECRETS, redact, redact_all, redact_words, redacted
 
 # with these the text of the task, or the folder it is done in, comes from somewhere else
 NOT_WITH = ("grant", "proposal", "role", "seat", "fork", "worktree")
@@ -78,13 +78,15 @@ def begin(p, a, held) -> dict | None:
     if not getattr(a, "carry_on", None):
         return None
     from ..lead import lead_session_id
+    from ..snapshots import sweep
     from .common import _brief, _caller
     cwd = Path(a.cwd or os.getcwd())
     if not cwd.is_dir():
         raise ValueError(f"--cwd: there is no folder {cwd}. Nothing was started")
     if a.bg and a.brief == ["-"] and not a.brief_file:
-        raise ValueError("--bg does not pass stdin on: give what you add as text or --brief-file")
+        raise ValueError("--carry-on with --bg does not pass stdin on: give what you add as text or --brief-file")
     words = _brief(a).strip() if a.brief or a.brief_file else ""
+    sweep(p)                                    # a run whose ccx was killed: what was said of its job is found by its row
     held.enter_context(_folder(p, a, cwd, f"carrying on from {a.carry_on} with {a.to}", a.bg or a.dry_run))
     tool, _, session = a.carry_on.partition(":")
     session = session or found or _the_one(p, tool, cwd, lead_session_id(_caller(a.caller)) or "", a.to)
@@ -452,7 +454,7 @@ def _ran(st: dict | None) -> str:
     ran = whereabouts.commands(st) if st else []
     out = []
     for at, x in ran[-RAN:]:
-        x = redact(x, *_SECRETS)              # before a cut could hide what it is
+        x = redact_all(x)                     # before a cut could hide what it is
         out.append(f"- in {at}: {x if len(x) <= LINE else x[:LINE // 2] + ' [...] ' + x[-LINE // 2:]}")
     more = f"; {len(ran) - RAN} before them left out" if len(ran) > RAN else ""
     return f"\n\n## The last commands it ran (those that only look are not here when there are others{more})\n" + "\n".join(out) if out else ""
@@ -473,10 +475,10 @@ def _task(tool: str, session: str, page: str, said: dict, words: str, sure: bool
 def _asked(tool: str, session: str, said: dict, words: str) -> tuple[str, bool]:
     """(the person's messages there, the first and then as many of the last as fit; whether any was cut or left out)"""
     from ..transcript import goal_of
-    users = [redact(u).strip() for u in said.get("users") or []]
+    users = [redact_words(u).strip() for u in said.get("users") or []]
     before = said.get("continued_from")
     if before and before[2]:
-        users.insert(0, f"(from the conversation before it, {before[0]} {before[1]})\n{redact(before[2]).strip()}")
+        users.insert(0, f"(from the conversation before it, {before[0]} {before[1]})\n{redact_words(before[2]).strip()}")
     elif goal_of(users) is None and not words:
         raise ValueError(f"{tool}'s conversation {session} does not say what the work is. Nothing was started: add it, "
                          "as the text of this command")

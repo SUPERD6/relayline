@@ -2,6 +2,7 @@
 import json
 import os
 import queue
+import re
 import shlex
 import shutil
 import socket
@@ -17,7 +18,7 @@ from unittest import mock
 import pytest
 
 from _own_procs import noted
-from ccx import holds, jsonfile, ledger, mcp_handoff, mcp_jobs, nested, projects, recover, runners
+from ccx import firstchange, holds, jsonfile, ledger, mcp_handoff, mcp_jobs, nested, projects, recover, runners
 from ccx.autonomy import HOW
 from ccx.config import Paths
 from ccx.handoff_store import Rejected
@@ -26,6 +27,7 @@ from test_ccx import FAKES
 
 ENTRY = Path(mcp_handoff.__file__)
 SERVER = [sys.executable, "-I", "-B", "-S", str(ENTRY)]
+PATIENT = [*SERVER[:-1], str(FAKES / "mcp_in_no_hurry.py")]     # for a test of what a start is answered once the job has a record (#2033)
 
 
 class Client:
@@ -85,6 +87,8 @@ class Client:
 
 
 class JobsEnv(AdapterEnv):
+    agreed = True          # that AIs change its project: the server starts with -S and loads no tests/agreed
+
     def setUp(self):
         super().setUp()
         self.env.pop("CCX_GEMINI_BIN")
@@ -96,6 +100,8 @@ class JobsEnv(AdapterEnv):
             subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
         subprocess.run([*SERVER, "init", "--state", str(self.state), "--project", str(self.repo), "--room", "one",
                         "--members", "claude", "codex"], check=True, capture_output=True)
+        if self.agreed:
+            firstchange.agree(self.repo, hub=Path(self.hub))
         self.env["FAKE_WRITE"] = "half.py=x = 1"
         self.clients = []
 
@@ -124,8 +130,21 @@ class JobsEnv(AdapterEnv):
                 out.append(d.parent.name)
         return out
 
-    def client(self, level="write", *flags, actor="claude", **env):
-        c = Client([*SERVER, "serve", "--state", str(self.state), "--room", "one", "--actor", actor, "--jobs", level, *flags],
+    def _over(self, rid):
+        """Its process has ended too: until then it holds its task, and the same task sent again is not started (#1983)."""
+        until = time.time() + 60
+
+        def going():
+            if rid in self._going():                       # also while it has no record yet
+                return True
+            rec = ledger.look_record(Paths(self.hub).runs / rid / "run.json")[0] or {}       # begun by hand: no bg.pid
+            return runners.ccx_alive(rec) and not runners.unreaped(rec["ccx_pid"])
+        while (still := going()) and time.time() < until:
+            time.sleep(0.05)
+        self.assertFalse(still, f"{rid} has not ended")
+
+    def client(self, level="write", *flags, actor="claude", server=SERVER, **env):
+        c = Client([*server, "serve", "--state", str(self.state), "--room", "one", "--actor", actor, "--jobs", level, *flags],
                    {**self.env, **env})
         self.clients.append(c)
         return c
@@ -134,16 +153,21 @@ class JobsEnv(AdapterEnv):
         for _ in range(4):
             out = c.call("show", id=rid, wait=50)
             if out["state"] != "running":
+                self._over(rid)
                 return out
         raise AssertionError(out)
 
     def runs(self):
-        return [r for r in ledger.rows(Paths(self.hub)) if not r.get("type") and not str(r.get("label")).startswith("review:")]
+        """The ids of the jobs that were started, reviews left out: by their folders, as the line in the ledger comes a moment
+        after the record that says the job has ended (#2003), and one just started has none yet."""
+        ids = {f.parent.name for name in ("run.json", "bg.log") for f in Paths(self.hub).runs.glob("*/" + name)}
+        return sorted(i for i in ids if not str((ledger.look_record(Paths(self.hub).runs / i / "run.json")[0] or {}).get("label"))
+                      .startswith("review:"))
 
 
 class TestJobs(JobsEnv):
     def test_a_whole_job_from_plan_to_the_view_of_the_one_who_asked(self):
-        c = self.client("write", "--check", 'small=python -c "import half; assert half.x == 1"')
+        c = self.client("write", "--check", 'small=python -c "import half; assert half.x == 1"', server=PATIENT)
         plan = c.call("run", task="add half.py", to="codex", reviewer="claude:opus:high", check="small", plan_only=True)
         self.assertEqual((plan["state"], plan["mode"], plan["reviewer"]), ("plan", "write", "claude:opus:high"))
         self.assertTrue(plan["by"].startswith("codex:"))
@@ -214,6 +238,28 @@ class TestJobs(JobsEnv):
                 self.assertEqual((out["state"], "moved" in out), ("failed", False))
                 self.assertIn(says, out["not_moved"]) if says else self.assertNotIn("not_moved", out)
 
+    def test_a_receipt_masks_a_password_before_the_cut(self):
+        """Every line of it: a cut could leave the middle of one."""
+        said = 'run it with --password "hunter2 correct horse" now ' + "x" * 600
+        rec = {"run_id": "r1", "to": "codex", "tier": "T1", "mode": "write", "cwd": str(self.repo), "ok": False, "state": "finished", "kind": "error",
+               "attempts": [], "error": said, "quota_no_switch": {"why": said},
+               "result": {"status": "done", "summary": said, "open_questions": [said], "stay_in_folder": said},
+               "review": {"verdict": "not-run", "error": said, "passed_over": [said], "issues": [said]}}
+        jobs = self._jobs()
+        for out in (jobs._short("r1", rec, False), jobs._part("r1", rec, "summary"), jobs._part("r1", {**rec, "result": {}}, "summary")):
+            text = json.dumps(out)
+            self.assertIn("--password [redacted]", text)
+            for word in ("hunter2", "correct"):
+                self.assertNotIn(word, text)
+        self.assertEqual(mcp_jobs._cut("take over at " + "ab12" * 10, 240), "take over at " + "ab12" * 10)     # a commit
+        self.assertEqual(mcp_jobs._cut("sign with " + "ab12" * 16, 240), "sign with [redacted]")
+
+    def test_what_a_stopped_job_left_behind_is_named(self):
+        rec = {"run_id": "r1", "to": "codex", "tier": "T1", "mode": "write", "cwd": str(self.repo), "ok": False, "state": "stopped",
+               "kind": "user_stopped", "attempts": [{"left_running": [{"pid": 4242, "name": "server", "started": "2026-12-26 01:00:00"}]}]}
+        self.assertEqual(self._jobs()._short("r1", rec, False)["left_running"], ["4242 (server)"])
+        self.assertNotIn("left_running", self._jobs()._short("r1", {**rec, "attempts": []}, False))
+
     def test_who_went_on_when_a_model_was_at_capacity_or_why_nobody_did(self):
         c = self.client("read", CCX_CODEX_BIN=str(Path(__file__).parent / "fakes" / "fake_capacity.py"), FAKE_CAPACITY_MODELS="all", FAKE_WRITE="",
                         FAKE_STATUS_CLAUDE="trickle", FAKE_HANG_S="6")
@@ -231,7 +277,7 @@ class TestJobs(JobsEnv):
     def test_the_one_who_asked_is_told_of_the_cost_cap(self):
         for name in ("gemini", "antigravity"):
             self.env[f"CCX_{name.upper()}_BIN"] = str(Path(__file__).parent / "fakes" / f"fake_{name}.py")
-        c = self.client("write", "--max-usd", "0.0001", FAKE_STATUS="hang", FAKE_HANG_S="60")
+        c = self.client("write", "--max-usd", "0.0001", server=PATIENT, FAKE_STATUS="hang", FAKE_HANG_S="60")
         plan = c.call("run", task="look at half.py", to="gemini:flash", mode="read", plan_only=True)
         self.assertEqual(plan["cost_cap"], "gemini cannot be stopped by it while it works", plan)
         self.assertNotIn("cost_cap", c.call("run", task="add half.py", to="codex", plan_only=True))
@@ -263,6 +309,23 @@ class TestJobs(JobsEnv):
         self.assertEqual(codex.call("show")["notes"], ["claude: 先看 half.py"])
         self.assertEqual(c.call("show")["notes"][-1], "and 7 older ones")
 
+    def test_the_end_of_a_long_note_can_be_read(self):
+        c, codex = self.client("look"), self.client("look", actor="codex")
+        since = codex.call("show")["upto"]
+        text = "Look at half.py first.\n" + "x" * 280 + "TAIL"
+        c.call("note", to="codex", text=text)
+        c.call("note", to="codex", text="and then rest")
+        self.assertEqual(codex.call("show", since=since)["notes"], ["claude: " + text, "claude: and then rest"])        # told once: in full
+        short = next(n for n in codex.call("show")["notes"] if "half.py" in n)             # told each time: its beginning, and how to read on
+        self.assertNotIn("TAIL", short)
+        self.assertLess(len(short), 320)
+        again = codex.call("show", since=re.search(r'since "([\d.]+)"', short).group(1))
+        self.assertEqual((again["notes"][0], "jobs" in again), ("claude: " + text, False))
+        c.call("note", to="codex", text='run it with --password "hunter2 and more", then stop')
+        told = codex.call("show", since=again["upto"])["notes"]                         # in full, but no password
+        self.assertNotIn("hunter2", str(told))
+        self.assertIn("then stop", str(told))
+
     def test_an_ai_can_ask_who_can_take_work_now(self):
         c = self.client("look")
         got = c.call("show", part="agents")
@@ -276,7 +339,7 @@ class TestJobs(JobsEnv):
         look = self.client("look")
         self.assertEqual(sorted(look.tools), ["ccx_note", "ccx_show"])
         self.assertEqual(look.rpc("tools/call", name="ccx_run", arguments={"task": "x"})["error"]["code"], -32602)
-        read = self.client("read")
+        read = self.client("read", server=PATIENT)
         self.assertEqual(read.tools["ccx_run"]["inputSchema"]["properties"]["mode"]["enum"], ["read"])
         self.assertIn("may only read", read.call("run", True, task="fix the bug in half.py")["error"])
         self.assertIn("mode", read.call("run", True, task="look", mode="write")["error"])
@@ -321,7 +384,11 @@ class TestJobs(JobsEnv):
             c = self.client()
             got = c.call("run", to="codex", mode=mode, task=task, request_id=mode)
             self.assertEqual((got["state"], got["same_as"]), ("not started", byhand), got)
+            until = time.time() + 60
+            while not (Paths(self.hub).runs / byhand / "run.json").exists() and time.time() < until:
+                time.sleep(0.05)                                                   # until then ccx_show knows of no such job (#2034)
             self.assertNotIn("same_as", c.call("show", id=byhand, wait=30))
+            self._over(byhand)
             again = c.call("run", to="codex", mode=mode, task=task, request_id=mode)        # that one is over: now it is done
             self.assertEqual(again["state"], "running", again)
         self.assertNotEqual(again["id"], byhand)
@@ -688,10 +755,10 @@ class TestJobs(JobsEnv):
         with mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS_CODEX": "hang", "FAKE_HANG_S": "20"}, clear=True):
             with mock.patch.object(mcp_jobs.Jobs, "_ccx", stop), self.assertRaisesRegex(Rejected, "cancelled"):
                 jobs.run(ask, cancel)
-            wait_for("ledger row", self.runs)
-            rid, = (r["run_id"] for r in self.runs())
+            rid, = self.runs()
+            self._over(rid)
             self.assertEqual(jobs.run(ask, threading.Event())["id"], rid)
-        self.assertEqual([r["run_id"] for r in self.runs()], [rid])
+        self.assertEqual(self.runs(), [rid])
 
     def test_a_fix_round_is_told_as_part_of_its_job(self):
         jobs, was = self._jobs(), time.time() - 300
@@ -905,7 +972,7 @@ class TestJobs(JobsEnv):
         self.assertEqual(self.rec(other["id"])["to"], "claude")
 
     def test_a_second_job_that_writes_gets_its_own_copy(self):
-        c = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="6")
+        c = self.client(server=PATIENT, FAKE_STATUS_CODEX="hang", FAKE_HANG_S="6")
         two = [c.end(x) for x in [c.begin("run", task=f"add part {i}", to="codex") for i in range(2)]]
         self.assertTrue(any(x.get("own_copy") for x in two), two)
         for x in two:
@@ -961,6 +1028,35 @@ class TestJobs(JobsEnv):
         out = self.client("write", "--rules-ok").call("run", task="add half.py", to="codex")
         self.assertEqual(out["state"], "running", out)
 
+    def test_rules_written_since_the_last_scan_count_too(self):
+        self.assertEqual(self.ccx("projects", "scan", "--root", str(self.top)).returncode, 0)
+        (self.repo / "CLAUDE.md").write_text("# Rules\n- Ask the owner for approval before any change.\n", encoding="utf-8")
+        out = self.client().call("run", task="add half.py", to="codex")
+        self.assertEqual((out["state"], out.get("rules")), ("needs the person", ["- Ask the owner for approval before any change."]), out)
+        self.assertEqual(self.runs(), [])
+
+    def test_the_rules_of_the_folders_around_a_worktree_count_for_it(self):
+        side = self.top / "group" / "side"
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "add", "-q", "-b", "side", str(side)], check=True)
+        (side.parent / "AGENTS.md").write_text("# Rules\n- Ask the owner for approval before any change here.\n", encoding="utf-8")
+        self.assertEqual(self.ccx("projects", "scan", "--root", str(self.top)).returncode, 0)
+        jobs = mcp_jobs.Jobs(self.state, "one", "claude", "write")
+        for jobs.project, want in ((side, ["- Ask the owner for approval before any change here."]), (self.repo, None)):
+            with mock.patch.dict(os.environ, self.env):
+                jobs.p = Paths(self.hub)
+                self.assertEqual((jobs._consent("read", None) or {}).get("rules"), want)
+
+    def test_the_rules_of_a_folder_inside_a_listed_project_count_for_it(self):
+        self.assertEqual(self.ccx("projects", "scan", "--root", str(self.top)).returncode, 0)
+        part = self.repo / "part"
+        part.mkdir()
+        (part / "AGENTS.md").write_text("# Rules\n- Ask the owner for approval before any change here.\n", encoding="utf-8")
+        jobs = mcp_jobs.Jobs(self.state, "one", "claude", "write")
+        jobs.project = part
+        with mock.patch.dict(os.environ, self.env):
+            jobs.p = Paths(self.hub)
+            self.assertEqual((jobs._consent("read", None) or {}).get("rules"), ["- Ask the owner for approval before any change here."])
+
     def test_the_list_of_projects_is_needed_once_there_is_one(self):
         self._waits_for_the_person()
         listed = Paths(self.hub).state / "projects.json"
@@ -1000,6 +1096,24 @@ class TestJobs(JobsEnv):
         listed.unlink()
         (Paths(self.hub).state / "autonomy.json").unlink()
         self.assertEqual(c.call("run", task="add third.py", to="codex")["state"], "running")     # as where there never was one
+
+    def test_a_folder_that_was_another_projects_path_gets_no_leave_from_it(self):
+        self._waits_for_the_person()
+        listed, old = Paths(self.hub).state / "projects.json", self.top / "old"
+        old.mkdir()
+        cat = json.loads(listed.read_text(encoding="utf-8"))
+        listed.write_text(json.dumps({**cat, "projects": [{"name": "old", "path": str(old), "also_at": [str(self.repo.resolve())]}]}), encoding="utf-8")
+        self.assertEqual(self.ccx("autonomy", "set", "L2", "--project", "old").returncode, 0)
+        with mock.patch.dict(os.environ, self.env):
+            job = self._jobs()
+            self.assertIsNone(job._consent("read", None))
+            self.assertIn("ccx autonomy set L2", str(job._consent("write", None)))           # L1, the default, holds here
+            self.assertEqual(self.ccx("autonomy", "set", "L2").returncode, 0)
+            self.assertIsNone(job._consent("write", None))
+            rows = json.loads(listed.read_text(encoding="utf-8"))["projects"]
+            listed.write_text(json.dumps({**cat, "projects": [*rows, {"name": "top", "path": str(self.top)}]}), encoding="utf-8")
+            self.assertEqual(self.ccx("autonomy", "set", "L1", "--project", "top").returncode, 0)
+            self.assertIn("L1", str(job._consent("write", None)))                             # and that of the project around it
 
     def _waits_for_the_person(self):
         (self.repo / "AGENTS.md").write_text("# Rules\n- Keep it small.\n", encoding="utf-8")
@@ -1182,11 +1296,10 @@ class TestJobs(JobsEnv):
 
             def meanwhile(mode, last):                                     # withdrawn while the second call is let through
                 b.call("ccx_decide", {"id": rid2, "decision": "stop"})
-            before = len(self.runs())
             with mock.patch.object(a, "_consent", side_effect=meanwhile):
                 out = a.call("ccx_run", second)
             self.assertEqual((out["id"], out["state"]), (rid2, "stopped"))
-            self.assertEqual(len(self.runs()), before)
+            self.assertEqual(self.runs(), [rid])                           # the second was never started
 
     def test_what_is_put_off_late_finds_the_job_that_was_started(self):
         with mock.patch.dict(os.environ, self.env, clear=True):
@@ -1329,9 +1442,7 @@ class TestJobs(JobsEnv):
                     out = jobs.call("ccx_run", ask)
                     rid = out["id"]
                     self.assertEqual(rid, first["id"] if waited else rid)
-                    until = time.time() + 30
-                    while jobs._live(rid) and time.time() < until:
-                        time.sleep(0.05)
+                    self._over(rid)
                     began = time.time()
                     seen = [jobs.call("ccx_show", {"id": rid, "wait": 20})] + ([out] if told is at_once else [])
                     if named:
@@ -1364,9 +1475,7 @@ class TestJobs(JobsEnv):
 
         def stopped(jobs, **more):
             rid = jobs.call("ccx_run", {**ask, **more})["id"]
-            until = time.time() + 30
-            while jobs._live(rid) and time.time() < until:
-                time.sleep(0.05)
+            self._over(rid)
             self.assertEqual(jobs.call("ccx_show", {"id": rid})["state"], "needs the person")
             return rid
         with mock.patch.dict(os.environ, {**self.env, "CCX_ANTIGRAVITY_BIN": str(FAKES / "fake_antigravity.py")}, clear=True):
@@ -1397,9 +1506,7 @@ class TestJobs(JobsEnv):
             jobs = self._jobs()
 
             def over(rid):
-                until = time.time() + 30
-                while jobs._live(rid) and time.time() < until:
-                    time.sleep(0.05)
+                self._over(rid)
                 return jobs.call("ccx_show", {"id": rid})
             for more in ({"request_id": "r"}, {}):
                 hooks.unlink(missing_ok=True)
@@ -1739,6 +1846,71 @@ class TestJobs(JobsEnv):
         self.assertEqual((out["files"], out.get("files_from")), (["half.py"], None))
         self.assertIn("edited after this job", c.call("show", id=rid, part="diff")["diff"])
 
+    def test_what_is_committed_after_the_job_hides_no_edit(self):
+        git = lambda *args: subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+        (self.repo / "notes.txt").write_text("before\n", encoding="utf-8")
+        c = self.client()
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        self.assertEqual(self.done(c, rid)["files"], ["half.py"])
+        diff = lambda: c.call("show", id=rid, part="diff")["diff"]
+        git("add", "half.py")
+        git("commit", "-qm", "taken")
+        self.assertNotIn("edited after", diff())                          # as the job left it
+        (self.repo / "mine.py").write_text("y = 2\n", encoding="utf-8")
+        self.assertIn("edited after this job", diff())
+        (self.repo / "mine.py").unlink()
+        self.assertNotIn("edited after", diff())
+        git("add", "notes.txt")                                            # it was there before the job
+        git("commit", "-qm", "mine")
+        self.assertIn("edited after this job", diff())
+
+    def test_what_ccx_writes_down_and_line_ends_of_git_are_no_edit(self):
+        git = lambda *args: subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+        git("config", "core.autocrlf", "true")                              # as on Windows: git writes a file anew with other line ends
+        own = self.repo / ".ccx" / "handoffs" / "x.md"                      # where the project does not ignore it
+        own.parent.mkdir(parents=True, exist_ok=True)
+        (own.parent / "tracked.md").write_text("one\n", encoding="utf-8")
+        (self.repo / "kept.py").write_text("k = 1\n", encoding="utf-8")
+        git("add", "-f", ".ccx/handoffs/tracked.md", "kept.py")
+        git("commit", "-qm", "ccx's notes")
+        self.env["FAKE_WRITE"] = "half.py=x = 1\n"
+        c = self.client()
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        self.assertEqual(self.done(c, rid)["files"], ["half.py"])
+        diff = lambda: c.call("show", id=rid, part="diff")["diff"]
+        own.write_text("handed on\n", encoding="utf-8")
+        self.assertIn(".ccx/handoffs/x.md", subprocess.run(["git", "status", "--porcelain", "-uall"], cwd=self.repo, capture_output=True, text=True).stdout)
+        self.assertNotIn("edited after", diff())
+        (own.parent / "tracked.md").write_text("two\n", encoding="utf-8")
+        self.assertNotIn("edited after", diff())
+        (self.repo / "kept.py").write_text("k = 2\n", encoding="utf-8")      # with one of the project's own, it is told
+        self.assertIn("edited after this job", diff())
+        (self.repo / "kept.py").write_text("k = 1\n", encoding="utf-8")
+        git("add", "half.py", ".ccx/handoffs/x.md")
+        git("commit", "-qm", "taken")
+        self.assertNotIn("edited after", diff())
+        (self.repo / "half.py").unlink()
+        git("checkout", "--", "half.py")
+        self.assertIn(b"\r\n", (self.repo / "half.py").read_bytes())
+        self.assertNotIn("edited after", diff())
+        (self.repo / "half.py").write_text("x = 3\n", encoding="utf-8")
+        self.assertIn("edited after this job", diff())
+        git("checkout", "--", "half.py")
+        self.assertNotIn("edited after", diff())
+        below = self.repo / "app" / ".ccx" / "x.md"                         # the diff shows this one, so it is told
+        below.parent.mkdir(parents=True)
+        below.write_text("a\n", encoding="utf-8")
+        self.assertIn("edited after this job", diff())
+
+    def test_a_diff_that_git_could_not_give_whole_is_not_shown_as_whole(self):
+        c = self.client()
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        self.done(c, rid)
+        rec = Paths(self.hub).runs / rid / "undo.json"
+        snap = json.loads(rec.read_text(encoding="utf-8"))
+        rec.write_text(json.dumps({**snap, "base": "0" * 40}), encoding="utf-8")
+        self.assertIn("not read: ", c.call("show", id=rid, part="diff")["diff"])
+
     def test_a_file_git_did_not_track_before_the_job_is_told_apart_too(self):
         """#1558: in the diff when the job changed it; not when only the person did, after the job."""
         (self.repo / "notes.txt").write_text("before\n", encoding="utf-8")
@@ -1758,7 +1930,7 @@ class TestJobs(JobsEnv):
         self.assertEqual(c.call("show", id=rid)["files"], ["half.py"])
 
     def test_a_job_whose_copy_was_removed_can_still_be_looked_at(self):
-        slow = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="6")
+        slow = self.client(server=PATIENT, FAKE_STATUS_CODEX="hang", FAKE_HANG_S="6")
         first, second = [slow.call("run", task=f"add part {i}", to="codex") for i in range(2)]
         slow.call("decide", id=first["id"], decision="stop")
         self.done(slow, second["id"])
@@ -1784,6 +1956,7 @@ class TestJobs(JobsEnv):
     def test_what_a_stop_says_is_passed_on_as_it_is(self):
         jobs = self._jobs()
         nothing, soon = "not running: nothing to stop", "not running: nothing to stop yet. Its review fix round may start"
+        goes_on = {"stopped": False, "status": "stop_unknown", "why": "node (7)", "left_running": {"sub_agent_ended": True}}
         for said, now, state in (({"why": nothing}, "done", "it had already ended"),
                                  ({"why": f"a had already ended; the stop went to b: {nothing} yet. Its fix round"}, "running", "not stopped yet"),
                                  ({"why": f"a had already ended; the stop went to b: {nothing}"}, "done", "it had already ended"),
@@ -1791,6 +1964,7 @@ class TestJobs(JobsEnv):
                                  ({"why": soon}, "", "not stopped yet"),
                                  ({"why": nothing, "status": "stop_unknown"}, "", "not known to have stopped"),
                                  ({"stopped": True, "status": "stop_unknown"}, "", "not known to have stopped"),
+                                 (goes_on, "stopped", "the AI has ended, but not all it started"), (goes_on, "running", "not known to have stopped"),
                                  ({"stopped": True}, "stopped", "stopped"), ({"stopped": True}, "running", "stopping"),
                                  ({"stopped": True}, "done", "it had already ended")):
             with mock.patch.object(jobs, "_may_start"), mock.patch.object(jobs, "_ccx", return_value=said), \
@@ -1806,6 +1980,7 @@ class TestJobs(JobsEnv):
                             ({"stopped": False, "fix_run": "f"}, f"{fix} had already ended"),
                             ({"stopped": True, "had_ended": True}, f"{review} had already ended"),
                             ({"requested": True, "had_ended": True}, f"{review} was told to stop"),
+                            ({**goes_on, "followed_from": "r"}, f"{fix} was stopped, but not all it had started; files may be half changed"),
                             ({"stopped": False, "status": "stop_unknown"}, f"{review} is not known to have stopped")):
             with mock.patch.object(jobs, "_may_start"), mock.patch.object(jobs, "_ccx", return_value=said), \
                     mock.patch.object(jobs, "_record", return_value=({"run_id": "r"}, False)), \
@@ -1942,7 +2117,7 @@ class TestJobs(JobsEnv):
         return rid
 
     def test_a_job_that_died_before_its_record_is_not_running_for_ever(self):
-        c = self.client()
+        c = self.client(server=PATIENT)
         ids = [self._dead_start(f"r{i}") for i in range(mcp_jobs.LIVE)]
         out = c.call("show", id=ids[0])
         self.assertEqual((out["state"], out["why"]), ("not started", "it ended before it began: ccx: error: the disk is full"))
@@ -2002,7 +2177,7 @@ class TestJobs(JobsEnv):
         self.state = self.top / "state2"
         subprocess.run([*SERVER, "init", "--state", str(self.state), "--project", str(inner), "--room", "one",
                         "--members", "claude", "codex"], check=True, capture_output=True)
-        c = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="20")
+        c = self.client(server=PATIENT, FAKE_STATUS_CODEX="hang", FAKE_HANG_S="60")        # both are stopped below
         two = [c.call("run", task=f"add part {i}", to="codex") for i in range(2)]
         self.assertIn("own_copy", two[1])
         for x in two:
@@ -2014,7 +2189,7 @@ class TestJobs(JobsEnv):
         time.sleep(0.3)
         c.send(method="notifications/cancelled", params={"requestId": gone})
         until, again = time.time() + 90, {}
-        while time.time() < until and not again.get("id"):
+        while time.time() < until and (not again.get("id") or again.get("same_as")):      # it still ends, and holds its task
             time.sleep(0.3)
             reply = c.answer(c.begin("run", task="add half.py", to="codex", request_id="r"))["result"]
             again = json.loads(reply["content"][0]["text"])
@@ -2026,6 +2201,44 @@ class TestJobs(JobsEnv):
             time.sleep(0.3)                                                # it may answer before it has a record
         self.assertEqual(at, [again["id"]])                                # the new one alone
         c.call("decide", id=again["id"], decision="stop")
+
+    def test_a_start_is_either_answered_or_stopped(self):
+        """Also when the cancel comes after the start looked for it for the last time. Once answered, its job goes on."""
+        with mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS_CODEX": "hang", "FAKE_HANG_S": "60"}, clear=True):
+            jobs, sent = self._jobs(), []
+            api = mcp_handoff.Endpoint(None, jobs)
+            api.legacy, api.ready = mcp_handoff.LEGACY[0], True
+            calls, handle = mcp_handoff.Calls(api, sent.append), api.handle
+
+            def cancel(n):
+                calls.take({"method": "notifications/cancelled", "params": {"requestId": n}})
+
+            def late(msg, event):
+                out = handle(msg, event)
+                cancel(msg["id"])
+                return out
+
+            def start(n, name):
+                calls.take({"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": "ccx_run", "arguments": {
+                    "task": f"add {name}.py", "to": "codex", "mode": "read", "request_id": name}}})
+                until = time.monotonic() + 60
+                while calls.open:
+                    self.assertLess(time.monotonic(), until)
+                    time.sleep(0.05)
+                return jobs.call("ccx_show", {"request_id": name})["id"]
+            with mock.patch.object(api, "handle", late):
+                rid = start(1, "one")
+            self._over(rid)
+            self.assertTrue((jobs.p.runs / rid / mcp_jobs.CANCELLED).exists())
+            self.assertEqual(sent, [])
+            rid = start(2, "two")
+            cancel(2)                                                       # its answer is out
+            with mock.patch.object(api, "handle", late):
+                self.assertEqual(start(3, "two"), rid)                      # this call only asked for it again
+            self.assertEqual(([x["id"] for x in sent], rid in self._going()), ([2], True))
+            self.assertFalse((jobs.p.runs / rid / mcp_jobs.CANCELLED).exists())
+            jobs.call("ccx_decide", {"id": rid, "decision": "stop"})
+            self._over(rid)
 
     def test_the_request_id_of_a_cancelled_start_is_free_once_its_job_has_stopped(self):
         """`ccx stop` may answer before the run has ended (still preparing, or a slow machine), or not at all."""
@@ -2048,9 +2261,7 @@ class TestJobs(JobsEnv):
                     with self.assertRaisesRegex(Rejected, "being stopped"):
                         jobs.run(a, threading.Event())
                     real(jobs, *asked[0])
-                until = time.time() + 60
-                while jobs._live(rid) and time.time() < until:
-                    time.sleep(0.2)
+                self._over(rid)
                 with self.assertRaisesRegex(Rejected, "used for another call"):       # it did run: not free for another task
                     jobs.run({**a, "task": "something else"}, threading.Event())
                 again = jobs.run(a, threading.Event())
@@ -2058,6 +2269,7 @@ class TestJobs(JobsEnv):
                     self.assertEqual(again["state"], "running", again)
                     self.assertNotEqual(again["id"], rid)
                     real(jobs, "stop", again["id"], "--wait", "10")
+                    self._over(again["id"])
                 else:                                                      # its work is there: not done a second time
                     self.assertEqual((again["id"], again["state"], again["repeated"]), (rid, "done", True))
 

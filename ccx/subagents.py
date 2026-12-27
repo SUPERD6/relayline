@@ -17,6 +17,7 @@ not been hit by a real run yet."""
 from __future__ import annotations
 
 import json
+from contextlib import suppress
 from pathlib import Path
 
 DEFAULT_CAP_USD = 2.0
@@ -76,9 +77,15 @@ def plan(agent: str, model: str, spec: str, quota: dict, ladder: dict, allow=Non
 
 
 def cap_usd(budget: float | None, cfg: dict) -> float:
-    if budget is not None:
-        return float(budget)
-    return float((cfg.get("subagents") or {}).get("max_usd", DEFAULT_CAP_USD))
+    """What an attempt's own sub-agents may spend: `budget`, else `[subagents] max_usd`. One that is no amount would hold
+    nothing (nan, inf), so the usual one does."""
+    from .config import warn_once
+    raw = (cfg.get("subagents") or {}).get("max_usd", DEFAULT_CAP_USD) if budget is None else budget
+    with suppress(TypeError, ValueError, OverflowError):
+        if not isinstance(raw, bool) and 0 <= (usd := float(raw)) < float("inf"):
+            return usd
+    warn_once(f"[subagents] max_usd (or --budget) = {str(raw)[:40]} is no amount of USD: {DEFAULT_CAP_USD:g} holds")
+    return DEFAULT_CAP_USD
 
 
 def claude_children(session: str, cwd: Path, home: Path | None = None, since: float = 0.0,

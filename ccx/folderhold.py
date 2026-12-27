@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import os
 import socket
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
-from . import ledger, nested, recover, relay_lock, sessionguard
+from . import ledger, nested, recover, relay_lock, sessionguard, takeover_run
 from .runners import ccx_alive
 
 
@@ -32,6 +34,27 @@ def tree(cwd: Path) -> tuple[Path, bool]:
         if os.path.lexists(d / ".git"):
             return d, True
     return here, False
+
+
+class Turns:
+    """For the tasks of one command that run side by side: those that change files in the same folder, or in one below it
+    outside a repository, take turns."""
+
+    def __init__(self):
+        self.at, self.free = [], threading.Condition()
+
+    @contextmanager
+    def of(self, cwd: Path):
+        mine = tree(cwd)
+        with self.free:
+            self.free.wait_for(lambda: not any(shared(mine, x) for x in self.at))
+            self.at.append(mine)
+        try:
+            yield
+        finally:
+            with self.free:
+                self.at.remove(mine)
+                self.free.notify_all()
 
 
 def shared(one: tuple[Path, bool], two: tuple[Path, bool]) -> bool:
@@ -114,6 +137,8 @@ def _at_work(rec: dict, folder: Path, here: tuple[Path, bool], not_agent, doubts
     if going and ours and not rec.get("pid") and nested.moving(folder):
         return (f"the ccx of run {name} is gone, and it had not written down yet which process its AI is: look whether "
                 "one is at work here, and try again in some minutes")
+    if itself := takeover_run.itself_since({**rec, "run_id": name}, not_agent, doubts):
+        return itself
     left = recover.left_running(rec, folder)
     if not left or not left[1] and (left[0] in not_agent or not doubts):
         return None

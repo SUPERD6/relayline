@@ -1,7 +1,8 @@
 """Runs another fake after doing what a plan says, for work that changes hands and reviews that come later.
 
 `fake_shift.py <agent> <plan folder> <fake>` stands for the agent's program. <plan folder>/<agent>.<n>.json is one
-step for each call that does work: {"files": {name: text}, "quota": true, "status": "blocked", "hang": true}. It writes the files and, with "quota", ends as the
+step for each call that does work: {"files": {name: text}, "quota": true, "status": "blocked", "hang": true}, and "git":
+[arguments, ...] for git commands after the files. It writes the files and, with "quota", ends as the
 fake does when its limit is reached. No step left: it does nothing more than the fake. A call that reviews is written to
 <plan folder>/reviews.jsonl (who, the prompt, the files it finds) and answers with the next word of <agent>.says
 ("pass", "issues", "quota", "api_error", or "hang": no answer for a minute; one per line; "pass" when none is left)."""
@@ -9,6 +10,7 @@ import io
 import json
 import os
 import runpy
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -48,6 +50,8 @@ if works and not {"--version", "login"} & set(argv):
             break
         for name, text in (step.get("files") or {}).items():
             Path(name).write_text(text, encoding="utf-8") if text is not None else Path(name).unlink()
+        for args in step.get("git") or []:
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], check=True, stdout=subprocess.DEVNULL)
         if step.get("hang"):
             time.sleep(60)
         os.environ[f"FAKE_STATUS_{agent.upper()}"] = "quota" if step.get("quota") else step.get("status", "done")

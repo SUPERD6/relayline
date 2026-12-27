@@ -30,7 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import ROOT, append_jsonl, ccx_rows, lead_env, make_repo, map_stopping, read_jsonl, run_tree, score  # noqa: E402
+from common import ROOT, append_jsonl, ccx_rows, lead_env, make_repo, may_change, map_stopping, read_jsonl, run_tree, score  # noqa: E402
 from seven_ab import mcnemar_p, wilson  # noqa: E402
 
 MODELS = {"codex": ("gpt-6-luna", "low"), "dsh": ("deepseek-flash", "low")}
@@ -158,6 +158,7 @@ def run_unit(u: dict, out: Path, lock: threading.Lock) -> dict:
     key = f"{u['task']}.{u['agent']}.{u['arm']}.r{u['rep']}"
     # away from the folder holding the fake lead sessions: a sub-agent that looks around must not find them
     work = make_repo(task, Path(tempfile.gettempdir()) / f"scab-{out.name}" / key)
+    may_change(work, out / "hub")
     sid = f"sc-ab-{key}".replace(".", "-")
     f = out / "claude-home" / "projects" / "lead" / f"{sid}.jsonl"
     f.parent.mkdir(parents=True, exist_ok=True)

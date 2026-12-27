@@ -3,7 +3,7 @@ that it is the person. Nothing here runs one."""
 from __future__ import annotations
 
 from . import printed
-from .viewdata import _q
+from .viewdata import _at, _q
 
 # K6: the ccx commands a button may run from the page (`run: true`); anything else is shown to copy. Each spends
 # (starts a sub-agent: runs in the background) or only records something (runs at once, waits for its answer).
@@ -65,7 +65,7 @@ def _btn(label: str, cmd, style: str = "", prose: bool = False) -> dict:
             out["prose"] = True
         return out
     op = _op(cmd)
-    out = {"label": label, "cmd": " ".join(x if x in FILLS else _q(x) for x in cmd), "argv": cmd, "style": style,
+    out = {"label": label, "cmd": " ".join(x if x in FILLS else _at(x) if before == "--cwd" else _q(x) for before, x in zip(["", *cmd], cmd)), "argv": cmd, "style": style,
            "run": op is not None, "spends": op == "spend", "person": person_kind(cmd)}
     if op == "long":
         out["bg"] = True                             # runs in the background, spends nothing (q accept)
@@ -76,6 +76,6 @@ def _diff_cmd(rec: dict) -> str:
     files = (rec.get("result") or {}).get("files_changed") or []
     cwd = rec.get("cwd") or "."
     words = [str(x) for x in (cwd, *files[:8])]                        # names must stay exact, or none is written
-    exact = all(printed.inside_quotes(x) == x and "\\\\" not in x for x in words) and "".join(words).count("%") < 2
+    exact = all(printed.one_word(x) == x and "\\\\" not in x for x in words) and "".join(words).count("%") < 2
     return f"git -C {_q(cwd)} diff -- " + " ".join(_q(f) for f in files[:8]) if files and exact else \
         f"ccx show {rec['run_id']} --full"

@@ -107,7 +107,7 @@ def test_takeover_keeps_known_usage_but_cannot_price_partial_identity(tmp_path, 
         2, 18, {"previous": 0.01}, 1)
     assert row["quota_by_agent"] == {"previous": 7, agent or "unknown": 14}
     assert ledger.record_quota(saved, {}) == row["quota_by_agent"]
-    read.assert_called_once_with("codex", "session", "", tmp_path, 100, None)
+    read.assert_called_once_with("codex", "session", "", tmp_path, 100, None, short=[])
     price.assert_not_called()
 
 
@@ -128,7 +128,7 @@ def test_known_agent_with_no_readable_usage_has_no_price(tmp_path):
     assert not attempt.get("vendor") and attempt["usage"] == {}
     assert saved["current"] == current
     assert row["ae_usd"] is None and row["ae_unknown"] == 1
-    read.assert_called_once_with("codex", "session", "", tmp_path, 100, None)
+    read.assert_called_once_with("codex", "session", "", tmp_path, 100, None, short=[])
     price.assert_not_called()
 
 
@@ -141,7 +141,7 @@ def test_complete_attempt_uses_its_own_reader_baseline_and_price(tmp_path):
     assert (saved["agent"], saved["model"], saved["effort"]) == ("provider", "new", "low")
     assert (attempt["usage"], attempt["codex_total"], attempt["ae_usd"]) == (USAGE, TOTAL, 0.023)
     assert (row["attempts"], row["ae_by_agent"]) == (1, {"provider": 0.023})
-    read.assert_called_once_with("codex", "session", "", tmp_path, 100, before)
+    read.assert_called_once_with("codex", "session", "", tmp_path, 100, before, short=[])
     price.assert_called_once_with(Paths(tmp_path), "provider", "new", USAGE, ts=100, requests=None)
 
 
@@ -659,7 +659,7 @@ def test_missing_old_usage_cannot_prevent_closing_a_known_attempt(tmp_path):
     current = dict(cli="codex", n=1, t0=5, before=before)
     saved, _, read, _ = close(tmp_path, current, [earlier])
     assert saved["attempts"][0] == earlier
-    read.assert_called_once_with("codex", "session", "", tmp_path, 5, before)
+    read.assert_called_once_with("codex", "session", "", tmp_path, 5, before, short=[])
 
 
 @pytest.mark.parametrize("case", ["broken-history", "stale-tail", "undated-copy", "damaged-request"])

@@ -98,8 +98,7 @@ def test_finished_build_is_accepted_and_fixed_as_before(tmp_path, extra):
     """The sub-agent finished: also with a failed check, which is what the acceptance and the fix round are for."""
     out = run_way(tmp_path, PLAN_BUILD, [{**DONE, **extra}, {**DONE, **extra}])
     assert steps(out) == ["plan", "build", "accept", "fix", "accept"]
-    assert out["state"] == "done"
-    assert "error" not in out
+    assert (out["state"], "error" in out) == (("failed", True) if extra else ("done", False))      # a check that fails to the end is not done
     assert out["run_id"] == "r4" and out["acceptance"]["verdict"] == "issues"
 
 

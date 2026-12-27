@@ -529,7 +529,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         wins = {key: w for key, w in wins.items() if key[0] in mine}
     mine = mine or {None}
     known = {name: w for name, w in wins.items() if w["used"] is not None}
-    limit = _limit(cfg)
+    limit = quota.avoid_above(cfg)
     paid = paid_state(p, cfg, agent)
     if paid:
         row["paid_overflow"] = {k: v for k, v in paid.items() if v is not None}
@@ -628,14 +628,10 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     return end("yes", "avail_why_pace", **_window(name, w, words)) if _too_fast(w, limit) else line("yes", name, w)
 
 
-def _limit(cfg: dict) -> float:
-    return float((cfg.get("quota") or {}).get("avoid_above", 0.8))
-
-
 def _nearly_gone(cfg: dict, w: dict) -> bool:
     """Over quota.avoid_above, and still so: use only goes up until the reset, but without a reset time an old reading
     says nothing."""
-    return (w["used"] > _limit(cfg) or w["used"] >= 1) and bool(w["resets_at"] or time.time() - w["at"] <= _max_age(cfg) * 60)
+    return (w["used"] > quota.avoid_above(cfg) or w["used"] >= 1) and bool(w["resets_at"] or time.time() - w["at"] <= _max_age(cfg) * 60)
 
 
 def paid_state(p, cfg: dict, agent: str) -> dict | None:
@@ -689,7 +685,7 @@ def paid_why(held: tuple[dict, tuple, dict]) -> str:
 def why_not_paid(p, cfg: dict, agent: str, model: str | None = None) -> str:
     """Why this tool gets no new work unless the person agrees: little of its plan is left and it would go on for money.
     "" = nothing against it. Every start goes through it: plan._within_budget for the ones of `ccx run`,
-    delegate._past_plan for the next agent of a ladder."""
+    delegate._past_plan for every further attempt of a run."""
     if not (held := paid_hold(p, cfg, agent, model)):
         return ""
     paid, _, w = held
@@ -734,7 +730,7 @@ def _window(key: tuple, w: dict, words) -> dict:
 def why_tight(p, cfg: dict, agent: str, model: str) -> str:
     """The quota window that makes this tool `tight` for this model, in the words `why` has for one (`why` itself can be
     about something else, such as a login nobody knows of)."""
-    limit, mine, words = float((cfg.get("quota") or {}).get("avoid_above", 0.8)), _groups(agent, [model]), _words(cfg)
+    limit, mine, words = quota.avoid_above(cfg), _groups(agent, [model]), _words(cfg)
     wins = [(key, w) for key, w in _quota(p, agent)[1].items()
             if w["used"] is not None and (not mine or key[0] in mine) and quota.is_tight(w, limit)]
     key, w = max(wins, key=lambda x: x[1]["used"])

@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import (CCX, ROOT, append_jsonl, boot_ci, ccx_rows, ccx_verify, make_repo, read_jsonl,  # noqa: E402
+from common import (CCX, ROOT, append_jsonl, boot_ci, ccx_rows, ccx_verify, make_repo, may_change, read_jsonl,  # noqa: E402
                     run_lead, score, sign_test, spent)
 from tasks import TASKS, by_id  # noqa: E402
 
@@ -47,6 +47,7 @@ failed, either follow up once with `{ccx} resume <run_id> "<what to fix>"` or fi
 
 def run_arm(task: dict, arm: str, label: str, a, work: Path) -> dict:
     repo = make_repo(task, work / f"{task['id']}-{arm}")
+    may_change(repo)
     tmpl = SELF if arm == "self" else DELEGATE
     prompt = tmpl.format(brief=task["brief"], ccx=CCX, model=a.sub_model, effort=a.sub_effort, label=label,
                          accept=ACCEPT)

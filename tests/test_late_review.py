@@ -14,8 +14,8 @@ from pathlib import Path
 from unittest import mock
 
 from ccx import queue as wq
-from ccx import (agents, archive, assessment, automerge, closing, delegate, guardrails, jobcost, latereview, ledger, nod, owed, paidreview,
-                 queuecopy, quota, review, stop, ui, verdicts, workbench)
+from ccx import (agents, archive, assessment, automerge, closing, delegate, guardrails, jobcost, latereview, ledger, nested, nod, owed, paidreview,
+                 queuecopy, quota, review, runners, stop, ui, verdicts, workbench)
 from ccx.config import Paths, load_config
 from ccx.mcp_jobs import Jobs
 from ccx.needsyou import _act
@@ -29,6 +29,7 @@ from test_third_vendor import _path_with_only_python_and_git
 
 ONE = "def one():\n    return 1\n"
 TWO = "def two():\n    return 2\n"
+IN_DOUBT = "pass" + assessment.NOT_CERTAIN
 
 
 class Late(AdapterEnv):
@@ -73,7 +74,8 @@ class Late(AdapterEnv):
 
     def reviews(self):
         f = self.plan / "reviews.jsonl"
-        return [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
+        got = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
+        return [{**x, "prompt": x["prompt"].replace(os.linesep, "\n")} for x in got]          # as ccx had it before runners sent it
 
     def quota(self, agent, used, paid=False):
         """What is on record here about its quota from now on. `paid`: it goes on for money once its plan is used up."""
@@ -315,9 +317,14 @@ class TestOneCompanyWroteIt(Late):
     def test_a_piece_of_the_queue_without_a_limit_has_none_in_its_fix(self):
         for given, cap in ((["max_usd"], None), ([], 3.0)):
             req = Request(to="claude", brief="x", cwd=self.repo)
-            jobcost.later(self.p, req, {"run_id": "r", "label": "q:a", "caps_given": given}, {})
+            jobcost.later(self.p, req, {"run_id": "r", "label": "q:a", "parent_run": "q-1", "caps_given": given}, {})
             jobcost.usual(req, {"run": {"max_usd": 3}})
             self.assertEqual(req.max_usd, cap)
+
+    def test_a_run_that_only_has_such_a_label_is_held_by_its_job(self):
+        req = Request(to="claude", brief="x", cwd=self.repo)
+        jobcost.later(self.p, req, {"run_id": "r", "label": "q:a", "caps_given": ["max_usd"], "max_usd_cap": 2.0}, {})
+        self.assertEqual((req.max_usd, req.chain_usd), (2.0, 0))
 
     def test_a_paid_reviewer_whose_day_is_used_up_is_waited_for(self):
         rung = "deepseek:deepseek-flash:high"
@@ -419,13 +426,13 @@ class TestOneCompanyWroteIt(Late):
             with mock.patch.object(paidreview, "not_payable", return_value=""):
                 got, why = paidreview.limits(self.p, cfg, "deepseek", "m", req, rec, 0.0)
                 return round(got.get("max_usd", 0), 4), why
-        self.assertEqual(left(), (0.3, ""))                               # just made: its row is not written yet
+        self.assertEqual(left(), (0.05, ""))                               # of $1, a quarter of it kept; just made: its row is not written yet
         led = self.hub / "ccx" / "ledger.jsonl"
         row = {"run_id": rec["run_id"], "ts": time.time(), "to": "deepseek", "ae_by_agent": {"deepseek": 0.7}}
         led.write_text(json.dumps(row) + "\n", encoding="utf-8")
-        self.assertEqual(left(), (0.3, ""))                               # once, not twice
+        self.assertEqual(left(), (0.05, ""))                               # once, not twice
         led.write_text(json.dumps({**row, "ts": row["ts"] - 86400}) + "\n", encoding="utf-8")
-        self.assertEqual(left(), (1.0, ""))
+        self.assertEqual(left(), (0.75, ""))
         req.max_usd = 0.9                                                 # the run's own cap holds on any day
         self.assertEqual(left(), (0.2, ""))
 
@@ -660,6 +667,22 @@ class TestOneCompanyWroteIt(Late):
         asked = self.reviews()[0]["prompt"]
         self.assertIn("write one.py and two.py", asked)
         self.assertIn("and say more in two.py", asked)
+
+    def test_the_reviewer_of_a_fix_is_told_all_that_was_asked(self):
+        """The fix round's own review was owed: what was asked when the work went on is part of what it is judged by."""
+        self.quota("codex", 0.1)
+        self.says("codex", "pass", "issues", "quota", "pass")
+        self.steps("claude", {"files": {"one.py": ONE}}, {"files": {"two.py": TWO}}, {"files": {"two.py": TWO + "# fixed\n"}})
+        _, first = self.write("--new", to="claude")
+        self.j("resume", first["run_id"], "--review", "on", "and two.py, which must keep Y")
+        fix = next(r for r in map(self.rec, sorted(os.listdir(self.p.runs))) if r.get("review_round"))
+        self.assertTrue(owed.is_owed(fix), fix["review"])
+        self.quota("codex", 0.1)
+        self.assertIn("pass", [x["review"] for x in self.pay()])
+        asked = self.reviews()[-1]["prompt"]
+        self.assertIn("# fixed", asked)
+        self.assertIn("write one.py and two.py", asked)
+        self.assertIn("which must keep Y", asked)
 
     def test_what_a_review_found_is_no_part_of_the_task(self):
         self.quota("codex", 0.1)
@@ -955,7 +978,7 @@ class TestOneCompanyWroteIt(Late):
         self.assertNotIn("requested", out)
         latereview._settle(self.p, rid, {"verdict": "issues", "issues": ["[must] x"], "by": "codex:x"}, "review_issues")
         self.assertIs(said()["had_ended"], True)
-        fix = {**self.rec(rid), "run_id": rid[:15] + "-ffff", "resumed_from": rid, "review_of": rid, "review_round": 1}
+        fix = {**self.rec(rid), "run_id": rid[:15] + "-zzzz", "resumed_from": rid, "review_of": rid, "review_round": 1}
         (self.p.runs / fix["run_id"]).mkdir()
         ledger.write_record(self.p.runs / fix["run_id"], fix)
         out = said()
@@ -1057,6 +1080,26 @@ class TestOneCompanyWroteIt(Late):
         fix = self.rec(it()["run"])
         self.assertEqual((fix["resumed_from"], self.pay()), (first, []))
         return i, it, fix
+
+    def test_a_question_in_the_fix_of_a_piece_under_a_yes_goes_to_the_person(self):
+        """Not to a stronger model first, which is told to finish and would guess (#2053)."""
+        plan = Path(self.tmp.name) / "answers.json"
+        self.env["FAKE_LIST"] = str(plan)
+        plan.write_text(json.dumps({"<one>": [
+            {"status": "done", "summary": "written", "write": {"one.py": ONE, "two.py": TWO}},
+            {"status": "blocked", "summary": "stuck", "open_questions": ["Which currency?"]},
+            {"status": "done", "summary": "guessed", "write": {"one.py": ONE + "# euro\n"}}]}), encoding="utf-8")
+        (self.hub / "ccx" / "tiers.toml").write_text('[review]\nlate = true\nmode = "on"\n', encoding="utf-8")
+        q = ("q", "--cwd", str(self.repo))
+        i = self.j(*q, "add", "one", "--brief", "write <one>", "--mode", "write", "--to", "claude", "--check", "python -c 1")["id"]
+        self.ccx(*q, "nod")
+        self.quota("codex", 1.0)
+        self.ccx(*q, "run")
+        self.assertTrue(owed.is_owed(self.rec(wq.load(self.repo)["items"][i]["run"])))
+        self.quota("codex", 0.1)
+        self.says("codex", "issues", "pass")
+        self.assertIn("did not fix it", self.pay()[0]["fix"])
+        self.assertEqual(len(plan.with_name("answers.json.one").read_text(encoding="utf-8").splitlines()), 2)
 
     def test_one_yes_to_a_list_is_no_review(self):
         """`ccx q nod`: a piece nobody has reviewed yet is not done, and what waits on it does not start."""
@@ -1386,6 +1429,59 @@ class TestOneCompanyWroteIt(Late):
         self.assertEqual(len(self.reviews()), 1)
 
 
+    def test_the_background_look_is_no_part_of_the_job_beside_it(self):
+        """The command that asked for it goes on with work of its own: here this process."""
+        _, rec = self.one_vendor()
+        self.quota("codex", 0.1)
+        rid = time.strftime("%Y%m%d-%H%M%S-long")
+        (self.p.runs / rid).mkdir()
+        me = {"pid": os.getpid(), "start": runners.proc_start(os.getpid()), "host": socket.gethostname(), "clock": runners.clock_base()}
+        (self.p.runs / rid / "run.json").write_text(json.dumps({
+            "run_id": rid, "state": "running", "host": me["host"], "started_by": me, "ccx_pid": me["pid"], "ccx_start": me["start"],
+            "cwd": self.tmp.name, "ts": time.time()}), encoding="utf-8")
+        env = {k: v for k, v in self.env.items() if k != latereview.OFF}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertTrue(latereview.kick(self.p))
+        end = time.monotonic() + 60
+        while owed.ids(self.p) and time.monotonic() < end:
+            time.sleep(0.1)
+        self.assertEqual(self.rec(rec["run_id"])["review"]["verdict"], "pass", self.rec(rec["run_id"])["review"])
+        with mock.patch.dict(os.environ, {**env, nested.CHECK: str(self.p.hub)}, clear=True):          # a check asks for none
+            self.assertTrue(latereview.agent_around(self.p))
+
+
+def test_no_demo_starts_a_real_review(tmp_path, monkeypatch):
+    """A demo promises that nothing real is touched: a review that is owed waits for the next ordinary command."""
+    from ccx import cli, demo, ui
+    from ccx.config import Paths
+    kicked = []
+    monkeypatch.setattr("ccx.latereview.kick", lambda p: kicked.append(p))
+    monkeypatch.setattr("ccx.owed.ids", lambda p: ["r1"])
+    for args in (["demo"], ["ui", "--demo"], ["ui", "--chat", "--demo"]):
+        assert cli._with_late_reviews(cli.parse(args), lambda: 0) == 0 and kicked == [], args
+    assert cli._with_late_reviews(cli.parse(["ui", "--chat"]), lambda: 0) == 0 and len(kicked) == 2
+    kicked.clear()
+    # the page looks again every half a minute while it is open
+    clock = [1_000_000.0]
+    monkeypatch.setattr("ccx.ui.time.time", lambda: clock[0])
+
+    def watched(p, **kw):
+        srv, turns = ui.UI(p, idle_s=30, **kw), iter([5] * 9)
+        srv.httpd.server_close()
+        srv.beat(clock[0])
+
+        def wait(_):
+            clock[0] += next(turns, 15)                         # then nobody looks at it any more
+            srv.beat(clock[0]) if turns.__length_hint__() else None
+            return False
+        srv._done, srv.httpd.shutdown = mock.Mock(wait=wait), lambda: None
+        srv._watch()
+        return len(kicked)
+    p = Paths(tmp_path / "hub")
+    assert watched(p, chat=True, made_up=True) == 0 and watched(demo.build(tmp_path / "demo")) == 0
+    assert watched(p, chat=True) >= 1
+
+
 class TestTwoCompaniesWroteIt(Late):
     def bring_back(self, *agents):
         time.sleep(0.01)
@@ -1472,13 +1568,14 @@ class TestTwoCompaniesWroteIt(Late):
         self.steps("codex", {"files": {"two.py": TWO}})
         self.quota("claude", 1.0)
         second = self.rec(self.j("run", "--after", first["run_id"], "--to", "codex", "--review", "on", "write two.py")["run_id"])
-        self.assertTrue(json.loads((self.p.runs / second["run_id"] / "undo.json").read_text(encoding="utf-8"))["chain_from"])
+        snap = json.loads((self.p.runs / second["run_id"] / "undo.json").read_text(encoding="utf-8"))
+        self.assertEqual("chain_from" in snap, cut_off or not edit)          # else it is a work of its own, by Codex alone
         self.assertTrue(owed.is_owed(second), second["review"])
         return second["written"]
 
     def test_who_wrote_what_is_not_guessed_when_somebody_edited_in_between(self):
         self.assertEqual(len(self.on_top_of(edit=False)), 2)
-        self.assertIsNone(self.on_top_of())                              # a new file: undo.json has its name only
+        self.assertEqual([x["agent"] for x in self.on_top_of()], ["codex"])
         self.assertIsNone(self.on_top_of(cut_off=True))
         self.assertIsNone(self.on_top_of(cut_off=True, edit=False))
 
@@ -1488,7 +1585,7 @@ class TestTwoCompaniesWroteIt(Late):
         (self.repo / "two.py").write_text(TWO + "# somebody else's\n", encoding="utf-8")
         self.steps("claude", {"files": {"three.py": "three = 3\n"}})
         later = self.rec(self.j("resume", rec["run_id"], "--review", "on", "write three.py too")["run_id"])
-        self.assertEqual((owed.is_owed(later), later["written"]), (True, None))
+        self.assertEqual((owed.is_owed(later), [x["agent"] for x in later["written"]]), (True, ["claude"]))       # its own part alone
 
     def test_nor_when_somebody_edits_while_it_is_reviewed(self):
         rec = {"run_id": "a", "written_end": "as the agent left it", "attempts": [{"agent": "codex", "vendor": "openai", "ok": True}]}
@@ -1560,7 +1657,7 @@ class TestTwoCompaniesWroteIt(Late):
         self.assertEqual(self.pay()[0]["review"], "reviewed by each other", self.rec(rec["run_id"])["review"])
         self.assertNotIn("Not in the diff", self.reviews()[0]["prompt"])
 
-    def test_a_large_file_that_changed_is_named_and_a_repository_inside_is_not(self):
+    def test_a_large_file_that_changed_is_shown_and_a_repository_that_was_there_is_no_matter(self):
         (self.repo / "big.csv").write_bytes(b"1,2\n" * 300_000)
         (self.repo / "other").mkdir()
         for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x"]):
@@ -1569,10 +1666,23 @@ class TestTwoCompaniesWroteIt(Late):
         self.steps("claude", {"files": {"one.py": ONE, "big.csv": "gone"}})
         _, rec = self.write("--no-worktree", to="claude")
         self.bring_back("codex")
-        self.assertEqual(self.pay()[0]["review"], "pass")
-        self.assertIn("Not in the diff above: `big.csv` (", self.reviews()[0]["prompt"])
+        self.assertEqual(self.pay()[0]["review"], "pass", self.rec(rec["run_id"])["review"])
+        prompt = self.reviews()[0]["prompt"]
+        self.assertIn("+++ b/big.csv", prompt)
+        self.assertNotIn("Not in the diff", prompt)
 
-    def test_what_happened_above_the_folder_and_a_large_file_that_is_gone_are_named(self):
+    def test_a_new_repository_in_the_folder_cannot_be_shown_and_is_doubt(self):
+        self.quota("codex", 1.0)
+        self.steps("claude", {"files": {"one.py": ONE}, "git": self.new_repository("lib")})
+        _, rec = self.write("--no-worktree", to="claude")
+        self.bring_back("codex")
+        self.assertEqual(self.pay()[0]["review"], IN_DOUBT)
+        self.assertIn("Not in the diff above: `lib` (", self.reviews()[0]["prompt"])
+        now = self.rec(rec["run_id"])
+        self.assertEqual((assessment.review_status(now), owed.is_owed(now)), ("unknown", False))
+        self.assertIn("only named to it: `lib`", now["review"]["notes"][0])
+
+    def test_what_happened_above_the_folder_is_named_and_a_large_file_that_is_gone_is_shown(self):
         sub = self.repo / "sub"
         sub.mkdir()
         (sub / "in.py").write_text("a = 1\n", encoding="utf-8")
@@ -1585,9 +1695,36 @@ class TestTwoCompaniesWroteIt(Late):
         self.steps("claude", {"files": {"in.py": "a = 2\n", "../old.py": "old = 2\n", "../note.txt": "changed", "../new.py": ONE, "big.csv": None}})
         _, rec = self.write("--no-worktree", "--cwd", str(sub), to="claude")
         self.bring_back("codex")
-        self.assertEqual(self.pay()[0]["review"], "pass", self.rec(rec["run_id"])["review"])
+        self.assertEqual(self.pay()[0]["review"], "pass", self.rec(rec["run_id"])["review"])      # it did not name them as its own
         said = self.reviews()[0]["prompt"].split("Not in the diff above: ")[1].split(" (paths")[0]
-        self.assertEqual(sorted(said.split(", ")), ["`new.py`", "`note.txt`", "`old.py`", "`sub/big.csv`"])
+        self.assertEqual(sorted(said.split(", ")), ["`new.py`", "`note.txt`"])
+        self.assertIn("--- a/sub/big.csv\n+++ /dev/null", self.reviews()[0]["prompt"])
+        self.assertIn("+old = 2", self.reviews()[0]["prompt"])          # tracked by git: the reviewer has its text
+
+    def test_files_beside_the_folder_go_by_what_the_run_said_it_changed(self):
+        """Its own are shown, as in a review made at once. One that it did not name may be another session's: only named, and no
+        reason for doubt when the run gave its list."""
+        sub = self.repo / "sub"
+        sub.mkdir()
+        (sub / "in.py").write_text("a = 1\n", encoding="utf-8")
+        self.git("add", "sub")
+        self.git("commit", "-q", "-m", "sub")
+        for said, shown, review in ((["in.py", "../new.py"], True, "pass"), (["in.py"], False, "pass"), (None, False, IN_DOUBT)):
+            with self.subTest(said=said):
+                (self.repo / "new.py").unlink(missing_ok=True)
+                self.git("checkout", "-q", "--", "sub")
+                self.quota("codex", 1.0)
+                self.steps("claude", {"files": {"in.py": "a = 2\n", "../new.py": ONE}})
+                rid = self.write("--no-worktree", "--cwd", str(sub), to="claude")[1]["run_id"]
+                f = self.p.runs / rid / "run.json"
+                rec = json.loads(f.read_text(encoding="utf-8"))
+                f.write_text(json.dumps({**rec, "result": {**rec["result"], "files_changed": said}}), encoding="utf-8")
+                before = len(self.reviews())
+                self.bring_back("codex")
+                self.assertEqual(self.pay(rid)[0]["review"], review)
+                prompt = self.reviews()[before]["prompt"]
+                self.assertEqual(("+def one" in prompt, "Not in the diff above: `new.py` (" in prompt), (shown, not shown))
+                self.assertEqual("only named to it: `new.py`" in str(self.rec(rid)["review"].get("notes")), not shown)
 
     def test_what_only_the_second_one_changed_outside_the_folder_is_not_the_first_ones(self):
         sub = self.repo / "sub"
@@ -1602,7 +1739,93 @@ class TestTwoCompaniesWroteIt(Late):
         _, rec = self.write("--no-worktree", "--cwd", str(sub))
         self.assertEqual(len(rec["written"] or []), 2)
         self.bring_back("codex")
-        self.assertEqual(self.pay()[0]["review"], "reviewed by each other", self.rec(rec["run_id"])["review"])
+        self.assertEqual(self.pay()[0]["review"], IN_DOUBT, self.rec(rec["run_id"])["review"])       # nobody knows what the first one says it did
+        self.assertEqual([("+changed" in x["prompt"], "Not in the diff above: `note.txt` (" in x["prompt"], "+a = 2" in x["prompt"])
+                          for x in self.reviews()], [(False, True, True)])       # it may be another session's: its text goes to nobody
+
+    def beside_the_folder(self, said, files, git=(), cwd=None):
+        """(what came of the late review, its prompt) of a run in `sub` that made `files` and says it changed `said`."""
+        sub = self.repo / "sub"
+        sub.mkdir(exist_ok=True)
+        (sub / "in.py").write_text("a = 1\n", encoding="utf-8")
+        self.git("add", "sub")
+        self.git("commit", "-q", "--allow-empty", "-m", "sub")
+        self.quota("codex", 1.0)
+        self.steps("claude", {"files": {"in.py": "a = 2\n", **files}, "git": list(git)})
+        rid = self.write("--no-worktree", "--cwd", str(cwd or sub), to="claude")[1]["run_id"]
+        f = self.p.runs / rid / "run.json"
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        f.write_text(json.dumps({**rec, "result": {**rec["result"], "files_changed": said}}), encoding="utf-8")
+        self.bring_back("codex")
+        return rid, lambda: (self.pay(rid)[0]["review"], self.reviews()[-1]["prompt"])
+
+    @staticmethod
+    def new_repository(at):
+        return [["init", "-q", at], ["-C", at, "commit", "-q", "--allow-empty", "-m", "x"]]
+
+    def test_a_repository_beside_the_folder_that_it_names_is_doubt(self):
+        for said in ("../vendor/x", "../vendor/x/a.py", str(self.repo / "vendor" / "x" / "a.py")):
+            with self.subTest(said=said):
+                shutil.rmtree(self.repo / "vendor", ignore_errors=True)
+                _, look = self.beside_the_folder(["in.py", said], {}, self.new_repository("../vendor/x"))
+                review, prompt = look()
+                self.assertEqual((review, "Not in the diff above: `vendor/x` (" in prompt), (IN_DOUBT, True))
+        _, look = self.beside_the_folder(["../old.py", "../lib/old.py"], {"../old.py": "old = 2\n"}, self.new_repository("../lib"))
+        self.assertEqual(look()[0], IN_DOUBT)                             # one of the same name was shown
+
+    def two_wrote(self, first, second, said=None):
+        """The prompts of the reviews of what two companies wrote in `sub`, one after the other, and what came of them."""
+        sub = self.repo / "sub"
+        sub.mkdir()
+        (sub / "in.py").write_text("a = 1\n", encoding="utf-8")
+        self.git("add", "sub")
+        self.git("commit", "-q", "-m", "sub")
+        self.steps("codex", {"files": {"one.py": ONE, **first}, "quota": True})
+        self.steps("claude", {"files": {"two.py": TWO, **second}})
+        rec = self.write("--no-worktree", "--cwd", str(sub))[1]
+        self.assertEqual(len(rec["written"] or []), 2)
+        f = self.p.runs / rec["run_id"] / "run.json"
+        f.write_text(json.dumps({**rec, "result": {**rec["result"], "files_changed": said}}), encoding="utf-8")
+        self.bring_back("codex")
+        got = self.pay(rec["run_id"])[0]
+        return [x["prompt"] for x in self.reviews()], got["review"]
+
+    def test_a_key_that_got_another_name_between_two_parts_is_shown_to_nobody(self):
+        key = "TOKEN=not-a-real-one-1234567890\n"
+        prompts, _ = self.two_wrote({"../.env": key}, {"../.env": None, "settings.txt": key})
+        self.assertEqual([("not-a-real-one" in x, ".env" in x) for x in prompts], [(False, True), (False, True)])
+
+    def test_the_second_part_has_what_the_run_named_beside_its_folder_and_no_other(self):
+        prompts, review = self.two_wrote({"../a.txt": "from the first"}, {"../own.py": "own = 1\n", "../a.txt": "from the second", "../b.txt": "new in the second"},
+                                         ["../own.py"])
+        self.assertEqual([("+own = 1" in x, "+from the" in x, "+new in the" in x) for x in prompts], [(False, False, False), (True, False, False)])
+        self.assertIn("`a.txt`, `b.txt` (", prompts[1])
+        self.assertEqual(review, IN_DOUBT)
+
+    def test_a_file_beside_the_folder_that_is_in_git_at_the_end_is_shown(self):
+        """As in a review made at once: git's own diff has it then."""
+        _, look = self.beside_the_folder(["in.py"], {"../new.py": ONE}, [["add", "../new.py"]])
+        review, prompt = look()
+        self.assertEqual((review, "+def one" in prompt, "Not in the diff" in prompt), ("pass", True, False))
+
+    def test_names_written_through_a_link_to_the_folder_are_known(self):
+        with tempfile.TemporaryDirectory() as d:
+            link = Path(d) / "link"
+            try:
+                link.symlink_to(self.repo, target_is_directory=True)
+            except OSError:
+                self.skipTest("no links here")
+            (self.repo / "sub").mkdir()
+            _, look = self.beside_the_folder(["in.py", str(link / "new.py")], {"../new.py": ONE}, cwd=link / "sub")
+            review, prompt = look()
+        self.assertEqual((review, "+def one" in prompt), ("pass", True))
+
+    def test_a_name_that_cannot_be_told_any_more_is_doubt(self):
+        """`new.py` may be the one in its folder, which is gone, or the one beside it."""
+        rid, look = self.beside_the_folder(["in.py", "new.py"], {"../new.py": ONE})
+        shutil.rmtree(self.repo / "sub")
+        review, prompt = look()
+        self.assertEqual((review, "+def one" in prompt, "Not in the diff above: `new.py` (" in prompt), (IN_DOUBT, False, True), self.rec(rid)["review"])
 
     def forced(self, tree, name, *without):
         """`tree` as if the agent had added this ignored file with `git add -f`."""
@@ -1634,7 +1857,7 @@ class TestTwoCompaniesWroteIt(Late):
                         {**first, "to": tree}, {**second, "from": tree, "ignored": None}]}), encoding="utf-8")
                 before = len(self.reviews())
                 self.bring_back("codex")
-                self.assertEqual(self.pay(rec["run_id"])[0]["review"], "pass" if whole else "reviewed by each other")
+                self.assertEqual(self.pay(rec["run_id"])[0]["review"], IN_DOUBT)
                 told = ["Not in the diff above: `gen.py` (" in x["prompt"] for x in self.reviews()[before:]]
                 self.assertEqual(told, [True] if whole else [True, False])       # the second part is shown in full
                 self.assertIn("gen.py", self.reviews()[-1]["files"])

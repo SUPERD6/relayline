@@ -7,11 +7,13 @@ import os
 import re
 from pathlib import Path
 
-from . import decisions, holds, ledger, notin, project, queue as wq, staging
+from . import decisions, holds, ledger, notin, project, queue as wq, staging, wholejob
 from .config import paths
 from .gitpaths import canonical
 from .modes import resolve_mode
-from .queueruns import asked_to_stop
+from .queueruns import asked_to_stop, item_runs, runner
+from .osproc import pid_alive
+from .printed import folder
 
 
 def root_of(a) -> Path:
@@ -67,6 +69,7 @@ def _check_retry(q: dict, i: str, gate: bool) -> None:
 
 def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:
     """What `ccx q done` writes. A yes whose work git does not show in the project goes to `loose` as well."""
+    refuse_at_work(root, it)
     settled = wq.verdict_fields(it, ok)
     if not ok or not it.get("worktree") or it.get("merged"):
         return settled
@@ -78,6 +81,26 @@ def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:
     if held is not None:
         loose.append(it["id"])
     return {**settled, **(held or {})}
+
+
+def refuse_at_work(root: Path, it: dict) -> None:
+    """No verdict on a piece while an AI works on it: what waits on it would start before the work is there, and the result
+    would no longer be written down. One whose `ccx q run` was cut off can be settled by hand, also while a program that its AI
+    left behind still runs."""
+    if it["status"] != "doing":
+        return
+    from .recover import left_running
+    from .runners import ccx_alive, unreaped
+    p, i = paths(), it["id"]
+    runs = item_runs(p, root, it)
+    at_it = runner(root)                       # and it took up this piece, not one that is left from before
+    at_it = at_it and it["updated"] >= (at_it.get("started") or 0)
+    if not (at_it or any(r.get("state") == "running" and ccx_alive(r) or r.get("pid") and pid_alive(r["pid"])
+                                and not unreaped(r["pid"]) and left_running(r, p.runs / r["run_id"]) for r in runs)):
+        return
+    run = runs[-1]["run_id"] if runs else it.get("live")
+    raise ValueError(f"{i} is at work now, so it has no result to judge yet; nothing was recorded. Wait until it has ended"
+                     + (f" (`ccx show {run} --wait`), or stop it first (`ccx stop {run}`)" if run else "") + ", then say it again")
 
 
 def held_for_merge(root: Path, now: dict, *, again: bool = False) -> dict | None:
@@ -126,6 +149,11 @@ def _run_record(p, run_id: str) -> dict | None:
         return None
 
 
+def no_record(p, run_id: str | None) -> bool:
+    """That run never wrote one. One that is there and cannot be read is no such sign: an AI may have worked."""
+    return not run_id or ledger.look_record(Path(p.runs) / run_id / "run.json")[1] == ledger.MISSING
+
+
 def done_notes(p, q: dict, ids: list[str], ok: bool, notes: list[str]) -> dict[str, str]:
     """{id: the note kept with its verdict}. One id: every --note, joined (as before). Several ids accepted at
     once: each needs evidence of its own, its run's passed check or review, or a `--note "<id>: why"` naming it;
@@ -144,7 +172,7 @@ def done_notes(p, q: dict, ids: list[str], ok: bool, notes: list[str]) -> dict[s
         own = [n.partition(":")[2].strip() for n in notes if _note_for(n, i, items)]
         run_id = items[i].get("latest_run") or items[i].get("run")
         rec = _run_record(p, run_id) if run_id else None
-        ev = evidence(rec) if rec else None
+        ev = evidence(wholejob.Earlier(p)(rec)) if rec else None
         if ok and not own and not ev:
             lacking.append(i)
         out[i] = "; ".join(own) or (ev or "")
@@ -253,6 +281,11 @@ def _verdict_queues(record: dict) -> list[tuple[Path, str]]:
     return [(root, label[2:]) for root in roots if root is not None and wq.journal(root).is_file()]
 
 
+def lists_of(record: dict) -> list[Path]:
+    """The folders of the queues that this run is a piece of."""
+    return list(dict.fromkeys(root for root, _ in _verdict_queues(record)))
+
+
 def leave_out(record: dict) -> None:
     """The change of this run is not put into the project after all: the row an accept made for it waits for nothing."""
     for root, i in _verdict_queues(record):
@@ -296,7 +329,8 @@ def late_review(record: dict) -> None:
     """A piece that waited only for its review (ccx/latereview.py) is done once an independent one passed. One that two
     companies reviewed for each other goes on waiting for the person."""
     from .assessment import check_status, review_status
-    if (review_status(record) != "passed" or check_status(record) in ("failed", "broken")
+    said, check = review_status(record), check_status(record)
+    if (said != "passed" and (said, check) != ("part", "passed") or check in ("failed", "broken")
             or (record.get("result") or {}).get("status") != "done"):
         return
     for root, item_id in _verdict_queues(record):
@@ -349,6 +383,9 @@ def _redone(p, record: dict, it: dict) -> tuple[bool, str | None]:
     nothing else has a repair."""
     if it.get("verdict") is not False:
         return False, None
+    first = ledger.look_record(p.runs / str(it.get("run")) / "run.json")[0] if p else None
+    if first and wholejob.only_an_answer(record, first):    # a question about it, or a message answered in its session, repairs nothing
+        return False, None
     redo, unknown = _redo_of(p, record, _settled(it))
     return (True, None) if redo or it.get("run") and _redo_of(p, record, it["run"])[0] else (False, unknown)
 
@@ -365,6 +402,7 @@ def _not_the_last(p, root: Path, item_id: str, record: dict) -> dict | None:
                 "next": f"the verdict on {rid} is written; {item_id} stays rejected. Once that record can be read, give "
                         f"the verdict again: ccx verify {rid} --ok 1"}
     others = {r: rec for r in found.ids if r != rid and (rec := ledger.look_record(p.runs / r / "run.json")[0])
+              and not wholejob.only_an_answer(rec, record)
               and (rec.get("state") == "running" or not ledger.never_sent(rec))}     # ended before it began: no work
 
     def at(rec: dict) -> float:
@@ -394,7 +432,7 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
         if head := merged_by_hand(p, root, {"run": rid, "worktree": record["cwd"]}):
             return {**out, "in_project": f"its changes are in {root} already ({head[:12]})"}
         out["not_in_project"] = {"why": f"judged right; its changes are still only in its own copy, not in {root} "
-                                        "(判过没问题了，改动还没放进项目)", "next": f"ccx q accept {rid} --cwd \"{root}\""}
+                                        "(判过没问题了，改动还没放进项目)", "next": f"ccx q accept {rid} --cwd {folder(root)}"}
     return out or None
 
 

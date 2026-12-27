@@ -6,8 +6,8 @@ import sys
 import time
 from pathlib import Path
 
-from . import lead, learn, ledger, notin, oslock, waitlist
-from .assessment import assess, check_status, review_status, task_program
+from . import lead, learn, ledger, notin, oslock, waitlist, wholejob
+from .assessment import assess, check_status, open_issues, review_status, task_program
 from .coverage import reviewed_ok, text
 from .config import Paths
 from .ledger import write_record as _write_record
@@ -19,6 +19,12 @@ SOFT_AFTER_H = 12.0          # a finished run nobody judged for this long, with 
 REASONS = ("unfinished", "wrong", "overreach", "other")
 
 
+def shows_nothing(check: dict) -> str:
+    """Why a check that passed is no evidence for the work, "" when it is: a self-written, edited or otherwise weak one stays
+    evidence for an ordinary run; one that may have run a program the run brought in (#774), or that ran no test, is none."""
+    return task_program(check) if check.get("program_from_task_dir") else str(check.get("none_ran") or "")
+
+
 def evidence(record: dict) -> str | None:
     """What says a piece's work is right: its check passed, its review passed, or your verdict. None = nothing.
     The one answer to that: `q run` and `q resume` settle a piece with it (unverified_write), `q accept` and
@@ -28,9 +34,7 @@ def evidence(record: dict) -> str | None:
         return "your verdict: ok"
     if record.get("max_usd"):           # P0-15: --max-usd stopped a step (its review, say): only your verdict counts
         return None
-    # A self-written, edited or otherwise weak check stays evidence: an ordinary run. #774: one that may have run a
-    # program the run brought in is none
-    if said["check"] in ("passed", "self_checked", "weak") and not record["check"].get("program_from_task_dir"):
+    if said["check"] in ("passed", "self_checked", "weak") and not shows_nothing(record["check"]):
         c = record["check"]
         cov, note = text(c.get("covers")), task_program(c)
         return f"check passed{f' ({cov})' if cov else ''}: {c.get('cmd')}{f' ({note})' if note else ''}"
@@ -52,13 +56,18 @@ def no_result(rec: dict) -> bool:
     return rec.get("kind") in ("check_broken", "env") and bool((rec.get("check") or {}).get("own_files_changed"))
 
 
+def to_be_seen(rec: dict) -> bool:
+    """A person looks first: nothing does the work again meanwhile."""
+    return rec.get("kind") in ("check_baseline_failed", "main_moved") or no_result(rec)
+
+
 def how_it_ended(rec: dict) -> tuple[str, str | None]:
     """(the status a finished run gives its queue piece, why when the status alone does not say it)."""
     status = (rec.get("result") or {}).get("status")
     if rec.get("kind") == "needs_write":
         return "needs_write", None
-    if rec.get("kind") == "check_baseline_failed" or no_result(rec):
-        return "blocked", None          # the check has no result: a person looks, nothing does the work again
+    if to_be_seen(rec):
+        return "blocked", None
     if rec.get("kind") in ("check_failed", "check_broken", "review_failed", "review_issues",
                            "no_changes", "no_answer") or not rec["ok"] or status == "failed":
         return "failed", None
@@ -67,11 +76,16 @@ def how_it_ended(rec: dict) -> tuple[str, str | None]:
     if status == PARTIAL:
         return "blocked", PARTIAL       # not done: nothing that waits on it may start
     said = assess(rec)
-    if said["check"] in ("failed", "broken") or said["review"] == "issues":
+    if said["check"] in ("failed", "broken") or said["review"] == "issues" and not open_issues(rec):
         return "failed", None
+    if open_issues(rec):                # found in the work before it, no review since: a person looks, nothing does it again
+        return "unverified", None
     if unverified_write(rec) or said["review"] in ("owed", "mutual"):
         return "unverified", None
     return "done", None
+
+
+NOT_COUNTED = "its check passed but is not counted: "
 
 
 def check_not_counted(record: dict | None) -> str:
@@ -79,8 +93,8 @@ def check_not_counted(record: dict | None) -> str:
     it, the piece looks stuck although its check passed."""
     if not record or evidence(record) is not None or check_status(record) != "weak":
         return ""
-    return (f"its check passed but is not counted: {task_program(record['check'])}"
-            if record["check"].get("program_from_task_dir") else "")
+    why = shows_nothing(record["check"])
+    return f"{NOT_COUNTED}{why}" if why else ""
 
 
 def receipt_matches(p: Paths, expected: dict, receipt: dict, run_id: str) -> bool:
@@ -148,7 +162,7 @@ def soft_verdicts(p: Paths, min_age_h: float = SOFT_AFTER_H, now: float | None =
     now = now or time.time()
     rows = ledger.rows(p)
     judged = {r.get("run_id") for r in rows if r.get("type") in ("verify", "dismiss")}
-    out, trust, held, broken = [], None, 0, None
+    out, trust, held, broken, earlier = [], None, 0, None, wholejob.Earlier(p)
     for r in rows:
         if r.get("type") or r.get("run_id") in judged or not r.get("ok") or r.get("status") != "done":
             continue
@@ -175,28 +189,29 @@ def soft_verdicts(p: Paths, min_age_h: float = SOFT_AFTER_H, now: float | None =
         if record.get("max_usd"):       # P0-15: the cap stopped a step (a review, say): the lead decides
             continue
         check = record.get("check")
-        rev = review_status(record)
-        if rev not in ("passed", "missing", "skipped", "not-independent"):     # the last: no review evidence (#1315)
-            continue
         status = check_status(record)
         chk = check if isinstance(check, dict) else {}
         covers = chk.get("covers") if isinstance(chk.get("covers"), dict) else {}
         basis_only = (status == "weak" and not chk.get("weak") and not chk.get("unchanged_tree") and not task_program(chk)
                       and (chk.get("basis_changed") or covers.get("basis_changed")))
         own_tests = (record.get("kind") == "ok_self_checked" or chk.get("basis") or covers.get("self_authored"))
+        if status not in ("passed", "self_checked") and not basis_only:
+            continue                    # free-text verification is a report, not an executed check; J7, unchanged tree
+        seen = earlier(record)
+        rev = review_status(seen)
+        if rev not in ("passed", "missing", "skipped", "not-independent", "part"):     # the last: no review evidence (#1315)
+            continue
         if status == "passed":
             pass
         elif status == "self_checked" or (basis_only and own_tests):
             # P0-8, kept: a pass on tests the sub-agent wrote counts once a review held it against the task and passed
-            if not reviewed_ok(record):
+            if not reviewed_ok(seen):
                 continue
-        elif basis_only:
+        else:
             # a pass on existing tests the sub-agent edited counts only once a review really ran and passed
             # (stricter than before #1175, which needed no review; no reviewer installed is not enough)
             if rev != "passed":
                 continue
-        else:
-            continue                    # free-text verification is a report, not an executed check; J7, unchanged tree
         # J7: a command that passed wrong work before is no evidence: ask the person
         trust = trust if trust is not None else ledger.check_trust(rows, p)
         if (trust.get(ledger.check_key(check.get("cmd", ""), record.get("cwd"))[0]) or {}).get("weak"):
@@ -260,7 +275,7 @@ def learn_pending_sweep(p: Paths) -> list[str]:
 def verify_builtin(p: Paths, rung: str, b: float, ok: bool, agent_id: str | None = None, note: str = "") -> dict:
     """Verdict on work the lead gave its OWN built-in sub-agent (ccx did not run it, so there is no run record).
     With the sub-agent's id its real cost is read from its transcript; routing learns from both."""
-    from . import sessions
+    from . import context, sessions
     cost = None
     if agent_id:
         since = time.time() - 7 * 86400
@@ -271,7 +286,7 @@ def verify_builtin(p: Paths, rung: str, b: float, ok: bool, agent_id: str | None
                 and any(e["usage"].values())]                     # a line without tokens (an API error) costs nothing
         if mine:
             agent = rung.split("-")[0]
-            each = [learn.price_usd(p, agent, e["model"], e["usage"]) for e in mine]
+            each = [context.request_usd(p, agent, e["model"], e["usage"]) for e in mine]
             cost = None if None in each else round(sum(each), 6)
     learned = learn.record_builtin(p, rung, b, ok, cost)
     ledger.append_event(p, {"type": "builtin_verdict", "rung": rung, "b": b, "ok": ok, "cost_usd": cost,
@@ -374,7 +389,9 @@ def verify_locked(p: Paths, run_id: str, ok: bool, note: str, reason: str, *, st
     return {"run_id": run_id, "verdict": ok, "learned": learned, **({"reason": reason} if reason else {}),
             **({"learn_skipped": learn_skipped} if learn_skipped else {}),
             **({"note": "work accepted; the sub-agent reported partial, so this run is not counted as done right"}
-               if partial and ok else {})}
+               if partial and ok else
+               {"note": f"it stays out of the project, as was said with --dismiss: `ccx q accept {run_id}` puts it in after all"}
+               if ok and record.get("left_out") else {})}
 
 
 def dismiss(p: Paths, run_id: str, note: str = "") -> dict:
@@ -412,6 +429,7 @@ def sample_soft(p: Paths, n: int = 5, days: float = 7, seed: int | None = None,
     what changed, so the person can say ok or wrong. Their answers are what `ledger.soft_trust` counts."""
     import random
     import math
+    from .transcript import masked
     from .verify_list import matches
     if not math.isfinite(days) or days < 0:
         raise ValueError("--days must be a finite non-negative number (0 = all history)")
@@ -443,9 +461,9 @@ def sample_soft(p: Paths, n: int = 5, days: float = 7, seed: int | None = None,
         check = rec.get("check") or {}
         out.append({"run_id": rid, "probable": "right" if soft[rid].get("ok") else "wrong",
                     "label": rec.get("label") or "", "who": (rec.get("attempts") or [{}])[-1].get("rung") or rec.get("to"),
-                    "summary": (res.get("summary") or "")[:400], "files": list(res.get("files_changed") or [])[:12],
+                    "summary": masked(res.get("summary") or "")[:400], "files": list(res.get("files_changed") or [])[:12],
                     "check": f"{check.get('cmd')}: {'passed' if check.get('passed') else 'failed'}" if check else None,
-                    "verification": (res.get("verification") or "")[:200],
+                    "verification": masked(res.get("verification") or "")[:200],
                     "why": (rec.get("verdict") or {}).get("note", "")})
     return out
 

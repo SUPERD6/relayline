@@ -23,6 +23,7 @@ from .config import Paths
 from .gitpaths import worktree_repo
 from .jsonfile import atomic_json
 from .project import git_dirs
+from .transcript import without_keys
 from .walk_drive import local, short
 
 PASSED, STUCK, NOT_WALKED, NOT_NEEDED = "passed", "stuck", "not_walked", "not_needed"
@@ -386,7 +387,7 @@ class _Page:
         finally:
             self.ended.set()
         try:
-            self.log.write_text(f"{out}\n{err}"[-FILE_BYTES:], encoding="utf-8", newline="")
+            self.log.write_text(without_keys(f"{out}\n{err}"[-9 * FILE_BYTES:])[-FILE_BYTES:], encoding="utf-8", newline="")
         except OSError:
             pass
 

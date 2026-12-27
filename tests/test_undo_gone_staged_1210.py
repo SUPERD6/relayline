@@ -14,6 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from ccx import undoback  # noqa: E402
 from ccx.workspace import undo, undo_snapshot  # noqa: E402
 from test_undo_shared_dir_833 import RID, end, env, start  # noqa: E402,F401  (env is a fixture)
 from test_undo_staged_896 import commit, git, index, read, status, trash, write  # noqa: E402
@@ -188,8 +189,8 @@ def test_an_entry_whose_content_cannot_be_saved_stays_in_the_index(env, monkeypa
         raise OSError("disk full")
     monkeypatch.setattr(workspace, "_save_index_entry", refuse)
     out = undo(p, RID, apply=True)
-    assert out["not_restored"] == ["gone.txt"] and "NOT put back" in out["warning"]
-    assert "gone.txt" in index(repo) and read(repo / "mine.py") == "orig\n"       # the rest is undone as always
+    assert out["not_restored"] == ["gone.txt"] and "NOT put back" in out["refused"]
+    assert "gone.txt" in index(repo) and read(repo / "mine.py") == "by the run\n"       # then the rest is not undone either
 
 
 @pytest.mark.parametrize("base, staged", [("d/a", "d"), ("d", "d/a")])
@@ -217,18 +218,49 @@ def test_checkout_only_replaces_a_conflicting_index_entry_after_backup(env, monk
 
     monkeypatch.setattr(Path, "write_bytes", save)
     out = undo(p, RID, apply=True)
-    assert out["applied"] and read(repo / "d-other") == "orig\n" and read(trash(repo) / "d-other") == "independent"
-    assert "ok.txt" not in index(repo) and read(trash(repo) / "ok.txt") == "other staged file"
+    assert read(trash(repo) / "d-other") == "independent" and read(trash(repo) / "ok.txt") == "other staged file"
     if fail:
+        assert not out["applied"] and read(repo / "d-other") == "independent" and "ok.txt" in index(repo)
         assert staged in index(repo) and git(repo, "show", f":0:{staged}") == "only in the index"
         assert base not in index(repo) and not (repo / "d").exists()
         assert set(out["not_restored"]) == {base, staged}
-        assert base in out["warning"].partition("NOT put back")[2]
-        assert f"Kept in the git index: {staged}" in out["warning"]
-        assert json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))["not_restored"] == out["not_restored"]
+        assert base in out["refused"].partition("NOT put back")[2] and not (run_dir / "undone.json").exists()
     else:
+        assert out["applied"], out["refused"]
+        assert read(repo / "d-other") == "orig\n" and "ok.txt" not in index(repo)
         assert "not_restored" not in out and read(repo / base) == "orig\n" and status(repo) == []
         assert staged not in index(repo) and read(trash(repo) / staged) == "only in the index"
+
+
+def test_somebody_makes_a_file_of_that_name_while_the_others_go_back(env, monkeypatch):
+    """Undo takes the entry out of the index; the file is theirs."""
+    repo, p, run_dir = env
+    start(repo, run_dir)
+    stage_and_delete(repo, "gone.txt")
+    write(repo / "mine.py", "by the run\n")
+    end(repo, p, run_dir, ["gone.txt", "mine.py"])
+    real = undoback.Back.do
+
+    def meanwhile(back):
+        real(back)
+        write(repo / "gone.txt", "theirs\n")
+    monkeypatch.setattr(undoback.Back, "do", meanwhile)
+    out = undo(p, RID, apply=True)
+    assert out["applied"] and read(repo / "gone.txt") == "theirs\n" and "gone.txt" not in index(repo) and read(repo / "mine.py") == "orig\n"
+
+
+def test_a_name_in_other_case_that_only_the_index_has(env):
+    repo, p, run_dir = env
+    commit(repo, "case.txt")
+    if not (repo / "CASE.txt").exists():
+        pytest.skip("a disk that tells them apart")
+    start(repo, run_dir)
+    git(repo, "mv", "case.txt", "CASE.txt")
+    (repo / "CASE.txt").unlink()
+    end(repo, p, run_dir, ["case.txt", "CASE.txt"])
+    out = undo(p, RID, apply=True)
+    assert out["applied"], out["refused"]
+    assert read(repo / "case.txt") == "orig\n" and "case.txt" in index(repo) and "CASE.txt" not in index(repo)
 
 
 @pytest.mark.parametrize("when", ["after-run", "other-piece"])
@@ -251,8 +283,8 @@ def test_checkout_respects_a_conflicting_index_entry_outside_the_undo(env, monke
     dry = undo(p, RID, piece=piece)
     out = undo(p, RID, apply=True, piece=piece)
     assert "d" in index(repo) and git(repo, "ls-files", "-s", "--", "d") == entry
-    assert out["not_restored"] == ["d/a"] and not (repo / "d").exists()
-    assert read(repo / "mine.py") == "orig\n" and read(trash(repo) / "mine.py") == "independent"
+    assert out["not_restored"] == ["d/a"] and not (repo / "d").exists() and "d/a" in out["refused"]
+    assert not out["applied"] and read(repo / "mine.py") == "independent"            # all of it or nothing
     assert "d/a" in dry["warning"] and "--apply restores them: d/a" not in dry["warning"]
 
 

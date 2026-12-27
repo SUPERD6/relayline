@@ -40,8 +40,10 @@
     "why_cost": "too_few",
     "can_undo": "yes",
     "notes": [
+     "same_done",
      "cost_unknown"
     ],
+    "same_as": "20261224-101500-7be2",
     "until": 1798092900
    }
   },

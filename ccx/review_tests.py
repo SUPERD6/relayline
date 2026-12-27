@@ -16,9 +16,12 @@ import tempfile
 from typing import TYPE_CHECKING
 
 from .fixrounds import fix_rounds
+from .keyfiles import is_key
 from .paidreview import limits
+from .printed import file_name
 from .request import Request
 from .review_task import inputs, normalized_quote, task_quote
+from .transcript import without_keys
 from .writers import UNKNOWN_WRITERS_NOTE, implementation_writers, review_overlap, reviewer_receipt, writer_vendor
 
 if TYPE_CHECKING:
@@ -48,13 +51,15 @@ def task_text(p, req, record: dict) -> str:
     return assigned_task(p, req, record)[0]
 
 
-def copy_source(cwd: Path, dest: Path) -> None:
-    """Tracked source + new source only: no builder tests, history or ccx data."""
+def copy_source(cwd: Path, dest: Path) -> list[str]:
+    """Tracked source + new source only: no builder tests, history or ccx data. Returns the files that stayed behind
+    because by their name or folder they may hold a key: a test can fail for want of one, so they are told."""
     from .changed import _git, is_test_file
     names = _git(cwd, "-c", "core.quotepath=off", "ls-files", "--cached", "--others", "--exclude-standard", "--full-name").splitlines()
     # git paths are relative to the repository root, even for a subdirectory cwd.
     root = Path(_git(cwd, "rev-parse", "--show-toplevel").strip() or cwd)
     dest.mkdir(parents=True, exist_ok=True)
+    left_out = []
     for name in names:
         rel = Path(name)
         if (rel.is_absolute() or ".." in rel.parts or any(x.startswith(".") for x in rel.parts)
@@ -62,10 +67,25 @@ def copy_source(cwd: Path, dest: Path) -> None:
             continue
         src = root / rel
         if src.is_file() and not src.is_symlink() and root.resolve() in src.resolve().parents:
+            if is_key(name):
+                left_out.append(name)
+                continue
             target = dest / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, target)
+    return sorted(left_out)
 
+
+def _named(files: list[str], most: int) -> str:
+    return ", ".join(f"`{file_name(f)}`" for f in files[:most]) + (f" and {len(files) - most} more" if len(files) > most else "")
+
+
+LEFT_OUT = """
+## Not in this folder
+{names}: by their names or folders these may hold a key or a password, so they were not copied. Do not look for them
+anywhere else. A test that needs one cannot work here: do not write it, name it as uncovered. A failure that comes only
+from a missing one is an environment error, not an issue.
+"""
 
 WRITE = """[ccx test review] Independently test this implementation against the task.
 ## Task sources (saved original wording first, then assigned user_task or brief)
@@ -111,6 +131,7 @@ expectedFailure, whether it failed or succeeded: unittest prints OK for one that
 Read checks/ and source. First check each failing test (including a test method that raised) against the quoted task words:
 only explicitly requested behaviour counts. Check the test itself is correct (imports,
 fixtures, expectations and assumptions). Environment errors are Unknown, not issues.
+`[redacted]` in the output stands for text that looks like a key; two of them may have been different.
 Do not edit anything. For a genuine implementation failure, put one item in
 open_questions as a JSON object encoded as a string:
 {{"file":"test_name.py","task_quote":"exact task words","test_correct":true}}.
@@ -220,7 +241,7 @@ def execute(tree: Path, evidence: Path, task: str | tuple[str, ...], timeout: fl
             proc = subprocess.run([sys.executable, "-I", str(controller), str(source), str(counts)],
                                   cwd=tree, env=env, capture_output=True, text=True, encoding="utf-8",
                                   errors="replace", timeout=timeout)
-            output.write_text(proc.stdout + proc.stderr, encoding="utf-8", newline="")
+            output.write_text(without_keys(proc.stdout + proc.stderr), encoding="utf-8", newline="")
             n = json.loads(counts.read_text(encoding="utf-8"))
             if not all(type(n.get(k)) is int and n[k] >= 0 for k in ("run", "failed", "errors", "load_errors", "skipped")):
                 raise ValueError("invalid execution counts")
@@ -233,7 +254,7 @@ def execute(tree: Path, evidence: Path, task: str | tuple[str, ...], timeout: fl
             if proc.returncode or n["load_errors"] or n["skipped"] or not n["run"]:
                 out["unknown_reasons"].append(f"{name}: test error, skip, or no tests collected")
         except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
-            output.write_text(f"{type(exc).__name__}: {exc}", encoding="utf-8", newline="")
+            output.write_text(without_keys(f"{type(exc).__name__}: {exc}"), encoding="utf-8", newline="")
             out["unknown_reasons"].append(f"{name}: execution unavailable ({type(exc).__name__})")
             # A timeout/lost result may have executed part of the suite. Zero
             # would assert that no tests ran; the counts are genuinely unknown.
@@ -291,7 +312,10 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
     with tempfile.TemporaryDirectory(prefix="ccx-test-review-") as tmp:
         tree = Path(tmp)
         try:
-            copy_source(cwd, tree)
+            left_out = copy_source(cwd, tree)
+            missing = LEFT_OUT.format(names=_named(left_out, 20)) if left_out else ""
+            if left_out:
+                out["left_out"] = left_out
             (tree / "checks").mkdir(exist_ok=True)
             before = {f.relative_to(tree): f.read_bytes() for f in tree.rglob("*") if f.is_file()}
 
@@ -300,7 +324,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                 if nothing_left:
                     return {"not_started": nothing_left, "error": nothing_left}
                 rev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode=permission,
-                                        cwd=tree, brief=text, caller="ccx-test-review", escalate=False,
+                                        cwd=tree, own_folder=True, brief=text, caller="ccx-test-review", escalate=False,
                                         fallback=False, review="off", allow_subagents=False, ephemeral=True,
                                         pinned=bool(req.reviewer), private=record.get("shared_notes") == "left out",
                                         share_context="off", finish_note=FINISH, **within, label=f"review:{record['run_id']}"), p)
@@ -341,7 +365,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                 return rev
 
             unfinished = []
-            rev = ask(WRITE.format(task=task_display, contract=contract), "write")
+            rev = ask(WRITE.format(task=task_display, contract=contract) + missing, "write")
             if not out["independent"]:
                 return
             if not rev.get("ok"):
@@ -357,7 +381,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
             if out["tests_failed"]:
                 ev = [{**e, "actual_output": Path(e["output"]).read_text(encoding="utf-8")[-12000:]}
                       for e in out["evidence"] if e["failed"]]
-                rev = ask(CONFIRM.format(task=task_display, contract=contract, evidence=json.dumps(ev)), "read")
+                rev = ask(CONFIRM.format(task=task_display, contract=contract, evidence=json.dumps(ev)) + missing, "read")
                 if not out["independent"]:
                     return
                 confirmed = []
@@ -386,5 +410,8 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                 # #1055: a reviewer that did not finish cannot certify; a failure it confirmed still counts
                 out["verdict"] = "unknown"
                 out["unknown_reasons"].append("reviewer did not finish " + "; ".join(unfinished))
+            if left_out and out["verdict"] == "unknown":
+                out["unknown_reasons"].insert(0, f"left out of the reviewer's folder, as they may hold a key: {_named(left_out, 3)}; "
+                                                 "a test may have needed one")
         except (OSError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
             out["unknown_reasons"] = [f"test review unavailable ({type(exc).__name__})"]

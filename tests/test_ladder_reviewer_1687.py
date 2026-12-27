@@ -93,7 +93,7 @@ class TestFixRound(AdapterEnv):
         site.mkdir()
         (site / "sitecustomize.py").write_text(
             "import ccx.writers as r\nr._returning_reviewer = lambda result: None\n", encoding="utf-8")
-        out, rec = self.go(DS_FIX="blocked", PYTHONPATH=os.pathsep.join([str(site), str(FAKES.parents[1])]))
+        out, rec = self.go(DS_FIX="blocked", PYTHONPATH=os.pathsep.join([os.environ["PYTHONPATH"], str(site), str(FAKES.parents[1])]))
         self.assertEqual({a["agent"] for a in rec["attempts"]}, {"deepseek"})
         self.assertIn("it is not known who reviewed this job", " ".join(out["rung_why"]["changes"]))
 
@@ -127,6 +127,16 @@ class TestFixRound(AdapterEnv):
         self.assertEqual(self.wrote(), ["deepseek"])
         self.assertEqual(len(list((self.hub / "ccx" / "runs").iterdir())), 2)          # the run and its review
 
+    def test_a_fix_round_that_starts_on_another_agent_is_told_the_task(self):
+        """Codex reviewed and DeepSeek's budget for today is used up, so Claude starts the fix round: not in DeepSeek's session."""
+        _, rec = self.go(reviewer="codex", FAKE_SUMMARY="REVIEW: issues", DS_OTHER_JOB=self.ledger())
+        self.assertTrue(rec["review_round"], rec)
+        self.assertEqual({a["agent"] for a in rec["attempts"]}, {"claude"})
+        call = next(c for c in self.calls() if c["prompt"] and c.get("agent", "claude") == "claude" and not c.get("base_url") and "[ccx review" not in c["prompt"])
+        self.assertNotIn("--resume", call["argv"])
+        self.assertIn("write a.py", call["prompt"])
+        self.assertIn("What is left to do (an independent review asked for it)", call["prompt"])
+
     def test_nor_when_what_is_left_is_not_installed(self):
         """Codex reviewed, so Claude might go on, but its program is not on this machine (#1658)."""
         site = self.work.parent / "site"
@@ -135,7 +145,7 @@ class TestFixRound(AdapterEnv):
             "import ccx.delegate as d\nreal = d.not_installed\n"
             "d.not_installed = lambda cfg, a: 'no program' if a == 'claude' else real(cfg, a)\n", encoding="utf-8")
         out, rec = self.go(reviewer="codex", FAKE_SUMMARY="REVIEW: issues", DS_OTHER_JOB=self.ledger(),
-                           PYTHONPATH=os.pathsep.join([str(site), str(FAKES.parents[1])]))
+                           PYTHONPATH=os.pathsep.join([os.environ["PYTHONPATH"], str(site), str(FAKES.parents[1])]))
         self.assertEqual((rec["kind"], rec["review"]["verdict"]), ("review_issues", "issues"), out)
         self.assertIn("is not installed: no program", out["fix_round_not_started"])
         self.assertEqual(self.wrote(), ["deepseek"])

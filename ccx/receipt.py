@@ -6,16 +6,16 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, staging
-from .assessment import assess, receipt_ok, review_word
+from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, printed, remotemain, staging, wholejob
+from .assessment import assess, files_before, open_issues, receipt_ok, review_of, review_word
 from .check_baseline import BASELINE_FAILED
+from .cliparts import left_of
 from .config import load_config
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
 from .envfail import env_cause, env_hint
-from .metering import cost_words
+from .metering import cost_words, of_reviews, own_usd
 from .runroot import capped_piece
-from .stop import stop_check_state, stopped_hint
-from .testrules import edited_before, files_before
+from .testrules import edited_before
 from .workspace import worktree_repo
 
 if TYPE_CHECKING:
@@ -50,9 +50,7 @@ UNREAD_NOTE = ("the usage of {n} attempt(s) could not be read (all of it, or a p
 
 
 def _spent(record: dict) -> float:
-    """This run's own $: its attempts and its review (no fix round). An `attempts` of another shape is no attempts
-    (#1140, #1153)."""
-    return sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + ((record.get("review") or {}).get("usd") or 0)
+    return own_usd(record)
 
 
 def _capped(req: Request, record: dict, before: str) -> bool:
@@ -71,7 +69,9 @@ def alone(record: dict) -> dict:
     """What ccx/standby.py did, or will do, with this run while nobody was there, in words."""
     out, came, on = {}, record.get("went_on"), record.get("go_on")
     if isinstance(came, dict):
-        why = {"quota": "a usage limit was back", "again": "the last start brought nothing on, so it was tried again"}.get(
+        why = {"quota": "a usage limit was back", "again": "the last start brought nothing on, so it was tried again",
+               "branch": "the branch its list waited for was checked out again",
+               "news": "what its list waited for had come (an answer, or a review)"}.get(
             came.get("why"), "the computer had gone down under it")
         n = f", for the {came['n']}. time in this job" if (came.get("n") or 0) > 1 else ""
         out["went_on"] = f"started by itself at {clock(came.get('at'))}: {why}{n}"
@@ -88,7 +88,8 @@ def clock(at) -> str:
 def _tokens(record: dict) -> dict:
     """The same in tokens (livecap.tokens); the review's are kept only when a cap was set."""
     mine = livecap.tokens([a.get("usage") for a in ledger.attempts_of(record)])
-    return {k: v + int(((record.get("review") or {}).get("used") or {}).get(k) or 0) for k, v in mine.items()}
+    reviews = (record.get("review") or {}).get("used") or {}, record.get("review_dropped") or {}
+    return {k: v + sum(int(x.get(k) or 0) for x in reviews) for k, v in mine.items()}
 
 
 def _unknown(record: dict) -> int:
@@ -96,7 +97,7 @@ def _unknown(record: dict) -> int:
     (`ae_usd` None) and tokens used, or the attempt ran and no usage was read back. One that never started, or that
     the service refused on the spot (quota, auth) with no usage, is not counted: nothing was there to price."""
     return (sum(1 for a in ledger.attempts_of(record) if learn.cost_unknown(a))
-            + int((record.get("review") or {}).get("usd_unknown") or 0))
+            + int(of_reviews(record, "usd_unknown")))
 
 
 def _unread(record: dict) -> int:
@@ -135,7 +136,7 @@ def stop_note(record: dict) -> str:
             or not (record.get("ok") or record.get("kind") == "review_issues")):
         return ""
     rid = record["run_id"]
-    verdict = review_word(record.get("review"))
+    verdict = review_word(review_of(record))
     if verdict in ("none", "not-run", "skipped"):
         skipped = "no independent review, no fix round"
     elif record.get("kind") == "review_issues":
@@ -143,7 +144,7 @@ def stop_note(record: dict) -> str:
     else:
         skipped = f"the review had already said {verdict}; no fix round was started"
     return (f"a ccx stop was requested near the end: the work had finished, but nothing more was started after it "
-            f"({skipped}): look at the result first (`ccx show {rid} --full`)")
+            f"({skipped}): look at the result first (`ccx show {rid}`)")
 
 
 # review_failed: the same rule in the hint, `ccx ui`'s card (ui.py) and the agent-delegate skill (SKILL.md, README.zh.md)
@@ -161,23 +162,30 @@ def evidence(record: dict) -> dict:
     covers = check.get("covers") or {}
     review = record.get("review") or {}
     level, scope = "unverified", []
-    if check.get("passed") is True and not check.get("unchanged_tree"):
+    if check.get("passed") is True and not check.get("unchanged_tree") and not check.get("none_ran"):
         if covers.get("self_authored"):
             level, scope = "self_checked", covers.get("files") or []
         elif (covers.get("files") and not any(covers.get(k) for k in
-              ("unknown", "partial", "filtered", "basis_changed", "added_to", "written", "edited"))):
+              ("unknown", "partial", "filtered", "may_leave_out", "basis_changed", "added_to", "written", "edited"))):
             level, scope = "independent_verified", covers["files"]
     if (review.get("review_mode") == "tests" and review.get("independent") is True
             and review.get("verdict") in ("pass", "issues") and review.get("tests_run", 0) > 0
-            and not review.get("unknown_reasons")):
+            and not review.get("unknown_reasons") and review.get("status", "done") == "done"):
         level = "independent_verified"
         scope = [Path(e["file"]).name for e in review.get("evidence", []) if e.get("file")]
     return {"evidence_level": level, "evidence_scope": scope, "covered_ids": [],
             "coverage_note": "Executed test files only; behavior coverage and whole-task correctness are Unknown."}
 
 
+def left_behind(record: dict) -> list[str]:
+    """What still ran after an agent of this run had ended (cliparts.left_of), or of the work it was asked about (wholejob.carried)."""
+    left = left_of(wholejob.left_in(record))
+    return [f"{n} ({name or '?'})" for n, name, _ in left[:3]] + (["..."] if left[3:] else [])
+
+
 def compact(record: dict, cfg: dict | None = None) -> dict:
-    """What the orchestrator actually reads. Keep it small."""
+    """What the orchestrator actually reads. Keep it small. Its words are as they were said: who prints it masks them."""
+    from .transcript import cut, masked
     from .leadview import who_changed
     r = record.get("result") or {}
     atts = ledger.attempts_of(record)        # #1140: an `attempts` of another shape is no attempts
@@ -292,7 +300,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["kind"] = record["kind"]
         if record["kind"] == "over_budget":
             out["hint"] = ((record.get("error") or "stopped over the sub-agent spending cap") +
-                           f"; what it did so far: `ccx show {record['run_id']} --full`; to go on under a new cap: "
+                           f"; what it did so far: `ccx show {record['run_id']}`; to go on under a new cap: "
                            f"`ccx resume {record['run_id']}{env_ok} --budget USD`")
         if record["kind"] == "check_failed" and record["check"].get("reason") == "namecheck":
             out["hint"] = (f"the changed code uses names no scope defines (see namecheck; `{record['check']['cmd']}` "
@@ -301,13 +309,13 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             login = record["check"].get("login_hint")
             out["hint"] = (f"the sub-agent reported done, but the check failed (exit {record['check']['exit']}); " +
                            (f"first: {login}. If it is the code after all: " if login else "") +
-                           f"see `ccx show {record['run_id']} --full`, or continue: ccx resume {record['run_id']} "
+                           f"see `ccx show {record['run_id']}`, or continue: ccx resume {record['run_id']} "
                            f"\"the check fails: fix it\"")
         if record["kind"] == BASELINE_FAILED:
             out["needs_lead"] = "check_baseline_failed: all identified failures also occur on the baseline"
             out["hint"] = "baseline already fails; no check repair or escalation; fix the baseline before accepting"
         if record["kind"] == "check_broken":
-            why = record["check"].get("broken") or "the check tested nothing"
+            why = masked(record["check"].get("broken") or "the check tested nothing")
             out["needs_lead"] = "check_broken: " + why.split(";")[0]
             out["hint"] = own_files.then(record) if record["check"].get("own_files_changed") else (
                            f"{why}; give it a check that tests the change: `ccx resume {record['run_id']} "
@@ -355,6 +363,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         if record["kind"] in ("quota", "capacity", "timeout", "user_stopped", "interrupted"):
             why = ("ccx stop" if record["kind"] == "user_stopped" else
                    "stall detection (no event for run.stall_minutes)" if record.get("stalled") else record["kind"])
+            from .stop import stopped_hint          # here: pages and `ccx now` load this module for its sums alone (#1379)
             out["hint"] = (stopped_hint(record) if record["kind"] == "user_stopped" else
                            env_hint(record) if gitconfig.not_kept(record) else       # #1656: that resume is refused
                            f"stopped by {why}; continue later with `ccx resume {record['run_id']}`")
@@ -392,7 +401,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                                                    "unknown_reasons", "independent", "evidence") if k in rv})
             if rv.get("verdict") == "unknown":
                 out["needs_lead"] = (((out["needs_lead"] + "; ") if out.get("needs_lead") else "")
-                                     + "test review Unknown: " + "; ".join(rv.get("unknown_reasons") or [])[:240])
+                                     + "test review Unknown: " + cut("; ".join(rv.get("unknown_reasons") or []), 240))
         if rv.get("edited_tests"):                    # a builder that changed existing tests: the lead looks first
             out["edited_tests"] = rv["edited_tests"]
     if record.get("cost_chain_error"):
@@ -405,10 +414,22 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     if record.get("kind") == "review_failed":
         out["hint"] = REVIEW_FAILED_HINT.format(run_id=record["run_id"])
         first = ((record.get("review") or {}).get("issues") or ["(see review)"])[0]
-        out["needs_lead"] = f"review_failed: {first}"[:300]
+        out["needs_lead"] = cut(f"review_failed: {first}", 300)
     elif record.get("kind") == "review_issues" and (record.get("review") or {}).get("late") and record.get("fix_round_not_started"):
-        out["needs_lead"] = (f"a later review found problems (review.issues) and nobody was sent to fix them: "
-                             f"{record['fix_round_not_started']}. The person decides")[:300]
+        out["needs_lead"] = cut(f"a later review found problems (review.issues) and nobody was sent to fix them: "
+                                f"{record['fix_round_not_started']}. The person decides", 300)
+    if left := left_behind(record):
+        out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + (
+            f"programs {'that run' if record.get('work_run') else 'it'} started were still running after its AI had ended, ccx does "
+            f"not end them: {', '.join(left)}. Look at them first: they may still change files")
+    if left := open_issues(record):                # found in an earlier run of the same work (ccx/wholejob.py)
+        out["open_issues"] = {k: left.get(k) for k in ("run", "by", "issues")}
+        note = (f"open_issues: the review of run {left.get('run')}, which this one goes on from, found problems and no "
+                "review has seen that work since: check each against the diff, fix the real ones")
+        out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + note
+    if record.get("work_run"):                     # wholejob.carried
+        out["work_run"] = {"run": record["work_run"], "note": "this run only read: ok, check and review are those of that "
+                                                              "run, the last one to change files for this work"}
     if record.get("check_not_run"):                # a check from a plan or an agent that ccx did not run
         out["check_not_run"] = record["check_not_run"]
     if "check_baseline" in record:
@@ -500,7 +521,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                              + (f"; {out['needs_lead']}" if out.get("needs_lead") else ""))
         queue = capped_piece(record)                                          # its queue goes on with it, not a run beside it
         on = queue or f"ccx resume {record['run_id']}{env_ok} --brief-file FILE"
-        out["hint"] = ((f"{livecap.said(m)}: the {m['stopped_before']} did not run; `{on}` {livecap.GO_ON}" if m.get("day") else
+        out["hint"] = ((f"{livecap.said(m)}: the {m['stopped_before']} did not run; `{on}` {livecap.go_on(m)}" if m.get("day") else
                         f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
                         "run; check the work yourself, or go on with "
                         f"`{on} {livecap.flag(m)} "
@@ -510,7 +531,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["cap_used"] = {k: round((before.get(k) or 0) + v, 4) for k, v in
                            # a stage of `ccx way` is told the dollars of the stages before it, not their tokens
                            {"usd": _spent(record), **({} if record.get("pipeline") else _tokens(record))}.items()}
-        n = (before.get("unknown_attempts") or 0) + unread + int((record.get("review") or {}).get("used_unknown") or 0)
+        n = (before.get("unknown_attempts") or 0) + unread + int(of_reviews(record, "used_unknown"))
         if n and not record.get("pipeline"):      # #1769: the tokens above are then a part, and the cap holds for that
             out["cap_used"]["unknown_attempts"] = n
     unpriced = unpriced_cap(record)
@@ -529,9 +550,10 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         previous_hint = out.get("hint")
         out["hint"] = ((previous_hint + "; " if previous_hint else "") +
                        "check the fix against the original task yourself before accepting it; "
-                       f"see `ccx show {record['run_id']} --full` and give your verdict "
+                       f"see `ccx show {record['run_id']}` and give your verdict "
                        f"(`ccx verify {record['run_id']} --ok 1|0`)")
     gitconfig.note(out, record.get("git_config_changed"), record.get("git_held"))       # #1656
+    remotemain.note(out, record)
     seen = own_files.of_run(record)
     if record.get("kind") == "check_broken":             # said above
         seen.pop("own_files_changed", None)
@@ -600,7 +622,7 @@ def commit_note(wt: str, cs: dict) -> dict:
     if len(files) > 20:
         out["more"] = len(files) - 20
     if files:
-        out["next"] = f"not committed: review, then `git -C \"{wt}\" add <paths>` and `git -C \"{wt}\" commit`"
+        out["next"] = f"not committed: review, then `git -C {printed.folder(wt)} add <paths>` and `git -C {printed.folder(wt)} commit`"
     if keys:
         out["left_out"] = staging.said(keys)
     if cs.get("committed"):
@@ -644,7 +666,7 @@ def recap(record: dict, res: dict) -> str:
         check += f" ({c['covers']})"                # P1-10: "check passed (covers: ...)"; unknown: the record has it
     if c and c.get("passed") and c.get("reached"):
         check += f" (did it test the change: {c['reached']})"
-    review = review_word(record.get("review"))
+    review = review_word(review_of(record))
     cc = record.get("cost_chain") or {}
     lead = f" needs_lead={res['needs_lead'].split(':')[0]}" if res.get("needs_lead") else ""
     notes = receipt_notes(res)
@@ -669,7 +691,7 @@ def _usd(record: dict, res: dict) -> float:
     cc = record.get("cost_chain") or {}
     if cc.get("ae_usd") is not None:
         return cc["ae_usd"]
-    return sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + ((res.get("review") or {}).get("usd") or 0)
+    return _spent({**record, "review": res.get("review")})
 
 
 def _next(record: dict) -> str:
@@ -682,7 +704,7 @@ def _next(record: dict) -> str:
     if record.get("git_held"):
         return f"a person {gitconfig.way_out(record).replace('`', '')} (see hint)"
     if record.get("kind") == "env":
-        return f"tell the person to fix the environment (see hint); after their fix ccx resume {record['run_id']} --env-fixed"
+        return f"tell the person to fix the environment, or what the hint names; after their fix ccx resume {record['run_id']} --env-fixed"
     return f"ccx show {record['run_id']}"
 
 
@@ -697,9 +719,11 @@ def human_summary(record: dict, res: dict) -> list[str]:
     notes, outcome = receipt_notes(res), receipt_outcome(res)
     if res.get("who_changed"):                # who it was, in full and first: not the short form as well
         notes = [res["who_changed"], *(n for n in notes if n != move_note(res))]
+    from .transcript import cut, masked
     said = " ".join(str(res.get("summary") or "").split())
-    said = said if len(said) <= 160 else said[:157] + "..."
+    said = said if len(said) <= 160 else cut(said, 157) + "..."
     if res.get("kind") == "user_stopped":     # #848: a stop the person asked for, not a failure
+        from .stop import stop_check_state
         head = f"stopped by ccx stop (acceptance check: {stop_check_state(record)})"
     elif not res.get("ok") and res.get("kind") not in ("check_failed", BASELINE_FAILED):
         head = f"not done (status {status}" + (f", {res['kind']}" if res.get("kind") else "") + ")"
@@ -726,5 +750,5 @@ def human_summary(record: dict, res: dict) -> list[str]:
         nxt = res["hint"]
     else:
         nxt = f"ccx show {rid} --full"
-    return [f"Result: {head}" + (f": {said}" if said else ""), cost, f"Next: {nxt}",
+    return [*masked([f"Result: {head}" + (f": {said}" if said else ""), cost, f"Next: {nxt}"]),
             *res.get("for_the_person", "").splitlines()]

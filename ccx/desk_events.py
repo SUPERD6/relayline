@@ -24,8 +24,10 @@ def _decision(entry, summary):
         if (isinstance(qid, str) and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*\.[1-9][0-9]*", qid)
                 and qid.split(".")[0] == row.get("queue_id")):
             command = f"ccx q decide {qid} --answer <text> --cwd <cwd>"
+    elif row.get("question"):
+        question, command = row["question"], row["answer_with"].replace('"..."', "<text>").replace("--brief-file FILE", "<text>")
     elif entry.parent and row["status"] == "asks":
-        question = entry.parent.get("text")
+        question = viewdata.said(entry.parent.get("text"))
         mid = row["message_id"]
         if "reply" in row["actions"] and type(mid) is int and mid > 0:
             command = f"ccx reply {mid} <text> --cwd <cwd>"
@@ -52,7 +54,7 @@ def _needs_lead(rec, facts):
             or rec.get("repo_settings_stop") or rec.get("repo_settings_changed")
             or rec.get("repo_settings_not_compared")
             or rec.get("kind") in ("needs_lead", "needs_write", "check_baseline_failed", "check_broken",
-                                   "no_answer", "no_changes", "env", "review_failed")
+                                   "no_answer", "no_changes", "env", "review_failed", "main_moved")
             or facts.get("review") == "issues"
             or isinstance(check, dict) and check.get("sensitivity") == "insensitive"
             or isinstance(review, dict) and (
@@ -104,7 +106,7 @@ def _state(p, entry, now):
     if (status not in ("unverified", "review", "accepted") or facts["delivery"] != "done" or rec.get("ok") is not True
             or rec.get("kind") not in (None, "ok", "ok_self_checked")
             or facts["check"] not in ("passed", "self_checked", "weak", "missing")
-            or facts["review"] not in ("passed", "missing", "skipped", "not-independent")):
+            or facts["review"] not in ("passed", "missing", "skipped", "not-independent", "part")):
         return _unknown()
     if rec.get("kind") != "ok_self_checked":
         if facts["check"] == "passed":

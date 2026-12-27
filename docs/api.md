@@ -26,7 +26,7 @@ breaks or gets old is replaced; the interface stays.
 1. **Missing means not known.** A field marked "may be missing" that is not there is unknown or does not apply: never 0, "no" or "fine".
    `look` names in `unread` the parts in which something could not be read: there a job or a sum may be missing.
 2. **Pass over fields you do not know; take a word you do not know as "cannot tell".** More will be added. An unknown `proof` or
-   `review` is never shown as checked. The other way round ccx is strict: it turns down an argument it does not know.
+   `review` is never shown as reviewed. The other way round ccx is strict: it turns down an argument it does not know.
 3. **`lane`, `can` and `proof` are all a list needs**: where a row goes, which buttons it has, how sure the result is. ccx worked them out
    from its records, for the one who asks. Only `proof` may turn a row green; `state`, `check` and `review` are there to explain it. A `check`
    that passed may never have touched the lines that changed, and a job that only its own AI calls finished is `said_done`, not `done`.
@@ -85,7 +85,11 @@ them to it: only `ccx/api.py` may use what is behind, and what is in front may u
 - Pieces of a queue that have not begun are not in the list; what they ask you is.
 - A job done in a copy comes into your project folder as uncommitted changes when you take it: committing them is up to you.
 - `undo` takes back a job as a whole, over all its rounds and AIs, or everything it brought in from a copy. When somebody committed or
-  edited in between, it takes back what came after that; its question says what stays.
+  edited in between, it takes back what came after that; its question says what stays. What was changed since in other lines of the
+  same files stays too; in the same place, and it answers `cannot` and touches nothing. A job that you accepted, had changed and accepted
+  once more goes out from the last round back, all of them or none, and `back` brings all of them in again.
+  When ccx was killed while a later round came in over one that was there already (or while `back` brought them in), `can` has only `accept`: that finishes it, and then all of it can go out.
+  When the note of an earlier accept is damaged or gone, `in_folder` is `unknown`, `can` has neither `accept`, `undo` nor `bring_back`, `heed` says why, and both calls answer `cannot` with the name of the note.
 - What git merged into the project (a piece of a queue, or `ccx q accept`) is not taken back here: the answer names `ccx undo RUN`,
   which does it in a terminal with one new commit. The row then says `undone`, and to have it back you revert that commit.
 - `back` brings back only what was undone from here, not what `ccx undo` undid, and does not stage the files again. If ccx is killed
@@ -107,7 +111,7 @@ them to it: only `ccx/api.py` may use what is behind, and what is in front may u
 | [`text`](#text) | asks | anyone | trial | A long text of a job, a part at a time |
 | [`plan`](#plan) | asks | anyone | trial | From what you want to what would happen. Nothing starts |
 | [`start`](#start) | does | anyone | trial | Start exactly what the plan showed. If that is not possible any more, or its time is over, the answer is `changed` and nothing starts. When the rules want your yes, your own call gets `confirm`; an AI's call gets a job that waits, with a `need` |
-| [`go_on`](#go_on) | does | anyone | trial | Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`. A job that is at work answers `cannot`: what you say cannot reach it before it ends, and ccx does not pretend it did. Stop it first, then go on with what you say. A later version may let it through |
+| [`go_on`](#go_on) | does | anyone | trial | Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`. What was said when it began holds for all of it: who takes no part, who reviews, what checks it. What you say now goes before that, and an AI you name in `to` takes part again. A job that is at work answers `cannot`: what you say cannot reach it before it ends, and ccx does not pretend it did. Stop it first, then go on with what you say. A later version may let it through |
 | [`stop`](#stop) | does | anyone | trial | Stop a job, a project's jobs, or all; those that wait for another job too, and lists (`ccx q`) with their project. What was stopped does not go on by itself later either. Never asks for a check of the person. Every job meant is in exactly one of the three lists |
 | [`accept`](#accept) | does | anyone | trial | Take a result, or turn it down. What was done in a copy comes into your project folder; nothing is ever pushed. From an AI it is only a view (`views`): nothing is taken or moved |
 | [`undo`](#undo) | does | only you | trial | Take a job's changes back. They are kept aside first; `back` brings them back |
@@ -144,7 +148,7 @@ you get:
 | `upto` | `text` | Where `changes` goes on from |
 | `unread` | `list:word:list`, may be missing | Something in these parts could not be read: what is there may not be all |
 
-It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `changed`.
+It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `changed`, `cannot`.
 
 <a id="changes"></a>
 
@@ -169,7 +173,7 @@ you get:
 | `upto` | `text` | Send it next time |
 | `more` | `flag` | Ask again at once |
 
-It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`.
+It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `cannot`.
 
 <a id="job"></a>
 
@@ -192,11 +196,12 @@ you get:
 | `asked` | `text`, may be missing | What was asked for, as it was said |
 | `said` | `text`, may be missing | What the AI says it did: its word, not proof |
 | `problem` | `text`, may be missing | Why it did not work |
-| `heed` | `text`, may be missing | What else to know: it may have cost real money past a plan, an AI nobody has tried with a real account, a limit that did not hold |
+| `heed` | `text`, may be missing | What else to know: it may have cost real money past a plan, an AI nobody has tried with a real account, a limit that did not hold, the remote's main branch that moved meanwhile or that nobody looked at, the note of an accept that is damaged or gone, files that an older ccx left out when it brought the rest in |
 | `why_review` | `word:why_review`, may be missing | Why it was reviewed, or why not |
 | `files` | `list:file`, may be missing | At most 200, `job.files` has the number; missing: not known, not none |
 | `files_from` | `word:files_from`, may be missing | Where that list comes from |
 | `check_ran` | `text`, may be missing | The check that ran |
+| `reached` | `word:reached`, may be missing | Whether that check ran what was changed; missing when nobody looked (`[check] sensitivity = "reach"` has ccx look) |
 | `findings` | `list:finding`, may be missing | Problems found, also the corrected ones. Empty: it was looked at and none was found. Missing: nobody looked |
 | `reviewer_said` | `text`, may be missing | What the reviewer says |
 | `views` | `list:view`, may be missing | What other AIs said to it |
@@ -281,7 +286,7 @@ It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_bui
 
 ### go_on
 
-Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`. A job that is at work answers `cannot`: what you say cannot reach it before it ends, and ccx does not pretend it did. Stop it first, then go on with what you say. A later version may let it through.
+Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`. What was said when it began holds for all of it: who takes no part, who reviews, what checks it. What you say now goes before that, and an AI you name in `to` takes part again. A job that is at work answers `cannot`: what you say cannot reach it before it ends, and ccx does not pretend it did. Stop it first, then go on with what you say. A later version may let it through.
 
 you send:
 
@@ -293,7 +298,7 @@ you send:
 | `not_secret` | `flag`, may be missing | You looked: what was taken for a key is none. Not taken from an AI |
 | `to` | `worker`, may be missing | Another AI or model; missing: the same one in the same conversation |
 | `reviewer` | `worker`, may be missing | Another reviewer |
-| `mode` | `word:mode`, may be missing | Another mode: read first, then write |
+| `mode` | `word:mode`, may be missing | Another mode: read first, then write; missing: as the last round when that waits for an answer, or broke off and `say` is missing too; else as the work |
 | `check` | `text`, may be missing | Another check, by its name |
 | `request_id` | `text` | Yours, a new one for each wish; ccx keeps it apart for each caller |
 
@@ -326,7 +331,7 @@ you get:
 |---|---|---|
 | `stopped` | `list:id` | Have stopped |
 | `stopping` | `list:id` | Asked, not ended yet |
-| `failed` | `list:cannot_stop` | Were not stopped, or the one you named was over already |
+| `failed` | `list:cannot_stop` | Were not stopped, or the one you named was over already; when everything is stopped, also those that were over before and of which a program still runs |
 
 It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `cannot`.
 
@@ -468,6 +473,7 @@ A project ccx knows.
 | `last_at` | `time`, may be missing | Last time something happened in it |
 | `git` | `flag`, may be missing | Is it a Git repository |
 | `open` | `number`, may be missing | Jobs not over |
+| `here` | `flag`, may be missing | The page was opened in this one |
 
 ### `worker`
 
@@ -486,7 +492,7 @@ API-equivalent dollars: an estimate, never a bill.
 | Field | Type | Meaning |
 |---|---|---|
 | `usd` | `usd`, may be missing | Missing: not known, never 0 |
-| `unpriced` | `number`, may be missing | Steps whose cost is not known and not in `usd` |
+| `unpriced` | `number`, may be missing | Steps whose cost is not known, or not all of it: `usd` has only the part that is |
 
 ### `quota`
 
@@ -567,7 +573,7 @@ One job as a row of the list.
 | `review` | `word:review` | The review |
 | `spent` | `money` | So far, with reviews and the AI's own helpers |
 | `cap` | `usd`, may be missing | Its spending cap |
-| `changed_at` | `time`, may be missing | This row last changed |
+| `changed_at` | `time`, may be missing | ccx last noticed a change in this row. The first look of all, and the first after an update of ccx, can find one in every row: for when a job ended, take `ended_at` |
 | `started_at` | `time`, may be missing | It began |
 | `ended_at` | `time`, may be missing | It ended |
 | `step` | `text`, may be missing | What is being done now, one sentence from the records; no AI is asked for it |
@@ -578,6 +584,7 @@ One job as a row of the list.
 | `in_folder` | `word:yes_no`, may be missing | Are all its changes in your project folder; `no`: the last ones are in a copy until you take it, or were taken back |
 | `taken` | `word:taken`, may be missing | What you said to it |
 | `undone` | `flag`, may be missing | You took its changes back, all of them: do not show them as there. Were some left, this stays away, `in_folder` stays `yes` and a step names them |
+| `as_before` | `flag`, may be missing | Goes with `undone`: nothing is left of the work, and every file that was put back was compared: it is byte for byte as it was before. Files that git ignores are not looked at. Without this flag do not say so; a step names files whose line ends may differ |
 
 ### `need`
 
@@ -637,6 +644,7 @@ What would happen, before anything does.
 | `why_say` | `text`, may be missing | The same in a sentence with its numbers |
 | `reviewer` | `worker`, may be missing | Who reviews; missing: nobody, `why_review` says why |
 | `why_review` | `word:why_review` | Why this one, or why nobody |
+| `check` | `text`, may be missing | The check ccx runs when the work is done, by its name; missing: none, so ccx tests nothing itself |
 | `cost` | `money` | Expected cost, without the review |
 | `why_cost` | `word:why_cost` | Where that comes from, or why it is missing |
 | `cost_low` | `usd`, may be missing | With `earlier`: a quarter of those runs cost less |
@@ -644,6 +652,7 @@ What would happen, before anything does.
 | `cost_runs` | `number`, may be missing | With `earlier`: how many runs, the latest ones; going on with a job is another run |
 | `can_undo` | `word:yes_no` | Can it be taken back afterwards |
 | `notes` | `list:word:note` | What you should know first |
+| `same_as` | `id`, may be missing | With `same_running` or `same_done`: that job. Ask whether it is to be done once more |
 | `until` | `time` | Not valid after this |
 
 ### `spending`
@@ -773,11 +782,13 @@ Why this reviewer, or why nobody. Words may be added.
 |---|---|
 | `named` | you named it |
 | `big` | a big change gets another company's review |
-| `if_big` | a small change is only tested, a big one gets the reviewer named here |
+| `if_big` | a small change gets no review, a big one gets the reviewer named here |
+| `no_check` | no check says whether it is right, so a small change is reviewed too |
 | `always` | your settings have every change reviewed |
-| `small` | a small change is only tested |
+| `small` | a small change gets no review |
 | `told_not_to` | you asked for no review |
 | `read` | nothing is changed |
+| `no_git` | the project is not in git, so ccx cannot show a reviewer what changed |
 | `none_free` | nobody else can review it now |
 | `same_company` | only the same company can: does not count as reviewed |
 
@@ -801,10 +812,14 @@ What you should know before it starts. Words may be added.
 | `quota_low` | the one you want has little quota left |
 | `quota_out` | the one you want has none left |
 | `signed_out` | nobody is signed in, on this computer, to the one that would do it |
+| `first_change` | no AI has changed files in this project before; when you start it, you agree to that, and are not asked again for this project. AIs are told not to push; where it can, ccx also stops an ordinary git push, and it looks afterwards whether the remote's main branch moved. That is no wall |
+| `first_typed` | no AI has changed files in this project before, and starting it from here does not show that it is you who agrees: it waits until you have typed the line that `start` answers |
 | `no_undo` | it cannot be taken back afterwards |
 | `cost_unknown` | its cost cannot be told |
 | `not_split` | you asked to divide it: ccx cannot do that yet, one AI does all of it |
 | `says_first` | it only says what it means to do and changes nothing; when you agree, go on from there |
+| `same_running` | a job that was asked for in the same words is at work now: see `same_as`. Starting does it a second time, beside that one |
+| `same_done` | a job was asked for in the same words within a day: see `same_as`. Starting does it once more |
 
 ### `word:pace`
 
@@ -833,7 +848,7 @@ What became of a job. Words may be added.
 |---|---|
 | `running` | in progress |
 | `needs_the_person` | not started: something needs you first |
-| `done` | over, and `proof` is `checked` |
+| `done` | over, and `proof` is `reviewed` |
 | `said_done` | the AI at work calls it done, and that is not proven: `proof` says what is missing |
 | `partial` | the AI says it did part of it |
 | `blocked` | it could not go on, or it waits for your answer (see `need`) |
@@ -867,8 +882,18 @@ How sure a result is. ccx works it out from its records, never from what an AI s
 | `unfinished` | it ended without being finished: stopped, broke off, blocked, partial or failed |
 | `failed` | a check or a review found a problem that is not corrected |
 | `not_reviewed` | a change like this needs a review by another AI company and has none that counts, also when you asked for none, whatever the check says |
-| `checked` | another company reviewed it and passed it, or a check ccx ran passed that is known to run the changed lines and that the AI did not write itself |
-| `own_word` | only the AI that did it says so. Also a passed check it wrote itself, or one not known to run the changed lines (ccx does not record that yet) |
+| `reviewed` | another company reviewed it and passed it. That says nothing of tests: `check` says whether any ran |
+| `own_word` | no other company reviewed it: the AI that did it says so. `check` says whether a check passed, `reached` whether that ran what was changed |
+
+### `word:reached`
+
+Did the check that passed run what was changed? ccx takes the change out in a copy and runs it once more. Words may be added.
+
+| Word | Meaning |
+|---|---|
+| `yes` | yes: without the change it fails |
+| `no` | no: it passes without the change too |
+| `unknown` | ccx could not tell |
 
 ### `word:check`
 
@@ -894,6 +919,7 @@ The review by another AI. Words may be added.
 | `not_yet` | there will be one, or it is under way |
 | `passed` | an AI of another company read the change and found no problem. Whether it ran anything is not recorded |
 | `not_independent` | passed, but by the same company or by one that wrote part of it: counts as not reviewed |
+| `part` | passed, but it saw only the last part of the change: what was changed before somebody edited or committed in between was not in it |
 | `issues` | found problems |
 | `skipped` | the rules did not ask for one (a small change, no change) |
 | `not_run` | was due and did not run |

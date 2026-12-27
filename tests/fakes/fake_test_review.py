@@ -35,6 +35,8 @@ def answer(prompt):
         assertion = "import missing_review_test_dependency"
     if scenario == "crash":
         assertion = "self.assertEqual(a.value(), 2)"
+    if scenario == "prints":
+        assertion = "print('key sk-' + 'Ab3dEf6hIj9kLmNoPqRsTuVwXyZ0123456789')\n        self.assertEqual(a.x, 2)"
     if scenario == "skip":
         assertion = "self.skipTest('unavailable')"
     (checks / "test_independent.py").write_text("import unittest\nimport a\nclass Independent(unittest.TestCase):\n"

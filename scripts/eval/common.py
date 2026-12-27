@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from ccx import ledger  # noqa: E402
+from ccx import firstchange, ledger  # noqa: E402
 from ccx.config import Paths, paths  # noqa: E402
 from ccx.agents import bin_argv  # noqa: E402
 from ccx.runners import group_flags, kill_tree  # noqa: E402
@@ -163,6 +163,14 @@ def make_repo(task: dict, dest: Path) -> Path:
     git(dest, "add", "-A")
     git(dest, "commit", "-q", "-m", "start")
     return dest
+
+
+def may_change(repo: Path, hub: Path | None = None) -> None:
+    """Whoever started the evaluation agreed that AIs change the repositories it makes (ccx/firstchange.py), so none waits for a
+    yes. `hub`: the one its ccx uses (None: the person's)."""
+    if hub is None and firstchange.project(repo) != Path(repo).resolve():
+        raise RuntimeError(f"{repo} is part of another project, for which nobody agreed: use a --workdir outside it")
+    firstchange.agree(repo, "made by an evaluation", hub)
 
 
 def score(repo: Path, task: dict) -> dict:

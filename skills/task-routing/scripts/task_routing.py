@@ -523,7 +523,7 @@ def startup_tokens(pri: dict, r: dict, mode: str | None = None) -> int:
         return by.get(r["agent"]) or c["startup_tokens"].get(r["agent"].split("-")[0], 30000)
     key = (f"{r['agent']}:lean" if r["agent"] == "codex" and r["effort"] == "low" else
            f"{r['agent']}:read" if mode == "read" else None)
-    return by.get(key) or c["startup_tokens"].get(r["agent"], 30000)
+    return by.get(key) or by.get(r["agent"]) or c["startup_tokens"].get(r["agent"], 30000)
 
 
 def price_mult(pri: dict, agent: str, ts: float | None = None) -> float:

@@ -70,7 +70,8 @@ class TestButtons(Env):
         self.assertEqual(ui.fill(q, {"reason": "unfinished", "note": "half"})[-1], "unfinished: half")
         b = ["ccx", "q", "budget", "{usd}"]
         self.assertEqual(ui.fill(b, {"usd": "7.5"})[-1], "7.50")
-        for bad in (None, "", "abc", "0", "-3", "1e9", "nan"):
+        self.assertEqual(ui.fill(b, {"usd": "0.01"})[-1], "0.01")
+        for bad in (None, "", "abc", "0", "-3", "1e9", "nan", "0.004", "1e-9", "0.0099"):   # 0.00 would mean: no cap (#2083)
             with self.assertRaises(ValueError):
                 ui.fill(b, {"usd": bad})
 

@@ -75,17 +75,17 @@ stages = [{ kind = "plan" }, { kind = "build" }, { kind = "review" }, { kind = "
 auto_escalate = true      # 子任务返回 blocked/failed 时，在同一会话里换更强一档继续（续接上下文，不重新喂背景）
 max_escalations = 1
 capacity_fallback = true  # Skip models at capacity; at most two switches of its own, then another vendor / 容量不足时换模型，自家最多换两次，再换别家
-# The agent's program ended without a result: another vendor goes on, each once a job. Names = only between those (the ones it was
+# The agent's program ended without a result, or ccx ended it for giving no output (run.stall_minutes): another vendor goes on, each once a job. Names = only between those (the ones it was
 # tried with for real), true = every agent, false = none. After a quota stop those named are asked as well as Claude and
 # Codex. Antigravity goes on only once a model for it stands below, at the job's tier or above.
-# 突然断掉时换一家接着做，一件活每家只轮一次。写名字 = 只在这几家之间换（真机试过的），true = 都换，false = 不换。额度用完时，除了
+# 突然断掉、或卡住没动静被停掉（run.stall_minutes）时换一家接着做，一件活每家只轮一次。写名字 = 只在这几家之间换（真机试过的），true = 都换，false = 不换。额度用完时，除了
 # Claude、Codex，也问写了名字的。Antigravity 要先在下面填上型号（和这件活同一档或更高），才接得了。
 crash_fallback = ["claude", "antigravity"]
 focused_retry = false     # 说做完了但 --check 没过时，下一次（同一家）续同一会话，带上失败的命令和约 2000 字的输出，只修失败处；
 # false = 照旧（升档提示 + 400 字）。r6a 里这类重试中位 389 s、比首轮还慢；默认关，等一轮实测确认不降正确率再开
 max_parallel = 3         # batch 并行上限
 # Dispatch failure threshold from orca (see THIRD_PARTY_NOTICES.md).
-queue_failure_limit = 3  # failures until it succeeds / 成功前累计失败上限，达到后须 --retry ID --force --reason TEXT
+queue_failure_limit = 3  # rounds of an AI per piece until it succeeds, a stronger model's too / 一块最多叫几次 AI（换更强的也算），达到后须 --retry ID --force --reason TEXT
 max_depth = 1             # 子智能体不能再派子智能体，防止套娃烧 token
 timeout_sec = 1800        # per attempt (run/resume), seconds / 每次尝试的秒数；默认仍为 30 分钟
 # Experimental: tell the worker the limit up front and ask for a partial result near it. No runtime injection.
@@ -162,6 +162,7 @@ knob = [0.34, 0.67]       # 0..1 旋钮：低于第一个 = save，低于第二�
 hard_words = ["state machine", "state-machine", "resume", "kill", "restart", "crash", "race",
               "状态机", "续跑", "恢复", "中断", "杀掉"]
 
+# 下面 save、cheapest 两档写着小活也派：只在 [routing] small_self 关掉时，或那条规则的例外里才算数
 [policy.save]             # 全交 ccx2；拿不准也交
 small = "ccx2"
 medium = "ccx2"
@@ -194,19 +195,19 @@ hard = "direct"
 # 总开关（P0-9）：auto = 照常路由和派活；off = ccx 不派新活，ccx route / ccx propose 一律"自己做"，ccx run / batch / q run /
 # q resume / way 不带 --force 就拒绝；只当跨厂商审查和对话用：ccx ask、ccx discuss、ccx run --mode read、mem、board，
 # 以及已开始运行的 ccx resume 照常。
-# 小活自己做（P0-6，默认关，等留出集一轮实测再开）：开了以后 ccx route / ccx propose 在"自己做比派活的固定开销便宜"时
-# 建议 do it yourself，不再提议派；ccx run 照派、rung 照算。small_self_by = files（默认）= #200 的规则；cost（实验）：自己做的成本 = 请求数（--requests，
+# 小活自己做（P0-6，默认开；docs/small-tasks.zh.md）：ccx route / ccx propose 对小活建议 do it yourself，不再提议派，选了
+# save、cheapest 档也一样；点名要派的（ccx run）照派、rung 照算。small_self_by = files（默认）= #200 的规则；cost（实验）：自己做的成本 = 请求数（--requests，
 # 否则 self_requests_base + self_requests_per_file × 文件数）×（主导会话当前长度，读不到用 self_ctx_default + 读进的文件）
 # × 缓存读价 + 读进的文件写缓存 + 少量输出，低于 small_self_overhead_usd（主导写 brief + 等 + 验收，pg1 账本中位数 $0.035，
 # 按主导模型价格缩放，再加会话更长时那约 3 次请求多读的部分）就自己做；files：--files <= small_self_files。
-# 选了档位（policy.picked）、--needs 要 ccx 才有的东西、主导上下文 >= policy.bands.lead_ctx_large、主导额度 >= small_self_quota
+# 估计要 policy.bands.large_minutes 以上、--mode read、--needs 要 ccx 才有的东西、主导上下文 >= policy.bands.lead_ctx_large、主导额度 >= small_self_quota
 # 时不生效。依据：pg1 派活花费 82% 在主导侧；hc1 / pg1 self 账本校准（一个文件 3–4 次请求、每次约 25k token）。
 [routing]
 mode = "auto"             # ccx config set routing.mode off
 default = "auto"          # experimental / 实验性: auto | self_first; not measured / 未实测; docs/self-first.md
 require_ready = true      # prefer installed + login evidence; false restores ordering / 优先已安装且有登录证据
 auto_paid = false         # true: --to auto may also pick an agent billed per token / 自动选时也可以选按量付费的（出厂只在点名时用）
-small_self = false        # ccx config set routing.small_self on
+small_self = true         # ccx config set routing.small_self off
 small_self_run = false    # experimental: lead does small tasks itself; --force bypasses
 strict_escalate = false   # experimental: unchecked writes / strict interfaces skip cheapest rung
 self_check = true         # experimental: after an AI tool was updated, check offline that ccx still works with it; broken -> new work goes elsewhere / 实验性：命令行更新后先离线自检，坏了新活先给别家
@@ -293,7 +294,7 @@ quota_unit = 1.0          # units per input/output token, including cache reads/
 # Precedence: provider model > provider base > vendor model > vendor base > billing.quota_unit.
 
 [report]
-publish_dir = ""          # 你的私有用量仓库的本地克隆；ccx report --publish 提交到这里
+publish_dir = ""          # 你的私有用量仓库的本地克隆；ccx report --publish 提交到这里；不在 GitHub 上的写成「文件夹#private=远端地址」，由你确认它是私有的
 
 [tiers.T0]
 label = "自己做"
@@ -338,6 +339,12 @@ dsh    = { model = "deepseek-v4-pro", effort = "max" }
 
 # 权限：read = 只读分析；write = 可以改文件。
 [security]
+# Experimental, Windows 11: Windows Hello asks whether it is you before ccx raises what may be spent, changes what AIs may do
+# or lands work in a protected branch (docs/grants.md). When it is on and cannot ask, those are refused. Put it in your
+# hub's tiers.toml after `ccx doctor --person-check try` has worked on this machine.
+# 实验功能，Windows 11：调高花费、改 AI 能做什么、放进受保护的分支之前，用 Windows Hello 核对是不是你本人（docs/grants.zh.md）。
+# 打开以后，问不了就不办。先在这台电脑上用 `ccx doctor --person-check try` 试通，再写进 hub 的 tiers.toml。
+hello_verifier = false
 # A sub-agent starts without the other vendors' login variables on a fixed list (ccx/childenv.py): a provider run
 # (deepseek, kimi, ...) without anyone's, then its own env table on top; a native Claude / Codex / dsh / Gemini one
 # keeps its own vendor's. Names only are recorded (run.json env_withheld). A security fix, on by default (#907, #909);
@@ -394,11 +401,11 @@ write = ["--permission-mode", "acceptEdits", "--allowed-tools", "Read Grep Glob 
 # 只给 6 个工具 + 把“当前目录/git 状态”这类每次都变的段落移出系统提示后：第一次请求约 1.36 万 token（只读 4 个工具约 1.06 万），
 # 一小时内再次启动只新写入约 650 token，其余读缓存（0.1 倍价格），而且跨项目也能复用。
 [claude_subagent]
-tools_write = "Read,Grep,Glob,Edit,Write,Bash"   # 只加载这些内置工具的定义（--tools）
-tools_read  = "Read,Grep,Glob,Bash"
+tools_write = "Read,Grep,Glob,Edit,Write,Bash"   # 只加载这些内置工具的定义（--tools）；skills = true 时 ccx 会再加上 Skill
+tools_read  = "Read,Grep,Glob,Bash"              # 这里不自动加 Skill：read 模式本来就不加载仓库的技能（read_ignore_repo_settings）。想让它用你自己的技能，就在这里写上 Skill
 exclude_dynamic = true   # --exclude-dynamic-system-prompt-sections：系统提示不随目录变，缓存可跨项目复用
 mcp = false              # false = 不加载 MCP 工具定义（--strict-mcp-config）；需要 MCP 时设 true 或 ccx run --mcp
-skills = true            # false = 不加载技能列表（--disable-slash-commands）；T1 这类 lean 档位总是关闭
+skills = true            # true = 写任务看得到、用得了仓库里和你自己的技能（自己给自己放权或带 hooks 的技能会被拒，除非有规则放行）；每次请求约多 2 千 token，你自己有 30 个技能时约 4 千，第一次以后多数走缓存（按字数估的；上面的 1.36 万是没有技能时量的）。false = 不加载技能列表（--disable-slash-commands）；T1 这类 lean 档位、不许开子智能体的运行（--no-subagents、ccx way --preset 的各步、ccx batch --merge）不给技能
 read_guard = true        # read 模式加 PreToolUse hook：按 bash 规则拆词，只放行清单里的 git 子命令和选项及 ls/cat/head/tail/wc，见 ccx/readguard.py（#706）；另往子 agent 环境里放 GIT_CONFIG_* 压掉任务仓库的 core.fsmonitor/hooksPath/gpg 程序/子模块 diff/远端补取，status 不放行 -v，filter 驱动没覆盖（#765），并要求 git diff 带 --no-ext-diff --no-textconv、git show/blame/log -p 带 --no-textconv（#682、#747）；安全修复默认开，hook 在 Claude Code 低于 2.1.295 时自动关，环境项不受影响；它也管任何 read 运行（含 Codex）期间 ccx 自己在任务目录里的 git 调用（#766），关掉它这层也一起没了
 read_ignore_repo_settings = true   # read 模式加 --setting-sources，去掉 project、local 两层：任务仓库自带的 .claude/settings.json / settings.local.json（hooks、env、allow 规则）不加载，项目 CLAUDE.md 也不自动加载（#719 实测）；安全修复默认开，false 恢复原样
 read_deny_write_tools = true   # read 模式的 --disallowed-tools 再加 Write Edit NotebookEdit PowerShell（#777，PowerShell 不受 Bash hook 检查）：各层 permissions.allow 会合并（含你自己的 ~/.claude/settings.json），deny 压过任何层的 allow，所以即使 tools_read 加了写工具、用户级放行了 Edit/Write，read 运行也改不了文件（#734 实测）；安全修复默认开，false 恢复原样。经 provider 跑的 read 运行（--bare，hook 不跑）还会去掉 Bash，换成 ccx 自己的只读搜索；false 时这一条也一起恢复原样
@@ -477,13 +484,15 @@ slim = true
 # 只在结束时报用量的（Gemini CLI）和没有价格的型号途中管不住，开工前会说明，靠时间上限 defaults.timeout_sec 兜底。
 max_usd = 0
 # 真花钱的：所有按量付费的（dsh、[providers.*]）合起来每天最多花这么多美元，到了就停，改过的文件留着；0 = 不设总数（默认）。
-# 各家自己的 daily_usd 照样管，先到的先停。包月订阅不算在里面。
+# 各家自己的 daily_usd 照样管，先到的先停。包月订阅不算在里面。两种上限都留四分之一给正在发的那次请求：写 2，花到 1.5 就停。
 paid_daily_usd = 0
 # 同一个上限，按 token 数算：新读的输入 + 缓存写入 + 缓存读取 + 输出，各算一次；没有价格的型号也管得住。两个都设时先到的先停。0 = 不限（默认）。
 # 每次可用 ccx run/resume --max-tokens 覆盖；ccx way、batch、q run、task resume 不读。
 max_tokens = 0
 # Experimental: stop an attempt whose CLI printed no event (stdout line) for this many minutes; 0 = off (default).
-# 实验性：子 CLI 这么多分钟没有任何事件（stdout 行）就判定卡住、结束进程树，记为 timeout 并标 stalled；
+# Once it is certain that all of it is over, another agent that crash_fallback names goes on.
+# 实验性：子 CLI 这么多分钟没有任何事件（stdout 行）就判定卡住、结束进程树，记为 timeout 并标 stalled；确认它全停干净了，
+# 由 crash_fallback 里的另一家接着做；
 # 0 = 关（默认，行为与以前完全一样）。可写小数。见 docs/timeouts.zh.md。
 stall_minutes = 0
 # Experimental: an attempt lost its connection and no AI tool's service can be reached: stop, keep the work, try no other tool.
@@ -733,7 +742,7 @@ daily_usd = 1.0   # dsh 用你的 DEEPSEEK_API_KEY 按 token 计费；每天最�
 # 模型来源（provider）：同一个 CLI 换一个 API，当作一个单独的智能体（自己的档位、价格和学习）。
 # 用法：ccx run --to deepseek --model deepseek-flash "..."（或 --provider deepseek）。出厂只在点名、或写进 [review] 时用；ccx config set routing.auto_paid true 之后自动选模型时也可以选它：它花的真钱和订阅额度的隐形价格比（额度用到 60% 以上隐形价格开始上涨，所以额度越紧它越常胜出；没有额度门槛），每天仍受 daily_usd 限制。
 # 值以 $ 开头的从你的环境变量读取，ccx 不保存任何密钥；没设这个变量的 provider 不参与任何选择（ccx agents 里 ready = false）。
-# 每家都有 daily_usd（每天最多花多少美元，到了就不再派给它，正在跑的也停下）。密钥的变量名或地址相同的算一个账号，合起来封顶
+# 每家都有 daily_usd（每天最多花多少美元，到了就不再派给它，正在跑的也停下；没写就是 1.0）。密钥的变量名或地址相同的算一个账号，合起来封顶
 # （deepseek、deepseek-codex、dsh）；要另外指定就写 account = "名字"。没单独写 --max-usd 的活，一件最多用当天剩下的一半。
 # 模型没有价格时 ccx 算不出花费，上限就守不住，所以拒绝运行：
 # 价格写在 priors 的 [model_prices]，或这里的 prices."<模型>" = { input = .., cached = .., output = .. }（美元 / 百万 token）。

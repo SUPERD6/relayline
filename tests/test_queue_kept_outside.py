@@ -12,7 +12,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import cli, ledger, now, projects, queue as wq, queuecopy, waitcount, waiting, workbench
+from ccx import cli, ledger, now, onlyperson, projects, queue as wq, queuecopy, waitcount, waiting, workbench
 from ccx.config import paths
 from test_ccx import Env
 
@@ -554,13 +554,13 @@ def test_a_link_that_appears_at_the_last_moment_stops_the_write(begun, tmp_path)
 
 
 def test_what_is_set_aside_is_kept_where_the_project_cannot_lead_it(begun, tmp_path):
-    put(begun, FORGED[0])
+    put(begun, {**FORGED[0], "budget_usd": 98765432109})       # 500 may be in a time or an id (#1937)
     try:
         os.symlink(kept(begun), there(begun).with_name("set-aside.jsonl"))
     except OSError:
         pytest.skip("no links here")
     yes(begun, ok=False)
-    assert waits(begun) == [] and wq.load(begun)["budget_usd"] == 1.0 and b"500" not in kept(begun).read_bytes()
+    assert waits(begun) == [] and wq.load(begun)["budget_usd"] == 1.0 and b"98765432109" not in kept(begun).read_bytes()
 
 
 # ---- a folder that is moved, copied or emptied
@@ -1336,7 +1336,8 @@ def test_a_deleted_file_without_a_piece_asks_nothing(root):
     assert waits(root) == [] and wq.load(root)["budget_usd"] == 1.0
 
 
-def test_a_new_queue_after_the_file_was_deleted(begun, capsys):
+def test_a_new_queue_after_the_file_was_deleted(begun, capsys, monkeypatch):
+    monkeypatch.setattr(onlyperson, "an_ai", lambda: "")            # the person types it, also where an AI runs these tests
     there(begun).unlink()
     out = ccx(capsys, "confirm", "deleted")[1]
     assert out["to_confirm"][0]["says"] == {"pieces": 1, "open": 1, "budget_usd": 1.0, "spent_usd": 0}

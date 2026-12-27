@@ -29,9 +29,9 @@ from pathlib import Path
 
 from . import ledger, oslock, projects, staging
 from .assessment import assess
-from .config import Paths, load_config, paths
+from .config import Paths, keep_hub_words, load_config, paths
 from .jsonfile import atomic_json, read_json
-from .printed import _is_run_id, plain_name, shown
+from .printed import _is_run_id, folder, plain_name, shown
 from .project import find_root, git_dirs
 from .runners import git_exe, real_objects
 
@@ -98,7 +98,7 @@ def _row(p: Paths, name: str, own) -> tuple[dict, str, str]:
         at = at if at and (_entry(p, at) or {}).get("name") == name else name       # what `set` takes, for this entry
         return {}, ODD_ENTRY, (
             f"what {store(p)} holds for {name} is not a level ccx knows, so it counts as L0: set it again with "
-            f'`ccx autonomy set LEVEL --project "{at}"` (这个项目的级别读不懂，按 L0 算，重设一次就行)')
+            f'`ccx autonomy set LEVEL --project {folder(at)}` (这个项目的级别读不懂，按 L0 算，重设一次就行)')
 
 
 def _place(path) -> str:
@@ -224,6 +224,13 @@ def _in(cat: dict, project) -> dict | None:
     return projects.find(cat, project) if cat else None
 
 
+def named(cat: dict, project: str) -> dict | None:
+    """The one the person means with `--project`. Not where a path leads to another folder than at the last scan; what holds a
+    run back is still looked for there, by `_in`."""
+    e = _in(cat, project)
+    return e if e and not projects.leads_elsewhere(e, project) else None
+
+
 def _project_file(path: str | None) -> dict:
     if not path:
         return {}
@@ -253,7 +260,7 @@ def level_for(project=None, p: Paths | None = None, cfg: dict | None = None, fla
         return no_catalog(lost, project["name"] if isinstance(project, dict) else project)
     st = settings(cfg)
     level, source = _norm(st["level"]), "config"
-    e = project if isinstance(project, dict) else _in(cat, project) if project else None
+    e = project if isinstance(project, dict) else named(cat, project) if project else None
     name = e["name"] if e else (project if isinstance(project, str) else None)
     if not e and name and os.path.isabs(name):
         e, name = in_folder(None, name), None                                 # a folder that is not in the catalog
@@ -286,7 +293,7 @@ def _called(p: Paths, e: dict | None, name: str | None, own: dict) -> str | None
     at = e and (e.get("worktree_of") or e.get("path"))
     if not at:
         return name
-    listed = _entry(p, str(at))
+    listed = named(projects.load(p), str(at))
     name = listed["name"] if listed else own.get("project") or name
     known = _entry(p, name) if name else None
     return name if (known["path"] == listed["path"] if known and listed else name and not known and not listed) else str(at)
@@ -321,7 +328,9 @@ def plain_l0(p, cfg, cwd) -> dict | None:
     of a folder around this one counts too, although its queue and memory are not used here (#1425)."""
     start = Path(cwd).resolve()                # an absolute path: a relative --cwd is never taken for a project name
     dirs = git_dirs(start)
-    found, tops = find_root(start, git=dirs), git_tops(start)
+    # git was asked for both just now; again where it named no top: a git that failed once must not hide an L0 (#1999)
+    found = find_root(start, git=dirs)
+    tops = _tops_from(f"{dirs.top}\n{dirs.common}") if dirs.top else git_tops(start)
     cands, seen = [], set()
     for c in ([found] if found else []) + [start] + tops:
         k = os.path.normcase(str(c))
@@ -332,20 +341,22 @@ def plain_l0(p, cfg, cwd) -> dict | None:
         alone = in_folder(None, start)
         if hub_level(p, alone, None).get("level") == "L0":
             return level_for(alone, p, {})
-    entry = None
+    entry, astray = None, False
     for c in cands:
         try:
             entry = _entry(p, str(c))
         except Exception:
             entry = None
         if entry:
+            astray = projects.leads_elsewhere(entry, str(c))
             if entry.get("path") and os.path.normcase(str(entry["path"])) not in seen:
                 cands.append(Path(entry["path"]))      # found by another name or path (also_at): its own folder too
             break
-    for c in cands:
-        info = level_for(in_folder(entry, c), p, cfg)
-        if info["level"] == "L0":
-            return info
+    for of in (entry, None) if astray else (entry,):          # a folder of its own by now: that project can only hold it back
+        for c in cands:
+            info = level_for(in_folder(of, c), p, cfg)
+            if info["level"] == "L0":
+                return info
     return _l0_around(p, cfg, [start, *tops], seen, entry, own=found is not None,
                       beside=dirs.common.parent if dirs.common else None)
 
@@ -359,11 +370,13 @@ def set_around(p, place: Path, home: Path | None) -> list[dict]:
     for folders in (near, [x for x in main if x != top] if top in near or top == home else []):
         for f in folders:
             e = cat and projects.find(cat, str(f)) or {"name": None, "path": str(f)}
-            own = hub_level(p, e, e["name"])
-            if own.get("level") or folders is not near:     # the repository's own .ccx/autonomy.toml counts as well
-                out.append(level_for(e, p, {"autonomy": {"level": "L2"}}))
-                if not own.get("lowers"):                   # else it may be about another folder: look further out too
-                    break
+            astray = e["name"] and projects.leads_elsewhere(e, str(f))     # as in `plain_l0`
+            for of in (e, {"name": None, "path": str(f)}) if astray else (e,):
+                own = hub_level(p, of, of["name"])
+                if own.get("level") or folders is not near:     # the repository's own .ccx/autonomy.toml counts as well
+                    out.append(level_for(of, p, {"autonomy": {"level": "L2"}}))
+            if (own.get("level") or folders is not near) and not own.get("lowers") and not astray:
+                break                                       # else it may be about another folder: look further out too
     return out
 
 
@@ -403,14 +416,17 @@ def _l0_around(p, cfg, inside: list[Path], seen: set[str], mine: dict | None, ow
 
 def set_level(p: Paths, level: str | None, project: str | None = None, auto_merge: bool | None = None) -> dict:
     """`ccx autonomy set`: the default (in the hub's settings) or one project's level and merge permission."""
-    if not project:
+    if project is not None and not project.strip():
+        raise ValueError("nothing was set: the name of the project is empty")
+    keep_hub_words(p)
+    if project is None:
         if auto_merge is not None:
             raise ValueError("--auto-merge is per project: add --project NAME")
         from .settings import set_setting
         return set_setting(p, "autonomy.level", _norm(level))
     if lost := projects.problem(p):
         raise ValueError(f"nothing was set. {lost}")
-    e, held = _entry(p, project), hub_levels(p)[0].get("projects") or {}
+    e, held = named(projects.load(p), project), hub_levels(p)[0].get("projects") or {}
     if not e and project in held and not any(x["name"] == project for x in projects.load(p).get("projects") or []):
         e = {"name": project}                  # the catalog leaves it out, but a level is there: that one can be changed
     if not e and os.path.isabs(project) and any(
@@ -428,7 +444,7 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
         if home and (at := _folder(row)) and _place(at) != _place(home):
             if not level:                      # leaving that level behind would loosen this one
                 raise ValueError(f"nothing was set. The level that counts here was set for {at}: give the level as well, "
-                                 f'`ccx autonomy set LEVEL --project "{project}" --auto-merge on|off` (请把级别一起写上)')
+                                 f'`ccx autonomy set LEVEL --project {folder(project)} --auto-merge on|off` (请把级别一起写上)')
             kept = min([row, *([rows.pop(at)] if at in rows else [])],     # another folder that is there had the name: it
                        key=lambda x: _strictest(p, {at: x}, [at])["level"] or "L9")                 # keeps its level
             rows = data["projects"] = {at: kept, **rows}                   # first: nobody set that folder itself now
@@ -545,7 +561,7 @@ def _numstat(wt: Path, base: str) -> tuple[int, list[str]]:
 
 
 def _next_step(wt: Path, run_id: str) -> str:
-    return (f"see what changed with `git -C \"{wt}\" status`, then merge it yourself. `ccx resume {run_id} "
+    return (f"see what changed with `git -C {folder(wt)} status`, then merge it yourself. `ccx resume {run_id} "
             "--brief-file FILE --review on` runs the check and a review again, but after an edit or a commit made outside a "
             "run the merge is still yours: that review sees only what the resume itself changes (#1071)")
 
@@ -595,7 +611,7 @@ def _unverified(rec: dict, wt: Path, base: str | None, run_id: str, seen: dict |
     return why
 
 
-def _assessed(said: dict, told: set[str]) -> list[str]:
+def assessed(said: dict, told: set[str]) -> list[str]:
     """#1134: what assessment.assess says against an automatic merge, for each of its keys the record's own fields
     have not refused already (`told`: "check", "review", "delivery"); [] for a run that ended finished and done
     with its check and review passed. The stricter reading wins, with one exception kept as before: a check that
@@ -625,12 +641,12 @@ def _merge_commits(repo: Path, ref: str, branch: str, wt: Path) -> list[str]:
     rc, n = _git(repo, "rev-list", "--merges", "--count", f"HEAD..{ref}")
     if rc != 0 or not n.isdigit():
         return [f"cannot tell whether {branch} has merge commits (无法确认分支里有没有合并提交；看过之后可以手动合), so the "
-                f"person merges it: {n[-200:] or 'no output'}. {_by_hand(repo, branch, wt)}"]
+                f"person merges it: {n[-200:] or 'no output'}. {by_hand(repo, branch, wt)}"]
     if int(n) == 0:
         return []
     return [f"{branch} has {n} merge commit(s), and the automatic merge only takes a branch without any: what came in "
             "with one is not easy to review in a diff (分支里有合并提交，自动合并只接受不带合并提交的分支；看过之后可以手动合). "
-            + _by_hand(repo, branch, wt)]
+            + by_hand(repo, branch, wt)]
 
 
 def key_commits(repo: Path, tip: str, own: str, branch: str, wt: Path) -> tuple[str, str] | None:
@@ -641,7 +657,7 @@ def key_commits(repo: Path, tip: str, own: str, branch: str, wt: Path) -> tuple[
         return None
     if keys is None:
         return (f"git cannot list what the commits of {branch} add (列不出分支的提交加了哪些文件), so the person merges it",
-                _by_hand(repo, branch, wt))
+                by_hand(repo, branch, wt))
 
     def named(names: list[str]) -> str:
         more = len(names) - staging.SHOWN
@@ -652,13 +668,13 @@ def key_commits(repo: Path, tip: str, own: str, branch: str, wt: Path) -> tuple[
         "If not: " + (f"the project has {named(both)} too, so put the project's one back in the worktree first, or ccx "
                       "commits this one as a change to it (项目里也有同名文件，先换回项目的那份). Then "
                       if (both := [n for n in keys if n in there]) else "")
-        + f"`git -C \"{wt}\" reset --soft {meet[:12]}` turns the commits, all that are not in the project yet, back into "
+        + f"`git -C {folder(wt)} reset --soft {meet[:12]}` turns the commits, all that are not in the project yet, back into "
         "uncommitted work; then the same command again, and ccx commits that as one, without them (of a file that was "
         "moved and changed, the old place is deleted all the same). ")
     return (f"the commits of {branch} add {named(keys)}, which by the name may hold a key; a merge brings the whole "
             "history, so also one that a later commit took out again (分支的提交里加了名字像密钥的文件，合进去连历史一起带进来，"
             "后来删掉的也算). The person looks first whether they belong in the project (先请人看过再合)",
-            f"{without}If they do: {_by_hand(repo, branch, wt)}")
+            f"{without}If they do: {by_hand(repo, branch, wt)}")
 
 
 def _resumed(p: Paths, child, parent) -> tuple[dict, None] | tuple[None, str]:
@@ -746,13 +762,13 @@ def _not_straight(p: Paths, rec: dict, run_id: str, start: dict | None, repo: Pa
     if rc == 1 and not meet:
         return [f"{branch} and the project's branch have no commit in common (运行分支和项目分支没有共同的提交), so it cannot "
                 "be merged as it is, by ccx or by hand: look at it with "
-                f"`git -C \"{repo}\" log {branch}` and decide what to do with its work"]
+                f"`git -C {folder(repo)} log {branch}` and decide what to do with its work"]
     merges = _merge_commits(repo, ref, branch, wt)
     if merges or (start and start.get("unknown")):       # an unknown start is refused with its own reason already
         return merges
     if rc != 0 or not meet:
         return [f"cannot tell whether {branch} still grows from where its run started (无法确认运行分支是不是还接在原来的起点上；"
-                f"看过之后可以手动合), so the person merges it: {meet[-200:] or 'no output'}. {_by_hand(repo, branch, wt)}"]
+                f"看过之后可以手动合), so the person merges it: {meet[-200:] or 'no output'}. {by_hand(repo, branch, wt)}"]
     chain = run_chain(p, rec, run_id)
     began = (start or {}).get("sha")
     if not began and chain and wt.name == chain[-1]:
@@ -770,32 +786,32 @@ def _not_straight(p: Paths, rec: dict, run_id: str, start: dict | None, repo: Pa
                 "changes; an uncommitted file that was in the worktree when it started counts too, one that ccx left out "
                 "of the merge as well (这条分支已经自动合过一次，这次运行记录的起点不是合过的那个提交，或者读不出来，审过的改动和"
                 "实际会合进去的改动不是同一份；开始时 worktree 里就有没提交的文件也算，包括上次合并没提交的那种；"
-                f"看过之后可以手动合). {_by_hand(repo, branch, wt)}"]
+                f"看过之后可以手动合). {by_hand(repo, branch, wt)}"]
     if meet == began:
         return [f"the worktree of {branch} had changes before this run that its review did not look at (an edit, a "
                 "commit, or a new file git does not ignore), or the start recorded for this run cannot be read (#1071; "
                 "续跑前 worktree 里已有这一轮审查没看过的改动：改过、提交过，或者多了 git 没忽略的新文件；也可能是读不出这次运行"
                 "的起点记录。看过之后可以手动合). Of what the status below lists, commit only what belongs to the work, not a "
-                f"cache, say (先看一眼列出的是不是都该提交). {_by_hand(repo, branch, wt)}"]
+                f"cache, say (先看一眼列出的是不是都该提交). {by_hand(repo, branch, wt)}"]
     if not began:
         return [f"there is no record of where {branch} started (找不到运行起点的记录), so what was reviewed cannot be "
-                f"matched with what a merge would bring in. {_by_hand(repo, branch, wt)}"]
+                f"matched with what a merge would bring in. {by_hand(repo, branch, wt)}"]
     return [f"{branch} does not grow straight from where its run started ({shown(str(began)[:12])}): it meets the project's "
             f"branch at {meet[:12]}, so what was reviewed and what a merge would bring in are not the same changes "
             "(运行分支不是从记录的起点直接往前长出来的，审过的改动和实际会合进去的改动不是同一份；看过之后可以手动合). "
-            + _by_hand(repo, branch, wt)]
+            + by_hand(repo, branch, wt)]
 
 
-def _by_hand(repo: Path, branch: str, wt: Path) -> str:
-    return (f"To merge it yourself: commit what `git -C \"{wt}\" status` still lists (no file with keys in it), run "
-            f"`git -C \"{repo}\" merge --no-ff --no-commit {branch}`, look at what it changes with `git -C \"{repo}\" diff --cached`, then "
-            f"`git -C \"{repo}\" commit`, or `git -C \"{repo}\" merge --abort` to leave it")
+def by_hand(repo: Path, branch: str, wt: Path) -> str:
+    return (f"To merge it yourself: commit what `git -C {folder(wt)} status` still lists (no file with keys in it), run "
+            f"`git -C {folder(repo)} merge --no-ff --no-commit {branch}`, look at what it changes with `git -C {folder(repo)} diff --cached`, then "
+            f"`git -C {folder(repo)} commit`, or `git -C {folder(repo)} merge --abort` to leave it")
 
 
 def _failed(m: dict) -> str:
     """Why `merge_branch` could not merge: the files in conflict by name (`shown`) with the kinds git gives
     (`content`, `modify/delete`, as far as the end of its output that is kept has them), else git's own words as they
-    are, e.g. when an untracked file of the project would be overwritten: free text, not one of ccx's commands."""
+    are: free text, not one of ccx's commands."""
     if not m["conflicts"]:
         return m["error"]
     kinds = list(dict.fromkeys(re.findall(r"^CONFLICT \(([a-z/ -]+)\)", m["error"], re.M)))
@@ -820,7 +836,7 @@ def back_out_text(repo: Path, name: str, word: str, head: str, frm: str) -> str:
     parent), checks first that HEAD is an ancestor of the merge commit `head`: it stops at that check when the branch
     has commits after the merge (line 1's revert is one), at the switch while line 1's revert is stopped on a
     conflict (git refuses to switch then), and moves a branch already put back before the merge to `frm`."""
-    g, h, f = f'git -C "{repo}"', head[:12], frm[:12]
+    g, h, f = f"git -C {folder(repo)}", head[:12], frm[:12]
     return (f"run ONE of the two git lines below, not both (lines starting with # are notes); they join commands "
             f"with `&&`, which Windows PowerShell 5.1 does not take: there split the line at each `&&`, run the first "
             f"part, then each next part only when the one before worked (只运行下面两行 git 命令里的一行，二选一，"
@@ -931,7 +947,7 @@ def landed(repo: Path, sha: str, target: str, head0: str, patterns: list[str], m
                 return None
     # #1125: each warning is one string that may be pasted whole, like `undo`: it starts with `# ` (a note line, see
     # `back_out_text`) and shows branch names through `shown`
-    log = f"`git -C \"{repo}\" log --graph -5 --oneline --all`"
+    log = f"`git -C {folder(repo)} log --graph -5 --oneline --all`"
     meant = f"it was meant for {shown(target)} at {head0[:12]}"
     if len(found) != 1:
         return {"into": "?", "from": None, "head": None, "warning": (
@@ -1151,11 +1167,26 @@ def committed_matches(wt: Path, sha: str, checked: str, out: list[str] | None = 
     return staging.same_but(wt, checked, tree, out or [])
 
 
+def in_way(there: list[str] | None) -> str:
+    """Why nothing was written: these files of the person would be lost, or (None) nobody can tell whether any would."""
+    if there is None:
+        return "git cannot tell which files this would write, so nothing was touched (git 说不出这次会写哪些文件，所以什么都没动)"
+    more = f" and {len(there) - 5} more" if len(there) > 5 else ""
+    return (f"{', '.join(map(shown, there[:5]))}{more}: there in the project folder and not in git, and this work brings a file of that name; "
+            "nothing was touched. Move or rename yours first, then ask again (项目里有同名的文件，没进 git，合并会把它盖掉，所以什么都没动；"
+            "先把你那份移走或改名，再来一次)")
+
+
 def merge_branch(repo: Path, branch: str, message: str, ident: bool = False, ref: str | None = None) -> dict:
     """`git merge --no-ff branch` into what repo has checked out; on failure the merge is aborted, so the
     project is as it was. `ref` (a commit sha) merges that commit instead of whatever the branch is at by then, the
-    message still names the branch (#1077). -> {merged, prev, head, conflicts: [files], error}"""
+    message still names the branch (#1077). -> {merged, prev, head, conflicts: [files], error, in_way: [files] when something that
+    git does not have lies where the merge would write, or that cannot be told: then git was not started}"""
+    from . import inway
     _, prev = _git(repo, "rev-parse", "HEAD")
+    there = inway.by_merge(repo, ref or branch)
+    if there is None or there:
+        return {"merged": False, "prev": prev, "head": prev, "conflicts": [], "in_way": there or [], "error": in_way(there)}
     rc, msg = _git(repo, *(_ident(repo) if ident else []), "merge", "--no-ff", "-m", message, ref or branch)
     if rc != 0:
         from .workspace import _git_z

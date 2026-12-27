@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import ROOT, append_jsonl, ccx_rows, ccx_verify, lead_env, make_repo, read_jsonl, run_tree, score  # noqa: E402
+from common import ROOT, append_jsonl, ccx_rows, ccx_verify, lead_env, make_repo, may_change, read_jsonl, run_tree, score  # noqa: E402
 from tasks import PARALLEL_TASK  # noqa: E402
 
 from ccx.config import codex_home  # noqa: E402
@@ -54,6 +54,7 @@ def spawn_calls(session: str) -> int:
 
 def run_one(arm: str, i: int, a, work: Path) -> dict:
     repo = make_repo(PARALLEL_TASK, work / f"{arm}-{i}")
+    may_change(repo)
     label = f"eval-f9:{a.tag}:{arm}:{i}"
     brief = PARALLEL_TASK["brief"] + (EXPLICIT if arm == "explicit" else "")
     argv = [sys.executable, str(ROOT / "ccx.py"), "run", "--to", "codex", "--model", a.model, "--effort", a.effort,

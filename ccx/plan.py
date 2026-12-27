@@ -66,7 +66,6 @@ def quota_candidates(p: Paths, cfg: dict, agents: list[str], given: dict | None 
     # that leaves none (_switch_candidates, no_switch_reason; #1199 step 4).
     eligible_agents = ready_agents or agents
     agents = eligible_agents + [ag for ag in agents if ag not in eligible_agents]
-    opts = cfg.get("quota") or {}
     # nearly used up, and then for real money: never picked, whatever quota.routing says, unless the person agreed
     over = {ag: got for ag in agents if (got := available.over_plan(p, cfg, ag))}
     held = {ag for ag, (paid, _, _) in over.items() if overflow.held(paid)}
@@ -80,7 +79,7 @@ def quota_candidates(p: Paths, cfg: dict, agents: list[str], given: dict | None 
         if ag in (given or {}):
             wins = {"given": {"used": given[ag], "projected": given[ag]}}
         hit = [w for w in wins.values() if w.get("used") is not None and
-               quota.is_tight(w, float(opts.get("avoid_above", 0.8)))]
+               quota.is_tight(w, quota.avoid_above(cfg))]
         if hit:
             tight[ag] = {"used": max(w["used"] for w in hit),
                          "projected_at_reset": max(w.get("projected", w["used"]) for w in hit),
@@ -148,7 +147,12 @@ def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
     keep, why, today, past = [], "", False, {}
     for spec in plan:
         ag = spec["agent"]
-        if not daymoney.limits(cfg, ag):
+        try:
+            held = daymoney.limits(cfg, ag)
+        except ValueError as e:                    # its limit is written wrong: the others may work
+            why = why or str(e)
+            continue
+        if not held:
             if (key := (ag, spec["model"])) not in past:
                 past[key] = available.why_not_paid(p, cfg, *key)
             why = why or past[key]
@@ -166,7 +170,7 @@ def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
                           f"daily_usd cap can't be kept: {modeltable.NOT_FOLLOWED}")
         elif used_up := daymoney.left(p, cfg, ag)[1]:
             today = True
-            why = why or f"{used_up}; raise it, wait until tomorrow, or pick another agent"
+            why = why or used_up + ("" if daymoney.TILL_READ in used_up else "; raise it, wait until tomorrow, or pick another agent")
         else:
             keep.append(spec)
     if not keep:
@@ -229,6 +233,10 @@ def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
         if req.pinned:      # #917: one rung, the name as given (splitting the text would cut a model that holds ':')
             return [{"agent": req.to, "model": req.model, "effort": effort, "lean": effort == "low", "rung": rung}]
         ladder = list((req.route or {}).get("ladder") or [])
+        if rung in ladder:                            # a run that goes on with the model an earlier one climbed to: up from there
+            ladder = ladder[ladder.index(rung) + 1:]
+        elif (req.route or {}).get("rung") not in (None, rung):        # it climbed past that ladder: what is in it is weaker
+            ladder = []
         if not ladder and not (req.route or {}).get("role_fixed_model"):
             ladder = _ladder(req, p, rung, max_esc)
         nxt = learn.escalates_to(p, req.to)           # e.g. a DeepSeek ladder continues on Claude
@@ -986,12 +994,14 @@ def self_cost(p: Paths, cfg: dict, lead: str, files: int, requests: float | None
     against that one, and the extra your longer conversation adds to each of those requests is added, so what
     decides is your requests and file reads against delegating's few, not the model. A lead with no price (a plain
     terminal, an unknown model) is priced on the reference model."""
+    from . import context
     rc = cfg.get("routing") or {}
 
-    def priced(rung: str, usage: dict) -> float | None:
+    def priced(rung: str, usage: dict, n: float) -> float | None:         # n times one request of that length (n: 3.5)
         agent, model, _ = split_spec(rung or "")
         model = model or str((cfg.get("lead") or {}).get(agent) or "")
-        return learn.price_usd(p, agent, model, usage)
+        usd = context.request_usd(p, agent, model, {k: v / n for k, v in usage.items()} if n > 0 else {})
+        return None if usd is None else n * usd
 
     if requests:
         reqs, reqs_from = float(requests), "--requests"
@@ -1012,17 +1022,17 @@ def self_cost(p: Paths, cfg: dict, lead: str, files: int, requests: float | None
                 "output_tokens": int(ro * per_out)}
 
     ref = str(rc.get("small_self_overhead_on") or "claude:sonnet")
-    rung, usd = lead, priced(lead, mine)
+    rung, usd = lead, priced(lead, mine, reqs)
     if usd is None:
-        rung, usd = ref, priced(ref, mine)
+        rung, usd = ref, priced(ref, mine, reqs)
         if usd is None:
             return None
     overhead = _rnum(rc, "small_self_overhead_usd", 0.035)
-    at_ref, at_mine = priced(ref, delegating(fresh)), priced(rung, delegating(fresh))
+    at_ref, at_mine = priced(ref, delegating(fresh), ro), priced(rung, delegating(fresh), ro)
     if at_ref and at_mine:                      # no price for the reference model: the constant as it is
         overhead = overhead * at_mine / at_ref
     if ctx > fresh:                             # those requests re-read your longer conversation too
-        overhead += priced(rung, {"cached_input_tokens": int(ro * (ctx - fresh))}) or 0.0
+        overhead += (priced(rung, delegating(ctx), ro) or 0.0) - (at_mine or 0.0)
     agent, model, _ = split_spec(rung or "")
     model = model or str((cfg.get("lead") or {}).get(agent) or "")
     return {"usd": round(usd, 5), "requests": round(reqs, 1), "requests_from": reqs_from, "ctx_tokens": int(ctx),

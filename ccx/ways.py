@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import diskroom, gitconfig, jobcost, own_files
+from . import diskroom, gitconfig, jobcost, own_files, remotemain
 from .jsonfile import atomic_json
 from .ledger import OWN_LABELS
 from .plan import NoRungLeft
@@ -125,7 +125,7 @@ def _tier(r: dict) -> str:
 # before the task was sent, and that must not count as the agent's failure either
 NOT_THE_AGENTS = ("quota", "capacity", "auth", "timeout", "model", "policy", "needs_write", "split", "over_budget",
                   "user_stopped", "killed", "interrupted", "max_usd", "review_issues", "review_failed", "env",
-                  "check_broken", "check_baseline_failed", "no_changes", "no_answer",
+                  "check_broken", "check_baseline_failed", "no_changes", "no_answer", "main_moved",
                   "refused",        # #1130: security.allowed_models stopped it before any attempt: the settings' doing
                   "stale_receipt",  # #1338: the receipt named an earlier dispatch: nothing to judge the agent on
                   "mcp")            # it named an MCP server it went without (learn.NOT_ABILITY)
@@ -158,7 +158,9 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list
     """One row per piece of work (a run that is not a follow-up of another): agent, tier, kind, judged,
     first_right, rework, opening_failed (the head run itself did not get it done, #1101), attempt_failed (an
     earlier attempt of it did not, #1121), began (agent, model and effort of the first attempt that says something about
-    its model). Evaluation runs (ledger.is_eval) only with include_evals."""
+    its model), by_first (what was judged right is the head run's own work). A run that is `continued` is a piece of its
+    own: another task in the same session. Evaluation runs (ledger.is_eval) only with include_evals."""
+    from .guardrails import _is_answer
     from .ledger import is_eval
     from .learn import task_kind
     # #917: a `ccx way --preset` stage is left out: its model was pinned, so it would steer who builds without --preset
@@ -167,28 +169,26 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list
             and (include_evals or not is_eval({"label": r.get("label"), "no_ab": (r.get("route") or {}).get("no_ab"),
                                                     "dismissed": r.get("dismissed")}))]
     by_id = {r["run_id"]: r for r in recs}
-    follow: dict[str, int] = {}
-    for r in recs:
-        base = r.get("review_of") or (r.get("resumed_from") if not r.get("continued") else None)
-        seen = set()
-        while base in by_id and base not in seen:       # walk up to the head of the chain
-            seen.add(base)
-            nxt = by_id[base].get("review_of") or (by_id[base].get("resumed_from")
-                                                  if not by_id[base].get("continued") else None)
-            if nxt not in by_id:
-                break
-            base = nxt
-        if base:
-            follow[base] = follow.get(base, 0) + 1
+    # a run another agent's conversation was carried on with goes on from that one, if ccx ran it (as jobcost counts it)
+    carried = {r["run_id"]: up for r in recs if (up := jobcost.carried_from(p, r)) in by_id}
+    went_on = lambda r: (None if r.get("continued") else r.get("resumed_from")) or carried.get(r["run_id"])  # noqa: E731
+    # (continued: another task)
+    chains: dict[str, list[dict]] = {}           # the head run of a piece -> its follow-ups, oldest first
+    for r in sorted(recs, key=lambda r: str(r["run_id"])):
+        at, seen = r["run_id"], set()
+        while (up := by_id.get(at) and (by_id[at].get("review_of") or went_on(by_id[at]))) and at not in seen:
+            seen.add(at)
+            at = up
+        if at != r["run_id"] and not _is_answer(r):         # an answer to a message is no work
+            chains.setdefault(at, []).append(r)
     verdicts = _verdicts(p)
     out = []
     for r in recs:
-        if r.get("review_of") or (r.get("resumed_from") and not r.get("continued")):
+        if r.get("review_of") or went_on(r):
             continue
-        chain = [r["run_id"]] + [x["run_id"] for x in recs
-                                 if x.get("review_of") == r["run_id"] or x.get("resumed_from") == r["run_id"]]
-        v = next((verdicts[x] for x in reversed(chain) if x in verdicts), None)
-        n_follow = follow.get(r["run_id"], 0)
+        later = chains.get(r["run_id"], [])
+        v = next((verdicts[x] for x in [*(x["run_id"] for x in reversed(later)), r["run_id"]] if x in verdicts), None)
+        n_follow = len(later)
         review_fix = (r.get("review") or {}).get("verdict") == "issues"
         row = {"run_id": r["run_id"], "agent": r.get("provider") or r.get("to"), "tier": _tier(r),
                "kind": (r.get("route") or {}).get("kind") or task_kind(r.get("mode")),
@@ -205,6 +205,9 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list
             partial = (r.get("result") or {}).get("status") == "partial"
             row["first_right"] = bool(first_v and first_v.get("ok")) and not n_follow and not review_fix \
                 and not partial
+            # did what routing picked get it done itself? Not when what was judged is what a later round made of it
+            row["by_first"] = (not any(map(went_on, later)) if first_v is None or row["opening_failed"] and later
+                               else bool(first_v.get("ok")))
             row["rework"] = bool(n_follow or review_fix or not v.get("ok") or partial)
             if partial:
                 row["partial"] = True
@@ -430,7 +433,10 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
     `label` goes on the build runs (e.g. eval-... so H9 and probable verdicts leave an evaluation out)."""
     import uuid
     from . import review
+    from .check_shell import refuse_unless_every_line_runs
+    from .delegate import SessionBusy
     from .review_task import name_edit_of_run, rules_of_run
+    refuse_unless_every_line_runs(check)
     if runner is None:
         from .delegate import Request, run as delegate_run
 
@@ -465,6 +471,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                              **({"agent_not_proven": rec["agent_not_proven"]} if rec.get("agent_not_proven") else {}),
                              **_missing(_unknown_n(_attempts(rec)))})
         gitconfig.note(out["steps"][-1], rec.get("git_config_changed"), rec.get("git_held"))
+        remotemain.note(out["steps"][-1], rec)
         own_files.note(out["steps"][-1], own_files.of_run(rec))
         return rec
 
@@ -500,11 +507,13 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                                              f"{', '.join(words) or 'no result'}")
         return True
 
+    last = None                     # the run whose work this gives you
     if way == "solo":
         rec = step("build", runner(to=roles["builder"], brief=brief, mode="write", check=check, risk=risk, label=label,
                                    **common))
         out.update(result=_brief_result(rec), run_id=rec["run_id"])
         unfinished("build", rec)
+        last = rec
     elif way == "plan_build":
         plan = step("plan", runner(to=roles["planner"], brief=PLAN.format(wid=wid, task=brief), mode="read",
                                    review="off", allow_subagents=False, fallback=False, label=f"way:{wid}:plan",
@@ -525,9 +534,10 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             if unfinished(("build", "fix")[rnd], build):
                 break
             diff = _diff(p, build, failed=(failed := []))
+            left = review.review_seen.not_whole(diff, max_diff)
             acc_brief = review.brief(build["run_id"], brief, (build.get("result") or {}).get("summary", ""), diff,
-                                     max_diff, build.get("check"), covers=(build.get("check") or {}).get("covers"),
-                                     plan=plan_text, static=rules_of_run(p, build))
+                                     max_diff, build.get("check"), review.tests_edited(p, build, diff), covers=(build.get("check") or {}).get("covers"),
+                                     plan=plan_text, static=rules_of_run(p, build), unseen=review.review_seen.named(left, diff, cwd))
             acc = {} if failed else step("accept", runner(to=roles["planner"], brief=acc_brief, mode="read",
                                                           review="off", allow_subagents=False, fallback=False,
                                                           ephemeral=True, label=f"review:{build['run_id']}", **common))
@@ -537,10 +547,11 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             # the acceptance is this build's independent review: probable verdicts and H9 read it from the record
             # (marked when it is not: the build may have moved to the planner's vendor, out of quota say, #1796)
             build["review"] = review.stage_review(build, v, acc, reason="planner acceptance (plan_build)",
-                                                  by=roles["planner"], usd=round(_usd(acc), 6))
+                                                  by=roles["planner"], usd=round(_usd(acc), 6),
+                                                  not_whole=left)
             name_edit_of_run(p, build, build["review"])
-            out["acceptance"] = {**{k: x for k, x in build["review"].items() if k in ("independent", "note")},
-                                 **v, "by": roles["planner"], "round": rnd}
+            out["acceptance"] = {**v, **{k: x for k, x in build["review"].items() if k in review.OF_ITS_WORTH},
+                                 "by": roles["planner"], "round": rnd}
             _save_record(p, build)
             if stopped("accept", acc):
                 break
@@ -561,7 +572,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                 out.update(state="failed", error=f"the plan's builder has used up its cap, so what the planner found is not fixed: {e.used}",
                            next=f"ccx resume {build['run_id']} {' '.join(jobcost.raised(build)) or e.flag + ' N'} --brief-file FILE")
                 break
-            except (diskroom.NotStarted, NoRungLeft) as e:           # the same: no space or copy, or no budget or quota left
+            except (diskroom.NotStarted, NoRungLeft, SessionBusy) as e:           # the same: no space or copy, no budget or quota left, or the builder is still at work
                 out.update(state="failed", error=f"what the planner found is not fixed: {e}",
                            next=f"ccx resume {build['run_id']} --brief-file FILE")
                 break
@@ -569,6 +580,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             build["review_of"], build["first_review"] = first["run_id"], first["review"]
             _save_record(p, build)
         out.update(result=_brief_result(build), run_id=build["run_id"])
+        last = build
     else:
         recs = {}
         for slot, agent in (("A", roles["builder"]), ("B", roles["second"])):
@@ -595,13 +607,15 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             j = step("pick", runner(to=roles["judge"], brief=text, mode="read", review="off", allow_subagents=False,
                                     fallback=False, ephemeral=True, label=f"way:{wid}:pick", **common))
             s = j["error"] if j.get("kind") == NOT_STARTED else ((j.get("result") or {}).get("summary") or "").strip()
+            from .transcript import cut
             slot = "A" if s.upper().startswith("PICK: A") else "B" if s.upper().startswith("PICK: B") else None
             if j.get("git_held") and stopped("pick", j):
                 slot, s = None, out["error"]
-            out["pick"] = {"slot": slot, "why": s[:400], "items": (j.get("result") or {}).get("open_questions") or []}
+            out["pick"] = {"slot": slot, "why": cut(s, 400), "items": (j.get("result") or {}).get("open_questions") or []}
         slot = out["pick"]["slot"]
         out["versions"] = {k: {"run_id": r.get("run_id"), "agent": r.get("to"), "worktree": r.get("cwd"),
                                "branch": f"ccx/{r.get('run_id')}"} for k, r in recs.items() if r.get("run_id")}
+        last = recs.get(slot)
         if slot:
             out.update(run_id=recs[slot]["run_id"], result=_brief_result(recs[slot]))
         out["next"] = ("nothing is picked or merged; first see `needs_lead`, then look at the worktrees in `versions`"
@@ -611,6 +625,10 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                        "no version was picked, compare the worktrees in `versions` yourself" if not slot else
                        "merge the picked branch yourself (nothing is merged automatically); remove the other "
                        "worktree with `git worktree remove`")
+    if not out.get("state") and last and (last.get("check") or {}).get("passed") is False:
+        out.update(state="failed", error=f"its last run ({last['run_id']}, {last.get('to')}) did not pass the check: "
+                                         f"{_check_words(last['check'])}",
+                   next=f"ccx resume {last['run_id']} --brief-file FILE")
     out.setdefault("state", "done" if out.get("run_id") else "failed")
     return _done(p, out, ids)
 

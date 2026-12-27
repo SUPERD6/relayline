@@ -9,7 +9,7 @@
 | 工具 | 做什么 |
 |---|---|
 | `ccx_run` | 开一件活，马上返回编号，并说明由谁做、为什么选这家、这个模型和这个思考强度。`to`、`reviewer` 可以自己点名（`to` 说的是谁先做：它额度用完、没登录或中途断了，别家可以接着做，[规则同 `ccx run`](features.zh.md#配额感知)。`only_to: true` 就不换：人说了「只用它」「只准 Codex 做」时才加；光是点名哪家、点名型号不算。点了名的型号还是可能升到同一家更强的：不要它升就用 `ccx run --no-escalate`，别家照样可以接；再加 `--no-fallback` 就是停下等（账号用不了那个型号时还是可能换，回答里会写是哪个型号做的）。`plan_only` 和开工的回答里会写出来，用 `after` 接着做也一直算数，想再放开就另开一件活），`after` 接着一件做完的活往下做（同一家、读写方式不变就沿用原来的会话，换一家就把任务和一份小结给它；始终算同一件活：前面做过的也在它的审查里），`plan_only` 只说打算、不开工 |
-| `ccx_show` | 给编号：状态、小结、改了哪些文件、验收、审查、花费；`wait` 等它做完；`part` 单独看完整的审查、改动、验收输出或回答。不给编号：没收尾的活和留给你的话；加 `since`：只说新变化；加 `part: agents`：现在哪几家 AI 能接活（同 `ccx agents --now`，不调模型） |
+| `ccx_show` | 给编号：状态、小结、改了哪些文件、验收、审查、花费；`wait` 等它做完；`part` 单独看完整的审查、改动、验收输出或回答。不给编号：没收尾的活和留给你的话；加 `since`：只说新变化，新留言给全文（列表里太长的会截短，并写明用哪个 `since` 看全文）；加 `part: agents`：现在哪几家 AI 能接活（同 `ccx agents --now`，不调模型） |
 | `ccx_decide` | 记下这个 AI 的看法（接受或不接受），或叫停它自己开的活 |
 | `ccx_note` | 给另一个 AI 留一句话 |
 
@@ -22,7 +22,7 @@ python -I -S -B ccx/mcp_handoff.py init --project ./sample-project --state ../pr
 python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work --actor claude --jobs write --check "tests=python -m pytest -q"
 ```
 
-`config` 只打印给那个客户端用的配置，不改你的设置。每个客户端各用一份。`--actor` 是接入的那个 AI 在 ccx 里的名字，或者[你自己的程序](#接入你自己的程序)。
+`config` 只打印给那个客户端用的配置，不改你的设置。每个客户端各用一份，`ccx sync` 也不会把它抄给另一家。`--actor` 是接入的那个 AI 在 ccx 里的名字，或者[你自己的程序](#接入你自己的程序)。
 
 | 选项 | 意思 |
 |---|---|
@@ -55,12 +55,12 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 |---|---|
 | `running` | 在做，或者已经要求叫停、还没停下（`stop` 会写明） |
 | `needs the person` | 没开工：项目的规则或级别要问你。`why`、`rules` 是原因，`decide` 是要你定的问题，`only_the_person` 是只有你本人能做的那一步。也可能是仓库自带的设置要你先看一眼：这时 `for_the_person` 里是给你看的几行话。这种情况带 `wait` 也不会等：你处理完，把同样的请求再发一次，会用新的编号开工。如果是之前的活改了会让 git 启动程序的设置，要输入的命令在 `why` 的末尾，这件活就像等项目规则那样，留着自己的编号等 |
-| `done` | 做完了，验收和审查都没查出问题。有没有验收、有没有审，看 `check` 和 `review`。验收过了以后，`check_reached` 说它有没有测到这次的改动：`yes`、`no`、`unknown`（没看也写 `unknown`，[怎么看的](check-baseline.zh.md#检查有没有测到这次的改动实验性默认关闭)）。没有别家的 AI 能审时，由干活那家另开一段对话来审（打开 `review.late` 后见 `not reviewed yet`）；这种情况，还有 ccx 不清楚这些文件都有谁写过时，写的是 `pass (not independent: counts as not reviewed)`，只能当没审过。`passed_over` 写着哪些审查者没去叫或排到了后面、为什么 |
+| `done` | 做完了，验收和审查都没查出问题。有没有验收、有没有审，看 `check` 和 `review`。验收过了以后，`check_reached` 说它有没有测到这次的改动：`yes`、`no`、`unknown`（没看也写 `unknown`，[怎么看的](check-baseline.zh.md#检查有没有测到这次的改动实验性默认关闭)）。没有别家的 AI 能审时，由干活那家另开一段对话来审（打开 `review.late` 后见 `not reviewed yet`）；这种情况，还有 ccx 不清楚这些文件都有谁写过时，写的是 `pass (not independent: counts as not reviewed)`，只能当没审过。`passed_over` 写着哪些审查者没去叫或排到了后面、为什么。活期间项目远端的主线动了、这里又看不出是谁动的，或者没人核对成，`main_branch` 里会写明；状态不是 `done` 的，有提交从这个项目推上去了也写在这里 |
 | `partial` | 干活的 AI 说只做了一部分 |
-| `blocked` | 干活的 AI 说做不下去；原因看 `questions` 和 `summary` |
+| `blocked` | 干活的 AI 说做不下去；原因看 `questions` 和 `summary`。或者：活期间有提交从这个项目推上了远端主线，这时 `problem` 里写明，人先看，这件活不用再派 |
 | `failed` | 结束了，但没有能用的结果；原因看 `problem` |
 | `check failed` | 验收没过 |
-| `review found problems` | 审查找出问题，而且没改掉；看 `findings` |
+| `review found problems` | 审查找出问题，而且没改掉；看 `findings`。之后只是问了一句，或接着做了一段、但没人重新审过前面那部分的，也还是这个 |
 | `stopped` | 按要求停了，开工前就撤回了，或者花到上限停下了（这时 `cost_cap` 写明哪一步没做） |
 | `interrupted` | 做到一半，它的 ccx 进程没了 |
 | `not started` | 什么都没跑，原因看 `why`；同样的请求可以再发一次。带 `same_as` 时，这个请求已经换了新编号，用 `ccx_show` 问那个编号 |
@@ -74,7 +74,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 
 `request_id` 是派活方自己取的编号。同样的请求带同一个 `request_id` 再发，得到的还是原来那件（回答里有 `repeated`），超时或重启以后也一样；
 只想问这个编号后来怎样了，用 `ccx_show` 带 `request_id`，不用再发一遍任务。只有什么都没跑成的活，或者刚开工就被你取消、干活的 AI 也停下了的，再发才会重新开工。
-要是同一个文件夹里正好有另一件活在做同样的任务，就不会再开工，回答里的 `same_as` 写着是哪一件，用 `ccx_show` 等它就行（两边正好同时来的，编号写在 `why` 里）。
+要是同一个文件夹里正好有另一件活在做同样的任务，就不会再开工，回答里的 `same_as` 写着是哪一件，用 `ccx_show` 等它就行（两边正好同时来的，编号写在 `why` 里）。同样的任务一小时内刚做完的，照样会跑，回答里的 `done_before` 写着是哪个运行。
 不同的任务，如果也要改文件，这时会在项目的另一份副本里做（`own_copy`）。
 
 `ccx_run` 报错时，`started` 说明活有没有可能已经开工：`no` 是没有；`unknown` 是 ccx 自己也说不准（那件活的记录这会儿读不出来、取消的那次还在停、这个 `request_id` 已经有活，而这次的请求被拒了：和当初不一样、写错了，或者这里不许派；还有 ccx 自己出错）。
@@ -88,7 +88,9 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 `steps_without_price` 是不知道花了多少的步骤有几个，它们没算进总数。`cost_cap` 在这几种情况下出现：花到上限了；上限没法在某个 AI 干到一半时叫停它；有的花费不知道价钱，没算进上限。
 换了一家 AI 接着做时，`moved` 写从谁换到谁（换过不止一次时，按先后写经过的每一家和各自为什么停）；没人能接手时，`not_moved` 写为什么；`needs_login` 写哪家看起来没登录、怎么登。`not_confirmed` 说明 ccx 要的某层保护在这件活里没留下生效的痕迹（见 [threat-model.zh.md](threat-model.zh.md)）；活不会因此算失败。
 接着别的活做的，`usd` 是这一段花的，`usd_whole_job` 是整件活花的；上限按整件活算。用完以后 `after` 不再开工，要不要加由你定（把那家配置里的 `--max-usd` 写高；配置里没写的，调高 `[run] max_usd`）。
-`before_it` 点名前面几段改了、这一段的审查却没看到的文件：中间有人在这个文件夹里提交或改过东西时才会有。
+`left_running`（Linux、macOS）点名 AI 起的、停它的时候还在跑的程序，或因额度、满载换了别家接手时还在跑的（这种 Windows 上也有）；ccx 不会去结束它们。
+`before_it` 点名前面几段改了、这一段的审查却没看到的文件：中间有人在这个文件夹里提交或改过东西时才会有。这时审查通过会写成 `pass (only what this run changed: …)`，按整件没审过算。
+带 `after`、没写 `mode` 时，会改文件的活接着还是能改文件，哪怕上一句只是问了个问题。
 
 想一次跟住所有的活，就问「有什么新变化」：不给编号的 `ccx_show` 回答里有 `upto`，下次把它当 `since` 发回来，只会得到这之后状态变了的活
 （`jobs`，先发生的在前，只限这个项目；用 `ccx run` 开的也算，可能晚 20 秒才出现）和留给你的新的话（`notes`）。带 `wait` 就一直等到有变化才返回。没有变化时只有很短的一句回答。

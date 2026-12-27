@@ -18,15 +18,20 @@ import subprocess
 import threading
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
-from . import check_reach, config, diskroom, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, runners
+from . import check_reach, config, daymoney, diskroom, firstchange, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, remotemain, runners
 from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
+from .wholejob import mode_of_job, whole
 from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .jsonfile import atomic_json
 from .leadview import waits_for_the_person
+from .metering import own_usd
+from .printed import folder as typed_folder
 from .takeover_run import last_move, went_through
+from .transcript import redact, redact_words
 
 LEVELS = ("look", "read", "write")
 JOB = r"^\d{8}-\d{6}-[0-9a-z]{4,}$"
@@ -90,7 +95,8 @@ def check_args(schema: dict, args) -> None:
 
 
 def _cut(value, size: int) -> str:
-    text = " ".join(str(value or "").split())
+    """On one line, with secrets masked, for a cut could leave half of one that nothing knows any more."""
+    text = " ".join(redact_words(str(value or ""), commits=True).split())
     return text if len(text) <= size else text[:size - 1] + "…"
 
 
@@ -148,6 +154,9 @@ def _not_started(why) -> dict:
 
 
 def _held(why: str) -> dict:
+    if firstchange.about(why):
+        return {"state": "needs the person", "why": _cut(why, 2000), "decide": "may AIs change files in this project from now on?",
+                "only_the_person": "if they agree, they type the line at the end of the reason in a terminal", "next": AGAIN}
     return {"state": "needs the person", "why": _cut(why, 2000), "decide": "may ccx start git and AIs in this repository again?",
             "only_the_person": "look at the file it names, then type the line at the end of the reason in a terminal", "next": AGAIN}
 
@@ -177,9 +186,9 @@ def _to_look_at(rec: dict, first: dict | None = None) -> dict:
 def _cap(d: dict) -> str | None:
     """What the caller has to know of the job's cost cap: that it was reached, or that it cannot fully hold."""
     if hit := d.get("max_usd"):
-        from .livecap import GO_ON, amount, said       # in tokens when it was the project's `[run] max_tokens`
+        from .livecap import amount, go_on, said       # in tokens when it was the project's `[run] max_tokens`
         if hit.get("day"):
-            return f"{said(hit)}; the {hit['stopped_before']} did not run. Going on with the job {GO_ON}"
+            return f"{said(hit)}; the {hit['stopped_before']} did not run. Going on with the job {go_on(hit)}"
         return f"reached: about {amount(hit, 'spent', '.2f')} of {amount(hit)}, the {hit['stopped_before']} did not run"
     late, free = d.get("max_usd_late"), d.get("max_usd_unpriced") or d.get("max_usd_no_price")
     return "; ".join(filter(None, (
@@ -219,7 +228,7 @@ class Jobs:
                                "changed INTEGER, PRIMARY KEY(room, run_id))")
         finally:
             box.db.close()
-        if level != "look":
+        if level != "look" and not config.hub_away(self.p):
             self._sweep()                                  # a job that died in another container would hold it at look
         self.inside = nested.inside_job(self.p, lasting=True) if level != "look" else None
         self.level = "look" if self.inside else level
@@ -266,6 +275,7 @@ class Jobs:
     def call(self, name: str, args, cancel: threading.Event | None = None) -> dict:
         check_args(self.specs[name]["inputSchema"], args)
         cancel = cancel or threading.Event()
+        self._has_its_hub()
         if name == "ccx_show" and args.get("wait"):
             return self._within(args, cancel)
         return {"ccx_run": self.run, "ccx_show": self.show, "ccx_decide": self.decide, "ccx_note": self.note}[name](args, cancel)
@@ -333,13 +343,15 @@ class Jobs:
         if a.get("after"):
             last, running = self._record(a["after"])
             if running:
-                raise Rejected(f"{a['after']} is still running: wait for it with ccx_show, or stop it")
+                raise Rejected(f"{a['after']} is still running: wait for it with ccx_show, or stop it", "still_at_work")
+            if last.get("work_run"):                           # what is gone on from is the run itself, not what is shown of it
+                last = ledger.load_run(self.p, last["run_id"])
             # a fix round that could not start: what ran before it is what there is to go on from
             last = next((r for r in reversed(self._rounds(last)) if r.get("kind") not in NOTHING_RAN), last)
             if last.get("kind") in NOTHING_RAN or not last.get("cwd"):
-                raise Rejected(f"{a['after']} never began, so there is nothing to go on from; start a new job")
+                raise Rejected(f"{a['after']} never began, so there is nothing to go on from; start a new job", "never_began")
             if not a.get("mode"):
-                mode, why = last.get("mode") or mode, "as the job before"
+                mode, why = mode_of_job(self.p, last) or mode, "as the job before"
         if mode == "write" and self.level != "write":
             raise Rejected("jobs from here may only read, and this task reads like a change"
                            + (f" ({why})" if why else "") + "; pass mode \"read\" when nothing is to be changed")
@@ -347,7 +359,16 @@ class Jobs:
         agent = split_spec(a["to"])[0] if a.get("to") else ""
         from .delegate import not_installed
         if agent and (gone := not_installed(config.load_config(self.p), agent)):       # before the person is asked anything
-            raise Rejected(f"to: {agent} is not installed on this machine: {gone} ccx_show with part agents says who can work")
+            raise Rejected(f"to: {agent} is not installed on this machine: {gone} ccx_show with part agents says who can work", "not_installed", who=agent)
+        if last and agent and not self.program:
+            from . import joblimits
+            try:
+                barred = (joblimits.of(self.p, last) or {}).get("not_these") or ()
+            except ValueError as e:
+                raise Rejected(str(e)) from None
+            if agent in barred:
+                raise Rejected(f"to: the person said that {agent} takes no part in this job. Only they let it in again: at the page, or "
+                               f"with `ccx run --after {last['run_id']} --to {agent}` in a terminal. Omit `to`, or name another")
         from .delegate import require_space
         try:
             require_space(config.load_config(self.p), self.p, Path(last["cwd"]) if last else self.project)
@@ -389,7 +410,7 @@ class Jobs:
             try:
                 out = self._ccx(*argv, "--bg", rid=rid, **self._private(last))
             except subprocess.TimeoutExpired:
-                raise Rejected("ccx did not answer in time; nothing was started") from None
+                raise Rejected("ccx did not answer in time; nothing was started", "no_answer") from None
         except BaseException as exc:
             if not self._detached(rid):
                 self._forget(seq, rid, why={"why": str(exc)} if isinstance(exc, Rejected) and not cancel.is_set() else None)
@@ -407,18 +428,24 @@ class Jobs:
                 refused = {"state": "not started", "why": "another job is doing this same task now", "same_as": same,
                            "next": "ccx_show with that id"}
             return self._put_off(a, mode, refused, last) if asks else {"id": rid} | refused
-        out = self._started(rid, mode, why, _alone(a, last))
-        if cancel.is_set():                                # nobody will read its id
-            mark = self.p.runs / rid / CANCELLED           # looked at when the same request comes again: the job may
-            try:                                           # end long after this answer
-                mark.touch()
-            finally:
-                stop = self._ccx("stop", rid, "--wait", "10")
-            if stop.get("status") == "stop_unknown":       # something of it may still be at work: not begun again
-                mark.unlink(missing_ok=True)
-            self._observe(listed=False)                    # the others hear of it now
+        before = out.get("done_before")
+        out = self._started(rid, mode, why, _alone(a, last)) | ({"done_before": _cut(before, 400)} if before else {})
+        if cancel.is_set():
+            self.unheard(rid)
             raise Rejected("cancelled")
+        cancel.began = rid                                 # for a cancel before the answer goes out (mcp_handoff.Calls)
         return out                                         # when nothing ran, the same request_id may be sent again
+
+    def unheard(self, rid: str) -> None:
+        """Stop a job whose start was cancelled: nobody will read its id."""
+        mark = self.p.runs / rid / CANCELLED               # looked at when the same request comes again: the job may
+        try:                                               # end long after this answer
+            mark.touch()
+        finally:
+            stop = self._ccx("stop", rid, "--wait", "10")
+        if stop.get("status") == "stop_unknown":           # something of it may still be at work: not begun again
+            mark.unlink(missing_ok=True)
+        self._observe(listed=False)                        # the others hear of it now
 
     def _consent(self, mode: str, last: dict | None) -> dict | None:
         """The project's own rules and level, for every way a job starts: a new one, one that goes on in a session and
@@ -439,22 +466,26 @@ class Jobs:
         real = projects.by_folder(cat)
 
         def listed(place):                                 # the project may be a folder inside a listed one
-            return next((e for f in (place, *place.parents)
-                         if (e := autonomy._in(cat, str(f)) or real.get(os.path.normcase(f)))), None)
+            return next(((e, str(f)) for f in (place, *place.parents)
+                         if (e := autonomy._in(cat, str(f)) or real.get(os.path.normcase(f)))), (None, ""))
         for place in dict.fromkeys(places):
             if hold := holds.held(place, "git"):           # #1656: ccx starts nothing there until the person has looked
                 return _held(holds.said(hold, "git"))
-            entry, bound = listed(place), listed(self.project)
+            if mode == "write" and firstchange.needed(place):
+                return _held(firstchange.stop(place))
+            (entry, at), (bound, _) = listed(place), listed(self.project)
             home = Path(entry["path"]).resolve() if entry else None
             if home != place and (why := autonomy.gone(self.p, cat=cat)):   # it may be one, with rules of its own
                 return self._refused({"autonomy": {"source": autonomy.LOST}, "why": why})
-            rules = projects.approval_rules(entry) if entry else []
+            rules = projects.approval_rules(projects.with_rules_now(projects.with_rules_now(entry, entry["path"], cat), place, cat)) if entry else []
             inner = bool(entry) and entry["path"] != (bound or {}).get("path")          # --rules-ok was not about this one
             if rules and (inner or not self.rules_ok):
                 return self._refused({"approval_rules": rules}) | (
                     {"only_the_person": f"connect that project ({entry['name']}) by itself: this job is not part of the one "
                                         "connected here", "next": "tell the person; the job can go on from there"} if inner else {})
             infos = [autonomy.level_for(entry, self.p, cfg)] if entry else []
+            if entry and projects.leads_elsewhere(entry, at):              # another folder by now: its own level counts too
+                infos.append(autonomy.level_for(autonomy.in_folder(None, place), self.p, cfg))
             for info in (*autonomy.set_around(self.p, place, home), *infos, autonomy.plain_l0(self.p, cfg, place)):
                 if info and (stop := autonomy.gate(info, mode, False, {})):
                     return self._refused(stop)
@@ -487,7 +518,7 @@ class Jobs:
                 live = [r for r in db.execute(*recent).fetchall() if r["run_id"] not in ended and self._live(r["run_id"])]
                 if len(live) >= LIVE:
                     raise Rejected(f"{LIVE} jobs are running already; wait for one of them: "
-                                   + ", ".join(r["run_id"] for r in live))
+                                   + ", ".join(r["run_id"] for r in live), "too_many", n=LIVE)
                 if job := self._held_id(db, a, digest):    # it waited for the person: it starts under the ids it has
                     rid = db.execute("SELECT request_id FROM waiting WHERE run_id=?", (job,)).fetchone()["request_id"]
                     before = db.execute("SELECT run_id FROM jobs WHERE room=? AND sender=? AND request_id=?",
@@ -559,7 +590,7 @@ class Jobs:
     @staticmethod
     def _other_call(rid: str) -> Unsure:
         return Unsure(f"this request_id was used for another call, job {rid}: ccx_show says what became of it. "
-                      "Only for other work use a new one")
+                      "Only for other work use a new one", "request_id")
 
     def _known(self, a: dict) -> dict | None:
         """What became of the same request, when it was sent before and something came of it."""
@@ -658,6 +689,7 @@ class Jobs:
 
     def _still_waiting(self, row) -> dict:
         """Asked again each time: the person may have agreed since."""
+        self._has_its_hub()                                # what stands in its way is looked up there, and noted
         out = {"id": row["run_id"]}
         if row["withdrawn"]:
             return out | {"state": "stopped"}
@@ -716,7 +748,6 @@ class Jobs:
         if not gone or (d / "run.json").exists():
             return None
         try:
-            from .transcript import redact
             log = (d / "bg.log").read_text(encoding="utf-8", errors="replace")[-20000:].strip()
         except OSError:
             log = ""
@@ -726,7 +757,7 @@ class Jobs:
             said = [json.JSONDecoder().raw_decode(log, start)[0]["error"] or said[0]]
         except (IndexError, ValueError, KeyError):
             pass
-        return "it ended before it began" + (f": {_cut(redact(str(said[0])), 240)}" if said else "")
+        return "it ended before it began" + (f": {_cut(said[0], 240)}" if said else "")
 
     def _nothing_ran(self, rid: str) -> bool:
         if not (self.p.runs / rid).exists():               # removed: it is not known, so it is not done again
@@ -743,7 +774,7 @@ class Jobs:
             return False
         if self._live(rid):
             raise Unsure(f"the call that started {rid} was cancelled and the job is being stopped; ask again in a moment, "
-                         "or look with ccx_show")
+                         "or look with ccx_show", "being_stopped")
         from . import recover
         try:
             rec = ledger.load_run(self.p, rid)             # with its sub-agent still at work it is not begun again
@@ -765,7 +796,7 @@ class Jobs:
             return rec.get("cwd") and Path(rec["cwd"]).resolve() == here
         jobs, unread = nested.look(self.p)
         if unread:
-            raise Rejected(f"{unread[0]} cannot be read just now, and it may be changing files here; ask again in a moment")
+            raise Rejected(f"{unread[0]} cannot be read just now, and it may be changing files here; ask again in a moment", "busy_unread")
         busy = next((r["run_id"] for r in jobs if r.get("mode") == "write" and same(r)), None)
         if not busy:
             db = self._db()
@@ -787,10 +818,10 @@ class Jobs:
             return False
         from .workspace import _git
         if going_on:
-            raise Rejected(f"{busy} is changing files in the folder this job would go on in; wait for it with ccx_show")
+            raise Rejected(f"{busy} is changing files in the folder this job would go on in; wait for it with ccx_show", "busy_folder")
         if _git(here, "rev-parse", "--verify", "HEAD")[0] != 0:
             raise Rejected(f"{busy} is changing files in this project, and without git commits there is no way to give "
-                           "this job a copy of its own; wait for it with ccx_show")
+                           "this job a copy of its own; wait for it with ccx_show", "busy_no_copy")
         return True
 
     def _argv(self, a: dict, mode: str, last: dict | None, *, apart: bool = False) -> list[str]:
@@ -803,7 +834,8 @@ class Jobs:
         if last and agent in ("", last.get("agent") or last.get("to")) and mode == last.get("mode"):
             argv = ["resume", last["run_id"]]
         else:
-            argv = ["run", "--to", agent or "auto", "--new", "--mode", mode]
+            same = last and not a.get("mode") and (last.get("agent") or last.get("to"))        # after a question: the AI that answered it
+            argv = ["run", "--to", agent or same or "auto", "--new", "--mode", mode]
             argv += ["--after", last["run_id"]] if last else self._place()
             if apart:
                 argv += ["--worktree"]
@@ -862,7 +894,7 @@ class Jobs:
     def _ccx(self, *argv: str, rid: str | None = None, private: bool = False) -> dict:
         env = {k: v for k, v in os.environ.items()
                if k not in ("CCX_RUN_ID", "CCX_BG_ID", "CCX_ASKED_BY", "CCX_NO_NOTES", "CCX_COPY_ADDED")}
-        env |= {"CCX_LEAD_VIEW": "full", "CCX_HUB": str(Path(self.p.hub).resolve()), **({"CCX_BG_ID": rid} if rid else {}),
+        env |= {"CCX_LEAD_VIEW": "full", **config.hub_env(replace(self.p, hub=Path(self.p.hub).resolve())), **({"CCX_BG_ID": rid} if rid else {}),
                 **({"CCX_ASKED_BY": self.actor} if self.program else {}), **({lead.BEHIND: by} if (by := self._behind()) else {}),
                 **({"CCX_NO_NOTES": "1"} if private else {}),
                 **({"CCX_COPY_ADDED": "1"} if "--worktree" in argv else {})}
@@ -874,7 +906,7 @@ class Jobs:
         except ValueError:
             out = None
         if not isinstance(out, dict):
-            raise Rejected("ccx: " + (_cut((r.stderr or r.stdout).strip()[-400:], 400) or f"ended with {r.returncode}"))
+            raise Rejected("ccx: " + (_cut(redact_words((r.stderr or r.stdout).strip(), commits=True)[-400:], 400) or f"ended with {r.returncode}"))
         return out
 
     def _refused(self, out: dict) -> dict:
@@ -893,7 +925,7 @@ class Jobs:
                         "run `ccx doctor` and put the file it names right" if own.get("source") in (UNREADABLE, NO_CATALOG)
                         else HOW if own.get("source") == LOST
                         else "run: ccx autonomy set L2"
-                        + (f' --project "{own["project"]}"' if own.get("project") else "")), "next": AGAIN}
+                        + (f' --project {typed_folder(own["project"], "PROJECT")}' if own.get("project") else "")), "next": AGAIN}
         why = out.get("error") or out.get("advice") or out.get("why") or out.get("note") or "ccx started nothing"
         hint = re.sub(r"(^|[;,]\s*)(or )?(add )?--force\b.*", "", str(out.get("next") or out.get("hint") or ""))     # not offered here
         return _kept({"next": _cut(hint, 200)} | _not_started(why))
@@ -931,7 +963,7 @@ class Jobs:
         rung, cfg = [{"agent": agent, "model": model}], config.load_config(self.p)
         via = (cfg.get("providers") or {}).get(agent)              # a provider runs on another agent's CLI
         runs_on = via.get("agent", "claude") if via else agent
-        return _cap({"max_usd_late": livecap.late(self.max_usd, rung, {agent: runs_on}, 0),
+        return _cap({"max_usd_late": livecap.late(self.max_usd, rung, {agent: runs_on}, 0, daily=daymoney.held(cfg, rung)),
                      "max_usd_unpriced": livecap.unpriced(self.p, self.max_usd, rung, 0)})
 
     def _plan(self, a: dict, mode: str, why: str, last: dict | None) -> dict:
@@ -1033,13 +1065,14 @@ class Jobs:
             more, states, notes = len(states) > 10 or len(notes) > 5, states[:10], notes[:5]
         upto = f"{states[-1]['changed'] if states else max(job, 0)}.{notes[-1]['seq'] if notes else max(note, 0)}"
         return {"upto": upto} if not since else _kept({
-            "jobs": [_kept({"id": r["run_id"], "state": r["state"], "title": r["title"],
+            "jobs": [_kept({"id": r["run_id"], "state": r["state"], "title": _cut(r["title"], 70),
                             "same_as": self._instead(r["run_id"]) if r["state"] == "not started" else None}) for r in states],
-            "notes": [f"{r['sender']}: {_cut(r['message'], 240)}" for r in notes], "upto": upto, "more": more or None})
+            "notes": [f"{r['sender']}: {redact_words(r['message'], commits=True).strip()}" for r in notes], "upto": upto, "more": more or None})
 
     def _wait_for_news(self, a: dict, cancel) -> dict:
         until, swept = time.monotonic() + min(a.get("wait", 0), self.wait_limit), 0.0
         while True:
+            self._has_its_hub()                            # it may be moved while a call waits
             again = not swept or time.monotonic() - swept > 20
             if again:
                 self._sweep()
@@ -1052,14 +1085,20 @@ class Jobs:
 
     # ---- reading ----
 
+    def _has_its_hub(self) -> None:
+        if why := config.hub_away(self.p):
+            raise Rejected(f"nothing was done: {why}")
+
     def _sweep(self) -> None:
         from . import snapshots
+        self._has_its_hub()                                  # it may be moved while a call waits
         snapshots.sweep(self.p)                              # a job whose ccx process died is closed as interrupted
 
     def _follow(self, rid: str) -> tuple[dict | None, bool]:
         """(the last record of the job, is it still going): a review's fix round is part of the job."""
         from .fixrounds import fix_round_due, fix_round_finishing, follow_chain
         if not (self.p.runs / rid / "run.json").exists():
+            self._has_its_hub()
             if not (self.p.runs / rid).exists():           # its folder is made before its row, so somebody removed it
                 return {"run_id": rid, "state": "finished", "ok": False, "kind": "gone", "error": "its record is gone"}, False
             if why := self._never_began(rid):
@@ -1069,8 +1108,9 @@ class Jobs:
         if last == rid and rec.get("kind") in NOTHING_RAN and (self.p.runs / rid / REPLACED).exists():        # the person is asked under the new id, if at all
             rec = {**rec, "repo_settings_stop": None, "same_as": self._instead(rid),
                    "error": "nothing ran under this id; its request was sent again since"}
-        return rec, (rec.get("state") == "running" or fix_round_due(self.p, rec)
-                     or last != rid and fix_round_finishing(self.p, rec))
+        running = (rec.get("state") == "running" or fix_round_due(self.p, rec)
+                   or last != rid and fix_round_finishing(self.p, rec))
+        return whole(self.p, rec), running
 
     def _instead(self, rid: str) -> str | None:
         """The job that has the request of this one now. Looked up each time: one that could not start gives its place on."""
@@ -1140,6 +1180,7 @@ class Jobs:
         """A job of this project, else the same answer as for one that does not exist."""
         if self._waits(rid):
             raise Rejected(f"{rid} has not started: see ccx_show")
+        self._has_its_hub()                                # else it would be called unknown
         try:
             if not self._ours(rid):
                 raise ValueError
@@ -1185,7 +1226,7 @@ class Jobs:
             self._sweep()
             self._observe()
             upto = self._news()                            # before the list is made: what comes in between is told twice, not lost
-            return self._list(self._items()) | upto
+            return self._list(self._items(), upto["upto"].split(".")[0]) | upto
         self._sweep()
         began = swept = time.monotonic()
         until = began + min(a.get("wait", 0), self.wait_limit)
@@ -1243,6 +1284,7 @@ class Jobs:
     @staticmethod
     def _state(rec: dict, running: bool) -> str:
         """One of STATES."""
+        from .assessment import exit_ok, open_issues
         from .receipt import compact
         if running:
             return "running"
@@ -1254,7 +1296,7 @@ class Jobs:
         if state := {"user_stopped": "stopped", "interrupted": "interrupted", "check_failed": "check failed",
                      "check_baseline_failed": "check failed",
                      "review_issues": "review found problems", "review_failed": "review found problems",
-                     "gone": "failed"}.get(rec.get("kind")):
+                     "gone": "failed", "main_moved": "blocked"}.get(rec.get("kind")):
             return state
         if rec.get("max_usd"):
             return "stopped"
@@ -1264,11 +1306,12 @@ class Jobs:
             return "not reviewed yet"                      # changes by itself once somebody could review it
         res = compact(rec)                                 # its `status` may be lowered for a review that did not run
         said = res.get("reported_status") or res["status"]
-        return said if said in ("partial", "blocked", "stopped") else "done" if res["ok"] else "failed"
+        return (said if said in ("partial", "blocked", "stopped") else "done" if res["ok"] else
+                "review found problems" if open_issues(rec) and exit_ok(rec) else "failed")
 
     def _short(self, rid: str, rec: dict, running: bool) -> dict:
-        from .assessment import review_word
-        from .receipt import compact
+        from .assessment import open_issues, review_of, review_word
+        from .receipt import compact, left_behind
         state = self._state(rec, running)
         if running:
             first = self._rounds(rec)[0]
@@ -1302,21 +1345,23 @@ class Jobs:
         return _kept({
             **look, "id": rid, "state": state, "by": ":".join([res["agent"], *(x for x in str(res["model"]).rsplit("/", 1) if x != "None")]),
             "summary": _cut(res.get("summary"), 400),
-            "problem": _cut(rec.get("error"), 200) if not res["ok"] and not (rec.get("git_held") and rec["kind"] == "env") else None,
+            "problem": _cut(rec.get("error"), 700 if state == "blocked" else 200) if not res["ok"] and not (rec.get("git_held") and rec["kind"] == "env") else None,
             "files": files[:10] + ([f"and {len(files) - 10} more"] if len(files) > 10 else []), "files_from": source,
             "diff": res.get("diffstat"),
+            "main_branch": None if state == "blocked" and rec.get("kind") == remotemain.MOVED else             # `problem` says it
+                _cut(remotemain.said(rec), 700) if remotemain.from_here(rec) else res.get("remote_main") or res.get("remote_main_not_checked"),
             "own_copy": self._apart(rec),
             "check": {True: "passed", False: "failed"}.get(check.get("passed"), "none" if not check else "unclear"),
             "check_reached": reached[0] if (reached := check_reach.of(check)) else None,
-            "review": review_word(rec.get("review")), "reviewed_by": review.get("by"),
+            "review": review_word(seen := review_of(rec)), "reviewed_by": seen.get("by"),
             **({k: rec["review"].get(k) for k in ("since", "waiting_for", "until")} |
-               {"being_reviewed": owed.being_made(self.p, rec["run_id"]) or None} if owed.is_owed(rec) else {}),
+               {"being_reviewed": owed.being_made(self.p, rec.get("work_run") or rec["run_id"]) or None} if owed.is_owed(rec) else {}),
             "decision": "accepted unreviewed" if (rec.get("verdict") or {}).get("unreviewed") else None,
             "not_proven": res.get("agent_not_proven"), "reviewer_not_proven": review.get("reviewer_not_proven"),
             "not_independent": True if review.get("independent") is False else None,
             "review_problem": _cut(review.get("error"), 200) if review.get("verdict") == "not-run" else None,
             "passed_over": [_cut(x, 160) for x in (review.get("passed_over") or [])[:4]],
-            "findings": [_cut(x, 160) for x in (review.get("issues") or [])[:3]],
+            "findings": [_cut(x, 160) for x in ((seen if open_issues(rec) else review).get("issues") or [])[:3]],
             "questions": [_cut(x, 160) for x in (res.get("open_questions") or [])[:3]],
             "moved": _path(rec, moved),
             "not_moved": _cut(stayed.get("not_switched") or (rec.get("quota_no_switch") or {}).get("why")
@@ -1324,6 +1369,7 @@ class Jobs:
             "needs_login": res.get("needs_login"),
             "not_confirmed": not_checked(rec["read_guard_unchecked"]) if rec.get("read_guard_unchecked") else None,
             "stay_in_folder": _cut(res.get("stay_in_folder"), 300),
+            "left_running": left_behind(rec) or None,            # after its AI had ended; ccx does not end them
             "before_it": self._before(res),
             "usd": round(self._usd(rec), 4) if self._usd(rec) or not self._no_price(rec) else None,     # left out: unknown
             "usd_whole_job": self._whole(rec),
@@ -1349,16 +1395,10 @@ class Jobs:
 
     def _later_edits(self, rec: dict) -> str:
         """What to say above a diff made now: is the folder still as the job left it?"""
-        from .workspace import run_snapshot, tree_state, untracked_by_run
-        try:
-            snap = run_snapshot(self.p, rec) or {}
-            after = snap.get("after")
-            if after and tree_state(Path(rec["cwd"])) == after and all(untracked_by_run(snap).values()):
-                return ""
-        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
-            after = None
-        return ("(the folder was edited after this job: later changes are in here too)\n" if after else
-                "(it is not known how the job left the folder: later changes may be in here too)\n")
+        from .workspace import left_as_it_was, run_snapshot
+        same = left_as_it_was(Path(rec["cwd"]), run_snapshot(self.p, rec))
+        return ("" if same else "(it is not known how the job left the folder: later changes may be in here too)\n" if same is None else
+                "(the folder was edited after this job: later changes are in here too)\n")
 
     @staticmethod
     def _apart(rec: dict) -> str | None:
@@ -1369,8 +1409,7 @@ class Jobs:
     @staticmethod
     def _usd(rec: dict) -> float:
         chain = (rec.get("cost_chain") or {}).get("ae_usd")
-        return chain if chain is not None else sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(rec)) + (
-            (rec.get("review") or {}).get("usd") or 0)
+        return chain if chain is not None else own_usd(rec)
 
     def _no_price(self, rec: dict) -> int | None:
         from .delegate import _unknown
@@ -1382,14 +1421,13 @@ class Jobs:
         return not first.get("review_round") and first.get("max_usd_chain") or [0, 0]
 
     def _part(self, rid: str, rec: dict, part: str):
-        from .assessment import review_word
-        from .transcript import redact
+        from .assessment import review_of, review_word
         if part == "review":
             text = "\n".join(f"{r['run_id']}: {review_word(v)} by {v.get('by')}\n" + "\n".join(
                 f"- {x}" for x in v.get("issues_full") or v.get("issues") or [v.get("summary") or v.get("error") or ""])
-                for r in self._rounds(rec) if (v := r.get("review") or {}))
+                for r in self._rounds(rec if not rec.get("work_run") else ledger.load_run(self.p, rec["work_run"])) if (v := review_of(r)))
         elif part == "diff":
-            from .review import changes
+            from .review import beside, changes
             from .workspace import run_snapshot
             if not rec.get("cwd"):                         # it never began
                 return "none"
@@ -1397,8 +1435,15 @@ class Jobs:
                 return "the folder of this job is gone"
             if hold := holds.held(Path(rec["cwd"]), "git"):
                 return "not read. " + holds.said(hold, "git")
-            text = changes(Path(rec["cwd"]), run_snapshot(self.p, rec))[1]
+            cwd, snap, failed = Path(rec["cwd"]), run_snapshot(self.p, rec), []
+            out = beside(cwd, snap, failed)                # in a copy of its own they are its, else maybe another's
+            own = out if self._apart(rec) else []
+            text = changes(cwd, snap, failed, also=own)[1]
+            if failed:                                     # a part of it would pass for the whole
+                return "not read: " + failed[0]
             text = self._later_edits(rec) + text if text else ""
+            if out and not own:
+                text = f"(not shown, new or changed outside the job's folder, maybe by others: {', '.join(out[:20])}{' ...' if len(out) > 20 else ''})\n" + text
         elif part == "check":
             check = rec.get("check") or {}
             text = f"command: {check.get('cmd')}\nexit: {check.get('exit')}\npassed: {check.get('passed')}\n" if check else ""
@@ -1407,7 +1452,7 @@ class Jobs:
             text += f"\n{check['login_hint']}" if check.get("login_hint") else ""
         else:
             text = (rec.get("result") or {}).get("summary") or rec.get("error") or ""
-        text = redact(str(text)).strip()
+        text = (redact if part == "diff" else redact_words)(str(text)).strip()
         return (text if len(text) <= PART else text[:PART] + f"\n… ({len(text) - PART} more characters)") or "none"
 
     def _agents(self) -> dict:
@@ -1425,13 +1470,13 @@ class Jobs:
         return [i for i in now.collect(self.p, self.project, offline=True)["items"]       # of the whole repository
                 if i["source"] in ("run", "queue") and i.get("run_id") and self._ours(i["run_id"])]
 
-    def _list(self, items: list[dict]) -> dict:
+    def _list(self, items: list[dict], jobs_upto: str) -> dict:
         db = self._db()
         try:
             put_off = db.execute("SELECT * FROM waiting WHERE room=? AND withdrawn=0 AND created>? AND run_id NOT IN "
                                  "(SELECT run_id FROM jobs) ORDER BY seq DESC",
                                  (self.room, time.time() - nested.DAYS * 86400)).fetchall()
-            rows = db.execute("SELECT sender, message FROM notes WHERE room=? AND recipient=? AND reply IS NULL AND "
+            rows = db.execute("SELECT seq, sender, message FROM notes WHERE room=? AND recipient=? AND reply IS NULL AND "
                               "claim_id IS NULL AND expires>? ORDER BY seq DESC", (self.room, self.actor, int(time.time()))
                               ).fetchall()
             titles = dict(db.execute("SELECT run_id, title FROM states WHERE room=? AND title<>''", (self.room,)).fetchall())
@@ -1443,7 +1488,7 @@ class Jobs:
                 state = self._still_waiting(r)["state"]
             except Unreadable:                             # of the job it goes on from
                 state = "needs the person"
-            held.append(f"{r['run_id']} {state}: {r['title']}")
+            held.append(f"{r['run_id']} {state}: {_cut(r['title'], 70)}")
         if len(put_off) > 5:
             held.append(f"and {len(put_off) - 5} more that were put off")
         jobs = {}
@@ -1456,11 +1501,14 @@ class Jobs:
                     break
                 except DAMAGED:
                     state = "(record cannot be read)"
-            held.append(f"{rid} {state} {i.get('worker') or ''}: {titles.get(rid) or _cut(i['title'], 70)}")
+            held.append(f"{rid} {state} {i.get('worker') or ''}: {_cut(titles.get(rid) or i['title'], 70)}")
         lines = held
         if len(jobs) > 10:
             lines.append(f"and {len(jobs) - 10} more")
-        notes = [f"{r['sender']}: {_cut(r['message'], 240)}" for r in rows[:5]]
+        notes = []
+        for r in rows[:5]:                                 # listed each time, so only how it begins; what is new is given in full
+            text = _cut(r["message"], 240)
+            notes.append(f"{r['sender']}: {text}" + (f' (all of it: since "{jobs_upto}.{r["seq"] - 1}")' if text.endswith("…") and len(text) == 240 else ""))
         return {"jobs": lines, "notes": notes + ([f"and {len(rows) - 5} older ones"] if len(rows) > 5 else [])}
 
     # ---- views and notes ----
@@ -1492,12 +1540,14 @@ class Jobs:
         if a["decision"] == "stop":
             if not self._started_here(a["id"], self.actor):
                 raise Rejected("only a job you started can be stopped here; the person can stop others")
-            if not running and owed.being_made(self.p, rec["run_id"]):      # its late review, not the job
-                out = self._ccx("stop", rec["run_id"], "--wait", "10")
-                gone = out.get("stopped")
+            work = rec.get("work_run") or rec["run_id"]
+            if not running and owed.being_made(self.p, work):      # its late review, not the job
+                out = self._ccx("stop", work, "--wait", "10")
+                gone, on = out.get("stopped"), (out.get("left_running") or {}).get("sub_agent_ended")
                 what = "the fix after its late review" if out.get("followed_from") or out.get("fix_run") else "its late review"
                 return self._short(a["id"], *self._record(a["id"])) | {
-                    "stop": what + (" is not known to have stopped" if out.get("status") == "stop_unknown" else
+                    "stop": what + (" was stopped, but not all it had started; files may be half changed" if on else
+                                    " is not known to have stopped" if out.get("status") == "stop_unknown" else
                                     " was stopped; files may be half changed" if out.get("stopped") and out.get("followed_from") else
                                     " had already ended" if out.get("fix_run") or gone and out.get("had_ended") else
                                     " was stopped" if gone else " was told to stop")}
@@ -1508,10 +1558,16 @@ class Jobs:
             nothing = re.search(r"not running: nothing to stop(?! yet)", str(out.get("why") or ""))
             if not unsure and (out.get("stopped") or nothing):
                 now = self._short(a["id"], *self._record(a["id"]))         # `stopped` also when it ended by itself just then
+                now |= {"note": out["note"]} if out.get("note") else {}
                 return now if now["state"] == "stopped" else now | {
                     "stop": "it had already ended" if now["state"] != "running" else
                     "stopping" if out.get("stopped") else "nothing to stop right now; look again in a moment"}
             soon = "not running: nothing to stop yet" in str(out.get("why") or "")        # a fix round may start; not asked to stop
+            if unsure and (out.get("left_running") or {}).get("sub_agent_ended"):      # not the AI: what it had started
+                now = self._short(a["id"], *self._record(a["id"]))
+                if now["state"] != "running":
+                    return _kept(now | {"stop": "the AI has ended, but not all it started", "why": _cut(out["why"], 200),
+                                        "next": "stop it again in a moment" if soon else None})
             return _kept({"id": a["id"], "state": "running", "stop": "not known to have stopped" if unsure else
                           "not stopped yet" if soon else "stopping", "why": _cut(out.get("why") or out.get("hint"), 200),
                           "next": "stop it again in a moment" if soon and not unsure else "ccx_show"})

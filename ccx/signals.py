@@ -32,4 +32,5 @@ def measure(brief: str, cwd: Path) -> dict:
         return {}
     n = len(dirs)
     return {"files_named": len(files), "lines": lines, "dirs": sorted(dirs), "with_tests": tested,
+            "only_docs": all(f.endswith(".md") for f in files),
             "suggests": {"files": len(files), "coupling": "one" if n <= 1 else "cross" if n <= 3 else "system"}}

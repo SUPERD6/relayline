@@ -10,7 +10,7 @@ import socket
 import time
 from pathlib import Path
 
-from . import gitconfig, holds, lead, ledger, own_files
+from . import gitconfig, holds, lead, ledger, own_files, remotemain
 from .assessment import task_program
 from .config import Paths
 from .jsonfile import atomic_json, read_json
@@ -187,6 +187,10 @@ def is_id(p: Paths, any_id: str) -> bool:
     return isinstance(any_id, str) and any_id.startswith("w-") and not (p.runs / any_id).is_dir()
 
 
+def _way_on(wid: str, res: dict) -> dict:
+    return {"resume": f"ccx resume {wid}"} if res.get("resume") else {}         # not the one stage by itself
+
+
 def stop(p: Paths, wid: str, wait: float = 15.0) -> dict:
     """`ccx stop w-...`: no further stage starts, and the stage running now is stopped the way `ccx stop <run id>`
     stops a run. The answer says at which stage it stopped; when nothing runs it says so."""
@@ -202,7 +206,7 @@ def stop(p: Paths, wid: str, wait: float = 15.0) -> dict:
             stage, rid = opened[-1]
             res = stop_run(p, rid, wait)
             if res.get("status") == "stop_unknown":
-                return {**base, **res, "stage": stage, "run": res}
+                return {**base, **res, **_way_on(wid, res), "stage": stage, "run": res}
             return {**base, "stopped": bool(res.get("stopped")), "stage": stage, "run_id": rid, "run": res,
                     "why": f"the pipeline's own ccx process was gone; its {stage} run {rid} was still open: "
                            f"{res.get('why') or 'it is stopped now'}", "resume": f"ccx resume {wid}"}
@@ -263,7 +267,7 @@ def stop(p: Paths, wid: str, wait: float = 15.0) -> dict:
     if planted is not None and (stopped or rs_now.get("checking") != checking):
         _take_back(planted, request)        # that check is over: a request left there would refuse its auto-merge
     if res and res.get("status") == "stop_unknown":
-        return {**base, **res, "requested": True, "stage": stage, "run": res}
+        return {**base, **res, **_way_on(wid, res), "requested": True, "stage": stage, "run": res}
     r = {**base, "requested": True, "stopped": stopped}
     if stopped and not (out.get("state") == "stopped" and "`ccx stop`" in str(out.get("why") or "")):
         # it ended by itself before the request was seen: nothing was stopped; say how it really ended (#1256)
@@ -385,7 +389,10 @@ def _settle(p: Paths, cfg: dict, out: dict, rs: dict, cwd: Path) -> None:
                                   "status": rec.get("status"), "usd": round(usd, 6), "cut_off": True,
                                   **({"missing_cost_n": unknown} if unknown else {})})
             gitconfig.note(out["stages"][-1], rec.get("git_config_changed"), rec.get("git_held"))
+            remotemain.note(out["stages"][-1], rec)
     runs = rs["docs"]["runs"]
+    if not rs["runs"].get("docs"):
+        runs.clear()                                   # the stage never began (older records kept a place for it)
     for name in rs["runs"]:
         if name in rs["done"] or not (idle := _before(p, rs, name)[1]):
             continue
@@ -480,7 +487,8 @@ def _moved(cwd: Path, then: dict | None, now: dict | None, files_same: bool) -> 
             "why": why + ". `ccx undo` of its stages puts files back, not commits"}
 
 
-def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, runner=None, say=None) -> dict:
+def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, runner=None, say=None,
+           no_lift: bool = False) -> dict:
     """`ccx resume w-...` (experimental, effect Unknown): go on from where the pipeline stopped. The stages that
     passed are not run again; one cut off in its run continues that run (its session, model and effort); one that had
     ended before its ccx recorded it is judged, not run again; the rest start as usual. What needs the person's yes
@@ -488,8 +496,8 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
     it (or cannot be compared), a stage not started yet would now be done by someone else, the last stage met a
     problem with the machine, or a snapshot the docs check needs is gone. With a check, changes made outside the
     pipeline are checked first; `ccx stop w-...` ends that check. `max_usd`: KEEP = the cap it was started with
-    (kept in its record), None = no cap, a number = that cap; what was spent already counts towards it. Busy: another
-    ccx runs it now."""
+    (kept in its record), None = no cap, a number = that cap; what was spent already counts towards it. `no_lift`: it was
+    no higher than the cap when it was typed, and is held to that. Busy: another ccx runs it now."""
     from .snapshots import sweep
     from .workspace import full_tree, run_check
     folder = _folder(p, wid)
@@ -531,6 +539,9 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
                     "next": f"nothing ran, $0: after that, `ccx resume {wid}`"}
         cap = rs.get("max_usd") if max_usd is KEEP else max_usd
         spent = _spent(rs)
+        if no_lift and max_usd is not KEEP and (had := rs.get("max_usd")) and not 0 < (cap or 0) <= had:
+            return {**base, "state": out.get("state"), "stopped_at": at, "max_usd": had, "why": "nothing ran, $0: its cap is lower "
+                    f"now (${had:g}) than when this was typed, and stays", "next": f"look again, then `ccx resume {wid}`"}
         if cap and spent["usd"] >= cap:
             started = rs.get("max_usd")
             said = (f"the cap it was started with is ${cap:g}" + (f" ({rs['max_usd_from']})" if rs.get("max_usd_from")
@@ -577,8 +588,8 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
         except (OSError, ValueError):
             env = False
         if env:
-            asks.append({"what": "environment", "why": f"its {at} stage stopped on a problem with the machine (kind "
-                         "env): go on only once that is fixed, or the same wall is met and paid for again"})
+            asks.append({"what": "environment", "why": f"its {at} stage stopped on a problem with the machine or the "
+                         "tool's version (kind env): go on only once that is fixed, or the same wall is met and paid for again"})
         docs = rs["docs"]
         gone = (lost(folder, cwd, [docs.get("start"), *(t for r in docs["runs"] for t in r)])
                 if "docs" in rs["recheck"] and not docs.get("unchecked_ok") else [])

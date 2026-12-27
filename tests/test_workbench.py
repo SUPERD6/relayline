@@ -328,6 +328,26 @@ def test_activity_uses_only_this_runs_local_event_metadata(tmp_path, desk):
     assert not row["actions"]
 
 
+def test_a_part_of_the_usage_is_not_shown_as_all_of_it(tmp_path, desk):
+    """#2084: a run that was cut, and one that ran and of which nothing could be read."""
+    read = {"input_tokens": 100, "output_tokens": 10}
+    whole = {"agent": "codex", "started_at": 1, "kind": "ok", "seconds": 2, "ae_usd": .5, "usage": read}
+    part = {**whole, "kind": "user_stopped", "ae_usd": .02, "usage_partial": True}
+    nothing = {**whole, "kind": "timeout", "ae_usd": None, "usage": {"input_tokens": 0, "output_tokens": 0}}
+
+    rec = _run(desk.p, tmp_path / "work")
+
+    def usage(*attempts):
+        ledger.write_record(desk.p.runs / "receipt", {**rec, "attempts": list(attempts)})
+        got = desk.detail(_find(desk, run_id="receipt")["key"])
+        return got["usage"], [bool(a.get("usage_partial")) for a in got["attempts"]]
+    assert usage(whole, whole) == ({"tokens": 220, "ae_usd": 1.0, "seconds": 4, "count": 2}, [False, False])
+    assert usage(whole, part) == ({"tokens": 220, "ae_usd": .52, "seconds": 4, "count": 2, "at_least": True}, [False, True])
+    assert usage(whole, nothing)[0] == {"tokens": None, "ae_usd": None, "seconds": 4, "count": 2}
+    none_seen = {**part, "ae_usd": 0, "usage": {"input_tokens": 0, "output_tokens": 0}}
+    assert usage(none_seen)[0] == {"tokens": 0, "ae_usd": 0, "seconds": 2, "count": 1, "at_least": True}
+
+
 def test_invalid_meter_never_counts_as_zero_or_breaks_other_projects(tmp_path, desk):
     _run(desk.p, tmp_path / "work", "good")
     rec = _run(desk.p, tmp_path / "other", "unknown")

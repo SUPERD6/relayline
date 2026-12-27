@@ -68,15 +68,17 @@ One offer per piece. Small edits, questions, and work that needs your judgement 
 `--force`. Then do every piece yourself and offer none. Cross-vendor review and talk work as before: `ccx ask`,
 `ccx discuss`, `ccx run --mode read --to <other vendor>` (a review of your draft or diff edits nothing), `ccx mem`,
 the board, and `ccx resume` of a run already started. Use `--force` only when the person asks for that one run.
-**Small tasks yourself** (when the person turned on `ccx config set routing.small_self on`; off as shipped): give
-`--lead` and `--files` (source files you expect to change, tests not counted; `--requests N` if you can tell how
-many requests it takes you) to `ccx propose`, and for a piece you would delegate without an offer, run
+**Small tasks yourself** (on as shipped; `ccx config set routing.small_self off` turns it off): a small task is not
+sent out unless the person names who does it ("let Codex do it"). Then it goes there: `ccx run --to <agent> --force`
+for that one task (without `--force` ccx turns a very small one from you back). Otherwise give `--lead` and `--files`
+(source files you expect to change, tests not counted; `--requests N` if you can tell how many requests it takes
+you) to `ccx propose`, and for a piece you would delegate without an offer, run
 `ccx route --lead <your rung> --files N` first. When doing it yourself costs less than delegating's fixed cost on
 your side (your brief, the wait, your acceptance: `small_self.self_cost` shows both, with
 `ccx config set routing.small_self_by cost`; by files, the default, a task within `small_self_files` (1)), it comes back as
-`small_self.applied: true` with a `do-it-yourself` advice: do it here and don't offer it (provisional until a
-measured round). `applied: false` names why it still goes out (it would cost you more, your picked tier, `--needs`,
-a large context of yours, your quota). A person's own `ccx run` and an approved handoff still delegate, whatever the size.
+`small_self.applied: true` with a `do-it-yourself` advice: do it here and don't offer it. `applied: false`
+names why it still goes out (it would cost you more, 45 minutes or more, `--mode read`, `--needs`, a large context of yours, your
+quota). A person's own `ccx run` and an approved handoff still delegate, whatever the size.
 The same rule — one line with what it costs, act only on a yes — holds for a discussion between vendors (section 7).
 
 ## 1. Decide who and with what
@@ -221,7 +223,7 @@ ccx run ... --check "CMD"        # acceptance command: the sub-agent runs it, cc
                                  # it should fail before the change (section 2, failing check first)
 ccx run ... --risk visible       # user-facing / critical work: another vendor's cheap model reviews the diff
 ccx run ... --max-usd 0.5        # start no further rung, review or fix round once $0.5 is spent (needs_lead);
-                                 # counts the whole job, with every resume and --after
+                                 # counts the whole job, with every resume and --after; a higher one: the person types it
 ccx run ... --review on|off      # force or skip it; default auto (risk, 50+ code lines, unsure, claims vs diff,
                                  # weak evidence: no check, a check running no tests, tests not naming the
                                  # changed files/functions, or a check that passed wrong work before;
@@ -238,8 +240,8 @@ Result JSON: status, summary, files_changed, diffstat, check, verification, open
 When the check passed, the review passed (or none ran) and nothing needs you, it is one line (`"view": "line"`:
 summary, files, diffstat, check, recap; after `--worktree` also a short `commit_state` with the commit command in
 `next`, and "N files uncommitted, see commit_state.next" in the recap); `ccx show <run_id>` has the rest, only if you need it.
-After a quota stop, a refused login, or Claude or Antigravity ending midway another agent may go on, each once
-(who, and `--no-fallback`: section 1). Nobody did, or it was a timeout, another crash or `ccx stop`: the session id is
+After a quota stop, a refused login, or Claude or Antigravity ending midway or stuck (`stalled`) another agent may go on, each once
+(who, and `--no-fallback`: section 1). Nobody did, or it was a time limit, another crash or `ccx stop`: the session id is
 kept, `ccx resume <run_id>` continues where it stopped.
 
 For work where a wrong result costs more, let the risk choose how it is done:
@@ -299,8 +301,7 @@ verdict after 12 h when ccx's own check and any review passed (a sub-agent's sel
 (`ccx undo --apply --wrong` records it as wrong in the same step). Your verdict always overrides it, so give one
 whenever you actually looked. It moves no file: a `--worktree` run that is wanted goes into the project with
 `ccx q accept <run_id>` (the answer's `not_in_project`), one that is not with `--dismiss`. On a run that reported `partial`, `--ok 1` accepts the work you finished but routing
-(and splitting, if `--minutes` was given) learn "not done right" for that run. `ccx show <id> --full` only when
-the compact result is not enough. "Which job changed this file?": `ccx show <file>` (say it when it says maybe).
+(and splitting, if `--minutes` was given) learn "not done right" for that run. "Which job changed this file?": `ccx show <file>` (say it when it says maybe).
 
 ## 5. Switching leads
 

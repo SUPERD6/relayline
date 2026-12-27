@@ -91,7 +91,8 @@ class TestTheWebPage(Calls):
     def setUp(self):
         super().setUp()
         from ccx.commands.ui import _interface
-        self.srv = ui.UI(self.p, api=lambda: _interface(self.p))
+        self.inside = None
+        self.srv = ui.UI(self.p, api=lambda: _interface(self.p, self.inside))
         threading.Thread(target=self.srv.httpd.serve_forever, daemon=True).start()
         self.addCleanup(self.srv.httpd.server_close)
         self.addCleanup(self.srv.httpd.shutdown)
@@ -119,6 +120,7 @@ class TestTheWebPage(Calls):
     def test_a_page_that_a_sub_agent_opened_is_not_the_person(self):
         with writes("a.py=x = 1"):
             row = self.ended(self.ask("start", plan=self.ask("plan", wish={"task": "x", "to": {"agent": "codex"}, "mode": "write"})["plan"]["id"], request_id="s")["done"]["job"]["id"])
+        self.inside = "this AI is doing a job ccx gave it"
         with mock.patch.dict(os.environ, {"CCX_DEPTH": "1"}):
             took = self.post("accept", {"job": row["id"], "seen": row["rev"], "ok": True, "request_id": "a"})
             undo = self.post("undo", {"job": row["id"], "seen": row["rev"], "request_id": "u"})

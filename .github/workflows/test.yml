@@ -1,5 +1,5 @@
 name: tests
-# Throw-away branch: the same test files of 12-22 (c383df6d) and of now, one after the other on the same machine.
+# Throw-away branch: how long each test takes on Windows when the suite runs in four parts.
 on:
   workflow_dispatch:
 jobs:
@@ -7,32 +7,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: windows-latest, python: "3.11", share: "3/4"}
-          - {os: windows-latest, python: "3.11", share: "1/4"}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 200
-    defaults:
-      run:
-        shell: bash
-    env:
-      PYTHONUTF8: "1"
+        part: ["1/4", "2/4", "3/4", "4/4"]
+    runs-on: windows-latest
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-        with: {path: m}
-      - uses: actions/checkout@v4
-        with: {path: proto, ref: 9b265aebdcd4da31ff9122f971609cbd89072847}
-      - uses: actions/checkout@v4
-        with: {path: new, ref: 9b265aebdcd4da31ff9122f971609cbd89072847}
+        with: {ref: 46f7e4679d147ea5cd11a93bf348253753056a35}
       - uses: actions/setup-python@v5
-        with: {python-version: "${{ matrix.python }}"}
+        with: {python-version: "3.11"}
       - run: |
           git config --global user.email "ci@example.com"
           git config --global user.name "ci"
-          python -m pip install pytest pytest-xdist
-      - run: |
-          cp -r m/.measure/proto/. proto/
-          git -C proto diff --stat
-          for d in new proto new proto; do echo "== $d"; python m/.measure/probe.py $d "$PWD/m/.measure/site" 7; done
-      - run: python m/.measure/pick.py new new ${{ matrix.share }}
-      - run: python m/.measure/pick.py proto proto ${{ matrix.share }}
+      - run: python -m pip install pytest pytest-xdist
+      - run: python scripts/test_part.py ${{ matrix.part }} --workers auto -q -rs --durations=0 --durations-min=0.05 -o faulthandler_timeout=600
+        env:
+          PYTHONUTF8: "1"

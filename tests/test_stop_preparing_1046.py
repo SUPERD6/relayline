@@ -58,6 +58,12 @@ def test_a_preparing_run_is_asked_to_stop_not_closed(hub):
     assert rows(hub, RID) == [] and not (d / "final.lock").exists()   # nothing closed it, so its own ccx still can
 
 
+def test_a_stop_of_everything_says_the_same_of_it(hub):
+    put(hub)
+    row, = stop_mod.stop_all(hub, 0)["stop_unknown"]                  # what the page goes by (apidoes._will_stop, #2055)
+    assert (row["requested"], row["stopped"], "host" in row) == (True, False, False) and "preparing" in row["why"]
+
+
 def test_a_fresh_heartbeat_keeps_an_old_looking_record_alive(hub):
     d = put(hub)
     age(d / "run.json", recover.STALE_SEC + 60)
@@ -88,7 +94,8 @@ def test_a_record_that_has_a_pid_but_no_ccx_pid_is_still_closed(hub):
     # #1233: its number is no longer ended. Nothing proves it is still the sub-agent (no ccx_pid, no host, no
     # pid_start; it may be anyone's by now), so it is at most named, never ended. No real process is touched
     put(hub, pid=424242, child="python")
-    with mock.patch.object(stop_mod, "kill_tree", return_value=True) as kt, \
+    kt = mock.Mock(return_value=True)
+    with mock.patch.multiple(stop_mod, kill_tree=kt, end_tree=kt), \
             mock.patch.object(recover, "_same_image", return_value=True):
         out = stop(hub, RID, wait=1)
     assert out["state"] == "stopped" and out["killed"] is False

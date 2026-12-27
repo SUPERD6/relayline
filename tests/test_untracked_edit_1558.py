@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import coverage, leadview, namecheck, review, untracked, workspace
+from ccx import coverage, leadview, namecheck, review, review_seen, untracked, workspace
 from ccx.config import Paths
 from test_ccx import Env
 from test_undo_blocked_parent_895 import _link_folder
@@ -200,12 +200,14 @@ def test_a_file_too_big_to_hash_is_told_by_its_size_or_time(repo, monkeypatch):
         write(repo / n, "123456\n")
         os.utime(repo / n, (1000, 1000))
     snap = workspace.undo_snapshot(repo)
-    assert [type(m) for m in snap["untracked_marks"].values()] == [list, list]          # a3, a4: only the time
+    assert [type(m) for m in snap["untracked_marks"].values()] == [list] * 4
     assert workspace.untracked_changed(snap) == {}
     write(repo / "a1", "12345678\n")
     write(repo / "a3", "654321\n")
     os.utime(repo / "a3", (snap["taken"] + 5, snap["taken"] + 5))
     (repo / "a4").unlink()
+    assert workspace.untracked_changed(snap) == {"a1": "changed", "a3": "changed", "a4": "gone"}
+    del snap["untracked_marks"]["a3"], snap["untracked_marks"]["a4"]                    # an older ccx left those out: only the time
     assert workspace.untracked_changed(snap) == {"a1": "changed", "a3": "changed", "a4": "gone"}
 
 
@@ -411,6 +413,7 @@ def test_a_new_file_behind_a_link_is_named_without_its_text(repo, tmp_path_facto
     monkeypatch.setattr(subprocess, "run", lists_it)
     names, diff = review.changes(repo, snap)
     assert "notes/n.py" in names and "SECRET" not in diff and "its folder is a link" in diff
+    assert "notes/n.py" in review_seen.not_whole(diff, 100_000)                   # the reviewer is told of it
     assert namecheck.scan(repo, snap, names, diff)["hits"] == []
 
 
@@ -432,3 +435,4 @@ def test_a_pipe_in_the_place_of_a_file_is_not_opened(repo):
     finally:
         os.close(os.open(notes, os.O_RDONLY | os.O_NONBLOCK))       # lets the writer go
     assert names == ["pipe.txt"] and "not a regular file" in diff and "piped" not in diff
+    assert review_seen.not_whole(diff, 100_000) == ["pipe.txt"]

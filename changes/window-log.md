@@ -1,0 +1,1 @@
+- The log of a chat page opened from the desktop icon (`ui-window.log`) holds the plain address of the page only.

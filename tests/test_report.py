@@ -1,5 +1,6 @@
 """v0.2 part 4: usage accounting, dashboard, settings knob, A/B self-run samples, publishing."""
 import json
+import os
 import subprocess
 import time
 import unittest
@@ -216,7 +217,7 @@ class TestAB(ReportEnv):
         site.mkdir(exist_ok=True)
         (site / "sitecustomize.py").write_text(f"import random\nrandom.random = lambda: {draw}\n", encoding="utf-8")
         return self.j("run", "--from", "claude", "--b", "4", "implement",
-                      env={"CCX_AB_RATE": "", "PYTHONPATH": str(site)})
+                      env={"CCX_AB_RATE": "", "PYTHONPATH": os.pathsep.join([os.environ["PYTHONPATH"], str(site)])})
 
     def test_off_by_default_and_back_on_when_set(self):
         out = self.routed(0.0)                                   # the lowest draw: any rate above 0 would sample it
@@ -233,14 +234,16 @@ class TestAB(ReportEnv):
         self.assertNotIn("ab-sample", out.get("advice") or "")
 
     def test_sample_then_done(self):
-        out = self.j("run", "--from", "claude", "--b", "4", "implement", env={"CCX_AB_RATE": "1"})
+        out = self.j("run", "--from", "claude", "--b", "4", "implement",
+                     env={"CCX_AB_RATE": "1", "CLAUDE_CODE_SESSION_ID": "lead-ab"})
         self.assertFalse(out["delegated"])
         ab_id = out["route"]["ab"]
         self.assertIn("ab-sample", out["advice"])
         self.assertEqual(self.calls(), [])                       # nothing was delegated
         self.claude_transcript("lead-ab", ts=time.time())
+        self.claude_transcript("another", ts=time.time())        # another conversation open meanwhile: not this one's
         row = self.j("ab", "done", ab_id, "--ok", "1")
-        self.assertEqual(row["type"], "selfrun")
+        self.assertEqual((row["type"], row["lead_session"]), ("selfrun", "lead-ab"))
         self.assertEqual(row["messages"], 2)
         self.assertGreater(row["ae_usd"], 0)
         self.j("run", "--from", "claude", "--to", "codex", "--b", "4", "x")

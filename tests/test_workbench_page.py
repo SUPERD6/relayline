@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import board, cli, queue, ui
+from ccx import board, cli, ledger, queue, ui
 from ccx.workbench_actions import Invalid
 from test_workbench import _find, _job, _run, clerk, desk  # noqa: F401 — desk and clerk are fixtures
 
@@ -32,7 +32,7 @@ class El {
   append(...k) { this.kids.push(...k); }
   replaceChildren(...k) { this.own = ""; this.kids = k; }
   *all() { for (const k of this.kids) if (k instanceof El) { yield k; yield* k.all(); } }
-  setAttribute() {} focus() {} setSelectionRange() {}
+  setAttribute() {} focus() {} setSelectionRange() {} addEventListener() {}
   querySelector() { return null; }
   showModal() { this.open = true; }
   close() { this.open = false; this.onclose?.(); }
@@ -111,6 +111,15 @@ def test_a_preview_without_words_names_the_box_to_fill(tmp_path, desk, clerk):
                    "请先写回复内容。", "Write your reply first."]
 
 
+def test_the_reason_why_nothing_can_be_written_is_shown_as_it_is(tmp_path, desk, clerk):
+    _run(desk.p, tmp_path / "work", check={"passed": True})
+    row = _find(desk, run_id="receipt")
+    out = _page(_records(desk), f"""
+        await open("{row['key']}"); await preview("reject"); return said();""",
+                prepare=[[409, {"error": "nothing was done: /drive/hub is not there", "away": True}]])
+    assert out == "nothing was done: /drive/hub is not there"
+
+
 @pytest.mark.parametrize("note", ["", "looked at the page"])
 def test_the_dialog_speaks_of_a_note_only_when_there_is_one(tmp_path, desk, clerk, note):
     _run(desk.p, tmp_path / "work", check={"passed": True})
@@ -121,6 +130,22 @@ def test_the_dialog_speaks_of_a_note_only_when_there_is_one(tmp_path, desk, cler
         return $("preview").textContent;""", prepare=[[200, preview]])
     assert "这条命令这里不会运行" in out and "确认在 2 分钟内有效" in out
     assert ("要另外写" in out) is bool(note)
+
+
+def test_a_part_of_the_usage_is_called_at_least(tmp_path, desk):
+    """#2084, for the run and for the attempt."""
+    read = {"agent": "codex", "started_at": 1, "seconds": 2, "ae_usd": .02, "usage": {"input_tokens": 1500, "output_tokens": 10}}
+    rec = _run(desk.p, tmp_path / "work")
+    unseen = {"usage_partial": True, "ae_usd": 0, "usage": {"input_tokens": 0, "output_tokens": 0}}
+    for more, tokens, cost in (({"usage_partial": True}, "至少 1,510", "至少 $0.02"), ({}, "1,510", "$0.02"), (unseen, "未知", "未知")):
+        ledger.write_record(desk.p.runs / "receipt", {**rec, "attempts": [{**read, **more}]})
+        row = _find(desk, run_id="receipt")
+        texts = _page(_records(desk), f"""
+            await open("{row['key']}");
+            await click([...$("detail").all()].find(e => e.dataset.tab === "usage"));
+            return [...$("detail").all()].filter(e => e.tag === "div" && e.kids.length === 2).map(e => e.textContent);""")
+        assert "Tokens" + tokens in texts and "API 等价费用" + cost in texts, texts
+        assert any(x.startswith("Codex") and x.endswith("2 s" if more is unseen else " · " + cost) for x in texts), texts
 
 
 def test_the_receipt_follows_the_language(tmp_path, desk, clerk):
@@ -171,6 +196,21 @@ def test_a_piece_you_accepted_that_still_waits_for_its_merge_does_not_ask_for_a_
     assert row["status"] == "blocked"
     zh = _page(_records(desk), f"""await open("{row['key']}"); return $("detail").textContent;""")
     assert "你已经验收，但没有合并记录" in zh and "收下" not in zh and "ccx q accept q1 --cwd" in zh
+
+
+def test_a_question_is_shown_with_the_command_that_answers_it(tmp_path, desk):
+    root = tmp_path / "work"
+    _run(desk.p, root, "asker", ok=False, result={"status": "blocked", "summary": "x", "open_questions": ["Which <b>zone</b>?"]})
+    queue.add(root, "piece", "brief")
+    queue.update(root, "q1", status="failed", questions=[{"id": "q1.1", "question": "Keep the old one?", "options": ["yes", "no"]}])
+    run, piece = _find(desk, run_id="asker")["key"], _find(desk, queue_id="q1")["key"]
+    zh, other, en = _page(_records(desk), f"""
+        await open("{run}"); const zh = $("detail").textContent;
+        await open("{piece}"); const other = $("detail").textContent;
+        await open("{run}"); await click($("language")); return [zh, other, $("detail").textContent];""")
+    assert "它停下来问：Which <b>zone</b>?" in zh and 'ccx resume asker --brief-file FILE' in zh and "It stopped to ask: Which <b>zone</b>?" in en
+    assert "把 FILE 换成" in zh and "写进引号里" in other
+    assert "Keep the old one?" in other and 'decide q1.1 --answer "..."' in other
 
 
 def test_an_accept_says_what_is_not_updated_yet(tmp_path, desk, clerk, monkeypatch):

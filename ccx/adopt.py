@@ -8,7 +8,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import autonomy, ledger, notin, plan_check, queue as wq
-from .printed import _is_run_id
+from .printed import _is_run_id, folder
+from .transcript import redact_words
 from .verdicts import how_it_ended
 from .workspace import canonical, worktree_repo
 
@@ -54,14 +55,14 @@ def _row(p, root: Path, top: Path, q: dict, run: str) -> tuple[str | None, dict 
         return None, None, f"its worktree is gone ({wt})"
     on_page = [notin.taken_in(Path(p.runs) / i) for i in _own(p, rec, run)]
     if "unclear" in on_page:
-        return None, None, notin.CUT_OFF + " (放到一半断了)"
+        return None, None, notin.CUT_OFF + " (放到一半断了，或者记录坏了)"
     if "in" in on_page:
         return None, None, ("its changes, or those of the run it went on from, were put into the project folder on the chat page, "
                             "where ccx commits nothing by itself: commit them, or take the rest in there too (改动已经收进项目文件夹了，ccx 没有替你提交)")
     owner = autonomy.repo_of(wt)
     if owner is None or canonical(owner) != canonical(top):
         return None, None, (
-            f"it was given from {owner}, not from this project: `ccx q accept {run} --cwd \"{owner}\"` (不是这个项目的活)"
+            f"it was given from {owner}, not from this project: `ccx q accept {run} --cwd {folder(owner)}` (不是这个项目的活)"
             if owner else f"ccx cannot tell which project it was given from ({wt}): merge its branch by hand")
     items, label, chain = q["items"], str(rec.get("label") or ""), _own(p, rec, run)
     if label.startswith("q:") and (it := items.get(label[2:])):       # the name alone proves nothing: the piece may have
@@ -104,7 +105,7 @@ def _row(p, root: Path, top: Path, q: dict, run: str) -> tuple[str | None, dict 
     if piece and not piece.get("merged"):
         return piece["id"], {"ev": "update", "id": piece["id"], "verified_run": None, **new}, None
     task = _asked(Path(p.runs) / run) or run
-    it = wq.new_item(q, " ".join(task.split())[:TITLE_MAX], task, adopted=True, **new)
+    it = wq.new_item(q, " ".join(redact_words(task, commits=True).split())[:TITLE_MAX], task, adopted=True, **new)
     return it["id"], {"ev": "add", **it}, None
 
 

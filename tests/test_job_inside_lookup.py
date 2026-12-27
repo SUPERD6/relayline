@@ -25,6 +25,7 @@ def windows(tree, monkeypatch):  # noqa: F811
     """A made-up Windows with the job's processes on it."""
     monkeypatch.setattr(nested, "WINDOWS", True)
     monkeypatch.setattr(nested, "LINUX", False)
+    monkeypatch.setattr(runners, "CLOCK_BASE_AT_START", runners.clock_base())     # not of a run of tests an hour long (#2009)
     monkeypatch.setattr(runners, "win_starts", dict)
     monkeypatch.setattr(nested, "_session", lambda pid: None)
     monkeypatch.setattr(runners, "pid_alive", lambda pid: pid in (CODEX, CCX))

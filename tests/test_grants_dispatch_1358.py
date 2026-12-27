@@ -107,6 +107,15 @@ class TestBatch(DispatchEnv):
         self.refused(self.run_it([*argv[:-1], str(other)], gid), gid, "mismatch")
         self.assertEqual((self.row(gid)["state"], self.calls()), ("approved", []))
 
+    def test_a_cap_that_was_agreed_to_is_the_one_it_starts_with(self):
+        for typed, extra in (("3", ()), ("1", ()), ("3", ("--retry",))):
+            with self.subTest(typed, retry=bool(extra)):
+                i = self.add(f"piece {typed}{len(extra)}")
+                wq.update(self.work, i, max_usd=2, **({"status": "failed", "failures": 1} if extra else {}))
+                argv = self.batch("--max-usd", typed, *(("--retry", i, "--force", "--reason", "again") if extra else ()))
+                out = self.run_it(argv, self.issue(argv))
+                self.assertEqual((wq.load(self.work)["items"][i]["max_usd"], self.asked(f"piece {typed}{len(extra)}")), (float(typed), 1), out)
+
     def test_no_draft_for_empty_or_spent_batch(self):
         argv = self.batch()
         with self.assertRaisesRegex(ValueError, "q add"):
@@ -695,10 +704,10 @@ class TestRunAndResume(DispatchEnv):
         detach = common.detach
         children = []
 
-        def change_then_detach(*a):
+        def change_then_detach(*a, **kw):
             ledger.write_record(self.p.runs / rid, {**original, "verdict": False})
             with contextlib.chdir(self.work.parent):
-                children.append(detach(*a))
+                children.append(detach(*a, **kw))
             return children[0]
 
         buf = io.StringIO()

@@ -109,7 +109,7 @@ class Alarmed(Env):
         self.err = err.getvalue()
         return rc, json.loads(out.getvalue()) if out.getvalue().startswith("{") else out.getvalue()
 
-    def detach(self, args, log, env, cwd=None):
+    def detach(self, args, log, env, cwd=None, lone=False):
         self.resumed.append(args)
         with mock.patch.dict(os.environ, env), mock.patch.object(lead, "_handed_on", env[lead.BEHIND]):
             try:
@@ -286,6 +286,24 @@ class GoesOn(Alarmed):
         self.rings()
         self.assertEqual((self.resumed, self.waits(), self.windows.none()), ([], {}, True))
         self.assertIn("mine.txt was changed", self.rec(rid)["go_on"]["why"])
+
+    def test_another_branch_checked_out_at_the_same_commit_keeps_it_from_going_on(self):
+        rid, _ = self.stopped()
+        self.git("checkout", "-q", "-b", "mine")
+        self.old(self.p.runs / rid / "final.lock", self.p.runs / rid / "run.json", ago=HOUR)
+        self.rings()
+        self.assertEqual((self.resumed, self.waits(), self.windows.none()), ([], {}, True))
+        self.assertIn("branch mine is checked out", self.rec(rid)["go_on"]["why"])
+
+    def test_without_git_it_goes_on_with_and_without_a_copy(self):
+        for on in ("false", "true"):
+            with self.subTest(no_git=on), tempfile.TemporaryDirectory() as d:
+                self.ccx("config", "set", "snapshots.no_git", on)
+                (Path(d) / "a.py").write_text("x = 1\n", encoding="utf-8")
+                rid, _ = self.stopped("--cwd", d)
+                self.assertEqual(self.rec(rid)["cwd"], str(Path(d).resolve()))
+                self.assertIsNone(standby._changed(self.p, rid, Path(d), time.time()))
+                self.ccx("stop", rid)
 
     def test_the_cap_of_the_job_holds_with_nobody_there(self):
         rid, _ = self.stopped("--max-usd", "0.01")
@@ -660,6 +678,18 @@ class GoesOn(Alarmed):
                 rid, got = self.stopped()
                 self.assertEqual((said[0][0], self.waits(), self.windows.none()), (0 if listed else 2, {}, True))
                 self.assertIn("called off", got["go_on"])
+
+    def test_a_stop_says_both_that_it_was_over_and_what_it_had_started(self):      # #2037
+        rid, _ = self.stopped()
+        with mock.patch("ccx.runners.still_at_work", return_value=([(77, "node", "")], True)):
+            code, said = self.ccx("stop", rid)
+        self.assertEqual((code, said["stopped"], self.waits()), (2, False, {}))
+        self.assertIn("It will not go on by itself any more. The sub-agent has ended, but 1 program(s)", said["why"])
+        rid, _ = self.stopped()
+        with mock.patch("ccx.runners.still_at_work", return_value=([(77, "node", "")], True)), \
+                mock.patch("ccx.stop.not_by_itself", return_value={rid: {"new": "r-2"}}):
+            _, said = self.ccx("stop", rid)
+        self.assertIn("right now: ccx stop r-2. The sub-agent has ended", said["why"])
 
     def test_what_cannot_be_looked_up_when_it_ends_is_said_and_not_kept(self):
         real = standby.Watch._settle

@@ -82,10 +82,10 @@ def test_the_made_up_page_shows_it_and_writes_nothing(tmp_path, monkeypatch):
         assert page.call("plan", {"trial": True, "text": "fix", "project": "p-shop", "attached": bad})["error"]["code"] == code
 
 
-def send(srv, data, query="name=a.png", origin="same", token=None):
+def send(srv, data, query="name=a.png", origin="same", token=None, to="attach", kind="application/octet-stream"):
     c = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=30)
     own = f"http://127.0.0.1:{srv.port}"
-    c.request("POST", "/api/attach?" + query, body=data, headers={"X-CCX-Token": token or srv.token, "Origin": own if origin == "same" else origin, "Content-Type": "application/octet-stream"})
+    c.request("POST", f"/api/{to}?" + query, body=data, headers={"X-CCX-Token": token or srv.token, "Origin": own if origin == "same" else origin, "Content-Type": kind})
     r = c.getresponse()
     return r.status, json.loads(r.read() or b"{}")
 
@@ -95,8 +95,47 @@ def test_only_the_page_itself_can_hand_one_in(served, monkeypatch):  # noqa: F81
     assert send(served, PNG, origin="https://example.com")[0] == 403 and send(served, PNG, token="no")[0] == 403
     assert send(served, KEY.encode(), "name=k&lang=zh")[1]["error"] == {"code": "secret", "say": chatdesk_files.SAID["secret"]["zh"]}
     assert send(served, KEY.encode(), "name=k&not_secret=1")[1]["ok"]
+    with monkeypatch.context() as away:
+        away.setattr("ccx.ui.hub_away", lambda p: "/drive/hub is not there")
+        gone = {"code": "cannot", "say": "/drive/hub is not there"}
+        assert send(served, PNG)[1]["error"] == gone
+        away.setattr(served.api, "call", None)                                  # it is not asked, so nothing is written
+        away.setattr(served, "_person_gate", None)
+        assert send(served, b'{"trial": true, "plan": "p1"}', to="v1/start", kind="application/json")[1]["error"] == gone
+        away.setattr(served, "made_up", True)
+        assert send(served, PNG)[1]["ok"]
     monkeypatch.setattr(chatdesk_files, "FILE_MAX", 3)
     assert send(served, PNG)[0] == 413 and send(served, b"")[0] == 413
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_files_that_were_not_sent_are_there_after_a_reload(served, tmp_path):  # noqa: F811
+    b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
+    ready = "window.old===undefined && !!document.querySelector('#agents li') && document.getElementById('project').value!==''"
+    free = "document.getElementById('send').getAttribute('aria-disabled')==='false'"
+    give = "(()=>{const d=new DataTransfer();d.items.add(new File(['text %s'],'%s'));document.body.dispatchEvent(new DragEvent('drop',{dataTransfer:d,bubbles:true,cancelable:true}))})()"
+    files, toast = "document.getElementById('files').innerText", "document.getElementById('toast').innerText"
+    try:
+        b.call("Page.navigate", {"url": served.url})
+        b.wait_for(ready)
+        b.evaluate("document.documentElement.lang==='en' || document.getElementById('lang').click()")
+        b.evaluate("document.getElementById('say').value='fix the button'")
+        b.evaluate(give % ("a", "a.txt"))
+        b.wait_for("document.querySelectorAll('#files li').length===1 && !document.querySelector('#files .wait')")
+        b.evaluate("window.fetch=()=>new Promise(()=>{})")                                             # b.txt never arrives
+        b.evaluate(give % ("b", "b.txt"))
+        b.evaluate("window.old=1;location.reload()")
+        b.wait_for(f"{ready} && document.querySelectorAll('#files li').length===1")
+        assert "a.txt" in b.evaluate(files) and "b.txt did not come along" in b.evaluate(toast)
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        b.wait_for(f"!!document.querySelector('[data-f=start]') && {free}")
+        # ccx was started anew meanwhile, or let go of it: the page has only its name, and says so
+        served.api.files.kept.clear()
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        b.wait_for(f"({toast}).includes('a.txt did not come along') && {free}")
+        assert b.evaluate(files) == "" and b.evaluate("document.getElementById('say').value") == "fix the button"
+    finally:
+        b.close()
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")

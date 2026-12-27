@@ -5,6 +5,7 @@ import json
 import subprocess
 import time
 import unittest
+from pathlib import Path
 
 from ccx import queue as wq
 from test_queue_pipeline import QEnv
@@ -22,7 +23,7 @@ class TestUncommittedWork(QEnv):
     def test_writers_after_a_lone_writer_see_its_uncommitted_work(self):
         self.env["FAKE_TOUCH"] = "1"        # the builder changes something (a write run that changes nothing is no_changes)
         # a ran alone in the project folder and left a_done.txt uncommitted; b and c (two writers) used to get
-        # worktrees made from HEAD, without it, and failed. Now they share the folder, as before this change
+        # worktrees made from HEAD, without it, and failed. They share the folder instead, one after the other
         self.git_init()
         a = self.q("add", "a", "--brief", "write a", "--minutes", "5", "--mode", "write", "--to", "codex",
                    "--check", MAKE_A)
@@ -133,7 +134,7 @@ class TestAcceptance(unittest.TestCase):
 
     def test_a_rerun_in_the_project_clears_the_old_worktree(self):
         from ccx.commands.workqueue import _tree_fields
-        fields, sha = _tree_fields({"cwd": "/p/proj", "mode": "write"})
+        fields, sha = _tree_fields({"cwd": "/p/proj", "mode": "write"}, Path("/p/proj"))
         self.assertEqual(fields, {"worktree": None, "branch": None, "verdict": None})
         self.assertIsNone(sha)
 

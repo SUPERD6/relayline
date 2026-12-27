@@ -16,6 +16,7 @@ import inspect
 import math
 import os
 import sys
+import threading
 import time
 import traceback
 from collections.abc import Callable, Iterator
@@ -24,7 +25,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import holds, oslock, readscope, tailread
-from .config import Paths, data_dir
+from .config import Paths, data_dir, hub_env
 from .ledger import Patience, read_record
 from .metering import REFUSED_ON_THE_SPOT, _no_price, cost_unknown, used_tokens_unpriced  # noqa: F401 — moved there, old names kept (#1589)
 from .agents import cli_version
@@ -50,8 +51,9 @@ def _skill_file(p: Paths | None, name: str) -> Path:
 
 
 @lru_cache(maxsize=None)
-def _load(path: str, hub: str):
-    os.environ.setdefault("CCX_HUB", hub)      # learned state goes to the hub, not the skill folder
+def _load(path: str, p: Paths):
+    if not os.environ.get("CCX_HUB"):
+        os.environ.update(hub_env(p))          # learned state goes to the hub, not the skill folder
     spec = importlib.util.spec_from_file_location(f"ccx_skill_{Path(path).stem}", path)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
@@ -65,7 +67,7 @@ def module(p: Paths, name: str):
     # A report call prices tens of thousands of requests: where the skill script is (a layout read plus a few stat
     # calls) is looked up once per call (readscope: in memory, that call only; outside one, every time as before, so
     # a long-running process never keeps an old location).
-    return readscope.held(("skill-module", str(p.hub), name), lambda: _load(str(_skill_file(p, name)), str(p.hub)))
+    return readscope.held(("skill-module", str(p.hub), name), lambda: _load(str(_skill_file(p, name)), p))
 
 
 # #1526: the learned state files (routing, split) are written by ccx and by the task-routing script's own `record`:
@@ -205,7 +207,7 @@ def not_routine(p: Paths, agent: str, model: str, effort: str, failed=None) -> s
                 own = _skill_file(None, "routing")
                 if not at and _skill_file(p, "routing").samefile(own):
                     break
-                tr = module(p, "routing") if at else _load(str(own), str(p.hub))
+                tr = module(p, "routing") if at else _load(str(own), p)
                 rows = [r for r in _table(tr)["rungs"] if (r["agent"], r["model"]) == (agent, model)]
                 if any(r["effort"] == effort for r in rows):
                     break
@@ -674,11 +676,11 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
 
 def _is_price(row) -> bool:
     """Has it the numbers `price_usd` counts with? The multipliers may be left out. Not nan or inf: they would go into
-    the run's record (#1777)."""
+    the run's record (#1777). Nor one below 0: work would lower what was spent, and no cap would hold."""
     need, may = ("input", "cached", "output"), ("cache_write_5m_mult", "cache_write_1h_mult", "long_prompt_tokens",
                                                 "long_prompt_mult")
     return (isinstance(row, dict) and all(k in row for k in need)
-            and all(isinstance(row.get(k, 1), (int, float)) and math.isfinite(row.get(k, 1)) for k in need + may))
+            and all(isinstance(row.get(k, 1), (int, float)) and 0 <= row.get(k, 1) < math.inf for k in need + may))
 
 
 def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = None,
@@ -1002,24 +1004,47 @@ def record_builtin(p: Paths, rung: str, b: float, ok: bool, cost: float | None) 
 
 
 # ------------------------------------------------------------------ checkpoint
+_ONE_ROOT = threading.Lock()
+
+
 def checkpoint(p: Paths, cwd: Path, *args: str) -> None:
-    """Best effort: run a task-checkpoint command in the project at cwd."""
+    """Best effort: run a task-checkpoint command in the project at cwd. Runs of several projects may do so at the same time
+    in one ccx (`ccx batch`), so the project is handed over, not put into the environment; an older copy of the script in
+    the hub knows only that, and is asked by one after another."""
     cp = module(p, "checkpoint")
-    old = os.environ.get("CHECKPOINT_ROOT")
+
+    def root() -> str:                      # the one the person named, if any
+        return os.environ.get("CHECKPOINT_ROOT") or str(cp_root(cwd))
     try:
-        if not old:
-            os.environ["CHECKPOINT_ROOT"] = str(cp_root(cwd))
-        cp.main(list(args))
-    except SystemExit:
-        pass
-    finally:
-        if old is None:
-            os.environ.pop("CHECKPOINT_ROOT", None)
+        if "root" in inspect.signature(cp.main).parameters:
+            cp.main(list(args), root=root(), folder=str(cwd))
+            return
+        with _ONE_ROOT:                     # nor is it read while another one's stands there
+            said = os.environ.get("CHECKPOINT_ROOT")
+            try:
+                os.environ["CHECKPOINT_ROOT"] = root()
+                cp.main(list(args))
+            finally:
+                if said is None:
+                    os.environ.pop("CHECKPOINT_ROOT", None)
+                else:
+                    os.environ["CHECKPOINT_ROOT"] = said
+    except SystemExit as e:
+        if type(e).__name__ == "Busy":
+            print(f"ccx: not noted in the checkpoint: {e}", file=sys.stderr, flush=True)
 
 
-def cp_root(cwd: Path) -> Path:
+def root_of(cwd: Path) -> Path:
+    """The project this folder is in, else where its tasks are kept, for the price of one git process (#1379)."""
+    from . import project
+    git = project.git_dirs(cwd)
+    return project.find_root(cwd, git=git) or cp_root(cwd, said=git)
+
+
+def cp_root(cwd: Path, *, said=None) -> Path:
     """Where the task-checkpoint skill keeps this folder's tasks: the same answer as root() in its checkpoint.py, but
-    the linked worktrees of a bare repository share the folder beside that one (their message board is there)."""
+    the linked worktrees of a bare repository share the folder beside that one (their message board is there).
+    `said`: what `project.git_dirs` got for this same folder; git is asked here when it could not be run there."""
     import subprocess
 
     def shared(common: Path, own: Path) -> bool:    # not the worktree of a submodule, whose folder is in `.git`
@@ -1029,6 +1054,11 @@ def cp_root(cwd: Path) -> Path:
             return Path(cwd)
         top, common, own = dirs
         return common.parent if common.name == ".git" or shared(common, own) else top
+    if said is not None and said.error is None:
+        if said.common is None:
+            return Path(cwd)
+        alone = said.top is None or said.common.name == ".git" or shared(said.common, said.own or Path())
+        return said.common.parent if alone else said.top
 
     def git(*args: str) -> str:
         r = subprocess.run([git_exe(cwd), "rev-parse", *args], cwd=cwd, capture_output=True, text=True,

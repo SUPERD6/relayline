@@ -11,10 +11,12 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 from pathlib import Path
 
-from .config import hub_dir, paths, user_config_file
+from . import printed
+from .config import hub_dir, keep_hub_words, paths, user_config_file
 from .plugintag import (PLUGIN_COMMANDS, plugin_commands, plugin_manual, plugin_pin_note,  # noqa: F401
                         plugin_switch_manual, release_tag, tag_problem, unpinned_reason)     # (moved there, #1589)
 from .agents import bin_argv, find_bin
@@ -57,8 +59,9 @@ def first_target(agents: list[str]) -> str:
 
 
 def first_lines(agents: list[str], indent: str) -> list[str]:
-    """The suggested first delegation, and, for a tool that ships no model while the tiers table gives it none and that
-    cannot run on the account's own, the line saying how to give one: the command alone would stop at "no model"."""
+    """The suggested first delegation, and what the first one that writes will ask. For a tool that ships no model while the
+    tiers table gives it none and that cannot run on the account's own, also the line saying how to give one: the command
+    alone would stop at "no model"."""
     from .agents import has_model, model_hint, own_model
     from .config import load_config
     to = first_target(agents)
@@ -69,6 +72,8 @@ def first_lines(agents: list[str], indent: str) -> list[str]:
         cfg = {}
     if not has_model(to, cfg) and not own_model(to) and model_hint(to):
         out.append(f"{indent}first give {to} a model{model_hint(to)}")
+    out.append(indent + "it only reads. Before a job that may change files in a project, ccx asks you, once for each project: in your terminal, "
+                        "or with a line for you to type when an AI started it")
     return out
 
 
@@ -265,7 +270,15 @@ def cold_start(w: Wizard, p) -> None:
                  f"{COLD_DAYS} days for preferences and pitfalls worth keeping? (read only; rules, no model)",
                  default=True):
         return
-    from . import memsuggest
+    from . import memory
+    try:
+        _offer_suggestions(w, p)
+    except memory.Busy:
+        w.say("  Memory is busy. Saved suggestions wait in `ccx mem suggestions --all`.")
+
+
+def _offer_suggestions(w: Wizard, p) -> None:
+    from . import memsuggest, sessions
     added: list[dict] = []
     for agent, f in recent_sessions():
         try:
@@ -341,7 +354,7 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
     if not w.yes and not advanced and w.interactive:
         # the one question of the default path; everything below then takes the recommended answer
         if w.ask("Set up with the recommended settings (the hub already set, or the default one; wire the tools you "
-                 "have; health check. Every changed file is backed up, `ccx uninstall` removes it again)?",
+                 "have; health check. Every changed file is backed up, `ccx uninstall --apply` takes it out again)?",
                  default=True):
             w.quick = True
         elif w.interactive:                  # a real no; input ended (EOF) falls through to the printed plan
@@ -349,9 +362,16 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
             return 0
 
     w.step(2, "Your hub (personal folder for memory, skills, MCP and the ledger)")
+    if not hub:
+        keep_hub_words()                     # else the default hub would be written into the file in place of yours
     already = user_config_file().exists() and not hub
     where = Path(hub or (str(hub_dir()) if already else w.text("Where should it live?", str(hub_dir())))).expanduser()
     w.say(f"  hub: {where}" + ("  (already set; `ccx setup --hub <path>` to change)" if already else ""))
+    # $CCX_HUB is for this shell: set up as asked, but not made the hub of every later one unless it is named
+    lent = not hub and bool(os.environ.get("CCX_HUB")) and where == hub_dir()
+    if lent:
+        w.say(f'  From CCX_HUB: it is not saved as your hub, but what is wired into the tools (`ccx sync --apply`) names it all the '
+              f'same: the memory block, links to skills of this hub, its MCP servers. To save this one: ccx setup --hub {printed.folder(where)}')
     if hub and _replaces(where):
         w.say(f"  this replaces the hub set before ({_replaces(where)}); nothing in it is moved or deleted")
     if not already:
@@ -359,10 +379,10 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
               "`ccx init --hub … --snapshot … --external-sync …` instead.")
 
     if not w.yes and not w.interactive:
-        return _plan_only(w, where, agents, logged_out)
+        return _plan_only(w, where, agents, logged_out, lent)
     if (w.yes or w.quick) and hub and _replaces(where):
         # --yes (and the recommended-settings answer) answers every question, so it would switch hubs unasked (as a walkthrough's temp hub once did)
-        w.say(f'  Stopped: --yes does not switch hubs. To switch: ccx init --hub "{where}" --force, then ccx setup.')
+        w.say(f'  Stopped: --yes does not switch hubs. To switch: ccx init --hub {printed.folder(where)} --force, then ccx setup.')
         return 1
 
     w.step(3, "Create the hub skeleton (only adds files, never changes existing ones)")
@@ -370,7 +390,7 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
         w.say("  Stopped. Nothing was changed.")
         return 0
     with contextlib.redirect_stdout(io.StringIO()):
-        info = init_hub(str(where), force=True)    # asked above (not --yes), the line before says what it replaces
+        info = init_hub(None if lent else str(where), force=True)    # asked above (not --yes), the line before says what it replaces
     w.say(f"  done: hub {info['hub']}")
 
     both = all(a in agents for a in leads() if get(a).support == "official")     # Claude Code and Codex
@@ -395,7 +415,7 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
                 w.say("  ! " + x)
         w.say("  done")
     elif plan.actions:
-        w.say("  skipped — run `ccx sync --apply` later (`ccx uninstall` removes it again)")
+        w.say("  skipped — run `ccx sync --apply` later (`ccx uninstall --apply` takes it out again)")
 
     w.step(5, "Health check")
     from .doctor import doctor
@@ -453,17 +473,28 @@ def _paid_unseen(agents: list[str]) -> tuple[dict, list]:
 
 def ask_paid(w: Wizard, agents: list[str]) -> None:
     """What ccx cannot read the person looks at once; until then it counts as on (ccx/overflow.py)."""
-    from . import overflow
+    from types import SimpleNamespace
+
+    from . import onlyperson, overflow
     from .agents import get
     from .lang import say
     from .settings import set_setting
     cfg, unseen = _paid_unseen(agents)
+    said = {}
     for a in unseen:
         word = w.text(say("setup_paid_ask", paths(), agent=get(a).display(), where=get(a).paid_where), "").strip().lower()
         if word in ("on", "off"):
-            said = {**overflow.said(cfg), a: word}
-            set_setting(paths(), overflow.KEY, ";".join(f"{k}={v}" for k, v in said.items()))
-            cfg.setdefault("quota", {})["paid_overflow"] = [f"{k}={v}" for k, v in said.items()]
+            said[a] = word
+    if not said:
+        return
+    value = ";".join(f"{k}={v}" for k, v in {**overflow.said(cfg), **said}.items())
+
+    def write(row) -> int:
+        set_setting(paths(), row.key, row.value)
+        return 0
+    # as `ccx config set` typed in a terminal: the same rules for who may, who is told and who is asked
+    row = SimpleNamespace(cmd="config", config_cmd="set", key=overflow.KEY, value=value)
+    onlyperson.through(row, ["config", "set", row.key, row.value], write)
 
 
 def paid_todo(agents: list[str]) -> list[str]:
@@ -499,10 +530,11 @@ def _finish(w: Wizard, agents: list[str], logged_out: list[str]) -> None:
 def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool = False) -> int:
     """`ccx setup --restore PACK` (docs/backup.md): show what would be put back, and do it on a yes."""
     from . import backup, onlyperson
-    from .config import load_config
-    from .settings import SETTINGS
+    from .lang import say
+    from .restored import left_for_you, plain
     if hub or advanced:
         raise ValueError("--restore goes with --yes only: it puts the data into the hub this computer already uses")
+    keep_hub_words()
     p, path = paths(), Path(pack).expanduser().resolve()
     w = Wizard(yes, sys.stdin.isatty())
     gives = backup.brings(p, path)
@@ -518,7 +550,7 @@ def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool
     for what, some in (("skills", gives["skills"]), ("MCP servers", gives["servers"]), ("settings that change", gives["settings"]),
                        ("the command that links skills", [gives["command"]] if gives["command"] else [])):
         if some:
-            w.say(f"    {what}: " + _plain(", ".join(some[:12]) + (f" and {len(some) - 12} more" if len(some) > 12 else "")))
+            w.say(f"    {what}: " + plain(", ".join(some[:12]) + (f" and {len(some) - 12} more" if len(some) > 12 else "")))
     if not w.ask("Put it back?"):
         w.say("  Nothing was changed.")
         return onlyperson.LOOKED
@@ -530,53 +562,11 @@ def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool
         w.say(f"  copies of what had changed meanwhile, or of a rewriting once cut off: {got['later']}")
     if got["notes_changed"]:
         w.say(f"  notes added since then are only there: {', '.join(got['notes_changed'])}")
-    todo = [f"{_plain(x['name'])} was not in the backup: " + _NOT_IN.get(x["why"], x["why"]) for x in got["fill_in"]]
-    roots = projects.get("roots") if isinstance(projects := load_config(p).get("projects"), dict) else None
-    roots = [r for r in roots if isinstance(r, str)] if isinstance(roots, list) else []
-    todo += [f"{_plain(r)} is in your settings (projects.roots) and not on this computer" for r in roots if not _there(r)]
-    todo += _login_todo([ad.name for ad in checked_agents() if find_bin(ad.name) and _login_ok(ad.name) is False])
-    def said(was) -> str:
-        return "not set" if was is None else _plain(json.dumps(was, ensure_ascii=False, default=str))
-    todo += [f"{_plain(key)} would be {said(was)} by the backup, which was not taken over: what "
-             "ccx may do and spend here goes no further than before (now in ccx/settings.toml, which goes before "
-             "tiers.toml). " + (f"`ccx config set {key} ...`" if key in SETTINGS else "Change it there") + " if you want it"
-             for key, was in got["yes_not_taken"]]
-    unset, here = ("no settings file here that could be read had it", "here, as far as that could be read") if got["unread"] else (
-        "it was not set here", "here")
-    todo += [f"{_plain(key)} is {said(v)} now, as in the backup ("
-             + (f"{unset}; ccx ships with {'none' if was is None else said(was)}). `ccx config set {key} ...` if you want it otherwise" if key in SETTINGS
-                else f"{'it was ' * (was is not None)}{said(was)} {here}). Look whether you want it so")
-             for key, v, was in got["came"]]
-    todo += [f"{f} of this computer could not be read: what in it was stricter than the backup is not kept. Its copy is in "
-             f"{got['aside']}" for f in got["unread"]]
-    todo += [f"{key} was {_plain(json.dumps(was, ensure_ascii=False))} in the backup: a folder outside ccx's own, which is not in it. This "
-             "computer keeps its own; bring that folder and set it in ccx/layout.toml if you want it" for key, was in got["elsewhere"]]
-    todo += ["grants, the levels of your projects and how a page is started (`ccx walk set`) are not in a backup: say it again "
-             "where it is asked for",
-             "ccx sync (shows what it would connect to your tools), then ccx sync --apply"]
-    w.say("  Left for you:")
-    for i, t in enumerate(todo, 1):
+    out = [ad.name for ad in checked_agents() if find_bin(ad.name) and _login_ok(ad.name) is False]
+    w.say("  " + say("back_head", p))
+    for i, t in enumerate(left_for_you(p, got, {a: login_hint(a) for a in out}), 1):
         w.say(f"    {i}. {t}")
     return 0
-
-
-_NOT_IN = {"key": "it holds a key or a password; fill that in yourself", "big": "too big; copy it yourself",
-           "link": "it is a link; make it again (`ccx init` and `ccx sync --apply` make ccx's own)",
-           "twice": "another file has the same name in other capitals; copy it yourself",
-           "unread": "it could not be read; copy it yourself",
-           "outside": "it is outside the hub, or its name does not work on every system; copy it yourself"}
-
-
-def _there(folder: str) -> bool:
-    try:
-        return Path(folder).expanduser().exists()
-    except (OSError, ValueError, RuntimeError):         # closed to this user, no path here, or the home of somebody unknown
-        return False
-
-
-def _plain(text: str) -> str:
-    """Of a pack, for the terminal: no control characters."""
-    return "".join(c if c.isprintable() else "?" for c in text)
 
 
 def _replaces(where: Path) -> str | None:
@@ -595,15 +585,15 @@ def _force(where: Path) -> str:
     return " --force" if _replaces(where) else ""
 
 
-def _plan_only(w: Wizard, where: Path, agents: list[str], logged_out: list[str]) -> int:
+def _plan_only(w: Wizard, where: Path, agents: list[str], logged_out: list[str], lent: bool = False) -> int:
     """Not on a terminal and no --yes (e.g. a Claude Code or Codex Bash tool): show every remaining step as the exact
     command, change nothing. Before, it stopped at step 3 and showed nothing of steps 4-7."""
     w.say("\n  Not on a terminal, so setup changes nothing here. The remaining steps as commands (run them yourself,")
     w.say("  or let your agent run them; `ccx setup` in a terminal of your own asks before each change instead):")
     steps = [*_login_todo(logged_out),
-             f'create the hub skeleton (only adds files): ccx init --hub "{where}"' + _force(where),
+             'create the hub skeleton (only adds files): ccx init' + ("" if lent else f' --hub {printed.folder(where)}' + _force(where)),
              "preview the wiring (session-start hook, skills, MCP): ccx sync",
-             "make those changes (each changed file is backed up; `ccx uninstall` removes them): ccx sync --apply",
+             "make those changes (each changed file is backed up; `ccx uninstall --apply` takes them out): ccx sync --apply",
              "health check: ccx doctor",
              *[f"optional, downloads from GitHub (the plugin brings skills, and in Claude Code the hooks; MCP stays with ccx sync): {line}"
                for a in PLUGIN_COMMANDS if a in agents and a not in _plugged() for line in plugin_manual(a)]]
@@ -614,6 +604,6 @@ def _plan_only(w: Wizard, where: Path, agents: list[str], logged_out: list[str])
     w.say("  Then your first delegation:")
     for line in first_lines(agents, "    "):
         w.say(line)
-    w.say(f'  Or accept every step at once: ccx setup --yes --hub "{where}"')
+    w.say("  Or accept every step at once: ccx setup --yes" + ("" if lent else f' --hub {printed.folder(where)}'))
     w.say("  Nothing was changed.")
     return 0

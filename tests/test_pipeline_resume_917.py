@@ -711,6 +711,14 @@ class TestCap(Unit):
         self.assertEqual(out["state"], "done", out.get("why"))
         self.assertEqual(self.doc(wid)["progress"]["max_usd"], 1.0)
 
+    def test_a_cap_lowered_since_the_line_was_looked_at_stays(self):
+        wid = self.go(max_usd=0.015)["pipeline"]
+        for given in (1.0, None):
+            res = self.resume(wid, max_usd=given, no_lift=True)
+            self.assertFalse(res["ran"], res)
+            self.assertIn("its cap is lower now ($0.015)", res["why"])
+        self.assertEqual((self.n["review"], self.doc(wid)["progress"]["max_usd"]), (0, 0.015))
+
 
 class TestRecordChecked(Unit):
     def test_a_damaged_field_inside_the_progress_is_refused(self):
@@ -795,6 +803,11 @@ class TestWhatChangedMeanwhileUnit(Unit):
         s = pipeline_resume.stop(self.p, wid, wait=0)
         self.assertEqual(s.get("run_id"), self.ids["review-1"], s)
         self.assertNotIn("nothing to stop", s["why"])
+        f.write_text(json.dumps({**rec, "state": "running"}), encoding="utf-8")
+        some_go_on = {"status": "stop_unknown", "stopped": False, "resume": f"ccx resume {rec['run_id']}"}      # #2037
+        with mock.patch("ccx.stop.stop_for_cli", return_value=some_go_on):
+            s = pipeline_resume.stop(self.p, wid, wait=0)
+        self.assertEqual((s["status"], s["resume"]), ("stop_unknown", f"ccx resume {wid}"))
 
 
 class TestContinuedReview(Unit):

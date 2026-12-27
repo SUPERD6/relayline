@@ -114,7 +114,10 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
         {"60": 60.0, "0.5": 0.5, "0": 0.0, "-1": -1.0, "inf": INF, "nan": NAN, "false": False, " FALSE ": False},
         {v: f"quota.auto_refresh_min needs a _quota_minutes: could not convert string to float: {v!r}"
          for v in ("", "off", "no", "true", "abc")}),
-    "quota.avoid_above": number("quota.avoid_above"),
+    "quota.avoid_above": (
+        {"0.5": 0.5, "0": 0.0, "1": 1.0, " 0.8 ": 0.8},
+        {**{v: "quota.avoid_above must be a share from 0 to 1 (0.8 = 80%)" for v in ("80", "1.01", "-1", "inf", "nan")},
+         **{v: f"could not convert string to float: {v!r}" for v in ("", "abc", "80%")}}),
     "quota.paid_overflow": (
         {"claude=off": ["claude=off"], " claude = ok ; codex=2026-12-31": ["claude=ok", "codex=2026-12-31"]},
         {v: f"quota.paid_overflow needs a list of agent=on|off|ok|YYYY-MM-DD: {v!r} is not AGENT=on, AGENT=off, AGENT=ok or "
@@ -193,6 +196,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "run.paid_daily_usd": (
         {"0": 0.0, "2.5": 2.5, " 3 ": 3.0},
         {**{v: "run.paid_daily_usd must be 0 (no total) or a positive amount" for v in ("-1", "nan", "inf", "1e999")},
+         "1e300": "run.paid_daily_usd = 1e300 is not a limit for a day: write a number of USD from 0 to 10000",
          **{v: f"could not convert string to float: {v!r}" for v in ("", "abc")}}),
     "run.max_tokens": (
         {"0": 0, "200000": 200000, " 3 ": 3},

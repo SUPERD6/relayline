@@ -21,6 +21,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FAKES = ROOT / "tests" / "fakes"
+sys.path.insert(0, str(ROOT))
+from ccx import firstchange  # noqa: E402
+
 OUT = ROOT / "docs" / "assets" / "demo.svg"
 TASK = "Add slugify() with a test"
 CHECK = "python -m unittest -q"
@@ -58,6 +61,7 @@ def session() -> dict:
             return json.loads(r.stdout)
 
         ccx("init")
+        firstchange.agree(work, "made by this demo", t / "hub")
         route = ccx("route", "--to", "codex", "--b", "2")
         run = ccx("run", "--from", "claude", "--to", "codex", "--b", "2", "--mode", "write", "--check", CHECK, "--review", "on",
                   TASK)

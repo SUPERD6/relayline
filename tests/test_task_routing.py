@@ -161,6 +161,12 @@ class TestMath(unittest.TestCase):
         self.assertLess(tr.attempt_cost(hk, 3, self.pri, mode="read")["input"],
                         tr.attempt_cost(hk, 3, self.pri, mode="write")["input"])
 
+    def test_an_agents_own_start_up_is_used_in_every_mode(self):
+        r = next(r for r in self.pri["rungs"] if r["agent"] == "deepseek")
+        for mode in ("read", "write", None):
+            self.assertEqual(tr.startup_tokens(self.pri, r, mode), 1500, mode)
+            self.assertEqual(tr.attempt_cost(r, 2, self.pri, mode=mode)["input"], 31_500)        # 7 requests, not 231,000
+
     def test_unavailable_mark_expires_and_follows_cli_version(self):
         tr.mark_unavailable(self.state, "codex", "gpt-6-luna", cli="codex-cli 0.153.0")
         self.assertTrue(tr.unavailable(self.state, "codex", "gpt-6-luna", cli="codex-cli 0.153.0"))

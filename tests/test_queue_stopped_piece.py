@@ -175,7 +175,7 @@ class TestStoppedPiece(QEnv):
             self.ccx("stats")
             left = recover.left_running(self.record_of(rec["run_id"]), self.runs / rec["run_id"])
             with mock.patch.object(stop, "_unconfirmed", return_value=left), \
-                    mock.patch.object(stop, "kill_tree", return_value=False), mock.patch.dict(os.environ, self.env):
+                    mock.patch.multiple(stop, kill_tree=mock.DEFAULT, end_tree=mock.DEFAULT), mock.patch.dict(os.environ, self.env):
                 self.assertFalse(stop.stop(Paths(self.hub), rec["run_id"], 0.1)["stopped"])
         self.stays_stopped(one)
 

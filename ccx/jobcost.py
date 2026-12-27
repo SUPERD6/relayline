@@ -3,12 +3,18 @@ legs other agents did (`ccx run --after`, `--carry-on`). The caps `--max-usd` an
 a run that goes on with one starts from here."""
 from __future__ import annotations
 
+import bisect
 import math
 import sys
+import time
 
-from . import daymoney, happened, ledger, livecap, onlyperson
+from . import daymoney, happened, ledger, livecap, onlyperson, readscope, subagents
+from .config import load_config
+from .metering import of_reviews
 from .receipt import _spent, _tokens, _unknown, _unread
 from .request import Request
+from .runroot import queue_piece
+from .wholejob import is_side
 
 CAPS = ("max_usd", "max_tokens")
 NEXT = "give a higher cap for the whole job, or do the rest yourself"
@@ -54,6 +60,8 @@ def fields(req) -> dict:
         out["caps_named"] = list(req.caps_named)
     if req.usual_cap:
         out["usual_cap"] = True
+    if req.budget_usd is not None:
+        out["budget_usd"] = req.budget_usd
     if req.caps_given or usd or tokens:
         out["caps_given"] = list(req.caps_given)
     if tokens:
@@ -96,26 +104,48 @@ def _load(p, rid) -> dict | None:
 
 
 def when(r: dict) -> tuple:
-    """Which of a job's runs began first: an id of an older ccx says it only to the second."""
+    """Which of a job's runs began first. By `ts`: an id says it by the clock on the wall, which goes back an hour once a year,
+    and one of an older ccx only to the second."""
     ts = r.get("ts")
-    return r["run_id"][:15], ts if ledger.is_finite_num(ts) else 0, r["run_id"]
+    if not ledger.is_finite_num(ts):
+        try:
+            ts = time.mktime(time.strptime(r["run_id"][:15], "%Y%m%d-%H%M%S"))
+        except (ValueError, OverflowError):
+            ts = 0
+    return ts, r["run_id"]
+
+
+def _day_before(found: dict) -> str:
+    """How the id of a run that began after the first of these can begin at the earliest, wherever the clock was set since."""
+    first = min(when({**(rec or {}), "run_id": rid})[0] for rid, rec in found.items())
+    return time.strftime("%Y%m%d-%H%M%S", time.localtime(first - 86400)) if first > 86400 else ""
 
 
 def last_in(p, session: str | None, until: dict | None = None) -> dict | None:
     """The last run of ccx's in this conversation, begun before the run `until`: what `--carry-on` goes on with."""
-    last = _last_id(p, session, until)
+    last = last_id(p, session, until)
     return _load(p, last) if last else None
 
 
-def _last_id(p, session: str | None, until: dict | None = None) -> str | None:
-    rows = [r for r in ledger.rows(p) if not r.get("type") and r.get("run_id") and session in (r.get("sessions") or ())
+def _talked_in(row: dict) -> list:
+    """The conversations that a run of this ledger row worked in; of one that was cut off early only the one it went on with is known."""
+    return [*(row["sessions"] if isinstance(row.get("sessions"), list) else ()), row.get("session_id")]
+
+
+def last_id(p, session: str | None, until: dict | None = None) -> str | None:
+    rows = [r for r in ledger.rows(p) if not r.get("type") and r.get("run_id") and session in _talked_in(r)
             and (until is None or when(r) < when(until))] if session else []
     return max(rows, key=when)["run_id"] if rows else None
 
 
+def carried_from(p, rec: dict) -> str | None:
+    """The run in whose conversation this one began with `--carry-on`."""
+    return last_id(p, _carried(rec), rec)
+
+
 def _before(p, rec: dict) -> tuple[str | None, dict | None]:
     """(the run this one is said to go on from, its record when there is one)."""
-    up = _up(rec) or _last_id(p, _carried(rec), rec)
+    up = _up(rec) or last_id(p, _carried(rec), rec)
     return up, _load(p, up) if up else None
 
 
@@ -129,7 +159,7 @@ def _from(p, rid: str, rec: dict | None) -> str | None:
     if rec is not None:
         return _before(p, rec)[0]
     row = next((r for r in ledger.rows(p) if r.get("run_id") == rid and not r.get("type")), {})
-    return happened.after(p.runs / rid) or _last_id(p, row.get("carried_on"), {"run_id": rid, "ts": row.get("ts")})
+    return happened.after(p.runs / rid) or last_id(p, row.get("carried_on"), {"run_id": rid, "ts": row.get("ts")})
 
 
 def root(p, rec: dict) -> str | None:
@@ -156,7 +186,7 @@ def runs(p, prev: dict) -> tuple[dict[str, dict], dict[str, str | None]]:
             todo.append(old)
         else:
             first_ones[rec["run_id"]] = up
-    first, others, up = min(found)[:15], {}, {}
+    first, others, up = _day_before(found), {}, {}
     try:
         names = [d.name for d in p.runs.iterdir() if d.name[:15] >= first and d.name not in found]
     except OSError:
@@ -172,21 +202,71 @@ def runs(p, prev: dict) -> tuple[dict[str, dict], dict[str, str | None]]:
     return found, first_ones
 
 
-def past_damaged(p, found: dict, up: list[str]) -> dict:
+def _answered(rec: dict) -> bool:
+    """A message answered in a session of the job, by an AI that may change files: no work on the job, but in its folder."""
+    return is_side(rec) and rec.get("mode") == "write"
+
+
+def whole(p, rows: list[dict]) -> dict[str, list[dict]]:
+    """{the run a job began with: the ledger rows of all of it, its reviews too}, in the order they began. For looking at many
+    jobs that are over: it reads a record only of a run that goes on with another, once."""
+    by_id, came, talks = ledger.runs_by_id(rows), {}, {}
+    for r in sorted(by_id.values(), key=when):
+        for sid in dict.fromkeys(x for x in _talked_in(r) if isinstance(x, str)):
+            if sid:
+                talks.setdefault(sid, []).append(when(r))
+    for rid, r in by_id.items():
+        def last(session) -> str | None:            # as last_id, without going through the ledger for each
+            before = talks.get(session, []) if isinstance(session, str) else []
+            at = bisect.bisect_left(before, when(r))        # noqa: B023 — used in this round only
+            return before[at - 1][-1] if at else None
+        if str(r.get("label") or "").startswith("review:"):
+            came[rid] = r["label"][7:]
+        elif r.get("resume_chain") or r.get("carried_on"):
+            try:
+                rec = _load(p, rid)
+                came[rid] = _up(rec) or last(_carried(rec)) if rec else happened.after(p.runs / rid) or last(r.get("carried_on"))
+            except Exception:  # noqa: BLE001 — an odd old record: its conversation tells
+                came[rid] = None
+            came[rid] = came[rid] or last(r.get("session_id"))
+    out: dict[str, list[dict]] = {}
+    for r in sorted(by_id.values(), key=when):
+        rid = r["run_id"]
+        at, seen = rid, set()
+        while came.get(at) in by_id and at not in seen:
+            seen.add(at)
+            at = came[at]
+        out.setdefault(at, []).append(r)
+    return out
+
+
+@readscope.once
+def past_damaged(p, found: dict, up: list[str], answers: bool = False) -> dict:
     """The runs of a job, {id: record}, with those that records do not lead to: one whose own is gone or damaged is None,
-    and events.jsonl says what it went on from. up: what the first ones went on from."""
+    and events.jsonl says what it went on from. up: what the first ones went on from. `answers`: with those `_answered`."""
     found = dict(found)
     while up:
         if (rid := up.pop()) not in found:
             found[rid] = _load(p, rid)
             up += [x for x in [_from(p, rid, found[rid])] if x]
-    first, rows = min(found)[:15], {r.get("run_id"): r for r in ledger.rows(p) if not r.get("type")}
+    first, rows = _day_before(found), {r.get("run_id"): r for r in ledger.rows(p) if not r.get("type")}
+    talks = {a.get("session_id") for rec in found.values() for a in ledger.attempts_of(rec or {})} - {None} if answers else set()
     recs = {d.name: _load(p, d.name) for d in p.runs.iterdir() if d.name[:15] >= first and d.name not in found
-            and (d.name not in rows or rows[d.name].get("resume_chain") or rows[d.name].get("carried_on"))}
-    later = {rid: _from(p, rid, rec) for rid, rec in recs.items() if rec is None or _on_the_job(rec)}
+            and ((row := rows.get(d.name)) is None or row.get("resume_chain") or row.get("carried_on")
+                 or row.get("mode") == "write" and not talks.isdisjoint(row.get("sessions") or ()))}
+    later = {rid: _from(p, rid, rec) for rid, rec in recs.items() if rec is None or _on_the_job(rec) or answers and _answered(rec)}
     while more := [rid for rid, came in later.items() if came in found and rid not in found]:
         found.update({rid: recs[rid] for rid in more})
     return found
+
+
+@readscope.once
+def in_its_folder(p, prev: dict) -> dict[str, dict | None]:
+    """`runs`, with all others that may have changed files for it: one whose record is there and cannot be read (None), and a
+    message answered in its session."""
+    found, first_ones = runs(p, prev)
+    return {rid: rec for rid, rec in past_damaged(p, found, [up for up in first_ones.values() if up], answers=True).items()
+            if rec or (p.runs / rid / "run.json").exists()}
 
 
 def before(p, prev: dict, job=None) -> dict:
@@ -207,15 +287,14 @@ def before(p, prev: dict, job=None) -> dict:
         for k, v in zip(out, (usd, tokens, reads, unknown, unread)):
             out[k] += v
     for rid, rec in found.items():
-        rv = rec.get("review") or {}
         if rows := reviews.get(rid):       # every review there was: the record has the last one, and none that was dropped
-            rec = {**rec, "review": None}
+            rec = {**rec, "review": None, "review_dropped": None}
             for row in rows:
                 u = row.get("usage") or {}
                 add(row.get("ae_usd") or 0, sum(u.get(k) or 0 for k in ("input", "cached", "output")), u.get("cached") or 0,
                     int(ledger.row_cost_unknown(row)), int(ledger.row_usage_unread(row)))
         mine = _tokens(rec)
-        add(_spent(rec), mine["tokens"], mine["cache_reads"], _unknown(rec), _unread(rec) + (0 if rows else int(rv.get("used_unknown") or 0)))
+        add(_spent(rec), mine["tokens"], mine["cache_reads"], _unknown(rec), _unread(rec) + int(of_reviews(rec, "used_unknown")))
         if rid in first_ones:              # what came before it: a pipeline's earlier stages, a run that was cleaned up
             up = first_ones[rid]
             was, usd = rec.get("cap_chain") or {}, rec.get("max_usd_chain") or [0, 0]
@@ -237,15 +316,18 @@ def named_last(found: dict[str, dict], cap: str) -> dict | None:
     return max((r for r in found.values() if cap in (r.get("caps_named") or ())), key=when, default=None)
 
 
-def look(p, prev: dict, caps: dict) -> None:
-    """Before `--bg` detaches: raise JobSpent as the run itself would. A pipeline's stage counts as one there too."""
-    take_over(p, Request(to="", brief="", **caps), prev)
+def look(p, prev: dict | None, caps: dict, *, ask: bool = False, after: bool = False) -> None:
+    """Before `--bg` detaches: raise JobSpent as the run itself would. A pipeline's stage counts as one there too. `ask`: this is
+    the last look before it starts, so the person is asked about a raised cap here, where they are. `after`: it is `ccx run --after`."""
+    take_over(p, Request(to="", brief="", handover=after, **caps), prev, ask=ask)
 
 
-def take_over(p, req, prev: dict | None) -> None:
+def take_over(p, req, prev: dict | None, *, ask: bool = False) -> None:
     """Tell a run that goes on with a job what that cost, and keep the caps last named for the job when none is named
     now. Raises JobSpent when one is used up."""
     if not prev:
+        if (req.to or ask) and (over := over_usual(p, req)):
+            _raise(p, req, "run", over)
         return
     try:
         job = runs(p, prev)
@@ -265,8 +347,13 @@ def take_over(p, req, prev: dict | None) -> None:
             req.caps_given = (*req.caps_given, k)
             if k == "max_usd":
                 req.usual_cap = bool((named or prev).get("usual_cap"))
+    budget = (job and named_last(job[0], "budget_usd") or prev).get("budget_usd")
+    if "budget_usd" in req.caps_named and req.budget_usd > subagents.cap_usd(budget, load_config(p)):
+        raised.append(f"--budget {req.budget_usd:g}")
+    elif req.budget_usd is None:           # kept, as the others are
+        req.budget_usd = budget
     if req.max_usd is None and req.max_tokens is None:
-        return _tell(p, req, prev, raised)
+        return _tell(p, req, prev, raised, ask)
     try:
         cost = before(p, prev, job)
     except Exception as e:  # noqa: BLE001 — an odd old record never fails the run; its receipt says the cap may not hold
@@ -282,14 +369,38 @@ def take_over(p, req, prev: dict | None) -> None:
             f"nothing was started: this job has used {livecap.amount(hit, 'spent', '.4f')}{more}, and its cap is "
             f"{livecap.amount(hit)}. The cap ({name}, or [run] {name[2:].replace('-', '_')}) counts the whole job, whoever works "
             "on it.", name, hit)
-    _tell(p, req, prev, raised)
+    _tell(p, req, prev, raised, ask)
 
 
-def _tell(p, req, prev: dict, raised: list[str]) -> None:
-    """The next session's start says that the AI in the lead raised a cap; not for a look (no `to`)."""
-    if raised and req.to:
-        how = "run --carry-on" if not req.resume_run else f"{'run --after' if req.handover else 'resume'} {prev['run_id']}"
-        onlyperson.raised_cap(p, " ".join(["ccx", how, *raised]))
+def over_usual(p, req) -> list[str]:
+    """What was typed for a job that begins and lies above the caps that every job has here (`[run]`); 0: none at all."""
+    usual, out = load_config(p).get("run") or {}, []
+    for k in CAPS:
+        try:
+            now, have = getattr(req, k), usd(usual.get(k))
+        except ValueError:                 # a wrong one is said where it would be used
+            continue
+        if k in req.caps_named and have and (not now or now > have) and not (req.usual_cap and k == "max_usd"):
+            out.append(f"--{k.replace('_', '-')} {now or 0}")
+    return out
+
+
+def _tell(p, req, prev: dict, raised: list[str], ask: bool = False) -> None:
+    """A cap is raised: the person is asked, where that is switched on, and the next session's start says it when the AI in
+    the lead did it; not for a mere look (no `to`)."""
+    if raised and (req.to or ask):
+        how = "run --carry-on" if req.to and not req.resume_run else f"{'run --after' if req.handover else 'resume'} {prev['run_id']}"
+        _raise(p, req, how, raised)
+
+
+def _raise(p, req, how: str, raised: list[str]) -> None:
+    if req.caps_agreed:
+        return
+    line, amounts = " ".join(["ccx", how, *raised]), " ".join(raised)
+    if req.to:
+        onlyperson.raised_cap(p, line, amounts, how != "run")
+    else:                                  # before it detaches: the half that does the work tells
+        onlyperson.ask_cap(line, amounts, how != "run")
 
 
 def more(spent: float, cap: float) -> float:
@@ -301,7 +412,7 @@ def later(p, req, rec: dict, counted: dict) -> None:
     """For a review of `rec`, or the fix round after it, that comes when the job may have gone on (ccx/latereview.py): the
     caps last named for the job, and in the `chain_*` what all of it cost but `counted`, which whoever runs `req` adds
     before asking whether a cap is reached. A piece of the queue has the queue's own budget."""
-    if str(rec.get("label") or "").startswith("q:"):
+    if queue_piece(rec):
         req.caps_given = tuple(rec.get("caps_given") or ())         # no limit was named, too: `usual` leaves it alone
         return
     try:
@@ -313,16 +424,16 @@ def later(p, req, rec: dict, counted: dict) -> None:
     mine = _tokens(counted)
     for k, own in (("chain_usd", _spent(counted)), ("chain_tokens", mine["tokens"]), ("chain_cache_reads", mine["cache_reads"]),
                    ("chain_unknown", _unknown(counted)),
-                   ("chain_unread", _unread(counted) + int((counted.get("review") or {}).get("used_unknown") or 0))):
+                   ("chain_unread", _unread(counted) + int(of_reviews(counted, "used_unknown")))):
         setattr(req, k, max(0, getattr(req, k) - own))
 
 
 def raised(rec: dict) -> list[str]:
     """The option a resume of this run needs because its job has used up its cap: as much again on top. [] when there is
     something left, or no cap."""
-    was, lost = rec.get("cap_chain") or {}, rec.get("review_dropped") or {}
-    usd = (was.get("usd") or 0) + _spent(rec) + (lost.get("usd") or 0)
-    tokens = (was.get("tokens") or 0) + _tokens(rec)["tokens"] + (lost.get("tokens") or 0)
+    was = rec.get("cap_chain") or {}
+    usd = (was.get("usd") or 0) + _spent(rec)
+    tokens = (was.get("tokens") or 0) + _tokens(rec)["tokens"]
     out = []
     for flag, cap, spent in (("--max-usd", rec.get("max_usd_cap"), usd), ("--max-tokens", rec.get("max_tokens_cap"), tokens)):
         if cap and spent >= cap:

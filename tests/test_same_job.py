@@ -1,6 +1,7 @@
 """A job stays one job whoever goes on with it: `ccx run --after` (another agent, another mode), and the caps `--max-usd` /
 `--max-tokens`, which count all of its runs. Fake CLIs only."""
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -10,10 +11,12 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import delegate, jobcost, ledger, needsyou  # noqa: E402
-from ccx.commands import after  # noqa: E402
+from ccx import board, delegate, jobcost, ledger, needsyou, receipt, ui  # noqa: E402
+from ccx.commands import after, workqueue  # noqa: E402
 from ccx.config import Paths  # noqa: E402
+from ccx.mcp_jobs import Jobs  # noqa: E402
 from ccx.request import Request  # noqa: E402
+from ccx.runners import proc_start  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
 CHECKPOINT = Path(__file__).resolve().parent.parent / "skills" / "task-checkpoint" / "scripts" / "checkpoint.py"
@@ -158,6 +161,21 @@ class TestNextLeg(Job):
             other = self.first("--review", "off", write="d.py=d = 1")
             delegate.refuse_if_busy(self.p, self.rec(other))                       # another job is not in its way
 
+    def test_not_beside_an_agent_of_the_same_job_that_is_not_over_itself(self):
+        """Its run is over, a program of its own is not (takeover_run.itself_at_work): whichever run of the job is named."""
+        one = self.first("--review", "off")
+        two = self.after(one)["run_id"]
+        three = self.go("resume", two, "go on")["run_id"]
+        f = self.p.runs / three / "run.json"
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        f.write_text(json.dumps({**rec, "agent_running": [
+            {"pid": os.getpid(), "name": "codex", "started": "", "start": proc_start(os.getpid())}]}), encoding="utf-8")
+        for rid in (one, two, three):
+            with self.subTest(rid=rid), self.assertRaisesRegex(delegate.SessionBusy, f"run {three} is over, but its agent itself still runs"):
+                delegate.refuse_if_busy(self.p, self.rec(rid))
+            delegate.refuse_if_busy(self.p, self.rec(rid), not_agent=(os.getpid(),))
+        delegate.refuse_if_busy(self.p, self.rec(self.first("--review", "off", write="d.py=d = 1")))
+
     def test_cut_off_before_it_had_a_session_it_starts_again_with_all_of_it(self):
         one = self.first("--review", "off")
         two = self.after(one)["run_id"]
@@ -242,6 +260,13 @@ class TestCap(Job):
         two = self.rec(self.go("resume", one, "go on")["run_id"])
         self.assertIsNone(two.get("max_usd_cap"))
         self.assertEqual(two["caps_given"], ["max_usd"])
+
+    def test_the_cap_counts_the_whole_job_whatever_the_run_is_called(self):
+        one = self.first("--review", "off", "--max-usd", "0.001")
+        before = len(self.calls())
+        self.after(one, "--label", "q:q1", code=(3,))
+        self.assertIn("nothing was started: this job has used", self.err)
+        self.assertEqual(len(self.calls()), before)
 
     def test_a_cap_from_the_settings_is_the_one_of_now(self):
         self.ccx("config", "set", "run.max_usd", "0.0000001")
@@ -342,6 +367,31 @@ class TestCap(Job):
         self.assertAlmostEqual(got["chain_usd"] - was["chain_usd"], 0.5)                          # once, not twice
         self.assertEqual((got["chain_tokens"] - was["chain_tokens"], got["chain_cache_reads"] - was["chain_cache_reads"]), (16, 5))
 
+    def test_a_review_that_was_dropped_counts_once_for_the_job(self):
+        one = self.first("--review", "off", "--max-usd", "5")
+        was = jobcost.before(self.p, self.rec(one))
+        dropped = {**self.rec(one), "review_dropped": {"usd": 0.5, "tokens": 16}}
+        self.assertAlmostEqual(jobcost.before(self.p, dropped)["chain_usd"] - was["chain_usd"], 0.5)      # its record has it
+        row = {"run_id": "r-review", "label": f"review:{one}", "agent": "codex", "ae_usd": 0.5, "usage": {"input": 9, "cached": 5, "output": 2}}
+        with open(self.p.ledger, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+        self.assertAlmostEqual(jobcost.before(self.p, dropped)["chain_usd"] - was["chain_usd"], 0.5)      # and the ledger, too
+        self.assertAlmostEqual(receipt._spent(dropped) - receipt._spent(self.rec(one)), 0.5)               # within the run itself
+        self.assertEqual(receipt._tokens(dropped)["tokens"] - receipt._tokens(self.rec(one))["tokens"], 16)
+        for of in (workqueue._item_cost, ui._usd, Jobs._usd):                        # a queue's budgets, the page, a tool's answer
+            self.assertAlmostEqual(of(dropped) - of(self.rec(one)), 0.5, msg=of)
+        self.assertIn("$1.6000", board.post_run(self.p.hub / "board.jsonl", {"run_id": "r-x", "attempts": [{"ae_usd": 1.0, "usage": {"input": 1}}],
+                                                "review": {"usd": 0.1}, "review_dropped": {"usd": 0.5}}, "finished")["text"])
+
+    def test_a_dropped_review_of_unknown_cost_is_said(self):
+        done = mock.Mock(is_alive=lambda: False)
+        rec = {"run_id": "r", "attempts": [], "review_dropped": {"usd": 0.1, "tokens": 5, "usd_unknown": 1, "by": "codex:x"}}
+        delegate._finish_review({"thread": done, "cancel": mock.Mock(), "run_id": "r",
+                                 "shadow": {"review": {"usd": 0, "usd_unknown": 1, "used_unknown": 1}}}, rec, self.p, keep=False)
+        self.assertEqual(rec["review_dropped"], {"usd": 0.1, "tokens": 5, "usd_unknown": 2, "used_unknown": 1, "by": "codex:x"})
+        self.assertEqual(receipt._unknown(rec), 2)
+        self.assertTrue(workqueue._cost_unknown(self.p, rec))
+
     def test_what_a_button_starts_has_a_higher_cap(self):
         out = self.go("run", "--to", "claude", "--mode", "write", "--new", "--no-escalate", "--no-fallback", "--check", "exit 1", "--review", "on",
                       "--max-usd", "0.0000001", "write half.py", write="half.py=x = 1")
@@ -378,6 +428,12 @@ class TestCap(Job):
                          FAKE_STATUS_CODEX="quota_real")
         f = self.p.runs / one / "run.json"
         rec = {**json.loads(f.read_text(encoding="utf-8")), "cwd": str(self.work / "gone")}
+        own = {"pid": os.getpid(), "name": "codex", "started": "", "start": proc_start(os.getpid())}
+        f.write_text(json.dumps({**rec, "agent_running": [own]}), encoding="utf-8")                # its agent is not over itself
+        runs = len(list(self.p.runs.iterdir()))
+        self.go("task", "resume", task, code=(1, 3))
+        self.assertIn("agent itself still runs", self.err)
+        self.assertEqual(len(list(self.p.runs.iterdir())), runs)
         f.write_text(json.dumps(rec), encoding="utf-8")
         got = self.rec(self.go("task", "resume", task)["run_id"])
         self.assertEqual((got["max_usd_cap"], got["mode"], got.get("resumed_from")), (5, "read", None))

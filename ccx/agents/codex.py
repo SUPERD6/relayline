@@ -375,10 +375,11 @@ def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Ou
             turns.append(used)
         elif t == "item.completed":
             item = ev.get("item") or {}
-            if item.get("type") in ("agent_message", "assistant_message"):
+            if isinstance(item, dict) and item.get("type") in ("agent_message", "assistant_message"):
                 last_agent_msg = item.get("text") or last_agent_msg
         elif t in (codex_log.TURN_FAILED, "error"):
-            msg = ev.get("message") or (ev.get("error") or {}).get("message") or json.dumps(ev)
+            err = ev.get("error")
+            msg = ev.get("message") or (err.get("message") if isinstance(err, dict) else err) or json.dumps(ev)
             errors.append(str(msg))
     if {} not in turns:              # else out.usage stays {}: unknown, not the part that could be read (#1564)
         tot = {k: sum(u[k] for u in turns) for k in ("input", "cached", "output")}
@@ -422,13 +423,13 @@ def _codex_growth(total: dict, before: dict) -> dict:
     return usage_dict(fresh=max(0, d["input"] - d["cached"]), cached=d["cached"], out=d["output"])
 
 
-def _add_children(usage: dict, session: str, since: float, kids: dict, unread: list | None = None) -> dict:
+def _add_children(usage: dict, session: str, since: float, kids: dict, unread: list | None = None, home: Path | None = None) -> dict:
     """Add what the session's own multi_agent children used since `since`: their tokens are not in its
     turn.completed. `kids` keeps each child's counted total, so a resumed session counts only the growth. Children
     whose usage cannot be read (#1564) go to `unread`: the sum is then only a known lower bound."""
     from ..usage import codex_children
     try:
-        found = codex_children(session, since - 5, unread=unread)
+        found = codex_children(session, since - 5, home, unread=unread)
     except Exception:  # noqa: BLE001 — accounting must never break a run
         if unread is not None:
             unread.append(session)
@@ -552,10 +553,19 @@ def ask_models(argv: list[str], env: dict) -> dict[str, bool]:
     return out
 
 
+def mcp_servers() -> dict:
+    try:
+        got = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8")).get("mcp_servers")
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
 ADAPTER = Adapter(
     name="codex", vendor="openai", support="official", tested_version="0.164.0",
     build=codex_invocation, parse=parse_codex,
     login_argv=("login", "status"), home=codex_home,
+    mcp_servers=mcp_servers, mcp_remove=("mcp", "remove"),      # ends with 0 for a name it does not have (0.180.0)
     session_files="<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*.jsonl (session_meta has cwd and, for its own "
                   "sub-agents, the parent thread)",
     context="ccx.context_share:CODEX",
@@ -565,7 +575,7 @@ ADAPTER = Adapter(
     permissions='-c sandbox_mode="read-only" | --sandbox workspace-write (config [permissions.codex])',
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True, quota_source="codex_sessions",
     ask_quota=ask_quota, ask_models=ask_models, paid_where="chatgpt.com/codex/settings/usage",
-    live_cost=True, usage_live="session", ended=ends_with(codex_log.TURN_DONE, codex_log.TURN_FAILED),
+    live_cost=True, usage_live="session", home_env="CODEX_HOME", ended=ends_with(codex_log.TURN_DONE, codex_log.TURN_FAILED),
     turn_hook=False, model_args=MODEL_ARGS, stand_in="ccx.agents.standin_codex:TOOL",
     repo_files=(".codex/config.toml", ".codex/hooks.json", ".codex/rules"), repo_files_off=True,
     services=("https://chatgpt.com", "https://api.openai.com"),

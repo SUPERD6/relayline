@@ -66,6 +66,20 @@ class TestData(Env):
         self.p = Paths(self.hub)
         (self.work / ".git").mkdir()
 
+    def test_one_conversation_at_work_in_two_projects_is_two_tasks(self):
+        other = self.work.parent / "other"
+        (other / ".git").mkdir(parents=True)
+        tree = linked_worktree(self.work, "side")
+        put_run(self.hub, "r-a", self.work, lead_session="lead1", ts=time.time() - 90)
+        put_run(self.hub, "r-b", other, lead_session="lead1", ts=time.time() - 80)
+        put_run(self.hub, "r-c", tree, lead_session="lead1", ts=time.time() - 70)         # a linked worktree is the same project
+
+        def runs(only=None):
+            return {pr["name"]: [(sorted(x["run_id"] for x in t["pieces"]), t["spent"]) for t in pr["tasks"]] for pr in ui.collect(self.p, only)["projects"]}
+        everything = runs()
+        self.assertEqual({k: [ids for ids, _ in v] for k, v in everything.items()}, {self.work.name: [["r-a", "r-c"]], "other": [["r-b"]]})
+        self.assertEqual({**runs(self.work), **runs(other)}, everything)
+
     def test_whole_page_from_fake_records(self):
         put_run(self.hub, "r-review", self.work, lead_session="lead1", brief="Add restock")
         put_run(self.hub, "r-nw", self.work, lead_session="lead1", mode="read", kind="needs_write", ok=True,
@@ -154,6 +168,29 @@ class TestData(Env):
         with open(f, "a", encoding="utf-8") as fh:
             fh.write(line(5000))
         self.assertEqual(pieces(ui.collect(self.p, rd=rd))[0]["tokens"], 5010)      # read on, not from the top
+
+    def test_live_tokens_of_a_claude_message_are_those_of_its_last_line(self):
+        from ccx import recover, usage
+        sid = "5f0c0000-0000-4000-8000-00000000c10e"
+        put_run(self.hub, "r-cl", self.work, to="claude", state="running", result=None, ok=False, attempts=[], session_id=sid)
+        f = (self.home_claude / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.work.resolve()))
+             / f"{sid}.jsonl")
+        f.parent.mkdir(parents=True)
+        def row(mid, out):
+            u = {"input_tokens": 10, "cache_creation_input_tokens": 2000, "cache_read_input_tokens": 5000, "output_tokens": out}
+            return json.dumps({"type": "assistant", "sessionId": sid, "timestamp": "2026-10-24T10:00:00Z",
+                               "message": {"id": mid, "model": "claude-sonnet", "usage": u}}) + "\n"
+        rd = ui.Reader(self.p)
+        text = ""
+        for more, want in ((row("m1", 300), 7310), (row("m1", 1380) * 2, 8390), (row("m2", 5), 15405), (row("m1", 1381), 15406)):
+            text += more
+            f.write_text(text, encoding="utf-8")
+            self.assertEqual(pieces(ui.collect(self.p, rd=rd))[0]["tokens"], want)              # read on
+            self.assertEqual(pieces(ui.collect(self.p, rd=ui.Reader(self.p)))[0]["tokens"], want)       # from the top
+            self.assertEqual(sum(sum(e["usage"][k] for k in ("input_tokens", "cache_write_tokens", "cached_input_tokens",
+                                                             "output_tokens"))
+                                 for e in usage.claude_events(0, set())), want)
+            self.assertEqual(sum(recover.partial_usage("claude", sid, "", self.work, 1.0)[0].values()), want)
 
     def test_provider_reads_the_session_file_of_the_cli_it_runs_on(self):
         sid = "5f0c0000-0000-4000-8000-00000000d5ee"
@@ -404,7 +441,7 @@ class TestServer(Env):
         self.assertEqual(post({"id": a, "accept": "yes"})[0], 400)
         self.assertEqual(memory.entries(self.p), [])                                        # nothing written yet
         busy = memory.Busy("memory is busy: nothing was written")                           # said, not a dropped answer
-        with mock.patch.object(memory, "add", side_effect=busy):
+        with mock.patch.object(memory, "locked", side_effect=busy):
             self.assertEqual(post({"id": a, "accept": True}), (409, {"error": str(busy)}))
         code, out = post({"id": a, "accept": True}, site="same-origin")
         self.assertEqual((code, out["status"]), (200, "accepted"))

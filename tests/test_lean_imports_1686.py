@@ -28,7 +28,9 @@ try:
 except SystemExit as e:
     rc = e.code
 mods = sorted(m for m in sys.modules if m.startswith("ccx") or m in ("http.server", "email", "ssl"))
-print("\\n@@" + json.dumps({"rc": rc, "modules": mods}))
+masks = [m for v in vars(sys.modules.get("ccx.transcript") or object).values() for m in (v if isinstance(v, tuple) else (v,))
+         if type(m).__name__ == "_Later"]
+print("\\n@@" + json.dumps({"rc": rc, "modules": mods, "masks": len(masks), "ready": sum("_made" in vars(m) for m in masks)}))
 """
 
 
@@ -117,6 +119,30 @@ class TestHooksSkipTheUI(unittest.TestCase):
                 self.assertEqual(got["rc"], 0)
                 for heavy in ("ccx.ui", "http.server", "ssl", "ccx.console"):
                     self.assertNotIn(heavy, got["modules"])
+
+    def test_a_turn_does_not_load_what_only_sending_needs(self):
+        """#1379: the check for `ccx stop` brings the queue and its rules with it; only `ccx say` needs it."""
+        (self.work / ".ccx").mkdir()
+        turn = json.dumps({"session_id": "s1", "prompt": "hi", "cwd": str(self.work)})
+        got = self.probe("turn", "--as", "claude", stdin=turn)
+        self.assertTrue(got["masks"] > 20 and not got["ready"], got)      # what masks passwords waits for words to mask (0.1 s)
+        got = got["modules"]
+        self.assertIn("ccx.context_share", got)              # the turn did its work
+        for unused in ("ccx.stop", "ccx.queue", "ccx.queuerules", "ccx.workspace"):
+            self.assertNotIn(unused, got)
+        self.env["CCX_DEPTH"] = "1"
+        got = self.probe("turn", "--as", "claude", stdin=turn)
+        self.assertEqual(got["rc"], 0)
+        self.assertNotIn("ccx.context_share", got["modules"])     # a sub-agent's turn has nothing to show
+
+    def test_every_mask_that_waits_can_be_used(self):
+        from ccx import transcript
+        waiting = [m for v in vars(transcript).values() for m in (v if isinstance(v, tuple) else (v,))
+                   if isinstance(m, transcript._Later)]
+        for m in waiting:
+            self.assertIsInstance(m.pattern, str)            # compiled here: a mistake in one is not found only when it is needed
+        self.assertGreater(len(waiting), 20)
+        self.assertNotIn("hunter22", transcript.redact_words("password=hunter22 x"))
 
     def test_the_relay_hook_that_captures_still_skips_the_ui(self):
         """`{}` stops at "not a quota signal"; a StopFailure for a rate limit goes on to write a relay packet."""

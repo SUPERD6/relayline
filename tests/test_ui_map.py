@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import demo, needsyou, ui  # noqa: E402
+from ccx import demo, ledger, needsyou, ui  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from fakes.ccx_wait import joined_children  # noqa: E402
 
@@ -152,6 +152,14 @@ def test_receipt_takes_the_last_attempts_tier_and_ignores_a_soft_verdict(tmp_pat
     row = ui.receipt_row(ui.Reader(p), p, rec, {"ok": True, "soft": True}, {})
     assert row["verdict"] is None and row["outcome"] == "open"
     assert (row["tier"], row["rung"]) == ("T3", "codex:b:high")          # the tier the last attempt really ran on
+
+
+def test_a_list_in_conftest_py_is_told_as_maybe_not_all(tmp_path):
+    p = Paths(tmp_path / "hub")
+    rec = {"run_id": "r", "state": "finished", "ok": True, "attempts": [], "check": {"cmd": "pytest tests", "passed": True, "covers":
+           {"files": ["tests/test_a.py"], "n_files": 1, "may_leave_out": ["tests/conftest.py"]}}}
+    assert ui.receipt_row(ui.Reader(p), p, rec, None, {})["check"]["filtered"] is True
+    assert ledger._slim(rec, {})["check"]["may_leave_out"] is True
 
 
 def test_map_leaves_out_test_runs_and_the_week_counts_a_review_once():

@@ -377,7 +377,7 @@ def find_session(root: Path, exclude: set[str], session: str | None = None, **_)
 def read_handoff(path: Path) -> dict:
     """The conversation in transcript.read_claude's shape: the person's messages, the model's last words, the files
     it wrote, commands that failed."""
-    from ..transcript import redact
+    from ..transcript import redact_words
     d = {"agent": "antigravity", "users": [], "final": "", "plan": [], "files": [], "failed": [], "texts": [],
          "session": path.parent.parent.parent.name, "preference_users": []}
     last = ""                                           # the command of the latest tool call, if it ran one
@@ -402,7 +402,7 @@ def read_handoff(path: Path) -> dict:
                     last = c["args"]["CommandLine"]
         elif kind == "GENERIC":                         # the result of the step just before
             if e.get("status") == "ERROR" and last:
-                d["failed"].append({"cmd": last, "exit": "error", "out": redact(str(e.get("error") or ""))[-300:]})
+                d["failed"].append({"cmd": last, "exit": "error", "out": redact_words(str(e.get("error") or ""))[-300:]})
             last = ""
     d["files"] = list(dict.fromkeys(d["files"]))
     return d

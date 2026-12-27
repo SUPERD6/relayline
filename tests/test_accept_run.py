@@ -63,6 +63,8 @@ def proj(tmp_path):
     e.called, e.agent = tmp_path / "called", tmp_path / "agent.py"
     e.agent.write_text(AGENT, encoding="utf-8")
     e.git("init", "-q", "-b", "work")
+    e.git("config", "maintenance.auto", "false")        # left running after a commit it makes and removes files in .git while a
+    e.git("config", "gc.auto", "0")                     # test reads the whole folder (git 2.56, #2032)
     e.commit({"a.txt": "one\n", ".gitignore": ".ccx/\n"})
     yield e
     e.tearDown()
@@ -286,3 +288,15 @@ def test_a_queue_at_work_meanwhile_does_not_start_it_again(proj):
     assert json.loads(out)["accepted"], out
     q = wq.load(proj.work)
     assert len(q["items"]) == 1 and wq.spent(q) == 0 and len(list(proj.runs.iterdir())) == before
+
+
+def test_what_was_changed_in_the_copy_after_the_run_is_named(proj):
+    """It comes in: it may have been put right by hand."""
+    rec = proj.give("open('a.txt','w').write('two\n'); open('new.txt','w').write('n')".replace("\n", "\\n"), "change a")
+    rec = proj.give("open('b.txt','w').write('b')", "and b", after=rec["run_id"])                      # it is the last round there that counts
+    run, wt = rec["run_id"], Path(rec["cwd"])
+    assert "changed_after" not in proj.accept(run, "--dry-run")["plan"][0]
+    (wt / "new.txt").write_text("N")
+    assert "new.txt" in proj.accept(run, "--dry-run")["plan"][0]["changed_after"]
+    out = proj.accept(run)
+    assert "new.txt" in out["accepted"][0]["changed_after"] and (proj.work / "new.txt").read_text() == "N", out

@@ -19,7 +19,10 @@ from test_queue_pipeline import QEnv
 
 
 class Loops(unittest.TestCase):
-    """The two schedulers with a stand-in for one piece's run: it takes a moment and costs what its brief says."""
+    """The two schedulers with a stand-in for one piece's run: it takes a moment and costs what its brief says.
+    `together`: the pieces, counted in the order they start, that are to run side by side; each stays until all of them
+    are there. `until`: what ccx has to have said before that one ends. The moment after both is for one too many to
+    show itself."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -33,6 +36,8 @@ class Loops(unittest.TestCase):
         self.said, self.stop_after, self.unpriced = "", None, False
         self.trees: dict[str, bool] = {}
         self.takes, self.takes_of = 0.3, {}
+        self.together, self.until, self.err = range(0), {}, io.StringIO()
+        self.moved = threading.Condition(self.lock)
 
     def one(self, it, root, caller, p, cfg, warm=None, got=None, worktree=False):
         with self.lock:
@@ -41,7 +46,15 @@ class Loops(unittest.TestCase):
             self.peak = max(self.peak, self.live)
             self.started.append(it["id"])
             self.live_at_start.append(self.live)
+            nth = len(self.started)
+            self.moved.notify_all()
         wq.update(root, it["id"], status="doing")
+        end = time.monotonic() + 60         # however slow this machine is
+        if nth in self.together:
+            with self.moved:
+                self.moved.wait_for(lambda: len(self.started) >= self.together[-1], timeout=60)
+        while self.until.get(nth, "") not in self.err.getvalue() and time.monotonic() < end:
+            time.sleep(0.02)
         time.sleep(self.takes_of.get(it["id"], self.takes))
         with self.lock:
             self.live -= 1
@@ -54,11 +67,11 @@ class Loops(unittest.TestCase):
 
     def run_queue(self, how="refill", width=4, once=False):
         asked = SimpleNamespace(exists=lambda: self.stop_after is not None and len(self.started) >= self.stop_after)
-        args, done, err = SimpleNamespace(once=once, stop_request=asked, queue_run="x"), [], io.StringIO()
-        with contextlib.redirect_stderr(err):
+        args, done, self.err = SimpleNamespace(once=once, stop_request=asked, queue_run="x"), [], io.StringIO()
+        with contextlib.redirect_stderr(self.err):
             stop = (workqueue._refill(args, self.root, "claude", None, {}, width, done) if how == "refill" else
                     workqueue._waves(args, self.root, "claude", None, {}, width, width, done))
-        self.said = err.getvalue()
+        self.said = self.err.getvalue()
         return stop, wq.spent(wq.load(self.root))
 
 
@@ -76,6 +89,7 @@ class TestSideBySide(Loops):
     def test_shares_that_do_not_fit_together_wait(self, how):
         self.add(3, 4, budget_usd=3)
         wq.set_budget(self.root, 7)
+        self.together, self.until = range(1, 3), {2: "waits for a running piece to end"}
         stop, spent = self.run_queue(how)
         self.assertEqual(self.peak, 2)
         self.assertEqual((stop["stopped"], spent), ("budget reached", 6))          # $1 is left, a third costs $3
@@ -85,12 +99,14 @@ class TestSideBySide(Loops):
     def test_shares_that_fit_run_together(self, how):
         self.add(1, 4, budget_usd=2)
         wq.set_budget(self.root, 8)
+        self.together = range(1, 5)
         self.assertEqual(self.run_queue(how), (None, 4))
         self.assertEqual((self.peak, self.said), (4, ""))
 
     @both
     def test_without_a_budget_nothing_changes(self, how):
         self.add(3, 4)
+        self.together = range(1, 5)
         self.assertEqual(self.run_queue(how), (None, 12))
         self.assertEqual((self.peak, self.said), (4, ""))
 
@@ -98,6 +114,7 @@ class TestSideBySide(Loops):
     def test_an_unknown_cost_lets_one_go_first_then_counts_like_it(self, how):
         self.add(2, 4)
         wq.set_budget(self.root, 11)
+        self.together, self.until = range(2, 5), {1: "nothing tells yet what a piece costs"}
         self.assertEqual(self.run_queue(how), (None, 8))
         self.assertEqual((self.live_at_start[:2], self.peak), ([1, 1], 3))
         self.assertIn("nothing tells yet what a piece costs", self.said)
@@ -113,6 +130,7 @@ class TestSideBySide(Loops):
         big, big2 = self.add(2, 2, budget_usd=3)
         small, = self.add(1, budget_usd=1)
         wq.set_budget(self.root, 5)
+        self.together = range(1, 3)
         self.run_queue()
         self.assertEqual(set(self.started[:2]), {big, small})
         self.assertEqual(self.started[2:], [big2])
@@ -132,11 +150,20 @@ class TestSideBySide(Loops):
         self.run_queue(how)
         self.assertEqual(sorted(self.started), sorted([bad, *good]))         # the real _one reports `bad` as failed
 
+    def test_a_plan_whose_budget_is_no_amount_is_not_taken(self):
+        for raw in ("NaN", "Infinity", "-1", "true", '"$3"'):
+            with self.subTest(raw), self.assertRaisesRegex(ValueError, "plan task b: budget_usd = .* is no amount"):
+                wq.add_plan(self.root, json.loads('[{"id": "a", "title": "t"}, {"id": "b", "title": "t", "budget_usd": %s}]' % raw))
+        self.assertEqual(wq.load(self.root)["order"], [], "none of it")
+        wq.add_plan(self.root, [{"title": "t", "budget_usd": 0}, {"title": "u", "budget": 2.5}])
+        self.assertEqual([it["budget_usd"] for it in wq.load(self.root)["items"].values()], [0, 2.5])
+
     @both
     def test_costs_that_are_never_known_do_not_put_the_queue_in_line(self, how):
         self.add(0, 4)
         self.unpriced = True
         wq.set_budget(self.root, 10)
+        self.together = range(2, 5)
         self.assertEqual(self.run_queue(how), (None, 0))
         self.assertEqual((self.live_at_start[:2], self.peak), ([1, 1], 3))
 
@@ -261,6 +288,7 @@ class TestSideBySide(Loops):
         # two after it, which start together, from having worktrees, and from being accepted
         ids = self.writers(3)
         wq.set_budget(self.root, 20)
+        self.together = range(2, 4)
         self.run_queue()
         self.assertEqual(self.live_at_start, [1, 1, 2])
         self.assertEqual([self.trees[i] for i in ids], [True, True, True])
@@ -276,6 +304,7 @@ class TestSideBySide(Loops):
         for i in ids:
             wq.update(self.root, i, budget_usd=4)
         wq.set_budget(self.root, 10)
+        self.together = range(1, 3)
         self.takes_of = {ids[0]: 0.3, ids[1]: 1.5}
         self.run_queue(width=2)
         self.assertEqual(self.live_at_start, [1, 2, 1])
@@ -293,14 +322,16 @@ class TestSideBySide(Loops):
         self.run_queue()
         self.assertEqual(self.trees, {ids[0]: False})
 
-    def test_writers_one_after_another_in_a_folder_with_changes_do_not_share_it(self):
-        self.writers(2, clean=False)
+    @both
+    def test_writers_in_a_folder_with_changes_work_one_after_another(self, how):
+        self.together = range(1, 2)
+        ids = self.writers(2, clean=False)
         wq.set_budget(self.root, 20)
         shared: list = []
-        orig = workqueue._refill
-        with mock.patch.object(workqueue, "_refill", lambda *a: orig(*a, shared=shared)):
-            self.run_queue()
-        self.assertEqual((self.peak, shared), (1, []))
+        name = "_" + how
+        with mock.patch.object(workqueue, name, lambda *a, orig=getattr(workqueue, name): orig(*a, shared=shared)):
+            self.run_queue(how)
+        self.assertEqual((self.peak, sorted(set(shared))), (1, sorted(ids)))
 
     def test_a_raised_budget_is_seen_with_once_too(self):
         self.raised("refill", once=True)
@@ -317,7 +348,7 @@ class TestSideBySide(Loops):
         def one(it, *a, **kw):
             if not self.started:                        # raised only after the second was held back
                 threading.Timer(0.1, wq.set_budget, (self.root, 20)).start()
-                self.takes = 4
+                self.together = range(1, 3)
             return orig(it, *a, **kw)
         workqueue._one = one
         with mock.patch.object(resources, "POLL", 0.1):

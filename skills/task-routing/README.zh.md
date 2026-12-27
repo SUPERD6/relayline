@@ -35,6 +35,8 @@ python scripts/task_routing.py record --rung codex:gpt-6.1-sol:medium --b 4 --ok
 | `fast` | 全部自己做 |
 | `cheapest` | `direct`：交 ccx，主导不验收；要告诉用户结果可能做错 |
 
+小活（一个源文件）先看，在每一档都自己做：见下面「小活自己做」。
+
 只有用户自己能选档，而且是在设置里选：`ccx config set policy.picked <档>`（`none` = 关，出厂即关）。选了以后，
 `ccx propose`（不带 `--tradeoff`，或带同一档）等于预先授权按该档委派：返回 `authorized: true` 和 `worth_offering: true`；
 把它的 `say` 那句告诉用户，照它给的 `next` 跑（委派部分按 save 选模型），这次运行跳过随机 A/B 自己做。项目的自主级别
@@ -60,15 +62,15 @@ run 的 `--parallel` 只要求子智能体自己开子智能体，不满足这�
 满足条件不构成授权，也不绕过原有检查；`--force` 保留覆盖作用，`routing.mode=off` 仍是总开关。
 原策略不变；不满足条件时也阻止已选档位预授权提议。详见 ccx 仓库 `docs/self-first.zh.md`。
 
-**小活自己做**（`routing.small_self`，默认关，用户自己打开）：没选档位时，`ccx route` / `ccx propose` 在自己做比派活的固定开销便宜时
-建议 `do-it-yourself`。`small_self_by = "files"`（默认）：最多 `small_self_files`（1）个源文件。`"cost"`（实验）：请求数（`--requests`，否则 2 + 每个 `--files` 1.5 次，没给就按简报点名的文件）
+**小活自己做**（`routing.small_self`，出厂就开，用户可以关）：不论选了哪一档，`ccx route` / `ccx propose` 在自己做比派活的固定开销便宜时
+建议 `do-it-yourself`。`small_self_by = "files"`（默认）：最多 `small_self_files`（1）个源文件。`"cost"`（实验）：请求数（`--requests`，否则 2 + 每个 `--files` 1.5 次，没给就按简报点名的文件，只点名文档不算）
 × 每次重读的量（你的会话，`--lead-ctx` 或像 `ccx lead` 那样读出，读不到按 25k）× 你的模型价格，再加读进的文件写缓存的钱，
 对比 `small_self_overhead_usd`（$0.035：pg1 里新会话的 Sonnet 主导在一次派活中自己那份的中位数，按你的模型价格缩放，再加你的
 会话更长时它那约 3 次请求多读的部分）；两者都在 `small_self.self_cost` 里。用出厂常数算，不论模型和会话长度都大约是"一个文件"；
-`--requests` 和读入大文件才会让结果变。`--minutes` 不挡。用户选了档位、
+`--requests` 和读入大文件才会让结果变。明写了 `--mode read`、`--minutes` 到了 `policy.bands.large_minutes`（45）、
 `--needs` 要只有 ccx 给得了的东西、你的上下文到了 `lead_ctx_large`、你的额度到了 `small_self_quota`（0.9）时不生效（没有价格的主导按
-Sonnet 估），`small_self.why` 写明原因。rung、升级梯和档位计划照常显示，`ccx run` 不变。依据：pg1 派活花费 82% 在主导侧，
-所以要看自己做贵不贵，而不是题难不难（暂定，等一轮实测）。
+Sonnet 估），`small_self.why` 写明原因。用户点名交给谁做的，不论大小照派（agent-delegate 第 0 节）。rung、升级梯和档位计划照常显示，`ccx run` 不变。依据：pg1 派活花费 82% 在主导侧，
+所以要看自己做贵不贵，而不是题难不难；「1 个文件」这个界线本身没有和别的数比过。
 
 **按任务选主导模型**（用户执行 `ccx config set lead.model_by_task on` 才开，默认关）：正在跑的对话不换模型（换了缓存作废）。用同一个难度 b，`ccx route` / `ccx propose` 多给 `new_lead`（新对话用的模型：b 不超过 `easy_max_b` 用 `[lead_by_task]` 的便宜模型，否则用你的：按你平时的模型开）；`choice` 没推荐自带子智能体时，再给 `builtin_model`（你自带子智能体的备用模型，只在简单档给）；`ccx fresh` / `ccx handoff` 带 `--minutes` 时照它选。
 

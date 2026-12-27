@@ -278,13 +278,13 @@ def _runs(p, top: Path, full: Path, in_git: bool) -> tuple[list[_Run], list[_Run
 
 def _task(p, run: _Run, recs: dict) -> str:
     """The first line of what the job was asked. A run that goes on from another one has only what was said to it then."""
-    from .transcript import COMMAND_SECRETS, redact
+    from .transcript import redact_all
     with contextlib.suppress(*BAD):                 # no more than the title of the job
         for i in (run.id, *sorted(notin.earlier(recs, run.id), reverse=True)):
             if (f := p.runs / i / "brief.md").is_file():
                 with f.open(encoding="utf-8", errors="replace") as text:
                     first = next((x for x in text.read(4000).splitlines() if x.strip()), "")
-                return one_line(redact(first, *COMMAND_SECRETS), 120)
+                return one_line(redact_all(first), 120)
     return ""
 
 
@@ -302,7 +302,7 @@ def _whereabouts(p, runs: list[_Run], recs: dict, where: dict[str, str]) -> str 
         if on_page == "in":                                # also after `ccx undo`: that one works in the copy
             return "was put into the project folder on the chat page, where ccx commits nothing by itself (收下了，ccx 没有替你提交)"
         if on_page == "unclear":
-            return notin.CUT_OFF + " (放到一半断了)"
+            return notin.CUT_OFF + " (放到一半断了、只放进来一部分，或者记录坏了)"
         if by := notin.taken_back(p.runs, recs[r.id], job):
             return f"taken back{' in its own copy' if notin.project_of(r.rec) else ''} (`ccx undo {by}`) (撤回了)"
         if on_page == "out":

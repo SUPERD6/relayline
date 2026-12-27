@@ -8,6 +8,8 @@ import time
 import uuid
 from pathlib import Path
 
+from .lang import Keyed
+
 NAME = r"^[a-z][a-z0-9_-]{0,31}$"
 KEY = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
 TICKET = r"^[a-f0-9]{32}$"
@@ -18,7 +20,7 @@ LIFETIME = 86400
 LIMITS = (("sender=?", 12, 24), ("room=?", 36, 72), ("1=1", 96, 192))
 
 
-class Rejected(ValueError):
+class Rejected(Keyed, ValueError):
     """Only fixed codes are allowed across the protocol boundary."""
 
 

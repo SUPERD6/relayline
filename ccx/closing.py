@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import archive, guardrails, ledger, oslock, project, queue, recover, tailread, tidy, workspace
 from .config import Paths
-from .transcript import claude_project_dirs
+from .transcript import claude_project_dirs, of_another_folder, redact_words
 
 SCHEMA = "ccx.tidy.v1"
 _NAMED_MAX = 20
@@ -115,7 +115,7 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
     on with)."""
     out, needs, runs = [], [], set()
     look = command(root, cwd, "q ls")
-    gone_on = {r["resumed_from"] for r in here}
+    gone_on = guardrails.gone_on_with((r["run_id"], r["resumed_from"], r["only"]) for r in here)
     for r in here:
         if r["at_work"]:
             out.append({"kind": "run", "id": r["run_id"], "text": "is at work", "next": f"ccx stop {r['run_id']}"})
@@ -130,8 +130,15 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
                             f"; or, when it does not matter any more: ccx verify {r['run_id']} --dismiss")})
         elif r["review"] == "problems":             # (a run that went on from it may have failed, or only looked)
             out.append({"kind": "run", "id": r["run_id"], "text": "a later review found problems, and nobody has said yes "
-                        "or no to this run since", "next": f"ccx show {r['run_id']} --full; when that is put right (ccx resume "
+                        "or no to this run since", "next": f"ccx show {r['run_id']}; when that is put right (ccx resume "
                         f"{r['run_id']} --brief-file FILE) or need not be: ccx verify {r['run_id']} --ok 1; to give it up: --ok 0"})
+        elif r["waits_for"] and r["run_id"] not in gone_on and r["cwd"].is_dir():
+            asks = r["waits_for"] == "answer"
+            out.append({"kind": "run", "id": r["run_id"], "text": "stopped and waits for an answer" if asks else
+                        "ended before it was done or checked, by nobody's wish, and nobody went on with it",
+                        "next": f"ccx show {r['run_id']} says what " + ("it asks" if asks else "ended it")
+                                + f"; then ccx resume {r['run_id']} " + {"answer": "--brief-file FILE (FILE: your answer)", "env": '--env-fixed "go on"'}.get(r["waits_for"], '"go on"')
+                                + f"; or, when it does not matter any more: ccx verify {r['run_id']} --dismiss"})
         else:
             continue
         needs.append(r["cwd"])
@@ -164,14 +171,15 @@ def _pieces(root: Path, p: Paths) -> tuple[list[tuple[str, str, str]], list[Path
         raise ValueError(f"an entry in it has a form this ccx does not know ({type(e).__name__}: {e})") from e
     for i in q["order"]:
         it = q["items"][i]
+        title = redact_words(str(it.get("title") or ""), commits=True)
         if ask := queue.open_question(it):
-            out.append((i, "decision", f"asks: {ask.get('text') or it.get('title')}"))
+            out.append((i, "decision", f"asks: {ask.get('text') or title}"))
         elif it.get("status") != "done" and it.get("verdict") is not False:         # (False there: given up)
-            out.append((i, "queue", f"{it.get('title') or i}: is {it.get('status')}"))
+            out.append((i, "queue", f"{title or i}: is {it.get('status')}"))
         elif it.get("status") == "done" and (it.get("rejected") or it.get("verdict") is False or i in unmerged):
             state = "was rejected" if it.get("rejected") else (
                 "is done and not merged" if it.get("verdict") is not False else "was judged wrong and not put right")
-            out.append((i, "queue", f"{it.get('title') or i}: {state}"))
+            out.append((i, "queue", f"{title or i}: {state}"))
         else:
             continue
         if isinstance(it.get("worktree"), str):
@@ -246,7 +254,8 @@ def _chats(p: Paths, root: Path, here: list[dict], going_on: set[str]) -> tuple[
             count[agent or "?"] = count.get(agent or "?", 0) + 1
     known = {sid for pairs in said.values() for _, sid in pairs}
     out = [{"tool": a, "whose": "ccx", "count": n, "action": "archive"} for a, n in sorted(count.items())]
-    own = len({f.stem for d in claude_project_dirs(root) for f in d.glob("*.jsonl")} - known)
+    own = len({f.stem for d in claude_project_dirs(root) for f in d.glob("*.jsonl")
+               if f.stem not in known and not of_another_folder(f, root)})
     out.append({"tool": "claude", "whose": "you", "count": own, "action": "by_hand",
                 "how": "in the desktop app: Archive, on the conversation. Claude Code itself deletes conversations of its "
                        "command line that were not used for 30 days (its setting cleanupPeriodDays)"})
@@ -308,7 +317,7 @@ def _look(root: Path, p: Paths, worktrees: bool, cwd: Path | None) -> tuple[dict
          "why": "records, briefs, reviews and costs: choosing a model and `ccx stats` need them"},
     ]
     if undo.is_dir():
-        groups.append({"id": "undo", "count": sum(1 for d in undo.iterdir()), "bytes": guardrails._dir_size(undo),
+        groups.append({"id": "undo", "count": sum(d.is_dir() for d in undo.iterdir()), "bytes": guardrails._dir_size(undo),
                        "action": "keep", "why": f"copies `ccx undo` made; nothing clears them yet: {undo}"})
     if snaps:
         groups.append({"id": "snapshots", "count": snaps, "bytes": snap_bytes, "action": "keep",

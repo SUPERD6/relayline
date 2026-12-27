@@ -393,7 +393,7 @@ class TestTurnDeltaInc(DeltaBase):
 
         def msg(role, text, extra=None):
             self.tick += 1
-            e = {"type": role, "sessionId": "sess-1", "timestamp": iso(time.time() + self.tick * 0.001),
+            e = {"type": role, "sessionId": "sess-1", "cwd": str(self.root), "timestamp": iso(time.time() + self.tick * 0.001),
                  "message": {"role": role, "content": [{"type": "text", "text": text}]}}
             return json.dumps(e, ensure_ascii=False) + "\n"
         f.write_text(msg("user", "start with the parser, 不要再用旧的"), encoding="utf-8")
@@ -403,6 +403,7 @@ class TestTurnDeltaInc(DeltaBase):
             with mock.patch.object(cs, "_new_events", side_effect=RuntimeError("whole")):
                 b = cs.turn_delta(self.p, self.root, "codex:ref")
             self.assertEqual(a, b, step)
+            self.assertTrue(a or step, "the session was not found")
             with open(f, "ab") as fh:
                 fh.write((msg("assistant", "We decided to use approach %d. Done." % step) + msg("user", "ok")).encode())
             os.utime(f, None)
@@ -670,7 +671,7 @@ class TestReviewFixes(DeltaBase):
         slug = re.sub(r"[^A-Za-z0-9]", "-", str(self.root.resolve()))
         d = self.home_claude / "projects" / slug
         d.mkdir(parents=True)
-        (d / "sess-1.jsonl").write_text(json.dumps({"type": "user", "sessionId": "sess-1", "timestamp": iso(time.time() + 1),
+        (d / "sess-1.jsonl").write_text(json.dumps({"type": "user", "sessionId": "sess-1", "cwd": str(self.root), "timestamp": iso(time.time() + 1),
                                                     "message": {"role": "user", "content": [{"type": "text", "text": "claude side ask 请只用这个"}]}}) + "\n",
                                         encoding="utf-8")
         self.add(self.line("UserMessage", "codex side ask 请只用这个") + self.noise(200, 500))
@@ -718,6 +719,28 @@ class TestReviewFixes(DeltaBase):
         with mock.patch.object(cs, "_new_events", side_effect=RuntimeError("whole")):
             ref = cs.turn_delta(self.p, self.root, "claude:ref")
         self.assertEqual(out, ref)
+
+    def test_a_later_tools_save_does_not_write_down_what_was_read_since(self):
+        """The first tool's last piece is not cut down to what is kept, and the next tool saves before the turn ends."""
+        self.add(self.line("UserMessage", "请用新的做法") + self.noise(200, 500))
+        end = self.line("AgentMessage", "SECRET-REPLY-" + "x" * 500) + self.line("UserMessage", "WHOLE-ASK " + "u" * 400 + " the end of it")
+        self.add(end)
+        cf = self.root / ".ccx" / "seen" / "others.claude_inc.json"
+        real, find, step = tailread.read_lines, cs.find, 60_000
+
+        def cut_short(agent, root, *a, places=None, **kw):
+            if agent == "codex":
+                return find(agent, root, *a, places=places, **kw)
+            places["a session"] = True
+            raise hookbudget.Exhausted()
+        with mock.patch.object(tailread, "read_lines", lambda path, off, limit=step: real(path, off, step)), \
+                mock.patch.object(cs, "find", cut_short), self.assertRaises(hookbudget.Exhausted):
+            cs.turn_delta(self.p, self.root, "claude:inc", others=["codex", "deepseek"])
+        raw = cf.read_text(encoding="utf-8")
+        kept = json.loads(raw)
+        self.assertEqual(kept["deepseek"], {"opened": {"a session": True}})
+        self.assertTrue(kept["codex"]["pending"])                                  # it was saved on its way
+        self.assertFalse([w for w in ("SECRET-REPLY", "WHOLE-ASK") if w in raw])
 
     def test_pending_of_the_wrong_shape_is_dropped_not_an_error(self):
         self.add(self.line("UserMessage", "请用新的做法，不要再用旧的") + self.noise(3))

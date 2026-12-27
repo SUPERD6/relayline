@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import socket
 import shlex
 import shutil
 import subprocess
@@ -20,7 +21,7 @@ from test_ccx import FAKES
 from test_takeover import (CSID, DONE_CLAUDE, DONE_CODEX, HOUR, QUOTA_CLAUDE, QUOTA_CODEX, SID, TOOL, Base,
                            claude_lines, codex_lines)
 
-from ccx import delegate, folderhold, leadview, ledger, nested, oslock, sessionguard, whereabouts
+from ccx import delegate, folderhold, leadview, ledger, nested, oslock, sessionguard, whereabouts, wholejob
 from ccx.cli import main
 from ccx.commands import carry_on
 from ccx.config import Paths
@@ -83,6 +84,56 @@ class TestWhatIsCarriedOn(Case):
         self.assertIn("fix the parser and add tests", between(said, "ASKED"))
         rec = ledger.read_record(self.hub / "ccx" / "runs" / out["run_id"] / "run.json")
         self.assertEqual((rec["mode"], rec["route"]["carried_on"]["session"]), ("write", CSID))
+
+    def on_with(self, said, *args, readable=True):
+        """Goes on with a conversation that a run of ccx's had, of whose job this was said; the record of the run that did."""
+        with contextlib.suppress(FileExistsError):
+            self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
+        p, rid = Paths(self.hub), "20260101-000000-abc1"
+        (p.runs / rid).mkdir(parents=True, exist_ok=True)
+        rec = {"run_id": rid, "agent": "claude", "to": "claude", "mode": "read", "session_id": CSID, "ts": time.time() - HOUR,
+               "cwd": self.cwd, "job_limits": said}
+        (p.runs / rid / "run.json").write_text(json.dumps(rec) if readable else "{", encoding="utf-8", newline="")
+        ledger.append(p, {k: rec[k] for k in ("run_id", "agent", "mode", "ts")} | {"attempts": [{"session_id": CSID}]})
+        self.env.update(FAKE_WRITE=f"{self.work / 'parser.py'}=" + "x = 2\n" * 60, FAKE_TOUCH="1")
+        r = self.ccx("run", "--from", "user", "--to", "codex", "--tier", "T1", "--mode", "write", "--again", *args, "--carry-on",
+                     f"claude:{CSID}", "--cwd", self.cwd)
+        self.assertTrue(r.stdout.startswith("{"), r.stderr)
+        out = json.loads(r.stdout)
+        return ledger.load_run(p, out["run_id"]) if out.get("run_id") else out
+
+    def test_what_was_said_of_the_job_holds_here_too(self):
+        rec = self.on_with({"not_these": ["claude"], "check_cmd": "exit 0"}, "--review", "on")
+        self.assertEqual((rec["job_limits"]["not_these"], rec["check"]["cmd"], rec["check"]["passed"]), (["claude"], "exit 0", True))
+        self.assertEqual([r["run_id"] for r in wholejob.works_of(Paths(self.hub), {**rec, "mode": "read"})[0]], [])
+        before = Paths(self.hub).runs / "20260101-000000-abc1" / "run.json"              # whoever hands it on finds the work it took over
+        before.write_text(json.dumps({**json.loads(before.read_text(encoding="utf-8")), "mode": "write"}), encoding="utf-8")
+        self.assertEqual([r["run_id"] for r in wholejob.works_of(Paths(self.hub), rec)[0]], [rec["run_id"], "20260101-000000-abc1"])
+        self.assertNotIn("claude", str((rec["review"] or {}).get("by")))
+        self.assertTrue(rec["no_fallback"])
+        self.assertEqual([c for c in self.calls() if "review" in c.get("prompt", "") and c.get("agent") == "claude"], [])
+
+    def test_it_holds_when_the_ccx_of_that_run_was_killed(self):
+        said = {"not_these": ["claude"]}
+        with contextlib.suppress(FileExistsError):
+            self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
+        rid = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() - HOUR)) + "-abc1"
+        ledger.write_record(Paths(self.hub).runs / rid, {
+            "run_id": rid, "agent": "claude", "to": "claude", "mode": "read", "session_id": CSID, "ts": time.time() - HOUR, "cwd": self.cwd,
+            "state": "running", "attempts": [], "ccx_pid": 2 ** 22 + 7, "pid": None, "host": socket.gethostname(), "job_limits": said})
+        self.env.update(FAKE_WRITE=f"{self.work / 'parser.py'}=" + "x = 2\n" * 60, FAKE_TOUCH="1")
+        r = self.ccx("run", "--from", "user", "--to", "codex", "--tier", "T1", "--mode", "write", "--again", "--carry-on", f"claude:{CSID}", "--cwd", self.cwd)
+        self.assertTrue(r.stdout.startswith("{"), r.stderr)
+        self.assertEqual(ledger.load_run(Paths(self.hub), json.loads(r.stdout)["run_id"])["job_limits"]["not_these"], ["claude"])
+
+    def test_nobody_reviews_it_here_either_when_that_was_said(self):
+        self.assertEqual(self.on_with({"no_review": True})["review_mode"], "off")
+        self.assertEqual(self.on_with({"no_review": True}, "--review", "on")["review_mode"], "on")
+
+    def test_the_reviewer_named_for_the_job_reviews_it_here_too(self):
+        rec = self.on_with({"reviewer": {"agent": "claude", "effort": "high"}})
+        self.assertRegex(rec["reviewer"], "^claude:[^:]+:high$")              # no git here, so there is nothing it could look at
+        self.assertEqual((rec["review_mode"], rec["review"]["reason"]), ("on", "asked"))
 
     def test_codex_stopped_and_claude_goes_on(self):
         self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
@@ -1369,13 +1420,29 @@ class TestTheReceiptOfOneThatDied(Case):
         carried, _ = self.goes_on(died)
         self.edit()
         resumed = self.resumed(died["run_id"])
-        for out, more in (carried, "x.py=1"), (resumed, "y.py=1"):
+        self.assertEqual(self.ccx("verify", carried["run_id"], "--ok", "1").returncode, 0)
+        both = self.resumed(carried["run_id"])              # both worked here: the other one is named until it is accepted as well
+        self.assertEqual(both["files_before"]["run"], resumed["run_id"])
+        for out in resumed, both:
             self.assertIn("files_before", out)
             self.assertEqual(self.ccx("verify", out["run_id"], "--ok", "1").returncode, 0)
-            again = self.resumed(out["run_id"], "--review", "on", FAKE_WRITE=more)
-            self.assertNotIn("files_before", again)
-            self.edit(f"{out['run_id']}.md")
-            self.assertNotIn("files_before", self.resumed(out["run_id"]))
+        for out, more in (carried, "x.py=1"), (resumed, "y.py=1"):
+            for args, env in (("--review", "on"), {"FAKE_WRITE": more}), ((), {}):
+                again = self.resumed(out["run_id"], *args, **env)
+                self.assertNotIn("files_before", again)
+                self.assertEqual(self.ccx("verify", again["run_id"], "--ok", "1").returncode, 0)
+                self.edit(f"{again['run_id']}.md")
+
+    def test_what_the_one_that_carried_on_found_stays_named(self):
+        """Somebody's own work in that conversation, after ccx's last run of it was accepted: only what took over has it on record."""
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        died = self.died()
+        self.edit("y.py")
+        carried, _ = self.goes_on(died)
+        self.assertIn("y.py", carried["files_before"]["files"])
+        self.assertEqual(self.ccx("verify", died["run_id"], "--ok", "1").returncode, 0)
+        self.assertIn("y.py", self.resumed(carried["run_id"], "--review", "on")["files_before"]["files"])
 
     def test_a_message_answered_in_between_does_not_hide_it(self):
         self.repo()
@@ -1502,7 +1569,8 @@ class TestTheReceiptOfOneThatDied(Case):
         self.assertEqual(out["review"]["verdict"], "pass", out)
         self.assertEqual((out["files_before"]["files"], out["headline"]), (["a.py", "b.py", "draft.md"], "UNVERIFIED"), out)
         self.assertEqual(self.ccx("verify", done["run_id"], "--ok", "1").returncode, 0)
-        self.assertNotIn("files_before", self.resumed(done["run_id"], FAKE_WRITE="r.py=1", FAKE_CLAUDE_CHANGED="r.py"))
+        last = self.resumed(done["run_id"], FAKE_WRITE="r.py=1", FAKE_CLAUDE_CHANGED="r.py")
+        self.assertEqual((last["files_before"]["run"], last["files_before"]["files"]), (out["run_id"], ["q.py"]))        # that one is not accepted
 
     def test_what_was_committed_after_a_takeover_is_not_named(self):
         """With a change of the person's, or in two commits: nothing is left to look at."""
@@ -1580,7 +1648,7 @@ class TestTheReceiptOfOneThatDied(Case):
         self.edit()
         # resumed in write mode: a read run is gone on with in read mode, unless its record says otherwise
         got = delegate._left_by_the_ones_before(
-            Paths(self.hub), json.loads(file.read_text(encoding="utf-8")), {"repo": str(self.cwd)})
+            Paths(self.hub), [json.loads(file.read_text(encoding="utf-8")), ledger.load_run(Paths(self.hub), died["run_id"])], {"repo": str(self.cwd)})
         self.assertEqual(got["files"], ["b.py"])
 
     def test_a_record_that_cannot_be_written_at_the_start_does_not_end_it(self):
@@ -1616,7 +1684,7 @@ class TestTheReceiptOfOneThatDied(Case):
         for i in range(2):
             self.edit(f"more{i}.md")
             left = self.resumed(cut.name)["files_before"]
-            self.assertEqual((left["run"], left["files"]), (died["run_id"], ["b.py"]))
+            self.assertEqual((left["run"], left["files"]), (died["run_id"], ["a.py", "b.py"][1 - i:]))       # a.py: the first time's
             (cut / "undo.json").unlink(missing_ok=True)
 
     def test_when_git_cannot_tell_a_review_alone_is_not_enough(self):
@@ -1649,8 +1717,10 @@ class TestTheReceiptOfOneThatDied(Case):
     @unittest.skipIf(os.name == "nt", "Windows: ccx ends what is left with the job it runs in")
     def test_what_it_left_at_work_is_seen(self):
         self.then = ("import subprocess; "
-                     "subprocess.Popen(['sleep', '15'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)")
-        self.assertRegex(self.died()["hint"], r"once sleep \(\d+\) has ended \(it still ran\)")
+                     "subprocess.Popen(['sleep', '60'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)")
+        # it is started twice (a cheap model, then a dearer one), and both of what it left still run; a Mac may show only the last
+        both = "" if sys.platform.startswith("linux") else "?"
+        self.assertRegex(self.died()["hint"], rf"once sleep \((\d+)\)(, sleep \((?!\1\))\d+\)){both} has ended \(it still ran\)")
 
     def test_a_fault_in_the_hint_loses_no_result(self):
         from ccx import takeover_run
@@ -1677,7 +1747,7 @@ class TestTheReceiptOfOneThatDied(Case):
         from ccx.receipt import _midway
         from ccx.request import Request
         rec = {"attempts": [{"agent": "codex"}], "cwd": str(self.cwd), "mode": "write"}
-        with mock.patch.object(takeover_run, "still_running", lambda *a, **k: ["node (77)"]):
+        with mock.patch.object(takeover_run, "left_by", lambda *a, **k: [(77, "node", "")]):
             got = takeover_run.by_hand(Request(to="codex", brief="x", worktree=True), rec, SimpleNamespace(exit_code=9), SID,
                                        lambda: "claude", (1, "then"))
         self.assertIn("once node (77) has ended", (hint := _midway("r1", got, False)["hint"]))

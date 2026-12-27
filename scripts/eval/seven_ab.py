@@ -41,7 +41,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import (ROOT, append_jsonl, archive_hub, boot_ci, ccx_rows, ccx_verify, git, lead_env, make_repo,  # noqa: E402
+from common import (ROOT, append_jsonl, archive_hub, boot_ci, ccx_rows, ccx_verify, git, lead_env, make_repo, may_change,  # noqa: E402
                     read_jsonl, run_tree, score, sign_test)
 from tasks import MEDIUM, MEMORY, by_id as _by_id  # noqa: E402
 
@@ -148,6 +148,7 @@ def run_direct(u: dict, a, work: Path, ccx: list[str], rows_for=ccx_rows, verify
             rows_for = lambda lab: ccx_rows(lab, hub=hub)  # noqa: E731
         if verify is ccx_verify:
             verify = lambda rid, ok, note: ccx_verify(rid, ok, note, hub=hub)  # noqa: E731
+    may_change(repo, hub)
     if u["exp"] == "memory" and u["arm"] == "hubmem":
         r = subprocess.run([*ccx, "mem", "add", "--by", "user", "--topic", "conventions", task["memory"]],
                            cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)

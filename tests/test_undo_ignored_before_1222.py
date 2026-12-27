@@ -13,7 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import ui  # noqa: E402
+from ccx import grants, snapshots, ui, workspace  # noqa: E402
 from ccx.workspace import undo  # noqa: E402
 from test_undo_shared_dir_833 import RID, end, env, start  # noqa: E402,F401  (env is a fixture)
 from test_undo_staged_896 import git, index, read, status, trash, write  # noqa: E402
@@ -64,7 +64,7 @@ def test_an_ignored_file_that_loosening_gitignore_made_untracked_is_not_moved_as
     end(repo, p, run_dir, [".gitignore", "new.txt"])
     dry = undo(p, RID)
     assert dry["move_aside"] == ["new.txt"] and dry["restore"] == [".gitignore"]
-    assert dry["left_ignored"] == [secret] and "ignored by git when the run started" in dry["warning"]
+    assert dry["left_ignored"] == [secret] and "or did when the run started" in dry["warning"]
     out = undo(p, RID, apply=True)
     assert out["applied"] and read(repo / secret) == "token\n" and not (repo / "new.txt").exists()
     assert read(trash(repo) / "new.txt") == "the run's own new file\n" and not (trash(repo) / secret).exists()
@@ -151,32 +151,32 @@ def test_when_the_start_rules_cannot_be_read_nothing_is_moved(env, monkeypatch):
     assert read(repo / "secret.env") == "token\n" and read(repo / "new.txt") == "new\n" and out["applied"]
 
 
-def test_the_page_sends_it_to_the_terminal_and_says_partly_undone_afterwards(env):
+def test_the_page_names_it_first_and_says_partly_undone_afterwards(env):
     repo, p, run_dir = env
     committed_ignore(repo, "secret.env\n")
     write(repo / "secret.env", "token\n")
     start(repo, run_dir)
     drop_rule(repo)
     end(repo, p, run_dir, [".gitignore"])
-    with pytest.raises(LookupError, match="git ignored when the run started.*secret.env"):
-        ui.undo_preview(p, RID)
+    said = ui.undo_preview(p, RID)
+    assert said["restore"] == [".gitignore"] and "left as they are" in said["not_checked"] and "secret.env" in said["not_checked"]
     undo(p, RID, apply=True)
     rec = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
     pc = ui.piece_of_run(ui.Reader(p), {**rec, "mode": "write"}, None, 2e9, "t")
     assert pc["undo_left"] == {"left_ignored": ["secret.env"], "left_ignored_n": 1}
 
 
-def test_only_a_left_file_and_nothing_else_says_so_instead_of_nothing_to_undo(env):
+def test_a_gitignore_that_was_edited_again_is_left_with_all_the_rest(env):
     repo, p, run_dir = env
     committed_ignore(repo, "secret.env\n")
     write(repo / "secret.env", "token\n")
     start(repo, run_dir)
     drop_rule(repo)
     end(repo, p, run_dir, [".gitignore"])
-    drop_rule(repo, text="# edited again after the run ended\n")     # the .gitignore itself is left as it is then
+    drop_rule(repo, text="# edited again after the run ended\n")
     dry = undo(p, RID)
-    assert dry["restore"] == [] and dry["left_alone"] == [".gitignore"] and dry["left_ignored"] == ["secret.env"]
-    assert "secret.env" in dry["nothing_to_undo"]
+    assert dry["restore"] == dry["move_aside"] == [] and dry["changed_since"] == [".gitignore"]
+    assert undo(p, RID, apply=True)["applied"] is False and read(repo / "secret.env") == "token\n"
 
 
 def test_a_gitignore_the_run_made_in_a_folder_unignores_what_the_start_ignored(env):
@@ -203,7 +203,8 @@ def test_an_untracked_gitignore_the_run_deleted_leaves_what_it_ignored_and_what_
     dry = undo(p, RID)
     assert dry["move_aside"] == [] and sorted(dry["left_ignored"]) == ["new.txt", "secret.env"]
     out = undo(p, RID, apply=True)
-    assert out["applied"] and read(repo / "secret.env") == "token\n" and read(repo / "new.txt") == "new\n"
+    assert out["applied"] is False and ".gitignore" in out["cannot_undo"]          # no copy of it was kept here: said, not "done"
+    assert read(repo / "secret.env") == "token\n" and read(repo / "new.txt") == "new\n"
 
 
 def test_an_untracked_gitignore_of_the_start_that_is_still_there_is_read(env):
@@ -217,6 +218,62 @@ def test_an_untracked_gitignore_of_the_start_that_is_still_there_is_read(env):
     dry = undo(p, RID)
     assert dry["left_ignored"] == ["sub dir/data.cache"]
     assert sorted(dry["move_aside"]) == ["new.txt", "sub dir/.gitignore"]
+
+
+@pytest.mark.parametrize("how", ["the copy", "saved again", "no copy", "exclude"])
+def test_rules_that_git_does_not_track_are_those_of_the_start_too(env, how):
+    """An untracked .gitignore that the run edited is still there, but says something else now; so with `.git/info/exclude`."""
+    repo, p, run_dir = env
+    rules = repo / (".git/info/exclude" if how == "exclude" else ".gitignore")
+    write(rules, "shop.db\n# mine\n")                         # never committed
+    write(repo / "shop.db", "orders\n")
+    start(repo, run_dir)
+    if how != "no copy":
+        snapshots.start(run_dir, repo)
+    write(rules, "*.log\n# mine\n")
+    write(repo / "new.txt", "new\n")
+    end(repo, p, run_dir, [".gitignore", "new.txt"])
+    if how == "saved again":
+        write(rules, "*.log\n# mine\n\n\n\n*.tmp\n")
+    dry = undo(p, RID)
+    assert "shop.db" in dry["left_ignored"] and "shop.db" not in dry["move_aside"], dry
+    assert how == "no copy" or dry["move_aside"] == ["new.txt"]
+    undo(p, RID, apply=True)
+    assert read(repo / "shop.db") == "orders\n" and (how == "no copy" or not (repo / "new.txt").exists())
+
+
+@pytest.mark.parametrize("how", ["itself", "a folder of its own", "by exclude", "gone", "a new one", "not told", "not read", "other bytes"])
+def test_rules_in_a_file_that_is_ignored_itself(env, how, monkeypatch):
+    """git names such a .gitignore in none of its lists."""
+    repo, p, run_dir = env
+    rules = repo / (".venv/.gitignore" if how == "a folder of its own" else ".gitignore")
+    said, kept = {"itself": ".gitignore\nshop.db\n", "a folder of its own": "*\n", "by exclude": "shop.db\n"}.get(how, ".gitignore\nshop.db\n"), rules.parent / "shop.db"
+    if how in ("by exclude", "a new one"):
+        write(repo / ".git/info/exclude", "/.gitignore\nsub/.gitignore\n" + ("shop.db\n" if how == "a new one" else ""))
+    if how != "a new one":
+        rules.parent.mkdir(exist_ok=True)
+        rules.write_bytes(said.encode() + ("\u6570\u636e/\n".encode("gbk") if how == "other bytes" else b""))
+    write(kept, "orders\n")
+    if how == "not told":
+        monkeypatch.setattr(workspace, "_unlisted_rules", lambda repo: None)
+    if how == "not read":
+        real = Path.read_bytes
+        monkeypatch.setattr(Path, "read_bytes", lambda f: (_ for _ in ()).throw(PermissionError(13, "in use")) if f == rules else real(f))
+    start(repo, run_dir)
+    monkeypatch.undo()
+    if how == "gone":
+        rules.unlink()
+    elif how == "a new one":
+        write(rules, "!shop.db\n")
+    else:
+        write(rules, ".gitignore\n")
+    write(repo / "new.txt", "new\n")
+    end(repo, p, run_dir, ["new.txt"])
+    dry = undo(p, RID)
+    name = kept.relative_to(repo).as_posix()
+    assert name in dry["left_ignored"] and name not in dry["move_aside"], dry
+    assert how in ("not told", "not read") or dry["move_aside"] == ["new.txt"]
+    grants.content_hash({}, json.loads((run_dir / "undo.json").read_text(encoding="utf-8")))
 
 
 def test_a_gitignore_is_known_by_its_name_whatever_the_case_the_disk_folds():

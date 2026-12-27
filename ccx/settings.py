@@ -13,8 +13,8 @@ from pathlib import Path
 
 from . import modules, overflow
 from .agents import NAMES, acp
-from .config import (WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, Paths, check_names, load_config, modules_agreed, modules_on,
-                     read_modules, worktree_fetch_timeout)
+from .config import (WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, Paths, check_names, day_usd, keep_hub_words, load_config,
+                     modules_agreed, modules_on, read_modules, worktree_fetch_timeout)
 from .jsonfile import atomic_json
 from .rungs import parse_list
 
@@ -155,10 +155,21 @@ def _not_negative(number, rule: str, key: str, raw: str) -> str:
     return raw
 
 
+def _day_usd(key: str, raw: str) -> str:
+    day_usd(key, _not_negative(float, "0 (no total) or a positive amount", key, raw))          # the rule a run reads it with
+    return raw
+
+
 def _tradeoff(key: str, raw: str) -> str:
     """A tier name, or a knob 0..1 (kept as typed)."""
     if raw not in ("save", "balanced", "fast", "cheapest") and not 0 <= float(raw) <= 1:
         raise ValueError("tradeoff knob must be between 0 and 1")
+    return raw
+
+
+def _share(key: str, raw: str) -> str:
+    if not 0 <= float(raw) <= 1:
+        raise ValueError(f"{key} must be a share from 0 to 1 (0.8 = 80%)")
     return raw
 
 
@@ -249,7 +260,8 @@ SETTINGS = {
     # (ccx roles set/unset), outside this scalar-key allowlist. Default role table: {}.
     "quota.auto_refresh_min": (_quota_minutes, "refresh existing readings older than N minutes (default 60); "
                                               "0/false disables"),
-    "quota.avoid_above": (float, "used share above which quota routing prefers another subscription (default 0.8)"),
+    "quota.avoid_above": Setting(float, "used share above which quota routing prefers another subscription, 0 to 1 (default 0.8)",
+                                 before=_share),
     "quota.paid_overflow": (_paid_overflow, "agent=word separated by ';', what YOU say of a subscription's paid use past the "
                             "plan (extra usage, credits): off or on = you looked at the switch (off holds unless ccx "
                             "reads that it is on; not known counts as on); ok, or a day as YYYY-MM-DD = it may go on for real money, "
@@ -292,8 +304,8 @@ SETTINGS = {
                                   "(kind, difficulty b); a person's --to/--model/--tier/--provider (--effort with "
                                   "--model) or a role is left alone (default false)"),
     "routing.small_self": (_bool, "true | false: `ccx route` / `ccx propose` advise doing a small task yourself "
-                                  "instead of delegating it, sized by routing.small_self_by; `ccx run` still "
-                                  "delegates (default false until a measured round backs it)"),
+                                  "instead of delegating it, sized by routing.small_self_by, whatever tier is picked; "
+                                  "`ccx run` still delegates (default true)"),
     "routing.small_self_files": (int, "routing.small_self: the most source files a task may touch to count as small"),
     "routing.small_self_by": Setting(str, "files | cost: what routing.small_self sizes a task by: files (default) = at "
                                           "most routing.small_self_files source files by your --files; cost "
@@ -363,7 +375,8 @@ SETTINGS = {
                           "read/write boundary, acceptance command and receipt format; the rest goes in the run's "
                           "guidance.md, named in one line (default false; not lead.slim_context, which is the lead's own context)"),
     "run.stall_minutes": (float, "experimental: stop an attempt whose CLI printed no event (stdout line) for this "
-                                 "many minutes, as a timeout marked stalled (default 0 = off; keep it above the longest "
+                                 "many minutes, as a timeout marked stalled; once all of it is over for certain, another "
+                                 "agent of defaults.crash_fallback goes on (default 0 = off; keep it above the longest "
                                  "quiet stretch: a long model step or a long tool command prints nothing)"),
     "run.offline_stop": (_bool, "true | false: experimental: when an attempt lost its connection and ccx can reach no AI "
                                 "tool's service, stop and keep the work instead of trying another tool, which would fail "
@@ -381,9 +394,9 @@ SETTINGS = {
                                   "pipeline is the job)",
                            before=partial(_not_negative, float, "0 (no limit) or a positive amount")),
     "run.paid_daily_usd": Setting(float, "real money: what all agents billed per token ([providers.*], dsh, such modules) may cost together "
-                                         "per day; at the cap they are stopped, their work kept (0 = no total, the default; "
+                                         "per day; they are stopped at three quarters of it, their work kept: the rest is for the request on its way (0 = no total, the default; "
                                          "each account's own daily_usd holds as well)",
-                                  before=partial(_not_negative, float, "0 (no total) or a positive amount")),
+                                  before=_day_usd),
     "run.max_tokens": Setting(int, "default --max-tokens of ccx run / resume: the same cap counted in tokens (fresh input, cache "
                                    "writes, cache reads and output), so it also holds for a model without a price (0 = no "
                                    "limit, the default; ccx way, batch, q run and task resume do not read it)",
@@ -411,7 +424,8 @@ SETTINGS = {
                                      "final (default), only after auto_archive_hours, or never by itself",
                                 choices=("after_run", "hours", "off")),
     "sessions.auto_archive_hours": (float, "archive finished sub-agent sessions after N hours (0 = off)"),
-    "report.publish_dir": (str, "local clone of your private usage repo; `ccx report --publish` commits there"),
+    "report.publish_dir": (str, "local clone of your private usage repo; `ccx report --publish` commits there. Not on "
+                                 "GitHub: `<clone>#private=<address>`, your word that this address is private"),
     "board.github": (str, "owner/repo of a PRIVATE repository of yours: the board's fallback between computers "
                           "(empty = off, no network)"),
     "intake.github": (str, "owner/repo of a PRIVATE repository of yours whose labelled issues are tasks for "
@@ -520,6 +534,7 @@ def set_setting(p: Paths, key: str, raw: str) -> dict:
     if spec.after:
         spec.after(key, val)
     from . import oslock
+    keep_hub_words(p)
     # #1401: the file is read, changed and written whole; a second `ccx config set` (or the web page) in between would
     # put this change back. Busy after the wait: nothing written.
     with oslock.hold(p.state / "settings.lock", LOCK_WAIT_S, "ccx's settings"):

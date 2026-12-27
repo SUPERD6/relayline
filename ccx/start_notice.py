@@ -83,14 +83,19 @@ def hook_input(d: dict) -> dict:
             "hook_event_name": str(d.get("hookEventName") or "SessionStart")}
 
 
+PARTS = ("handoffs", "another conversation's stop")       # what `text` says, in order (hookbudget.plan)
+
+
 def carry_on(p, me: str, cwd: Path, parts: list, save, *, root, handoff, hook, relay=None,
-             then=None, peek: bool = False) -> None:
-    """Add to `parts`, in this order: the handoffs to `me` (`handoff(root, me, advance)`: whole, or a line), `then()`,
+             then=None, then_saved=None, peek: bool = False) -> None:
+    """Add to `parts`, in this order: the handoffs to `me` (`handoff(root, me, advance)`: whole, or a line), `then()`
+    (`then_saved()` marks what it said as seen),
     the relay packet that waits (`relay()`), and the takeover notice, which a handoff shown whole or a packet covers.
     `save(parts, on_saved)` keeps what is there as the output of a hook that is cut off; a thing is marked as shown
     only then. `hook()`: the hook's input. `root()`: the project's folder or None, asked after the first save, since it
     may run git."""
     from . import hooktimeout, project, takeover
+    from .hookbudget import part
     for_me, packet, given = False, "", hook()
     late = takeover.pending_line(me, cwd, p, hook=given)
 
@@ -99,6 +104,7 @@ def carry_on(p, me: str, cwd: Path, parts: list, save, *, root, handoff, hook, r
         the notice is marked then, so what it holds is told at the next start (repeated, never lost)."""
         save([*parts, "" if for_me or packet else late], on_saved)
     keep()
+    part("handoffs")
     if at := root():
         try:
             parts.append(handoff(at, me, not peek))
@@ -111,11 +117,14 @@ def carry_on(p, me: str, cwd: Path, parts: list, save, *, root, handoff, hook, r
         else:
             keep(project.commit_handoff)                    # #1509: marked shown once it is saved output
     if then:
+        part("project notes")
         parts.append(then())
-        keep()
+        keep(then_saved)
+    part("relay packet")
     packet = relay() if relay else ""
     parts.append(packet)
     keep()
+    part("another conversation's stop")
     parts.append(takeover.start_line(me, cwd, p, skip=bool(for_me or packet), hook=given))
     save(parts)
     if not peek:

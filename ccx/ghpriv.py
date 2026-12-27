@@ -1,5 +1,6 @@
-"""The person's own PRIVATE GitHub repository, through the `gh` CLI: shared by the board's fallback (ccx/board.py)
-and the task intake (ccx/intake.py). Every write goes only to a repository that `gh repo view` says is PRIVATE."""
+"""The person's own PRIVATE GitHub repository, through the `gh` CLI: shared by the board's fallback (ccx/board.py),
+the task intake (ccx/intake.py) and `ccx report --publish` (ccx/publish.py). Every write goes only to a repository that
+`gh repo view` says is PRIVATE."""
 from __future__ import annotations
 
 import re
@@ -35,13 +36,14 @@ def own_remotes(root: Path) -> set[str]:
     return out
 
 
-def check_private(repo: str, setting: str, what: str, root: Path | None = None) -> None:
-    """ValueError unless `repo` is owner/repo, not one of `root`'s own remotes, and PRIVATE on GitHub."""
+def check_private(repo: str, setting: str, what: str, root: Path | None = None, at: str = "") -> None:
+    """ValueError unless `repo` is owner/repo, not one of `root`'s own remotes, and PRIVATE on GitHub: on the site `at`
+    (`github.com/`), else on the one `gh` asks by itself."""
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo or ""):
         raise ValueError(f"{setting} must be owner/repo, got {repo!r}")
     if root is not None and repo.lower() in own_remotes(root):
         raise ValueError(f"{repo} is this project's own repository; {what} goes to a separate private one")
-    r = gh(["repo", "view", repo, "--json", "visibility", "-q", ".visibility"])
+    r = gh(["repo", "view", at + repo, "--json", "visibility", "-q", ".visibility"])
     if r.returncode != 0:
         raise failed(f"gh repo view {repo}", r)
     if r.stdout.strip().upper() != "PRIVATE":

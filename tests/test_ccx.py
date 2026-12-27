@@ -1,4 +1,5 @@
 """End-to-end tests with fake codex/claude CLIs. Run: python -m unittest -v"""
+import contextlib
 import errno
 import json
 import os
@@ -95,7 +96,7 @@ class Env(unittest.TestCase):
         for i in range(40):
             try:
                 self.tmp.cleanup()
-                self.assertEqual(left, [], "a --bg run's record had ended 20 s ago and its process still ran")
+                self.assertEqual(left, [], "a --bg run had ended or was asked to stop, and its process still ran 20 s later")
                 return
             except OSError as exc:
                 if i == 39 or not held_for_a_moment(exc):
@@ -104,20 +105,28 @@ class Env(unittest.TestCase):
                 time.sleep(0.25)
 
     def _still_closing(self):
-        """The --bg runs (bg.log) whose record has ended while their process has not: it still writes the ledger row and
-        more, and a file written while the hub is being removed fails the test ("Directory not empty"). One refused before
-        a sub-agent started notes no process number and is not seen here."""
+        """The --bg runs (bg.log) whose record has ended, or that were asked to stop, while their process has not ended: it
+        still writes the ledger row and more, and a file written while the hub is being removed fails the test ("Directory
+        not empty"). One stopped before its sub-agent started has the number in `started_by` alone, and before its first
+        record in bg.pid (#2067; a page or MCP writes that one). One refused, or started by `--bg` and stopped before its
+        first record, names no number and is not seen here."""
         out = []
         for log in self.hub.glob("ccx/runs/*/bg.log"):
+            stopped, rec = (log.parent / "stop.request").exists(), {}
             try:
                 rec = json.loads((log.parent / "run.json").read_text(encoding="utf-8"))
-            except (FileNotFoundError, ValueError):  # never started, or made up
-                continue
+            except (FileNotFoundError, ValueError):  # not there yet, never started, or made up
+                with contextlib.suppress(OSError, ValueError):
+                    rec = {"state": "running", "ccx_pid": int((log.parent / "bg.pid").read_text(encoding="ascii")),
+                           "ccx_start": (log.parent / "bg.start").read_text(encoding="ascii")}
+                if not stopped or not rec:
+                    continue
             except OSError:                          # caught mid-replace by the run writing it (Windows)
                 out.append(log.parent.name)
                 continue
-            pid, start = rec.get("ccx_pid"), rec.get("ccx_start")
-            if (rec.get("state") != "running" and start and pid != os.getpid() and pid_alive(pid)
+            by = {"pid": rec["ccx_pid"], "start": rec.get("ccx_start")} if rec.get("ccx_pid") else rec.get("started_by") or {}
+            pid, start = by.get("pid"), by.get("start")
+            if ((rec.get("state") != "running" or stopped) and start and pid != os.getpid() and pid_alive(pid)
                     and same_process(pid, start) and not unreaped(pid)):
                 out.append(log.parent.name)
         return out
@@ -858,6 +867,40 @@ class TestProjectLayer(Env):
         self.assertNotIn("Please rerun", out, "only the one-line summary, not the email body")
         self.assertEqual(self.ccx("mem", "delta", "--as", "codex").stdout, "", "second session: nothing new")
         self.assertEqual(self.ccx("mem", "delta", "--as", "claude").stdout, "", "own entry is not echoed")
+
+    def test_what_is_given_twice_on_one_day_is_kept_twice(self):
+        """Two texts without a name, two files of one name: each line in the journal names the file that has its text."""
+        given = {}
+        for n, text in enumerate(("first text", "second text", "third text")):
+            r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), "inbox", f"note {n}", "--by", "claude"], input=text, cwd=self.work,
+                               env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            given[f"note {n}"] = (json.loads(r.stdout)["saved"], text)
+            mail = self.work / str(n) / "mail.v1.eml"
+            mail.parent.mkdir()
+            mail.write_text(f"mail {n}", encoding="utf-8")
+            r = self.ccx("inbox", f"mail {n}", "--file", str(mail), "--by", "claude")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            given[f"mail {n}"] = (json.loads(r.stdout)["saved"], f"mail {n}")
+        said = self.ccx("mem", "delta", "--as", "codex").stdout
+        for note, (saved, text) in given.items():
+            self.assertEqual((self.work / saved).read_text(encoding="utf-8"), text)
+            self.assertIn(f"{note} (original: {saved})", said)
+        self.assertEqual(sorted({Path(f).name[10:] for f, _ in given.values()}),
+                         ["-mail.v1-2.eml", "-mail.v1-3.eml", "-mail.v1.eml", "-note-2.md", "-note-3.md", "-note.md"])
+
+    def test_what_is_given_at_the_same_moment_is_all_kept(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from ccx import project
+        with ThreadPoolExecutor(8) as pool:
+            got = list(pool.map(lambda n: project.inbox_add(self.work, None, f"n{n}", by="claude", text=f"text {n}")["saved"], range(24)))
+        self.assertEqual([(self.work / f).read_text(encoding="utf-8") for f in got], [f"text {n}" for n in range(24)])
+
+    def test_a_file_that_cannot_be_read_leaves_no_empty_one(self):
+        from ccx import project
+        with self.assertRaises(OSError):
+            project.inbox_add(self.work, self.work / "not-there.txt", "x", by="claude")
+        self.assertEqual(list((self.work / ".ccx" / "inbox").iterdir()), [])
 
     def test_project_mem_add_and_compact_into_context(self):
         self.ccx("mem", "add", "decided: use parquet not csv", "--project", "--by", "codex", "--topic", "decisions")

@@ -72,6 +72,7 @@
      "effort": "medium"
     },
     "why_review": "named",
+    "check": "shop-tests",
     "cost": {
      "usd": 0.77
     },

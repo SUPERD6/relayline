@@ -3,9 +3,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .. import ways
-from ..config import load_config, paths
-from .common import _caller, _out, auto_agents, human_tail, read_user_text
+from .. import jobcost, onlyperson, ways
+from ..check_shell import refuse_unless_every_line_runs
+from ..config import load_config, paths, require_hub
+from ..delegate import depth_guard
+from ..request import Request
+from .common import _caller, answer_out as _out, auto_agents, human_tail, read_user_text
 
 
 CAP_FROM = "--max-usd on ccx way"          # kept in the pipeline's record, for `ccx resume` to say where its cap came from
@@ -112,6 +115,10 @@ def _preset(a, p) -> int:
         _out({**out, "ran": False, **({"needs_yes": True} if lineup.ok else {}), "next": f"nothing ran, $0: {why}"})
         return 1
     max_diff, note = _max_diff(cfg)
+    depth_guard(cfg, p)
+    if over := jobcost.over_usual(p, Request(to="", brief="", max_usd=cap, caps_named=("max_usd",) if given else ())):
+        onlyperson.raised_cap(p, " ".join(["ccx way", *over]), " ".join(over))
+    onlyperson.first_change(lineup.cwd)
     print("\n".join([f"ccx way --preset {a.preset} (experimental), starting in {lineup.cwd}:"] +
                     [f"  {s['stage']:<7} {s['who']:<32} from {s['from']}"
                      + ("  [pays per token]" if s.get("pays_per_token") else "")
@@ -130,7 +137,10 @@ def _preset(a, p) -> int:
 
 
 def cmd_way(a) -> int:
+    if not a.stats:
+        require_hub()
     p = paths()
+    refuse_unless_every_line_runs(getattr(a, "check", None))      # before the person is asked for anything
     if getattr(a, "preset", None) is not None:
         return _preset(a, p)
     if getattr(a, "max_usd", None) is not None:
@@ -162,6 +172,9 @@ def cmd_way(a) -> int:
         _out({**choice, "kind": kind, "next": "two_versions: ask the person, then run with --yes" if choice["needs_yes"]
               else "run the same command without --dry-run"})
         return 0
+    if a.yes or not choice["needs_yes"]:
+        depth_guard(cfg, p)
+        onlyperson.first_change(a.cwd or Path.cwd())
     max_diff, note = _max_diff(cfg)
     out = ways.run(p, brief, choice, cwd=Path(a.cwd).resolve() if a.cwd else Path.cwd().resolve(), check=a.check,
                    caller=caller, risk=a.risk, kind=kind, yes=a.yes, label=a.label or "", max_diff=max_diff)

@@ -5,14 +5,14 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import jobcost, leadview, ledger, livecap, notin, owed, own_files
-from .assessment import late_problems, review_shown
+from . import holds, jobcost, leadview, ledger, livecap, notin, owed, own_files, wholejob
+from .assessment import asks, files_before, late_problems, open_issues, review_of, review_shown
 from .config import Paths
 from .ledger import is_eval
 from .pagebuttons import _btn, _diff_cmd
 from .receipt import clock
 from .runroot import capped_piece, project_root
-from .viewdata import INTERNAL, STALE_MIN, is_scratch, scratch_roots
+from .viewdata import INTERNAL, STALE_MIN, is_scratch, said, scratch_roots
 from .viewreader import Reader
 
 
@@ -21,9 +21,15 @@ def is_test(rec: dict, roots: list[Path]) -> bool:
     return bool(is_eval({**rec, "no_ab": (rec.get("route") or {}).get("no_ab")}) or is_scratch(rec.get("cwd"), roots))
 
 
-LEAD_FIXES = ("Run {rid} still fails its independent review after one fix round: check each [must] item in "
+LEAD_FIXES = ("Run {rid} did not pass its independent review: check each [must] item in "
               "`ccx show {rid}` (review.issues) against the diff, fix the real ones yourself and drop the wrong ones, "
               "then `ccx verify {rid} --ok 1|0`.")
+
+
+def _names(left: dict | None) -> str:
+    """The files that were not in a review (assessment.files_before)."""
+    files = [str(f) for f in (left or {}).get("files") or []]
+    return ", ".join(files[:5]) + (" ..." if len(files) > 5 or (left or {}).get("more") else "") or "?"
 
 
 def _who_rung(rung: str | None) -> str:
@@ -38,10 +44,11 @@ def late_issues(rec: dict, verdict: dict | None) -> dict | None:
     if not late_problems(rec, verdict):
         return None
     review = rec["review"]
-    said = any(isinstance(v, dict) and v.get("ok") is not None for v in (rec.get("verdict"), verdict))
-    rid, found = rec["run_id"], "; ".join(review.get("issues") or [])[:300]
-    return {"kind": "decide", "what": "a_late_issues", "issues": review.get("issues") or [],
-            "why": ["w_late_issues_accepted" if said else "w_late_issues",
+    judged = any(isinstance(v, dict) and v.get("ok") is not None for v in (rec.get("verdict"), verdict))
+    rid, issues = rec["run_id"], [said(x) for x in review.get("issues") or []]
+    found = "; ".join(issues)[:300]
+    return {"kind": "decide", "what": "a_late_issues", "issues": issues,
+            "why": ["w_late_issues_accepted" if judged else "w_late_issues",
                     {"by": _who_rung(review.get("by")), "s": rec["fix_round_not_started"]}],
             "buttons": [_btn("b_see", f"ccx show {rid} --full"),
                         _btn("b_one_more", ["ccx", "resume", rid, "A later review finds: " + found], "primary"),
@@ -97,9 +104,43 @@ def not_in(rec: dict, runs: Path, accept: dict) -> dict:
 def _used_up(cap: dict) -> list:
     """What was spent and which cap that reached, for the page."""
     if day := cap.get("day"):
+        if day.get("unreadable"):
+            return ["w_day_unreadable", {"runs": ", ".join(day["unreadable"])}]
         return ["w_day_money", {"cap": f"{day.get('setting') or 'daily_usd'} = {day.get('daily_usd')}"}]
     return ["w_max_usd", {"used": livecap.amount(cap, "spent", ",.2f"), "cap": livecap.amount(cap)} if {"cap", "spent"} <= {*cap}
             else {"used": "?", "cap": "?"}]
+
+
+def _found(rid: str, review: dict, show: dict, left: str | None = None) -> dict:
+    """What a review found and nobody has settled: `review` of this run, or (`left`) of an earlier run of the same work."""
+    found = [said(x) for x in review.get("issues") or []]
+    issues = "; ".join(found)[:300]
+    return {"kind": "decide", "what": "a_review_open" if left else "a_review_failed",
+            "why": ["w_review_open" if left else "w_review_failed", {"by": _who_rung(review.get("by")), **({"rid": left} if left else {})}],
+            "issues": found,
+            # the same rule as the run's hint and the agent-delegate skill: the lead checks each [must] against
+            # the diff and fixes the real ones itself (a message to paste to the lead, copy only); another round
+            # is the secondary choice, as it costs a run. The person may also overrule the review: an ok verdict
+            # with a note saying so (ccx verify), which starts nothing
+            "buttons": [show, _btn("b_lead_fixes", LEAD_FIXES.format(rid=rid), "primary", prose=True),
+                        _btn("b_one_more", ["ccx", "resume", rid, "The review still finds: " + issues]),
+                        _btn("b_accept_anyway", ["ccx", "verify", rid, "--ok", "1", "--note",
+                                                 "review overruled: the person accepted it"], "good"),
+                        _btn("b_myself", ["ccx", "verify", rid, "--ok", "0", "--reason", "wrong", "--note",
+                                          "handled by hand"])]}
+
+
+def answer_line(rec: dict) -> str:
+    """What the person types to answer the question of a run (assessment.asks), the answer in FILE, with a higher cap when its job has used up the one it had."""
+    return " ".join([f'ccx resume {rec["run_id"]} --brief-file FILE', *raised_cap(rec)])
+
+
+def raised_cap(rec: dict) -> list[str]:
+    """The option with a higher cap that going on needs, when the job has used up the one it had."""
+    try:
+        return jobcost.raised(rec)
+    except (TypeError, ValueError, AttributeError, OverflowError):              # a damaged record
+        return []
 
 
 def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
@@ -131,25 +172,21 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
         return {"kind": "decide", "what": "a_needs_write", "why": ["w_needs_write", {}],
                 "buttons": [show, _btn("b_allow_write",
                                        ["ccx", "run", "--mode", "write", "--cwd", rec.get("cwd") or ".",
-                                        f"Make the changes run {rid} listed as needed (see ccx show {rid} --full)"],
+                                        f"Make the changes run {rid} listed as needed (see ccx show {rid})"],
                                        "primary"),
                             _btn("b_not_needed", ["ccx", "verify", rid, "--ok", "0", "--reason", "other", "--note",
                                                   "not needed"])]}
     if kind == "review_failed":
-        issues = "; ".join((rec.get("review") or {}).get("issues") or [])[:300]
-        return {"kind": "decide", "what": "a_review_failed", "why": ["w_review_failed", {"by": _who_rung(
-            (rec.get("review") or {}).get("by"))}],
-                "issues": (rec.get("review") or {}).get("issues") or [],
-                # the same rule as the run's hint and the agent-delegate skill: the lead checks each [must] against
-                # the diff and fixes the real ones itself (a message to paste to the lead, copy only); another round
-                # is the secondary choice, as it costs a run. The person may also overrule the review: an ok verdict
-                # with a note saying so (ccx verify), which starts nothing
-                "buttons": [show, _btn("b_lead_fixes", LEAD_FIXES.format(rid=rid), "primary", prose=True),
-                            _btn("b_one_more", ["ccx", "resume", rid, "The review still finds: " + issues]),
-                            _btn("b_accept_anyway", ["ccx", "verify", rid, "--ok", "1", "--note",
-                                                     "review overruled: the person accepted it"], "good"),
-                            _btn("b_myself", ["ccx", "verify", rid, "--ok", "0", "--reason", "wrong", "--note",
-                                              "handled by hand"])]}
+        return _found(rid, rec.get("review") or {}, show)
+    if kind == "main_moved" and not rec["remote_main"].get("not_kept"):
+        if any(h["run_id"] == rid for h in holds.holds("main") if h.get("run_id")):
+            return None                              # the hold is on the list itself (waiting.py)
+        was = rec.get("main_moved_from") or "ok"             # the person looked: what the run itself asks for is left
+        was = "review_failed" if was == "review_issues" else was          # no fix round follows by itself now
+        return _asks({**rec, "kind": was, "ok": True, "error": None}, verdict, now, beat)
+    if kind == "main_moved":
+        moved = [x["branch"] for x in rec["remote_main"]["moved"] if x["here"]]
+        return {"kind": "decide", "what": "a_main_moved", "why": ["w_main_moved", {"branches": said(", ".join(moved))}], "buttons": [show]}
     if kind == "check_broken":                       # the command tested nothing: fix the check, not the code
         c = rec.get("check") or {}
         if c.get("own_files_changed"):
@@ -157,12 +194,12 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
             why = {"files": ", ".join(c["own_files_changed"]), "ok": ok, **({"then": then[0]} if then else {})}
             text = "w_own_files" + ("_q" if then else "")
             if c.get("cmd"):
-                why["cmd"] = c["cmd"]
+                why["cmd"] = said(c["cmd"])
             else:                                    # it was the page of `ccx walk`: there is no check to run again
                 text += "_page"
             return {"kind": "decide", "what": "a_own_files", "buttons": [show], "why": [text, why]}
-        return {"kind": "decide", "what": "a_check_broken", "why": ["w_check_broken", {"cmd": c.get("cmd") or "",
-                                                                                         "why": c.get("broken") or ""}],
+        return {"kind": "decide", "what": "a_check_broken", "why": ["w_check_broken", {"cmd": said(c.get("cmd")),
+                                                                                         "why": said(c.get("broken"))}],
                 "buttons": [show, _btn("b_new_check", f'ccx resume {rid} --brief-file FILE --check "..."', "primary")]}
     if kind == "no_changes":                         # said done/partial, changed nothing: met already, or not done
         return {"kind": "decide", "what": "a_no_changes", "why": ["w_no_changes", {}],
@@ -170,6 +207,9 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
                                        "primary"),
                             _btn("b_already_met", ["ccx", "verify", rid, "--ok", "1", "--note",
                                                    "the task was already met"])]}
+    if (asked := asks(rec)) and not leadview.waits_for_the_person(rec):          # it goes on with the answer, not when told to try again
+        return {"kind": "decide", "what": "a_asks", "why": ["w_asks", {"s": said(" ".join(asked))}],
+                "buttons": [_btn("b_answer", answer_line(rec), "primary"), show]}
     cap = rec.get("max_usd") if isinstance(rec.get("max_usd"), dict) else {}
     if cap and (queue := capped_piece(rec)):         # goes on in its queue; copied, since its folder may not be known
         more = jobcost.raised(rec) or ["--max-usd", "N"]
@@ -178,7 +218,7 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
                                        queue + ("" if cap.get("day") else f" --max-usd {more[1]}"), "primary")]}
     if kind == "check_failed":
         c = rec.get("check") or {}
-        return {"kind": "decide", "what": "a_check_failed", "why": ["w_check_failed", {"cmd": c.get("cmd") or "",
+        return {"kind": "decide", "what": "a_check_failed", "why": ["w_check_failed", {"cmd": said(c.get("cmd")),
                                                                                          "exit": c.get("exit")}],
                 "buttons": [show, _btn("b_fix_check", ["ccx", "resume", rid, "the check fails: fix it"], "primary")]}
     if kind in ("quota", "capacity", "timeout"):
@@ -216,32 +256,36 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
             err = f"exit {ex}" if ex not in (None, "") else ""
         why = (("w_env_codex" if agent == "codex" else "w_env") if err else
                ("w_env_codex_noerr" if agent == "codex" else "w_env_noerr"))
-        from .envfail import disk_full, env_cause
+        from .envfail import CANNOT_READ, disk_full, env_cause
         if disk_full(err):
             why = "w_env_disk"
         elif rec.get("offline"):
             why = "w_env_offline"
+        elif err.startswith(CANNOT_READ):
+            why = "w_env_newer"
         elif env_cause(err, agent):                   # Codex's sandbox UAC prompt cancelled: named as the hint names it
             why = "w_env_codex_uac"
-        return {"kind": "decide", "what": "a_env",
-                "why": [why, {"agent": agent, "err": err, "rid": rid}],
+        return {"kind": "decide", "what": "a_env_newer" if why == "w_env_newer" else "a_env",
+                "why": [why, {"agent": agent, "err": said(err), "rid": rid}],
                 "buttons": [show, _btn("b_doctor", "ccx doctor", "primary")]}
     if words := leadview.waits_for_the_person(rec):
         return {"kind": "decide", "what": "a_look", "why": ["w_look", {"s": words}], "buttons": [show]}
     if not rec.get("ok") or res.get("status") in ("failed", "blocked"):
         return {"kind": "decide", "what": "a_failed", "why": ["w_failed", {}],
-                "buttons": [show, _btn("b_retry", ["ccx", "resume", rid, "Try again: " + (
-                    res.get("summary") or rec.get("error") or "")[:200]], "primary")]}
+                "buttons": [show, _btn("b_retry", ["ccx", "resume", rid, "Try again: " + said(res.get("summary") or rec.get("error"))[:200]], "primary")]}
     if res.get("status") in ("done", "partial"):
         # P0-8: its check passed only on tests the sub-agent wrote or changed: say so where the person decides
-        review = rec.get("review") or {}
+        if left := open_issues(rec):
+            return _found(rid, left, show, str(left.get("run")))
+        review = review_of(rec)
         seen = review_shown(review)
         waits = str(review.get("error") or "").removeprefix("not reviewed yet: ")
         why = (["w_owed_by_hand" if owed.left_to_you(rec) else "w_owed", {"s": waits}] if seen == "owed" else
-               ["w_mutual", {}] if seen == "mutual" else ["w_self_checked", {}] if kind == "ok_self_checked" else None)
+               ["w_mutual", {}] if seen == "mutual" else ["w_part", {"files": _names(files_before(rec))}] if seen == "part" else
+               ["w_self_checked", {}] if kind == "ok_self_checked" else None)
         ok = _btn("b_ok", ["ccx", "verify", rid, "--ok", "1"], "good")
         # a run in a copy of its own: accepting it is putting it into the project. A piece of a queue has its own order
-        apart = None if str(rec.get("label") or "").startswith("q:") else notin.project_of(rec)
+        apart = None if str(rec.get("label") or "").startswith("q:") or rec.get("main_moved_from") else notin.project_of(rec)
         # done in part, or not reviewed yet: it goes in only after the person's own yes, so that one comes first
         land = [accept_btn(rid, apart)] if apart and res["status"] == "done" and seen != "owed" else []
         return {"kind": "review", "what": "a_review", "why": why,
@@ -349,7 +393,7 @@ def waiting_runs(p: Paths, days: float = 7, rd: Reader | None = None) -> dict[st
     check()
     verdicts = ledger.read_verdicts(p) if once else ledger.last_verdicts(rd.ledger_rows())
     scratch = scratch_roots(p)
-    recs, open_ = {}, []
+    recs, ended, open_ = {}, [], []
     for f in files:
         check()
         rec = rd.json_file(f)
@@ -360,12 +404,17 @@ def waiting_runs(p: Paths, days: float = 7, rd: Reader | None = None) -> dict[st
             continue                                 # an evaluation, test or dismissed run: nobody waits on it
         if rec.get("state") == "running" or not rec.get("run_id"):
             continue
-        act = _act(rec, verdicts.get(rec["run_id"]), now, None, p.runs)
+        ended.append(f.parent.name)
+    earlier = wholejob.Earlier(p, recs)
+    for rid in ended:
+        check()
+        act = _act(earlier(recs[rid]), verdicts.get(recs[rid]["run_id"]), now, None, p.runs)
         if act and not act.get("alone"):
-            open_.append(f.parent.name)
+            open_.append(rid)
     check()
     gone = _moved_on(open_, recs, verdicts, scratch, p.runs) if open_ else set()
+    gone |= {rid for rid in open_ if wholejob.about_open_work(p, recs[rid])}      # as its card: the work is what waits
     n = {rid: git_stop(recs[rid]) for rid in open_ if rid not in gone}
-    if p.ledger not in rd.shut:                      # opened again, it may have the same size and times
+    if not once and p.ledger not in rd.shut and all(map(rd.settled, files)):          # opened again, it may have the same size and times
         rd._waiting = (key, n)
     return n

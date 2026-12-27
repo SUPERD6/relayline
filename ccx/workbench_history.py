@@ -8,18 +8,7 @@ from pathlib import Path
 
 from . import ledger, notin, workspace
 from .gitpaths import _owner
-
-
-def is_side(rec):
-    # A fresh job in a reused session has its own settings. A board follow-up can inherit
-    # the old task, step, and write access, but its answer is never the work product.
-    return bool(rec.get("resumed_from") and not rec.get("continued") and rec.get("resume_chain") == 0)
-
-
-def parent(rec):
-    if rec.get("continued") or is_side(rec):
-        return None
-    return rec.get("resumed_from") or rec.get("review_of")
+from .wholejob import asked_about, asked_of, is_side, parent, said as heard, speaks
 
 
 def side_derived(rid, observed):
@@ -71,10 +60,19 @@ def checkpoint(rec):
         return ("", "unknown", "")
 
 
-def same_work(observed):
+def _line(rid: str, observed) -> list[dict]:
+    """The run and what it goes on from, oldest first: another run of the same step is not what it is about."""
+    line = [rid]
+    while isinstance(before := parent(observed[line[-1]][1]), str) and before in observed and before not in line:
+        line.append(before)
+    return [observed[i][1] for i in reversed(line)]
+
+
+def same_work(observed, dropped=frozenset()):
     """Which runs are one piece of work: retries by explicit parent, or the exact checkpoint shared across
     checkouts (a run can link both). `observed` is {run_id: (project root, record)}, hidden ancestors and siblings
-    included. Returns (side-derived run ids, [(run ids, latest)]): `latest` stands for its group, None when that
+    included. Returns (side-derived run ids, [(run ids, latest)]): `latest` stands for its group (not a run that only
+    looked at the work after it: wholejob.speaks; nor one of `dropped`, questions that wait for nobody any more), None when that
     cannot be told. The workbench and the session-start count (needsyou.waiting) both use it. Reads `.git` files only."""
     leaders = {}
 
@@ -120,10 +118,18 @@ def same_work(observed):
     found = []
     for group in groups.values():
         tips = [i for i in group if i not in active_side and nodes[i] not in predecessors]
+        since = {}
+        for n, tip in enumerate(tips):   # a question asked after the work does not speak for it
+            line = _line(tip, observed)
+            answered = line[-1].get("mode") == "read" and heard(line[-1]) is not None        # a word on that is none on the work
+            work = asked_about(line) if tip in dropped or answered else speaks(line)
+            tips[n] = work["run_id"] if work else tip
+            since[tips[n]] = (work if work and (tip in dropped or answered) else asked_of(line)).get("ts"), observed[tips[n]][1].get("ts")
+        tips = list(dict.fromkeys(i for i in tips if i not in dropped)) or tips       # one is left: what it was about is not known here
         latest = tips[0] if len(tips) == 1 else None
         if len(tips) > 1:
-            times = [observed[i][1].get("ts") for i in tips]
-            if all(ledger.is_finite_num(t) for t in times) and times.count(max(times)) == 1:
+            times = [since[i] for i in tips]           # as new as each other: the one that began last
+            if all(ledger.is_finite_num(t) for both in times for t in both) and times.count(max(times)) == 1:
                 latest = tips[times.index(max(times))]
         found.append((group, latest))
     return derived, found
@@ -134,7 +140,7 @@ def protect(rows, observed, runs):
     filter cannot bring an obsolete verdict button back to life. One judged right that is not in the project yet stays
     too, unless a later one speaks for it (notin.kept). `runs`: the folder of the run records."""
     rows = list(rows)
-    derived, groups = same_work(observed)
+    derived, groups = same_work(observed, {e.row["run_id"] for e in rows if e.dropped})
     for entry in rows:
         if entry.row.get("run_id") in derived:
             entry.row["side_step"] = True

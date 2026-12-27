@@ -239,6 +239,29 @@ def test_settings_moved_away_or_in(tmp_path):
     assert "similarity index 100%" in diff and sorted(review.edited_tests(diff)) == ["conftest.py", "pytest.ini"]
 
 
+@pytest.mark.parametrize("old, new, seen", [
+    ("tests/test_a.py", "tests/disabled.py", True), ("tests/test_a.py", "tests/test_a.py.off", True),
+    ("tests/test_a.py", "tests/testing_a.txt", True), ("tests/test_a.py", "old/test_a.py", True),
+    ("tests/a_test.py", "tests/a_check.py", True), ("test_a.py", "tests/test_a.py", True),
+    ("src/a.test.ts", "src/a.old.ts", True), ("pkg/a_test.go", "pkg/a_old.go", True), ("src/FooTest.java", "src/Foo.java", True),
+    ("tests/smoke.rs", "attic/smoke.rs", True), ("tests/test_a.py", "tests/Test_a.py", True),
+    ("tests/test_a.py", "tests/test_b.py", False), ("src/a.test.ts", "src/b.test.ts", False), ("tests/smoke.rs", "tests/start.rs", False),
+    ("tests/helpers.py", "tests/lib/util.py", False), ("tests/data/a.json", "tests/data/b.json", False),
+    ("src/latest.py", "src/newest.py", False)])
+def test_a_test_that_got_a_name_by_which_it_may_not_run(tmp_path, old, new, seen):
+    git(tmp_path, "init", "-q")
+    text = "".join(f"line {i}\n" for i in range(30))
+    (tmp_path / old).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / old).write_text(text, encoding="utf-8")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-qm", "init")
+    (tmp_path / new).parent.mkdir(parents=True, exist_ok=True)
+    git(tmp_path, "mv", old, new)
+    assert review.edited_tests(git(tmp_path, "diff", "HEAD")) == ([old] if seen else [])
+    (tmp_path / new).write_text(text + "one more\n", encoding="utf-8")        # nor when lines were added on the way
+    assert review.edited_tests(git(tmp_path, "diff", "HEAD")) == ([old] if seen else [])
+
+
 def test_the_next_files_header_is_not_part_of_a_file(tmp_path):
     vite = NOT_SEEN["the bundler's settings"]
     diff = diff_of(tmp_path, *vite) + "diff --git a/test/x.md b/test/x.md\n--- a/test/x.md\n+++ b/test/x.md\n@@ -1 +1,2 @@\n x\n+y\n"
@@ -292,6 +315,20 @@ class TestAWholeRun(Env):
         assert out["edited_tests"] == ["pyproject.toml"] and out["ok"] is True       # shown, not failed
         assert out["review"]["reason"] == "existing tests edited: pyproject.toml (test settings)"
 
+    def test_so_it_is_with_a_test_that_got_a_name_the_project_does_not_go_by(self):
+        old = "".join(f"def test_{n}():\n    assert {n} + 1 == {n + 1}\n" for n in range(9))
+        git(self.work, "init", "-q")
+        for name, text in {"pytest.ini": API, "a.py": "x = 1\n", "test_api_a.py": old, "test_api_b.py": "def test_b():\n    pass\n"}.items():
+            (self.work / name).write_text(text, encoding="utf-8")
+        git(self.work, "add", ".")
+        git(self.work, "commit", "-qm", "init")
+        env = {"FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n;{self.work / 'test_old.py'}={old}", "FAKE_DELETE": str(self.work / "test_api_a.py"),
+               "FAKE_COMMIT": "tidy"}                      # then git calls it a new name, not a file that is gone
+        out = json.loads(self.ccx("run", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low", "--mode", "write", "--no-fallback",
+                                  "--check", f'"{sys.executable}" -m pytest -q -p no:cacheprovider', "change x to 2 in a.py", env=env).stdout)
+        assert out["check"]["passed"] is True and out["edited_tests"] == ["test_api_a.py"]
+        assert out["review"]["reason"] == "existing tests edited: test_api_a.py"
+
 
 @pytest.mark.parametrize("cmd,settings,changed", [
     ("pytest -q", "pytest.ini", True), ("pytest tests", "tests/.pytest.ini", True),
@@ -304,3 +341,125 @@ def test_the_check_ran_on_a_changed_basis(tmp_path, cmd, settings, changed):
     assert bool(cov.get("basis_changed")) is changed
     assert not coverage.summarize(cmd, tmp_path, tmp_path, [settings], ["tests/test_a.py"]).get("own_tests_only") is None
     assert not cov.get("self_authored")                      # settings are not a test the agent wrote
+
+
+API = "[pytest]\npython_files = test_api_*.py\n"
+
+
+@pytest.mark.parametrize("files, check, old, new, seen", [
+    ({"pytest.ini": API}, "pytest -q", "tests/test_api_a.py", "tests/test_old.py", True),
+    ({"pytest.ini": API}, "pytest -q", "tests/test_api_a.py", "tests/test_api_b.py", False),
+    ({"pytest.ini": API}, None, "tests/test_api_a.py", "tests/test_old.py", True),                      # no check that says it
+    ({"pytest.ini": API}, "make test", "tests/test_api_a.py", "tests/test_old.py", True),
+    ({"pyproject.toml": "[tool.pytest.ini_options]\npython_files = ['test_api_*.py']\n"}, "pytest", "test_api_a.py", "test_old.py", True),
+    ({"setup.cfg": "[tool:pytest]\npython_files =\n    test_api_*.py\n    test_db_*.py\n"}, "pytest", "test_db_a.py", "test_old.py", True),
+    ({"tox.ini": API}, "pytest", "test_api_a.py", "test_old.py", True),
+    ({"sub/pytest.ini": API}, "cd sub && pytest", "sub/test_api_a.py", "sub/test_old.py", True),
+    ({"pytest.ini": API.replace("test_api_", "check_")}, "pytest", "tests/check_a.py", "tests/old_a.py", True),
+    ({"pytest.ini": API.replace("test_api_", "check_")}, "pytest", "tests/check_a.py", "attic/check_a.py", True),
+    ({"pytest.ini": API.replace("test_api_", "check_")}, "pytest", "tests/check_a.py", "tests/check_b.py", False),
+    ({"pytest.ini": "[pytest]\npython_files = *.py\n"}, "pytest", "src/a.py", "src/b.py", False),
+    ({"pytest.ini": "[pytest\nbroken"}, "pytest", "test_api_a.py", "test_old.py", False),
+    ({}, "pytest -o python_files='test_api_*.py'", "test_api_a.py", "test_old.py", True),
+    ({}, "pytest tests/test_api_*.py", "tests/test_api_a.py", "tests/test_old.py", True),
+    ({}, "pytest tests/test_api_*.py", "tests/test_api_a.py", "tests/test_api_b.py", False),
+    ({}, "pytest -k api", "tests/test_api_a.py", "tests/test_old.py", True),
+    ({}, "pytest -k 'not slow'", "tests/test_a.py", "tests/test_slow_a.py", True),
+    ({}, "pytest -k 'not slow'", "tests/test_a.py", "tests/test_b.py", False),
+    ({"pytest.ini": "[pytest]\naddopts = -k api\n"}, "pytest", "tests/test_api_a.py", "tests/test_old.py", True),
+    ({}, "pytest --ignore=tests/test_old.py tests", "tests/test_a.py", "tests/test_old.py", True),
+    ({}, "pytest --ignore-glob='*_old.py' tests", "tests/test_a.py", "tests/test_a_old.py", True),
+    ({}, "pytest --deselect tests/test_old.py", "tests/test_a.py", "tests/test_old.py", True),
+    ({}, "python -m unittest discover -s tests -p 'test_api*.py'", "tests/test_api_a.py", "tests/test_old.py", True),
+    ({}, "pytest", "tests/test_a.py", "tests/test_b.py", False),
+    ({"jest.config.js": "module.exports = { testMatch: ['**/api*.test.js'] }\n"}, "npm test", "src/api.test.js", "src/old.test.js", True),
+    ({"package.json": '{"jest": {"testRegex": "api"}}\n'}, "npm test", "src/api.test.js", "src/old.test.js", True),
+    ({"vitest.config.ts": "export default { test: { include: ['src/api*.test.ts'] } }\n"}, "npx vitest run", "src/api.test.ts", "src/old.test.ts", True),
+    ({"package.json": '{"scripts": {"test": "jest"}}\n'}, "npm test", "src/api.test.js", "src/old.test.js", False),
+    ({}, "npx jest api", "src/api.test.js", "src/old.test.js", True),
+    ({"pytest.ini": API.replace("*.py", "*.py test_*.py")}, "pytest", "tests/test_api_a.py", "tests/test_b.py", False),      # by the other pattern
+    ({"ci.ini": API}, "pytest -c ci.ini", "tests/test_api_a.py", "tests/test_b.py", True),
+    ({"ci.toml": "[tool.pytest.ini_options]\naddopts = '-k api'\n"}, "pytest -c ci.toml", "tests/test_api_a.py", "tests/test_b.py", True),
+    ({"tests/conftest.py": "collect_ignore = ['test_b.py']\n"}, "pytest", "tests/test_a.py", "tests/test_b.py", True),
+    ({}, "pytest -k 'not (slow or net)'", "tests/test_a.py", "tests/test_net.py", True),
+    ({}, "pytest -k 'not (slow or net)'", "tests/test_a.py", "tests/test_b.py", False),
+    ({}, "pytest --deselect tests/test_b.py::test_x", "tests/test_a.py", "tests/test_b.py", True),
+    ({}, "cd sub && pytest --deselect tests/test_b.py", "sub/tests/test_a.py", "sub/tests/test_b.py", True)])
+def test_a_name_by_which_this_project_does_not_find_its_tests(tmp_path, files, check, old, new, seen):
+    assert renamed(tmp_path, files, check, old, new) == ([old] if seen else [])
+
+
+VITEST = """// it's { only a remark
+export default defineConfig({
+  plugins: [react({ include: ['src/**/*.ts'] })], esbuild: { include: /src/ },
+  test: { coverage: { thresholds: { lines: 80 }, include: ['src/**'] }, include: ['**/*.check.ts'], typecheck: { include: ['src/*.ts'] } },
+})
+"""
+
+
+@pytest.mark.parametrize("files, check, old, seen", [
+    ({"pytest.ini": "[pytest]\npython_files = check_*.py\n"}, "pytest", "tests/check_a.py", True),
+    ({"pytest.ini": "[pytest]\npython_files = check_*.py\n"}, "pytest", "src/a.py", False), ({}, "pytest", "src/a.py", False),
+    ({"jest.config.js": "module.exports = { testMatch: ['**/*.check.js'] }\n"}, "npx jest", "src/a.check.js", True),
+    ({"jest.config.js": "module.exports = { testMatch: ['**/*.check.js'] }\n"}, "npx jest", "src/a.js", False),
+    ({"jest.config.js": "const m = ['x'];\nmodule.exports = { testMatch: m }\n"}, "npx jest", "src/a.js", False),
+    ({"vitest.config.ts": VITEST}, "npx vitest run", "src/a.ts", False), ({"vitest.config.ts": VITEST}, "npx vitest run", "src/a.check.ts", True)])
+def test_one_that_only_this_project_calls_a_test_is_gone(tmp_path, files, check, old, seen):
+    assert renamed(tmp_path, files, check, old, None) == ([old] if seen else [])
+
+
+def renamed(tmp_path, files, check, old, new):
+    from ccx.coverage import edited_here
+    git(tmp_path, "init", "-q")
+    for name, text in {**files, old: "".join(f"line {i}\n" for i in range(30))}.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-qm", "init")
+    if new:
+        (tmp_path / new).parent.mkdir(parents=True, exist_ok=True)
+        git(tmp_path, "mv", old, new)
+    else:
+        (tmp_path / old).unlink()
+    return edited_here(git(tmp_path, "diff", "HEAD"), check, tmp_path, tmp_path)
+
+
+JEST = {"package.json": '{"scripts": {"test": "jest --testPathPattern=api", "unit": "npm run only -- --ci", "only": "mocha \'src/**/*.unit.js\'"}}\n'}
+A, B = "src/api.test.js", "src/old.test.js"
+
+
+@pytest.mark.parametrize("files, check, old, new, seen", [
+    ({}, "npx jest --testPathPattern=api", A, B, True), ({}, "npx jest --testPathPatterns 'api|db'", A, B, True),
+    ({}, "npx jest --testPathPattern=api", A, "src/api2.test.js", False),
+    ({}, "npx jest --testMatch='**/api*.test.js'", A, B, True), ({}, "npx jest --testMatch='**/?(*.)+(spec|test).[jt]s?(x)'", A, B, False),
+    ({}, "npx jest --testPathIgnorePatterns old", A, B, True), ({}, "npx vitest run --exclude '**/old*'", A, B, True),
+    ({}, "npx vitest run --reporter verbose", A, B, False), ({}, "npx playwright test", "e2e/a.test.ts", "e2e/a.spec.ts", False),
+    ({}, "npx mocha 'src/**/*.unit.js'", "src/a.unit.js", "src/a.js", True),            # a test only by what the command says
+    ({}, "npx mocha 'src/**/*.unit.js'", "src/a.unit.js", "src/b.unit.js", False),
+    ({}, "npx mocha 'src/**/*.{unit,db}.js'", "src/x/a.unit.js", "src/x/a.db.js", False),
+    ({}, "npx jest api", "src/api.js", "src/core.js", False), ({}, "make test", "src/a.test.js", "src/a.spec.js", False),
+    (JEST, "npm test", A, B, True), (JEST, "npm run unit", "src/a.unit.js", "src/a.js", True), (JEST, "npm run lint", A, B, False),
+    (JEST, "yarn jest src/api", A, B, True), (JEST, "npm run only -- --exclude src/old.unit.js", "src/a.unit.js", "src/old.unit.js", True),
+    ({"web/package.json": JEST["package.json"]}, "cd web && npm test", "web/" + A, "web/" + B, True),
+    ({"web/package.json": JEST["package.json"]}, "npm --prefix web test", "web/" + A, "web/" + B, True),
+    ({"jest.config.js": "const m = ['x'];\nmodule.exports = { testMatch: m }\n"}, "npx jest", A, B, True),        # worked out: nobody can say
+    ({"jest.config.js": "module.exports = { testMatch: ['**/*.test.js'] }\n"}, "npx jest", A, B, False),
+    ({"jest.config.js": "module.exports = { testMatch: ['**/*.check.js'] }\n"}, "npx jest", "src/a.check.js", "src/a.js", True),
+    ({"jest.config.js": "module.exports = { testMatch: ['**/*.check.js'] }\n"}, "npx jest", "src/a.js", "src/b.js", False),
+    ({"jest.config.js": "module.exports = { testPathIgnorePatterns: ['/node_modules/', 'old'] }\n"}, "npx jest", A, B, True),
+    ({"package.json": '{"jest": {"testRegex": ["\\\\.unit\\\\.js$"]}}\n'}, "npx jest", "src/a.unit.js", "src/a.js", True),
+    ({"ci.config.js": "module.exports = { testMatch: ['**/api*.js'] }\n"}, "npx jest --config ci.config.js", A, B, True),
+    ({".mocharc.yml": "spec:\n  - test/**/*.unit.js\n"}, "npx mocha", "test/a.unit.js", "test/a.js", True),
+    ({"playwright.config.ts": "export default { testMatch: /.*\\.e2e\\.ts/, testIgnore: '**/old/**' }\n"}, "npx playwright test", "e2e/a.e2e.ts", "e2e/a.ts", True),
+    ({"vite.config.ts": "export default { optimizeDeps: { include: ['src/api'] }, test: { coverage: { include: ['src/a*'] } } }\n"}, "npx vitest", A, B, False),
+    ({}, "npx jest --maxWorkers 2", "src/a2.test.js", "src/b.test.js", False), ({}, "bun test api", A, B, True),
+    ({}, "npx cypress run --config specPattern=cy/*.e2e.js", "cy/a.e2e.js", "cy/a.js", True),
+    ({"cy.js": "module.exports = { e2e: { specPattern: 'cy/*.e2e.js' } }\n"}, "npx cypress run --config-file cy.js", "cy/a.e2e.js", "cy/a.js", True),
+    ({}, "npx jest --testMatch='**/+(*.)+(spec|test).+(ts|js)?(x)'", A, B, False), ({}, "npx jest --testMatch='**/+(*.)+(spec|test).js'", A, "src/a.js", True),
+    ({"jest.config.js": "module.exports = { testMatch: ['**/__tests__/**/*.+(ts|tsx|js)', '**/?(*.)+(spec|test).+(ts|tsx|js)'] }\n"}, "npx jest", A, B, False),
+    # nobody can say, in the time there is
+    ({"jest.config.js": "module.exports = { testRegex: '(a+)+$' }\n"}, "npx jest", "src/" + "a" * 60 + ".test.js", B, True),
+    ({"jest.config.js": "module.exports = { testRegex: '(?:a|a)+$' }\n"}, "npx jest", "src/" + "a" * 60 + ".test.js", B, True),
+    ({}, "npx jest --testPathPattern '^(a|ab?)*$'", "src/" + "a" * 60 + ".test.js", B, True)])
+def test_a_javascript_test_that_its_runner_may_not_find_any_more(tmp_path, files, check, old, new, seen):
+    assert renamed(tmp_path, files, check, old, new) == ([old] if seen else [])

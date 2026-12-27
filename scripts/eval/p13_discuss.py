@@ -21,7 +21,7 @@ import preflight as PF  # noqa: E402
 import r3  # noqa: E402
 import r5  # noqa: E402
 import tasks_r5  # noqa: E402
-from common import ROOT, append_jsonl, archive_hub, completion_cost_summary, read_jsonl  # noqa: E402
+from common import ROOT, append_jsonl, archive_hub, completion_cost_summary, may_change, read_jsonl  # noqa: E402
 from ccx import ledger  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 
@@ -132,6 +132,7 @@ def run_unit(u: dict, a, work: Path, rep: dict) -> dict:
         PF.rmtree(iso.hub)
         r5.make_repo(task, iso.repo)
         (iso.hub / "ccx").mkdir(parents=True)
+        may_change(iso.repo, iso.hub)
         # Fresh hub, fixed tiers, no adaptation, reviews, escalation or provider fallback.
         (iso.hub / "ccx/tiers.toml").write_text(
             '[defaults]\nab_self_rate = 0\n[routing]\nmode = "auto"\n'

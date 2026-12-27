@@ -218,7 +218,7 @@ class TestLandingWithoutAPassedCheck(SplitEnv):
         ids = self.dispatch(plan)
         fix, after = ids["fix"], ids["after"]
         attempt = next(r for r in self.ran["results"] if r["id"] == fix)
-        self.assertEqual((attempt["status"], attempt["retry"]), ("failed", "next q run (failure 1 of 3)"))
+        self.assertEqual((attempt["status"], attempt["retry"]), ("failed", "next q run (failure 2 of 3)"))     # the stronger one's too
         self.assertEqual(self.ran["dep_blocked"], {after: [fix]})
         self.assertEqual(self.q("ls", "--long")["ready"], [fix])
         self.q("done", fix, "--ok", "0", "--note", "taking over")

@@ -14,7 +14,7 @@ class TestRoutingMode(DiscussEnv):
         self.j("config", "set", "routing.mode", "off")
 
     def test_auto_by_default(self):
-        out = self.j(*ROUTE, "--files", "1")
+        out = self.j(*ROUTE, "--files", "2")                # one file is the small-task rule's (tests/test_small_self.py)
         self.assertNotIn("routing_mode", out)
         self.assertNotIn("advice", out)
         self.assertEqual(self.j("config", "get", "routing.mode")["routing.mode"], "auto")

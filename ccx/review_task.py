@@ -40,6 +40,7 @@ the change under review edits it, name that in a [note]; an edit that asks less 
 ask for, is a [must].
 """
 
+ASKED_THEN = "\n\nAsked after that:\n"            # before each thing that was asked for once the work had begun
 TASK_UNREAD = ("{}, so the first run's task is not known: this is the fix round's own brief, a list of review issues. "
                "Take it for what was found, not for everything that was asked")
 

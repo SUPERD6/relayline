@@ -13,7 +13,7 @@ import tempfile
 import time
 import uuid
 
-from common import ROOT, append_jsonl, lead_env, make_repo, run_tree, score  # run_tree: issues #329, #332
+from common import ROOT, append_jsonl, lead_env, make_repo, may_change, run_tree, score  # run_tree: issues #329, #332
 from l5_memory import CASES, DISTRACTORS
 from shared_context_ab import TASKS, lead_transcript
 from seven_func import ccx_run, check_env, last_json
@@ -657,6 +657,7 @@ def run_unit(unit: dict, kind: str, dest: Path, budget: float, codex_home: Path 
         env.update({k: str(tmp) for k in ("TMP", "TEMP", "TMPDIR")})
         env.update(PF.codex_workspace_tmp_env(repo, dest))
     hub = Path(env["CCX_HUB"])
+    may_change(repo, hub)
     iso = dataclasses.replace(iso, hub=hub)
     # No app/session archiving: these synthetic homes are retained as evidence.
     def command(args):

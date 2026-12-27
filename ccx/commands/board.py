@@ -7,7 +7,6 @@ from pathlib import Path
 
 from .. import board, hooktimeout, printed
 from ..config import load_config, paths
-from ..stop import DispatchStopped, dispatch_guard
 from ..userfile import read_user_text
 from .common import _caller, _out, hook_text, lead_session_id
 
@@ -23,9 +22,8 @@ def _lead_choices() -> list[str]:
 
 
 def _root(a) -> Path:
-    from .. import learn, project
-    cwd = Path(a.cwd) if getattr(a, "cwd", None) else Path.cwd()
-    return project.find_root(cwd) or learn.cp_root(cwd)
+    from .. import learn
+    return learn.root_of(Path(a.cwd) if getattr(a, "cwd", None) else Path.cwd())
 
 
 def _detected() -> str:
@@ -101,7 +99,7 @@ def _codex_thread(root: Path, explicit: str | None) -> str:
                      "(`ccx send --list`)")
 
 
-def _paused_delivery(exc: DispatchStopped) -> dict:
+def _paused_delivery(exc: Exception) -> dict:
     return {"ok": False, "paused": True, "why": str(exc),
             "next": "it is on the board; Codex sees it on its next turn"}
 
@@ -112,6 +110,7 @@ def push_codex(root: Path, e: dict, thread: str | None, wait: int) -> dict:
     import subprocess
     import time as _t
     from ..agents import bin_argv, find_bin
+    from ..stop import DispatchStopped, dispatch_guard      # only to send: every turn's hook loads this module (#1379)
     from ..usage import thread_activity
     if not find_bin("codex"):
         raise FileNotFoundError("codex CLI not found")
@@ -133,6 +132,7 @@ def push_codex(root: Path, e: dict, thread: str | None, wait: int) -> dict:
         return {"ok": False, "held": True, "thread": tid, "why": act["why"],
                 "next": "it is on the board; Codex sees it on its next turn"}
     from ..semantic_cli import direct_argv
+    from ..transcript import masked
     try:        # free text as an argument: never through a .cmd shim (cmd.exe would interpret it)
         argv = direct_argv([*bin_argv("codex"), "queue", "--thread", tid, "--message", pushed_text(e)])
     except ValueError as x:
@@ -140,7 +140,12 @@ def push_codex(root: Path, e: dict, thread: str | None, wait: int) -> dict:
                 "next": "it is on the board; Codex sees it on its next turn"}
     r = subprocess.run(argv,
                        capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
-    return {"ok": r.returncode == 0, "thread": tid, "output": (r.stdout or r.stderr).strip()[-400:]}
+    return {"ok": r.returncode == 0, "thread": tid, "output": masked((r.stdout or r.stderr).strip())[-400:]}
+
+
+def _answers_go_to(sender: str) -> str:
+    """The board is for the agents: an answer to what the person wrote there goes to all of them."""
+    return sender if board.vendor_of(sender) != "user" else "all"
 
 
 def resume_answer(root: Path, e: dict, run_id: str) -> dict:
@@ -156,9 +161,9 @@ def resume_answer(root: Path, e: dict, run_id: str) -> dict:
     from ..assessment import exit_ok
     if exit_ok(rec) and answer and who in board.VENDORS:
         try:
-            out["answer"] = board.post(root, who, e["from"], answer, reply_to=e["id"], via=f"ccx-run:{run_id}",
+            out["answer"] = board.post(root, who, _answers_go_to(e["from"]), answer, reply_to=e["id"], via=f"ccx-run:{run_id}",
                                        max_machine=_max_machine())
-        except (board.LoopLimit, board.Busy) as x:       # #1526: busy for 10 s: the answer is in `summary`
+        except (board.LoopLimit, board.Busy, ValueError, OSError) as x:      # #1526: the run is done and paid for: its answer is in `summary`
             out["not_posted"] = str(x)
     return out
 
@@ -178,8 +183,10 @@ def cmd_say(a) -> int:
         else:
             out["now"] = push_codex(root, e, a.codex_thread, a.wait)
     if a.resume:
+        from ..stop import DispatchStopped
+        from ..transcript import masked
         try:
-            out["resumed"] = resume_answer(root, e, a.resume)
+            out["resumed"] = masked(resume_answer(root, e, a.resume))
         except DispatchStopped as exc:
             out["resumed"] = _paused_delivery(exc)
     _out(out)
@@ -196,8 +203,7 @@ def cmd_reply(a) -> int:
         raise ValueError(f"board message #{a.id} has no sender (a damaged record), so ccx reply cannot tell whom to "
                          f"answer; write with `ccx say --to {'|'.join((*board.VENDORS, 'all'))}` instead")
     frm, via = _writer(a)
-    to = sender if board.vendor_of(sender) != "user" else "all"
-    e = board.post(root, frm, to, _text(a.message, a.file), reply_to=a.id, via=via, max_machine=_max_machine())
+    e = board.post(root, frm, _answers_go_to(sender), _text(a.message, a.file), reply_to=a.id, via=via, max_machine=_max_machine())
     _out({"ok": True, "posted": e})
     return 0
 
@@ -224,7 +230,7 @@ def sync_in_background(root: Path) -> bool:
     try:
         if not board.sync_due(root, claim=True):
             return False
-    except board.Busy as e:         # #1526: from a hook: the pull is due again at the next turn
+    except (board.Busy, OSError, ValueError) as e:     # #1526: from a hook: the pull is due again at the next turn
         hooktimeout.busy("board sync", e)
         return False
     subprocess.Popen([*ccx_argv(), "board", "--sync", "--force", "--cwd", str(root)], env={**os.environ, "CCX_UNHEARD": "1"},
@@ -271,51 +277,66 @@ def cmd_board(a) -> int:
     return 0
 
 
+TURN_PARTS = ("finished runs", "board messages", "project notes", "shared document", "the other tools' work",
+              "long-conversation hint", "ccx now card")     # what a turn says, in order (hookbudget.plan)
+
+
 def turn_output(agent: str, data: dict, threshold: int) -> str:
     """Everything one turn of a lead sees from ccx: board messages for it, the shared document's changed lines,
     the others' journal lines, and the H10 hint. '' when nothing is new (a hook that costs nothing)."""
-    from ..lead_slim import minimal_context_on
+    if int(os.environ.get("CCX_DEPTH", "0") or 0):              # a ccx sub-agent's turn is not the lead's: nothing here
+        return ""                                               # is for it, and nothing below is loaded (#1379)
+    from ..lead_slim import guidance_for, minimal_context_on
     minimal = minimal_context_on(paths())
-    from .. import context, context_share, learn, project
-    from ..hookbudget import check, hints
+    from .. import context, context_share, learn
+    from ..hookbudget import check, hints, part, take_back
     check()
     parts = []
-    lead = not int(os.environ.get("CCX_DEPTH", "0") or 0)       # a ccx sub-agent's turn is not the lead's
     late: list[str] = []                                         # background runs that finished (ccx/wake.py)
     shown = False
-    if lead:                                                     # taken first: a small folder, cheap, and what a slow
-        from .. import wake                                      # step below must not make this turn lose; shown
-        late = wake.take(paths(), agent, data.get("session_id"), Path(data.get("cwd") or Path.cwd()))   # where it was
-        hints(late, agent)
+    # taken first: a small folder, cheap, and what a slow step below must not make this turn lose; shown where it was
+    part("finished runs")
+    from .. import wake
+    late = wake.take(paths(), agent, data.get("session_id"), Path(data.get("cwd") or Path.cwd()),
+                     save=lambda lines, then: hints(lines, agent, then))
+    hints(late, agent)
     try:
-        if lead:
-            from ..lead_slim import guidance_for
-            if not minimal and os.environ.get("CCX_ROLE") != "subagent":
-                parts.append(guidance_for(paths()))
+        if not minimal and os.environ.get("CCX_ROLE") != "subagent":
+            parts.append(guidance_for(paths()))
+            hints(parts + late, agent)
+        cwd = Path(data.get("cwd") or Path.cwd())
+        root = learn.root_of(cwd)
+        if (root / ".ccx").is_dir():                             # never creates .ccx in a project without one
+            sid = data.get("session_id")
+            reader = f"{agent}:{sid}" if sid else agent
+            if (root / ".ccx" / "board.jsonl").exists() and not str(data.get("prompt") or "").lstrip() \
+                    .startswith(board.MARK):
+                try:
+                    board.human_turn(root, reader)               # a person typed this turn
+                except (board.Busy, OSError) as e:  # #1526: the count of machine messages starts again next time
+                    hooktimeout.busy("person's turn mark", e)
+            if not minimal:                                  # board messages, project notes, shared document
+                parts.append(board.turn_text(
+                    root, reader, save=lambda text, then: hints([*parts, text, *late], agent, then)))
                 hints(parts + late, agent)
-            cwd = Path(data.get("cwd") or Path.cwd())
-            root = project.find_root(cwd) or learn.cp_root(cwd)
-            if (root / ".ccx").is_dir():                             # never creates .ccx in a project without one
-                sid = data.get("session_id")
-                reader = f"{agent}:{sid}" if sid else agent
-                if (root / ".ccx" / "board.jsonl").exists() and not str(data.get("prompt") or "").lstrip() \
-                        .startswith(board.MARK):
-                    try:
-                        board.human_turn(root, reader)               # a person typed this turn
-                    except board.Busy as e:     # #1526: the count of machine messages starts again next time
-                        hooktimeout.busy("person's turn mark", e)
-                if not minimal:
-                    parts.append(board.turn_text(root, reader))
+            part("the other tools' work")
+            if not minimal and context_share.setting(load_config(paths()), "turn", True):
+                seen: list = []
+                did = context_share.turn_delta(paths(), root, reader, later=seen)   # what they just did
+                try:
+                    hints([*parts, did, *late], agent, lambda: [mark() for mark in seen])
+                    parts.append(did)
+                except OSError as e:        # cannot be marked: not said, or every turn would say it (#2018)
+                    hooktimeout.note(e, "the other tools' work")
+                    take_back("the other tools' work")
                     hints(parts + late, agent)
-                if not minimal and context_share.setting(load_config(paths()), "turn", True):
-                    parts.append(context_share.turn_delta(paths(), root, reader))   # what the other tools just did
-                    hints(parts + late, agent)
-                sync_in_background(root)                             # the private GitHub copy, when configured
-                check()
+            sync_in_background(root)                             # the private GitHub copy, when configured
+            check()
         parts.extend(late)
         shown = True
         hints(parts, agent)
-        if lead and not minimal:                                     # advice, not a completion notification
+        part("long-conversation hint")
+        if not minimal:                                              # advice, not a completion notification
             asked = False
             try:
                 asked = context.turn_hint_for(agent)    # asks its reader, whose module may fail to load: in the try
@@ -333,11 +354,12 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
             raise                  # (lead.slim_small / route_map, off by default) counts: it is shown too
         print(f"ccx turn: a step failed, showing the rest ({type(e).__name__})", file=sys.stderr)
         hooktimeout.note(e)
-    if lead and os.environ.get("CCX_ROLE") != "subagent":
+    if os.environ.get("CCX_ROLE") != "subagent":
         from .. import now_hook
         p = paths()
         if now_hook.enabled(p):
             hints(parts, agent)
+            part("ccx now card")
             now_hook.append(parts, p, agent, data)
     return "\n\n".join(x for x in parts if x)
 
@@ -345,6 +367,8 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
 def cmd_turn(a) -> int:
     """For a per-turn hook (UserPromptSubmit in Claude Code and Codex): reads the hook's JSON on stdin."""
     import json
+    from ..hookbudget import plan
+    plan(*TURN_PARTS)
     try:
         # the hook's JSON as UTF-8 bytes (a BOM dropped): on Windows sys.stdin decodes with the console code page
         # (GBK etc.), which garbles or rejects a Chinese prompt. Read here, not in a helper: the hook-timeout log

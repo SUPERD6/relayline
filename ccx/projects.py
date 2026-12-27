@@ -16,6 +16,7 @@ package name, Chinese names in titles), rule files, state files (STATUS, handoff
 last activity, and what was done lately (latest commit subjects, project journal lines)."""
 from __future__ import annotations
 
+import contextlib
 import difflib
 import json
 import os
@@ -23,7 +24,7 @@ import re
 import subprocess
 import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from .jsonfile import atomic_json, read_json
 from .runners import git_exe
 
@@ -41,6 +42,8 @@ SKIP_DIRS = {"node_modules", "venv", "env", "__pycache__", "site-packages", "dis
 TEMP_NAME = re.compile(r"pytest-of-.*|tmp(?=[a-z_]*[0-9])[a-z0-9_]{8}", re.I)
 STATE_FILES = ("docs/STATUS.md", "STATUS.md", ".ccx/handoff.md", ".ccx/context.md", "HANDOFF.md", "TODO.md")
 MAX_DEPTH = 5
+NEW_S = 7 * 86400            # a folder without any mark beside a known project may be a new one for so long after something was put in it
+BESIDE = 40                  # known projects whose neighbours are looked at for a new one that a sentence names
 CJK = re.compile(r"[㐀-鿿豈-﫿]{2,}")
 
 
@@ -50,6 +53,10 @@ def store(p) -> Path:
 
 def configured_roots(cfg: dict) -> list[str]:
     return _configured(cfg, "roots")
+
+
+def excluded(cfg: dict) -> list[str]:
+    return _configured(cfg, "exclude")
 
 
 def _configured(cfg: dict, key: str) -> list[str]:
@@ -128,6 +135,11 @@ def _kind(files: set[str], dirs: list[str], depth: int) -> str | None:
     if depth == 1 and any(f in files for f in README_NAMES):
         return "marked"
     return None
+
+
+def is_one(folder: Path) -> bool:
+    """Does the folder itself have a mark of a project?"""
+    return bool(_kind(*_names(folder), 1)) or (folder / ".ccx" / "context.md").exists()
 
 
 def _read(f: Path, limit: int = 20000) -> str:
@@ -508,6 +520,30 @@ def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH, exclude: list[str] |
             "missing_roots": missing, "projects": projects}
 
 
+def named_new(text: str, roots: list[str], known: list[Path], exclude: list[str], now: float | None = None) -> list[tuple[Path, bool]]:
+    """Folders the text names that no scan has seen yet: right under a root, or beside a known project. True: it looks like a
+    project. Without a mark it counts only under a root, or beside a project when it is new (often still empty), and the person
+    should be asked. Cheap: folder names are read, no tree."""
+    left_out, have = _left_out([*roots, *(str(k.parent) for k in known[:BESIDE])], exclude), {_real(str(k)) for k in known}
+    under = {_real(str(_full(r))): _full(r) for r in roots}
+    beside = {_real(str(k.parent)): k.parent for k in known[:BESIDE]}
+    out, said, new = [], " ".join(text.casefold().split()), (now or time.time()) - NEW_S
+    for key, base in {**beside, **under}.items():
+        for name in _names(base)[1]:
+            if " ".join(name.casefold().split()) not in said or name.startswith(".") or name.casefold() in SKIP_DIRS or TEMP_NAME.fullmatch(name) or not _said_at(name, text):
+                continue
+            c = base / name
+            real = _real(str(c))
+            if real in have or left_out(real) or any(_inside(k, real) for k in have) or _worktree_home(str(c)):
+                continue
+            have.add(real)
+            marked = bool(_kind(*_names(c), 1))
+            with contextlib.suppress(OSError):
+                if marked or key in under or c.stat().st_mtime > new:
+                    out.append((c, marked))
+    return out
+
+
 def _unique_names(projects: list[dict]) -> None:
     """Two folders with one name become parent/name (the catalog's names are what people type)."""
     by: dict[str, list[dict]] = {}
@@ -596,7 +632,7 @@ def fold(cat: dict, live: bool = True) -> dict:
         if main is not None and main is not e:
             adopted.setdefault(id(main), []).append(
                 ({"name": e["name"], "path": e["path"], "aliases": list(e.get("aliases") or []),
-                  "last_active": e.get("last_active") or 0}, k))
+                  "rules": e.get("rules") or [], "last_active": e.get("last_active") or 0}, k))
             continue
         kept.append(e)
     out = []
@@ -619,7 +655,7 @@ def fold(cat: dict, live: bool = True) -> dict:
 
 def _in_worktree(e: dict, w: dict) -> dict:
     """The repository's entry, pointed at one of its worktrees: same name, aliases and summary, the folder (and the
-    rule files inside it) of that worktree."""
+    rule files inside it) of that worktree, with the rules of the folders around it as well."""
     old, new = e["path"], w["path"]
 
     def swap(f: str) -> str:
@@ -627,7 +663,8 @@ def _in_worktree(e: dict, w: dict) -> dict:
         inside = os.path.normcase(f[:len(old)]) == os.path.normcase(old) and (not tail or tail[0] in "\\/")
         return new + tail if inside else f
     rest = {k: v for k, v in e.items() if k not in ("worktrees", "also_at")}
-    return {**rest, "path": new, "worktree_of": old, "rules": [swap(f) for f in e.get("rules") or []]}
+    return {**rest, "path": new, "worktree_of": old,
+            "rules": list(dict.fromkeys([*(w.get("rules") or []), *(swap(f) for f in e.get("rules") or [])]))}
 
 
 def by_folder(cat: dict) -> dict[str, dict]:
@@ -868,14 +905,36 @@ def _said_at(name: str, sentence: str) -> list[tuple[int, int]]:
     return out
 
 
+def _is_absolute(words: str) -> bool:
+    """A whole path, as this system or the other one writes it (Git Bash gives /d/x on Windows)."""
+    return any(kind(words.strip()).is_absolute() for kind in (PurePosixPath, PureWindowsPath))
+
+
+def leads_elsewhere(e: dict, words: str) -> bool:
+    """`words` is a path the scan kept for `e`, and a link in it leads to another folder by now."""
+    at = words.strip()
+    return _is_absolute(at) and os.path.isdir(at) and _real(at) != _real(e["path"])
+
+
 def resolve(cat: dict, words: str) -> dict:
     """The one project `words` names (a name, an alias, a path or a sentence); ValueError listing the candidates
-    when there is none or more than one."""
+    when there is none or more than one. A whole path names the project in that very folder or none."""
+    if words.strip().startswith(("~/", "~\\")):
+        words = os.path.expanduser(words.strip())
+    if os.name == "nt":                     # Git Bash writes D:\\x as /d/x
+        words = re.sub(r"^\s*/([A-Za-z])(?=/|$)", r"\1:/", words)
     e, refusal = lookup_exact(cat, words)
     if refusal:
         raise ValueError(f"--project {words!r}: {refusal}")
-    if e:
+    if e and not leads_elsewhere(e, words):
         return e
+    if _is_absolute(words):                 # a folder is that folder, never one with a name like it
+        around = [e for e in fold(cat).get("projects") or [] if _real(words) != _real(e["path"])
+                  and Path(_real(words)).is_relative_to(_real(e["path"]))]
+        raise ValueError(f"--project {words!r}: no project of the catalog is in exactly this folder"
+                         + (f"; it lies inside {max(around, key=lambda e: len(e['path']))['name']}, give that name if you "
+                            "mean it" if around else "")
+                         + "; `ccx projects` lists them, `ccx projects scan` looks for new ones")
     r = where(cat, words)
     if r["pick"]:
         picked = find(cat, r["pick"]) or {}
@@ -892,6 +951,16 @@ def resolve(cat: dict, words: str) -> dict:
     raise ValueError(f"--project {words!r} does not name one project: "
                      + (f"candidates {names}; give the name" if names else "nothing in the catalog fits; "
                         "`ccx projects` lists them, `ccx projects scan` refreshes"))
+
+
+def with_rules_now(e: dict, folder: Path | str, cat: dict | None = None) -> dict:
+    """The entry with the rule files that `folder` has now, too, not only those the last scan saw: a worktree may have its own.
+    With `cat`, those of the folders around it as well, up to the one that was scanned."""
+    roots = [Path(os.path.realpath(_full(r))) for r in (cat or {}).get("roots") or []]
+    around = [d for d in Path(os.path.realpath(folder)).parents if any(d == r or r in d.parents for r in roots)]
+    here = [str(f) for d in (Path(folder), *around) for x in RULE_FILES if (f := d / x).is_file()]
+    same = {os.path.realpath(x) for x in here}               # one file, however the way to it is written
+    return {**e, "rules": [*here, *(x for x in e.get("rules") or [] if os.path.realpath(x) not in same)]}
 
 
 def approval_rules(e: dict, limit: int = 12) -> list[dict]:
