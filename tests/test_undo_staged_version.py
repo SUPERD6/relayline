@@ -573,7 +573,7 @@ def test_a_job_that_went_on_after_it_was_undone(proj, unread):  # noqa: F811
         note = proj.runs / last / "run.json"
         note.write_text(json.dumps({k: v for k, v in json.loads(note.read_text(encoding="utf-8")).items() if k != "ts"}), encoding="utf-8")
         (proj.runs / f"{last}x").mkdir()
-        (proj.runs / f"{last}x" / "undone.json").write_text("[]", encoding="utf-8")
+        (proj.runs / f"{last}x" / "undone.json").write_text("[1]", encoding="utf-8")
         (proj.runs / f"{last}x" / "undo.json").write_text(json.dumps({"repo": str(proj.work.resolve()), "index_began": "1" * 40}), encoding="utf-8")
     code, out = undo(proj, last, "--apply")
     assert code == 0 and held[:12] in out["staged_lost_note"], out

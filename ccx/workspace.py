@@ -2913,8 +2913,8 @@ def _index_ends(repo: Path, runs: list[dict]) -> list[dict]:
     return out[::-1]
 
 
-MAYBE_CUT_OFF = ("The version of these that was staged may be from the run that was cut off, too "
-                 "(这几个文件暂存过的那一版，也可能是中途断掉的那次运行自己暂存的)")
+MAYBE_CUT_OFF = ("The version of these that was staged may be from the run that was cut off or is not over, too "
+                 "(这几个文件暂存过的那一版，也可能是中途断掉或还没跑完的那次运行自己暂存的)")
 
 
 def _by_cut_off(repo: Path, runs: list[dict]) -> set[str]:
