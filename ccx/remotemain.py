@@ -265,6 +265,8 @@ class Watch:
         """It is in this repository and came there neither from the remote meanwhile nor before; or it was made here meanwhile."""
         if not _git(self.cwd, "rev-parse", "--quiet", "--verify", f"{commit}^{{commit}}"):
             return False
-        if not any(at == commit and not what.startswith("update by push") for _, _, at, what, _ in log) and not any(x[2] == commit for x in self.noted):
+        if any(x[2] == commit for x in self.noted):          # also when it was made a second before this began
+            return False
+        if not any(at == commit and not what.startswith("update by push") for _, _, at, what, _ in log):
             return True
         return any(at == commit and (what.startswith(("commit", "cherry-pick", "revert")) or "Merge made by" in what) and when >= self.began for _, _, at, what, when in self._log("--branches", "HEAD"))

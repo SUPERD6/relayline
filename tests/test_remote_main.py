@@ -252,7 +252,8 @@ class TestWhatMoved(Project):
         self.assertIn("origin/main", out["needs_lead"])
 
     def test_a_commit_that_was_known_here_before_shows_nothing(self):
-        git(self.repo, "commit", "-q", "--allow-empty", "-m", "early")
+        with mock.patch.dict(os.environ, GIT_COMMITTER_DATE=f"@{int(time.time()) + 60} +0000"):         # as good as when the job starts
+            git(self.repo, "commit", "-q", "--allow-empty", "-m", "early")
         git(self.repo, "push", "-q", "origin", "HEAD:feature")
         _, rec = self.work_on(f"git|-C|{self.origin}|branch|-f|main|feature", code=0)                     # merged over there
         self.assertEqual([x["here"] for x in rec["remote_main"]["moved"]], [False])
