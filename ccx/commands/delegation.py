@@ -1866,6 +1866,21 @@ def _check_reviewer(p, a, cfg: dict, caller: str, mode: str, to: str | None, spe
 def cmd_resume(a) -> int:
     p = paths()
     from .. import pipeline_resume
+    if hasattr(a, "follow_up") or hasattr(a, "cancel_follow_up"):
+        from . import follow_ups
+        require_hub(p)
+        if pipeline_resume.is_id(p, a.run_id):
+            raise ValueError("follow-ups need a run id, not a pipeline id")
+        if not re.fullmatch(r"[\w-]+", a.run_id):
+            raise ValueError("invalid run id")
+        if getattr(a, "follow_up", None) != "enqueue":
+            from .records import RunWaiter
+            return follow_ups.manage(p, a, _run_resume, RunWaiter)
+        prev = ledger.load_run(p, a.run_id)
+        if prev.get("state") == "running":
+            cfg = load_config(p)
+            return follow_ups.enqueue(p, a, prev, cfg, caps(a, cfg), _brief(a))
+        del a.follow_up                         # exactly an ordinary resume, including any verified grant
     if pipeline_resume.is_id(p, a.run_id) and getattr(a, "grant", None) is None:
         return _pipeline_resume(a, p)
     if getattr(a, "yes", False):        # never ignored: it would look as if something had been agreed to
@@ -1927,12 +1942,8 @@ def _cmd_resume(a, admission=None) -> int:
         prev = ledger.load_run(p, a.run_id)
         req.check = _check_names_real_tests(a.check, Path(prev.get("cwd") or os.getcwd()))
     from ..delegate import ModelNotAllowed, NothingToResume, SessionBusy
-    from . import carry_on
     try:
-        with carry_on.resumed(p, a, before := _resumed(p, a)):
-            _ask_the_person(p, a, load_config(p), before, before.get("mode"))
-            with _step_of(p, before, req):
-                rec = run(req, p)
+        rec = _run_resume(p, a, _resumed(p, a), req)
     except DispatchStopped as e:
         _bg_refused(p, a, req.caller, str(e), cwd=str(req.cwd), to=req.to, next_step=str(e))
         raise
@@ -1970,6 +1981,15 @@ def _cmd_resume(a, admission=None) -> int:
     lead_out(res)
     human_tail(human_summary(told, res))
     return 0 if exit_ok(rec) else 2
+
+
+def _run_resume(p, a, before, req, *, queued=False):
+    from . import carry_on
+    with carry_on.resumed(p, a, before):
+        if not queued:                           # unattended: run() still requires firstchange.free, no prompt
+            _ask_the_person(p, a, load_config(p), before, before.get("mode"))
+        with _step_of(p, before, req):
+            return run(req, p)
 
 
 def _env_refused(p, a) -> int | None:
@@ -3034,6 +3054,14 @@ def register(sub) -> None:
                     "from the stage it stopped at, the stages that passed not run again. With a pipeline id only "
                     "--yes and --max-usd are taken")
     rs.add_argument("brief", nargs="*")
+    later = rs.add_mutually_exclusive_group()
+    later.add_argument("--when-done", dest="follow_up", action="store_const", const="enqueue", default=argparse.SUPPRESS,
+                       help="experimental: if this run is working, queue the text for the same conversation and return "
+                       "now. See ccx show ID or ccx q ls. Otherwise resume as usual")
+    later.add_argument("--cancel-follow-up", metavar="ID", default=argparse.SUPPRESS,
+                       help="cancel a queued follow-up of this run by its id from ccx show")
+    later.add_argument("--drain-follow-ups", dest="follow_up", action="store_const", const="drain", default=argparse.SUPPRESS,
+                       help="after a restart, wait for this run and process its queued follow-ups in order")
     rs.add_argument("--brief-file")
     rs.add_argument("--grant", metavar="ID", help="one-use verified spend grant for this run and follow-up")
     rs.add_argument("--user-task-file", help="UTF-8 original task for test review; otherwise keep the saved task")

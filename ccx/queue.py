@@ -715,6 +715,49 @@ def put(root: Path, make) -> bool:
         return not lines or _append_many(root, lines, check)
 
 
+def _follow_events(file: Path, lines):
+    """A missing claim or out-of-order update must not turn into a second send on replay."""
+    states = {}
+    allowed = {"todo": ("doing", "blocked", "cancelled"), "doing": ("done", "blocked"), "blocked": ("cancelled",)}
+    for ev in _events(lines, skip_damaged=False, file=file):
+        key, status = ev["id"], ev.get("status", "todo")
+        if ev["ev"] == "add":
+            ok = key not in states and status == "todo" and "run" not in ev
+        else:
+            ok = (ev["ev"] == "update" and status in allowed.get(states.get(key), ())
+                  and (status != "doing" or ev.get("run") and ev.get("predecessor"))
+                  and (status != "done" or ev.get("last")))
+        if not ok:
+            raise QueueUnreadable(f"invalid follow-up transition in {file}")
+        states[key] = status
+        yield ev
+
+
+def follow_ups(p, change=None) -> dict:
+    """The hub's queue of conversation turns. Same add/update events and ordering, but no project mirror:
+    even a read-only run can have a next turn, and a project's runner must never start one as a new task.
+    Read and append one event under a required OS lock. A damaged claim must never look like a waiting turn."""
+    from . import logfile, oslock
+    file = p.state / "follow-ups.jsonl"
+    if change is None and not os.path.lexists(file):
+        return from_events(p.state, [])
+    try:
+        with oslock.wait_lock(p, name="follow-ups.lock"):
+            try:
+                lines = logfile.log_lines(logfile.read_log_text(file))
+            except FileNotFoundError:
+                lines = []
+            q = from_events(p.state, _follow_events(file, lines))
+            if change and (event := change(q)):
+                line = json.dumps({**event, "ts": time.time()}, ensure_ascii=False, allow_nan=False)
+                with logfile.open_append(file) as f:
+                    f.write(line + "\n")
+                    logfile.to_disk(f)
+            return q
+    except (TimeoutError, KeyError, TypeError) as e:
+        raise QueueUnreadable(f"cannot read or lock the follow-up queue: {e}") from e
+
+
 def _waiting_twin(q: dict, want: dict) -> dict | None:
     """The piece `want` among what waits for `ccx q confirm`: the same request was sent before from a sandbox. The whole
     content is compared: whoever wrote another one there cannot keep a new piece out of the queue."""
