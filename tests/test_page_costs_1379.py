@@ -3,6 +3,7 @@ looked up once. The answers stay what they were."""
 import json
 import random
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -57,6 +58,12 @@ class TestTheHomePage(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        before = set(threading.enumerate())
+
+        def read_to_the_end():                          # what the page reads later: Windows removes no file that is open
+            for t in set(threading.enumerate()) - before:
+                t.join(30)
+        self.addCleanup(read_to_the_end)
         t = Path(tmp.name)
         self.p, self.work = Paths(t / "hub"), t / "work"
         (self.work / ".git").mkdir(parents=True)
