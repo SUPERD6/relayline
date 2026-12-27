@@ -147,17 +147,18 @@ def test_a_button_refusal_waits_for_the_chat_input_to_lose_focus(page):
     assert b.evaluate("receipts.length === 1 && held.length === 3 && document.querySelector('#chat-input').value === 'still typing'")
 
 
-def test_a_button_retries_only_the_receipt_after_a_failed_read(page):
+@pytest.mark.parametrize("status", [503, 200])
+def test_a_button_retries_only_the_receipt_after_a_failed_read(page, status):
     b = button_receipts(page)
     b.evaluate("receipts[0]({pending:true, href:'/runs/started'}); true")
-    b.wait_for("""!!document.querySelector('a[href="/runs/started"]') && receipts.length === 2""")
-    b.evaluate("receipts[1]({}, 503); true")
+    b.wait_for("""!!document.querySelector('a[href$="/runs/started"]') && receipts.length === 2""")
+    b.evaluate("receipts[1]({ok:false, pending:false, retryable:true, error:'cannot read record'}, " + str(status) + "); true")
     b.wait_for("receipts.length === 3")
-    status = b.evaluate("""document.querySelector('a[href="/runs/started"]').closest('[role=status]').innerText""")
-    assert ("Could not confirm" in status or "暂时无法确认" in status) and "Didn't work" not in status and "没成功" not in status
+    message = b.evaluate("""document.querySelector('a[href$="/runs/started"]').closest('[role=status]').innerText""")
+    assert ("Could not confirm" in message or "暂时无法确认" in message) and "Didn't work" not in message and "没成功" not in message
     b.evaluate("receipts[2]({ok:true, pending:false, href:'/runs/started'}); true")
     b.wait_for("!text('#main').includes('Could not confirm') && !text('#main').includes('暂时无法确认')")
-    assert b.evaluate("""!!document.querySelector('a[href="/runs/started"]') && held.length === 3""")
+    assert b.evaluate("""!!document.querySelector('a[href$="/runs/started"]') && held.length === 3""")
 
 
 def test_two_button_results_keep_their_own_commands_after_switching_piece(page):
@@ -165,6 +166,8 @@ def test_two_button_results_keep_their_own_commands_after_switching_piece(page):
     b.evaluate("""(() => {
       const base = window.fetch;
       window.fetch = (path, options) => {
+        if (path === '/api/chat/result/b' && location.hash !== '#/runs/only-c')
+          return Promise.resolve(new Response(JSON.stringify({pending:true})));
         const receipt = path === '/api/chat/result/b' ? {delegated:false, reason:'first refused'}
           : path === '/api/chat/result/c' ? {ok:true, href:'/runs/only-c'} : null;
         return receipt ? Promise.resolve(new Response(JSON.stringify({pending:false, ...receipt}))) : base(path, options);
@@ -184,8 +187,10 @@ def test_two_button_results_keep_their_own_commands_after_switching_piece(page):
     b.evaluate("""held[4].ok({ok:true, started:true, pending:true, cmd:'ccx run button-C', result_url:'/api/chat/result/c'});
                   held[2].ok({ok:true, started:true, pending:true, cmd:'ccx run button-B', result_url:'/api/chat/result/b'});
                   true""")
-    b.wait_for("""document.querySelector('a[href="/runs/only-c"]') && text('#main').includes('first refused')""")
-    assert b.evaluate("""document.querySelector('a[href="/runs/only-c"]').closest('[role=status]').innerText.includes('button-C')""")
+    b.wait_for("""!!document.querySelector('a[href$="/runs/only-c"]')""")
+    assert b.evaluate("""document.querySelector('a[href$="/runs/only-c"]').closest('[role=status]').innerText.includes('button-C')""")
+    b.evaluate("""press('a[href$="/runs/only-c"]'); true""")
+    b.wait_for("location.hash === '#/runs/only-c' && text('#main').includes('first refused')")
     assert b.evaluate("""[...document.querySelectorAll('.banner')].some(n =>
                            n.innerText.includes('first refused') && n.innerText.includes('button-B') && !n.querySelector('a'))""")
     assert b.evaluate("held.length === 5")

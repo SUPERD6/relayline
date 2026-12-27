@@ -2326,7 +2326,7 @@ def chat_result(rd: Reader, ident: str) -> dict:
                         "reason": rec.get("error") or route.get("advice") or (rec.get("result") or {}).get("summary")}
             out["href"] = f"/runs/{rid}"
         elif done and isinstance(_no_record(f), RunUnreadable):
-            out.update(ok=False, error=ledger.cannot_read(rid), href=f"/runs/{rid}")
+            out.update(ok=False, error=ledger.cannot_read(rid), href=f"/runs/{rid}", retryable=True)
         elif done:
             # Foreground CLI output is also understood for older/refusing entry points without a record.
             text = _run_text(rd.p.runs / rid, "bg.log")["text"]

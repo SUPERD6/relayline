@@ -608,7 +608,7 @@
   function buttonNotice(a) {
     const cmd = `<code class="mono">${esc(a.cmd)}</code>`, r = a.result;
     if (!r.pending && !a.shown && !document.hidden) a.shown = Date.now();
-    const link = r.href && /^\/runs\/[A-Za-z0-9_-]+$/.test(r.href) ? `<a href="${esc(r.href)}">${t("runs_open")}</a>` : "";
+    const link = r.href && /^\/runs\/[A-Za-z0-9_-]+$/.test(r.href) ? `<a href="#${esc(r.href)}">${t("runs_open")}</a>` : "";
     const reason = r.reason || r.error;
     const text = a.unconfirmed ? t("act_unconfirmed")
       : r.delegated === false ? t("chat_not_delegated") + (reason ? " · " + esc(reason) : "")
@@ -624,17 +624,20 @@
         else if (Date.now() - a.shown >= 20000) { buttonRuns.delete(url); changed = true; }
         return;
       }
-      let result;
-      try { result = await api(url); }
-      catch (e) {
+      if (a.retryAt > Date.now()) return;
+      const result = await api(url).catch(() => null);
+      if (buttonRuns.get(url) !== a) return;
+      if (!result || result.retryable) {
         /* A failed read says nothing about the task. Keep its link and poll the receipt again. */
         if (!a.unconfirmed) changed = true;
         a.unconfirmed = true;
+        a.delay = Math.min(30000, (a.delay || 500) * 2);
+        a.retryAt = Date.now() + a.delay;
         return;
       }
-      if (buttonRuns.get(url) !== a) return;
       if (a.unconfirmed || !result.pending || result.href !== a.result.href) changed = true;
       a.unconfirmed = false;
+      a.delay = 0;
       a.result = result;
     }));
     return changed;
@@ -1427,9 +1430,9 @@
   function runPageHTML(rid) {
     if ((!RUNPAGE || RUNPAGE.run_id !== rid) && !RUNBUSY && !RUNERR && !SNAP) loadRuns(rid, true).then(render);
     if (SNAP) return `<h1>${t("runs_nav")}</h1><p>${t("conv_snap")}</p>`;
-    if (RUNERR) return `<p role="alert">${esc(RUNERR)}</p>`;
+    if (RUNERR) return banner() + `<p role="alert">${esc(RUNERR)}</p>`;
     const r = RUNPAGE && RUNPAGE.run_id === rid ? RUNPAGE : null;
-    if (!r) return `<p>${t("conv_loading")}</p>`;
+    if (!r) return banner() + `<p>${t("conv_loading")}</p>`;
     const c = r.checks || {}, rv = r.review || {}, receipt = r.receipt || {};
     let h = banner() + `<p><a href="/runs">${t("runs_nav")}</a> › ${esc(rid)}</p><h1>${esc(r.task || rid)}</h1><p>${esc(r.from)} → ${esc(r.rung || r.to)} · ${runStatus(r)}</p>`;
     h += `<section class="card run-section" id="run-dispatch"><h2>${t("runs_dispatch")}</h2>${runText(r.dispatch.brief)}<h3>${t("runs_context")}</h3>${runText(r.dispatch.context)}<details><summary>${t("runs_prompt")}</summary>${runText(r.dispatch.prompt)}</details></section>`;
