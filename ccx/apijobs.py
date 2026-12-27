@@ -26,7 +26,7 @@ from .metering import cost_unknown
 from .printed import one_line
 from .rungs import split_spec
 from .takeover_run import LEFT, hands
-from .transcript import COMMAND_SECRETS, redact, redact_agreed
+from .transcript import redact_agreed, redact_all
 from .usage import _ts
 from .wholejob import files_of, is_side, parent, said, whole_of
 from .workspace import left_as_it_was, run_snapshot
@@ -41,7 +41,7 @@ def clean(value, commits: bool = False) -> str:
     """Whole text for an answer, keys blacked out. A file name that is not UTF-8 can still be sent. `commits`: for what the
     person agrees to or types themselves, where a commit's number has to stay."""
     text = str(value or "").encode("utf-8", "replace").decode("utf-8")
-    return (redact_agreed(text) if commits else redact(text, *COMMAND_SECRETS)).strip()
+    return (redact_agreed if commits else redact_all)(text).strip()
 
 
 def line(value, size: int, commits: bool = False) -> str:

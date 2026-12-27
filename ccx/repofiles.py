@@ -32,7 +32,7 @@ from . import agents, holds, ledger
 from .config import Paths, hub_dir
 from .gitpaths import worktree_repo
 from .lang import current, say
-from .transcript import COMMAND_SECRETS, redact
+from .transcript import redact, redact_all
 
 MAX_FILES = 500                 # in one folder of settings: more is not something a person looks through
 MAX_BYTES = 8_000_000           # of one file
@@ -463,7 +463,7 @@ def _flat(text: str) -> str:
 
 
 def _clean(text: str) -> str:
-    return redact(_flat(redact(text)), *COMMAND_SECRETS)
+    return redact_all(_flat(redact(text)))
 
 
 def _cut(text: str, most: int) -> str:

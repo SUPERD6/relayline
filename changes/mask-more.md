@@ -11,4 +11,4 @@
   renamed, name its earlier conversations once (`--session ID`). Before, ccx took them for this project's.
 - `ccx run --project PATH` and `ccx autonomy set --project PATH`: a link that leads to another folder than at the last scan is no longer taken for the project
   it led to then.
-- `ccx batch` ends with 2, no longer 0, when a task was left out because its check cannot be run as written.
+- `ccx batch` ends with 2, no longer 0, when a task was left out because its check cannot be run, or its reviewer not be asked, as written.
