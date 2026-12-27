@@ -624,9 +624,8 @@ def unavailable(state: dict, agent: str, model: str, cli: str | None = None) -> 
     return time.time() - e.get("ts", 0) < UNAVAILABLE_DAYS * 86400
 
 
-# Callers can omit the version probe when this model has no mark. Keep this
-# on the function so replacing it doesn't opt a custom implementation in.
-unavailable.requires_mark = True
+# Only this implementation opts into skipping version probes for unmarked models.
+_unavailable_from_marks = unavailable
 
 
 def mark_unavailable(state: dict, agent: str, model: str, cli: str | None = None) -> None:
