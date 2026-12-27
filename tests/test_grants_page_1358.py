@@ -3,6 +3,7 @@ import json
 import os
 import shlex
 import shutil
+import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -1203,6 +1204,7 @@ def test_a_copy_that_was_changed_after_the_preview_is_not_merged(page, name):
     env = AcceptEnv()
     env.work, env.hub = root, srv.p.hub
     env.repo()
+    subprocess.run(["git", "config", "core.longpaths", "true"], cwd=root, check=True)             # Windows
     item = env.piece("deliver", {name: "done"})
     r = preview(srv, ["ccx", "q", "accept", item, "--cwd", str(root)])
     (Path(queue.load(root)["items"][item]["worktree"]) / name).write_text("other", encoding="utf-8")
