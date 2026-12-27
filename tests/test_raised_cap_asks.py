@@ -7,6 +7,7 @@ import sys
 import pytest
 
 from ccx import cli, jobcost, onlyperson, personcheck
+from ccx.agents import all_adapters
 from ccx.commands import common
 from ccx.config import paths
 from ccx.delegate import Request
@@ -44,10 +45,17 @@ def begin(prev, usd, **more):
                                        caps_named=("max_usd",), **more), prev)
 
 
+@pytest.fixture
+def person(monkeypatch):
+    """The person types: these tests may be run by an AI."""
+    for var in ["CCX_LEAD", "CCX_ASKED_BY", *(k for ad in all_adapters() for k in ad.lead_env)]:
+        monkeypatch.delenv(var, raising=False)
+
+
 @pytest.mark.parametrize("answer", ["ok", "no", "unavailable", "off"])
 @pytest.mark.parametrize("prev, more, line", [
     (None, {}, "run --max-usd 9"), (before, {}, "resume r1 --max-usd 9"), (before, {"handover": True}, "run --after r1 --max-usd 9")])
-def test_a_raise_waits_for_the_person(root, window, answer, prev, more, line):
+def test_a_raise_waits_for_the_person(root, window, person, answer, prev, more, line):
     seen, says = window
     says[0] = answer
     prev = prev and prev()
@@ -141,14 +149,16 @@ def test_what_an_ai_asked_for_and_nobody_answered_is_listed(root, window, monkey
     window[1][0] = answer
     monkeypatch.setenv("CCX_LEAD", "claude")
     a = cli.parse(argv)
+    goes_on = argv[:2] != ["run", "--max-usd"]
+    waits = waits or int(answer == "off" and goes_on)                     # no window: then it is for the person's own hand
 
     def run(_):
-        onlyperson.raised_cap(paths(), "ccx resume r1 --max-usd 9", "--max-usd 9")
+        onlyperson.raised_cap(paths(), "ccx resume r1 --max-usd 9", "--max-usd 9", goes_on)
         return 0
     try:
         onlyperson.through(a, argv, run)
     except ValueError:
-        assert answer not in ("ok", "off")
+        assert answer != "ok" and (answer != "off" or goes_on)
     rows = onlyperson.waiting(paths())[0]
     assert [(x["what"], x["who"], x["line"].startswith(f"ccx {argv[0]}")) for x in rows] == [("cap", "claude", True)] * waits
     monkeypatch.setenv("CCX_LEAD", "user")

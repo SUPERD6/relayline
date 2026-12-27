@@ -80,7 +80,7 @@ TABLE = {
        for x in ("run", "resume")},
     # a pipeline: the same. Another job asks for itself, where it starts (`raised_cap`): here only a sub-agent's is kept
     ("resume", None): (lambda a: "cap" if a.run_id.startswith("w-") and a.max_usd is not None or _over(a) else _said_yes(a),
-                       lambda a: a.run_id.startswith("w-")),
+                       lambda a: a.run_id.startswith("w-") and _above(a)),
     ("relay", "continue"): (lambda a: a.launch and "write", False),         # a lead of its own, that may write
     ("report", None): (lambda a: a.publish and "publish", False),
     ("discuss", None): (lambda a: a.confirmed and not (a.dry_run or a.show or a.list) and "cap", False),
@@ -125,13 +125,57 @@ def _lifts(a) -> bool:
     """Is the cap typed here (0: none) above the one that a piece it may start has now?"""
     from . import queue, queuerules
     from .config import load_config, paths
+    a.no_lift = False
     try:
         items = (q := queue.load(queuerules.root_of(a)))["items"]
         one = items.get(queue.norm_id(a.retry, items)) if getattr(a, "retry", None) is not None else None
-        return lifts(q, [one] if one else [x for x in items.values() if queue.is_capped(x)],
-                     a.max_usd, load_config(paths()), alone=bool(one))
+        a.no_lift = not lifts(q, [one] if one else [x for x in items.values() if queue.is_capped(x)],
+                              a.max_usd, load_config(paths()), alone=bool(one))
+        return not a.no_lift                                # each piece is held to that when it starts (`ccx q run`)
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return True                                         # as above
+
+
+def _above(a) -> bool:
+    """Is the cap typed here (0: none) above the one this pipeline has now?"""
+    from .config import paths
+    try:
+        f = paths().state / "ways" / Path(a.run_id).name / "pipeline.json"          # the command itself checks the rest of it
+        have = json.loads(f.read_text(encoding="utf-8"))["progress"].get("max_usd")
+        a.no_lift = not have or 0 < a.max_usd <= have
+        return not a.no_lift
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return True                                         # as above
+
+
+def _usual(a) -> bool:
+    """Does `ccx config set` lift a cap that every job here has? Pieces of a queue, and jobs that never had one named, go on with it."""
+    from .config import load_config, paths
+    try:
+        have = (load_config(paths()).get("run") or {}).get(a.key[4:])
+        return bool(have) and not 0 < float(a.value) <= have
+    except (OSError, ValueError, TypeError, AttributeError):
+        return True                                         # as above
+
+
+USUAL = ("run.max_usd", "run.max_tokens", "run.paid_daily_usd")
+
+
+def _theirs(a, what: str) -> bool:
+    """Is this line, which the person is told of, one that no AI does for them, also where the person check is off: a higher
+    cap for work that goes on? They are not told of that afterwards, it waits for them."""
+    return what == "cap" and (a.cmd in ("q", "resume") or a.cmd == "config" and a.key in USUAL and _usual(a))
+
+
+def an_ai() -> str:
+    """The AI that typed this, or that is behind it as far as ccx can tell; "" for none."""
+    from .lead import by_connection
+    who = who_types()
+    return who if who != "user" else "ai" if by_connection() else ""
+
+
+NOT_YOURS = ("only the person may let work that goes on spend more than it may now, and an AI typed this ({}). An AI does not try "
+             "another way and tells the person, who types it in a terminal of their own")
 
 
 def _over(a) -> bool:
@@ -209,10 +253,10 @@ class NoAnswer(ValueError):
     """The person could not be asked, or did not answer. That is no yes, and no no either: it waits for them (`through`)."""
 
 
-def ask_cap(line: str, amounts: str) -> None:
+def ask_cap(line: str, amounts: str, goes_on: bool = False) -> None:
     """A job is to go on with a higher cap than it had, or to begin with one above what is set: the Windows Hello window asks
     first, as for the commands of TABLE, where it is switched on. ValueError without a yes. `line`: what it says there;
-    `amounts`: the caps in it."""
+    `amounts`: the caps in it. `goes_on`: the job had a lower one; an AI does not lift that where no window asks."""
     from . import personcheck
     folder = os.getcwd()
     answer, why = personcheck.check("cap", line.split()[1:], folder)
@@ -221,16 +265,18 @@ def ask_cap(line: str, amounts: str) -> None:
             f"nothing was started: to {WORDS['cap']} (`{line}`), the person has to agree in the Windows Hello window, and "
             + ("they did not" if answer == "no" else "they could not be asked, or nobody answered") + f" ({why}). An AI tells the "
             "person and does not try another way")
+    if answer == "off" and goes_on and (who := an_ai()):
+        raise NoAnswer(f"nothing was started (`{line}`): {NOT_YOURS.format(who)}")
     personcheck.passed([CAP_BG], folder, answer == "ok", amounts=amounts)
 
 
-def raised_cap(p, line: str, amounts: str) -> None:
+def raised_cap(p, line: str, amounts: str, goes_on: bool = False) -> None:
     """The same where the job starts (jobcost.take_over, over_usual), unless the half of the command that started this one has
     asked; and told as the commands above are. A sub-agent never gets there, it can start no work."""
     from . import personcheck
     before = personcheck.handed_on(p, [CAP_BG], os.getcwd(), CAP_BG)
     if not before or before.get("amounts") != amounts:
-        ask_cap(line, amounts)
+        ask_cap(line, amounts, goes_on)
     if (who := who_types()) != "user":
         _note(p, {"what": "cap", "short": line}, who, True)
 
@@ -251,7 +297,7 @@ def through(a, argv: list[str], run) -> int:
     except NoAnswer:                                        # from where the job would have started (`ask_cap`)
         from .config import paths
         with contextlib.suppress(OSError):
-            _keep(paths(), _request(a, argv, "cap"), "", who_types())
+            _keep(paths(), _request(a, argv, "cap"), "", an_ai() or "user")
         raise
 
 
@@ -307,6 +353,15 @@ def _through(a, argv: list[str], run) -> int:
                               "agree in that window; `ccx doctor --person-check check` says what is missing; the switch is "
                               "`hello_verifier` under [security] in " + (str(p.user_tiers) if p else "the hub's tiers.toml")},
                              ensure_ascii=False, indent=2))
+            return 2
+        if answer == "off" and not again and _theirs(a, what) and (who := an_ai()):
+            kept = False
+            if p:
+                with contextlib.suppress(OSError):
+                    kept = _keep(p, row, "", who)
+            print(json.dumps({"ok": False, "refused": "only the person", "why": f"nothing was done: {NOT_YOURS.format(who)}",
+                              "kept_for_the_person": kept, "next": "tell the person what it is for" + (
+                                  "; `ccx now` shows them the line to type" if kept else "")}, ensure_ascii=False, indent=2))
             return 2
         personcheck.passed(argv, row["folder"], answer == "ok", later=later)
         # for a list that goes on by itself with the same line; when it does, the yes is the one its entry has

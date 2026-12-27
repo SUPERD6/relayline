@@ -360,9 +360,9 @@ def _tell(p, req, prev: dict, raised: list[str], ask: bool = False) -> None:
 def _raise(p, req, how: str, raised: list[str]) -> None:
     line, amounts = " ".join(["ccx", how, *raised]), " ".join(raised)
     if req.to:
-        onlyperson.raised_cap(p, line, amounts)
+        onlyperson.raised_cap(p, line, amounts, how != "run")
     else:                                  # before it detaches: the half that does the work tells
-        onlyperson.ask_cap(line, amounts)
+        onlyperson.ask_cap(line, amounts, how != "run")
 
 
 def more(spent: float, cap: float) -> float:

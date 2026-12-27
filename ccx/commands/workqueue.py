@@ -321,11 +321,11 @@ def _moved_words(says: dict, ok) -> tuple[str, str]:
                "With this ccx does not ask about that one again, and its queue stays as it is")), "it is another project"
 
 
-def _money(root: Path) -> tuple[float, float, dict, float, set] | None:
+def _money(root: Path, q: dict | None = None) -> tuple[float, float, dict, float, set] | None:
     """(what the queue may spend, what it has spent, {piece: (what it may by its two limits, what it has spent)}, what a piece
     without its own cap may, the parts with one of their own); None: that cannot be read. An ended piece too: it can be put back to be done."""
     try:
-        q, usual = wq.load(root), jobcost.from_settings(load_config(paths())) or math.inf
+        q, usual = q or wq.load(root), jobcost.from_settings(load_config(paths())) or math.inf
         return (math.inf if q["budget_usd"] is None else float(q["budget_usd"]), wq.spent(q),
                 {i: ((wq.shared_cap(q, it, usual) or math.inf) if it.get("part") else
                      usual if it.get("max_usd") is None else float(it["max_usd"]) or math.inf,
@@ -360,8 +360,12 @@ def _confirm(a, root: Path) -> int:
     if a.all and a.ids:
         raise ValueError("name the pieces or give --all, not both")
     was, moved = _money(root), bool(a.code) and _asks_whose(root)
+
+    def may(q: dict) -> None:
+        if (who := onlyperson.an_ai()) and _more(was, _money(root, q)):
+            raise ValueError(f"nothing was taken over: {onlyperson.NOT_YOURS.format(who)}: `ccx q confirm`")
     try:
-        out = wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None)
+        out = wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None, may=may)
     except BaseException:                                   # it can have been written already
         if was and _more(was, _money(root)) or moved and not _asks_whose(root):
             onlyperson.did(f"ccx q confirm --ok {int(a.ok)}", ok=False)
@@ -871,7 +875,7 @@ def _none_here(a, p, root: Path) -> dict | None:
 
 def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got: dict | None = None,
          worktree: bool = False, user_force: bool = False, max_usd: float | None = None,
-         cap_since: float | None = None) -> dict:
+         cap_since: float | None = None, no_lift: bool = False) -> dict:
     """Route and run one queue item; write its outcome back. Never raises (a thread must report).
     warm: a lane's last run (ccx/lanes.py), whose session takes this item as a new task; got["rec"]: its record.
     worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`).
@@ -964,6 +968,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         def can_start(q, current):
             if batch and current["status"] != it["status"]:
                 raise wq.StartRefused("piece status changed, check ccx q ls")
+            if max_usd is not None and (no_lift or standing and not standing.raises(it)) and onlyperson.lifts(
+                    q, [current], max_usd, cfg, cap_since, alone="_retry_reason" in it):
+                raise wq.StartRefused("its spending cap is lower now than when this was typed, and stays: look at `ccx q ls`, then type it again")
             if batch and (stop := _budget_stop(q, batch)):              # it also looks at a standing yes anew
                 got["stop"] = stop
                 raise wq.StartRefused(stop["stopped"])
@@ -1492,7 +1499,7 @@ def _queue_stop(a) -> dict | None:
 def _of_command(a) -> dict:
     """What this `ccx q run` says about every piece it starts."""
     said = {"user_force": getattr(a, "_user_force", False) or None, "max_usd": getattr(a, "max_usd", None),
-            "cap_since": getattr(a, "cap_since", None)}
+            "cap_since": getattr(a, "cap_since", None), "no_lift": getattr(a, "grant", None) is None and getattr(a, "no_lift", False) or None}
     return {k: v for k, v in said.items() if v is not None}
 
 
@@ -2015,10 +2022,11 @@ def _run(a, root: Path) -> int:
 
 def _keep_typed(a, root: Path, cfg: dict, batch) -> None:
     """`--max-usd` without --retry: one cap for all the parts of each split piece (queue.typed_for_list), where it may be raised."""
-    typed, since = getattr(a, "max_usd", None), getattr(a, "cap_since", None)
+    typed, since, no_lift = getattr(a, "max_usd", None), getattr(a, "cap_since", None), "no_lift" in _of_command(a)
     if typed is not None and getattr(a, "retry", None) is None:
-        wq.typed_for_list(root, jobcost.usd(typed) or 0, since, lambda q, parts: not isinstance(batch, nod.Nod) or all(
-            batch.raises(it) or not onlyperson.lifts(q, [it], typed, cfg, since) for it in parts))
+        wq.typed_for_list(root, jobcost.usd(typed) or 0, since, lambda q, parts: all(
+            not no_lift and (not isinstance(batch, nod.Nod) or batch.raises(it)) or not onlyperson.lifts(q, [it], typed, cfg, since)
+            for it in parts))
 
 
 def _locked_run(a, root: Path) -> tuple[dict, int]:
