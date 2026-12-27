@@ -240,22 +240,24 @@ sys.exit(go_on.main(sys.argv[2]) if sys.argv[1] == "alarm" else cli.main(sys.arg
 
 
 class ItsRuns:
-    """Notes the number of each `ccx q run`, also of one that nobody here started, as it begins."""
+    """Notes the number of each `ccx q run`, also of one that nobody here started, as it begins: each in a file of its own."""
 
     def setUp(self):
         super().setUp()
         self.began, seen = self.plan / "q-runs", self.plan / "seen"
         seen.mkdir()
+        self.began.mkdir()
         (seen / "sitecustomize.py").write_text(
             "import os, sys\nif {'q', 'run'} <= set(sys.orig_argv):\n"
-            f"    with open({str(self.began)!r}, 'a', encoding='utf-8') as f:\n        f.write(f'{{os.getpid()}} ')\n", encoding="utf-8")
+            f"    with open(os.path.join({str(self.began)!r}, str(os.getpid())), 'w') as f:\n        f.write(str(os.getpid()))\n", encoding="utf-8")
         self.env["PYTHONPATH"] = os.pathsep.join(x for x in (self.env.get("PYTHONPATH"), str(seen)) if x)      # tests/agreed/ runs it too
 
     def is_over(self):
         """No `q run` is at work and none is left: after it let go of the list it still writes its last note (#2157)."""
         self.assertTrue(wait_for(lambda: nod.due(self.p, self.repo, load_config(self.p))["why"] != "running", 60))
-        self.assertTrue(self.began.exists(), "none was noted")
-        self.assertTrue(wait_for(lambda: all(unreaped(n) for n in noted(self.began)), 30), "a `q run` has not ended")
+        runs = list(self.began.iterdir())
+        self.assertGreater(len(runs), 1, "only the one that the test started was noted")
+        self.assertTrue(wait_for(lambda: all(unreaped(n) for f in runs for n in noted(f)), 30), "a `q run` has not ended")
 
 
 @its_own
