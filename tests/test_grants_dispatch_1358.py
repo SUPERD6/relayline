@@ -494,6 +494,41 @@ class TestRunAndResume(DispatchEnv):
         self.assertIn("security.allowed_models", json.dumps(out))
         self.assertEqual((self.row(gid)["state"], self.calls()), ("approved", []))
 
+    def test_limits_in_the_grant_run_and_sandbox_agree(self):
+        # #2046: the same words occur in orders and reports. No mode is supplied here.
+        for text, mode in [
+            ("Please update from Python 3.11 to Python 3.12, don't touch the tests", "write"),
+            ("Update from the client: don't touch the tests", "read"),
+            ("把标题改成蓝色再测一下，别改测试", "write"),
+            ("把用户删除流程测一下，别改测试", "read"),
+            ("修复无法发布，别改测试", "write"),
+            ("修复已经发布了，别改测试", "read"),
+        ]:
+            with self.subTest(text=text):
+                argv = self.run_argv(text=text)
+                gid = self.issue(argv)
+                out = self.run_it(argv, gid)
+                rec = self.rec(out["run_id"])
+                self.assertEqual(self.row(gid)["op"]["payload"]["effective_mode"], mode)
+                self.assertEqual((rec["mode"], rec["mode_source"]), (mode, "inferred"))
+                sandbox = "workspace-write" if mode == "write" else "read-only"
+                self.assertIn(f'sandbox_mode="{sandbox}"', self.calls()[-1]["argv"])
+
+    def test_explicit_read_wins_over_a_write_role_and_an_edit_order(self):
+        # Only the isolated hub can supply this default. Project files cannot loosen it.
+        path = self.p.user_tiers
+        path.parent.mkdir(exist_ok=True)
+        path.write_text('[roles]\nbuild = "codex:gpt-6.1-sol:low"\n[roles.defaults.build]\nmode = "write"\n',
+                        encoding="utf-8")
+        argv = ["run", *LEAD, "--role", "build", "--mode", "read", "--review", "off", *self.here,
+                "把标题改成蓝色再测一下，别改测试"]
+        gid = self.issue(argv)
+        payload = self.row(gid)["op"]["payload"]
+        self.assertEqual((payload["effective_defaults"]["mode"], payload["effective_mode"]), ("write", "read"))
+        rec = self.rec(self.run_it(argv, gid)["run_id"])
+        self.assertEqual((rec["mode"], rec["mode_source"]), ("read", "explicit"))
+        self.assertIn('sandbox_mode="read-only"', self.calls()[-1]["argv"])
+
     def test_role_defaults_are_visible_and_bound_even_with_explicit_mode(self):
         path = self.work / ".ccx" / "roles.toml"
         path.parent.mkdir(exist_ok=True)

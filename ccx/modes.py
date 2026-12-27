@@ -103,12 +103,22 @@ _REQUEST = re.compile(r"\b(?:can|could|would|will) you\b|\bplease\b|帮我|帮�
 _HOW = re.compile(r"\b(?:how|if|whether|when|should|(?:where|what) to)\b|怎么|如何|怎样", re.I)
 
 # These may start with an edit verb, but report a change, ask to test a flow or ask for prose.
-_NEWS = re.compile(_POLITE + r"update\s+from\b(?!\s+v?\d\S*\s+to\s+v?\d)", re.I)
+_VERSION = r"v?\d+(?:\.\d+)*(?:[-+][\w.-]+)?"
+_NEWS = re.compile(_POLITE + r"update\s+from\b(?!\s+" + _VERSION + r"\s+to\s+" + _VERSION + r"[\s.!;]*$)", re.I)
 _NOT_AN_EDIT = re.compile(
     _POLITE + r"(?:fix\s+(?:looks?|seems?|for|(?:has\s+)?(?:already\s+)?(?:shipped|deployed|landed)(?=[.!;\s]*$))"
     r"|write\s+(?:what\s+you\s+think|an?\s+article))\b"
     r"|" + _PLEASE + r"(?:修(?:复.{0,32}(?:上线|发布|完成|好了|好啦)|好[了啦])[了啦。！\s]*$"
     r"|改成.{1,32}(?:好看|不错|挺好|很好)|把.+测(?:试)?一下|写一篇)", re.I)
+
+# Exceptions to the reports above, only for a whole order with a clearly unrelated limit.
+# Require a version marker after a product name, not "team 1 to team 2". Repeating the
+# product is optional. In Chinese, distinguish a failed release and an edit before a test.
+_DIRECT_EDIT = re.compile(
+    _POLITE + r"update\s+from\s+(?P<product>[a-z][\w.+-]*)\s+(?=v\d|\d+\.)" + _VERSION
+    + r"\s+to\s+(?:(?P=product)\s+)?" + _VERSION
+    + r"|" + _PLEASE + r"(?:修复\w{0,16}(?:无法|不能|没法)(?:正常)?(?:发布|上线|完成)"
+    r"|把\w{1,24}[改换][成为]\w{1,24}再测(?:试)?一下)", re.I)
 
 # "list" usually names text to return (_TELLS). Only recognise a direct request for a list-view
 # change when the whole remaining request fits and the limit clearly spares something else.
@@ -137,7 +147,7 @@ def _built(t: str):
     return next((m for c in _CLAUSE.split(t) if (m := _BUILD.match(c)) and not _ASKED.search(c) and not _TELLS.search(c, m.end())), None)
 
 
-def _orders(t: str) -> bool:
+def _orders(t: str, *, direct_edit: bool = False) -> bool:
     """Is a change of the project ordered, and not only asked or talked about ("explain how to add a button")?"""
     asks = [s for s in _SENTENCE.findall(t) if s.rstrip()[-1:] in ("?", "？") and not _REQUEST.search(s)]
     first = _LAST.sub("", t)
@@ -160,8 +170,8 @@ def _orders(t: str) -> bool:
                 talk = talk or bool(told or _HOW.search(c))
                 continue
             broken = m and _WRONG.search(c) and not _REPAIR.search(re.sub("修改", "", m.group(0)))
-            if m and (not looks or mends) and not (news or talk or told or broken or _ASKED.search(c) or _WHEN.search(c)
-                                                  or _NOT_AN_EDIT.match(c)):
+            report = not direct_edit and (news or _NOT_AN_EDIT.match(c))
+            if m and (not looks or mends) and not (report or talk or told or broken or _ASKED.search(c) or _WHEN.search(c)):
                 return True
             talk = talk or bool(told or _HOW.search(c))
     return False
@@ -203,9 +213,12 @@ def _limits(t: str) -> tuple[str, str]:
     if not last:
         return "", ""
     left += t[at:]
-    if _LIST_EDIT.fullmatch(left.strip(" \t\r\n.,，。;；!！")):
+    order = left.strip(" \t\r\n.,，。;；!！")
+    if _LIST_EDIT.fullmatch(order):
         return ("write" if other_parts_only else "read"), last
-    if _orders(left):
+    # A test can itself be the requested target. "再测试一下" only names the last step.
+    direct = other_parts_only and _DIRECT_EDIT.fullmatch(order) and not re.search(r"\btests?\b|测试(?!一下$)", order, re.I)
+    if _orders(left, direct_edit=bool(direct)):
         return "write", last
     return "read", last
 
