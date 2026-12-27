@@ -386,10 +386,14 @@
   /* ---- one job. Every button is about the job that is shown, also while another one is being fetched. */
   async function show(id) {
     // Keep polling the displayed job until the new one arrives. Escape can discard just this request.
-    const mine = opening = call("job", {id});
+    const mine = opening = {id};
     try {
-      const j = await mine;
-      if (mine !== opening) return;
+      let j;
+      do {
+        mine.changed = false;
+        j = await call("job", {id});
+        if (mine !== opening) return;
+      } while (mine.changed);   // a poll saw this job change while its detail was on the way
       jobId = id;
       if (job?.job.id !== id || (j.job.changed_at || 0) >= (job.job.changed_at || 0)) job = j;       // the list may have brought a newer one meanwhile
       form = null;
@@ -575,8 +579,20 @@
     try {
       const [next, one] = await Promise.all([call("look", {limit}), id && call("job", {id}).catch(e => { if (e.code !== "not_found") throw e; return null; })]);
       if (mine !== loads) return;                            // a later one is on its way
+      const row = (index, target) => JSON.stringify(index?.jobs?.find(j => j.id === target));
+      const changed = target => row(data, target) !== row(next, target);
+      // A switch can finish before this poll (reload the newly displayed job) or after it (reread on arrival).
+      if (jobId && jobId !== id && changed(jobId)) return load();
+      if (opening && changed(opening.id)) opening.changed = true;
       data = {projects: [], agents: [], jobs: [], needs: [], ...next}; offline(null);
-      if (id && id === jobId && (job || one)) { if (one) job = one; else { hide(); toast(t("e_not_found")); } }
+      if (id && id === jobId && (job || one)) {
+        if (one) job = one;
+        else {
+          if (opening) jobId = job = form = null;     // losing the old job does not cancel the new one
+          else hide();
+          toast(t("e_not_found"));
+        }
+      }
       draw();
     } catch (e) { if (mine === loads) offline(e); }
   }
