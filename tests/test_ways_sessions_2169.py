@@ -16,10 +16,17 @@ class CountedRows(list):
 def test_counting_pieces_scans_the_ledger_a_bounded_number_of_times(monkeypatch):
     runs = [{"run_id": str(i), "ts": i, "sessions": [str(i)]} for i in range(1000)]
     rows = CountedRows(runs)
-    monkeypatch.setattr(ledger, "rows", lambda p: rows)
+    reads = []
+
+    def read(p):
+        reads.append(p)
+        return rows
+
+    monkeypatch.setattr(ledger, "rows", read)
     monkeypatch.setattr(ways, "_records", lambda *args: runs)
     assert len(ways.pieces(None)) == 1000
     assert rows.visits == 1000                  # just the verdicts when no agent took over
+    assert len(reads) == 1
 
     rows.visits = 0
     for i in range(9, 1000, 10):
@@ -28,6 +35,7 @@ def test_counting_pieces_scans_the_ledger_a_bounded_number_of_times(monkeypatch)
     assert len(pieces) == 900
     assert sum(x["follow_ups"] for x in pieces) == 100
     assert rows.visits <= 3000
+    assert len(reads) == 2                      # one snapshot per report
 
 
 def test_latest_run_may_be_outside_the_report(monkeypatch):
@@ -57,11 +65,11 @@ def test_carry_on_matches_single_lookups_in_shuffled_ledgers(monkeypatch):
             sid = rng.choice(["s", "t", "u"])
             rec = {"run_id": rid, "ts": ts, "route": {"kind": "code"}}
             if i % 3 == 0:
-                rec["route"]["carried_on"] = {"session": rng.choice(["s", "t", "missing", None, []])}
+                rec["route"]["carried_on"] = {"session": rng.choice(["s", "t", "missing", None, [], ["bad"]])}
             if i % 5:
                 runs.append(rec)
             rows.append({"run_id": rid, "ts": ts, "session_id": rng.choice([sid, None]),
-                         "sessions": rng.choice([[sid], [sid, {}, "t"], None, 7])})
+                         "sessions": rng.choice([[sid], [sid, {}, "t"], [sid, ["bad"]], None, 7])})
         rows.extend([{"type": "verify", "run_id": runs[0]["run_id"], "ok": True},
                      {"sessions": ["s"]}, {"run_id": "outside", "ts": 2, "session_id": "t"}])
         rng.shuffle(rows)
