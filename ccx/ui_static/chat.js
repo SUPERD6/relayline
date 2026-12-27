@@ -475,7 +475,7 @@
     unseen = j => j.proof === "not_reviewed" || j.proof === "unfinished" && j.mode !== "read" && !["passed", "skipped"].includes(j.review);
   function needsCheck(d) {
     const j = d.job;
-    return takes(j) && (j.check !== "passed" || !["reviewed", "own_word"].includes(j.proof) ||
+    return takes(j) && (d.review_gap || j.check !== "passed" || !["reviewed", "own_word"].includes(j.proof) ||
       !["passed", "skipped"].includes(j.review) || ODD.includes(j.state) || (d.findings || []).some(f => f.fixed !== "yes"));
   }
   function buttons(j, exception) {
@@ -493,7 +493,9 @@
   const heed = d => d.heed && h("div.proof.warm", d.heed.split("\n").map(x => h("div", x)));
   function result(d) {
     const j = d.job, tone = j.proof === "reviewed" ? "good" : j.proof === "failed" ? "bad" : "warm", found = d.findings || [], looked = ["passed", "issues", "not_independent", "part"].includes(j.review);
-    const review = d.reviewer_said ? (j.reviewer ? name(j.reviewer.agent) + colon() : "") + d.reviewer_said : looked ? word("review_", j.review) : d.why_review && j.proof !== "not_reviewed" ? word("no_rev_", d.why_review) + (["small", "if_big"].includes(d.why_review) ? (zh() ? "" : " ") + t(j.check === "missing" ? "not_tested" : "only_tested") : "") : "";
+    const review = j.mode === "write" && j.review === "skipped" && d.review_gap != null
+      ? t(d.review_gap ? "review_unrecorded" : "review_policy_skip")
+      : d.reviewer_said ? (j.reviewer ? name(j.reviewer.agent) + colon() : "") + d.reviewer_said : looked ? word("review_", j.review) : d.why_review && j.proof !== "not_reviewed" ? word("no_rev_", d.why_review) + (["small", "if_big"].includes(d.why_review) ? (zh() ? "" : " ") + t(j.check === "missing" ? "not_tested" : "only_tested") : "") : "";
     return [(ODD.includes(j.state) || d.problem) && h("div.proof.bad", ODD.includes(j.state) && h("b", word("state_", j.state)), d.problem), proof(j) !== "read_only" && h("div.proof", {class: tone}, h("b", word("proof_", j.proof)), j.proof_why), heed(d),
       d.said && h("div", h("h3", t("said", {who: name(j.by?.agent)})), h("p", d.said)),
       j.mode !== "read" && !["not_yet", "read_only"].includes(proof(j)) && h("div", {"data-f": "tests"}, h("h3", t("tests")), h("p", word("check_", j.check), d.check_ran && h("small", " ", d.check_ran)), d.reached && h("p", word("reached_", d.reached))),

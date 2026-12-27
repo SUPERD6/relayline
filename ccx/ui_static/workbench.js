@@ -620,7 +620,14 @@
       (r.answer_with.includes("--brief-file FILE")
         ? t(" 回答以后它才接着做。请把回答写进一个文本文件，再在它的项目里打开命令行，输入这条命令，把 FILE 换成那个文件的路径："," It goes on when you answer. Write the answer in a text file, open a terminal in its project and type this, with the path of that file in place of FILE: ")
         : t(" 回答以后它才接着做。请在它的项目里打开命令行，把回答写进引号里："," It goes on when you answer. Open a terminal in its project and write the answer between the quotes: "))+r.answer_with;
-    if (!r.to_land) return t(...guidance[r.status==="review" && !readyToAccept(r) ? "unverified" : r.status]);
+    const incomplete = r.review_gap && r.facts.review==="missing" && r.facts.check==="passed"
+      ? t("验证不完整。检查已通过，但没有复核或按规则跳过的记录。请先补复核。",
+          "Verification is incomplete. Checks passed, but no review or policy skip was recorded. Get a review first.")
+      : t(...guidance.unverified);
+    if (!r.to_land) return r.status==="unverified" || r.status==="review" && !readyToAccept(r) ? incomplete : t(...guidance[r.status]);
+    if (r.facts.decision!=="accepted" && (r.status==="unverified" || r.review_gap || r.facts.check!=="passed"))
+      return incomplete+t("没有合并记录，所以不能在这里验收。核对后要合并，请在命令行运行：",
+        " There is no record of a merge, so this piece cannot be accepted here. After checking, merge it in a terminal with ")+r.to_land;
     return r.facts.decision==="accepted" ?
       t("你已经验收，但没有合并记录，改动可能还只在它自己的分支上。要合并，请在命令行运行：",
         "You accepted this piece, but there is no record of a merge: its changes may still be only on its own branch. To merge it, run in a terminal: ")+r.to_land :
@@ -634,8 +641,7 @@
   }
   // What waits for the person: write a reply, or accept / return, after a preview. Nothing is written here.
   const waits = r => r.status==="asks" || r.status==="stuck";
-  const readyToAccept = r => r.status==="review" && (["passed","skipped"].includes(r.facts.review) ||
-    r.mode==="read" && r.facts.review==="missing");
+  const readyToAccept = r => r.status==="review" && r.review_gap===false;
   function decision(r) {
     // Only a question (asks) or a stopped thread (stuck) waits for the person; any other message may be answered.
     const msg = r.source==="message", waiting = msg && waits(r), box=dom("div","panel"+(waiting?" question":""));

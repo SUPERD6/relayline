@@ -1158,21 +1158,26 @@
 
   /* ---------- the side panel: details, and for a red/amber block the reason, evidence and buttons ---------- */
   // Presentation only. Keep the server's button numbers, commands and merge warning intact.
+  function verified(p) {
+    return p.headline === "DONE" && p.review_gap === false && p.check_status === "passed" && !JUDGE[judgeKey(p)]?.mismatch;
+  }
   function decisionButton(p, b) {
     if (!b || !["b_ok", "b_q_merge", "b_accept_anyway", "b_see_change"].includes(b.label)) return b;
-    const check = p.check, review = p.review?.verdict;
-    const reviewed = ["pass", "skipped"].includes(review) || !review && p.mode === "read";
-    if (b.label !== "b_accept_anyway" && p.headline === "DONE" && reviewed && check?.passed === true &&
-        !check.weak && !check.broken && !check.stopped && !check.unchanged_tree && !JUDGE[judgeKey(p)]?.mismatch) return b;
+    if (b.label !== "b_accept_anyway" && verified(p)) return b;
     if (b.label === "b_see_change") return {...b, style: "primary"};
     const merge = b.label === "b_q_merge";
     return {...b, label: merge ? "b_merge_anyway" : "b_accept_anyway", style: "", exception: true,
       note: merge ? b.note : "j_override_note"};
   }
-  function checkResult(c) {
-    if (c.stopped) return ["cost", "check_stopped"];
-    if (c.passed === true) return ["pass", "passed"];
-    return c.passed === false ? ["fail", "failed"] : ["cost", "j_not_judged"];
+  function checkResult(p) {
+    if (p.check.stopped) return ["cost", "check_stopped"];
+    if (p.check_status === "passed") return ["pass", "passed"];
+    if (p.check_status === "failed") return ["fail", "failed"];
+    return ["cost", p.check_status === "unknown" ? "j_check_unknown" : "j_not_judged"];
+  }
+  // A late diff or a refreshed record can change the decision while its preview is open.
+  function staleAcceptance(p, label) {
+    return ["b_ok", "b_q_merge"].includes(label) && !verified(p);
   }
   function renderDrawer(list, base, old, busy) {
     const d = $("drawer"); if (!d) return;
@@ -1197,16 +1202,19 @@
     if (p.usd || p.tokens || p.usage_unread || p.usd_unknown) h += `<dt>${t("d_cost")}</dt><dd>${cost(p)}${p.tokens ? " · " + tok(p.tokens) + " tokens" : ""}${p.usage_unread ? ` <span class="warn">${t("tok_unread")}</span>` : ""}${p.live ? " · " + t("live") : ""}</dd>`;
     if (p.no_live_tokens) h += `<dt>tokens</dt><dd>${t("no_live_tokens", {tool: p.no_live_tokens})}</dd>`;
     if (p.check) {
-      const [cls, word] = checkResult(p.check);
+      const [cls, word] = checkResult(p);
       h += `<dt>${t("ev_check")}</dt><dd><span class="${cls}">${t(word)}</span> <span class="mono" style="font-size:12px">${esc(p.check.cmd || "")}</span></dd>`;
     }
     /* "skipped" (#427 [review] skip_when_clean): no review ran because the run was clean; neutral, with why */
     if (p.review && p.review.verdict && p.review.verdict !== "not-run") h += `<dt>${t("ev_review")}</dt><dd><span class="${p.review.verdict === "pass" ? "pass" : p.review.verdict === "skipped" ? "" : ["not-independent", "owed", "mutual", "part"].includes(p.review.verdict) ? "" : "fail"}">${t("rv_" + p.review.verdict)}</span>${p.review.verdict === "skipped" && p.review.skipped ? " · " + esc(p.review.skipped) : ""}${p.reviewer ? " · " + esc(p.reviewer) : ""}</dd>`;
+    else if (!p.live && p.review_gap && a) h += `<dt>${t("ev_review")}</dt><dd class="warn">${t("j_review_gap")}</dd>`;
     if (p.verdict) h += `<dt>${t("d_verdict")}</dt><dd>${t(p.verdict.ok ? "vd_ok" : "vd_bad")}${p.verdict.soft ? " (" + t("soft") + ")" : ""}</dd>`;
     if (p.children) h += `<dt>${t("d_inside")}</dt><dd>${t("in_split", {n: p.children.length, d: p.children.filter(x => x.status === "done").length, r: p.children.filter(x => x.status === "run").length, k: below(p)})}<br><a href="${href(base.concat([p.id]))}">${t("open_level")}</a></dd>`;
     if (p.run_id) h += `<dt>${t("d_run")}</dt><dd class="mono" style="font-size:12px">${esc(p.run_id)}</dd>`;
     h += `</dl>`;
     const ctl = p.ctl || [], key = base[0] + "|" + base[1] + "|" + p.id;
+    if (ACT?.key === key && staleAcceptance(p, ACT.label)) ACT = null;
+    if (chosen?.sel === p.id && staleAcceptance(p, chosen.label)) chosen = null;
     let firstAction = 0;
     h += judgeHTML(p, key);
     if (p.review && p.review.issues && p.review.issues.length) h += `<h3>${t("issues")}</h3><ul class="files">${p.review.issues.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
@@ -1249,7 +1257,17 @@
       .then(() => {
         delete JBUSY[k];
         const cur = currentList(), d = $("drawer");
-        if (cur && sel === p.id && d && !d.contains(document.activeElement)) { drawerSig = ""; renderDrawer(cur.list, cur.base, null, false); }
+        if (!cur || sel !== p.id || !d || judgeKey(findPiece(cur.list, sel)?.p) !== k) return;
+        const focused = document.activeElement;
+        if (d.contains(focused) && !JUDGE[k].mismatch) return;
+        // Refresh the decision even with focus in the drawer, preserving a draft return reason.
+        const reasons = d.querySelector("#reasons");
+        drawerSig = "";
+        renderDrawer(cur.list, cur.base, null, false);
+        if (reasons?.childElementCount) {
+          d.querySelector("#reasons")?.replaceWith(reasons);
+          if (reasons.contains(focused)) focused.focus({preventScroll: true});
+        }
       });
   }
   function diffLines(s) {
@@ -1291,7 +1309,7 @@
     h += p.verification ? `<div class="k">${t("j_verified")}</div><p class="says">${esc(p.verification)}</p>` : `<p class="cost">${t("j_no_verif")}</p>`;
     h += `</div><div class="jcol"><h3>${t("j_ran")}</h3>`;
     if (c) {
-      const [cls, word] = checkResult(c);
+      const [cls, word] = checkResult(p);
       h += `<p class="says"><span class="${cls}">${t(word)}</span>${c.exit != null ? " · " + t("j_exit", {e: c.exit}) : ""}</p><code class="mono jcmd">${esc(c.cmd || "")}</code>`;
       if (c.broken) h += `<p class="warn">${esc(c.broken)}</p>`;
       if (c.unchanged_tree) h += `<p class="warn">${t("j_unchanged")}</p>`;
