@@ -914,11 +914,11 @@ def _unclaimed(files: list[str], said: set[str]) -> list[str]:
 def _said_changed(p: Paths, record: dict) -> tuple[set[str], bool]:
     """(what this run and those it continues say they changed; False when an earlier attempt of another may have changed
     more, see not_named)."""
-    said, alone, _ = _own_words(p, record)
+    said, alone, _ = own_words(p, record)
     return {_norm(x) for x in said}, alone
 
 
-def _own_words(p: Paths, record: dict) -> tuple[set[str], bool, bool]:
+def own_words(p: Paths, record: dict) -> tuple[set[str], bool, bool]:
     """_said_changed, the names as they were written; and whether each of those runs gave its list."""
     said: set[str] = set()
     listed = True
@@ -940,10 +940,12 @@ def _own_words(p: Paths, record: dict) -> tuple[set[str], bool, bool]:
     return said, True, listed and rec is None
 
 
-def _named_beside(p: Paths, record: dict, cwd: Path, asked: Path, snap: dict | None, files: list[str]) -> list[str]:
+def named_beside(p: Paths, record: dict, cwd: Path, asked: Path, snap: dict | None, files: list[str],
+                 changed: list[str] | None = None) -> list[str]:
     """Those of `files` (changed.beside) this work says are its own: another one's text goes to nobody. A name is taken as
     seen from its folder; as seen from the repository's top only when its folder has, and had, none of that name. `asked`:
-    the folder as the caller wrote it, maybe through a link, where `cwd` is the real one."""
+    the folder as the caller wrote it, maybe through a link, where `cwd` is the real one. `changed`: what else changed (default: looked
+    up there now)."""
     if not files:
         return []
     top, here = os.path.realpath(snap["repo"]), os.path.realpath(cwd)
@@ -961,10 +963,10 @@ def _named_beside(p: Paths, record: dict, cwd: Path, asked: Path, snap: dict | N
             at = os.path.join(os.path.realpath(os.path.dirname(at)), os.path.basename(at))
         return os.path.normcase(at)
     known = {full(top, f): f for f in files}
-    words = {x.replace("\\", "/") for x in _own_words(p, record)[0]}
+    words = {x.replace("\\", "/") for x in own_words(p, record)[0]}
     own = {known.get(full(here, x)) for x in words}
-    if from_top := {x for x in words if full(here, x) not in known and full(top, x) in known and not os.path.lexists(os.path.join(here, x))}:
-        was = {full(top, f) for f in changes(cwd, snap, names_only=True)[0]}
+    if os.path.isdir(here) and (from_top := {x for x in words if full(here, x) not in known and full(top, x) in known and not os.path.lexists(os.path.join(here, x))}):
+        was = {full(top, f) for f in (changes(cwd, snap, names_only=True)[0] if changed is None else changed)}
         own |= {known[full(top, x)] for x in from_top if full(here, x) not in was}
     return [f for f in files if f in own]
 
@@ -1230,6 +1232,7 @@ def downgrade(v: dict) -> dict:
     lacking = without_repro(v)
     if not lacking:
         return v
+    from .transcript import cut
     full = v.get("issues_full") or v.get("issues") or []
     kept = [x for x in full if x not in lacking]
     should = ["[should] " + re.sub(r"^[\s*_`>-]*(\[(must|should|note)\][*_`]*)?\s*", "", x, flags=re.I) for x in lacking]
@@ -1237,12 +1240,12 @@ def downgrade(v: dict) -> dict:
     out["downgraded"] = len(lacking)
     out["downgraded_items"] = lacking[:MAX_ISSUES]          # the reviewer's own words, for audit
     if kept:
-        out.update(verdict="issues", issues=[x[:ISSUE_CHARS] for x in kept])
+        out.update(verdict="issues", issues=[cut(x, ISSUE_CHARS) for x in kept])
         if any(len(x) > ISSUE_CHARS for x in kept):
             out["issues_full"] = kept
-        out["notes"] = ([x[:ISSUE_CHARS] for x in should] + (v.get("notes") or []))[:3]
+        out["notes"] = ([cut(x, ISSUE_CHARS) for x in should] + (v.get("notes") or []))[:3]
     else:
-        out.update(verdict="pass", issues=[], notes=([x[:ISSUE_CHARS] for x in should] + (v.get("notes") or []))[:3])
+        out.update(verdict="pass", issues=[], notes=([cut(x, ISSUE_CHARS) for x in should] + (v.get("notes") or []))[:3])
     return out
 
 
@@ -1268,6 +1271,7 @@ def verdict(result: dict | None) -> dict:
     needs_lead); issues_full when one was longer (the same items up to ISSUE_FULL_CHARS each: what a fix round is
     handed, so the reviewer's fix and test notes reach the fixer whole); summary (400 characters; summary_full
     when longer)."""
+    from .transcript import cut
     r = result or {}
     s = (r.get("summary") or "").strip()
     m = _PREFIX.match(s)
@@ -1278,7 +1282,7 @@ def verdict(result: dict | None) -> dict:
         # under a pass only a line of its own: "REVIEW: pass, [must] from round 1 is fixed" names no problem
         lines = _TAG_SPLIT.split(s)[1:] if v == "pass" else [s]
         in_summary = [x for x in _items(lines)[1] if x.startswith("[must]")]
-    full = [x[:ISSUE_FULL_CHARS] for x in in_summary + full]
+    full = [cut(x, ISSUE_FULL_CHARS) for x in in_summary + full]
     must_full = [x for x in full if x.lstrip().lower().startswith("[must]")]
     non_notes = [x for x in full if not x.lstrip().lower().startswith("[note]")]
     lenient = False
@@ -1299,7 +1303,7 @@ def verdict(result: dict | None) -> dict:
         if not picked:
             v = "pass"
     picked = [] if v == "pass" else picked[:MAX_ISSUES]
-    out = {"verdict": v, "issues": [x[:ISSUE_CHARS] for x in picked], "summary": s[:400]}
+    out = {"verdict": v, "issues": [cut(x, ISSUE_CHARS) for x in picked], "summary": cut(s, 400)}
     if any(len(x) > ISSUE_CHARS for x in picked):
         out["issues_full"] = picked
     if len(s) > 400:
@@ -1309,7 +1313,7 @@ def verdict(result: dict | None) -> dict:
     # #1437: a problem listed without a [must] beside one with it starts no fix round, but is not lost either
     left = full if v == "pass" else [x for x in non_notes if x not in picked] if must_full else []
     if left:
-        out["notes"] = [x[:ISSUE_CHARS] for x in left[:3]]
+        out["notes"] = [cut(x, ISSUE_CHARS) for x in left[:3]]
     # #1055: a reviewer that did not finish cannot certify, but the problems it already named still count.
     # Applied after lenient parsing: only [note] items can also imply a pass.
     if "status" in r:
@@ -1328,7 +1332,7 @@ NO_GIT = "ccx cannot see what changed here (no git repository, or no snapshot of
 class Saved(NamedTuple):
     """The change as a run left it, in a copy made for a review that comes later (ccx/latereview.py)."""
     snap: dict                                   # the run's undo snapshot, for the copy
-    part: tuple[list[str], str] | None = None    # (files, diff) when only one writer's part is reviewed
+    part: tuple[list[str], str] | None = None    # (files, diff): the change, or only the part that one writer made
     note: str = ""                               # what the reviewer has to know about it
 
 
@@ -1342,6 +1346,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     from .metering import attempts_of
     from .agents import find_bin, vendor
     from .rungs import split_rung
+    from .transcript import cut
     rv = sys.modules[__name__]
     rc = cfg.get("review") or {}
     from . import review_tests
@@ -1355,7 +1360,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     snap = saved.snap if saved else run_snapshot(p, record)
     failed: list[str] = []
     not_shown = [] if saved else beside(cwd, snap, failed)
-    its_own = not_shown if not_shown and worktree_repo(cwd) else _named_beside(p, record, cwd, req.cwd, snap, not_shown)
+    its_own = not_shown if not_shown and worktree_repo(cwd) else named_beside(p, record, cwd, req.cwd, snap, not_shown)
     not_shown = [f for f in not_shown if f not in its_own]
     actual, diff = saved.part if saved and saved.part else rv.changes(cwd, snap, failed, **({"also": its_own} if its_own else {}))
     if failed and mode != "off" and review_tests.mode(rc) != "tests":       # "tests" is not given the diff
@@ -1494,7 +1499,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             return
     if review_tests.mode(rc) == "tests":
         review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel, run_agent=run_agent)
-        _unseen(record["review"], not_shown, _own_words(p, record)[2])
+        _unseen(record["review"], not_shown, own_words(p, record)[2])
         name_rules_edit(record["review"], cwd, snap)
         if passed_over := not_asked():
             record["review"]["passed_over"] = passed_over
@@ -1585,8 +1590,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         if rev.get("kind") == "max_usd" and within and not (rev.get("max_usd") or {}).get("day"):        # its own words name --max-usd, which nobody may have set
             rev["error"] = f"stopped at what a review by {agent} could still cost: ${within['max_usd']:.4f}"
         v = rv.verdict(rev.get("result")) if rev.get("ok") else {"verdict": "not-run", "issues": [],
-                                                                 "summary": (rev.get("error") or "")[:300],
-                                                                 "error": (rev.get("error") or "all reviewers failed")[:300]}
+                                                                 "summary": cut(rev.get("error") or "", 300),
+                                                                 "error": cut(rev.get("error") or "all reviewers failed", 300)}
         if v["verdict"] != "not-run":
             break
         if rev.get("git_held") or rev.get("disk_full") or rev.get("offline"):      # #1656, #1876: no other reviewer can start here; what this one said and cost stays
@@ -1601,9 +1606,9 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                               quota=bool(waits)))       # that one is no failed try
         return
     if spent and v["verdict"] == "not-run":
-        v["error"] = (f"not reviewed: {', '.join(a for a, _ in spent)} out of quota"
-                      + (" and it is the reviewer named for this run" if req.reviewer else "" if len(tried) >= 2 else
-                         " and no reviewer on another quota may be asked") + f" ({v['error']})")[:300]
+        v["error"] = cut(f"not reviewed: {', '.join(a for a, _ in spent)} out of quota"
+                         + (" and it is the reviewer named for this run" if req.reviewer else "" if len(tried) >= 2 else
+                            " and no reviewer on another quota may be asked") + f" ({v['error']})", 300)
     if late and v["verdict"] == "not-run" and not rev.get("git_held") and not rev.get("disk_full"):
         out = {x["who"]: x for x in owed.able(p, cfg, [split_rung(x) for x in tried])[1]}
         v.update(owed.mark(why, v["error"].removeprefix("not reviewed: "),
@@ -1639,7 +1644,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                 unread += sum(1 for a in attempts if ledger.usage_unread(a))
                 tried.append(f"{agent}:{model}:{effort}")
                 cv = rv.verdict(crev.get("result")) if crev.get("ok") else {
-                    "verdict": "not-run", "error": (crev.get("error") or "all reviewers failed")[:300]}
+                    "verdict": "not-run", "error": cut(crev.get("error") or "all reviewers failed", 300)}
                 confirmation = reviewer_receipt(tried[-1], crev)
                 repro_note.update(confirm_run=crev["run_id"], confirm_verdict=cv["verdict"],
                                   **{f"confirm_{k}": value for k, value in confirmation.items()})
@@ -1656,7 +1661,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     mark_independence(record["review"], writers, reviewed, bool(record.get("writer_history_incomplete")), unlisted)
     if task_unread:                       # beside the reviewer's own notes: the receipt and the page show those
         record["review"]["notes"] = [f"[ccx] {task_unread}", *(record["review"].get("notes") or [])]
-    _unseen(record["review"], not_shown, _own_words(p, record)[2])
+    _unseen(record["review"], not_shown, own_words(p, record)[2])
     name_rules_edit(record["review"], cwd, snap)
     if unseen := reviewed.get("read_guard_unchecked"):
         from .agents.claude_start import not_checked

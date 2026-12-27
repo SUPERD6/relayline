@@ -143,7 +143,7 @@ def stop_note(record: dict) -> str:
     else:
         skipped = f"the review had already said {verdict}; no fix round was started"
     return (f"a ccx stop was requested near the end: the work had finished, but nothing more was started after it "
-            f"({skipped}): look at the result first (`ccx show {rid} --full`)")
+            f"({skipped}): look at the result first (`ccx show {rid}`)")
 
 
 # review_failed: the same rule in the hint, `ccx ui`'s card (ui.py) and the agent-delegate skill (SKILL.md, README.zh.md)
@@ -183,7 +183,8 @@ def left_behind(record: dict) -> list[str]:
 
 
 def compact(record: dict, cfg: dict | None = None) -> dict:
-    """What the orchestrator actually reads. Keep it small."""
+    """What the orchestrator actually reads. Keep it small. Its words are as they were said: who prints it masks them."""
+    from .transcript import cut, masked
     from .leadview import who_changed
     r = record.get("result") or {}
     atts = ledger.attempts_of(record)        # #1140: an `attempts` of another shape is no attempts
@@ -298,7 +299,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["kind"] = record["kind"]
         if record["kind"] == "over_budget":
             out["hint"] = ((record.get("error") or "stopped over the sub-agent spending cap") +
-                           f"; what it did so far: `ccx show {record['run_id']} --full`; to go on under a new cap: "
+                           f"; what it did so far: `ccx show {record['run_id']}`; to go on under a new cap: "
                            f"`ccx resume {record['run_id']}{env_ok} --budget USD`")
         if record["kind"] == "check_failed" and record["check"].get("reason") == "namecheck":
             out["hint"] = (f"the changed code uses names no scope defines (see namecheck; `{record['check']['cmd']}` "
@@ -307,13 +308,13 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             login = record["check"].get("login_hint")
             out["hint"] = (f"the sub-agent reported done, but the check failed (exit {record['check']['exit']}); " +
                            (f"first: {login}. If it is the code after all: " if login else "") +
-                           f"see `ccx show {record['run_id']} --full`, or continue: ccx resume {record['run_id']} "
+                           f"see `ccx show {record['run_id']}`, or continue: ccx resume {record['run_id']} "
                            f"\"the check fails: fix it\"")
         if record["kind"] == BASELINE_FAILED:
             out["needs_lead"] = "check_baseline_failed: all identified failures also occur on the baseline"
             out["hint"] = "baseline already fails; no check repair or escalation; fix the baseline before accepting"
         if record["kind"] == "check_broken":
-            why = record["check"].get("broken") or "the check tested nothing"
+            why = masked(record["check"].get("broken") or "the check tested nothing")
             out["needs_lead"] = "check_broken: " + why.split(";")[0]
             out["hint"] = own_files.then(record) if record["check"].get("own_files_changed") else (
                            f"{why}; give it a check that tests the change: `ccx resume {record['run_id']} "
@@ -399,7 +400,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                                                    "unknown_reasons", "independent", "evidence") if k in rv})
             if rv.get("verdict") == "unknown":
                 out["needs_lead"] = (((out["needs_lead"] + "; ") if out.get("needs_lead") else "")
-                                     + "test review Unknown: " + "; ".join(rv.get("unknown_reasons") or [])[:240])
+                                     + "test review Unknown: " + cut("; ".join(rv.get("unknown_reasons") or []), 240))
         if rv.get("edited_tests"):                    # a builder that changed existing tests: the lead looks first
             out["edited_tests"] = rv["edited_tests"]
     if record.get("cost_chain_error"):
@@ -412,10 +413,10 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     if record.get("kind") == "review_failed":
         out["hint"] = REVIEW_FAILED_HINT.format(run_id=record["run_id"])
         first = ((record.get("review") or {}).get("issues") or ["(see review)"])[0]
-        out["needs_lead"] = f"review_failed: {first}"[:300]
+        out["needs_lead"] = cut(f"review_failed: {first}", 300)
     elif record.get("kind") == "review_issues" and (record.get("review") or {}).get("late") and record.get("fix_round_not_started"):
-        out["needs_lead"] = (f"a later review found problems (review.issues) and nobody was sent to fix them: "
-                             f"{record['fix_round_not_started']}. The person decides")[:300]
+        out["needs_lead"] = cut(f"a later review found problems (review.issues) and nobody was sent to fix them: "
+                                f"{record['fix_round_not_started']}. The person decides", 300)
     if left := left_behind(record):
         out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + (
             f"programs {'that run' if record.get('work_run') else 'it'} started were still running after its AI had ended, ccx does "
@@ -548,7 +549,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         previous_hint = out.get("hint")
         out["hint"] = ((previous_hint + "; " if previous_hint else "") +
                        "check the fix against the original task yourself before accepting it; "
-                       f"see `ccx show {record['run_id']} --full` and give your verdict "
+                       f"see `ccx show {record['run_id']}` and give your verdict "
                        f"(`ccx verify {record['run_id']} --ok 1|0`)")
     gitconfig.note(out, record.get("git_config_changed"), record.get("git_held"))       # #1656
     seen = own_files.of_run(record)
@@ -716,8 +717,9 @@ def human_summary(record: dict, res: dict) -> list[str]:
     notes, outcome = receipt_notes(res), receipt_outcome(res)
     if res.get("who_changed"):                # who it was, in full and first: not the short form as well
         notes = [res["who_changed"], *(n for n in notes if n != move_note(res))]
+    from .transcript import cut, masked
     said = " ".join(str(res.get("summary") or "").split())
-    said = said if len(said) <= 160 else said[:157] + "..."
+    said = said if len(said) <= 160 else cut(said, 157) + "..."
     if res.get("kind") == "user_stopped":     # #848: a stop the person asked for, not a failure
         from .stop import stop_check_state
         head = f"stopped by ccx stop (acceptance check: {stop_check_state(record)})"
@@ -746,5 +748,5 @@ def human_summary(record: dict, res: dict) -> list[str]:
         nxt = res["hint"]
     else:
         nxt = f"ccx show {rid} --full"
-    return [f"Result: {head}" + (f": {said}" if said else ""), cost, f"Next: {nxt}",
+    return [*masked([f"Result: {head}" + (f": {said}" if said else ""), cost, f"Next: {nxt}"]),
             *res.get("for_the_person", "").splitlines()]
