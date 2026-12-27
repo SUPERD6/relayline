@@ -97,4 +97,4 @@ def file_name(name, most: int = 200) -> str:
     """A file's name in the text of a brief: one line, without the backtick that would end a quotation, cut to `most`,
     before the word the cut would fall into: half a key would not be known as one."""
     s = spaced(str(name)).replace("`", "'")
-    return s if len(s) <= most else re.sub(r"(?<=[^\w+=-])[\w+=-]+$", "", s[:most - 1]) + "…"
+    return s if len(s) <= most else re.sub(r"(?<=[^\w.+=-])[\w.+=-]+$", "", s[:most - 1]) + "…"
