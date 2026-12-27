@@ -320,14 +320,17 @@ def test_a_file_that_git_has_saved_as_undo_writes_it(proj, name, save):  # noqa:
     after, index = files_in(proj), proj.git("ls-files", "-s")
     real, done = swap.replace, []
 
+    def it(f):
+        return f.name == Path(name).name and f.parent.samefile((proj.work / name).parent)
+
     def replace(src, dst):
-        if src == proj.work / name and not done:
+        if not done and it(src):
             done.append(1)
             save(src)
         real(src, dst)
 
     def put(new, target, usual=swap.put):
-        if target == proj.work / name and not done:                      # where nothing was: one of that name comes
+        if not done and it(target):                      # where nothing was: one of that name comes
             done.append(1)
             save(target)
         usual(new, target)

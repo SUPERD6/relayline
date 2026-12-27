@@ -231,6 +231,20 @@ def test_checkout_only_replaces_a_conflicting_index_entry_after_backup(env, monk
         assert staged not in index(repo) and read(trash(repo) / staged) == "only in the index"
 
 
+def test_a_name_in_other_case_that_only_the_index_has(env):
+    repo, p, run_dir = env
+    commit(repo, "case.txt")
+    if not (repo / "CASE.txt").exists():
+        pytest.skip("a disk that tells them apart")
+    start(repo, run_dir)
+    git(repo, "mv", "case.txt", "CASE.txt")
+    (repo / "CASE.txt").unlink()
+    end(repo, p, run_dir, ["case.txt", "CASE.txt"])
+    out = undo(p, RID, apply=True)
+    assert out["applied"], out["refused"]
+    assert read(repo / "case.txt") == "orig\n" and "case.txt" in index(repo) and "CASE.txt" not in index(repo)
+
+
 @pytest.mark.parametrize("when", ["after-run", "other-piece"])
 def test_checkout_respects_a_conflicting_index_entry_outside_the_undo(env, monkeypatch, when):
     from ccx import pieces

@@ -1207,7 +1207,8 @@ def test_a_copy_that_was_changed_after_the_preview_is_not_merged(page, name):
     r = preview(srv, ["ccx", "q", "accept", item, "--cwd", str(root)])
     (Path(queue.load(root)["items"][item]["worktree"]) / name).write_text("other", encoding="utf-8")
     code, out = confirm(srv, r)
-    assert code != 200 and name[:20] in str(out) and f"accept {item} --cwd {root}" in str(out).replace(chr(39), "").replace(chr(34), ""), out
+    assert code != 200 and name[:20] in str(out), out
+    assert f"accept {item} --cwd {root}" in out["error"].replace("'", "").replace('"', ""), out
     assert not (root / name).exists()
 
 
