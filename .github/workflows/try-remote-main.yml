@@ -1,0 +1,26 @@
+# Not for main: tests/test_remote_main.py on Windows.
+name: try-remote-main
+on:
+  push:
+    branches: ["try/remote-main"]
+permissions:
+  contents: read
+concurrency:
+  group: try-remote-main
+  cancel-in-progress: true
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+      - run: python -m pip install -q pytest
+      - run: python -m pytest -q -rs tests/test_remote_main.py
