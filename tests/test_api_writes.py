@@ -917,7 +917,9 @@ class TestAccept(Writes):
         f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "left": ["b.py"]}), encoding="utf-8")
         (self.work / "b.py").write_text("mine\n", encoding="utf-8")
         rev = self.ask("job", id=row["id"])["job"]["rev"]
-        self.assertIn("b.py", self.ask("accept", job=row["id"], seen=rev, ok=True, request_id="again")["done"]["say"])          # not "it is all there"
+        with mock.patch.object(self.api.free[0].does, "_ccx", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.ask("accept", job=row["id"], seen=rev, ok=True, request_id="again")
+        self.assertIn("b.py", self.ask("accept", job=row["id"], seen=rev, ok=True, request_id="again")["done"]["say"])          # not "all of it is in"
         full = self.ask("job", id=row["id"])
         got = full["job"]
         self.assertEqual((got["in_folder"], "b.py" in full["heed"], "undo" in got["can"], notin.taken_in(f.parent)), ("unknown", True, True, "unclear"), got)
