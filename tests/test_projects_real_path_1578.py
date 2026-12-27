@@ -104,7 +104,7 @@ def test_a_link_that_leads_somewhere_else_by_now_is_not_the_project_it_was(tmp_p
     cat = {"projects": [{"name": "old", "path": str(tmp_path / "real" / "old"), "aliases": [], "also_at": [str(tmp_path / "link"), str(tmp_path / "gone")]}]}
     with pytest.raises(ValueError, match="in exactly this folder"):
         projects.resolve(cat, str(tmp_path / "link"))
-    assert autonomy._in(cat, str(tmp_path / "link")) is None and autonomy._in(cat, "old")
+    assert autonomy.named(cat, str(tmp_path / "link")) is None and autonomy.named(cat, "old")
     assert projects.resolve(cat, str(tmp_path / "gone"))["name"] == "old"
     cat["projects"][0]["path"] = str(tmp_path / "real" / "new")
     assert projects.resolve(cat, str(tmp_path / "link"))["name"] == "old"

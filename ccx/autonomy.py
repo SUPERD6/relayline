@@ -221,7 +221,13 @@ def _entry(p: Paths, project) -> dict | None:
 
 
 def _in(cat: dict, project) -> dict | None:
-    e = projects.find(cat, project) if cat else None
+    return projects.find(cat, project) if cat else None
+
+
+def named(cat: dict, project: str) -> dict | None:
+    """The one the person means with `--project`. Not where a path leads to another folder than at the last scan; what holds a
+    run back is still looked for there, by `_in`."""
+    e = _in(cat, project)
     return e if e and not projects.leads_elsewhere(e, project) else None
 
 
@@ -254,7 +260,7 @@ def level_for(project=None, p: Paths | None = None, cfg: dict | None = None, fla
         return no_catalog(lost, project["name"] if isinstance(project, dict) else project)
     st = settings(cfg)
     level, source = _norm(st["level"]), "config"
-    e = project if isinstance(project, dict) else _in(cat, project) if project else None
+    e = project if isinstance(project, dict) else named(cat, project) if project else None
     name = e["name"] if e else (project if isinstance(project, str) else None)
     if not e and name and os.path.isabs(name):
         e, name = in_folder(None, name), None                                 # a folder that is not in the catalog
@@ -413,7 +419,7 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
         return set_setting(p, "autonomy.level", _norm(level))
     if lost := projects.problem(p):
         raise ValueError(f"nothing was set. {lost}")
-    e, held = _entry(p, project), hub_levels(p)[0].get("projects") or {}
+    e, held = named(projects.load(p), project), hub_levels(p)[0].get("projects") or {}
     if not e and project in held and not any(x["name"] == project for x in projects.load(p).get("projects") or []):
         e = {"name": project}                  # the catalog leaves it out, but a level is there: that one can be changed
     if not e and os.path.isabs(project) and any(
