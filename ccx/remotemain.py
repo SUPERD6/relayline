@@ -7,7 +7,8 @@ and a sub-agent is told not to push. Three things go with that:
 - `Watch.settle`: the remote is asked before and after, for its main branches only, and what moved is written down. Where this
   repository shows that it was pushed from here, it waits for the person (`holds.py`) and a run that went well ends as
   `main_moved` (nothing does the work again): this run pushed it, or somebody else at work here did. Else the receipt says that it moved.
-- a remote that does not answer is waited for once at most; the receipt then says that nobody looked.
+- the first answers are waited for before the sub-agent starts: what it does could be in a later one. Of a remote that does not answer in
+  time the receipt says that nobody looked, unless a later answer shows a move all the same; it is waited for once, for FIRST seconds.
 
 Nothing is fetched and no ref is written; git may not ask for a login. ccx puts nothing back."""
 from __future__ import annotations
@@ -28,8 +29,8 @@ from .runners import git_exe
 KIND = "main"                   # of the hold
 MOVED = "main_moved"            # how such a run ends
 NO_WAY = "ccx-leaves-pushing-to-the-lead://"       # git: "'remote-ccx-leaves-…' is not a git command"
-TIMEOUT = 10.0                  # for the remotes to answer, all of them together; also all that the end of a run waits for them
-LEFT = 5.0                      # of it, for the first answers when the work is done already
+TIMEOUT = 10.0                  # for the remotes to answer, all of them together, when the work is done; also for one git command here
+FIRST = 5.0                     # for the first answers before it begins; most take less than one
 REMOTES = 8                     # asked; of any more the receipt says that nobody looked
 NOTED = 400                     # of what git here noted about the remotes' branches, the newest
 LOGIN = re.compile(r"(?i)(https?|ftps?)://[^/]*@|[^/]*://[^/@]*:[^/@]*@")      # an address with a login in it
@@ -98,6 +99,16 @@ class _Asked:
                 [git_exe(cwd), "ls-remote", "--symref", "--", name, "HEAD", *(f"refs/heads/{x}" for x in patterns)], cwd=cwd, env=env,
                 stdin=subprocess.DEVNULL, stdout=said, stderr=subprocess.DEVNULL, **group_flags()), said
 
+    def late(self, until: float) -> set[str]:
+        """The remotes that have not answered by then; they may still."""
+        out = set()
+        for name, (proc, _) in self.of.items():
+            try:
+                proc.wait(max(0.0, until - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                out.add(name)
+        return out
+
     def answer(self) -> dict[str, dict[str, str] | None]:
         """{remote: {branch: commit}}; None for one that did not answer in time."""
         out: dict[str, dict[str, str] | None] = {}
@@ -157,7 +168,7 @@ def note(out: dict, record: dict) -> None:
         line = f"moved meanwhile: {', '.join(map(_shown, there))}. Nothing here shows who did it: this run, or anybody else"
         out["remote_main"] = "; ".join(dict.fromkeys(x for x in (out.get("remote_main"), line) if x))
     if found.get("not_checked"):
-        out["remote_main_not_checked"] = f"nobody looked whether the main branch moved on {', '.join(map(holds.plain, found['not_checked']))}: no answer"
+        out["remote_main_not_checked"] = f"nobody looked whether the main branch moved on {', '.join(map(holds.plain, found['not_checked']))}: no answer, or none in time"
 
 
 def carry(before: dict, record: dict) -> None:
@@ -175,7 +186,7 @@ class Watch:
         from .autonomy import settings
         self.cwd, self.patterns = cwd, settings(cfg)["protected"]
         self.remotes, self.more, self.pairs, self.asked, self.failed, self.noted = [], [], [], None, False, set()
-        self.began = int(time.time()) - 1
+        self.began, self.late = int(time.time()) - 1, None
         try:
             if not holds.repo_dirs(cwd) or not (found := _addresses(cwd)):
                 return
@@ -188,7 +199,9 @@ class Watch:
             self.failed = True
 
     def env(self, env: dict[str, str]) -> None:
-        """For what a sub-agent starts, beside the settings that are there already."""
+        """For what a sub-agent starts, beside the settings that are there already. The last thing before it starts: the first look is over then."""
+        if self.asked and self.late is None:
+            self.late = self.asked.late(time.monotonic() + FIRST)
         if self.pairs:
             env["GIT_CONFIG_PARAMETERS"] = " ".join(x for x in (env.get("GIT_CONFIG_PARAMETERS", "").strip(), _quoted(self.pairs)) if x)
 
@@ -225,7 +238,7 @@ class Watch:
         """(the branches that are elsewhere now, the remotes of which nobody knows)."""
         end = time.monotonic()
         if self.asked:
-            self.asked.until = min(self.asked.until, end + LEFT)
+            self.asked.until = end                           # it was waited for already
         before = self.asked.answer() if self.asked else {}
         known = [x for x in self.remotes if before.get(x) is not None]
         after = _Asked(self.cwd, known, self.patterns, end + TIMEOUT).answer() if known else {}
@@ -244,6 +257,8 @@ class Watch:
                 if new != old and (old or branch in pushed or self._main(branch)):       # else it only became the default
                     out.append({"branch": f"{name}/{branch}", "from": old, "to": new, "here": branch in pushed or self._from_here(new, log)})
             out += [{"branch": f"{name}/{b}", "from": old, "to": None, "here": False} for b, old in was.items() if b not in now and self._main(b)]
+            if name in (self.late or ()) and name not in unknown and not any(x["branch"].startswith(f"{name}/") for x in out):
+                unknown.append(name)                         # it may have moved before the first answer
         return out, unknown
 
     def _main(self, branch: str) -> bool:
