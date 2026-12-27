@@ -371,7 +371,7 @@ def test_a_private_one_gets_it(usage, github, monkeypatch):
 
 
 def test_a_name_ssh_does_not_know(github, monkeypatch):
-    for host in ("github.com-other", "my-github"):               # ssh gives it back as it is
+    for host in ("github.com-other", "my-github", "my-github."):               # ssh gives it back as it is
         with pytest.raises(RuntimeError, match="which site"):
             publishing._place(f"git@{host}:me/usage.git")
     monkeypatch.setattr(publishing, "which", lambda name: None)

@@ -91,7 +91,7 @@ _SECRET_QUOTED = _Later(_CALLED + VALUE)
 _NAMED = r"""(?P<v>""" + VALUE + r"""|\\?["'][^\s;&|)]\S*|[^\s"',;|]+)"""
 # the name in the quotes too: `docker run -e "DB_PASSWORD=two words"`
 _NAME_IN_QUOTES = (r"""(?P<q>\\?["'])[\w-]{0,40}(?:(?<!by)(?<!com)pass(?:word|wd|phrase)?|_pwd|secret|token|(?:api|access|private|secret)[_-]?key)="""
-                   r"""(?P<v>(?!\s)(?:(?!(?P=q))(?:\\.|[^\\\n]))+)(?=(?P=q))""")
+                   r"""(?P<v>(?!\s)(?:(?!(?P=q))(?:\\.|[^\\\n])){1,500})(?=(?P=q))""")
 # secrets as a command line has them, besides those `redact` knows by their looks: `redact(x, *COMMAND_SECRETS)`
 COMMAND_SECRETS = tuple(_Later(x, re.I) for x in (
     r"""(?:pass(?:word|wd|phrase)?|_pwd|secret|token|(?:api|access|private)[_-]?key|credentials?)[\w-]{0,40}\\?["']?[ \t]*[=:][ \t]*"""
@@ -185,8 +185,8 @@ def _in_words() -> tuple[_Later, ...]:
         r"""(?P<v>(?(q)(?:(?!(?P=e)(?P=q))(?:\\.|[^\\\n]))+|\d+))(?(q)(?=(?P=e)(?P=q)))""",
         rf"""(?:password|passwd|secret|api[_-]?key)["'*`]*[ \t]*[:=\uff1a\uff1d]\**[ \t]*(?P<v>{with_digit}{wide})""",
         # `d`: Markdown around the name, as in a list of parameters, or a key or `=`: a word of letters alone behind it is about the
-        # thing, but for a password that ends its line. No name of a variable, and no file for a key
-        rf"""(?:password|passwd|{a_pass}|(?P<k>(?:api|access|private|secret)[ _-]?key|(?P<t>token))|secret)(?:(?P<d>[*`]+[ \t]*[:\uff1a]\**|[ \t]*[:\uff1a]\*+|(?<=key)[ \t]*[:\uff1a\uff1d]|[ \t]*=)|(?(k)(?!)|[ \t]*[:\uff1a\uff1d]))[ \t]*(?!`+(?-i:[A-Z]+(?:_[A-Z]+)+)`)(?(k)(?!~?/[\w.-]+/|~/|\.\.?/|[a-z]:[\\/]))"""
+        # thing, but for a password that ends its line. A key is no name of a variable and no file
+        rf"""(?:password|passwd|{a_pass}|(?P<k>(?:api|access|private|secret)[ _-]?key|(?P<t>token))|secret)(?:(?P<d>[*`]+[ \t]*[:\uff1a]\**|[ \t]*[:\uff1a]\*+|(?<=key)[ \t]*[:\uff1a\uff1d]|[ \t]*=)|(?(k)(?!)|[ \t]*[:\uff1a\uff1d]))[ \t]*+(?(k)(?!`+(?-i:[A-Z]+(?:_[A-Z]+)+)`|(?:~|\.\.?|[a-z]:)[\\/]))"""
         rf"""(?P<v>{_in_quotes(end)}|{curly}|{ticks}|(?!{types}\b){next_word}(?(d)(?=[^\s"',;|{end}]{{0,200}}(?:[0-9!@#$%^&+=]|(?(k)(?!)|[ \t]*(?:$|[\r\n]|\\n))))(?(t)(?=[^\s"',;|{end}]{{0,200}}[a-z])))"""
         rf"""(?:[^\s"',;|{end}]+{with_digit}|[^\s"',;|{end}]{{6,}}){wide})"""))
 
