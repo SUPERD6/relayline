@@ -9,7 +9,7 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import filemoves, ui, workspace  # noqa: E402
+from ccx import filemoves, lineends, ui, workspace  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_accept_run import proj  # noqa: E402,F401
 from test_undo_exact import write  # noqa: E402
@@ -220,7 +220,7 @@ def test_what_fails_puts_the_index_back(proj, monkeypatch):  # noqa: F811
     person(proj.work, "a.txt", 30, b"not staged\n")
     run = write(proj, sets("a.txt", 10, b"two\n") + "; import subprocess; subprocess.run(['git','add','a.txt'])")
     was, now = proj.git("ls-files", "-s"), (proj.work / "a.txt").read_bytes()
-    with mock.patch.object(workspace, "_git_said", return_value=(1, "no room")):
+    with mock.patch.object(lineends, "put_back", side_effect=OSError(28, "no room")):
         out = workspace.undo(Paths(proj.hub), run, True)
     assert out["applied"] is False and proj.git("ls-files", "-s") == was and (proj.work / "a.txt").read_bytes() == now, out
 

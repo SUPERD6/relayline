@@ -35,7 +35,7 @@ from ..rungs import split_rung
 from ..takeover_run import itself_since
 from ..stop import DispatchStopped, dispatch_guard
 from ..workspace import canonical, missing_test_paths
-from .common import (OneProject, SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, answer_out as _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
+from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, answer_out as _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
     apply_mode, auto_agents, auto_pool, cash_ready, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
     picked_tier,
     resolve, tier_policy)
@@ -2865,7 +2865,7 @@ def register(sub) -> None:
                         "(analysis verbs -> read, edit verbs -> write, unclear -> write); with --carry-on: read when that "
                         "conversation was only to read, else write")
     r.add_argument("--cwd")
-    adv.add_argument("--project", action=OneProject, help="run in a project from the catalog: its name, an alias or a sentence "
+    adv.add_argument("--project", help="run in a project from the catalog: its name, an alias or a sentence "
                                      "(`ccx where`); several fit -> an error listing them")
     adv.add_argument("--rules-ok", action="store_true", help="with --project: you read the project's approval rules "
                                                           "ccx showed and they allow this task")
@@ -3013,7 +3013,7 @@ def register(sub) -> None:
     vadv.add_argument("--include-evals", action="store_true", help="with --list or --sample: evaluation runs too")
     vadv.add_argument("--list", action="store_true", help="list unjudged runs as JSON; with --sample: print picks instead of asking")
     vadv.add_argument("--days", type=float, default=7, help="with --list or --sample: last N days (default 7; 0 = all history)")
-    vadv.add_argument("--project", action=OneProject, help="with --list or --sample: exact project folder name or path")
+    vadv.add_argument("--project", help="with --list or --sample: exact project folder name or path")
     vadv.add_argument("--state", help="with --list or --sample: result status, e.g. done, partial, blocked, failed")
     vadv.add_argument("--builtin", metavar="RUNG", help="work your own built-in sub-agent did, e.g. "
                       "claude-builtin:haiku:low")

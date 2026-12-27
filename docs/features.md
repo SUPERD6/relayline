@@ -344,7 +344,7 @@ far, tokens when known) with its stop button, which asks for the same second cli
 Each to-do on the overview (`#/all`) starts with what you need to do (a coloured chip: your call, check the result, a
 question for you), then the agent's own words, then where it is. A finished write run's card has **Undo this run**
 next to the diff (`ccx undo <id> --apply`: puts back the files from ccx's snapshot, moves new files aside, starts
-nothing, and is not a verdict by itself; all of the run or nothing, see "Copies of the files around a write run"; while the run, or a run that goes on from it, is running, the button and the terminal command both refuse (#888): `ccx stop` it first (it usually also closes a record whose ccx process is gone; a case it does not is #1045); the confirm box lists the files, and when `ccx undo`'s dry run would also
+nothing, and is not a verdict by itself; all of the run or nothing, see "Copies of the files around a write run"; while the run, or a run that goes on from it, is running, or is over and its agent still runs by itself, the button and the terminal command both refuse (#888): `ccx stop` it first (it usually also closes a record whose ccx process is gone; a case it does not is #1045); the confirm box lists the files, and when `ccx undo`'s dry run would also
 put back files the run did not change, or would also undo a later resume of it (`also_undone`, #890), the page refuses and points to `ccx undo <id>` in a terminal; it also refuses, and names the files, when what the run changed was changed again since in the same place; after an undo the card says **Undone**, or **Partly undone** with the names when the run's `undone.json` lists files that were not put back or not moved aside (an older ccx could leave more), or says that the record cannot be read; records written by older versions do not carry all of these, so such a card may still say Undone), and a run whose independent review still finds problems has **The review is
 wrong: accept** (`ccx verify <id> --ok 1` with a note saying so). A queue piece in a worktree goes in one order, in the
 page and in `ccx q ls` alike: your verdict on its run first (`ccx verify <run> --ok 1`: the queue then knows it, and what waits on the piece waits for the merge, #1219), then **Accept into the project** (`ccx q accept`, in
@@ -2497,7 +2497,12 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.
-- A sub-agent cannot delegate again (`CCX_DEPTH`, and the processes above the command).
+- A sub-agent cannot delegate again (`CCX_DEPTH`, and the processes above the command). `[defaults] max_depth = 2`
+  (experimental: checked with stand-in CLIs only) lets it hand parts on once more, and its task then says so: only
+  with `ccx run`, and how many levels are left. A read run and one with `--no-subagents` are still told not to. ccx
+  opens nothing else for it: with the permissions as shipped, a Claude sub-agent may not run `ccx` (add `Bash(ccx:*)`
+  to `[permissions.claude] write`), and Codex's sandbox keeps `ccx run` from ccx's own folder and the network. When it
+  is refused, it is told to do the part itself.
 - `ccx sync` is a dry run unless `--apply`:
   - Each changed file is backed up once a day.
   - Codex's `config.toml` only gets one marked hook block, validated with a TOML parser before writing.

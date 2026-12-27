@@ -468,7 +468,7 @@ without a `.codex` folder start exactly as before. `[codex_subagent] read_ignore
 repository's settings back.
 
 **Not covered.** A change that a run only committed to a branch that is checked out nowhere when it ends; what a named script starts in turn; skills, sub-agents and commands of a repository (mostly instructions
-to the model, but some can start a program too); conversations you open yourself; a change by a run whose ccx process
+to the model, but some can start a program too; a skill that gives itself tools or hooks is refused in a Claude run unless an allow rule lets it, and a command it runs while it loads goes by the run's allow list); conversations you open yourself; a change by a run whose ccx process
 was killed before it could look; what is behind more than 50,000 files in one place; settings in your home folder itself (those are yours; also when it is a repository); a program still running that changes a file between ccx's look and the start; Windows and macOS (the tests run there with stand-ins).
 
 ## 4. Out of scope

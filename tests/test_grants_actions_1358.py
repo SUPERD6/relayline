@@ -343,7 +343,7 @@ class TestNotUsedUp(GrantEnv):
     def test_undo_while_the_run_goes_on(self):
         argv = self.argv("undo")
         gid = self.issue(argv)
-        with mock.patch("ccx.workspace.undo_blocked_by", return_value=(argv[1], True, None)):
+        with mock.patch("ccx.workspace.undo_blocked_by", return_value=(argv[1], True, None, None)):
             code, out = self.in_process(argv, gid)
         self.assertEqual((code, out["running"]), (2, argv[1]), out)
         self.assertEqual(self.row(gid)["state"], "approved")

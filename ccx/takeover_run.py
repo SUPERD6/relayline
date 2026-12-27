@@ -3,14 +3,13 @@ and if not, why. `delegate.run` does the switch; `ccx/takeover.py` is something 
 another tool's own stopped conversation."""
 from __future__ import annotations
 
-import os
-import socket
 import sys
 import time
 from pathlib import Path
 
 from .cliparts import left_of, left_rows
 from .metering import attempts_of
+from .outlived import itself_since, said_left  # noqa: F401  (moved there)
 from .plan import NOT_KNOWN, who
 from .printed import SINGLE_MARKS, one_line, word
 from .unattended import keep_limits
@@ -60,9 +59,9 @@ def not_over(oc, ended: tuple, cfg: dict) -> str | None:
         return why_beside(said_left(left))
     if doubt := oc.tree_job or ("" if whole else "ccx could not look at all programs it may have left running"):
         return f"it is not certain that all of it has ended ({doubt})"
-    deep = int(os.environ.get("CCX_DEPTH", "0") or 0) + 1 < int((cfg.get("defaults") or {}).get("max_depth", 1))
+    from .nested import levels_below
     # a run of its own, and what that left, are none of the programs above
-    return "it may have delegated part of the job (defaults.max_depth), and ccx cannot tell whether that is over" if deep else None
+    return "it may have delegated part of the job (defaults.max_depth), and ccx cannot tell whether that is over" if levels_below(cfg) else None
 
 
 def why_beside(left: list[str]) -> str:
@@ -129,10 +128,6 @@ def still_running(*ended, wait: float | None = None) -> list[str]:
     return said_left(left_by(*ended, wait=wait))
 
 
-def said_left(left) -> list[str]:
-    return [f"{name or 'process'} ({number})" for number, name, _ in left[:3]]
-
-
 def still_left(record: dict) -> list[tuple[int, str, str]]:
     """What was named for one of its agents (`note_left`, a stop) and whose number is still in use."""
     from .runners import pid_alive
@@ -174,23 +169,6 @@ def itself_at_work(record: dict, ended: tuple, cli: str, wait: float | None = No
         return f"it is not certain that {cli} itself is over: ccx could not look at all programs. Look for one, then go on"
     record["agent_running"] = [x for row in left_rows(still) if (x := {**row, "start": proc_start(row["pid"])})["start"] or pid_alive(row["pid"])]
     return f"{cli} itself still runs and may edit the files: {', '.join(said_left(still))}. End it, then go on"
-
-
-def itself_since(rec: dict, not_agent=(), doubts: bool = True) -> str | None:
-    """Of a run that is over: why nobody may go on with its job yet. Its agent still ran when it ended (`agent_running`) and
-    runs now. `not_agent`: the numbers that the person looked at and said are not it. `doubts` False: one whose start cannot
-    be compared (nothing recorded, another container) does not count."""
-    from .runners import _start_matches, pid_alive, proc_start, unreaped
-    rows = rec.get("agent_running")
-    if not isinstance(rows, list) or rec.get("host") not in (None, socket.gethostname()):
-        return None
-    rows = [r for r in rows if isinstance(r, dict) and type(r.get("pid")) is int and 0 < r["pid"] < 2 ** 31]
-    began = {r["pid"]: r.get("start") for r in rows}
-    still = [x for x in left_of([{"left_running": rows}]) if x[0] not in (not_agent or ()) and pid_alive(x[0]) and not unreaped(x[0])
-             and _start_matches(began[x[0]], proc_start(x[0])) in ((True, None) if doubts else (True,))]
-    return (f"run {rec.get('run_id')} is over, but its agent itself still runs and may edit the files: {', '.join(said_left(still))}. "
-            f"End it or wait until it ends, then go on (`ccx resume` and `--carry-on`: if you looked and it is not that agent, add "
-            f"--not-agent {still[0][0]})") if still else None
 
 
 def _arg(s: str) -> str | None:

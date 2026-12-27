@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import diskroom, events, folders, merge  # noqa: E402
+from ccx import diskroom, events, folders, merge, pieces  # noqa: E402
 from ccx.plan import DayUsedUp, NoRungLeft  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.delegate import Request, SessionBusy  # noqa: E402
@@ -316,6 +316,16 @@ class TestBatchMerge(AdapterEnv):
         self.assertTrue(json.loads(self.ccx("undo", run_id, "--piece", "p0", "--apply").stdout)["applied"])
         self.assertEqual([(self.work / f"src/{x}.txt").exists() and (self.work / f"src/{x}.txt").read_text() for x in "abc"], ["old", "new b", False])
 
+    def test_a_path_spelled_another_way_is_the_same_file(self):
+        rec = {"run_id": "r", "pieces": [{"id": "p0", "paths": ["src"]}, {"id": "p1", "paths": ["src/./b.txt"]}, {"id": "p2", "paths": ["./src//c.txt", "src/x/../d.txt"]}]}
+        names = ["src/a.txt", "src/b.txt", "src/c.txt", "src/d.txt"]
+        got = {x: merge.restrict(names, merge.piece_files(rec, x), pieces.of_others(rec, x)) for x in ("p0", "p1", "p2")}
+        self.assertEqual(got, {"p0": names[:1], "p1": names[1:2], "p2": names[2:]})
+        rec["pieces"][0]["paths"] = ["src//b.txt"]
+        with self.assertRaisesRegex(ValueError, "undo the whole run"):
+            merge.piece_files(rec, "p0")
+        self.assertEqual(merge.restrict(["b.txt"], ["../b.txt", ""], []), [])            # outside of the project, or nothing
+
     def test_undo_piece_restores_only_that_pieces_paths(self):
         for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",
                                      "-m", "init"]):
@@ -437,6 +447,31 @@ def test_a_piece_reported_failed_stays_failed_when_the_follow_up_does_not_mentio
     assert out["results"][1].get("spun_off") is True                # still failed: a run of its own
     assert [r.resume_run for _, r in fake.started] == ["M", None]      # the follow-up, then b on its own
     assert fake.started[1][1].label == "b"
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_what_passed_before_git_was_held_is_not_done(monkeypatch, held):
+    """The run of its own of the last piece had git's settings changed: nothing runs there now, so what the first one's check said before that is not said again."""
+    fake = _Fake(monkeypatch, [False] * 4 + [True], [(None, "")] * 3)
+    usual, kept = fake._run, {}
+
+    def run(r, p):
+        out = usual(r, p)
+        out.update({} if r.resume_run else {"check": {"cmd": "c", "passed": True, "exit": 0}})
+        out.update({"git_held": ["core.hooksPath"], "ok": False, "kind": "env"} if held and r.label == "b" else {})
+        fake.records[out["run_id"]] = dict(out)
+        return out
+    monkeypatch.setattr("ccx.delegate.run", run)
+    monkeypatch.setattr("ccx.ledger.write_record", lambda d, r: kept.update({d.name: r}))
+    monkeypatch.setattr(Path, "runs", Path("runs"), raising=False)
+    out = merge.finish(rec("M", None, ""), [req("a", check="c"), req("b", check="c")], [{}, {}], Path("."), CFG)
+    a, b = out["results"]
+    assert (a["spun_off"], a["ok"], b["ok"]) == (True, not held, not held)
+    assert len(fake.checks) == (1 if held else 0)                        # none ran after that
+    if held:
+        assert a["kind"] == "env" and "not checked again" in a["check_not_run"] and not a.get("check")
+        assert "check" not in kept["R2"] and "not checked again" in kept["R2"]["check_not_run"]
+        assert [x["ok"] for x in fake.records["events"][-1]["pieces"]] == [False, False]
 
 
 def test_no_network_in_a_piece_done_again_starts_no_other(monkeypatch):

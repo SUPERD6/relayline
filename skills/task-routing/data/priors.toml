@@ -67,6 +67,7 @@ decay_per_week = 0.95 # shrink learned offsets toward the prior (models change)
 [cost]
 # fixed context per request, first request of a fresh session (ccx selftest + single-request probes, 2026-10-23):
 #   claude haiku slim: write 13.6k, read 10.6k (default CLI ~46k) · codex-cli 0.164: full user config 21.0k, lean 18.1k
+#   measured before a Claude write run saw skills: with them about 2k more, estimated, not on the lean rungs
 startup_tokens = { claude = 13600, codex = 21000 }       # default per agent (claude write, codex full config)
 # codex low rungs start lean; claude read-only runs; *-builtin = the leads' own sub-agents (measured 2026-10-24)
 # deepseek: Claude Code with --bare (minimal system prompt), first request 1.5k (selftest 2026-10-24)
