@@ -710,7 +710,8 @@
      then a second click writes it once, as the person, via ui. It is a message on the board, never a command. */
   let CONV = null, CONVKEY = "", CONVSIG = "", CONVBUSY = false, CONVERR = "", SAY = null;
   const DRAFT = {}, UNSENT = {};          /* being written; did not get there, until the person puts it away */
-  const TYPED = {};                       /* how often it was changed: the same words written again are the next message */
+  /* written since s.text was sent: what was added to it, or all of it where the sent words themselves were changed */
+  const holds = (s, w) => !s.anew && w.startsWith(s.text), addedTo = (s, w) => holds(s, w) ? w.slice(s.text.length) : w;
   function convs() { return (D && D.conversations) || []; }
   function convTodos() { const out = []; for (const c of convs()) for (const x of c.todos || []) out.push({c, x}); return out; }
   function convHref(pid, th) { return "#/conv/" + encodeURIComponent(pid) + (th ? "/" + encodeURIComponent(th) : ""); }
@@ -812,7 +813,7 @@
     const ta = $("saytext"); if (!ta || !CONV || SNAP || (SAY && SAY.stage === "busy" && SAY.sent)) return;      /* one at a time */
     const key = ta.dataset.saykey, cut = key.indexOf("|"), pid = key.slice(0, cut), thread = key.slice(cut + 1);
     const x = CONV.threads.find(z => z.key === thread), text = DRAFT[key] = ta.value;
-    const s = SAY = {key, stage: "busy", text, typed: TYPED[key]}; paintSay();
+    const s = SAY = {key, stage: "busy", text}; paintSay();
     try {
       const r = await post("/api/say/prepare", {project: pid, thread, reply_to: x ? x.reply.id : null, text});
       Object.assign(s, {stage: "confirm", nonce: r.nonce, to: r.to, id: r.reply_to, thread: r.thread, cmd: r.cmd});
@@ -826,17 +827,16 @@
       const r = await post("/api/say/run", {nonce: s.nonce});
       FLASH = {ok: true, html: t("conv_sent", {id: r.posted.id, thread: r.posted.thread})};
       SAY = null; paintSay();
-      if (DRAFT[s.key] === s.text && s.typed === TYPED[s.key]) {        /* what was written while it was on its way is the next one */
-        delete DRAFT[s.key];
-        const ta = $("saytext"); if (ta && ta.dataset.saykey === s.key) ta.value = "";
-      }
+      const now = DRAFT[s.key] || "", left = addedTo(s, now), ta = $("saytext");      /* what was written while it was on its way is the next one */
+      if (left) DRAFT[s.key] = left; else delete DRAFT[s.key];
+      if (left !== now && ta && ta.dataset.saykey === s.key) ta.value = left;
       try { await refresh(); } catch (e) { /* the next poll */ }
       const rt = route().r; if (rt[0] === "conv") { try { await loadConv(rt[1]); } catch (e) { /* the next poll */ } }
       render();
     } catch (e) {
       const ta = $("saytext"), here = ta && ta.dataset.saykey === s.key;
       Object.assign(s, {stage: "err", msg: e.message});
-      if (DRAFT[s.key] !== s.text) { (UNSENT[s.key] = UNSENT[s.key] || []).push(s); SAY = null; }      /* the box has the next text already */
+      if (!holds(s, DRAFT[s.key] || "")) { (UNSENT[s.key] = UNSENT[s.key] || []).push(s); SAY = null; }      /* the box has the next text already */
       if (here) paintSay(); else { FLASH = {ok: false, html: t("conv_reply_to", {to: toName(s.to), id: s.id}) + " — " + t("act_failed", {e: e.message || ""})}; render(); }
     }
   }
@@ -1444,7 +1444,9 @@
       + chatOutcome() + `</section>`;
   }
   function repaintChat() {
-    const el = document.querySelector(".ui-chat"); if (el) el.outerHTML = chatPanel();
+    const el = document.querySelector(".ui-chat"), was = $("chat-input"), at = was && document.activeElement === was && [was.selectionStart, was.selectionEnd];
+    if (el) el.outerHTML = chatPanel();
+    const now = at && $("chat-input"); if (now) { now.focus({preventScroll: true}); now.setSelectionRange(...at); }
   }
   document.addEventListener("input", e => { if (e.target.id === "chat-input") { CHATDRAFT = e.target.value; CHATGEN++; CHATPREP = null; CHATROLE = ""; CHATMODE = ""; const cmd = document.querySelector(".ui-chat .cmd"); if (cmd) cmd.remove(); } });
   document.addEventListener("change", async e => {
@@ -1477,7 +1479,7 @@
     btn.disabled = true;
     try {
       if (btn.dataset.chat === "preview") { await previewChat(); }
-      else if (CHATPREP) { const nonce = CHATPREP.nonce, generation = CHATGEN; CHATPREP = null; const result = await post("/api/chat/run", {nonce}); if (generation === CHATGEN) CHATRESULT = result; }
+      else if (CHATPREP) { const nonce = CHATPREP.nonce; CHATPREP = null; CHATRESULT = await post("/api/chat/run", {nonce}); }
     } catch (err) { CHATRESULT = {error: err.message}; CHATPREP = null; }
     repaintChat();
   });
@@ -1611,10 +1613,14 @@
     if (e.target.id === "usdin" && ACT) ACT.usd = e.target.value;
     if (e.target.id === "saytext") {
       const key = e.target.dataset.saykey, max = (CONV && CONV.say_max) || 4000;
-      DRAFT[key] = e.target.value; TYPED[key] = (TYPED[key] || 0) + 1;
+      DRAFT[key] = e.target.value;
+      if (SAY && SAY.key === key && !e.target.value.startsWith(SAY.text)) SAY.anew = true;
       const n = $("saycount"); if (n) n.textContent = t("conv_chars", {n: e.target.value.length, m: max});
       if (SAY && SAY.key === key && SAY.stage !== "busy" && SAY.text !== e.target.value) { SAY = null; paintSay(); }
     }
+  });
+  document.addEventListener("beforeinput", (e) => {
+    if (e.target.id === "saytext" && SAY && SAY.key === e.target.dataset.saykey && e.target.selectionStart < SAY.text.length) SAY.anew = true;
   });
   document.addEventListener("toggle", (e) => {
     const ds = e.target.dataset || {};

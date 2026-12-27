@@ -1025,6 +1025,8 @@ def uninstall(p: Paths, apply: bool) -> Plan:
                 else:
                     gone.add(_norm(link))
                     plan.do(f"remove skill link {link}", lambda link=link: _unlink(link))
+            elif _is_link(link) and _norm(_target(link).parent) == _norm(bridge):
+                plan.warnings.append(f"{link} is a link to a skill of ccx under a name ccx does not give; left there")
     made, why = synced.record(p)
     if why:
         plan.warnings.append(f"{p.state / synced.NAME} cannot be read ({why}): which skill links and MCP servers ccx made "

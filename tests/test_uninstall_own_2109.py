@@ -109,7 +109,12 @@ class TestUninstallOwn(Env):
         turned = self.link.with_name("task-split")                                         # made by the sync, led elsewhere since
         _unlink(turned)
         _link(ours, turned)
+        self.p.skills.mkdir(parents=True, exist_ok=True)
+        shared = self.p.skills / "in-the-hub"
+        _link(ours, shared)
         out = self.uninstall()
+        self.assertTrue(shared.exists())
+        self.assertRegex(out, r"WARN .*in-the-hub")
         self.assertFalse(os.path.lexists(made))
         self.assertTrue(self.link.exists() and turned.exists())
         self.assertRegex(out, r"WARN .*no record.*" + self.link.name)
