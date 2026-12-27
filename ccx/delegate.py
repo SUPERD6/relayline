@@ -1787,7 +1787,7 @@ def carried_on(p: Paths, req: Request, cfg: dict) -> tuple[dict | None, dict]:
     if not session and (again := (req.route or {}).get("again_of")):      # the same step or piece begun anew
         try:
             prev = {**ledger.load_run(p, again), "run_id": again}
-        except (OSError, ValueError):
+        except (OSError, ValueError, TypeError, RecursionError):
             prev = {"run_id": again}
         return None, hold_limits(p, req, prev, cfg)
     if last := jobcost.last_id(p, session):
