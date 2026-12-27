@@ -160,6 +160,7 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list
     earlier attempt of it did not, #1121), began (agent, model and effort of the first attempt that says something about
     its model), by_first (what was judged right is the head run's own work). A run that is `continued` is a piece of its
     own: another task in the same session. Evaluation runs (ledger.is_eval) only with include_evals."""
+    from .guardrails import _is_answer
     from .ledger import is_eval
     from .learn import task_kind
     # #917: a `ccx way --preset` stage is left out: its model was pinned, so it would steer who builds without --preset
@@ -178,7 +179,7 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list
         while (up := by_id.get(at) and (by_id[at].get("review_of") or went_on(by_id[at]))) and at not in seen:
             seen.add(at)
             at = up
-        if at != r["run_id"]:
+        if at != r["run_id"] and not _is_answer(r):         # an answer to a message is no work
             chains.setdefault(at, []).append(r)
     verdicts = _verdicts(p)
     out = []

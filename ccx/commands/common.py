@@ -441,9 +441,8 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
                         and not explicit and random.random() < rate)
         if self_run:
             route["ab"] = _ab_open(p, caller, route["b"], pk["rung"], spec.get("brief", ""),
-                                   size=ab_size_signals(route, spec),
-                                   **({"trial": tr["id"], "bucket": route["bucket"], "kind": route["kind"],
-                                       "lead_session": lead_session_id(caller)} if tr else {}))
+                                   size=ab_size_signals(route, spec), lead_session=lead_session_id(caller),
+                                   **({"trial": tr["id"], "bucket": route["bucket"], "kind": route["kind"]} if tr else {}))
             why = (f"the {tr['id']} comparison puts about {tr['rate']:.0%} of tasks on your side" if tr else
                    f"randomly chosen ~{rate:.0%} of tasks")
             route["advice"] = (f"ab-sample: do this one yourself ({why}, to measure what delegating saves), then "

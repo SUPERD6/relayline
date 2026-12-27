@@ -989,13 +989,14 @@ def self_cost(p: Paths, cfg: dict, lead: str, files: int, requests: float | None
     against that one, and the extra your longer conversation adds to each of those requests is added, so what
     decides is your requests and file reads against delegating's few, not the model. A lead with no price (a plain
     terminal, an unknown model) is priced on the reference model."""
+    from . import context
     rc = cfg.get("routing") or {}
 
-    def priced(rung: str, usage: dict, n: float) -> float | None:         # by n requests: a long one can cost more
+    def priced(rung: str, usage: dict, n: float) -> float | None:         # n times one request of that length (n: 3.5)
         agent, model, _ = split_spec(rung or "")
         model = model or str((cfg.get("lead") or {}).get(agent) or "")
-        n = max(1, round(n))
-        return learn.price_usd(p, agent, model, usage, requests=[{k: v / n for k, v in usage.items()}] * n)
+        usd = context.request_usd(p, agent, model, {k: v / n for k, v in usage.items()})
+        return None if usd is None else n * usd
 
     if requests:
         reqs, reqs_from = float(requests), "--requests"

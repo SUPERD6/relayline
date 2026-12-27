@@ -232,6 +232,18 @@ class TestTrack(unittest.TestCase):
             got = accuracy.calibration([a], time.time())["this"]
             self.assertEqual((got["n"], got["brier"]), (1, 0.81))
 
+    def test_an_answer_to_a_message_is_no_follow_up(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Paths(Path(td))
+            route = {"kind": "code", "p": 0.9}
+            _run(p, "20260101-000001-a", "codex", route=route)
+            ledger.append_event(p, {"type": "verify", "run_id": "20260101-000001-a", "ok": True})
+            _run(p, "20260101-000002-b", "codex", route=route, resumed_from="20260101-000001-a", resume_chain=0)
+            a, = ways.pieces(p)
+            self.assertEqual((a["follow_ups"], a["first_right"]), (0, True))
+            _run(p, "20260101-000003-c", "codex", route=route, resumed_from="20260101-000002-b", resume_chain=1)
+            self.assertEqual([x["follow_ups"] for x in ways.pieces(p)], [1])      # work that went on after it is one
+
     def test_a_new_task_in_a_resumed_session_is_its_own_piece(self):
         """`continued`: another task in the same session. Its verdict was given to the task before it as well."""
         from ccx import accuracy

@@ -174,6 +174,13 @@ class TestSmallSelf(ReportEnv):
             self.assertGreater(long, 5 * short)
         self.assertLess(usd["140000"][0], 10 * usd["70000"][0])
 
+    def test_a_number_of_requests_that_is_no_whole_one(self):
+        """3.5 requests of 107,000 tokens are long ones, 6.5 of 96,000 are not: neither is 4 or 6 of another length."""
+        self.on()
+        for files, ctx, usd in (("1", "105000", 0.0216), ("3", "90000", 0.0077)):
+            est = self.j(*ROUTE, "--files", files, "--lead", "claude:haiku:low", "--lead-ctx", ctx)["small_self"]["self_cost"]
+            self.assertAlmostEqual(est["usd"], usd, places=3)
+
     def test_plain_terminal_is_priced_on_the_reference(self):
         self.on()
         out = self.j(*ROUTE, "--files", "1")

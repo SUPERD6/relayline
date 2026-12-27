@@ -258,6 +258,21 @@ class TestSuggest(Env):
         self.assertEqual(got["extra_usd"], 0.19)                                 # kept for an hour: 2x
         self.assertEqual({k for k in got["breaks"][0]}, {"ts", "rewritten_tokens", "read_tokens", "model", "why", "extra_usd"})
         self.assertIsNone(cost("claude-unheard-of-9")["extra_usd"])
+        def fresh(n, w):              # new input makes the request longer; what it costs itself is not the break's
+            a, b = asst(1, "2026-10-24T10:00:00Z", 0, w, "claude-haiku-5-5"), asst(2, "2026-10-24T12:00:00Z", w, 0, "claude-haiku-5-5")
+            b["message"]["usage"]["input_tokens"] = n
+            return leadcost.cache_breaks(Paths(self.hub), "claude", write(self.work / "b.jsonl", [a, b]))["extra_usd"]
+        self.assertEqual((fresh(0, 95_000), fresh(8000, 95_000)), (0.0109, 0.0546))
+
+    def test_a_part_of_a_long_request_costs_more_too(self):
+        def part(first):
+            f = write(self.work / "p.jsonl", [
+                {"type": "attachment", "attachment": {"type": "instructions", "files": [{"path": "/p/CLAUDE.md", "content": "rule " * 9000}]}},
+                asst(1, "2026-10-24T10:00:00Z", first, 0, "claude-haiku-5-5")])
+            return next(x for x in leadcost.breakdown(Paths(self.hub), "claude", f)["parts"] if "CLAUDE.md" in x["part"])
+        short, long = part(80_000), part(150_000)
+        self.assertEqual(short["tokens"], long["tokens"])
+        self.assertAlmostEqual(long["usd_per_100_turns"], 5 * short["usd_per_100_turns"], places=2)
 
     def test_code_work_stays_and_shell_writes_count_as_code(self):
         s = leadcost.suggest(Paths(self.hub), "claude", self.turns("Bash", "sed -i 's/a/b/' ccx/x.py"))
@@ -297,6 +312,8 @@ class TestCodex(Env):
         self.assertIn("instruction file AGENTS.md (/r)", parts)
         c = leadcost.cache_breaks(p, "codex", f)
         self.assertEqual([x["why"] for x in c["breaks"]], [["the conversation was compacted"]])
+        write(f, [*rows, rows[-1]])                                              # Codex writes the same line once more
+        self.assertEqual(leadcost.cache_breaks(p, "codex", f), c)
 
     def test_effort_only_break_is_labelled(self):
         def tc(ts, inp, cached):
@@ -356,7 +373,7 @@ class TestFablePrice(Env):
         for model in ("fable", "claude-fable-5-1"):
             self.assertAlmostEqual(learn.price_usd(p, "claude", model, mtok), 10.0, places=6)
         self.assertAlmostEqual(learn.price_usd(p, "claude", "claude-fable-5-1", {"output_tokens": 1_000_000}), 50.0)
-        self.assertAlmostEqual(leadcost._price_read(p, "claude", "claude-fable-5-1", 1_000_000), 0.25)
+        self.assertAlmostEqual(leadcost._price_read(p, "claude", "claude-fable-5-1", 1_000_000, 1_000_000), 0.25)
         self.assertAlmostEqual(learn.price_usd(p, "claude", "claude-opus-5-5", mtok), 4.0)   # opus unchanged
         self.assertIsNone(learn.price_usd(p, "claude", "claude-fable-5", mtok))   # its cache price is unknown here
 

@@ -98,6 +98,17 @@ def test_a_repeated_total_does_not_end_the_copied_history(fake, asked):
     assert _write(bad=sorted(rows, key=lambda r: r["timestamp"])) == {CHILD: {"input": 19000, "cached": 9000, "output": 345}}
 
 
+def test_a_counter_that_began_at_zero_and_passed_the_inherited_total(fake):
+    """Its first total is the first request itself, so nothing was before it."""
+    rows = [tokens(time.time() - 60, 10_000, 0, 0), tokens(time.time() - 20, 12_000, 0, 0)]
+    for r in rows:
+        info = r["payload"]["info"]
+        info["last_token_usage"] = dict(info["total_token_usage"])
+    assert _write(bad=rows)[CHILD]["input"] == 12_000
+    rows.insert(1, {**rows[0], "timestamp": iso(time.time() - 30)})              # the parent's one request, once more: not its own
+    assert _write(bad=rows)[CHILD]["input"] == 12_000
+
+
 def test_a_request_that_was_cut_short_stays_on_its_own_time_and_model(fake):
     turn = lambda ago, model: {"timestamp": iso(time.time() - ago), "type": "turn_context", "payload": {"model": model}}      # noqa: E731
     def used():

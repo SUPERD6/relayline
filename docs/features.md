@@ -1415,7 +1415,7 @@ counted at the long tier, so it is cut off at the right time) and counts only th
 the attempt's start (#819: a resumed session's earlier attempts no longer count; a row with no usable timestamp is
 kept, as in #813; a message logged on several lines counts once, with its last line's output). The watch runs with
 the default $2 cap when `max_usd` is unset, so this applies there too. So do `ccx verify --builtin --agent-id`, the
-self-run rows of `ccx ab done`, `ccx trial`, `ccx lead` (`--suggest`, `--cache`, `--hint`), the helpers' cost on the
+self-run rows of `ccx ab done`, `ccx trial`, `ccx lead` (every form of it), the helpers' cost on the
 token page, the "do it yourself" estimate of `ccx route`, and "one model rung down" in `ccx report`. Still at the flat
 rate, because no per-request usage is at hand: what `ccx discuss` expects a turn to cost (`discuss.py`), the plan's cost
 estimate per rung (`plan.py`), and the saving in `report.py` (a sub-agent's work at the lead's price). The quota probe
@@ -1427,8 +1427,8 @@ nothing in the window gives no usage). Still limited: a process killed hard may 
 transcript's last rows, which cannot be checked; an `ephemeral` run has no transcript; and `sessions.archive=after_run`
 moves the transcript away once a run is final, so only a close right after the kill finds it.
 The evaluation's lead cost (`LeadCost` in `scripts/eval/p4_long_session.py`, #791) is the CLI's own `total_cost_usd`,
-not `price_usd`, so it already includes the tier and is not affected; of `ccx lead`, only the parts of the start-up
-(`--breakdown`) are priced at the flat rate: a part alone does not say how long the request is.
+not `price_usd`, so it already includes the tier and is not affected; a part of the start-up in `ccx lead --breakdown`
+is priced as a part of the first request, by the length of all of it.
 Other models and vendors have no such tier in the table and are priced exactly as before.
 
 `--mcp` loads the machine's MCP tool definitions into every request (the run in #759 loaded about 351 of them).

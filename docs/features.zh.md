@@ -729,7 +729,7 @@ long_prompt_mult`）。运行内部子智能体的请求没有逐条记录，仍
 agent 事件（每个事件就是一次请求）。`[subagents] max_usd` 花费监视也按每个内置帮手请求自己的提示长度计价（#814：提示超过 10 万 token 的 Haiku
 帮手请求按长档算，截停时机不再偏晚），并且只算时间戳不早于本次尝试开始的帮手请求（#819：续用会话时，前几次尝试的帮手不再被算进来；
 没有可用时间戳的行照旧保留，同 #813；同一条消息写了几行只算一次，取最后一行的输出）。没设 `max_usd` 时监视按默认 2 美元上限运行，所以同样适用。`ccx verify --builtin --agent-id`、`ccx ab done` 记的 selfrun 行、`ccx trial`、
-`ccx lead`（`--suggest`、`--cache`、`--hint`）、token 页上帮手的花费、`ccx route` 的「自己做」估价、`ccx report` 的「低一档模型」也都按请求计价。
+`ccx lead`（每种用法）、token 页上帮手的花费、`ccx route` 的「自己做」估价、`ccx report` 的「低一档模型」也都按请求计价。
 仍按统一价的，是因为拿不到逐请求用量：`ccx discuss` 预计一轮要花多少（`discuss.py`）、方案里每一档的花费估算（`plan.py`）、
 `report.py` 里的节省（把子 agent 干的活按 lead 的价算）。配额探测只是一次远低于 10 万 token 的小请求，不需要分档。这些都不改变通过/不通过的
 判定，只影响美元数字；#794 之前写入的账本行不回写。自 #813 起，补记被杀运行只算被杀的那一次尝试：读会话 transcript 里时间戳
@@ -738,7 +738,7 @@ agent 事件（每个事件就是一次请求）。`[subagents] max_usd` 花费�
 是否已写盘无法验证；`ephemeral` 运行没有 transcript；`sessions.archive=after_run` 在运行定稿后会把 transcript 移走，
 所以只有被杀后立即补记才读得到。评测口径的 lead 成本
 （`scripts/eval/p4_long_session.py` 的 `LeadCost`，#791）用的是 CLI 自报的 `total_cost_usd`，不经过 `price_usd`，
-已含分档，不受影响；`ccx lead` 里只有开工内容各部分（`--breakdown`）按统一价算：单看一部分不知道整个请求有多长。
+已含分档，不受影响；`ccx lead --breakdown` 里开工内容的各部分，按第一次请求的总长度算价。
 
 `--mcp` 会把本机的 MCP 工具定义放进每次请求（#759 那次载入了约 351 个）。装了很多 MCP 服务器的机器上，一次请求
 可能长达几十万 token，每次运行的花费都会明显上升；需要时清空 `tools_write`、用 `--new`，或换更窄的 MCP 配置。

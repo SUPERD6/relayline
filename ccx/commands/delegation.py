@@ -85,6 +85,7 @@ def cmd_ab(a) -> int:
            "would_route": s["would_route"], "ok": bool(a.ok), "usage4": w["usage"],
            "messages": w["messages"], "ae_usd": None if ae is None else round(ae, 6), "by_request": True,
            "lead_session": s.get("lead_session"),
+           **({"no_price": w["requests"][each.index(None)][0] or "unknown"} if w["usage"] and ae is None else {}),
            "seconds": round(time.time() - s["ts"], 1), "ts": time.time(),
            **{k: s[k] for k in ("trial", "bucket", "kind", *SIZE_SIGNALS) if s.get(k)}}
     if s.get("coupling") or s.get("clarity"):      # where scripts/eval/routing_calibration.py reads them for a run

@@ -145,7 +145,7 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
     if selfruns:                 # one whose cost is not known, or has another task's in it, is none to compare with
         from . import trial
         times = trial.task_times(every, jobcost.whole(p, every), time.time())
-        selfruns = [{**r, "ae_usd": None if trial.mixed(r, times) else trial.selfrun_usd(p, r)} for r in selfruns]
+        selfruns = [{**r, "ae_usd": None} if trial.left_out(p, r, times) else r for r in selfruns]
     sub_sessions = ledger.run_sessions(every)
     unread: list = []          # compressed Codex session files in the window whose usage is not counted in full
     failed: list = []          # (tool, why): a tool whose reader failed, left out of the lead usage (#1199)
@@ -183,7 +183,8 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
     for e in lead_ev:
         # each lead event is one request (usage.claude_events de-duplicates by message.id), so it can be priced by
         # its own prompt length (#794); Codex events have no long-prompt tier and come out unchanged
-        e["ae"] = _ae(p, e["agent"], e["model"], e["usage"], ts=e.get("ts"), requests=[e["usage"]])
+        usd = learn.price_usd(p, e["agent"], e["model"], e["usage"], ts=e.get("ts"), requests=[e["usage"]])
+        e.update(ae=usd or 0.0, open=usd is None and any(e["usage"].values()))          # open: no price, which is not $0
         events.append(e)
         quota_events.append(e)
     return {"since": since, "days": days, "events": events, "quota_events": quota_events,
@@ -265,7 +266,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
         if e["role"] == "sub" and ledger.row_usage_unread(e["run"]):
             b["unread"] += 1
             unread_days[_day(e["ts"])][s] = unread_days[_day(e["ts"])].get(s, 0) + 1
-        if e["role"] == "sub" and e["run"].get("run_id") in data["cost_open"]:
+        if e.get("open") or e["role"] == "sub" and e["run"].get("run_id") in data["cost_open"]:
             b["open"] += 1
             open_days[_day(e["ts"])][s] = open_days[_day(e["ts"])].get(s, 0) + 1
         for k, _ in BUCKETS:
@@ -371,7 +372,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
     nsub = len(run_rows)
     # the lead's own turns (H10): every turn re-reads the whole conversation, so this is where most spend goes
     from .context import request_usd, turn_tokens
-    lead_turns = sorted((turn_tokens(e["usage"]), e["ae"]) for e in data["events"] if e["role"] == "lead")
+    lead_turns = sorted((turn_tokens(e["usage"]), e["ae"], bool(e.get("open"))) for e in data["events"] if e["role"] == "lead")
     mid = lead_turns[len(lead_turns) // 2] if lead_turns else None
     # J5: what the same lead turns would have cost one model rung down (the switch itself is ignored here)
     from .tiermodels import _rung_of
@@ -381,7 +382,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
         rung, ladder = _rung_of(e["agent"], e.get("model") or "", ladders), ladders.get(e["agent"], [])
         if rung and rung != ladder[-1]:
             lower = request_usd(p, e["agent"], ladder[ladder.index(rung) + 1], e["usage"])
-            if lower is not None:
+            if lower is not None and not e.get("open"):
                 down_saving += e["ae"] - lower
 
     # A/B: measured self-runs vs delegated runs of similar difficulty
@@ -455,6 +456,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                    "reasons": data["reasons"],
                    "cps": round(known_ae / known_done, 5) if known_done else None,
                    **({"runs_cost_open": len(unsure)} if unsure else {}),
+                   **({"lead_requests_cost_open": lead_open} if (lead_open := sum(bool(e.get("open")) for e in data["events"])) else {}),
                    "cache_read_share": round(cached / tot_in, 3) if tot_in else None,
                    "saving": (round(tr["saving_per_task_usd"] * n_delegated, 4) if measured
                               else round(sum(savings), 4) if savings else None),
@@ -468,7 +470,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                    "saving_old_model": round(sum(uppers), 4) if uppers and not measured else None,
                    "saving_note": None if measured else MEASURED_NOTE, "quota_stops": limit_hits,
                    "lead_turns": len(lead_turns), "lead_turn_tokens_median": mid[0] if mid else None,
-                   "lead_turn_ae_median": round(mid[1], 4) if mid else None,
+                   "lead_turn_ae_median": round(mid[1], 4) if mid and not mid[2] else None,
                    "lead_one_rung_down_saving": round(down_saving, 2) if lead_turns else None},
         "streams": [{"agent": s[0], "role": s[1], "label": _label(s), "ae": round(v["ae"], 5),
                      "quota_units": round(v["quota_units"], 6),
@@ -695,6 +697,7 @@ def render_html(s: dict) -> str:
     subscription = (s.get("billing") or {}).get("mode") == "subscription"
     days = s["quota_days_series"] if subscription else s["days_series"]
     ci, gap = t.get("saving_ci95"), t.get("runs_cost_open")
+    any_gap = gap or t.get("lead_requests_cost_open")
     saving_note = (f"95% CI {_usd(ci[0])} … {_usd(ci[1])} · n={t['saving_n']}" if ci else
                    f"n={t['saving_n']} (CI needs ≥3 tasks)")
     measured = t.get("saving_kind") == "measured"
@@ -706,7 +709,7 @@ def render_html(s: dict) -> str:
                     + ". Measured (H11): what the lead saves is the requests it doesn't make — about one per small "
                     "task, only when it trusts ccx's check. Measure yours with `ccx trial start`")
     tiles = [
-        ("Total spend (AE$)", _part(_usd(t["ae"]), t["ae"], gap), f"last {s['days']} days · lead {_usd(t['lead_ae'])}"
+        ("Total spend (AE$)", _part(_usd(t["ae"]), t["ae"], any_gap), f"last {s['days']} days · lead {_usd(t['lead_ae'])}"
          + (f", its own sub-agents {_usd(t['builtin_ae'])}" if "builtin_ae" in t else "")
          if s["lead_seen"] else f"last {s['days']} days · sub-agents only"),
         ("Sub-agent spend", _part(_usd(t["sub_ae"]), t["sub_ae"], gap),
@@ -735,7 +738,7 @@ def render_html(s: dict) -> str:
         left_out = f" ({unread} not read, not in units/success)" if unread else ""
         tiles[:2] = [
             ("Total usage (quota units)", _part(_num(t["quota_units"]), t["quota_units"], unread),
-             f"last {s['days']} days · API-equivalent USD {_part(_usd(t['ae']), t['ae'], gap)}"),
+             f"last {s['days']} days · API-equivalent USD {_part(_usd(t['ae']), t['ae'], any_gap)}"),
             ("Sub-agent usage (quota units)", _part(_num(t["sub_quota_units"]), t["sub_quota_units"], unread),
              f"{t['runs']} runs{left_out} · units/success {_num(t['quota_units_per_success'])} · "
              f"AE$ {_part(_usd(t['sub_ae']), t['sub_ae'], gap)}"),

@@ -35,9 +35,11 @@ BREAK_MIN = 20_000          # a re-written prefix smaller than this is not worth
 BIG_PART = 2_000            # parts above this get advice
 
 
-def _price_read(p, agent: str, model: str, tokens: float) -> float | None:
-    from . import learn
-    return learn.price_usd(p, agent, model or "", {"cached_input_tokens": int(tokens)})
+def _price_read(p, agent: str, model: str, tokens: float, of: float) -> float | None:
+    """What re-reading `tokens` costs as a part of a request of `of` tokens: a long one can cost more for all of it."""
+    from .context import request_usd
+    whole = request_usd(p, agent, model, {"cached_input_tokens": int(of)})
+    return None if whole is None else whole * tokens / of if of else 0.0
 
 
 def _times(usd: float | None, n: int = 1, places: int = 3) -> float | None:
@@ -220,7 +222,7 @@ def breakdown(p, agent: str, path: Path) -> dict:
     calls = _mcp_calls(agent, evs)
     for x in parts:
         x["share"] = round(x["tokens"] / total, 3) if total else None
-        usd = {"usd_per_100_turns": _times(_price_read(p, agent, model, x["tokens"]), 100)}
+        usd = {"usd_per_100_turns": _times(_price_read(p, agent, model, x["tokens"], total), 100)}
         units = ledger.quota_units(cfg, agent, model, {"cached_input_tokens": x["tokens"]})
         quota = {"quota_units": units, "quota_units_per_100_turns": round(100 * units, 6)}
         x.update({**quota, **usd} if subscription else {**usd, **quota})
@@ -360,10 +362,12 @@ def suggest(p, agent: str, path: Path, turns: int = RECENT_TURNS) -> dict:
     return res
 
 
-def _rewrite_usd(p, agent: str, model: str, used: dict) -> float | None:
-    """What a request costs more for what it wrote into the cache, or read uncached, than had it been in the cache."""
+def _rewrite_usd(p, agent: str, model: str, used: dict, new: int = 0) -> float | None:
+    """What a request costs more for what it wrote into the cache, or read uncached, than had it been in the cache.
+    `new`: what else was in it, which costs the same both ways but makes it longer."""
     from .context import request_usd, turn_tokens
-    full, read = (request_usd(p, agent, model, u) for u in (used, {"cached_input_tokens": turn_tokens(used)}))
+    full, read = (request_usd(p, agent, model, {**u, "input_tokens": u.get("input_tokens", 0) + new})
+                  for u in (used, {"cached_input_tokens": turn_tokens(used)}))
     return None if full is None or read is None else full - read
 
 
@@ -424,7 +428,8 @@ def _claude_breaks(evs: list[dict]) -> tuple[list[dict], str, int]:
                 hour = said_usage(u)[0][2]
                 breaks.append({"ts": e.get("timestamp"), "rewritten_tokens": w, "read_tokens": r,
                                "model": m.get("model"), "why": why or ["unknown"],
-                               "used": {"cache_write_tokens": w, "cache_write_1h_tokens": hour, "cached_input_tokens": r}})
+                               "used": {"cache_write_tokens": w, "cache_write_1h_tokens": hour, "cached_input_tokens": r},
+                               "new": said_usage(u)[0][0]})
             prev = (ts, m.get("model"), ctx)
             model = m.get("model") or model
             pending = []
@@ -434,7 +439,7 @@ def _claude_breaks(evs: list[dict]) -> tuple[list[dict], str, int]:
 def _codex_breaks(evs: list[dict]) -> tuple[list[dict], str, int]:
     """-> (breaks, model, requests whose usage cannot be read)"""
     breaks, prev_ts, model, prev_model, pending, unread = [], None, "", "", [], 0
-    effort, prev_effort = "", ""
+    effort, prev_effort, said = "", "", None
     from .usage import _ts
     for e in evs:
         pl = e.get("payload") or {}
@@ -447,7 +452,8 @@ def _codex_breaks(evs: list[dict]) -> tuple[list[dict], str, int]:
             pending.append("the conversation was compacted")
         elif t == "event_msg" and (count := codex_log.token_count(pl)):
             unread += count[1] == {}
-            if not count[1] or not count[1]["input"]:
+            again, said = (count[0] or count[1]) == said, count[0] or count[1]
+            if again or not count[1] or not count[1]["input"]:          # again: the same request's line, written once more
                 continue
             inp, cached = count[1]["input"], count[1]["cached"]
             ts = _ts(e.get("timestamp"))
@@ -486,7 +492,7 @@ def cache_breaks(p, agent: str, path: Path) -> dict:
     evs = _lines(path)
     breaks, model, unread = (_claude_breaks if agent == "claude" else _codex_breaks)(evs)
     for b in breaks:
-        b["extra_usd"] = _times(_rewrite_usd(p, agent, b.get("model") or model, b.pop("used")), places=4)
+        b["extra_usd"] = _times(_rewrite_usd(p, agent, b.get("model") or model, b.pop("used"), b.pop("new", 0)), places=4)
     extra = [b["extra_usd"] for b in breaks]
     causes: dict[str, int] = {}
     for b in breaks:

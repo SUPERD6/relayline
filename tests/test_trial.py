@@ -212,6 +212,64 @@ class TestTrial(ReportEnv):
         ledger.append_event(p, {**own, "ts": now - 4700, "seconds": 400, "lead_session": "lead-1"})
         self.assertIn("another task", [s.get("unmeasured") for s in trial.samples(p, t) if s["arm"] == "self"][1])
 
+    def test_a_review_of_ccx_begins_nothing(self):
+        """A review and its fix round belong to what the lead began before them: another task may have come after that."""
+        from ccx import ledger
+        p, now, t = Paths(self.hub), time.time(), self.j("trial", "start")
+        def ran(rid, at, seconds=20, lead="lead-1", **more):
+            ledger.append_event(p, {"run_id": rid, "trial": t["id"], "bucket": "code:b4", "ts": now - 5000 + at, "ae_usd": 0,
+                                    "seconds": seconds, "caller": "claude", "to": "codex", "status": "done",
+                                    "sessions": [rid], "session_id": rid, "lead_session": lead, **more})
+        def lead():
+            return {s["run_id"]: s["lead_usd"] for s in trial.samples(p, t) if s["arm"] == "delegated"}
+        self.own("lead-1", now - 5000, *((at, 200_000) for at in (50, 150, 200, 250)))
+        ran("r1", 0, 140)
+        ran("v1", 141, label="review:r1")
+        ran("f1", 165, resume_chain=1, sessions=["r1"], session_id="r1")          # the fix round
+        ran("r2", 120, 10)
+        self.assertEqual(lead(), {"r1": 0.1, "r2": 0.3})
+        own = {"type": "selfrun", "ab_id": "x", "trial": t["id"], "bucket": "code:b4", "agent": "claude", "ok": True, "b": 4,
+               "ts": now - 4700, "seconds": 170, "ae_usd": 0.3, "usage4": {"input_tokens": 600_000}, "model": "claude-haiku-5-5"}
+        ledger.append_event(p, {**own, "by_request": True, "lead_session": "lead-1"})
+        self.assertEqual(lead(), {"r1": 0.1, "r2": 0.0})
+        self.assertEqual([s.get("unmeasured") for s in trial.samples(p, t) if s["arm"] == "self"], [None])
+        # the lead asks for more of r1 much later, from another conversation: its turns there are r1's
+        self.own("lead-7", now - 5000, (3000, 200_000))
+        ran("f2", 2990, lead="lead-7", resume_chain=2, sessions=["r1"], session_id="r1")
+        self.assertEqual(lead(), {"r1": 0.2, "r2": 0.0})
+
+    def test_a_self_run_of_an_older_ccx_makes_no_number_wrong(self):
+        """Its row does not say which conversation's turns it has: neither it nor the task it began in is known."""
+        from ccx import ledger, report
+        p, now, t = Paths(self.hub), time.time(), self.j("trial", "start")
+        ledger.append_event(p, {"run_id": "r1", "trial": t["id"], "bucket": "code:b4", "ts": now - 5000, "seconds": 60, "b": 4,
+                                "caller": "claude", "to": "codex", "status": "done", "lead_session": "lead-1", "ae_usd": 0.05})
+        self.own("lead-1", now - 5000, (200, 50_000))
+        ledger.append_event(p, {"type": "selfrun", "ab_id": "x", "trial": t["id"], "bucket": "code:b4", "agent": "claude", "b": 4,
+                                "ok": True, "ts": now - 4600, "seconds": 300, "ae_usd": 0.005, "usage4": {"input_tokens": 50_000},
+                                "model": "claude-haiku-5-5"})
+        self.assertEqual(["older ccx" in (s.get("unmeasured") or "") for s in trial.samples(p, t)], [True, True])
+        got = report.collect(p, days=1, include_lead=False)["selfruns"]
+        self.assertEqual([r["ae_usd"] for r in got], [None])                    # the A/B card leaves out the same
+
+    def test_a_lead_turn_without_a_price_is_said_in_the_report(self):
+        from unittest import mock
+        from ccx import report, usage
+        p = Paths(self.hub)
+        ev = {"ts": time.time() - 60, "agent": "claude", "role": "lead", "session": "s", "usage": {"input_tokens": 1000}}
+        def summary(*models):
+            with mock.patch.object(usage, "lead_events", return_value=([{**ev, "model": m} for m in models], [])):
+                return report.summarize(p, report.collect(p, days=1))
+        known, some = summary("claude-opus-5-5"), summary("claude-opus-5-5", "claude-unheard-of-9")
+        self.assertNotIn("lead_requests_cost_open", known["totals"])
+        self.assertEqual((some["totals"]["lead_requests_cost_open"], some["totals"]["lead_ae"]), (1, known["totals"]["lead_ae"]))
+        self.assertIn("+ unknown", report.render_html(some))
+        # a rung that has no price saves nothing on the one below
+        from ccx import learn
+        real = learn.price_usd
+        with mock.patch.object(learn, "price_usd", lambda p, a, m, *r, **k: None if "opus" in (m or "") else real(p, a, m, *r, **k)):
+            self.assertEqual(summary("claude-opus-5-5")["totals"]["lead_one_rung_down_saving"], 0.0)
+
     def test_the_total_saving_counts_tasks(self):
         """The dashboard multiplies the saving per task by the tasks, not by every run and review of them."""
         from unittest import mock
@@ -233,7 +291,8 @@ class TestTrial(ReportEnv):
         p, now = Paths(self.hub), time.time()
         row = {"caller": "claude", "to": "codex", "status": "done", "ts": now - 60, "ae_usd": 1.0, "b": 4,
                "session_id": "x", "sessions": ["x"], "usage4": {"input_tokens": 5, "output_tokens": 100_000}}
-        ledger.append_event(p, {"type": "selfrun", "ts": now - 50, "agent": "claude", "ok": True, "b": 4, "ae_usd": 2.0})
+        ledger.append_event(p, {"type": "selfrun", "ts": now - 50, "agent": "claude", "ok": True, "b": 4, "ae_usd": 2.0,
+                                "lead_session": "own"})
         def summary(events=()):
             with mock.patch.object(usage, "lead_events", return_value=(list(events), [])):
                 return report.summarize(p, report.collect(p, days=1))
@@ -259,7 +318,8 @@ class TestTrial(ReportEnv):
 
     def test_a_lead_model_without_a_price_is_not_free(self):
         self.claude_transcript("lead-2", n=1, ts=time.time(), model="claude-unheard-of-9")
-        got = trial._lead(Paths(self.hub), "claude", time.time() - 60, time.time() + 5, "lead-2", set())
+        start = time.time() - 60
+        got = trial._lead(Paths(self.hub), "claude", [(start, start + 65, start, "lead-2", "r1")], "r1", "lead-2", set())
         self.assertIn("no price for claude:claude-unheard-of-9", got["unmeasured"])
 
     def test_a_conversation_an_older_ccx_tagged_without_a_price_is_not_free(self):
