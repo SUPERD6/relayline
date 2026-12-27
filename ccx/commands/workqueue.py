@@ -22,7 +22,7 @@ from ..budget_hold import Holds, left_of
 from ..check_shell import refuse_unless_every_line_runs
 from ..config import load_config, paths, require_hub
 from ..delegate import ModuleHeld, NotInstalled, Request, SessionBusy, not_installed, refuse_if_busy, require_space, run
-from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
+from ..gitstate import TURNS_WHY, clean as _clean, in_git as _in_git
 from ..lead import lead_session_id
 from ..envfail import env_cause
 from ..learn import SkillError, _no_price, cost_unknown
@@ -57,7 +57,7 @@ def _cmd_q(a) -> int:
         if a.plan:
             with user_file(a.plan, "--plan"):
                 plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
-            out = wq.add_plan(root, plan, request_id=a.request_id)
+            out = wq.add_plan(root, plan, request_id=a.request_id, once=not a.again)
             tasks = plan if isinstance(plan, list) else (plan.get("tasks") or plan.get("pieces") or [])
             told = plan_check.warnings(tasks, load_config(paths()), lambda n, t: f"plan task {t.get('id') or n}")
             if told:                         # a check from a plan runs only listed commands (ccx/plan_check.py)
@@ -71,8 +71,11 @@ def _cmd_q(a) -> int:
         it = wq.add(root, a.title, a.brief or a.title, deps=a.dep or [], parent=a.parent, check=a.check,
                     check_from=plan_check.FLAG if a.check else None,
                     minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget,
-                    request_id=a.request_id)
-        if a.check and not it.get("to_confirm"):
+                    request_id=a.request_id, once=not a.again)
+        if it.pop("twin", None):
+            it["why"] = (f"{it['id']} asks for the same, word for word, and is not finished: nothing was added; `--again` has it "
+                         "done once more")
+        elif a.check and not it.get("to_confirm"):
             plan_check.mark_typed(paths(), root, it["id"], a.check)
         _out(it)
     elif a.q_cmd == "hold":
@@ -1449,9 +1452,8 @@ def _place(root: Path, new: list[str], alongside: dict[str, bool], st: dict, wai
     """{writer id: True} for the writers about to start that get their own git worktree. Writers that run at the
     same time (these and `alongside`, {writer still running: in a worktree}) must not trample each other: with more
     than one, each new one gets a worktree, as in `ccx batch`. Outside git there is no worktree, and with uncommitted
-    changes a worktree (made from the last commit) would miss them: then they share the folder, as before (listed
-    in st["shared"]); task-split's `files` keep them apart. Under a yes to the whole list (st["turns"]) nobody is there to
-    commit in between, so they take turns instead: a half-written piece fails the check of the one beside it.
+    changes a worktree (made from the last commit) would miss them: then they share the folder and take turns (listed in
+    st["shared"], but not under a yes to the whole list, st["turns"]): a half-written piece fails the check of the one beside it.
     st["git"] caches whether the project is in git.
     `waiting`: writers that take turns with these only because of the budget (#1571). In one folder the changes of the
     first would stand in the way of the next, and of accepting it, so they count as if they started now."""
@@ -1594,7 +1596,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
                 return not_yet(it)
             if warm and _own_copy(it, tree) and not _copy_of(_run_record(p, warm) or {}, root):
                 warm = None                # that session works in the project folder, where this piece is not to write
-            if not standing or not here or _own_copy(it, tree) or not (_writes_here(it) or it.get("check") and not _writer(it)):
+            if not here or _own_copy(it, tree) or not (_writes_here(it) or it.get("check") and not _writer(it)):
                 return in_turn(it, warm)
             with turn:
                 return not_yet(it) if _left_inside(p, st, root) else in_turn(it, warm)
@@ -1702,9 +1704,11 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                         if any(wq.clash(it, o, root) for o in running + new):
                             continue
                         # line: one that writes waits already. Checks that come after it do not go first, or it never gets a turn
-                        if it["id"] in st["left"] or standing and (
-                                _in_the_way(it, there + new, root, st) or line and it.get("check") and not _writer(it)):
+                        if it["id"] in st["left"] or _in_the_way(it, there + new, root, st) or (
+                                line and it.get("check") and not _writer(it)):
                             waits.append(it["id"])
+                            if st["git"] and not standing and _writes_here(it) and it["id"] not in st["left"]:
+                                st["shared"] += [o["id"] for o in [*there, *new, it] if _writes_here(o)]
                             line = line or _writer(it) and it["id"] not in st["left"]
                             if a.once:
                                 later.add(it["id"])
@@ -1925,7 +1929,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         more = "; ".join(hints)
         out["next"] = f"{out['next']}; {more}" if out.get("next") else more
     if shared:
-        out["shared_folder"] = {"ids": list(dict.fromkeys(shared)), "why": SHARED_WHY}
+        out["shared_folder"] = {"ids": list(dict.fromkeys(shared)), "why": TURNS_WHY}
     clash = report.out(lambda i: q["items"].get(i, {}).get("status") != "todo") if report else {}
     if clash:                            # #1259: only when a port, database or file was shared or could not be told
         out["resource_clash"] = clash
@@ -2189,6 +2193,8 @@ def register(sub) -> None:
     ad.add_argument("--budget", type=float, help="this item's budget (API-equivalent USD); split parts share it")
     ad.add_argument("--request-id", metavar="KEY", help="your own name for this request: asked again with the same "
                     "content, the piece (or plan) already queued is returned and nothing is added twice")
+    ad.add_argument("--again", action="store_true", help="add it although a piece that asks for the same, word for word, is not "
+                    "finished yet (without this, that one is returned and nothing is added; in a plan: \"again\": true)")
     ad.add_argument("--plan", help="plan JSON: {\"tasks\": [{id, title?, brief, deps?, check?, minutes?, mode?, kind?, "
                     "to?, files?}]} or task-split's {\"pieces\": [{id, title, depends_on?, files?}]}; a dependency may "
                     "name a later piece; an unknown id is an error")

@@ -112,7 +112,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 `ccx q decide` 回答以后，它在原来的对话里接着做，不会先叫更强的模型替你猜着做完。在原来的对话里接着做的，还有最后那次再试，不会退回比它用过的更弱的型号。你开跑过、自己跑到头的单子，剩下的都在等回答
 或等补审（`review.late`）、或等你同意 AI 第一次改这里的文件（`ccx held 文件夹 --kind first --ok`；在网页上或 `ccx run` 开工前同意的，不会叫它开始）时，等的东西一到，ccx 自己再跑一次 `ccx q run`，你当时写的 `--max-usd`、`--max`、`--lanes` 照旧。
 你停掉的、带 `--once` 跑的、窗口被关掉的不会；里面有按量付费的、或者可能派给按量付费的，也不会，要你自己再跑。要改文件又只能共用项目文件夹的块
-（有没提交的改动，或者不在 git 里），一块一块轮着做；只读但带检查的块，也不和它们同时跑。额度用完不算一次，点没点头都一样。`ccx q run` 的输出里 `list` 写明什么时候再运行
+（有没提交的改动，或者不在 git 里），点没点头都一块一块轮着做；只读但带检查的块，也不和它们同时跑。额度用完不算一次，点没点头都一样。`ccx q run` 的输出里 `list` 写明什么时候再运行
 （`next`：`now` 现在、`at` 到某个时间、`no` 不用，`why` 是原因）。之后新加或改过的块要再点一次，对这一批
 `ccx stop` 以后也要再点；`ccx q nod --off` 是收回点头，队列又变回有什么就做什么。`ccx stop --all` 停的是那一刻在跑的几批：
 当时没在跑的一批，点过的头还在，`ccx stop --lift` 以后你再跑 `ccx q run` 就接着做。合进主分支、调高花费上限、删除，还有在
@@ -164,7 +164,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | 自主和队列 | `--autonomy L0\|L1\|L2`、`--approved`、`--proposal`、`--task`、`--step`、`--quota 智能体=已用`、`--force`、`--again`（同一件活还在跑也再跑一份；和 `--carry-on` 一起用时，那段对话已经有运行接过也再接一次）、`--no-ab` | 普通功能（L0/L1）；`--autonomy L2` 实验性（自动合并的端到端尚未验证）；`--quota` 实验性（额度排序和改派：只有假 CLI 和回放样本） |
 | 先看看 | `--dry-run`：显示会试哪几档；什么也不跑 | 普通功能 |
 
-上面表里没写的其他命令选项：`ccx q add`（`--brief --dep --parent --check --minutes --mode --kind --to --budget --request-id --plan`）、
+上面表里没写的其他命令选项：`ccx q add`（`--brief --dep --parent --check --minutes --mode --kind --to --budget --request-id --again --plan`）、
 `q ls`（`--gate --long`）、`q run` 和 `q resume`（`--max --once --lanes --gate --from --force --bg`）、`q accept`（`--all-ready --check --dry-run --into-protected`）、
 `q done`（`--ok --note`）、`q confirm`（`--all --ok --code`）、`q nod`（`--off`）、`verify` 的抽查（`--sweep --after-h --sample --list --days --project --state --include-evals
 --builtin --b --agent-id`）、`route` 和 `propose`（`--lead --ctx-files --ctx-tokens --lead-ctx --turns-left --requests

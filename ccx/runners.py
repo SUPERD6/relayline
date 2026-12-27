@@ -1131,6 +1131,15 @@ def ccx_alive(rec: dict) -> bool:
     return same_process(pid, rec.get("ccx_start"))
 
 
+def starting(rec: dict) -> bool | None:
+    """Of a record whose agent has not started: is the ccx process that prepares it still there? Before that only `started_by`
+    names the process. None: it does not say, or names one of another machine."""
+    by = rec.get("started_by")
+    if rec.get("ccx_pid") or not isinstance(by, dict) or by.get("host") != socket.gethostname():
+        return None
+    return ccx_alive({"ccx_pid": by.get("pid"), "ccx_start": by.get("start"), "host": by["host"]})
+
+
 def wall_now() -> str:
     """The wall-clock moment, UTC ISO 8601 with milliseconds (a timestamp to read back, never to subtract: durations
     come from a monotonic clock, time.perf_counter, which wall-clock changes cannot move on Windows or POSIX)."""

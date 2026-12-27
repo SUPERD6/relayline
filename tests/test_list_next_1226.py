@@ -176,11 +176,14 @@ class TestOneTaskAtATime(Busy):
             self.assertEqual(p.wait(120), 0)
         self.assertEqual(len(self.runs()), 2)
 
-    def test_twice_in_one_plan_is_meant(self):
+    def test_twice_in_one_plan_is_once_unless_it_says_again(self):
         self.go_file.touch()
         for more in ((), ("--lanes", "1"), ("--merge",)):
             before = len(list(self.top.glob("seen-*")))
             out = self.out(*self.plan({"id": "x", **self.TASK}, {"id": "y", **self.TASK}), *more)
+            self.assertEqual((len(out["results"]), out["done_once"]["ids"]), (1, {"y": "x"}), out)
+            out = self.out(*self.plan({"id": "x", **self.TASK}, {"id": "y", **self.TASK, "again": True}), *more)
+            self.assertNotIn("done_once", out)
             self.assertEqual([r["ok"] for r in out["results"]], [True, True], out)
             self.assertGreater(len(list(self.top.glob("seen-*"))), before)
 

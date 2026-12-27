@@ -6,7 +6,6 @@ ledger and the run records: a run's part is `day_part` in its own record (meteri
 free again when the run ends, and when its ccx process died."""
 from __future__ import annotations
 
-import socket
 import time
 from contextlib import suppress
 from urllib.parse import urlsplit
@@ -15,7 +14,7 @@ from . import ledger, livecap, oslock
 from .childenv import CLAUDE_LOGIN, GEMINI_LOGIN, OPENAI_LOGIN, args_key_names, override_values
 from .config import MODULES, billing_table, daily_cap, unknown_run_usd, warn_once
 from .metering import amount, day_known, day_lost, day_part, day_rest, day_settle
-from .runners import ccx_alive
+from .runners import starting
 
 LOCK = "day-money.lock"
 TOTAL = "run.paid_daily_usd"
@@ -85,10 +84,8 @@ def held(cfg: dict, plan: list[dict]) -> set[str]:
 def _died(rec: dict, run_dir) -> bool:
     """Is the ccx process of a `running` record gone? Before its agent starts only `started_by` names that process."""
     from .recover import gone
-    by = rec.get("started_by")
-    if not rec.get("ccx_pid") and isinstance(by, dict) and by.get("host") == socket.gethostname():
-        return not ccx_alive({"ccx_pid": by.get("pid"), "ccx_start": by.get("start"), "host": by["host"]})
-    return gone(rec, run_dir, time.time())
+    there = starting(rec)
+    return gone(rec, run_dir, time.time()) if there is None else not there
 
 
 def _shares(x, names: list[str]) -> bool:

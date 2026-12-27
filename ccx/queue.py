@@ -23,7 +23,6 @@ import hashlib
 import json
 import math
 import os
-import posixpath
 import random
 import re
 import sys
@@ -33,6 +32,7 @@ import uuid
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_DOWN, localcontext
+from functools import lru_cache
 from pathlib import Path
 
 MAX_DEPTH = 3
@@ -727,11 +727,12 @@ def _title(brief, size: int = 60) -> str:
 
 
 def new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = None, request_id: str | None = None,
-              piece_of: tuple[str, str, str] | None = None, **extra) -> dict:
+              piece_of: tuple[str, str, str] | None = None, once: bool = False, **extra) -> dict:
     """The next piece of the queue `q`, put into `q` and returned as the fields of its "add" row, not yet written: the
     caller holds the lock from before it loaded `q` until it has written all its new pieces at once (#1639). For a
     request asked before (see add()), the piece already there, with `already_queued`: nothing to write.
-    `piece_of`: (the plan's request id and digest, this piece's id in the plan), given by add_plan."""
+    `piece_of`: (the plan's request id and digest, this piece's id in the plan), given by add_plan.
+    `once`: so is one that asks for the same as a piece not finished yet; under a request id of its own only within the plan."""
     deps = [norm_id(d, q["items"]) for d in deps]           # `--dep 1` means q1
     n = 1 + max((int(i[1:]) for i in q["items"] if i[1:].isdigit()), default=0)
     while f"q{n}" in q.get("taken", {}):                    # one that waits for `ccx q confirm` keeps its number
@@ -748,10 +749,28 @@ def new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = None
     if request_id is not None and (old := _asked_before(q, request_id, digest) or _waiting_twin(q, it)):
         q["items"].setdefault(old["id"], old)              # the next piece of the plan may wait for it
         return {**old, "already_queued": True}
+    if once and (old := _twin(q, it, piece_of and f"{piece_of[0]}#")):
+        q["items"].setdefault(old["id"], old)
+        return {**old, "already_queued": True, "twin": True}
     if unknown := [d for d in deps if d not in q["items"]]:
         raise ValueError(f"unknown dependencies: {', '.join(unknown)}")
     q["items"][it["id"]] = {"status": "todo", **it}
     return it
+
+
+# what a second piece may differ in and still be the same work
+NOT_THE_WORK = ("id", "ts", "ev", "status", "depth", "minutes", "budget_usd", "request_id", "request_digest", "mode_from", "to_confirm")
+
+
+def _twin(q: dict, want: dict, plan: str | None) -> dict | None:
+    """The piece that asks for the very same (title, words, check, files, what it waits for...) and has not come to its end."""
+    def work(it: dict) -> dict:
+        return {k: sorted(v) if k == "deps" else v for k, v in it.items() if k in asked and v not in (None, [], "")}
+    asked = {*want, "to", "mode", "kind", "check", "check_from", "files", "uses", "parent", "deps"} - {*NOT_THE_WORK}
+    mine = [] if want.get("request_id") and not plan else [*q["items"].values(), *(
+        {"status": "todo", "to_confirm": WAITS, **ev} for ev in q.get("taken", {}).values() if ev.get("ev") == "add")]
+    return next((it for it in mine if work(it) == work(want) and (       # that plan was asked for once, however long ago
+        str(it.get("request_id") or "").startswith(plan) if plan else it["status"] not in TERMINAL)), None)
 
 
 def open_question(item: dict) -> dict | None:
@@ -911,15 +930,13 @@ def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
     while the other one runs (or is earlier in the queue and still todo): its finished work is no reason to wait."""
     if not (it.get("files") or it.get("uses")):
         return []
-    out, before = [], True
+    out, line = [], in_line(q)
     for j in q["order"]:
         if j == it["id"]:
-            before = False
             continue
         o = q["items"][j]
-        st = o["status"]
-        first = before and it["id"] not in prerequisites(q, j)       # not one that waits for this very piece (a part of a split)
-        if overlaps(it, o):
+        st, first = o["status"], line[j] < line.get(it["id"], 0)
+        if overlaps(it, o, q.get("root")):
             if (st in ("doing", "unverified") or (st == "done" and not accepted(o, gate, q)) or (first and st == "todo")
                     or (st == "blocked" and o.get("why") in ("partial", STOPPED))):
                 out.append(j)
@@ -1232,6 +1249,32 @@ def prerequisites(q: dict, item_id: str) -> set[str]:
                 seen.add(d)
                 todo.append(d)
     return seen - {item_id}
+
+
+def in_line(q: dict) -> dict[str, int]:
+    """Each piece's place in the line for a file or a port: as they were added, but none before what it waits for, and the
+    parts of a split piece where that one stood. Waiting only for who is earlier in one line, no two wait for each other."""
+    items, kids, line, seen = q["items"], {}, {}, set()
+    for i in q["order"]:
+        kids.setdefault(items[i].get("parent"), []).append(i)
+
+    def before(x: str) -> list[str]:
+        out, todo = [], [*waits_for(q, items[x]), *(kids.get(x, []) if items[x]["status"] == "split" else [])]
+        for d in todo:                          # with the parts of each, and theirs
+            if d in items and d not in out:
+                out.append(d)
+                todo += kids.get(d, [])
+        return out
+    for top in q["order"]:
+        stack = [top]
+        while stack:
+            x = stack[-1]
+            if x in seen:
+                line.setdefault(stack.pop(), len(line))
+            else:
+                seen.add(x)
+                stack += [d for d in reversed(before(x)) if d not in seen]
+    return line
 
 
 def failure_limit(cfg: dict) -> int:
@@ -1628,7 +1671,7 @@ def _piece_brief(t: dict, plan_title: str, titles: dict[str, str], deps: list[st
 NOT_KEPT_FIELDS = ("cwd", "tier", "model", "effort", "review", "reviewer")
 
 
-def add_plan(root: Path, plan, request_id: str | None = None) -> dict:
+def add_plan(root: Path, plan, request_id: str | None = None, once: bool = False) -> dict:
     """Queue a whole plan: `{"tasks": [...]}` (same task shape as `ccx batch`, plus ids + deps, which only the queue
     waits for: `ccx batch` ignores them and says so), task-split's `{"pieces": [...]}`
     (ids + depends_on + files; a piece without a brief gets one from its title, the plan's title, its files and
@@ -1637,7 +1680,8 @@ def add_plan(root: Path, plan, request_id: str | None = None) -> dict:
     of the same name); they are resolved once every id is known, and an unknown id or a cycle is an error before
     anything is added (it used to be dropped silently, so a piece ran before what it needed). All pieces are written
     in one step: after an error none is in (#1639).
-    With a `request_id` (#1573) the same plan asked again adds only the pieces that are not there yet.
+    With a `request_id` (#1573) the same plan asked again adds only the pieces that are not there yet. `once`: a piece that asks
+    for the same as one not finished yet is that one, unless it says `"again": true`.
     -> {"added": [queue ids in plan order], "ids": {plan id: queue id}, "already_queued": [queue ids] and
     "warnings": [...] when there are any}"""
     tasks = plan if isinstance(plan, list) else (plan.get("tasks") or plan.get("pieces") or [])
@@ -1649,10 +1693,10 @@ def add_plan(root: Path, plan, request_id: str | None = None) -> dict:
         _own_id(request_id)
         digest = request_digest(plan)
     with _lock(root):
-        return _add_plan(root, tasks, plan_title, request_id, digest)
+        return _add_plan(root, tasks, plan_title, request_id, digest, once)
 
 
-def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | None, digest: str | None) -> dict:
+def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | None, digest: str | None, once: bool) -> dict:
     """add_plan, under the queue lock."""
     q = load(root)
     existing = dict(q["items"])
@@ -1705,6 +1749,7 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
     ids: dict[str, str] = {}
     rows = []
     there: set[str] = set()
+    twins: list[str] = []
     for k in order:
         t = tasks[keys.index(k)]
         own = str(t.get("brief") or t["title"])
@@ -1717,15 +1762,20 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
                        mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,
                        mode_from=None if t.get("brief") else own,     # read or write: from the piece's own words
                        budget_usd=t.get("budget_usd", t.get("budget")),
-                       piece_of=(request_id, digest, k) if digest else None)
+                       piece_of=(request_id, digest, k) if digest else None, once=once and not t.get("again"))
         ids[k] = it["id"]
         if it.get("already_queued"):
             there.add(k)
+            if it.get("twin"):
+                twins.append(f"{k} is {it['id']}")
         else:
             rows.append({"ev": "add", **it})
     if rows and not _append_many(root, rows) or any(q["items"][i].get("to_confirm") for i in ids.values()):
         warnings.append(WAITS)
     out = {"added": [ids[k] for k in keys if k not in there], "ids": {k: ids[k] for k in keys if not k.startswith("#")}}
+    if twins:
+        warnings.append(f"{', '.join(twins)}: the same work, word for word, as a piece that is not finished yet, so it is done once; "
+                        '`"again": true` in the plan has it done again')
     if there:
         out["already_queued"] = [ids[k] for k in keys if k in there]
     if warnings:
@@ -1733,15 +1783,18 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
     return out
 
 
-def overlaps(a: dict, b: dict) -> bool:
-    """Two items that name a common file (`files`, from task-split) must not run side by side."""
-    return bool(_file_names(a) & _file_names(b))
+def overlaps(a: dict, b: dict, root=None) -> bool:
+    """Two items that name a common file (`files`, from task-split) must not run side by side; `root` as in shared_uses."""
+    base = str(root or os.getcwd())
+    return bool({_file_name(f, base) for f in a.get("files") or []} & {_file_name(f, base) for f in b.get("files") or []})
 
 
-def _file_names(it: dict) -> set[str]:
-    """Its files, each under one name: `./A.py` and `a.py` are one file where the system makes no difference of case."""
-    names = {posixpath.normpath(f.replace("\\", "/")) for f in it.get("files") or []}
-    return {n.lower() for n in names} if os.name == "nt" or sys.platform == "darwin" else names
+@lru_cache(4096)                                # each piece is compared with each other one, every round
+def _file_name(file: str, root: str) -> str:
+    """One name for a file, relative to the project or absolute: `./A.py` and `a.py` are one where the system makes no
+    difference of case."""
+    full = os.path.realpath(os.path.join(root, os.path.expanduser(file.replace("\\", "/"))))
+    return full.lower() if os.name == "nt" or sys.platform == "darwin" else full
 
 
 def shared_uses(a: dict, b: dict, root=None) -> list[str]:
@@ -1755,7 +1808,7 @@ def shared_uses(a: dict, b: dict, root=None) -> list[str]:
 
 def clash(a: dict, b: dict, root=None) -> bool:
     """A common file or a common resource: the two must not run side by side."""
-    return overlaps(a, b) or bool(shared_uses(a, b, root))
+    return overlaps(a, b, root) or bool(shared_uses(a, b, root))
 
 
 SPLIT_HINT = ("If this piece is clearly too big to finish well in one go, don't do half of it: stop with status "

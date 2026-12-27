@@ -1483,6 +1483,9 @@ def _cmd_task(a, held) -> int:
     if not runs:
         # a run killed mid-way (closed window, crash) never reached the ledger; its record and session id are on disk
         started = sorted(its(_run_records(p, unread)), key=lambda r: r.get("ts") or 0)
+        for rec in started:                      # one that wrote its record since that look above
+            if rec.get("state") == "running":
+                refuse_if_busy(p, rec, then=f"ccx task resume {a.task}")
         runs = [r for r in started if r.get("session_id")]
         if unread and started:
             print(f"ccx: going on from run {(runs or started)[-1]['run_id']}, but a later one may exist: the record of "
@@ -1934,7 +1937,13 @@ def cmd_batch(a) -> int:
     tasks = plan["tasks"]
     for t in tasks:
         apply_mode(t)                            # a task without "mode" gets it from its brief
-    writers = [t for t in tasks if t["mode"] == "write"]
+    twins, asked = {}, {}                        # {the number of a task that asks for the same as an earlier one: that one's name}
+    for i, t in enumerate(tasks):
+        work = json.dumps({k: v for k, v in t.items() if k not in ("id", "deps", "depends_on", "minutes")}, sort_keys=True)
+        if work in asked and not t.get("again"):
+            twins[i] = asked[work]
+        asked.setdefault(work, t.get("id") or f"#{i}")
+    writers = [t for i, t in enumerate(tasks) if t["mode"] == "write" and i not in twins]
     seen: dict[str, tuple[bool, bool]] = {}      # folder -> (in git, clean), asked once per folder
     shared: list = []
     stale: list = []                             # asked for a worktree in a dirty project
@@ -2016,6 +2025,8 @@ def cmd_batch(a) -> int:
         return rec
     reqs, skipped, req_tasks, older = [], [], [], []
     for i, t in enumerate(tasks):
+        if i in twins:
+            continue
         try:
             kw, route = resolve({**t, "_user_force": getattr(a, "_user_force", False)}, caller, p, cfg)
         except ModelNotAllowed as e:          # #1059: the pick has nothing the list allows: this task only
@@ -2060,7 +2071,9 @@ def cmd_batch(a) -> int:
         req_tasks.append(t)
         reqs.append(r)
     absent = _absent(skipped)                    # asked for and not run: exit 2 as before, also when the rest went well
-    extra = {"done_before": before, **({"shared_folder": {"ids": shared, "why": TURNS_WHY}} if shared else {})}
+    done_once = {t.get("id") or f"#{i}": twins[i] for i, t in enumerate(tasks) if i in twins}
+    extra = {"done_before": before, **({"done_once": {"ids": done_once, "why": TWINS_WHY}} if twins else {}),
+             **({"shared_folder": {"ids": shared, "why": TURNS_WHY}} if shared else {})}
     if stale:
         extra["stale_base"] = {"ids": stale, "why": STALE_WHY}
     ignored = [t.get("id") or f"#{i}" for i, t in enumerate(tasks) if t.get("deps") or t.get("depends_on")]
@@ -2134,6 +2147,10 @@ def cmd_batch(a) -> int:
 
 def _said(extra: dict) -> dict:
     return {k: v for k, v in extra.items() if v}
+
+
+TWINS_WHY = ('each asks for the same, word for word, as the earlier one named, so that one was done for both; `"again": true` in '
+             "the plan has it done again")
 
 
 class NotNow(Exception):

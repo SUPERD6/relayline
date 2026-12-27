@@ -49,7 +49,7 @@ _changing = threading.Lock()
 
 @contextmanager
 def hold_here(p, name: str, rid: str):
-    """`hold` for a command that does several at once. The same task twice in one plan is meant: they share it. Not inside a run:
+    """`hold` for a command that does several at once. The same task twice in one plan is meant (the command asks for "again"): they share it. Not inside a run:
     what a sub-agent may give out is not looked at here."""
     if os.environ.get("CCX_PARENT_RUN"):
         yield

@@ -351,12 +351,12 @@ class TestStillAtWork(ListEnv):
         self.assertTrue(self.together(one, new))
 
     def test_a_start_that_does_not_take_it_up_names_it(self):
-        """`ccx q run` without a yes: as ever pieces share a folder that is not clean, and the answer says with whom."""
+        """Without a yes too: two never write in one folder at once, so the other one waits and the answer says for whom."""
         slow, rec = self.cut_off(yes=False)
         other = self.writes("other")
         out = self.run_list()
-        self.assertEqual(self.state(slow, other), ["doing", "done"])
-        self.assertEqual(sorted(out["shared_folder"]["ids"]), sorted([slow, other]))
+        self.assertEqual(self.state(slow, other), ["doing", "todo"])
+        self.assertIn(f"the AI of {slow} is still at work", next(r for r in out["results"] if r["id"] == other)["skipped"])
 
     def test_the_same_in_lanes(self):
         slow, rec = self.cut_off()

@@ -91,7 +91,7 @@ def _in_session(p: Paths, prev: dict, scan: int = 300, not_agent: tuple[int, ...
     looked at and said are not the sub-agent (`ccx resume --not-agent`, once for each): not counted when they could
     not be checked."""
     from .recover import left_running
-    from .runners import ccx_alive
+    from .runners import ccx_alive, starting
     sid, rid = prev.get("session_id"), prev.get("run_id")
     try:
         dirs = sorted((d for d in p.runs.iterdir() if d.is_dir()), reverse=True)[:scan]
@@ -103,7 +103,8 @@ def _in_session(p: Paths, prev: dict, scan: int = 300, not_agent: tuple[int, ...
             rec = ledger.read_record(d / "run.json") or {}
         except (OSError, ValueError):            # no record yet, or one being replaced
             continue
-        if rec.get("ccx_pid") == os.getpid():
+        by = rec.get("started_by")
+        if os.getpid() in (rec.get("ccx_pid"), by.get("pid") if isinstance(by, dict) else None):
             continue
         same = d.name == rid or (sid and rec.get("session_id") == sid) or rec.get("resumed_from") == rid
         if not same and (rec.get("state") == "running" or rec.get("pid")) and rec.get("cwd") == prev.get("cwd") \
@@ -111,7 +112,7 @@ def _in_session(p: Paths, prev: dict, scan: int = 300, not_agent: tuple[int, ...
             same = whole is not None and jobcost.root(p, {**rec, "run_id": d.name}) == whole
         if not same:
             continue
-        if rec.get("state") == "running" and ccx_alive(rec):
+        if rec.get("state") == "running" and (ccx_alive(rec) or starting(rec)):
             return rec.get("run_id") or d.name, None
         if rec.get("pid") and (left is None or not left[1][1]):
             try:
