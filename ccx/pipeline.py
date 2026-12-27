@@ -775,7 +775,7 @@ NAME_CHARS = 120              # each such name, at most
 def _few(names, n: int = FEW) -> list[str]:
     """File names as data for a receipt or a brief: at most `n`, the rest as a count, control characters escaped."""
     names = [re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m.group()):02x}", str(x)) for x in names]
-    names = [x if len(x) <= NAME_CHARS else x[:NAME_CHARS] + "…" for x in names]
+    names = [x if len(x) <= NAME_CHARS else file_name(x, NAME_CHARS + 1) for x in names]
     return names[:n] + ([f"(and {len(names) - n} more)"] if len(names) > n else [])
 
 

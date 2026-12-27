@@ -424,7 +424,8 @@ SETTINGS = {
                                      "final (default), only after auto_archive_hours, or never by itself",
                                 choices=("after_run", "hours", "off")),
     "sessions.auto_archive_hours": (float, "archive finished sub-agent sessions after N hours (0 = off)"),
-    "report.publish_dir": (str, "local clone of your private usage repo; `ccx report --publish` commits there"),
+    "report.publish_dir": (str, "local clone of your private usage repo; `ccx report --publish` commits there. Not on "
+                                 "GitHub: `<clone>#private=<address>`, your word that this address is private"),
     "board.github": (str, "owner/repo of a PRIVATE repository of yours: the board's fallback between computers "
                           "(empty = off, no network)"),
     "intake.github": (str, "owner/repo of a PRIVATE repository of yours whose labelled issues are tasks for "

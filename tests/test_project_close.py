@@ -719,7 +719,7 @@ def test_the_persons_own_conversations_are_counted_apart(proj):
     sid = "11111111-2222-3333-4444-555555555555"
     chat(p, root, "r-1", sid)
     for name in (sid, "the-person"):
-        (d / f"{name}.jsonl").write_text("{}\n", encoding="utf-8")
+        (d / f"{name}.jsonl").write_text(json.dumps({"cwd": str(root)}) + "\n", encoding="utf-8")
     assert [(c["whose"], c["count"]) for c in closing.preview(root, p)["chats"] if c["tool"] == "claude"] == [("ccx", 1), ("you", 1)]
 
 

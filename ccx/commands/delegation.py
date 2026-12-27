@@ -2295,8 +2295,9 @@ class Doing(NotNow):
 
 
 def _absent(skipped: list[dict]) -> bool:
-    """A task of the plan was left out because its agent's program is not on this machine (#1658), or is a module not to start."""
-    return any(s.get("refused") in (NotInstalled.refused, NotReadOnly.refused, "module") for s in skipped)
+    """A task of the plan was left out because its agent's program is not on this machine (#1658), is a module not to start, or
+    because its check cannot be run or its reviewer not be asked as written."""
+    return any(s.get("refused") in (NotInstalled.refused, NotReadOnly.refused, "module", "check", "reviewer") for s in skipped)
 
 
 def _why(e: Exception) -> str:

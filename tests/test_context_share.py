@@ -184,8 +184,9 @@ class TestRead(AdapterEnv):
         f = home / "sessions" / name / "session-9" / "session.v4.jsonl.zstd"
         f.parent.mkdir(parents=True)
         f.write_bytes(b"")
-        self.assertEqual(cs.find("dsh", self.work).name, "session.v4.jsonl.zstd")
-        self.assertIsNone(cs.find("deepseek", self.work, exclude={"session-9"}))
+        with mock.patch.object(cs, "dsh_lines", lambda f: [json.dumps({"type": "session", "cwd": str(self.work)})]):
+            self.assertEqual(cs.find("dsh", self.work).name, "session.v4.jsonl.zstd")
+            self.assertIsNone(cs.find("deepseek", self.work, exclude={"session-9"}))
 
 
 class TestUse(AdapterEnv):

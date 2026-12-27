@@ -19,7 +19,7 @@ from ..changed import is_test_file
 from ..config import paths
 from ..review_task import first_commit
 from ..testrules import edited_before, is_test_settings
-from ..transcript import COMMAND_SECRETS as _SECRETS, redact, redact_words, redacted
+from ..transcript import COMMAND_SECRETS as _SECRETS, redact, redact_all, redact_words, redacted
 
 # with these the text of the task, or the folder it is done in, comes from somewhere else
 NOT_WITH = ("grant", "proposal", "role", "seat", "fork", "worktree")
@@ -454,7 +454,7 @@ def _ran(st: dict | None) -> str:
     ran = whereabouts.commands(st) if st else []
     out = []
     for at, x in ran[-RAN:]:
-        x = redact(x, *_SECRETS)              # before a cut could hide what it is
+        x = redact_all(x)                     # before a cut could hide what it is
         out.append(f"- in {at}: {x if len(x) <= LINE else x[:LINE // 2] + ' [...] ' + x[-LINE // 2:]}")
     more = f"; {len(ran) - RAN} before them left out" if len(ran) > RAN else ""
     return f"\n\n## The last commands it ran (those that only look are not here when there are others{more})\n" + "\n".join(out) if out else ""

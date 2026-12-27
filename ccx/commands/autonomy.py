@@ -76,7 +76,7 @@ def cmd_autonomy(a) -> int:
               "now": autonomy.level_for(a.project, p, load_config(p))})
         return 0
     if sub == "merge":
-        e = autonomy._entry(p, a.project) if a.project else None
+        e = autonomy.named(projects.load(p), a.project) if a.project else None
         if a.project and not e:
             if lost := projects.problem(p) or autonomy.gone(p):
                 raise ValueError(f"nothing was merged. {lost}")

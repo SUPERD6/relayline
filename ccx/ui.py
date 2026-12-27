@@ -3721,12 +3721,14 @@ class UI:
 
 def _to_hand_on(value, key: str = ""):
     """`value` for a page that may go to someone else: what looks like a key or a password is taken out of every text."""
-    from .transcript import COMMAND_SECRETS, redact
+    from .transcript import redact, redact_all, redact_words
     if isinstance(value, dict):
         return {k: _to_hand_on(v, k) for k, v in value.items()}
     if isinstance(value, (list, tuple, set)):
         return [_to_hand_on(v, key) for v in value]
-    return redact(value, *(COMMAND_SECRETS if key == "cmd" else ())) if isinstance(value, str) else value
+    if not isinstance(value, str):
+        return value
+    return redact_all(value) if key == "cmd" else redact(redact_words(value))
 
 
 def export(p: Paths, out: Path, project: Path | None = None, days: float = 7) -> Path:

@@ -1097,6 +1097,24 @@ class TestJobs(JobsEnv):
         (Paths(self.hub).state / "autonomy.json").unlink()
         self.assertEqual(c.call("run", task="add third.py", to="codex")["state"], "running")     # as where there never was one
 
+    def test_a_folder_that_was_another_projects_path_gets_no_leave_from_it(self):
+        self._waits_for_the_person()
+        listed, old = Paths(self.hub).state / "projects.json", self.top / "old"
+        old.mkdir()
+        cat = json.loads(listed.read_text(encoding="utf-8"))
+        listed.write_text(json.dumps({**cat, "projects": [{"name": "old", "path": str(old), "also_at": [str(self.repo.resolve())]}]}), encoding="utf-8")
+        self.assertEqual(self.ccx("autonomy", "set", "L2", "--project", "old").returncode, 0)
+        with mock.patch.dict(os.environ, self.env):
+            job = self._jobs()
+            self.assertIsNone(job._consent("read", None))
+            self.assertIn("ccx autonomy set L2", str(job._consent("write", None)))           # L1, the default, holds here
+            self.assertEqual(self.ccx("autonomy", "set", "L2").returncode, 0)
+            self.assertIsNone(job._consent("write", None))
+            rows = json.loads(listed.read_text(encoding="utf-8"))["projects"]
+            listed.write_text(json.dumps({**cat, "projects": [*rows, {"name": "top", "path": str(self.top)}]}), encoding="utf-8")
+            self.assertEqual(self.ccx("autonomy", "set", "L1", "--project", "top").returncode, 0)
+            self.assertIn("L1", str(job._consent("write", None)))                             # and that of the project around it
+
     def _waits_for_the_person(self):
         (self.repo / "AGENTS.md").write_text("# Rules\n- Keep it small.\n", encoding="utf-8")
         self.assertEqual(self.ccx("projects", "scan", "--root", str(self.top)).returncode, 0)      # level L1: edits wait

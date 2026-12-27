@@ -24,8 +24,8 @@ CHECKS = {"passed": "check passed", "failed": "CHECK FAILED", "broken": "the che
 
 
 def _line(text, size: int) -> str:
-    from .transcript import COMMAND_SECRETS, redact
-    return one_line(redact(str(text or ""), *COMMAND_SECRETS), size)
+    from .transcript import redact_all
+    return one_line(redact_all(str(text or "")), size)
 
 
 def _result(rec: dict | None) -> dict:

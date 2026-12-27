@@ -27,7 +27,7 @@ from .printed import one_line
 from .prompts import still_asked
 from .queuerules import mode_of
 from .queueruns import asked_to_stop, runner
-from .transcript import COMMAND_SECRETS, redact
+from .transcript import redact_all
 from .verdicts import PARTIAL
 
 # what a test program ends with whatever went wrong: how many, how long, that something did (pytest, unittest, go, cargo, node, jest,
@@ -218,7 +218,7 @@ def _result(rec: dict) -> dict:
 
 
 def _safe(text) -> str:
-    return redact(str(text), *COMMAND_SECRETS)
+    return redact_all(str(text))
 
 
 def _of_check(check: dict) -> str:

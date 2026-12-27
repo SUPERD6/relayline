@@ -37,6 +37,7 @@ from .paidreview import may_come_back, not_today
 from .printed import file_name
 from .receipt import _capped, _spent, _tokens, _unknown
 from .runners import git_exe, proc_start, real_objects, without_launcher_vars
+from .transcript import cut
 from .winproc import BACKGROUND, ON_ITS_OWN
 from .writers import Writer, implementation_writers, review_overlap
 
@@ -125,7 +126,6 @@ def kick(p: Paths) -> bool:
 
 
 def _why(e: Exception, named: bool = True) -> str:
-    from .transcript import cut
     return cut(f"{type(e).__name__}: {e}" if named else str(e), 300)
 
 
@@ -486,7 +486,7 @@ def _each_other(p: Paths, cfg: dict, rec: dict, note: dict, at: _Copy, cost: lis
            "issues": [x for r in said for x in r.get("issues") or []],
            "issues_full": [x for r in said for x in r.get("issues_full") or r.get("issues") or []],
            "notes": list(dict.fromkeys(x for r in said for x in r.get("notes") or [])),
-           "summary": " / ".join(r.get("summary") or "" for r in said)[:400],
+           "summary": cut(" / ".join(r.get("summary") or "" for r in said), 400),
            "reviewer_not_proven": "; ".join(dict.fromkeys(filter(None, (r.get("reviewer_not_proven") for r in said)))) or None,
            "parts": [{k: r.get(k) for k in ("wrote", "by", "verdict", "run_id", "from", "to")} for r in said], **_together(said)}
     if any(r.get("status", "done") != "done" for r in said):
@@ -558,7 +558,7 @@ class _Copy:
         r = subprocess.run([git_exe(self.top), *args], cwd=self.top, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", stdin=subprocess.DEVNULL, env=self._env(**env))
         if r.returncode != 0:
-            said = r.stderr.strip()[:200]
+            said = cut(r.stderr.strip(), 200)
             raise RuntimeError(f"the kept change cannot be read (git {args[0]}: {said or f'exit {r.returncode}'})")
         return r.stdout
 

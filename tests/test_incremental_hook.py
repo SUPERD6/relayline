@@ -393,7 +393,7 @@ class TestTurnDeltaInc(DeltaBase):
 
         def msg(role, text, extra=None):
             self.tick += 1
-            e = {"type": role, "sessionId": "sess-1", "timestamp": iso(time.time() + self.tick * 0.001),
+            e = {"type": role, "sessionId": "sess-1", "cwd": str(self.root), "timestamp": iso(time.time() + self.tick * 0.001),
                  "message": {"role": role, "content": [{"type": "text", "text": text}]}}
             return json.dumps(e, ensure_ascii=False) + "\n"
         f.write_text(msg("user", "start with the parser, 不要再用旧的"), encoding="utf-8")
@@ -403,6 +403,7 @@ class TestTurnDeltaInc(DeltaBase):
             with mock.patch.object(cs, "_new_events", side_effect=RuntimeError("whole")):
                 b = cs.turn_delta(self.p, self.root, "codex:ref")
             self.assertEqual(a, b, step)
+            self.assertTrue(a or step, "the session was not found")
             with open(f, "ab") as fh:
                 fh.write((msg("assistant", "We decided to use approach %d. Done." % step) + msg("user", "ok")).encode())
             os.utime(f, None)
@@ -670,7 +671,7 @@ class TestReviewFixes(DeltaBase):
         slug = re.sub(r"[^A-Za-z0-9]", "-", str(self.root.resolve()))
         d = self.home_claude / "projects" / slug
         d.mkdir(parents=True)
-        (d / "sess-1.jsonl").write_text(json.dumps({"type": "user", "sessionId": "sess-1", "timestamp": iso(time.time() + 1),
+        (d / "sess-1.jsonl").write_text(json.dumps({"type": "user", "sessionId": "sess-1", "cwd": str(self.root), "timestamp": iso(time.time() + 1),
                                                     "message": {"role": "user", "content": [{"type": "text", "text": "claude side ask 请只用这个"}]}}) + "\n",
                                         encoding="utf-8")
         self.add(self.line("UserMessage", "codex side ask 请只用这个") + self.noise(200, 500))
@@ -737,7 +738,7 @@ class TestReviewFixes(DeltaBase):
             cs.turn_delta(self.p, self.root, "claude:inc", others=["codex", "deepseek"])
         raw = cf.read_text(encoding="utf-8")
         kept = json.loads(raw)
-        self.assertEqual(kept["deepseek"], {"places": {"a session": True}})
+        self.assertEqual(kept["deepseek"], {"opened": {"a session": True}})
         self.assertTrue(kept["codex"]["pending"])                                  # it was saved on its way
         self.assertFalse([w for w in ("SECRET-REPLY", "WHOLE-ASK") if w in raw])
 

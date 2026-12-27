@@ -32,7 +32,7 @@ from . import agents, holds, ledger
 from .config import Paths, hub_dir
 from .gitpaths import worktree_repo
 from .lang import current, say
-from .transcript import COMMAND_SECRETS, redact
+from .transcript import redact, redact_all
 
 MAX_FILES = 500                 # in one folder of settings: more is not something a person looks through
 MAX_BYTES = 8_000_000           # of one file
@@ -458,12 +458,14 @@ def _changed_by(h: dict, its: list[Item], cwd: Path) -> list[Item]:
 # --- the question before a start ------------------------------------------------------------------------------------
 
 def _flat(text: str) -> str:
-    return " ".join("".join(" " if c.isspace() else c for c in _LOGIN_IN_URL.sub(r"\1", text)
-                            if c.isspace() or not unicodedata.category(c).startswith("C")).split())
+    text = _LOGIN_IN_URL.sub(r"\1", text)
+    if not text.isprintable():                          # else there is no such character, and nothing blank but spaces
+        text = "".join(" " if c.isspace() else c for c in text if c.isspace() or not unicodedata.category(c).startswith("C"))
+    return " ".join(text.split())
 
 
 def _clean(text: str) -> str:
-    return redact(_flat(redact(text)), *COMMAND_SECRETS)
+    return redact_all(_flat(redact(text)))
 
 
 def _cut(text: str, most: int) -> str:

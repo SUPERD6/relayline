@@ -45,12 +45,13 @@ _PASS = r"pass|passw(?:or)?d|passphrase|pwd|secret"
 _KEY = "token|credentials?|authorization|cookie"
 _NAMED = re.compile(rf"(?:^|[_\W])(?:api|access|auth|private|client)?(?:key|pat|{_KEY}|{_PASS})\d*(?![A-Za-z])"
                     rf"|(?:(?<!mon)(?<!hot)(?<!tur)(?<!don)key|{_KEY}|(?<!by)(?<!com)(?:{_PASS}))[_-]?\d*$", re.I)
-_ABOUT = re.compile(r"[_\W](?:dirs?|paths?|files?|url|uri|prefix|name|type|id|count|limit|env)$", re.I)       # `credential_dirs`, `KEY_FILE`
+_ABOUT = re.compile(r"[_\W](?:dirs?|paths?|files?|url|uri|prefix|name|type|id|count|limit|env(?:[_-]var)?)$", re.I)       # `credential_dirs`, `KEY_FILE`
 _PASSWORD = re.compile(rf"(?:^|[_\W])(?:{_PASS})\d*(?![A-Za-z])|(?<!by)(?<!com)(?:{_PASS})\d*$", re.I)      # digits count there
 _SCHEME = re.compile(r"(?:bearer|basic|token|oauth)\s+", re.I)
 # "$TOKEN", "%TOKEN%", "MY_API_KEY", "~/.ssh/id_rsa", "%APPDATA%\\x.json": where the key is, not the key
-_POINTS = re.compile(r"\$|%[^%]+%$|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$|\[redacted\]|(?:~|\.\.?|[A-Za-z]:)[\\/]|/(?:[\w.@ -]+/)+[\w.@ -]*$"
+_POINTS = re.compile(r"\$|%[^%]+%$|\[redacted\]|(?:~|\.\.?|[A-Za-z]:)[\\/]|/(?:[\w.@ -]+/)+[\w.@ -]*$"
                      r"|[\w-]+\.(?:json|pem|key|txt|toml|ya?ml)$|https?://[^@\s]*$|(?i:true|false|none|null)$")
+_CAPITALS = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")                       # a variable's name, or a key made of such parts
 _RUN = re.compile(r"(?=[^A-Z]*[A-Z])(?=[^a-z]*[a-z])(?=\D*\d)[A-Za-z0-9+=]{14,}")     # not `Qwen3-Coder-480B-A35B-Instruct`
 
 # in a command: NAME=VALUE, "NAME": "VALUE", `NAME: Bearer VALUE`; the login in an address or after an option; hex too long
@@ -330,7 +331,7 @@ def key_in_command(command: str, args: list) -> bool:
     given = [v for name, v in named if _names_a_key(name)] + [m["v"] or m["w"] or m["x"] for m in _LOGIN.finditer(line)]
     given += [m["v"] for m in _USER.finditer(line) if not (m["name"] == m["v"] or m["v"].isdigit() and m["name"].isdigit() or m["v"][0] in "\\/")]
     given = [re.sub(r"(?:^|:)(?:ro|rw|z)$", "", v, flags=re.I).strip("[]{}()") for v in given]          # a mounted folder's mode
-    if any(v and not _POINTS.match(v) for v in given):
+    if any(v and not _points(v, sure=True) for v in given):
         return True
     parts = [x for url in re.findall(r"\w+://\S+", line) for x in re.split(r"[/?&=#\"']", url)]                      # of an address
     return any(_UUID.fullmatch(x) or re.fullmatch(r"(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[\w-]{20,}", x, re.A) for x in parts) or any(
@@ -341,6 +342,14 @@ def _names_a_key(name: str) -> bool:
     words = re.sub(r"(?<=[a-z0-9])(?=[A-Z][a-z])", "_", name)                   # apiKey -> api_Key
     return bool(_NAMED.search(words) or re.search(r"(?:key|secret|password|cookie)s$", words, re.I)) and not (
         _ABOUT.search(words) or re.match(r"-*(?:no|without)-", words))
+
+
+def _points(v: str, sure: bool = False) -> bool:
+    """It says where the key is and is none itself. Of a word in capitals alone that is a guess: with more than two digits it is
+    taken for a key, and to be `sure` it has to name one (`MY_API_KEY`)."""
+    if _CAPITALS.fullmatch(v):
+        return sum(c.isdigit() for c in v) <= 2 and (not sure or bool(_NAMED.search(v)))
+    return bool(_POINTS.match(v))
 
 
 def _said_in(text: str) -> bool:
@@ -357,7 +366,7 @@ def _values(text: str, kinds):
 
 def _is_one(value: str, digits: bool = False) -> bool:
     v = _SCHEME.sub("", value.strip(), count=1)
-    return len(v) >= 5 and (digits or not v.isdigit()) and not _POINTS.match(v)
+    return len(v) >= 5 and (digits or not v.isdigit()) and not _points(v)
 
 
 def _made(into: Path) -> Path:

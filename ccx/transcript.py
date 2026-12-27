@@ -47,19 +47,28 @@ MAX_CHARS = 6000            # about one page (~1.5k tokens); --max-chars to chan
 _EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "edit", "write")       # the tool calls that change a file, in Claude Code and dsh
 # before it no letter or digit, but the end of what JSON writes for a new line or for a Chinese character is none
 _AT = r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4}))"
-_PLAIN = (_AT + r"sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|" + _AT + r"A(?:SIA|BIA|CCA)(?=[A-Z]*[0-9])[0-9A-Z]{16}|xox[abp]-[A-Za-z0-9-]{10,}"
-          r"|(?i:bearer)\s+[A-Za-z0-9._-]{20,}"
-          r"|github_pat_[A-Za-z0-9_]{20,}|" + _AT + r"[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{30,}"
-          r"|(?<![_-])" + _AT + r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}"
+_BEARER = r"(?i:bearer)\s+[A-Za-z0-9._-]{20,}"
+_ABSK = r"ABSK[A-Za-z0-9+/]{40,}={0,2}"
+_PLAIN = (r"ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abp]-[A-Za-z0-9-]{10,}"
+          r"|" + _BEARER +
+          r"|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}"
+          r"|(?<![/\w])1//0[A-Za-z0-9_-]{30,}|\b[0-9a-f]{32}\.[A-Za-z0-9]{16}\b"
+          # what may not stand in the middle of a word. The first letter is looked at first: the rest takes four times as long
+          r"|(?=[AGeghnrsxy])" + _AT + r"(?:"
+          r"sk-[A-Za-z0-9_-]{16,}|A(?:SIA|BIA|CCA)(?=[A-Z]*[0-9])[0-9A-Z]{16}|[sr]k_(?:live|test)_[A-Za-z0-9]{10,}"
+          r"|(?<![_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}"
           # Hugging Face, npm, xAI, Groq; GitLab; Google (a sign-in, what renews it, a client's secret); Bedrock; Z.ai
-          r"|" + _AT + r"(?:(?:hf|npm|gsk)_|xai-)[A-Za-z0-9]{20,}|" + _AT + r"gl(?:pat|dt|rt|cbt|ptt|ft|soat|imt|agent|oas)-[A-Za-z0-9_.-]{20,}"
-          r"|" + _AT + r"ya29\.[A-Za-z0-9_.-]{20,}|(?<![/\w])1//0[A-Za-z0-9_-]{30,}|" + _AT + r"GOCSPX-[A-Za-z0-9_-]{20,}"
-          r"|" + _AT + r"ABSK[A-Za-z0-9+/]{40,}={0,2}|\b[0-9a-f]{32}\.[A-Za-z0-9]{16}\b"
+          r"|(?:(?:hf|npm|gsk)_|xai-)[A-Za-z0-9]{20,}|gl(?:pat|dt|rt|cbt|ptt|ft|soat|imt|agent|oas)-[A-Za-z0-9_.-]{20,}"
+          r"|ya29\.[A-Za-z0-9_.-]{20,}|GOCSPX-[A-Za-z0-9_-]{20,}|" + _ABSK +
           # what renews a ChatGPT sign-in: with a digit and a capital, so not a long name in code
-          r"|" + _AT + r"rt[_.](?=[\w.-]{0,200}[0-9])(?=[\w.-]{0,200}[A-Z])[A-Za-z0-9_.-]{24,}")
+          r"|rt[_.](?=[\w.-]{0,200}[0-9])(?=[\w.-]{0,200}[A-Z])[A-Za-z0-9_.-]{24,})")
 _PEM = r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
-_KEY = _PLAIN + "|" + _PEM + r"(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[\s\S]*)"
+_PEM_WHOLE = _PEM + r"(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[\s\S]*)"
+_KEY = _PLAIN + "|" + _PEM_WHOLE
 KEYS = _Later(_KEY)         # by their looks alone; `_SECRET` also takes a commit's number, and what is called a password
+# looked for by themselves as well: a name before the first two (`token: Bearer …`), or "bearer" before the third, takes only
+# their beginning. (What is before that one is looked at from behind its first letters: such a pattern is found at once.)
+_ALONE = _Later(_PEM_WHOLE), _Later(_BEARER), _Later(r"ABSK(?:(?<![A-Za-z0-9]ABSK)|(?<=\\[nrt]ABSK)|(?<=\\u[0-9a-fA-F]{4}ABSK))" + _ABSK[4:])
 # For what a program printed: a private key that is only begun takes the lines that can belong to it, not all that follows
 _PEM_FIRST, _PEM_LAST = re.compile(_PEM), re.compile(r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
 _ROW = re.compile(r"(?:\\[nr]|[\r\n])*((?:(?!\\[nr])[^\r\n])*)")                  # a new line may be written as \n
@@ -68,7 +77,7 @@ _ROW_OF_KEY = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}(?:[ \t,]+(?:[A-Za-z0-9+/]{1,
 _END_OF_KEY = re.compile(r"(?P<before>.*?)\b(?P<v>[A-Za-z0-9+/]{1,39})={0,2}\W*")
 _WORD, _RANDOM, _MIXED = (re.compile(x) for x in (r"[A-Za-z]{5}", r"[A-Z0-9+]", r"[a-z0-9]+[A-Z]|[A-Z]+[a-z0-9]"))
 _HEAD_OF_KEY = re.compile(r"\b(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset): \S+")
-_KEYS_OF_ONE_LINE = _Later(_PLAIN)
+_KEYS_OF_ONE_LINE = _Later(_PLAIN), _ALONE[2]
 # the secret half of an AWS key has no look of its own, only its name and its length
 _AWS_SECRET = re.compile(r"""(?i:secret_?access_?key\\?["']?\s*[=:]\s*\\?["']?)(?P<v>[A-Za-z0-9+/]{40})(?![A-Za-z0-9+/])""")
 _CALLED = r"(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)"
@@ -89,9 +98,12 @@ _SECRET = _secret(r"\S{6,}")
 VALUE = _in_quotes("")
 _SECRET_QUOTED = _Later(_CALLED + VALUE)
 _NAMED = r"""(?P<v>""" + VALUE + r"""|\\?["'][^\s;&|)]\S*|[^\s"',;|]+)"""
+# the name in the quotes too: `docker run -e "DB_PASSWORD=two words"`
+_NAME_IN_QUOTES = (r"""(?P<q>\\?["'])[\w-]{0,40}(?:(?<!by)(?<!com)pass(?:word|wd|phrase)?|_pwd|secret|token|(?:api|access|private|secret)[_-]?key)="""
+                   r"""(?P<v>(?!\s)(?:(?!(?P=q))(?:\\.|[^\\\n])){1,500})(?=(?P=q))""")
 # secrets as a command line has them, besides those `redact` knows by their looks: `redact(x, *COMMAND_SECRETS)`
 COMMAND_SECRETS = tuple(_Later(x, re.I) for x in (
-    r"""(?:pass(?:word|wd|phrase)?|_pwd|secret|token|(?:api|access|private)[_-]?key|credentials?)[\w-]{0,40}["']?[ \t]*[=:][ \t]*"""
+    r"""(?:pass(?:word|wd|phrase)?|_pwd|secret|token|(?:api|access|private)[_-]?key|credentials?)[\w-]{0,40}\\?["']?[ \t]*[=:][ \t]*"""
     + _NAMED,
     # looked at from every option, for one before it may have no value (`--no-token --password …`)
     r"""\s(?=--?[\w-]{0,40}(?:pass(?:word|wd|phrase)?|secret|token|key)[ \t=]+""" + _NAMED + ")",
@@ -101,24 +113,53 @@ COMMAND_SECRETS = tuple(_Later(x, re.I) for x in (
     # NAME:VALUE of `-u`, bare or with the name in quotes, and with both in the same quotes
     *(at + r"""[ \t=]*(?!\\?["']?[a-z]:[\\/])""" + pair for at in (r"\s(?:(?-i:-u)|--(?:proxy-)?user)", r"\bcurl(?=\s)[^\n;|&]*?\s(?-i:-U)")
       for pair in (r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'])+:""" + _NAMED, r"""\\?(?P<q>["'])[^\s:"']+:(?P<v>[^"'\n]+)""")),
-    r"(?<=://)[^\s/@]+(?=@)"))
+    r"(?<=://)[^\s/@]+(?=@)", _NAME_IN_QUOTES))
 
 
-# Chinese and its marks, and a backtick: in words a value ends there, for what follows it has no space before it
-_CHINESE = r"\u3000-\u303f\u3400-\u9fff\uff00-\uffef"
+# Chinese and its marks, and a backtick: in words a value ends there, for what follows it has no space before it. One that
+# begins with either is looked at by itself (`_in_words`).
+_MARKS = r"\u3000-\u303f\uff00-\uffef"
+_CHINESE = r"\u3400-\u9fff" + _MARKS
 _WORD_END = "`" + _CHINESE
 
 
 _NEW_LINE = r"\\[nrt]"                                       # as JSON writes it
+# What Chinese words after the name of an option begin with when they are about it (`--password 参数要改名`), not its value. A
+# password in Chinese that begins so stays readable, unless it ends in a digit or in English and has a digit.
+_ABOUT_IT = (r"参数|选项|开关|标志|变量|字段|属性|配置|设置|命令|功能|问题|处理|默认|必填|可[以选能用]|指定|支持|表示|代表|作为|格式|长度|类型|明文|你的|您的|什么|"
+             r"解析|补|泄[露漏]|冲突|暴露|丢失|重复|为何|修|检查|测试(?![0-9])|崩溃|优化|隐藏|显示|遮|脱敏|加密|存|拼|写|误|登录|连接|启动|重启|重新|运行|执行|失败|成功|出错|报错|生效|无效|没有?|未|不[能要会生对传是支用需再在写填给加带同存应可行变认识正]|"
+             r"有[没问两个一时]|[上下里中][的面]|里|中[有会不]|已|仅|应|由|值|按|先|通过|过期|至[少多]|最[多少长短]|密[码钥]|令牌|口令|进入|提示|回车|留空|环境|手动|自动|随机|太|很|错误|缺[少失]|连不|认证|鉴权|校验|验证|相关|方式|两[个次种]|一样|同[样理]|"
+             r"之[前后]|以[前后及]|另外?|只[是有能要在]|"
+             r"[是和与或及跟也都就才还再又则即会能要必需须得请把被让给对从到在于用因所如若但而并且然时后前来去传填写改加删换放读取收存打输等报的地了吗呢吧着这那该此其怎哪]")
+
+
+# Such words anywhere in it: a sentence, not a password.
+_PROSE = r"的|了|为|是|密码|密钥|令牌|口令|参数|变量|选项"
+_IN_ONE, _HAN = rf"""[^\s"'`,;|{_MARKS}]""", r"(?=[\u3400-\u9fff])"
+_WITH_DIGIT = rf"{_HAN}(?={_IN_ONE}{{0,60}}?[0-9]){_IN_ONE}{{1,60}}(?<=[!-~])(?!{_IN_ONE})"          # `测试123`, not `要8位以上`
+# a full-width sign that is no comma or bracket, with English after it: `Passw0rd！2024`
+_WIDE = rf"(?:[{_MARKS}](?<![\u3000-\u303f\uff08\uff09\uff0c\uff1a\uff1b\uff1f])[^\s\"',;|{_WORD_END}]+)*"
+_WIDE_LOGIN = _WIDE.replace("[^", "[^/@")                      # in an address, before the `@`
 
 
 def _in_words() -> tuple[_Later, ...]:
     """`COMMAND_SECRETS` for where a person or an AI wrote a command among other words: `max_tokens: 4096`, `password=None`
     or `the --token option` is none, and what is around a value stays."""
     end = _WORD_END
-    value = rf"""(?P<v>{_in_quotes(end)}|\\?["'][^\s;&|){end}][^\s{end}]*|[^\s"',;|{end}]+)"""
+    types = r"(?:str|string|int|bool|bytes|float|none|null|undefined|true|false)"
+    with_digit, wide = _WITH_DIGIT, _WIDE
+    chinese = rf"(?:{with_digit}|{_HAN}(?!{_ABOUT_IT}|{_IN_ONE}{{0,60}}?(?:{_PROSE})){_IN_ONE}{{1,60}}(?!{_IN_ONE})){wide}"
+    # what stands after the backtick that ends a piece of code (``use `mysql -p`, then``) is no value
+    ticks = (rf"(?!`+(?:{types}(?=[`\s|\[])|(?:optional|list|dict|union)\[|[^\w\s`]{{1,3}}(?:[\s{end}]|$)|[{_MARKS}]|{_HAN}(?!{with_digit}|{chinese}`)))"
+             rf"(?:(?P<b>`+)(?![\s`-])[^`\n]*[^\s`](?P=b)(?!`)|`+(?![-`])(?:[^\s{end}]++|{with_digit})(?![^\n]{{0,2000}}`))")
+    closes = r"\u201d\u2019\u300d\u300f\u3011"
+    curly = (rf"[\u201c\u2018\u300c\u300e\u3010](?!(?:{_ABOUT_IT})[^0-9\n{closes}]{{0,200}}[{closes}])[^{closes}\n]{{1,200}}[{closes}]")
+    of_a_key = rf"""(?P<v>{_in_quotes(end)}|{curly}|\\?["'][^\s;&|){end}][^\s{end}]*|[^\s"',;|{end}]+{wide}(?:{with_digit})?|{ticks}|{with_digit}{wide})"""
+    value = rf"{of_a_key[:-1]}|{chinese})"                                             # a password; nobody has a key in Chinese alone
+    no_digit = r"""[^"'\n0-9]{0,200}"""
     new_line = r"(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4})"                                # as _AT: how JSON writes one
-    option, word = rf"(?:(?<![A-Za-z0-9_-])|{new_line})", rf"(?:(?<![A-Za-z0-9_])|{new_line})"        # not \b: Chinese may stand before it
+    # here and below `(?=…)` with the letters it can begin with comes first: in a long text that saves half the time
+    option, word = rf"(?=-)(?:(?<![A-Za-z0-9_-])|{new_line})", rf"(?:(?<![A-Za-z0-9_])|{new_line})"        # not \b: Chinese may stand before it
     stop = rf"""(?=[.:)\]}}]*(?:[\s"',;|{end}]|$))"""                                  # the word before it is all there is
     is_type = rf"(?!(?:str|int|bool|bytes|float|none|null|undefined|true|false){stop})"
     next_word = (r"(?!(?:options?|flags?|arguments?|args?|param(?:eter)?s?|values?|settings?|fields?|support|required|optional|mandatory|is|are|was|"
@@ -129,26 +170,39 @@ def _in_words() -> tuple[_Later, ...]:
     user = rf"(?![ \t=]*(?:{is_address}|{numbers}))[ \t=]*"
     opens = rf"""(?:["'`*(\u2018\u201c\u3000-\u303f\uff08]|(?!{_NEW_LINE})\\)"""           # quotes and brackets before a value
     auth = rf"""(?!{opens}|\\|https?:|[&>]){next_word}[^\s"'`\\,;|{end}]+"""
+    a_pass = r"(?-i:(?<=_)PASS)|(?<![a-z0-9])(?:db|sql|smtp|imap|mail|root|user|admin|ftp|ssh|redis|mongo|postgres|pg|rabbitmq)_pass(?![a-z])"
     folder = r"(?!(?:(?<![a-z_;])(?<!;\s)(?<!;\s\s)|(?<=\bOLD))pwd=(?:\.{0,2}[\\/]|~(?:/|\s|$)|\$\(|(?-i:\$\{?[A-Z_]+\}?)(?:[/\s]|$)|[a-z]:[\\/]))"     # not a password
     return tuple(_Later(x, re.I) for x in (
-        folder + r"(?:(?<!by)(?<!com)pass(?:word|wd|phrase)?|pwd|secret|token|(?:api|access|private|secret)[_-]?key|credentials?|(?-i:[A-Z]_KEY))"
-        rf"={is_type}{value}",
-        rf"{option}(?=--?[\w-]{{0,40}}(?:(?<!by)pass(?:word|wd|phrase)?|secret|token|key)(?:[ \t]*=(?:[ \t]+{next_word})?|[ \t]+(?!=){next_word}){value})",
-        rf"{word}(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]{{0,500}}?(?<!mkdir)\s(?-i:-p)(?:[ \t]+{next_word})?"
+        r"(?=[acpst]|(?-i:[A-Z]_KEY))" + folder + r"(?:(?<!by)(?<!com)pass(?:word|wd|phrase)?|pwd|secret|token|(?:api|access|private|secret)[_-]?key|credentials?|(?-i:[A-Z]_KEY))"
+        rf"[=\uff1d]{is_type}{value}",
+        *(rf"{option}(?=--?[\w-]{{0,40}}(?:{names})(?:[ \t]*[=\uff1d](?:[ \t]+{next_word})?|[ \t]+(?![=\uff1d]){next_word}){v})"
+          for names, v in ((r"(?<!by)pass(?:word|wd|phrase)?|secret", value), ("token|key", of_a_key))),
+        rf"(?=[dms]){word}(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]{{0,500}}?(?<!mkdir)\s(?-i:-p)(?:[ \t]+{next_word})?"
         rf"(?!{numbers}){value}",
         # in quotes to their end; else two words, for the first may be the name of a scheme
-        rf"""{word}authorization(?:\\?["'`*])*[ \t]*[=:](?:[ \t]|{opens})*(?P<v>\[redacted\](?!\S)|{auth}(?:[ \t]+{opens}*{auth})?)""",
+        rf"""(?=a){word}authorization(?:\\?["'`*])*[ \t]*[=:](?:[ \t]|{opens})*(?P<v>\[redacted\](?!\S)|{auth}(?:[ \t]+(?:{opens}*{auth}|{chinese}))?|{with_digit})""",
         rf"""(?P<q>["'])(?:proxy-)?authorization[ \t]*:[ \t]*(?P<v>[^"'\\\n]+)(?=\\?(?P=q))""",
-        *(where + user + pair for where in (option + r"(?:(?-i:-u)|--(?:proxy-)?user(?![\w-]))", word + r"curl(?=\s)[^\n;|&]{0,500}?\s(?-i:-U)")
+        *(where + user + pair for where in (option + r"(?:(?-i:-u)|--(?:proxy-)?user(?![\w-]))", "(?=c)" + word + r"curl(?=\s)[^\n;|&]{0,500}?\s(?-i:-U)")
           for pair in (rf"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'`])*:(?!\$\(){value}""", r"""\\?(?P<q>["'])[^\s:"']*:(?P<v>[^"'\n]+)""")),
         # in a tag of the person's own, which stays
         r"<(?P<tag>[\w.-]{0,40}(?:(?<!by)(?<!com)pass(?:word|wd|phrase)?|secret|token|(?:api|access|private)[_-]?key|credentials?))>"
         r"\s*(?P<v>(?!</(?P=tag)>)\S[\s\S]{0,500}?)(?<=\S)\s*</(?P=tag)>",
-        rf"""(?<=://)(?!git@)[^\s/@"'{end}]+(?=@)"""))
+        rf"""(?<=://)(?!git@)[^\s/@"'{end}]+(?=@)""", rf"""(?<=://)[^\s/@:"'`{_MARKS}]*:[^\s/@"'`{_MARKS}]+{_WIDE_LOGIN}(?=@[!-~])""", _NAME_IN_QUOTES,
+        # as JSON has it, but no message about one (`"no_token": "Sign in again"`, `"password": "密码"`); after a colon as Chinese
+        # is typed or Markdown has it, and Chinese after a colon: not a token, which is counted
+        rf"""(?=[acdfimprstu])(?:(?P<w>(?<!by)(?<!com)pass(?:word|wd|phrase)|pwd|{a_pass})|secret|(?P<t>token)|(?:api|access|private|secret)[_-]?key|credentials?)\\?["'][ \t]*:[ \t]*"""
+        rf"""(?:(?P<e>\\?)(?P<q>["'])(?!{types}(?P=e)(?P=q))(?(w)(?!(?:{_ABOUT_IT}){no_digit}["']|{no_digit}(?:密码|口令|错误|不正确|\bpasswords?\b(?=[^"'\n]*\s)|\s(?=[^"'\n]*\bpasswords?\b)){no_digit}["'])|(?![^"'\n]*\s|{no_digit}[\u3400-\u9fff]{no_digit}["']))|(?(t)(?!)|(?=\d{{4,}}(?![\w.]))))"""
+        r"""(?P<v>(?(q)(?:(?!(?P=e)(?P=q))(?:\\.|[^\\\n]))+|\d+))(?(q)(?=(?P=e)(?P=q)))""",
+        rf"""(?:password|passwd|secret|api[_-]?key)["'*`]*[ \t]*[:=\uff1a\uff1d]\**[ \t]*(?P<v>{with_digit}{wide})""",
+        # `d`: Markdown around the name, as in a list of parameters, or a key or `=`: a word of letters alone behind it is about the
+        # thing, but for a password that ends its line. A key is no name of a variable and no file
+        rf"""(?=[acdfimprstu])(?:password|passwd|{a_pass}|(?P<k>(?:api|access|private|secret)[ _-]?key|(?P<t>token))|secret)(?:(?P<d>[*`]+[ \t]*[:\uff1a]\**|[ \t]*[:\uff1a]\*+|(?<=key)[ \t]*[:\uff1a\uff1d]|[ \t]*=)|(?(k)(?!)|[ \t]*[:\uff1a\uff1d]))[ \t]*+(?(k)(?!`+(?-i:[A-Z]+(?:_[A-Z]+)+)`|(?:~|\.\.?|[a-z]:)[\\/]))"""
+        rf"""(?P<v>{_in_quotes(end)}|{curly}|{ticks}|(?!{types}\b){next_word}(?(d)(?=[^\s"',;|{end}]{{0,200}}(?:[0-9!@#$%^&+=]|(?(k)(?!)|[ \t]*(?:$|[\r\n]|\\n))))(?(t)(?=[^\s"',;|{end}]{{0,200}}[a-z])))"""
+        rf"""(?:[^\s"',;|{end}]+{with_digit}|[^\s"',;|{end}]{{6,}}){wide})"""))
 
 
-_ANY_WORD = rf"[^\s{_WORD_END}]{{6,}}|\S{{6,}}"
-_WORD_SECRETS = (_secret(_ANY_WORD), _Later(_CALLED + _in_quotes(_WORD_END)), *_in_words())
+_ANY_WORD = rf"[^\s{_WORD_END}]{{6,}}(?:{_WITH_DIGIT})?|\S{{6,}}"
+_WORD_SECRETS = (_secret(_ANY_WORD), _Later(_CALLED + _in_quotes(_WORD_END)), *_ALONE, *_in_words())
 _LONGER = r"|\b[0-9a-f]{41,}\b"                    # than a commit's number
 _BUT_COMMITS = (_secret(_ANY_WORD, _LONGER), *_WORD_SECRETS[1:])
 _AGREED_TO = (*_BUT_COMMITS, _secret(r"\S{6,}", _LONGER), _SECRET_QUOTED, *COMMAND_SECRETS)
@@ -179,8 +233,22 @@ _INJECTED = ("# AGENTS.md instructions", "<environment_context>", "<user_instruc
              "<command-name>", "<local-command-", "<system-reminder>", "Caveat: The messages below were generated by the user while")
 
 
+def command_line(words: list[str]) -> str:
+    """A command kept word by word, as one line that shows where each word ends, so that all of a password is masked: what a shell
+    was given, else the words, in quotes behind the name of an option (`-p"a b"`, `NAME="a b"`) unless they are plain."""
+    if re.fullmatch(r"-(?!exec)[lixeu]{0,3}c|(?i:-command|/c)", "".join(words[-2:-1])):
+        return words[-1]
+    return " ".join(x if re.fullmatch(r"[\w./:\\@%+~=-]+", x) else (m := re.match(r"--?[\w-]+=|[A-Za-z_]\w*=|-[A-Za-z]|", x))[0]
+                    + json.dumps(x[m.end():], ensure_ascii=False) for x in words)
+
+
 def redact(text: str, *more: re.Pattern) -> str:
-    return redacted(text or "", _SECRET, _SECRET_QUOTED, *more)
+    return redacted(text or "", _SECRET, _SECRET_QUOTED, *_ALONE, *more)
+
+
+def redact_all(text: str) -> str:
+    """`redact` for what may be a command, what somebody said, or both."""
+    return redact(redact_agreed(text))
 
 
 def redact_words(text: str, commits: bool = False) -> str:
@@ -267,7 +335,7 @@ def redact_agreed(text: str) -> str:
 def without_keys(text: str) -> str:
     """What a program printed, for someone who has to work with it: only what looks like a key is taken out. A commit's
     number stays, and so does what is merely called a token (`assert token == 'abc'`), unlike with `redact`."""
-    return redacted(_without_private_keys(text), _KEYS_OF_ONE_LINE, _AWS_SECRET)
+    return redacted(_without_private_keys(text), *_KEYS_OF_ONE_LINE, _AWS_SECRET)
 
 
 # a mask that is there already: all of a value but for marks, up to where the next thing begins
@@ -378,7 +446,9 @@ def read_codex(path: Path) -> dict:
             d["files"] += list((it.get("changes") or {}).keys())
         elif typ == "item_completed" and it.get("type") == "CommandExecution" and it.get("exit_code") not in (0, None):
             cmd = it.get("command") or []
-            d["failed"].append({"cmd": cmd[-1] if isinstance(cmd, list) and cmd else str(cmd),
+            if isinstance(cmd, list) and cmd:            # what a shell was given, else all the words: the last may be a password
+                cmd = command_line([str(x) for x in cmd])
+            d["failed"].append({"cmd": str(cmd),
                                 "exit": it.get("exit_code"), "out": redact_words(it.get("aggregated_output") or "")[-300:]})
         elif typ == "task_complete" and pl.get("last_agent_message"):
             d["final"] = pl["last_agent_message"]
@@ -596,20 +666,25 @@ def _slug(folder) -> str:
 def another_folder(cwd, root: Path, name: Callable[[str], str]) -> bool | None:
     """A tool names the folder of a project's conversations after its path (`name`), and two projects can get one name:
     was the conversation opened at `cwd` opened in another of these than `root`? None: that has another name (the
-    conversation was brought here), or it cannot be told. A folder that is gone was renamed to this one."""
+    conversation was brought here), or is no folder's. One that is gone or cannot be looked at is another, too: it may have
+    been renamed to this one, but nothing says so, and the person can name the conversation."""
     try:
         if name(str(Path(cwd).resolve())) != name(str(root.resolve())):
             return None
-        return not os.path.samefile(cwd, root)
-    except FileNotFoundError:
-        return False
+        here, there = (os.path.normcase(Path(x).resolve()) for x in (root, cwd))
+        if here == there:
+            return False
+        try:
+            return not os.path.samefile(cwd, root)
+        except OSError:
+            return True
     except (OSError, ValueError, TypeError, RuntimeError):       # RuntimeError: a symlink loop (3.11, 3.12)
         return None
 
 
 def of_another_folder(f: Path, root: Path) -> bool:
-    """Does this Claude session say, in the first record that can tell, that it was opened in another project whose
-    folder has the same name (another_folder)?"""
+    """Was this Claude session opened in another project whose folder has the same name (another_folder), as the first record
+    that can tell has it? One where no record names a folder may have been."""
     last = None
     try:
         with f.open("rb") as lines:
@@ -625,7 +700,7 @@ def of_another_folder(f: Path, root: Path) -> bool:
                     last = cwd
     except OSError:
         pass
-    return False
+    return last is None
 
 
 def claude_project_dirs(root: Path, home: Path | None = None) -> list[Path]:
@@ -887,7 +962,7 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
         goal_head = "## Goal (the person's first message)"
         goal = users[0] if users else "(no user message found)"
     d = {**d, "final": redact_words(d["final"] or ""),
-         "failed": [{**x, "cmd": redact(str(x["cmd"]), *COMMAND_SECRETS), "out": redact_words(str(x["out"]))} for x in d["failed"]]}
+         "failed": [{**x, "cmd": redact(redact_words(str(x["cmd"])), *COMMAND_SECRETS), "out": redact_words(str(x["out"]))} for x in d["failed"]]}
     recent = users[-3:] if len(users) > 1 else []
     earlier = users[1:-3] if len(users) > 4 else []
     files = list(dict.fromkeys(d["files"]))

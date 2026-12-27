@@ -294,7 +294,7 @@ quota_unit = 1.0          # units per input/output token, including cache reads/
 # Precedence: provider model > provider base > vendor model > vendor base > billing.quota_unit.
 
 [report]
-publish_dir = ""          # 你的私有用量仓库的本地克隆；ccx report --publish 提交到这里
+publish_dir = ""          # 你的私有用量仓库的本地克隆；ccx report --publish 提交到这里；不在 GitHub 上的写成「文件夹#private=远端地址」，由你确认它是私有的
 
 [tiers.T0]
 label = "自己做"
