@@ -43,6 +43,7 @@ def test_bare_piece_lines_are_plain_text_only_for_modules(text):
 
 @pytest.mark.parametrize("text", ["", "  \n", "{}", '{"status": "done"}', '{"status":', "[]",
                                   "[1]", "[1, 2", '["p1"] done: A', '["[p1] done: A"]', "[[p1] done: A]",
+                                  "[ ] done: A", "[1, 2] done: A", '["api v2"] done: A', "[ui:nav] done: {broken",
                                   "[p1] doneish: A", "[p1] done: {broken", "[p1] error: failed", "[p1] done,",
                                   "[p1] done: A\nTraceback (most recent call last):", "[p1] done: A\nError: offline",
                                   "broken: {bad}", "Service failure: try again", "Error: failed to start",
@@ -178,7 +179,7 @@ class TestPlain(QEnv):
         assert after["result"]["status"] == "partial"
         assert self.items()[item]["status"] != "done" and dep not in self.q("ls", "--long")["ready"]
 
-    def merged(self, *, answer="- [p1] done: A\n- [p2] done: B", fault=None, **first):
+    def plain_batch(self, answer, fault, ids=("p1", "p2"), **first):
         self.git_init()
         self.env["FAKE_PLAIN_ANSWER"] = answer
         if fault:
@@ -186,14 +187,18 @@ class TestPlain(QEnv):
         if fault == "stop":
             self.env.update(CCX_CODEX_BIN="none", CCX_GEMINI_BIN="none")
         mode = "on" if fault == "stop" else "off"
-        tasks = [{"id": f"p{i}", "to": "demo", "tier": "T1", "mode": "write", "review": mode, "minutes": 2,
-                  "brief": f"write piece {i}", "cwd": str(self.work)} for i in (1, 2)]
+        tasks = [{"id": pid, "to": "demo", "tier": "T1", "mode": "write", "review": mode, "minutes": 2,
+                  "brief": f"write piece {i}", "cwd": str(self.work)} for i, pid in enumerate(ids, 1)]
         tasks[0].update(first)
         plan = self.work / "plan.json"
         plan.write_text(json.dumps({"tasks": tasks}), encoding="utf-8")
-        out = self.j(*([fault] if fault else []), "batch", str(plan), "--from", "claude", "--merge", "--force", code=2)
+        return self.j(*([fault] if fault else []), "batch", str(plan), "--from", "claude", "--merge", "--force", code=2)
+
+    def merged(self, *, answer="- [p1] done: A\n- [p2] done: B", fault=None, ids=("p1", "p2"), **first):
+        out = self.plain_batch(answer, fault, ids, **first)
         res = out["results"]
         assert len(res) == 2 and res[0]["run_id"] == res[1]["run_id"]
+        assert [r["label"] for r in res] == list(ids)
         assert all("JSON" in r["hint"] and r["status"] == r["piece_state"] for r in res)
         rec = self.rec(res[0]["run_id"])
         assert (Path(rec["cwd"]) / "agy.txt").is_file()
@@ -223,6 +228,34 @@ class TestPlain(QEnv):
     def test_merged_as_prompted_without_bullets(self):
         assert self.merged(answer="[p1] done: A\n[p2] done: B", check={"file_exists": "agy.txt"}) == [
             (True, "done"), (False, "unverified")]
+
+    def test_space_in_first_piece_id(self):
+        assert self.merged(ids=("api v2", "ui:nav"), answer="[api v2] done: A\n[ui:nav] done: B",
+                           check={"file_exists": "agy.txt"}) == [(True, "done"), (False, "unverified")]
+
+    def test_colon_in_first_piece_id(self):
+        assert self.merged(ids=("ui:nav", "api v2"), answer="[ui:nav] done: B\n[api v2] done: A") == [
+            (False, "unverified")] * 2
+
+    def test_stop_during_unfinished_review_prevents_partial_retry(self):
+        put(self.hub / "modules", name="judge", vendor="judge-co", command="judge")
+        self.env.update(CCX_JUDGE_BIN=self.env["CCX_DEMO_BIN"], CCX_CLAUDE_BIN="none")
+        self.j("config", "set", "modules.on", "demo;judge")
+        Paths(self.hub).user_tiers.write_text('[review]\nby = {demo = "judge:some-model:low"}\n', encoding="utf-8")
+        answer = "[p1] partial: missing A\n[p2] done: B"
+        out = self.plain_batch(answer, "stop")
+        group, = out["merged"]
+        rec = self.rec(group["run_id"])
+        assert rec["stop_requested"] and rec["review"]["verdict"] == "not-run"
+        assert self.rec(rec["review"]["run_id"])["plain_reply"] and rec["result"]["summary"] == answer
+        assert len([c for c in self.calls() if "prompt" in c]) == 2, group
+        assert not group["fix_run"] and not group["spun_off"] and group["stopped"] == "user_stopped"
+        assert group["stopped_run"] == rec["run_id"]
+        assert all(not r["ok"] and r["kind"] == "user_stopped" and "JSON" in r["hint"] for r in out["results"])
+        ev, = [r for r in ledger.rows(Paths(self.hub)) if r.get("type") == "merge"]
+        assert ev["stopped"] == "user_stopped"
+        for rows in (rec["pieces"], ev["pieces"]):
+            assert [r["state"] for r in rows] == ["not_run", "unverified"]
 
     def test_stop_during_review_keeps_plain_pieces_unverified(self):
         self.env["FAKE_REVIEW"] = "issues"

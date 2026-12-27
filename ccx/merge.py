@@ -305,7 +305,8 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         except (OSError, ValueError):
             start = None
     start = start or {"status": "Unknown", "reason": "merged dispatch snapshot unavailable"}
-    checks = Checks(cfg, cwd, Path(getattr(p, "runs", ".")) / rec["run_id"], rec, run_check, enabled=True,
+    runs = Path(getattr(p, "runs", "."))
+    checks = Checks(cfg, cwd, runs / rec["run_id"], rec, run_check, enabled=True,
                     start=start, mark_attempt=False)
     base = compact(rec)
     kind = rec.get("kind")
@@ -330,7 +331,12 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
 
     def later(req):
         """One more run for this group; None when it was not started. What the group has done stays."""
-        nonlocal no_net, no_more
+        nonlocal no_net, no_more, stop_kind, stop_run
+        # An unfinished review can leave the writer's kind intact. A stop can also arrive after its last write.
+        for parent in (rec, fix):
+            if parent and (parent.get("stop_requested") or (runs / parent["run_id"] / "stop.request").exists()):
+                stop_kind, stop_run = "user_stopped", parent["run_id"]
+                return None
         try:
             got = run(req, p)
         except (diskroom.NotStarted, NoRungLeft, SessionBusy) as e:

@@ -57,9 +57,10 @@ Only for these experimental modules, a plain final answer on a clean `end_turn` 
 Both read and write pieces without evidence wait as `unverified`. Their dependents wait too. `ccx q accept --all-ready`
 skips them. Read the answer and check the work before accepting a piece by name.
 
-In `ccx batch --merge`, plain lines such as `[p1] done: A` and `[p2] done: B` can start directly with the piece ID.
+In `ccx batch --merge`, plain lines can start directly with a piece ID, including `[api v2] done: A` and `[ui:nav] done: B`.
 Each piece needs evidence. A check for one piece covers only that piece. If the run stops during review or the disk
 fills up after the answer arrives, unverified pieces keep the format warning and the reason the run stopped.
+A stop also prevents automatic retries of `partial` pieces when the reviewer gave no verdict.
 
 A reviewer's plain “REVIEW: pass” leaves the review unfinished. ccx tries the next eligible reviewer
 and, with late review enabled, keeps the review due if none succeeds. A later independent pass can complete a plain
