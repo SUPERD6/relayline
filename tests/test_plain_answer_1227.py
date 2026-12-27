@@ -33,7 +33,18 @@ def test_plain_answer_is_not_a_review_or_a_builtin_result():
     assert review.verdict(oc.result)["verdict"] != "pass"
 
 
+@pytest.mark.parametrize("text", ["[p1] done: A\n[p2] done: B", "[p1] done", "[#1] partial: missing A",
+                                  "[module-2] failed: missing B"])
+def test_bare_piece_lines_are_plain_text_only_for_modules(text):
+    assert not reply(text, parse=antigravity.ADAPTER.parse).ok
+    oc = reply(text)
+    assert oc.ok and oc.plain_reply and oc.result["summary"] == text and oc.result["status"] == "partial"
+
+
 @pytest.mark.parametrize("text", ["", "  \n", "{}", '{"status": "done"}', '{"status":', "[]",
+                                  "[1]", "[1, 2", '["p1"] done: A', '["[p1] done: A"]', "[[p1] done: A]",
+                                  "[p1] doneish: A", "[p1] done: {broken", "[p1] error: failed", "[p1] done,",
+                                  "[p1] done: A\nTraceback (most recent call last):", "[p1] done: A\nError: offline",
                                   "broken: {bad}", "Service failure: try again", "Error: failed to start",
                                   "Traceback (most recent call last):\nRuntimeError: failed", "RuntimeError: offline",
                                   "429 Too many requests", "```json\nnot valid\n```"])
@@ -167,22 +178,38 @@ class TestPlain(QEnv):
         assert after["result"]["status"] == "partial"
         assert self.items()[item]["status"] != "done" and dep not in self.q("ls", "--long")["ready"]
 
-    def merged(self, **first):
+    def merged(self, *, answer="- [p1] done: A\n- [p2] done: B", fault=None, **first):
         self.git_init()
-        self.env["FAKE_PLAIN_ANSWER"] = "- [p1] done: A\n- [p2] done: B"
-        tasks = [{"id": f"p{i}", "to": "demo", "tier": "T1", "mode": "write", "review": "off", "minutes": 2,
+        self.env["FAKE_PLAIN_ANSWER"] = answer
+        if fault:
+            self.ccx_entrypoint = FAKES / "ccx_after_reply.py"
+        if fault == "stop":
+            self.env.update(CCX_CODEX_BIN="none", CCX_GEMINI_BIN="none")
+        mode = "on" if fault == "stop" else "off"
+        tasks = [{"id": f"p{i}", "to": "demo", "tier": "T1", "mode": "write", "review": mode, "minutes": 2,
                   "brief": f"write piece {i}", "cwd": str(self.work)} for i in (1, 2)]
         tasks[0].update(first)
         plan = self.work / "plan.json"
         plan.write_text(json.dumps({"tasks": tasks}), encoding="utf-8")
-        out = self.j("batch", str(plan), "--from", "claude", "--merge", "--force", code=2)
+        out = self.j(*([fault] if fault else []), "batch", str(plan), "--from", "claude", "--merge", "--force", code=2)
         res = out["results"]
         assert len(res) == 2 and res[0]["run_id"] == res[1]["run_id"]
         assert all("JSON" in r["hint"] and r["status"] == r["piece_state"] for r in res)
         rec = self.rec(res[0]["run_id"])
         assert (Path(rec["cwd"]) / "agy.txt").is_file()
         assert rec["result"]["summary"] == self.env["FAKE_PLAIN_ANSWER"]
+        assert rec["plain_reply"] and rec["result"]["status"] == "partial"
+        if fault:
+            kind = "user_stopped" if fault == "stop" else "env"
+            assert not rec["ok"] and rec["kind"] == kind
+            assert all(r["kind"] == kind and r["plain_reply"] for r in res)
+            if fault == "stop":
+                assert rec["stop_requested"] and rec["review"]["verdict"] == self.env["FAKE_REVIEW"]
+            else:
+                assert rec["disk_full"] and ("synthetic disk full" in rec["disk_full"]) == (fault == "enospc")
         ev, = [r for r in ledger.rows(Paths(self.hub)) if r.get("type") == "merge"]
+        if fault:
+            assert ev["stopped"] == out["merged"][0]["stopped"] == rec["kind"]
         for rows in (rec["pieces"], ev["pieces"]):
             assert [(r["ok"], r["state"]) for r in rows] == [(r["ok"], r["status"]) for r in res]
         return [(r["ok"], r["status"]) for r in res]
@@ -192,6 +219,24 @@ class TestPlain(QEnv):
 
     def test_merged_plain_one_check_only_verifies_its_piece(self):
         assert self.merged(check={"file_exists": "agy.txt"}) == [(True, "done"), (False, "unverified")]
+
+    def test_merged_as_prompted_without_bullets(self):
+        assert self.merged(answer="[p1] done: A\n[p2] done: B", check={"file_exists": "agy.txt"}) == [
+            (True, "done"), (False, "unverified")]
+
+    def test_stop_during_review_keeps_plain_pieces_unverified(self):
+        self.env["FAKE_REVIEW"] = "issues"
+        assert self.merged(fault="stop") == [(False, "unverified")] * 2
+
+    def test_stop_is_not_overruled_by_a_passing_review(self):
+        self.env["FAKE_REVIEW"] = "pass"
+        assert self.merged(fault="stop") == [(False, "unverified")] * 2
+
+    def test_no_room_after_answer_keeps_plain_pieces_unverified(self):
+        assert self.merged(fault="no_room") == [(False, "unverified")] * 2
+
+    def test_emergency_record_keeps_plain_pieces_unverified(self):
+        assert self.merged(fault="enospc") == [(False, "unverified")] * 2
 
     def test_module_exits_nonzero_after_its_last_message(self):
         self.env["FAKE_STATUS_ANTIGRAVITY"] = "plain_then_error"

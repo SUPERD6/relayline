@@ -1212,6 +1212,13 @@ class _Beat(threading.Event):
         self.unlisted = self.decided = self.closing = self.done = False
 
 
+def _keep_result(record: dict, oc: Outcome) -> None:
+    """Keep the answer and its origin together, even when a later step fails or is stopped."""
+    record["result"] = oc.result
+    if oc.plain_reply and oc.result is not None:
+        record["plain_reply"] = True
+
+
 def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
     """#1876: the hub's disk is full. No check, review, retry or other agent: they would meet it too, and what they find
     could not be written down. The answer stays; one that stopped for a reason of its own (quota, a timeout) keeps it."""
@@ -1363,8 +1370,8 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
         readmcp.not_gone_on(record)
         daymoney.give(record)
         oc = _disk_stop(oc or Outcome(ok=False, kind="error"), record, why)
-        record.update(state="stopped" if oc.kind == "user_stopped" else "finished", ok=False, kind=oc.kind, error=oc.error,
-                      result=oc.result)
+        _keep_result(record, oc)
+        record.update(state="stopped" if oc.kind == "user_stopped" else "finished", ok=False, kind=oc.kind, error=oc.error)
         if (moved := record.get("quota_fallback")) and [a["agent"] for a in record["attempts"][-1:]] == [moved["from"]]:
             _nobody_went_on(record, why)
     try:
@@ -3359,7 +3366,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     status = (oc.result or {}).get("status")
     if record.get("parallel_fork_turns") and any(a.get("agent") != "codex" for a in record["attempts"]):
         record["parallel_fork_turns_moved"] = True    # it went on another agent: no spawn_agent there (M3 drops it)
-    record.update(result=oc.result, ok=oc.ok, error=None if oc.ok else oc.error,
+    _keep_result(record, oc)
+    record.update(ok=oc.ok, error=None if oc.ok else oc.error,
                   auth_problem=oc.auth_problem, kind=oc.kind,
                   state="stopped" if oc.kind == "user_stopped" else "finished")
     if oc.kind == "timeout" and record["attempts"]:
@@ -3652,8 +3660,7 @@ def _answer_status(req: Request, record: dict, oc: Outcome, status: str | None) 
             and not str(req.label or "").startswith("discuss") and no_answer(oc.result or {}, req.user_task)):
         # A read run's answer is its summary: none is not a success.
         record["kind"] = "no_answer"
-    if oc.plain_reply and oc.ok and oc.result:
-        record["plain_reply"] = True
+    if record.get("plain_reply") and oc.ok:
         settle_plain_reply(record)
         status = record["result"]["status"]
     return status

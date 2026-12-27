@@ -19,10 +19,11 @@ After the merged run, per piece:
 - it has a check: the check decides (passed = done), whatever the run's overall status;
 - its check passed but shows nothing, as it ran no test (or a program the run brought in): `unverified` unless a review passed the
   whole diff, as in a queue. Not done, and not redone: doing the work again gives the check no test to run;
-- no check: its own `[id] done|partial|failed` line decides; no line = `unconfirmed` (not done, not redone: the lead
-  looks), partial counts as not done.
+- no check: its own `[id] done|partial|failed` line decides, except that a plain reply cannot certify completion.
+  No line = `unconfirmed` (not done, not redone: the lead looks), partial counts as not done.
 If the run stopped for a reason a retry does not fix (quota, auth, `ccx stop`, timeout, the machine, over budget,
 needs write), nothing more is started: pieces not shown done are `not_run`, with the run's kind, for `ccx resume`.
+Plain replies still awaiting evidence keep their `unverified` state alongside the reason for the stop.
 Otherwise the pieces not done (and the unconfirmed ones) get one follow-up in the same session; a piece whose check
 still fails, or that it still reports failed/partial, becomes a run of its own on the usual ladder. The merged run
 never escalates and starts no sub-agents of its own. Every follow-up and spun-off run carries `merge_of` (run.json
@@ -437,6 +438,8 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     for x in pieces:
         if held:
             x["ok"], x["state"] = False, held
+        elif stop_kind and x["state"] == UNVERIFIED and x.get("plain_reply"):
+            continue  # keep both the provisional state and the stop, even if a review came back as it stopped
         elif x["state"] == UNVERIFIED and seen:
             x["ok"], x["state"] = True, "done"
         elif stop_kind and not x["ok"]:
@@ -529,7 +532,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                 out["kind"] = BASELINE_FAILED
                 out["hint"] = "baseline already fails; no check repair or escalation; fix the baseline before accepting"
                 out["recap"] = "check_baseline_failed: baseline already fails; no check repair or escalation"
-            elif x["state"] == "not_run":
+            elif stop_kind and x["state"] in ("not_run", UNVERIFIED):
                 out["kind"] = stop_kind
                 out["hint"] = f"the merged run stopped ({stop_kind}); continue with `{' '.join(['ccx resume', stop_run, *jobcost.raised(fix or rec)])}`"
             elif held:

@@ -114,7 +114,11 @@ def _module_report(result: dict) -> bool:
 def _plain_answer(answer: str) -> bool:
     """Leave damaged structured reports and possible CLI diagnostics on the error path."""
     s = answer.strip()
-    return bool(s and not s.startswith(("[", '"', "```")) and "{" not in s and "}" not in s
+    # A merged summary starts with the requested [id] line. Other leading brackets may be a JSON array.
+    if s.startswith("[") and not re.match(
+            r"\[[\w.#/-]{1,80}\][ \t]+(?:done|partial|failed)(?::[ \t]*\S|[ \t]*\r?$)", s, re.M):
+        return False
+    return bool(s and not s.startswith(('"', "```")) and "{" not in s and "}" not in s
                 and s not in ("null", "true", "false") and classify(s) == "error" and not login_refused(s)
                 and not re.search(r"(?im)^(?:[\w.]*(?:error|exception)|fatal|panic|traceback|failed|timeout|timed out)\b", s))
 
