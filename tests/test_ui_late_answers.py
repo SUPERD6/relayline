@@ -156,9 +156,12 @@ def test_a_button_retries_only_the_receipt_after_a_failed_read(page, status):
     b.wait_for("receipts.length === 3")
     message = b.evaluate("""document.querySelector('a[href$="/runs/started"]').closest('[role=status]').innerText""")
     assert ("Could not confirm" in message or "暂时无法确认" in message) and "Didn't work" not in message and "没成功" not in message
-    b.evaluate("receipts[2]({ok:true, pending:false, href:'/runs/started'}); true")
-    b.wait_for("!text('#main').includes('Could not confirm') && !text('#main').includes('暂时无法确认')")
-    assert b.evaluate("""!!document.querySelector('a[href$="/runs/started"]') && held.length === 3""")
+    b.evaluate("receipts[2]({ok:true, pending:true, href:null}); true")
+    b.wait_for("receipts.length === 4")
+    assert b.evaluate("""!!document.querySelector('a[href$="/runs/started"]')""")
+    b.evaluate("receipts[3]({ok:false, pending:false, delegated:false, reason:'later refusal', href:null}); true")
+    b.wait_for("text('#main').includes('later refusal')")
+    assert b.evaluate("""!document.querySelector('a[href$="/runs/started"]') && held.length === 3""")
 
 
 def test_two_button_results_keep_their_own_commands_after_switching_piece(page):

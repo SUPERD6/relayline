@@ -635,6 +635,7 @@
         a.retryAt = Date.now() + a.delay;
         return;
       }
+      if (result.pending && !result.href && a.result.href) result.href = a.result.href;
       if (a.unconfirmed || !result.pending || result.href !== a.result.href) changed = true;
       a.unconfirmed = false;
       a.delay = 0;
