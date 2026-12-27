@@ -10,11 +10,13 @@ import threading
 import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack
 from contextvars import copy_context
 from pathlib import Path
 
 from .. import cliparts, decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
-    own_files, personcheck, plan_check, printed, queue as wq, resources, takeover_run, unattended, verdicts, viewdata, waitcount, waitlist, wholejob
+    own_files, personcheck, plan_check, printed, queue as wq, resources, same_task, takeover_run, unattended, verdicts, viewdata, waitcount, \
+    waitlist, wholejob
 from ..assessment import assess, late_problems, open_issues, review_of, review_status
 from ..budget_hold import Holds, left_of
 from ..check_shell import refuse_unless_every_line_runs
@@ -33,7 +35,7 @@ from ..runners import proc_start, still_at_work
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
 from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches
 from ..workspace import canonical, worktree_repo
-from .common import _caller, _out, other_mode, resolve, user_file
+from .common import _caller, _out, answer_out, other_mode, resolve, user_file
 from .list_on import BG, afterwards, left_alone, news
 from ..gitconfig import said_held
 from ..jsonfile import atomic_json
@@ -164,7 +166,7 @@ def _cmd_q(a) -> int:
             from ..ability import after_verdict
             after_verdict(p)
             onlyperson.settled(p, {x["run"] for x in out.get("accepted") or [] if x.get("run")})
-        _out(out)
+        answer_out(out)
         return code
     elif a.q_cmd in ("run", "resume"):
         _check_retry_options(getattr(a, "retry", None), a.force, getattr(a, "reason", None), wq.load(root))
@@ -869,7 +871,28 @@ def _none_here(a, p, root: Path) -> dict | None:
     return {"refused": refused, "why": "; ".join(f"{', '.join(ids)}: {why}" for why, ids in said.items())} if said else None
 
 
-def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got: dict | None = None,
+def _fixed(p, rec: dict) -> dict | None:
+    """The run whose review this one answers (a fix round)."""
+    try:
+        return ledger.load_run(p, rec["review_of"]) if rec.get("review_of") else None
+    except (OSError, ValueError):
+        return None                              # only how often it climbed there is not counted then
+
+
+def _first_run(p, it: dict) -> str | None:
+    """Of a piece whose last run was the round after a review: the one that did the work."""
+    try:
+        return ledger.load_run(p, it["run"]).get("review_of") if it.get("run") else None
+    except (OSError, ValueError):
+        return None
+
+
+def _one(*a, **k) -> dict:
+    with ExitStack() as held:                    # the task, until it has ended (ccx/same_task.py)
+        return _one_held(held, *a, **k)
+
+
+def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got: dict | None = None,
          worktree: bool = False, user_force: bool = False, max_usd: float | None = None,
          cap_since: float | None = None) -> dict:
     """Route and run one queue item; write its outcome back. Never raises (a thread must report).
@@ -877,6 +900,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
     worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`).
     max_usd, cap_since: `ccx q run --max-usd`, and when it was said if the alarm says it again; the piece keeps what
     `wq.named_cap` makes of it."""
+    from ..transcript import cut
     rec, live = None, None
     published = finished = False
     batch = (got or {}).get("batch")
@@ -936,6 +960,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             kw = {"to": agent, "tier": "auto"}    # #1621: that agent holds its session, so the model is that run's too
             #                                       (as `ccx resume`), not one routing now picked, maybe for another vendor
             route.pop("not_considered", None)     # said about that pick (#1757)
+        kw = nod.last_start(p, standing, it, kw, cfg)
         if warm and (resume or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
                      or other_mode(last, spec["mode"], kw["to"])):
             warm = None                    # its own session, another agent's (#1612), or one that keeps the other mode
@@ -943,6 +968,18 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         # (ledger.new_run_id makes its folder: two pieces started in the same second can no longer draw one id and
         # share a run folder and a ccx/<run> branch)
         live = ledger.new_run_id(p)
+        from .delegation import Doing, done_before
+        # its `worktree` is where its last run was, not a wish as in a plan: a later try is the same task
+        name = same_task.key_of({**it, "worktree": None, "mode": m["mode"], "mode_source": m["source"]}, root)
+        last = None if it.get("run") or it.get("tries") else same_task.last(p, name)
+        if last and any(last[0] in (x.get("run"), x.get("live"), _first_run(p, x)) and x.get("title") != it.get("title") for x in wq.load(root)["items"].values()):
+            last = None                    # another piece of this list, in the same words: it is meant
+        before = done_before(p, last)
+        try:
+            held.enter_context(same_task.hold_here(p, name, live))
+        except same_task.Going as e:
+            _dropped_empty_run(p, live)
+            return {"id": it["id"], "status": it["status"], **{k: v for k, v in Doing(e).row.items() if k != "ok"}}
         resources.attach(p, (got or {}).get("claim"), live)        # #1259: from now the claim is as live as this run
         note = {"retry_reason": it["_retry_reason"]} if "_retry_reason" in it else {}
         if note and it.get("failures", 0) >= wq.failure_limit(cfg):          # one more try, also when a limit or a question ends it
@@ -1066,13 +1103,14 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if why:
             fields.update(why=why, resume=_same_session(why, rec), **(_capped(rec) if why == wq.STOPPED else {}))
         # another tool that went on after a limit and failed at the work itself: that is a try
-        fields |= nod.after(standing, it, rec, attempt, why, cfg, pressure=_held_up(rec))
+        fields |= nod.after(standing, it, rec, attempt, why, cfg, pressure=_held_up(rec), fixed=_fixed(p, rec))
         if fields["status"] == "todo":
             fields.pop("why", None)
         again = nod.goes_on(standing, fields, limited)
         if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, **fields)):
             return stale()
         out = {"id": it["id"], "status": "blocked" if "questions" in fields else attempt, "run": rec["run_id"],
+               **({"done_before": before} if before else {}),
                "assessment": res.get("assessment") or assess(rec), **_retry_hint(it["id"], fields, cfg, again), **_still_open(rec)}
         if "questions" in fields:
             out["asks"] = decisions.describe(fields["questions"][-1])
@@ -1117,7 +1155,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why,
                                                 **earlier))
         except OUT_OF_REACH as e2:
-            left = {"not_recorded": f"{type(e2).__name__}: {e2}"[:300], "next": LEFT_DOING}
+            left = {"not_recorded": cut(f"{type(e2).__name__}: {e2}", 300), "next": LEFT_DOING}
         if got is not None:
             got["stop"] = {"stopped": "dispatch stopped", "ask": why}
         return {"id": it["id"], "skipped": why, **left}
@@ -1134,7 +1172,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                     _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why,
                                                         **earlier))
             except OUT_OF_REACH as e2:
-                left = {"not_recorded": f"{type(e2).__name__}: {e2}"[:300], "next": LEFT_DOING}
+                left = {"not_recorded": cut(f"{type(e2).__name__}: {e2}", 300), "next": LEFT_DOING}
             if isinstance(e, NotInstalled):
                 return {**_not_here(it, why, e.refused), **left}
             if isinstance(e, DayUsedUp):
@@ -1146,7 +1184,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                 got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else
                                "no copy" if isinstance(e, diskroom.NotStarted) else "held", "ask": why}
             return {"id": it["id"], "skipped": why, **left}
-        why = f"{type(e).__name__}: {e}"[:300]
+        why = cut(f"{type(e).__name__}: {e}", 300)
         if isinstance(e, OUT_OF_REACH):
             if finished:                 # the piece stays `doing` with this run as `live`: that is where resume looks
                 more = ("the run ended and its record is kept, but the queue could not be updated. Once nothing holds "
@@ -1175,7 +1213,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             try:
                 _until_in_reach(lambda: _write_back(p, root, it["id"], live if published else None, **back))
             except OUT_OF_REACH as e2:
-                left = {"not_recorded": f"{type(e2).__name__}: {e2}"[:300], "next": LEFT_DOING}
+                left = {"not_recorded": cut(f"{type(e2).__name__}: {e2}", 300), "next": LEFT_DOING}
             return {"id": it["id"], "skipped": said, **left}
         row = {"id": it["id"], "status": "failed", "error": why}
         ran = {}
@@ -1204,7 +1242,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             if got is not None:
                 got["again"] = again
         except Exception as e2:  # noqa: BLE001   writing the failure back failed too: still report, never raise
-            row["not_recorded"] = f"{type(e2).__name__}: {e2}"[:300]
+            row["not_recorded"] = cut(f"{type(e2).__name__}: {e2}", 300)
         return row
     finally:
         resources.release(p, (got or {}).get("claim"))             # the port, database or file is free again
@@ -2007,7 +2045,7 @@ def _run(a, root: Path) -> int:
              **{k: out[k] for k in ("held", "unverified", "list", "went_on") if out.get(k)}})
     except OSError:
         pass
-    _out(out)
+    answer_out(out)
     if bg:
         _tell_lead(a, root, out)
     return code
@@ -2062,7 +2100,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     status, why = _settle(whole := wholejob.Earlier(p)(last), stopped)
                     fields = {"resume": _same_session(why, last), **({"why": why} if why else {}),
                               **nod.after(getattr(a, "nod", None), it, last, status, why, cfg,
-                                          pressure=_held_up(last))}
+                                          pressure=_held_up(last), fixed=_fixed(p, last))}
                     if fields["status"] == "todo":
                         fields.pop("why", None)
                     if not _write_back(p, root, it["id"], it.get("live"), recovery=batch, **fields, run=last["run_id"],

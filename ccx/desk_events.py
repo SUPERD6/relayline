@@ -24,6 +24,8 @@ def _decision(entry, summary):
         if (isinstance(qid, str) and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*\.[1-9][0-9]*", qid)
                 and qid.split(".")[0] == row.get("queue_id")):
             command = f"ccx q decide {qid} --answer <text> --cwd <cwd>"
+    elif row.get("question"):
+        question, command = row["question"], row["answer_with"].replace('"..."', "<text>").replace("--brief-file FILE", "<text>")
     elif entry.parent and row["status"] == "asks":
         question = viewdata.said(entry.parent.get("text"))
         mid = row["message_id"]

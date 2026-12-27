@@ -1,19 +1,21 @@
-"""One `ccx run` of a task at a time (#1588): a second one of the same task, while the first is still going, is told
+"""One run of a task at a time (#1588), whether `ccx run`, `ccx batch` or `ccx q run` gives it out: a second one of the same task, while the first is still going, is told
 which run has it instead of doing the work twice. An OS lock (ccx/oslock.py) held by the process that runs the task, so
 it ends with that process however it ends. Once it has ended the task may be given again: whoever does so soon after is
 told which run did it (`last`, #1836), and is not held back for it."""
 import hashlib
 import json
 import os
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import oslock
 
 # what makes it the same task; `--bg`, `--wait` or a budget do not make it another one
 NAMED = ("to", "provider", "model", "effort", "tier", "mode", "role", "seat", "label", "check", "worktree",
-         "user_words_file", "user_task_file", "after")
+         "user_words_file", "user_task_file", "after", "task", "step")
 WAIT_S = 1.0                    # outlasts the short look of a `--bg` call, not a run
 NAME_S = 3.0                    # a holder names its run right after it took the lock: wait for that, the caller needs it
 
@@ -27,11 +29,45 @@ class Going(Exception):
 
 
 def key(a, text: str) -> str:
-    what = {k: getattr(a, k, None) or None for k in NAMED}
+    what = {k: v if (v := getattr(a, k, None)) != "auto" and v else None for k in NAMED}
     if os.environ.get("CCX_COPY_ADDED"):    # `--worktree` came from the MCP job tools (another job writes there), not from
         what["worktree"] = None             # whoever asked: it is the same task as without
     what |= {"cwd": os.path.normcase(os.path.realpath(a.cwd or os.getcwd())), "text": text.strip()}
     return hashlib.sha256(json.dumps(what, sort_keys=True, default=str).encode("utf-8", "replace")).hexdigest()[:24]
+
+
+def key_of(t: dict, cwd) -> str:
+    """The same for a task of a plan or a list, as if `ccx run` had been given it. Its id there does not make it another one."""
+    mode = t.get("mode") if t.get("mode_source") in (None, "explicit") else None
+    named = {k: t.get(k) for k in NAMED if k not in ("label", "after")}
+    return key(SimpleNamespace(**{**named, "mode": mode}, cwd=str(cwd)), t.get("brief") or "")
+
+
+_held: dict[tuple[str, str], list] = {}         # what this process holds: [how often, its `hold`]
+_changing = threading.Lock()
+
+
+@contextmanager
+def hold_here(p, name: str, rid: str):
+    """`hold` for a command that does several at once. The same task twice in one plan is meant: they share it. Not inside a run:
+    what a sub-agent may give out is not looked at here."""
+    if os.environ.get("CCX_PARENT_RUN"):
+        yield
+        return
+    mine = (str(p.state), name)
+    with _changing:
+        if mine not in _held:
+            it = hold(p, name)
+            it.__enter__()(rid)
+            _held[mine] = [0, it]
+        _held[mine][0] += 1
+    try:
+        yield
+    finally:
+        with _changing:
+            _held[mine][0] -= 1
+            if not _held[mine][0]:
+                _held.pop(mine)[1].__exit__(None, None, None)
 
 
 @contextmanager

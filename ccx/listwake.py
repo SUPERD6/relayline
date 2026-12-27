@@ -147,6 +147,15 @@ def begun(p, root: Path) -> dict:
     return e if isinstance(e, dict) and e.get("root") == str(canonical(root)) else {}
 
 
+def all_begun(p) -> list[Path]:
+    """The folders of the lists that have one."""
+    found = []
+    for f in sorted(p.state.glob("list-*.begun")):
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            found.append(Path(json.loads(f.read_text(encoding="utf-8"))["root"]))
+    return [x for x in found if begun(p, x)]
+
+
 def tidy(p, where) -> None:
     """After any `ccx q` command: a list with nothing left to go on with (taken back, or a person settled the rest) needs no
     alarm, nor does one whose window was closed. `where()`: its folder. Never raises."""

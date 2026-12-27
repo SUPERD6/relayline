@@ -16,16 +16,19 @@ from statistics import quantiles
 
 from . import firstchange, handoff_store, holds, lead, learn, personcheck, pipeline, projects, review_tests, viewdata
 from .agents import NAMES, find_bin
-from .apijobs import Facts, clean, kept, line, told, when, worker
+from .apijobs import Facts, clean, kept, line, state_word, told, when, worker
 from .apiread import DAMAGED, Caller, Reads, Refused
 from .lang import current, say
 from .mcp_jobs import TASK, WHO, Jobs, Unsure, _held
 from .folders import in_git
+from .gitpaths import worktree_repo
 from .modes import infer_mode
+from .notin import taken_back, taken_in
 from .pickable import auto_agents
 from .plan import reasons_text
 from .review import NoModel, at_full_effort, named_reviewer, reviewers, same_vendor_reviewers, weak_left, with_room_first
 from .transcript import COMMAND_SECRETS, redact
+from .wholejob import said as judged
 
 VALID = 900                  # seconds a plan can be started
 KEPT = 86400                 # seconds it is known at all
@@ -268,8 +271,8 @@ class Plans:
         return self._need("project", "project", [{"key": pid, "say": rows[pid]["name"]} for pid in first], lang)
 
     def _same(self, facts: dict, project: str, task: str, mode: str) -> list[Facts]:
-        """The jobs of this project that were asked for in the very same words within a day, newest first. One that came to nothing, was
-        turned down or was undone is none: that is to be done again. Nor is one that only looked, when files are to change now."""
+        """The jobs of this project that were asked for in the very same words within a day, newest first. One that came to nothing,
+        was turned down or was undone is none: that is to be done again. Nor is one that only looked, when files are to change now."""
         def words(text):
             for said in SAY_FIRST.values():
                 text = text.strip().removesuffix(said)
@@ -278,11 +281,24 @@ class Plans:
         for f in sorted(facts.values(), key=lambda f: when(f.job.runs[0].get("ts")) or 0, reverse=True):
             if (when(f.job.runs[0].get("ts")) or 0) < time.time() - SAME:
                 break
-            if f.job.project == project and f.work.get("mode") == mode and f.work_state not in NOTHING and f.taken != "no" and not f.undone:
+            if f.job.project == project and f.work.get("mode") == mode and f.taken != "no" and not f.undone:
                 with suppress(*DAMAGED):
-                    if words(f.asked()) == words(task):
+                    if words(f.asked()) == words(task) and (f.work_state not in NOTHING or self._was_done(f, mode)):
                         out.append(f)
         return out
+
+    def _was_done(self, f: Facts, mode: str) -> bool:
+        """Did an earlier round of this job come to something that still stands, although its last one was stopped or broke off?"""
+        from .stillthere import taken_out
+        among, root = [r["run_id"] for r in f.job.runs], worktree_repo(f.work["cwd"]) if f.apart else None
+        for r in reversed(f.job.runs):
+            if r.get("mode") == mode:
+                if judged(r) is False:                     # what was before it was turned down with it
+                    return False
+                if (judged(r) or state_word(Jobs._state(r, False)) not in NOTHING) and taken_in(self.p.runs / r["run_id"]) != "out" and not (
+                        taken_back(self.p.runs, r, among) or root and taken_out(self.p, root, [r["run_id"]], None)):
+                    return True
+        return False
 
     def _line(self, wish: dict, project: dict, everything: dict, caller: Caller, lang) -> dict:
         agents = everything["agents"]
