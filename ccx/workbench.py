@@ -361,7 +361,7 @@ class Entry:
                 "to_land": self.to_land(),
                 "checked_tree": rec.get("checked_tree"), "end_tree": self.end, "related": related,
                 "tracked_tree": (self.after or {}).get("tree"),
-                "handoffs": viewdata.handoff_history(rd, self.root)[-5:],
+                "handoffs": viewdata.handoff_history(rd, self.root)[-5:] if rec or item else [],
                 "attempts": [{k: a.get(k) for k in ("agent", "model", "effort", "seconds", "ae_usd", "usage_partial")}
                              for a in rec.get("attempts") or [] if isinstance(a, dict)],
                 "usage": _totals(rec), "chain": _dict(rec.get("cost_chain")) or None}
@@ -431,7 +431,7 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
     rd.skipped.clear()                               # counted again below, for the files this page shows
     events = ledger.last_verdicts(rd.ledger_rows())
     runs, observed, locations = defaultdict(dict), {}, {}
-    starts = defaultdict(dict)
+    starts = {}
     incomplete = 0
     try:
         folders = list(rd.p.runs.iterdir())
@@ -446,8 +446,7 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
             st, start = viewdata.record_or_start(d, now, since, scratch)
             if st is None:
                 if start and (not scope or group(start.root) == group(scope)):
-                    roots.add(start.root)
-                    starts[start.root][d.name] = start
+                    starts[d.name] = start
                 continue
             record = rd.json_file(f, stat=st)
             recent = st.st_mtime >= since
@@ -493,14 +492,9 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
                     rows[-1].row["actions"] = []
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
                 incomplete += 1           # e.g. a deeply nested end.json or undo.json: this entry only
-        for rid, start in starts[root].items():
-            if rid not in linked:
-                # A display-only row. No record, receipt, command or implied evidence of execution.
-                entry = _run_entry(rd, root, rid, {}, {}, {}, now)
-                entry.row.update(run_id=rid, status="stale" if start.gone else "queued", at=start.at,
-                                 owner_alive=False if start.gone else None, facts=assess(None),
-                                 title=start.title(viewdata.ui_lang(cfg)))
-                rows.append(entry)
+        for rid in linked:
+            if rid in starts and starts[rid].root == root:
+                del starts[rid]  # already represented by this queue
         for rid, rec in runs[root].items():
             if rid not in linked:
                 try:
@@ -537,6 +531,22 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
             e.row["project"], e.row["home"] = one["key"], str(root)        # home: where its queue and board are
             e.row["marks"] = desk_seen.marks(e.row, e.record, e.end)       # #1257: what "seen since" compares
         entries.update((e.row["key"], e) for e in rows)
+    # Append starts only after choosing project folders, queues and boards. A new folder gets a name
+    # on its row, not a selectable project or a project health check.
+    for rid, start in starts.items():
+        home = group(start.root)
+        entry = _run_entry(rd, start.root, rid, {}, {}, {}, now)
+        row = entry.row
+        row.update(run_id=rid, status="stale" if start.gone else "queued", at=start.at,
+                   owner_alive=False if start.gone else None, facts=assess(None),
+                   project=_project(home), home=str(start.root), start_project=home.name or str(home),
+                   title=start.title(viewdata.ui_lang(cfg)))
+        row["revision"] = _digest(row["revision"], row["status"], start.at)
+        row["marks"] = desk_seen.marks(row, None, None)
+        entries[row["key"]] = entry
+        if home in shown:
+            shown[home]["counts"][row["status"]] += 1
+            shown[home]["progress"]["total"] += 1
     tasks = sorted((e.row for e in entries.values()), key=lambda t: (ORDER.index(t["status"]), -(t["at"] or 0)))
     asks, unread = waiting.asks(rd.p, scope, scratch, rd.shut & rd.skipped.keys())
     incomplete += unread

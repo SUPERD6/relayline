@@ -146,6 +146,10 @@ class TestStartTargets(Calls):
         ledger.note_background(self.p.runs / ledger.new_run_id(self.p), self.a, False, None)
         self.no("changed", "answer", need=need["id"], option="new", request_id="old-answer")
         assert not self.ask("look")["needs"] and queue.open_question(queue.load(self.a)["items"]["q1"])
+        self.known(self.a)
+        assert self.ask("look")["needs"] == [need]
+        assert self.ask("answer", need=need["id"], option="new", request_id="new-answer")["done"]["did"]
+        assert not queue.open_question(queue.load(self.a)["items"]["q1"])
 
 
 @pytest.mark.parametrize("gone", [False, True])
@@ -171,6 +175,8 @@ def test_workbench_only_reads_a_queue_and_board_with_an_independent_project(tmp_
     row, = [x for x in got["tasks"] if x["run_id"] == rid]
     assert row["status"] == ("stale" if gone else "queued")
     assert not row["actions"] and not desk.detail(row["key"])["handoffs"]
+    notice, = [c for c in desk_seen.report(p, got, 7)["changes"] if c["run_id"] == rid]
+    assert notice["project"] == a.name and notice["cwd"] == str(a)
     with pytest.raises(FileNotFoundError):
         desk.project_root(row["project"])
     _run(p, a, "older", ts=time.time() - 120)
@@ -578,29 +584,34 @@ def test_no_silent_loss_of_a_batch(start, monkeypatch):
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check the background start in the workbench")
-@pytest.mark.parametrize("scoped", [True, False])
-def test_workbench_does_not_send_a_background_start_to_the_queue(tmp_path, monkeypatch, scoped):
+@pytest.mark.parametrize("scoped, gone", [(True, False), (False, False), (False, True)])
+def test_workbench_does_not_send_a_background_start_to_the_queue(tmp_path, monkeypatch, scoped, gone):
     from test_ui_runs import HeadlessBrowser
     from test_workbench import _serve
     p, project = Paths(tmp_path / "hub"), tmp_path / "work"
     project.mkdir()
     monkeypatch.setenv("CCX_HUB", str(p.hub))
     rid = ledger.new_run_id(p)
-    ledger.note_background(p.runs / rid, project, False, None)
+    monkeypatch.setattr(runners, "starting", lambda rec: not gone)
+    monkeypatch.setattr(runners, "win_unread", lambda *a: False)
+    ledger.note_background(p.runs / rid, project, False, 42, "first")
     srv = ui.UI(p, project=project if scoped else None, idle_s=60, workbench=True)
     thread, browser = _serve(srv), None
     try:
         browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
         browser.call("Page.navigate", {"url": srv.url})
         browser.wait_for("!!document.querySelector('#detail h1')")
-        for lang, expected in (("en", "first run record"), ("zh", "首条运行记录")):
+        expected = (("en", "exited"), ("zh", "已退出")) if gone else (("en", "first run record"), ("zh", "首条运行记录"))
+        for lang, words in expected:
             browser.evaluate(f"localStorage.setItem('ccx-lang', '{lang}')")
             browser.call("Page.reload", {})
             browser.wait_for(f"document.documentElement.lang === '{lang}' && !!document.querySelector('#detail .panel')")
             text = browser.evaluate("document.querySelector('#detail .panel').innerText")
-            assert expected in text and "queue" not in text and "原队列" not in text
+            assert words in text and "queue" not in text and "原队列" not in text
             assert rid in browser.evaluate("document.querySelector('#detail').innerText")
             assert not browser.evaluate("!!document.querySelector('#decision')")
+            assert project.name in browser.evaluate("document.querySelector('#tasks .task').innerText")
+            assert not browser.evaluate("!!document.querySelector('#detail .tabs')")
             if not scoped:
                 assert browser.evaluate("document.querySelectorAll('#projects button').length") == 1  # All projects
                 assert browser.evaluate("document.querySelector('#healthbar').hidden")

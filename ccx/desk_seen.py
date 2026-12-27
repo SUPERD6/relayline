@@ -193,7 +193,7 @@ def _open(row: dict) -> str:
 
 def page(hits, names, status, since, days, offset, limit, notes) -> dict:
     """The same JSON fields and pagination for the person and for named readers."""
-    items = [{"title": r.get("title"), "project": names.get(r["project"]), "what": h[0] if h else [],
+    items = [{"title": r.get("title"), "project": names.get(r["project"], r.get("start_project")), "what": h[0] if h else [],
               "before": h[1] if h else {}, "now": h[2] if h else {}, "status": r.get("status"), "at": r.get("at"),
               "run_id": r.get("run_id"), "thread": r.get("thread"), "cwd": r.get("home"), "open": _open(r),
               **r.get("event", {})} for r, h in hits[offset:offset + limit if limit else None]]
