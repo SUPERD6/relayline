@@ -1169,6 +1169,10 @@ def measured_ref(rd: Reader) -> dict | None:
             "rows": [{k: r.get(k) for k in ("arm", "right", "usd_per_success")} for r in tb["rows"]]}
 
 
+def _ordinary_run(rec: dict) -> bool:
+    return not rec.get("ephemeral") and not str(rec.get("label") or "").startswith(INTERNAL)
+
+
 def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader | None = None,
             now: float | None = None, quota_wait: bool = True) -> dict:
     """Reads the configuration strictly: the buttons and the export use this too. Only a GET that draws the page
@@ -1206,8 +1210,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
                     rec = {**rec, "quota_units": ledger.row_quota(booked[rec["run_id"]])}
                 recs[rec["run_id"]] = rec
     proj = project.resolve() if project else None
-    shown = {rid: r for rid, r in recs.items()
-             if not r.get("ephemeral") and not str(r.get("label") or "").startswith(INTERNAL)}
+    shown = {rid: r for rid, r in recs.items() if _ordinary_run(r)}
     mine = {s for r in recs.values() for s in [r.get("session_id"), *[a.get("session_id") for a in r.get("attempts") or []]] if s}
 
     # projects and their queues
@@ -1222,8 +1225,6 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
 
     for r in shown.values():
         roots.setdefault(root_of(r), {})
-    for start in starts.values():
-        roots.setdefault(start.root, {})
     catalog = catalog_of(rd)                           # K6: every project `ccx projects` knows, by its folder
     for root in catalog:                             # ... a queue there shows even without a recent run here
         if root not in roots and wq.journal(root, p).exists():
@@ -1274,16 +1275,20 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             "ctl": [_btn("b_budget", ["ccx", "q", "budget", "{usd}", "--cwd", str(root)])],
             "hist": sorted(hist, key=lambda h: h.get("ts") or 0)[-40:]})
 
+    # Starts are display-only. Their folders do not supply queues, boards or handoff targets.
+    starts_by_project: dict[Path, list[dict]] = {}
     for rid, start in starts.items():
-        root, at = start.root, start.at
-        if root not in roots or rid in in_queue:
+        top, at = top_of(start.root), start.at
+        if (proj and top != top_of(proj)) or rid in in_queue:
             continue
         title = f"{rid} · {start.title(ui_lang(cfg))}"
         pc = _queued_piece({"id": rid, "run": rid, "added": at}, rid)
         pc["status"] = "start_gone" if start.gone else "starting"
-        tasks_by_root[root].append({"id": _sid(f"run-{rid}"), "kind": "start", "title": title,
-                                    "asked": at, "last": at, "lead": {"agent": None, "model": ""}, "helpers": [],
-                                    "spent": 0, "spent_unknown": 0, "budget": None, "pieces": [pc], "ctl": [], "hist": []})
+        pc["test"] = False  # test starts have already been filtered out
+        starts_by_project.setdefault(top, []).append({
+            "id": _sid(f"run-{rid}"), "kind": "start", "title": title, "test": False,
+            "asked": at, "last": at, "lead": {"agent": None, "model": ""}, "helpers": [],
+            "spent": 0, "spent_unknown": 0, "budget": None, "pieces": [pc], "ctl": [], "hist": []})
 
     # the rest: one task per lead conversation (or per run when no lead is known)
     chains: dict[str, str] = {}
@@ -1347,6 +1352,8 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     for root, tasks in tasks_by_root.items():
         if tasks:
             folders.setdefault(top_of(root), []).append(root)
+    for top in starts_by_project:
+        folders.setdefault(top, [])
     for top, homes in folders.items():
         # newest first: the switch-lead panel and its command are for the folder of the latest work
         homes.sort(key=lambda r: -max(t["last"] or t["asked"] or 0 for t in tasks_by_root[r]))
@@ -1361,21 +1368,25 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
                 if cur:
                     t["helpers"] = cur["helpers"]
                     t["lead"]["model"] = t["lead"]["model"] or cur["model"]
-        tasks.sort(key=lambda t: -(t["last"] or t["asked"] or 0))
         e = catalog.get(top) or next((catalog[r] for r in homes if r in catalog), None)
-        try:
-            sw = lead_switch(rd, homes[0], tasks)
-        except Exception:  # noqa: BLE001 — an odd handoff file never breaks the page
-            sw = {"current": None, "ctl": [], "periods": [], "switches": []}
+        sw = {"current": None, "ctl": [], "periods": [], "switches": []}
+        if homes:
+            try:
+                sw = lead_switch(rd, homes[0], tasks)
+            except Exception:  # noqa: BLE001 — an odd handoff file never breaks the page
+                pass
         for t in tasks:
             extra = lead_hist(sw, t)
             if extra:
                 t["hist"] = sorted(t["hist"] + extra, key=lambda h: h.get("ts") or 0)[-40:]
+        tasks.extend(starts_by_project.get(top, []))
+        tasks.sort(key=lambda t: -(t["last"] or t["asked"] or 0))
         projects.append({"id": project_key(top), "name": (e or {}).get("name") or top.name or str(top), "path": str(top),
                          "folders": [str(r) for r in homes if r != top],
                          "tasks": _visible_tasks(tasks), "test": is_scratch(top, scratch) or all(t["test"] for t in tasks),
                          "rules": _rules(rd, e) if e else [], "level": _level(rd, e), "lead_switch": sw})
-    projects.sort(key=lambda pr: -max(t["last"] or t["asked"] or 0 for t in pr["tasks"]))
+    # The first project is the composer's initial choice. A start alone must never move it.
+    projects.sort(key=lambda pr: -next((t["last"] or t["asked"] or 0 for t in pr["tasks"] if t["kind"] != "start"), 0))
     running = running_now(projects)
     quiet = sorted((e for root, e in catalog.items() if not proj and top_of(root) not in folders),
                    key=lambda e: -float(e.get("last_active") or 0))
@@ -3290,7 +3301,9 @@ class UI:
         roots = { project_key(r): r for r in catalog_of(self.reader) }
         for f in self.p.runs.glob("*/run.json"):
             rec = self.reader.json_file(f)
-            root = project_root(rec.get("cwd")) if isinstance(rec, dict) else None
+            if not isinstance(rec, dict) or rec.get("run_id") != f.parent.name or not _ordinary_run(rec):
+                continue
+            root = project_root(rec.get("cwd"))
             if root:
                 roots[project_key(root)] = root
         # the page names a repository for its linked worktrees (#1174): picking it runs commands in the repository
@@ -3391,9 +3404,14 @@ class UI:
         except (OSError, ValueError, RuntimeError):
             return False                              # a folder that cannot be looked at is not the previewed one
 
-    @staticmethod
-    def _same_chat_folder(job):
-        return job.get("folder_id") is not None and _chat_folder(job["root"]) == job["folder_id"]
+    def _same_chat_folder(self, job):
+        root = job["root"]
+        if job.get("folder_id") is None or _chat_folder(root) != job["folder_id"]:
+            return False
+        try:  # the folder can still exist even after its last selectable record disappeared
+            return self.chat_root(project_key(root)) == root
+        except (OSError, ValueError, RuntimeError):
+            return False
 
     def _check_chat_role(self, job):
         if job.get("role_preview"):
@@ -3484,6 +3502,8 @@ class UI:
         # The task picker groups worktrees. Reply IDs belong to one particular board, never to the group.
         targets = {}
         for project in data.get("projects") or []:
+            if not any(t["kind"] != "start" for t in project["tasks"]):
+                continue
             root = Path(project["path"])
             project["copy_version"] = self._copy_version(root, self.project or root)
             targets[project["id"], None] = (root, None, None, project["copy_version"])

@@ -14,9 +14,9 @@
   let RUNLIST = null, RUNPAGE = null, RUNERR = "", RUNBUSY = false, RUNSTAMP = 0, RUNDIFF = null;
   let RUNFILTER = {project: "", status: "", date: "", until: ""};
   let RUNPAGE_NO = 0;
-  let CHATDRAFT = "", CHATPROJECT = "", CHATPREP = null, CHATRESULT = null;
+  let CHATDRAFT = "", CHATPROJECT = null, CHATPREP = null, CHATRESULT = null;  // null: first visit; "": choose again
   let CHATGEN = 0;
-  let CHATROLES = [], CHATROLEPROJECT = "", CHATROLE = "", CHATMODE = "";
+  let CHATROLES = [], CHATROLEPROJECT = null, CHATROLE = "", CHATMODE = "";
   /* DeepSeek's own agent is shown with its command name (ccx handoff --to dsh, or deepseek); `deepseek` alone is
      the deepseek provider (Claude Code on DeepSeek's API) in run records, the DeepSeek session on the board */
   const KNOWN = {claude: "Claude", codex: "Codex", deepseek: "DeepSeek", dsh: "DeepSeek (dsh)", gemini: "Gemini"};
@@ -1418,13 +1418,27 @@
     }
     return "/#/all";
   }
+  function chatProjects() {
+    return (D.projects || []).filter(pr => pr.tasks.some(tk => tk.kind !== "start"));
+  }
   function selectChatProject(pid) {
-    if (pid !== CHATPROJECT) { CHATPROJECT = pid; CHATGEN++; CHATPREP = null; CHATRESULT = null; CHATROLES = []; CHATROLEPROJECT = ""; CHATROLE = ""; CHATMODE = ""; }
-    if (pid && pid !== CHATROLEPROJECT && !SNAP) {
-      CHATROLEPROJECT = pid;
+    if (pid && !chatProjects().some(p => p.id === pid)) pid = "";
+    if (pid !== CHATPROJECT) {
+      if (!pid && CHATROLE) CHATDRAFT = roleDraft(CHATDRAFT)?.task ?? CHATDRAFT;
+      CHATPROJECT = pid; CHATGEN++; CHATPREP = null; CHATRESULT = null;
+      CHATROLES = []; CHATROLEPROJECT = null; CHATROLE = ""; CHATMODE = "";
+    }
+    if (pid && pid !== CHATROLEPROJECT?.pid && !SNAP) {
+      const request = CHATROLEPROJECT = {pid};
       api("/api/roles?project=" + encodeURIComponent(pid)).then(r => {
-        if (CHATPROJECT === pid) { CHATROLES = r.roles || []; repaintChat(); }
-      }).catch(() => { if (CHATPROJECT === pid) { CHATROLES = []; repaintChat(); } });
+        if (CHATROLEPROJECT === request) { CHATROLES = r.roles || []; repaintChat(); }
+      }).catch(() => { if (CHATROLEPROJECT === request) { CHATROLES = []; repaintChat(); } });
+    }
+  }
+  function checkChatProject() {
+    if (CHATPROJECT && !chatProjects().some(p => p.id === CHATPROJECT)) {
+      selectChatProject("");
+      repaintChat();   // a focused draft suppresses the usual page redraw
     }
   }
   function chatOutcome() {
@@ -1452,12 +1466,13 @@
     return null;
   }
   async function previewChat() {
+    if (!CHATPROJECT) return;
     CHATRESULT = null;
     const project = CHATPROJECT, text = CHATDRAFT, generation = CHATGEN;
     const wrapped = roleDraft(text);
     const body = wrapped ? {project, ...wrapped, ...(CHATMODE ? {mode: CHATMODE} : {})} : {project, text};
     const prep = await post("/api/chat/prepare", body);
-    CHATPREP = generation === CHATGEN && project === CHATPROJECT && text === CHATDRAFT ? prep : null;
+    if (generation === CHATGEN && project === CHATPROJECT && text === CHATDRAFT) CHATPREP = prep;
   }
   function chatModeHTML() {
     if (!CHATPREP || !CHATPREP.role || !CHATPREP.mode_hint) return "";
@@ -1466,10 +1481,11 @@
   }
   function chatPanel() {
     if (SNAP) return "";
-    const projects = D.projects || [];
-    if (!CHATPROJECT && projects.length) selectChatProject(projects[0].id);
+    const projects = chatProjects();
+    if (CHATPROJECT === null && projects.length) selectChatProject(projects[0].id);
+    const choose = CHATPROJECT ? "" : `<option value="" selected disabled>${t("chat_select_project")}</option>`;
     const roleButtons = CHATROLES.length ? `<div class="chat-roles" role="group" aria-label="${t("chat_roles")}"><span>${t("chat_roles")}</span> ${CHATROLES.map(r => `<button class="btn" data-chat-role="${esc(r.name)}" title="${esc(r.spec)}">${esc(r.name)}</button>`).join(" ")}</div>` : "";
-    return `<section class="card ui-chat"><h2>${t("chat_title")}</h2><p>${t("chat_rule")}</p><label for="chat-project">${t("runs_project")}</label><select id="chat-project">${projects.map(p => `<option value="${esc(p.id)}"${p.id === CHATPROJECT ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select>${roleButtons}<label for="chat-input">${t("chat_input")}</label><textarea id="chat-input" maxlength="4000" rows="4">${esc(CHATDRAFT)}</textarea><button class="btn" data-chat="preview">${t("chat_preview")}</button>`
+    return `<section class="card ui-chat"><h2>${t("chat_title")}</h2><p>${t("chat_rule")}</p><label for="chat-project">${t("runs_project")}</label><select id="chat-project">${choose}${projects.map(p => `<option value="${esc(p.id)}"${p.id === CHATPROJECT ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select>${roleButtons}<label for="chat-input">${t("chat_input")}</label><textarea id="chat-input" maxlength="4000" rows="4">${esc(CHATDRAFT)}</textarea><button class="btn" data-chat="preview"${CHATPROJECT ? "" : " disabled"}>${t("chat_preview")}</button>`
       + (CHATPREP ? `<div class="cmd"><p>${t("chat_will")}</p><pre>${esc(CHATPREP.cmd)}</pre>${CHATPREP.main_repo ? `<p role="note">${t("chat_in_main", {name: CHATPREP.main_repo})}</p>` : ""}${CHATPREP.role ? `<p>${esc(CHATPREP.role.spec)}</p><pre>${esc(JSON.stringify(CHATPREP.role.effective_defaults))}</pre>${CHATPREP.role.notice ? `<p role="note">${esc(CHATPREP.role.notice)}</p>` : ""}<pre>${esc(CHATPREP.brief)}</pre>${chatModeHTML()}` : ""}<p>${t("chat_estimate")}: ${CHATPREP.estimate === "unknown" ? t("runs_unknown") : usd(CHATPREP.estimate)} · ${t("chat_ttl")}</p><button class="btn primary" data-chat="confirm">${t("chat_confirm")}</button></div>` : "")
       + chatOutcome() + `</section>`;
   }
@@ -1611,7 +1627,7 @@
       const root = document.documentElement, dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
       root.dataset.theme = dark ? "light" : "dark"; try { localStorage.setItem("ccx-theme", root.dataset.theme); } catch (x) { /* ok */ } return;
     }
-    if (el.dataset.do === "tests") { TESTS = !TESTS; try { localStorage.setItem("ccx-tests", TESTS ? "1" : ""); } catch (x) { /* ok */ } D = view(ALL); render(); return; }
+    if (el.dataset.do === "tests") { TESTS = !TESTS; try { localStorage.setItem("ccx-tests", TESTS ? "1" : ""); } catch (x) { /* ok */ } D = view(ALL); checkChatProject(); render(); return; }
     if (el.dataset.do === "copy") { const c = $("cmdtext"); if (c) copy(c.textContent, el); return; }
     if (el.dataset.filt) { filt = el.dataset.filt; render(); return; }
     if (el.dataset.more) { expanded[el.dataset.more] = 1; render(); return; }
@@ -1695,6 +1711,7 @@
     const got = await api("/api/data");
     const changed = stableSig(got) !== stableSig(ALL) || OFFLINE;
     ALL = got; D = view(got); OFFLINE = false; lastOk = Date.now();
+    checkChatProject();
     return changed;
   }
   /* U5: new to-dos are read out by screen readers through the one live region outside the redrawn page */

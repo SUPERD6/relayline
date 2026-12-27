@@ -350,7 +350,7 @@
     const panel = $("compose"), old = $("project"), draft = $("draft")?.value || "";
     try {
       panel.replaceChildren();
-      const projects = data.projects;
+      const projects = data.projects.filter(pr => pr.tasks.some(tk => tk.kind !== "start"));
       if (!projects.length && !(copyOnly && draft)) { add(panel, "p", t("af_empty")); return; }
       const select = add(add(panel, "label", t("runs_project")), "select");
       select.id = "project";
