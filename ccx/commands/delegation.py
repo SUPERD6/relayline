@@ -34,7 +34,7 @@ from ..runners import proc_start
 from ..rungs import split_rung
 from ..takeover_run import itself_since
 from ..stop import DispatchStopped, dispatch_guard
-from ..workspace import branch_has_path, branch_start, canonical, missing_test_paths
+from ..workspace import BranchUnavailable, branch_has_path, branch_start, canonical, missing_test_paths
 from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, answer_out as _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
     apply_mode, auto_agents, auto_pool, cash_ready, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
     picked_tier,
@@ -115,7 +115,7 @@ DEPS_IGNORED_WHY = ("`ccx batch` does not wait for dependencies: these tasks nam
                     "task's `cwd`, `tier`, `model`, `effort`, `review` or `reviewer`: it routes each piece itself and leaves `review` at its default (auto))")
 
 
-def _background(argv: list[str], p, procs: list | None = None, piped: str | None = None) -> dict:
+def _background(argv: list[str], p, procs: list | None = None, piped: str | None = None, *, base: dict | None = None) -> dict:
     """Re-run this exact command detached; the run id is fixed up front so the caller can poll it. `procs`, when
     given, gets the detached process (for `--bg --wait N`, which waits on it in the same call)."""
     from .common import detach
@@ -128,7 +128,9 @@ def _background(argv: list[str], p, procs: list | None = None, piped: str | None
     # its stdout is a log the waiting parent reads (_child_extras): always the whole result there; the parent hands
     # the lead the one line (ccx/leadview.py)
     word = personcheck.hand_on(p, [onlyperson.CAP_BG])
+    pin = {"CCX_BG_BRANCH": json.dumps(base)} if base and base.get("worktree_base") == "branch" else {}
     proc = detach(_without_wait(argv), log, {"CCX_RUN_ID": run_id, "CCX_LEAD_VIEW": "full",
+                                             **pin,
                                              **({onlyperson.CAP_BG: word} if word != "1" else {})}, piped=piped)
     if run_id == given:
         if start := proc_start(proc.pid):      # first: whoever finds the number finds whose it is too (#1866)
@@ -194,7 +196,7 @@ def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, brief_warnings: li
     once with the end of its log; refusals write a finished record (_bg_refused /
     _bg_not_delegated) and end it the same way."""
     procs: list = []
-    bg = _background(argv, p, procs, piped)
+    bg = _background(argv, p, procs, piped, base=base)
     if brief_warnings:
         bg["brief_warnings"] = brief_warnings
     if before:
@@ -353,12 +355,12 @@ def _bg_not_delegated(p, a, route: dict, caller: str) -> None:
 
 
 def _bg_refused(p, a, caller: str, error: str, cwd: str | None = None, to: str | None = None,
-                next_step: str | None = None) -> None:
+                next_step: str | None = None, *, run_id: str | None = None) -> None:
     """The detached half of `ccx run --bg` refused before any sub-agent starts (a pre-authorised proposal that is
     used up, sized smaller, or lapsed), or of `ccx resume --bg` / `ccx run --bg --seat` whose session another run
     is working in: write a finished record so `ccx show <id> --wait` ends at once instead of waiting out its
     timeout. Only for that detached process; a foreground refusal stays an error."""
-    rid = os.environ.get("CCX_RUN_ID")
+    rid = run_id or os.environ.get("CCX_RUN_ID")
     if rid and (p.runs / rid / "bg.log").exists() and not (p.runs / rid / "run.json").exists():
         _write_refused(p, a, rid, caller, error, cwd, to, next_step)
 
@@ -940,11 +942,17 @@ def _run_task(a, admission, held) -> int:
     a.brief = [text]
     folder = Path(a.cwd or os.getcwd())
     branch = None
+    background_id = os.environ.get("CCX_RUN_ID")
     if getattr(a, "from_branch", None) is not None:
-        a._branch_preview = branch = branch_start(folder, a.from_branch, mode=apply_mode(_run_spec(a, text))["mode"],
-                                                  worktree=a.worktree)
-        if a.check:
-            _check_names_real_tests(a.check, folder, branch=branch)  # keep the exact command
+        try:
+            pin = os.environ.pop("CCX_BG_BRANCH", None) if background_id else None
+            a._branch_preview = branch = branch_start(folder, a.from_branch, mode=apply_mode(_run_spec(a, text))["mode"],
+                                                      worktree=a.worktree, expected=json.loads(pin) if pin else None)
+            if a.check:
+                _check_names_real_tests(a.check, folder, branch=branch)  # keep the exact command
+        except ValueError as e:
+            _bg_refused(p, a, _caller(a.caller), str(e), next_step="check the branch and files, then retry")
+            raise
         _self_check(p, cfg, a)  # no tool probes for an invalid branch
     # what the project's role files ask for and this run does not do: said here, before --bg detaches
     runs_with = {**vars(a), "check": typed, "mode": apply_mode(_run_spec(a, text))["mode"]} if role else {}
@@ -1213,6 +1221,10 @@ def _run_task(a, admission, held) -> int:
     req.run_id = own_id
     try:
         rec = run(req, p)
+    except BranchUnavailable as e:
+        # run() consumes CCX_RUN_ID before it creates the worktree.
+        _bg_refused(p, a, caller, str(e), run_id=background_id, next_step="check the branch and retry")
+        raise
     except DispatchStopped as e:
         _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=str(e))
         raise
@@ -2074,10 +2086,12 @@ def cmd_batch(a) -> int:
         plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
     caller = _caller(a.caller)
     tasks = plan["tasks"]
+    previews = {}
     for t in tasks:
         apply_mode(t)                            # a task without "mode" gets it from its brief
         if "from_branch" in t:
-            branch_start(Path(t.get("cwd") or os.getcwd()), t["from_branch"], mode=t["mode"], worktree=t.get("worktree", True))
+            previews[id(t)] = branch_start(Path(t.get("cwd") or os.getcwd()), t["from_branch"], mode=t["mode"],
+                                           worktree=t.get("worktree", True))
             t["worktree"] = True
     twins, asked = {}, {}                        # {the number of a task that asks for the same as an earlier one: that one's name}
     for i, t in enumerate(tasks):
@@ -2182,7 +2196,7 @@ def cmd_batch(a) -> int:
         # a plan file's check is data: it runs only a command check.plan_commands lists (ccx/plan_check.py)
         check, not_run = plan_check.resolve(t.get("check"), cfg)
         r = Request(brief=t["brief"], mode=t["mode"], mode_source=t["mode_source"], mode_why=t["mode_why"],
-                    from_branch=t.get("from_branch"),
+                    from_branch=t.get("from_branch"), branch_preview=previews.get(id(t)),
                     check=check, check_not_run=not_run, check_origin=plan_check.PLAN, check_spec=t.get("check"),
                     review=t.get("review", "auto"), reviewer=t.get("reviewer"), risk=t.get("risk"),
                     cwd=Path(t.get("cwd") or os.getcwd()), caller=caller, label=t.get("id", ""),
@@ -2241,7 +2255,8 @@ def cmd_batch(a) -> int:
         return _batch_merged(p, cfg, reqs, req_tasks, skipped, extra, threads, no_net, halted, given, run_as)
     if n:
         # warm lanes (ccx/lanes.py): same project + agent + mode share at most n sessions, piece after piece
-        lane_list = lanes.split(reqs, n, lambda r: (str(r.cwd.resolve()), r.to, r.provider, r.mode, r.from_branch))
+        lane_list = lanes.split(reqs, n, lambda r: (str(r.cwd.resolve()), r.to, r.provider, r.mode, r.from_branch,
+                                                    (r.branch_preview or {}).get("base_ref"), (r.branch_preview or {}).get("base_sha")))
         for lane in lane_list:                   # a lane works in one folder: its first piece's worktree (if any)
             for r in lane[1:]:
                 r.worktree = lane[0].worktree
@@ -2278,8 +2293,8 @@ def cmd_batch(a) -> int:
             return alone(r)
         except NotNow as e:
             return {"label": r.label, **e.row}
-        except (holds.Held, diskroom.NotStarted, NoRungLeft) as e:      # #1656: an earlier piece's doing, no space (#1876),
-            # no copy, no budget or quota left for it: the others' receipts are still given
+        except (holds.Held, diskroom.NotStarted, NoRungLeft, BranchUnavailable) as e:
+            # #1656: this piece could not start. The others' receipts are still given.
             return {"label": r.label, "ok": False, "skipped": str(e)}
     if any(t.get("uses") for t in req_tasks):       # #1259: a port, database or file two tasks name: not at once
         from .. import resources

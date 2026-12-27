@@ -116,7 +116,8 @@ def key(req, t: dict) -> tuple:
     """What pieces must share to run as one: folder, agent, provider, mode, model rung or tier, worktree, namecheck,
     the reviewer named for them."""
     return (str(Path(req.cwd).resolve()), req.to, req.provider, req.mode, req.model, req.effort,
-            req.tier if not req.model else None, bool(req.worktree), req.namecheck, req.reviewer, req.from_branch)
+            req.tier if not req.model else None, bool(req.worktree), req.namecheck, req.reviewer, req.from_branch,
+            (req.branch_preview or {}).get("base_ref"), (req.branch_preview or {}).get("base_sha"))
 
 
 def _minutes(t: dict) -> float | None:

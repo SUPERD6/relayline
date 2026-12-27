@@ -2295,16 +2295,21 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   branch already here, such as `origin/topic`. This option excludes `--base`. It uses local refs only, even
   with fetching enabled. It creates a fresh `ccx/<id>` branch without tracking or switching your checkout.
   The push guard and the usual read-only remote main branch checks still apply. A run can therefore contact
-  remotes even though choosing the starting point never fetches. For `ccx run`, file preflight checks relative
-  paths in the selected commit. A test named in `--check` needs its exact path there. ccx runs the original
-  command in the worktree and refuses to start if the branch changed after preflight.
+  remotes even though choosing the starting point never fetches. For `ccx run`, file preflight looks up recognized
+  relative inputs in that commit. Explicit Python test paths under a `tests/` folder, including
+  `pkg/tests/test_parser.py`, must match exactly. This check skips globs and cannot validate arbitrary shell
+  commands. ccx runs the original `--check` in the worktree.
   A missing or ambiguous name stops dispatch. Use `refs/heads/origin/topic` or `refs/remotes/origin/topic` to
   disambiguate. Tags, symbolic refs and revision expressions are not starting branches.
   `ccx q add --mode write --from-branch topic/next "edit the parser"` requests isolation even for one writer.
   In `ccx batch` and `ccx q add --plan`, set `"from_branch": "topic/next"` on a write task. It implies
-  `"worktree": true`. If automatic splitting produces a read-only part, the queue marks that part blocked and
-  keeps its branch and permissions. Independent work can continue. The run
-  records `worktree_base: "branch"`, the full `base_ref` and the pinned commit `base_sha`. Inspection and undo
+  `"worktree": true`. The queue saves the full branch reference at entry and selects its current commit at
+  dispatch. A missing or replaced reference leaves the item pending without counting a failure. For an old experimental
+  item with a name like `team/next` but no saved reference, re-add it using the full reference. A read-only part
+  split off automatically stays blocked with its original permissions. Independent work can continue.
+  Foreground runs, background runs and batches pin the commit at preflight. A changed reference or commit before
+  worktree creation stops that task. The run record and short receipt include `worktree_base: "branch"`, the full
+  `base_ref` and the pinned commit `base_sha`. Inspection and undo
   use that starting snapshot even if the name moves. Both merge commands require the target to contain that commit.
 
   For the usual `head` and `upstream` bases, ccx fetches only the current branch's upstream (default `[worktree] fetch = true`,

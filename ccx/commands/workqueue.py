@@ -34,7 +34,7 @@ from ..receipt import alone, compact, stop_note
 from ..runners import proc_start, still_at_work
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
 from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches, to_be_seen
-from ..workspace import branch_start, canonical, run_check, worktree_repo
+from ..workspace import BranchUnavailable, branch_start, canonical, run_check, worktree_repo
 from .common import _caller, _out, answer_out, other_mode, resolve, user_file
 from .list_on import BG, afterwards, held_up, left_alone, news
 from ..gitconfig import said_held
@@ -63,7 +63,7 @@ def _cmd_q(a) -> int:
             for t in tasks:
                 if isinstance(t, dict) and "from_branch" in t:
                     mode = mode_of({"mode": t.get("mode"), "brief": t.get("brief") or t.get("title")})["mode"]
-                    branch_start(root, t["from_branch"], mode=mode, worktree=t.get("worktree", True))
+                    t["from_ref"] = branch_start(root, t["from_branch"], mode=mode, worktree=t.get("worktree", True))["base_ref"]
             out = wq.add_plan(root, plan, request_id=a.request_id, once=not a.again)
             told = plan_check.warnings(tasks, load_config(paths()), lambda n, t: f"plan task {t.get('id') or n}")
             if told:                         # a check from a plan runs only listed commands (ccx/plan_check.py)
@@ -77,10 +77,11 @@ def _cmd_q(a) -> int:
         if a.budget is not None and not 0 <= a.budget < math.inf:
             raise ValueError("--budget has to be an amount in dollars, 0 or more")
         branch = getattr(a, "from_branch", None)
+        ref = None
         if branch is not None:
-            branch_start(root, branch, mode=mode_of({"mode": a.mode, "brief": a.brief or a.title})["mode"])
+            ref = branch_start(root, branch, mode=mode_of({"mode": a.mode, "brief": a.brief or a.title})["mode"])["base_ref"]
         it = wq.add(root, a.title, a.brief or a.title, deps=a.dep or [], parent=a.parent, check=a.check, from_branch=branch,
-                    check_from=plan_check.FLAG if a.check else None,
+                    check_from=plan_check.FLAG if a.check else None, from_ref=ref,
                     minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget,
                     request_id=a.request_id, once=not a.again)
         if it.pop("twin", None):
@@ -958,6 +959,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             wq.update(root, it["id"], **stop)
             return {"id": it["id"], "status": "blocked", "why": wq.STOPPED, "next": _go_on({**it, **stop})}
         m = mode_of(it)                                      # before SPLIT_HINT is added (see mode_of)
+        preview = None
         if "from_branch" in it and not it.get("resume"):
             if m["mode"] == "read" and it.get("part"):
                 # The parent's inferred write mode does not grant its read-only part permission to write.
@@ -965,7 +967,13 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                 wq.update(root, it["id"], status="blocked", summary=why)
                 return {"id": it["id"], "status": "blocked", "why": why}
             try:
-                branch_start(root, it["from_branch"], mode=m["mode"], worktree=worktree)
+                name = it["from_branch"]
+                preview = branch_start(root, name, mode=m["mode"], worktree=worktree)
+                # Old experimental rows without a ref cannot tell which namespace a qualified short name meant.
+                if not it.get("from_ref") and "/" in name and not name.startswith("refs/"):
+                    raise ValueError(f"no saved reference for {name!r}; add this piece again with the full branch ref")
+                if it.get("from_ref") and it["from_ref"] != preview["base_ref"]:
+                    raise ValueError(f"expected {it['from_ref']}, but {name!r} now selects {preview['base_ref']}")
             except ValueError as e:
                 if got is not None:
                     got["stop"] = {"stopped": "worktree base unavailable", "ask": str(e)}
@@ -998,6 +1006,11 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         if warm and (resume or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
                      or other_mode(last, spec["mode"], kw["to"]) or takeover_run.itself_since(last)):
             warm = None                    # its own session, another agent's (#1612), one that keeps the other mode, or still in use
+        if warm and preview:
+            from ..autonomy import upstream_start
+            start = upstream_start(p, last) or {}
+            if (start.get("ref"), start.get("sha")) != (preview["base_ref"], preview["base_sha"]):
+                warm = None                # this part needs a different starting commit
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
         # (ledger.new_run_id makes its folder: two pieces started in the same second can no longer draw one id and
         # share a run folder and a ccx/<run> branch)
@@ -1073,7 +1086,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                           check=check, check_not_run=not_run, check_origin=origin,
                           check_spec=it.get("check") if origin == plan_check.PLAN else None,
                           resume_run=resume or warm, continued=bool(warm and not resume),
-                          from_branch=it.get("from_branch"),
+                          from_branch=it.get("from_branch"), branch_preview=preview,
                           budget_usd=left, worktree=worktree, max_usd=cap, chain_usd=spent,
                           chain_unknown=int(bool(it.get("cost_unknown"))),
                           # one of several side by side, whoever named the amount: of a day's money it takes no more than
@@ -1204,7 +1217,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             got["stop"] = {"stopped": "dispatch stopped", "ask": why}
         return {"id": it["id"], "skipped": why, **left}
     except Exception as e:  # noqa: BLE001
-        if (isinstance(e, (holds.Held, NotInstalled, NoRungLeft, LimitWrong, diskroom.NotStarted)) and not isinstance(rec, dict)
+        if (isinstance(e, (holds.Held, NotInstalled, NoRungLeft, LimitWrong, diskroom.NotStarted, BranchUnavailable)) and not isinstance(rec, dict)
                 and (not live or _dropped_empty_run(p, live)
                      # the prompt is written before a stand-in turns out not to be here; the record is not
                      or not isinstance(e, holds.Held) and not (Path(p.runs) / live / "run.json").exists())):
@@ -1227,7 +1240,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                 return {**_not_here(it, why, "module" if isinstance(e, ModuleHeld) else "no_quota"), **left,
                         **({"resets_at": e.resets_at} if e.resets_at else {})}
             if got is not None:
-                got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else
+                got["stop"] = {"stopped": "worktree base unavailable" if isinstance(e, BranchUnavailable) else
+                               "disk full" if isinstance(e, diskroom.DiskFull) else
                                "no copy" if isinstance(e, diskroom.NotStarted) else "held", "ask": why}
             return {"id": it["id"], "skipped": why, **left}
         why = cut(f"{type(e).__name__}: {e}", 300)
@@ -2255,7 +2269,8 @@ def register(sub) -> None:
     ad.add_argument("--minutes", type=float)
     ad.add_argument("--mode", choices=["read", "write"])
     ad.add_argument("--from-branch", metavar="NAME", help="isolate a write piece in a worktree starting from a local "
-                    "or existing remote-tracking branch, without fetching (plan field: from_branch)")
+                    "or existing remote-tracking branch, without fetching. Fix the branch ref now and its commit at "
+                    "dispatch (plan field: from_branch)")
     ad.add_argument("--kind", choices=["code", "read", "research", "write"])
     ad.add_argument("--to")
     ad.add_argument("--budget", type=float, help="this item's budget (API-equivalent USD); split parts share it")

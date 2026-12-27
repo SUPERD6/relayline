@@ -141,7 +141,12 @@ def _local_git_env() -> dict:
     return {**real_objects(), "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none", "GIT_TERMINAL_PROMPT": "0"}
 
 
-def branch_start(cwd: Path, name: str, *, mode: str = "write", worktree: bool = True) -> dict:
+class BranchUnavailable(ValueError):
+    """No work was started because the selected worktree base is no longer available as requested."""
+
+
+def branch_start(cwd: Path, name: str, *, mode: str = "write", worktree: bool = True,
+                 expected: dict | None = None) -> dict:
     """Only literal, existing branch refs. No DWIM, symbolic aliases, rev expressions or upstream refresh."""
     if mode != "write" or worktree is not True:
         raise ValueError("--from-branch requires a write run with --worktree")
@@ -161,13 +166,16 @@ def branch_start(cwd: Path, name: str, *, mode: str = "write", worktree: bool = 
     wanted = {ref.encode("utf-8") for ref in refs}
     matches = [row.split(b"\t") for row in r.stdout.splitlines() if row.partition(b"\t")[0] in wanted]
     if r.returncode or not matches:
-        raise ValueError(f"branch {name!r} not found locally or unavailable (no fetch)")
+        raise BranchUnavailable(f"branch {name!r} not found locally or unavailable (no fetch)")
     if len(matches) != 1:
-        raise ValueError(f"ambiguous branch {name!r}: use {heads}{name} or {remotes}{name}")
+        raise BranchUnavailable(f"ambiguous branch {name!r}: use {heads}{name} or {remotes}{name}")
     ref, alias, kind, sha = matches[0]
     if alias or kind != b"commit" or not re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha):
-        raise ValueError(f"branch {name!r} must point directly to a local commit")
-    return {"worktree_base": "branch", "base_ref": ref.decode("utf-8"), "base_sha": sha.decode("ascii")}
+        raise BranchUnavailable(f"branch {name!r} must point directly to a local commit")
+    info = {"worktree_base": "branch", "base_ref": ref.decode("utf-8"), "base_sha": sha.decode("ascii")}
+    if expected is not None and info != expected:
+        raise BranchUnavailable(f"branch {name!r} changed after preflight; check the branch and retry")
+    return info
 
 
 def branch_has_path(cwd: Path, sha: str, value: str) -> bool:
@@ -282,9 +290,7 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
     if from_branch is not None:
         if base is not None:
             raise ValueError("choose either --base or --from-branch")
-        info = branch_start(root, from_branch)
-        if branch_preview is not None and info != branch_preview:
-            raise ValueError(f"branch {from_branch!r} changed after preflight; check the branch and retry")
+        info = branch_start(root, from_branch, expected=branch_preview)
         start = info["base_sha"]
     else:
         if base is None:
@@ -492,7 +498,8 @@ def missing_test_paths(cmd: str, cwd: Path, *, base_sha: str | None = None) -> l
     out = []
     for tok in _TOKEN.findall(cmd or ""):
         path = tok.strip("\"'").split("::")[0]
-        if not re.match(r"^(\./)?tests[/\\].*\.py$", path) or any(c in path for c in "*?"):
+        pattern = r"(?:[\w.+@ -]+[/\\])*tests[/\\].*\.py" if base_sha else r"(\./)?tests[/\\].*\.py"
+        if not re.fullmatch(pattern, path) or any(c in path for c in "*?"):
             continue
         if base_sha:
             # Never substitute a different test from the caller's checkout into a named-branch run.

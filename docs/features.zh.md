@@ -1299,14 +1299,18 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   `ccx run --mode write --worktree --from-branch topic/next "修改解析器"`。也可以指定本机已有的远程跟踪分支，
   如 `origin/topic`。这个选项和 `--base` 互斥。即使开启了 fetch，选起点也只查本地记录。ccx 新建
   `ccx/<id>` 分支，不设置跟踪关系，也不切换你的工作区。推送限制和远端主线的只读检查照常生效，
-  因此运行时仍可能联系远端。`ccx run` 按所选提交预检相对路径。`--check` 指定的测试文件要准确匹配，
-  原命令在隔离工作树中运行。预检后分支变动会中止本次派发。
+  因此运行时仍可能联系远端。`ccx run` 按所选提交预检能识别的相对路径。`--check` 明确指定的
+  `tests/` 目录下的 Python 测试文件要准确匹配，包括 `pkg/tests/test_parser.py` 这样的子目录路径。
+  预检跳过通配符，也无法验证任意 shell 命令。原命令在隔离工作树中运行。
   分支不存在或有重名时不会开工。重名时可写
   `refs/heads/origin/topic` 或 `refs/remotes/origin/topic` 指明是哪一条。不能使用标签、符号引用或提交表达式。
   `ccx q add --mode write --from-branch topic/next "修改解析器"` 即使只有一个写任务也会隔离。
   `ccx batch` 和 `ccx q add --plan` 在写任务中填 `"from_branch": "topic/next"`，这会启用 `"worktree": true`。
+  队列在入队时保存完整分支引用，在派发时选取该引用的当前提交。引用消失或被同名分支替换时，
+  任务保留待办，不计失败。旧实验版任务若只有 `team/next` 这类短名，缺少完整引用，需用完整引用重新入队。
   自动拆出的只读子项会单独标为阻塞，保留分支和权限限制，其他独立任务可继续。
-  运行记录保存 `worktree_base: "branch"`、完整引用 `base_ref`
+  前台、后台和批处理在预检时固定提交。创建工作树前发现引用或提交变动，就停止该项派发。
+  运行记录和简洁回执都保留 `worktree_base: "branch"`、完整引用 `base_ref`
   和提交号 `base_sha`。之后分支移动也不影响检查和撤销的起点。两种合并命令都要求目标分支已包含该提交。
 
   使用原有的 `head` 或 `upstream` 起点时，ccx 只 fetch 当前分支的 upstream（默认 `[worktree] fetch = true`、`fetch_timeout = 15` 秒），

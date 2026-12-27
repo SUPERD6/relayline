@@ -33,6 +33,115 @@ class TestFromBranch(AcceptEnv):
         git(self.work, "update-ref", "refs/remotes/team/next", self.start)
         self.env["FAKE_WRITE"] = "shared.txt=agent"
 
+    def move_after_preflight(self, *, background=False):
+        """Move a synthetic branch on the exact hand-off, without timing a race or modifying the child."""
+        root = Path(__file__).resolve().parents[1]
+        self.ccx_entrypoint = self.work.parent / "move.py"
+        self.ccx_entrypoint.write_text(f"""
+import subprocess, sys
+sys.path[:0] = [{str(root)!r}, {str(root / "tests" / "fakes")!r}]
+from ccx import delegate
+from ccx.commands import common
+from ccx_wait import run_cli
+original = {"common.detach" if background else "delegate.make_worktree"}
+def move(*args, **kwargs):
+    subprocess.run(["git", "update-ref", "refs/heads/topic/next", {self.original!r}, {self.start!r}], check=True)
+    return original(*args, **kwargs)
+{"common.detach" if background else "delegate.make_worktree"} = move
+run_cli({str(root / "ccx.py")!r})
+""", encoding="utf-8")
+
+    def test_background_honours_the_parent_preview(self):
+        self.move_after_preflight(background=True)
+        out = self.j("run", "--from", "user", "--to", "codex", "--tier", "T1", "--mode", "write", "--bg",
+                     "--review", "off", "--worktree", "--from-branch", "topic/next", "edit shared.txt")
+        assert out["base_preview"]["base_sha"] == self.start
+        assert git(self.work, "rev-parse", "topic/next") == self.original
+        rec = self.rec(out["run_id"])
+        assert (rec["state"], rec.get("kind"), rec["ok"]) == ("finished", "refused", False)
+        assert "changed" in rec["error"] and not rec["attempts"]
+        assert not self.calls() and not git(self.work, "branch", "--list", "ccx/*")
+
+    def test_queue_does_not_substitute_a_same_named_local_branch(self):
+        qid = self.q("add", "edit shared.txt", "--from-branch", "team/next", "--to", "codex")["id"]
+        git(self.work, "update-ref", "-d", "refs/remotes/team/next")
+        git(self.work, "branch", "team/next", self.original)
+        out = self.q("run", "--once", code=2)
+        item = wq.load(self.work)["items"][qid]
+        assert "refs/remotes/team/next" in out["results"][0]["skipped"]
+        assert (item["status"], item["failures"], item["from_ref"]) == ("todo", 0, "refs/remotes/team/next")
+        assert not self.calls() and not item.get("live")
+        assert nod._hash(item) != nod._hash(dict(item, from_ref="refs/heads/team/next"))
+
+    def test_queue_follows_the_same_ref_until_dispatch(self):
+        qid = self.q("add", "edit shared.txt", "--from-branch", "team/next", "--to", "codex",
+                     "--check", 'python -c "print(1)"')["id"]
+        git(self.work, "switch", "-q", "topic/next")
+        git(self.work, "commit", "-q", "--allow-empty", "-m", "later on the same branch")
+        later = git(self.work, "rev-parse", "HEAD")
+        git(self.work, "switch", "-q", "work")
+        git(self.work, "update-ref", "refs/remotes/team/next", later, self.start)
+        row = self.q("run", "--once")["results"][0]
+        assert (row["id"], row["base_ref"], row["base_sha"]) == (qid, "refs/remotes/team/next", later)
+        assert git(self.work, "rev-parse", "HEAD") == self.original
+
+    def test_legacy_queue_short_name_without_a_namespace_cannot_switch_sources(self):
+        old = wq.add(self.work, "edit shared.txt", "edit shared.txt", from_branch="team/next", to="codex")
+        out = self.q("run", "--once", code=2)
+        assert "no saved reference" in out["results"][0]["skipped"]
+        assert wq.load(self.work)["items"][old["id"]]["status"] == "todo"
+        assert not self.calls()
+
+    def test_queue_holds_the_plan_preview_until_creation(self):
+        qid = self.plan({"tasks": [{"brief": "edit shared.txt", "from_branch": "topic/next", "to": "codex"}]})["added"][0]
+        self.move_after_preflight()
+        out = self.q("run", "--once", code=2)
+        item = wq.load(self.work)["items"][qid]
+        assert "changed" in out["results"][0]["skipped"]
+        assert (item["status"], item["failures"], item["from_ref"]) == ("todo", 0, "refs/heads/topic/next")
+        assert not item.get("live") and not item.get("run") and not self.calls()
+
+    def test_batch_holds_the_plan_preview_until_creation(self):
+        self.plan({"tasks": [{"brief": "edit shared.txt", "from_branch": "topic/next", "to": "codex",
+                              "tier": "T1", "review": "off"}]})
+        self.move_after_preflight()
+        out = self.j("batch", str(self.work / "plan.json"), "--from", "user", code=2)
+        assert "changed" in out["results"][0]["skipped"]
+        assert not self.calls() and not git(self.work, "branch", "--list", "ccx/*")
+
+    def test_nested_python_test_paths_are_checked_on_the_selected_commit(self):
+        args = ("run", "--dry-run", "--to", "codex", "--tier", "T1", "--mode", "write", "--worktree",
+                "--from-branch", "topic/next", "--check")
+        check = "python -m pytest pkg/tests/test_parser.py::test_it"
+        r = self.ccx(*args, check, "edit shared.txt")
+        assert r.returncode == 3 and "pkg/tests/test_parser.py" in json.loads(r.stdout)["error"]
+        git(self.work, "switch", "-q", "topic/next")
+        test = self.work / "pkg/tests/test_parser.py"
+        test.parent.mkdir(parents=True)
+        test.write_text("def test_it(): pass\n", encoding="utf-8")
+        git(self.work, "add", "pkg/tests/test_parser.py")
+        git(self.work, "commit", "-qm", "nested test")
+        git(self.work, "switch", "-q", "work")
+        self.j(*args, check, "edit shared.txt")
+        assert not self.calls()
+
+    def test_clean_line_keeps_the_branch_start(self):
+        git(self.work, "switch", "-q", "topic/next")
+        (self.work / "test_shared.py").write_text(
+            "import unittest\nfrom pathlib import Path\nclass TestShared(unittest.TestCase):\n"
+            "    def test_changed(self):\n        self.assertEqual(Path('shared.txt').read_text().strip(), 'agent')\n",
+            encoding="utf-8")
+        git(self.work, "add", "test_shared.py")
+        git(self.work, "commit", "-qm", "check the change")
+        start = git(self.work, "rev-parse", "HEAD")
+        git(self.work, "switch", "-q", "work")
+        assert not git(self.work, "status", "--porcelain")
+        out = self.j("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--mode", "write",
+                     "--review", "off", "--worktree", "--from-branch", "topic/next", "--no-ab",
+                     "--check", "python -m unittest test_shared", "edit shared.txt", env={"CCX_LEAD_VIEW": "line"})
+        assert out.get("view") == "line", json.dumps(out)
+        assert (out["worktree_base"], out["base_ref"], out["base_sha"]) == ("branch", "refs/heads/topic/next", start)
+
     def test_local_start_inspect_and_undo_after_branch_moves(self):
         (self.work / "shared.txt").write_text("unfinished\n", encoding="utf-8")
         out = self.j("run", "--from", "user", "--to", "codex", "--tier", "T1", "--mode", "write",
@@ -140,6 +249,7 @@ class TestFromBranch(AcceptEnv):
         assert "stopped" not in result and items[read]["status"] == "blocked"
         assert any(r["id"] == read and r["status"] == "blocked" and "topic/next" in r["why"] for r in result["results"])
         assert items[read]["from_branch"] == "topic/next" and "read" in items[read]["summary"]
+        assert items[read]["from_ref"] == items[write]["from_ref"] == "refs/heads/topic/next"
         assert not items[read].get("run") and not items[read].get("mode")
         assert self.rec(items[write]["run"])["base_sha"] == self.start
         assert not self.q("run", "--once")["results"]
