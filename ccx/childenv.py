@@ -138,6 +138,8 @@ def provider_key_names(cfg: dict) -> set[str]:
     what their args point Codex at."""
     names = set(PROVIDER_KEYS)
     for provider in (cfg.get("providers") or {}).values():
+        if not isinstance(provider, dict):              # named in words where it is used
+            continue
         for target, value in (provider.get("env") or {}).items():
             value = str(value)
             if target.upper().endswith(("_API_KEY", "_AUTH_TOKEN")) and value.startswith("$") and value[1:]:

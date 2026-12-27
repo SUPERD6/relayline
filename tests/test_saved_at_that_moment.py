@@ -291,3 +291,89 @@ def test_what_nobody_else_has_is_not_taken_away(proj):  # noqa: F811
     assert not (undoback._has(proj.work, MINE)) and undoback._has(proj.work, b"one\n")
     code, out = undo(proj, run, "--apply")
     assert at.read_bytes() == MINE and (proj.work / "a.txt").read_bytes() in (was, b"two\n", b"two\r\n"), out
+
+
+TRACKED = {"a.txt": LINES, "sub/b.txt": b"b\n", ".gitattributes": b"*.crlf text eol=crlf\n", "d.crlf": b"1\r\n2\r\n", "go.txt": b"go\n"}
+CHANGES = "; open('sub/b.txt','w').write('ai'); open('d.crlf','w').write('ai'); import os; os.remove('go.txt'); open('new.txt','w').write('ai')"
+
+
+def committed(proj, files):  # noqa: F811
+    proj.put(files)
+    proj.git("add", "--", *files)
+    proj.git("commit", "-qm", "files")
+
+
+def tracked(proj):  # noqa: F811
+    """A run that changed files git has, took one away and made one; what they were is in the last commit."""
+    committed(proj, TRACKED)
+    before = everything_of(proj)
+    run = write(proj, sets("a.txt", 10, b"AI\n") + CHANGES)
+    assert everything_of(proj) != before
+    return run, before
+
+
+@pytest.mark.parametrize("save", [in_place, beside_and_renamed])
+@pytest.mark.parametrize("name", ["a.txt", "sub/b.txt", "d.crlf", "go.txt"])
+def test_a_file_that_git_has_saved_as_undo_writes_it(proj, name, save):  # noqa: F811
+    """The person's text stays, no other file is written, and the index is as it was."""
+    run, before = tracked(proj)
+    after, index = files_in(proj), proj.git("ls-files", "-s")
+    real, done = swap.replace, []
+
+    def it(f):
+        return f.name == Path(name).name and f.parent.samefile((proj.work / name).parent)
+
+    def replace(src, dst):
+        if not done and it(src):
+            done.append(1)
+            save(src)
+        real(src, dst)
+
+    def put(new, target, usual=swap.put):
+        if not done and it(target):                      # where nothing was: one of that name comes
+            done.append(1)
+            save(target)
+        usual(new, target)
+    with mock.patch.dict(os.environ, proj.env), mock.patch.object(swap, "replace", replace), mock.patch.object(swap, "put", put):
+        out = workspace.undo(Paths(Path(proj.env["CCX_HUB"])), run, True)
+    assert done and "changed since: " + name in out["refused"], out
+    assert files_in(proj) == {**after, name: MINE} and proj.git("ls-files", "-s")== index
+    (proj.work / name).unlink()
+    if name in after:
+        (proj.work / name).write_bytes(after[name])
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and everything_of(proj) == before, out
+
+
+def files_in(proj):  # noqa: F811
+    return {n: f.read_bytes() for f in proj.work.rglob("*") if f.is_file() and not (n := f.relative_to(proj.work).as_posix()).startswith((".git/", ".ccx/"))}
+
+
+def test_git_makes_them_and_leaves_nothing_beside(proj):  # noqa: F811
+    """The programs that the project has it run count too; when one of them fails, nothing is written."""
+    up = f'"{Path(sys.executable).as_posix()}" -c "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read().%s())"'
+    proj.git("config", "filter.up.smudge", was := up % "lower")
+    proj.git("config", "filter.up.clean", up % "upper")
+    committed(proj, {".gitattributes": b"*.up filter=up\n", "c.up": b"loud", "a.txt": LINES})
+    before = everything_of(proj)
+    run = write(proj, sets("a.txt", 10, b"AI\n") + "; open('c.up','w').write('ai')")
+    after = files_in(proj)
+    proj.git("config", "filter.up.smudge", "exit 1")
+    proj.git("config", "filter.up.required", "true")
+    code, out = undo(proj, run, "--apply")
+    assert "git could not make these files as they were" in out["refused"] and files_in(proj) == after, (code, out)
+    proj.git("config", "filter.up.smudge", was)
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and everything_of(proj) == before and proj.git("status", "--porcelain") == "", out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no such bit")
+def test_the_bit_that_lets_it_run_comes_back(proj):  # noqa: F811
+    committed(proj, {"run.sh": b"#!/bin/sh\n"})
+    proj.git("update-index", "--chmod=+x", "run.sh")
+    os.chmod(proj.work / "run.sh", 0o755)
+    proj.git("commit", "-qm", "x")
+    before = everything_of(proj)
+    run = write(proj, "import os; open('run.sh','w').write('ai'); os.chmod('run.sh', 0o644)")
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and everything_of(proj) == before and os.access(proj.work / "run.sh", os.X_OK), out

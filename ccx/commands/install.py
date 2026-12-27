@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from .. import __version__, memory
-from ..config import DELEGATE_AGENTS, Paths, data_dir, load_config, paths
+from ..config import DELEGATE_AGENTS, Paths, data_dir, keep_hub_words, load_config, no_hub, paths
 from ..inplace import read, rewrite
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
@@ -17,6 +17,7 @@ from ..delegate import Request, run
 from ..receipt import compact
 from ..agents import find_bin
 from ..jsonfile import atomic_json
+from ..printed import folder
 from .common import _caller, _out, auto_agents, installed_agents
 
 
@@ -45,7 +46,7 @@ def cmd_selftest(a) -> int:
             req = Request(to=ag, brief="Read hello.py and report in one sentence what add() returns. "
                           "Do not edit anything.", mode="read", cwd=Path(d), caller="user", escalate=False,
                           fallback=False, label=f"selftest-{ag}", model=spec["model"], effort=spec["effort"],
-                          ephemeral=True, provider=provider)     # leaves no session in the tools' history
+                          ephemeral=True, provider=provider)     # leaves no session in the tools' history, unless a cap needs it
             t0 = time.time()
             try:
                 rec = run(req, p)
@@ -70,6 +71,8 @@ def cmd_selftest(a) -> int:
 def cmd_sync(a) -> int:
     from ..sync import sync_all
     parts = a.only.split(",") if a.only else ["skills", "memory", "hooks", "mcp", "command"]
+    if a.apply:
+        keep_hub_words()
     plan = sync_all(paths(), apply=a.apply, parts=parts)
     for x in plan.actions:
         print(x)
@@ -107,9 +110,11 @@ def _skills_install(p, replace: bool, apply: bool = False) -> int:
     """Link the repo's bundled skills into the hub's skills folder, so `git pull` upgrades them in place.
     Existing real folders (e.g. older copies) are kept unless --replace, which backs them up first.
     Dry run unless apply, like `ccx sync`."""
+    from .. import synced
     from ..sync import _is_link, _link
     src_root = data_dir("skills")
     if apply:
+        keep_hub_words(p)
         p.skills.mkdir(parents=True, exist_ok=True)
     rows = []
     will = "" if apply else "[dry-run] "
@@ -134,6 +139,7 @@ def _skills_install(p, replace: bool, apply: bool = False) -> int:
             rows.append({"skill": src.name, "action": f"{will}linked"})
         if apply:
             _link(src, dst)
+            synced.note(p, "links", str(dst), value=str(src))
     _out({"hub_skills": str(p.skills), "skills": rows, "applied": apply,
           "note": ("your sync (ccx sync, or your own external sync) links the hub skills into both tools"
                    if apply else "dry run: add --apply")})
@@ -242,6 +248,10 @@ def init_hub(hub: str | None = None, snapshot: str | None = None, external_sync:
     walkthrough's `ccx init --hub <temp folder>` sent every later record into that temp folder."""
     from ..config import hub_dir, save_hub
     new = Path(hub).expanduser().resolve() if hub else None
+    if not new:
+        keep_hub_words()
+    elif hub == folder(""):                      # a command was copied with the word that stands for a name in it
+        raise ValueError(f"nothing was changed: write the folder of your hub in place of {hub} (or ./{hub}, if that is its name)")
     how = ("add --force (install scripts: .\\install.ps1 -Hub <path> -Force, ./install.sh <path> --force); nothing "
            "in the old hub is moved or deleted")
     try:
@@ -277,6 +287,7 @@ def init_hub(hub: str | None = None, snapshot: str | None = None, external_sync:
                                    "--external-sync values"})
     saved = None
     if new:
+        new.mkdir(parents=True, exist_ok=True)           # first: a file that names a hub which is not there stops every start
         saved = save_hub(new)
     p = paths()
     lay = p.state / "layout.toml"
@@ -306,7 +317,10 @@ def init_hub(hub: str | None = None, snapshot: str | None = None, external_sync:
 
 def cmd_uninstall(a) -> int:
     from ..sync import uninstall
-    plan = uninstall(paths(), apply=a.apply)
+    p = paths()
+    plan = uninstall(p, apply=a.apply)
+    if why := no_hub(p):
+        plan.warnings.append(f"{why}. What ccx put in for that hub (its skills, its MCP servers) may still be there: run this again then")
     for x in plan.actions:
         print(x)
     for x in plan.warnings:

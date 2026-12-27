@@ -1133,7 +1133,7 @@ def as_typed(path: Path | str) -> str | None:
     that cmd and PowerShell both read as this path."""
     s = str(path)
     if os.name == "nt":
-        return None if re.search("[$`%\u201c-\u201f]|\\\\$", s) else f'"{s}"'    # (PowerShell takes the curly ones for quotes)
+        return None if re.search("[$`%&|<>^;\u201c-\u201f]|\\\\$", s) else f'"{s}"'    # (PowerShell takes the curly ones for quotes)
     return shlex.quote(s) if re.search("[$`!\"\\\\\n]", s) else f'"{s}"'
 
 

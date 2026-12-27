@@ -17,7 +17,7 @@ if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ccx import __version__, now
-from ccx.config import Paths
+from ccx.config import Paths, hub_named
 from ccx.handoff_store import BODY, KEY, NAME, TICKET, Mailbox, Rejected, init
 
 VERSION = "2026-07-28"
@@ -316,6 +316,12 @@ def named_check(text):
     return name, command.strip()
 
 
+def _folder(name: str) -> Path:
+    if not name.strip():
+        raise argparse.ArgumentTypeError("the folder of the project is empty")
+    return Path(name)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -324,7 +330,7 @@ def main():
         sub.add_argument("--state", type=Path, required=True, help="Trusted private directory outside the project")
         sub.add_argument("--room", required=True, help="Stable operator-selected project alias")
         if verb == "init":
-            sub.add_argument("--project", type=Path, required=True)
+            sub.add_argument("--project", type=_folder, action="append", required=True)
             sub.add_argument("--members", nargs="+", required=True)
         else:
             sub.add_argument("--actor", required=True)
@@ -363,7 +369,9 @@ def main():
             return
         vars(args).update(room=practice.ROOM, write=False, jobs="write", check=list(checks.items()), max_usd=2.0, rules_ok=False)
     if args.command == "init":
-        init(args.state, args.room, args.project, args.members)
+        if len(set(args.project)) > 1:
+            parser.error("--project is given twice, with two folders: name one; nothing was done")
+        init(args.state, args.room, args.project[0], args.members)
         return
     box = Mailbox(args.state, args.room, args.actor, args.write)
     jobs = None
@@ -388,7 +396,7 @@ def main():
                          *(x for name, command in args.check for x in ("--check", f"{name}={command}")),
                          *(["--rules-ok"] if args.rules_ok else [])]
             entry = {"command": sys.executable, "args": argv} | (args.jobs and entry or {})
-            if args.jobs and os.environ.get("CCX_HUB"):     # Codex passes on only what the entry names
+            if args.jobs and hub_named():     # Codex passes on only what the entry names
                 entry["env"] = {"CCX_HUB": os.environ["CCX_HUB"]}
             print(encode({"mcpServers": {"ccx" if args.jobs else "ccx-handoff": entry}}))
         else:

@@ -18,6 +18,7 @@ import os
 import re
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import printed
 from .tailread import write_json
@@ -80,7 +81,7 @@ TABLE = {
        for x in ("run", "resume")},
     # a pipeline: the same. Another job asks for itself, where it starts (`raised_cap`): here only a sub-agent's is kept
     ("resume", None): (lambda a: "cap" if a.run_id.startswith("w-") and a.max_usd is not None or _over(a) else _said_yes(a),
-                       lambda a: a.run_id.startswith("w-")),
+                       lambda a: a.run_id.startswith("w-") and _above(a)),
     ("relay", "continue"): (lambda a: a.launch and "write", False),         # a lead of its own, that may write
     ("report", None): (lambda a: a.publish and "publish", False),
     ("discuss", None): (lambda a: a.confirmed and not (a.dry_run or a.show or a.list) and "cap", False),
@@ -125,13 +126,57 @@ def _lifts(a) -> bool:
     """Is the cap typed here (0: none) above the one that a piece it may start has now?"""
     from . import queue, queuerules
     from .config import load_config, paths
+    a.no_lift = False
     try:
         items = (q := queue.load(queuerules.root_of(a)))["items"]
         one = items.get(queue.norm_id(a.retry, items)) if getattr(a, "retry", None) is not None else None
-        return lifts(q, [one] if one else [x for x in items.values() if queue.is_capped(x)],
-                     a.max_usd, load_config(paths()), alone=bool(one))
+        a.no_lift = not lifts(q, [one] if one else [x for x in items.values() if queue.is_capped(x)],
+                              a.max_usd, load_config(paths()), alone=bool(one))
+        return not a.no_lift                                # each piece is held to that when it starts (`ccx q run`)
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return True                                         # as above
+
+
+def _above(a) -> bool:
+    """Is the cap typed here (0: none) above the one this pipeline has now?"""
+    from .config import paths
+    try:
+        f = paths().state / "ways" / Path(a.run_id).name / "pipeline.json"          # the command itself checks the rest of it
+        have = json.loads(f.read_text(encoding="utf-8"))["progress"].get("max_usd")
+        a.no_lift = not have or 0 < a.max_usd <= have
+        return not a.no_lift
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return True                                         # as above
+
+
+def _usual(a) -> bool:
+    """Does `ccx config set` lift a cap that every job here has? Pieces of a queue, and jobs that never had one named, go on with it."""
+    from .config import load_config, paths
+    try:
+        have = (load_config(paths()).get("run") or {}).get(a.key[4:])
+        return bool(have) and not 0 < float(a.value) <= have
+    except (OSError, ValueError, TypeError, AttributeError):
+        return True                                         # as above
+
+
+USUAL = ("run.max_usd", "run.max_tokens", "run.paid_daily_usd")
+
+
+def _theirs(a, what: str) -> bool:
+    """Is this line, which the person is told of, one that no AI does for them, also where the person check is off: a higher
+    cap for work that goes on? They are not told of that afterwards, it waits for them."""
+    return what == "cap" and (a.cmd in ("q", "resume") or a.cmd == "config" and a.key in USUAL and _usual(a))
+
+
+def an_ai() -> str:
+    """The AI that typed this, or that is behind it as far as ccx can tell; "" for none."""
+    from .lead import by_connection
+    who = who_types()
+    return who if who != "user" else "ai" if by_connection() else ""
+
+
+NOT_YOURS = ("only the person may let work that goes on spend more than it may now, and an AI typed this ({}). An AI does not try "
+             "another way and tells the person, who types it in a terminal of their own")
 
 
 def _over(a) -> bool:
@@ -209,10 +254,10 @@ class NoAnswer(ValueError):
     """The person could not be asked, or did not answer. That is no yes, and no no either: it waits for them (`through`)."""
 
 
-def ask_cap(line: str, amounts: str) -> None:
+def ask_cap(line: str, amounts: str, goes_on: bool = False) -> None:
     """A job is to go on with a higher cap than it had, or to begin with one above what is set: the Windows Hello window asks
     first, as for the commands of TABLE, where it is switched on. ValueError without a yes. `line`: what it says there;
-    `amounts`: the caps in it."""
+    `amounts`: the caps in it. `goes_on`: the job had a lower one; an AI does not lift that where no window asks."""
     from . import personcheck
     folder = os.getcwd()
     answer, why = personcheck.check("cap", line.split()[1:], folder)
@@ -221,16 +266,18 @@ def ask_cap(line: str, amounts: str) -> None:
             f"nothing was started: to {WORDS['cap']} (`{line}`), the person has to agree in the Windows Hello window, and "
             + ("they did not" if answer == "no" else "they could not be asked, or nobody answered") + f" ({why}). An AI tells the "
             "person and does not try another way")
+    if answer == "off" and goes_on and (who := an_ai()):
+        raise NoAnswer(f"nothing was started (`{line}`): {NOT_YOURS.format(who)}")
     personcheck.passed([CAP_BG], folder, answer == "ok", amounts=amounts)
 
 
-def raised_cap(p, line: str, amounts: str) -> None:
+def raised_cap(p, line: str, amounts: str, goes_on: bool = False) -> None:
     """The same where the job starts (jobcost.take_over, over_usual), unless the half of the command that started this one has
     asked; and told as the commands above are. A sub-agent never gets there, it can start no work."""
     from . import personcheck
     before = personcheck.handed_on(p, [CAP_BG], os.getcwd(), CAP_BG)
     if not before or before.get("amounts") != amounts:
-        ask_cap(line, amounts)
+        ask_cap(line, amounts, goes_on)
     if (who := who_types()) != "user":
         _note(p, {"what": "cap", "short": line}, who, True)
 
@@ -246,18 +293,25 @@ def asked(a) -> tuple[str, bool | str] | None:
 
 def through(a, argv: list[str], run) -> int:
     """`run(a)`, unless this command is the person's and a sub-agent typed it: then it is kept for them and not done."""
+    typed = SimpleNamespace(**vars(a))                   # the command may fill in more, which is not part of its line
     try:
-        return _through(a, argv, run)
+        code = _through(a, argv, run)
+        if code == 0 and a.cmd in ("run", "resume"):        # its cap was asked about where the job started, if at all
+            from .config import paths
+            with contextlib.suppress(OSError, ValueError):
+                _file(paths(), _request(typed, argv, "cap")["id"]).unlink(missing_ok=True)
+        return code
     except NoAnswer:                                        # from where the job would have started (`ask_cap`)
         from .config import paths
         with contextlib.suppress(OSError):
-            _keep(paths(), _request(a, argv, "cap"), "", who_types())
+            _keep(paths(), _request(typed, argv, "cap"), "", an_ai() or "user")
         raise
 
 
 def _through(a, argv: list[str], run) -> int:
-    said = asked(a)
-    if not said or getattr(a, "grant", None) is not None:   # a grant is the person's yes: grant_actions.py checks it
+    # a grant is the person's yes: grant_actions.py checks it, against this very line (`asked` notes things in it)
+    said = asked(a) if getattr(a, "grant", None) is None else None
+    if not said:
         return run(a)
     from . import nested                                    # not for every command (#1686)
     from .config import paths
@@ -281,8 +335,13 @@ def _through(a, argv: list[str], run) -> int:
     why = nested.inside_job(p) if p else None
     unclear = bool(why) and why.startswith("ccx cannot tell")       # a damaged record of any job is enough for that
     again = None                                            # the detached half of `q run --bg`: the first one came through here
-    if tell or os.environ.get("CCX_QUEUE_BG"):              # used up also where nothing has to be asked
+    if tell or getattr(a, "no_lift", False) or os.environ.get("CCX_QUEUE_BG"):      # used up also where nothing has to be asked
         from . import personcheck
+        # a cap lowered since then stays. Of anything else that word says nothing
+        if os.environ.get("CCX_QUEUE_BG") == personcheck.KEPT and a.cmd == "q" and a.q_cmd in ("run", "resume") and a.max_usd is not None:
+            a.no_lift, tell = True, False
+        if getattr(a, "no_lift", False):
+            personcheck.passed(argv, row["folder"], False, no_lift=True)
         again = personcheck.handed_on(p, argv, row["folder"])
     if why and not (unclear and (again or not tell or a_person())):
         kept = _keep(p, row, why)
@@ -307,6 +366,15 @@ def _through(a, argv: list[str], run) -> int:
                               "agree in that window; `ccx doctor --person-check check` says what is missing; the switch is "
                               "`hello_verifier` under [security] in " + (str(p.user_tiers) if p else "the hub's tiers.toml")},
                              ensure_ascii=False, indent=2))
+            return 2
+        if answer == "off" and not again and _theirs(a, what) and (who := an_ai()):
+            kept = False
+            if p:
+                with contextlib.suppress(OSError):
+                    kept = _keep(p, row, "", who)
+            print(json.dumps({"ok": False, "refused": "only the person", "why": f"nothing was done: {NOT_YOURS.format(who)}",
+                              "kept_for_the_person": kept, "next": "tell the person what it is for" + (
+                                  "; `ccx now` shows them the line to type" if kept else "")}, ensure_ascii=False, indent=2))
             return 2
         personcheck.passed(argv, row["folder"], answer == "ok", later=later)
         # for a list that goes on by itself with the same line; when it does, the yes is the one its entry has
@@ -338,8 +406,6 @@ def _through(a, argv: list[str], run) -> int:
 def leave(p, what: str, folder, argv: list[str], about: list[str], against: list[str]) -> bool:
     """An AI in the lead wants what only the person's own `ccx *argv` in this folder does, with the runs `about`: put on their list,
     with what speaks `against` it. False: it could not be."""
-    from types import SimpleNamespace
-
     from .transcript import redact_agreed
     row = _request(SimpleNamespace(cmd=argv[0], cwd=str(folder)), argv, what)
     said = [printed.one_line(redact_agreed(x), 160) for x in against[:5]]
@@ -371,6 +437,10 @@ def _request(a, argv: list[str], what: str) -> dict:
     except OSError:                                         # the folder it was typed in is gone
         folder = Path(".")
     words, rest = [], iter(argv)
+    # the file with the task, as it can be read from anywhere
+    named = {v: str(Path(v).resolve()) if _from_here(v, True) or v[:1] == "~" else v
+             for k in ("brief_file", "user_task_file", "user_words_file") if isinstance(v := getattr(a, k, None), str) and v != "-"}
+    placed = hasattr(a, "cwd") and not (a.cmd == "run" and a.project)      # that names the folder itself
     for x in rest:
         if hasattr(a, "cwd") and x.partition("=")[0] == "--cwd":
             if x == "--cwd":
@@ -378,24 +448,31 @@ def _request(a, argv: list[str], what: str) -> dict:
             continue
         # what the pack brings is shown to them first (argparse takes `--ye` for it too)
         if not (a.cmd == "setup" and a.restore and x.startswith("--y") and "--yes".startswith(x)):
+            flag, eq, v = x.partition("=")
+            if x in named and words and words[-1].startswith("--"):
+                x = named[x]
+            elif eq and v in named and flag.startswith("--"):
+                words.append(flag)
+                x = named[v]
             words += x.split("=") if re.fullmatch(r"--max-tokens=\d+", x) else [x]      # not taken for a token (`redact_agreed`)
-    parts = [x if re.fullmatch(r"--?[a-z][a-z-]*(=[A-Za-z0-9._:/-]+)?", x) else printed.word(x) for x in words]
-    if hasattr(a, "cwd"):                                   # the person's terminal is somewhere else
-        at = str(folder)
-        at += "\\" * (len(at) - len(at.rstrip("\\")))         # one before the closing quote would take it along
-        parts += ["--cwd", f'"{at}"' if printed.inside_quotes(at) == at else None]
+    parts = [x if re.fullmatch(r"--?[a-z][a-z-]*(=[A-Za-z0-9._:/-]+)?", x) else printed.word(x) or (
+        f'"{x}"' if x in named.values() and _same_everywhere(x) else None) for x in words]
+    if placed:                                              # the person's terminal is somewhere else
+        parts += ["--cwd", printed.folder(folder, "") or None]
     elif any(_from_here(x.rpartition("=")[2]) for x in words) or any(
             _from_here(getattr(a, k, None) or "/", True) for k in ("hub", *(["restore"] if a.cmd == "setup" else []))):
         parts = [None]                                      # it means another place in the person's terminal
     if any(_from_here(v, True) for k in ("question_file", "context_file", "out") if (v := getattr(a, k, None))):
         parts = [None]                                      # `--cwd` does not say where these are
+    if getattr(a, "brief", None) == ["-"] or getattr(a, "brief_file", None) == "-":
+        parts = [None]                                      # what came with it is not in the line
     from .transcript import redact_agreed
     said = " ".join(["ccx", *words])
     shown = redact_agreed(said)
     # with a key in it, no line to copy: whole it would show the key, masked it would be another command
     line = None if None in parts or shown != said else " ".join(["ccx", *parts])
     short = [x if re.fullmatch(r"[A-Za-z0-9._:/=-]{1,60}", x) and x in shown.split() else "…" for x in words]
-    return {"id": sha256(f"{said}\n{folder if hasattr(a, 'cwd') else ''}".encode("utf-8", "replace")).hexdigest()[:12], "what": what,
+    return {"id": sha256(f"{said}\n{folder if placed else ''}".encode("utf-8", "replace")).hexdigest()[:12], "what": what,
             "line": line, "said": printed.one_line(shown, 300), "short": " ".join(["ccx", *short[:8], *(
                 ["…", *[x for x in short[8:] if x.startswith("--")][:8]] if len(short) > 8 else [])]),
             "folder": str(folder), "at": time.time()}
@@ -408,11 +485,17 @@ def _from_here(x: str, path: bool = False) -> bool:
     return bool(re.match(r"\.\.?([/\\]|$)", x))
 
 
+def _same_everywhere(name: str) -> bool:
+    """Does every shell read this file's name, between double quotes, as it is written?"""
+    return bool(re.fullmatch(r"[\w .,()+~=@#':/\\-]+", name)) and "\\\\" not in name and name[-1] != "\\"
+
+
 def _whole(line: str) -> bool:
     """Is `line`, read back from a file, still one command as `_request` writes it?"""
     quoted = re.findall(r'"([^"]*)"', line)
     bare = re.sub(r'"[^"]*"', "", line)
-    return line.startswith("ccx ") and all(printed.inside_quotes(x) == x for x in quoted) and \
+    return line.startswith("ccx ") and line.count("%") < 2 and all(
+        printed.inside_quotes(x) == x and not re.search("[&|<>^;]", x) and (len(x) - len(x.rstrip("\\"))) % 2 == 0 for x in quoted) and \
         all(c.isalnum() or c in " ._-/:=" for c in bare)
 
 

@@ -123,12 +123,12 @@ class RolloutFolder:
                     return
                 self.last_seen, base = last, self.prev
                 cur = {k: (base or {}).get(k, 0) + v for k, v in last.items()}
-            if self.copied and not inherited and base and any(cur[k] < base.get(k, 0) for k in cur):
+            if self.copied and not inherited and base and (any(cur[k] < base.get(k, 0) for k in cur) or last == cur != base):
                 base = {}                 # it began at zero, not where the copied history ended
-            self.prev, self.copied = cur, inherited
+            d = {k: cur[k] - (base or {}).get(k, 0) for k in cur}
+            self.prev, self.copied = cur, inherited or self.copied and not any(d.values())      # written again: still that
             if inherited:
                 return                        # inherited history: baseline only
-            d = {k: cur[k] - (base or {}).get(k, 0) for k in cur}
             if any(d.values()):               # else a repeated line: nothing new
                 self._settle(t, d)
 

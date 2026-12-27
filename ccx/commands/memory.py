@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from .. import hooktimeout, leadmodel, learn, memory, runners
-from ..config import AGENTS, DELEGATE_AGENTS, data_dir, lead_name, load_config, paths
+from ..config import AGENTS, DELEGATE_AGENTS, data_dir, keep_hub_words, lead_name, load_config, paths, require_hub
 from ..agents import leads, start_notices
 from ..handoff_files import FRESH_PROMPT, SAY_FIRST, arrival
 from .common import _caller, _out, hook_text, read_user_text, user_file
@@ -256,6 +256,8 @@ def cmd_fresh(a) -> int:
     import sys
     from .. import project
     from ..agents import bin_argv
+    if a.launch:
+        require_hub()
     root = project.find_root() or learn.cp_root(Path.cwd())
     agent = a.as_ or _caller(None)
     if agent not in leads():
@@ -472,6 +474,8 @@ def _refresh_memory(p, *, existing_only: bool = False) -> list[str]:
 
 def cmd_mem(a) -> int:
     p = paths()
+    if a.mem_cmd in ("add", "verify", "suggest", "accept", "reject", "compact") and not getattr(a, "project", False):
+        keep_hub_words(p)                                # else it would be kept where nobody looks for it later
     if a.mem_cmd == "add":
         if a.project:
             from .. import project

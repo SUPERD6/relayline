@@ -1,14 +1,19 @@
 """A higher cap for a job, above what it had or above the usual one, is asked about in the Windows Hello window where that is
 switched on, whichever command names it (ccx/onlyperson.py ask_cap). The window is made up: no case shows one."""
 import json
+import os
+import shlex
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 from ccx import cli, jobcost, onlyperson, personcheck
+from ccx.agents import all_adapters
 from ccx.commands import common
-from ccx.config import paths
+from ccx.commands.delegation import caps
+from ccx.config import load_config, paths
 from ccx.delegate import Request
 from test_ccx import FAKES
 
@@ -44,10 +49,17 @@ def begin(prev, usd, **more):
                                        caps_named=("max_usd",), **more), prev)
 
 
+@pytest.fixture
+def person(monkeypatch):
+    """The person types: these tests may be run by an AI."""
+    for var in ["CCX_LEAD", "CCX_ASKED_BY", *(k for ad in all_adapters() for k in ad.lead_env)]:
+        monkeypatch.delenv(var, raising=False)
+
+
 @pytest.mark.parametrize("answer", ["ok", "no", "unavailable", "off"])
 @pytest.mark.parametrize("prev, more, line", [
     (None, {}, "run --max-usd 9"), (before, {}, "resume r1 --max-usd 9"), (before, {"handover": True}, "run --after r1 --max-usd 9")])
-def test_a_raise_waits_for_the_person(root, window, answer, prev, more, line):
+def test_a_raise_waits_for_the_person(root, window, person, answer, prev, more, line):
     seen, says = window
     says[0] = answer
     prev = prev and prev()
@@ -57,6 +69,112 @@ def test_a_raise_waits_for_the_person(root, window, answer, prev, more, line):
         with pytest.raises(ValueError, match="nothing was started: .*why not"):
             begin(prev, 9, **more)
     assert seen == [line]
+
+
+@pytest.mark.parametrize("had, typed, line", [
+    (None, "3", "resume r1 --budget 3"), (None, "1.5", None), (5, "5", None), (5, "9", "resume r1 --budget 9")])
+def test_so_does_one_for_its_own_sub_agents(root, window, monkeypatch, had, typed, line):
+    """Without one it is `[subagents] max_usd`, 2 here."""
+    a = cli.parse(["resume", "r1", "--budget", typed, "go on"])
+    req = Request(to="codex", brief="x", resume_run="r1", **caps(a, load_config(paths())))
+    prev = {**before(), **({"budget_usd": had} if had else {})}
+    jobcost.take_over(paths(), req, prev)
+    assert window[0] == ([line] if line else []) and jobcost.fields(req)["budget_usd"] == float(typed)
+    window[1][0] = "off"
+    monkeypatch.setenv("CCX_ASKED_BY", "claude")
+    if line:
+        with pytest.raises(onlyperson.NoAnswer):
+            jobcost.take_over(paths(), req, prev)
+    req.caps_agreed = True                                      # a one-time yes that named it
+    jobcost.take_over(paths(), req, prev)
+
+
+def test_one_that_is_not_named_again_is_kept(root, window):
+    req = Request(to="codex", brief="x", resume_run="r1", **caps(cli.parse(["resume", "r1", "go on"]), load_config(paths())))
+    jobcost.take_over(paths(), req, {**before(), "budget_usd": 0.5})
+    assert (req.budget_usd, jobcost.fields(req)["budget_usd"], window[0]) == (0.5, 0.5, [])
+
+
+@pytest.mark.parametrize("amount", ["nan", "inf", "-1"])
+def test_what_is_no_amount_is_refused(root, window, amount):
+    with pytest.raises(ValueError, match="--budget"):
+        caps(cli.parse(["resume", "r1", f"--budget={amount}", "go on"]), load_config(paths()))
+
+
+def test_a_look_goes_by_the_yes_it_came_with(root, window):
+    jobcost.look(paths(), before(), {"max_usd": 9, "caps_named": ("max_usd",), "caps_agreed": True}, ask=True)
+    assert window[0] == []
+
+
+@pytest.mark.parametrize("argv", [["resume", "r1", "--budget", "9", "go on"], ["resume", "r1", "--max-usd=9", "--brief-file", "more.md"],
+                                  ["run", "--carry-on", "claude", "--max-usd", "1.5", "--brief-file=more.md"]])
+def test_what_waited_is_gone_once_the_person_did_it(root, window, person, monkeypatch, argv):
+    """The line can be typed as it stands, from another folder too."""
+    (root / "more.md").write_text("go on", encoding="utf-8")
+    window[1][0] = "off"
+    monkeypatch.setenv("CCX_ASKED_BY", "claude")
+    with pytest.raises(onlyperson.NoAnswer):
+        onlyperson.through(cli.parse(argv), argv, lambda a: onlyperson.ask_cap("ccx resume r1 --max-usd 9", "--max-usd 9", True))
+    [row], _ = onlyperson.waiting(paths())
+    monkeypatch.delenv("CCX_ASKED_BY")
+    monkeypatch.chdir(root.parent)
+    typed = shlex.split(row["line"])[1:]
+    assert onlyperson.through(cli.parse(typed), typed, lambda a: 0) == 0 and onlyperson.waiting(paths()) == ([], 0)
+
+
+def test_the_line_that_waited_does_it(root, window, person, monkeypatch, capsys):
+    """Typed as it stands, in another folder: for a real job, whose command fills in more than was typed."""
+    monkeypatch.setenv("CCX_CODEX_BIN", str(FAKES / "fake_codex.py"))
+    work = root / "my work"
+    work.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=work, check=True)
+    (work / "more of it.md").write_text("look at it", encoding="utf-8")
+    monkeypatch.chdir(work)
+    window[1][0] = "off"
+    plain = ["--to", "codex", "--mode", "read", "--review", "off", "--force"]
+    assert cli.main(["run", *plain, "--max-usd", "1", "look"]) == 0
+    first = json.loads(capsys.readouterr().out)["run_id"]
+    monkeypatch.setenv("CCX_ASKED_BY", "claude")
+    assert cli.main(["run", "--after", first, *plain, "--max-usd", "2", "--brief-file=more of it.md"]) != 0
+    [row], _ = onlyperson.waiting(paths())
+    monkeypatch.delenv("CCX_ASKED_BY")
+    monkeypatch.chdir(root)
+    assert cli.main(shlex.split(row["line"])[1:]) == 0 and onlyperson.waiting(paths()) == ([], 0)
+
+
+def test_the_line_for_a_job_in_a_named_project_names_no_folder_too(root):
+    argv = ["run", "--project", "demo", "--carry-on", "claude", "--max-usd", "9", "--brief-file", "C:\\my notes\\more.md"]
+    line = onlyperson._request(cli.parse(argv), argv, "cap")["line"]
+    assert line == 'ccx run --project demo --carry-on claude --max-usd 9 --brief-file "C:\\my notes\\more.md"'
+    assert onlyperson._whole(line)
+
+
+@pytest.mark.parametrize("name, given", [("C:\\my notes\\more.md", True), ("C:\\my notes\\", False),
+    ("\\\\pc\\my notes\\more.md", False), ("C:\\笔记 (1)\\it's.md", True), ("C:\\a%.md", False), ("C:\\a%", False), ("C:\\a;", False), ("C:\\a & b.md", False),
+    ("C:\\a\u00a0b.md", False), ("C:\\a;b.md", False), ("C:\\a$b.md", False)])
+def test_a_line_is_given_only_when_every_shell_reads_it_the_same(root, name, given):
+    argv = ["run", "--project", "demo", "--carry-on", "claude", "--max-usd", "9", "--brief-file", name, "--user-task-file", "C:\\b c.md"]
+    line = onlyperson._request(cli.parse(argv), argv, "cap")["line"]
+    assert (line is not None) is given and (not given or shlex.split(line)[1:] == argv)
+
+
+@pytest.mark.parametrize("name, given", [("my notes", True), ("a\u00a0b", False), pytest.param(
+    "a\\\\b", False, marks=pytest.mark.skipif(os.name == "nt", reason="two folders there"))])
+def test_the_folder_in_the_line_is_read_the_same_too(root, name, given):
+    a = SimpleNamespace(cmd="q", cwd=str(root / name))
+    assert (onlyperson._request(a, ["q", "budget", "5"], "cap")["line"] is not None) is given
+
+
+@pytest.mark.parametrize("line, whole", [
+    ('ccx q run --max-usd 9 --cwd "D:\\\\"', True), ('ccx q run --max-usd 9 --cwd "D:\\"', False), ('ccx q run --max-usd 9 --cwd "D:\\a%"', True),
+    ('ccx run --brief-file "D:\\a%" --cwd "D:\\b%"', False), ('ccx q run --max-usd 9 --cwd "D:\\a&b"', False)])
+def test_what_is_read_back_is_one_command_in_every_shell(line, whole):
+    assert onlyperson._whole(line) is whole
+
+
+def test_a_name_that_begins_with_a_tilde_is_a_file_in_this_folder(root):
+    argv = ["run", "--carry-on", "claude", "--max-usd", "9", "--brief-file=~notes.md"]
+    assert os.path.realpath("~notes.md") in shlex.split(onlyperson._request(cli.parse(argv), argv, "cap")["line"])
 
 
 def test_what_is_no_raise_is_not_asked_about(root, window):
@@ -141,14 +259,16 @@ def test_what_an_ai_asked_for_and_nobody_answered_is_listed(root, window, monkey
     window[1][0] = answer
     monkeypatch.setenv("CCX_LEAD", "claude")
     a = cli.parse(argv)
+    goes_on = argv[:2] != ["run", "--max-usd"]
+    waits = waits or int(answer == "off" and goes_on)                     # no window: then it is for the person's own hand
 
     def run(_):
-        onlyperson.raised_cap(paths(), "ccx resume r1 --max-usd 9", "--max-usd 9")
+        onlyperson.raised_cap(paths(), "ccx resume r1 --max-usd 9", "--max-usd 9", goes_on)
         return 0
     try:
         onlyperson.through(a, argv, run)
     except ValueError:
-        assert answer not in ("ok", "off")
+        assert answer != "ok" and (answer != "off" or goes_on)
     rows = onlyperson.waiting(paths())[0]
     assert [(x["what"], x["who"], x["line"].startswith(f"ccx {argv[0]}")) for x in rows] == [("cap", "claude", True)] * waits
     monkeypatch.setenv("CCX_LEAD", "user")

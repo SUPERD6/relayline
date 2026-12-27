@@ -35,6 +35,7 @@ MARK = "\ufeff"
 @pytest.mark.parametrize("text", [MARK + "hub = '{hub}'\n", "hub = '{hub}'\n"])
 def test_a_mark_an_editor_puts_at_the_start_changes_nothing(user_cfg, tmp_path, text):
     hub = tmp_path / "mine"
+    hub.mkdir()
     user_cfg.parent.mkdir(parents=True, exist_ok=True)
     user_cfg.write_text(text.format(hub=hub), encoding="utf-8")
     assert (config.hub_dir(), config.hub_unknown(), install._saved_hub()) == (hub, None, hub.resolve())
@@ -80,11 +81,11 @@ def test_doctor_config_row(user_cfg, tmp_path):
     p = config.Paths(tmp_path / "hub")
     assert doctor.config_row(p)[0] == "ok"                                  # no file: defaults
     user_cfg.parent.mkdir(parents=True, exist_ok=True)
-    user_cfg.write_text("hub = 'C:/x/hub'\n", encoding="utf-8")
+    user_cfg.write_text(f"hub = '{user_cfg.parent}'\n", encoding="utf-8")
     assert doctor.config_row(p)[0] == "ok"
     user_cfg.write_text('hub = "C:\\new\\tmp"\n', encoding="utf-8")         # parses: \n and \t became controls
     state, detail = doctor.config_row(p)
-    assert state == "WARN" and "hub" in detail and "single quotes" in detail
+    assert state == "FAIL" and "is not there" in detail and "single quotes" in detail
     user_cfg.write_text('hub = "C:\\Users\\hub"\n', encoding="utf-8")
     state, detail = doctor.config_row(p)
     assert state == "FAIL" and str(user_cfg) in detail and "line 1" in detail

@@ -8,7 +8,7 @@ import os
 import sys
 from contextlib import suppress
 
-from . import memory
+from . import memory, printed
 from .available import ask_cli, login_line, remember  # noqa: F401 — login_line: imported from here before
 from .config import Paths, claude_home, codex_home, codex_write_reach, load_config, worktree_location
 from .osproc import ask_text as _run
@@ -112,7 +112,7 @@ def summary_lines(rows: list[tuple[str, str, str]]) -> list[str]:
 
 # how to start a Codex lead that can run `ccx run`, for that session alone: the same in config.toml would open the hub and
 # the network to every Codex session (tried with codex-cli 0.180.0 and a stand-in model, Linux, 2026-12-24)
-CODEX_LEAD_FIX = ('codex -s workspace-write --add-dir "{hub}" -c sandbox_workspace_write.network_access=true')
+CODEX_LEAD_FIX = ('codex -s workspace-write --add-dir {hub} -c sandbox_workspace_write.network_access=true')
 # on Windows that is not enough: workspace-write runs commands as a separate sandbox account (CodexSandboxOnline), and a
 # Claude sub-agent started there refused every edit ("sensitive file") and saved no session, even with the hub and
 # ~/.claude as writable roots and the network on (real runs, codex-cli 0.164 + Claude Code, 2026-10-24)
@@ -184,7 +184,7 @@ def codex_lead_sandbox(config_text: str, hub, windows: bool | None = None, rule:
         return "WARN", (f"sandbox_mode = {mode}: a Codex lead cannot hand work to Claude through `ccx run` in this "
                         f"sandbox on Windows (checked on real runs); {CODEX_LEAD_FIX_WIN}\nor, safer but not yet "
                         "checked on a real run: keep the sandbox and add the rule `ccx doctor --codex-rule` prints")
-    fix = CODEX_LEAD_FIX.format(hub=Path(hub).as_posix())
+    fix = CODEX_LEAD_FIX.format(hub=printed.folder(Path(hub).as_posix()))
     if mode == "read-only":
         return "WARN", f"sandbox_mode = read-only: a Codex lead cannot run `ccx run`; start the lead with\n{fix}"
     ws = cfg.get("sandbox_workspace_write") or {}
@@ -448,23 +448,25 @@ def tier_policy_check(p: Paths, cfg: dict | None = None) -> tuple[str, str]:
 
 
 def config_row(p: Paths) -> tuple[str, str]:
-    """~/.ccx/config.toml (where the hub is) and <hub>/ccx/layout.toml: FAIL when one does not parse (ccx then falls
-    back to the default hub, or stops), WARN when a value holds a control character ("C:\\new" in double quotes)."""
+    """~/.ccx/config.toml (where the hub is) and <hub>/ccx/layout.toml: FAIL when one does not parse, or the hub it
+    names is not there (ccx then starts no AI), WARN when a value holds a control character ("C:\\new" in double quotes)."""
     import tomllib
-    from .config import has_control_chars, toml_problem, user_config_file
-    files = [f for f in (user_config_file(), p.hub / "ccx" / "layout.toml") if f.exists()]
+    from .config import has_control_chars, hub_unknown, toml_problem, user_config_file
+    files = [f for f in (user_config_file(), p.hub / "ccx" / "layout.toml") if os.path.lexists(f)]
     warn = []
     for f in files:
         try:
             data = tomllib.loads(f.read_text(encoding="utf-8-sig" if f == user_config_file() else "utf-8"))
         except tomllib.TOMLDecodeError as e:
             return "FAIL", toml_problem(f, e)
-        except OSError as e:
+        except (OSError, ValueError) as e:
             return "FAIL", f"{f}: {e}"
         bad = sorted(k for k, v in data.items() if has_control_chars(v))
         if bad:
             warn.append(f"{f}: {', '.join(bad)} holds a control character (a backslash escape in double quotes?); "
                         "write Windows paths with / or in single quotes")
+    if why := hub_unknown():
+        return "FAIL", "; ".join([why, *warn])
     if warn:
         return "WARN", "; ".join(warn)
     env = " (CCX_HUB is set)" if os.environ.get("CCX_HUB") else ""
@@ -480,6 +482,13 @@ def go_on_row(p: Paths) -> tuple[str, str] | None:
     if left and (alarm.there(p.hub) is False or left.get("wake") and alarm.there(p.hub, wake=True) is False):
         return "WARN", f"{waits} wait, but Windows has no alarm for them: go on with `ccx resume` or `ccx q run`"
     return "ok", f"{waits} at work or waiting" + (f", alarm {alarm.name(p.hub)}" if left else "")
+
+
+def day_money_row(p: Paths) -> tuple[str, str] | None:
+    """A limit of real money a day that is written wrong: nothing starts with the agents it holds. None: all are right."""
+    from . import daymoney
+    wrong = daymoney.wrong(load_config(p))
+    return ("WARN", "; ".join(dict.fromkeys(wrong.values()))) if wrong else None
 
 
 def worktree_row(p: Paths) -> tuple[str, str]:
@@ -644,6 +653,8 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
             + (f", external sync: {lay['external_sync']}" if lay.get("external_sync") else ""))
     if row := go_on_row(p):
         add("goes on by itself", *row)
+    if row := day_money_row(p):
+        add("daily limits", *row)
     add("routing prior", *routing_prior(p))
     add("tier policy", *tier_policy_check(p))
     if lay is None:

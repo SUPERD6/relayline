@@ -357,6 +357,21 @@ def test_a_name_that_is_no_text(tmp_path):
     assert len(x.files()) == 1
 
 
+def test_what_an_older_ccx_left_out_is_forgotten_when_all_of_it_is_in(tmp_path):
+    """Of two rounds it said so of the first."""
+    x = Copy(tmp_path, lambda c: (c / "b.txt").write_text("b"))
+    x.take()
+    x.round(lambda c: (c / "c.txt").write_text("c"))
+    x.take()
+    f = x.p.runs / x.runs[0]["run_id"] / filemoves.TAKEN
+    f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "left": ["b.txt"]}), encoding="utf-8")
+    assert filemoves.partly(x.p, x.runs) == ["b.txt"]
+    filemoves.move_taken(x.p, x.runs[-1], False, x.runs[:1])
+    assert filemoves.partly(x.p, x.runs) == []
+    x.take()
+    assert filemoves.partly(x.p, x.runs) == [] and {"b.txt", "c.txt"} <= {*x.files()}
+
+
 @pytest.mark.parametrize("came", [0, 3, 7])
 def test_saved_as_it_was_cut_off(tmp_path, monkeypatch, came):
     """In comes all of it or nothing, wherever it was stopped; out it goes round what the person saved."""
@@ -402,23 +417,44 @@ def test_edited_on_top_of_what_came_in(tmp_path, monkeypatch):
     assert x.take() == 7 and x.files()["a.txt"] == first
 
 
-@pytest.mark.parametrize("stamps", [True, False], ids=["", "an older record"])
+@pytest.mark.parametrize("known", [True, False], ids=["", "an older record"])
 @pytest.mark.parametrize("same_size", [True, False])
-def test_a_file_too_big_to_read_that_was_changed_after_the_job(tmp_path, monkeypatch, same_size, stamps):
+@pytest.mark.parametrize("later", [0, 5_000_000_000])
+def test_a_big_file_that_was_changed_after_the_job(tmp_path, monkeypatch, same_size, known, later):
     monkeypatch.setattr(untracked, "MARK_HASH_TOTAL", 10)
     x = Copy(tmp_path, lambda c: (c / "big.bin").write_bytes(b"1" * 20))
     note = x.p.runs / x.runs[0]["run_id"] / "undo.json"
     snap = json.loads(note.read_text(encoding="utf-8"))
-    assert "big.bin" not in snap["end_blobs"] and "big.bin" in snap["end_stamps"]
-    if not stamps:
-        del snap["end_stamps"]
+    assert "big.bin" not in snap["end_blobs"] and "big.bin" in snap["end_big"]
+    if not known:
+        del snap["end_big"]
         note.write_text(json.dumps(snap), encoding="utf-8")
     was, st = x.files(), os.stat(x.copy / "big.bin")
     (x.copy / "big.bin").write_bytes(b"2" * (20 if same_size else 21))
-    os.utime(x.copy / "big.bin", ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
-    with pytest.raises(filemoves.Cannot, match="changed in its copy after it ended: big.bin"):
+    os.utime(x.copy / "big.bin", ns=(st.st_atime_ns, st.st_mtime_ns + later))
+    with pytest.raises(filemoves.Cannot, match="changed in its copy after it ended: big.bin" if known else "no record of what was in these files .*: big.bin"):
+        x.take()
+    assert x.files() == was and not filemoves.taken(x.p, x.runs[-1])
+    (x.copy / "big.bin").write_bytes(b"1" * 20)                       # another time, the same text
+    if not known:
+        with pytest.raises(filemoves.Cannot, match="big.bin"):
+            x.take()
+        return
+    assert x.take() == 1 and x.files() == {**was, "big.bin": b"1" * 20}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links and such names")
+def test_a_link_and_a_strange_name_that_are_as_the_job_left_them(tmp_path):
+    def job(c):
+        (c / "link").symlink_to("a.txt")
+        (c / "two\nlines").write_text("1")
+    x = Copy(tmp_path, job)
+    was = x.files()
+    (x.copy / "link").unlink()
+    (x.copy / "link").symlink_to("b.txt")
+    with pytest.raises(filemoves.Cannot, match="changed in its copy after it ended: link"):
         x.take()
     assert x.files() == was
-    (x.copy / "big.bin").write_bytes(b"1" * 20)
-    os.utime(x.copy / "big.bin", ns=(st.st_atime_ns, st.st_mtime_ns))
-    assert x.take() == 1 and x.files() == {**was, "big.bin": b"1" * 20}
+    (x.copy / "link").unlink()
+    (x.copy / "link").symlink_to("a.txt")
+    assert x.take() == 2 and (x.work / "link").is_symlink()

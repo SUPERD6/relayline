@@ -14,7 +14,7 @@ from . import allowlist, childenv, learn, overflow, quota, runners, tiermodels
 from .agents.claude import parse_claude
 from .agents.codex import parse_codex
 from .cliparts import CANNOT_READ, read_back
-from .config import load_config, loads_deep_safe, models_in_use
+from .config import load_config, loads_deep_safe, models_in_use, no_hub
 from .jsonfile import atomic_json
 
 
@@ -48,6 +48,9 @@ def _probe_agent(p, agent: str) -> dict:
 
     row = {"ts": time.time(), "agent": agent, "source": "probe", "readings": 0,
            "cost_usd": None, "ae_usd": None, "target_usd": 0.005}
+    if why := no_hub(p):
+        row["skipped"] = f"not started: {why}"
+        return row
     model = tiermodels.model(cfg, "T1", agent)
     olds = [o for o, new in models_in_use(p).get(agent, {}).items() if new == model]
     if olds:                               # `ccx models use` may have named one this account does not have

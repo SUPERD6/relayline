@@ -264,7 +264,7 @@ def learn_pending_sweep(p: Paths) -> list[str]:
 def verify_builtin(p: Paths, rung: str, b: float, ok: bool, agent_id: str | None = None, note: str = "") -> dict:
     """Verdict on work the lead gave its OWN built-in sub-agent (ccx did not run it, so there is no run record).
     With the sub-agent's id its real cost is read from its transcript; routing learns from both."""
-    from . import sessions
+    from . import context, sessions
     cost = None
     if agent_id:
         since = time.time() - 7 * 86400
@@ -275,7 +275,7 @@ def verify_builtin(p: Paths, rung: str, b: float, ok: bool, agent_id: str | None
                 and any(e["usage"].values())]                     # a line without tokens (an API error) costs nothing
         if mine:
             agent = rung.split("-")[0]
-            each = [learn.price_usd(p, agent, e["model"], e["usage"]) for e in mine]
+            each = [context.request_usd(p, agent, e["model"], e["usage"]) for e in mine]
             cost = None if None in each else round(sum(each), 6)
     learned = learn.record_builtin(p, rung, b, ok, cost)
     ledger.append_event(p, {"type": "builtin_verdict", "rung": rung, "b": b, "ok": ok, "cost_usd": cost,
@@ -416,6 +416,7 @@ def sample_soft(p: Paths, n: int = 5, days: float = 7, seed: int | None = None,
     what changed, so the person can say ok or wrong. Their answers are what `ledger.soft_trust` counts."""
     import random
     import math
+    from .transcript import masked
     from .verify_list import matches
     if not math.isfinite(days) or days < 0:
         raise ValueError("--days must be a finite non-negative number (0 = all history)")
@@ -447,9 +448,9 @@ def sample_soft(p: Paths, n: int = 5, days: float = 7, seed: int | None = None,
         check = rec.get("check") or {}
         out.append({"run_id": rid, "probable": "right" if soft[rid].get("ok") else "wrong",
                     "label": rec.get("label") or "", "who": (rec.get("attempts") or [{}])[-1].get("rung") or rec.get("to"),
-                    "summary": (res.get("summary") or "")[:400], "files": list(res.get("files_changed") or [])[:12],
+                    "summary": masked(res.get("summary") or "")[:400], "files": list(res.get("files_changed") or [])[:12],
                     "check": f"{check.get('cmd')}: {'passed' if check.get('passed') else 'failed'}" if check else None,
-                    "verification": (res.get("verification") or "")[:200],
+                    "verification": masked(res.get("verification") or "")[:200],
                     "why": (rec.get("verdict") or {}).get("note", "")})
     return out
 

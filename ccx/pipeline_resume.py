@@ -486,7 +486,8 @@ def _moved(cwd: Path, then: dict | None, now: dict | None, files_same: bool) -> 
             "why": why + ". `ccx undo` of its stages puts files back, not commits"}
 
 
-def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, runner=None, say=None) -> dict:
+def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, runner=None, say=None,
+           no_lift: bool = False) -> dict:
     """`ccx resume w-...` (experimental, effect Unknown): go on from where the pipeline stopped. The stages that
     passed are not run again; one cut off in its run continues that run (its session, model and effort); one that had
     ended before its ccx recorded it is judged, not run again; the rest start as usual. What needs the person's yes
@@ -494,8 +495,8 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
     it (or cannot be compared), a stage not started yet would now be done by someone else, the last stage met a
     problem with the machine, or a snapshot the docs check needs is gone. With a check, changes made outside the
     pipeline are checked first; `ccx stop w-...` ends that check. `max_usd`: KEEP = the cap it was started with
-    (kept in its record), None = no cap, a number = that cap; what was spent already counts towards it. Busy: another
-    ccx runs it now."""
+    (kept in its record), None = no cap, a number = that cap; what was spent already counts towards it. `no_lift`: it was
+    no higher than the cap when it was typed, and is held to that. Busy: another ccx runs it now."""
     from .snapshots import sweep
     from .workspace import full_tree, run_check
     folder = _folder(p, wid)
@@ -537,6 +538,9 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
                     "next": f"nothing ran, $0: after that, `ccx resume {wid}`"}
         cap = rs.get("max_usd") if max_usd is KEEP else max_usd
         spent = _spent(rs)
+        if no_lift and max_usd is not KEEP and (had := rs.get("max_usd")) and not 0 < (cap or 0) <= had:
+            return {**base, "state": out.get("state"), "stopped_at": at, "max_usd": had, "why": "nothing ran, $0: its cap is lower "
+                    f"now (${had:g}) than when this was typed, and stays", "next": f"look again, then `ccx resume {wid}`"}
         if cap and spent["usd"] >= cap:
             started = rs.get("max_usd")
             said = (f"the cap it was started with is ${cap:g}" + (f" ({rs['max_usd_from']})" if rs.get("max_usd_from")

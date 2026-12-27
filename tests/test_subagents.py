@@ -4,10 +4,12 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ccx import subagents  # noqa: E402
+from ccx.commands import delegation  # noqa: E402
 from ccx.leadcost import LADDER  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
@@ -40,6 +42,11 @@ class TestPlan(unittest.TestCase):
             subagents.parse_spec("many")
         self.assertEqual(subagents.cap_usd(None, {}), 2.0)
         self.assertEqual(subagents.cap_usd(0.3, {"subagents": {"max_usd": 5}}), 0.3)
+        for odd in (-1.0, float("nan")):
+            with self.assertRaisesRegex(ValueError, "--budget has to be an amount"):
+                delegation.max_usd(SimpleNamespace(budget=odd, max_usd=None), {})
+        for odd in (float("inf"), float("nan"), -1, True, "x"):         # would hold nothing: the usual one does
+            self.assertEqual([subagents.cap_usd(odd, {}), subagents.cap_usd(None, {"subagents": {"max_usd": odd}})], [2.0, 2.0])
 
 
 class TestRuns(Env):

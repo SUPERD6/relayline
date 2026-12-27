@@ -91,10 +91,11 @@ from . import agents, board, console, grants, keptgit, lead, leadview, ledger, n
 from . import sessions, ui_grants, uiactions, wholejob
 from . import queue as wq
 from .assessment import late_problems, receipt_ok, review_of, review_shown
-from .config import Paths, claude_home, codex_home, display_snapshot, load_config
+from .config import Paths, claude_home, codex_home, display_snapshot, hub_away, load_config
 from .jsonfile import atomic_json
 from .metering import is_finite_num, cost_unknown, of_reviews, own_usd
 from .needsyou import _act, _who_rung, accept_btn, is_test, not_in, waiting
+from .outlived import outlived
 from .pagebuttons import _btn, _button_key, _op, person_kind
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
 from .runners import git_exe, real_objects
@@ -259,7 +260,7 @@ def _action_preview(argv: list[str]) -> str:
 
 def _manual_command(argv: list[str]) -> str | None:
     # Never silently change the project, destination or task to make it printable.
-    if any(printed.inside_quotes(x) != x or "\\\\" in x for x in argv) or "".join(argv).count("%") >= 2:
+    if any(printed.one_word(x) != x or "\\\\" in x for x in argv) or "".join(argv).count("%") >= 2:
         return None
     return " ".join(_q(x) for x in argv)
 
@@ -353,7 +354,7 @@ def _record_unreadable(run_id: str) -> str:
     return f'ccx cannot read this run\'s undo record: use "ccx undo {run_id}" in a terminal to check it or undo there'
 
 
-UNDO_SAYS = ("cannot_undo", "not_checked", "only_its_copy", "still_in_project_note", "joined_note")      # whole lines of the confirm box
+UNDO_SAYS = ("cannot_undo", "not_checked", "only_its_copy", "still_in_project_note", "joined_note", "staged_lost_note")      # whole lines of the confirm box
 
 
 def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
@@ -375,6 +376,8 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
                           f"{ledger.cannot_read(run_id)}: reload in a moment, or `ccx undo {run_id}` in a terminal")
     if rec.get("state") == "running":
         raise LookupError("this run is running again: undo it after it has finished")
+    if said := outlived({**rec, "run_id": run_id}):
+        raise LookupError(f"{said}: undo it after that has ended")
     if (run_dir / "undone.json").exists():
         raise LookupError("this run was undone already: reload")
     busy, unread = chain_running(p, run_id, patience) or (None, None)
@@ -382,7 +385,7 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         raise LookupError(f"{ledger.cannot_read(unread)}, so nobody can tell whether a run works on these files now: "
                           f"try again in a moment, or `ccx undo {run_id}` in a terminal says more")
     if busy:
-        raise LookupError(f"run {busy} goes on from this one and is running: undo after it has finished")
+        raise LookupError(f"run {busy} goes on from this one and is running, or its agent still is: undo after it has finished")
     try:
         dry = undo(p, run_id, apply=False)
     except UndoRecordError as e:                # the reason and the ways out are long: the terminal shows them
@@ -452,6 +455,8 @@ def merge_preview(p: Paths, argv: list[str]) -> None:
                           + (f". What to do: {left['next']}" if left else ""))
     if not out.get("plan"):
         raise LookupError("there is nothing to merge for this piece: reload")
+    if since := next((s["changed_after"] for s in out["plan"] if s.get("changed_after")), None):         # by hand, maybe: then a terminal is the place
+        raise LookupError(f"Look at it, and when it is right, in a terminal: {_action_preview(argv)} ({since})")
 
 
 def _earlier(rd: Reader) -> wholejob.Earlier:
@@ -703,7 +708,7 @@ def _rules(rd: Reader, e: dict) -> list[dict]:
     def look():
         now = e
         with suppress(OSError):                # a folder that cannot be looked at now: those of the last scan
-            now = projects.with_rules_now(e, e["path"])
+            now = projects.with_rules_now(e, e["path"], projects.load(rd.p))
         return [{"file": Path(r["file"]).name, "line": r["line"], "text": r["text"]} for r in projects.approval_rules(now, 6)]
     return rd.every(f"rules:{e['path']}", MONTH_EVERY_S, look)
 
@@ -2069,10 +2074,12 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
     One that records something runs now and its answer comes back; one that starts a sub-agent runs in the
     background (its run record shows on the page). Each is one line in <hub>/ccx/ui-actions.jsonl."""
     import subprocess
-    from .config import ccx_argv
+    from .config import ccx_argv, require_hub
     from .winproc import BACKGROUND, CREATE_NO_WINDOW
     if _op(argv) is None:                            # the last guard: only RUNS commands, whatever called this
         raise ValueError("not a command the page may run")
+    if background or hub_away(p):
+        require_hub(p)
     real = [*ccx_argv(), *argv[1:]]
     p.state.mkdir(parents=True, exist_ok=True)
     row = {"ts": time.time(), "argv": argv[1:], "background": background}
@@ -2245,10 +2252,12 @@ def execute_chat(p: Paths, argv: list[str], root: Path) -> dict:
     """
     import subprocess
     from . import ledger
-    from .config import ccx_argv
+    from .config import ccx_argv, hub_env, require_hub
     from .winproc import BACKGROUND
     if len(argv) < 3 or argv[0] != "ccx" or argv[1] not in ("run", "discuss", "show"):
         raise ValueError("not a confirmed dialogue command")
+    if argv[1] != "show":
+        require_hub(p)
     rid = ledger.new_run_id(p) if argv[1] == "run" else None
     ident = rid or secrets.token_hex(8)
     # The CLI's detached-refusal path needs bg.log to persist a not_delegated record before any agent starts.
@@ -2256,7 +2265,7 @@ def execute_chat(p: Paths, argv: list[str], root: Path) -> dict:
     log.parent.mkdir(parents=True, exist_ok=True)
     status_file = p.state / "ui-actions" / f"chat-{ident}.json"
     status_file.parent.mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, lead.BEHIND: "page", "CCX_HUB": str(p.hub), "PYTHONUTF8": "1"}
+    env = {**os.environ, lead.BEHIND: "page", **hub_env(p), "PYTHONUTF8": "1"}
     env.pop("CCX_RUN_ID", None)
     if rid:
         env["CCX_RUN_ID"] = rid
@@ -2669,6 +2678,10 @@ class UI:
                 if urlsplit(self.path).path == "/api/alive":
                     ui.beat(hidden=urlsplit(self.path).query == "hidden=1")
                     return self._send(200, b'{"ok":true}')
+                itself = urlsplit(self.path).path.startswith("/api/v1/") and ui.api or urlsplit(self.path).path == "/api/attach" and ui.chat and not ui.inside
+                if not itself and (why := hub_away(ui.p)):               # (those two say so in their own words)
+                    self._drain()
+                    return self._send(409, json.dumps({"error": f"nothing was done: {why}", "away": True}).encode())
                 if ui.inside and not (urlsplit(self.path).path.startswith("/api/v1/") and ui.api):     # that one is told who asks (api.Caller)
                     ui._refuse_person(urlsplit(self.path).path, "page", "a sub-agent of ccx opened this page: open one of your own with ccx ui")
                 if ui.workbench:                  # its own writes only; the overview's buttons are not here
@@ -2732,7 +2745,16 @@ class UI:
                 self._drained = True
                 data = self.rfile.read(n)
                 ui.beat(hidden=ui.hidden)
+                if not ui.made_up and (why := hub_away(ui.p)):
+                    return self._cannot(why)
                 return self._send(200, json.dumps(ui.api.attach(dict(parse_qsl(urlsplit(self.path).query)), data)).encode())
+
+            def _cannot(self, why: str, call: str = ""):
+                """An answer of the shared interface that is given before it is asked."""
+                from .apispec import load
+                rule = load()["calls"].get(call)
+                self._send(200, json.dumps({"version": load()["version"], "at": round(time.time()), **({"stage": rule["stage"]} if rule else {}), "ok": False,
+                                            "error": {"code": "cannot", "say": why}}).encode())
 
             def _v1(self, name: str):
                 """The shared interface, as the page of this computer has it: what it answers is passed on as it is."""
@@ -2745,6 +2767,8 @@ class UI:
                 except (ValueError, TypeError, RecursionError):
                     return self._send(400, b'{"error":"bad_request"}')
                 ui.beat(hidden=ui.hidden)                  # a page that asks is open, whatever else it sends
+                if not ui.made_up and (why := hub_away(ui.p)):
+                    return self._cannot(why, name)
                 try:
                     ui._person_gate("/api/v1/" + name[:40], ui.api.kind(name))
                     out = ui.api.call(name, asked)
@@ -3208,6 +3232,8 @@ class UI:
             raise LookupError("undo plan changed: preview again")
         if not self._same_work_folders(job):
             raise LookupError("content changed: preview again")
+        if argv[1:3] == ["q", "accept"]:                       # what the box was shown for may have been changed since
+            merge_preview(self.p, argv)
         with self._confirmed(job, enabled, "/api/act/run") as command:
             out = execute(self.p, command, background=job["spends"] or bool(job.get("bg")))
             if job.get("gid"):

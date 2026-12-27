@@ -32,7 +32,7 @@ class El {
   append(...k) { this.kids.push(...k); }
   replaceChildren(...k) { this.own = ""; this.kids = k; }
   *all() { for (const k of this.kids) if (k instanceof El) { yield k; yield* k.all(); } }
-  setAttribute() {} focus() {} setSelectionRange() {}
+  setAttribute() {} focus() {} setSelectionRange() {} addEventListener() {}
   querySelector() { return null; }
   showModal() { this.open = true; }
   close() { this.open = false; this.onclose?.(); }
@@ -109,6 +109,15 @@ def test_a_preview_without_words_names_the_box_to_fill(tmp_path, desk, clerk):
         return seen;""", prepare=errors)
     assert out == ["请先在说明里写要改什么。", "Write what should change in the Note box first.",
                    "请先写回复内容。", "Write your reply first."]
+
+
+def test_the_reason_why_nothing_can_be_written_is_shown_as_it_is(tmp_path, desk, clerk):
+    _run(desk.p, tmp_path / "work", check={"passed": True})
+    row = _find(desk, run_id="receipt")
+    out = _page(_records(desk), f"""
+        await open("{row['key']}"); await preview("reject"); return said();""",
+                prepare=[[409, {"error": "nothing was done: /drive/hub is not there", "away": True}]])
+    assert out == "nothing was done: /drive/hub is not there"
 
 
 @pytest.mark.parametrize("note", ["", "looked at the page"])

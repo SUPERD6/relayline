@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import os
+import posixpath
 
 
 def _norm(f: str) -> str:
+    """The one spelling of a path: `src/./b.py` and `src//b.py` name the file that git calls `src/b.py`."""
     f = str(f).replace("\\", "/").strip()
-    while f.startswith("./"):
-        f = f[2:]
-    return os.path.normcase(f).replace("\\", "/").rstrip("/")
+    return os.path.normcase(posixpath.normpath(f)).replace("\\", "/").rstrip("/") if f else ""
 
 
 def _under(f: str, declared: set[str]) -> bool:

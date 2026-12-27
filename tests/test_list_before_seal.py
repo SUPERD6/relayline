@@ -280,7 +280,7 @@ def test_what_did_not_start_is_not_said_to_go_on(tmp_path):
 
 
 class TestTheUsualCap(ListEnv):
-    def test_a_higher_one_later_is_told_and_the_same_one_is_not(self):
+    def test_a_higher_one_later_is_the_persons_and_the_same_one_is_not(self):
         """Each part has a share of what was typed; what is typed then is compared with that, not with the share."""
         kids, _, _ = self.halves("--max-usd=1")
         for k in kids:
@@ -288,14 +288,14 @@ class TestTheUsualCap(ListEnv):
         (q, items), cfg = self.list(kids), load_config(paths())
         self.assertLess(max(it["cap_now"] for it in items), 1)
         self.assertEqual([onlyperson.lifts(q, items, usd, cfg) for usd in (0.7, 1, 1.5, 20, 0)], [False, False, True, True, True])
-        told = self.hub / "ccx" / "only-person" / "done.jsonl"
-        self.env["CCX_LEAD"] = "claude"                      # an AI types it: the person is told
+        waits = self.hub / "ccx" / "only-person"
+        self.env["CCX_LEAD"] = "claude"                      # an AI types it: it waits for the person
         self.q("run", "--from", "claude", "--max-usd", "1")
-        self.assertFalse(told.exists())
+        self.assertEqual(list(waits.glob("*.json*")), [])
         for k in kids:
             wq.update(self.work, k, status="todo")
-        self.q("run", "--from", "claude", "--max-usd", "20")
-        self.assertIn("cap", told.read_text(encoding="utf-8"))
+        self.q("run", "--from", "claude", "--max-usd", "20", code=2)
+        self.assertEqual(len(list(waits.glob("*.json*"))), 1)
 
     def again(self, kids, *typed):
         for k in kids:

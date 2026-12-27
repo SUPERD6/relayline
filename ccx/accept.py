@@ -23,12 +23,13 @@ import os
 import time
 from pathlib import Path
 
-from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, ledger, notin, own_files, plan_check,
-               queue as wq, staging, stillthere, unfinished, wholejob)
+from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, leftcopy, ledger, notin, own_files, plan_check,
+               printed, queue as wq, staging, stillthere, unfinished, wholejob)
 from .assessment import assess, late_problems, open_issues
 from .config import paths
 from .jsonfile import read_json
 from .keyfiles import is_key
+from .lang import Keyed
 from .stillthere import came_in, few as _few, merge_tree, names as _names, not_all_there, record as _rec
 from .verdicts import check_not_counted, evidence
 from .workspace import canonical, full_tree, run_check, worktree_repo
@@ -241,6 +242,11 @@ def own_end(p, root: Path, it: dict) -> tuple[str | None, str | None, str | None
     if runs is None and any(x.get("worktree") and canonical(x["worktree"]) == canonical(wt) for x in items):
         return None, None, ("ccx cannot read the record of every run here, so another piece may have changed this worktree since "
                             f"(有一次运行的记录读不出来): look for a damaged run.json in {p.runs}, then accept this again")
+    if gone := next(((x["id"], r) for x in items if not x.get("merged") and x.get("verdict") is not True and x.get("worktree") and canonical(x["worktree"]) == canonical(wt)
+                     for r in (x.get("run"), x.get("latest_run")) if r and r > run and r not in mine and _rec(p, r) is None), None):
+        return None, None, (f"the record of run {gone[1]} is gone, which piece {gone[0]} had in the same worktree after it, so ccx cannot tell its changes from "
+                            f"these (后来在同一个副本里做的 {gone[0]}，运行记录不见了，分不开): put {Path(p.runs) / gone[1]} back from a backup, or merge what "
+                            f"you want by hand, and then `{_by_hand_said(it)}`")
     after, back, unclear = [], False, []
     for r in sorted(r for r in runs or () if r > run and notin.stands(Path(p.runs) / r, _rec(p, r) or {})):
         line = autonomy.run_chain(p, _rec(p, r) or {}, r, hops=9999)
@@ -296,7 +302,7 @@ def off_branch(p, it: dict, why: str | None) -> str:
     noted, run = it.get("branch") or "", it.get("run")
     ours = [f"ccx/{i}" for i in autonomy.run_chain(p, _rec(p, run) or {}, run) or [run]]
     branch = noted if noted.startswith("ccx/") else f"ccx/{run}"
-    back = (f"switch it back (`git -C \"{it['worktree']}\" switch {branch}`) and accept again, or "
+    back = (f"switch it back (`git -C {printed.folder(it['worktree'])} switch {branch}`) and accept again, or "
             if branch in ours and autonomy.plain_name(branch) else "")
     return f"{why}: {back}merge it by hand and `{_by_hand_said(it)}`; look first that its commits add no file with keys"
 
@@ -333,7 +339,12 @@ def _runs_in(p, wt: Path, chain: list[str]) -> list[str] | None:
     home, out = canonical(wt), list(chain)
     try:
         for d in Path(p.runs).iterdir():            # ids start with their time: no run before the first one counts
-            if d.name <= chain[-1] or d.name in chain or not (d / "run.json").is_file():
+            if d.name <= chain[-1] or d.name in chain:
+                continue
+            if not (d / "run.json").is_file():
+                began = (read_json(d / "undo.json")[0] or {}).get("repo")
+                if isinstance(began, str) and canonical(began) == home:         # its record is gone, and it changed files here
+                    return None
                 continue
             rec = _rec(p, d.name)
             if rec is None:
@@ -344,6 +355,25 @@ def _runs_in(p, wt: Path, chain: list[str]) -> list[str] | None:
     except OSError:
         return None
     return out
+
+
+def changed_after(p, root: Path, it: dict) -> str | None:
+    """What says that the worktree of this piece is not as the last run there left it, or that nobody can tell; None when it is. It comes in all the
+    same: it may have been put right by hand."""
+    try:
+        as_it_ended(p, root, it)
+    except (Keyed, OSError) as exc:
+        return str(exc)
+    return None
+
+
+def as_it_ended(p, root: Path, it: dict) -> None:
+    """leftcopy.as_it_ended for the worktree of this piece. Of one that comes in as an earlier commit of it that does not matter."""
+    wt, run = Path(it["worktree"]), it.get("run")
+    if own_end(p, root, it) == (None, None, None):
+        chain = autonomy.run_chain(p, _rec(p, run) or {}, run) if run else None
+        runs = _runs_in(p, wt, chain) if chain else None
+        leftcopy.as_it_ended(p, wt, _rec(p, max(runs)) if runs else None)
 
 
 def _run_start(p, it: dict) -> check_programs.Start | None:
@@ -535,7 +565,7 @@ def merge_not_recorded(root: Path, ids: list[str]) -> tuple[str | None, list[str
 
     def named(these: list[str]) -> str:
         """`ccx verify` takes a run id, so it may have been typed in another project's folder."""
-        return " ".join(these) + ("" if canonical(Path.cwd()) == canonical(root) else f' --cwd "{root}"')
+        return " ".join(these) + ("" if canonical(Path.cwd()) == canonical(root) else f' --cwd {printed.folder(root)}')
     if not landing.landing_busy(p, top):
         items = wq.load(root)["items"]
         left = {i: found for i in ids if i in items and (found := unfinished.of_piece(p, root, top, items[i]))}
@@ -863,6 +893,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
                 step["not_with_it"] = after
             elif keys := staging.said(staging.left_out(Path(items[i]["worktree"]))):
                 step["left_out"] = keys
+            if since := changed_after(p, root, items[i]):
+                step["changed_after"] = since
             if pinned is not None and not check and step.get("check") != pinned["pieces"][i].get("check"):
                 from .grants import Refused
                 raise Refused("changed", detail=f"the inherited check for {i} changed")
@@ -940,7 +972,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         kept = None if row.pop("keep_record", None) else (        # #1656: kept, the next accept settles it
             unfinished.settle(p, root, top, again, wq.load(root)["items"]) if again else unfinished.drop(p, top, ref))
         halt = row.pop("halt", None)
-        for k in ("check_from", "check_not_run"):
+        for k in ("check_from", "check_not_run", "changed_after"):
             if step.get(k):
                 row[k] = step[k]
         if kept and "Settle that merge first" not in str(row.get("why")):     # unfinished.settle_first says it all
@@ -955,7 +987,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         if row.get("merged"):
             tip = row["head"]
             out["accepted"].append({k: row[k] for k in ("id", "run", "head", "check", "check_from", "check_not_run",
-                                                        "learn_skipped", "left_out", "not_with_it")
+                                                        "learn_skipped", "left_out", "not_with_it", "changed_after")
                                     if row.get(k) is not None})
         else:
             not_landed.add(i)
@@ -963,7 +995,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             out.setdefault(key, []).append({k: v for k, v in row.items()
                                             if k in ("id", "run", "conflicts", "why", "check", "head", "prev",
                                                      "into", "project_moved", "warning", "check_from",
-                                                     "check_not_run", "left_out", "not_with_it")})
+                                                     "check_not_run", "left_out", "not_with_it", "changed_after")})
             if key == "rollback_failed" and not halt:
                 halt = f"stopped: the merge of {i} could not be taken back: first do what its `warning` says"
         dirty = [] if halt else [x for x in autonomy._git(root, "diff", "HEAD", "--name-only")[1].splitlines()
@@ -1154,7 +1186,7 @@ def _by_hand(root: Path, branch: str, head: str, prev: str, keep: str = "") -> s
     and then lines to run (see `autonomy.back_out_text`). Only what is also in a commit is to be put back or deleted;
     no file name is written into a command. `keep`: the piece, when its merge may stay instead."""
     root = _top(root)
-    g, ref, say = f"git -C \"{root}\"", f"refs/heads/{branch}", []
+    g, ref, say = f"git -C {printed.folder(root)}", f"refs/heads/{branch}", []
     began = rebasing(root, ref)
     if keep and (False, began) == _look(root, ref):     # HEAD and the files are the rebase's: no steps from them
         return (f"finish or abort the rebase of {autonomy.shown(branch)} first, then, with the project on that branch, "
@@ -1205,7 +1237,7 @@ def _by_hand(root: Path, branch: str, head: str, prev: str, keep: str = "") -> s
 def _take_out(root: Path, target: str, tip: str, mixed: set[str]) -> str:
     """How to take a piece's files out of `target` again when no merge commit has them (so nothing to revert)."""
     root = _top(root)
-    g, had = f"git -C \"{root}\"", _names(root, "ls-tree", "-r", "--name-only", tip)
+    g, had = f"git -C {printed.folder(root)}", _names(root, "ls-tree", "-r", "--name-only", tip)
     say = [f"on {autonomy.shown(target)}, with nothing else uncommitted"]
     for how, files in ((f"checkout {tip} --", mixed & had), ("rm --", mixed - had)):
         if files:
@@ -1589,7 +1621,8 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         ledger.append_event(p, {**event, "result": "rolled_back" if not (back or stays) else "rollback_failed",
                                 "head": head, "check": logged, "rollback_error": back or stays})
         if brief:
-            row["check"] = brief
+            from .transcript import check_tail
+            row["check"] = {**brief, "tail": check_tail(chk)[-400:]}
         still = autonomy._git(root, "merge-base", "--is-ancestor", head, ref)[0] == 0
         if stays:
             take = "# " + autonomy.way_back(_top(root), ref.removeprefix("refs/heads/"), cut["head"], cut["prev"])
@@ -1654,7 +1687,7 @@ def _elsewhere(p, root: Path, row: dict, event: dict, where: dict, target: str, 
         _by_hand(root, ref[11:], head, prev) if one else
         f"no branch holds the merge {head[:12]}: switch back to {autonomy.shown(target)} and it is left behind "
         "(没有分支带着它，切回去就行)" if head and into == "?" else
-        f"`git -C \"{root}\" log --graph -8 --oneline --all` shows where it is (请自己看一眼它在哪)")
+        f"`git -C {printed.folder(root)} log --graph -8 --oneline --all` shows where it is (请自己看一眼它在哪)")
     # the words `ccx autonomy merge` uses for this (#1108)
     ledger.append_event(p, {**event, "into": into, "confirmed_into": target, "off_target": True, "from": prev,
                             "result": "rollback_failed", "head": head, "check": None, "rollback_error": "not tried"})

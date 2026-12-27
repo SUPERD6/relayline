@@ -46,6 +46,16 @@ def word(s: str) -> str | None:
     return None
 
 
+def folder(path, otherwise: str = "FOLDER") -> str:
+    """A folder as one argument of a command: in double quotes, or `otherwise` when these do not keep it whole in
+    all three shells; the text around the command says which folder it is."""
+    s = str(path)
+    drive = re.fullmatch(r"[A-Za-z]:\\", s)                   # the one folder with a backslash at its end that a person has
+    if not s or s.startswith("-") or not s.isprintable() or re.search(r"[%&|<>^;]|\\\\|\\$", s) and not drive or inside_quotes(s) != s:
+        return otherwise
+    return '"' + s + "\\" * bool(drive) + '"'                 # one alone would take the closing quote along
+
+
 def option(flag: str, value: str) -> str | None:
     """`flag value` for a command shown inside JSON, where a double quote would be printed with a backslash before it
     and the copy would not work: written bare, as `flag=value` when the value starts with `#`, else None (the caller
@@ -70,6 +80,12 @@ def inside_quotes(s: str) -> str:
     if s.count("%") > 1:
         s = s.replace("%", chr(0xFF05))
     return spaced(s)
+
+
+def one_word(s: str) -> str:
+    """`inside_quotes` for one argument of a command: in one without a space, a few more characters have a look-alike."""
+    s = inside_quotes(s)
+    return s if re.search(r"\s", s) else s.translate({ord(c): ord(c) + 0xFEE0 for c in "&|<>^"})
 
 
 def one_line(text, size: int) -> str:

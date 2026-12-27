@@ -1,4 +1,5 @@
 """Tests for the standalone task-checkpoint skill: interrupt, detect, resume."""
+import errno
 import importlib.util
 import json
 import os
@@ -203,6 +204,44 @@ class TestTwoAtOnce(TestCheckpoint):
                 self.fail("two at once")
             t.save()
         self.assertEqual(self.plan(tid)["steps"][0]["note"], "mine")
+
+    def test_where_no_lock_can_be_had_nothing_is_written(self):
+        """A shared disk may refuse locks: two windows there would each write the plan as they read it."""
+        spec = importlib.util.spec_from_file_location("checkpoint_no_lock", SCRIPT)
+        cp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cp)
+        tid = self.cp("init", "--title", "far", "--step", "a", "--step", "b")
+        d = self.repo / ".ccx" / "tasks" / tid
+        before = {f.name: f.read_bytes() for f in d.iterdir()}
+        changes = (["start", tid, "1"], ["done", tid, "1"], ["fail", tid, "1", "--reason", "error"], ["note", tid, "x"])
+        for code in (errno.ENOTSUP, errno.ENOLCK, errno.EINVAL, errno.ENOSYS):
+            for argv in changes:
+                with self.subTest(code=code, argv=argv[0]), mock.patch.object(cp, "root", return_value=self.repo), \
+                        mock.patch.object(cp, "_os_lock", side_effect=OSError(code, "no locks here")), \
+                        mock.patch.object(sys, "argv", ["checkpoint.py", *argv]):
+                    with self.assertRaisesRegex(SystemExit, "nothing was written"):
+                        cp.main()
+                    self.assertEqual({f.name: f.read_bytes() for f in d.iterdir() if f.name != ".write.lock"}, before)
+
+    def test_where_no_lock_can_be_had_no_task_is_made_and_no_snapshot_moves(self):
+        spec = importlib.util.spec_from_file_location("checkpoint_no_lock2", SCRIPT)
+        cp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cp)
+        tid = self.cp("init", "--title", "far", "--step", "a")
+        self.cp("start", tid, "1")
+        self.cp("done", tid, "1")
+        refs = lambda: subprocess.run(["git", "for-each-ref"], cwd=self.repo, capture_output=True, text=True, check=True).stdout  # noqa: E731
+        before, tasks = refs(), sorted(x.name for x in (self.repo / ".ccx" / "tasks").iterdir())
+        self.assertIn(tid, before)
+        (self.repo / "later.txt").write_text("later", encoding="utf-8")
+        for argv in (["init", "--title", "new", "--step", "a"], ["done", tid, "1"], ["fail", tid, "1", "--reason", "error"], ["snap", tid]):
+            with self.subTest(argv=argv[0]), mock.patch.object(cp, "root", return_value=self.repo), \
+                    mock.patch.object(cp, "_os_lock", side_effect=OSError(errno.ENOLCK, "no locks here")), \
+                    mock.patch.object(sys, "argv", ["checkpoint.py", *argv]):
+                with self.assertRaisesRegex(SystemExit, "nothing was written"):
+                    cp.main()
+                self.assertEqual(refs(), before)
+                self.assertEqual(sorted(x.name for x in (self.repo / ".ccx" / "tasks").iterdir()), tasks)
 
 
 if __name__ == "__main__":

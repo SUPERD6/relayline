@@ -632,7 +632,7 @@ def fold(cat: dict, live: bool = True) -> dict:
         if main is not None and main is not e:
             adopted.setdefault(id(main), []).append(
                 ({"name": e["name"], "path": e["path"], "aliases": list(e.get("aliases") or []),
-                  "last_active": e.get("last_active") or 0}, k))
+                  "rules": e.get("rules") or [], "last_active": e.get("last_active") or 0}, k))
             continue
         kept.append(e)
     out = []
@@ -655,7 +655,7 @@ def fold(cat: dict, live: bool = True) -> dict:
 
 def _in_worktree(e: dict, w: dict) -> dict:
     """The repository's entry, pointed at one of its worktrees: same name, aliases and summary, the folder (and the
-    rule files inside it) of that worktree."""
+    rule files inside it) of that worktree, with the rules of the folders around it as well."""
     old, new = e["path"], w["path"]
 
     def swap(f: str) -> str:
@@ -663,7 +663,8 @@ def _in_worktree(e: dict, w: dict) -> dict:
         inside = os.path.normcase(f[:len(old)]) == os.path.normcase(old) and (not tail or tail[0] in "\\/")
         return new + tail if inside else f
     rest = {k: v for k, v in e.items() if k not in ("worktrees", "also_at")}
-    return {**rest, "path": new, "worktree_of": old, "rules": [swap(f) for f in e.get("rules") or []]}
+    return {**rest, "path": new, "worktree_of": old,
+            "rules": list(dict.fromkeys([*(w.get("rules") or []), *(swap(f) for f in e.get("rules") or [])]))}
 
 
 def by_folder(cat: dict) -> dict[str, dict]:
@@ -946,9 +947,12 @@ def resolve(cat: dict, words: str) -> dict:
                         "`ccx projects` lists them, `ccx projects scan` refreshes"))
 
 
-def with_rules_now(e: dict, folder: Path | str) -> dict:
-    """The entry with the rule files that `folder` has now, too, not only those the last scan saw: a worktree may have its own."""
-    here = [str(f) for x in RULE_FILES if (f := Path(folder) / x).is_file()]
+def with_rules_now(e: dict, folder: Path | str, cat: dict | None = None) -> dict:
+    """The entry with the rule files that `folder` has now, too, not only those the last scan saw: a worktree may have its own.
+    With `cat`, those of the folders around it as well, up to the one that was scanned."""
+    roots = [Path(os.path.realpath(_full(r))) for r in (cat or {}).get("roots") or []]
+    around = [d for d in Path(os.path.realpath(folder)).parents if any(d == r or r in d.parents for r in roots)]
+    here = [str(f) for d in (Path(folder), *around) for x in RULE_FILES if (f := d / x).is_file()]
     same = {os.path.realpath(x) for x in here}               # one file, however the way to it is written
     return {**e, "rules": [*here, *(x for x in e.get("rules") or [] if os.path.realpath(x) not in same)]}
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -16,24 +17,25 @@ from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 from .. import (allowlist, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson,
-               personcheck, plan_check, quota, quotaprobe, router, usage, wholejob)
+               personcheck, plan_check, printed, quota, quotaprobe, router, usage, wholejob)
 from ..agents import NAMES, reads_lead
-from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of
+from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of, require_hub
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
 from ..available import why_not_paid
 from ..check_shell import refuse_unless_every_line_runs
 from ..delegate import (ModelNotAllowed, ModuleHeld, NotInstalled, NotReadOnly, Request, can_start, check_left, check_listed, depth_guard,
-                        require_installed, require_space, run)
+                        refuse_if_busy, require_installed, require_space, run)
 from ..gitpaths import worktree_repo
 from ..gitstate import STALE_WHY, TURNS_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
 from ..runners import proc_start
 from ..rungs import split_rung
+from ..takeover_run import itself_since
 from ..stop import DispatchStopped, dispatch_guard
 from ..workspace import canonical, missing_test_paths
-from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
+from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, answer_out as _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
     apply_mode, auto_agents, auto_pool, cash_ready, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
     picked_tier,
     resolve, tier_policy)
@@ -68,6 +70,7 @@ def _run_spec(a, text: str) -> dict:
 
 def cmd_ab(a) -> int:
     """Close an A/B self-run sample: sum the lead's own usage since the sample opened."""
+    from .. import context
     p = paths()
     f = p.state / "ab" / f"{a.ab_id}.json"
     if not f.exists():
@@ -76,10 +79,15 @@ def cmd_ab(a) -> int:
     subs = ledger.run_sessions(ledger.rows(p))
     w = usage.window_usage(s["caller"], s["ts"], None, subs, s.get("lead_session"))
     model = w["model"] or load_config(p).get("lead", {}).get(s["caller"], "")
-    ae = learn.price_usd(p, s["caller"], model, w["usage"]) if w["usage"] else None     # {}: unknown (#1564)
+    # each request at its own model's price and length, as the lead's turns around a delegated task (ccx/trial.py)
+    each = [context.request_usd(p, s["caller"], m, u) for m, u in w["requests"]]
+    each = each if w["usage"] else [None]           # {}: unknown (#1564)
+    ae = None if None in each else sum(each)
     row = {"type": "selfrun", "ab_id": s["id"], "agent": s["caller"], "model": model, "b": s["b"],
            "would_route": s["would_route"], "ok": bool(a.ok), "usage4": w["usage"],
-           "messages": w["messages"], "ae_usd": None if ae is None else round(ae, 6),
+           "messages": w["messages"], "ae_usd": None if ae is None else round(ae, 6), "by_request": True,
+           "lead_session": s.get("lead_session"),
+           **({"no_price": w["requests"][each.index(None)][0] or "unknown"} if w["usage"] and ae is None else {}),
            "seconds": round(time.time() - s["ts"], 1), "ts": time.time(),
            **{k: s[k] for k in ("trial", "bucket", "kind", *SIZE_SIGNALS) if s.get(k)}}
     if s.get("coupling") or s.get("clarity"):      # where scripts/eval/routing_calibration.py reads them for a run
@@ -230,9 +238,10 @@ def _wait_loop(p, rid: str, bg: dict, proc, waiter, wait: float) -> int:
             snapshots.sweep(p)
             swept = time.time()
         if proc is not None and (early or proc.poll() is not None and not (p.runs / rid / "run.json").exists()):
+            from ..transcript import masked
             tail = ""
             try:
-                tail = (p.runs / rid / "bg.log").read_text(encoding="utf-8", errors="replace")[-2000:]
+                tail = masked((p.runs / rid / "bg.log").read_text(encoding="utf-8", errors="replace"))[-2000:]
             except OSError:
                 pass
             _out({"run_id": rid, "state": "failed", "ok": False, "exit": proc.returncode,
@@ -414,6 +423,7 @@ def cmd_run(a) -> int:
         old = os.environ.get("CCX_NO_QUOTA_PROBE")
         os.environ["CCX_NO_QUOTA_PROBE"] = "1"
         try:
+            require_hub()
             return _cmd_run(a)
         finally:
             if old is None:
@@ -443,14 +453,17 @@ def _self_check(p, cfg: dict, a) -> None:
 
 def max_usd(a, cfg: dict) -> float | None:
     """P0-15: --max-usd, else [run] max_usd; 0 = no limit (None)."""
+    if getattr(a, "budget", None) is not None and not 0 <= a.budget < math.inf:
+        raise ValueError("--budget has to be an amount in dollars, 0 or more")
     return jobcost.usd(a.max_usd) if getattr(a, "max_usd", None) is not None else jobcost.from_settings(cfg)
 
 
 def caps(a, cfg: dict) -> dict:
-    """Both for a Request, and which of them this command names."""
+    """Those for a Request, and which of them this command names."""
     named = tuple(k for k in jobcost.CAPS if getattr(a, k, None) is not None)
-    return {"max_usd": max_usd(a, cfg), "max_tokens": max_tokens(a, cfg),
-            "caps_given": named, "caps_named": named, "usual_cap": getattr(a, "usual_cap", False) and lead.by_connection()}
+    budget = getattr(a, "budget", None)                                              # of its own sub-agents
+    return {"max_usd": max_usd(a, cfg), "max_tokens": max_tokens(a, cfg), "budget_usd": budget,
+            "caps_given": named, "caps_named": named + (("budget_usd",) if budget is not None else ()), "usual_cap": getattr(a, "usual_cap", False) and lead.by_connection()}
 
 
 def max_tokens(a, cfg: dict) -> int | None:
@@ -518,7 +531,7 @@ def merge_asking(p, run_id: str, cfg: dict, named: dict | None = None, flag: str
     named = named or next((e for f, e in known.items() if f in {repo, *(x.resolve() for x in autonomy.git_tops(repo))}), None)
 
     def rules(e: dict, f) -> list[dict]:
-        return projects.approval_rules(projects.with_rules_now(e, f))
+        return projects.approval_rules(projects.with_rules_now(e, f, cat))
     asked = [(named["name"], autonomy.level_for(named, p, cfg, flag=flag), rules(named, named["path"])) if named else
              (None, autonomy.level_for(None, p, cfg, flag=flag), [])]
     for f in folders:
@@ -543,7 +556,7 @@ def merge_asking(p, run_id: str, cfg: dict, named: dict | None = None, flag: str
                         "folder it is in to projects.roots, then `ccx projects scan`")
         elif not named:
             said.append("the repository of this run is not in the list of projects itself: add "
-                        f"--project \"{around['name']}\", the listed one it goes by")
+                        f"--project {printed.folder(around['name'], 'PROJECT')}, the listed one it goes by")
         out["why_not"] += dict.fromkeys(said)
     return info, out
 
@@ -600,6 +613,7 @@ def dispatch_grant(p, a, op: dict, proposal: str | None = None) -> dict | None:
 
 
 def _with_grant(a, command) -> int:
+    require_hub()                                # before anybody is asked, or a grant is used up
     if getattr(a, "grant", None) is None or dry_run_flag(a):
         return command(a)
     from ..grant_dispatch import prepare
@@ -770,16 +784,16 @@ def _still_going(p, a, held) -> tuple[bool, str | None]:
         return True, None
 
 
-def _ask_the_person(p, a, cfg, before: dict | None, mode: str, *, cap: bool = False) -> None:
+def _ask_the_person(p, a, cfg, before: dict | None, mode: str, *, cap: bool = False, agreed: bool = False) -> None:
     """What only the person decides about this run, asked here, where they may be, and not by its detached half: the first change
-    of a project (ccx/firstchange.py) and, `cap`, a raised cap. Raises without a yes, and leaves a finished record under `--bg`."""
+    of a project (ccx/firstchange.py) and, `cap`, a raised cap, unless the grant it came with has (`agreed`). Raises without a yes, and leaves a finished record under `--bg`."""
     try:
         if mode == "write" or cap:
             depth_guard(cfg, p)              # refused in any case: nobody is asked for that
         if mode == "write":
             onlyperson.first_change((before or {}).get("cwd") or getattr(a, "cwd", None) or os.getcwd())
         if cap:
-            jobcost.look(p, before, caps(a, cfg), ask=True, after=a.cmd == "run")
+            jobcost.look(p, before, {**caps(a, cfg), "caps_agreed": agreed}, ask=True, after=a.cmd == "run")
     except (holds.Held, PermissionError, ValueError) as e:
         _bg_refused(p, a, _caller(a.caller), str(e), next_step="do what it says" if isinstance(e, PermissionError) else
                     "tell the person; after their yes run it again")
@@ -917,7 +931,7 @@ def _run_task(a, admission, held) -> int:
             _preauth_for_run(p, cfg, a.proposal, _run_spec(a, _brief(a)))
         if not a.check and apply_mode(_run_spec(a, _brief(a)))["mode"] == "write":
             print(NO_CHECK_NUDGE, file=sys.stderr, flush=True)     # here, where the person sees it
-        _ask_the_person(p, a, cfg, before, apply_mode(_run_spec(a, _brief(a)))["mode"], cap=True)
+        _ask_the_person(p, a, cfg, before, apply_mode(_run_spec(a, _brief(a)))["mode"], cap=True, agreed=bool(admission))
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
                               base=_bg_base_preview(a), piped=text if piped else None,
                               before=getattr(a, "done_before", None))
@@ -1055,7 +1069,7 @@ def _run_task(a, admission, held) -> int:
             return 0
     if a.bg:
         _look_at_words(a)
-        jobcost.look(p, before, caps(a, cfg), ask=True, after=True)
+        jobcost.look(p, before, {**caps(a, cfg), "caps_agreed": bool(admission)}, ask=True, after=True)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
                               base=_bg_base_preview(a), piped=text if piped else None,
                               before=getattr(a, "done_before", None))
@@ -1082,11 +1096,11 @@ def _run_task(a, admission, held) -> int:
                   explicit_session=bool(a.seat or before), not_agent=tuple(a.not_agent or ()) if before else (),
                   allow_subagents=not a.no_subagents, namecheck=getattr(a, "namecheck", None), no_copy=a.no_copy,
                   brief_warnings=brief_warnings,
-                  subagents=subagents, budget_usd=a.budget,
+                  subagents=subagents,
                   **caps(a, cfg), parallel=True if a.parallel else None, share_context=a.context,
                   user_words_file=str(Path(a.user_words_file).resolve()) if a.user_words_file else None,
                   user_words_text=admission.files.get("user_words_file") if admission else None,
-                  before_start=admission.start if admission else None,
+                  before_start=admission.start if admission else None, caps_agreed=bool(admission),
                   progress=not os.environ.get("CCX_RUN_ID"), **asked)    # not the detached child of --bg
     if dry_run:
         return _dry_run(p, cfg, req, route)
@@ -1250,7 +1264,8 @@ def cmd_send(a) -> int:
         return 2
     r = subprocess.run(argv,
                        capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
-    _out({"ok": r.returncode == 0, "thread": a.thread, "output": (r.stdout or r.stderr).strip()[-800:]})
+    from ..transcript import masked
+    _out({"ok": r.returncode == 0, "thread": a.thread, "output": masked((r.stdout or r.stderr).strip())[-800:]})
     return 0 if r.returncode == 0 else 2
 
 
@@ -1262,6 +1277,7 @@ def _fit_to_answer(p, cfg: dict) -> list[str] | None:
 
 def cmd_ask(a) -> int:
     """Quick second opinion from another model: read-only, low effort, no escalation, not learned from."""
+    require_hub()
     p = paths()
     cfg = load_config(p)
     caller = _caller(a.caller)
@@ -1405,6 +1421,7 @@ def _run_step(req, p, before: dict) -> dict:
                 before = {**ledger.load_run(p, before["run_id"]), "run_id": before["run_id"]}
             except (OSError, ValueError):
                 pass                             # what the ledger's row says of it is all there is
+            refuse_if_busy(p, before, then=f"ccx task resume {req.task}")        # `run` asks it of a session that is resumed
             jobcost.take_over(p, req, before)
             req.route = {**(req.route or {}), "again_of": before["run_id"]}      # but for what its review goes by
         return run(req, p)
@@ -1709,6 +1726,7 @@ def _pipeline_resume(a, p) -> int:
     """`ccx resume w-...` (experimental, #917 §6): go on with a `ccx way --preset` pipeline. Only --yes and --max-usd
     go with it; without --max-usd it keeps the cap it was started with (#1256)."""
     from .. import pipeline, pipeline_resume
+    require_hub()
     given = [flag for flag, on in (
         ("the follow-up text", a.brief), ("--brief-file", a.brief_file), ("--user-task-file", a.user_task_file),
         ("--bg", a.bg), ("--wait", a.wait is not None), ("--env-fixed", a.env_fixed), ("--not-agent", a.not_agent),
@@ -1720,7 +1738,7 @@ def _pipeline_resume(a, p) -> int:
                          "--max-usd (experimental); the stages keep what they were started with")
     cfg = load_config(p)
     cap = pipeline_resume.KEEP if a.max_usd is None else max_usd(a, cfg)        # 0: no cap
-    res = pipeline_resume.resume(p, cfg, a.run_id, yes=a.yes, max_usd=cap,
+    res = pipeline_resume.resume(p, cfg, a.run_id, yes=a.yes, max_usd=cap, no_lift=getattr(a, "no_lift", False),
                                  say=lambda lines: print("\n".join(lines), file=sys.stderr, flush=True))
     _out(res)
     if "stages" in res and res.get("state"):
@@ -1788,17 +1806,17 @@ def _cmd_resume(a, admission=None) -> int:
         _check_reviewer(p, a, load_config(p), _caller(a.caller), prev.get("mode"), prev.get("to"),
                         a.reviewer, a.review)
         piped = _brief(a) if a.brief == ["-"] and not a.brief_file else None       # first: nobody is asked for a task that is not there
-        _ask_the_person(p, a, load_config(p), prev, prev.get("mode"), cap=True)
+        _ask_the_person(p, a, load_config(p), prev, prev.get("mode"), cap=True, agreed=bool(admission))
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, piped=piped)
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
                   not_agent=tuple(getattr(a, "not_agent", None) or ()),
-                  user_task=_user_task(a), before_start=admission.start if admission else None,
+                  user_task=_user_task(a), before_start=admission.start if admission else None, caps_agreed=bool(admission),
                   restart_task=admission.files.get("restart_task") if admission else None,
                   caller=_caller(a.caller), escalate=False if a.no_escalate else None,
                   fallback=not getattr(a, "no_fallback", False),
                   lead_session=lead_session_id(_caller(a.caller)),     # #1092: none around -> run() keeps the earlier one
-                  model=a.model, effort=a.effort, budget_usd=a.budget, review=a.review, reviewer=a.reviewer, check=a.check,
+                  model=a.model, effort=a.effort, review=a.review, reviewer=a.reviewer, check=a.check,
                   **caps(a, load_config(p)),
                   namecheck=getattr(a, "namecheck", None), no_copy=a.no_copy, progress=not os.environ.get("CCX_RUN_ID"))
     if a.check:                         # replaces the stored check (one that named a missing file, say)
@@ -1924,6 +1942,7 @@ def cmd_batch(a) -> int:
     "review"? (auto|on|off, as `ccx run --review`), "reviewer"? (as `ccx run --reviewer`)}]}
     Tasks are independent: "deps" / "depends_on" are not read (the output says which tasks named them, under
     "deps_ignored"); `ccx q add --plan` is the one that waits for dependencies."""
+    require_hub()
     p = paths()
     cfg = load_config(p)
     if _refused_off(p, cfg, a, "ccx batch"):
@@ -2091,8 +2110,8 @@ def cmd_batch(a) -> int:
                 return wall, None
             own = {}
             try:
-                if warm and ledger.load_run(p, warm).get("to") != (r.provider or r.to):
-                    warm, own = None, {"warm": False}    # #1666: that session is another agent's by now (quota, escalation)
+                if warm and ((last := ledger.load_run(p, warm)).get("to") != (r.provider or r.to) or itself_since(last)):
+                    warm, own = None, {"warm": False}    # #1666: that session is another agent's by now (quota, escalation), or in use
                 if warm:
                     r.resume_run, r.continued = warm, True
                 rec = alone(r)
@@ -2161,7 +2180,8 @@ def _absent(skipped: list[dict]) -> bool:
 def _why(e: Exception) -> str:
     """For a receipt; what a person has to do, about held git settings (#1656), a used-up quota or a run that did not start,
     is not cut off."""
-    return str(e) if isinstance(e, (holds.Held, diskroom.NotStarted, NoRungLeft)) else f"{type(e).__name__}: {e}"[:300]
+    from ..transcript import masked
+    return str(e) if isinstance(e, (holds.Held, diskroom.NotStarted, NoRungLeft)) else masked(f"{type(e).__name__}: {e}")[:300]
 
 
 def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int,
@@ -2912,7 +2932,7 @@ def register(sub) -> None:
     rs.add_argument("--model")
     rs.add_argument("--effort")
     radv.add_argument("--budget", type=float, metavar="USD", help="a new spending cap for its own sub-agents (after "
-                      "an over_budget stop)")
+                      "an over_budget stop; default: the one it had)")
     radv.add_argument("--usual-cap", action="store_true", help=argparse.SUPPRESS)
     radv.add_argument("--max-usd", type=float, metavar="USD", help="cap on the whole job, what it spent so far "
                       "included, as for ccx run (default: the cap it was started with, else [run] max_usd; 0 = no limit). "

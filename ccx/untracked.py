@@ -28,11 +28,12 @@ def _git_z(cwd: Path, *args: str) -> tuple[int, list[str]]:
     return r.returncode, z_names(r.stdout)
 
 
-def blobs(repo: Path, raw: list[str], keep: bool = False, exact: bool = False) -> dict[str, str]:
+def blobs(repo: Path, raw: list[str], keep: bool = False, exact: bool = False, every: bool = False) -> dict[str, str]:
     """{name: the id git would give its text now} of these untracked files, to tell later which were committed as they
     are; without those that are links or behind one, not there, too many or too long, and those after one that git
-    cannot read. `exact`: the id of its bytes as they are, line ends too; `keep`: git keeps these."""
-    left, names, real = MARK_HASH_TOTAL, [], [unquoted(x) for x in raw[:MARKS_MAX] if _readable(x)]
+    cannot read. `exact`: the id of its bytes as they are, line ends too; `keep`: git keeps these; `every`: none
+    is too long or too many."""
+    left, names, real = float("inf") if every else MARK_HASH_TOTAL, [], [unquoted(x) for x in (raw if every else raw[:MARKS_MAX]) if _readable(x)]
     outside = behind_link(repo, real)
     for n in real:
         if n in outside or n.startswith('"') or "\n" in n or "\r" in n:      # git takes one name a line, "..." as quoted
@@ -134,10 +135,20 @@ def _was_behind(mark) -> bool:
     return isinstance(mark, list) and mark[:1] == [BEHIND]
 
 
+def real_names(names: list[str]) -> dict[str, str]:
+    """{name as the record writes it: the real one} of those that can be read."""
+    return {n: unquoted(n) for n in names if _readable(n)}
+
+
+def marks_of_changed(marks: dict, names: list[str]) -> dict[str, str]:
+    """{name: a mark no file has}, so that `untracked_changed` says of them in a copy that they changed. Not of one whose folder was a link."""
+    return {n: "changed" for n in names if not _was_behind(marks.get(n))}
+
+
 def untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list | None]:
     """{name as the record writes it: its _mark, None when nothing can be told about it}. Of more than MARKS_MAX files the rest are
     not read. (An older ccx left those out: they are told by a later write time alone.)"""
-    left, real = MARK_HASH_TOTAL, {n: unquoted(n) for n in names if _readable(n)}
+    left, real = MARK_HASH_TOTAL, real_names(names)
     outside = behind_link(repo, list(real.values()))
     out = {n: None for n, r in real.items() if r in outside}
     for i, n in enumerate(names):

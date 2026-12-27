@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from . import alarm, awake, ledger, oslock
+from .config import hub_named
 from .jsonfile import atomic_json
 
 FMT = 1
@@ -91,7 +92,7 @@ def arm(p, got: dict) -> None:
             and 0 <= time.time() - have["made"] < AGAIN_S):
         return
     got["set"] = {"left": True}                         # until all of it is done
-    command = [str(Path(__file__).parent / "commands" / "go_on.py"), str(p.hub)]
+    command = [str(Path(__file__).parent / "commands" / "go_on.py"), str(p.hub), *(["named"] if hub_named() else [])]
     alarm.put(p.hub, command, at)
     if wake:
         alarm.put(p.hub, command, wake, wake=True)

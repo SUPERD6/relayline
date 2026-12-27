@@ -5,10 +5,10 @@ from pathlib import Path
 
 from .. import jobcost, onlyperson, ways
 from ..check_shell import refuse_unless_every_line_runs
-from ..config import load_config, paths
+from ..config import load_config, paths, require_hub
 from ..delegate import depth_guard
 from ..request import Request
-from .common import _caller, _out, auto_agents, human_tail, read_user_text
+from .common import _caller, answer_out as _out, auto_agents, human_tail, read_user_text
 
 
 CAP_FROM = "--max-usd on ccx way"          # kept in the pipeline's record, for `ccx resume` to say where its cap came from
@@ -137,6 +137,8 @@ def _preset(a, p) -> int:
 
 
 def cmd_way(a) -> int:
+    if not a.stats:
+        require_hub()
     p = paths()
     refuse_unless_every_line_runs(getattr(a, "check", None))      # before the person is asked for anything
     if getattr(a, "preset", None) is not None:

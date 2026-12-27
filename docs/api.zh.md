@@ -129,7 +129,7 @@
 | `upto` | `text` | 之后问变化从这里起 |
 | `unread` | `list:word:list`, 可能没有 | 这几块里有读不出来的东西，给出来的可能不全 |
 
-可能回的错：`bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `changed`。
+可能回的错：`bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `changed`, `cannot`。
 
 <a id="changes"></a>
 
@@ -154,7 +154,7 @@
 | `upto` | `text` | 下次传它 |
 | `more` | `flag` | 还有，马上再问 |
 
-可能回的错：`bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`。
+可能回的错：`bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `cannot`。
 
 <a id="job"></a>
 
@@ -177,7 +177,7 @@
 | `asked` | `text`, 可能没有 | 当时那句话 |
 | `said` | `text`, 可能没有 | 干活的 AI 自己怎么说，不算凭据 |
 | `problem` | `text`, 可能没有 | 没做成的原因 |
-| `heed` | `text`, 可能没有 | 还要知道的：可能扣了包月以外的钱、用了没拿真账号试过的 AI、有一道限制没管住、收下的记录坏了或没了 |
+| `heed` | `text`, 可能没有 | 还要知道的：可能扣了包月以外的钱、用了没拿真账号试过的 AI、有一道限制没管住、收下的记录坏了或没了、旧版 ccx 收下时漏了几个文件 |
 | `why_review` | `word:why_review`, 可能没有 | 为什么审，或为什么没审 |
 | `files` | `list:file`, 可能没有 | 最多列 200 个，总数看 job.files；没有是「不知道」，不是「没改」 |
 | `files_from` | `word:files_from`, 可能没有 | 文件清单从哪来 |

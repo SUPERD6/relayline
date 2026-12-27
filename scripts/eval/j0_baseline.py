@@ -44,7 +44,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import ROOT, append_jsonl, git, lead_env, read_jsonl, run_tree  # noqa: E402
 
-from ccx import learn, ledger  # noqa: E402
+from ccx import context, ledger  # noqa: E402
 from ccx.config import paths  # noqa: E402
 from ccx.agents import bin_argv  # noqa: E402
 
@@ -251,7 +251,7 @@ def lead_cache_breaks(p, agent: str, sessions: set[str], since: float, until: fl
     """`ccx lead --cache` over every lead conversation in the window, breaks inside the window only."""
     from ccx import leadcost
     from ccx.usage import _ts
-    n, usd, causes = 0, 0.0, {}
+    n, usd, unknown, causes = 0, 0.0, 0, {}
     for sid in sorted(sessions):
         f = _session_file(agent, sid)
         if not f:
@@ -261,11 +261,12 @@ def lead_cache_breaks(p, agent: str, sessions: set[str], since: float, until: fl
             if t is None or not since <= t <= until:
                 continue
             n += 1
-            usd += br.get("extra_usd") or 0
+            usd += br["extra_usd"] or 0
+            unknown += br["extra_usd"] is None
             for w in br["why"]:
                 key = leadcost.cause_key(w)        # the same cause names as `ccx lead --cache`
                 causes[key] = causes.get(key, 0) + 1
-    return {"breaks": n, "extra_usd": round(usd, 2), "causes": causes}
+    return {"breaks": n, "extra_usd": round(usd, 2), "breaks_without_price": unknown, "causes": causes}
 
 
 def _when(s: str | None) -> float:
@@ -302,19 +303,21 @@ def cmd_real(a) -> int:
             continue
         tok = [e["usage"].get("input_tokens", 0) + e["usage"].get("cache_write_tokens", 0)
                + e["usage"].get("cached_input_tokens", 0) for e in es]
-        usd = [learn.price_usd(p, agent, e.get("model") or "", e["usage"]) or 0 for e in es]
+        usd = [context.request_usd(p, agent, e.get("model"), e["usage"]) for e in es]
+        known = [u for u in usd if u is not None]          # a request of a model without a price is counted apart, not as $0
         tot = sum(tok) or 1
         writes = [e["usage"].get("cache_write_tokens", 0) for e in es]
         q = statistics.quantiles(tok, n=10) if len(tok) >= 10 else [None] * 9
         out["lead"][agent] = {
             "requests": len(es), "sessions": len({e["session"] for e in es}),
             "median_request_tokens": statistics.median(tok), "p90_request_tokens": q[8],
-            "median_request_usd": round(statistics.median(usd), 4), "mean_request_usd": round(statistics.fmean(usd), 4),
-            "total_usd": round(sum(usd), 2),
+            "median_request_usd": round(statistics.median(known), 4) if known else None,
+            "mean_request_usd": round(statistics.fmean(known), 4) if known else None,
+            "total_usd": round(sum(known), 2), "requests_without_price": len(usd) - len(known),
             "cache_read_share": round(sum(e["usage"].get("cached_input_tokens", 0) for e in es) / tot, 3),
             "cache_write_share": round(sum(writes) / tot, 3),
             "cache_breaks": sum(w >= BREAK_MIN and w > t / 2 for w, t in zip(writes, tok)),
-            "cache_break_usd": round(sum(u for u, w, t in zip(usd, writes, tok) if w >= BREAK_MIN and w > t / 2), 2),
+            "cache_break_usd": round(sum(u or 0 for u, w, t in zip(usd, writes, tok) if w >= BREAK_MIN and w > t / 2), 2),
             "lead_cache": lead_cache_breaks(p, agent, {e["session"] for e in es}, since, until),
             "models": sorted({e.get("model") or "?" for e in es})}
     sub = [r for r in runs if since <= (r.get("ts") or 0) <= until]

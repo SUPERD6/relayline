@@ -12,7 +12,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import cli, ledger, now, projects, queue as wq, queuecopy, waitcount, waiting, workbench
+from ccx import cli, ledger, now, onlyperson, projects, queue as wq, queuecopy, waitcount, waiting, workbench
 from ccx.config import paths
 from test_ccx import Env
 
@@ -1336,7 +1336,8 @@ def test_a_deleted_file_without_a_piece_asks_nothing(root):
     assert waits(root) == [] and wq.load(root)["budget_usd"] == 1.0
 
 
-def test_a_new_queue_after_the_file_was_deleted(begun, capsys):
+def test_a_new_queue_after_the_file_was_deleted(begun, capsys, monkeypatch):
+    monkeypatch.setattr(onlyperson, "an_ai", lambda: "")            # the person types it, also where an AI runs these tests
     there(begun).unlink()
     out = ccx(capsys, "confirm", "deleted")[1]
     assert out["to_confirm"][0]["says"] == {"pieces": 1, "open": 1, "budget_usd": 1.0, "spent_usd": 0}

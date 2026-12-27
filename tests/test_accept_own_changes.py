@@ -2,6 +2,7 @@
 its branch may go another way (a sync, a rebase, a resolved conflict), the other files of the project stay as they are.
 Git in temp folders; the runs are played by their records (undo.json, as ccx writes it) and git steps in the worktree."""
 import json
+import shutil
 import subprocess
 import time
 import unittest
@@ -722,6 +723,37 @@ class TestTwoPiecesInOneWorktree(OwnEnv):
                                                     "state": "finished"}), encoding="utf-8")
             last = rid
         self.assertEqual(acc.own_end(self.p, self.work, self.item(q)), (None, None, None))
+
+    def test_the_record_of_the_one_after_it_is_gone(self):
+        """A copy of ccx's folder that was not put back whole, say. What it did there is not the first one's."""
+        for gone in ("run.json", "all of it", "a later round's", "all of it, and it is in no queue"):
+            with self.subTest(gone=gone):
+                self.began = True
+                q, _ = self.one()
+                q2 = self.another(q, "continued", lambda wt: (Path(wt) / "more.txt").write_text("2\n", encoding="utf-8"), ok=False, kind="check_failed")
+                wq.update(self.work, q2, status="failed")
+                d = self.p.runs / self.item(q2)["run"]
+                if gone == "a later round's":
+                    wq.update(self.work, q2, latest_run=(d := d.with_name(d.name + "x")).name)
+                else:
+                    (d / "run.json").unlink()
+                if gone == "all of it":
+                    shutil.rmtree(d)
+                elif gone.endswith("no queue"):
+                    wq.update(self.work, q2, run=None)
+                out, code = self.take(q)
+                self.assertEqual((code, out["accepted"], (self.work / "more.txt").exists()), (2, [], False), out)
+                self.assertIn(f"record of run {d.name} is gone" if gone in ("all of it", "a later round's") else "cannot read the record", out["refused"][0]["why"])
+                self.tearDown()
+                self.setUp()
+
+    def test_the_one_after_it_is_in_and_its_record_is_gone(self):
+        self.began = True
+        q, _ = self.one()
+        q2 = self.another(q, "continued", lambda wt: (Path(wt) / "more.txt").write_text("2\n", encoding="utf-8"))
+        shutil.rmtree(self.p.runs / self.item(q2)["run"])
+        wq.update(self.work, q2, verdict=True)
+        self.assertEqual([x["id"] for x in self.take(q)[0]["accepted"]], [q])
 
     def test_a_permission_given_beforehand(self):
         q, q2 = self.two()

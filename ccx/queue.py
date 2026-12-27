@@ -564,12 +564,13 @@ def to_confirm(root: Path, wait: float = 3.0) -> list[dict]:
     return _shown(_to_confirm(root, seen)) if seen.strays or seen.gone or seen.was else []
 
 
-def confirm(root: Path, ids, ok: bool = True, code: str | None = None, by: str = "line") -> dict:
+def confirm(root: Path, ids, ok: bool = True, code: str | None = None, by: str = "line", may=None) -> dict:
     """Take over (or, with ok=False, set aside) what `to_confirm` lists: all of it, or what is about `ids`. For a deleted
     queue file ok means a new, empty queue, and ok=False that the file is put back; for a folder that may have moved ok
     means that its queue goes on here, and ok=False that this one has nothing to do with it. Nothing is written unless
     `code` is the one for exactly these lines, which the answer without it gives: what the person looked at is what they
-    say yes to, also when somebody changes the file in between."""
+    say yes to, also when somebody changes the file in between. `may(now, q)` is given the queue as it is and as it would be, and raises
+    where that is not for whoever asks."""
     from . import queuecopy
     from .config import paths
     p = paths()
@@ -604,6 +605,9 @@ def confirm(root: Path, ids, ok: bool = True, code: str | None = None, by: str =
                 if why:
                     raise ValueError(f"{r['id']} cannot be taken over: {why}. Nothing was changed; to set it aside: "
                                      f"ccx q confirm {r['id']} --ok 0")
+
+        if may and ok and not seen.was:
+            may(from_events(root, _that_count(seen)), from_events(root, []) if seen.gone else after)
 
         def check():
             if not held():
@@ -724,6 +728,16 @@ def _title(brief, size: int = 60) -> str:
     """The beginning of a brief, for a piece that was given no title; secrets are masked before the cut, not after."""
     from .transcript import redact_words
     return redact_words(str(brief)[:4000], commits=True)[:size]
+
+
+def _budget(piece: str, raw):
+    """A piece's own budget, as the plan has it. One that is no amount (nan, inf) would hold nothing."""
+    try:
+        if raw is None or not isinstance(raw, bool) and 0 <= float(raw) < float("inf"):
+            return raw
+    except (TypeError, ValueError, OverflowError):
+        pass
+    raise ValueError(f"plan task {piece}: budget_usd = {str(raw)[:40]} is no amount: write a number of USD, 0 or more")
 
 
 def new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = None, request_id: str | None = None,
@@ -1561,13 +1575,14 @@ def is_capped(it: dict) -> bool:
 def typed_for_list(root: Path, typed: float, since: float | None, may) -> None:
     """`ccx q run --max-usd` begins: keep the amount (0: no limit) for the parts of each split piece that are not done, where
     they all find it, unless one was typed after `since`. `may(q, parts)`: may it be kept for these?"""
-    q, left = load(root), {}
-    for it in q["items"].values():
-        if it.get("part") and is_capped(it):
-            left.setdefault(payer(q, it, own=False)["id"], []).append(it)
-    for i, parts in left.items():
-        if (since is None or since >= (q["items"][i].get("cap_of_at") or 0)) and may(q, parts):
-            update(root, i, cap_of=typed, cap_of_at=time.time() if since is None else since)
+    with _lock(root):
+        q, left = load(root), {}
+        for it in q["items"].values():
+            if it.get("part") and is_capped(it):
+                left.setdefault(payer(q, it, own=False)["id"], []).append(it)
+        for i, parts in left.items():
+            if (since is None or since >= (q["items"][i].get("cap_of_at") or 0)) and may(q, parts):
+                _append(root, {"ev": "update", "id": i, "cap_of": typed, "cap_of_at": time.time() if since is None else since})
 
 
 def _share(amount, spent, n: int) -> float | None:
@@ -1716,7 +1731,7 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
                        check_from="plan" if t.get("check") not in (None, "") else None,   # ccx/plan_check.py
                        mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,
                        mode_from=None if t.get("brief") else own,     # read or write: from the piece's own words
-                       budget_usd=t.get("budget_usd", t.get("budget")),
+                       budget_usd=_budget(k, t.get("budget_usd", t.get("budget"))),
                        piece_of=(request_id, digest, k) if digest else None)
         ids[k] = it["id"]
         if it.get("already_queued"):

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .. import daymoney, learn, ledger, quota, router
 from ..agents import auto_routed, reads_lead
+from ..config import warn_once
 from ..tiermodels import tier_spec_safe
 from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
 from ..jsonfile import atomic_json
@@ -28,14 +29,21 @@ def _out(obj) -> None:
     print(json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8", "backslashreplace").decode("utf-8"))
 
 
+def answer_out(obj) -> None:
+    """`_out` for what a job hands back to the AI that asked for it: with secrets masked, as over MCP (transcript.masked)."""
+    from ..transcript import masked
+    _out(masked(obj))
+
+
 def lead_out(res: dict, cfg: dict | None = None) -> None:
     """A run's result as the lead is handed it: one JSON line when nothing needs its eyes, else the whole result
     (ccx/leadview.py; `output.lead full` restores the whole one always)."""
     from .. import leadview
+    from ..transcript import masked
     if cfg is None:
         from ..config import load_config, paths
         cfg = load_config(paths())
-    obj, one = leadview.render(res, cfg)
+    obj, one = leadview.render(masked(res), cfg)            # before a long text is cut
     print(leadview.dumps(leadview.with_headline(obj), one))
 
 
@@ -245,8 +253,11 @@ def cash_ready(p, cfg: dict, quota: dict) -> list[str]:
         return []
     out = []
     for ag in provider_agents(cfg):
-        if ag in cash.get("agents", []) and not daymoney.left(p, cfg, ag)[1]:
-            out.append(ag)
+        try:
+            if ag in cash.get("agents", []) and not daymoney.left(p, cfg, ag)[1]:
+                out.append(ag)
+        except ValueError as e:                  # its limit is written wrong: the others may work
+            warn_once(f"{e}. {ag} is left out")
     return out
 
 
@@ -434,9 +445,8 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
                         and not explicit and random.random() < rate)
         if self_run:
             route["ab"] = _ab_open(p, caller, route["b"], pk["rung"], spec.get("brief", ""),
-                                   size=ab_size_signals(route, spec),
-                                   **({"trial": tr["id"], "bucket": route["bucket"], "kind": route["kind"],
-                                       "lead_session": lead_session_id(caller)} if tr else {}))
+                                   size=ab_size_signals(route, spec), lead_session=lead_session_id(caller),
+                                   **({"trial": tr["id"], "bucket": route["bucket"], "kind": route["kind"]} if tr else {}))
             why = (f"the {tr['id']} comparison puts about {tr['rate']:.0%} of tasks on your side" if tr else
                    f"randomly chosen ~{rate:.0%} of tasks")
             route["advice"] = (f"ab-sample: do this one yourself ({why}, to measure what delegating saves), then "

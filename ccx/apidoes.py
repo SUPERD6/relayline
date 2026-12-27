@@ -16,7 +16,7 @@ from contextlib import closing
 from contextvars import copy_context
 from pathlib import Path, PurePosixPath
 
-from . import (agents, decisions, filemoves, handoff_store, landed, ledger, listwake, nod, notin, onlyperson, oslock, runners, stillthere,
+from . import (accept, agents, decisions, filemoves, handoff_store, landed, ledger, listwake, nod, notin, onlyperson, oslock, printed, runners, stillthere,
                stop, viewdata, waitlist, workspace, without)
 from .apijobs import Facts, clean, line, told
 from .apiread import Caller, Reads, Refused
@@ -34,7 +34,7 @@ CHECKS = re.compile(r"(^|/)(conftest\.py|pytest\.ini|tox\.ini|setup\.cfg|pyproje
                     r"\.pre-commit-config\.yaml|\.gitattributes|noxfile\.py|\.mcp\.json|\.envrc|\.cursorrules|claude\.local\.md)$|(^|/)(git)?hooks/", re.I)
 UNDO_LISTS = ("restore", "move_aside", "unstage", "aliases", "also_undone")
 NOT_BACK = ("cannot_undo", "not_checked")           # what an undo says of files it has no copy of
-SAID = (*NOT_BACK, "joined_note")                   # and of those that were changed again since
+SAID = (*NOT_BACK, "joined_note", "staged_lost_note")      # and of those that were changed or staged again since
 
 
 def touchy(names: list[str]) -> list[str]:
@@ -460,7 +460,9 @@ class Does:
             self._note(a, caller, kept={"run": rec["run_id"], "landed": f.landed, "taken": f.taken})
         if ok:
             key = "taken_read" if f.work.get("mode") != "write" else "taken_here"
-            if f.waits or f.cut_off or begun and f.apart:
+            if f.partly and not (f.waits or f.cut_off):
+                key, words = "partly", {"files": ", ".join(f.partly)[:300]}
+            elif f.waits or f.cut_off or begun and f.apart:
                 n = self._bring_in(f, a, caller)
                 key, words = "taken_merged" if n is None else "taken_in", {"n": n, "where": f.job.root.name}
         self.reads.seen.note_came(f.job.id, "accept", source(caller))
@@ -509,10 +511,14 @@ class Does:
             merged |= {it["run"] for it in rows if it.get("merged")}
             if row and not row.get("merged"):
                 name = row["id"] if row["run"] == rid else rid               # of an earlier round: git takes along what came since
+                try:
+                    accept.as_it_ended(self.p, root, row)
+                except (filemoves.Cannot, OSError) as exc:             # who put it right by hand says so in a terminal
+                    raise Refused("cannot", self._say("not_taken", a, why=f"{self._told(exc, a)} ({root})"), f'ccx q accept {name} --cwd {printed.folder(root)}') from None
                 got = self._ccx(f, caller, "q", "accept", name, "--cwd", str(root))
                 if not got.get("accepted"):
                     why = "; ".join(str(x.get("why")) for x in got.get("refused") or []) or got.get("error") or "not merged"
-                    allow = f'ccx q accept {name} --cwd "{root}" --into-protected' if "--into-protected" in why else None
+                    allow = f'ccx q accept {name} --cwd {printed.folder(root)} --into-protected' if "--into-protected" in why else None
                     raise Refused("cannot", self._told(why, a), allow)
                 with contextlib.suppress(OSError):         # not noted: asked again, `take` finds nothing more
                     notin.merged_with(self.p.runs, rid, row["run"])
@@ -730,4 +736,4 @@ class Does:
         if list_on.news(to[1]):
             return self._done(need.get("job"), caller, a, "answer_goes_on")
         it = next(q["items"][i] for i, asked in decisions.held(q).items() if asked["id"] == to[2])
-        return self._done(need.get("job"), caller, a, "answer_kept", cmd=self.reads.list_goes_on(to[1], nod.standing(q), it))
+        return self._done(need.get("job"), caller, a, "answer_kept" if not (moved := list_on.held_up(to[1])) else "answer_waits" if moved["itself"] else "answer_branch", cmd=self.reads.list_goes_on(to[1], nod.standing(q), it))

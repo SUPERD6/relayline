@@ -148,7 +148,7 @@ you get:
 | `upto` | `text` | Where `changes` goes on from |
 | `unread` | `list:word:list`, may be missing | Something in these parts could not be read: what is there may not be all |
 
-It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `changed`.
+It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `changed`, `cannot`.
 
 <a id="changes"></a>
 
@@ -173,7 +173,7 @@ you get:
 | `upto` | `text` | Send it next time |
 | `more` | `flag` | Ask again at once |
 
-It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`.
+It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `cannot`.
 
 <a id="job"></a>
 
@@ -196,7 +196,7 @@ you get:
 | `asked` | `text`, may be missing | What was asked for, as it was said |
 | `said` | `text`, may be missing | What the AI says it did: its word, not proof |
 | `problem` | `text`, may be missing | Why it did not work |
-| `heed` | `text`, may be missing | What else to know: it may have cost real money past a plan, an AI nobody has tried with a real account, a limit that did not hold, the note of an accept that is damaged or gone |
+| `heed` | `text`, may be missing | What else to know: it may have cost real money past a plan, an AI nobody has tried with a real account, a limit that did not hold, the note of an accept that is damaged or gone, files that an older ccx left out when it brought the rest in |
 | `why_review` | `word:why_review`, may be missing | Why it was reviewed, or why not |
 | `files` | `list:file`, may be missing | At most 200, `job.files` has the number; missing: not known, not none |
 | `files_from` | `word:files_from`, may be missing | Where that list comes from |

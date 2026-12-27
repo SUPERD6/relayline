@@ -29,6 +29,7 @@ from test_third_vendor import _path_with_only_python_and_git
 
 ONE = "def one():\n    return 1\n"
 TWO = "def two():\n    return 2\n"
+IN_DOUBT = "pass" + assessment.NOT_CERTAIN
 
 
 class Late(AdapterEnv):
@@ -73,7 +74,8 @@ class Late(AdapterEnv):
 
     def reviews(self):
         f = self.plan / "reviews.jsonl"
-        return [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
+        got = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
+        return [{**x, "prompt": x["prompt"].replace(os.linesep, "\n")} for x in got]          # as ccx had it before runners sent it
 
     def quota(self, agent, used, paid=False):
         """What is on record here about its quota from now on. `paid`: it goes on for money once its plan is used up."""
@@ -1655,7 +1657,7 @@ class TestTwoCompaniesWroteIt(Late):
         self.assertEqual(self.pay()[0]["review"], "reviewed by each other", self.rec(rec["run_id"])["review"])
         self.assertNotIn("Not in the diff", self.reviews()[0]["prompt"])
 
-    def test_a_large_file_that_changed_is_named_and_a_repository_inside_is_not(self):
+    def test_a_large_file_that_changed_is_shown_and_a_repository_that_was_there_is_no_matter(self):
         (self.repo / "big.csv").write_bytes(b"1,2\n" * 300_000)
         (self.repo / "other").mkdir()
         for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x"]):
@@ -1664,10 +1666,23 @@ class TestTwoCompaniesWroteIt(Late):
         self.steps("claude", {"files": {"one.py": ONE, "big.csv": "gone"}})
         _, rec = self.write("--no-worktree", to="claude")
         self.bring_back("codex")
-        self.assertEqual(self.pay()[0]["review"], "pass")
-        self.assertIn("Not in the diff above: `big.csv` (", self.reviews()[0]["prompt"])
+        self.assertEqual(self.pay()[0]["review"], "pass", self.rec(rec["run_id"])["review"])
+        prompt = self.reviews()[0]["prompt"]
+        self.assertIn("+++ b/big.csv", prompt)
+        self.assertNotIn("Not in the diff", prompt)
 
-    def test_what_happened_above_the_folder_and_a_large_file_that_is_gone_are_named(self):
+    def test_a_new_repository_in_the_folder_cannot_be_shown_and_is_doubt(self):
+        self.quota("codex", 1.0)
+        self.steps("claude", {"files": {"one.py": ONE}, "git": self.new_repository("lib")})
+        _, rec = self.write("--no-worktree", to="claude")
+        self.bring_back("codex")
+        self.assertEqual(self.pay()[0]["review"], IN_DOUBT)
+        self.assertIn("Not in the diff above: `lib` (", self.reviews()[0]["prompt"])
+        now = self.rec(rec["run_id"])
+        self.assertEqual((assessment.review_status(now), owed.is_owed(now)), ("unknown", False))
+        self.assertIn("only named to it: `lib`", now["review"]["notes"][0])
+
+    def test_what_happened_above_the_folder_is_named_and_a_large_file_that_is_gone_is_shown(self):
         sub = self.repo / "sub"
         sub.mkdir()
         (sub / "in.py").write_text("a = 1\n", encoding="utf-8")
@@ -1680,10 +1695,36 @@ class TestTwoCompaniesWroteIt(Late):
         self.steps("claude", {"files": {"in.py": "a = 2\n", "../old.py": "old = 2\n", "../note.txt": "changed", "../new.py": ONE, "big.csv": None}})
         _, rec = self.write("--no-worktree", "--cwd", str(sub), to="claude")
         self.bring_back("codex")
-        self.assertEqual(self.pay()[0]["review"], "pass", self.rec(rec["run_id"])["review"])
+        self.assertEqual(self.pay()[0]["review"], "pass", self.rec(rec["run_id"])["review"])      # it did not name them as its own
         said = self.reviews()[0]["prompt"].split("Not in the diff above: ")[1].split(" (paths")[0]
-        self.assertEqual(sorted(said.split(", ")), ["`new.py`", "`note.txt`", "`sub/big.csv`"])
+        self.assertEqual(sorted(said.split(", ")), ["`new.py`", "`note.txt`"])
+        self.assertIn("--- a/sub/big.csv\n+++ /dev/null", self.reviews()[0]["prompt"])
         self.assertIn("+old = 2", self.reviews()[0]["prompt"])          # tracked by git: the reviewer has its text
+
+    def test_files_beside_the_folder_go_by_what_the_run_said_it_changed(self):
+        """Its own are shown, as in a review made at once. One that it did not name may be another session's: only named, and no
+        reason for doubt when the run gave its list."""
+        sub = self.repo / "sub"
+        sub.mkdir()
+        (sub / "in.py").write_text("a = 1\n", encoding="utf-8")
+        self.git("add", "sub")
+        self.git("commit", "-q", "-m", "sub")
+        for said, shown, review in ((["in.py", "../new.py"], True, "pass"), (["in.py"], False, "pass"), (None, False, IN_DOUBT)):
+            with self.subTest(said=said):
+                (self.repo / "new.py").unlink(missing_ok=True)
+                self.git("checkout", "-q", "--", "sub")
+                self.quota("codex", 1.0)
+                self.steps("claude", {"files": {"in.py": "a = 2\n", "../new.py": ONE}})
+                rid = self.write("--no-worktree", "--cwd", str(sub), to="claude")[1]["run_id"]
+                f = self.p.runs / rid / "run.json"
+                rec = json.loads(f.read_text(encoding="utf-8"))
+                f.write_text(json.dumps({**rec, "result": {**rec["result"], "files_changed": said}}), encoding="utf-8")
+                before = len(self.reviews())
+                self.bring_back("codex")
+                self.assertEqual(self.pay(rid)[0]["review"], review)
+                prompt = self.reviews()[before]["prompt"]
+                self.assertEqual(("+def one" in prompt, "Not in the diff above: `new.py` (" in prompt), (shown, not shown))
+                self.assertEqual("only named to it: `new.py`" in str(self.rec(rid)["review"].get("notes")), not shown)
 
     def test_what_only_the_second_one_changed_outside_the_folder_is_not_the_first_ones(self):
         sub = self.repo / "sub"
@@ -1698,7 +1739,93 @@ class TestTwoCompaniesWroteIt(Late):
         _, rec = self.write("--no-worktree", "--cwd", str(sub))
         self.assertEqual(len(rec["written"] or []), 2)
         self.bring_back("codex")
-        self.assertEqual(self.pay()[0]["review"], "reviewed by each other", self.rec(rec["run_id"])["review"])
+        self.assertEqual(self.pay()[0]["review"], IN_DOUBT, self.rec(rec["run_id"])["review"])       # nobody knows what the first one says it did
+        self.assertEqual([("+changed" in x["prompt"], "Not in the diff above: `note.txt` (" in x["prompt"], "+a = 2" in x["prompt"])
+                          for x in self.reviews()], [(False, True, True)])       # it may be another session's: its text goes to nobody
+
+    def beside_the_folder(self, said, files, git=(), cwd=None):
+        """(what came of the late review, its prompt) of a run in `sub` that made `files` and says it changed `said`."""
+        sub = self.repo / "sub"
+        sub.mkdir(exist_ok=True)
+        (sub / "in.py").write_text("a = 1\n", encoding="utf-8")
+        self.git("add", "sub")
+        self.git("commit", "-q", "--allow-empty", "-m", "sub")
+        self.quota("codex", 1.0)
+        self.steps("claude", {"files": {"in.py": "a = 2\n", **files}, "git": list(git)})
+        rid = self.write("--no-worktree", "--cwd", str(cwd or sub), to="claude")[1]["run_id"]
+        f = self.p.runs / rid / "run.json"
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        f.write_text(json.dumps({**rec, "result": {**rec["result"], "files_changed": said}}), encoding="utf-8")
+        self.bring_back("codex")
+        return rid, lambda: (self.pay(rid)[0]["review"], self.reviews()[-1]["prompt"])
+
+    @staticmethod
+    def new_repository(at):
+        return [["init", "-q", at], ["-C", at, "commit", "-q", "--allow-empty", "-m", "x"]]
+
+    def test_a_repository_beside_the_folder_that_it_names_is_doubt(self):
+        for said in ("../vendor/x", "../vendor/x/a.py", str(self.repo / "vendor" / "x" / "a.py")):
+            with self.subTest(said=said):
+                shutil.rmtree(self.repo / "vendor", ignore_errors=True)
+                _, look = self.beside_the_folder(["in.py", said], {}, self.new_repository("../vendor/x"))
+                review, prompt = look()
+                self.assertEqual((review, "Not in the diff above: `vendor/x` (" in prompt), (IN_DOUBT, True))
+        _, look = self.beside_the_folder(["../old.py", "../lib/old.py"], {"../old.py": "old = 2\n"}, self.new_repository("../lib"))
+        self.assertEqual(look()[0], IN_DOUBT)                             # one of the same name was shown
+
+    def two_wrote(self, first, second, said=None):
+        """The prompts of the reviews of what two companies wrote in `sub`, one after the other, and what came of them."""
+        sub = self.repo / "sub"
+        sub.mkdir()
+        (sub / "in.py").write_text("a = 1\n", encoding="utf-8")
+        self.git("add", "sub")
+        self.git("commit", "-q", "-m", "sub")
+        self.steps("codex", {"files": {"one.py": ONE, **first}, "quota": True})
+        self.steps("claude", {"files": {"two.py": TWO, **second}})
+        rec = self.write("--no-worktree", "--cwd", str(sub))[1]
+        self.assertEqual(len(rec["written"] or []), 2)
+        f = self.p.runs / rec["run_id"] / "run.json"
+        f.write_text(json.dumps({**rec, "result": {**rec["result"], "files_changed": said}}), encoding="utf-8")
+        self.bring_back("codex")
+        got = self.pay(rec["run_id"])[0]
+        return [x["prompt"] for x in self.reviews()], got["review"]
+
+    def test_a_key_that_got_another_name_between_two_parts_is_shown_to_nobody(self):
+        key = "TOKEN=not-a-real-one-1234567890\n"
+        prompts, _ = self.two_wrote({"../.env": key}, {"../.env": None, "settings.txt": key})
+        self.assertEqual([("not-a-real-one" in x, ".env" in x) for x in prompts], [(False, True), (False, True)])
+
+    def test_the_second_part_has_what_the_run_named_beside_its_folder_and_no_other(self):
+        prompts, review = self.two_wrote({"../a.txt": "from the first"}, {"../own.py": "own = 1\n", "../a.txt": "from the second", "../b.txt": "new in the second"},
+                                         ["../own.py"])
+        self.assertEqual([("+own = 1" in x, "+from the" in x, "+new in the" in x) for x in prompts], [(False, False, False), (True, False, False)])
+        self.assertIn("`a.txt`, `b.txt` (", prompts[1])
+        self.assertEqual(review, IN_DOUBT)
+
+    def test_a_file_beside_the_folder_that_is_in_git_at_the_end_is_shown(self):
+        """As in a review made at once: git's own diff has it then."""
+        _, look = self.beside_the_folder(["in.py"], {"../new.py": ONE}, [["add", "../new.py"]])
+        review, prompt = look()
+        self.assertEqual((review, "+def one" in prompt, "Not in the diff" in prompt), ("pass", True, False))
+
+    def test_names_written_through_a_link_to_the_folder_are_known(self):
+        with tempfile.TemporaryDirectory() as d:
+            link = Path(d) / "link"
+            try:
+                link.symlink_to(self.repo, target_is_directory=True)
+            except OSError:
+                self.skipTest("no links here")
+            (self.repo / "sub").mkdir()
+            _, look = self.beside_the_folder(["in.py", str(link / "new.py")], {"../new.py": ONE}, cwd=link / "sub")
+            review, prompt = look()
+        self.assertEqual((review, "+def one" in prompt), ("pass", True))
+
+    def test_a_name_that_cannot_be_told_any_more_is_doubt(self):
+        """`new.py` may be the one in its folder, which is gone, or the one beside it."""
+        rid, look = self.beside_the_folder(["in.py", "new.py"], {"../new.py": ONE})
+        shutil.rmtree(self.repo / "sub")
+        review, prompt = look()
+        self.assertEqual((review, "+def one" in prompt, "Not in the diff above: `new.py` (" in prompt), (IN_DOUBT, False, True), self.rec(rid)["review"])
 
     def forced(self, tree, name, *without):
         """`tree` as if the agent had added this ignored file with `git add -f`."""
@@ -1730,7 +1857,7 @@ class TestTwoCompaniesWroteIt(Late):
                         {**first, "to": tree}, {**second, "from": tree, "ignored": None}]}), encoding="utf-8")
                 before = len(self.reviews())
                 self.bring_back("codex")
-                self.assertEqual(self.pay(rec["run_id"])[0]["review"], "pass" if whole else "reviewed by each other")
+                self.assertEqual(self.pay(rec["run_id"])[0]["review"], IN_DOUBT)
                 told = ["Not in the diff above: `gen.py` (" in x["prompt"] for x in self.reviews()[before:]]
                 self.assertEqual(told, [True] if whole else [True, False])       # the second part is shown in full
                 self.assertIn("gen.py", self.reviews()[-1]["files"])

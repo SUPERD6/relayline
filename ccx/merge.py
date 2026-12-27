@@ -268,7 +268,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     first one's too), a `merge` ledger event, and returns {"results": [per piece, plan order], "merged": {...}}."""
     import time
     from . import ledger
-    from .delegate import Request, run  # noqa: F401
+    from .delegate import Request, SessionBusy, run  # noqa: F401
     from .receipt import compact
     from .workspace import run_check
     cwd = Path(rec["cwd"])
@@ -310,7 +310,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         nonlocal no_net, no_more
         try:
             got = run(req, p)
-        except (diskroom.NotStarted, NoRungLeft) as e:
+        except (diskroom.NotStarted, NoRungLeft, SessionBusy) as e:
             no_more = str(e)
             return None
         if got.get("offline"):
@@ -394,6 +394,14 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             own.update(check=again, kind="check_broken" if again.get("own_files_changed") else "check_failed")
             with contextlib.suppress(Exception):           # bookkeeping; the results below still say it
                 ledger.write_record(p.runs / own["run_id"], {**ledger.load_run(p, own["run_id"]), "check": own["check"], "kind": own["kind"]})
+        for own in [spun[n] for n in spun if n != max(spun)] if git_held or rec.get("git_held") else ():     # it cannot be: what passed was before that
+            if (own.get("check") or {}).get("passed"):
+                own.pop("check")
+                own["check_not_run"] = f"more was done in the same folder after its check, by {spun[max(spun)]['run_id']} too, and git is held there now, so it was not checked again"
+                with contextlib.suppress(Exception):
+                    kept = ledger.load_run(p, own["run_id"])
+                    kept.pop("check", None)
+                    ledger.write_record(p.runs / own["run_id"], {**kept, "check_not_run": own["check_not_run"]})
     if rec.get("git_held") and not base.get("git_held"):                # a check or a later run
         gitconfig.note(base, rec.get("git_config_changed"), rec["git_held"])
     if git_held or rec.get("git_held"):
@@ -456,7 +464,9 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             # `ccx run` keeps exit 0 for a failed check (its old exit code); a piece whose check failed is not done
             out.update(label=x["id"], merged_run=rec["run_id"], merged_with=ids, spun_off=True,
                        ok=bool(out.get("ok")) and out.get("kind") not in NOT_DONE and
-                       out.get("status") in ("done", None))
+                       out.get("status") in ("done", None) and not held)
+            if held and not out.get("kind"):
+                out["kind"] = held
             if x.get("fixed_in"):
                 out["piece_fix"] = x["fixed_in"]
             results.append(out)
@@ -493,17 +503,17 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             elif held:
                 out["kind"] = held
                 out["hint"] = (f"ccx or its review turned down the merged run as a whole ({held}): its pieces are not "
-                               f"taken as done; see `ccx show {rec['run_id']} --full`")
+                               f"taken as done; see `ccx show {rec['run_id']}`")
             elif x["state"] == "unconfirmed":
                 out["kind"] = "unconfirmed"
                 out["hint"] = ("no check and no line of its own in the summary: nothing shows it was done; look at "
-                               f"the diff (`ccx show {rec['run_id']} --full`)" + (f"; {unbegun}" if unbegun and not asked else ""))
+                               f"the files `ccx show {rec['run_id']}` names, with `git diff`" + (f"; {unbegun}" if unbegun and not asked else ""))
             elif _own_files([x]):
                 out["kind"], out["hint"] = x["state"], x["check"]["broken"]
             else:
                 out["kind"] = x["state"]
                 out["hint"] = (f"not done, and {unbegun}. Run this piece again when that is put right" if unbegun else
-                               "not done after the merged run and its follow-up") + f"; see `ccx show {rec['run_id']} --full`"
+                               "not done after the merged run and its follow-up") + f"; see `ccx show {rec['run_id']}`"
         if x.get("fixed_in"):
             out["piece_fix"] = x["fixed_in"]
         results.append(out)

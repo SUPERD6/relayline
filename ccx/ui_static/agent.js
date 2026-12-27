@@ -249,7 +249,7 @@
         }
       }
       if (r.undo.chain_from) add(box, "p", t("undo_chain", {r: r.undo.chain_from}));
-      for (const said of [r.undo.cannot_undo, r.undo.not_checked, r.undo.only_its_copy, r.undo.still_in_project_note, r.undo.joined_note]) if (said) add(box, "p", said);
+      for (const said of [r.undo.cannot_undo, r.undo.not_checked, r.undo.only_its_copy, r.undo.still_in_project_note, r.undo.joined_note, r.undo.staged_lost_note]) if (said) add(box, "p", said);
     }
     if (r.fingerprint) grantPreview(box, r);
     const confirm = t(r.fingerprint ? "af_verify" : kind === "say" ? "af_send" : r.spends ? "af_spend" : "af_confirm");
@@ -286,7 +286,7 @@
   function copyDraft(box, path, text, commands) {
     // A backslash in a POSIX name is literal. Only drive and UNC paths have Windows separators.
     const cwd = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path) ? path.replaceAll("\\", "/") : path;
-    if ([cwd, text].some(s => /["“”„$!`%\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s)) || text === "-") {
+    if ([cwd, text].some(s => /["“”„$!`%\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s) || /[&|<>^]/.test(s) && !/\s/.test(s)) || text === "-") {
       add(box, "p", t("af_manual"));
       return;
     }

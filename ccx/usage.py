@@ -554,7 +554,7 @@ def lead_events(since: float, exclude: set[str], cfg: dict | None = None,
 def window_usage(agent: str, start: float, end: float | None, exclude: set[str], session: str | None = None) -> dict:
     """Sum of one agent's lead usage between two timestamps (used for A/B self-run samples); only that lead
     conversation when `session` is known. `usage` is {} (unknown) and `unread` counts the files when some of it is in a
-    form ccx does not know (#1564)."""
+    form ccx does not know (#1564). `requests`: (model, usage) of each."""
     end = end or time.time()
     from . import sessions
     memo: dict = {}
@@ -565,13 +565,16 @@ def window_usage(agent: str, start: float, end: float | None, exclude: set[str],
     billing = billing_config(cfg)
     units = 0.0
     models: dict[str, int] = {}
+    requests: list[tuple] = []
     for e in evs:
         if start <= e["ts"] <= end and (not session or session in (e.get("session"), e.get("parent"))):
             for k, v in e["usage"].items():
                 tot[k] += v
             models[e["model"]] = models.get(e["model"], 0) + 1
+            requests.append((e["model"], e["usage"]))
             units += quota_units(cfg, agent, e["model"], e["usage"])
     lost = len(sessions.lost(agent, start, end, exclude, session, memo=memo))
     return {"usage": {} if lost else tot, "model": max(models, key=models.get) if models else None,
-            "messages": sum(models.values()), "quota_units": round(units, 6), "billing": {"mode": billing["mode"]},
+            "messages": len(requests), "requests": requests, "quota_units": round(units, 6),
+            "billing": {"mode": billing["mode"]},
             **({"unread": lost} if lost else {})}

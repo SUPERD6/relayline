@@ -3,15 +3,17 @@ a limit, a restart. Nobody types a command; one without a yes, a stopped one and
 Fake AI tools only."""
 import contextlib
 import json
+import os
 import subprocess
 import sys
 import time
 from unittest import mock
 
-from _own_procs import end_own
+from _own_procs import end_own, noted
 from ccx import cli, firstchange, nod, queue as wq
 from ccx.commands import list_on, workqueue
 from ccx.config import load_config
+from ccx.runners import unreaped
 from test_ccx import ROOT
 from test_go_on_queue import DONE, LIMIT, TheList as _TheList
 from test_late_review import ONE, TWO, Late as _Late
@@ -237,8 +239,28 @@ sys.exit(go_on.main(sys.argv[2]) if sys.argv[1] == "alarm" else cli.main(sys.arg
 '''
 
 
+class ItsRuns:
+    """Notes the number of each `ccx q run`, also of one that nobody here started, as it begins: each in a file of its own."""
+
+    def setUp(self):
+        super().setUp()
+        self.began, seen = self.plan / "q-runs", self.plan / "seen"
+        seen.mkdir()
+        self.began.mkdir()
+        (seen / "sitecustomize.py").write_text(
+            "import os, sys, time\nif {'q', 'run'} <= set(sys.orig_argv):\n"
+            f"    with open(os.path.join({str(self.began)!r}, f'{{os.getpid()}}-{{time.time_ns()}}'), 'w') as f:\n        f.write(str(os.getpid()))\n", encoding="utf-8")
+        self.env["PYTHONPATH"] = os.pathsep.join(x for x in (self.env.get("PYTHONPATH"), str(seen)) if x)      # tests/agreed/ runs it too
+
+    def is_over(self):
+        """No `q run` is at work and none is left: after it let go of the list it still writes its last note (#2157)."""
+        self.assertTrue(wait_for(lambda: nod.due(self.p, self.repo, load_config(self.p))["why"] != "running", 60))
+        self.assertGreater(len(list(self.began.iterdir())), 1, "only the one that the test started was noted")
+        self.assertTrue(wait_for(lambda: all(unreaped(n) for f in self.began.iterdir() for n in noted(f)), 30), "a `q run` has not ended")
+
+
 @its_own
-class TheWholeWay(_Late):
+class TheWholeWay(ItsRuns, _Late):
     installed = ("codex", "claude", "antigravity")
 
     def third(self, used):
@@ -295,11 +317,11 @@ class TheWholeWay(_Late):
         self.assertEqual(len([r for r in rows if r.get("id") == one and r.get("status") == "done"]), 1)
         review = self.rec(item(one)["run"])["review"]
         self.assertEqual((review["by"], review["late"], review["verdict"]), ("antigravity:gemini-x-high:default", True, "pass"))
-        self.assertTrue(wait_for(lambda: nod.due(self.p, self.repo, load_config(self.p))["why"] != "running", 30))
+        self.is_over()
 
 
 @its_own
-class AfterALaterReview(_Late):
+class AfterALaterReview(ItsRuns, _Late):
     def reviewed_later(self):
         """`one` and `two` wait for a review, `three` for `one`, `four` for `three`."""
         self.env.pop("CCX_NO_ALARM", None)
@@ -332,7 +354,7 @@ class AfterALaterReview(_Late):
         finally:
             owed.kill()
             owed.wait(30)
-        self.assertTrue(wait_for(lambda: nod.due(self.p, self.repo, load_config(self.p))["why"] != "running", 60))
+        self.is_over()
 
     def test_a_review_that_could_not_be_made_is_no_news(self):
         q, ids = self.reviewed_later()

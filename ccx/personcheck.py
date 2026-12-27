@@ -170,12 +170,18 @@ def passed(argv: list[str], folder: str, agreed: bool, **more) -> None:
     _passed.append({"line": _line(argv), "folder": folder, "agreed": agreed, **more})
 
 
+KEPT = "kept"               # no yes: it only holds the other half to the caps that are there
+
+
 def hand_on(p, argv: list[str]) -> str:
     """For the detached half of a command, which is the same line again: a word that says, once, that it was let through here.
-    "1": it was not, or that could not be written down; then the other half is looked at as any command."""
+    "1": it was not, or that could not be written down; then the other half is looked at as any command. KEPT: what was typed
+    raised nothing when it was looked at here."""
     said = [x for x in _passed if x["line"] == _line(argv)]
     if not said:
         return "1"
+    if said[-1].get("no_lift"):
+        return KEPT
     word = secrets.token_hex(16)
     for old in _handed(p, word).parent.glob("*.passed"):    # left behind by one that never started
         with contextlib.suppress(OSError):
