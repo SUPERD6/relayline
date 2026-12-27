@@ -268,7 +268,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     first one's too), a `merge` ledger event, and returns {"results": [per piece, plan order], "merged": {...}}."""
     import time
     from . import ledger
-    from .delegate import Request, run  # noqa: F401
+    from .delegate import Request, SessionBusy, run  # noqa: F401
     from .receipt import compact
     from .workspace import run_check
     cwd = Path(rec["cwd"])
@@ -310,7 +310,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         nonlocal no_net, no_more
         try:
             got = run(req, p)
-        except (diskroom.NotStarted, NoRungLeft) as e:
+        except (diskroom.NotStarted, NoRungLeft, SessionBusy) as e:
             no_more = str(e)
             return None
         if got.get("offline"):

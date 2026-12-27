@@ -31,6 +31,7 @@ from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
 from ..runners import proc_start
 from ..rungs import split_rung
+from ..takeover_run import itself_since
 from ..stop import DispatchStopped, dispatch_guard
 from ..workspace import canonical, missing_test_paths
 from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, answer_out as _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
@@ -2094,8 +2095,8 @@ def cmd_batch(a) -> int:
                 return wall, None
             own = {}
             try:
-                if warm and ledger.load_run(p, warm).get("to") != (r.provider or r.to):
-                    warm, own = None, {"warm": False}    # #1666: that session is another agent's by now (quota, escalation)
+                if warm and ((last := ledger.load_run(p, warm)).get("to") != (r.provider or r.to) or itself_since(last)):
+                    warm, own = None, {"warm": False}    # #1666: that session is another agent's by now (quota, escalation), or in use
                 if warm:
                     r.resume_run, r.continued = warm, True
                 rec = alone(r)

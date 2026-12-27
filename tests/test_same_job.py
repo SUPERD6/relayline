@@ -428,6 +428,12 @@ class TestCap(Job):
                          FAKE_STATUS_CODEX="quota_real")
         f = self.p.runs / one / "run.json"
         rec = {**json.loads(f.read_text(encoding="utf-8")), "cwd": str(self.work / "gone")}
+        own = {"pid": os.getpid(), "name": "codex", "started": "", "start": proc_start(os.getpid())}
+        f.write_text(json.dumps({**rec, "agent_running": [own]}), encoding="utf-8")                # its agent is not over itself
+        runs = len(list(self.p.runs.iterdir()))
+        self.go("task", "resume", task, code=(1, 3))
+        self.assertIn("agent itself still runs", self.err)
+        self.assertEqual(len(list(self.p.runs.iterdir())), runs)
         f.write_text(json.dumps(rec), encoding="utf-8")
         got = self.rec(self.go("task", "resume", task)["run_id"])
         self.assertEqual((got["max_usd_cap"], got["mode"], got.get("resumed_from")), (5, "read", None))

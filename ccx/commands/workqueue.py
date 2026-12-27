@@ -962,8 +962,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             route.pop("not_considered", None)     # said about that pick (#1757)
         kw = nod.last_start(p, standing, it, kw, cfg)
         if warm and (resume or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
-                     or other_mode(last, spec["mode"], kw["to"])):
-            warm = None                    # its own session, another agent's (#1612), or one that keeps the other mode
+                     or other_mode(last, spec["mode"], kw["to"]) or takeover_run.itself_since(last)):
+            warm = None                    # its own session, another agent's (#1612), one that keeps the other mode, or still in use
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
         # (ledger.new_run_id makes its folder: two pieces started in the same second can no longer draw one id and
         # share a run folder and a ccx/<run> branch)
@@ -2145,7 +2145,9 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
             and (rec := _run_record(p, it.get("live") or it.get("run")))
             and (it["status"] == "doing" or _may_go_on(rec))}
     if getattr(a, "retry", None) is not None:
-        left.pop(wq.norm_id(a.retry, q["items"]), None)                 # the person said so
+        named = wq.norm_id(a.retry, q["items"])
+        if not takeover_run.itself_since(left.get(named) or {}, doubts=False):        # that agent is surely at work: not beside it
+            left.pop(named, None)                                       # the person said so
     width = int(a.max or cfg["defaults"].get("max_parallel", 3))
     if getattr(a, "retry", None) is not None:
         a.once = True

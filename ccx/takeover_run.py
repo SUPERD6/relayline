@@ -172,7 +172,7 @@ def itself_at_work(record: dict, ended: tuple, cli: str, wait: float | None = No
         time.sleep(0.25)
     if not still:
         return f"it is not certain that {cli} itself is over: ccx could not look at all programs. Look for one, then go on"
-    record["agent_running"] = [{**row, "start": proc_start(row["pid"])} for row in left_rows(still)]
+    record["agent_running"] = [x for row in left_rows(still) if (x := {**row, "start": proc_start(row["pid"])})["start"] or pid_alive(row["pid"])]
     return f"{cli} itself still runs and may edit the files: {', '.join(said_left(still))}. End it, then go on"
 
 
@@ -184,7 +184,8 @@ def itself_since(rec: dict, not_agent=(), doubts: bool = True) -> str | None:
     rows = rec.get("agent_running")
     if not isinstance(rows, list) or rec.get("host") not in (None, socket.gethostname()):
         return None
-    began = {r.get("pid"): r.get("start") for r in rows if isinstance(r, dict)}
+    rows = [r for r in rows if isinstance(r, dict) and type(r.get("pid")) is int and 0 < r["pid"] < 2 ** 31]
+    began = {r["pid"]: r.get("start") for r in rows}
     still = [x for x in left_of([{"left_running": rows}]) if x[0] not in (not_agent or ()) and pid_alive(x[0]) and not unreaped(x[0])
              and _start_matches(began[x[0]], proc_start(x[0])) in ((True, None) if doubts else (True,))]
     return (f"run {rec.get('run_id')} is over, but its agent itself still runs and may edit the files: {', '.join(said_left(still))}. "

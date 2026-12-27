@@ -16,7 +16,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import doctor, receipt, relaypack, takeover_run
+from ccx import doctor, queue, receipt, relaypack, takeover_run
 from ccx.config import Paths, load_config
 from ccx.assessment import review_status
 from ccx.cliparts import Outcome
@@ -298,7 +298,7 @@ class TestRun(AdapterEnv):
             takeover_run.note_left(rec := {"attempts": [{"agent": "codex"}]}, (1, None, rec))
         self.assertNotIn("left_running", rec["attempts"][0])
 
-    def run_here(self, codex="crash", **patches):
+    def run_here(self, codex="crash", review="off", **patches):
         """One write job of codex's in this process, whose `patches` ({"module.name": wrapper of the real one}) act
         between ccx's looks. (record, how often claude was started)"""
         from ccx import delegate
@@ -309,7 +309,7 @@ class TestRun(AdapterEnv):
                 module = importlib.import_module("ccx." + name.split(".")[0])
                 stack.enter_context(mock.patch.object(module, name.split(".")[1], wrap(getattr(module, name.split(".")[1]))))
             rec = delegate.run(delegate.Request(to="codex", brief="write half.py", cwd=self.repo, mode="write",
-                                                caller="user", review="off"), Paths(self.hub))
+                                                caller="user", review=review), Paths(self.hub))
         return rec, self.calls_of("claude")
 
     def test_nobody_starts_before_the_agent_itself_is_over(self):
@@ -447,6 +447,57 @@ class TestRun(AdapterEnv):
             r = self.ccx("q", "run", "--from", "user")
             self.assertEqual((began > before, self.calls_of("codex")), (True, began), r.stdout + r.stderr)
             self.assertIn("the AI of q1 is still at work in the project folder although its run has ended", r.stdout)
+
+    @unittest.skipIf(os.name == "nt", "a program of that name is made from `sleep`")
+    def test_a_named_retry_waits_for_it_too(self):
+        self.work = self.repo
+        self.crashing("codex", "fake_codex.py", ())
+        self.crashing("claude", "fake_claude.py", ())
+        self.assertEqual(self.ccx("q", "add", "one", "--brief", "one", "--to", "codex", "--mode", "write").returncode, 0)
+        with self.itself() as (_pids, end), mock.patch.dict(self.env, FAKE_STATUS_CODEX="blocked"):
+            self.ccx("q", "run", "--from", "user")
+            queue.update(self.repo, "q1", status="failed", resume=False)
+            began = self.calls_of("codex")
+            r = self.ccx("q", "run", "--from", "user", "--retry", "q1", "--force", "--reason", "again")          # said by one who has not looked at that agent
+            self.assertEqual(self.calls_of("codex"), began, r.stdout + r.stderr)
+            self.assertIn("the AI of q1 is still at work", r.stdout)
+            end()
+            r = self.ccx("q", "run", "--from", "user", "--retry", "q1", "--force", "--reason", "again")
+            self.assertGreater(self.calls_of("codex"), began, r.stdout + r.stderr)
+
+    @unittest.skipIf(os.name == "nt", "a program of that name is made from `sleep`")
+    def test_the_fix_round_waits_for_it_and_the_receipt_stays(self):
+        """The review found something; the one that is to fix it is still at work. It is on disk before the review is over."""
+        self.env["FAKE_REVIEW"] = "issues"
+        on_disk = []
+
+        def reviewed(real):
+            def wrapped(req, p, cfg, record, cwd, run_dir, *a, **kw):
+                on_disk.append(json.loads((run_dir / "run.json").read_text(encoding="utf-8")).get("agent_running"))
+                return real(req, p, cfg, record, cwd, run_dir, *a, **kw)
+            return wrapped
+        with self.itself() as (pids, _end):
+            rec, _ = self.run_here("ok", review="on", **{"delegate._review": reviewed})
+            self.assertEqual((rec["kind"], self.calls_of("codex")), ("review_issues", 1), rec)
+            self.assertIn("agent itself still runs", rec["fix_round_not_started"])
+            self.assertEqual([[x["pid"] for x in rows or []] for rows in on_disk], [pids()])
+            self.assertIn("agent itself still runs", receipt.compact(rec)["fix_round_not_started"])
+
+    @unittest.skipIf(os.name == "nt", "a program of that name is made from `sleep`")
+    def test_the_next_piece_of_a_lane_starts_its_own_session(self):
+        self.work = self.repo
+        self.crashing("codex", "fake_codex.py", ())
+        self.crashing("claude", "fake_claude.py", ())
+        f = self.tmp2 / "plan.json"
+        f.write_text(json.dumps({"tasks": [{"id": f"p{i}", "to": "codex", "tier": "T1", "mode": "read", "brief": f"read {i}"}
+                                           for i in range(2)]}), encoding="utf-8")
+        for i in range(2):
+            self.ccx("q", "add", f"look {i}", "--brief", f"look {i}", "--to", "codex", "--mode", "read")
+        for argv in (("batch", str(f), "--from", "user", "--lanes", "1"), ("q", "run", "--from", "user", "--max", "1", "--lanes", "1")):
+            with self.subTest(argv=argv[0]), self.itself():
+                r = self.ccx(*argv)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual([x.get("warm") for x in json.loads(r.stdout)["results"]], [False, False])
 
     def test_the_rest_of_a_list_sees_it_in_the_project_folder(self):
         from ccx.commands import workqueue
