@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -14,12 +15,12 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import filemoves, ui, undoback, untracked, viewdata, viewreader, workspace  # noqa: E402
+from ccx import filemoves, lineends, swap, ui, undoback, untracked, viewdata, viewreader, workspace  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.untracked import MARKS_MAX  # noqa: E402
 from test_accept_run import proj  # noqa: E402,F401
 from test_folders_no_git import everything, home  # noqa: E402,F401
-from test_undo_exact import FLIP, everything_of, write  # noqa: E402,F401
+from test_undo_exact import ALL, FLIP, everything_of, start, write  # noqa: E402,F401
 
 RUN = ("run", "--to", "codex", "--mode", "write", "--no-escalate", "--review", "off", "do it")
 SECRET = b"KEY=" + b"x" * 8 + b"\n"
@@ -626,19 +627,49 @@ def git_said(when, then):
     return mock.patch.object(workspace, "_git_said", lambda cwd, *a: then(real, cwd, *a) if when in a else real(cwd, *a))
 
 
-@pytest.mark.parametrize("left", [b"", b"b\r\n", None])
-def test_git_stops_after_it_wrote_some_of_the_files(proj, left):
-    """A file in use (Windows), a full disk: git goes on with the others, or leaves one that is cut short."""
-    run = three(proj)
+def after_the_files(then):
+    """They are back, nothing else is done yet."""
+    real = undoback.Back.do
 
-    def some(real, cwd, *a):
-        real(cwd, *a)
-        if left is None:
-            (proj.work / "b.txt").unlink()
-        else:
-            (proj.work / "b.txt").write_bytes(left)
-        return 1, "error: unable to write file b.txt"
-    tried(proj, run, git_said("checkout", some), "git checkout failed: error: unable to write file b.txt")
+    def do(back):
+        real(back)
+        then()
+    return mock.patch.object(undoback.Back, "do", do)
+
+
+@pytest.mark.parametrize("why", [PermissionError(13, "in use"), OSError(28, "No space left")], ids=["in use", "full"])
+def test_one_of_the_files_cannot_be_written(proj, why):
+    run, real, asked = three(proj), swap.put, []
+
+    def put(new, target):
+        if target.name == "b.txt" and not asked:
+            asked.append(new)
+            raise why
+        real(new, target)
+    tried(proj, run, mock.patch.object(swap, "put", put), f"{why.strerror}: b.txt")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links")
+@pytest.mark.parametrize("wrote", [True, False])
+def test_git_stops_at_a_link(proj, wrote):
+    """Links are what git itself still puts back."""
+    os.symlink("a.txt", proj.work / "link")
+    proj.git("add", "link")
+    proj.git("commit", "-qm", "link")
+    three(proj)
+    run = write(proj, "import os; open('a.txt','w').write('3'); os.remove('link'); os.symlink('b.txt', 'link'); import subprocess; subprocess.run(['git', 'add', 'link'])")
+    was, entries = everything_of(proj), proj.git("ls-files", "-s")
+
+    def stops(real, cwd, *a):
+        assert a[-1] == "link"
+        if wrote:
+            real(cwd, *a)
+        return 1, "error: no room"
+    with git_said("checkout", stops):
+        out = workspace.undo(Paths(proj.hub), run, apply=True)
+    assert "git checkout failed: error: no room" in out["refused"] and (everything_of(proj), proj.git("ls-files", "-s")) == (was, entries), out
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and os.readlink(proj.work / "link") == "a.txt", out
 
 
 def test_the_index_is_in_use_when_the_files_are_back(proj):
@@ -654,12 +685,11 @@ def test_a_new_file_is_in_use(proj):
 
 
 def test_stopped_by_the_person_in_the_middle(proj):
-    def stop(real, cwd, *a):
-        real(cwd, *a)
+    def stop():
         raise KeyboardInterrupt
     run = three(proj)
     was, entries = everything_of(proj), proj.git("ls-files", "-s")
-    with git_said("checkout", stop), pytest.raises(KeyboardInterrupt):
+    with after_the_files(stop), pytest.raises(KeyboardInterrupt):
         workspace.undo(Paths(proj.hub), run, apply=True)
     assert everything_of(proj) == was and proj.git("ls-files", "-s") == entries
 
@@ -670,7 +700,7 @@ def test_what_somebody_saved_in_the_middle_stays_and_is_named(proj):
         (proj.work / "a.txt").write_bytes(b"saved just now\n")
         return 1, "error"
     run = three(proj)
-    with git_said("checkout", meanwhile), pytest.raises(RuntimeError, match=r"half-way.*: a\.txt\. The copies .* are in "):
+    with git_said("update-index", meanwhile), pytest.raises(RuntimeError, match=r"half-way.*: a\.txt\. The copies .* are in "):
         workspace.undo(Paths(proj.hub), run, apply=True)
     assert (proj.work / "a.txt").read_bytes() == b"saved just now\n"
     assert (proj.work / "b.txt").read_bytes() == (proj.work / "notes.txt").read_bytes() == b"2" + os.linesep.encode()
@@ -683,22 +713,18 @@ def test_one_that_is_not_in_git_saved_in_the_middle_does_not_keep_the_others(pro
     again = write(proj, "open('a.txt','w').write('3'); open('notes.txt','w').write('3'); open('more.txt','w').write('3')")
     was = everything_of(proj)
 
-    def meanwhile(real, cwd, *a):
+    def meanwhile(*_):
         (proj.work / "notes.txt").write_bytes(b"saved just now\n")
-        return 1, "error"
-    with git_said("checkout", meanwhile), pytest.raises(RuntimeError, match=r"half-way.*: notes\.txt\. The copies .* are in "):
+        raise OSError(5, "error")
+    with mock.patch.object(lineends, "put_back", meanwhile), pytest.raises(RuntimeError, match=r"half-way.*: notes\.txt\. The copies .* are in "):
         workspace.undo(Paths(proj.hub), again, apply=True)
     assert everything_of(proj) == {**was, "notes.txt": b"saved just now\n"} and run != again
 
 
 def test_a_file_saved_while_the_others_were_written(proj):
-    run, real = three(proj), undoback.Back.do
-
-    def slow(back):
-        real(back)
-        (proj.work / "a.txt").write_bytes(b"saved just now\n")
+    run = three(proj)
     was = everything_of(proj)
-    with mock.patch.object(undoback.Back, "do", slow):
+    with after_the_files(lambda: (proj.work / "a.txt").write_bytes(b"saved just now\n")):
         out = workspace.undo(Paths(proj.hub), run, apply=True)
     assert out["not_restored"] == ["a.txt"] and "every file is as it was" in out["refused"]
     assert everything_of(proj) == {**was, "a.txt": b"saved just now\n"} and not (proj.runs / run / "undo-work").exists()
@@ -735,11 +761,78 @@ def test_a_file_in_the_index_where_a_folder_was(proj):
     proj.git("add", "-A", "d")
     os.remove(proj.work / "d")
     entries = proj.git("ls-files", "-s")
-    steps = undoback.Steps(proj.work, "HEAD", proj.hub / "none", ["d/a"], ["d"], lambda: workspace._undo_index(proj.work, ["d/a", "d"]), None)
+    none = mock.Mock(git_has={}, done=False)
+    steps = undoback.Steps(proj.work, "HEAD", proj.hub / "none", ["d/a"], ["d"], lambda: workspace._undo_index(proj.work, ["d/a", "d"]), none, {}, [])
     steps.git_wrote = True
     proj.git("checkout", "HEAD", "--", "d/a")                                # which takes `d` out of the index
     assert proj.git("ls-files", "-s") != entries and steps.back(None) == []
     assert proj.git("ls-files", "-s") == entries and not (proj.work / "d").exists()
+
+
+@pytest.mark.parametrize("does", [ALL, FLIP], ids=["text", "line ends only"])
+@pytest.mark.parametrize("fails", ["the new file is in use", "Ctrl+C"])
+def test_it_goes_wrong_after_the_line_ends_are_back_too(proj, does, fails):
+    """git would write these files with other line ends: what undo wrote is known all the same, and goes again."""
+    before = start(proj)
+    run = write(proj, does + "\nopen('new.txt','w').write('n')")
+    was, entries = everything_of(proj), proj.git("ls-files", "-s")
+
+    def held(repo, src, dst):
+        raise PermissionError(13, "in use") if fails != "Ctrl+C" else KeyboardInterrupt
+    with mock.patch.object(workspace, "_move_new", held):
+        if fails == "Ctrl+C":
+            with pytest.raises(KeyboardInterrupt):
+                workspace.undo(Paths(proj.hub), run, apply=True)
+        else:
+            assert "every file is as it was" in workspace.undo(Paths(proj.hub), run, apply=True)["refused"]
+    assert everything_of(proj) == was and proj.git("ls-files", "-s") == entries
+    assert undo(proj, run, "--apply")[0] == 0 and everything_of(proj) == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no such bit")
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_disk_where_every_file_may_be_run(proj, fails):
+    """A Windows folder seen from Linux, say: what was just written there has a bit that nobody gave it."""
+    run, real = three(proj), os.lstat
+
+    def lstat(f, *a, **kw):
+        st = real(f, *a, **kw)
+        if stat.S_ISREG(st.st_mode) and Path(os.fsdecode(f)).is_relative_to(proj.work):
+            st = os.stat_result((st.st_mode | 0o111, *st[1:]), {k: getattr(st, k) for k in ("st_mtime_ns", "st_atime_ns", "st_ctime_ns")})
+        return st
+
+    def held(repo, src, dst):
+        raise PermissionError(13, "in use")
+    was = everything_of(proj)
+    with mock.patch.object(swap.os, "lstat", lstat), mock.patch.object(workspace, "_move_new", held if fails else workspace._move_new):
+        out = workspace.undo(Paths(proj.hub), run, apply=True)
+    if fails:
+        assert "every file is as it was" in out["refused"] and everything_of(proj) == was, out
+    else:
+        assert out["applied"] is True and (proj.work / "a.txt").read_bytes() == b"one\n", out
+
+
+@pytest.mark.parametrize("said", [b"\ta.txt\0", b".\ta.txt\0", b"sub/.merge_file_x\ta.txt\0", b"b.txt\ta.txt\0"])
+def test_a_git_that_does_not_say_where_it_wrote(proj, said):
+    """An older one ends well and gives no name. Nothing else is taken for it."""
+    run, real = three(proj), undoback.subprocess.run
+    was = everything_of(proj)
+
+    def run_it(argv, **kw):
+        done = real(argv, **kw)
+        return subprocess.CompletedProcess(argv, 0, said, b"") if "checkout-index" in argv else done
+    with mock.patch.object(undoback.subprocess, "run", run_it):
+        out = workspace.undo(Paths(proj.hub), run, apply=True)
+    assert "git could not make these files as they were: a.txt" in out["refused"] and everything_of(proj) == was, out
+    assert undo(proj, run, "--apply")[1]["applied"] is True
+
+
+def test_the_index_cannot_be_read_as_it_starts(proj):
+    run, was = three(proj), everything_of(proj)
+    with mock.patch.object(undoback.Steps, "__init__", lambda s, repo, base, copies, tracked, unstage, index, *a, real=undoback.Steps.__init__:
+                           real(s, repo, base, copies, tracked, unstage, lambda: None, *a)):
+        out = workspace.undo(Paths(proj.hub), run, apply=True)
+    assert "what is in its index" in out["refused"] and everything_of(proj) == was, out
 
 
 # ---- runs that are undone together ----

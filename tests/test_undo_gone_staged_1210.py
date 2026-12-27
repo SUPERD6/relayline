@@ -225,7 +225,8 @@ def test_checkout_only_replaces_a_conflicting_index_entry_after_backup(env, monk
         assert set(out["not_restored"]) == {base, staged}
         assert base in out["refused"].partition("NOT put back")[2] and not (run_dir / "undone.json").exists()
     else:
-        assert out["applied"] and read(repo / "d-other") == "orig\n" and "ok.txt" not in index(repo)
+        assert out["applied"], out["refused"]
+        assert read(repo / "d-other") == "orig\n" and "ok.txt" not in index(repo)
         assert "not_restored" not in out and read(repo / base) == "orig\n" and status(repo) == []
         assert staged not in index(repo) and read(trash(repo) / staged) == "only in the index"
 

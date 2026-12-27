@@ -12,7 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import holds, landing, ledger, nested, without
+from . import folderhold, holds, landing, ledger, nested, without
 from .gitpaths import remove_tree, worktree_repo
 from .jsonfile import atomic_json, read_json
 from .leftcopy import INNER, changed_since, changes_between, git_out as _git, names_of
@@ -54,6 +54,9 @@ def _alone(p, top: Path, what: str, copy: Path | None = None):
             here = [r["run_id"] for r in jobs if r.get("mode") == "write" and r.get("cwd") and _within(r["cwd"], top, copy)]
             if here or unread:
                 raise Busy(f"{(here or unread)[0]} is changing files in this folder, or may be; try again when it has ended", "busy_files")
+            for at in filter(None, (top, copy)):
+                if said := folderhold.at_work(p, at, doubts=False, unread=False):        # one that is over, but its agent still runs
+                    raise Busy(said, "busy_files")
             yield
     except landing.Busy as exc:
         raise Busy(str(exc), "busy_landing") from None
@@ -86,6 +89,11 @@ def unread(p, runs: list[dict]) -> Path | None:
             if isinstance(rid, str) and not (gone := p.runs / rid / TAKEN).exists():
                 return gone
     return None
+
+
+def partly(p, runs: list[dict]) -> list[str]:
+    """The files of these rounds that an older ccx left as the person had them when it brought the rest in, and said that all of it was."""
+    return sorted({n for r in runs if (said := taken(p, r)).get("in") and "to" not in said for n in said.get("left") or []})
 
 
 def _sure(p, runs: list[dict]) -> None:
@@ -215,7 +223,7 @@ def _move(p, rec: dict, top: Path, state: dict, into: bool, older: list[dict] | 
         raise
     with _afterwards():
         for at, note in others:
-            atomic_json(at / TAKEN, {**note, "in": into, "moved": time.time()})
+            atomic_json(at / TAKEN, {**{k: v for k, v in note.items() if k != "left"}, "in": into, "moved": time.time()})
         atomic_json(d / TAKEN, {**kept, "in": into, **({"left": left} if left else {}), **({"joined": sorted(joined)} if joined else {}),
                                 **({"moved": time.time()} if "moved" in state or not into else {})})
         remove_tree(d / MOVING)

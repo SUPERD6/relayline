@@ -95,6 +95,7 @@ from .config import Paths, claude_home, codex_home, display_snapshot, load_confi
 from .jsonfile import atomic_json
 from .metering import is_finite_num, cost_unknown, of_reviews, own_usd
 from .needsyou import _act, _who_rung, accept_btn, is_test, not_in, waiting
+from .outlived import outlived
 from .pagebuttons import _btn, _button_key, _op, person_kind
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
 from .runners import git_exe, real_objects
@@ -375,6 +376,8 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
                           f"{ledger.cannot_read(run_id)}: reload in a moment, or `ccx undo {run_id}` in a terminal")
     if rec.get("state") == "running":
         raise LookupError("this run is running again: undo it after it has finished")
+    if said := outlived({**rec, "run_id": run_id}):
+        raise LookupError(f"{said}: undo it after that has ended")
     if (run_dir / "undone.json").exists():
         raise LookupError("this run was undone already: reload")
     busy, unread = chain_running(p, run_id, patience) or (None, None)
@@ -382,7 +385,7 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         raise LookupError(f"{ledger.cannot_read(unread)}, so nobody can tell whether a run works on these files now: "
                           f"try again in a moment, or `ccx undo {run_id}` in a terminal says more")
     if busy:
-        raise LookupError(f"run {busy} goes on from this one and is running: undo after it has finished")
+        raise LookupError(f"run {busy} goes on from this one and is running, or its agent still is: undo after it has finished")
     try:
         dry = undo(p, run_id, apply=False)
     except UndoRecordError as e:                # the reason and the ways out are long: the terminal shows them
@@ -453,7 +456,7 @@ def merge_preview(p: Paths, argv: list[str]) -> None:
     if not out.get("plan"):
         raise LookupError("there is nothing to merge for this piece: reload")
     if since := next((s["changed_after"] for s in out["plan"] if s.get("changed_after")), None):         # by hand, maybe: then a terminal is the place
-        raise LookupError(f"{since}. Look at it, and when it is right, in a terminal: {_action_preview(argv)}")
+        raise LookupError(f"Look at it, and when it is right, in a terminal: {_action_preview(argv)} ({since})")
 
 
 def _earlier(rd: Reader) -> wholejob.Earlier:
