@@ -60,6 +60,10 @@ def test_a_type_and_the_next_word_are_no_password(text):
     ("--password Hunter测试123 x", "--password [redacted] x"), ("--password 小猫！2024 x", "--password [redacted] x"), ('{"invalid_password": "测试hunter2"}', '{"invalid_password": "[redacted]"}'),
     ("**Password:** hunter2secret", "**Password:** [redacted]"), ("**password**: hunter2secret", "**password**: [redacted]"), ("`password`: `hunter2secret`", "`password`: [redacted]"),
     ("password: `hunter2 horse battery` x", "[redacted] x"), ("password: “hunter2 horse” x", "[redacted] x"),
+    ("**Password**：hunter2secret", "**Password**：[redacted]"), ("**Password：** hunter2secret", "**Password：** [redacted]"), ("`password`：`hunter2secret`", "`password`：[redacted]"), ("**Token:** hunter2secret", "**Token:** [redacted]"),
+    ("password: Hunter测试123 x", "[redacted] x"), ("password：Hunter测试123 x", "password：[redacted] x"), ("password：my测试123 x", "password：[redacted] x"), ("password: my测试123 x", "[redacted] x"),
+    ("--password `加油2024` x", "--password [redacted] x"), ("mysql -p`如意2024`", "mysql -p[redacted]"), ("password：`必胜2024`", "password：[redacted]"), ("--password 【必胜2024】 x", "--password [redacted] x"), ("--password `加油2024", "--password [redacted]"),
+    ("https://me:小猫@h/x", "https://[redacted]@h/x"), ("https://me:hunter！2024@h/x", "https://[redacted]@h/x"), ('{"DB_PASS": "hunter2"}', '{"DB_PASS": "[redacted]"}'), ('{"password": "不要紧2024"}', '{"password": "[redacted]"}'),
     # in backticks, as Markdown has it
     ("tool --password `hunter2` x", "tool --password [redacted] x"), ("--password=`hunter2` x", "--[redacted] x"), ("--password `hunter2 and more` x", "--password [redacted] x"),
     ("--password `小猫爱吃鱼`，然后", "--password [redacted]，然后"), ("--password ``hunter2`` x", "--password [redacted] x"), ("--password `hunter2", "--password [redacted]"),
@@ -77,7 +81,9 @@ def test_a_password_in_chinese_or_in_backticks(text, left):
     *(f"--password {x}" for x in ("为空时会报错", "不正确", "密码不能为空", "至少8位", "已过期", "通过环境变量传入", "仅用于测试", "应该放在后面", "里有空格", "由服务端生成", "密钥从环境变量读", "值为空", "客户端生成的")),
     "mysql -uroot -p 进入数据库", "mysql -p 回车后输入密码", "Connect with `mysql -u root -p`.", "set `--password=`, then restart", "用`mysql -uroot -p`，然后执行`show tables`",
     "把`DB_PASS=`改成`DB_PASS=`", "`--key=`、`--pass=`", "`--key=`/`--pass=`", '{"invalid_token": "令牌无效，请重新登录"}', '{"missing_api_key": "未配置密钥"}',
-    '{"password": "密码", "forgot_password": "忘记密码？"}', '{"invalid_password": "The password is wrong"}', "**Password:** required", "`password`: `string`"])
+    '{"password": "密码", "forgot_password": "忘记密码？"}', '{"invalid_password": "The password is wrong"}', "**Password:** required", "`password`: `string`",
+    '{"errors": {"password": "不能为空"}}', '{"password": "必填"}', '{"wrong_password": "账号不正确"}', "**`mysql -u root -p`** opens a prompt", "**`mysql -u root -p`**然后执行`show tables`", "`mysql -uroot -p`连不上，改用`sudo mysql`",
+    "把http://localhost:3000发给@张三", "--password 【必填】 登录密码", "password：“不能为空”", "--password 错误，检查一下", "mysql -uroot -p 连不上数据库", "--token 认证失败", "`api_key`: `str | None`", "`password`: `Optional[str]`", '{"token": 4096}'])
 def test_chinese_about_an_option_is_no_password(text):
     assert transcript.redact_words(text) == text
 
@@ -168,7 +174,7 @@ def test_a_long_line_takes_no_long_time():
     began = time.process_time()
     transcript.redact_words("run curl it, then mysql docs. " * 8000)         # 240,000 characters; 20 s when each looked to the end
     transcript.redact_words("Authorization: " + "*(" * 4000)
-    for begun in ("--password “", "--password 小猫爱吃鱼", "`a` password=`x ", '"password": "', "password：", "https://a:b", "https://:::", "`a` password=`x23456789012345678901 "):
+    for begun in ("--password “", "--password 小猫爱吃鱼", "`a` password=`x ", '"password": "', "password：", "https://a:b", "https://:::", "**Token:** x", "password：`小猫", "https://a:b！c", "`a` password=`x23456789012345678901 "):
         transcript.redact_words(begun * 3000)
     assert time.process_time() - began < 5
 
@@ -219,6 +225,7 @@ def test_what_a_program_printed_before_it_is_cut(tmp_path):
 
 
 @pytest.mark.parametrize("cmd, shown", [(["tool", "--password", PASS], "`tool --password [redacted]`"), (["tool", "--password", f"{PASS} correct horse"], "`tool --password [redacted]`"), (["bash", "-lc", "make x"], "`make x`"),
+                                        (["tool", "--password", f"{PASS};correct"], "`tool --password [redacted]`"), (["tool", f"--password={PASS} correct"], "`tool --[redacted]`"), (["find", ".", "-exec", "ls x"], '`find . -exec "ls x"`'),
                                         (["bash", "-lc", f"tool --password {PASS}"], "`tool --password [redacted]`"), (["pwsh", "-NoProfile", "-Command", "make x"], "`make x`"), (["make"], "`make`")])
 def test_a_failed_command_given_word_by_word(tmp_path, cmd, shown):
     f = tmp_path / "c.jsonl"

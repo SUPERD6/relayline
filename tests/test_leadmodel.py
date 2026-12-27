@@ -116,7 +116,7 @@ class TestCommands(ReportEnv):
 
     def test_fresh_and_handoff(self):
         slug = re.sub(r"[^A-Za-z0-9]", "-", str(self.work.resolve()))
-        _w(self.home_claude / "projects" / slug / "abc.jsonl", claude_events())
+        _w(self.home_claude / "projects" / slug / "abc.jsonl", claude_events(self.work))
         off = self.j("fresh", "--as", "claude", "--no-model", "--minutes", "5")
         self.assertNotIn("--model", off["next"])
         self.assertNotIn("lead_model", off)

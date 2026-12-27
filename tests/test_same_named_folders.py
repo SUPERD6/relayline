@@ -155,6 +155,19 @@ def test_a_turn_does_not_look_into_it_again(two, monkeypatch):
     assert (turn(there), opened) == ("", [])
 
 
+def test_what_an_earlier_ccx_took_for_this_projects_is_looked_at_again(two, monkeypatch):
+    from ccx.config import Paths
+    home, here, _ = two
+    now = time.time()
+    f = dsh(here, "session-2", now)
+    monkeypatch.setattr(context_share, "dsh_lines", lambda path: [json.dumps({"type": "session", "cwd": str(here.with_name("项目丙"))}), json.dumps(
+        {"type": "user/message", "time": int(now * 1000), "data": {"content": [{"type": "text", "text": "their words"}]}})])
+    cursor = here / ".ccx" / "seen" / "others.claude.json"
+    cursor.parent.mkdir(parents=True)
+    cursor.write_text(json.dumps({"deepseek": {"places": {str(f): True}}}), encoding="utf-8")
+    assert context_share.turn_delta(Paths(home), here, "claude", others=["deepseek"]) == ""
+
+
 def test_a_turn_that_is_cut_short_keeps_what_it_found_out(two, monkeypatch):
     from ccx.config import Paths
     home, here, there = two

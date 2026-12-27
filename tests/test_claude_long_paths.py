@@ -1,5 +1,6 @@
 """Claude Code cuts a project folder name longer than 200 characters to 200 plus "-<hash>"; ccx must still find the
 sessions in it (round 3 lost the lead's shared context this way in a deep working directory)."""
+import json
 import os
 import re
 from pathlib import Path
@@ -11,18 +12,18 @@ def _slug(p: Path) -> str:
     return re.sub(r"[^A-Za-z0-9]", "-", str(p.resolve()))
 
 
-def _session(home: Path, folder: str, sid: str) -> Path:
+def _session(home: Path, folder: str, sid: str, root: Path | None = None) -> Path:
     d = transcript.long_path(home / "projects", 300) / folder     # the test folder itself may be deep
     d.mkdir(parents=True)
     f = d / f"{sid}.jsonl"
-    f.write_text('{"type":"user","message":{"role":"user","content":"hi"}}\n', encoding="utf-8")
+    f.write_text(json.dumps({"type": "user", "cwd": str(root), "message": {"role": "user", "content": "hi"}}) + "\n", encoding="utf-8")
     return f
 
 
 def test_short_root_uses_the_plain_folder(tmp_path):
     home, root = tmp_path / "home", tmp_path / "proj"
     root.mkdir()
-    f = _session(home, _slug(root), "s1")
+    f = _session(home, _slug(root), "s1", root)
     assert [d.name for d in transcript.claude_project_dirs(root, home)] == [f.parent.name]
     assert transcript.find_session("claude", root, set(), claude_home=home).name == f.name
 
@@ -32,7 +33,7 @@ def test_long_root_matches_the_cut_folder(tmp_path):
     root = tmp_path / ("a" * 90) / ("b" * 90) / ("c" * 40)       # never created: only its name matters
     slug = _slug(root)
     assert len(slug) > transcript.CLAUDE_SLUG_MAX
-    f = _session(home, slug[:transcript.CLAUDE_SLUG_MAX] + "-5epyw6", "s2")
+    f = _session(home, slug[:transcript.CLAUDE_SLUG_MAX] + "-5epyw6", "s2", root)
     _session(home, "C--elsewhere", "s3")
     dirs = transcript.claude_project_dirs(root, home)
     assert [d.name for d in dirs] == [f.parent.name]

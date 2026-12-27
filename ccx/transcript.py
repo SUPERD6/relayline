@@ -113,16 +113,20 @@ _WORD_END = "`" + _CHINESE
 
 _NEW_LINE = r"\\[nrt]"                                       # as JSON writes it
 # What Chinese words after the name of an option begin with when they are about it (`--password 参数要改名`), not its value. A
-# password in Chinese alone that begins so stays readable; with a digit in it it does not.
+# password in Chinese that begins so stays readable, unless it ends in a digit or in English and has a digit.
 _ABOUT_IT = (r"参数|选项|开关|标志|变量|字段|属性|配置|设置|命令|功能|问题|处理|默认|必填|可[以选能用]|指定|支持|表示|代表|作为|格式|长度|类型|明文|你的|您的|什么|"
              r"登录|连接|启动|重启|重新|运行|执行|失败|成功|出错|报错|生效|无效|没有?|未|不[能要会生对传是支用需再在写填给加带同存应可行变认识正]|"
-             r"有[没问两个一时]|[上下里中][的面]|里|中[有会不]|已|仅|应|由|值|按|先|通过|过期|至[少多]|最[多少长短]|密[码钥]|令牌|口令|进入|提示|回车|留空|环境|手动|自动|随机|太|很|"
+             r"有[没问两个一时]|[上下里中][的面]|里|中[有会不]|已|仅|应|由|值|按|先|通过|过期|至[少多]|最[多少长短]|密[码钥]|令牌|口令|进入|提示|回车|留空|环境|手动|自动|随机|太|很|错误|缺[少失]|连不|认证|鉴权|校验|验证|相关|方式|两[个次种]|一样|同[样理]|"
              r"之[前后]|以[前后及]|另外?|只[是有能要在]|"
              r"[是和与或及跟也都就才还再又则即会能要必需须得请把被让给对从到在于用因所如若但而并且然时后前来去传填写改加删换放读取收存打输等报的地了吗呢吧着这那该此其怎哪]")
 
 
-# Such words anywhere in it: a sentence, not a password. One with a digit in it is taken for a password all the same.
+# Such words anywhere in it: a sentence, not a password.
 _PROSE = r"的|了|为|是|密码|密钥|令牌|口令|参数|变量|选项"
+_IN_ONE, _HAN = rf"""[^\s"'`,;|{_MARKS}]""", r"(?=[\u3400-\u9fff])"
+_WITH_DIGIT = rf"{_HAN}(?={_IN_ONE}{{0,60}}?[0-9]){_IN_ONE}{{1,60}}(?<=[!-~])(?!{_IN_ONE})"          # `测试123`, not `要8位以上`
+# a full-width sign that is no comma or bracket, with English after it: `Passw0rd！2024`
+_WIDE = rf"(?:[{_MARKS}](?<![\u3000-\u303f\uff08\uff09\uff0c\uff1a\uff1b\uff1f])[^\s\"',;|{_WORD_END}]+)*"
 
 
 def _in_words() -> tuple[_Later, ...]:
@@ -130,14 +134,13 @@ def _in_words() -> tuple[_Later, ...]:
     or `the --token option` is none, and what is around a value stays."""
     end = _WORD_END
     types = r"(?:str|string|int|bool|bytes|float|none|null|undefined|true|false)"
+    with_digit, wide = _WITH_DIGIT, _WIDE
+    chinese = rf"(?:{with_digit}|{_HAN}(?!{_ABOUT_IT}|{_IN_ONE}{{0,60}}?(?:{_PROSE})){_IN_ONE}{{1,60}}(?!{_IN_ONE})){wide}"
     # what stands after the backtick that ends a piece of code (``use `mysql -p`, then``) is no value
-    ticks = (rf"(?!`+(?:{types}`|{_ABOUT_IT}|[,.;:)\]/|(]+(?:[\s{end}]|$)|[{_MARKS}]))"
-             rf"(?:(?P<b>`+)(?![\s`-])[^`\n]*[^\s`](?P=b)(?!`)|`+(?![-`])[^\s{end}]++(?![^\n]{{0,2000}}`))")
-    curly = r"[\u201c\u2018\u300c\u300e\u3010][^\u201d\u2019\u300d\u300f\u3011\n]{1,200}[\u201d\u2019\u300d\u300f\u3011]"
-    han, inside = r"(?=[\u3400-\u9fff])", rf"""[^\s"'`,;|{_MARKS}]"""
-    with_digit = rf"{han}(?={inside}{{0,60}}?[0-9]){inside}{{1,60}}(?<=[!-~])(?!{inside})"          # `测试123`, not `要8位以上`
-    wide = rf"(?:[{_MARKS}](?<![\u3000-\u303f\uff08\uff09\uff0c\uff1a\uff1b\uff1f])[^\s\"',;|{end}]+)*"          # `Passw0rd！2024`
-    chinese = rf"(?:{with_digit}|{han}(?!{_ABOUT_IT}|{inside}{{0,60}}?(?:{_PROSE})){inside}{{1,60}}(?!{inside})){wide}"
+    ticks = (rf"(?!`+(?:{types}(?=[`\s|\[])|(?:optional|list|dict|union)\[|[^\w\s`]{{1,3}}(?:[\s{end}]|$)|[{_MARKS}]|{_HAN}(?!{with_digit}|{chinese}`)))"
+             rf"(?:(?P<b>`+)(?![\s`-])[^`\n]*[^\s`](?P=b)(?!`)|`+(?![-`])(?:[^\s{end}]++|{with_digit})(?![^\n]{{0,2000}}`))")
+    closes = r"\u201d\u2019\u300d\u300f\u3011"
+    curly = (rf"[\u201c\u2018\u300c\u300e\u3010](?!(?:{_ABOUT_IT})[^0-9\n{closes}]{{0,200}}[{closes}])[^{closes}\n]{{1,200}}[{closes}]")
     value = rf"""(?P<v>{_in_quotes(end)}|{curly}|\\?["'][^\s;&|){end}][^\s{end}]*|[^\s"',;|{end}]+{wide}(?:{with_digit})?|{ticks}|{chinese})"""
     no_digit = r"""[^"'\n0-9]{0,200}"""
     new_line = r"(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4})"                                # as _AT: how JSON writes one
@@ -167,17 +170,18 @@ def _in_words() -> tuple[_Later, ...]:
         # in a tag of the person's own, which stays
         r"<(?P<tag>[\w.-]{0,40}(?:(?<!by)(?<!com)pass(?:word|wd|phrase)?|secret|token|(?:api|access|private)[_-]?key|credentials?))>"
         r"\s*(?P<v>(?!</(?P=tag)>)\S[\s\S]{0,500}?)(?<=\S)\s*</(?P=tag)>",
-        rf"""(?<=://)(?!git@)[^\s/@"'{end}]+(?=@)""", rf"""(?<=://)[^\s/@:"'`{_MARKS}]*:[^\s/@"'`{_MARKS}]+(?=@)""",
+        rf"""(?<=://)(?!git@)[^\s/@"'{end}]+(?=@)""", rf"""(?<=://)[^\s/@:"'`{_MARKS}]*:[^\s/@"'`{_MARKS}]+{wide}(?=@[!-~])""",
         # as JSON has it, but no message about one (`"no_token": "Sign in again"`, `"password": "密码"`); after a colon as Chinese
         # is typed or Markdown has it, and Chinese after a colon: not a token, which is counted
-        rf"""(?:(?P<w>(?<!by)(?<!com)pass(?:word|wd|phrase)|pwd)|secret|token|(?:api|access|private|secret)[_-]?key|credentials?)\\?["'][ \t]*:[ \t]*"""
-        rf"""(?:(?P<e>\\?)(?P<q>["'])(?!{types}(?P=e)(?P=q))(?(w)(?!{no_digit}(?:密码|口令|\bpasswords?\b(?=[^"'\n]*\s)|\s(?=[^"'\n]*\bpasswords?\b)){no_digit}["'])|(?![^"'\n]*\s|{no_digit}[\u3400-\u9fff]{no_digit}["']))|(?=\d{{4,}}(?![\w.])))"""
+        rf"""(?:(?P<w>(?<!by)(?<!com)pass(?:word|wd|phrase)|pwd|(?-i:(?<=_)PASS))|secret|(?P<t>token)|(?:api|access|private|secret)[_-]?key|credentials?)\\?["'][ \t]*:[ \t]*"""
+        rf"""(?:(?P<e>\\?)(?P<q>["'])(?!{types}(?P=e)(?P=q))(?(w)(?!(?:{_ABOUT_IT}){no_digit}["']|{no_digit}(?:密码|口令|错误|不正确|\bpasswords?\b(?=[^"'\n]*\s)|\s(?=[^"'\n]*\bpasswords?\b)){no_digit}["'])|(?![^"'\n]*\s|{no_digit}[\u3400-\u9fff]{no_digit}["']))|(?(t)(?!)|(?=\d{{4,}}(?![\w.]))))"""
         r"""(?P<v>(?(q)(?:(?!(?P=e)(?P=q))(?:\\.|[^\\\n]))+|\d+))(?(q)(?=(?P=e)(?P=q)))""",
         rf"""(?:password|passwd|secret|api[_-]?key)["'*`]*[ \t]*[:=\uff1a\uff1d]\**[ \t]*(?P<v>{with_digit}{wide})""",
-        rf"""(?:password|passwd|secret|api[_-]?key)(?:[ \t]*[\uff1a\uff1d]|[*`]*[ \t]*:\**)[ \t]*(?P<v>{_in_quotes(end)}|{curly}|{ticks}|(?!{types}\b){next_word}[^\s"',;|{end}]{{6,}}{wide})"""))
+        rf"""(?:password|passwd|secret|api[_-]?key|token(?=[*`]+[ \t]*:|:\*))[*`]*[ \t]*[:\uff1a\uff1d]\**[ \t]*"""
+        rf"""(?P<v>{_in_quotes(end)}|{curly}|{ticks}|(?!{types}\b){next_word}(?:[^\s"',;|{end}]+{with_digit}|[^\s"',;|{end}]{{6,}}){wide})"""))
 
 
-_ANY_WORD = rf"[^\s{_WORD_END}]{{6,}}|\S{{6,}}"
+_ANY_WORD = rf"[^\s{_WORD_END}]{{6,}}(?:{_WITH_DIGIT})?|\S{{6,}}"
 _WORD_SECRETS = (_secret(_ANY_WORD), _Later(_CALLED + _in_quotes(_WORD_END)), *_in_words())
 _LONGER = r"|\b[0-9a-f]{41,}\b"                    # than a commit's number
 _BUT_COMMITS = (_secret(_ANY_WORD, _LONGER), *_WORD_SECRETS[1:])
@@ -383,7 +387,8 @@ def read_codex(path: Path) -> dict:
             if isinstance(cmd, list) and cmd:            # what a shell was given, else all the words: the last may be a password
                 words = [str(x) for x in cmd]
                 cmd = words[-1] if re.fullmatch(r"-[lixeu]{0,2}c|(?i:-command|/c)", "".join(words[-2:-1])) else " ".join(
-                    json.dumps(x, ensure_ascii=False) if re.search(r"""[\s"'`]""", x) else x for x in words)
+                    x if re.fullmatch(r"[\w./:@%+~=-]+", x) else (m := re.match(r"--?[\w-]+=|", x))[0] + json.dumps(x[m.end():], ensure_ascii=False)
+                    for x in words)
             d["failed"].append({"cmd": str(cmd),
                                 "exit": it.get("exit_code"), "out": redact_words(it.get("aggregated_output") or "")[-300:]})
         elif typ == "task_complete" and pl.get("last_agent_message"):

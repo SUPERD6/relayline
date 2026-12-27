@@ -221,7 +221,8 @@ def _entry(p: Paths, project) -> dict | None:
 
 
 def _in(cat: dict, project) -> dict | None:
-    return projects.find(cat, project) if cat else None
+    e = projects.find(cat, project) if cat else None
+    return e if e and not projects.leads_elsewhere(e, project) else None
 
 
 def _project_file(path: str | None) -> dict:
