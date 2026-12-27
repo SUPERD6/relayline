@@ -9,6 +9,15 @@ from test_queue_accept import AcceptEnv, git
 from test_remote_main import COMMIT, Project
 
 
+def test_matching_a_short_parent_still_distinguishes_a_named_start():
+    named = {"from_branch": "topic/next", "from_ref": "refs/heads/topic/next"}
+    item = {"title": "edit", "brief": "edit", "parent": "1", "status": "todo", **named}
+    q = {"items": {"q1": {"title": "parent"}, "q2": item}}
+    want = {"title": "edit", "brief": "edit", "parent": "q1"}
+    assert wq._twin(q, want, None, ["q2"]) is None
+    assert wq._twin(q, {**want, **named}, None, ["q2"]) is item
+
+
 class TestProtectedBranch(Project):
     def test_protects_the_remote_default_even_when_named_develop(self):
         git(self.repo, "push", "-q", "origin", "main:develop")
@@ -182,6 +191,22 @@ run_cli({str(root / "ccx.py")!r})
         with self.assertRaisesRegex(ValueError, "changed after preflight"):
             workspace.make_worktree(self.work, "moved", from_branch="topic/next", branch_preview=preview)
         assert not git(self.work, "branch", "--list", "ccx/*")
+
+    def test_move_while_taking_the_worktree_lock_keeps_the_previewed_commit(self):
+        preview = workspace.branch_start(self.work, "topic/next")
+        lock = workspace._worktree_lock
+
+        def moved(root):
+            git(self.work, "update-ref", "refs/heads/topic/next", self.original, self.start)
+            return lock(root)
+
+        info = {}
+        with mock.patch.object(workspace, "_worktree_lock", side_effect=moved):
+            tree = workspace.make_worktree(self.work, "pinned", from_branch="topic/next",
+                                           branch_preview=preview, base_info=info)
+        assert git(self.work, "rev-parse", "topic/next") == self.original
+        assert git(self.work, "rev-parse", "HEAD") == self.original
+        assert git(tree, "rev-parse", "HEAD") == info["base_sha"] == self.start
 
     def test_dispatch_checks_the_remote_without_fetching(self):
         remote = self.work.parent / "empty.git"

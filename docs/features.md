@@ -2307,8 +2307,10 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   dispatch. A missing or replaced reference leaves the item pending without counting a failure. For an old experimental
   item with a name like `team/next` but no saved reference, re-add it using the full reference. A read-only part
   split off automatically stays blocked with its original permissions. Independent work can continue.
-  Foreground runs, background runs and batches pin the commit at preflight. A changed reference or commit before
-  worktree creation stops that task. The run record and short receipt include `worktree_base: "branch"`, the full
+  Foreground runs, background runs and batches pin the commit at preflight. A final check just before waiting
+  for the worktree lock stops the task if the reference or commit has changed. If the branch moves after
+  that check, the new worktree still starts at the pinned commit. The run record and short receipt include
+  `worktree_base: "branch"`, the full
   `base_ref` and the pinned commit `base_sha`. Inspection and undo
   use that starting snapshot even if the name moves. Both merge commands require the target to contain that commit.
 
