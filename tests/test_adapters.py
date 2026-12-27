@@ -1,6 +1,7 @@
 """v0.2 part 5: Gemini adapter, providers (DeepSeek), background runs, live-session send, selftest."""
 import json
 import os
+import re
 import time
 import unittest
 from pathlib import Path
@@ -550,7 +551,8 @@ class TestUndoAskTask(AdapterEnv):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((own / "SKILL.md").read_text(encoding="utf-8"), "mine")  # backup put back
         self.assertFalse((self.hub / "skills" / "agent-delegate").exists())
-        self.assertFalse(os.path.lexists(tool / "agent-delegate"))                # would dangle: removed
+        self.assertTrue(os.path.lexists(tool / "agent-delegate"))                 # not ccx's: it leads nowhere now, and is named
+        self.assertRegex(r.stdout + r.stderr, "lead nowhere from then on.*" + re.escape(str(tool / "agent-delegate")))
         self.assertEqual((tool / "task-split" / "SKILL.md").read_text(encoding="utf-8"), "mine")  # kept
 
 

@@ -2042,7 +2042,9 @@ other agent with its own reason. The rules:
   The agent itself is another matter: no other vendor's agent starts before it is over, whatever the reason and also in those
   two cases. ccx waits for the program it started to end; when one named like that CLI still runs after 5 seconds (Codex from npm
   is a small program that starts the real one), nobody goes on, and `quota_no_switch`, `capacity_recovery` or
-  `takeover.not_switched` names it.
+  `takeover.not_switched` names it. The same when ccx could not look at all programs. While it still runs, `ccx resume`,
+  `ccx task resume`, `--carry-on` and the queue do not go on with that job either; `--not-agent PID` (with `ccx resume` and
+  `--carry-on`) says that you looked and it is another program. On Windows a program that ccx cannot read counts as none.
 - **An automatic review** whose reviewer is out of quota is not tried again on another model of the same quota: the next
   vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)
   Not yet with `[review] mode = "tests"`: there only the first reviewer is asked.

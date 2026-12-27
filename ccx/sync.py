@@ -682,7 +682,7 @@ def sync_skills(p: Paths, plan: Plan) -> None:
                 # the relayline plugin brings it as relayline:<name>; a second copy would trigger twice
                 if _is_link(dst) and _norm(dst.resolve()) == _norm(src.resolve()):
                     plan.do(f"remove skill link {dst}: the relayline plugin brings {name}",
-                            lambda d=dst: _unlink(d))
+                            lambda d=dst: (_unlink(d), synced.note(p, "links", str(d), value=None)))
                 continue
             if dst.exists() or _is_link(dst):
                 try:
@@ -882,7 +882,8 @@ def sync_all(p: Paths, apply: bool, parts: list[str]) -> Plan:
 def _take_back_links(p: Paths, plan: Plan, made: dict) -> None:
     """The skill links ccx noted as it made them (`ccx sync`, `ccx skills install`), and those in the hub for which
     `skills install --replace` put a folder aside, which comes back. One that leads somewhere else by now stays, and so
-    does one nobody noted: an older ccx may have made it, or the person, also one to a skill of ccx's own."""
+    does one nobody noted: an older ccx may have made it, or the person, also one to a skill of ccx's own. Those of them that
+    lead to a link taken away here are named as such: they lead nowhere until ccx is there again."""
     def remove(link, backup):
         try:
             _unlink(link)
@@ -896,7 +897,7 @@ def _take_back_links(p: Paths, plan: Plan, made: dict) -> None:
 
     homes, bridge = [claude_home() / "skills", codex_home() / "skills"], data_dir("skills")
     own, aside = {_norm(bridge), _norm(bridge.resolve())}, p.state / "skill-backups"
-    unknown = []
+    unknown, gone, others = [], set(), []
     for link in sorted({*(Path(x) for x in made), *(x for d in (p.skills, *homes) if d.is_dir() for x in d.iterdir())}):
         if not _is_link(link):
             continue
@@ -906,10 +907,22 @@ def _take_back_links(p: Paths, plan: Plan, made: dict) -> None:
         if noted and _norm(to) == _norm(Path(noted)) or backups:
             plan.do(f"remove skill link {link}" + (f", restore {backups[-1]}" if backups else ""),
                     lambda link=link, b=backups[-1] if backups else None: remove(link, b))
+            if not backups:
+                gone.add(_norm(link))
         elif noted:
             plan.warnings.append(f"{link} was made by ccx and leads to {to} now; left there")
-        elif to_own or not in_hub and not p.layout.get("external_sync") and _norm(to.parent) in {_norm(p.skills), *map(_norm, homes)}:
-            unknown.append(str(link))
+        else:
+            others.append((link, to))
+            if to_own or not in_hub and not p.layout.get("external_sync") and _norm(to.parent) in {_norm(p.skills), *map(_norm, homes)}:
+                unknown.append(str(link))
+    nowhere = []
+    while more := [x for x in others if _norm(x[1]) in gone and _norm(x[0]) not in gone]:          # one may lead to another
+        gone |= {_norm(link) for link, _ in more}
+        nowhere += [str(link) for link, _ in more]
+    unknown = [x for x in unknown if x not in nowhere]
+    if nowhere:
+        plan.warnings.append("these links were not made by ccx, or it has no record of it, and lead to a skill link of ccx's that "
+                             "goes away here; left there, they lead nowhere from then on, remove those you do not want: " + ", ".join(nowhere))
     if unknown:
         plan.warnings.append("ccx has no record of who made these links to skills of ccx, of the hub or of the other tool "
                              "(you, or an older ccx); left there, remove those you do not want: " + ", ".join(unknown))

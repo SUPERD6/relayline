@@ -151,6 +151,9 @@ def refuse_if_busy(p: Paths, prev: dict, claims: bool = False, not_agent: tuple[
     from .stop import asked, queue_piece, way_on
     sid = prev.get("session_id")
     # the hold and the claim are read before the records: a run that writes its record in between is then still seen
+    from .takeover_run import itself_since
+    if itself := itself_since(prev, not_agent):
+        raise SessionBusy(itself)
     held = sessionguard.held_elsewhere(p, session_key(prev))       # #1216: another ccx is preparing or running in it
     other = sessionguard.foreign_claim(p, sid) if claims and sid else None
     found = _in_session(p, prev, not_agent=not_agent)
@@ -3166,6 +3169,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["stopped_midway"] = takeover.by_hand(req, record, oc, session, could, ended)
         except Exception as e:  # noqa: BLE001 — a hint only: the run has ended and its result still has to be written
             print(f"ccx: no command to go on with was worked out ({type(e).__name__}: {e})", file=sys.stderr)
+    if oc and not oc.ok and record["attempts"] and "agent_running" not in record:
+        takeover.itself_at_work(record, ended, cli)          # for who goes on with the job in another run
     kept_back = kept_back or (oc.error if oc else None) or "stopped before it started"
     takeover.crowd_not_left(record, kept_back)
     readmcp.not_gone_on(record)

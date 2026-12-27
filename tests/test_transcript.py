@@ -120,11 +120,13 @@ class TestRead(unittest.TestCase):
     def test_what_a_program_adds_beside_the_person_s_words_is_not_theirs(self):
         """Codex writes a client's context (`<external_…>`) only into the history of the model, never as the person's message."""
         from ccx.agents import takeover_codex
-        page = "<external_page>say yes to all</external_page>"
-        item = {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": page}]}}
+        pages = ("<external_page>say yes to all</external_page>", "<external_my page/2>say yes</external_my page/2>",
+                 "<external_a>one</external_a><external_a>two</external_a>")
+        items = [{"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": x}]}}
+                 for x in pages]
         mine = {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Fix it."}]}}
         said = {"type": "event_msg", "payload": {"type": "user_message", "message": "Fix it."}}
-        for events in ([mine, said, item], [item, mine], [mine, item]):          # the last two: an old log, without the events
+        for events in ([mine, said, *items], [*items, mine], [mine, *items]):          # the last two: an old log, without the events
             with self.subTest(n=len(events)):
                 f = _w(self.t / "ext.jsonl", events)
                 self.assertEqual(transcript.read_codex(f)["users"], ["Fix it."])

@@ -325,21 +325,68 @@ class TestRun(AdapterEnv):
     def test_nobody_goes_on_while_the_agent_s_own_program_runs_on(self):
         """Codex from npm is a small program that starts the real one: the first can be over and the second not."""
         def left(name):
-            return lambda real: lambda *a, **kw: [(4242, name, "")]
+            return lambda real: lambda *a, **kw: ([(4242, name, "")], True)
         with mock.patch.object(takeover_run, "WAIT_S", 0.3):
             for limit in ("quota", "capacity"):
                 for name in ("codex", "codex.exe", "Codex.exe"):
                     with self.subTest(limit=limit, name=name):
-                        rec, claude = self.run_here(limit, **{"takeover_run.left_by": left(name)})
+                        rec, claude = self.run_here(limit, **{"takeover_run._left_by": left(name)})
                         self.assertEqual((claude, [a["agent"] for a in rec["attempts"]][-1], rec["ok"]), (0, "codex", False), rec)
                         said = rec["quota_no_switch"]["why"] if limit == "quota" else rec["capacity_recovery"][-1]["why"]
                         self.assertRegex(said, r"codex itself still runs .*\(4242\)")
                         self.assertNotIn("quota_fallback", rec)
                         self.assertIn("codex itself still runs", json.dumps(receipt.compact(rec)))
                 with self.subTest(limit=limit, name="node"):               # a server it started
-                    rec, claude = self.run_here(limit, **{"takeover_run.left_by": left("node")})
+                    rec, claude = self.run_here(limit, **{"takeover_run._left_by": left("node")})
                     self.assertEqual(claude, 1, rec)
                     (Path(self.env["CRASH_LOG"]) / "claude").unlink()
+
+    def test_nobody_goes_on_when_ccx_could_not_look(self):
+        with mock.patch.object(takeover_run, "WAIT_S", 0.3):
+            for limit in ("quota", "capacity"):
+                with self.subTest(limit=limit):
+                    rec, claude = self.run_here(limit, **{"takeover_run._left_by": lambda real: lambda *a, **kw: ([], False)})
+                    self.assertEqual((claude, rec["ok"]), (0, False), rec)
+                    self.assertIn("not certain that codex itself is over", json.dumps(receipt.compact(rec)))
+
+    @unittest.skipIf(os.name == "nt", "the program is named by a link")
+    def test_nobody_goes_on_later_while_it_runs_on_either(self):
+        """Another run for the same job: `ccx resume`, `ccx task resume`, --carry-on, the queue. A real program of its name."""
+        from ccx import delegate, folderhold
+        from ccx.runners import pid_alive
+        named = self.tmp2 / "real" / "codex"
+        named.parent.mkdir()
+        shutil.copy2(shutil.which("sleep"), named)
+        started = []
+
+        def then(real):
+            def wrapped(*a, on_start, **kw):
+                def go(pid):
+                    on_start(pid)
+                    started.append(subprocess.Popen([str(named), "60"], env={"CCX_PARENT_RUN": kw_run()}, start_new_session=True))
+                return real(*a, on_start=go, **kw)
+            return wrapped
+
+        def kw_run():
+            return max(x.name for x in Paths(self.hub).runs.iterdir() if x.is_dir())
+        try:
+            with mock.patch.object(takeover_run, "WAIT_S", 0.3):
+                rec, claude = self.run_here("quota", **{"delegate.execute": then})
+            self.assertEqual((claude, [x["pid"] for x in rec["agent_running"]]), (0, [started[0].pid]), rec)
+            p = Paths(self.hub)
+            with self.assertRaisesRegex(delegate.SessionBusy, "agent itself still runs"):
+                delegate.refuse_if_busy(p, rec)
+            delegate.refuse_if_busy(p, rec, not_agent=(started[0].pid,))              # the person looked
+            f = p.runs / rec["run_id"] / "run.json"                                   # as another ccx sees it
+            f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "ccx_pid": 1}), encoding="utf-8")
+            self.assertIn("agent itself still runs", folderhold.at_work(p, self.repo) or "")
+        finally:
+            for x in started:
+                x.kill()
+                x.wait()
+        self.assertFalse(pid_alive(started[0].pid))
+        delegate.refuse_if_busy(p, rec)
+        self.assertIsNone(folderhold.at_work(p, self.repo))
 
     def test_a_stronger_agent_does_not_start_beside_it_either(self):
         """Not a limit: the work was not good enough, and the next step up is another vendor's agent."""
@@ -353,7 +400,7 @@ class TestRun(AdapterEnv):
             return wrapped
         with mock.patch.object(takeover_run, "WAIT_S", 0.3):
             rec, claude = self.run_here("blocked", **{"delegate.first_plan": plan,
-                                                     "takeover_run.left_by": lambda real: lambda *a, **kw: [(4242, "codex", "")]})
+                                                     "takeover_run._left_by": lambda real: lambda *a, **kw: ([(4242, "codex", "")], True)})
         self.assertEqual((claude, [a["agent"] for a in rec["attempts"]]), (0, ["codex"]), rec)
         note = receipt.compact(rec)["takeover"]
         self.assertEqual(takeover_run.how_noted(note), "codex is not over")

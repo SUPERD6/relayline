@@ -24,7 +24,7 @@ from ..assessment import exit_ok
 from ..available import why_not_paid
 from ..check_shell import refuse_unless_every_line_runs
 from ..delegate import (ModelNotAllowed, ModuleHeld, NotInstalled, NotReadOnly, Request, can_start, check_left, check_listed, depth_guard,
-                        require_installed, require_space, run)
+                        refuse_if_busy, require_installed, require_space, run)
 from ..gitpaths import worktree_repo
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
@@ -1400,6 +1400,7 @@ def _run_step(req, p, before: dict) -> dict:
                 before = {**ledger.load_run(p, before["run_id"]), "run_id": before["run_id"]}
             except (OSError, ValueError):
                 pass                             # what the ledger's row says of it is all there is
+            refuse_if_busy(p, before, then=f"ccx task resume {req.task}")        # `run` asks it of a session that is resumed
             jobcost.take_over(p, req, before)
             req.route = {**(req.route or {}), "again_of": before["run_id"]}      # but for what its review goes by
         return run(req, p)

@@ -4,6 +4,7 @@ another tool's own stopped conversation."""
 from __future__ import annotations
 
 import os
+import socket
 import sys
 import time
 from pathlib import Path
@@ -146,23 +147,46 @@ def note_left(record: dict, ended: tuple) -> None:
 
 
 def itself_at_work(record: dict, ended: tuple, cli: str) -> str | None:
-    """Why no other agent may start: the one before (its CLI was `cli`) is not over. What it left running (`note_left`) keeps
-    nobody from going on, the agent itself does. ccx has waited for the program it started; that one may be a small one that
-    started the real one (Codex from npm), which is known by its name."""
+    """Why no other agent may start: it is not certain that the one before (its CLI was `cli`) is over. What it left running
+    (`note_left`) keeps nobody from going on, the agent itself does. ccx has waited for the program it started; that one may be
+    a small one that started the real one (Codex from npm), which is known by its name. It is noted in the record's
+    `agent_running`, for whoever goes on with the job later (`itself_since`)."""
     from .agents import NAMES, find_bin
-    from .runners import pid_alive, same_process, unreaped
+    from .runners import pid_alive, proc_start, same_process, unreaped
     pid, start = ended[:2]
     names = {Path(str(x)).stem.lower() for x in (cli, record.get("child"), find_bin(cli) if cli in NAMES else None) if x}
     names -= {"python", "python3", "node", "cmd", "py", Path(sys.executable).stem.lower()}        # they run anything
     late = time.monotonic() + WAIT_S
+    record.pop("agent_running", None)
     while True:
-        still = [f"{cli} ({pid})"] if pid and pid_alive(pid) and not unreaped(pid) and start and same_process(pid, start) else said_left(
-            [x for x in left_by(*ended, wait=0) if Path(x[1] or "").stem.lower() in names])
-        if not still:
+        if pid and pid_alive(pid) and not unreaped(pid) and start and same_process(pid, start):
+            still, whole = [(pid, cli, "")], True
+        else:
+            left, whole = _left_by(*ended, wait=0)
+            still = [x for x in left if Path(x[1] or "").stem.lower() in names]
+        if not still and whole:
             return None
         if time.monotonic() >= late:
-            return f"{cli} itself still runs and may edit the files: {', '.join(still)}. End it, then go on"
+            break
         time.sleep(0.25)
+    if not still:
+        return f"it is not certain that {cli} itself is over: ccx could not look at all programs. Look for one, then go on"
+    record["agent_running"] = [{**row, "start": proc_start(row["pid"])} for row in left_rows(still)]
+    return f"{cli} itself still runs and may edit the files: {', '.join(said_left(still))}. End it, then go on"
+
+
+def itself_since(rec: dict, not_agent=()) -> str | None:
+    """Of a run that is over: why nobody may go on with its job yet. Its agent still ran when it ended (`agent_running`) and
+    runs now. `not_agent`: the numbers that the person looked at and said are not it."""
+    from .runners import pid_alive, same_process
+    rows = rec.get("agent_running")
+    if not isinstance(rows, list) or rec.get("host") not in (None, socket.gethostname()):
+        return None
+    still = [x for x in left_of([{"left_running": rows}]) if x[0] not in (not_agent or ()) and pid_alive(x[0])
+             and same_process(x[0], next((r.get("start") for r in rows if isinstance(r, dict) and r.get("pid") == x[0]), None))]
+    return (f"run {rec.get('run_id')} is over, but its agent itself still runs and may edit the files: {', '.join(said_left(still))}. "
+            f"End it or wait until it ends, then go on (`ccx resume` and `--carry-on`: if you looked and it is not that agent, add "
+            f"--not-agent {still[0][0]})") if still else None
 
 
 def _arg(s: str) -> str | None:

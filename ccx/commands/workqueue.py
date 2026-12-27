@@ -1340,7 +1340,7 @@ def _in_the_way(it: dict, there: list[dict], root: Path, st: dict) -> bool:
 
 def _still_there(st: dict) -> str:
     ai = [i for i, left in st["busy"].items() if isinstance(left, str)]
-    said = [f"the AI of {', '.join(ai)} is still at work in the project folder although its `ccx q run` has ended"] if ai else []
+    said = [f"the AI of {', '.join(ai)} is still at work in the project folder although its run has ended"] if ai else []
     return "; ".join(said + [
         f"{', '.join(takeover_run.said_left(left))}, started by the AI of {i}, still runs although that run was ended, and may "
         f"still write: `ccx q run` goes on once it has ended (if it does not end, end it yourself)"
@@ -1375,7 +1375,7 @@ def _left_by(rec: dict) -> list[tuple[int, str, str]]:
 
 
 def _note_left(st: dict, it: dict, rec: dict | None, row: dict) -> None:
-    if _writer(it) and row.get("status") != "done" and _cut_short(rec):
+    if _writer(it) and row.get("status") != "done" and (_cut_short(rec) or rec and rec.get("agent_running")):
         st["left"][it["id"]] = rec
 
 
@@ -2099,7 +2099,8 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     batch.recovered(it, progress)
     q = wq.load(root)
     left = {it["id"]: rec for it in q["items"].values() if _writer(it) and it["status"] != "done"       # see _left_inside
-            and (rec := _run_record(p, it.get("live") or it.get("run"))) and (it["status"] == "doing" or _cut_short(rec))}
+            and (rec := _run_record(p, it.get("live") or it.get("run"))) 
+            and (it["status"] == "doing" or _cut_short(rec) or rec.get("agent_running"))}
     if getattr(a, "retry", None) is not None:
         left.pop(wq.norm_id(a.retry, q["items"]), None)                 # the person said so
     width = int(a.max or cfg["defaults"].get("max_parallel", 3))
