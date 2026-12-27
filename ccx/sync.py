@@ -878,8 +878,14 @@ def sync_all(p: Paths, apply: bool, parts: list[str]) -> Plan:
 
 
 # ------------------------------------------------------------ uninstall
+def _as_ccx_links(link: Path, bridge: Path) -> bool:
+    """Does it lead to one of ccx's bundled skills under that skill's own name, as each link ccx makes does?"""
+    to = _target(link)
+    return _norm(to.parent) == _norm(bridge) and _norm(link.with_name(to.name)) == _norm(link)
+
+
 def _take_back_links(p: Paths, plan: Plan, made: dict, bridge: Path, gone: set) -> None:
-    """The skill links that lead to ccx's bundled skills or to a hub skill just removed, and those a sync noted. One that
+    """The skill links to ccx's bundled skills that have the skill's own name, those to a hub skill just removed, and those a sync noted. One that
     leads somewhere else by now stays, and so does one nobody noted (made by an older ccx, or by the person)."""
     def remove(link, noted):
         try:
@@ -896,15 +902,15 @@ def _take_back_links(p: Paths, plan: Plan, made: dict, bridge: Path, gone: set) 
         if not _is_link(link):
             continue
         to, noted = _target(link), made.get(str(link))
-        if _norm(to.parent) == _norm(bridge) or _norm(to) in gone or noted and _norm(to) == _norm(Path(noted)):
+        if _as_ccx_links(link, bridge) or _norm(to) in gone or noted and _norm(to) == _norm(Path(noted)):
             plan.do(f"remove skill link {link}", lambda link=link, noted=noted: remove(link, noted))
         elif noted:
             plan.warnings.append(f"{link} was made by ccx and leads to {to} now; left there")
-        elif _norm(to.parent) in {_norm(p.skills), *map(_norm, homes)}:
+        elif _norm(to.parent) in {_norm(bridge), _norm(p.skills), *map(_norm, homes)}:
             unknown.append(str(link))
     if unknown and not p.layout.get("external_sync"):
-        plan.warnings.append("ccx has no record of who made these links to skills of the hub or of the other tool; left "
-                             "there: " + ", ".join(unknown))
+        plan.warnings.append("ccx has no record of who made these links to skills of its own, of the hub or of the other tool; "
+                             "left there: " + ", ".join(unknown))
 
 
 def _comments_above(config: Path, name: str) -> tuple[str, str]:
@@ -1011,7 +1017,7 @@ def uninstall(p: Paths, apply: bool) -> Plan:
     gone = set()                          # hub skill paths that will no longer exist
     if p.skills.is_dir():
         for link in sorted(p.skills.iterdir()):
-            if _is_link(link) and _norm(_target(link).parent) == _norm(bridge):
+            if _is_link(link) and _as_ccx_links(link, bridge):
                 backups = sorted((p.state / "skill-backups").glob(f"{link.name}-*"))                     if (p.state / "skill-backups").is_dir() else []
                 if backups:
                     plan.do(f"remove skill link {link}, restore {backups[-1]}",

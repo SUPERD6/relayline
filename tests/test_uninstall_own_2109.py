@@ -98,6 +98,36 @@ class TestUninstallOwn(Env):
         self.assertRegex(out, r"WARN .*no record")                                         # an older ccx may have made them
         self.assertIn(str(self.link), out)
 
+    def test_a_link_of_the_person_s_to_a_skill_of_ccx_stays(self):
+        from ccx.config import data_dir
+        from ccx.sync import _link, _unlink
+        ours = data_dir("skills") / "agent-delegate"
+        _link(ours, self.link)
+        self.sync()
+        made = self.link.with_name("agent-delegate")
+        self.assertTrue(made.exists())
+        turned = self.link.with_name("task-split")                                         # made by the sync, led elsewhere since
+        _unlink(turned)
+        _link(ours, turned)
+        out = self.uninstall()
+        self.assertFalse(os.path.lexists(made))
+        self.assertTrue(self.link.exists() and turned.exists())
+        self.assertRegex(out, r"WARN .*no record.*" + self.link.name)
+        self.assertRegex(out, r"WARN .*task-split was made by ccx and leads to")
+
+    def put_back(self, was):
+        self.settings.write_bytes(was)
+        self.sync()
+        self.assertIn(b"ccx", self.settings.read_bytes())
+        self.uninstall()
+        self.assertEqual(self.settings.read_bytes(), was)
+
+    def test_empty_hooks_are_put_back(self):
+        self.put_back(b'{"language":"zh","hooks":{}}')
+
+    def test_an_empty_list_of_hooks_is_put_back(self):
+        self.put_back(b'{"hooks":{"SessionStart":[]},"language":"zh"}')
+
     def test_a_record_that_cannot_be_read_takes_nothing_away(self):
         self.sync()
         (self.p.state / "sync-made.json").write_text("{", encoding="utf-8")

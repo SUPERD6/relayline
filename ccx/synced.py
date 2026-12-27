@@ -67,7 +67,11 @@ def _says(path: Path, raw: bytes):
     text = raw.decode("utf-8", "surrogateescape").replace("\r\n", "\n").strip()
     if path.suffix == ".json":
         try:
-            return json.dumps(json.loads(text or "{}"), sort_keys=True)
+            data = json.loads(text or "{}")
         except ValueError:
-            pass
+            return text
+        if isinstance(data, dict) and isinstance(hooks := data.get("hooks"), dict):      # an empty one goes with ccx's own last hook
+            left = {event: groups for event, groups in hooks.items() if groups != []}
+            data = {**{k: v for k, v in data.items() if k != "hooks"}, **({"hooks": left} if left else {})}
+        return json.dumps(data, sort_keys=True)
     return text

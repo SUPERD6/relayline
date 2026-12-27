@@ -25,6 +25,7 @@ FAKES = ROOT / "tests" / "fakes"
 MADE = ".built-by-ccx.json"
 sys.path.insert(0, str(ROOT))
 from ccx import firstchange  # noqa: E402
+from ccx.sync import _is_link  # noqa: E402 - a directory junction on Windows is one too
 
 # (from, to, extra args, fake status, verdict) — a small, varied week of work
 SAMPLE = [
@@ -86,8 +87,8 @@ def _sums(folder: Path) -> dict[str, str]:
     out = {}
     for f in folder.rglob("*"):
         name = f.relative_to(folder).as_posix()
-        if f.is_symlink() or not f.is_dir():
-            out[name] = "link" if f.is_symlink() else hashlib.sha256(f.read_bytes()).hexdigest()
+        if _is_link(f) or not f.is_dir():
+            out[name] = "link" if _is_link(f) else hashlib.sha256(f.read_bytes()).hexdigest()
         elif not any(f.iterdir()):
             out[name] = "folder"
     return out
@@ -95,7 +96,7 @@ def _sums(folder: Path) -> dict[str, str]:
 
 def not_ours(out: Path) -> str:
     """What is at `out` that this script did not write, '' when it may be replaced."""
-    if out.is_symlink() or out.exists() and not out.is_dir():
+    if _is_link(out) or out.exists() and not out.is_dir():
         return "it is a link or a file"
     if not out.exists() or not any(out.iterdir()):
         return ""

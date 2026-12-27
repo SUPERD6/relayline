@@ -85,6 +85,23 @@ class TestSiteBuild(unittest.TestCase):
             self.assertIn(kept[0].name, r.stderr)
             self.assertTrue((kept[0] / "index.html").exists())
 
+    @unittest.skipUnless(sys.platform == "win32", "a directory junction is a thing of Windows")
+    def test_a_junction_is_not_replaced(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.d = Path(d)
+            (self.d / "real").mkdir()
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(self.d / "_site"), str(self.d / "real")], check=True, capture_output=True)
+            self.assertIn("a link", self.build().stderr)
+            self.assertEqual(list((self.d / "real").iterdir()), [])
+            os.rmdir(self.d / "_site")                                 # only the junction
+
+    def test_what_windows_calls_a_junction_is_a_link(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.d = Path(d)
+            (self.d / "_site").mkdir()
+            r = self.build("b._is_link = lambda p: p.name == '_site'")
+            self.assertIn("a link", r.stderr)
+
     @unittest.skipIf(sys.platform == "win32", "links need a right there")
     def test_a_link_is_not_followed(self):
         with tempfile.TemporaryDirectory() as d:
