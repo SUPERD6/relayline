@@ -115,17 +115,19 @@ _NOT_AN_EDIT = re.compile(
 # Require a version marker after a product name, not "team 1 to team 2". Repeating the
 # product is optional. In Chinese, distinguish a failed release and an edit before a test.
 _DIRECT_EDIT = re.compile(
-    _POLITE + r"update\s+from\s+(?P<product>[a-z][\w.+-]*)\s+(?=v\d|\d+\.)" + _VERSION
-    + r"\s+to\s+(?:(?P=product)\s+)?" + _VERSION
-    + r"|" + _PLEASE + r"(?:修复\w{0,16}(?:无法|不能|没法)(?:正常)?(?:发布|上线|完成)"
-    r"|把\w{1,24}[改换][成为]\w{1,24}再测(?:试)?一下)", re.I)
+    _POLITE + r"update\s+from\s+(?P<product>[a-z][\w.+-]*)\s+(?=v\d|\d+\.)(?P<old>" + _VERSION + r")"
+    + r"\s+to\s+(?:(?P=product)\s+)?(?P<new>" + _VERSION + r")"
+    + r"|" + _PLEASE + r"(?:修复(?P<component>\w{0,16})(?:无法|不能|没法)(?:正常)?(?P<action>发布|上线|完成)"
+    r"|把(?P<subject>\w{1,24})[改换][成为](?P<value>\w{1,24})再测(?:试)?一下)", re.I)
 
 # "list" usually names text to return (_TELLS). Only recognise a direct request for a list-view
 # change when the whole remaining request fits and the limit clearly spares something else.
 _LIST_EDIT = re.compile(
     r"(?:please\s+)?(?:implement|add)\s+pagination\s+(?:in|to|on)\s+(?:the\s+)?list\s+view"
     r"|(?:请|帮我)?给(?:这个|该)?列表(?:页|视图)?加(?:上|一?个)?分页(?:功能)?", re.I)
-_OTHER_PART = re.compile(r"(?:the\s+)?tests?|anything else|everything else|the rest|测试|别的|其他|其它|其余", re.I)
+_LIST_TARGETS = ("list", "view", "pagination", "paging", "interface", "frontend", "ui", "列表", "视图", "分页", "界面", "前端")
+_UNCLEAR_SCOPE = re.compile(
+    r"\b(?:except|outside|besides|but|other\s+than|(?:this|that) part)\b|以外|之外|除了|除.{1,40}外|[这那](?:部分|块|里)", re.I)
 
 _READ = re.compile(
     r"\b(?:analy[sz]e|analysis|review|explain|find|search|look (?:at|up|into)|compare|inspect|read|summari[sz]e|"
@@ -188,10 +190,27 @@ def _spares(t: str, m) -> tuple[str, int]:
     return next(k for k in ("all", "part", "rest") if k in kinds), end
 
 
+def _conflicts(targets: tuple, protected: list[str]) -> bool:
+    """Compare objects, not the follow-up step ("再测试一下" is not an edit to tests).
+
+    A shared two-character term in Chinese compounds (首页标题 / 标题文字) may name the
+    same object. For English, compare whole words so "UI" does not match "build".
+    """
+    for target in targets:
+        if not target:
+            continue
+        terms = re.findall(r"(?=([\u4e00-\u9fff]{2}))", target)
+        pattern = "|".join(terms) if terms else r"(?<![a-z0-9])" + re.escape(target) + r"(?![a-z0-9])"
+        if any(re.search(pattern, part, re.I) for part in protected):
+            return True
+    return False
+
+
 def _limits(t: str) -> tuple[str, str]:
     """-> ("read" or "write" when a phrase about what may change decides it, that phrase), else ("", "")."""
     left, at, last = "", 0, ""
-    other_parts_only = True
+    protected = []
+    unclear = False
     check_parts = None
     for m in _READ_ONLY.finditer(t):
         if m.start() < at:
@@ -207,17 +226,27 @@ def _limits(t: str) -> tuple[str, str]:
                                   for s in _SENTENCE.findall(t) for c in _CLAUSE.split(s))
             if not check_parts:
                 continue
-        if not _OTHER_PART.fullmatch(t[m.end():end].strip()):
-            other_parts_only = False
+        # _spares already distinguishes "the rest" from named parts. An exception such as
+        # "anything except the docs" restricts what *may* change, so don't assume it fits.
+        objects = t[m.end():end]
+        if _UNCLEAR_SCOPE.search(objects):
+            unclear = True
+        if spared == "part":
+            protected.append(objects)
         left, at, last = left + t[at:m.start()] + " ", end, last or m.group(0)
     if not last:
         return "", ""
     left += t[at:]
     order = left.strip(" \t\r\n.,，。;；!！")
     if _LIST_EDIT.fullmatch(order):
-        return ("write" if other_parts_only else "read"), last
-    # A test can itself be the requested target. "再测试一下" only names the last step.
-    direct = other_parts_only and _DIRECT_EDIT.fullmatch(order) and not re.search(r"\btests?\b|测试(?!一下$)", order, re.I)
+        return ("read" if unclear or _conflicts(_LIST_TARGETS, protected) else "write"), last
+    direct = _DIRECT_EDIT.fullmatch(order)
+    if direct:
+        targets = direct.groups()
+        if direct["product"]:
+            targets += ("version", "versions", "版本")
+        if unclear or _conflicts(targets, protected):
+            return "read", last
     if _orders(left, direct_edit=bool(direct)):
         return "write", last
     return "read", last

@@ -64,11 +64,33 @@ def test_an_actual_order_beside_status_words_still_counts(text):
     assert resolve_mode(None, text)["mode"] == "write"
 
 
+@pytest.mark.parametrize("limit", [
+    "don't touch these tests", "never change tests/test_total.py",
+    "don't modify any other files", "don't touch the tests or the docs",
+])
+def test_upgrade_and_news_with_the_same_local_limit(limit):
+    order = f"Please update from Python 3.11 to Python 3.12, {limit}"
+    assert resolve_mode(None, order)["mode"] == "write"
+    assert resolve_mode("read", order)["mode"] == "read"
+    assert resolve_mode(None, f"Update from the client: {limit}")["mode"] == "read"
+
+
+@pytest.mark.parametrize("limit", ["不要修改其他文件", "别改测试文件", "别动接口", "别改测试和文档"])
+def test_edits_and_reports_with_the_same_local_limit(limit):
+    for edit in ("把标题改成蓝色再测一下", "修复无法发布"):
+        assert resolve_mode(None, f"{edit}，{limit}")["mode"] == "write"
+        assert resolve_mode("read", f"{edit}，{limit}")["mode"] == "read"
+    for report in ("修复已正式发布", "把用户删除流程测一下"):
+        assert resolve_mode(None, f"{report}，{limit}")["mode"] == "read"
+
+
 @pytest.mark.parametrize("text", [
     "给列表加个分页，别改别的",
     "请给列表加一个分页，不要改测试",
     "Implement pagination in the list view. Don't touch the tests.",
     "Don't touch anything else, add pagination to the list view.",
+    "Implement pagination in the list view, don't touch these tests",
+    "给列表加个分页，不要修改其他文件",
 ])
 def test_a_change_to_a_list_view_is_not_a_request_for_a_list(text):
     assert resolve_mode(None, text)["mode"] == "write"
@@ -77,6 +99,24 @@ def test_a_change_to_a_list_view_is_not_a_request_for_a_list(text):
 
 @pytest.mark.parametrize("text", [
     "给列表加个分页，别改列表",
+    "把标题改成蓝色再测一下，别改标题文字",
+    "把首页标题改成蓝色再测一下，别改标题",
+    "把首页标题改成蓝色再测一下，别改标题文字",
+    "把标题改成蓝色再测一下，别改这部分",
+    "把测试改成蓝色再测一下，别改测试文件",
+    "修复无法发布，别改测试和发布流程",
+    "修复无法发布，别改任何文件",
+    "修复无法发布，除了测试以外别改任何文件",
+    "修复无法发布，别改除文档外的任何文件",
+    "Please update from Python 3.11 to Python 3.12, don't touch the tests or the Python version",
+    "Please update from Python 3.11 to Python 3.12, don't change the version",
+    "Please update from Python 3.11 to Python 3.12, don't touch 3.11",
+    "Please update from Python 3.11 to Python 3.12, don't touch anything except the docs",
+    "Please update from Python 3.11 to Python 3.12, don't touch anything other than docs",
+    "Implement pagination in the list view, don't touch the list component",
+    "Implement pagination in the list view, don't touch the UI",
+    "给列表加个分页，别改界面",
+    "给列表加个分页，别改列表和测试文件",
     "把标题改成蓝色再测一下，别改标题",
     "把测试改成蓝色再测一下，别改测试",
     "把标题改成蓝色再测一下，别改代码",

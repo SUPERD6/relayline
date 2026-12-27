@@ -498,10 +498,14 @@ class TestRunAndResume(DispatchEnv):
         # #2046: the same words occur in orders and reports. No mode is supplied here.
         for text, mode in [
             ("Please update from Python 3.11 to Python 3.12, don't touch the tests", "write"),
+            ("Please update from Python 3.11 to Python 3.12, don't touch these tests", "write"),
+            ("Please update from Python 3.11 to Python 3.12, don't touch the Python version", "read"),
             ("Update from the client: don't touch the tests", "read"),
             ("把标题改成蓝色再测一下，别改测试", "write"),
+            ("把标题改成蓝色再测一下，不要修改其他文件", "write"),
             ("把用户删除流程测一下，别改测试", "read"),
             ("修复无法发布，别改测试", "write"),
+            ("修复无法发布，别改测试文件", "write"),
             ("修复已经发布了，别改测试", "read"),
         ]:
             with self.subTest(text=text):
