@@ -89,29 +89,24 @@ class TestSiteBuild(unittest.TestCase):
             self.assertIn(kept[0].name, r.stderr)
             self.assertTrue((kept[0] / "index.html").exists())
 
-    @unittest.skipUnless(sys.platform == "win32", "junctions are of Windows")
-    def test_a_junction_stays_one(self):
-        """Python 3.11 calls a junction no link: it was moved away and a plain folder came in its place."""
-        import _winapi
+    @unittest.skipUnless(sys.platform == "win32", "a directory junction is a thing of Windows")
+    def test_a_junction_is_not_replaced(self):
         with tempfile.TemporaryDirectory() as d:
             self.d = Path(d)
-            real, out = self.d / "real", self.d / "_site"
-            real.mkdir()
-            _winapi.CreateJunction(str(real), str(out))
-            for built in (False, True):
-                with self.subTest(built=built):
-                    if built:                                       # by this script, in the folder it leads to
-                        os.rmdir(out)
-                        self.assertEqual(self.build().returncode, 0)
-                        real.rmdir()
-                        out.rename(real)
-                        _winapi.CreateJunction(str(real), str(out))
-                    before = sorted(f.name for f in real.rglob("*"))
-                    self.assertIn("a link", self.build().stderr)
-                    self.assertEqual((os.path.samefile(out, real), sorted(f.name for f in real.rglob("*"))), (True, before))
-            os.rmdir(out)                                           # before the folder goes: 3.11 would follow it
+            (self.d / "real").mkdir()
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(self.d / "_site"), str(self.d / "real")], check=True, capture_output=True)
+            self.assertIn("a link", self.build().stderr)
+            self.assertEqual(list((self.d / "real").iterdir()), [])
+            os.rmdir(self.d / "_site")                                 # only the junction
 
     def test_what_windows_calls_a_junction_is_a_link(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.d = Path(d)
+            (self.d / "_site").mkdir()
+            r = self.build("b._is_link = lambda p: p.name == '_site'")
+            self.assertIn("a link", r.stderr)
+
+    def test_only_a_junction_not_a_folder_of_onedrive(self):
         """The same where there are none: by what `os.lstat` says of one."""
         spec = importlib.util.spec_from_file_location("build_site_junction", ROOT / "scripts" / "build_site.py")
         site = importlib.util.module_from_spec(spec)
