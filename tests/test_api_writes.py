@@ -162,7 +162,7 @@ class TestGoOn(Writes):
             self.ask("go_on", job=row["id"], seen=row["rev"], say="the last bit", request_id="g")
         self.ended(row["id"])
         self.assertEqual((self.claude_ran(), len(self.rounds())), ([], 8))
-        self.assertIn("claude is to take no part", self.terminal("resume", self.rounds()[-1], "--reviewer", "claude", "more", code=3)["error"])
+        self.assertIn("claude is to take no part", self.terminal("resume", self.rounds()[-1], "more", "--reviewer", "claude", code=3)["error"])
         self.terminal("run", "--after", self.rounds()[-1], "--to", "claude", "--mode", "write", "--force", "you do it", what="a.py=x = 4")
         self.assertEqual(ledger.load_run(self.p, self.rounds()[-1])["job_limits"].get("not_these"), None)          # named, it takes part again
         row = self.ask("job", id=row["id"])["job"]
