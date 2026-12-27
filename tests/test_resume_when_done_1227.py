@@ -120,6 +120,19 @@ runpy.run_path({str(FAKES / "fake_codex.py")!r}, run_name="__main__")
         self.j("resume", self.rid, "--drain-follow-ups")
         self.assertEqual(len(self.calls()), 3)
 
+    def test_duplicate_across_session_publication(self):
+        running = self.rec(self.rid)
+        self.write(dict(running, session_id=None))
+        first = self.submit("one request")
+        self.write(running)
+        second = self.submit("one request")
+        self.write(self.done)
+        self.wait_until_idle()
+        self.assertEqual(first["id"], second["id"])
+        self.assertTrue(second["already_queued"])
+        self.assertEqual(len(self.calls()), 2)
+        self.assertEqual(self.calls()[-1]["argv"][1:3], ["resume", self.done["session_id"]])
+
     def test_finished_is_an_ordinary_resume(self):
         self.write(self.done)
         result = self.j("resume", self.rid, "--when-done", "already free")

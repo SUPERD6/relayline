@@ -76,7 +76,7 @@ def enqueue(p, a, prev, cfg, caps, brief):
     for key in ("caps_named", "caps_given"):        # same representation as on disk for queue.new_item(once=True)
         caps[key] = list(caps[key])
     target = _identity(prev)
-    fields = dict(project=str(project_root(prev["cwd"])), target=target, source=a.run_id, session=prev.get("session_id"),
+    fields = dict(project=str(project_root(prev["cwd"])), target=target, source=a.run_id,
                   settings=queue.request_digest(cfg), caps=caps, caller=a.caller or lead.lead_identity())
     fields["hold"] = _project_hold(p, cfg, prev, fields["project"])
     added = {}
@@ -85,7 +85,9 @@ def enqueue(p, a, prev, cfg, caps, brief):
         item = queue.new_item(q, brief[:60], brief, once=True, anchor=_anchor(q, a.run_id), **fields)
         added.update(item)
         if not item.get("already_queued"):
-            return {"ev": "add", **item}
+            # A session ID can first appear while the same request is in flight. Keep it as a dispatch
+            # constraint, outside the fields queue.new_item compares for duplicate requests.
+            return {"ev": "add", **item, "session": prev.get("session_id")}
 
     queue.follow_ups(p, submit)
     rid, i = added["anchor"], added["id"]
