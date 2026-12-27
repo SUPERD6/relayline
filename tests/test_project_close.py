@@ -772,6 +772,72 @@ def test_worktrees_ccx_did_not_make_are_listed_for_the_person_and_stay(proj):
     assert closing.preview(root, p)["worktrees_you_decide"]["by_state"]["merged"]["count"] == 1
 
 
+def _linked_inside_worktree(root):
+    store = root.parent / "store"
+    store.mkdir()
+    link = root / ".ccx" / "worktrees"
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(store), str(link))
+    else:
+        link.symlink_to("../../store", target_is_directory=True)
+    wt = workspace.worktree_path(root, "r-a", "inside")
+    assert wt == store / "r-a"
+    git(root, "worktree", "add", "-q", "-b", "ccx/r-a", str(wt), "HEAD")
+    return wt
+
+
+@pytest.mark.parametrize("state, reason", [("running", "running"), ("interrupted", "unfinished")])
+def test_close_refuses_unfinished_work_behind_an_inside_link(proj, state, reason):
+    root, p = proj
+    wt = _linked_inside_worktree(root)
+    record(p, wt, "r-a", state=state, ccx_pid=os.getpid() if state == "running" else None)
+    out = closing.close(root, p, anyway=state == "running")
+    assert out["mode"] == "refused" and out["why"] == reason
+    assert [u["id"] for u in out["unfinished"] if u["kind"] == "run"] == ["r-a"]
+    if state == "running":
+        assert "ccx stop r-a" in out["next"]
+    assert wt.is_dir() and not closing.marks(p)
+
+
+def test_close_names_runs_lost_behind_an_inside_link(proj):
+    root, p = proj
+    wt = _linked_inside_worktree(root)
+    record(p, wt, "r-a")
+    record(p, wt / "src", "r-again")
+    out = closing.preview(root, p)
+    assert out["cannot_be_taken_back"]["runs"] == ["r-a", "r-again"]
+    assert wt.is_dir()
+
+
+def test_inside_link_counts_only_its_worktrees(proj):
+    root, _ = proj
+    wt = _linked_inside_worktree(root)
+    other = wt.parent / "independent"
+    other.mkdir()
+    project.init(other)
+    assert not guardrails.belongs(other / "src", root)
+    git(other, "init", "-q")
+    git(other, "commit", "--allow-empty", "-qm", "other")
+    foreign = wt.parent / "r-foreign"
+    git(other, "worktree", "add", "-q", "--detach", str(foreign))
+    assert not guardrails.belongs(foreign, root)
+    nested = wt / "nested"
+    nested.mkdir()
+    project.init(nested)
+    assert not guardrails.belongs(nested / "src", root)
+    assert not guardrails.belongs(wt.parent, root)
+    assert not guardrails.belongs(root.parent / "store-other" / "r-a", root)
+    assert guardrails.belongs(wt.parent / "r-gone", root)
+
+
+def test_inside_link_when_git_dir_is_separate(proj):
+    root, _ = proj
+    git(root, "init", "-q", "--separate-git-dir", str(root.parent / "gd"))
+    wt = _linked_inside_worktree(root)
+    assert guardrails.belongs(wt, root)
+
+
 def test_a_project_inside_is_left_alone(proj):
     root, p = proj
     inner = root / "other"

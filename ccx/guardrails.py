@@ -512,7 +512,25 @@ def belongs(cwd: Path, root: Path) -> bool:
     and not in a project of its own that lies inside this one. Neither folder need exist any more."""
     beside = workspace.canonical(root.parent / workspace.SIBLING_WORKTREE_DIR / root.name)
     if not (_same_or_inside(cwd, root) or _same_or_inside(cwd, beside)):
-        return False
+        # The inside worktree directory can link outside the project. Resolve the directory itself, not a child
+        # whose name might happen to be another link. A run can outlive the worktree it was made in.
+        try:
+            inside = readscope.held(("inside", root), lambda: workspace.worktree_path(root, "", "inside"))
+        except (OSError, RuntimeError):  # e.g. a circular link on Python 3.11
+            return False
+        if inside not in cwd.parents:
+            return False
+        for d in (cwd, *cwd.parents):
+            if d == inside:
+                break
+            if d.parent == inside and (d / ".git").is_file():
+                # A copy of our context is fine. With a separate git dir only Git knows the checkout it belongs to.
+                if (root / ".git").is_file():
+                    return d in readscope.held((checkouts, root), lambda: checkouts(root))
+                return gitpaths._group(d) == root
+            if (d / ".ccx" / "context.md").exists() or (d / ".git").exists():
+                return False
+        return True
     # A worktree holds a copy of its project's context file when that is in git: ask about the checkout it was made from.
     at = gitpaths.worktree_repo(cwd)
     if not (at and _same_or_inside(at, root)):
