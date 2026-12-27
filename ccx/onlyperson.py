@@ -438,8 +438,8 @@ def _request(a, argv: list[str], what: str) -> dict:
         folder = Path(".")
     words, rest = [], iter(argv)
     # the file with the task, as it can be read from anywhere
-    named = {v: str(Path(v).resolve()) if _from_here(v, True) else v for k in ("brief_file", "user_task_file", "user_words_file")
-             if isinstance(v := getattr(a, k, None), str) and v != "-"}
+    named = {v: str(Path(v).resolve()) if _from_here(v, True) or v[:1] == "~" else v
+             for k in ("brief_file", "user_task_file", "user_words_file") if isinstance(v := getattr(a, k, None), str) and v != "-"}
     placed = hasattr(a, "cwd") and not (a.cmd == "run" and a.project)      # that names the folder itself
     for x in rest:
         if hasattr(a, "cwd") and x.partition("=")[0] == "--cwd":
@@ -456,12 +456,12 @@ def _request(a, argv: list[str], what: str) -> dict:
                 x = named[v]
             words += x.split("=") if re.fullmatch(r"--max-tokens=\d+", x) else [x]      # not taken for a token (`redact_agreed`)
     parts = [x if re.fullmatch(r"--?[a-z][a-z-]*(=[A-Za-z0-9._:/-]+)?", x) else printed.word(x) or (
-        f'"{x}"' if x in named.values() and printed.inside_quotes(x) == x and "\\\\" not in x and x[-1:] != "\\" else None)
-        for x in words]                                     # with either of these it reads differently in bash
+        f'"{x}"' if x in named.values() and _same_everywhere(x) else None) for x in words]
     if placed:                                              # the person's terminal is somewhere else
         at = str(folder)
+        good = printed.inside_quotes(at) == at and at.isprintable() and "\\\\" not in at
         at += "\\" * (len(at) - len(at.rstrip("\\")))         # one before the closing quote would take it along
-        parts += ["--cwd", f'"{at}"' if printed.inside_quotes(at) == at else None]
+        parts += ["--cwd", f'"{at}"' if good else None]
     elif any(_from_here(x.rpartition("=")[2]) for x in words) or any(
             _from_here(getattr(a, k, None) or "/", True) for k in ("hub", *(["restore"] if a.cmd == "setup" else []))):
         parts = [None]                                      # it means another place in the person's terminal
@@ -488,11 +488,16 @@ def _from_here(x: str, path: bool = False) -> bool:
     return bool(re.match(r"\.\.?([/\\]|$)", x))
 
 
+def _same_everywhere(name: str) -> bool:
+    """Does every shell read this file's name, between double quotes, as it is written?"""
+    return bool(re.fullmatch(r"[\w .,()+~=@#':/\\-]+", name)) and "\\\\" not in name and name[-1] != "\\"
+
+
 def _whole(line: str) -> bool:
     """Is `line`, read back from a file, still one command as `_request` writes it?"""
     quoted = re.findall(r'"([^"]*)"', line)
     bare = re.sub(r'"[^"]*"', "", line)
-    return line.startswith("ccx ") and all(
+    return line.startswith("ccx ") and line.count("%") < 2 and all(
         printed.inside_quotes(x) == x and (len(x) - len(x.rstrip("\\"))) % 2 == 0 for x in quoted) and \
         all(c.isalnum() or c in " ._-/:=" for c in bare)
 

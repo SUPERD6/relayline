@@ -1,6 +1,7 @@
 """A higher cap for a job, above what it had or above the usual one, is asked about in the Windows Hello window where that is
 switched on, whichever command names it (ccx/onlyperson.py ask_cap). The window is made up: no case shows one."""
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -143,15 +144,29 @@ def test_the_line_that_waited_does_it(root, window, person, monkeypatch, capsys)
 def test_the_line_for_a_job_in_a_named_project_names_no_folder_too(root):
     argv = ["run", "--project", "demo", "--carry-on", "claude", "--max-usd", "9", "--brief-file", "C:\\my notes\\more.md"]
     line = onlyperson._request(cli.parse(argv), argv, "cap")["line"]
-    assert line == 'ccx run --project demo --carry-on claude --max-usd 9 --brief-file "C:\\my notes\\more.md"' and onlyperson._whole(line)
+    assert line == 'ccx run --project demo --carry-on claude --max-usd 9 --brief-file "C:\\my notes\\more.md"'
+    assert onlyperson._whole(line)
 
 
-@pytest.mark.parametrize("name, given", [("C:\\my notes\\more.md", True), ("C:\\my notes\\", False), ("\\\\pc\\my notes\\more.md", False)])
+@pytest.mark.parametrize("name, given", [("C:\\my notes\\more.md", True), ("C:\\my notes\\", False),
+    ("\\\\pc\\my notes\\more.md", False), ("C:\\笔记 (1)\\it's.md", True), ("C:\\a%.md", False), ("C:\\a%", False), ("C:\\a;", False), ("C:\\a & b.md", False),
+    ("C:\\a\u00a0b.md", False), ("C:\\a;b.md", False), ("C:\\a$b.md", False)])
 def test_a_line_is_given_only_when_every_shell_reads_it_the_same(root, name, given):
     argv = ["run", "--project", "demo", "--carry-on", "claude", "--max-usd", "9", "--brief-file", name, "--user-task-file", "C:\\b c.md"]
     line = onlyperson._request(cli.parse(argv), argv, "cap")["line"]
     assert (line is not None) is given and (not given or shlex.split(line)[1:] == argv)
-    assert onlyperson._whole(f'ccx run --brief-file "{name}" --user-task-file "C:\\b c.md"') is not name.endswith("\\")
+
+
+@pytest.mark.parametrize("line, whole", [
+    ('ccx q run --max-usd 9 --cwd "D:\\\\"', True), ('ccx q run --max-usd 9 --cwd "D:\\"', False), ('ccx q run --max-usd 9 --cwd "D:\\a%"', True),
+    ('ccx run --brief-file "D:\\a%" --cwd "D:\\b%"', False)])
+def test_what_is_read_back_is_one_command_in_every_shell(line, whole):
+    assert onlyperson._whole(line) is whole
+
+
+def test_a_name_that_begins_with_a_tilde_is_a_file_in_this_folder(root):
+    argv = ["run", "--carry-on", "claude", "--max-usd", "9", "--brief-file=~notes.md"]
+    assert os.path.realpath("~notes.md") in shlex.split(onlyperson._request(cli.parse(argv), argv, "cap")["line"])
 
 
 def test_what_is_no_raise_is_not_asked_about(root, window):
