@@ -2,14 +2,19 @@
 settings are in that hub, and not in the default one that ccx looks into meanwhile."""
 import json
 import os
+import re
+import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from ccx import config, delegate, doctor, firstchange, latereview, learn, quotaprobe, stop, ui, waitlist
+from ccx import agents, api, apiread, config, delegate, doctor, firstchange, latereview, learn, ledger, quotaprobe, stop, ui, waitlist
 from ccx.commands import go_on, list_on
 from test_ccx import Env
 from test_mcp_jobs import JobsEnv
@@ -29,6 +34,17 @@ def unnamed(test) -> None:
     del os.environ["CCX_HUB"]
     os.environ.update(HOME=str(home), USERPROFILE=str(home))
     test.file, test.hub = Path(test.env["CCX_CONFIG"]), home / ".ccx-hub"
+
+
+def put_away(folder: Path, to: Path) -> None:
+    """Windows refuses while a file in it is open: asked again for a moment."""
+    for left in range(20, -1, -1):
+        try:
+            return folder.rename(to)
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(0.1)
 
 
 class TestTheCommands(Env):
@@ -94,6 +110,37 @@ class TestTheCommands(Env):
         self.assertFalse((self.hub / "ccx" / "settings.toml").exists() or (self.hub / "ccx" / "tiers.toml").exists() or (self.hub / "skills").exists())
         self.assertEqual(self.ccx("init", "--hub", str(self.work / "new"), "--force").returncode, 0)     # says which one is meant
 
+    def test_nor_while_the_hub_that_the_file_names_is_not_there(self):
+        """On a drive that is not connected, say. Nobody made one yet: the default one is meant, as before."""
+        mine = self.work.parent.resolve() / "drive" / "my hub"         # as `init` writes it
+        self.assertEqual(self.ccx("init", "--hub", str(mine)).returncode, 0)
+        self.ccx("config", "set", "run.max_usd", "3")
+        away = mine.parent.rename(self.work.parent / "away")
+        for argv in (("run", "--to", "claude", "--model", "sonnet", "--effort", "low", *PLAIN, "look"), ("run", *ROUTED, *PLAIN, "look"),
+                     ("q", "run"), ("ask", "--from", "codex", "why?")):
+            with self.subTest(argv):
+                self.none(*argv)
+        for argv in (("config", "set", "run.max_usd", "9"), ("mem", "add", "a note"), ("mem", "verify", "1"), ("mem", "compact")):
+            r = self.ccx(*argv)
+            self.assertRegex(r.stdout + r.stderr, "nothing was (changed|done)", argv)
+        self.assertIn("run this again", self.ccx("uninstall").stdout)
+        self.assertIn(str(mine), self.ccx("doctor").stdout)
+        self.assertEqual((mine.parent.exists(), (self.hub / "ccx" / "settings.toml").exists(), (self.hub / "memory" / "journal.jsonl").exists()),
+                         (False, False, False))
+        away.rename(mine.parent)
+        self.assertTrue(json.loads(self.ccx("run", "--to", "claude", *ROUTED, *PLAIN, "look").stdout)["ok"])
+        self.assertEqual(len([*(mine / "ccx" / "runs").iterdir()]), 1)
+
+    def test_a_new_one_can_be_begun_where_the_file_says(self):
+        self.file.write_text(f"hub = '{self.work.parent / 'gone'}'\n")
+        self.none("run", "--to", "claude", *ROUTED, *PLAIN, "look")
+        self.assertEqual(self.ccx("init", "--hub", str(self.work.parent / "gone")).returncode, 0)
+        self.assertTrue(json.loads(self.ccx("run", "--to", "claude", *ROUTED, *PLAIN, "look").stdout)["ok"])
+
+    def test_the_word_that_stands_for_a_folder_is_no_folder(self):
+        self.assertIn("in place of FOLDER", (r := self.ccx("init", "--hub", "FOLDER")).stdout + r.stderr)
+        self.assertFalse(self.file.exists())
+
     def test_a_hub_that_is_named_is_known(self):
         self.file.write_text(BROKEN)
         r = self.ccx("run", "--to", "claude", *ROUTED, *PLAIN, "look", env={"CCX_HUB": str(self.work.parent / "named")})
@@ -127,7 +174,7 @@ class TestWhatCcxPassesOn(Env):
         self.assertEqual(os.environ["CCX_HUB"], str(self.hub))
         with self.assertRaisesRegex(ValueError, "nothing was started"):
             stop.dispatch_guard(config.paths())
-        self.file.write_text("hub = '/elsewhere'\n")                 # put right meanwhile: this one still looks into the wrong hub
+        self.file.write_text(f"hub = '{self.work}'\n")                 # put right meanwhile: this one still looks into the wrong hub
         with self.assertRaisesRegex(ValueError, "start the program again"):
             config.require_hub()
         with mock.patch.dict(os.environ, CCX_HUB="/named"):          # said since
@@ -141,7 +188,7 @@ class TestWhatCcxPassesOn(Env):
                 with mock.patch.dict(os.environ, config.hub_env(q)):
                     self.assertEqual(config.hub_unknown() is None, known, (text, q))
         guessed = config.paths()
-        self.file.write_text("hub = '/elsewhere'\n")
+        self.file.write_text(f"hub = '{self.work}'\n")
         with mock.patch.dict(os.environ, config.hub_env(guessed)):
             self.assertIn("start the program again", config.hub_unknown())
         with mock.patch.dict(os.environ, CCX_HUB="/named"):
@@ -154,13 +201,65 @@ class TestWhatCcxPassesOn(Env):
         self.file.write_text(BROKEN)
         p = config.paths()
         argv = ["ccx", "run", "--from", "user", "--cwd", str(self.work), "--mode", "read", "--", "look"]
-        for text in (BROKEN, "hub = '/elsewhere'\n"):                # the page was opened before it was put right
+        for text in (BROKEN, f"hub = '{self.work}'\n"):                # the page was opened before it was put right
             self.file.write_text(text)
             with self.assertRaisesRegex(ValueError, "nothing was started"):
                 ui.execute_chat(p, argv, self.work)
             with self.assertRaisesRegex(ValueError, "nothing was started"):
                 ui.execute(p, ["ccx", "resume", "r1", "go on"], background=True)
         self.assertFalse(self.log.exists() or p.runs.exists())
+
+    def test_what_was_open_before_makes_no_new_one_where_it_was(self):
+        """The hub was moved: whether the file still names the old place or another one by now, it is not made anew."""
+        mine, moved = self.work.parent / "mine", self.work.parent / "moved"
+        mine.mkdir()
+        self.file.write_text(f"hub = '{mine}'\n")
+        p = config.paths()
+        with mock.patch.dict(os.environ, config.hub_env(p)):
+            config.require_hub(p)
+        pages = [ui.UI(p, port=0), ui.UI(p, port=0, inside="a job opened it")]
+        for page in pages:
+            threading.Thread(target=page.httpd.serve_forever, daemon=True).start()
+            self.addCleanup(page.httpd.server_close)
+            self.addCleanup(page.httpd.shutdown)
+        put_away(mine, moved)
+        chat = ["ccx", "run", "--from", "user", "--cwd", str(self.work), "--mode", "read", "--", "look"]
+        for text, said in ((f"hub = '{mine}'\n", str(mine)), (f"hub = '{moved}'\n", "start the program again"), ("", "start the program again")):
+            with self.subTest(text):
+                self.file.write_text(text)
+                for start in (lambda: ui.execute_chat(p, chat, self.work), lambda: ui.execute(p, ["ccx", "verify", "r1", "--ok", "1"], background=False),
+                              lambda: apiread.Seen(p).upto()):
+                    with self.assertRaisesRegex((ValueError, OSError, sqlite3.Error), re.escape(said)):
+                        start()
+                with mock.patch.dict(os.environ, {"CCX_HUB": str(mine), "CCX_HUB_FROM": f"file:{mine}"}):       # in what it started
+                    self.assertIn(said, config.hub_unknown())
+                got = api.Api(p).call("look", {"trial": True}, apiread.Caller("person"))
+                self.assertIn(said, got["error"]["say"])
+                for page, path in ((page, path) for page in pages for path in ("/api/say/run", "/api/act/run", "/api/attach")):
+                    r = urllib.request.Request(f"http://127.0.0.1:{page.httpd.server_port}{path}", b"{}", {"X-CCX-Token": page.token})
+                    with self.assertRaises(urllib.error.HTTPError) as no:
+                        urllib.request.urlopen(r)
+                    self.assertIn(said, json.loads(no.exception.read())["error"])
+        self.assertFalse(mine.exists())
+
+    def test_what_waits_while_the_hub_is_moved_makes_no_new_one_either(self):
+        mine = self.work.parent / "mine"
+        (mine / "ccx").mkdir(parents=True)
+        self.file.write_text(f"hub = '{mine}'\n")
+        p, me = config.paths(), apiread.Caller("person")
+        ledger.append_event(p, {"type": "x", "ts": time.time()})
+        page = api.Api(p)
+        upto, got = page.call("look", {"trial": True}, me)["data"]["upto"], []
+        waits = threading.Thread(target=lambda: got.append(page.call("changes", {"trial": True, "since": upto, "wait": 20}, me)))
+        waits.start()
+        time.sleep(0.5)
+        self.assertEqual(got, [])
+        put_away(mine, self.work.parent / "moved")
+        waits.join(20)
+        self.assertEqual(got[0]["error"]["code"], "cannot")
+        self.assertIn(str(mine), got[0]["error"]["say"])
+        agents.cache_login(p, "claude", True)
+        self.assertFalse(mine.exists())
 
     def test_nothing_goes_on_by_itself(self):
         p = config.paths()
@@ -270,10 +369,45 @@ class TestConnected(JobsEnv):
             out = c.call("run", task="add half.py", **more)
             self.assertIn("cannot tell which hub is yours", json.dumps(out), more)
         late = self.client("write")                                  # started while it cannot be read, put right later
-        self.file.write_text("hub = '/elsewhere'\n")
+        self.file.write_text(f"hub = '{self.work}'\n")
         self.assertIn("start the program again", json.dumps(late.call("run", task="add half.py", to="claude")))
         self.assertEqual(self.runs(), [])
         self.assertFalse(self.log.exists())
+
+    def test_a_job_that_waits_for_the_person_makes_no_new_hub_either(self):
+        unnamed(self)
+        mine = self.top / "mine"
+        mine.mkdir()
+        self.file.write_text(f"hub = '{mine}'\n")
+        self.env.update({"CCX_HUB": str(mine), "CCX_HUB_FROM": f"file:{mine}"})      # as ccx hands it on to what it starts
+        c = self.client("write")
+        asks = c.call("run", task="add half.py", to="claude")
+        self.assertEqual(asks["state"], "needs the person", asks)
+        waits = c.begin("show", id=asks["id"], wait=40)
+        time.sleep(0.5)
+        put_away(mine, self.top / "moved")
+        self.assertIn(mine.name, c.end(waits, fail=True)["error"])
+        self.assertIn(mine.name, c.call("show", fail=True, id=asks["id"])["error"])
+        self.assertFalse(mine.exists() or self.hub.exists())
+
+    def test_nor_one_that_was_connected_when_the_hub_was_moved(self):
+        unnamed(self)
+        mine, moved = self.top / "mine", self.top / "moved"
+        mine.mkdir()
+        self.file.write_text(f"hub = '{mine}'\n")
+        c = self.client("write")
+        waits = c.begin("show", since=c.call("show")["upto"], wait=20)
+        time.sleep(0.5)
+        put_away(mine, moved)
+        self.assertIn(mine.name, c.end(waits, fail=True)["error"])
+        for text, said in ((f"hub = '{mine}'\n", mine.name), (f"hub = '{moved}'\n", "start the program again")):
+            self.file.write_text(text)
+            for name, more in (("run", {"task": "add half.py", "to": "claude"}), ("show", {}), ("note", {"to": "codex", "text": "hello"})):
+                with self.subTest(name, text=text):
+                    out = c.call(name, fail=True, **more)
+                    self.assertIn(said, out["error"])
+                    self.assertEqual(out.get("started"), "no" if name == "run" else None)
+        self.assertFalse(mine.exists() or self.log.exists())
 
 
 if __name__ == "__main__":

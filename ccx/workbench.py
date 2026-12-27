@@ -312,12 +312,12 @@ class Entry:
         is missing. None: nothing to land."""
         it = self.item or {}
         if self.apart:
-            return (f"ccx q accept {self.row['run_id']} --cwd {viewdata._q(str(self.apart))}"
+            return (f"ccx q accept {self.row['run_id']} --cwd {viewdata._at(str(self.apart))}"
                     if self.row["status"] in ("blocked", "unverified", "review") else None)
         if (self.row["status"] not in ("blocked", "unverified") or self.row["facts"]["delivery"] != "done"
                 or it.get("status") not in ("done", "unverified") or not it.get("worktree") or it.get("merged")):
             return None
-        return f"ccx q accept {viewdata._q(str(it['id']))} --cwd {viewdata._q(str(self.root))}"
+        return f"ccx q accept {viewdata._q(str(it['id']))} --cwd {viewdata._at(str(self.root))}"
 
     def detail(self, rd: viewreader.Reader, entries: dict) -> dict:
         if self.parent:

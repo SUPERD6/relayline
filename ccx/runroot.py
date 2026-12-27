@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from .gitpaths import worktree_repo
+from .printed import folder
 
 
 def project_root(cwd: str | None) -> Path | None:
@@ -33,7 +34,7 @@ def project_root(cwd: str | None) -> Path | None:
 
 def in_folder(root) -> str:
     """` --cwd ...` as one types it, "" when the folder is not known."""
-    return f' --cwd "{root}"' if re.search(r"[^\w./:~-]", str(root)) else f" --cwd {root}" if str(root) else ""
+    return f" --cwd {folder(root)}" if re.search(r"[^\w./:~-]", str(root)) else f" --cwd {root}" if str(root) else ""
 
 
 def queue_piece(record: dict) -> tuple[str, str] | None:

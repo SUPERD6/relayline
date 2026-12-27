@@ -16,7 +16,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from . import holds
+from . import holds, printed
 from .config import hub_dir
 from .gitpaths import worktree_repo
 from .jsonfile import atomic_json
@@ -117,7 +117,7 @@ def stop(cwd: Path | str) -> str:
 
 
 def line(top: Path | str) -> str:
-    return f'ccx held "{holds.plain(str(top))}" --kind {KIND} --ok'
+    return f'ccx held {printed.folder(top)} --kind {KIND} --ok'
 
 
 def free(cwd: Path | str, mode: str, own: bool = False) -> None:

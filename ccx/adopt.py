@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import autonomy, ledger, notin, plan_check, queue as wq
-from .printed import _is_run_id
+from .printed import _is_run_id, folder
 from .transcript import redact_words
 from .verdicts import how_it_ended
 from .workspace import canonical, worktree_repo
@@ -62,7 +62,7 @@ def _row(p, root: Path, top: Path, q: dict, run: str) -> tuple[str | None, dict 
     owner = autonomy.repo_of(wt)
     if owner is None or canonical(owner) != canonical(top):
         return None, None, (
-            f"it was given from {owner}, not from this project: `ccx q accept {run} --cwd \"{owner}\"` (不是这个项目的活)"
+            f"it was given from {owner}, not from this project: `ccx q accept {run} --cwd {folder(owner)}` (不是这个项目的活)"
             if owner else f"ccx cannot tell which project it was given from ({wt}): merge its branch by hand")
     items, label, chain = q["items"], str(rec.get("label") or ""), _own(p, rec, run)
     if label.startswith("q:") and (it := items.get(label[2:])):       # the name alone proves nothing: the piece may have

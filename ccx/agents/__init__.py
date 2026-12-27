@@ -266,6 +266,8 @@ def _login_cache(p) -> dict:
 
 def _save_readiness(p, data: dict) -> None:
     # A read-only/sandboxed hub must not prevent routing or doctor from returning a result.
+    if config.hub_away(p):
+        return
     try:
         atomic_json(p.state / "agent-readiness.json", data, cache=True)
     except OSError:

@@ -111,6 +111,15 @@ def test_a_preview_without_words_names_the_box_to_fill(tmp_path, desk, clerk):
                    "请先写回复内容。", "Write your reply first."]
 
 
+def test_the_reason_why_nothing_can_be_written_is_shown_as_it_is(tmp_path, desk, clerk):
+    _run(desk.p, tmp_path / "work", check={"passed": True})
+    row = _find(desk, run_id="receipt")
+    out = _page(_records(desk), f"""
+        await open("{row['key']}"); await preview("reject"); return said();""",
+                prepare=[[409, {"error": "nothing was done: /drive/hub is not there", "away": True}]])
+    assert out == "nothing was done: /drive/hub is not there"
+
+
 @pytest.mark.parametrize("note", ["", "looked at the page"])
 def test_the_dialog_speaks_of_a_note_only_when_there_is_one(tmp_path, desk, clerk, note):
     _run(desk.p, tmp_path / "work", check={"passed": True})
