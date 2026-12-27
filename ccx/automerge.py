@@ -87,6 +87,8 @@ def _of_the_run(p: Paths, run_id: str, rec: dict) -> tuple[list[str], set[str]]:
     if rec.get("stop_requested") or (p.runs / run_id / "stop.request").exists():
         # also the file itself: a stop can land after the record was written (#828)
         no.append("a stop was requested (`ccx stop`): the person decides")
+    if notin.aside(rec):
+        no.append(f"it was put aside (`ccx verify {run_id} --dismiss`): only `ccx q accept {run_id}` puts it in after all")
     if not rec.get("ok") or (rec.get("kind") not in (None, "ok")):
         no.append(f"the run did not end ok ({rec.get('kind') or rec.get('state')})")
     c = rec.get("check") or {}
@@ -137,8 +139,6 @@ def _turned_down(p: Paths, repo: Path, run_id: str, rec: dict) -> tuple[list[str
     against, told = _of_the_run(p, run_id, now)
     assessment = assess(now)
     said = [*against, *autonomy.assessed(assessment, told)]
-    if now.get("dismissed") and not rec.get("dismissed"):
-        said.append("it was put aside (`ccx verify --dismiss`)")
     if now.get("checked_tree") != rec.get("checked_tree"):
         said.append("it was checked again meanwhile, on other content")
     if gone := not_wanted_back(p, repo, [run_id], f"ccx verify {run_id} --ok 0"):

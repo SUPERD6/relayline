@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, ledger, notin, own_files, plan_check,
@@ -1252,7 +1253,7 @@ def _decision_view(p, root, i, known, *, locked=False):
         if before and (missing := before.ids - now.ids):
             raise ValueError(f"run {min(missing)} for {k} could not be confirmed again. "
                              "Check its record before retrying.")
-    known.update(current)
+    known.update({k: replace(now, aside=known[k].aside) if k in known else now for k, now in current.items()})
     return q, deps, set().union(*(run.ids for run in current.values()))
 
 
@@ -1278,6 +1279,8 @@ def _decision_error(p, it, q, deps, known) -> tuple[str | None, bool]:
     rec = _rec(p, rid)
     if not rec or rec.get("run_id") != rid:
         return f"cannot recheck run {rid}", False
+    if (aside := notin.aside(rec)) and i in known and aside != known[i].aside:
+        return f"you put run {rid} aside during acceptance (`ccx verify --dismiss`)", False
     # judged() selects the latest run but only marks done pieces as rejected.
     rec = wholejob.whole(p, rec)             # why_not looked at it before the check, which takes its time
     verdict = rec.get("verdict") or {}

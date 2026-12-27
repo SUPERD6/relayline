@@ -79,6 +79,20 @@ class TestConcurrentDecision(RejectEnv):
         self.assertIn("ended during acceptance found issues", json.dumps(out))
         self.assertFalse((self.work / "a").exists() or self.item(i).get("merged"))
 
+    def test_work_put_aside_meanwhile_is_not_taken_in(self):
+        for turn, name in ((1, "own"), (2, "next")):              # while it is checked, and before its turn
+            with self.subTest(name):
+                a, b = self.piece(f"{name} one", {f"{name}-a": "a"}), self.piece(f"{name} two", {f"{name}-b": "b"})
+                gone = [a, b][turn - 1]
+                run = self.item(gone)["run"]
+                out, _ = self.during([a, b], 1, lambda: self.assertEqual(self.ccx("verify", run, "--dismiss").returncode, 0))
+                self.assertIn(f"you put run {run} aside during acceptance", json.dumps(out))
+                self.assertFalse((self.work / f"{name}-{'a' if gone == a else 'b'}").exists() or self.item(gone).get("merged"))
+                self.assertTrue(self.rec(run)["dismissed"])
+                # said before the accept, the person's accept goes over it
+                out, code = accept.accept(self.p, load_config(self.p), self.work, [gone])
+                self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [gone]), out)
+
     def test_a_later_rejection_skips_the_piece_but_not_unrelated_work(self):
         a = self.piece("first", {"a": "a"})
         b = self.piece("second", {"b": "b"})

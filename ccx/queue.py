@@ -935,6 +935,7 @@ class DecisionRuns:
     target: str
     verdict: dict | None
     error: str | None
+    aside: dict | None = None           # `ccx verify --dismiss`: an accept goes over one from before it, not one given meanwhile
 
 
 def judge_runs(p, q: dict, ids, *, dry_run=False) -> dict[str, DecisionRuns]:
@@ -997,6 +998,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
     For a decision, report the runs we could confirm per piece, even before a rejection. This lets the
     caller detect a lost resume on a later read and lock just the runs involved in each decision. Check their
     records too: a verdict can be saved before its ledger entry (#1414)."""
+    from . import notin
     from .assessment import MUTUAL, assess, why_stop
     from .wholejob import whole
 
@@ -1103,7 +1105,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
                     missing = first
             error = f"cannot confirm run {missing} for {item_id}, check its record and retry" if missing else None
             if decision_runs is not None:
-                decision_runs[item_id] = DecisionRuns(ids, new, (rec(new) or {}).get("verdict"), error)
+                decision_runs[item_id] = DecisionRuns(ids, new, (rec(new) or {}).get("verdict"), error, notin.aside(rec(new) or {}))
             elif error:  # q done preview
                 raise ValueError(error)
         if new != first:

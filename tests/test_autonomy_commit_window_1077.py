@@ -70,6 +70,34 @@ def test_what_is_said_against_the_run_while_it_is_committed_counts(tmp_path, mon
     assert git(repo, "rev-parse", "HEAD") == before and git(repo, "status", "--porcelain") == ""
 
 
+@pytest.mark.parametrize("when", ["before", "while it is committed", "while the project is looked at"])
+@pytest.mark.parametrize("judged", [True, False], ids=["judged right", "not judged"])
+def test_work_that_the_person_put_aside_is_not_merged_by_itself(tmp_path, monkeypatch, judged, when):
+    """The button on the page. A run judged right keeps its yes: `left_out` says that its change is not wanted."""
+    repo, run_id = repo_with_run(tmp_path)
+    p, wt, before = paths(), Path(record_of(run_id)["cwd"]), git(repo, "rev-parse", "HEAD")
+    changed_record(run_id, mode="write")
+    (p.runs / run_id / "events.jsonl").write_text("", encoding="utf-8")
+    if judged:
+        verdicts.verify(p, run_id, True, "looks right")
+
+    def aside():
+        assert verdicts.dismiss(p, run_id, "not after all")["left_out" if judged else "dismissed"]
+    if when == "before":
+        aside()
+        done = True
+    elif when == "while it is committed":
+        done = write_during(monkeypatch, wt, ("commit",), aside)
+    else:
+        real, done = autonomy.merges_of, []
+        monkeypatch.setattr(autonomy, "merges_of", lambda *a: (done.append(1), aside(), real(*a))[2])
+    out = automerge.merge(p, run_id, L2, apply=True)
+    assert done and not out["merged"] and not out["can_merge"], out
+    assert any("it was put aside" in x and f"ccx q accept {run_id}" in x for x in out["why_not"]), out
+    assert git(repo, "rev-parse", "HEAD") == before and git(repo, "status", "--porcelain") == ""
+    assert (record_of(run_id).get("verdict") or {}).get("ok") is (True if judged else None)
+
+
 def test_a_verdict_and_the_merge_wait_for_each_other(tmp_path, monkeypatch):
     repo, run_id = repo_with_run(tmp_path)
     before = git(repo, "rev-parse", "HEAD")

@@ -23,12 +23,17 @@ def waits(run_dir: Path, rec: dict, verdict: dict | None = None) -> Path | None:
     not brought up again) and for a piece of a queue, which has its own row."""
     said = verdict if verdict is not None else rec.get("verdict") or {}
     if (said.get("ok") is not True or said.get("soft") or rec.get("state") == "running" or rec.get("kind") == "no_changes"
-            or rec.get("left_out") or rec.get("dismissed") or str(rec.get("label") or "").startswith("q:")):
+            or aside(rec) or str(rec.get("label") or "").startswith("q:")):
         return None
     project = project_of(rec)
     if not project or not Path(rec["cwd"]).is_dir() or not (run_dir / events.NAME).is_file():
         return None
     return None if any((run_dir / x).exists() for x in ("merge.json", "undone.json")) or taken_in(run_dir) in ("in", "out") else project
+
+
+def aside(rec: dict) -> dict | None:
+    """What the person said when they did not want this change in the project (`ccx verify RUN --dismiss`, the page's button)."""
+    return rec.get("left_out") or rec.get("dismissed") or None
 
 
 def merged(run_dir: Path) -> bool:
