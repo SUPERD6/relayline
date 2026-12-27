@@ -118,9 +118,10 @@ def test_a_pid_that_shows_up_while_stop_waits_is_not_called_not_started(hub):
     assert (d / "stop.request").exists()
 
 
-def test_execute_with_a_stop_request_already_there_starts_nothing(tmp_path):
+@pytest.mark.parametrize("there", ["stop.request", "final.lock"])           # the second: closed meanwhile, `ccx stop --abandon`
+def test_execute_with_a_stop_request_already_there_starts_nothing(tmp_path, there):
     stop_file = tmp_path / "stop.request"
-    stop_file.write_text("{}", encoding="utf-8")
+    (tmp_path / there).write_text("{}", encoding="utf-8")
     inv = Invocation(argv=[sys.executable, "-c", "open(r'%s', 'w').write('started')" % (tmp_path / "ran.txt")],
                      cwd=tmp_path, stdin="")
     with mock.patch.object(subprocess, "Popen") as popen:
