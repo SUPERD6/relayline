@@ -248,16 +248,15 @@ class ItsRuns:
         seen.mkdir()
         self.began.mkdir()
         (seen / "sitecustomize.py").write_text(
-            "import os, sys\nif {'q', 'run'} <= set(sys.orig_argv):\n"
-            f"    with open(os.path.join({str(self.began)!r}, str(os.getpid())), 'w') as f:\n        f.write(str(os.getpid()))\n", encoding="utf-8")
+            "import os, sys, time\nif {'q', 'run'} <= set(sys.orig_argv):\n"
+            f"    with open(os.path.join({str(self.began)!r}, f'{{os.getpid()}}-{{time.time_ns()}}'), 'w') as f:\n        f.write(str(os.getpid()))\n", encoding="utf-8")
         self.env["PYTHONPATH"] = os.pathsep.join(x for x in (self.env.get("PYTHONPATH"), str(seen)) if x)      # tests/agreed/ runs it too
 
     def is_over(self):
         """No `q run` is at work and none is left: after it let go of the list it still writes its last note (#2157)."""
         self.assertTrue(wait_for(lambda: nod.due(self.p, self.repo, load_config(self.p))["why"] != "running", 60))
-        runs = list(self.began.iterdir())
-        self.assertGreater(len(runs), 1, "only the one that the test started was noted")
-        self.assertTrue(wait_for(lambda: all(unreaped(n) for f in runs for n in noted(f)), 30), "a `q run` has not ended")
+        self.assertGreater(len(list(self.began.iterdir())), 1, "only the one that the test started was noted")
+        self.assertTrue(wait_for(lambda: all(unreaped(n) for f in self.began.iterdir() for n in noted(f)), 30), "a `q run` has not ended")
 
 
 @its_own
