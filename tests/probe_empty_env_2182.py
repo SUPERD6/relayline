@@ -17,6 +17,18 @@ def check_child():
     assert "TEST_ADDED" not in os.environ
 
 
+def test_full_disk_setup():
+    from test_full_disk_1876 import ANSWER, TestFullDisk
+    case = TestFullDisk()
+    case.setUp()
+    try:
+        check_child()  # before teardown has a chance to restore the empty setting
+        assert os.environ["FAKE_SUMMARY"] == ANSWER
+        assert os.environ["FAKE_WRITE"] == "b.py=y = 1\n"
+    finally:
+        case.tearDown()
+
+
 def test_env_teardown():
     check_child()
     case = Env()

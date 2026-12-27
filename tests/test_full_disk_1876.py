@@ -18,6 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from _restore_env import restore_env  # noqa: E402
 from test_ccx import FAKES, Env  # noqa: E402
 
 from ccx import cli, delegate, diskroom, ledger, metering, recover  # noqa: E402
@@ -80,9 +81,7 @@ class Disk:
 class TestFullDisk(Env):
     def setUp(self):
         super().setUp()
-        for k in [k for k in os.environ if k not in self.env]:
-            del os.environ[k]
-        os.environ.update(self.env, FAKE_SUMMARY=ANSWER, FAKE_WRITE="b.py=y = 1\n")
+        restore_env(dict(self.env, FAKE_SUMMARY=ANSWER, FAKE_WRITE="b.py=y = 1\n"))
         g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
         (self.work / "a.py").write_text("x = 1\n", encoding="utf-8")
         for args in (["init", "-q"], ["add", "a.py"], ["commit", "-qm", "init"]):
