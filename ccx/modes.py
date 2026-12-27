@@ -208,10 +208,14 @@ def _spares(t: str, m) -> tuple[str, int]:
 def _protected_object(t: str, start: int, end: int) -> str:
     """A comma or 'and' may introduce another protected object, not a new order."""
     while more := _AND.match(t, end):
-        after = t[more.end():]
-        if _ORDER.match(after) or _BUILD.match(after) or _READ_ONLY.match(after):
+        start_next = more.end()
+        # An Oxford comma can be followed by another name or a complete command.
+        if join := _AND.match(t, start_next):
+            start_next = join.end()
+        after = t[start_next:]
+        if _LAST.match(t, more.end()) or _ORDER.match(after) or _BUILD.match(after) or _READ_ONLY.match(after):
             break
-        end = _OBJECT_ENDS.search(t, more.end()).start()
+        end = _OBJECT_ENDS.search(t, start_next).start()
     return t[start:end].strip()
 
 
@@ -219,7 +223,7 @@ def _conflicts(direct, protected: tuple[str, ...]) -> bool:
     """Compare the target, not the follow-up test. Treat overlapping names conservatively."""
     scope = " ".join(protected).casefold()
     targets = [word.casefold() for word in direct.groups() if word]
-    if direct["product"] and (re.search(r"\bversions?\b", scope) or "版本" in scope):
+    if direct["product"] and (re.search(r"(?<![a-z])versions?(?![a-z])", scope) or "版本" in scope):
         return True
     # A shared term in Chinese compounds (首页标题 / 标题文字) may name the same object.
     terms = re.findall(r"(?=([\u4e00-\u9fff]{2}))", " ".join(targets))

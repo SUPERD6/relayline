@@ -78,6 +78,8 @@ def test_a_report_opinion_or_request_for_text_is_not_an_edit(text):
     "Please update from Python 3.11 to Python 3.12, don't touch the tests",
     "Please update from Python 3.11 to Python 3.12 and don't touch the tests",
     "Please update from Python 3.11 to Python 3.12 and never touch the tests",
+    "Don't touch tests, and please update from Python 3.11 to Python 3.12",
+    "Please update from Python 3.11 to Python 3.12, don't touch docs, then run Python tests",
     "Update from Node.js v18 to v20. Don't touch the tests.",
     "Update from v1 to v2, don't touch the tests",
     "Update from v1 to v2, don't touch docs",
@@ -112,6 +114,10 @@ def test_upgrade_and_news_with_the_same_local_limit(limit):
     ("tests and the conversion scripts", "write"),
     ("tests and Node.js", "write"),
     ("the version file", "read"),
+    ("_version_", "read"),
+    ("__versions__", "read"),
+    ("tests, docs, and _versions_", "read"),
+    ("tests and Python, then run Python tests", "read"),
 ])
 def test_upgrade_checks_all_named_objects_without_matching_inside_conversion(limit, expected):
     order = f"Please update from Python 3.11 to Python 3.12, don't touch {limit}"
