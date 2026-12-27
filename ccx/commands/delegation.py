@@ -447,7 +447,7 @@ def _self_check(p, cfg: dict, a) -> None:
 def max_usd(a, cfg: dict) -> float | None:
     """P0-15: --max-usd, else [run] max_usd; 0 = no limit (None)."""
     if getattr(a, "budget", None) is not None and not 0 <= a.budget < math.inf:
-        raise ValueError("--budget must be an amount in USD, 0 or more")
+        raise ValueError("--budget has to be an amount in dollars, 0 or more")
     return jobcost.usd(a.max_usd) if getattr(a, "max_usd", None) is not None else jobcost.from_settings(cfg)
 
 
