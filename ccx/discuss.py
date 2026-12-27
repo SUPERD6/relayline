@@ -119,8 +119,9 @@ def roles(names: list[str]) -> dict[str, str]:
 
 
 def _clip(s: str, n: int) -> str:
+    from .transcript import cut
     s = " ".join(str(s or "").split())
-    return s if len(s) <= n else s[: n - 1] + "…"
+    return s if len(s) <= n else cut(s, n - 1) + "…"
 
 
 def points(result: dict | None) -> tuple[str, list[str]]:
@@ -373,7 +374,8 @@ def run(p: Paths, question: str, names: list[str], *, rounds: int = MAX_ROUNDS, 
         try:
             rec = runner(agent, text, label, resume=resume) if resume else runner(agent, text, label)
         except Exception as e:  # noqa: BLE001 — one failed turn ends the talk, the record keeps what was said
-            rec = {"ok": False, "error": f"{type(e).__name__}: {e}"[:300]}   # some exceptions have no message
+            from .transcript import masked
+            rec = {"ok": False, "error": masked(f"{type(e).__name__}: {e}")[:300]}   # some exceptions have no message
         usd = sum(a.get("ae_usd") or 0 for a in rec.get("attempts") or [])
         d["usd"] = round(d["usd"] + usd, 6)
         if n := sum(map(cost_unknown, rec.get("attempts") or [])):       # its cost is not (all) known (#1564)

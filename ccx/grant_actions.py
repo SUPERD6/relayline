@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import (accept, autonomy, grant_dispatch, grants, keptgit, landed, lead, ledger, onlyperson, oslock, plan_check, printed, project,
                queue as wq, queuerules, unfinished, untracked, verdicts, workspace)
-from .commands.common import _out
+from .commands.common import _out, answer_out
 from .config import load_config
 from .grantcheck import _items, _metadata, _record, _source, _tree
 from .workspace import canonical
@@ -505,5 +505,5 @@ def run_action(p, a) -> int:
         elif isinstance(exc, (ValueError, OSError)):
             exc = grants.Refused("invalid", detail=str(exc))
         out, code = grants.refusal(p, a.grant, _command(a), exc), 2
-    _out(out)
+    (answer_out if getattr(a, "q_cmd", None) == "accept" else _out)(out)
     return code

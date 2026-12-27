@@ -231,6 +231,30 @@ def _without_private_keys(text: str) -> str:
     return "".join(out) + text[at:]
 
 
+def masked(x, name: str = ""):
+    """The same with `redact_words` on every text in it: what is printed for an AI. A commit's number stays, and so does what a
+    person is to copy (`for_the_person`) and the number that stands for a file or a contract (`name`: where it is)."""
+    if isinstance(x, str):
+        return x if name in ("fingerprints", "contract_hash") and re.fullmatch("[0-9a-f]{64}", x) else redact_words(x, commits=True)
+    if isinstance(x, dict):
+        return {k: v if k == "for_the_person" else masked(v, name if name == "fingerprints" else k) for k, v in x.items()}
+    return [masked(v) for v in x] if isinstance(x, (list, tuple)) else x
+
+
+def cut(text: str, n: int) -> str:
+    """The first `n` characters. One that is longer has its secrets masked first: half a key would not be known as one."""
+    return text if len(text) <= n else redact_words(text, commits=True)[:n]
+
+
+def check_tail(check: dict) -> str:
+    """The end of what a check printed, with secrets masked. One that was cut begins anywhere, in a key too: from its second word
+    on, below the lines of ccx's own it may have above it; of one that is a single word, that it was."""
+    tail = str(check.get("tail") or "")
+    if check.get("tail_cut") and (m := re.match(r"((?:ccx(?:: |'s own files )[^\n]*\n)*+)\S+\s*", tail)):
+        tail = m[1] + (tail[m.end():] or "(one long word, cut: not shown)")
+    return masked(tail)
+
+
 def redact_agreed(text: str) -> str:
     """What the person agrees to or types themselves, a command with a job's words in it: all that `redact`, COMMAND_SECRETS
     and `redact_words` find, but a commit's number stays."""

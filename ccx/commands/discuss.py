@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .. import discuss
 from ..config import load_config, paths
-from .common import _caller, _out, detach, read_user_text
+from .common import _caller, answer_out as _out, detach, read_user_text
 
 
 def started_by_agent() -> str | None:

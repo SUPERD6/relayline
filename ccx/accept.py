@@ -1589,7 +1589,8 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         ledger.append_event(p, {**event, "result": "rolled_back" if not (back or stays) else "rollback_failed",
                                 "head": head, "check": logged, "rollback_error": back or stays})
         if brief:
-            row["check"] = brief
+            from .transcript import check_tail
+            row["check"] = {**brief, "tail": check_tail(chk)[-400:]}
         still = autonomy._git(root, "merge-base", "--is-ancestor", head, ref)[0] == 0
         if stays:
             take = "# " + autonomy.way_back(_top(root), ref.removeprefix("refs/heads/"), cut["head"], cut["prev"])
