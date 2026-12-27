@@ -901,14 +901,16 @@ measured one (measured totals so far were about even, docs/measured.md).</p></di
 @once
 def write(p: Paths, days: int = 30, out: Path | None = None, include_lead: bool = True,
           include_evals: bool = False) -> dict:
+    numbers = (out := out or p.state / "report" / "index.html").parent / "summary.json"
+    if out.name.casefold().rstrip(" .") == numbers.name:                  # as Windows takes a name
+        raise ValueError(f"--out {out}: the numbers of the report go into summary.json beside the page; give the page another name")
     s = summarize(p, {**collect(p, days, include_lead, compressed=True), "include_evals": include_evals},
                   compressed=True)          # #904: `ccx report` also reads compressed Codex sessions
-    out = out or p.state / "report" / "index.html"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(render_html(s), encoding="utf-8")
     s = output_summary(s)
-    atomic_json(out.parent / "summary.json", s)
-    result = {"report": str(out), "summary": str(out.parent / "summary.json"), "totals": s["totals"]}
+    atomic_json(numbers, s)
+    result = {"report": str(out), "summary": str(numbers), "totals": s["totals"]}
     if "billing" in s:
         result["billing"] = s["billing"]
     for key in ("relay",         # #524: only when a relay was launched in the window

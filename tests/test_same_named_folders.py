@@ -54,16 +54,30 @@ def test_none_of_its_own_is_none(two):
 
 
 @pytest.mark.parametrize("records", [
-    lambda here, away: [said("a")],                                      # does not say where
     lambda here, away: [said("a", away), said("b", here)],               # begun elsewhere, gone on with here
     lambda here, away: [said("a", away)],
     lambda here, away: [said("a", here), said("b", here / "sub")],
-    lambda here, away: [said("a", here.with_name("项目丙"))],
     lambda here, away: [said("a", "no\0folder"), said("b", ["x"]), said("c", here)],
-], ids=["says nothing", "gone on here", "brought here", "went into a subfolder", "renamed since", "no folder's name"])
+], ids=["gone on here", "brought here", "went into a subfolder", "no folder's name"])
 def test_what_was_found_before_is_still_found(two, tmp_path, records):
     home, here, _ = two
     claude(home, here, "mine", 1000, *records(here, tmp_path / "quite-another-name"))
+    assert newest(home, here) == "mine"
+
+
+@pytest.mark.parametrize("records", [lambda gone: [said("a")], lambda gone: [said("a", gone)]], ids=["says nothing", "the folder is gone"])
+def test_one_that_may_be_another_projects_is_taken_only_by_its_name(two, records):
+    home, here, _ = two
+    claude(home, here, "whose", 2000, *records(here.with_name("项目丙")))
+    assert newest(home, here) is None and newest(home, here, session="whose") == "whose"
+    claude(home, here, "mine", 1000, said("a", here))
+    assert newest(home, here) == "mine"
+
+
+def test_a_folder_that_is_gone_keeps_its_own(two):
+    home, here, _ = two
+    claude(home, here, "mine", 1000, said("a", here))
+    here.rmdir()
     assert newest(home, here) == "mine"
 
 
@@ -102,14 +116,14 @@ def test_dsh_says_it_in_its_first_line(two, monkeypatch):
     assert found(here, session="session-2") == "session-2"
     away = here.parent / "quite-another-name"
     away.mkdir()
-    for moved in (away, here.with_name("项目丙")):                        # brought here; renamed since
+    for moved, got in ((away, "session-2"), (here.with_name("项目丙"), "session-1")):       # brought here; a folder that is gone
         where[next(f for f in where if "session-2" in f)] = moved
-        assert found(here) == "session-2"
+        assert found(here) == got and found(here, session="session-2") == "session-2"
     opened.clear()
     assert found(there, since_mtime=3000) is None and opened == []
     for unread in (None, [], ["no record"], ["[]"], ['{"type": "session"}']):
         monkeypatch.setattr(context_share, "dsh_lines", lambda f, got=unread: got)
-        assert found(here) == "session-2"                                # cannot be told: as before
+        assert found(here) is None and found(here, session="session-2") == "session-2"       # cannot be told
 
 
 def test_a_turn_does_not_look_into_it_again(two, monkeypatch):
@@ -141,6 +155,19 @@ def test_a_turn_does_not_look_into_it_again(two, monkeypatch):
     assert (turn(there), opened) == ("", [])
 
 
+def test_what_an_earlier_ccx_took_for_this_projects_is_looked_at_again(two, monkeypatch):
+    from ccx.config import Paths
+    home, here, _ = two
+    now = time.time()
+    f = dsh(here, "session-2", now)
+    monkeypatch.setattr(context_share, "dsh_lines", lambda path: [json.dumps({"type": "session", "cwd": str(here.with_name("项目丙"))}), json.dumps(
+        {"type": "user/message", "time": int(now * 1000), "data": {"content": [{"type": "text", "text": "their words"}]}})])
+    cursor = here / ".ccx" / "seen" / "others.claude.json"
+    cursor.parent.mkdir(parents=True)
+    cursor.write_text(json.dumps({"deepseek": {"places": {str(f): True}}}), encoding="utf-8")
+    assert context_share.turn_delta(Paths(home), here, "claude", others=["deepseek"]) == ""
+
+
 def test_a_turn_that_is_cut_short_keeps_what_it_found_out(two, monkeypatch):
     from ccx.config import Paths
     home, here, there = two
@@ -169,7 +196,7 @@ def test_a_turn_that_is_cut_short_keeps_what_it_found_out(two, monkeypatch):
         with pytest.raises(KeyboardInterrupt):
             turn()
         kept = json.loads(cursor.read_text(encoding="utf-8"))
-        assert kept["deepseek"].pop("places") and kept == {"deepseek": was, "other": {"ts": 7}, "codex": {"off": 8}}
+        assert kept["deepseek"].pop("opened") and kept == {"deepseek": was, "other": {"ts": 7}, "codex": {"off": 8}}
     assert turn() == ""
     assert opened == [newest_first[i] for i in (0, 1, 1, 2, 2)]
 
@@ -180,7 +207,7 @@ def test_one_that_does_not_say_is_looked_at_again_once_it_was_written_to(two, mo
     monkeypatch.setattr(context_share, "dsh_lines", lambda path: opened.append(path))
     for at, times in ((1000, 1), (1000, 1), (2000, 2)):
         os.utime(f, (at, at))
-        assert context_share.find("dsh", here, places=places) == f and len(opened) == times
+        assert context_share.find("dsh", here, places=places) is None and len(opened) == times
 
 
 def test_one_that_was_brought_here_is_looked_at_once(two, monkeypatch):

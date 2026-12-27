@@ -507,7 +507,9 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    switches an existing test off (skip, xfail, `.only`) and test settings (`pytest.ini`, `pyproject.toml`,
    `conftest.py`, `package.json`, `jest.config.*` ...) where a line that chooses which tests run or what counts as a
    failure changed (in a new settings file: only what leaves tests out: a pytest option, `collect_ignore`,
-   a collecting or reporting hook, a skip for every test, `testIgnore`, `grepInvert`), and an `.only` in a new test file; such a
+   a collecting or reporting hook, a skip for every test, `testIgnore`, `grepInvert`), and an `.only` in a new test file, and an
+   old test with a new name by which this project may not find it any more (its `python_files`; the check's `-k`, `--ignore`, `--deselect` or file patterns; what the settings
+   or the command of a JavaScript test runner pick or leave out), or a file that is a test only by those rules and was deleted or moved by hand; such a
    run is reviewed like one that edited a test. It is recognised by the words in the changed lines, so a rule kept
    elsewhere (a Makefile, a CI file, a script), a changed entry of a list over several lines and what is past the first
    4000 characters of a new file are not seen. In UI task cards, an explicit
@@ -592,7 +594,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      now"` (experimental, fake CLIs only). It gets the task as first given, what was asked since and a page on what is there now,
      and works in the same folder. It stays the same job: label, check, review and mode go on unless you name others, and the review
      and `ccx undo` cover the work of all its runs, as with a resume. A named reviewer that now does the work itself is
-     replaced. For a conversation ccx did not start, see `--carry-on`.
+     replaced. What was said of the job on the `ccx ui --chat` page holds as well, also after `ccx resume`,
+     with `--carry-on` of a conversation ccx had in that job, and in an AI's `ccx_run`: an agent that is to take no part neither
+     works, takes over nor reviews until you name it, at the page or with `--to` in a terminal (`ccx_run` refuses it, as does a
+     `--model` of its without `--to`; an AI that types the command in your terminal cannot be told from you for certain, so it is not stopped);
+     the reviewer and the check named there stay, and so does "no review", until you give `--review on` or a `--reviewer`. For a conversation ccx did not start, see `--carry-on`.
    - A timeout or crash: `ccx resume <run_id>` continues (as does `ccx task resume` for a checkpointed task),
      keeping the run's label, acceptance check and review setting (`ccx resume` takes `--check` / `--review` to
      change them; `ccx task resume` always keeps them). When somebody committed or edited in the folder since, its review
@@ -922,8 +928,8 @@ again without it; within an hour of that end a line on stderr (and `done_before`
 ended (#1836; of one that was cut off, the `ccx resume` that goes on with it; of one whose AI still runs without its ccx, that); it is not held back for that. The first is known by a file lock that ends with
 its ccx process; where the file system cannot lock, both run as before. `ccx batch` and `ccx q run` ask in the same way: a piece that
 somebody else is doing right now is not started, its row has `skipped` and `same_task`, and a piece of a list stays open
-for the next `ccx q run` (the one at work does not look at it again; under a yes the next starts by itself where `run.go_on` is on). The same task twice in one plan is meant, and both run. `ccx task resume` starts nothing while that
-step is being done.
+for the next `ccx q run` (the one at work does not look at it again; under a yes the next starts by itself where `run.go_on` is on). The same work twice, word for word, in one plan of `ccx batch` is done once (`done_once`), and `ccx q add` of a piece the list has already and will still do adds nothing (`already_queued`); `"again": true` in the plan, or `ccx q add --again`, has it done again. `ccx task resume` starts nothing while that
+step is being done, and a `ccx run` or a `ccx batch` task for a step that `ccx task resume` is doing starts only with `--again` (`"again": true`), and `ccx resume` of a run of that step waits for it (exit code 3). Two `ccx run` for one step are two parts of it: both run.
 
 **Does the sub-agent know what you discussed with the lead?** Not directly: copying a long conversation into every
 sub-agent would be expensive, and Claude and Codex can't share a context window anyway. The sub-agent gets the
@@ -1814,7 +1820,9 @@ batch that share folder, agent, model rung or tier, worktree and namecheck setti
 plan `files` stays the routing estimate) run as one run of up to `max_pieces` (5) pieces and `total_minutes` (15).
 That run never escalates and starts no sub-agents of its own. Afterwards each piece is judged on its own: by its
 `check` when it has one (whatever the run's overall status), else by its own `[id] done|partial|failed` line in the
-summary; a piece with neither is `unconfirmed` (not done, not redone: look at the diff). Pieces not done get one
+summary; a piece with neither is `unconfirmed` (not done, not redone: look at the diff). A piece whose check
+passed but ran no test (`--collect-only`, say) is `unverified`: not done unless a review passed the whole diff, and not redone; what
+its own line calls failed or partial stays that and is redone. (A piece that found no other to be merged with runs and is told of like any run.) Pieces not done get one
 follow-up in the same session; a piece whose check still fails, or that still reports failed or partial, becomes a
 run of its own on the usual ladder. If the run stopped for a reason a retry would meet again (quota, login, `ccx
 stop`, timeout, the machine, budget), nothing more starts: those pieces are `not_run`, for `ccx resume` of the run
@@ -2320,7 +2328,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   The size of the change, and the diff a review is given, go by the `.gitattributes` the run started from (git 2.41
   or newer; an older git goes by the files as they are now). The size is never less than by the current ones. A new
   file longer than the 4000 characters a review is given of it, and a diff over `[review] max_diff_chars`, end with a
-  line that says how much is shown. When git cannot give the change, the review is recorded as `not-run` with the
+  line that says how much is shown. The files that this leaves out, wholly or in part, and those whose text no diff gives (a picture,
+  a file behind a link), are named to the reviewer, who is asked to
+  open them and to end with `NOT OPENED: none`, or with those it did not open; a pass that does not say so is taken as in doubt, not as
+  reviewed, in the stages of `ccx way` too: the next stage still runs, and the receipt says that the pass is in doubt. What was
+  taken out of a file is not seen by opening it: for a long change that mostly removes, raise `max_diff_chars`. When git cannot give the change, the review is recorded as `not-run` with the
   reason.
   A file that git did not track before the run counts too when the run changes or deletes it (#1558). Its earlier text
   is not in the record the review goes by, only a hash (or its size and write time), so the reviewer is given the whole file as it is now, up to the
@@ -2431,7 +2443,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   file: its answer has `not_in_project` with the accept to type, and `ccx now` and the page keep it under what waits for you
   until it is in, with what stood in the way of the last try. Merged it yourself: the verdict notices (its commits are in
   the branch), or accept it once more. Not wanted after all: `ccx verify <run id> --dismiss` takes it off the list, the
-  verdict stays. A later run takes its place in the lists only when it went on with that work and still counts; another
+  verdict stays, and neither `ccx autonomy merge` nor `ccx q accept --all-ready` puts it in. A yes to the answer of a question about the work is none to the work:
+  it goes on waiting for yours. A later run takes its place in the lists only when it went on with that work and still counts; another
   version of the task, in a copy of its own, does not. Runs of an older ccx are not brought up. Each time `ccx q accept` gets as far
   as merging is a line `accept` in the run's `events.jsonl` (a look, or a refusal before that, leaves none): by whom (`page`, `line`, `ai`, `ccx` for an automatic merge, `unknown`), into which branch, from which commit, or what stood in the way.
   After a `git revert` of a merge git still counts the piece as merged: when you run `q accept` again on a piece with
@@ -2484,7 +2497,12 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.
-- A sub-agent cannot delegate again (`CCX_DEPTH`, and the processes above the command).
+- A sub-agent cannot delegate again (`CCX_DEPTH`, and the processes above the command). `[defaults] max_depth = 2`
+  (experimental: checked with stand-in CLIs only) lets it hand parts on once more, and its task then says so: only
+  with `ccx run`, and how many levels are left. A read run and one with `--no-subagents` are still told not to. ccx
+  opens nothing else for it: with the permissions as shipped, a Claude sub-agent may not run `ccx` (add `Bash(ccx:*)`
+  to `[permissions.claude] write`), and Codex's sandbox keeps `ccx run` from ccx's own folder and the network. When it
+  is refused, it is told to do the part itself.
 - `ccx sync` is a dry run unless `--apply`:
   - Each changed file is backed up once a day.
   - Codex's `config.toml` only gets one marked hook block, validated with a TOML parser before writing.

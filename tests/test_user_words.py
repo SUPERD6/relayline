@@ -125,7 +125,7 @@ class TestUserWords(Env):
         slug = re.sub(r"[^A-Za-z0-9]", "-", str(self.work.resolve()))
         folder = self.home_claude / "projects" / slug
         folder.mkdir(parents=True)
-        (folder / "lead.jsonl").write_text(json.dumps(user("Return an empty tuple for None")), encoding="utf-8")
+        (folder / "lead.jsonl").write_text(json.dumps(user("Return an empty tuple for None", cwd=str(self.work))), encoding="utf-8")
         _, record = self.start("--no-escalate")
         self.assertEqual(record["user_words"]["source"], "claude")
         self.assertIn("Return an empty tuple for None", self.calls()[-1]["prompt"])

@@ -21,7 +21,7 @@ import uuid
 from dataclasses import replace
 from pathlib import Path
 
-from . import check_reach, config, daymoney, diskroom, firstchange, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, runners
+from . import check_reach, config, daymoney, diskroom, firstchange, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, remotemain, runners
 from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
 from .wholejob import mode_of_job, whole
@@ -360,6 +360,15 @@ class Jobs:
         from .delegate import not_installed
         if agent and (gone := not_installed(config.load_config(self.p), agent)):       # before the person is asked anything
             raise Rejected(f"to: {agent} is not installed on this machine: {gone} ccx_show with part agents says who can work", "not_installed", who=agent)
+        if last and agent and not self.program:
+            from . import joblimits
+            try:
+                barred = (joblimits.of(self.p, last) or {}).get("not_these") or ()
+            except ValueError as e:
+                raise Rejected(str(e)) from None
+            if agent in barred:
+                raise Rejected(f"to: the person said that {agent} takes no part in this job. Only they let it in again: at the page, or "
+                               f"with `ccx run --after {last['run_id']} --to {agent}` in a terminal. Omit `to`, or name another")
         from .delegate import require_space
         try:
             require_space(config.load_config(self.p), self.p, Path(last["cwd"]) if last else self.project)
@@ -457,14 +466,14 @@ class Jobs:
         real = projects.by_folder(cat)
 
         def listed(place):                                 # the project may be a folder inside a listed one
-            return next((e for f in (place, *place.parents)
-                         if (e := autonomy._in(cat, str(f)) or real.get(os.path.normcase(f)))), None)
+            return next(((e, str(f)) for f in (place, *place.parents)
+                         if (e := autonomy._in(cat, str(f)) or real.get(os.path.normcase(f)))), (None, ""))
         for place in dict.fromkeys(places):
             if hold := holds.held(place, "git"):           # #1656: ccx starts nothing there until the person has looked
                 return _held(holds.said(hold, "git"))
             if mode == "write" and firstchange.needed(place):
                 return _held(firstchange.stop(place))
-            entry, bound = listed(place), listed(self.project)
+            (entry, at), (bound, _) = listed(place), listed(self.project)
             home = Path(entry["path"]).resolve() if entry else None
             if home != place and (why := autonomy.gone(self.p, cat=cat)):   # it may be one, with rules of its own
                 return self._refused({"autonomy": {"source": autonomy.LOST}, "why": why})
@@ -475,6 +484,8 @@ class Jobs:
                     {"only_the_person": f"connect that project ({entry['name']}) by itself: this job is not part of the one "
                                         "connected here", "next": "tell the person; the job can go on from there"} if inner else {})
             infos = [autonomy.level_for(entry, self.p, cfg)] if entry else []
+            if entry and projects.leads_elsewhere(entry, at):              # another folder by now: its own level counts too
+                infos.append(autonomy.level_for(autonomy.in_folder(None, place), self.p, cfg))
             for info in (*autonomy.set_around(self.p, place, home), *infos, autonomy.plain_l0(self.p, cfg, place)):
                 if info and (stop := autonomy.gate(info, mode, False, {})):
                     return self._refused(stop)
@@ -1285,7 +1296,7 @@ class Jobs:
         if state := {"user_stopped": "stopped", "interrupted": "interrupted", "check_failed": "check failed",
                      "check_baseline_failed": "check failed",
                      "review_issues": "review found problems", "review_failed": "review found problems",
-                     "gone": "failed"}.get(rec.get("kind")):
+                     "gone": "failed", "main_moved": "blocked"}.get(rec.get("kind")):
             return state
         if rec.get("max_usd"):
             return "stopped"
@@ -1334,9 +1345,11 @@ class Jobs:
         return _kept({
             **look, "id": rid, "state": state, "by": ":".join([res["agent"], *(x for x in str(res["model"]).rsplit("/", 1) if x != "None")]),
             "summary": _cut(res.get("summary"), 400),
-            "problem": _cut(rec.get("error"), 200) if not res["ok"] and not (rec.get("git_held") and rec["kind"] == "env") else None,
+            "problem": _cut(rec.get("error"), 700 if state == "blocked" else 200) if not res["ok"] and not (rec.get("git_held") and rec["kind"] == "env") else None,
             "files": files[:10] + ([f"and {len(files) - 10} more"] if len(files) > 10 else []), "files_from": source,
             "diff": res.get("diffstat"),
+            "main_branch": None if state == "blocked" and rec.get("kind") == remotemain.MOVED else             # `problem` says it
+                _cut(remotemain.said(rec), 700) if remotemain.from_here(rec) else res.get("remote_main") or res.get("remote_main_not_checked"),
             "own_copy": self._apart(rec),
             "check": {True: "passed", False: "failed"}.get(check.get("passed"), "none" if not check else "unclear"),
             "check_reached": reached[0] if (reached := check_reach.of(check)) else None,

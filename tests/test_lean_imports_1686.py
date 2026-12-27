@@ -125,7 +125,7 @@ class TestHooksSkipTheUI(unittest.TestCase):
         (self.work / ".ccx").mkdir()
         turn = json.dumps({"session_id": "s1", "prompt": "hi", "cwd": str(self.work)})
         got = self.probe("turn", "--as", "claude", stdin=turn)
-        self.assertTrue(got["masks"] > 20 and not got["ready"], got)      # what masks passwords waits for words to mask (0.1 s)
+        self.assertTrue(got["masks"] > 20 and not got["ready"], got)      # what masks passwords waits for words to mask (0.3 s)
         got = got["modules"]
         self.assertIn("ccx.context_share", got)              # the turn did its work
         for unused in ("ccx.stop", "ccx.queue", "ccx.queuerules", "ccx.workspace"):
@@ -143,6 +143,41 @@ class TestHooksSkipTheUI(unittest.TestCase):
             self.assertIsInstance(m.pattern, str)            # compiled here: a mistake in one is not found only when it is needed
         self.assertGreater(len(waiting), 20)
         self.assertNotIn("hunter22", transcript.redact_words("password=hunter22 x"))
+
+    def test_words_that_name_no_password_wait_for_no_long_mask(self):
+        """Each long pattern alone takes 40 ms to compile, all of them 0.3 s, and every `ccx run` masks its task."""
+        ask = ("import json, sys; sys.path.insert(0, sys.argv[1]); from ccx import transcript as t; "
+               "long = [m for m in t._WORD_SECRETS if m._begins]; out = []\n"
+               "for x in json.loads(sys.argv[2]): out.append([t.redact_words(x), sum('_made' in vars(m) for m in long)])\n"
+               "print(json.dumps([len(long), out]))")
+        plain = ["Look at the tests and mend the one that fails; 4096 tokens at most, please.", "看一下测试，修好红的那条。"]
+        r = subprocess.run([sys.executable, "-X", "utf8", "-c", ask, str(ROOT), json.dumps([*plain, "-u me:hunter22 x"])],
+                           env=self.env, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        n, got = json.loads(r.stdout)
+        self.assertEqual(n, 10)
+        self.assertEqual(got[:2], [[x, 0] for x in plain])
+        self.assertEqual(got[2], ["-u me:[redacted] x", 2])
+
+    def test_a_long_mask_finds_the_same_when_it_was_not_compiled_before(self):
+        from ccx import transcript as t
+        said = ["DB_PASSWORD=hunter22", "a\\npassword\uff1dhunter22", "X_KEY=hunter22", "pa\u017f\u017fword=hunter22", "to\u212aen=hunter22",
+                "x --password hunter22", "x --password\thunter22", "\\u4e00--secret=hunter22", "-token hunter22", "--key\uff1dhunter22", "\u7528mysql -u me -p hunter22",
+                "docker  login -p hunter22", "authorization : Basic hunter22", "**Authorization**: hunter22", "-u me:hunter22", "-u 'me:hunter 22'",
+                "--proxy-user me:hunter22", "curl -s x -U me:hunter22", "curl -U \"me:hunter 22\"", "api key: hunter22", "`token`: hunter22",
+                "secret\uff1ahunter22", "db_pass: hunter22", "\u5bc6\u7801 password: \u6d4b\u8bd5123"]
+        long = {id(m): m for v in (t._WORD_SECRETS, t._BUT_COMMITS, t._AGREED_TO) for m in v if m._begins}.values()
+        used = set()
+        for x in said:
+            for m in long:
+                new = t._Later(m._how[0][len(m._begins):], m._how[1], m._begins)
+                self.assertEqual(list(t._found(new, x)), list(t._found(re.compile(*m._how), x)), (x, m._begins))
+                if "_made" in vars(new):
+                    used.add(m._begins)
+            hidden = t.redact_words(x)
+            self.assertIn("redacted", hidden, x)
+            self.assertNotIn("22", hidden, x)
+        self.assertEqual(used, {m._begins for m in long})         # every one of them had words that begin as it does
 
     def test_the_relay_hook_that_captures_still_skips_the_ui(self):
         """`{}` stops at "not a quota signal"; a StopFailure for a rate limit goes on to write a relay packet."""

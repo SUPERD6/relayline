@@ -24,6 +24,25 @@ shows how much of each tool's quota went where. When one tool runs out, the work
 **Is it safe to let a sub-agent edit files?** With Codex, edits stay inside the workspace sandbox. Claude's allow-list is not a sandbox: its `git`, `python`,
 `npm` and `node` commands can write outside the folder. For a repo you do not trust, use `--worktree` (edits land in a separate checkout) or a Codex sub-agent. Every write run is snapshotted for `ccx undo` (the snapshot covers only the task folder). Codex's `--mode read` is a sandbox; for Claude it is an allow-list plus a pre-run check of each shell command (#706) and the older partial deny rules (#672), and it is still not a write barrier (the check follows bash only, is measured only on Windows with Claude Code 2.1.316, and does not cover repo config that runs programs, #682; see [threat-model.md](threat-model.md)). `--worktree` keeps Codex's edits (and Claude's Edit/Write) off your branch, but Claude's shell commands can still reach other folders, so read the diff. Details in [SECURITY.md](../SECURITY.md).
 
+**My first job was stopped, and a line with `--kind first` came. Is something broken?** No. An AI can start jobs by itself, and in the
+wrong folder it would change files you did not mean. So before an AI changes files in a project for the first time, ccx asks you,
+and once you said yes it does not ask again for that project. In your own terminal `ccx run` asks right there (`[y/N]`). When your AI
+started the job, nobody there can answer for you, so the job does not start and you get a line to type yourself, in a terminal of your own:
+
+```bash
+ccx held "FOLDER" --kind first --ok
+```
+
+Answer `y`, then have the job started again; `ccx now` shows the line again for three days. Jobs that only read are not asked about.
+A project where ccx already did jobs that may change files, before it had this question, is not either. (Another `held:` line, with another
+`--kind`, says itself what to look at first.) How it works on the page, and how to be asked again: [threat model](threat-model.md).
+
+**How do I take ccx out again?** `ccx uninstall` shows what would go, `ccx uninstall --apply` does it: the hooks, the marked
+blocks, and the links and MCP servers a sync made. It deletes no records. The end of what it prints lists what is still
+there, where it is and how to remove it: your hub folder with the record of every job and the shared memory (`~/.ccx-hub`
+unless you chose another), copies of your settings, the `.ccx` folders in projects, and the program itself. Remove the program last, with the
+command it names (`pipx uninstall relayline` when pipx installed it).
+
 **Read-only or allowed to edit?** Without `--mode`, ccx decides from the task text: analysis words (review,
 explain, compare, 分析, 解释 …) mean read-only, edit words (fix, add, refactor, 修复, 改成 …) mean it may edit, and
 an unclear text keeps the old default (edit) and says so. `--mode` always wins. A read-only sub-agent that finds it

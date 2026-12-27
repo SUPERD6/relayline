@@ -97,6 +97,19 @@ def test_a_name_kept_from_the_scan_does_not_hide_the_project_that_is_there_now(t
     assert projects.find({"projects": [old]}, now)["name"] == "old"             # nothing else is there: as before
 
 
+def test_a_link_that_leads_somewhere_else_by_now_is_not_the_project_it_was(tmp_path):
+    for n in ("old", "new"):
+        (tmp_path / "real" / n).mkdir(parents=True)
+    link(tmp_path / "link", tmp_path / "real" / "new")
+    cat = {"projects": [{"name": "old", "path": str(tmp_path / "real" / "old"), "aliases": [], "also_at": [str(tmp_path / "link"), str(tmp_path / "gone")]}]}
+    with pytest.raises(ValueError, match="in exactly this folder"):
+        projects.resolve(cat, str(tmp_path / "link"))
+    assert autonomy.named(cat, str(tmp_path / "link")) is None and autonomy.named(cat, "old")
+    assert projects.resolve(cat, str(tmp_path / "gone"))["name"] == "old"
+    cat["projects"][0]["path"] = str(tmp_path / "real" / "new")
+    assert projects.resolve(cat, str(tmp_path / "link"))["name"] == "old"
+
+
 def test_two_entries_of_one_folder_the_one_written_that_way_is_taken(tmp_path):
     (tmp_path / "real" / "proj").mkdir(parents=True)
     link(tmp_path / "link", tmp_path / "real")

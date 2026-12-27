@@ -224,6 +224,13 @@ def _in(cat: dict, project) -> dict | None:
     return projects.find(cat, project) if cat else None
 
 
+def named(cat: dict, project: str) -> dict | None:
+    """The one the person means with `--project`. Not where a path leads to another folder than at the last scan; what holds a
+    run back is still looked for there, by `_in`."""
+    e = _in(cat, project)
+    return e if e and not projects.leads_elsewhere(e, project) else None
+
+
 def _project_file(path: str | None) -> dict:
     if not path:
         return {}
@@ -253,7 +260,7 @@ def level_for(project=None, p: Paths | None = None, cfg: dict | None = None, fla
         return no_catalog(lost, project["name"] if isinstance(project, dict) else project)
     st = settings(cfg)
     level, source = _norm(st["level"]), "config"
-    e = project if isinstance(project, dict) else _in(cat, project) if project else None
+    e = project if isinstance(project, dict) else named(cat, project) if project else None
     name = e["name"] if e else (project if isinstance(project, str) else None)
     if not e and name and os.path.isabs(name):
         e, name = in_folder(None, name), None                                 # a folder that is not in the catalog
@@ -286,7 +293,7 @@ def _called(p: Paths, e: dict | None, name: str | None, own: dict) -> str | None
     at = e and (e.get("worktree_of") or e.get("path"))
     if not at:
         return name
-    listed = _entry(p, str(at))
+    listed = named(projects.load(p), str(at))
     name = listed["name"] if listed else own.get("project") or name
     known = _entry(p, name) if name else None
     return name if (known["path"] == listed["path"] if known and listed else name and not known and not listed) else str(at)
@@ -334,20 +341,22 @@ def plain_l0(p, cfg, cwd) -> dict | None:
         alone = in_folder(None, start)
         if hub_level(p, alone, None).get("level") == "L0":
             return level_for(alone, p, {})
-    entry = None
+    entry, astray = None, False
     for c in cands:
         try:
             entry = _entry(p, str(c))
         except Exception:
             entry = None
         if entry:
+            astray = projects.leads_elsewhere(entry, str(c))
             if entry.get("path") and os.path.normcase(str(entry["path"])) not in seen:
                 cands.append(Path(entry["path"]))      # found by another name or path (also_at): its own folder too
             break
-    for c in cands:
-        info = level_for(in_folder(entry, c), p, cfg)
-        if info["level"] == "L0":
-            return info
+    for of in (entry, None) if astray else (entry,):          # a folder of its own by now: that project can only hold it back
+        for c in cands:
+            info = level_for(in_folder(of, c), p, cfg)
+            if info["level"] == "L0":
+                return info
     return _l0_around(p, cfg, [start, *tops], seen, entry, own=found is not None,
                       beside=dirs.common.parent if dirs.common else None)
 
@@ -361,11 +370,13 @@ def set_around(p, place: Path, home: Path | None) -> list[dict]:
     for folders in (near, [x for x in main if x != top] if top in near or top == home else []):
         for f in folders:
             e = cat and projects.find(cat, str(f)) or {"name": None, "path": str(f)}
-            own = hub_level(p, e, e["name"])
-            if own.get("level") or folders is not near:     # the repository's own .ccx/autonomy.toml counts as well
-                out.append(level_for(e, p, {"autonomy": {"level": "L2"}}))
-                if not own.get("lowers"):                   # else it may be about another folder: look further out too
-                    break
+            astray = e["name"] and projects.leads_elsewhere(e, str(f))     # as in `plain_l0`
+            for of in (e, {"name": None, "path": str(f)}) if astray else (e,):
+                own = hub_level(p, of, of["name"])
+                if own.get("level") or folders is not near:     # the repository's own .ccx/autonomy.toml counts as well
+                    out.append(level_for(of, p, {"autonomy": {"level": "L2"}}))
+            if (own.get("level") or folders is not near) and not own.get("lowers") and not astray:
+                break                                       # else it may be about another folder: look further out too
     return out
 
 
@@ -415,7 +426,7 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
         return set_setting(p, "autonomy.level", _norm(level))
     if lost := projects.problem(p):
         raise ValueError(f"nothing was set. {lost}")
-    e, held = _entry(p, project), hub_levels(p)[0].get("projects") or {}
+    e, held = named(projects.load(p), project), hub_levels(p)[0].get("projects") or {}
     if not e and project in held and not any(x["name"] == project for x in projects.load(p).get("projects") or []):
         e = {"name": project}                  # the catalog leaves it out, but a level is there: that one can be changed
     if not e and os.path.isabs(project) and any(

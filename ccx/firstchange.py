@@ -10,6 +10,7 @@ drive or the folder for temporary files only that folder itself."""
 from __future__ import annotations
 
 import hashlib
+import json
 import sys
 import tempfile
 import time
@@ -23,6 +24,8 @@ from .jsonfile import atomic_json
 
 KIND = "first"
 DAYS = 3                    # as long as the other things only the person decides are listed (onlyperson.DAYS)
+PUSHING = ("AIs that change files are told not to push; where it can, ccx also keeps an ordinary `git push` to this project's remotes from working, and it looks "
+           "afterwards whether the main branch there moved. That is no wall")
 SINCE = "since.json"        # below `_yes`: the earlier runs were looked at
 
 
@@ -52,6 +55,16 @@ def agree(cwd: Path | str, how: str = "asked", hub: Path | None = None) -> None:
     top = project(cwd)
     for name in _names(top):
         atomic_json(_file(name, hub), {"folder": str(top), "how": how, "at": time.time()})
+
+
+def agreed(hub: Path | None = None) -> set[str]:
+    """The folders somebody said yes for; a file that cannot be read names none."""
+    found = set()
+    for f in _yes(hub).glob("*.json"):
+        with suppress(OSError, ValueError, AttributeError, RecursionError):
+            if isinstance(top := json.loads(f.read_text(encoding="utf-8")).get("folder"), str):
+                found.add(top)
+    return found
 
 
 def _there(cwd: str) -> bool:
@@ -113,7 +126,7 @@ def stop(cwd: Path | str) -> str:
         holds.hold(KIND, top, look_at=top, names=[], why=why)
     wide = " and the folders below it" if below(top) else ""
     return (f"held: {why} ({holds.plain(str(top))}{wide}), so the person is asked, once for this project; nobody else can say yes. "
-            f"If they agree, they type `{line(top)}` in a terminal")
+            f"If they agree, they type `{line(top)}` in a terminal" + (f". Tell them too: {PUSHING}" if holds.repo_dirs(top) else ""))
 
 
 def line(top: Path | str) -> str:

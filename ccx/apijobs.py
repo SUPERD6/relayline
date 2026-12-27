@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import check_reach, filemoves, handdown, keptgit, ledger, notin, projects, recover, viewdata, workbench
+from . import check_reach, filemoves, handdown, keptgit, ledger, notin, projects, recover, remotemain, viewdata, workbench
 from .assessment import asks, check_status, files_before, open_issues, own_review, review_of, review_status
 from .folders import in_git
 from .gitpaths import _group, worktree_repo
@@ -26,7 +26,7 @@ from .metering import cost_unknown
 from .printed import one_line
 from .rungs import split_spec
 from .takeover_run import LEFT, hands
-from .transcript import COMMAND_SECRETS, redact, redact_agreed
+from .transcript import redact_agreed, redact_all
 from .usage import _ts
 from .wholejob import files_of, is_side, parent, said, whole_of
 from .workspace import left_as_it_was, run_snapshot
@@ -41,7 +41,7 @@ def clean(value, commits: bool = False) -> str:
     """Whole text for an answer, keys blacked out. A file name that is not UTF-8 can still be sent. `commits`: for what the
     person agrees to or types themselves, where a commit's number has to stay."""
     text = str(value or "").encode("utf-8", "replace").decode("utf-8")
-    return (redact_agreed(text) if commits else redact(text, *COMMAND_SECRETS)).strip()
+    return (redact_agreed if commits else redact_all)(text).strip()
 
 
 def line(value, size: int, commits: bool = False) -> str:
@@ -746,6 +746,10 @@ class Facts:
             out += [self.told(line(x, 300)) for x in (rec.get("agent_not_proven"), _dict(rec.get("review")).get("reviewer_not_proven")) if x]
             if rec.get("stay_in_folder", "on") != "on":
                 out.append(self.told("stay_in_folder is " + line(rec["stay_in_folder"], 300)))
+            remotemain.note(main := {}, rec)
+            if rec.get("kind") == remotemain.MOVED and rec.get("error") == self.rec.get("error"):        # `problem` says it
+                main.pop("needs_lead", None)
+            out += [self.told(line(x, 700)) for x in main.values()]
         return "\n".join(dict.fromkeys(out))
 
     def detail(self) -> dict:

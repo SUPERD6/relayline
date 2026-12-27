@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import diskroom, gitconfig, jobcost, own_files
+from . import diskroom, gitconfig, jobcost, own_files, remotemain
 from .jsonfile import atomic_json
 from .ledger import OWN_LABELS
 from .plan import NoRungLeft
@@ -125,7 +125,7 @@ def _tier(r: dict) -> str:
 # before the task was sent, and that must not count as the agent's failure either
 NOT_THE_AGENTS = ("quota", "capacity", "auth", "timeout", "model", "policy", "needs_write", "split", "over_budget",
                   "user_stopped", "killed", "interrupted", "max_usd", "review_issues", "review_failed", "env",
-                  "check_broken", "check_baseline_failed", "no_changes", "no_answer",
+                  "check_broken", "check_baseline_failed", "no_changes", "no_answer", "main_moved",
                   "refused",        # #1130: security.allowed_models stopped it before any attempt: the settings' doing
                   "stale_receipt",  # #1338: the receipt named an earlier dispatch: nothing to judge the agent on
                   "mcp")            # it named an MCP server it went without (learn.NOT_ABILITY)
@@ -471,6 +471,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                              **({"agent_not_proven": rec["agent_not_proven"]} if rec.get("agent_not_proven") else {}),
                              **_missing(_unknown_n(_attempts(rec)))})
         gitconfig.note(out["steps"][-1], rec.get("git_config_changed"), rec.get("git_held"))
+        remotemain.note(out["steps"][-1], rec)
         own_files.note(out["steps"][-1], own_files.of_run(rec))
         return rec
 
@@ -533,9 +534,10 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             if unfinished(("build", "fix")[rnd], build):
                 break
             diff = _diff(p, build, failed=(failed := []))
+            left = review.review_seen.not_whole(diff, max_diff)
             acc_brief = review.brief(build["run_id"], brief, (build.get("result") or {}).get("summary", ""), diff,
-                                     max_diff, build.get("check"), covers=(build.get("check") or {}).get("covers"),
-                                     plan=plan_text, static=rules_of_run(p, build))
+                                     max_diff, build.get("check"), review.tests_edited(p, build, diff), covers=(build.get("check") or {}).get("covers"),
+                                     plan=plan_text, static=rules_of_run(p, build), unseen=review.review_seen.named(left, diff, cwd))
             acc = {} if failed else step("accept", runner(to=roles["planner"], brief=acc_brief, mode="read",
                                                           review="off", allow_subagents=False, fallback=False,
                                                           ephemeral=True, label=f"review:{build['run_id']}", **common))
@@ -545,10 +547,11 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             # the acceptance is this build's independent review: probable verdicts and H9 read it from the record
             # (marked when it is not: the build may have moved to the planner's vendor, out of quota say, #1796)
             build["review"] = review.stage_review(build, v, acc, reason="planner acceptance (plan_build)",
-                                                  by=roles["planner"], usd=round(_usd(acc), 6))
+                                                  by=roles["planner"], usd=round(_usd(acc), 6),
+                                                  not_whole=left)
             name_edit_of_run(p, build, build["review"])
-            out["acceptance"] = {**{k: x for k, x in build["review"].items() if k in ("independent", "note")},
-                                 **v, "by": roles["planner"], "round": rnd}
+            out["acceptance"] = {**v, **{k: x for k, x in build["review"].items() if k in review.OF_ITS_WORTH},
+                                 "by": roles["planner"], "round": rnd}
             _save_record(p, build)
             if stopped("accept", acc):
                 break

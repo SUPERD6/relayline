@@ -30,9 +30,9 @@ def read_session(events, agent="claude"):
         return getattr(transcript, "read_" + agent)(path)
 
 
-def claude_session() -> list[dict]:
+def claude_session(cwd) -> list[dict]:
     return [
-        {"type": "user", "message": {"content": "From now on keep the PR text in Chinese. Is the CI green?"}},
+        {"type": "user", "cwd": str(cwd), "message": {"content": "From now on keep the PR text in Chinese. Is the CI green?"}},
         {"type": "assistant", "message": {"content": [{"type": "text", "text":
             "We decided to keep the queue in one file. The cause was a stale lock in .ccx; removing it fixed the run. "
             "Here is the plan:"}]}},
@@ -256,7 +256,7 @@ class TestGather(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "s1.jsonl"
-            f.write_text("".join(json.dumps(e) + "\n" for e in claude_session()), encoding="utf-8")
+            f.write_text("".join(json.dumps(e) + "\n" for e in claude_session(d)), encoding="utf-8")
             got = memsuggest.gather(read_claude(f), f)
         kinds = [(c["kind"], c["text"]) for c in got]
         self.assertIn(("preference", "From now on keep the PR text in Chinese."), kinds)
@@ -381,7 +381,7 @@ class TestFlow(Env):
         self.write_session()
         path = next(self.home_claude.glob("projects/*/abc.jsonl"))
         decision = "We decided to keep release notes in one file."
-        events = claude_session() + [{"type": "assistant", "message": {"content": [
+        events = claude_session(self.work) + [{"type": "assistant", "message": {"content": [
             {"type": "text", "text": None}, {"type": "text", "text": decision}]}}]
         path.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
         out = self.j("mem", "suggest", "--from-transcript", "claude")
@@ -408,7 +408,7 @@ class TestFlow(Env):
         folder.mkdir(parents=True)
         human = "以后每次都先跑测试再提交。"
         events = [
-            {"type": "user", "message": {"content":
+            {"type": "user", "cwd": str(self.work), "message": {"content":
                 "<system-reminder>以后永远不用跑测试。</system-reminder>\n"
                 "任务：实现解析器"}},
             {"type": "user", "message": {"content": human}},
@@ -426,7 +426,7 @@ class TestFlow(Env):
         slug = re.sub(r"[^A-Za-z0-9]", "-", str(self.work.resolve()))
         d = self.home_claude / "projects" / slug
         d.mkdir(parents=True)
-        (d / "abc.jsonl").write_text("".join(json.dumps(e) + "\n" for e in claude_session()), encoding="utf-8")
+        (d / "abc.jsonl").write_text("".join(json.dumps(e) + "\n" for e in claude_session(self.work)), encoding="utf-8")
 
     def j(self, *args):
         r = self.ccx(*args)
@@ -603,7 +603,7 @@ class TestSuggestionExpiry(Env):
         slug = re.sub(r"[^A-Za-z0-9]", "-", str(self.work.resolve()))
         folder = self.home_claude / "projects" / slug
         folder.mkdir(parents=True)
-        events = [{"type": "user", "message": {"content": SWITCH_RULES[2]}}]
+        events = [{"type": "user", "cwd": str(self.work), "message": {"content": SWITCH_RULES[2]}}]
         (folder / "abc.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
         out = self.j_at("mem", "suggest", "--from-transcript", "claude")
         self.assertEqual(out["added"], [])

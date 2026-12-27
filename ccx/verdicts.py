@@ -19,6 +19,12 @@ SOFT_AFTER_H = 12.0          # a finished run nobody judged for this long, with 
 REASONS = ("unfinished", "wrong", "overreach", "other")
 
 
+def shows_nothing(check: dict) -> str:
+    """Why a check that passed is no evidence for the work, "" when it is: a self-written, edited or otherwise weak one stays
+    evidence for an ordinary run; one that may have run a program the run brought in (#774), or that ran no test, is none."""
+    return task_program(check) if check.get("program_from_task_dir") else str(check.get("none_ran") or "")
+
+
 def evidence(record: dict) -> str | None:
     """What says a piece's work is right: its check passed, its review passed, or your verdict. None = nothing.
     The one answer to that: `q run` and `q resume` settle a piece with it (unverified_write), `q accept` and
@@ -28,9 +34,7 @@ def evidence(record: dict) -> str | None:
         return "your verdict: ok"
     if record.get("max_usd"):           # P0-15: --max-usd stopped a step (its review, say): only your verdict counts
         return None
-    # A self-written, edited or otherwise weak check stays evidence: an ordinary run. #774: one that may have run a
-    # program the run brought in is none, nor is one that ran no test
-    if said["check"] in ("passed", "self_checked", "weak") and not any(record["check"].get(k) for k in ("program_from_task_dir", "none_ran")):
+    if said["check"] in ("passed", "self_checked", "weak") and not shows_nothing(record["check"]):
         c = record["check"]
         cov, note = text(c.get("covers")), task_program(c)
         return f"check passed{f' ({cov})' if cov else ''}: {c.get('cmd')}{f' ({note})' if note else ''}"
@@ -52,13 +56,18 @@ def no_result(rec: dict) -> bool:
     return rec.get("kind") in ("check_broken", "env") and bool((rec.get("check") or {}).get("own_files_changed"))
 
 
+def to_be_seen(rec: dict) -> bool:
+    """A person looks first: nothing does the work again meanwhile."""
+    return rec.get("kind") in ("check_baseline_failed", "main_moved") or no_result(rec)
+
+
 def how_it_ended(rec: dict) -> tuple[str, str | None]:
     """(the status a finished run gives its queue piece, why when the status alone does not say it)."""
     status = (rec.get("result") or {}).get("status")
     if rec.get("kind") == "needs_write":
         return "needs_write", None
-    if rec.get("kind") == "check_baseline_failed" or no_result(rec):
-        return "blocked", None          # the check has no result: a person looks, nothing does the work again
+    if to_be_seen(rec):
+        return "blocked", None
     if rec.get("kind") in ("check_failed", "check_broken", "review_failed", "review_issues",
                            "no_changes", "no_answer") or not rec["ok"] or status == "failed":
         return "failed", None
@@ -76,14 +85,16 @@ def how_it_ended(rec: dict) -> tuple[str, str | None]:
     return "done", None
 
 
+NOT_COUNTED = "its check passed but is not counted: "
+
+
 def check_not_counted(record: dict | None) -> str:
     """Why a check that passed was no evidence for this work, "" when that is not what it lacks. For the lead: without
     it, the piece looks stuck although its check passed."""
     if not record or evidence(record) is not None or check_status(record) != "weak":
         return ""
-    return (f"its check passed but is not counted: {task_program(record['check'])}"
-            if record["check"].get("program_from_task_dir") else
-            f"its check passed but is not counted: {record['check']['none_ran']}" if record["check"].get("none_ran") else "")
+    why = shows_nothing(record["check"])
+    return f"{NOT_COUNTED}{why}" if why else ""
 
 
 def receipt_matches(p: Paths, expected: dict, receipt: dict, run_id: str) -> bool:
@@ -378,7 +389,9 @@ def verify_locked(p: Paths, run_id: str, ok: bool, note: str, reason: str, *, st
     return {"run_id": run_id, "verdict": ok, "learned": learned, **({"reason": reason} if reason else {}),
             **({"learn_skipped": learn_skipped} if learn_skipped else {}),
             **({"note": "work accepted; the sub-agent reported partial, so this run is not counted as done right"}
-               if partial and ok else {})}
+               if partial and ok else
+               {"note": f"it stays out of the project, as was said with --dismiss: `ccx q accept {run_id}` puts it in after all"}
+               if ok and record.get("left_out") else {})}
 
 
 def dismiss(p: Paths, run_id: str, note: str = "") -> dict:

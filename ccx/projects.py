@@ -910,6 +910,12 @@ def _is_absolute(words: str) -> bool:
     return any(kind(words.strip()).is_absolute() for kind in (PurePosixPath, PureWindowsPath))
 
 
+def leads_elsewhere(e: dict, words: str) -> bool:
+    """`words` is a path the scan kept for `e`, and a link in it leads to another folder by now."""
+    at = words.strip()
+    return _is_absolute(at) and os.path.isdir(at) and _real(at) != _real(e["path"])
+
+
 def resolve(cat: dict, words: str) -> dict:
     """The one project `words` names (a name, an alias, a path or a sentence); ValueError listing the candidates
     when there is none or more than one. A whole path names the project in that very folder or none."""
@@ -920,7 +926,7 @@ def resolve(cat: dict, words: str) -> dict:
     e, refusal = lookup_exact(cat, words)
     if refusal:
         raise ValueError(f"--project {words!r}: {refusal}")
-    if e:
+    if e and not leads_elsewhere(e, words):
         return e
     if _is_absolute(words):                 # a folder is that folder, never one with a name like it
         around = [e for e in fold(cat).get("projects") or [] if _real(words) != _real(e["path"])

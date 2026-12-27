@@ -87,7 +87,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `intake` | 不推荐（直接把 issue 链接给总管会话）。你在自己的私有 GitHub 仓库里提 issue 当任务：`status`、`list`、`pull`、`ask`、`done`（`--pr`、`--branch`、`--cost`、`--unverified`、`--close`） | 实验性（需要 `intake.github`；没在真实仓库上验证过） |
 | `sync` | 把技能、记忆、钩子、MCP 接进两个工具；Windows 上 PATH 里只有 `ccx.cmd` 时，再补一个 Git Bash 认的 `ccx`（`command`）；不带 `--apply` 只演练；`--only skills,memory,hooks,mcp,command` | 普通功能 |
 | `config` | `set`、`get`、`list` | 普通功能 |
-| `uninstall` | 移除 ccx 的钩子和标记块，以及 `ccx sync` 和 `ccx skills install` 自己建的技能链接、`ccx sync` 登记的 MCP 服务；后来被改过的、没有记录的留着并点名；不带 `--apply` 只演练 | 普通功能 |
+| `uninstall` | 移除 ccx 的钩子和标记块，以及 `ccx sync` 和 `ccx skills install` 自己建的技能链接、`ccx sync` 登记的 MCP 服务；后来被改过的、没有记录的留着并点名。它不删记录：最后列出还留着什么（你的 hub、设置的备份、各项目里的 `.ccx` 文件夹、程序本身）、在哪、怎么删；不带 `--apply` 只演练 | 普通功能 |
 | `repair` | 重算修正计数方式之前写下的账本行；不带 `--apply` 只演练 | 普通功能 |
 | `agents` | 每个智能体 CLI：厂商、能做什么、测过的版本 | 普通功能 |
 | `models` | 每个工具现在用哪个模型；`use 新模型 --for 旧模型`（`--agent`）、`back`（`--agent`）、`--check`（去问各工具有没有新型号）、`--json`：见[功能详解](features.zh.md) | 实验性（只做过工程检查） |
@@ -107,12 +107,12 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 问题未答时，连 `ccx q done q1 --ok 0` 也会被拒绝。先用 `q decide` 回答，再用 `q done` 判定。
 
 `ccx q nod` 是对现在没做完的每一块一次点头，某一块自己拆出来的小块也算。之后 `ccx q run --bg` 一块块做下去，不再问；
-重启后再运行它，照样算数。没做成的会再试，并告诉它前面试过什么、为什么不行；最多试 `defaults.queue_failure_limit` 次（3 次），
-连着两次同一个错就停。每启动一次 AI 都算一次，一次运行里换更强的模型也算；碰到额度用完、没登录的不算（同一次运行里在那之前失败过的照算），那个型号用不了、同一次运行里换了别的型号接着做的也不算；审查以后照意见改的那一轮，算在被审的那一次里。缺了只有你知道的东西，它会问：问题和别的问题显示在同样的地方，其他块照做；你在网页上或用
+重启后再运行它，照样算数。没做成的会再试，并告诉它前面试过什么、为什么不行；点没点头都一样，一块最多叫 AI `defaults.queue_failure_limit` 次（3 次），
+连着两次同一个错就停。AI 每做完一轮算一次，一次运行里换更强的模型、换另一家接着做也算，ccx 突然没了之前已经做完的那一轮也算（会先把它的检查补跑一遍，再决定还叫不叫 AI）；做到一半被打断或被你停掉的、问你问题的那一轮不算，碰到额度用完、没登录的不算（同一次运行里在那之前失败过的照算），那个型号用不了、同一次运行里换了别的型号接着做的也不算；审查以后照意见改的那一轮，算在被审的那一次里。缺了只有你知道的东西，它会问：问题和别的问题显示在同样的地方，其他块照做；你在网页上或用
 `ccx q decide` 回答以后，它在原来的对话里接着做，不会先叫更强的模型替你猜着做完。在原来的对话里接着做的，还有最后那次再试，不会退回比它用过的更弱的型号。你开跑过、自己跑到头的单子，剩下的都在等回答
 或等补审（`review.late`）、或等你同意 AI 第一次改这里的文件（`ccx held 文件夹 --kind first --ok`；在网页上或 `ccx run` 开工前同意的，不会叫它开始）时，等的东西一到，ccx 自己再跑一次 `ccx q run`，你当时写的 `--max-usd`、`--max`、`--lanes` 照旧。
 你停掉的、带 `--once` 跑的、窗口被关掉的不会；里面有按量付费的、或者可能派给按量付费的，也不会，要你自己再跑。要改文件又只能共用项目文件夹的块
-（有没提交的改动，或者不在 git 里），一块一块轮着做；只读但带检查的块，也不和它们同时跑。额度用完不算一次，点没点头都一样。`ccx q run` 的输出里 `list` 写明什么时候再运行
+（有没提交的改动，或者不在 git 里），点没点头都一块一块轮着做；点过头的，只读但带检查的块也不和它们同时跑。额度用完不算一次，点没点头都一样。`ccx q run` 的输出里 `list` 写明什么时候再运行
 （`next`：`now` 现在、`at` 到某个时间、`no` 不用，`why` 是原因）。之后新加或改过的块要再点一次，对这一批
 `ccx stop` 以后也要再点；`ccx q nod --off` 是收回点头，队列又变回有什么就做什么。`ccx stop --all` 停的是那一刻在跑的几批：
 当时没在跑的一批，点过的头还在，`ccx stop --lift` 以后你再跑 `ccx q run` 就接着做。合进主分支、调高花费上限、删除，还有在
@@ -164,13 +164,13 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | 自主和队列 | `--autonomy L0\|L1\|L2`、`--approved`、`--proposal`、`--task`、`--step`、`--quota 智能体=已用`、`--force`、`--again`（同一件活还在跑也再跑一份；和 `--carry-on` 一起用时，那段对话已经有运行接过也再接一次）、`--no-ab` | 普通功能（L0/L1）；`--autonomy L2` 实验性（自动合并的端到端尚未验证）；`--quota` 实验性（额度排序和改派：只有假 CLI 和回放样本） |
 | 先看看 | `--dry-run`：显示会试哪几档；什么也不跑 | 普通功能 |
 
-上面表里没写的其他命令选项：`ccx q add`（`--brief --dep --parent --check --minutes --mode --kind --to --budget --request-id --plan`）、
+上面表里没写的其他命令选项：`ccx q add`（`--brief --dep --parent --check --minutes --mode --kind --to --budget --request-id --again --plan`）、
 `q ls`（`--gate --long`）、`q run` 和 `q resume`（`--max --once --lanes --gate --from --force --bg`）、`q accept`（`--all-ready --check --dry-run --into-protected`）、
 `q done`（`--ok --note`）、`q confirm`（`--all --ok --code`）、`q nod`（`--off`）、`verify` 的抽查（`--sweep --after-h --sample --list --days --project --state --include-evals
 --builtin --b --agent-id`）、`route` 和 `propose`（`--lead --ctx-files --ctx-tokens --lead-ctx --turns-left --requests
 --needs --quota`）。除 `route` 和 `propose` 的 `--quota` 是**实验性**（额度排序：只有假 CLI 和回放样本）外，都是**普通功能**，详见 `ccx <命令> -h`。
 
-队列里的写活做完了却没有任何证据（验收没通过、独立审查没通过、你也没下结论）时，记为 `unverified`（未验证），不再记为 `done`（#1339）：依赖它的块继续等，`q ls` 和 `q run` 会列出它。`q accept` 用同一个判断，两边结论一致：验收虽然通过、但可能跑到了任务文件夹里新出现、改过或说不清来历的程序（[#774](threat-model.zh.md)），对两边都不算证据；这时 `q ls` 会写明是哪个程序，后面的块会写明在等谁。`q accept --all-ready` 不收未验证的块，会在 `left_unverified` 里列出来。读过它的 diff 后用 `ccx q accept <id>` 接受它（在 worktree 里做的会顺带合并分支）；只读的块、验收或审查通过的块照旧记为 `done`。**实验性**（只用假 CLI 跑过）。
+队列里的写活做完了却没有任何证据（验收没通过、独立审查没通过、你也没下结论）时，记为 `unverified`（未验证），不再记为 `done`（#1339）：依赖它的块继续等，`q ls` 和 `q run` 会列出它。`q accept` 用同一个判断，两边结论一致：验收虽然通过、但可能跑到了任务文件夹里新出现、改过或说不清来历的程序（[#774](threat-model.zh.md)），对两边都不算证据；这时 `q ls` 会写明是哪个程序，后面的块会写明在等谁。`q accept --all-ready` 不收未验证的块，会在 `left_unverified` 里列出来；你放到一边的块（`ccx verify <run_id> --dismiss`）也不收，列在 `left_aside` 里，点名收它照样收。读过它的 diff 后用 `ccx q accept <id>` 接受它（在 worktree 里做的会顺带合并分支）；只读的块、验收或审查通过的块照旧记为 `done`。**实验性**（只用假 CLI 跑过）。
 
 ## 配置项（`ccx config set <键> <值>`）
 
@@ -200,7 +200,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | `defaults.capacity_fallback`（`true`） | 跳过容量不足的模型，自家最多换两次，再换别家 | 实验性（模型忙时切换：只用假 CLI 测过） |
 | `defaults.focused_retry`（`false`） | `--check` 没过后的重试续同一会话，带上失败输出 | 实验性（r6a 里这类重试很慢；等实测一轮） |
 | `defaults.max_parallel`（3） | `ccx batch` 的并行子智能体数 | 普通功能 |
-| `defaults.queue_failure_limit`（3） | 队列条目成功前累计失败次数。结果有 `retry` 时，下次 `ccx q run` 自动重试。手动接手前，先等队列停止，再用 `ccx q done ID --ok 0` 停掉自动重试（也会把已有运行记为做错）。停掉后不能用 `--retry` 放回队列，手动完成后用 `ccx q done <id> --ok 1`。未手动停止的条目达到上限后保持 `failed`，要再试一次用 `ccx q run --retry ID --force --reason "一行原因"`。用 `ccx stop` 停下的条目不算失败：保持 `blocked`（`why: stopped`），等它的条目也继续等，`q run` 和 `q resume` 都不会再启动它；要接着做就点名：`ccx q run --retry ID`（不用别的选项），在停下时的那个会话里接着做。这里的 `--force` 还会绕过 `routing.mode=off` 和 `self_first`。 | 实验性（只用假 CLI 测过） |
+| `defaults.queue_failure_limit`（3） | 一个条目最多叫几次 AI，做成之前一直累计：每做完一轮算一次，换更强的模型也算；连着两次同一个错马上停。结果有 `retry` 时，下次 `ccx q run` 自动重试。手动接手前，先等队列停止，再用 `ccx q done ID --ok 0` 停掉自动重试（也会把已有运行记为做错）。停掉后不能用 `--retry` 放回队列，手动完成后用 `ccx q done <id> --ok 1`。未手动停止的条目达到上限后保持 `failed`，要再试一次用 `ccx q run --retry ID --force --reason "一行原因"`。用 `ccx stop` 停下的条目不算失败：保持 `blocked`（`why: stopped`），等它的条目也继续等，`q run` 和 `q resume` 都不会再启动它；要接着做就点名：`ccx q run --retry ID`（不用别的选项），在停下时的那个会话里接着做。这里的 `--force` 还会绕过 `routing.mode=off` 和 `self_first`。 | 实验性（只用假 CLI 测过） |
 | `dispatch.cheap_first`（`false`） | 先用便宜档试，需要独立的 `--check`（[dispatch](dispatch.zh.md)） | 实验性 |
 | `lead.claude`（`opus`）、`lead.codex`（`gpt-6.1-sol`） | 主导用的模型，用于估算节省 | 普通功能 |
 | `lead.model_by_task`（`false`） | 新开主对话时按难度选模型（`[lead_by_task]`） | 已测不推荐（Unknown：每组 n=10，一轮） |
@@ -289,7 +289,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | `quota.routing`（`on`）、`quota.avoid_above`（0.8）、`quota.auto_refresh_min`（60）、`quota.probe_timeout`（15） | 优先还有余量的订阅，独立审查也一样：额度紧的（超过 `avoid_above`，或照这速度撑不到重置）排到别家后面，`[review] by` 写明的除外，`quota.routing` 设为 `off` 时也不排；额度用完或没登录的排最后；回执的 `review.passed_over` 写明是谁、为什么（`review.tests_model` 点名的照点名的审）；环境变量 `CCX_NO_QUOTA_PROBE=1` | 实验性（真的换过一次，2026-12-23：Antigravity 的活换给 Claude，当时还没写任何文件；额度排序和其他情况只有假 CLI 和重放样本） |
 | `quota.paid_overflow`（空） | 你对「套餐用完接着付费」说的话：`agent=off` / `on`（你看过开关），`agent=ok` 或日期（同意接着花真钱）；[细节](features.zh.md#用完套餐接着付费) | 只用假命令行试过 |
 | `billing.mode`（`api`） | `subscription` 先显示额度单位；路由和美元上限不变 | 普通功能 |
-| `report.publish_dir`（空） | 你私有仓库的本地克隆，给 `ccx report --publish`。只发 `usage/index.html` 和 `usage/summary.json` 两份；那里有别的已暂存文件或没推的提交，就停下并说明；放在 GitHub 上的必须是私有仓库，靠 `gh` 去问（这时要装 `gh`）。别的网站没法问，回执里写 `not checked` | 普通功能 |
+| `report.publish_dir`（空） | 你私有仓库的本地克隆，给 `ccx report --publish`。只发 `usage/index.html` 和 `usage/summary.json` 两份；那里有别的已暂存文件或没推的提交，就停下并说明；放在 GitHub 上的必须是私有仓库，靠 `gh` 去问（这时要装 `gh`）。别的网站没法问，要你自己先确认这个地址是私有的才推：`ccx config set report.publish_dir "<克隆>#private=<远端地址>"`（被拦时会把这一行写给你；换了地址要重新确认；派出去的 AI 不能替你写）。远端就是本机文件夹的照旧，不用确认（带盘符的网络盘也算本机） | 普通功能 |
 | `ui.lang`（未设） | `ccx ui` 和 ccx 写进对话的那些行用 `zh` 还是 `en` | 普通功能 |
 | `ui.agent_friendly`（`off`） | 给桌面 agent 用的固定布局 `ccx ui`（[功能](features.zh.md)） | 实验性（还没有真的桌面 agent 点过一遍） |
 | 环境变量 `CCX_NO_BENCH_REFRESH=1` | 开局不做每周一次的公开基准刷新 | 普通功能 |
@@ -315,7 +315,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | `[subagent] clean`（`false`） | `true`：干净的 HOME，不带用户技能和设置 | 已测不推荐（**Fail**：27/30 对 30/30） |
 | `[subagent] codex_lean_tools`（`false`） | `true`：写入运行不带网页搜索、图像生成、goals | 已测不推荐（按登记规则 **Fail**：29/30 对 30/30） |
 | `[subagents] fork_turns`（`all`） | `none`：Codex 子会话不带父会话历史 | 实验性（等 M3） |
-| `[claude_subagent]` 的 `tools_write`、`tools_read`、`exclude_dynamic`、`mcp`、`skills` | Claude 子智能体启动时加载什么 | 普通功能（启动开销 2026-10-23 实测） |
+| `[claude_subagent]` 的 `tools_write`、`tools_read`、`exclude_dynamic`、`mcp`、`skills` | Claude 子智能体启动时加载什么。`skills = true`（默认）：写任务看得到、用得了仓库里和你自己的技能（ccx 会在 `tools_write` 后面加上 `Skill`），每次请求约多 2,000 token，你自己有 30 个技能时约 4,000，第一次以后多数走缓存（按字数估的）。在文件开头给自己放权或带 hooks 的技能会被拒，除非你自己的或仓库设置里的规则放行。只读任务不给 `Skill`：它本来就不加载仓库的技能（`read_ignore_repo_settings`）；想让它用你自己的技能，就把 `Skill` 写进 `tools_read`。精简启动的档位、`[subagent] clean`、provider，还有不许开子智能体的运行（`--no-subagents`、`ccx way --preset` 的各步、`ccx batch --merge` 合并后的那一次）都不给 `Skill`：技能自己能开子智能体。ccx 自带的技能要是连进了 Claude Code，它也看得到；但在活里面再开活，和以前一样会被拒 | 普通功能（启动开销 2026-10-23 实测，那时没有 `Skill`；技能用 Claude Code 2.1.358 加假模型核对过） |
 | `[claude_subagent]` 的 `read_guard = true` | read 模式加一个 PreToolUse hook，按 bash 规则拆词后检查每条 Bash 命令（`ccx/readguard.py`，#706）；只放行清单里的 git 子命令/选项和 `ls cat head tail wc`，你自己加进 read 权限的命令不在清单里也会被拒；`git diff` 必须带 `--no-ext-diff --no-textconv`，`git show` / `git blame` / 会打印补丁的 `git log` 必须带 `--no-textconv`，`--pretty` / `--format` 只认内置名字或字面格式；`git status` 不放行 `-v`；同一个开关还会往子 agent 的环境里放 `GIT_CONFIG_*` 条目，压掉任务仓库的 `core.fsmonitor`、钩子目录、`gpg` 程序、子模块 diff 和远端补取（#682、#747），并给 Claude read 模式的环境加 `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1`，关掉 Claude Code 启动时自己的 git 快照（#805，提示词里一开始就没有分支和 `git status`），再给提示词多加一句说明 git 怎么写；`filter` 驱动没覆盖（#765）；`false` 去掉 hook、这些要求和这些条目（只剩能被绕过的 deny 清单）。run.json 的 `read_guard` 只有在这次运行里检查真的被调用过才写 `on`，否则写 `not confirmed`（没确认）或 `off` 和原因（见 docs/threat-model.zh.md）；`read_git_env` 记那些条目设没设。它也管任何 read 运行（含 Codex）期间 ccx 自己在任务目录里的 git 调用（#766）；`false` 时这层也一起没了 | 作为安全修复默认开（Claude Code 2.1.316、只在 Windows、2026-11-30 实测；git 配置部分在 git 2.54、Windows、2026-12-01 实测；hook 在 Claude Code 低于 2.1.295 时自动关） |
 | `[claude_subagent]` 的 `read_ignore_repo_settings = true` | read 模式加 `--setting-sources`，去掉 `project`、`local` 两层：任务仓库自带的 `.claude/settings.json` / `.claude/settings.local.json`（hooks、`env`、allow 规则）不加载（#719）；你的用户级设置照常加载（`[subagent] clean` 本来就去掉的除外），仓库的 `CLAUDE.md` 不再自动加载（实测），按文档上级目录的 `CLAUDE.md`、`.claude/rules/*.md`、仓库自带的 skills/commands/subagents、`CLAUDE.local.md` 和你自己的 `.claude/settings.local.json` 也不加载（没实测）；子 agent 仍可用 Read 去读。`false` 恢复原来的启动方式，仓库 hooks 和 `env` 也随之回来，打开 MCP 时仓库 `.mcp.json` 里的服务器也会启动（#731）。run.json 的 `read_repo_settings` 记它是哪种 | 作为安全修复默认开（Claude Code 2.1.316、只在 Windows、2026-11-30 实测；低于 2.1.316 或读不到版本：仍照常传参，但 run.json 的 `read_repo_settings_verified` 为 false 并带原因，stderr 告警一次；低于 2.1.314 changelog 记载有已知缺陷，#750） |
 | `[claude_subagent]` 的 `read_deny_write_tools = true` | read 模式在 `--disallowed-tools` 里加 `Write Edit NotebookEdit PowerShell`（和 git `--output` 的 deny 同一个标志、同一个值）。Claude Code 把各层（含你的 `~/.claude/settings.json`）的 `permissions.allow` 合并，deny 压过任何 allow，所以即使 `tools_read` 加了 Write/Edit 又有 allow 放行，read 运行也写不了文件（#734）。你自己的 `tools_read` 或权限点名了它们时，ccx 告警一次，run.json 的 `read_deny_write_tools` 记下。`false` 恢复原来的启动方式；拦住 shell 写入的是 ccx 的 Bash hook（`read_guard`），不是允许清单 | 作为安全修复默认开（Claude Code 2.1.316、只在 Windows、2026-12-01 实测；allow 规则放在 `--settings` 里，真正写在 `~/.claude/settings.json` 的规则没测） |

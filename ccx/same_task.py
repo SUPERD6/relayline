@@ -48,10 +48,10 @@ _changing = threading.Lock()
 
 
 @contextmanager
-def hold_here(p, name: str, rid: str):
-    """`hold` for a command that does several at once. The same task twice in one plan is meant: they share it. Not inside a run:
-    what a sub-agent may give out is not looked at here."""
-    if os.environ.get("CCX_PARENT_RUN"):
+def hold_here(p, name: str, rid: str, *, inside: bool = False):
+    """`hold` for a command that does several at once. The same task twice in one plan is meant (the command asks for "again"): they share it. Not inside a run,
+    unless `inside`: what a sub-agent may give out is not looked at here."""
+    if os.environ.get("CCX_PARENT_RUN") and not inside:
         yield
         return
     mine = (str(p.state), name)
@@ -71,8 +71,8 @@ def hold_here(p, name: str, rid: str):
 
 
 @contextmanager
-def hold(p, name: str):
-    """Hold the task for the block; Going when another process has it. Gives a function that notes the run id. Where
+def hold(p, name: str, *, at_once: bool = False):
+    """Hold the task for the block; Going when another process has it (`at_once`: without waiting for it or its name). Gives a function that notes the run id. Where
     nothing can be locked, nothing is held and the run goes on as before."""
     lock = p.state / "task-locks" / f"{name}.lock"
     who = lock.with_suffix(".run")
@@ -83,7 +83,7 @@ def hold(p, name: str):
         except OSError:
             pass                                # only the name for the one turned away; the lock itself is the truth
     try:
-        f = oslock.take(lock, WAIT_S, lambda: Going(_noted(who)))
+        f = oslock.take(lock, 0 if at_once else WAIT_S, lambda: Going(_noted(who, 0 if at_once else NAME_S)))
     except oslock.Unlockable:
         yield lambda rid: None
         return
@@ -115,14 +115,14 @@ def last(p, name: str) -> tuple[str, float | None] | None:
     return None
 
 
-def _noted(who: Path) -> str | None:
-    end = time.monotonic() + NAME_S
+def _noted(who: Path, wait: float) -> str | None:
+    end = time.monotonic() + wait
     while True:
         try:
             if rid := who.read_text(encoding="utf-8").strip():
                 return rid
         except (OSError, ValueError):
             pass
-        if time.monotonic() > end:
+        if time.monotonic() >= end:
             return None
         time.sleep(0.05)

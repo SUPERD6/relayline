@@ -1,10 +1,13 @@
 """Sensitivity and cheap-first wiring: fake agent CLIs, independent checks, disposable Git trees."""
 import json
+import os
 import sys
+from unittest.mock import patch
 
 import pytest
 
-from ccx import check_baseline as baseline, dispatch, leadview
+from ccx import check_baseline as baseline, delegate, dispatch, leadview
+from ccx.config import Paths
 from test_adapters import AdapterEnv
 from test_check_baseline import git, repository
 
@@ -197,10 +200,6 @@ def test_line_view_cuts_a_long_note():
 
 @pytest.mark.parametrize("escalate", [False, True])
 def test_warn_starts_review_before_check_in_both_delegate_paths(monkeypatch, escalate):
-    import os
-    from unittest.mock import patch
-    from ccx import delegate
-    from ccx.config import Paths
     from ccx.settings import set_setting
     env = AdapterEnv()
     env.setUp()
@@ -324,6 +323,15 @@ class TestSensitivityCLI(AdapterEnv):
         assert "verify the work against the task text" in self.calls()[-1]["prompt"]
         assert rec["attempts"][0]["kind"] == "check_unverified"
         assert rec["checks"][0]["passed"] is True
+
+    def test_no_other_ai_when_the_piece_was_tried_as_often_as_it_may_be(self):
+        self.j("config", "set", "check.sensitivity", "escalate")
+        self.j("config", "set", "dispatch.cheap_first", "true")
+        with patch.dict(os.environ, {**self.env, "FAKE_WRITE": "state.txt=fixed", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}, clear=True):
+            rec = delegate.run(delegate.Request(to="codex", caller="claude", brief="fix state.txt", cwd=self.work, tier="T2", mode="write",
+                                                review="off", fallback=False, enough=lambda r: True,
+                                                check=f'"{sys.executable}" -m pytest -q -p no:cacheprovider test_acceptance.py'), Paths(self.hub))
+        assert [a["tier"] for a in rec["attempts"]] == ["T1"] and rec["check"]["sensitivity"] == "insensitive"
 
     def test_escalate_same_failures_to_original_rung(self):
         out = self.checked("escalate", "same_failures", cheap=True)

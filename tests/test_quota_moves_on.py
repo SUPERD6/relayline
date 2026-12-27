@@ -1,6 +1,7 @@
 """A job that stops on its quota goes on with another vendor's agent, or says in the record and in the answer why nobody
 took it over: a named model, a resume, an automatic review, and who is able enough. Whole runs with fake CLIs."""
 import json
+import re
 import subprocess
 import sys
 import time
@@ -291,7 +292,8 @@ class TestAResume(Moves):
             return subprocess.run([sys.executable, str(CHECKPOINT), *a], cwd=self.work, env=self.env, check=True,
                                   capture_output=True, text=True).stdout.strip()
         for n, (said, want) in enumerate((({"no_fallback": False}, ["claude:opus:xhigh", "codex:gpt-6-astra:xhigh"]),
-                                          ({}, ["claude:opus:xhigh"]))):
+                                          ({}, ["claude:opus:xhigh"]),
+                                          ({"no_fallback": False, "job_limits": {"not_these": ["codex"]}}, ["claude:opus:xhigh"]))):
             task = cp("init", "--title", f"long job {n}", "--step", "part a")
             d = self.hub / "ccx" / "runs" / f"2026122{n + 1}-000000-early"
             d.mkdir(parents=True)
@@ -302,6 +304,7 @@ class TestAResume(Moves):
                 "first_rung": "claude:opus:xhigh", "ts": time.time() + n, **said}), encoding="utf-8")
             out, rec = self.go("task", "resume", task, env=OUT)
             self.assertEqual((out["restarted"], self.rungs(rec)), (d.name, want))
+            self.assertEqual((rec.get("job_limits") or {}).get("not_these"), (said.get("job_limits") or {}).get("not_these"))
 
     def test_a_step_handed_to_a_weaker_agent_says_so(self):
         for model, weaker in (("gpt-6-astra", True), ("gpt-6-luna", False)):
@@ -313,6 +316,21 @@ class TestAResume(Moves):
             self.assertIn("(quota)", out["handoff"])
             self.assertEqual("weaker" in out, weaker, (out, rec["attempts"]))
         self.assertNotIn("weaker", rec)
+
+    def test_a_step_is_not_handed_to_one_who_is_to_take_no_part(self):
+        task = subprocess.run([sys.executable, str(CHECKPOINT), "init", "--title", "job", "--step", "part a"], cwd=self.work,
+                              env=self.env, check=True, capture_output=True, text=True).stdout.strip()
+        _, rec = self.go("run", "--from", "user", "--to", "codex", "--mode", "read", "--new", "--task", task, "--step", "1", "part a",
+                         env={"FAKE_STATUS_CODEX": "quota_real", "FAKE_STATUS_CLAUDE": "quota"})
+        f = self.hub / "ccx" / "runs" / rec["run_id"] / "run.json"
+        f.write_text(json.dumps({**rec, "job_limits": {"not_these": ["claude", "codex", "gemini", "antigravity"]}}), encoding="utf-8")
+        r = self.ccx("task", "resume", task)
+        self.assertNotIn('"handoff"', r.stdout)
+        self.assertRegex(r.stdout + r.stderr, "only codex.* installed, which was to take no part in this job.*--to codex")
+        told = re.search(r"ccx (run --after \S+ --to codex) ", r.stdout)
+        _, rec = self.go(*told[1].split(), "go on")                        # with the task, and what else was said of the job
+        self.assertEqual((rec["to"], rec["job_limits"]["not_these"]), ("codex", ["claude", "gemini", "antigravity"]))
+        self.assertIn("part a", self.calls()[-1]["prompt"])
 
     def test_no_fallback_of_the_first_run_holds_for_every_later_one(self):
         rid = self.go("resume", self.first("--no-fallback"), "go on")[1]["run_id"]

@@ -146,7 +146,7 @@ class TestRefill(unittest.TestCase):
         return {"id": it["id"], "status": "done", "run": rec["run_id"]}
 
     def add(self, sec, deps=()):
-        return wq.add(self.root, "t", str(sec), deps=list(deps))["id"]
+        return wq.add(self.root, "t", str(sec), deps=list(deps), mode="read")["id"]        # writers here would take turns
 
     def starts(self):
         return [i for e, i, _ in self.events if e == "start"]
@@ -318,7 +318,7 @@ class TestRefillWithBatchRules(unittest.TestCase):
         workqueue._refill(_args(), self.root, "claude", None, {}, 2, [])
         self.assertEqual(self.trees, {w1: False, r: False, w2: True})     # w1 started alone, w2 beside it
 
-    def test_writers_beside_each_other_share_the_folder_when_it_is_dirty(self):
+    def test_writers_take_turns_in_the_folder_when_it_is_dirty(self):
         workqueue._in_git = lambda root: True
         workqueue._clean = lambda root: False
         w1, w2 = self.add(0.2, "write"), self.add(0.2, "write")

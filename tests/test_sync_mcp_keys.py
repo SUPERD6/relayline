@@ -23,7 +23,9 @@ UUID = "0a1b2c3d-1111-2222-3333-0a1b2c3d4e5f"
     ["https://mcp.example.com/s/" + "aB3" * 9 + "/mcp"], ["postgresql://postgres:123456@localhost/db"], ["https://me:1234@h/x"],
     ["--auth=me:hunter2"], ["--user=me:hunter2"], ["-ume:hunter2"], ["-u", "me:1234"], ["--from", "git+https://abcd1234efgh5678@dev.example.com/o/r"],
     ["-e", "API_KEYS=abc123,def456"], ["--api-keys", "abc123"], ["--cookies", "session=abc"], ["aB3" * 9],
-    ["https://eth.example.com/v2/aB3xY9kL-mN2pQrS7tUvW_xyz12"], ["wss://eth.example.com/v2/aB3xY9kL-mN2pQrS7tUvW_xyz12"], ["--connection-string", "Server=x;Password=ab1;"]])
+    ["https://eth.example.com/v2/aB3xY9kL-mN2pQrS7tUvW_xyz12"], ["wss://eth.example.com/v2/aB3xY9kL-mN2pQrS7tUvW_xyz12"], ["--connection-string", "Server=x;Password=ab1;"],
+    ["--api-key", "AZ12_XY34_9876"], ["--api-key=AZ12_XY34_9876"], ["-e", "TOKEN=AZ12_XY34_9876"], ["--token", "ABCD_EFGH_IJKL"], ["--api-key", "KEY_AZ12_9876"],
+    ["--header", "Authorization: Bearer AZ12_XY34_9876"], ["https://h/x?key=AZ12_XY34_9876"], ["--auth", "me:AZ12_XY34_9876"]])
 def test_a_command_with_a_key(args):
     assert key_in_command("npx", args)
 
@@ -41,7 +43,8 @@ def test_a_command_with_a_key(args):
     ["C:\\Users\\Me\\MyServer2024Build\\run.js"], ["-v", "/srv/data:/data"], ["--key-env", "MY_KEY"], ["--api-key=${API_KEY}", "stdio"],
     ["--token-file=/home/x/t", "serve"], ["-v", "/home/me/.aws/credentials:/root/.aws/credentials:ro"], ["--user", "node:node"],
     ["--config", '{"apiKey":""}'], ["-e", "TOKEN=", "img"], [f"https://raw.githubusercontent.com/o/r/{HEX}01234567/s.py"],
-    ["ssh://git@github.com/o/r"], ["postgresql://postgres@localhost/db"]])
+    ["ssh://git@github.com/o/r"], ["postgresql://postgres@localhost/db"],
+    ["--api-key", "MY_API_KEY"], ["-e", "TOKEN=GITHUB_TOKEN_2"], ["--bearer-token-env-var", "MY_SERVICE"], ["--access-key", "AWS_ACCESS_KEY_ID"], ["--rooms", "a", "--actor-id", "5"], ["--key-env", "AZ12_XY34_9876"]])
 def test_a_command_without_one(args):
     assert not key_in_command("npx", args)
 
@@ -112,3 +115,11 @@ def test_a_connection_to_ccx_stays_with_its_tool(tools):
     for targets, may in (("claude,codex", False), ("claude", True), ([], True)):
         p.mcp_registry.write_text(json.dumps({"servers": {"mine": {"command": "python", "args": serve, "targets": targets}}}), encoding="utf-8")
         assert ("made for one tool" not in run({})[1]) is may
+
+
+@pytest.mark.parametrize("command, args", [
+    ("python", ["C:\\x\\CCX\\MCP_HANDOFF.py", "serve", "--state", "s", "--room", "work", "--actor", "codex", "--rules-ok"]),
+    ("my-start.cmd", ["serve", "--room", "work", "--actor", "codex"]), ("my-start.cmd", ["practice", "--folder", "d", "--actor=home"]), ("cmd", ["/c", "python -m ccx.Mcp_Handoff serve --actor codex"])])
+def test_a_connection_to_ccx_is_known_however_it_is_written(tools, command, args):
+    p, ran, run = tools
+    assert "made for one tool" in run({"ccx": (command, args)})[1] and ran == [] and not p.mcp_registry.exists()

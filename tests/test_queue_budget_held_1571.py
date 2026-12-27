@@ -322,14 +322,16 @@ class TestSideBySide(Loops):
         self.run_queue()
         self.assertEqual(self.trees, {ids[0]: False})
 
-    def test_writers_one_after_another_in_a_folder_with_changes_do_not_share_it(self):
-        self.writers(2, clean=False)
+    @both
+    def test_writers_in_a_folder_with_changes_work_one_after_another(self, how):
+        self.together = range(1, 2)
+        ids = self.writers(2, clean=False)
         wq.set_budget(self.root, 20)
         shared: list = []
-        orig = workqueue._refill
-        with mock.patch.object(workqueue, "_refill", lambda *a: orig(*a, shared=shared)):
-            self.run_queue()
-        self.assertEqual((self.peak, shared), (1, []))
+        name = "_" + how
+        with mock.patch.object(workqueue, name, lambda *a, orig=getattr(workqueue, name): orig(*a, shared=shared)):
+            self.run_queue(how)
+        self.assertEqual((self.peak, sorted(set(shared))), (1, sorted(ids)))
 
     def test_a_raised_budget_is_seen_with_once_too(self):
         self.raised("refill", once=True)

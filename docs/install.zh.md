@@ -289,6 +289,7 @@ ccx q add "标题" --brief "..." [--dep q1] [--check CMD]   # 项目的待办队
                                     # （{"tasks": ...} 或 task-split 的 {"pieces": ...}，认 depends_on、files）
 ccx q add ... --request-id 编号      # 不确定上次 q add 成没成功？带同一个编号再发一次：已经排上的原样返回（失败或做完的也是，
                                     # 不会重跑），不会加两份；同一个编号换了内容、或计划文件改过，会拒绝
+ccx q add ... --again                # 单子里已有一字不差、还没做完的一块时，不加这个就不会再加一份，回答里说是哪一块；加了就再做一遍
 ccx q run [--gate] | resume | tree | done q3 --ok 1   # 就绪的块并行跑；多个写任务各开 worktree（仅限没有未提交改动时），依赖它们的块
                                     # 等你合并并 q done --ok 1；--gate（默认关）让所有下游都等你的结论（ccx verify 或 q done）；
                                     # 依赖失败的块标成 dep_blocked，不再一直卡着

@@ -181,6 +181,13 @@ def test_a_line_that_names_no_folder_settles_it_from_anywhere(repo, inside, monk
     assert waiting.asks(paths()) == ([], 0)
 
 
+def test_a_sub_agent_does_not_say_that_a_place_is_private(repo, inside, capsys):
+    from ccx.config import load_config
+    code, out = ask(capsys, "config", "set", "report.publish_dir", "/srv/usage#private=https://git.example/me/x")
+    assert code == 2 and json.loads(out)["kept_for_the_person"] is True and not (load_config(paths()).get("report") or {}).get("publish_dir")
+    assert ask(capsys, "report", "--publish")[0] == 2
+
+
 def test_a_path_from_here_gives_no_line_where_the_line_names_no_folder(repo, inside, capsys):
     ask(capsys, "setup", "--yes", "--hub", "../b")
     ask(capsys, "setup", "--yes", "--hub=b")
@@ -751,7 +758,7 @@ def test_a_higher_cap_of_a_piece_that_is_taken_over_is_the_persons(repo, person,
 def test_a_cap_that_the_parts_of_a_piece_do_not_get_is_not_told(repo):
     queue.add(repo, "one", "one")
     queue.update(repo, "q1", max_usd=0.4)
-    assert queue.add_split(repo, queue.load(repo)["items"]["q1"], [{"title": "a", "brief": "a", "deps": []}] * 2) == ["q2", "q3"]
+    assert queue.add_split(repo, queue.load(repo)["items"]["q1"], [{"title": x, "brief": x, "deps": []} for x in "ab"]) == ["q2", "q3"]
     assert onlyperson.asked(cli.parse(["q", "run", "--max-usd", "0.5"])) == ("cap", False)
     assert onlyperson.asked(cli.parse(["q", "run", "--retry", "q2", "--max-usd", "0.5"])) == ("cap", True)
     queue.add(repo, "whole", "whole")

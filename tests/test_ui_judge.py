@@ -60,6 +60,16 @@ class RepoEnv(Env):
 
 
 class TestJudge(RepoEnv):
+    def test_a_submodule_is_shown_the_same_however_the_person_s_git_does(self):
+        git(self.work, "config", "diff.submodule", "log")
+        (self.work / "lib").mkdir()
+        git(self.work, "update-index", "--add", "--cacheinfo", f"160000,{'a' * 40},lib")
+        git(self.work, "commit", "-qm", "lib")
+        run_dir = self.run_with_snapshots(end=False)
+        git(self.work, "update-index", "--cacheinfo", f"160000,{'b' * 40},lib")
+        workspace.write_end_tree(run_dir, self.work)
+        self.assertIn("+Subproject commit " + "b" * 40, ui.judge(self.p, "r1")["diff"])
+
     def test_real_change_from_snapshots_with_new_files(self):
         self.run_with_snapshots()
         j = ui.judge(self.p, "r1")

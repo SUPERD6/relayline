@@ -24,8 +24,8 @@ CHECKS = {"passed": "check passed", "failed": "CHECK FAILED", "broken": "the che
 
 
 def _line(text, size: int) -> str:
-    from .transcript import COMMAND_SECRETS, redact
-    return one_line(redact(str(text or ""), *COMMAND_SECRETS), size)
+    from .transcript import redact_all
+    return one_line(redact_all(str(text or "")), size)
 
 
 def _result(rec: dict | None) -> dict:
@@ -127,6 +127,7 @@ def _stands(it: dict, rec: dict | None, rid: str | None, undone: str = "") -> st
     ended = (f"ended as {kind if a['delivery'] == 'unknown' and rec.get('kind') else _line(a['delivery'], 20)}, not as done"
              if a["delivery"] != "done" else "" if rec.get("ok") else f"ended as {kind}")
     checked = ("NOT CHECKED: the check ran on an unchanged tree" if isinstance(check, dict) and check.get("unchanged_tree") else
+               "the check passed, but ran no test" if a["check"] == "weak" and check.get("none_ran") else
                CHECKS.get(a["check"], f"check: {_line(a['check'], 30)}, not known to have passed"))
     return "; ".join(x for x in (
         undone, ended, checked, "review passed" if word == "pass" else "NOT REVIEWED" if word in ("none", "not-run", "skipped", NOT_YET) else
@@ -168,10 +169,13 @@ def _piece(p, it: dict, root: Path, runs: dict) -> str:
     unsure = "whether it was redone since is NOT KNOWN; " if it.get("run") and (it["id"] not in runs or runs[it["id"]].error) else ""
     mine = _runs_of(p, it, runs)
     rid, rec = mine[0] if mine else (it.get("run"), None)
+    if works := rec and rec.get("state") != "running" and wholejob.works_of(p, rec)[0]:      # a question asked since is no newer state of it
+        rec = next(iter(wholejob.in_work(p, [x for _, x in mine if wholejob.is_work(x)])), works[0])     # nor when it was asked of an older one
+        rid = next((r for r, x in mine if x is rec), rec.get("run_id") or rid)
     said = str(_result(rec).get("summary") or it.get("summary") or "")
     undone, names, source = _left(p, mine, root)
     lines = [f"{it['id']} {_line(it.get('title'), TITLE)}" + (f" (run {rid})" if rec else ""),
-             "state: " + unsure + _stands(it, rec and wholejob.Earlier(p)(rec), rid, undone)]
+             "state: " + unsure + _stands(it, rec and wholejob.whole(p, rec), rid, undone)]
     if names:
         more = f" and {len(names) - FILES} more" if len(names) > FILES else ""
         lines.append("changed: " + ", ".join(_line(n, NAME) for n in names[:FILES]) + more + (f" ({source})" if source else ""))

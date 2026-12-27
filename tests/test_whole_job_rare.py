@@ -251,6 +251,9 @@ def test_a_question_about_one_of_two_attempts_makes_no_older_one_the_newest(tmp_
     runs = [_rec("r1", ts=1.0, **step, **yes.get("r1", {})), _rec("r2", ts=2.0, **step, **yes.get("r2", {})), _rec("r3", ts=3.0, mode="read", resumed_from=about, **step)]
     (group, latest), = workbench_history.same_work({r["run_id"]: (tmp_path, r) for r in runs})[1]
     assert (sorted(group), latest) == (["r1", "r2", "r3"], stands)
+    if not settled:                                    # the same when the answer was said to be right
+        runs[2]["verdict"] = {"ok": True, "ts": 3.5}
+        assert workbench_history.same_work({r["run_id"]: (tmp_path, r) for r in runs})[1][0][1] == stands
 
 
 STOPPED = {"mode": "read", "ok": False, "result": {"status": "blocked", "open_questions": ["Which?"]}}

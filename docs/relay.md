@@ -103,7 +103,7 @@ Exit codes of `ccx relay continue`:
 |---|---|
 | Packet prepared (no `--launch`) | `0` |
 | Launched child ended in state `exited`, child exit code zero, no check failed | `0` |
-| Failing or broken `--check`, `no_changes`, `changes_unknown`, `quota_stopped`, `rate_limit_unconfirmed`, `interrupted` (supervisor stopped, wall-time budget), `check_interrupted`, `postprocess_error`, or a non-zero child exit | `2` |
+| Failing or broken `--check`, `no_changes`, `changes_unknown`, `quota_stopped`, `rate_limit_unconfirmed`, `interrupted` (supervisor stopped, wall-time budget), `check_interrupted`, `postprocess_error`, `main_moved` (commits were pushed from this repository to the remote's main branch meanwhile), or a non-zero child exit | `2` |
 
 A passing check does not turn any of the `2` outcomes into `0`. A usage error (bad argument, missing consent such as `--old-stopped`, no `relay.enabled`) is an error exit from the CLI before anything starts.
 Claude Code **2.1.316 --help** was rechecked on 2026-11-05: `--permission-prompts none`

@@ -73,21 +73,24 @@ def launched(record: dict, inv, cli: str, mode: str, cfg: dict, warned: bool) ->
     return warned
 
 
-def go_on(record: dict, result, status, ended: bool, rung) -> list[str]:
+def go_on(record: dict, result, status, ended: bool, rung, last: bool = False) -> list[str]:
     """The servers this attempt went without that the sub-agent names in open_questions (mcp_off_note asks it to), when
     it is not done and did not end early (quota, capacity, login, model, timeout, a spend cap, a stop: each takes its
     own way). Then the run goes on once with them: `mcp_asked` (its name: as --mcp for a Codex from here on, so a
     resume keeps them and asks no more; not for a Claude, which was never given its own), the attempt's kind "mcp" (a
-    missing tool, not the model's ability: learn, ways) and `mcp_retry`. Once a run: from then on no attempt has an
+    missing tool, not the model's ability: learn, ways) and `mcp_retry`. `last`: no AI is called again in this run, but one that
+    goes on in this session later has them. Once a run: from then on no attempt has an
     mcp_off to name (agents.codex.launch_kw)."""
     from .agents.codex import mcp_asked_for
     wanted = [] if status == "done" or ended else mcp_asked_for(record.get("mcp_off"), result)
     if wanted:
         record["mcp_asked"] = record["attempts"][-1].get("agent") or True
-        record["attempts"][-1]["kind"] = "mcp"
+        record["attempts"][-1].update(ended=record["attempts"][-1].get("kind"), kind="mcp")      # `ended`: for whether it is the same error again (nod._how)
         record["mcp_retry"] = {"servers": wanted, "off": list(record["mcp_off"]), "from": rung,
                                "attempt": len(record["attempts"])}
-    return wanted
+        if last:
+            not_gone_on(record)
+    return [] if last else wanted
 
 
 def not_gone_on(record: dict) -> None:

@@ -311,6 +311,13 @@ def _starter(by: dict, ups: dict, mine: str | None, here: str) -> str | None:
     return None if runners.ccx_alive({"ccx_pid": pid, "ccx_start": start, "host": here}) else "gone"
 
 
+def levels_below(cfg: dict) -> int | None:
+    """How many more times a job started here may be handed on; its sub-agent gets CCX_DEPTH + 1. None: defaults.max_depth
+    allows it to no sub-agent."""
+    most = int((cfg.get("defaults") or {}).get("max_depth", 1))
+    return max(0, most - int(os.environ.get("CCX_DEPTH", "0") or 0) - 1) if most > 1 else None
+
+
 def inside_job(p, *, lasting: bool = False, sure: bool = False) -> str | None:
     """Why this process counts as part of a sub-agent's job, in words, or None when it does not. `lasting`: only what
     stays so as long as this process lives; a record that cannot be read just now is then left to the next look.

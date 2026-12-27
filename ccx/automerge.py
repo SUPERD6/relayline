@@ -10,6 +10,7 @@ from .assessment import assess, task_program
 from .config import Paths, load_config
 from .printed import folder, shown
 from .stillthere import not_wanted_back
+from .wholejob import works_of
 
 
 def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: list | None = None,
@@ -81,12 +82,23 @@ def _cut_off(p: Paths, repo: Path, clear: bool) -> tuple[dict | None, dict]:
     return cut, {k: v for k, v in (("unfinished_cleared", cleared), ("unfinished_elsewhere", elsewhere)) if v}
 
 
+def _put_aside(p: Paths, run_id: str, rec: dict) -> str | None:
+    """The run whose work the person did not want in the project: this one, or one before it whose changes are in the same folder.
+    A yes to this one, given after that, is one to all that is there."""
+    same = [r for r in works_of(p, rec, all_of_them=True)[0] if r.get("run_id") != run_id and r.get("cwd") == rec.get("cwd")]
+    out = notin.put_aside([{**rec, "run_id": run_id}, *same])
+    return str(out.get("run_id")) if out else None
+
+
 def _of_the_run(p: Paths, run_id: str, rec: dict) -> tuple[list[str], set[str]]:
     """(what the run's own record says against a merge, which parts of its assessment that has said already)."""
     no: list[str] = []
     if rec.get("stop_requested") or (p.runs / run_id / "stop.request").exists():
         # also the file itself: a stop can land after the record was written (#828)
         no.append("a stop was requested (`ccx stop`): the person decides")
+    if (put := _put_aside(p, run_id, rec)) is not None:
+        no.append(f"{'it' if put == run_id else f'run {put}, whose work it goes on with,'} was put aside (`ccx verify {put} --dismiss`): "
+                  f"only `ccx q accept {run_id}` puts it in after all")
     if not rec.get("ok") or (rec.get("kind") not in (None, "ok")):
         no.append(f"the run did not end ok ({rec.get('kind') or rec.get('state')})")
     c = rec.get("check") or {}
@@ -137,8 +149,6 @@ def _turned_down(p: Paths, repo: Path, run_id: str, rec: dict) -> tuple[list[str
     against, told = _of_the_run(p, run_id, now)
     assessment = assess(now)
     said = [*against, *autonomy.assessed(assessment, told)]
-    if now.get("dismissed") and not rec.get("dismissed"):
-        said.append("it was put aside (`ccx verify --dismiss`)")
     if now.get("checked_tree") != rec.get("checked_tree"):
         said.append("it was checked again meanwhile, on other content")
     if gone := not_wanted_back(p, repo, [run_id], f"ccx verify {run_id} --ok 0"):
@@ -310,6 +320,17 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
                 return {**out, "can_merge": False,
                         "why_not": [f"{moved}; {stays}: {autonomy._retry(run_id)}"]}
             m = autonomy.merge_branch(repo, branch, f"Merge {branch} (ccx autonomy L2)", ref=sha)
+            # What is left of the window: after project_moved read the branch name, merge_branch's look at the files in the way
+            # and the start of `git merge` (after the tip was read, the name's read too). Where the merge landed is read from the
+            # merge commit itself, not from what is checked out now or from merge_branch's `prev` (read before `git merge`)
+            where = autonomy.landed(repo, sha, target, head0, st["protected"], m["head"], old) if m.get("merged") else None
+            if where:                      # written down before anybody can say no to it: then they are told that it is in
+                row = {"type": "auto_merge", "run_id": run_id, "repo": str(repo), "into": where["into"],
+                       "from": where["from"], "head": where["head"], "lines": lines, "files": len(files), "ts": time.time()}
+                if where["warning"]:
+                    row.update(confirmed_into=target, off_target=True)
+                ledger.append_event(p, row)
+                autonomy.keep_merge(p, run_id, row)
     except oslock.Unlockable as e:
         return {**out, "can_merge": False, "why_not": [
             ("somebody is giving a verdict on this run" if str(e) == "busy" else f"the verdict of this run could not be locked ({e})")
@@ -319,10 +340,6 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
         return {**out, "can_merge": False, "why_not": [f"{m['error']}; {stays}: {autonomy._retry(run_id)}"]}
     if not m["merged"]:
         return {**out, "can_merge": False, "why_not": [f"merge failed, aborted: {autonomy._failed(m)}"]}
-    # What is left of the window: after project_moved read the branch name, merge_branch's look at the files in the way and the
-    # start of `git merge` (after the tip was read, the name's read too). Where the merge landed is read from the
-    # merge commit itself, not from what is checked out now or from merge_branch's `prev` (read before `git merge`)
-    where = autonomy.landed(repo, sha, target, head0, st["protected"], m["head"], old)
     if where is None:
         # `--no-ff` makes a merge commit whenever there is something to merge, and there is none: what the project
         # had checked out by then had the commit already. No branch moved, so nothing is written and nothing undone
@@ -331,12 +348,6 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
             f"confirmed) to something that has the commit {sha[:12]} already, so nothing was merged and no branch "
             f"moved (git merge 没有建新的合并提交：合并那一刻项目检出的已经包含这个提交，什么也没合并); it stays on "
             f"{branch}: `git -C {folder(repo)} log --graph -5 --oneline --all`"]}
-    row = {"type": "auto_merge", "run_id": run_id, "repo": str(repo), "into": where["into"],
-           "from": where["from"], "head": where["head"], "lines": lines, "files": len(files), "ts": time.time()}
-    if where["warning"]:
-        row.update(confirmed_into=target, off_target=True)
-    ledger.append_event(p, row)
-    autonomy.keep_merge(p, run_id, row)
     notin.tried(p.runs / run_id, "ccx", {"result": "merged", "into": where["into"], "was": where["from"], "head": where["head"]})
     note = {"note": "merged locally only: pushing and any PR into main still follow the project's rules"}
     if not where["warning"]:     # into target on top of head0: `from` is head0, the merge's own first parent

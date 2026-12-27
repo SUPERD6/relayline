@@ -548,7 +548,7 @@ def hist_of_run(rec: dict, title: str) -> list[dict]:
         k = "over_budget" if rec.get("kind") == "max_usd" else rec.get("kind")
         st = (rec.get("result") or {}).get("status")
         key = ("h_" + k) if k in ("needs_write", "check_failed", "check_broken", "review_failed", "quota", "capacity", "timeout",
-                                  "over_budget", "no_changes", "env", "ok_self_checked") \
+                                  "over_budget", "no_changes", "env", "ok_self_checked", "main_moved") \
             else "h_done" if rec.get("ok") and st in ("done", "partial") else "h_failed"
         if key == "h_check_broken" and (rec.get("check") or {}).get("own_files_changed"):
             key = "h_own_files"
@@ -1892,7 +1892,7 @@ def judge(p: Paths, run_id: str) -> dict:
         listed, more, ok = _git_read(repo, ["diff", "-z", *RAW, "-M", base, end_tree], 16_000_000)
         keys = key_files_of(listed, snap)              # the page hands this diff to a reviewer too: they are only named there
         diff, cut, ok = (b"", False, False) if more or not ok else _git_read(repo, [
-            "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative", base, end_tree,
+            "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative", "--submodule=short", base, end_tree,
             *(spec or ["--", "."] if keys else spec), *left_out(keys)], JUDGE_DIFF_MAX)
     if ok:
         keys = [pair for pair in keys if not {n for n in pair if n} <= {*was_untracked}]
@@ -3721,12 +3721,14 @@ class UI:
 
 def _to_hand_on(value, key: str = ""):
     """`value` for a page that may go to someone else: what looks like a key or a password is taken out of every text."""
-    from .transcript import COMMAND_SECRETS, redact
+    from .transcript import redact, redact_all, redact_words
     if isinstance(value, dict):
         return {k: _to_hand_on(v, k) for k, v in value.items()}
     if isinstance(value, (list, tuple, set)):
         return [_to_hand_on(v, key) for v in value]
-    return redact(value, *(COMMAND_SECRETS if key == "cmd" else ())) if isinstance(value, str) else value
+    if not isinstance(value, str):
+        return value
+    return redact_all(value) if key == "cmd" else redact(redact_words(value))
 
 
 def export(p: Paths, out: Path, project: Path | None = None, days: float = 7) -> Path:

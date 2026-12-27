@@ -3,7 +3,6 @@ and if not, why. `delegate.run` does the switch; `ccx/takeover.py` is something 
 another tool's own stopped conversation."""
 from __future__ import annotations
 
-import os
 import sys
 import time
 from pathlib import Path
@@ -60,9 +59,9 @@ def not_over(oc, ended: tuple, cfg: dict) -> str | None:
         return why_beside(said_left(left))
     if doubt := oc.tree_job or ("" if whole else "ccx could not look at all programs it may have left running"):
         return f"it is not certain that all of it has ended ({doubt})"
-    deep = int(os.environ.get("CCX_DEPTH", "0") or 0) + 1 < int((cfg.get("defaults") or {}).get("max_depth", 1))
+    from .nested import levels_below
     # a run of its own, and what that left, are none of the programs above
-    return "it may have delegated part of the job (defaults.max_depth), and ccx cannot tell whether that is over" if deep else None
+    return "it may have delegated part of the job (defaults.max_depth), and ccx cannot tell whether that is over" if levels_below(cfg) else None
 
 
 def why_beside(left: list[str]) -> str:
