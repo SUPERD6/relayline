@@ -5,6 +5,7 @@ import json
 import ntpath
 import os
 import socket
+import subprocess
 import sys
 import time
 import unittest
@@ -19,6 +20,7 @@ from ccx import apidoes, diskroom, doctor, folderhold, gitpaths, hello, listwake
     personcheck, queue as wq, queueruns, standby, stop, waitlist  # noqa: E402
 from ccx.api import Api, Caller  # noqa: E402
 from ccx.commands import common, go_on, workqueue  # noqa: E402
+from ccx.commands.list_on import news  # noqa: E402
 from ccx.commands.workqueue import left_alone  # noqa: E402
 from ccx.config import load_config  # noqa: E402
 
@@ -575,6 +577,110 @@ class TheList(Alarmed):
         self.change(at=time.time() - 60)
         self.alarm()
         self.assertEqual((self.status(one), self.windows.none()), ("done", True))
+
+    # ------------------------------------------------------------ another branch in the folder
+    def writers(self, **plan):
+        """`waiting`, for pieces that change files: its limit stopped the second."""
+        self.git("add", "-A")
+        self.git("commit", "-qm", "all", "--allow-empty")
+        plan = plan or {"one": [DONE], "two": [LIMIT, DONE]}
+        self.answers(**{w: [{**a, "write": {str(self.work / f"{w}.py"): f"n = {n}\n"}} if a is DONE else a for n, a in enumerate(of)]
+                        for w, of in plan.items()})
+        ids = [self.ccx("q", "add", w, "--brief", f"look at <{w}>", "--to", "claude", "--mode", "write", "--check", "exit 0")[1]["id"]
+               for w in plan]
+        self.ccx("q", "nod")
+        return ids, self.ccx("q", "run", "--from", "codex", "--max", "1")[1]
+
+    def says(self, *args):
+        return subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True, text=True).stdout.strip()
+
+    def branch(self):
+        return self.says("symbolic-ref", "--short", "HEAD")
+
+    def test_another_branch_checked_out_holds_the_list_until_its_own_is_back(self):
+        (one, two), got = self.writers()
+        self.assertEqual((self.status(one), self.status(two), got["list"]["why"]), ("done", "todo", "limit"), got)
+        was = self.branch()
+        self.git("checkout", "-q", "-b", "mine")
+        self.limit_is_back()
+        self.alarm()
+        self.assertEqual((self.resumed, self.asked("two"), self.status(two)), ([], 1, "todo"))
+        self.assertAlmostEqual(self.windows.entry["at"], time.time() + go_on.AGAIN_S, delta=30)
+        self.assertIsNone(self.windows.waker, "it does not wake the computer for that")
+        for said in (self.ccx("q", "ls")[1], self.ccx("q", "ls", "--long")[1]["go_on"]):
+            self.assertIn(f"branch mine is checked out, and the list stopped on branch {was}", said)
+        self.change(at=time.time() - 60)
+        self.alarm()
+        self.assertEqual((self.resumed, len(self.lists())), ([], 1), "it still waits")
+        self.git("checkout", "-q", was)
+        self.change(at=time.time() - 60)
+        self.alarm()
+        self.assertEqual((self.status(two), self.asked("two"), self.windows.none()), ("done", 2, True))
+
+    def test_a_person_goes_on_with_it_on_any_branch_and_then_it_is_that_one(self):
+        (one, two, three), _ = self.writers(one=[DONE], two=[LIMIT, LIMIT, DONE], three=[DONE])
+        self.git("checkout", "-q", "-b", "mine")
+        self.limit_is_over()
+        self.ccx("q", "run", "--from", "codex", "--max", "1")
+        self.assertEqual((self.asked("two"), self.lists()[self.key]["branch"]), (2, "refs/heads/mine"))
+        self.limit_is_back()
+        self.alarm()
+        self.assertEqual((self.status(two), self.status(three)), ("done", "done"))
+
+    def checked_out_meanwhile(self, look):
+        """The list goes on, and another branch is checked out right before ccx looks for the `look`th time whether to go on."""
+        (one, two), _ = self.writers(one=[LIMIT, DONE], two=[DONE])
+        was, real, seen = self.branch(), workqueue._budget_stop, []
+
+        def budget_stop(*args, **kw):
+            seen.append(1)
+            if len(seen) == look:
+                self.git("checkout", "-q", "-b", "mine")
+            return real(*args, **kw)
+        self.limit_is_back()
+        with mock.patch.object(workqueue, "_budget_stop", budget_stop):
+            self.alarm()
+        self.assertEqual((self.status(two), self.asked("two"), self.asked("one")), ("todo", 0, min(look, 2)))
+        self.assertIn(f"the list stopped on branch {was}", self.lists()[self.key]["held"])
+        self.git("checkout", "-q", was)
+        self.limit_is_back() if self.status(one) == "todo" else self.change(at=time.time() - 60)
+        self.alarm()
+        self.assertEqual((self.status(one), self.status(two), self.windows.none()), ("done", "done", True))
+
+    def test_a_branch_checked_out_after_the_alarm_looked_counts_too(self):
+        self.checked_out_meanwhile(1)
+
+    def test_and_one_checked_out_while_a_piece_was_at_work(self):
+        self.checked_out_meanwhile(4)
+
+    def test_a_restart_and_news_go_by_the_branch_too(self):
+        (_, two), _ = self.writers()
+        self.git("checkout", "-q", "-b", "mine")
+        self.limit_is_over()
+        self.assertFalse(news(self.work))
+        self.change(at=None, cut=time.time() - 60)
+        self.alarm()
+        self.assertEqual((self.resumed, self.asked("two"), len(self.lists())), ([], 1, 1))
+
+    def test_what_only_reads_goes_on_on_any_branch(self):
+        (_, two), _ = self.waiting("--max", "1")
+        self.git("checkout", "-q", "-b", "mine")
+        self.limit_is_back()
+        self.alarm()
+        self.assertEqual((self.status(two), self.windows.none()), ("done", True))
+
+    def test_on_no_branch_it_goes_by_the_commit(self):
+        self.git("checkout", "-q", "--detach")
+        (_, two), _ = self.writers()
+        self.git("commit", "-qm", "further", "--allow-empty")               # a piece may have made one
+        self.assertIsNone(listwake.elsewhere(self.work, self.lists()[self.key]))
+        self.git("checkout", "-q", "HEAD~1")
+        self.git("commit", "-qm", "another", "--allow-empty")
+        self.git("checkout", "-q", "HEAD~1")
+        self.git("commit", "-qm", "a third", "--allow-empty")
+        e = {**self.lists()[self.key], "branch": self.says("rev-parse", "HEAD@{2}")}
+        self.assertIn("commit ", listwake.elsewhere(self.work, e))
+        self.assertIsNone(listwake.elsewhere(self.work, {**e, "branch": None}), "one from before ccx kept it")
 
     def test_what_happens_after_the_alarm_rang_counts_too(self):
         for argv in (("q", "nod", "--off"), ("stop", "--all"), ("config", "set", "run.go_on", "false")):

@@ -40,6 +40,8 @@ class TestPlan(unittest.TestCase):
             subagents.parse_spec("many")
         self.assertEqual(subagents.cap_usd(None, {}), 2.0)
         self.assertEqual(subagents.cap_usd(0.3, {"subagents": {"max_usd": 5}}), 0.3)
+        for odd in (float("inf"), float("nan"), -1, True, "x"):         # would hold nothing: the usual one does
+            self.assertEqual([subagents.cap_usd(odd, {}), subagents.cap_usd(None, {"subagents": {"max_usd": odd}})], [2.0, 2.0])
 
 
 class TestRuns(Env):

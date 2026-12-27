@@ -824,7 +824,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      the request that reaches the cap (kind `max_usd`, `stopped_before: "rest of the attempt"`), nothing it changed is
      undone, and `ccx resume` goes on in its session once it is given a higher cap (below). So the total can go over by the requests that were under way. How the usage
      of finished requests is read: Claude Code and Codex, their session files, those of
-     their own sub-agents included; Antigravity and `dsh`, their output. Gemini CLI
+     their own sub-agents included (so a one-off question to Codex, `ccx ask` say, keeps its session file when it has a cap); Antigravity and `dsh`, their output. Gemini CLI
      reports only at its end, and a model without a price (most Antigravity ones) cannot be counted in dollars at all: ccx says so
      before it starts, in `--dry-run` and on the receipt (`max_usd_late`, `max_usd_unpriced`), and only the time limit
      (`defaults.timeout_sec`, 30 min) ends a long attempt there. A running review finishes (a review stage of `ccx way --preset` is stopped like any attempt). Cache reads count at their own lower
@@ -1613,7 +1613,8 @@ tasks next to the old one ([bench/try_model.py](../bench/README.md#is-a-new-mode
 DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, deepseek-v4-pro · max for T4.
 
 **Pay-per-token agents** (the providers in `[providers.*]`, `dsh` and modules billed `per_token`) spend real money, so each has a `daily_usd` cap
-(default $1, also for a provider you added without one). Every `[providers.*]` entry counts as billed per token, one that
+(default $1, also for a provider you added without one; from 0 to 10000: with anything else nothing
+billed per token starts, and ccx says which setting it is; the same for `paid_daily_usd`). Every `[providers.*]` entry counts as billed per token, one that
 uses a sign-in or a server of your own too: its models need a price (`prices."<model>"`; 0 for a free server), and
 `daily_usd` can say more. Agents that use the same key are one account: `deepseek`, `deepseek-codex` and `dsh` cost at most one
 `daily_usd` together (with different ones, each stops at its own). ccx tells by the name of the key's variable and the

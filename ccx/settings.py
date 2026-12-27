@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import modules, overflow
 from .agents import NAMES, acp
-from .config import (WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, Paths, check_names, load_config, modules_agreed, modules_on,
+from .config import (WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, Paths, check_names, day_usd, load_config, modules_agreed, modules_on,
                      read_modules, worktree_fetch_timeout)
 from .jsonfile import atomic_json
 from .rungs import parse_list
@@ -152,6 +152,11 @@ def _not_negative(number, rule: str, key: str, raw: str) -> str:
     ..." prefix."""
     if not 0 <= number(raw) < float("inf"):
         raise ValueError(f"{key} must be {rule}")
+    return raw
+
+
+def _day_usd(key: str, raw: str) -> str:
+    day_usd(key, _not_negative(float, "0 (no total) or a positive amount", key, raw))          # the rule a run reads it with
     return raw
 
 
@@ -391,7 +396,7 @@ SETTINGS = {
     "run.paid_daily_usd": Setting(float, "real money: what all agents billed per token ([providers.*], dsh, such modules) may cost together "
                                          "per day; they are stopped at three quarters of it, their work kept: the rest is for the request on its way (0 = no total, the default; "
                                          "each account's own daily_usd holds as well)",
-                                  before=partial(_not_negative, float, "0 (no total) or a positive amount")),
+                                  before=_day_usd),
     "run.max_tokens": Setting(int, "default --max-tokens of ccx run / resume: the same cap counted in tokens (fresh input, cache "
                                    "writes, cache reads and output), so it also holds for a model without a price (0 = no "
                                    "limit, the default; ccx way, batch, q run and task resume do not read it)",

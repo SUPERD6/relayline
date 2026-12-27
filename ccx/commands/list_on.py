@@ -50,7 +50,8 @@ def news(root: Path, **more: str) -> bool:
         if runner(root):
             listwake.news_file(p, root).touch()             # it may be about to end, or do a single piece: `afterwards`
             return True if runner(root) else afterwards(root)       # it has looked for that file already
-        if e.get("ended") and nod.due(p, root, cfg, left_alone(root))["next"] == "now" and not listwake.paid(root, cfg):
+        if (e.get("ended") and nod.due(p, root, cfg, left_alone(root))["next"] == "now" and not listwake.paid(root, cfg)
+                and not listwake.elsewhere(root, e)):
             came = {"at": time.time(), "why": "news", "n": 1, "session": e.get("session"), "said": e.get("said")}
             start(p, root, e, came, {"lone": True}, **more)
             return True

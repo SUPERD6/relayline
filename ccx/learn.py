@@ -675,11 +675,11 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
 
 def _is_price(row) -> bool:
     """Has it the numbers `price_usd` counts with? The multipliers may be left out. Not nan or inf: they would go into
-    the run's record (#1777)."""
+    the run's record (#1777). Nor one below 0: work would lower what was spent, and no cap would hold."""
     need, may = ("input", "cached", "output"), ("cache_write_5m_mult", "cache_write_1h_mult", "long_prompt_tokens",
                                                 "long_prompt_mult")
     return (isinstance(row, dict) and all(k in row for k in need)
-            and all(isinstance(row.get(k, 1), (int, float)) and math.isfinite(row.get(k, 1)) for k in need + may))
+            and all(isinstance(row.get(k, 1), (int, float)) and 0 <= row.get(k, 1) < math.inf for k in need + may))
 
 
 def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = None,

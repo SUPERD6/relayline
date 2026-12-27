@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .. import (daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, publish, recover, report, snapshots, whochanged,
                 wholejob, workspace)
-from ..config import daily_cap, load_config, paths
+from ..config import daily_cap, load_config, paid_total, paths
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
 from ..landed import undo
@@ -516,7 +516,7 @@ def cmd_agents(a) -> int:
         return 0
     def day(name):
         others = [x for x in daymoney.account(cfg, name) if x != name]
-        total = (cfg.get("run") or {}).get("paid_daily_usd")
+        total = paid_total(cfg)
         return {"daily_usd": daily_cap(cfg, name), **({"daily_usd_shared_with": others} if others else {}),
                 **({"paid_daily_usd": total} if total else {})}
 

@@ -32,6 +32,12 @@ those that had theirs do not get another. Nobody goes on that is weaker than the
 job, and what every vendor used counts towards its one cap; without a cap (`--max-usd`, `[run] max_usd`) every wait may cost one more turn of each.
 What you held the run to stays (`--no-subagents`, `--subagents`, `--budget`, `--no-escalate`, `--no-fallback`, `--review`, `--context off`).
 
+**A queue waits for its branch.** When another branch is checked out in the folder than when the queue stopped, and one of its open
+pieces would change files, it does not go on there, also when you switch while it is at work by itself: it stops before the next
+piece. `ccx q ls` says which branch it waits for; ccx looks again every half hour while the computer is on, for a week. To go on
+where you are now, run `ccx q run` yourself: from then on it is that branch. On no branch (a detached HEAD) it goes by the commit.
+Pieces that only read, and folders without git, are not held up.
+
 **Only while plugged in.** On battery nothing is woken, started or kept awake; ccx looks again every half hour while the
 computer is on. Whether an alarm may wake the computer is decided when it is set. Plugged in then and unplugged while asleep: Windows' own
 setting for wake timers on battery decides whether it wakes; no work starts then. On battery then and plugged in later: it is not

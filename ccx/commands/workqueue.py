@@ -68,6 +68,8 @@ def _cmd_q(a) -> int:
         # own state too, outside the project, where the queue file is (ccx/plan_check.py::mark_typed). Not while the piece
         # waits for `ccx q confirm`: nobody can tell then who typed it, so its check is held to the rules for a plan's
         refuse_unless_every_line_runs(a.check)
+        if a.budget is not None and not 0 <= a.budget < math.inf:
+            raise ValueError("--budget has to be an amount in dollars, 0 or more")
         it = wq.add(root, a.title, a.brief or a.title, deps=a.dep or [], parent=a.parent, check=a.check,
                     check_from=plan_check.FLAG if a.check else None,
                     minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget,
@@ -254,6 +256,7 @@ def _with_nod(a, root: Path, yes: nod.Nod, came: dict | None) -> int:
              "agreed": agreed if came or getattr(a, "agreed_later", False) else {}}
     yes.capped = agreed if personcheck.asks() else None
     a.watch = listwake.Watch(p, root, again, came, bool(a.once))
+    yes.elsewhere = a.watch.elsewhere
 
     def refused(why: str) -> None:              # before it began: `_run` leaves word itself
         if not (a.ended or a.watch.off):

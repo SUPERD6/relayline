@@ -64,7 +64,7 @@ from .fixrounds import FIX_ROUND_STEP, fix_brief
 from .jsonfile import atomic_json
 from .relaypack import task_text
 from .request import Request
-from .review import review_run as _review
+from .review import cost_of, review_run as _review
 from .review_task import ASKED_THEN, rules_from
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
                        verify_builtin)
@@ -267,28 +267,36 @@ def _start_review(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, ru
     from .workspace import _check_doubt
     shadow = dict(record, result=result)
     shadow["check"] = {"cmd": req.check, "passed": True, **_check_doubt(req.check, cwd)}
-    cancel = threading.Event()
+    cancel, asked = threading.Event(), []
 
     def go() -> None:
-        _timed_review(req, p, cfg, shadow, cwd, run_dir, cancel=cancel, background=True)
+        _timed_review(req, p, cfg, shadow, cwd, run_dir, cancel=cancel, background=True, asked=asked)
 
     t = threading.Thread(target=go, name=f"ccx-review-{record['run_id']}", daemon=True)
     t.start()
-    return {"thread": t, "cancel": cancel, "shadow": shadow, "run_id": record["run_id"]}
+    return {"thread": t, "cancel": cancel, "shadow": shadow, "run_id": record["run_id"], "asked": asked, "req": req}
 
 
 def _timed_review(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, cancel=None,
-                  background: bool = False) -> None:
+                  background: bool = False, asked: list | None = None) -> None:
     """Run the review (review_run) and, when it recorded one, stamp record["review"] with when it started and ended
     (wall clock, UTC ISO 8601), how long it took (monotonic `seconds`) and whether it ran beside the check (#392).
     A review that can't run never fails the work itself: it is recorded as not-run, timed the same way."""
     before = record.get("review")
     started, t0 = wall_now(), time.perf_counter()
+    asked = [] if asked is None else asked
+
+    def ask(*of) -> dict:
+        asked.append(run(*of))
+        return asked[-1]
     try:
-        _review(req, p, cfg, record, cwd, run_dir, run_agent=run, **({"cancel": cancel} if cancel is not None else {}))
+        _review(req, p, cfg, record, cwd, run_dir, run_agent=ask, **({"cancel": cancel} if cancel is not None else {}))
     except Exception as e:  # noqa: BLE001 — a review that can't run never fails the work itself
         record["review"] = {"verdict": "not-run", "error": f"{type(e).__name__}: {e}"[:200]}
     rv = record.get("review")
+    if asked and (rv is before or "usd" not in (rv or {})):         # called off between two reviewers, or it broke: what they cost
+        rv = record["review"] = {"verdict": "not-run", "error": "it was called off before it was over",
+                                 **(rv if rv is not before else {}), **cost_of(asked, req)}
     # identity, not equality: review_run (and review_tests.run_review) always assign a new dict to record["review"]
     # when they record a review, so the same object as before means no review was recorded this time. If one ever
     # updates record["review"] in place instead, this check must change (it would then leave that review untimed)
@@ -334,6 +342,9 @@ def _finish_review(bg: dict, record: dict, p: Paths, keep: bool, wait: float = 1
         _stop_reviews(p, bg["run_id"])
         t.join(0.5)
     rv, was = shadow.get("review") or {}, record.get("review_dropped") or {}
+    if t.is_alive():                      # one that does not stop: what it comes to is not known, those before it are
+        rv = cost_of(bg["asked"], bg["req"])
+        rv.update({k: rv.get(k, 0) + 1 for k in ("usd_unknown", "used_unknown")})
     unknown = {k: (was.get(k) or 0) + int(rv[k]) for k in ("usd_unknown", "used_unknown") if rv.get(k)}
     if rv.get("usd") or rv.get("used") or unknown:   # what it cost all the same
         record["review_dropped"] = {"usd": round((was.get("usd") or 0) + (rv.get("usd") or 0), 4),
@@ -2424,7 +2435,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             prompt, session, dispatch_phase, i = anew(oc) + still_asked(oc.result), None, "escalation", i + 1 + unpaid["skip"]
             print(f"ccx: {unpaid['why']}; going on with {plan[i]['rung']}", file=sys.stderr, flush=True)
             continue
-        if day and req.ephemeral and not req.keep_session:        # what it spends while it works is read from its session file (ccx/recover.py)
+        # what it spends while it works is read from its session file (ccx/recover.py), which a cap needs
+        if req.ephemeral and not req.keep_session and (day or livecap.needs_session(req, cli)):
             req.keep_session = record["session_kept"] = True
         if unpaid:
             kept_back, oc = unpaid["why"], _unpaid_stop(oc, unpaid)

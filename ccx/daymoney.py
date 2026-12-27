@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from . import ledger, livecap, oslock
 from .childenv import CLAUDE_LOGIN, GEMINI_LOGIN, OPENAI_LOGIN, args_key_names, override_values
-from .config import MODULES, billing_table, daily_cap, unknown_run_usd, warn_once
+from .config import MODULES, billing_table, daily_cap, paid_total, unknown_run_usd, warn_once
 from .metering import amount, day_known, day_lost, day_part, day_rest, day_settle
 from .runners import ccx_alive
 
@@ -68,12 +68,12 @@ def account(cfg: dict, agent: str) -> list[str]:
 
 def limits(cfg: dict, agent: str) -> list[tuple[float, list[str], str]]:
     """What holds `agent` to an amount a day: [(USD, whose money counts, the setting)]; [] for a subscription."""
-    out, total = [], (cfg.get("run") or {}).get("paid_daily_usd")
+    out = []
     if (cap := daily_cap(cfg, agent)) is not None:
         unknown_run_usd(cfg, agent)              # a wrong amount there is said before anything starts
         out.append((cap, account(cfg, agent), "daily_usd"))
-    if total and agent in (everyone := paid(cfg)):
-        out.append((float(total), sorted(everyone), TOTAL))
+    if agent in (everyone := paid(cfg)) and (total := paid_total(cfg)):
+        out.append((total, sorted(everyone), TOTAL))
     return out
 
 

@@ -726,6 +726,16 @@ def _title(brief, size: int = 60) -> str:
     return redact_words(str(brief)[:4000], commits=True)[:size]
 
 
+def _budget(piece: str, raw):
+    """A piece's own budget, as the plan has it. One that is no amount (nan, inf) would hold nothing."""
+    try:
+        if raw is None or not isinstance(raw, bool) and 0 <= float(raw) < float("inf"):
+            return raw
+    except (TypeError, ValueError, OverflowError):
+        pass
+    raise ValueError(f"plan task {piece}: budget_usd = {str(raw)[:40]} is no amount: write a number of USD, 0 or more")
+
+
 def new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = None, request_id: str | None = None,
               piece_of: tuple[str, str, str] | None = None, **extra) -> dict:
     """The next piece of the queue `q`, put into `q` and returned as the fields of its "add" row, not yet written: the
@@ -1716,7 +1726,7 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
                        check_from="plan" if t.get("check") not in (None, "") else None,   # ccx/plan_check.py
                        mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,
                        mode_from=None if t.get("brief") else own,     # read or write: from the piece's own words
-                       budget_usd=t.get("budget_usd", t.get("budget")),
+                       budget_usd=_budget(k, t.get("budget_usd", t.get("budget"))),
                        piece_of=(request_id, digest, k) if digest else None)
         ids[k] = it["id"]
         if it.get("already_queued"):

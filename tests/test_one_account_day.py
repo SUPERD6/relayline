@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ccx import daymoney, ledger, livecap, metering, needsyou, queue, recover, snapshots  # noqa: E402
 from ccx.commands import workqueue  # noqa: E402
-from ccx.config import Paths, load_config  # noqa: E402
+from ccx.config import Paths, daily_cap, load_config, paid_total  # noqa: E402
 from test_live_cap_1616 import OTHERS  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
@@ -144,6 +144,34 @@ class TestNoLimitWritten(Day):
         self.assertEqual(self.calls(), before)
         self.mine('prices.dear = { input = 9000, cached = 9000, output = 9000 }\ndaily_usd = 5000\n')
         self.assertEqual(daymoney.limits(self.cfg(), "mine")[0][0], 5000)
+
+    def test_what_is_no_limit_starts_nothing(self):
+        self.env["MINE_KEY"] = KEY
+        priced = 'prices.dear = { input = 9000, cached = 9000, output = 9000 }\n'
+        for raw in ("inf", "-inf", "nan", "1e999", "1e300", "10000.01", "-1", "true"):
+            with self.subTest(raw):
+                self.mine(f"{priced}daily_usd = {raw}\n")
+                r = self.ccx(*self.argv("claude", "--provider", "mine", "--model", "dear"))
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("is not a limit for a day: write a number of USD from 0 to 10000", r.stdout + r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+        for raw in ("inf", "nan", "1e300", "-1", "true"):
+            with self.subTest(total=raw):
+                self.mine(f"{priced}daily_usd = 1\n[run]\npaid_daily_usd = {raw}\n")
+                for argv in (self.argv("claude", "--provider", "mine", "--model", "dear"), ["agents"]):
+                    r = self.ccx(*argv)
+                    self.assertIn("is not a limit for a day", r.stdout + r.stderr)
+                    self.assertNotIn("Traceback", r.stderr)
+        for price in ("-9000", "nan", "inf"):
+            with self.subTest(price=price):                        # it would take from what the others spent
+                self.mine(f"prices.dear = {{ input = {price}, cached = 1, output = 1 }}\n")
+                self.assertNotEqual(self.ccx(*self.argv("claude", "--provider", "mine", "--model", "dear")).returncode, 0)
+        self.assertFalse([c for c in self.calls() if c["prompt"]])
+
+    def test_none_and_the_highest_are_limits(self):
+        for raw, usd in (("0", 0), ("10000", 10000)):
+            self.mine(f"daily_usd = {raw}\n[run]\npaid_daily_usd = {raw}\n")
+            self.assertEqual((daily_cap(self.cfg(), "mine"), paid_total(self.cfg())), (usd, usd))
 
     def test_a_model_without_a_price_does_not_start(self):
         self.env["MINE_KEY"] = KEY
