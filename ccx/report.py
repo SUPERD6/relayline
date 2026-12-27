@@ -377,7 +377,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
     # J5: what the same lead turns would have cost one model rung down (the switch itself is ignored here)
     from .tiermodels import _rung_of
     ladders = tiermodels.ladder(cfg)
-    down, unknown_down = [], False
+    down, unknown_down = [], 0
     for e in (x for x in data["events"] if x["role"] == "lead"):
         rung, ladder = _rung_of(e["agent"], e.get("model") or "", ladders), ladders.get(e["agent"], [])
         if rung and rung != ladder[-1]:
@@ -385,7 +385,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
             if lower is not None and not e.get("open"):
                 down.append(e["ae"] - lower)
                 continue
-        unknown_down |= bool(e.get("open") or rung and rung != ladder[-1])
+        unknown_down += bool(e.get("open") or rung and rung != ladder[-1])
     down_saving = None if not down and (unknown_down or not lead_turns) else round(sum(down), 2)
 
     # A/B: measured self-runs vs delegated runs of similar difficulty
@@ -476,7 +476,8 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                    "saving_note": None if measured else MEASURED_NOTE, "quota_stops": limit_hits,
                    "lead_turns": len(lead_turns), "lead_turn_tokens_median": mid[0] if mid else None,
                    "lead_turn_ae_median": round(mid[1], 4) if mid and not mid[2] else None,
-                   "lead_one_rung_down_saving": down_saving},
+                   "lead_one_rung_down_saving": down_saving,
+                   **({"lead_one_rung_down_open": unknown_down} if unknown_down else {})},
         "streams": [{"agent": s[0], "role": s[1], "label": _label(s), "ae": round(v["ae"], 5),
                      "quota_units": round(v["quota_units"], 6),
                      "events": v["n"], **{k: v[k] for k, _ in BUCKETS},
@@ -731,7 +732,8 @@ def render_html(s: dict) -> str:
          f"≈{t['lead_turn_tokens_median'] / 1000:,.0f}k tokens",
          f"median of {t.get('lead_turns', 0)} turns · ≈ {_usd(t.get('lead_turn_ae_median'))} a turn · shorter "
          f"conversations cost less (`ccx lead`)"
-         + (f" · estimate: one model rung down would have cost {_usd(t['lead_one_rung_down_saving'])} less "
+         + (f" · estimate: one model rung down would have cost "
+            f"{_part(_usd(t['lead_one_rung_down_saving']), t['lead_one_rung_down_saving'], t.get('lead_one_rung_down_open'))} less "
             f"(`ccx lead --suggest`)" if t.get("lead_one_rung_down_saving") else "")),
         ("Cache-read share", "–" if t["cache_read_share"] is None else f"{t['cache_read_share'] * 100:.0f}%",
          "of all input tokens"),

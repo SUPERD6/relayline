@@ -451,8 +451,8 @@ def _codex_breaks(evs: list[dict]) -> tuple[list[dict], str, int]:
         elif t == "compacted":
             pending.append("the conversation was compacted")
         elif t == "event_msg" and (count := codex_log.token_count(pl)):
-            unread += count[1] == {}
             again = (count[0] or count[1]) == said
+            unread += count[1] == {} and not again
             said = count[0] or count[1] or said
             if again or not count[1] or not count[1]["input"]:          # again: the same request's line, written once more
                 continue

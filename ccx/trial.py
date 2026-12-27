@@ -151,13 +151,14 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
     if why:
         return {"tokens": 0, "usd": 0.0, "turns": 0, "unread": unread,
                 "unmeasured": f"{why}: lead conversation {session}"}
-    tok, usd, n = 0, 0.0, 0
+    tok, usd, n, seen = 0, 0.0, 0, set()
     from .context import request_usd, turn_tokens
     for e in evs:
         said = (None, e.get("session"), e.get("parent"))         # a conversation and its own built-in helpers
         began = max((at for a, b, at, s, _ in mine if a <= e["ts"] <= b and s in said), default=None)
         if began is None:
             continue
+        seen |= {e.get("session"), e.get("parent")}
         since = [s for a, b, at, s, x in others if (began, me) < (at, x) and a <= e["ts"] <= b and s in said]
         if any(since):
             continue                       # a task begun since: it counts there
@@ -171,7 +172,8 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
                     "unmeasured": f"no price for {agent}:{e.get('model') or 'unknown'}: lead conversation {session}"}
         tok, usd = tok + used, usd + price
         n += 1
-    if session and n == 0 and not sessions.has_session(agent, session, compressed):
+    if gone := next((s for s in dict.fromkeys(x[3] for x in mine)
+                     if s and s not in seen and not sessions.has_session(agent, s, compressed)), None):
         # No turns and no session file of this lead at all, asked of its own reader (e.g. its Codex date folder was
         # not listed, or the file is gone): not counted as a zero spend. A lead whose own file was found and read but has no turns in the
         # window (it sat idle) is a real zero, as before; a file that could not be read is caught above.
@@ -179,7 +181,7 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
         if skipped:
             why += f" ({len(skipped)} other session folder(s) or file(s) could not be read)"
         return {"tokens": 0, "usd": 0.0, "turns": 0, "unread": unread,
-                "unmeasured": f"{why}: lead conversation {session}"}
+                "unmeasured": f"{why}: lead conversation {gone}"}
     return {"tokens": tok, "usd": round(usd, 6), "turns": n, "unread": unread}
 
 
@@ -203,8 +205,8 @@ def _at_work(job: list[dict]) -> list[tuple]:
 
 def task_times(p: Paths, rows: list[dict], jobs: dict[str, list[dict]], now: float) -> dict[str, list[tuple]]:
     """By lead, when a turn of it belongs to which task: (start, end, when the lead began it, in which conversation or None
-    when that is not known, the task), of every delegated task of these ledger rows, whatever it was for, and of every
-    self-run, also one that `ccx ab done` has not closed."""
+    when that is not known, the task), of every delegated task of these ledger rows, whatever it was for, of every tagged
+    (part of a) conversation, and of every self-run, also one that `ccx ab done` has not closed."""
     from .ledger import is_finite_num
     out: dict[str, list[tuple]] = {}
     for rid, job in jobs.items():
@@ -215,6 +217,9 @@ def task_times(p: Paths, rows: list[dict], jobs: dict[str, list[dict]], now: flo
         if r.get("type") == "selfrun":
             a, b = _self_time(r)
             out.setdefault(str(r.get("agent")), []).append((a, b, a, r.get("lead_session"), str(r.get("ab_id"))))
+        elif r.get("type") == "trialtag" and is_finite_num(r.get("first")) and is_finite_num(r.get("last")):
+            out.setdefault(str(r.get("agent")), []).append(
+                (r["first"], r["last"], r["first"], r.get("session"), f"tag:{r.get('session')}:{r.get('since')}"))
     for s in _open_samples(p):
         if is_finite_num(s.get("ts")):
             out.setdefault(str(s.get("caller")), []).append((s["ts"], now, s["ts"], s.get("lead_session"), str(s.get("id"))))
@@ -247,7 +252,7 @@ def left_out(r: dict, times: dict[str, list[tuple]]) -> str | None:
 def _mixed(times: list[tuple], start: float, end: float, session: str | None, me: str = "") -> str | None:
     """Said when another task was begun from start to end, maybe in this conversation: what it used has the turns of both."""
     return next(("another task was begun in its time" for _, _, at, s, x in times
-                 if start < at < end and x != me and (s is None or session in (None, s))), None)
+                 if start < at <= end and x != me and (s is None or session in (None, s))), None)
 
 
 def _tag_left_out(r: dict, times: dict[str, list[tuple]]) -> str | None:

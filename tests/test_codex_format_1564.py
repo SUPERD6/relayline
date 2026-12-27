@@ -273,6 +273,15 @@ def test_the_reports_say_that_a_session_could_not_be_read():
     assert "form this ccx does not know" in lead["unmeasured"] and lead["usd"] == 0
 
 
+def test_a_second_conversation_of_a_task_that_is_gone_is_said():
+    session(meta(), turn(), count(times(1)))
+    now = time.time()
+    span = lambda s: (0, now, 0, s, "r1")  # noqa: E731
+    lead = lambda *of: trial._lead(paths(), "codex", 0, now, SID, set(), times=[span(s) for s in of], me="r1")  # noqa: E731
+    assert lead(SID).get("unmeasured") is None and lead(SID)["turns"] == 1
+    assert "no session file for it: lead conversation gone-1" in lead(SID, "gone-1")["unmeasured"]
+
+
 def test_a_window_with_unreadable_usage_is_not_summed_as_a_smaller_one():
     session(meta(), turn(), count(times(1)), count(FORMS["output renamed"]))
     for one in (SID, None):
@@ -485,6 +494,9 @@ def test_cache_breaks_say_how_many_requests_could_not_be_read():
     f = session(meta(), turn(), count(info={"total_token_usage": zero}),
                 *(count(info={"total_token_usage": times(n), "latest_token_usage": times(60)}) for n in (60, 120)))
     assert leadcost.cache_breaks(paths(), "codex", f)["unread_requests"] == 2
+    f = session(meta(), turn(), count(info={"total_token_usage": zero}),
+                *[count(info={"total_token_usage": times(60), "latest_token_usage": times(60)})] * 2)       # one line, twice
+    assert leadcost.cache_breaks(paths(), "codex", f)["unread_requests"] == 1
 
 
 GOOD_LIMITS = {"primary": {"used_percent": 12.0, "window_minutes": 300, "resets_at": 2_000_000_000}, "secondary": None}

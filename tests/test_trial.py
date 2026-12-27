@@ -284,15 +284,20 @@ class TestTrial(ReportEnv):
                                                            "trial": t["id"], "bucket": "code:b4", "lead_session": "lead-1"}), encoding="utf-8")
         got, = trial.samples(p, t)
         self.assertEqual((got["lead_usd"], got.get("unmeasured")), (0.01, None))
+        # the part of the conversation tagged as another task: its turn is not the first one's too
+        (p.state / "ab" / "x.json").unlink()
+        self.assertEqual(trial.samples(p, t)[0]["lead_usd"], 0.11)
+        self.j("trial", "tag", "--session", "lead-1", "--since", iso(now - 4900))
+        self.assertEqual([(s["lead_usd"], s.get("unmeasured")) for s in trial.samples(p, t)], [(0.01, None), (0.1, None)])
         # a conversation tagged as one the lead did itself, with a task handed out from it, has the turns of both
         self.j("trial", "tag", "--arm", "self", "--session", "lead-1", "--kind", "code", "--b", "4")
-        self.assertEqual(trial.samples(p, t)[1]["unmeasured"], "another task was begun in its time")
+        self.assertEqual(trial.samples(p, t)[-1]["unmeasured"], "another task was begun in its time")
 
     def test_a_lead_turn_without_a_price_is_said_in_the_report(self):
         from unittest import mock
         from ccx import report, usage
         p = Paths(self.hub)
-        ev = {"ts": time.time() - 60, "agent": "claude", "role": "lead", "session": "s", "usage": {"input_tokens": 1000}}
+        ev = {"ts": time.time() - 60, "agent": "claude", "role": "lead", "session": "s", "usage": {"input_tokens": 90_000}}
         def summary(*models):
             with mock.patch.object(usage, "lead_events", return_value=([{**ev, "model": m} for m in models], [])):
                 return report.summarize(p, report.collect(p, days=1))
@@ -307,12 +312,16 @@ class TestTrial(ReportEnv):
             self.assertIsNone(summary("claude-opus-5-5")["totals"]["lead_one_rung_down_saving"])
         with mock.patch.object(learn, "price_usd", lambda p, a, m, *r, **k: None if m == "sonnet" else real(p, a, m, *r, **k)):
             self.assertIsNone(summary("claude-opus-5-5")["totals"]["lead_one_rung_down_saving"])      # nor below it
+            part = summary("claude-opus-5-5", "claude-sonnet-5-6")
+        self.assertGreater(part["totals"]["lead_one_rung_down_saving"], 0)                          # sonnet's part alone
+        self.assertEqual(part["totals"]["lead_one_rung_down_open"], 1)
+        self.assertRegex(report.render_html(part), r"one model rung down would have cost \S+ \+ unknown less")
         self.assertEqual(summary("claude-haiku-5-5")["totals"]["lead_one_rung_down_saving"], 0)         # the lowest already
         # a helper of the lead whose cost is not known is no cheap task
         helpers = [{**ev, "role": "builtin", "parent": "s", "session": m, "model": m} for m in ("claude-opus-5-5", "claude-unheard-of-9")]
         with mock.patch.object(usage, "lead_events", return_value=(helpers, [])):
             got, = report.summarize(p, report.collect(p, days=1))["compare"]
-        self.assertEqual((got["tasks"], got["mean_ae"]), (1, 0.004))
+        self.assertEqual((got["tasks"], got["mean_ae"]), (1, 0.36))
 
     def test_the_total_saving_counts_tasks(self):
         """The dashboard multiplies the saving per task by the tasks, not by every run and review of them."""
