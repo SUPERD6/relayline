@@ -2742,9 +2742,15 @@ class UI:
                 self._drained = True
                 data = self.rfile.read(n)
                 ui.beat(hidden=ui.hidden)
-                if why := hub_away(ui.p):
-                    return self._send(200, json.dumps({"ok": False, "error": {"code": "cannot", "say": why}}).encode())
+                if not ui.made_up and (why := hub_away(ui.p)):
+                    return self._cannot(why)
                 return self._send(200, json.dumps(ui.api.attach(dict(parse_qsl(urlsplit(self.path).query)), data)).encode())
+
+            def _cannot(self, why: str):
+                """An answer of the shared interface that is given before it is asked."""
+                from .apispec import load
+                self._send(200, json.dumps({"version": load()["version"], "at": round(time.time()), "ok": False,
+                                            "error": {"code": "cannot", "say": why}}).encode())
 
             def _v1(self, name: str):
                 """The shared interface, as the page of this computer has it: what it answers is passed on as it is."""
@@ -2757,9 +2763,10 @@ class UI:
                 except (ValueError, TypeError, RecursionError):
                     return self._send(400, b'{"error":"bad_request"}')
                 ui.beat(hidden=ui.hidden)                  # a page that asks is open, whatever else it sends
+                if not ui.made_up and (why := hub_away(ui.p)):
+                    return self._cannot(why)
                 try:
-                    if not hub_away(ui.p):                 # else the interface says so, and nothing is written down
-                        ui._person_gate("/api/v1/" + name[:40], ui.api.kind(name))
+                    ui._person_gate("/api/v1/" + name[:40], ui.api.kind(name))
                     out = ui.api.call(name, asked)
                 except _PersonCheckRefused:
                     out = ui.api.not_you(name, asked)
