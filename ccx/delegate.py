@@ -399,8 +399,9 @@ def _levels(cfg: dict, req: Request, resumed: dict | None) -> int | None:
     """How many more times this job may be handed on (nested.levels_below). A read run could otherwise start one that writes;
     --no-subagents means nobody else, also when that job is resumed."""
     from .nested import levels_below
-    left, held = levels_below(cfg), (resumed or {}).get("held_to") or {}
-    alone = req.mode != "write" or not req.allow_subagents or held.get("allow_subagents") is False
+    left, held = levels_below(cfg), (resumed or {}).get("held_to")
+    alone = (req.mode != "write" or not req.allow_subagents
+             or isinstance(held, dict) and held.get("allow_subagents") is False)
     return 0 if left and alone else left
 
 

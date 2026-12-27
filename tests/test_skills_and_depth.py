@@ -123,10 +123,10 @@ class TestASessionThatGoesOn(AdapterEnv):
             return self.calls()[-1]["prompt"]
         tiers.write_text(OPEN.format(2), encoding="utf-8")
         assert "same session" not in (first := next_prompt("--mode", "write")) and "one more level" in first
-        assert "same session" in (again := next_prompt("--mode", "write")) and "one more level" in again
         for stricter in (("--mode", "write", "--no-subagents"), ("--mode", "read")):
             now = next_prompt(*stricter)
             assert "same session" in now and NO_HAND_ON in now and "ccx run`" not in now
+        assert "same session" in (again := next_prompt("--mode", "write")) and "one more level" in again     # by its own words
         tiers.write_text("", encoding="utf-8")
         assert NO_HAND_ON not in next_prompt("--mode", "write")                                 # as shipped: as it was
 

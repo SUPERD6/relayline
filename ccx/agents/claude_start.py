@@ -17,7 +17,7 @@ def claude_slim_flags(cfg: dict, mode: str, mcp: bool | None = None, agent_tool:
     """Shrink a headless Claude start: fewer tool definitions, no MCP tool schemas unless wanted, and a
     system prompt that doesn't change per folder (so the prompt cache is reused across runs and projects).
     `agent_tool`: a write run may use Claude's own sub-agents (F12; their spend is read while it runs).
-    `no_skills`: this start has none, whatever the switch says (a lean rung, [subagent] clean, a provider's
+    `no_skills`: ccx does not add `Skill`, whatever the switch says (a lean rung, [subagent] clean, a provider's
     --bare, --no-subagents: a skill may start a sub-agent, `context: fork`, without the Agent tool)."""
     c = cfg.get("claude_subagent") or {}
     out = []
