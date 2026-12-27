@@ -29,7 +29,7 @@ from .runners import git_exe
 KIND = "main"                   # of the hold
 MOVED = "main_moved"            # how such a run ends
 NO_WAY = "ccx-leaves-pushing-to-the-lead://"       # git: "'remote-ccx-leaves-…' is not a git command"
-TIMEOUT = 10.0                  # for the remotes to answer, all of them together, when the work is done
+TIMEOUT = 10.0                  # for the remotes to answer, all of them together, when the work is done; also for one git command here
 FIRST = 5.0                     # for the first answers before it begins; most take less than one
 REMOTES = 8                     # asked; of any more the receipt says that nobody looked
 NOTED = 400                     # of what git here noted about the remotes' branches, the newest
