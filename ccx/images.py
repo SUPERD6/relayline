@@ -74,14 +74,10 @@ def _spaced(literal: str) -> str:
 _HEADERS = ("data:image", "iVBORw0K", r"\x89PNG", "\x89PNG")
 _INLINE = re.compile("|".join(map(_spaced, _HEADERS)), re.I)
 _OMITTED = "[image omitted]"
-# In a reply with an image, a standalone or labelled continuation may be very short.
-# Trailing punctuation is outside the Base64 alphabet, including between two pictures.
-_CHUNK = re.compile(r"(?:^[ \t]*|:\s*)([A-Za-z0-9+/]+={0,2})(?=[^\w+/=]*$)|([A-Za-z0-9+/]{16,}={0,2})", re.M)
-_PIECE = re.compile(r"[A-Za-z0-9+/=]+")
-_WORD = re.compile(r"[A-Z]?[a-z]+(?:[A-Z][a-z]+)*")
-# Permit a leading acronym only on a filename. A bare chunk can look just like one.
-_FILENAME = re.compile(rf"[A-Z]+{_WORD.pattern}\.[a-zA-Z0-9]+\b")
-_FILE_PATH = re.compile(r"(?<![\w./\\-])[\w./\\-]+\.[a-zA-Z0-9]+\b")
+# For an unfinished image only, require every token to look like prose or a path.
+_TOKEN = re.compile(r"[A-Za-z0-9+/=\\._-]+")
+_WORD = re.compile(r"[A-Z]?[a-z]{2,}(?:[A-Z][a-z]{2,})*|-[a-z]")
+_PATH_PART = re.compile(r"[A-Z]*[a-z]+(?:[A-Z][a-z]+)*(?:V\d+)?|[A-Z]{2,7}|v\d+")
 # The empty IEND chunk (length, type, CRC) has three possible Base64 alignments.
 _IEND = b"\0\0\0\0IEND\xaeB\x60\x82"
 _ENDS = tuple(base64.b64encode(b"\0" * n + _IEND).decode()[-16:] for n in range(3))
@@ -90,7 +86,6 @@ _PNG_TAIL = re.compile("|".join(map(re.escape, _TAILS)))
 _PNG_MARK = re.compile(
     rf"(?:(?i:{_spaced('data:image/png;base64,')})\s*)?(?P<head>{_spaced('iVBORw0KGgo')})"
     rf"|(?P<end>{'|'.join(map(_spaced, _TAILS))})|[^\sA-Za-z0-9+/]")
-_B64_CHAR = re.compile(r"[A-Za-z0-9+/]")
 _ALNUM = re.compile(r"[A-Za-z0-9]")
 # Compare two Base64 blocks (the shortest tail checked above), ignoring whitespace.
 # Look ahead so overlapping copies are found even inside a path or across a line wrap.
@@ -228,39 +223,22 @@ def _header_offsets(text: dict[str, str]) -> dict[str, int]:
     return offsets
 
 
-def _possible_tail(value: str) -> int:
-    """Only an unfinished picture needs conservative checks for unknown continuations."""
-    end = len(value)
-    # Preserve offsets. An omitted picture is a boundary. Slashes separate components
-    # in complete paths only, so an encoded component still gets checked.
-    scan = value.replace(_OMITTED, "\n" * len(_OMITTED))
-    scan = _FILE_PATH.sub(lambda m: m[0].replace("/", "\\"), scan)
-    # A short tail can look like a filename in a command, even after splitting a path.
-    if tail := _PNG_TAIL.search(scan):
-        end = tail.start()
-        while end and _B64_CHAR.fullmatch(scan[end - 1]):
-            end -= 1
-    # A middle fragment may be wrapped below the single-token threshold. Count
-    # adjacent encoded pieces across any whitespace, including one-character wraps.
-    previous = start = size = 0
-    for piece in _PIECE.finditer(scan):
-        if size and not scan[previous:piece.start()].isspace():
-            size = 0
-        if len(piece[0]) > 1 and (_WORD.fullmatch(piece[0]) or _FILENAME.match(scan, piece.start())):
-            size = 0
+def _plain_text(value: str) -> bool:
+    """Unknown continuations can be short and have arbitrary prefixes. Keep or omit a whole field/item."""
+    if _PNG_TAIL.search(value):
+        return False
+    for match in _TOKEN.finditer(value):
+        # Bound the path split even for a very large, unbroken payload.
+        if match.end() - match.start() > 512:
+            return False
+        token = match[0].rstrip(".")
+        if not token or token == "--" or _WORD.fullmatch(token):
             continue
-        if not size:
-            start = piece.start()
-        elif size + len(piece[0]) >= 8:
-            end = min(start, end)
-            break
-        previous = piece.end()
-        size += len(piece[0])
-    for match in _CHUNK.finditer(scan):
-        chunk = match[1] or match[2]
-        if not (_WORD.fullmatch(chunk) or _FILENAME.match(scan, match.start())):
-            return min(match.start(), end)
-    return end
+        # File names can have acronyms and versions. Check each component separately.
+        if "." not in token or not all(_PATH_PART.fullmatch(part)
+                                       for part in re.split(r"[/\\._-]", token.lstrip("/\\"))):
+            return False
+    return True
 
 
 def reply_text(result: dict) -> dict:
@@ -283,7 +261,7 @@ def reply_text(result: dict) -> dict:
             spans = _copy_spans(text[key], safe_windows)
             span = next(spans, None)
             if isinstance(value, str):
-                cut = _possible_tail(text[key]) if offsets else len(text[key])
+                cut = 0 if offsets and not _plain_text(text[key]) else len(text[key])
                 if span:
                     cut = min(cut, span[0])
                 if cut < len(value):
@@ -300,7 +278,7 @@ def reply_text(result: dict) -> dict:
                     while span and span[1] <= start:
                         span = next(spans, None)
                     safe = (_OMITTED not in item and (not span or stop <= span[0])
-                            and (not offsets or _possible_tail(item) == len(item)))
+                            and (not offsets or _plain_text(item)))
                     kept.append(item if safe else _OMITTED)
                     start = stop + 1
                 fields[key] = kept

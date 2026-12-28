@@ -138,6 +138,8 @@ class TestImageInput(AdapterEnv):
         words = middle[:12], middle[12:24], middle[24:]
         self.check_echo({"summary": PARTS[0], "verification": " ".join(words), "next_step": PARTS[2]},
                         extra=words)
+        self.check_echo({"summary": PARTS[0], "commands_run": ["echo " + w for w in words], "next_step": PARTS[2]},
+                        extra=words)
 
     def test_echo_tails_before_the_header_do_not_reach_the_receipt_or_run_files(self):
         # The fake updates fields in place. Put the header in its last free-text field.
@@ -489,6 +491,7 @@ def test_invalid_receipt_values_remain_contradictions_without_echoing_them(value
     ("Input attachment shot.png rejected: file too large", True),
     ("Skipping attachment 'my screenshot.PNG': invalid format", True),
     ("Failed to upload file: shot.png", True),
+    ("Could not upload file: shot.png", True),
     ("Failed to upload file: one shot.png", True),
     (r"Failed to upload the local file = C:\work dir\二 号.PNG: permission denied", True),
     ("Unable to open input file: screenshots/project alpha/detail view.png", True),
@@ -502,6 +505,7 @@ def test_invalid_receipt_values_remain_contradictions_without_echoing_them(value
     ("Failed to upload file: 'one note.txt' about one shot.png", False),
     ("Unable to read metadata for one shot.png", False),
     ("Failed to read image metadata for shot.png, input attached successfully", False),
+    ("Failed to read metadata from the input image, input attached successfully", False),
     ("Failed to upload file: shot.png.txt", False),
     ("Failed to upload file: preview of shot.png", False),
     ("Unable to read the thumbnail for shot.png", False),
@@ -702,6 +706,17 @@ def test_wrapped_middle_of_a_split_image_is_not_text(width):
     wrapped = "\u2003".join(middle[i:i + width] for i in range(0, len(middle), width))
     reply = images.reply_text({"verification": wrapped, "next_step": PARTS[2], "summary": PARTS[0]})
     assert reply["verification"] == "[image omitted]"
+
+
+@pytest.mark.parametrize("width", [4, 8, 12])
+def test_prefixed_fragments_are_private_only_when_an_image_is_unfinished(width):
+    parts = [PARTS[1][i:i + width] for i in range(0, len(PARTS[1]), width)]
+    fields = {"open_questions": ["See part " + p + " here?" for p in parts],
+              "verification": " ".join("Found " + p for p in parts)}
+    assert images.reply_text(fields) == fields
+    cleaned = images.reply_text({**fields, "summary": PARTS[0], "next_step": PARTS[2]})
+    assert cleaned["open_questions"] == ["[image omitted]"] * len(parts)
+    assert cleaned["verification"] == "[image omitted]"
 
 
 @pytest.mark.parametrize("note", [b"a", b"ab", b"abc"])
