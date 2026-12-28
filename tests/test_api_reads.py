@@ -1285,6 +1285,54 @@ class TestReads(AdapterEnv):
                 self.assertEqual(out["error"]["code"], "cannot", out)
                 self.assertNotIn("accept", row["can"])
 
+    def test_a_second_queue_claim_during_accept_stops_the_subproject_merge(self):
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        (pkg / ".ccx").mkdir(parents=True)
+        (pkg / ".ccx" / "context.md").write_text("package", encoding="utf-8")
+        child = pkg / "child"
+        child.mkdir()
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        rid = self.record(cwd=str(copy), asked_in=str(child), label="manual")
+
+        def adopt(root):
+            queue.add(root, "adopted", "work")
+            queue.update(root, "q1", run=rid, adopted=True, worktree=str(copy), status="done")
+
+        adopt(pkg)
+        row = self.row(rid)
+        self.assertEqual(row["project"], viewdata.project_key(main))
+        self.no("not_found", "job", {"id": rid}, Caller("ai", "claude", pkg))
+        with (mock.patch("ccx.accept.as_it_ended", side_effect=lambda *_: adopt(main)) as check,
+              mock.patch("ccx.filemoves.take", return_value=1) as take,
+              mock.patch("ccx.apidoes.Does._ccx", return_value={"error": "not accepted"}) as merge):
+            self.no("cannot", "accept", {"job": rid, "seen": row["rev"], "ok": True, "request_id": "racing"})
+            check.assert_called_once()
+            self.assertEqual(check.call_args.args[1], pkg)
+            take.assert_not_called()
+            merge.assert_not_called()
+
+    def test_another_listed_subproject_must_prove_the_same_checkout_to_accept(self):
+        main = self.work.resolve()
+        source, target, separate = (main / d for d in ("source", "receiving", "other"))
+        for root in (source, target, separate):
+            root.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=separate, check=True)
+        projects.save(self.p, {"projects": [{"path": str(root)} for root in (main, target, separate)]})
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        rid = self.record(cwd=str(copy), asked_in=str(source), label="manual")
+        for root in (target, separate):
+            queue.add(root, "adopted", "work")
+            queue.update(root, "q1", run=rid, adopted=True, worktree=str(copy), status="done")
+        with (mock.patch("ccx.accept.as_it_ended"), mock.patch("ccx.filemoves.take", return_value=1) as take,
+              mock.patch("ccx.apidoes.Does._ccx", return_value={"error": "refused"}) as merge):
+            out = self.api.call("accept", {"job": rid, "seen": self.row(rid)["rev"], "ok": True, "request_id": "listed"}, ME)
+            self.assertEqual(take.call_count, 0)
+            self.assertEqual(merge.call_args.args[2:], ("q", "accept", rid, "--cwd", str(target)))
+            self.assertEqual(out["error"]["code"], "cannot", out)
+
     def test_accept_passes_unquotable_paths_as_arguments_but_never_as_hints(self):
         _, roots = self.held_worktrees("docs & tests", "two  spaces")
         for root in roots:
