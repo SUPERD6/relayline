@@ -141,13 +141,13 @@ _FILE_TOKEN = re.compile(rf"\s*{_RELATIVE_DIR}(?:{_PATH_PART}\.\w+|{_CONFIG_NAME
 
 # A follow-up test is not part of the target. Strip it only at the very end so
 # a description of a test ("再测一下的进展") cannot become an edit.
-_FINAL_TEST = re.compile(r"\s*(?:完成[以之]?后\s*再?|再)" + _TEST_STEP + r"$")
+_FINAL_TEST = re.compile(r"\s*(?:(?:完成[以之]?)?后\s*再?|并|再)\s*" + _TEST_STEP + r"$")
 # A separate instruction after the edit is not a completion report.
 _FOLLOW_UP = re.compile(r"\s*完成[以之]?后\s*再?\s*(?:提交|推送|打包|部署|发布)(?!.*[的了])(?P<what>[\w ./-]*)")
 # A protected subject is enough to veto an edit even if its new value is
 # unfamiliar. Only a complete action below can override the report checks.
 _BA_TARGET = _PLEASE + rf"把\s*(?P<subject>{_FILE_STEM})\s*"
-_DELETE = re.compile(_BA_TARGET + r"(?:删除|删掉)")
+_DELETE = re.compile(_BA_TARGET + r"(?:删除|删掉)(?:一下)?(?:吧)?")
 _SUBJECT = re.compile(_BA_TARGET + rf"[改换][成为]\s*(?P<value>#?{_FILE_STEM})?")
 _FILE_NAME = rf"{_FILE_STEM}\.[a-zA-Z][a-zA-Z0-9_]*"
 _FILE_EDIT = re.compile(
@@ -164,6 +164,10 @@ _UPGRADE = re.compile(
     _POLITE + rf"update\s+from\s+(?:(?P<product>[a-z][\w.+-]*)\s+)?(?P<old>{_VERSION})"
     rf"\s+to\s+(?:(?P=product)\s+)?(?P<new>{_VERSION})"
     rf"""(?:\s+in\s+(?P<quote>['"`]?)(?P<file>{_UPGRADE_FILE})(?P=quote))?""", re.I)
+# An explicit file upgrade can name a purpose. Do not mistake news about
+# that upgrade for an order, or include the purpose in the target path.
+_PURPOSE = re.compile(r"\s+(?:to|for)\s+[\w-]+(?:\s+[\w-]+)*", re.I)
+_REPORTED = re.compile(r"\b(?:is|are|was|were|has|have|had|already|done|completed?|shipped|deployed|landed|in progress|pending|failed)\b", re.I)
 _REPAIR_ACTION = re.compile(
     _PLEASE + r"修复(?P<component>\w{0,16})(?:无法|不能|没法)(?:正常)?(?P<action>发布|上线|完成)", re.I)
 
@@ -226,7 +230,10 @@ def _order_start(clause: str, *, in_list: bool = False):
 def _direct_edit(clause: str):
     """Recognize the same target in an edit alone and an edit followed by a test."""
     action = _FINAL_TEST.sub("", clause.rstrip(" .。;；!！\n"))
-    if upgrade := _UPGRADE.fullmatch(action):
+    if upgrade := _UPGRADE.match(action):
+        purpose = action[upgrade.end():]
+        if purpose and not (upgrade["file"] and _PURPOSE.fullmatch(purpose) and not _REPORTED.search(purpose)):
+            return None
         # "team 1 to team 2" alone could be news. Bare numbers after a
         # product need an explicit file to establish an upgrade request.
         if upgrade["product"] and not upgrade["file"] and not re.match(r"v\d|\d+\.", upgrade["old"], re.I):

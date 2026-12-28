@@ -231,6 +231,9 @@ def test_a_status_belongs_to_its_order_but_not_to_a_new_instruction(order, limit
     ("把日志删掉", "别动后端（尤其是缓存）", "write"),
     ("请把旧按钮删除", "别改旧按钮", "read"),
     ("请把旧按钮删除", "别改测试", "write"),
+    ("把旧按钮删掉吧", "别改测试", "write"),
+    ("请把旧按钮删除一下", "别改测试", "write"),
+    ("请把旧按钮删除一下", "别改旧按钮", "read"),
 ])
 def test_the_same_target_is_protected_with_or_without_a_final_test(order, limit, expected):
     for check in ("", "再测试一下", "，完成后再测一下"):
@@ -253,11 +256,35 @@ def test_the_same_target_is_protected_with_or_without_a_final_test(order, limit,
     "把a.py改成b.py，完成后再测一下的进展，别改测试",
     "把src/login.py删除了，别改测试",
     "把src/login.py删除流程，完成后提交，别改测试",
+    "把旧按钮删除了，别改测试",
+    "请把旧按钮删除功能测一下，别改测试",
+    "把旧按钮删除一下的进展，别改测试",
     "请把旧按钮删除，完成后再测一下，别改任何文件",
 ])
 def test_reports_test_flows_and_protected_targets_stay_read_only(text):
     assert resolve_mode(None, text)["mode"] == "read"
     assert resolve_mode("write", text)["mode"] == "write"
+
+
+@pytest.mark.parametrize("order", [
+    "把旧按钮删掉并运行测试",
+    "请把旧按钮删除后再跑测试",
+    "请把旧按钮删除一下并运行 pytest -q",
+])
+def test_a_test_command_may_follow_a_deletion(order):
+    for ban, want in (("别改测试", "write"), ("别改旧按钮", "read"), ("不要改任何文件", "read")):
+        assert resolve_mode(None, f"{order}，{ban}")["mode"] == want
+        assert resolve_mode(None, f"{ban}，{order}")["mode"] == want
+    assert resolve_mode(None, order + "的结果，别改测试")["mode"] == "read"
+
+
+def test_an_upgrade_can_say_what_it_is_for():
+    start = "Please update from Python 3.11 to Python 3.12 in pyproject.toml"
+    for reason in (" to fix CI", " to support the new API", " for compatibility"):
+        assert resolve_mode(None, start + reason + ", don't touch tests.")["mode"] == "write"
+        assert resolve_mode(None, start + reason + ", don't touch pyproject.toml.")["mode"] == "read"
+        assert resolve_mode(None, start + reason + " is complete, don't touch tests.")["mode"] == "read"
+    assert resolve_mode(None, "Update from the client to fix CI, don't touch tests.")["mode"] == "read"
 
 
 @pytest.mark.parametrize(("path", "limit", "expected"), [
