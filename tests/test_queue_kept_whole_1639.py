@@ -355,6 +355,38 @@ def test_resume_leaves_a_piece_whose_fix_round_it_cannot_read(root, monkeypatch,
         assert it["cost_usd"] == 0.22 and not it.get("cost_unknown")
 
 
+@pytest.mark.parametrize("already_waiting", [False, True])
+def test_refused_fix_does_not_wait_for_unrelated_receipts(root, monkeypatch, already_waiting):
+    from ccx import cli, ledger
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(workqueue, "run", lambda *a: pytest.fail("started a second worker"))
+    p = paths()
+    first, other = ledger.new_run_id(p), ledger.new_run_id(p)
+    wq.update(root, "q1", status="doing", live=first, cost_usd=0.04)
+    run = _run_of(root, p, {"status": "done", "summary": "ok"}, attempts=[{"ae_usd": 0.11}])
+    rec = run(SimpleNamespace(run_id=first, label="q:q1"), p)
+    ledger.write_record(p.runs / first, {**rec, "ok": False, "kind": "review_issues",
+                                        "worktree_changed": True, "fix_round_not_started": "branch switched"})
+    run(SimpleNamespace(run_id=other, label="q:q2"), p)
+    unrelated = p.runs / other / "run.json"
+    read = ledger.read_record
+
+    def read_record(path, *args, **kw):
+        if path == unrelated:
+            raise DENIED
+        return read(path, *args, **kw)
+
+    monkeypatch.setattr(ledger, "read_record", read_record)
+    if already_waiting:  # a previous resume saw the refused file, which has since moved away
+        wq.update(root, "q1", pending_cost=first, pending_fixes=[other], cost_unknown=True, prior_cost_unknown=False)
+        unrelated.rename(unrelated.with_suffix(".saved"))
+    for _ in range(2):
+        assert cli.main(["q", "resume"]) == 0
+        it = items(root)["q1"]
+        assert it["status"] == "blocked" and it["run"] == first
+        assert it["cost_usd"] == 0.15 and not it.get("cost_unknown")
+
+
 @pytest.mark.parametrize("other_gone", [False, True])
 def test_a_confirmed_fix_no_longer_waits_for_an_unrelated_refused_file(root, monkeypatch, other_gone):
     from ccx import cli, ledger

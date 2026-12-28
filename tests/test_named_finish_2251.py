@@ -373,6 +373,22 @@ class TestRecoveryCopy(FinishEnv):
             assert self.items()[piece]["run"] == new and not self.calls()
 
     def test_branch_switch_as_a_fix_starts_keeps_the_parent_copy(self):
+        self.refused_fix()
+
+    def test_refused_fix_survives_a_failed_parent_rewrite(self):
+        write = delegate._write_record
+
+        def deny_rewrite(folder, record):
+            if record.get("fix_round_not_started"):
+                git(record["cwd"], "switch", "-q", record["branch"])  # a fresh check alone would pass
+                raise PermissionError("parent receipt busy")
+            write(folder, record)
+
+        with mock.patch.object(delegate, "_write_record", deny_rewrite):
+            row = self.refused_fix()
+        assert "parent receipt busy" in row["needs_lead"]
+
+    def refused_fix(self):
         item = wq.add(self.work, "part", "edit shared.txt", mode="write", to="codex", minutes=5)
         self.env.update(FAKE_WRITE="shared.txt=agent", FAKE_REVIEW="issues,pass")
         real = delegate.fix_request
@@ -397,6 +413,7 @@ class TestRecoveryCopy(FinishEnv):
         current = self.items()[item["id"]]
         assert current["status"] == "blocked" and current["run"] == parent["run_id"], row
         assert current["worktree"] == str(wt) and current["cost_usd"] > 0
+        return row
 
     def test_live_recovery_does_not_charge_an_earlier_legacy_attempt_twice(self):
         wt, piece = self.left_in_queue()
