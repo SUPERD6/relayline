@@ -2215,17 +2215,15 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 # it may have finished, itself or in a review fix round: starting it again could redo it
                 live = it.get("live")
                 pending = live and it.get("pending_cost") == live
-                fixes = set(it.get("pending_fixes") or ()) if pending else set()
-                lost = {r for r in unread if r == live or r in fixes or runs and runs[-1].get("kind") == "review_issues"}
-                if pending and not any(r.get("run_id") == live for r in runs):
-                    lost.add(live)  # a missing record seen earlier is no longer an unstarted dispatch
-                if lost:
+                if unread and (live or runs and runs[-1].get("kind") == "review_issues"):
                     # Leave the prior spend alone until this dispatch can be settled exactly once.
-                    if live and (not pending or lost - fixes - {live}):
+                    # A readable fix today can be missing when the parent comes back.
+                    fixes = sorted((set(unread) | {r["run_id"] for r in runs}) - {live})
+                    if live and (not pending or fixes != it.get("pending_fixes")):
                         prior = it.get("prior_cost_unknown") if pending else it.get("cost_unknown")
                         _write_back(p, root, it["id"], live, recovery=batch, cost_unknown=True, pending_cost=live,
-                                    pending_fixes=sorted((fixes | lost) - {live}), prior_cost_unknown=bool(prior))
-                    done.append({"id": it["id"], "cost_unknown": True, "skipped": f"the record of run {', '.join(sorted(lost))} cannot be read now, so "
+                                    pending_fixes=fixes, prior_cost_unknown=bool(prior))
+                    done.append({"id": it["id"], "cost_unknown": True, "skipped": f"the record of run {', '.join(unread)} cannot be read now, so "
                                  "how this piece ended is not known: try `ccx q resume` again. If the record stays "
                                  f"unreadable: `ccx q done {it['id']} --ok 1` only once you see this piece's work in the "
                                  "project folder itself (it may still be in another folder of `git worktree list`, not "

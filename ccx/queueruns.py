@@ -42,57 +42,72 @@ def _names(rec: Path, iid: str) -> bool:
         return True
 
 
+def _of_dispatch(rec: dict, live: str) -> bool:
+    """An explicit queue owner takes precedence over links to an earlier conversation."""
+    if "queue_dispatch_id" in rec:
+        return rec["queue_dispatch_id"] == live
+    return rec.get("run_id") == live or (
+        "dispatch_id" not in rec and (rec.get("review_of") or rec.get("resumed_from")) == live)
+
+
 def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[dict]:
     """The ccx runs this item started since it last went 'doing' (label q:<id>, this project), oldest first: the
     first run and a review's fix round. Found from the runs folder because the item hears of them only when
-    run() returns, which a killed `q run` never reaches. `unread` takes the ids of the runs whose record is there and
-    could not be opened: whose they are is not known (#1632)."""
-    if not p.runs.exists():
-        return []
+    run() returns, which a killed `q run` never reaches. `unread` takes the ids still needed for recovery,
+    including a missing parent or a previously seen fix (#1632, #2258)."""
     since = time.strftime("%Y%m%d-%H%M%S", time.localtime(float(it.get("updated") or it.get("added") or 0) - 5))
     live = it.get("live")
     if live:       # named before the row was written, which may have waited long for the queue (#1632)
         since = min(since, str(live)[:15])  # include a fix in the same second with a smaller random suffix
-    waiting = set(it.get("pending_fixes") or ()) if live and it.get("pending_cost") == live else set()
+    pending = live and it.get("pending_cost") == live
+    waiting = set(it.get("pending_fixes") or ()) if pending else set()
+    refused = set()
     out = []
-    for d in sorted(p.runs.iterdir()):
+    for d in sorted(p.runs.iterdir()) if p.runs.exists() else ():
         if (d.name < since and d.name not in waiting) or not (d / "run.json").exists():
             continue
         try:
             rec = ledger.read_record(d / "run.json")
             if not isinstance(rec, dict):
                 raise ValueError("no record")
-            # A refused file could have been another piece's. Once that is clear it no longer holds us up.
-            if d.name in waiting and (rec.get("label") != f"q:{it['id']}" or rec.get("queue_dispatch_id", live) != live):
+            piece = rec.get("label") == f"q:{it['id']}"
+            # A redirected checkout can hide *both* receipts. Record ownership before checking the path.
+            if live and (d.name == live or piece and _of_dispatch(rec, live)):
+                waiting.add(d.name)
+            elif not piece or rec.get("queue_dispatch_id", live) != live:
+                # A refused file could have been another piece's. Once that is clear it no longer holds us up.
                 waiting.discard(d.name)
-            if rec.get("label") == f"q:{it['id']}" and _here(Path(rec.get("cwd") or ""), root):
+            if piece and _here(Path(rec.get("cwd") or ""), root):
                 if _current_receipt(p, it, rec):
                     out.append(rec)
-            elif unread is not None and live and (d.name == live or rec.get("queue_dispatch_id") == live):
-                # Its own live id exists but no longer resolves to this project. Never treat a
-                # redirected checkout as an unstarted dispatch and launch a second worker.
-                unread.append(d.name)
         except FileNotFoundError:
             continue
         except (OSError, ValueError) as e:                 # refused, or damaged: whose it is and how it ended is not known
             if unread is not None and (isinstance(e, OSError) or d.name == it.get("live") or _names(d / "run.json", it["id"])):
-                unread.append(d.name)
+                refused.add(d.name)
     ordered = _by_start(out)
     if not live:
+        if unread is not None:
+            unread.extend(sorted(refused))
         return ordered
     # Pre-#1338 receipts do not name the dispatch. The time window can include a paid earlier try.
     # Start at the live run and follow its fixes, including old ones without an explicit parent.
     current = []
     for rec in ordered:
-        if rec.get("queue_dispatch_id", rec.get("run_id")) == live:
+        if _of_dispatch(rec, live):
             current.append(rec)
         elif current and "dispatch_id" not in rec and "queue_dispatch_id" not in rec:
             parent = rec.get("review_of") or rec.get("resumed_from")
             if parent == current[-1]["run_id"] or (not parent and current[-1].get("kind") == "review_issues"
                     and rec.get("run_id") not in (it.get("run"), it.get("again_of"))):
                 current.append(rec)
+    current.sort(key=lambda rec: rec["run_id"] != live)  # the queue owner precedes its fixes even without timestamps
     if unread is not None:
-        unread.extend(sorted(waiting.difference(unread, (r["run_id"] for r in current))))
+        if pending or waiting or live in refused:
+            waiting.add(live)  # a fix alone cannot prove which checkout and branch the queue dispatched
+        if current and current[-1].get("kind") == "review_issues":
+            waiting.update(refused)  # a refused file might be the fix it started
+        unread.extend(sorted(waiting.difference(r["run_id"] for r in current)))
     return current
 
 

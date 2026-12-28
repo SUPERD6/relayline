@@ -3728,6 +3728,12 @@ def run(req: Request, p: Paths, beat: _Beat) -> dict:
             write_end_tree(run_dir, cwd)       # the tree before the fix, so its review can show the fix alone
         try:
             fix = run(fix_request(req, record, git_config, walking.setup), p)
+        except BranchUnavailable as e:
+            # The parent already ran. Keep its checkout and cost for the queue, even if
+            # the branch changes back before the caller sees this refusal.
+            record.update(worktree_changed=True, fix_round_not_started=str(e))
+            _write_record(run_dir, record)
+            return record
         except DispatchStopped as e:
             record |= {"fix_round_not_started": str(e)} if isinstance(e, HubUnknown) else {"stop_requested": True}
             _write_record(run_dir, record)

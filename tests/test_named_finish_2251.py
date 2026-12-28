@@ -316,7 +316,10 @@ class TestRecoveryCopy(FinishEnv):
     def test_recovering_a_fix_round_checks_the_initial_dispatch_branch(self):
         self.recover_new_branch(fix=True)
 
-    def recover_new_branch(self, *, fix):
+    def test_an_orphan_fix_cannot_commit_a_user_branch(self):
+        self.recover_new_branch(fix=True, hide_first=True)
+
+    def recover_new_branch(self, *, fix, hide_first=False):
         wt, piece = self.left_in_queue()
         old = self.rec(wt.name)
         new = wt.name[:-4] + "dddd"
@@ -332,11 +335,68 @@ class TestRecoveryCopy(FinishEnv):
         else:
             wq.update(self.work, piece, live=new, run=wt.name, resume=True, branch=old["branch"], worktree=str(wt))
         (run / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        if hide_first:
+            first = self.paths.runs / wt.name / "run.json"
+            saved = first.rename(first.with_suffix(".saved"))
+            out = self.q("resume")
+            assert git(wt, "log", "-1", "--format=%s") == "base", out
+            assert not git(wt, "diff", "--cached", "--name-only") and not self.calls()
+            assert self.items()[piece]["live"] == wt.name and out["spent_usd"] is None
+            saved.rename(first)
         out = self.q("resume")
         assert git(wt, "symbolic-ref", "HEAD") == "refs/heads/user"
         assert git(wt, "log", "-1", "--format=%s") == "base", out
         assert not git(wt, "diff", "--cached", "--name-only") and not self.calls()
         assert self.items()[piece]["status"] == "blocked" and (wt / "shared.txt").read_bytes() == b"mine"
+
+    def test_redirected_pair_waits_for_both_receipts(self):
+        wt, piece = self.left_in_queue()
+        old = self.rec(wt.name)
+        first = self.paths.runs / wt.name / "run.json"
+        first.write_text(json.dumps({**old, "ok": False, "kind": "review_issues"}), encoding="utf-8")
+        new = wt.name[:-4] + "dddd"
+        fix = self.paths.runs / new / "run.json"
+        fix.parent.mkdir()
+        rec = {**old, "run_id": new, "queue_dispatch_id": wt.name, "review_of": wt.name,
+               "attempts": [{"ae_usd": 0.11}], "cost_chain": {"runs": [wt.name, new], "ae_usd": 0.34}}
+        fix.write_text(json.dumps(rec), encoding="utf-8")
+        folder = self.redirect(wt)
+        assert self.q("resume")["spent_usd"] is None and not list(folder.iterdir())
+        self.restore(wt)
+        saved = fix.rename(fix.with_suffix(".saved"))
+        out = self.q("resume")
+        assert out["spent_usd"] is None and self.items()[piece]["live"] == wt.name, out
+        saved.rename(fix)
+        for _ in range(2):
+            out = self.q("resume")
+            assert out["spent_usd"] == 0.34 and not out.get("spent_unknown_pieces"), out
+            assert self.items()[piece]["run"] == new and not self.calls()
+
+    def test_branch_switch_as_a_fix_starts_keeps_the_parent_copy(self):
+        item = wq.add(self.work, "part", "edit shared.txt", mode="write", to="codex", minutes=5)
+        self.env.update(FAKE_WRITE="shared.txt=agent", FAKE_REVIEW="issues,pass")
+        real = delegate.fix_request
+        parents = []
+
+        def switched(req, record, *args):
+            fix = real(req, record, *args)
+            parents.append(record)
+            git(record["cwd"], "switch", "-qc", "user")
+            return fix
+
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(delegate, "fix_request", switched):
+            row = workqueue._one(item, self.work, "claude", self.paths, load_config(self.paths),
+                                 worktree=True, got={"queue_run": "q-test"})
+        assert len(parents) == 1, row
+        parent = parents[0]
+        wt = Path(parent["cwd"])
+        calls = self.calls()
+        self.q("run", "--from", "claude")
+        assert (self.work / "shared.txt").read_text() == "base\n" and self.calls() == calls, row
+        assert git(wt, "log", "-1", "--format=%s") == "base" and not git(wt, "diff", "--cached", "--name-only")
+        current = self.items()[item["id"]]
+        assert current["status"] == "blocked" and current["run"] == parent["run_id"], row
+        assert current["worktree"] == str(wt) and current["cost_usd"] > 0
 
     def test_live_recovery_does_not_charge_an_earlier_legacy_attempt_twice(self):
         wt, piece = self.left_in_queue()

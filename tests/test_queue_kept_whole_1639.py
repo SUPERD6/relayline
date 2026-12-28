@@ -355,6 +355,38 @@ def test_resume_leaves_a_piece_whose_fix_round_it_cannot_read(root, monkeypatch,
         assert it["cost_usd"] == 0.22 and not it.get("cost_unknown")
 
 
+@pytest.mark.parametrize("link", ["review_of", "resumed_from", "queue_dispatch_id"])
+def test_a_fix_waits_for_its_dispatch_without_delaying_other_pieces(root, monkeypatch, link):
+    from ccx import cli
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(workqueue, "run", lambda *a: pytest.fail("started a second worker"))
+    p = paths()
+    now = time.strftime("%Y%m%d-%H%M%S")
+    first, fix, other = f"{now}-ffff", f"{now}-0001", f"{now}-0002"
+    wq.add(root, "Two", "Independent", minutes=5)
+    wq.update(root, "q1", status="doing", live=first)
+    wq.update(root, "q2", status="doing", live=other)
+    run = _run_of(root, p, {"status": "done", "summary": "ok"}, attempts=[{"ae_usd": 0.11}])
+    rec = run(SimpleNamespace(run_id=fix, label="q:q1"), p)
+    record = p.runs / fix / "run.json"
+    record.write_text(json.dumps({**rec, link: first}), encoding="utf-8")
+    run(SimpleNamespace(run_id=other, label="q:q2"), p)
+    assert cli.main(["q", "resume"]) == 0
+    assert items(root)["q1"]["cost_unknown"] and items(root)["q1"]["live"] == first
+    assert items(root)["q2"]["status"] == "done" and not items(root)["q2"].get("cost_unknown")
+    saved = record.rename(record.with_suffix(".saved"))
+    rec = run(SimpleNamespace(run_id=first, label="q:q1"), p)
+    (p.runs / first / "run.json").write_text(json.dumps({**rec, "ok": False, "kind": "review_issues"}), encoding="utf-8")
+    assert cli.main(["q", "resume"]) == 0
+    assert items(root)["q1"]["cost_unknown"] and items(root)["q1"]["live"] == first
+    saved.rename(record)
+    for _ in range(2):
+        assert cli.main(["q", "resume"]) == 0
+        it = items(root)["q1"]
+        assert it["status"] == "done" and it["run"] == fix and it["cost_usd"] == 0.22
+        assert bool(it.get("cost_unknown")) == (link == "review_of")  # no chain total on that old review
+
+
 @pytest.mark.parametrize("args", [[], ["--lanes", "1"]], ids=["refill", "lanes"])
 def test_a_whole_q_run_says_how_its_piece_goes_on(root, monkeypatch, capsys, args):
     """The queue stays out of reach until the command ends: its rows are lost, the way on is not."""
