@@ -114,12 +114,13 @@ _HOW = re.compile(r"\b(?:how|if|whether|when|should|(?:where|what) to)\b|怎么|
 
 # These may start with an edit verb, but report a change, ask to test a flow or ask for prose.
 _VERSION = r"v?\d+(?:\.\d+)*(?:[-+][\w.-]+)?"
-_NEWS = re.compile(_POLITE + r"update\s+from\b(?!\s+" + _VERSION + r"\s+to\s+" + _VERSION + r"[\s.!;]*$)", re.I)
+_NEWS = re.compile(_POLITE + r"update\s+from\b", re.I)
+_TEST_STEP = r"(?:测(?:试)?一下|跑(?:一下|一遍)?测试)"
 _NOT_AN_EDIT = re.compile(
     _POLITE + r"(?:fix\s+(?:looks?|seems?|for|(?:has\s+)?(?:already\s+)?(?:shipped|deployed|landed)(?=[.!;\s]*$))"
     r"|write\s+(?:what\s+you\s+think|an?\s+article))\b"
     r"|" + _PLEASE + r"(?:修(?:复.{0,32}(?:上线|发布|完成|好了|好啦)|好[了啦])[了啦。！\s]*$"
-    r"|改成.{1,32}(?:好看|不错|挺好|很好)|把.+测(?:试)?一下|写一篇)", re.I)
+    r"|改成.{1,32}(?:好看|不错|挺好|很好)|把.+" + _TEST_STEP + r"|写一篇)", re.I)
 # A status field describes the preceding clause, even if the clause alone looks imperative.
 _STATUS = re.compile(r"[,，:：]\s*(?:(?:already\s+)?(?:done|completed?|in progress)\b|已|完成)", re.I)
 
@@ -130,14 +131,17 @@ _FILE_TOKEN = re.compile(rf"\s*{_FILE_STEM}\.\w+")
 
 # A follow-up test is not part of the target. Strip it only at the very end so
 # a description of a test ("再测一下的进展") cannot become an edit.
-_FINAL_TEST = re.compile(r"\s*(?:完成[以之]?后\s*)?再测(?:试)?一下$")
+_FINAL_TEST = re.compile(r"\s*(?:完成[以之]?后\s*再?|再)" + _TEST_STEP + r"$")
 # A protected subject is enough to veto an edit even if its new value is
 # unfamiliar. Only a complete action below can override the report checks.
 _SUBJECT = re.compile(_PLEASE + rf"把\s*(?P<subject>{_FILE_STEM})\s*(?:删掉|[改换][成为]\s*(?P<value>{_FILE_STEM})?)")
+_FILE_EDIT = re.compile(
+    _PLEASE + rf"(?:修改|修复|重构|删除|改)\s*(?P<file>{_FILE_STEM}\.[a-zA-Z][a-zA-Z0-9_]*)"
+    r"(?:\s*[里中]?的\s*(?P<subject>\w+))?(?=\s|[,，。;；!！:：.]|$)")
 # Require a version marker after a product name, not "team 1 to team 2".
 # Accept a file after "in", not arbitrary text like "in progress".
 _DIRECT_EDIT = re.compile(
-    _POLITE + r"update\s+from\s+(?P<product>[a-z][\w.+-]*)\s+(?=v\d|\d+\.)(?P<old>" + _VERSION + r")"
+    _POLITE + r"update\s+from\s+(?:(?P<product>[a-z][\w.+-]*)\s+(?=v\d|\d+\.))?(?P<old>" + _VERSION + r")"
     + r"\s+to\s+(?:(?P=product)\s+)?(?P<new>" + _VERSION + r")"
     + rf"(?:\s+in\s+(?P<file>{_FILE_STEM}\.[a-z]\w*))?"
     + r"|" + _PLEASE + r"(?:修复(?P<component>\w{0,16})(?:无法|不能|没法)(?:正常)?(?P<action>发布|上线|完成)"
@@ -181,10 +185,18 @@ def _group_depth(depth: int, text: str) -> int:
     return depth
 
 
+def _subject(clause: str):
+    """Separate a Chinese order from its file only with a request or an object inside the file."""
+    edit = _FILE_EDIT.match(clause)
+    if edit and (edit["subject"] or _REQUEST.search(clause, 0, edit.start("file"))):
+        return edit
+    return _SUBJECT.match(clause)
+
+
 def _order_start(clause: str):
     """A bare path such as 修复.py stays a name even when a shorter prefix is a verb."""
     # 把a.py改成b.py has both an object and an action despite the lack of spaces.
-    if _FILE_TOKEN.match(clause) and not _SUBJECT.match(clause):
+    if _FILE_TOKEN.match(clause) and not _subject(clause):
         return None
     return _ORDER.match(clause) or _BUILD.match(clause)
 
@@ -209,7 +221,7 @@ def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
         test = parts[i + 2]
         i += 2
     news = _NEWS.match(action)
-    subject = _SUBJECT.match(action)
+    subject = _subject(action)
     if i + 2 < len(parts):
         mark, tail = parts[i + 1:i + 3]
         if _STATUS.match(mark + tail):
@@ -347,7 +359,7 @@ def _conflicts(fields: dict[str, str | None], protected: tuple[str, ...]) -> boo
         words = re.findall(r"[^\W_]+", name.casefold())
         if names.intersection(path) or any(part in names or part + "s" in names for part in words):
             return True
-    if fields.get("product") and (re.search(r"(?<![a-z])versions?(?![a-z])", scope) or "版本" in scope):
+    if fields.get("old") and (re.search(r"(?<![a-z])versions?(?![a-z])", scope) or "版本" in scope):
         return True
     # A shared term in Chinese compounds (首页标题 / 标题文字) may name the same object.
     terms = re.findall(r"(?=([\u4e00-\u9fff]{2}))", " ".join(targets))
@@ -422,7 +434,7 @@ def _limits(t: str) -> tuple[str, str]:
         # The general check would count a verb in a protected name (delete.py).
         named_verb = any(_WRITE.search(part) or _WEAK.search(part) for part in protected)
         ambiguous = named_verb or _STATUS.search(t) or any(
-            _NEWS.match(c) or _NOT_AN_EDIT.match(c) or _SUBJECT.match(c) or _LIST_EDIT.search(c)
+            _NEWS.match(c) or _NOT_AN_EDIT.match(c) or _subject(c) or _LIST_EDIT.search(c)
             for s in _SENTENCE.findall(t) for c in _CLAUSE.split(s))
         if ambiguous and not _orders(t, protected):
             return "read", first.group(0)

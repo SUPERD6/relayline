@@ -4,7 +4,30 @@ import pytest
 from ccx.modes import resolve_mode
 
 
+@pytest.mark.parametrize(("order", "limit", "overlap", "separator", "status"), [
+    ("请修改src/main.py里的登录逻辑", "别改测试", "别改main.py", "，", "：已完成"),
+    ("请修改src/main.py里的登录逻辑", "别改文档", "别改登录", "，", "：已上线"),
+    ("请修改src/main.py", "别动测试", "别动src/", "，", "：已完成"),
+    ("修复登录报错，完成后跑一下测试", "别改测试", "别改登录", "，", "：已完成"),
+    ("Please update from v1 to v2 in config.json", "don't touch the tests", "don't touch config.json", ", ", ": done"),
+    ("Update from 1.0 to 2.0 in src/config.json", "don't touch docs", "don't touch versions", ", ", ": done"),
+])
+def test_only_a_complete_order_with_an_unrelated_limit_allows_an_edit(order, limit, overlap, separator, status):
+    for action, scope, expected in ((order, limit, "write"), (order, overlap, "read"), (order + status, limit, "read")):
+        for parts in ((action, scope), (scope, action)):
+            text = separator.join(parts) + ("." if separator == ", " else "")
+            assert resolve_mode(None, text)["mode"] == expected, text
+            for explicit in ("read", "write"):
+                assert resolve_mode(explicit, text)["mode"] == explicit
+
+
 @pytest.mark.parametrize(("text", "expected"), [
+    ("修复已经上线了，完成后跑一下测试，别改测试", "read"),
+    ("把用户删除流程，完成后跑一下测试，别改测试", "read"),
+    ("修复登录报错，完成后跑一下测试的进展，别改测试", "read"),
+    ("Update from v1 to v2 in config.json is complete, don't touch the tests.", "read"),
+    ("Update from v1 to v2 in config.json, don't touch *.json.", "read"),
+    ("Update from v1 to v2, don't touch v2.", "read"),
     ("修复已经上线了，别改脚本：修复.py。", "read"),
     ("修复已经上线了，别改脚本：修复登录-v2.py、改名.py。", "read"),
     ("修复已经上线了，别改脚本：删除.001，修复.旧。", "read"),
