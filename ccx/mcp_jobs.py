@@ -143,14 +143,18 @@ def _kept(d: dict) -> dict:
 
 def _late_stop_message(out: dict, fix: dict | None) -> str:
     """The fix's record says how it ended. The stop receipt says what was requested and what was left running."""
-    what = "the fix after its late review" if fix or out.get("followed_from") or out.get("fix_run") else "its late review"
+    followed = out.get("followed_from")
+    what = "the fix after its late review" if fix or followed or out.get("fix_run") else "its late review"
     if fix:
-        stopped = out.get("followed_from") and fix.get("kind") == "user_stopped"
+        stopped = followed and fix.get("kind") == "user_stopped"
         ended = fix.get("state") in ("finished", "stopped") and not stopped
     else:
         stopped = out.get("stopped")
         ended = out.get("fix_run") or stopped and out.get("had_ended")
-    if (out.get("left_running") or {}).get("sub_agent_ended"):
+    # The run host can report descendants in stop._unknown without the flag from stop._goes_on.
+    # Only the receipt for this fix counts here. A PID alone does not prove the agent exited.
+    left = out.get("left_running") or {}
+    if left.get("sub_agent_ended") or (fix and followed and left.get("others")):
         if fix and not (ended or stopped):
             return what + " is not yet confirmed to have ended; its agent exited but other processes are still running"
         if fix and not stopped:
@@ -161,8 +165,8 @@ def _late_stop_message(out: dict, fix: dict | None) -> str:
     if ended:
         return what + " had already ended"
     if stopped:
-        return what + (" was stopped; files may be half changed" if out.get("followed_from") else " was stopped")
-    if (not fix or out.get("followed_from")) and (out.get("requested") or out.get("process_exited")):
+        return what + (" was stopped; files may be half changed" if followed else " was stopped")
+    if (not fix or followed) and (out.get("requested") or out.get("process_exited")):
         return what + " was told to stop"
     return what + " is not known to have stopped"
 
