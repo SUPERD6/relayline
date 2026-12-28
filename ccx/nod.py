@@ -469,11 +469,26 @@ def tried(it: dict) -> str:
     return said
 
 
+INCOMPLETE_FIX = "A fix round has an invalid resumed_from link. The count includes only known tries."
+
+
 def given_up(q: dict) -> dict[str, dict]:
     """{piece: how often it was tried and why not} for those no `q run` tries again. Not one that is blocked for something else than
     its tries (it asks, or waits for a look)."""
-    return {i: {"tries": len(t), "why": t[-1]["why"]} for i in q["order"]
-            if ((it := q["items"][i])["status"] == "failed" or it["status"] == "blocked" and it.get("why") == PARTIAL) and (t := it.get("tries"))}
+    out = {}
+    for i in q["order"]:
+        it = q["items"][i]
+        if it["status"] != "failed" and not (it["status"] == "blocked" and it.get("why") == PARTIAL):
+            continue
+        tries = it.get("tries") or []
+        if it.get("tries_incomplete") is True:
+            if wq.open_question(it):
+                continue
+            out[i] = {"tries": len(tries), "why": tries[-1]["why"] if tries else "No completed try was recorded.",
+                      "tries_incomplete": True, "summary": INCOMPLETE_FIX}
+        elif tries:
+            out[i] = {"tries": len(tries), "why": tries[-1]["why"]}
+    return out
 
 
 # ---------------------------------------------------------------- when the list goes on

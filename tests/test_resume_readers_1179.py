@@ -61,38 +61,118 @@ def test_pending_fix_does_not_count_an_unrelated_run(broken):
     assert workqueue._fixed(p, {**middle, "review_of": "7"})["run_id"] == "7"
 
 
-def recover_fix(p, fix, monkeypatch, *, finished=False, earlier_failure=True):
+def recover_fix(p, fix, monkeypatch, *, finished=False, earlier_failure=True, neighbours=False):
     root = p.hub.parent / "project"
     root.mkdir()
     monkeypatch.setenv("CCX_HUB", str(p.hub))
     monkeypatch.setattr(workqueue, "load_config", lambda p: {"defaults": {"queue_failure_limit": 2}})
     # Stop before dispatch. Check which pieces the scheduler could take from the queue on disk.
     monkeypatch.setattr(workqueue, "_refill", lambda *args: None)
-    item = queue.add(root, "piece", "look at this", mode="read")["id"]
+    item = queue.add(root, "piece", "look at this", mode="read", files=["x.py"])["id"]
+    if neighbours:
+        queue.add(root, "same file", "also x", mode="read", files=["x.py"])
+        queue.add(root, "other file", "only y", mode="read", files=["y.py"])
     queue.update(root, item, status="doing", live="7")
     common = {"label": f"q:{item}", "cwd": str(root), "to": "codex", "mode": "read", "ok": False}
     first = [{"kind": "error", "error": "first"}] if earlier_failure else []
     original = {**common, "ts": 1, "run_id": "7", "state": "finished", "kind": "review_issues",
                 "attempts": [*first, {"kind": "ok"}]}
-    latest = {**common, **fix, "ts": 2, "session_id": "s", "state": "finished" if finished else "interrupted",
-              "kind": "error" if finished else "interrupted", "attempts": [{"kind": "error", "error": "second"}]}
+    latest = {**common, "ts": 2, "session_id": "s", "state": "finished" if finished else "interrupted",
+              "kind": "error" if finished else "interrupted", "attempts": [{"kind": "error", "error": "second"}], **fix}
     for rec in (original, latest):
         (p.runs / rec["run_id"] / "run.json").write_text(json.dumps(rec), encoding="utf-8")
     args = SimpleNamespace(q_cmd="resume", caller="test", max=1, lanes=0, nod=finished)
     out, _ = workqueue._locked_run(args, root)
-    return queue.load(root), out["results"]
+    return queue.load(root), out
 
 
 @pytest.mark.parametrize("finished", [False, True], ids=["cut-off", "finished"])
 def test_recovery_does_not_retry_a_fix_with_unknown_earlier_tries(broken, monkeypatch, finished):
     p, middle, _ = broken
-    q, rows = recover_fix(p, middle, monkeypatch, finished=finished)
+    q, out = recover_fix(p, middle, monkeypatch, finished=finished)
+    rows = out["results"]
     assert not queue.ready(q)
     item = q["items"][q["order"][0]]
     assert item["status"] == "failed" and not item["resume"]
     assert item["failures"] == 1  # only the failure we can attribute, no invented failures to reach the cap
     assert "resumed_from" in item["summary"] and "resumed_from" in rows[0]["summary"]
     assert "retry" not in rows[0]
+
+
+def partial(fix, *questions):
+    return {**fix, "ok": True, "kind": "ok", "attempts": [{"kind": "ok"}],
+            "result": {"status": "partial", "summary": "only half done", "open_questions": list(questions)}}
+
+
+def test_partial_fix_with_a_bad_link_still_holds_same_file_work(broken, monkeypatch):
+    p, middle, _ = broken
+    q, out = recover_fix(p, partial(middle), monkeypatch, finished=True, neighbours=True)
+    first, same, other = q["order"]
+    assert [it["id"] for it in queue.ready(q)] == [other]
+    item, row = q["items"][first], out["results"][0]
+    assert (item["status"], item["why"]) == (row["status"], row["why"]) == ("blocked", "partial")
+    assert not item["resume"] and "retry" not in row and "try_again" not in row
+    assert "resumed_from" in row["summary"] and row["restored"] == "decide"
+    assert out["waiting"] == [{"id": same, "on": [first], "partial": [first]}]
+    assert first in out["open"] and f"ccx q done {first}" in out["next"]
+
+
+def test_partial_fix_keeps_its_question_and_its_file_hold(tmp_path, monkeypatch):
+    p, middle, _ = chain(tmp_path, ["7"])
+    fix = {**partial(middle, "Which half?"), "attempts": [{"kind": "error", "error": "first"}, {"kind": "ok"}]}
+    q, out = recover_fix(p, fix, monkeypatch, finished=True, neighbours=True)
+    first, same, other = q["order"]
+    assert queue.held_by(q, q["items"][same]) == [first]
+    assert out["held"][first]["question"] == "Which half?"
+    assert "given_up" not in out
+    assert [it["id"] for it in queue.ready(q)] == [other]
+
+
+def test_a_stop_still_holds_the_file_when_the_fix_link_is_bad(tmp_path, monkeypatch):
+    p, middle, _ = chain(tmp_path, ["7"])
+    q, out = recover_fix(p, {**middle, "kind": "user_stopped"}, monkeypatch, finished=True, neighbours=True)
+    first, _, other = q["order"]
+    assert queue.is_stopped(q["items"][first]) and out["results"][0]["why"] == queue.STOPPED
+    assert [it["id"] for it in queue.ready(q)] == [other]
+
+
+def test_partial_fix_already_at_the_limit_still_mentions_the_bad_link(tmp_path, monkeypatch):
+    p, middle, _ = chain(tmp_path, 7)
+    fix = {**partial(middle), "attempts": [{"kind": "error", "error": "first"}, {"kind": "ok"}]}
+    q, out = recover_fix(p, fix, monkeypatch, finished=True)
+    item = q["items"][q["order"][0]]
+    assert item["status"] == "blocked" and item["why"] == "partial"
+    assert "only half done" in item["summary"] and "resumed_from" in item["summary"]
+    assert out["given_up"][item["id"]]["tries"] == 2
+    assert "resumed_from" in out["given_up"][item["id"]]["summary"]
+
+
+def test_partial_fix_with_known_tries_still_continues(tmp_path, monkeypatch):
+    p, middle, _ = chain(tmp_path, "7")
+    q, out = recover_fix(p, partial(middle), monkeypatch, finished=True, earlier_failure=False, neighbours=True)
+    first, _, other = q["order"]
+    assert [it["id"] for it in queue.ready(q)] == [first, other]
+    assert q["items"][first]["resume"] == "rest" and not q["items"][first].get("why")
+    assert "given_up" not in out and "summary" not in out["results"][0]
+
+
+def test_a_later_queue_summary_distinguishes_known_tries_from_the_total(tmp_path, monkeypatch):
+    p, middle, _ = chain(tmp_path, ["7"])
+    q, first = recover_fix(p, middle, monkeypatch)
+    item = q["items"][q["order"][0]]
+    args = SimpleNamespace(q_cmd="run", caller="test", max=1, lanes=0)
+    later, _ = workqueue._locked_run(args, tmp_path / "project")
+    assert not later["results"] and later["given_up"] == first["given_up"]
+    row = later["given_up"][item["id"]]
+    assert row["tries"] == 1 and row["why"] == item["tries"][-1]["why"]
+    assert row.get("tries_incomplete") is True and "resumed_from" in row["summary"]
+
+
+def test_an_interrupted_fix_with_no_recorded_attempt_does_not_invent_one(tmp_path, monkeypatch):
+    p, middle, _ = chain(tmp_path, ["7"])
+    q, out = recover_fix(p, {**middle, "attempts": []}, monkeypatch)
+    row = out["given_up"][q["order"][0]]
+    assert row["tries"] == 0 and row["tries_incomplete"] is True and "resumed_from" in row["summary"]
 
 
 def test_a_known_review_parent_still_allows_a_remaining_try(tmp_path, monkeypatch):
@@ -103,9 +183,10 @@ def test_a_known_review_parent_still_allows_a_remaining_try(tmp_path, monkeypatc
 
 def test_recovery_counts_both_failures_with_a_valid_link(tmp_path, monkeypatch):
     p, middle, _ = chain(tmp_path, "7")
-    q, _ = recover_fix(p, middle, monkeypatch)
+    q, out = recover_fix(p, middle, monkeypatch)
     item = q["items"][q["order"][0]]
     assert item["status"] == "failed" and item["failures"] == 2
+    assert out["given_up"][item["id"]] == {"tries": 2, "why": item["tries"][-1]["why"]}
 
 
 def test_a_review_cannot_claim_a_complete_change_list_or_start(broken):

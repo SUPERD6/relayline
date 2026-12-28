@@ -894,13 +894,17 @@ def _fixed(p, rec: dict) -> dict | None:
 
 def _hold_incomplete_fix(rec: dict, fields: dict) -> dict:
     """Keep the known tries, but do not grant another from a partial count. Return the note for the receipt too."""
-    parent = rec.get("resumed_from")
-    if (fields["status"] not in ("todo", "failed") or not rec.get("review_round")
-            or printed.is_run_id(rec.get("review_of")) or parent in (None, "") or printed.is_run_id(parent)):
+    partial = fields.get("why") == PARTIAL
+    if fields["status"] not in ("todo", "failed") and not (fields["status"] == "blocked" and partial):
         return {}
-    note = ("The fix round has an invalid resumed_from link. The number of earlier tries is unknown, "
-            "so this piece will not retry automatically.")
-    fields.update(status="failed", resume=False, summary=note)
+    parent = rec.get("resumed_from")
+    if (not rec.get("review_round") or printed.is_run_id(rec.get("review_of"))
+            or parent in (None, "") or printed.is_run_id(parent)):
+        return {}
+    # A partial result holds other work on the same files (#1079), even if the queue would normally try the rest.
+    note = nod.INCOMPLETE_FIX + " This piece will not retry automatically."
+    summary = f"{note} {fields['summary']}"[:300] if partial and fields.get("summary") else note
+    fields.update(status="blocked" if partial else "failed", resume=False, summary=summary, tries_incomplete=True)
     return {"summary": note}
 
 
@@ -1135,9 +1139,9 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             fields.update(why=why, resume=_same_session(why, rec), **(_capped(rec) if why == wq.STOPPED else {}))
         # another tool that went on after a limit and failed at the work itself: that is a try
         fields |= nod.after(standing, it, rec, attempt, why, cfg, pressure=_held_up(rec), fixed=_fixed(p, rec))
+        incomplete = _hold_incomplete_fix(rec, fields)
         if fields["status"] == "todo":
             fields.pop("why", None)
-        incomplete = _hold_incomplete_fix(rec, fields)
         again = nod.goes_on(standing, fields, limited)
         if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, **fields)):
             return stale()
@@ -2156,10 +2160,10 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     fields = {"resume": _same_session(why, last), **({"why": why} if why else {}),
                               **nod.after(getattr(a, "nod", None), it, last, status, why, cfg,
                                           pressure=_held_up(last), fixed=_fixed(p, last))}
+                    fields.setdefault("summary", str((last.get("result") or {}).get("summary") or last.get("error") or "")[:300])
+                    incomplete = _hold_incomplete_fix(last, fields)
                     if fields["status"] == "todo":
                         fields.pop("why", None)
-                    incomplete = _hold_incomplete_fix(last, fields)
-                    fields.setdefault("summary", str((last.get("result") or {}).get("summary") or last.get("error") or "")[:300])
                     if not _write_back(p, root, it["id"], it.get("live"), recovery=batch, **fields, run=last["run_id"],
                                        agent=last.get("to"), cost_usd=cost, live=None,
                                        **(_capped(last) if why == wq.STOPPED else {}), **where, **unk):

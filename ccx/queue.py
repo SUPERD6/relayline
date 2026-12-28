@@ -440,7 +440,7 @@ MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "v
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
                         "request_digest"), str),
        **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_of", "cap_of_at", "cap_at", "cap_now"), float), "verdict": bool, "cap_own": bool, "files": [str], "uses": [str],
-       "cuts": int, "tries": [{"why": str}],
+       "cuts": int, "tries": [{"why": str}], "tries_incomplete": bool,
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
        "cap_hit": {"said": str, "day?": bool, "on?": str, "usd?": float},
@@ -790,7 +790,9 @@ def _twin(q: dict, want: dict, plan: str | None, among=None) -> dict | None:
 
 def open_question(item: dict) -> dict | None:
     # Older queues may retain an unanswered question after the piece was settled.
-    if item.get("status") not in QUESTION_STATES:
+    # A fix with a broken link must stay blocked on its files even while it asks (#1179).
+    if item.get("status") not in QUESTION_STATES and not (
+            item.get("status") == "blocked" and item.get("why") == "partial" and item.get("tries_incomplete") is True):
         return None
     questions = item.get("questions")
     return questions[-1] if questions and "answer" not in questions[-1] else None
