@@ -1,6 +1,7 @@
 """Explicit, turn-local PNG inputs. Only the native Codex CLI opens the files for delivery."""
 from __future__ import annotations
 
+import base64
 import fnmatch
 import hashlib
 import os
@@ -67,14 +68,27 @@ def check_context(record: dict) -> None:
 
 _HEADERS = ("data:image", "iVBORw0K", r"\x89PNG", "\x89PNG")
 _INLINE = re.compile("|".join(r"\s*".join(map(re.escape, header)) for header in _HEADERS), re.I)
-_CHUNK = re.compile(r"[A-Za-z0-9+/]{16,}|(?:^[ \t]*|:\s*)[A-Za-z0-9+/]+={0,2}\s*$", re.M)
-_FILE_PATH = re.compile(r"(?:(?:[A-Za-z]:)?[\\/])?(?:[\w.-]+[\\/])*[\w.-]+\.[A-Za-z0-9]+")
+_OMITTED = "[image omitted]"
+_PNG_LITERAL = re.compile(r"(?:data:image/png;base64,)?(iVBORw0KGgo[A-Za-z0-9+/]+={0,2})")
+# In a reply with an image, a standalone or labelled continuation may be very short.
+# Trailing punctuation is outside the Base64 alphabet, including between two pictures.
+_CHUNK = re.compile(r"(?:^[ \t]*|:\s*)([A-Za-z0-9+/]+={0,2})(?=[^\w+/=]*$)|([A-Za-z0-9+/]{16,}={0,2})", re.M)
+_WORD = re.compile(r"[A-Z]?[a-z]+(?:[A-Z][a-z]+)*")
+_FILE_PATH = re.compile(r"(?<![\w./\\-])[\w./\\-]+\.[a-zA-Z0-9]+\b")
+
+
+def _omit_png(match: re.Match) -> str:
+    """Bound a contiguous PNG at the fixed IEND chunk. Never decode the image itself."""
+    encoded = match[1]
+    if len(encoded) % 4 == 0 and base64.b64decode(encoded[-16:]).endswith(b"IEND\xaeB\x60\x82"):
+        return _OMITTED
+    return match[0]  # the whole-reply pass handles unbounded or split data
 
 
 def without_data(value: str) -> str:
     """Only for a decoded string field. An inline image can span the entire remainder of that field."""
     hit = _INLINE.search(value)
-    return value[:hit.start()] + "[image omitted]" if hit else value
+    return value[:hit.start()] + _OMITTED if hit else value
 
 
 def _header_offsets(text: dict[str, str]) -> dict[str, int]:
@@ -108,36 +122,47 @@ def _header_offsets(text: dict[str, str]) -> dict[str, int]:
     return offsets
 
 
+def _echo_start(value: str, end: int) -> int:
+    """Check only the text before a known header. It may finish a different picture."""
+    # Preserve offsets. An omitted picture is a boundary. Slashes separate components
+    # in complete paths only, so an encoded component still gets checked.
+    scan = value[:end].replace(_OMITTED, "\n" * len(_OMITTED))
+    scan = _FILE_PATH.sub(lambda m: m[0].replace("/", "\\"), scan)
+    for match in _CHUNK.finditer(scan):
+        if not _WORD.fullmatch(match[1] or match[2]):
+            return match.start()
+    return end
+
+
 def reply_text(result: dict) -> dict:
     """Filter a decoded reply as a unit. An image tail can sort before its header."""
     fields = {}
     for key, value in result.items():
         if key in ("summary", "verification", "next_step") and isinstance(value, str):
-            fields[key] = value
+            fields[key] = _PNG_LITERAL.sub(_omit_png, value)
         elif key in ("commands_run", "files_changed", "open_questions") and isinstance(value, list):
-            fields[key] = [v for v in value if isinstance(v, str)]
-    text = {k: v if isinstance(v, str) else "".join(v) for k, v in fields.items()}
-    if offsets := _header_offsets(text):
+            fields[key] = [_PNG_LITERAL.sub(_omit_png, v) for v in value if isinstance(v, str)]
+    # Join only to detect split headers. Adjacent commands or paths are separate units.
+    text = {k: v if isinstance(v, str) else "\n".join(v) for k, v in fields.items()}
+    offsets = _header_offsets(text)
+    if offsets or any(_OMITTED in v for v in text.values()):
         for key, value in fields.items():
-            # A field can finish one image before starting another. Scan the prefix, even
-            # for a short final token immediately before the next header.
-            cut = offsets.get(key, len(text[key]))
-            if chunk := _CHUNK.search(text[key], 0, cut):
-                cut = chunk.start()
-            if cut == len(text[key]):
-                continue
+            end = offsets.get(key, len(text[key]))
             if isinstance(value, str):
-                fields[key] = value[:cut] + "[image omitted]"
-            elif key == "files_changed" and key not in offsets:
-                # '/' is also Base64. Only treat it as a separator in a complete path with a
-                # suffix, and still check each component. A split or inline header always wins.
-                fields[key] = [
-                    path if _FILE_PATH.fullmatch(path) and not _CHUNK.search(path.replace("/", "\\"))
-                    else "[image omitted]" for path in value
-                ]
+                cut = _echo_start(value, end)
+                if cut < len(value):
+                    fields[key] = value[:cut] + _OMITTED
             else:
                 # Never present part of a path, command or question as a complete one.
-                fields[key] = ["[image omitted]"]
+                kept = []
+                for item in value:
+                    if len(item) > end:
+                        kept.append(_OMITTED)
+                        break
+                    safe = _OMITTED not in item and _echo_start(item, len(item)) == len(item)
+                    kept.append(item if safe else _OMITTED)
+                    end -= len(item) + 1
+                fields[key] = kept
     return fields
 
 

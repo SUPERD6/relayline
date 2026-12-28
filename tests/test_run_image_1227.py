@@ -138,14 +138,19 @@ class TestImageInput(AdapterEnv):
     def test_a_second_header_cannot_hide_an_earlier_tail_in_run_files(self):
         self.check_echo({"summary": PARTS[0], "verification": PARTS[1], "next_step": PARTS[2] + "\n" + ENCODED})
 
-    def check_echo(self, reply):
+    def test_short_tail_before_next_image_never_reaches_run_files(self):
+        second = base64.b64encode(png(b"\x01\x02\x03")).decode()
+        self.check_echo({"summary": "Read " + ENCODED[:-8], "verification": ENCODED[-8:] + ", " + second},
+                        extra=(ENCODED[-8:], second))
+
+    def check_echo(self, reply, extra=()):
         out = self.j("run", *READ, "--image", self.shot.name, "Read", env={"FAKE_RECEIPT": json.dumps(reply)})
         self.assertTrue(out["ok"])
         folder = self.hub / "ccx" / "runs" / out["run_id"]
         self.assertTrue(list(folder.glob("events.*.log")))
         rec = self.rec(out["run_id"])
         self.assertIn("omitted", rec["result"]["summary"])
-        for part in PARTS:
+        for part in (*PARTS, *extra):
             self.assertNotIn(part, json.dumps(out))
             self.assertNotIn(part, json.dumps(rec))
             for f in folder.rglob("*"):
@@ -472,10 +477,16 @@ def test_invalid_receipt_values_remain_contradictions_without_echoing_them(value
     ("Input attachment shot.png rejected: file too large", True),
     ("Skipping attachment 'my screenshot.PNG': invalid format", True),
     ("Failed to upload file: shot.png", True),
+    ("Failed to upload file: one shot.png", True),
+    (r"Failed to upload the local file = C:\work dir\二 号.PNG: permission denied", True),
+    ("Unable to open input file: screenshots/project alpha/detail view.png", True),
     ('Failed to upload the local file = "one shot.PNG"', True),
     ("Unable to open input file: my_shot.png", True),
     ("Unsupported format for input image", True),
     ("Failed to upload file: notes.txt about shot.png", False),
+    ("Failed to upload file: one note.txt about one shot.png", False),
+    ("Failed to upload file: 'one note.txt' about one shot.png", False),
+    ("Unable to read metadata for one shot.png", False),
     ("Failed to upload file: shot.png.txt", False),
     ("Failed to upload file: preview of shot.png", False),
     ("Unable to read the thumbnail for shot.png", False),
@@ -606,7 +617,7 @@ def test_echo_filter_is_independent_of_json_key_order(parts):
             assert answer.result[key] == reply[key]
 
 
-@pytest.mark.parametrize("separator", ["\n", " "])
+@pytest.mark.parametrize("separator", ["\n", " ", ", ", "; ", "，"])
 def test_earlier_tail_and_second_picture_are_removed_in_any_key_order(separator):
     second = base64.b64encode(png(b"\0\1\2")).decode()
     parts = PARTS[0], ENCODED[len(PARTS[0]):-8], ENCODED[-8:]
@@ -620,6 +631,48 @@ def test_earlier_tail_and_second_picture_are_removed_in_any_key_order(separator)
         answer = codex.parse_codex(line, "", 0, None)
         assert answer.ok and answer.result["summary"] == "Read both [image omitted]"
         assert answer.result["next_step"] == "[image omitted]"
+
+
+@pytest.mark.parametrize("picture", [ENCODED, PARTS[0]])
+@pytest.mark.parametrize("key,safe", [
+    ("verification", "Updated src/components/NavigationBar.tsx"),
+    ("next_step", "Check the NotificationSettings component and its documentation."),
+    ("commands_run", ["git diff -- src/components/NavigationBar.tsx", "pytest -q"]),
+    ("commands_run", ["git diff -- src/notification-settings/feature_flags.spec.tsx"]),
+    ("files_changed", ["src/components/NotificationSettings.tsx", "README.md"]),
+])
+def test_image_echo_keeps_unrelated_text_and_complete_paths(picture, key, safe):
+    reply = {"status": "done", "summary": "Read the chart " + picture, key: safe}
+    line = codex.image_event(json.dumps({"type": "item.completed", "item": {
+        "type": "agent_message", "text": json.dumps(reply)}}))
+    answer = codex.parse_codex(line, "", 0, None)
+    assert answer.ok and answer.result[key] == safe
+    assert picture not in line
+
+
+@pytest.mark.parametrize("prefix", ["", "data:image/png;base64,"])
+def test_complete_picture_does_not_swallow_the_following_text_or_commands(prefix):
+    image = prefix + ENCODED
+    reply = images.reply_text({
+        "summary": "Before " + image + ". Updated src/components/NotificationSettings.tsx.",
+        "commands_run": ["git status", "echo " + image, "git diff -- src/components/NavigationBar.tsx"],
+    })
+    assert reply["summary"] == "Before [image omitted]. Updated src/components/NotificationSettings.tsx."
+    assert reply["commands_run"] == ["git status", "[image omitted]", "git diff -- src/components/NavigationBar.tsx"]
+
+
+def test_unfinished_echo_cannot_expose_a_path_shaped_tail_as_a_command():
+    command = "git diff -- src/components/NavigationBar.tsx"
+    reply = images.reply_text({"summary": PARTS[0], "commands_run": [
+        "echo src/" + PARTS[1] + ".tsx", command, "echo " + PARTS[2]]})
+    assert reply["commands_run"] == ["[image omitted]", command, "[image omitted]"]
+
+
+def test_a_second_picture_in_a_command_cannot_hide_the_end_of_a_split_header():
+    reply = images.reply_text({"summary": "Read " + ENCODED[:4],
+                               "commands_run": [ENCODED[4:] + ", " + ENCODED]})
+    assert reply["summary"] == "Read [image omitted]"
+    assert reply["commands_run"] == ["[image omitted]"]
 
 
 def test_image_echo_keeps_recognizable_changed_paths():

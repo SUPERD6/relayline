@@ -367,10 +367,11 @@ IMAGE_REFUSED = "Codex rejected or ignored an --image input. Check native image 
 _IMAGE = re.compile(r"--image\b|\b(?:images?|input attachments?|(?<!\.)png)\b")
 _DERIVED_IMAGE = re.compile(r"\b(?:images?\s+)?(?:cache|thumbnails?|previews?)\b(?:\s+(?:for|of)\b.*)?")
 _FILE_SEP = r"(?:\s*[:=]\s*|\s+)"
-_PNG_INPUT = re.compile(
+_INPUT_ACTION = re.compile(
     r"\b(?:attach(?:ing|ments?)?|decod(?:e|ing)|(?:load|open|read|send|upload)(?:ing)?)"
-    rf"{_FILE_SEP}(?:(?:the|an?|local|input)\s+)*(?:file{_FILE_SEP})?"
-    r"""(?:"[^"]+\.png"|'[^']+\.png'|\S+\.png\b(?!\.\S|[/\\-]))""")
+    rf"{_FILE_SEP}(?:(?:the|an?|local|input)\s+)*(?P<label>file{_FILE_SEP})?")
+_PNG_NAME = re.compile(r"""(?:"[^"]+\.png"|'[^']+\.png'|\S+\.png\b(?!\.\S|[/\\-]))""")
+_BARE_FILE = re.compile(r"""(?!['"])(?:[a-z]:[/\\])?[^:"]*?\.([\w-]+)(?=\s|[:!?)]|\.?$)""")
 _REJECTION = re.compile(
     r"\b(?:unsupported|invalid|unrecognized|unexpected|ignored?|ignoring|skipped|skipping|discarded|dropped|"
     r"rejected|refused|unreadable|missing|failed|failure|unable|cannot|can't|couldn't|not (?:be )?(?:found|available|"
@@ -456,6 +457,17 @@ def image_event(line: str, expected: dict | None = None) -> str:
     return json.dumps(out) + "\n"
 
 
+def _png_input(clause: str) -> bool:
+    """Only the action's own file counts. An unquoted file label may introduce a path with spaces."""
+    for action in _INPUT_ACTION.finditer(clause):
+        if _PNG_NAME.match(clause, action.end()):
+            return True
+        # Stop at the first complete filename. "notes.txt about shot.png" is not the attachment.
+        if action["label"] and (name := _BARE_FILE.match(clause, action.end())) and name[1] == "png":
+            return True
+    return False
+
+
 def image_diagnostic(line: str) -> str:
     """stderr is unframed. Keep only recognized diagnostic categories, never arbitrary lines or continuations."""
     from ..images import without_data
@@ -469,7 +481,7 @@ def image_diagnostic(line: str) -> str:
         # object of an attachment operation. Keep underscores intact in paths.
         target = _DERIVED_IMAGE.sub("[derivative]", clause)
         subject = target.replace("_", " ")
-        if (_IMAGE.search(subject) or _PNG_INPUT.search(target)) and (
+        if (_IMAGE.search(subject) or _png_input(target)) and (
                 _REJECTION.search(subject) or "blocked by policy" in subject):
             return IMAGE_REFUSED + "\n"
     if "blocked by policy" in lower:
