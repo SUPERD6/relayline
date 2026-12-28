@@ -12,7 +12,7 @@ from pathlib import Path
 from . import holds, ledger, queue as wq
 from .fixrounds import FIX_ROUND_STEP
 from .osproc import git_exe, pid_alive
-from .printed import _is_run_id
+from .printed import is_run_id
 from .runners import same_process
 from .verdicts import receipt_matches
 from .workspace import canonical, worktree_repo
@@ -52,7 +52,7 @@ def _legacy_fix(rec: dict) -> bool:
 def _legacy_parent(rec: dict) -> str | None:
     """The best available link before receipts recorded the owning dispatch."""
     link = rec.get("review_of") or rec.get("resumed_from")
-    return link if _is_run_id(link) else None
+    return link if is_run_id(link) else None
 
 
 def _of_dispatch(rec: dict, live: str) -> bool:
