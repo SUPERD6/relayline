@@ -873,7 +873,10 @@ def _config_mode(left: str, right: str, limit: str) -> str:
     # step. Never ignore a trailing status report or another instruction.
     target = action[head.end():].replace("，", ",")
     files, comma, step = target.rpartition(",")
-    if comma and _FINAL_TEST.fullmatch(step.strip()):
+    step = step.strip()
+    if comma and _FINAL_TEST.fullmatch(step):
+        if not _next_step(step):  # an unquoted status after the command is a report
+            return "read"
         target = files.rstrip()
     names = [s.strip() for s in re.split(rf"{_FILE_JOIN.pattern}|,", target.removesuffix("文件"))]
     if not any(_CONFIG_PATH.fullmatch(s) for s in names):
@@ -887,8 +890,10 @@ def _config_mode(left: str, right: str, limit: str) -> str:
     name = _unquote(limit)
     # Accept an unambiguous Chinese basename with an extension (docs/说明.md),
     # without treating prose attached to an ASCII name as another file.
-    if not (_LIST_LIMIT.fullmatch(limit) or re.fullmatch(_FILE_STEM + r"[/\\]?", name, re.A)
-            or re.fullmatch(_RELATIVE_DIR + r"[\u4e00-\u9fff]+\.[a-zA-Z][a-zA-Z0-9_]*", name, re.A)):
+    if re.fullmatch(_RELATIVE_DIR + r"[\u4e00-\u9fff]+\.[a-zA-Z][a-zA-Z0-9_]*", name, re.A):
+        # This names one file, not the directory it shares with a target.
+        name = name.replace("\\", "/").rsplit("/", 1)[-1]
+    elif not (_LIST_LIMIT.fullmatch(limit) or re.fullmatch(_FILE_STEM + r"[/\\]?", name, re.A)):
         return "read"
     scope = _Scope((name,))
     return "read" if _conflicts({"file": "、".join(names)}, scope) else "write"
