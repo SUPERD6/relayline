@@ -5,6 +5,59 @@ from ccx.modes import resolve_mode
 
 
 @pytest.mark.parametrize(("text", "expected"), [
+    ("Update from Python 3.11 to Python 3.12 in pyproject.toml: done. Don't touch the tests.", "read"),
+    ("把日志删掉再测一下：已完成，别改测试", "read"),
+    ("把文件预览改成异步，别改后端（文件预览功能）", "read"),
+    ("Please update from Python 3.11 to Python 3.12 in pyproject.toml, don't touch configs, incl. pyproject.toml.", "read"),
+    ("Don't touch src/main.c. Python 3.11 is obsolete. Please update from Python 3.11 to Python 3.12.", "write"),
+])
+def test_full_instructions_and_limits(text, expected):
+    assert resolve_mode(None, text)["mode"] == expected
+    for explicit in ("read", "write"):
+        assert resolve_mode(explicit, text)["mode"] == explicit
+
+
+@pytest.mark.parametrize(("order", "limit", "separator", "status"), [
+    ("Update from Python 3.11 to Python 3.12", "Don't touch tests", ". ", ": complete"),
+    ("Fix the footer", "Don't touch tests", ". ", ": done"),
+    ("把日志删掉", "别改测试", "，", "：已完成"),
+    ("把标题改成蓝色再测一下", "别动测试", "，", "：已上线"),
+])
+def test_a_status_belongs_to_its_order_but_not_to_a_new_instruction(order, limit, separator, status):
+    report = order + status
+    for text in (report + separator + limit, limit + separator + report):
+        assert resolve_mode(None, text)["mode"] == "read"
+    assert resolve_mode(None, order + separator + limit)["mode"] == "write"
+    assert resolve_mode(None, separator.join([report, order, limit]))["mode"] == "write"
+
+
+@pytest.mark.parametrize(("order", "limit", "expected"), [
+    ("把文件预览改成异步", "别改后端（文件预览功能）", "read"),
+    ("把标题改成蓝色", "别改后端（文件预览功能）", "write"),
+    ("把日志删掉", "别动后端（尤其是日志）", "read"),
+    ("把日志删掉", "别动后端（尤其是缓存）", "write"),
+])
+def test_the_same_target_is_protected_with_or_without_a_final_test(order, limit, expected):
+    for check in ("", "再测试一下"):
+        for text in (order + check + "，" + limit, limit + "，" + order + check):
+            assert resolve_mode(None, text)["mode"] == expected, text
+
+
+@pytest.mark.parametrize(("limit", "expected"), [
+    ("configs, incl. pyproject.toml", "read"),
+    ("configs, incl. other.toml", "write"),
+    ("configs, incl. any files", "read"),
+    ("the U.S. locale or pyproject.toml", "read"),
+    ("src/main.c. Python 3.11 is obsolete", "write"),
+    ("a.c. Python 3.11 is obsolete", "write"),
+])
+def test_scope_keeps_inline_objects_but_ends_at_filenames(limit, expected):
+    order = "Please update from Python 3.11 to Python 3.12 in pyproject.toml"
+    for text in (f"Don't touch {limit}. {order}.", f"{order}, don't touch {limit}."):
+        assert resolve_mode(None, text)["mode"] == expected, text
+
+
+@pytest.mark.parametrize(("text", "expected"), [
     ("Please update from Python 3.11 to Python 3.12 in pyproject.toml, don't touch the U.S. locale or pyproject.toml.", "read"),
     ("Don't touch the U.K. locale or pyproject.toml. Please update from Python 3.11 to Python 3.12 in pyproject.toml.", "read"),
     ("Don't touch the U.S. locale or docs. Please update from Python 3.11 to Python 3.12 in pyproject.toml.", "write"),

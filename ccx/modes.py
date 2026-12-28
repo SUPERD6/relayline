@@ -30,9 +30,9 @@ _VERBS = re.compile(
 # Only an explicit example or explanation continues the list. A short filename
 # at the end of a sentence ("a.c.") must leave the next instruction intact.
 _INLINE_STOP = re.compile(r"(?<=\b(?:e\.g|i\.e))\.,?(?=[ \t]+\S)", re.I)
-# A dot can end a sentence or belong to initials ("the U.S. locale or ...").
-# Extend the possible protected names only. Never remove an instruction boundary.
-_INITIAL_DOT = re.compile(r"(?<=[a-z]\.[a-z])\.(?=[ \t]+\S)", re.I)
+# A standalone set of initials or a one-word list introduction ("configs, incl.")
+# may continue a limit. Match the entire token so a path like src/main.c ends it.
+_LIST_PAUSE = re.compile(r"(?:^|[\s,])(?:[A-Z]\.)+[A-Z]$|,[ \t]*[a-z]+$")
 _OBJECT_ENDS = re.compile(
     r"\.(?=\s|$)|\sbut\b(?!\s+(?:the|this|that|these|those|my|our|an?|for|in|what)\b)|,(?!\s*(?:or|nor)\b)|[，。;；:：!！?？\n（）()]"
     r"|\s(?:so|then|while|when|just|only)\s|\sand\s(?!(?:the|any|all|my|our)\b)|的?(?:前提|情况|条件|基础)下|，?(?:而是|只|就)|$", re.I)
@@ -120,17 +120,21 @@ _NOT_AN_EDIT = re.compile(
     r"|write\s+(?:what\s+you\s+think|an?\s+article))\b"
     r"|" + _PLEASE + r"(?:修(?:复.{0,32}(?:上线|发布|完成|好了|好啦)|好[了啦])[了啦。！\s]*$"
     r"|改成.{1,32}(?:好看|不错|挺好|很好)|把.+测(?:试)?一下|写一篇)", re.I)
+# A status field describes the preceding clause, even if the clause alone looks imperative.
+_STATUS = re.compile(r"[,，:：]\s*(?:(?:already\s+)?(?:done|completed?|in progress)\b|已|完成)", re.I)
 
 # Exceptions to the reports above, matched on an individual order clause.
 # Require a version marker after a product name, not "team 1 to team 2". Repeating the
 # product is optional. Allow a file name after "in", not arbitrary text like "in progress".
-# In Chinese a test may follow an explicit replacement or removal.
+# A follow-up test is not part of the target. Strip it only at the very end so
+# a description of a test ("再测一下的进展") cannot become an edit.
+_FINAL_TEST = re.compile(r"\s*再测(?:试)?一下$")
 _DIRECT_EDIT = re.compile(
     _POLITE + r"update\s+from\s+(?P<product>[a-z][\w.+-]*)\s+(?=v\d|\d+\.)(?P<old>" + _VERSION + r")"
     + r"\s+to\s+(?:(?P=product)\s+)?(?P<new>" + _VERSION + r")"
     + r"(?:\s+in\s+(?P<file>[\w-]+(?:\.[\w-]+)*\.[a-z]\w*))?"
     + r"|" + _PLEASE + r"(?:修复(?P<component>\w{0,16})(?:无法|不能|没法)(?:正常)?(?P<action>发布|上线|完成)"
-    r"|把(?P<subject>\w{1,24})(?:删掉|[改换][成为]\s*(?P<value>#?\w{1,24}))\s*再测(?:试)?一下)", re.I)
+    r"|把(?P<subject>\w{1,24})(?:删掉|[改换][成为]\s*(?P<value>#?\w{1,24})))", re.I)
 
 # The only new write case: one list-view order plus one simple limit. Do not infer
 # permission from failing to find a conflict in arbitrary text or a compound limit.
@@ -170,18 +174,28 @@ def _group_depth(depth: int, text: str) -> int:
     return depth
 
 
+def _direct_edit(clause: str):
+    """Recognize the same target in an edit alone and an edit followed by a test."""
+    action = _FINAL_TEST.sub("", clause.rstrip(" .。;；!！\n"))
+    direct = _DIRECT_EDIT.fullmatch(action)
+    if direct and direct["subject"] and _NOT_AN_EDIT.match(action):
+        return None  # Test flow or description, not a final step.
+    return direct
+
+
 def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
     """Is a change of the project ordered, and not only asked or talked about ("explain how to add a button")?"""
     asks = [s for s in _SENTENCE.findall(t) if s.rstrip()[-1:] in ("?", "？") and not _REQUEST.search(s)]
     first = _LAST.sub("", t)
     looks = asks or _WONDERS.search(first) or any(_LOOKS.match(c) or _ASKED.search(c) for s in _SENTENCE.findall(first) for c in _CLAUSE.split(s))
-    depth = 0
+    depth, ordered = 0, False
     for s in _SENTENCE.findall(t):
         if s in asks:
             depth = _group_depth(depth, s)
             continue
         talk = titled = False             # "how to find and fix": the second verb is as far from an order as the first
-        for c in _CLAUSE.split(s):
+        parts = _CLAUSE.split(s)
+        for i, c in enumerate(parts):
             if _CLAUSE.fullmatch(c):
                 talk = talk and (c.lower() == "and" or c == "并且")
                 titled = titled or (c in ":：" and named)
@@ -198,16 +212,18 @@ def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
                 talk = talk or bool(told or _HOW.search(c))
                 continue
             broken = m and _WRONG.search(c) and not _REPAIR.search(re.sub("修改", "", m.group(0)))
-            if m and not inside and (not looks or mends) and not (talk or told or broken or _ASKED.search(c) or _WHEN.search(c)):
-                # A report can veto an existing order, never create one. Check just its
-                # clause: "and" and a fronted object like "其他的" belong to the limit.
-                if not (news or _NOT_AN_EDIT.match(c)):
-                    return True
-                direct = _DIRECT_EDIT.fullmatch(c.rstrip(" .。;；!！\n"))
-                if direct and not _conflicts(direct, protected):
-                    return True
+            reported = i + 2 < len(parts) and _STATUS.match(parts[i + 1] + parts[i + 2])
+            if (m and not inside and (not looks or mends)
+                    and not (talk or told or broken or reported or _ASKED.search(c) or _WHEN.search(c))):
+                # A complete action must respect every limit, with or without a final test.
+                # Do not let an earlier verb authorize a later conflicting action.
+                direct = _direct_edit(c)
+                if direct and _conflicts(direct, protected):
+                    return False
+                if direct or not (news or _NOT_AN_EDIT.match(c)):
+                    ordered = True
             talk = talk or bool(told or _HOW.search(c))
-    return False
+    return ordered
 
 
 def _spares(t: str, m) -> tuple[str, int, str]:
@@ -221,7 +237,7 @@ def _spares(t: str, m) -> tuple[str, int, str]:
     if stop > end:
         # Keep the original object check and also apply it to continuations such
         # as "(or edit any files)". Empty separators are not blanket bans.
-        extra = re.sub(r"[()（）:：，]", ",", t[end:stop])
+        extra = re.sub(r"[()（）:：，]|\.(?=\s)", ",", t[end:stop])
         # A feature name like 文件上传 is still protected, but its first word
         # alone cannot prohibit all edits. A bare 文件 or 任何文件 still can.
         named.extend(x for x in _AND.split(_VERBS.sub(",", extra))
@@ -247,7 +263,9 @@ def _protected_end(t: str, end: int) -> int:
         if inside or depth:
             continue
         end = boundary.start()
-        more = _AND.match(t, end) or _CLAUSE.match(t, end) or _INITIAL_DOT.match(t, end)
+        more = _AND.match(t, end) or _CLAUSE.match(t, end)
+        if boundary[0] == "." and _LIST_PAUSE.search(t, 0, end):
+            more = boundary
         if not more:
             break
         start_next = more.end()
@@ -269,7 +287,8 @@ def _protected_end(t: str, end: int) -> int:
 
 def _conflicts(direct, protected: tuple[str, ...]) -> bool:
     """Compare the target, not the follow-up test. Treat overlapping names conservatively."""
-    scope = " ".join(protected).casefold()
+    # A ban outside the code ("不动代码以外的") leaves the code itself editable.
+    scope = " ".join(part for part in protected if not re.fullmatch(_SOURCE_NOUN + r"[以之]外的?", part)).casefold()
     targets = [word.casefold() for word in direct.groups() if word]
     if name := direct["file"]:
         # Compare plain names only. Do not guess which files a pattern protects.
@@ -319,8 +338,10 @@ def _limits(t: str) -> tuple[str, str]:
     if not last:
         # "never touch X" / "别动 X" alone normally falls through to the general verb
         # check. For the ambiguous cases above, only veto a write, never grant one.
-        if any(_NEWS.match(c) or _NOT_AN_EDIT.match(c) or _LIST_EDIT.search(c)
-               for s in _SENTENCE.findall(t) for c in _CLAUSE.split(s)) and not _orders(t, protected):
+        ambiguous = _STATUS.search(t) or any(
+            _NEWS.match(c) or _NOT_AN_EDIT.match(c) or _DIRECT_EDIT.match(c) or _LIST_EDIT.search(c)
+            for s in _SENTENCE.findall(t) for c in _CLAUSE.split(s))
+        if ambiguous and not _orders(t, protected):
             return "read", first.group(0)
         return "", ""
     if _orders(left + t[at:], protected):
