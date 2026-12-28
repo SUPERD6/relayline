@@ -364,9 +364,12 @@ WINDOWS_SHELL = ("[ccx note: Windows] Your shell is Windows PowerShell 5.1. File
 
 
 IMAGE_REFUSED = "Codex rejected or ignored an --image input. Check native image support and the selected files."
-_IMAGE = re.compile(r"(?:--image\b|\bimages?\b(?!\s+(?:cache|thumbnails?|previews?)\b)|(?<![.\w])png\b)", re.I)
-_FILE_ACTION = re.compile(r"\b(?:attach(?:ing)?|decod(?:e|ing)|(?:load|open|read|send|upload)(?:ing)?)\b"
-                          r"(?!\s+(?:cache|thumbnails?|previews?)\b)", re.I)
+_IMAGE = re.compile(r"--image\b|\b(?:images?|input attachments?|(?<!\.)png)\b")
+_DERIVED_IMAGE = re.compile(r"\b(?:images?\s+)?(?:cache|thumbnails?|previews?)\b(?:\s+(?:for|of)\b.*)?")
+_PNG_INPUT = re.compile(
+    r"\b(?:attach(?:ing|ments?)?|decod(?:e|ing)|(?:load|open|read|send|upload)(?:ing)?)"
+    r"(?:\s*[:=]\s*|\s+)(?:(?:the|an?|local|input|file)\s+)*"
+    r"""(?:"[^"]+\.png"|'[^']+\.png'|\S+\.png\b)""")
 _REJECTION = re.compile(
     r"\b(?:unsupported|invalid|unrecognized|unexpected|ignored?|ignoring|skipped|skipping|discarded|dropped|"
     r"rejected|refused|unreadable|missing|failed|failure|unable|cannot|can't|couldn't|not (?:be )?(?:found|available|"
@@ -460,11 +463,13 @@ def image_diagnostic(line: str) -> str:
     if "blocked by policy" in lower and "exec command" in lower:
         return "blocked by policy\n"
     # A failure updating a thumbnail cache and a successful input can be reported on the same line.
-    for subject in re.split(r"[,;\n]+|[.!?]\s+", lower.replace("[image omitted]", "")):
-        path = subject.rfind(".png")
-        if not _IMAGE.search(subject) and not (path > 0 and _FILE_ACTION.search(subject, 0, path)):
-            continue
-        if _REJECTION.search(subject) or "blocked by policy" in subject:
+    for clause in re.split(r"[,;\n]+|[.!?]\s+", line.lower().replace("[image omitted]", "")):
+        # A preview and its source form one object. A bare filename counts only as the direct
+        # object of an attachment operation. Keep underscores intact in paths.
+        target = _DERIVED_IMAGE.sub("[derivative]", clause)
+        subject = target.replace("_", " ")
+        if (_IMAGE.search(subject) or _PNG_INPUT.search(target)) and (
+                _REJECTION.search(subject) or "blocked by policy" in subject):
             return IMAGE_REFUSED + "\n"
     if "blocked by policy" in lower:
         return "blocked by policy\n"

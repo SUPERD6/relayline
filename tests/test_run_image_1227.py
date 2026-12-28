@@ -6,6 +6,7 @@ import struct
 import sys
 import time
 import zlib
+from itertools import permutations
 from pathlib import Path
 from unittest import mock
 
@@ -127,9 +128,17 @@ class TestImageInput(AdapterEnv):
 
     def test_a_single_echo_cannot_continue_in_the_receipt_or_run_files(self):
         reply = dict(zip(("summary", "verification", "next_step"), PARTS))
+        self.check_echo(reply)
+
+    def test_echo_tails_before_the_header_do_not_reach_the_receipt_or_run_files(self):
+        # The fake updates fields in place. Put the header in its last free-text field.
+        self.check_echo({"summary": "chunk: " + PARTS[2], "verification": PARTS[1], "next_step": PARTS[0]})
+
+    def check_echo(self, reply):
         out = self.j("run", *READ, "--image", self.shot.name, "Read", env={"FAKE_RECEIPT": json.dumps(reply)})
         self.assertTrue(out["ok"])
         folder = self.hub / "ccx" / "runs" / out["run_id"]
+        self.assertTrue(list(folder.glob("events.*.log")))
         rec = self.rec(out["run_id"])
         self.assertIn("omitted", rec["result"]["summary"])
         for part in PARTS:
@@ -454,6 +463,30 @@ def test_invalid_receipt_values_remain_contradictions_without_echoing_them(value
     assert not any(part in line for part in PARTS)
 
 
+@pytest.mark.parametrize("source", ["error", "warning", "stderr"])
+@pytest.mark.parametrize("message,refused", [
+    ("Input attachment shot.png rejected: file too large", True),
+    ("Skipping attachment 'my screenshot.PNG': invalid format", True),
+    ("Unsupported format for input image", True),
+    ("Unable to read the thumbnail for shot.png", False),
+    ("Failed to load a preview of the input image shot.png", False),
+    ("Failed to load a preview of attachment shot.png", False),
+])
+def test_rejection_must_target_the_input(source, message, refused):
+    result = codex.image_event(json.dumps({"type": "item.completed", "item": {
+        "type": "agent_message", "text": '{"status":"done"}'}}))
+    stderr = ""
+    if source == "stderr":
+        stderr = codex.image_diagnostic(message)
+    else:
+        result += codex.image_event(json.dumps({"type": source, "message": message}))
+    answer = codex.parse_codex(result, stderr, 0, None)
+    if refused:
+        assert not answer.ok and answer.kind == "image_refused" and answer.result is None
+    else:
+        assert answer.ok and answer.result["status"] == "done"
+
+
 def test_refusals_and_recoverable_diagnostics_are_distinct():
     event = {"type": "item.completed", "item": {"type": "agent_message", "text": '{"status":"done"}'}}
     result = codex.image_event(json.dumps(event))
@@ -537,6 +570,23 @@ def test_the_inline_header_and_its_payload_may_span_reply_fields(fields):
     assert answer.ok and answer.result["status"] == "done"
     assert (answer.result["task_id"], answer.result["dispatch_id"]) == ("original", "turn")
     assert "omitted" in line and not any(p in line for p in (*PARTS, ENCODED[:4], ENCODED[4:30], ENCODED[30:]))
+
+
+@pytest.mark.parametrize("parts", [PARTS, (ENCODED[:4], ENCODED[4:30], ENCODED[30:]),
+                                   (ENCODED[:3], ENCODED[3:6], ENCODED[6:])])
+def test_echo_filter_is_independent_of_json_key_order(parts):
+    ids = {"task_id": "original", "dispatch_id": "turn"}
+    fields = {"summary": "Read the chart " + parts[0], "verification": parts[1], "next_step": parts[2]}
+    for keys in permutations(sorted(fields)):
+        reply = {**ids, "status": "done", **{key: fields[key] for key in keys},
+                 "commands_run": ["pytest -q"], "open_questions": ["Check again?"]}
+        line = codex.image_event(json.dumps({"type": "item.completed", "item": {
+            "type": "agent_message", "text": json.dumps(reply)}}), ids)
+        assert not any(part in line for part in parts), keys
+        answer = codex.parse_codex(line, "", 0, None)
+        assert answer.ok and answer.result["summary"] == "Read the chart [image omitted]"
+        for key in (*ids, "status", "commands_run", "open_questions"):
+            assert answer.result[key] == reply[key]
 
 
 def test_diagnostic_categories_do_not_copy_arbitrary_output():

@@ -65,7 +65,9 @@ def check_context(record: dict) -> None:
         raise ValueError("--image cannot be used with a role, seat or review task. Start a direct ccx run --to codex")
 
 
-_INLINE = re.compile(r"(?i:data\s*:\s*image)|i\s*V\s*B\s*O\s*R\s*w\s*0\s*K|\\x89PNG|\x89PNG")
+_HEADERS = ("data:image", "iVBORw0K", r"\x89PNG", "\x89PNG")
+_INLINE = re.compile("|".join(r"\s*".join(map(re.escape, header)) for header in _HEADERS), re.I)
+_CHUNK = re.compile(r"[A-Za-z0-9+/]{16,}|(?:^|:\s*)[A-Za-z0-9+/]+={0,2}\s*$", re.M)
 
 
 def without_data(value: str) -> str:
@@ -74,24 +76,56 @@ def without_data(value: str) -> str:
     return value[:hit.start()] + "[image omitted]" if hit else value
 
 
+def _header_offsets(text: dict[str, str]) -> dict[str, int]:
+    """Find headers inside fields and across their boundaries, independent of JSON key order."""
+    offsets = {k: m.start() for k, v in text.items() if (m := _INLINE.search(v))}
+    compact = {k: re.sub(r"\s+", "", v).lower() for k, v in text.items() if v.strip()}
+
+    # Only six possible fields. Follow matching prefixes of the short header, never shuffle whole replies.
+    def continuations(rest, keys):
+        for key in keys:
+            piece = compact[key]
+            if piece.startswith(rest):
+                yield (key,)
+            elif rest.startswith(piece):
+                for tail in continuations(rest[len(piece):], keys - {key}):
+                    yield (key, *tail)
+
+    for header in map(str.lower, _HEADERS):
+        for n in range(1, len(header)):
+            for key, piece in compact.items():
+                if not piece.endswith(header[:n]):
+                    continue
+                for others in continuations(header[n:], compact.keys() - {key}):
+                    start = len(text[key])
+                    for _ in range(n):
+                        start -= 1
+                        while text[key][start].isspace():
+                            start -= 1
+                    offsets[key] = min(start, offsets.get(key, start))
+                    offsets.update(dict.fromkeys(others, 0))
+    return offsets
+
+
 def reply_text(result: dict) -> dict:
-    """Treat free text as a single stream. Neither a field change nor a list ends an inline payload."""
+    """Filter a decoded reply as a unit. An image tail can sort before its header."""
     fields = {}
     for key, value in result.items():
         if key in ("summary", "verification", "next_step") and isinstance(value, str):
             fields[key] = value
         elif key in ("commands_run", "files_changed", "open_questions") and isinstance(value, list):
             fields[key] = [v for v in value if isinstance(v, str)]
-    # Search after JSON decoding, including the case where the header itself straddles fields.
-    text = "".join(v if isinstance(v, str) else "".join(v) for v in fields.values())
-    if hit := _INLINE.search(text):
-        remaining = hit.start()
+    text = {k: v if isinstance(v, str) else "".join(v) for k, v in fields.items()}
+    if offsets := _header_offsets(text):
         for key, value in fields.items():
-            size = len(value) if isinstance(value, str) else sum(map(len, value))
-            if size and size > remaining:
+            # Only in a reply with an image header, omit Base64-shaped lines or long runs
+            # embedded in prose. Short single-token lines can be the very end of the image.
+            cut = offsets.get(key)
+            if cut is None and (chunk := _CHUNK.search(text[key])):
+                cut = chunk.start()
+            if cut is not None:
                 # A partial path, command or question must never be presented as a complete one.
-                fields[key] = value[:remaining] + "[image omitted]" if isinstance(value, str) else ["[image omitted]"]
-            remaining = max(0, remaining - size)
+                fields[key] = value[:cut] + "[image omitted]" if isinstance(value, str) else ["[image omitted]"]
     return fields
 
 
