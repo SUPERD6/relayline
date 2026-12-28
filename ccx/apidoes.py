@@ -545,7 +545,7 @@ class Does:
                 onlyperson.settled(self.p, set(earlier))
                 return None
         # An unreadable or reassigned piece is not permission to copy its files back as a standalone job.
-        if not merged and not f.merges and not f.copy and any(str(r.get("label") or "").startswith("q:") for r in f.job.runs):
+        if not merged and not f.merges and not f.copy and f.job.pieces:
             raise Refused("cannot", self._say("accept_no_command", a))
         if not self.reads.copy_queue_unchanged(f):
             raise Refused("cannot", self._say("accept_no_command", a))

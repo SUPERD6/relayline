@@ -64,6 +64,12 @@ class Writes(Calls):
 
 class TestGoOn(Writes):
     def test_the_subprojects_question_in_a_copy_can_be_answered_in_place(self):
+        self.answer_in_subproject(after_resume=False)
+
+    def test_the_subprojects_question_after_a_terminal_resume_stays_in_the_copy(self):
+        self.answer_in_subproject(after_resume=True)
+
+    def answer_in_subproject(self, *, after_resume):
         from ccx import apistart
 
         pkg = self.work.resolve() / "pkg"
@@ -77,8 +83,13 @@ class TestGoOn(Writes):
         said = self.ccx("q", "run", "--cwd", str(pkg), "--max", "2", env={"FAKE_WRITE": "b.py=y = 2"})
         it = queue.load(pkg)["items"]["q1"]
         self.assertTrue(it.get("worktree"), said.stdout + said.stderr)
-        rid = it["run"]
+        first = rid = it["run"]
+        if after_resume:
+            rid = self.terminal("resume", first, "one more", what="b.py=y = 3")["run_id"]
         rec = ledger.load_run(self.p, rid)
+        if after_resume:
+            self.assertEqual(rec["resumed_from"], first)
+            self.assertNotIn("parent_run", rec)
         self.assertEqual(Path(rec["asked_in"]), pkg)
         sibling = pkg.with_name("other")
         sibling.mkdir()
@@ -90,12 +101,12 @@ class TestGoOn(Writes):
         self.assertTrue(local._ours(rid))
         ledger.write_record(self.p.runs / rid, {**rec, "ok": False, "result": {
             "status": "blocked", "summary": "", "open_questions": ["Which zone?"]}})
-        [need] = [n for n in self.ask("look")["needs"] if n.get("job") == rid]
-        self.assertIn("answer", self.ask("job", id=rid)["job"]["can"])
+        [need] = [n for n in self.ask("look")["needs"] if n.get("job") == first]
+        self.assertIn("answer", self.ask("job", id=first)["job"]["can"])
         with writes("c.py=z = 3"):
             got = self.ask("answer", need=need["id"], say="shop", request_id="shop")["done"]
-            self.assertEqual((got["did"], got["job"]["id"]), (True, rid))
-            after = self.ended(rid)
+            self.assertEqual((got["did"], got["job"]["id"]), (True, first))
+            after = self.ended(first)
             self.assertEqual(after["project"], need["project"])
         self.assertEqual((Path(it["worktree"]) / "c.py").read_text(), "z = 3")
         self.assertFalse((self.work / "c.py").exists())

@@ -8,7 +8,8 @@
   goes through the checks of the queue that adopted it. Earlier rounds merged by a different queue in
   that checkout do not block the next one. If ownership is unclear, acceptance stops.
   A queue that cannot verify its checkout during recovery keeps its pending run. A verified subproject
-  can continue its own job in a copy of the checkout, including when it needs an answer.
+  can answer in its own copy even after a terminal resume. The API checks the original dispatch,
+  folder and copy across resumes. A hand-written `q:` label alone does not make a copy a queue job.
   Folders that cannot be quoted safely in a terminal command can still be passed directly to the merge.
   The API checks the subproject's Git checkout on each refresh. Spending reminders that cannot offer a safe
   retry command also name the worktree.

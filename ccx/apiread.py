@@ -25,7 +25,7 @@ from .lang import say
 from .leadview import waits_for_the_person
 from .metering import cost_unknown
 from .needsyou import answer_line, raised_cap
-from .runroot import capped_piece, in_folder, project_root, queue_piece
+from .runroot import capped_piece, in_folder, project_root
 from .viewreader import Reader
 
 PARTS = ("projects", "agents", "spend", "jobs", "needs")
@@ -339,8 +339,8 @@ class Reads:
                     return None
                 continue                                   # a live run need not have written its record yet
             job, rec = records[rid]
-            label = str(rec.get("label") or "")
-            adopted = it.get("adopted") is True and rid == it.get("run") and not label.startswith("q:")
+            piece = job.pieces.get(rid)
+            adopted = it.get("adopted") is True and rid == it.get("run") and not piece
             home = job.homes[rid]
             if (job.homes[job.id] != home or root not in job.queue_folders[rid]
                     or rid == it.get("run") and it.get("worktree") and Path(it["worktree"]) != Path(rec["cwd"])):
@@ -349,7 +349,7 @@ class Reads:
                 # A different folder may hold the merge record. It cannot start or answer for the job.
                 if not (adopted and it.get("worktree") and owner == root and it["status"] in ("done", "unverified")):
                     return None
-            elif job.root != owner or not adopted and label != f"q:{it['id']}":
+            elif job.root != owner or not adopted and piece != it["id"]:
                 return None
             if rec.get("asked_in") and Path(rec["asked_in"]) != root and not (adopted and it.get("worktree")):
                 return None
@@ -367,9 +367,9 @@ class Reads:
         # Each folder's journal has an order, but the order in which we
         # discover the folders says nothing about which round came last.
         claims = {it["run"]: it for _, it in rows}
-        runs = records[first["run"]][0].runs
-        order = {r["run_id"]: i for i, r in enumerate(runs)
-                 if r["run_id"] in claims and not str(r.get("label") or "").startswith("q:")}
+        job = records[first["run"]][0]
+        order = {r["run_id"]: i for i, r in enumerate(job.runs)
+                 if r["run_id"] in claims and r["run_id"] not in job.pieces}
         if len(order) != len(rows):
             return False                              # duplicate or missing run
         previous = {}
@@ -439,7 +439,8 @@ class Reads:
             home = job.homes[rid]
             extra = {r for r in (*named.get(rid, ()), *missing) if home in r.parents and r not in job.queue_folders[rid]}
             if extra:
-                job.queue_folders[rid] = self._try("needs", lambda: queueruns.queue_folders(home, rec, tops, extra), ())
+                piece = job.pieces.get(rid)
+                job.queue_folders[rid] = self._try("needs", lambda: queueruns.queue_folders(home, rec, tops, extra, piece=piece), ())
         bad = self._check_claims(queues, records)
         for root, q in queues.items():
             try:
@@ -457,9 +458,9 @@ class Reads:
         # and piece even if the queue's question, last attempt or standing permission is unreadable.
         held = {}
         if bad or not all(self._queue_read.values()):
-            for rid, (job, rec) in records.items():
+            for rid, (job, _) in records.items():
                 root = job.homes[rid]
-                if (piece := queue_piece(rec)) and (not self._queue_read[root] or (root, piece[1]) in bad):
+                if (piece := job.pieces.get(rid)) and (not self._queue_read[root] or (root, piece) in bad):
                     held[rid] = root, None
         return out, held
 
@@ -796,7 +797,7 @@ class Reads:
             # compare queues that already belonged to this read, never search for other folders.
             checked, named, missing = {}, {}, set()
             runs = [r for r in f.job.runs if Path(r["cwd"]) == Path(f.work["cwd"])]
-            if any(not str(r.get("label") or "").startswith("q:") for r in runs):
+            if any(r["run_id"] not in f.job.pieces for r in runs):
                 for root in self._queue_read:
                     if checkout not in root.parents:
                         continue
@@ -810,9 +811,10 @@ class Reads:
                 rid = rec["run_id"]
                 if ledger.load_run(self.p, rid) != rec:
                     return False
-                home = queueruns.piece_home(checkout, rec, tops)
+                piece = f.job.pieces.get(rid)
+                home = queueruns.piece_home(checkout, rec, tops, piece=piece)
                 possible = missing.union(named.get(rid, ()), f.job.queue_folders[rid])
-                folders = queueruns.queue_folders(home, rec, tops, possible)
+                folders = queueruns.queue_folders(home, rec, tops, possible, piece=piece)
                 if not folders or folders != f.job.queue_folders[rid]:
                     return False
                 roots.update(folders)

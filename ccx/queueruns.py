@@ -6,10 +6,13 @@ import json
 import socket
 import subprocess
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from . import holds, ledger, queue as wq
 from .osproc import git_exe, pid_alive
+from .printed import _is_run_id
+from .runroot import queue_piece
 from .runners import same_process
 from .verdicts import receipt_matches
 from .workspace import canonical, worktree_repo
@@ -150,11 +153,50 @@ def _given_below(home: Path, rec: dict, tops: dict | None = None) -> Path | None
     return None
 
 
-def piece_home(home: Path, rec: dict, tops: dict | None = None) -> Path:
+def piece_origin(rec: dict, previous: Callable[[str], dict]) -> str | None:
+    """Which queue piece started this work? `--label` alone also sets the task and dispatch ids.
+    Terminal resumes keep the label but lose the queue runner. Follow only the same job in the
+    same copy. An unreadable link cannot grant a subproject access or allow a standalone copy-back."""
+    label = rec.get("label") or ""
+    item = label[2:] if isinstance(label, str) and label.startswith("q:") else ""
+    if not wq.PIECE.fullmatch(item):
+        if str(rec.get("parent_run") or "").startswith("q-") and worktree_repo(rec["cwd"]):
+            raise ValueError("invalid queue piece")
+        return None
+    seen = {rec["run_id"]}
+    while True:
+        if ("parent_run" in rec and not _is_run_id(rec["parent_run"])
+                or rec.get("task_id", item) != item or rec.get("dispatch_id", rec["run_id"]) != rec["run_id"]):
+            raise ValueError("invalid queue dispatch")
+        if queue_piece(rec):
+            if not rec["parent_run"][2:]:
+                raise ValueError("invalid queue runner")
+            return item
+        before = rec.get("resumed_from")
+        if before is None or rec.get("continued"):
+            if rec.get("resume_chain") or rec.get("review_round"):
+                raise ValueError("missing queue resume link")
+            # Copies had parent_run before they had asked_in. With neither, a matching queue
+            # entry is still required, but there is no evidence for a subproject.
+            if not rec.get("asked_in"):
+                return item
+            if rec.get("dispatch_id") != rec["run_id"] or rec.get("queue_dispatch_id") != rec["run_id"]:
+                raise ValueError("incomplete queue origin")
+            return None
+        if not _is_run_id(before) or before in seen or rec.get("resume_chain") == 0:
+            raise ValueError("invalid queue resume link")
+        seen.add(before)
+        earlier = previous(before)
+        if (not isinstance(earlier, dict) or earlier.get("run_id") != before or earlier.get("label") != label
+                or earlier.get("cwd") != rec["cwd"] or earlier.get("asked_in") != rec.get("asked_in")):
+            raise ValueError("cannot verify the original queue dispatch")
+        rec = earlier
+
+
+def piece_home(home: Path, rec: dict, tops: dict | None = None, *, piece: str | None) -> Path:
     """A queue that started a run owns it in its own folder. Later adoption does not change who sees it."""
     asked = rec.get("asked_in")
-    if (str(rec.get("label") or "").startswith("q:") and asked and Path(asked) != home
-            and worktree_repo(rec["cwd"]) == home):
+    if piece and asked and Path(asked) != home and worktree_repo(rec["cwd"]) == home:
         if folder := _given_below(home, rec, tops):
             return folder
         # The checkout alone does not entitle its caller to see the subproject's job.
@@ -162,11 +204,11 @@ def piece_home(home: Path, rec: dict, tops: dict | None = None) -> Path:
     return home
 
 
-def queue_folders(home: Path, rec: dict, tops: dict, listed=()) -> tuple[Path, ...]:
+def queue_folders(home: Path, rec: dict, tops: dict, listed=(), *, piece: str | None) -> tuple[Path, ...]:
     """Look along the recorded path of a manual copy and at claims already found by the catalog.
     Never discover other folders by scanning the checkout. An empty tuple means ownership is unknown."""
     asked = rec.get("asked_in")
-    if (rec.get("mode") != "write" or str(rec.get("label") or "").startswith("q:")
+    if (rec.get("mode") != "write" or piece
             or not listed and (not asked or Path(asked) == home)
             or worktree_repo(rec["cwd"]) != home):
         return (home,)

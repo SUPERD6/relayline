@@ -126,6 +126,7 @@ class Job:
     unreadable: bool = False
     homes: dict[str, Path] = field(default_factory=dict)    # actual checkout per run, before grouping for display
     queue_folders: dict[str, tuple[Path, ...]] = field(default_factory=dict)  # candidates independent of display
+    pieces: dict[str, str] = field(default_factory=dict)   # original queue piece per run, including terminal resumes
 
     @property
     def last(self) -> dict:
@@ -145,7 +146,7 @@ def collect(rd, went_on: dict | None = None, *, tops: dict | None = None) -> dic
     is a job of which only that is known. went_on: {run: the run it goes on from} where `go_on` gave the job to another AI
     or mode, which starts a run whose record names none."""
     scratch, demo, places, homes = viewdata.scratch_roots(rd.p), viewdata.is_demo(rd.p), {}, {}
-    seen, reviews, broken = {}, {}, []
+    records, seen, reviews, broken = {}, {}, {}, []
     if tops is None:
         tops = {}
     for f in ledger.record_files(rd.p):
@@ -160,13 +161,19 @@ def collect(rd, went_on: dict | None = None, *, tops: dict | None = None) -> dic
             if of.startswith("review:") and rec.get("state") == "running":
                 reviews[of[7:]] = rec
             if found := workbench._read_run(rd, rid, scratch, demo, places, rec):
-                home = queueruns.piece_home(*found, tops)
-                seen[rid] = home, rec, queueruns.queue_folders(home, rec, tops)
+                records[rid] = found
         except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+            broken.append(rid)
+    for rid, (checkout, rec) in records.items():
+        try:
+            piece = None if is_side(rec) else queueruns.piece_origin(rec, lambda before: records[before][1])
+            home = queueruns.piece_home(checkout, rec, tops, piece=piece)
+            seen[rid] = home, rec, queueruns.queue_folders(home, rec, tops, piece=piece), piece
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError):
             broken.append(rid)
     jobs: dict[str, Job] = {}
     depth: dict[str, int] = {}
-    for rid, (home, rec, queues) in sorted(seen.items(), key=lambda x: (when(x[1][1].get("ts")) or 0, x[0])):
+    for rid, (home, rec, queues, piece) in sorted(seen.items(), key=lambda x: (when(x[1][1].get("ts")) or 0, x[0])):
         first, aside, path = rid, False, {rid}
         while True:
             r = seen[first][1]
@@ -180,6 +187,8 @@ def collect(rd, went_on: dict | None = None, *, tops: dict | None = None) -> dic
         job = jobs.setdefault(first, Job(first, homes.get(start) or homes.setdefault(start, viewdata.shown_project(start))))
         job.homes[rid] = home
         job.queue_folders[rid] = queues
+        if piece:
+            job.pieces[rid] = piece
         (job.asides if aside and first != rid else job.runs).append(rec)
         depth[rid] = len(path)
         if rid in reviews:
@@ -493,6 +502,8 @@ class Facts:
                 self.undone, self.in_folder(), self.by_git]
         if self.adoptions is None or self.adoptions:
             what.append(self.adoptions)  # losing that association changes how the files would be brought in
+        if self.apart and self.job.pieces:
+            what.append(self.job.pieces)
         return "r" + hashlib.sha256(json.dumps(what, sort_keys=True, default=str).encode()).hexdigest()[:12]
 
     def by(self) -> dict | None:
@@ -632,7 +643,8 @@ class Facts:
     def title(self) -> str:
         first = self.job.runs[0]
         label = str(first.get("label") or "")
-        said = label if label and not label.startswith("q:") else projects.without_header(viewdata.brief_of(self.p.runs / first["run_id"], self.rd))
+        said = label if first["run_id"] not in self.job.pieces else ""
+        said = said or projects.without_header(viewdata.brief_of(self.p.runs / first["run_id"], self.rd))
         return line(next((x for x in said.splitlines() if x.strip()), ""), 80) or self.job.id
 
     # ---- one job in full ----

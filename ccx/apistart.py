@@ -78,12 +78,20 @@ class Starts(Jobs):
         if super()._ours(rid):
             return True
         from . import ledger, queueruns
-        from .runroot import queue_piece
+
+        def original(before: str) -> dict:
+            directory = self.p.runs / before
+            if directory.is_symlink() or (directory / "run.json").is_symlink():
+                raise ValueError("unverified resume link")
+            return ledger.load_run(self.p, before)
+
         try:
-            rec = ledger.load_run(self.p, rid)
+            rec = original(rid)
             home = worktree_repo(rec["cwd"])
-            return bool(rec.get("run_id") == rid and home and home in self.project.parents
-                        and queue_piece(rec) and queueruns.piece_home(home, rec) == self.project)
+            if rec.get("run_id") != rid or not home or home not in self.project.parents or not rec.get("asked_in"):
+                return False
+            piece = queueruns.piece_origin(rec, original)
+            return bool(piece and queueruns.piece_home(home, rec, piece=piece) == self.project)
         except (OSError, ValueError, TypeError, KeyError, RuntimeError):
             return False
 

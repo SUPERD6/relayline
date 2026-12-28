@@ -1465,6 +1465,70 @@ class TestReads(AdapterEnv):
                     check.assert_not_called()
                     merge.assert_not_called()
 
+    def test_a_hand_labelled_copy_can_be_accepted_without_a_queue(self):
+        rid = self.go("--worktree", "--label", "q:abc", "--review", "off", "add x", FAKE_WRITE="a.py=x")
+        row = self.row(rid)
+        self.assertIn("accept", row["can"])
+        self.ask("accept", job=rid, seen=row["rev"], ok=True, request_id="standalone")
+        self.assertEqual((self.work / "a.py").read_text(), "x")
+
+    def test_only_a_matching_dispatch_can_continue_a_copy_in_a_subproject(self):
+        from ccx import apistart
+
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        pkg.mkdir()
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        common = dict(cwd=str(copy), asked_in=str(pkg), label="q:q1")
+        first = self.record(**common, parent_run="q-1")
+        middle = self.record(**common, resumed_from=first)
+        last = self.record(**common, resumed_from=middle)
+        local = apistart.in_folder(self.p, pkg, {}, 2.0)["line"]
+        self.assertTrue(local._ours(last))
+        original = self.rec(middle)
+        for change in (dict(run_id="different"), dict(label="q:q2"), dict(cwd=str(copy.with_name("other"))),
+                       dict(asked_in=str(main)), dict(continued=True), dict(resume_chain=0),
+                       dict(resumed_from=last), dict(resumed_from="../missing"), dict(resumed_from="missing")):
+            with self.subTest(change=change):
+                ledger.write_record(self.p.runs / middle, {**original, **change})
+                self.assertFalse(local._ours(last))
+        (self.p.runs / middle / "run.json").write_text("{", encoding="utf-8")
+        self.assertFalse(local._ours(last))
+        self.no("unreadable", "job", {"id": last})
+        self.assertEqual(next(row["can"] for row in self.ask("look")["jobs"] if row["id"] == last), [])
+
+    def test_a_hand_piece_number_does_not_grant_a_subproject_access_or_bypass_adoption(self):
+        from ccx import apistart
+
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        pkg.mkdir()
+        rid = self.go("--worktree", "--cwd", str(pkg), "--label", "q:q1", "--review", "off", "add x", FAKE_WRITE="a.py=x")
+        self.assertFalse(apistart.in_folder(self.p, pkg, {}, 2.0)["line"]._ours(rid))
+        self.assertEqual(self.row(rid)["project"], viewdata.project_key(main))
+        i = queue.add(main, "adopted", "work")["id"]
+        queue.update(main, i, run=rid, worktree=self.rec(rid)["cwd"], adopted=True, status="done")
+        with (mock.patch("ccx.filemoves.take") as take, mock.patch("ccx.accept.as_it_ended"),
+              mock.patch("ccx.apidoes.Does._ccx", return_value={"error": "not merged"}) as merge):
+            self.no("cannot", "accept", {"job": rid, "seen": self.row(rid)["rev"], "ok": True, "request_id": "adopted"})
+            take.assert_not_called()
+            self.assertEqual(merge.call_args.args[2:], ("q", "accept", rid, "--cwd", str(main)))
+
+    def test_an_older_copy_without_a_runner_still_requires_its_queue(self):
+        main = self.work.resolve()
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        rid = self.record(cwd=str(copy), label="q:q1")
+        i = queue.add(main, "older", "work")["id"]
+        queue.update(main, i, run=rid, worktree=str(copy), status="done", merged="abc")
+        self.assertEqual(self.row(rid)["in_folder"], "yes")
+        queue.update(main, i, run=None, merged=None)
+        with mock.patch("ccx.filemoves.take") as take, mock.patch("ccx.apidoes.Does._ccx") as merge:
+            self.no("cannot", "accept", {"job": rid, "seen": self.row(rid)["rev"], "ok": True, "request_id": "lost"})
+            take.assert_not_called()
+            merge.assert_not_called()
+
     def test_an_unreadable_or_ambiguous_adoption_never_means_standalone(self):
         _, (side, other) = self.held_worktrees("side", "other")
         copy = side.parent / ".ccx-worktrees" / side.name / "attempt"
