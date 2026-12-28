@@ -27,12 +27,18 @@ _ONLY_OF_ALL = re.compile(r"never|.*touching|.*mak(?:e|ing)|.*(?:得|禁|(?<!改
 _VERBS = re.compile(
     r"(?:\s*(?:,|/|\bor\b|\bnor\b|\band\b)+\s*(?:to\s+)?(?:modify|change|edit|touch|create|delete|remove|add|write|rename|move|commit|push|update|fix)(?:ing)?\b)+"
     r"|(?:\s*(?:[、/或和及与]|或者|以及|也?不要|也?别)+\s*(?:修改|改动|删除|删掉|删|新增|增加|添加|新建|创建|移动|提交|写入|改|写|碰|动))+", re.I)
+# The final stop (and optional comma) of an inline initialism, as in "e.g., *.js",
+# ends neither the list of protected names nor the sentence containing it.
+_INLINE_STOP = re.compile(r"(?<=\b[a-z]\.[a-z])\.,?(?=[ \t]+\S)", re.I)
 _OBJECT_ENDS = re.compile(
     r"\.(?=\s|$)|\sbut\b(?!\s+(?:the|this|that|these|those|my|our|an?|for|in|what)\b)|,(?!\s*(?:or|nor)\b)|[，。;；:：!！?？\n（）()]"
     r"|\s(?:so|then|while|when|just|only)\s|\sand\s(?!(?:the|any|all|my|our)\b)|的?(?:前提|情况|条件|基础)下|，?(?:而是|只|就)|$", re.I)
 _AND = re.compile(r"\s*(?:,|\b(?:or|nor|and)\b)+\s*|\s*(?:[、或和及与]|或者|以及)+\s*", re.I)
 # everything: nothing named, "anything", "the code", "any files in the repo", "一行代码"; not "the code in src/", "code style", "文件名"
 _WHOLE = r"(?:repo(?:sitory)?|project|code\s?base|folder|directory|work(?:ing\s)?(?:space|\s?tree|\s?copy)|tree|disk)\b"
+_SOURCE_NOUN = r"(?:代码|文件|源码)"
+# Only a bare compound can be a label. Quantifiers and negation still restrict edits.
+_COMPOUND_NAME = re.compile(_SOURCE_NOUN + r"(?!.*(?:任何|所有|一[行处点]|[全都也不禁别]))[\u4e00-\u9fff]{2,}")
 _ALL = re.compile(
     r"\s*(?:(?:to|in|on)\s+)?(?:(?:the|any|a|an|one|my|our|your|this|that|these|those|all|every|each|of|existing|original|current|local|tracked|production|source|single|whole|entire|actual|project|repo)\s+)*"
     r"(?:" + _WHOLE + r"|(?:code|sources?|files?|lines?|anything|a?thing|nothing|something|everything|stuff|things?|bits?|places?|parts?|contents?)\b"
@@ -40,7 +46,7 @@ _ALL = re.compile(
     r"(?!\s+(?:in|of|under|inside|within|from|outside)\s+(?!(?:(?:the|this|that|my|our|your|whole|entire|it|them)\s*)*(?:" + _WHOLE + r"|code\b(?!\s+\w|/|\.\w)|here\b|it\b|them\b|$)))"
     r"|(?:it|them|yet|now|here|please|at all|either|this|that|these|those)\b(?!\s+(?!(?:until|before|because|since|for|if|unless|as|in|at|on|yet|now|please|without|even|again|here|either|when|while|directly|yourself|anyway|right|just)\b)\w)|\W*$)"
     r"|\s*(?:任何|所有|全部|整个|我的|这个|这些|那些|这里|现有|原来|原有|当前|本地|一个|一[行处点]|哪怕|原|半|源|的|到|里|[个行处点])*"
-    r"(?:(?:代码|文件|源码)(?!名|夹|风格|格式|注释|路径|[里中]的?(?!任何|所有|全部))|地方|东西|内容|项目|仓库|工程|它们?|[了啊哦吧呢呀啦嘛哈\s]*$)", re.I)
+    r"(?:" + _SOURCE_NOUN + r"(?!名|夹|风格|格式|注释|路径|[里中]的?(?!任何|所有|全部))|地方|东西|内容|项目|仓库|工程|它们?|[了啊哦吧呢呀啦嘛哈\s]*$)", re.I)
 _REST = re.compile(r"\b(?:else|other|others|rest|outside|besides|except|but|remaining)\b|别的|别处|其他|其它|其余|剩下|另外|以外|之外|除了", re.I)
 
 _BEFORE = re.compile(r"(?:别的|别处|其他|其它|其余|剩下)[^,，.。;；:：!！?？\n]{0,12}$")
@@ -212,7 +218,10 @@ def _spares(t: str, m) -> tuple[str, int, str]:
         # Keep the original object check and also apply it to continuations such
         # as "(or edit any files)". Empty separators are not blanket bans.
         extra = re.sub(r"[()（）:：，]", ",", t[end:stop])
-        named.extend(x for x in _AND.split(_VERBS.sub(",", extra)) if re.search(r"\w", x))
+        # A feature name like 文件上传 is still protected, but its first word
+        # alone cannot prohibit all edits. A bare 文件 or 任何文件 still can.
+        named.extend(x for x in _AND.split(_VERBS.sub(",", extra))
+                     if re.search(r"\w", x) and not _COMPOUND_NAME.fullmatch(x.strip()))
     # "and" can start a new order ("and fix the footer"). If it continues the
     # ban with a universal object instead, include that object in the scope check.
     if t[end:end + 1].isspace() and (verb := _VERBS.match(t, end)):
@@ -275,6 +284,9 @@ def _conflicts(direct, protected: tuple[str, ...]) -> bool:
 
 def _limits(t: str) -> tuple[str, str]:
     """-> ("read" or "write" when a phrase about what may change decides it, that phrase), else ("", "")."""
+    # Like "or", an example continues the same limit (even "or edit any files")
+    # without starting an independent order. Normalize once for both parsers.
+    t = _INLINE_STOP.sub(" or", t)
     limits = []
     for m in _READ_ONLY.finditer(t):
         # Even inside a previous object, an explicit ban on all files wins.
