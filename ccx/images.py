@@ -9,7 +9,6 @@ import re
 import stat
 import struct
 import zlib
-from array import array
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -68,20 +67,29 @@ def check_context(record: dict) -> None:
         raise ValueError("--image cannot be used with a role, seat or review task. Start a direct ccx run --to codex")
 
 
+def _spaced(literal: str) -> str:
+    return r"\s*".join(map(re.escape, literal))
+
+
 _HEADERS = ("data:image", "iVBORw0K", r"\x89PNG", "\x89PNG")
-_INLINE = re.compile("|".join(r"\s*".join(map(re.escape, header)) for header in _HEADERS), re.I)
+_INLINE = re.compile("|".join(map(_spaced, _HEADERS)), re.I)
 _OMITTED = "[image omitted]"
-_PNG_LITERAL = re.compile(r"(?:data:image/png;base64,)?(iVBORw0KGgo[A-Za-z0-9+/]+={0,2})")
 # In a reply with an image, a standalone or labelled continuation may be very short.
 # Trailing punctuation is outside the Base64 alphabet, including between two pictures.
 _CHUNK = re.compile(r"(?:^[ \t]*|:\s*)([A-Za-z0-9+/]+={0,2})(?=[^\w+/=]*$)|([A-Za-z0-9+/]{16,}={0,2})", re.M)
+_PIECE = re.compile(r"[A-Za-z0-9+/=]+")
 _WORD = re.compile(r"[A-Z]?[a-z]+(?:[A-Z][a-z]+)*")
 # Permit a leading acronym only on a filename. A bare chunk can look just like one.
 _FILENAME = re.compile(rf"[A-Z]+{_WORD.pattern}\.[a-zA-Z0-9]+\b")
 _FILE_PATH = re.compile(r"(?<![\w./\\-])[\w./\\-]+\.[a-zA-Z0-9]+\b")
-_IEND = b"IEND\xaeB\x60\x82"
-# The final eight Base64 characters depend only on IEND and the encoding alignment.
-_PNG_TAIL = re.compile("|".join(re.escape(base64.b64encode(b"\0" * n + _IEND).decode()[-8:]) for n in range(3)))
+# The empty IEND chunk (length, type, CRC) has three possible Base64 alignments.
+_IEND = b"\0\0\0\0IEND\xaeB\x60\x82"
+_ENDS = tuple(base64.b64encode(b"\0" * n + _IEND).decode()[-16:] for n in range(3))
+_TAILS = [end[-8:] for end in _ENDS]
+_PNG_TAIL = re.compile("|".join(map(re.escape, _TAILS)))
+_PNG_MARK = re.compile(
+    rf"(?:(?i:{_spaced('data:image/png;base64,')})\s*)?(?P<head>{_spaced('iVBORw0KGgo')})"
+    rf"|(?P<end>{'|'.join(map(_spaced, _TAILS))})|[^\sA-Za-z0-9+/]")
 _B64_CHAR = re.compile(r"[A-Za-z0-9+/]")
 _ALNUM = re.compile(r"[A-Za-z0-9]")
 # Compare two Base64 blocks (the shortest tail checked above), ignoring whitespace.
@@ -89,43 +97,72 @@ _ALNUM = re.compile(r"[A-Za-z0-9]")
 _WINDOW = re.compile(r"(?=([A-Za-z0-9+/=](?:\s*[A-Za-z0-9+/=]){7}))")
 
 
-class _Copies:
-    """Look for exact eight-character fragments without keeping a set of substrings."""
+def _png_spans(value: str, pictures: set[str]):
+    """Pair markers in one pass. A new header or punctuation ends an unfinished candidate."""
+    start = None
+    for mark in _PNG_MARK.finditer(value):
+        if start and mark["end"]:
+            encoded = value[start.start("head"):mark.end()]
+            if re.search(r"\s", encoded):
+                # Bound split's temporary list even for a wrap every single character.
+                encoded = "".join("".join(encoded[i:i + 65536].split()) for i in range(0, len(encoded), 65536))
+            if len(encoded) % 4 == 0 and encoded.endswith(_ENDS):
+                pictures.add(encoded)
+                yield start.start(), mark.end()
+        start = mark if mark["head"] else None
 
-    def __init__(self, pictures: set[str]):
-        self.data = "\n".join(pictures)
-        self.scans = 0
-        self.offsets = array("I")
 
-    def _slot(self, piece: str) -> int:
-        slot = hash(piece) % len(self.offsets)
-        while offset := self.offsets[slot]:
-            if self.data.startswith(piece, offset - 1):
+def _omit_pictures(items: list[str], pictures: set[str]) -> list[str]:
+    """An image may straddle entries. Retain nearby text for the split-header check."""
+    spans = _png_spans("\n".join(items), pictures)
+    span = next(spans, None)
+    offset = 0
+    for index, item in enumerate(items):
+        if not span:
+            break
+        stop = offset + len(item)
+        kept, pos = [], 0
+        while span and span[0] < stop:
+            kept.extend((item[pos:max(0, span[0] - offset)], _OMITTED))
+            pos = span[1] - offset
+            if span[1] > stop:
                 break
-            slot = (slot + 1) % len(self.offsets)
-        return slot
-
-    def __contains__(self, piece: str) -> bool:
-        # Short replies or early matches need no index. Bound repeated full scans.
-        if self.scans < 64:
-            self.scans += 1
-            return piece in self.data
-        if not self.offsets:
-            # At most half full. Store one offset per distinct fragment (zero means
-            # empty), even for a very long run of the same Base64 character.
-            self.offsets = array("I", [0]) * (2 * len(self.data))
-            for i in range(len(self.data) - 7):
-                self.offsets[self._slot(self.data[i:i + 8])] = i + 1
-        return bool(self.offsets[self._slot(piece)])
+            span = next(spans, None)
+        if kept:
+            kept.append(item[pos:])
+            items[index] = "".join(kept)
+        offset = stop + 1
+    return items
 
 
-def _copy_spans(value: str, copies: _Copies | None):
+def _safe_windows(text: dict[str, str], pictures: set[str]) -> set[str] | None:
+    """Index the remaining text, not every offset of a multi-megabyte picture."""
+    if not pictures:
+        return None
+    safe = set()
+    # Consider short fields first so a long repeated payload cannot crowd out
+    # the separate verdict, commands or paths.
+    for match in (m for value in sorted(text.values(), key=len) for m in _WINDOW.finditer(value)):
+        safe.add("".join(match[1].split()))
+        # On oversized replies, treat unchecked fragments as possible copies.
+        if len(safe) == 65536:
+            break
+    for picture in pictures:
+        if len(safe) <= 64:
+            safe = {piece for piece in safe if piece not in picture}
+        else:
+            for i in range(len(picture) - 7):
+                safe.discard(picture[i:i + 8])
+    return safe
+
+
+def _copy_spans(value: str, safe: set[str] | None):
     """A match crossing whitespace may only redact whole words at either edge."""
-    if copies is None:
+    if safe is None:
         return
     for match in _WINDOW.finditer(value):
         parts = match[1].split()
-        if "".join(parts) not in copies:
+        if "".join(parts) in safe:
             continue
         start, end = match.span(1)
         if len(parts) > 1:
@@ -203,6 +240,22 @@ def _possible_tail(value: str) -> int:
         end = tail.start()
         while end and _B64_CHAR.fullmatch(scan[end - 1]):
             end -= 1
+    # A middle fragment may be wrapped below the single-token threshold. Count
+    # adjacent encoded pieces across any whitespace, including one-character wraps.
+    previous = start = size = 0
+    for piece in _PIECE.finditer(scan):
+        if size and not scan[previous:piece.start()].isspace():
+            size = 0
+        if len(piece[0]) > 1 and (_WORD.fullmatch(piece[0]) or _FILENAME.match(scan, piece.start())):
+            size = 0
+            continue
+        if not size:
+            start = piece.start()
+        elif size + len(piece[0]) >= 8:
+            end = min(start, end)
+            break
+        previous = piece.end()
+        size += len(piece[0])
     for match in _CHUNK.finditer(scan):
         chunk = match[1] or match[2]
         if not (_WORD.fullmatch(chunk) or _FILENAME.match(scan, match.start())):
@@ -213,30 +266,21 @@ def _possible_tail(value: str) -> int:
 def reply_text(result: dict) -> dict:
     """Filter a decoded reply as a unit. An image tail can sort before its header."""
     pictures = set()
-
-    def omit_png(match: re.Match) -> str:
-        # Bound a contiguous PNG by IEND. Keep the encoded text only for this reply.
-        encoded = match[1]
-        if len(encoded) % 4 == 0 and base64.b64decode(encoded[-16:]).endswith(_IEND):
-            pictures.add(encoded)
-            return _OMITTED
-        return match[0]  # the whole-reply pass handles unbounded or split data
-
     fields = {}
     for key, value in result.items():
         if key in ("summary", "verification", "next_step") and isinstance(value, str):
-            fields[key] = _PNG_LITERAL.sub(omit_png, value)
+            fields[key] = _omit_pictures([value], pictures)[0]
         elif key in ("commands_run", "files_changed", "open_questions") and isinstance(value, list):
-            fields[key] = [_PNG_LITERAL.sub(omit_png, v) for v in value if isinstance(v, str)]
+            fields[key] = _omit_pictures([v for v in value if isinstance(v, str)], pictures)
     # Adjacent commands or paths are separate units when deciding what to keep.
     text = {k: v if isinstance(v, str) else "\n".join(v) for k, v in fields.items()}
     offsets = _header_offsets(text)
     if offsets or pictures:
         for key, end in offsets.items():
             text[key] = text[key][:end]
-        copies = _Copies(pictures) if pictures else None
+        safe_windows = _safe_windows(text, pictures)
         for key, value in fields.items():
-            spans = _copy_spans(text[key], copies)
+            spans = _copy_spans(text[key], safe_windows)
             span = next(spans, None)
             if isinstance(value, str):
                 cut = _possible_tail(text[key]) if offsets else len(text[key])

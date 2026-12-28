@@ -5,6 +5,7 @@ import os
 import struct
 import sys
 import time
+import tracemalloc
 import zlib
 from itertools import permutations
 from pathlib import Path
@@ -23,12 +24,13 @@ from ccx.credential_guard import observed_denials
 from ccx.commands.delegation import _image_files, dispatch_op
 
 
-def png(pixel=b"\x23\x45\x67"):
+def png(pixel=b"\x23\x45\x67", *, note=b""):
     def chunk(name, data):
         return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
 
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(b"\0" + pixel)) + chunk(b"IEND", b""))
+            + chunk(b"IDAT", zlib.compress(b"\0" + pixel))
+            + (chunk(b"tEXt", b"Note\0" + note) if note else b"") + chunk(b"IEND", b""))
 
 
 READ = ("--from", "user", "--to", "codex", "--tier", "T2", "--mode", "read")
@@ -130,6 +132,12 @@ class TestImageInput(AdapterEnv):
     def test_a_single_echo_cannot_continue_in_the_receipt_or_run_files(self):
         reply = dict(zip(("summary", "verification", "next_step"), PARTS))
         self.check_echo(reply)
+
+    def test_a_wrapped_middle_cannot_continue_in_the_receipt_or_run_files(self):
+        middle = PARTS[1]
+        words = middle[:12], middle[12:24], middle[24:]
+        self.check_echo({"summary": PARTS[0], "verification": " ".join(words), "next_step": PARTS[2]},
+                        extra=words)
 
     def test_echo_tails_before_the_header_do_not_reach_the_receipt_or_run_files(self):
         # The fake updates fields in place. Put the header in its last free-text field.
@@ -487,10 +495,13 @@ def test_invalid_receipt_values_remain_contradictions_without_echoing_them(value
     ('Failed to upload the local file = "one shot.PNG"', True),
     ("Unable to open input file: my_shot.png", True),
     ("Unsupported format for input image", True),
+    ("This model does not accept images.", True),
+    ("This model doesn't accept images.", True),
     ("Failed to upload file: notes.txt about shot.png", False),
     ("Failed to upload file: one note.txt about one shot.png", False),
     ("Failed to upload file: 'one note.txt' about one shot.png", False),
     ("Unable to read metadata for one shot.png", False),
+    ("Failed to read image metadata for shot.png, input attached successfully", False),
     ("Failed to upload file: shot.png.txt", False),
     ("Failed to upload file: preview of shot.png", False),
     ("Unable to read the thumbnail for shot.png", False),
@@ -504,7 +515,7 @@ def test_rejection_must_target_the_input(source, message, refused):
     if source == "stderr":
         stderr = codex.image_diagnostic(message)
     else:
-        result += codex.image_event(json.dumps({"type": source, "message": message}))
+        result = codex.image_event(json.dumps({"type": source, "message": message})) + result
     answer = codex.parse_codex(result, stderr, 0, None)
     if refused:
         assert not answer.ok and answer.kind == "image_refused" and answer.result is None
@@ -675,6 +686,54 @@ def test_a_complete_image_does_not_turn_a_verdict_into_an_image_fragment(verdict
                                "commands_run": ["show " + ENCODED, "pytest -q"]})
     assert reply == {"summary": "[image omitted]", "verification": verdict,
                      "commands_run": ["[image omitted]", "pytest -q"]}
+
+
+@pytest.mark.parametrize("separator", ["\n", " ", "\r\n\t", "\u2003"])
+def test_complete_wrapped_picture_keeps_following_commands_and_verdict(separator):
+    wrapped = separator.join(PARTS)
+    reply = images.reply_text({"commands_run": ["git status", "echo " + wrapped, "pytest -q"],
+                               "verification": "CI: OK"})
+    assert reply == {"commands_run": ["git status", "[image omitted]", "pytest -q"], "verification": "CI: OK"}
+
+
+@pytest.mark.parametrize("width", [1, 2, 3, 4, 8, 12, 15])
+def test_wrapped_middle_of_a_split_image_is_not_text(width):
+    middle = PARTS[1]
+    wrapped = "\u2003".join(middle[i:i + width] for i in range(0, len(middle), width))
+    reply = images.reply_text({"verification": wrapped, "next_step": PARTS[2], "summary": PARTS[0]})
+    assert reply["verification"] == "[image omitted]"
+
+
+@pytest.mark.parametrize("note", [b"a", b"ab", b"abc"])
+def test_every_png_padding_allows_a_wrap_in_the_header_and_end_marker(note):
+    encoded = base64.b64encode(png(note=note)).decode()
+    wrapped = " \n".join("data:image/png;base64," + encoded)
+    reply = images.reply_text({"summary": "Read " + wrapped + ". Done.", "verification": encoded[32:48]})
+    assert reply == {"summary": "Read [image omitted]. Done.", "verification": "[image omitted]"}
+
+
+def test_picture_wrapped_across_commands_keeps_the_next_command():
+    reply = images.reply_text({"commands_run": ["git status", *PARTS, "pytest -q"], "verification": "CI: OK"})
+    assert reply["commands_run"] == ["git status", *["[image omitted]"] * 3, "pytest -q"]
+    assert reply["verification"] == "CI: OK"
+
+
+def test_large_picture_does_not_need_an_index_of_every_offset():
+    # Keep the trace short on CI. The input itself is allocated before tracing.
+    picture = base64.b64encode(png(note=b"x" * (256 * 1024))).decode()
+    prefix = "".join(f"Item {i:06}: update. " for i in range(128))
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        reply = images.reply_text({"summary": picture, "verification": prefix + picture[-32:]})
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        if not tracing:
+            tracemalloc.stop()
+    assert reply["verification"] == prefix + "[image omitted]"
+    if not tracing:
+        assert peak < 2 * len(picture)
 
 
 @pytest.mark.parametrize("tail", [ENCODED[8:], ENCODED[27:], ENCODED[-8:], PARTS[1]])
