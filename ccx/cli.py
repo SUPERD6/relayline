@@ -139,9 +139,10 @@ def parse(argv: list[str], *, parser_class=argparse.ArgumentParser) -> argparse.
     if getattr(a, "carry_on", None):
         a._typed = normalized                          # to be given back with the folder named (commands/carry_on.py)
     if a.cmd == "q" and getattr(a, "bg", False):
-        # The permission handoff and the child must agree on the same command.
-        # detach removes --bg, including an abbreviation expanded by this parser.
-        a._queue_line = [name if name == "--bg" else word for word, name in zip(argv, normalized)]
+        # The permission handoff and detach both remove --bg. These two queue
+        # commands take no positional text. Even after a pre-command "--"
+        # skipped by argparse, a bare --b here is the background switch.
+        a._queue_line = ["--bg" if word == "--b" else word for word in argv]
     a._explicit = {x.split("=", 1)[0] for x in options if x.startswith("--")}
     if "--force" in a._explicit and getattr(a, "force", False) is True:
         a._user_force = True

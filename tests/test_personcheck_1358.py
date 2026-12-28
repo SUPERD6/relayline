@@ -345,6 +345,19 @@ def test_a_background_queue_launches_one_foreground_child(project, ps, monkeypat
     assert len(ps()) == 1
 
 
+@pytest.mark.parametrize("cmd", ["run", "resume"])
+@pytest.mark.parametrize("prefix", [["--", "q"], ["q", "--"]])
+def test_a_separator_before_the_command_cannot_hide_a_background_flag(cmd, prefix, capsys):
+    # Older argparse versions reject this syntax. Any accepted line must still
+    # give detach the full option, not another background command.
+    try:
+        args = cli.parse([*prefix, cmd, "--b"])
+    except SystemExit as exc:
+        assert exc.code == 2 and "usage:" in capsys.readouterr().err
+    else:
+        assert args.bg and args._queue_line == [*prefix, cmd, "--bg"]
+
+
 def test_the_detached_half_of_a_batch_asks_no_second_time(project, ps, monkeypatch, capsys):
     queue.add(project, "one", "one")
     queue.update(project, "q1", max_usd=2)
