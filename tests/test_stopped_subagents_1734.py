@@ -79,11 +79,10 @@ class TestStoppedWithSubAgents(tr.RecoverEnv):
 
     @pytest.mark.serial
     def test_a_run_whose_ccx_was_killed(self):
-        interrupted = []
         for renamed in ({}, {"FAKE_CHILD_RENAMED": "1"}):
             with self.subTest(renamed):
+                previous = list(getattr(self, "_bg", ()))
                 run_id, _ = self.start_and_kill_ccx(**KID, **renamed)
-                interrupted.append(run_id)
                 self.ccx("stats")                              # closes it
                 rec = self.record(run_id)
                 a = rec["attempts"][0]
@@ -94,9 +93,9 @@ class TestStoppedWithSubAgents(tr.RecoverEnv):
                 else:
                     self.counted(a)
                     self.assertEqual([t["output"] for t in rec["codex_children"].values()], [KID_OUT])
-        # Both writers can still be updating their own session files. StopEnv
-        # reaps these before Env removes the hub, unlike addCleanup callbacks.
-        self.assertCountEqual(self._bg, interrupted)
+                # StopEnv must reap every writer before removing the hub.
+                # A skipped subtest can have registered a writer too.
+                self.assertCountEqual(self._bg, [*previous, run_id])
 
     @pytest.mark.serial
     def test_claude_that_ends_after_a_first_result(self):
