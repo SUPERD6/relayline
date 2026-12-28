@@ -1286,6 +1286,8 @@ class TestReads(AdapterEnv):
                 self.assertNotIn("accept", row["can"])
 
     def test_a_second_queue_claim_during_accept_stops_the_subproject_merge(self):
+        from ccx import decisions
+
         main = self.work.resolve()
         pkg = main / "pkg"
         (pkg / ".ccx").mkdir(parents=True)
@@ -1301,6 +1303,9 @@ class TestReads(AdapterEnv):
             queue.update(root, "q1", run=rid, adopted=True, worktree=str(copy), status="done")
 
         adopt(pkg)
+        other = queue.add(pkg, "not listed", "work")
+        decisions.hold(pkg, other["id"], "Another job?", "a,b")
+        self.assertEqual(self.ask("look", only=["needs"])["needs"], [])
         row = self.row(rid)
         self.assertEqual(row["project"], viewdata.project_key(main))
         self.no("not_found", "job", {"id": rid}, Caller("ai", "claude", pkg))
@@ -1315,23 +1320,32 @@ class TestReads(AdapterEnv):
 
     def test_another_listed_subproject_must_prove_the_same_checkout_to_accept(self):
         main = self.work.resolve()
-        source, target, separate = (main / d for d in ("source", "receiving", "other"))
-        for root in (source, target, separate):
+        source, target, separate, late = (main / d for d in ("source", "receiving", "other", "late"))
+        for root in (source, target, separate, late):
             root.mkdir()
         subprocess.run(["git", "init", "-q"], cwd=separate, check=True)
-        projects.save(self.p, {"projects": [{"path": str(root)} for root in (main, target, separate)]})
+        projects.save(self.p, {"projects": [{"path": str(root)} for root in (main, target, separate, late)]})
         copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
         copy.mkdir(parents=True)
         rid = self.record(cwd=str(copy), asked_in=str(source), label="manual")
-        for root in (target, separate):
+
+        def adopt(root):
             queue.add(root, "adopted", "work")
             queue.update(root, "q1", run=rid, adopted=True, worktree=str(copy), status="done")
-        with (mock.patch("ccx.accept.as_it_ended"), mock.patch("ccx.filemoves.take", return_value=1) as take,
+
+        adopt(target)
+        adopt(separate)
+        with (mock.patch("ccx.accept.as_it_ended") as check, mock.patch("ccx.filemoves.take", return_value=1) as take,
               mock.patch("ccx.apidoes.Does._ccx", return_value={"error": "refused"}) as merge):
             out = self.api.call("accept", {"job": rid, "seen": self.row(rid)["rev"], "ok": True, "request_id": "listed"}, ME)
             self.assertEqual(take.call_count, 0)
             self.assertEqual(merge.call_args.args[2:], ("q", "accept", rid, "--cwd", str(target)))
             self.assertEqual(out["error"]["code"], "cannot", out)
+            check.side_effect = lambda *_: adopt(late)
+            self.no("cannot", "accept", {"job": rid, "seen": self.row(rid)["rev"], "ok": True, "request_id": "late"})
+            self.assertEqual(check.call_count, 2)
+            self.assertEqual(merge.call_count, 1)
+            take.assert_not_called()
 
     def test_accept_passes_unquotable_paths_as_arguments_but_never_as_hints(self):
         _, roots = self.held_worktrees("docs & tests", "two  spaces")

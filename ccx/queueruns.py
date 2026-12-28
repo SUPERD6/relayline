@@ -97,9 +97,25 @@ def _top(root: str) -> str | None:
         git = git_exe(root)
     except holds.Held:                                    # #1656: found without starting git
         return str(dirs[0]) if (dirs := holds.repo_dirs(root)) else None
-    r = subprocess.run([git, "rev-parse", "--show-toplevel"], cwd=root, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+    try:
+        r = subprocess.run([git, "rev-parse", "--show-toplevel"], cwd=root, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=20)
+    except subprocess.TimeoutExpired:
+        return None
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
+def _checkout(root: Path, tops: dict | None) -> Path | None:
+    """Cache successes and failures only for this read. A refresh sees new repositories and retries Git."""
+    if tops is None:
+        tops = {}
+    if root not in tops:
+        try:
+            top = _top(str(root))
+            tops[root] = canonical(top) if top else None
+        except (OSError, RuntimeError):
+            tops[root] = None
+    return tops[root]
 
 
 def _here(cwd: Path, root: Path, tops: dict | None = None) -> bool:
@@ -111,15 +127,10 @@ def _here(cwd: Path, root: Path, tops: dict | None = None) -> bool:
     repo = worktree_repo(cwd)
     if repo is None or repo == root:
         return repo == root
-    # A failed lookup or a new repository must be seen on the next read.
-    if tops is None:
-        tops = {}
-    if root not in tops:
-        tops[root] = _top(str(root))
-    return bool(tops[root] and canonical(tops[root]) == repo)
+    return _checkout(root, tops) == repo
 
 
-def given_below(home: Path, rec: dict, tops: dict | None = None) -> Path | None:
+def _given_below(home: Path, rec: dict, tops: dict | None = None) -> Path | None:
     """A private copy given from a subfolder of its checkout, never a sibling or a nested repository."""
     asked = rec.get("asked_in")
     if not isinstance(asked, str):
@@ -135,15 +146,41 @@ def given_below(home: Path, rec: dict, tops: dict | None = None) -> Path | None:
 
 
 def piece_home(home: Path, rec: dict, tops: dict | None = None) -> Path:
-    """A queue that started a run owns it in its own folder. A later adoption stays in the checkout."""
+    """A queue that started a run owns it in its own folder. Later adoption does not change who sees it."""
     asked = rec.get("asked_in")
     if (str(rec.get("label") or "").startswith("q:") and asked and Path(asked) != home
             and worktree_repo(rec["cwd"]) == home):
-        if folder := given_below(home, rec, tops):
+        if folder := _given_below(home, rec, tops):
             return folder
         # The checkout alone does not entitle its caller to see the subproject's job.
         raise ValueError("cannot verify the queue folder of this copy")
     return home
+
+
+def queue_folders(home: Path, rec: dict, tops: dict, listed=()) -> tuple[Path, ...]:
+    """Look along the recorded path of a manual copy and at claims already found by the catalog.
+    Never discover other folders by scanning the checkout. An empty tuple means ownership is unknown."""
+    asked = rec.get("asked_in")
+    if (rec.get("mode") != "write" or str(rec.get("label") or "").startswith("q:")
+            or not listed and (not asked or Path(asked) == home)
+            or worktree_repo(rec["cwd"]) != home):
+        return (home,)
+    roots = {home}
+    if asked and Path(asked) != home:
+        if not (folder := _given_below(home, rec, tops)):
+            return ()
+        roots.update((folder, *folder.parents[:len(folder.relative_to(home).parts)]))
+    for root in listed:
+        if root in roots or home not in root.parents:
+            continue
+        try:
+            if canonical(root) != root or not root.is_dir() or not (top := _checkout(root, tops)):
+                return ()
+            if top == home and not worktree_repo(root):
+                roots.add(root)
+        except (OSError, RuntimeError):
+            return ()
+    return tuple(sorted(roots))
 
 
 def runner(root: Path) -> dict | None:

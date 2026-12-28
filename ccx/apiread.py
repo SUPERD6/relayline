@@ -25,7 +25,7 @@ from .lang import say
 from .leadview import waits_for_the_person
 from .metering import cost_unknown
 from .needsyou import answer_line, raised_cap
-from .runroot import capped_piece, in_folder
+from .runroot import capped_piece, in_folder, project_root
 from .viewreader import Reader
 
 PARTS = ("projects", "agents", "spend", "jobs", "needs")
@@ -257,11 +257,12 @@ class Reads:
         """({id: Facts}, {id: Job that cannot be read})"""
         from . import snapshots
         self._try("jobs", lambda: self.rd.every("api-sweep", 10, lambda: snapshots.sweep(self.p) or True), None)          # a job whose ccx process died is closed
-        cfg, jobs = self.cfg(), collect(self.rd, self._try("jobs", self.seen.went_on, {}))
+        tops = {}
+        cfg, jobs = self.cfg(), collect(self.rd, self._try("jobs", self.seen.went_on, {}), tops=tops)
         self.booked = self._try("spend", self._ledger, [])
         verdicts = self._try("jobs", lambda: ledger.last_verdicts(self.booked), {})
         review_on = self._try("jobs", lambda: review_tests.trigger(cfg.get("review") or {}) != "off", True)
-        self.queues = self._queues(jobs)
+        self.queues = self._queues(jobs, tops)
         self._where.clear()
         landed = {it.get("run") for q in self.queues.values() for it in q["items"].values() if it.get("merged")}
         adopted = {it["run"]: (str(root), it["id"]) for root, q in self.queues.items()
@@ -274,9 +275,10 @@ class Reads:
                 if job.unreadable:
                     raise ValueError
                 f = good[job.id] = Facts(self.rd, job, verdicts, landed, review_on, lang, came.get(job.id), tips)
-                home = job.homes[f.work["run_id"]]
-                if f.apart and (job.id in self._uncertain or not self._queue_read.get(home)):
+                folders = (job.queue_folders[r["run_id"]] for r in job.runs if r["cwd"] == f.work["cwd"])
+                if f.apart and (job.id in self._uncertain or any(not roots or not all(self._queue_read.get(r) for r in roots) for roots in folders)):
                     f.adoptions = None
+                    self.unread.add("needs")
                 elif adopted:
                     f.adoptions = sorted((rid, adopted[rid]) for rid in job.ids if rid in adopted)
                 if not f.running:
@@ -339,31 +341,35 @@ class Reads:
             job, rec = records[rid]
             label = str(rec.get("label") or "")
             adopted = it.get("adopted") is True and rid == it.get("run") and not label.startswith("q:")
-            if (job.root != owner or job.homes[job.id] != root or job.homes[rid] != root
-                    or not adopted and label != f"q:{it['id']}"
+            home = job.homes[rid]
+            if (job.homes[job.id] != home or root not in job.queue_folders[rid]
                     or rid == it.get("run") and it.get("worktree") and Path(it["worktree"]) != Path(rec["cwd"])):
                 return None
-            # q accept can adopt a private copy at the checkout root even when the person started it below.
-            if rec.get("asked_in") and Path(rec["asked_in"]) != root:
-                if not (adopted and it.get("worktree") and queueruns.given_below(root, rec)):
+            if root != home:
+                # A different folder may hold the merge record. It cannot start or answer for the job.
+                if not (adopted and it.get("worktree") and owner == root and it["status"] in ("done", "unverified")):
                     return None
+            elif job.root != owner or not adopted and label != f"q:{it['id']}":
+                return None
+            if rec.get("asked_in") and Path(rec["asked_in"]) != root and not (adopted and it.get("worktree")):
+                return None
             jobs.add(job.id)
         return jobs
 
-    def _checked_queue(self, root, q, records):
-        """Use the same pieces for questions, retries, merges and acceptance. No last-writer wins."""
-        owner = viewdata.shown_project(root)
-        claims = {i: self._try("needs", lambda: self._piece_jobs(root, owner, it, records), None)
-                  for i, it in q["items"].items()}
+    def _check_claims(self, queues, records):
+        """A checkout and one of its subprojects can both name a copy. Neither wins by being read first."""
+        claims = {}
+        for root, q in queues.items():
+            owner = viewdata.shown_project(root)
+            for i, it in q["items"].items():
+                claims[root, i] = self._try("needs", lambda: self._piece_jobs(root, owner, it, records), None)
         counts = Counter(job for jobs in claims.values() if jobs for job in jobs)
-        for i, jobs in claims.items():
+        for (root, i), jobs in claims.items():
             if jobs is None or any(counts[job] > 1 for job in jobs):
                 self.unread.add("needs")
-                rid = q["items"].pop(i).get("run")
-                if rid in records and (job := records[rid][0]).homes[rid] == root:
+                rid = queues[root]["items"].pop(i).get("run")
+                if isinstance(rid, str) and rid in records and root in (job := records[rid][0]).queue_folders[rid]:
                     self._uncertain.add(job.id)
-        q["order"] = [i for i in q["order"] if i in q["items"]]
-        return q
 
     def _read_queue(self, root: Path) -> dict | None:
         """A fallback file or a cached question from a partial read cannot speak for a run."""
@@ -373,19 +379,41 @@ class Reads:
         q = queue.from_events(root, self.rd.records(journal, queue.read_event))
         return None if self.rd.skipped.get(journal) else q
 
-    def _queues(self, jobs) -> dict[Path, dict]:
-        out = {}
+    def _queues(self, jobs, tops) -> dict[Path, dict]:
+        queues, out = {}, {}
         self.standing.clear()
         self._uncertain.clear()
         records = {rec["run_id"]: (job, rec) for job in jobs.values() for rec in job.runs}
-        self._queue_read = dict.fromkeys(self._queue_roots(jobs), False)
+        visible = self._queue_roots(jobs)
+        # An ancestor of asked_in can hold a merge record without being a listed project. Looking for that
+        # record must not make other pieces of its queue visible or answerable.
+        candidates = {root for j in jobs.values() for folders in j.queue_folders.values() for root in folders}
+        self._queue_read = dict.fromkeys(visible | candidates, False)
         for root in self._queue_read:
+            q = self._try("needs", lambda: self._read_queue(root), None)
+            if q is None:
+                self.unread.add("needs")
+            else:
+                queues[root] = q
+        # q accept can run in another listed subproject of the same checkout. A shared project name
+        # is insufficient: require an explicit adoption and check its Git top, even for a known run.
+        named = {}
+        for root, q in queues.items():
+            for it in q["items"].values():
+                if isinstance(rid := it.get("run"), str) and rid in records:
+                    named.setdefault(rid, set()).add(root)
+        missing = self._queue_read.keys() - queues.keys()
+        for rid, (job, rec) in records.items():
+            home = job.homes[rid]
+            extra = {r for r in (*named.get(rid, ()), *missing) if home in r.parents and r not in job.queue_folders[rid]}
+            if extra:
+                job.queue_folders[rid] = self._try("needs", lambda: queueruns.queue_folders(home, rec, tops, extra), ())
+        self._check_claims(queues, records)
+        for root, q in queues.items():
             try:
-                q = self._read_queue(root)
-                if q is None:
-                    self.unread.add("needs")
-                    continue
-                q = self._checked_queue(root, q, records)
+                if root not in visible:
+                    q["items"] = {i: it for i, it in q["items"].items() if it.get("adopted") is True and it.get("run")}
+                q["order"] = [i for i in q["order"] if i in q["items"]]
                 self.standing[root] = nod.standing(q)
                 self._queue_read[root] = True
             except DAMAGED:
@@ -699,64 +727,89 @@ class Reads:
             self._where[root] = self._piece_folder(root) if self._queue_read[root] else ""
         return self._where[root]
 
-    def accept_folder(self, root: Path, row: dict, f: Facts) -> str:
+    def can_accept(self, root: Path, row: dict, f: Facts) -> bool:
         """Recheck the actual queue just before using or printing an accept command. A previous round can
         stand for the same copy, but the run id must not name a different piece in that queue."""
         rid = f.work["run_id"]
         try:
-            if (f.job.homes.get(rid) != root or viewdata.shown_project(root) != f.job.root
-                    or self._piece_projects().get(f.job.project) != f.job.root
+            owners = self._piece_projects()
+            owner = viewdata.shown_project(root)
+            if (root not in f.job.queue_folders[row["run"]] or viewdata.shown_project(f.job.homes[rid]) != f.job.root
+                    or owners.get(f.job.project) != f.job.root or owners.get(viewdata.project_key(owner)) != owner
                     or Path(f.work["cwd"]) != Path(row["worktree"])):
-                return ""
-            if not (where := self._piece_folder(root)) or not (q := self._read_queue(root)):
-                return ""
-            for rec in f.job.runs:
-                if rec["run_id"] not in (row["run"], rid):
-                    continue
-                if ledger.load_run(self.p, rec["run_id"]) != rec:
-                    return ""
-                if row.get("adopted") and rec.get("asked_in") and Path(rec["asked_in"]) != root:
-                    if not queueruns.given_below(root, rec):
-                        return ""
-            items = q["items"]
-            if items.get(row["id"]) != row or queue.norm_id(rid, items) in items:
-                return ""
-            if any(it["id"] != row["id"] and it.get("run") in f.job.ids for it in items.values()):
-                return ""
-            return where
+                return False
+            return self.copy_queue_unchanged(f, accepting=root) and self._selects_queue(root)
         except DAMAGED:
-            return ""
+            return False
 
-    def copy_queue_unchanged(self, f: Facts) -> bool:
-        """A new adoption or unreadable journal since the last look must not turn into a plain copy-back."""
-        root = f.job.homes[f.work["run_id"]]
+    def copy_queue_unchanged(self, f: Facts, *, accepting: Path | None = None) -> bool:
+        """Recheck every queue that could own this copy, including one that was empty at the last look."""
         ids = f.job.ids
 
         def claims(q):
             return {i: it for i, it in q.get("items", {}).items() if it.get("run") in ids}
 
         try:
-            q = self._read_queue(root)
-            return q is not None and claims(q) == claims(self.queues.get(root, {}))
-        except DAMAGED:
+            checkout = project_root(f.work["cwd"])
+            roots, tops = set(), {}
+            # A previously empty listed subproject may have adopted the copy during the check. Only
+            # compare queues that already belonged to this read, never search for other folders.
+            checked, named, missing = {}, {}, set()
+            runs = [r for r in f.job.runs if Path(r["cwd"]) == Path(f.work["cwd"])]
+            if any(not str(r.get("label") or "").startswith("q:") for r in runs):
+                for root in self._queue_read:
+                    if checkout not in root.parents:
+                        continue
+                    q = checked[root] = self._read_queue(root) if root.resolve() == root else None
+                    if q is None:
+                        missing.add(root)
+                    else:
+                        for it in claims(q).values():
+                            named.setdefault(it["run"], set()).add(root)
+            for rec in runs:
+                rid = rec["run_id"]
+                if ledger.load_run(self.p, rid) != rec:
+                    return False
+                home = queueruns.piece_home(checkout, rec, tops)
+                possible = missing.union(named.get(rid, ()), f.job.queue_folders[rid])
+                folders = queueruns.queue_folders(home, rec, tops, possible)
+                if not folders or folders != f.job.queue_folders[rid]:
+                    return False
+                roots.update(folders)
+            for root in roots:
+                q = checked[root] if root in checked else self._read_queue(root)
+                if q is None or claims(q) != claims(self.queues.get(root, {})):
+                    return False
+                if root == accepting and queue.norm_id(f.work["run_id"], q["items"]) in q["items"]:
+                    return False
+            return accepting is None or accepting in roots
+        except (*DAMAGED, RuntimeError):
             return False
 
     @staticmethod
-    def _piece_folder(root: Path) -> str:
-        """Only print a command if the folder can be named and still selects this exact queue."""
+    def typed_folder(root: Path) -> str:
+        """Only for displaying a command. A literal argv element need not be safe to type in a shell."""
         where = in_folder(root)
         # The chat page collapses repeated spaces in inline code, even between quotes.
         if where == " --cwd FOLDER" or "  " in where or clean(root) != str(root):
             return ""
+        return where
+
+    @staticmethod
+    def _selects_queue(root: Path) -> bool:
         try:
             # Same choice as queuerules.root_of, but keep a failed Git lookup distinct from a non-repository.
             dirs = project.git_dirs(root)
             if dirs.error or (root / ".git").exists() and (not dirs.top or dirs.top.resolve(strict=True) != root):
-                return ""
+                return False
             selected = project.find_root(root, git=dirs) or root
-            return where if selected.resolve(strict=True) == root else ""
+            return selected.resolve(strict=True) == root
         except (OSError, ValueError, RuntimeError):
-            return ""
+            return False
+
+    def _piece_folder(self, root: Path) -> str:
+        where = self.typed_folder(root)
+        return where if where and self._selects_queue(root) else ""
 
     def _piece_retry(self, piece: str, n: float, where: str, lang) -> str:
         cap = say("api_piece_cap_amount", self.p, lang=lang, n=n)

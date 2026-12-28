@@ -125,6 +125,7 @@ class Job:
     reviewer: dict | None = None                           # the record of a review of it that is under way
     unreadable: bool = False
     homes: dict[str, Path] = field(default_factory=dict)    # actual checkout per run, before grouping for display
+    queue_folders: dict[str, tuple[Path, ...]] = field(default_factory=dict)  # candidates independent of display
 
     @property
     def last(self) -> dict:
@@ -139,12 +140,14 @@ class Job:
         return viewdata.project_key(self.root) if self.root else None
 
 
-def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
+def collect(rd, went_on: dict | None = None, *, tops: dict | None = None) -> dict[str, Job]:
     """Every job by its id. Tests, probes, reviews and dismissed runs are none. A record that is there and cannot be read
     is a job of which only that is known. went_on: {run: the run it goes on from} where `go_on` gave the job to another AI
     or mode, which starts a run whose record names none."""
     scratch, demo, places, homes = viewdata.scratch_roots(rd.p), viewdata.is_demo(rd.p), {}, {}
-    seen, reviews, broken, tops = {}, {}, [], {}
+    seen, reviews, broken = {}, {}, []
+    if tops is None:
+        tops = {}
     for f in ledger.record_files(rd.p):
         rid = f.parent.name
         try:
@@ -157,12 +160,13 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
             if of.startswith("review:") and rec.get("state") == "running":
                 reviews[of[7:]] = rec
             if found := workbench._read_run(rd, rid, scratch, demo, places, rec):
-                seen[rid] = queueruns.piece_home(*found, tops), found[1]
+                home = queueruns.piece_home(*found, tops)
+                seen[rid] = home, rec, queueruns.queue_folders(home, rec, tops)
         except (OSError, ValueError, TypeError, AttributeError, RecursionError):
             broken.append(rid)
     jobs: dict[str, Job] = {}
     depth: dict[str, int] = {}
-    for rid, (home, rec) in sorted(seen.items(), key=lambda x: (when(x[1][1].get("ts")) or 0, x[0])):
+    for rid, (home, rec, queues) in sorted(seen.items(), key=lambda x: (when(x[1][1].get("ts")) or 0, x[0])):
         first, aside, path = rid, False, {rid}
         while True:
             r = seen[first][1]
@@ -175,6 +179,7 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
         start = seen[first][0]
         job = jobs.setdefault(first, Job(first, homes.get(start) or homes.setdefault(start, viewdata.shown_project(start))))
         job.homes[rid] = home
+        job.queue_folders[rid] = queues
         (job.asides if aside and first != rid else job.runs).append(rec)
         depth[rid] = len(path)
         if rid in reviews:

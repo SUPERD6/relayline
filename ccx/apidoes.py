@@ -498,10 +498,10 @@ class Does:
         except (handoff_store.Rejected, subprocess.TimeoutExpired) as exc:
             raise Refused("unsure" if isinstance(exc, subprocess.TimeoutExpired) else "cannot", f.told(exc)) from None
 
-    def _accept_command(self, f: Facts, a: dict, root: Path, row: dict) -> str:
-        if not (where := self.reads.accept_folder(root, row, f)):
-            raise Refused("cannot", self._say("accept_no_command", a))
-        return f'ccx q accept {f.work["run_id"]}{where}'
+    def _accept_hint(self, f: Facts, root: Path, row: dict) -> str | None:
+        if (where := self.reads.typed_folder(root)) and self.reads.can_accept(root, row, f):
+            return f'ccx q accept {f.work["run_id"]}{where}'
+        return None
 
     def _bring_in(self, f: Facts, a: dict, caller: Caller) -> int | None:
         """What was made in a copy, into the project folder: a queue's piece as `ccx q accept` merges it, any other job's as
@@ -523,14 +523,15 @@ class Does:
                 try:
                     accept.as_it_ended(self.p, root, row)
                 except (filemoves.Cannot, OSError) as exc:             # who put it right by hand says so in a terminal
-                    cmd = self._accept_command(f, a, root, row)
-                    raise Refused("cannot", self._say("not_taken", a, why=f"{self._told(exc, a)} ({root})"), cmd) from None
-                self._accept_command(f, a, root, row)
+                    cmd = self._accept_hint(f, root, row)
+                    raise Refused("cannot", self._say("not_taken", a, why=f"{self._told(exc, a)} ({clean(root)})"), cmd) from None
+                if not self.reads.can_accept(root, row, f):
+                    raise Refused("cannot", self._say("accept_no_command", a))
                 got = self._ccx(f, caller, "q", "accept", rid, "--cwd", str(root))
                 if not got.get("accepted"):
                     why = "; ".join(str(x.get("why")) for x in got.get("refused") or []) or got.get("error") or "not merged"
-                    allow = self._accept_command(f, a, root, row) + " --into-protected" if "--into-protected" in why else None
-                    raise Refused("cannot", self._told(why, a), allow)
+                    cmd = self._accept_hint(f, root, row) if "--into-protected" in why else None
+                    raise Refused("cannot", self._told(why, a), cmd and cmd + " --into-protected")
                 with contextlib.suppress(OSError):         # not noted: asked again, `take` finds nothing more
                     notin.merged_with(self.p.runs, rid, row["run"])
             if row:
