@@ -306,6 +306,16 @@ def test_a_test_command_cannot_swallow_the_next_sentence():
     assert resolve_mode(None, text)["mode"] == "read"
 
 
+@pytest.mark.parametrize("file", ["login.py", "Dockerfile"])
+@pytest.mark.parametrize("path", [".", "..", "./tests", "--rootdir=."])
+def test_a_path_argument_is_not_a_sentence_break(file, path):
+    edit = f"请修改 {file}，完成后运行 pytest {path} -q"
+    for name, expected in (("other.py", "write"), (file, "read")):
+        assert resolve_mode(None, f"别改 {name}。{edit}")["mode"] == expected
+        assert resolve_mode(None, f"{edit}。别改 {name}")["mode"] == expected
+    assert resolve_mode(None, f"别改 other.py。{edit} failed. Exit code 1.")["mode"] == "read"
+
+
 @pytest.mark.parametrize("order", [
     "修改src/Dockerfile和Makefile里的配置",
     "修改src/app.py和Makefile文件",
