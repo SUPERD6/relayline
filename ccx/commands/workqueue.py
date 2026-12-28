@@ -1349,8 +1349,12 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             row["run"] = live
         try:
             tried = {**ran, **(rec if isinstance(rec, dict) else {})}
-            fields = nod.not_begun(standing, it, tried, cfg, why) if no_record(p, live) else None
-            if fields:                                    # its session is that of the run before
+            missing = no_record(p, live)
+            fields = nod.not_begun(standing, it, tried, cfg, why) if missing else None
+            # After a second lock refusal the retry starts fresh. Its limits still belong to
+            # the parent, not the new directory containing only the unsent prompt.
+            if fields or (missing and isinstance(e, wq.ResumeNotStarted) and it.get("resume")
+                          and e.parent == it.get("run") and e.child == live):
                 ran = earlier
             fixed = _fixed(p, tried) if _broken_fix_link(tried) else None
             fields = {"resume": False, "summary": why,

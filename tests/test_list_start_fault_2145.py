@@ -72,6 +72,17 @@ class TestAStartThatFailed(NodEnv):
         with self.held(file):
             self.run_list()
         self.ends(slow, [False, False], 2)
+        self.assertEqual(self.item(slow)["again_of"], file.parent.name)
+
+    def test_publication_errors_are_not_a_parent_lock_refusal(self):
+        p = paths()
+        parent, child = ledger.new_run_id(p), ledger.new_run_id(p)
+        error = ValueError("after taking the lock")
+        publish = mock.Mock(side_effect=error)
+        with self.assertRaises(ValueError) as raised:
+            wq.note_resume(p, parent, child, publish=publish)
+        self.assertIs(raised.exception, error)
+        publish.assert_called_once_with()
 
     def test_named_again_after_it_was_given_up_and_nothing_begins(self):
         """#2146: it is given up again, not left as at work."""

@@ -982,6 +982,14 @@ def judge_runs(p, q: dict, ids, *, dry_run=False) -> dict[str, DecisionRuns]:
     return runs
 
 
+class ResumeNotStarted(ValueError):
+    """The parent lock failed before publication of this queue resume."""
+
+    def __init__(self, parent, child, message):
+        super().__init__(message)
+        self.parent, self.child = parent, child
+
+
 def note_resume(p, parent: str, child: str, *, publish=None) -> None:
     """Publish a queue resume and its parent link together, or backfill a confirmed older link."""
     from . import ledger
@@ -991,7 +999,13 @@ def note_resume(p, parent: str, child: str, *, publish=None) -> None:
         raise ValueError("cannot record an invalid resume identifier")
     # A decision can lock the parent before it knows the child exists. Take that same
     # lock before archive.start_resumed takes the archive lock, as verify_locked does.
-    with ledger.verdict_lock(p, parent):
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(ledger.verdict_lock(p, parent))
+        except ValueError as exc:
+            if publish is None:
+                raise
+            raise ResumeNotStarted(parent, child, str(exc)) from exc
         if publish is not None:
             publish()
         try:
