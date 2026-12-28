@@ -71,7 +71,7 @@ class TestImageInput(AdapterEnv):
         self.assertEqual(rec["images"], [a.name, b.name])
         self.assertEqual(out["image_input"]["count"], 2)
         first = self.calls()[-1]
-        self.assertEqual(attached(first), [str(a.resolve()), str(b.resolve())])
+        self.assertEqual([Path(p) for p in attached(first)], [a.resolve(), b.resolve()])
         self.assertNotIn(a.name, first["prompt"])
         self.assertEqual(first["argv"][-1], "-")
         self.assertIn('sandbox_mode="read-only"', first["argv"])
@@ -80,7 +80,7 @@ class TestImageInput(AdapterEnv):
         self.j("resume", rid, "--image", b.name, "Read it again")
         second = self.calls()[-1]
         self.assertEqual(second["argv"][:3], ["exec", "resume", rec["session_id"]])
-        self.assertEqual(attached(second), [str(b.resolve())])
+        self.assertEqual([Path(p) for p in attached(second)], [b.resolve()])
         for f in (self.hub / "ccx" / "runs").rglob("*"):
             if f.is_file():
                 saved = f.read_bytes()
@@ -137,6 +137,10 @@ class TestImageInput(AdapterEnv):
 
     def test_a_second_header_cannot_hide_an_earlier_tail_in_run_files(self):
         self.check_echo({"summary": PARTS[0], "verification": PARTS[1], "next_step": PARTS[2] + "\n" + ENCODED})
+
+    def test_wrapped_copy_after_complete_png_never_reaches_run_files(self):
+        lines = [ENCODED[i:i + 12] for i in range(8, len(ENCODED), 12)]
+        self.check_echo({"summary": ENCODED, "verification": "last chunk: " + "\n".join(lines)}, extra=lines)
 
     def test_short_tail_before_next_image_never_reaches_run_files(self):
         second = base64.b64encode(png(b"\x01\x02\x03")).decode()
@@ -642,6 +646,8 @@ def test_earlier_tail_and_second_picture_are_removed_in_any_key_order(separator)
     ("files_changed", ["src/components/NotificationSettings.tsx", "README.md"]),
     ("files_changed", ["src/components/HeaderV2.tsx", "src/services/HTTPClientV2.tsx"]),
     ("commands_run", ["git diff -- client/v2/HTTPClient.tsx"]),
+    ("files_changed", ["HTTPClientFactory.tsx", "src/services/HTTPClientFactory.tsx"]),
+    ("commands_run", ["git diff -- src/services/HTTPClientFactory.tsx"]),
 ])
 def test_image_echo_keeps_unrelated_text_and_complete_paths(picture, key, safe):
     reply = {"status": "done", "summary": "Read the chart " + picture, key: safe}
@@ -677,6 +683,27 @@ def test_a_complete_picture_does_not_excuse_another_copy_of_its_data(tail):
                                "commands_run": ["echo " + tail, "pytest -q"]})
     assert tail not in reply["verification"]
     assert reply["commands_run"] == ["[image omitted]", "pytest -q"]
+
+
+@pytest.mark.parametrize("width", [4, 12])
+def test_wrapped_repeats_in_text_and_commands_are_filtered_even_before_the_image(width):
+    lines = [ENCODED[i:i + width] for i in range(8, len(ENCODED), width)]
+    wrapped = "\n".join(lines)
+    reply = images.reply_text({"verification": "last chunk: " + wrapped,
+                               "commands_run": ["echo " + wrapped, "pytest -q"], "summary": ENCODED})
+    assert not any(line in reply["verification"] for line in lines)
+    assert reply["commands_run"] == ["[image omitted]", "pytest -q"]
+
+
+def test_wrapped_copy_across_list_entries_keeps_only_unrelated_commands():
+    parts = [ENCODED[i:i + 4] for i in range(8, len(ENCODED), 4)]
+    reply = images.reply_text({"commands_run": ["git status", *parts, "pytest -q"], "summary": ENCODED})
+    assert reply["commands_run"] == ["git status"] + ["[image omitted]"] * len(parts) + ["pytest -q"]
+
+
+def test_acronym_like_chunk_in_an_unfinished_png_is_not_a_filename():
+    reply = images.reply_text({"summary": ENCODED[:11], "verification": ENCODED[11:19], "next_step": ENCODED[19:]})
+    assert reply["verification"] == "[image omitted]"
 
 
 @pytest.mark.parametrize("field", ["commands_run", "files_changed"])

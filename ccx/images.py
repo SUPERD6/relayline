@@ -74,19 +74,32 @@ _PNG_LITERAL = re.compile(r"(?:data:image/png;base64,)?(iVBORw0KGgo[A-Za-z0-9+/]
 # Trailing punctuation is outside the Base64 alphabet, including between two pictures.
 _CHUNK = re.compile(r"(?:^[ \t]*|:\s*)([A-Za-z0-9+/]+={0,2})(?=[^\w+/=]*$)|([A-Za-z0-9+/]{16,}={0,2})", re.M)
 _WORD = re.compile(r"[A-Z]?[a-z]+(?:[A-Z][a-z]+)*")
+# Permit a leading acronym only on a filename. A bare chunk can look just like one.
+_FILENAME = re.compile(rf"[A-Z]+{_WORD.pattern}\.[a-zA-Z0-9]+\b")
 _FILE_PATH = re.compile(r"(?<![\w./\\-])[\w./\\-]+\.[a-zA-Z0-9]+\b")
 _IEND = b"IEND\xaeB\x60\x82"
 # The final eight Base64 characters depend only on IEND and the encoding alignment.
 _PNG_TAIL = re.compile("|".join(re.escape(base64.b64encode(b"\0" * n + _IEND).decode()[-8:]) for n in range(3)))
 _B64_CHAR = re.compile(r"[A-Za-z0-9+/]")
+# Compare two Base64 blocks (the shortest tail checked above), ignoring whitespace.
+# Look ahead so overlapping copies are found even inside a path or across a line wrap.
+_WINDOW = re.compile(r"(?=([A-Za-z0-9+/=](?:\s*[A-Za-z0-9+/=]){7}))")
 
 
-def _omit_png(match: re.Match) -> str:
-    """Bound a contiguous PNG at the fixed IEND chunk. Never decode the image itself."""
-    encoded = match[1]
-    if len(encoded) % 4 == 0 and base64.b64decode(encoded[-16:]).endswith(_IEND):
-        return _OMITTED
-    return match[0]  # the whole-reply pass handles unbounded or split data
+def _copies(pictures: set[str], text: dict[str, str]) -> set[str]:
+    """Index only the remaining reply. Scan each complete PNG once, without indexing its megabytes."""
+    if not pictures:
+        return set()
+    wanted = {"".join(m[1].split()) for value in text.values() for m in _WINDOW.finditer(value)}
+    return wanted.intersection(png[i:i + 8] for png in pictures for i in range(len(png) - 7))
+
+
+def _copy_spans(value: str, copies: set[str]):
+    """Offsets in the unmodified field, including wraps between list entries."""
+    if copies:
+        for match in _WINDOW.finditer(value):
+            if "".join(match[1].split()) in copies:
+                yield match.span(1)
 
 
 def without_data(value: str) -> str:
@@ -126,11 +139,12 @@ def _header_offsets(text: dict[str, str]) -> dict[str, int]:
     return offsets
 
 
-def _echo_start(value: str, end: int, *, split: bool) -> int:
-    """Check only the text before a known header. It may finish a different picture."""
+def _possible_tail(value: str) -> int:
+    """Only an unfinished picture needs conservative checks for unknown continuations."""
+    end = len(value)
     # Preserve offsets. An omitted picture is a boundary. Slashes separate components
     # in complete paths only, so an encoded component still gets checked.
-    scan = value[:end].replace(_OMITTED, "\n" * len(_OMITTED))
+    scan = value.replace(_OMITTED, "\n" * len(_OMITTED))
     scan = _FILE_PATH.sub(lambda m: m[0].replace("/", "\\"), scan)
     # A short tail can look like a filename in a command, even after splitting a path.
     if tail := _PNG_TAIL.search(scan):
@@ -139,41 +153,60 @@ def _echo_start(value: str, end: int, *, split: bool) -> int:
             end -= 1
     for match in _CHUNK.finditer(scan):
         chunk = match[1] or match[2]
-        # A short labelled result such as "Tests: PASS" is ambiguous only if
-        # a picture is still open. Always check long repeats and known endings.
-        if (split or len(chunk) >= 16) and not _WORD.fullmatch(chunk):
+        if not (_WORD.fullmatch(chunk) or _FILENAME.match(scan, match.start())):
             return min(match.start(), end)
     return end
 
 
 def reply_text(result: dict) -> dict:
     """Filter a decoded reply as a unit. An image tail can sort before its header."""
+    pictures = set()
+
+    def omit_png(match: re.Match) -> str:
+        # Bound a contiguous PNG by IEND. Keep the encoded text only for this reply.
+        encoded = match[1]
+        if len(encoded) % 4 == 0 and base64.b64decode(encoded[-16:]).endswith(_IEND):
+            pictures.add(encoded)
+            return _OMITTED
+        return match[0]  # the whole-reply pass handles unbounded or split data
+
     fields = {}
     for key, value in result.items():
         if key in ("summary", "verification", "next_step") and isinstance(value, str):
-            fields[key] = _PNG_LITERAL.sub(_omit_png, value)
+            fields[key] = _PNG_LITERAL.sub(omit_png, value)
         elif key in ("commands_run", "files_changed", "open_questions") and isinstance(value, list):
-            fields[key] = [_PNG_LITERAL.sub(_omit_png, v) for v in value if isinstance(v, str)]
-    # Join only to detect split headers. Adjacent commands or paths are separate units.
+            fields[key] = [_PNG_LITERAL.sub(omit_png, v) for v in value if isinstance(v, str)]
+    # Adjacent commands or paths are separate units when deciding what to keep.
     text = {k: v if isinstance(v, str) else "\n".join(v) for k, v in fields.items()}
     offsets = _header_offsets(text)
-    if offsets or any(_OMITTED in v for v in text.values()):
+    if offsets or pictures:
+        for key, end in offsets.items():
+            text[key] = text[key][:end]
+        copies = _copies(pictures, text)
         for key, value in fields.items():
-            end = offsets.get(key, len(text[key]))
+            spans = _copy_spans(text[key], copies)
+            span = next(spans, None)
             if isinstance(value, str):
-                cut = _echo_start(value, end, split=bool(offsets))
+                cut = _possible_tail(text[key]) if offsets else len(text[key])
+                if span:
+                    cut = min(cut, span[0])
                 if cut < len(value):
                     fields[key] = value[:cut] + _OMITTED
             else:
                 # Never present part of a path, command or question as a complete one.
                 kept = []
+                start = 0
                 for item in value:
-                    if len(item) > end:
+                    stop = start + len(item)
+                    if stop > len(text[key]):
                         kept.append(_OMITTED)
                         break
-                    safe = _OMITTED not in item and _echo_start(item, len(item), split=bool(offsets)) == len(item)
+                    while span and span[1] <= start:
+                        span = next(spans, None)
+                    safe = (_OMITTED not in item and (not span or stop <= span[0])
+                            and (not offsets or _possible_tail(item) == len(item)))
                     kept.append(item if safe else _OMITTED)
-                    end -= len(item) + 1
+                    start = stop + 1
                 fields[key] = kept
     return fields
 
