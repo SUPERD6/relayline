@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from ccx import (accept, automerge, autonomy, cli, closing, filemoves, grant_dispatch, guardrails, handoff, landed,
-                 named_worktree, queue, same_task, workspace)
+                 lineends, named_worktree, queue, same_task, snapshots, swap, workspace)
 from ccx.commands.delegation import dispatch_op
 from ccx.config import Paths, load_config
 from test_delegate_v02 import CHECKPOINT
@@ -549,6 +549,172 @@ class TestNamedWorktree(AcceptEnv):
         retry = workspace.undo(p, rid, apply=True)
         assert retry["applied"] and (p.runs / rid / "undone.json").exists(), retry
         assert all((Path(retry["moved_to"]) / name).read_bytes() == b"first" for name in ("a.txt", "note.txt"))
+
+    def tracked_pair(self):
+        (self.work / "extra.txt").write_bytes(b"base")
+        git(self.work, "add", "extra.txt")
+        git(self.work, "commit", "-qm", "pair")
+        p, rid, wt, _ = self.reviewed_copy()
+        (wt / "extra.txt").write_bytes(b"agent")
+        workspace.mark_run_end(p.runs / rid, wt)
+        return p, rid, wt
+
+    def test_undo_rechecks_ownership_between_tracked_files(self):
+        p, rid, wt = self.tracked_pair()
+        # Windows pins the backup directories for existing files. Restoring deleted files
+        # has no such hold. On POSIX both copies can even contain the same edits.
+        names = {"extra.txt", "shared.txt"}
+        if os.name == "nt":
+            for name in names:
+                (wt / name).unlink()
+            workspace.mark_run_end(p.runs / rid, wt)
+        place, written = swap.place, []
+
+        def replace_after_first(src, target, was):
+            place(src, target, was)
+            written.append(target.name)
+            if len(written) == 1:
+                self.replace_copy(wt)
+                for name in names:
+                    if os.name == "nt":
+                        (wt / name).unlink()
+                    else:
+                        (wt / name).write_text("agent\n" if name == "shared.txt" else "agent", encoding="utf-8")
+
+        with mock.patch.object(swap, "place", replace_after_first):
+            with self.assertRaisesRegex(RuntimeError, "half-way.*named worktree"):
+                workspace.undo(p, rid, apply=True)
+        assert len(written) == 1 and (wt.with_name("moved") / written[0]).read_text().strip() == "base"
+        for name in names:
+            assert not (wt / name).exists() if os.name == "nt" else (wt / name).read_text().strip() == "agent"
+        assert not (p.runs / rid / "undone.json").exists()
+
+    def test_undo_rechecks_branch_between_matching_tracked_files(self):
+        p, rid, wt = self.tracked_pair()
+        place, written = swap.place, []
+
+        def change_branch(src, target, was):
+            place(src, target, was)
+            written.append(target.name)
+            if len(written) == 1:
+                git(wt, "switch", "-qc", "other")
+
+        with mock.patch.object(swap, "place", change_branch):
+            with self.assertRaisesRegex(RuntimeError, "half-way.*named worktree"):
+                workspace.undo(p, rid, apply=True)
+        assert len(written) == 1 and git(wt, "symbolic-ref", "HEAD") == "refs/heads/other"
+        assert sorted((wt / n).read_text().strip() for n in ("shared.txt", "extra.txt")) == ["agent", "base"]
+        assert not (p.runs / rid / "undone.json").exists()
+
+    def test_undo_never_refreshes_the_replacement_index(self):
+        p, rid, wt, _ = self.reviewed_copy()
+        (wt / "shared.txt").unlink()
+        workspace.mark_run_end(p.runs / rid, wt)
+        read = lineends._git
+
+        def replace_after_ls_files(repo, *args, **kwargs):
+            result = read(repo, *args, **kwargs)
+            if args[:3] == ("ls-files", "-s", "-v") and "shared.txt" in args:
+                self.replace_copy(wt)
+                (wt / "shared.txt").write_bytes(b"staged by another job")
+                git(wt, "add", "shared.txt")
+            return result
+
+        with mock.patch.object(lineends, "_git", replace_after_ls_files):
+            with self.assertRaisesRegex(RuntimeError, "half-way.*named worktree"):
+                workspace.undo(p, rid, apply=True)
+        assert git(wt, "show", ":shared.txt") == "staged by another job"
+        assert (wt.with_name("moved") / "shared.txt").read_text() == "base\n"
+        assert not (p.runs / rid / "undone.json").exists()
+
+    def test_undo_leaves_line_ends_in_a_replacement_checkout(self):
+        git(self.work, "config", "core.autocrlf", "input")
+        (self.work / "shared.txt").write_bytes(b"before\n")
+        git(self.work, "commit", "-qam", "LF")
+        p, rid, wt, _ = self.reviewed_copy()
+        (wt / "shared.txt").write_bytes(b"before\r\n")
+        snapshots.start(p.runs / rid, wt)
+        (wt / "shared.txt").unlink()
+        workspace.mark_run_end(p.runs / rid, wt)
+        write = lineends._write
+
+        def replace_before_write(*args):
+            self.replace_copy(wt)
+            write(*args)
+
+        with (mock.patch.object(lineends, "_write", replace_before_write),
+              self.assertRaisesRegex(RuntimeError, "half-way.*named worktree")):
+            workspace.undo(p, rid, apply=True)
+        assert (wt / "shared.txt").read_bytes() == b"before\n"
+        assert not (p.runs / rid / "undone.json").exists()
+
+    def test_undo_leaves_another_automatic_checkout_and_its_temporary_file(self):
+        p, rid = Paths(self.hub), "20261227-174500-abcd"
+        wt = workspace.make_worktree(self.work, rid, base="head")
+        (p.runs / rid).mkdir(parents=True)
+        workspace.keep_snapshot(p.runs / rid, workspace.undo_snapshot(wt))
+        (wt / "shared.txt").unlink()
+        workspace.mark_run_end(p.runs / rid, wt)
+        copy = swap.copy_file
+
+        def replace_after_copy(src, dst):
+            copy(src, dst)
+            git(self.work, "worktree", "move", str(wt), str(wt.with_name("moved")))
+            git(self.work, "worktree", "add", "-qb", "other", str(wt))
+            (wt / "shared.txt").unlink()
+            dst.write_bytes(b"unrelated")
+
+        with (mock.patch.object(swap, "copy_file", replace_after_copy),
+              self.assertRaisesRegex(RuntimeError, "half-way.*worktree")):
+            workspace.undo(p, rid, apply=True)
+        assert not (wt / "shared.txt").exists() and swap.beside(wt / "shared.txt").read_bytes() == b"unrelated"
+        assert not (p.runs / rid / "undone.json").exists()
+
+    def test_undo_stops_between_tracked_files_during_rollback(self):
+        p, rid, wt = self.tracked_pair()
+        place, restored = swap.place, []
+
+        def replace_during_rollback(src, target, was):
+            place(src, target, was)
+            if "undo" in src.parts:
+                restored.append(target.name)
+                if len(restored) == 1:
+                    self.replace_copy(wt)
+                    # This checkout too has copies, and its tracked files match the base.
+                    other = wt / ".ccx" / "undo" / rid
+                    other.mkdir(parents=True)
+                    for n in ("shared.txt", "extra.txt"):
+                        (other / n).write_bytes(b"unrelated")
+
+        with (mock.patch.object(lineends, "put_back", side_effect=OSError("in use")),
+              mock.patch.object(swap, "place", replace_during_rollback),
+              self.assertRaisesRegex(RuntimeError, "half-way.*named worktree")):
+            workspace.undo(p, rid, apply=True)
+        assert len(restored) == 1 and not git(wt, "diff", "--name-only")
+        assert not (p.runs / rid / "undone.json").exists()
+
+    def test_preview_stops_between_interrupted_file_recoveries(self):
+        p, rid, wt = self.tracked_pair()
+        put, restored = swap.put, []
+
+        def interrupted():
+            for name in ("shared.txt", "extra.txt"):
+                (wt / name).rename(swap.aside(wt / name))
+
+        def replace_after_first(src, dst):
+            put(src, dst)
+            restored.append(dst.name)
+            if len(restored) == 1:
+                self.replace_copy(wt)
+                interrupted()
+
+        interrupted()
+        with mock.patch.object(swap, "put", replace_after_first):
+            out = workspace.undo(p, rid)
+        assert len(restored) == 1 and "named worktree" in out["refused"], out
+        for name in ("shared.txt", "extra.txt"):
+            assert not (wt / name).exists() and swap.aside(wt / name).read_text().strip() == "base"
+        assert not (p.runs / rid / "undone.json").exists()
 
     def test_undo_never_rolls_back_into_a_replacement_checkout(self):
         p, rid, wt = self.undo_notes("a.txt", "note.txt")
