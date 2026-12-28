@@ -734,6 +734,11 @@ def look_record(f: Path, wait: float = 3.0, patience: Patience | None = None) ->
     return (rec, None) if isinstance(rec, dict) else (None, DAMAGED)
 
 
+def look_run(p: Paths, run_id: str) -> tuple[dict | None, str | None]:
+    """Like load_run for a validated run id, keeping the reason a record could not be read."""
+    return look_record(p.runs / run_id / "run.json")
+
+
 def record_files(p: Paths) -> list[Path]:
     """The run.json of every run folder, for look_record: also one that is not there (MISSING), and one in a folder
     closed to this user, which `glob("*/run.json")` may leave out as if there were no such run (#1640)."""

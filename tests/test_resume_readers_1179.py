@@ -493,6 +493,33 @@ def test_missing_parent_needs_a_known_source_of_job_limits(tmp_path, monkeypatch
     assert joblimits.of(p, {**middle, "resumed_from": "7"}) is None
 
 
+def test_only_a_checked_absence_survives_a_missing_parent(tmp_path, monkeypatch):
+    p, middle, req = chain(tmp_path, "gone")
+    assert joblimits.saved(req, middle) == {"no_limits_from": "middle"}
+    assert joblimits.saved(req, None) == {}
+    assert joblimits.saved(req, {"run_id": "other"}) == {}
+    for marker in (True, [], "another", "middle"):
+        with pytest.raises(joblimits.UnknownLimits):
+            joblimits.of(p, {**middle, "no_limits_from": marker})
+    checked = {**middle, "no_limits_from": "gone"}
+    assert joblimits.of(p, checked) is None
+    limits = {"not_these": ["claude"]}
+    monkeypatch.setattr(joblimits, "asked", lambda p, rid: limits if rid == "gone" else None)
+    assert joblimits.of(p, checked) == limits
+    req.job_limits = {}
+    assert joblimits.saved(req, middle) == {"job_limits": {}}  # an explicit page choice, not silence
+
+
+def test_checked_absence_never_hides_a_damaged_or_relinked_parent(tmp_path):
+    p, middle, _ = chain(tmp_path, "7")
+    checked = {**middle, "no_limits_from": "7"}
+    parent = p.runs / "7" / "run.json"
+    for raw in ("{", '{"run_id":"7","resumed_from":["broken"]}', '{"run_id":"7","resumed_from":"middle"}'):
+        parent.write_text(raw, encoding="utf-8")
+        with pytest.raises(joblimits.UnknownLimits):
+            joblimits.of(p, checked)
+
+
 def test_missing_record_can_still_lead_to_the_saved_limits(tmp_path, monkeypatch):
     p, middle, _ = chain(tmp_path, "gone")
     limits = {"not_these": ["claude"], "no_review": True, "check_cmd": "a known check"}

@@ -2227,7 +2227,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # the review the person asked for, which a later resume inherits; a review fix round (forced "on")
         # keeps the setting of the run it fixes
         **({"reviewer": req.reviewer} if req.reviewer else {}),
-        **({"job_limits": req.job_limits} if req.job_limits is not None else {}),
+        **joblimits.saved(req, prev_for_settings),
         "review_mode": ((prev or {}).get("review_mode") or "auto") if req.review_round else req.review,
         "shared_context": shared_meta,
         "user_words": words_meta,

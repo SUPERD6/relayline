@@ -63,9 +63,19 @@ def of(p, rec: dict) -> dict | None:
     return noted(p, _back(p, rec))
 
 
+def saved(req, checked: dict | None) -> dict:
+    """After go_on: distinguish no page wishes from an explicit empty wish, and from an unknown history."""
+    if req.job_limits is not None:
+        return {"job_limits": req.job_limits}
+    if checked and req.resume_run and checked.get("run_id") == req.resume_run:
+        return {"no_limits_from": req.resume_run}
+    return {}
+
+
 def _back(p, rec: dict) -> Iterator[dict]:
     """Check each run and the page's wishes first. A missing record can still have a start event or a page entry."""
     seen = set()
+    checked_missing = False
     while True:
         rid = rec.get("run_id")
         if rid is not None and not is_run_id(rid):
@@ -78,16 +88,17 @@ def _back(p, rec: dict) -> Iterator[dict]:
         if rid and len(rec) == 1:                         # only its id survived. No start event is not proof of a new job.
             start = happened.began(p.runs / rid)
             if not start:
+                if checked_missing:                       # the page was checked above; only this exact missing hop was verified
+                    return
                 raise UnknownLimits(f"the job limits cannot be checked because the record of run {rid} is missing or unreadable")
             up = None if start.get("new_task") else start.get("after")
         if up in (None, ""):
             return
         if not is_run_id(up) or up in seen:
             raise UnknownLimits(f"the job limits cannot be checked because run {rid} has an invalid resumed_from link")
-        try:
-            rec = {**ledger.load_run(p, up), "run_id": up}
-        except (OSError, ValueError, TypeError, RecursionError):
-            rec = {"run_id": up}
+        older, why = ledger.look_run(p, up)
+        checked_missing = why == ledger.MISSING and rec.get("no_limits_from") == up
+        rec = {**(older or {}), "run_id": up}
 
 
 def stays_with(p, prev: dict, model: str | None = None) -> str | None:

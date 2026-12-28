@@ -315,7 +315,7 @@ def _needs_folder(p, prev: dict, writing: bool) -> tuple[bool, str | None]:
         if not printed.is_run_id(up) or up in seen:
             return writing, None
         seen.add(up)
-        rec, why = ledger.look_record(p.runs / up / "run.json")
+        rec, why = ledger.look_run(p, up)
         if not rec or rec.get("run_id") != up or len(rec) == 1:  # a missing record, another run or only its id
             return writing, up if why == ledger.DAMAGED else None
 

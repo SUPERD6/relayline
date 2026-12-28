@@ -1679,7 +1679,9 @@ class TestTheReceiptOfOneThatDied(Case):
         # the record of the first one is gone: what the second had written down is what is left to go by
         file.write_text(json.dumps({**rec, "files_before": {"run": died["run_id"], "files": ["new.py"]}}), encoding="utf-8")
         shutil.rmtree(self.hub / "ccx" / "runs" / died["run_id"])
-        self.assertEqual(self.resumed(out["run_id"])["files_before"]["files"], ["new.py"])
+        final = self.resumed(out["run_id"])
+        self.assertIn("files_before", final, final.get("error"))
+        self.assertEqual(final["files_before"]["files"], ["new.py"])
 
     def test_an_answer_in_read_mode_settles_nothing(self):
         self.repo()
