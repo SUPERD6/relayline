@@ -153,13 +153,23 @@ def _given_below(home: Path, rec: dict, tops: dict | None = None) -> Path | None
     return None
 
 
-def _check_dispatch(rec: dict) -> None:
+def _check_dispatch(rec: dict, previous: dict | None = None) -> None:
     """Check the recorded launches without logging a stale receipt on a read. The queue's
     dispatch stays fixed through retries, and a review round keeps the earlier queue launch."""
     rid = rec["run_id"]
     if "parent_run" in rec and not _is_run_id(rec["parent_run"]):
         raise ValueError("invalid parent run")
-    if not rec.get("review_round") and rec.get("queue_dispatch_id", rid) != rid:
+    if rec.get("review_round"):
+        if previous is None or rec.get("label") != previous.get("label"):
+            raise ValueError("invalid queue fix round")
+        if queue_piece(rec) or queue_piece(previous):
+            if rec.get("parent_run") != previous.get("parent_run"):
+                raise ValueError("different queue runner for a fix round")
+        if str(rec.get("label") or "").startswith("q:") and (
+                "dispatch_id" in rec or "queue_dispatch_id" in rec or "queue_dispatch_id" in previous):
+            if rec.get("queue_dispatch_id") != previous.get("queue_dispatch_id", previous["run_id"]):
+                raise ValueError("different queue dispatch for a fix round")
+    elif rec.get("queue_dispatch_id", rid) != rid:
         raise ValueError("invalid queue dispatch")
     if "dispatch_id" not in rec:           # pre-#1338
         return
@@ -185,7 +195,9 @@ def piece_origin(rec: dict, previous: Callable[[str], dict]) -> str | None:
     an explicit `run --after` may change the label. Trace those links within the same copy.
     Only the dispatch identifies the piece. A hand-written label sets task and dispatch ids too."""
     seen, later = {rec["run_id"]}, []
-    while not (piece := queue_piece(rec)):
+    # A fix runs under the same queue runner as its parent. Only the first
+    # round of that launch can vouch for its dispatch and private copy.
+    while not (piece := queue_piece(rec)) or rec.get("review_round"):
         before = rec.get("resumed_from")
         if before is None or rec.get("continued"):
             break
@@ -198,6 +210,8 @@ def piece_origin(rec: dict, previous: Callable[[str], dict]) -> str | None:
         rec = previous(before)
         if not isinstance(rec, dict) or rec.get("run_id") != before:
             raise ValueError("invalid earlier run")
+        if piece and not queue_piece(rec):
+            raise ValueError("a queue fix needs its queue launch")
 
     label = rec.get("label") or ""
     item = label[2:] if isinstance(label, str) and label.startswith("q:") else ""
@@ -220,7 +234,7 @@ def piece_origin(rec: dict, previous: Callable[[str], dict]) -> str | None:
             origin = None
 
     for child in reversed(later):
-        _check_dispatch(child)
+        _check_dispatch(child, rec)
         if child.get("cwd") != rec["cwd"] or child.get("asked_in") != rec.get("asked_in"):
             raise ValueError("cannot verify the original queue dispatch")
         handoff = child.get("went_on_from")
@@ -235,6 +249,24 @@ def piece_origin(rec: dict, previous: Callable[[str], dict]) -> str | None:
             raise ValueError("invalid task in queue follow-up")
         rec = child
     return origin
+
+
+def subproject_run(p, rid: str, project: Path) -> bool:
+    """Can the subproject continue this run in its copy of the enclosing checkout?"""
+    def original(before: str) -> dict:
+        directory = p.runs / before
+        if directory.is_symlink() or (directory / "run.json").is_symlink():
+            raise ValueError("unverified resume link")
+        return ledger.load_run(p, before)
+
+    if not _is_run_id(rid):
+        return False
+    rec = original(rid)
+    home = worktree_repo(rec["cwd"])
+    if rec.get("run_id") != rid or not home or home not in project.parents or not rec.get("asked_in"):
+        return False
+    piece = piece_origin(rec, original)
+    return bool(piece and piece_home(home, rec, piece=piece) == project)
 
 
 def piece_home(home: Path, rec: dict, tops: dict | None = None, *, piece: str | None) -> Path:

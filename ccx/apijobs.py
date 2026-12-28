@@ -146,7 +146,7 @@ def collect(rd, went_on: dict | None = None, *, tops: dict | None = None) -> dic
     is a job of which only that is known. went_on: {run: the run it goes on from} where `go_on` gave the job to another AI
     or mode, which starts a run whose record names none."""
     scratch, demo, places, homes = viewdata.scratch_roots(rd.p), viewdata.is_demo(rd.p), {}, {}
-    records, seen, reviews, broken = {}, {}, {}, []
+    records, evidence, seen, reviews, broken = {}, {}, {}, {}, []
     if tops is None:
         tops = {}
     for f in ledger.record_files(rd.p):
@@ -160,13 +160,20 @@ def collect(rd, went_on: dict | None = None, *, tops: dict | None = None) -> dic
             of = str(rec.get("label") or "")
             if of.startswith("review:") and rec.get("state") == "running":
                 reviews[of[7:]] = rec
-            if found := workbench._read_run(rd, rid, scratch, demo, places, rec):
-                records[rid] = found
+            # Dismissing a round hides it, but its record still identifies the
+            # copy that later rounds continued. Keep all other filters in force.
+            dismissed = rec.get("dismissed")
+            check = {**rec, "dismissed": False} if dismissed else rec
+            if found := workbench._read_run(rd, rid, scratch, demo, places, check):
+                evidence[rid] = rec
+                if not dismissed:
+                    records[rid] = found
         except (OSError, ValueError, TypeError, AttributeError, RecursionError):
             broken.append(rid)
     for rid, (checkout, rec) in records.items():
         try:
-            piece = None if is_side(rec) else queueruns.piece_origin(rec, lambda before: records[before][1])
+            aside = is_side(rec) and not rec.get("review_round")
+            piece = None if aside else queueruns.piece_origin(rec, evidence.__getitem__)
             home = queueruns.piece_home(checkout, rec, tops, piece=piece)
             seen[rid] = home, rec, queueruns.queue_folders(home, rec, tops, piece=piece), piece
         except (OSError, ValueError, TypeError, KeyError, RuntimeError):

@@ -1509,6 +1509,45 @@ class TestReads(AdapterEnv):
         self.no("unreadable", "job", {"id": last})
         self.assertEqual(next(row["can"] for row in self.ask("look")["jobs"] if row["id"] == last), [])
 
+    def test_a_queue_fix_must_belong_to_its_original_dispatch_and_copy(self):
+        from ccx import apistart
+
+        main = self.work.resolve()
+
+        def start(name):
+            folder = main / name
+            (folder / ".ccx").mkdir(parents=True)
+            (folder / ".ccx" / "context.md").write_text("package", encoding="utf-8")
+            copy = main.parent / ".ccx-worktrees" / main.name / name
+            copy.mkdir(parents=True)
+            self.assertEqual(queue.add(folder, "a piece", "work")["id"], "q1")
+            fields = dict(cwd=str(copy), asked_in=str(folder), label="q:q1", task_id="q1", parent_run=f"q-{name}")
+            rid = self.record(**fields)
+            ledger.write_record(self.p.runs / rid, {**self.rec(rid), "dispatch_id": rid, "queue_dispatch_id": rid})
+            return rid, fields
+
+        first, a = start("a")
+        other, b = start("b")
+        fix = self.record(**a, review_round=1, resumed_from=first, resume_chain=1, queue_dispatch_id=first)
+        fixed = {**self.rec(fix), "dispatch_id": fix}
+        ledger.write_record(self.p.runs / fix, fixed)
+        last = self.record(**a, review_round=2, resumed_from=fix, resume_chain=2, queue_dispatch_id=first)
+        ledger.write_record(self.p.runs / last, {**self.rec(last), "dispatch_id": last})
+        local = apistart.in_folder(self.p, main / "a", {}, 2.0)["line"]
+        self.assertTrue(local._ours(last))
+        self.assertEqual(self.row(last)["id"], first)
+        foreign = Caller("ai", "claude", main / "b")
+        self.assertEqual(self.row(other, foreign)["id"], other)
+        standalone = self.record(cwd=a["cwd"], asked_in=a["asked_in"])
+        for change in (dict(resumed_from=other), dict(resumed_from=standalone), dict(queue_dispatch_id=other), dict(cwd=b["cwd"]),
+                       dict(resume_chain=0), dict(queue_dispatch_id=None),
+                       dict(asked_in=b["asked_in"]), dict(parent_run=b["parent_run"]), dict(resumed_from=None)):
+            with self.subTest(change=change):
+                ledger.write_record(self.p.runs / fix, {**fixed, **change})
+                self.no("not_found", "job", {"id": fix}, foreign)
+                self.no("unreadable", "job", {"id": last})
+                self.assertFalse(local._ours(last))
+
     def test_a_subproject_checks_the_dispatch_of_each_attempt_and_handoff(self):
         from ccx import apistart
 
@@ -2257,6 +2296,20 @@ class TestReads(AdapterEnv):
                 if not got["more"]:
                     break
         self.assertEqual(seen, ids)
+
+    def test_dismissing_the_first_round_of_a_private_copy_keeps_its_resume_visible(self):
+        first = self.go("--worktree", "--review", "off", "add x", FAKE_WRITE="a.py=x")
+        again = self.ccx("resume", first, "add y", env={"FAKE_WRITE": "b.py=y"})
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        last = json.loads(again.stdout)["run_id"]
+        self.assertEqual(self.row(last)["id"], first)
+        gone = self.ccx("verify", first, "--dismiss")
+        self.assertEqual(gone.returncode, 0, gone.stdout + gone.stderr)
+        self.assertTrue(self.rec(first)["dismissed"])
+        self.no("not_found", "job", {"id": first})
+        self.assertEqual(self.row(last)["id"], last)
+        self.assertIn("go_on", self.row(last)["can"])
+        self.assertEqual([row["id"] for row in self.ask("look")["jobs"]], [last])
 
     def test_a_job_that_is_gone_makes_the_list_new(self):
         rid = self.record()
