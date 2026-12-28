@@ -26,6 +26,8 @@ itself in the background (work it goes on with, late reviews), and sub-agents ne
 - what belongs to folders and conversations on this computer: which projects are closed, which conversations were put away
   (`ccx archive`), ccx's own copy of each work queue, and what waits for you, for a review or for a usage limit. On another
   computer a project that has a queue may ask you once whether the queue is yours (`ccx q confirm`);
+- the `ccx resume --when-done` queue (`ccx/follow-ups.jsonl`). It holds your original words. Restoring an older
+  backup leaves the local queue intact so a turn already sent cannot become pending again;
 - links (ccx's own skills are links), single files over 20 MB except the ledger and the memory journal, and the skills when
   they are over 20 MB together;
 - **your own files that a setting only names:** the script that `external_sync` in `ccx/layout.toml` starts, the memory file

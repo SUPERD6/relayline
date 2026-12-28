@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ccx import backup, cli, doctor, ledger, memory, onlyperson, packs, personcheck, restored, settings, tighter
+from ccx import backup, cli, doctor, ledger, memory, onlyperson, packs, personcheck, queue, restored, settings, tighter
 from ccx.commands import install
 from ccx.config import load_config, paths
 from ccx.sync import sync_all
@@ -372,6 +372,16 @@ def test_restored_over_newer_data(hub):
     with zipfile.ZipFile(got["before"]) as z:
         assert {n: z.read("files/" + n) for n in now} == now
     assert not list(backup.folder(hub).glob("incoming-*"))
+
+
+def test_a_restore_cannot_turn_a_claimed_follow_up_back_into_a_waiting_one(hub):
+    queue.follow_ups(hub, lambda q: {"ev": "add", "id": "q1", "brief": "private next step", "anchor": "first"})
+    pack = Path(backup.make(hub, "test")["pack"])
+    assert not names(pack) & {"ccx/follow-ups.jsonl", "ccx/follow-ups.lock"}
+    queue.follow_ups(hub, lambda q: {"ev": "update", "id": "q1", "status": "doing", "run": "second", "predecessor": "first"})
+    backup.restore(hub, pack)
+    item = queue.follow_ups(hub)["items"]["q1"]
+    assert (item["status"], item["run"]) == ("doing", "second")
 
 
 def in_use(monkeypatch, which):
@@ -1102,6 +1112,7 @@ def test_work_at_hand_keeps_a_restore_from_starting(hub):
 
 
 @pytest.mark.parametrize("name", ["ccx/autonomy.json", "ccx/grants.jsonl", "ccx/held/x.json", "ccx/runs/a/run.json", "ccx/x.py",
+                                  "ccx/follow-ups.jsonl", "ccx/follow-ups.lock",
                                   "AGENTS.md", ".claude/settings.json", "hooks/x.py", "CCX/ledger.jsonl", "mcp/other.json"])
 def test_a_pack_with_what_does_not_belong_is_refused_whole(hub, tmp_path, name):
     (tmp_path / "src" / name).parent.mkdir(parents=True)
@@ -1167,7 +1178,7 @@ LEFT = set("""go-on.json go-on.lock go-on-work.lock go-on-error.txt archived.jso
     context-hints.json codex-hooks-anchor.txt codex-catalogs README.md now-github- backup- desk-seen.json memory.lock memory.os.lock notify resources
     start-summary.json start-summary.lock start-summary.scheduled typed-checks looked waiting-count.json
     cli-check cli-check.json cli-check.lock cli-check.stamp cli-check-told.stamp closed-projects.json closed-projects.os.lock modules.json
-    day-money.lock only-person owed-reviews queues queues.lock walk- walk.json folders folder- snap- snapshots-told.json
+    day-money.lock only-person owed-reviews queues queues.lock follow-ups.jsonl follow-ups.lock walk- walk.json folders folder- snap- snapshots-told.json
     sync-made.json sync-made.lock api.db api-jobs api-job- ui-window.log list- checks""".split())
 
 
