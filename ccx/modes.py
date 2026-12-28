@@ -23,9 +23,10 @@ _READ_ONLY = re.compile(
 # Said of a part, these are the usual limits of a brief ("Make total() faster. Never touch the tests"): they decide only when they spare all.
 _ONLY_OF_ALL = re.compile(r"never|.*touching|.*mak(?:e|ing)|.*(?:得|禁|(?<!改)动$|任何)", re.I)
 
-# What such a phrase spares. More verbs may come first ("modify or create any files", "修改或删除任何文件").
+# More verbs can precede the object ("modify or create any files"). A word
+# boundary alone would also swallow a filename like "update.py" as a verb.
 _VERBS = re.compile(
-    r"(?:\s*(?:,|/|\bor\b|\bnor\b|\band\b)+\s*(?:to\s+)?(?:modify|change|edit|touch|create|delete|remove|add|write|rename|move|commit|push|update|fix)(?:ing)?\b)+"
+    r"(?:\s*(?:,|/|\bor\b|\bnor\b|\band\b)+\s*(?:to\s+)?(?:modify|change|edit|touch|create|delete|remove|add|write|rename|move|commit|push|update|fix)(?:ing)?(?=[,\s]|$))+"
     r"|(?:\s*(?:[、/或和及与]|或者|以及|也?不要|也?别)+\s*(?:修改|改动|删除|删掉|删|新增|增加|添加|新建|创建|移动|提交|写入|改|写|碰|动))+", re.I)
 # Only an explicit example or explanation continues the list. A short filename
 # at the end of a sentence ("a.c.") must leave the next instruction intact.
@@ -187,19 +188,23 @@ def _group_depth(depth: int, text: str) -> int:
     return depth
 
 
-def _subject(clause: str):
-    """A space separates the verb and file. Without one, require a request or an inner object."""
+def _subject(clause: str, *, in_list: bool = False):
+    """A directory can separate a Chinese order from its target, except inside a file list."""
     if edit := _FILE_EDIT.match(clause):
         prefix = clause[:edit.start("file")]
         if prefix[-1].isspace() or edit["subject"] or _REQUEST.search(prefix):
             return edit
+        if not in_list and ("/" in edit["file"] or "\\" in edit["file"]):
+            tail = clause[edit.end():].lstrip()
+            if not tail or tail[0] in ",，。;；!！:：.":
+                return edit
     return _SUBJECT.match(clause)
 
 
-def _order_start(clause: str):
+def _order_start(clause: str, *, in_list: bool = False):
     """A bare path such as 修复.py stays a name even when a shorter prefix is a verb."""
     # 把a.py改成b.py has both an object and an action despite the lack of spaces.
-    if _FILE_TOKEN.match(clause) and not _subject(clause):
+    if _FILE_TOKEN.match(clause) and not _subject(clause, in_list=in_list):
         return None
     return _ORDER.match(clause) or _BUILD.match(clause)
 
@@ -267,7 +272,8 @@ def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
             # an example list, however, cannot by itself authorize the change.
             inside, depth = depth, _group_depth(depth, c)
             mends = _MENDS.match(c.rstrip(" .。;；!！\n"))
-            m = _order_start(c)
+            in_list = any(c.strip(" .。;；!！\n") in part for part in protected)
+            m = _order_start(c, in_list=in_list)
             named = bool(_NEWS.match(c) or _TITLED.search(c))
             told = _TELLS.search(c, m.start() if m else 0)
             if titled and not mends:
@@ -319,6 +325,7 @@ def _spares(t: str, m) -> tuple[str, int, str]:
 def _protected_end(t: str, end: int) -> int:
     """Keep examples and lists in the scope, without hiding them from the order detector."""
     depth = 0
+    in_list = False
     for boundary in _OBJECT_ENDS.finditer(t, end):
         # An annotation can contain its own list, punctuation or nested examples.
         inside, depth = depth, _group_depth(depth, boundary[0])
@@ -328,6 +335,7 @@ def _protected_end(t: str, end: int) -> int:
         more = _AND.match(t, end) or _CLAUSE.match(t, end)
         if not more:
             break
+        in_list = in_list or more[0] in ":："
         start_next = more.end()
         # An Oxford comma can be followed by another name or a complete command.
         if join := _AND.match(t, start_next):
@@ -335,7 +343,7 @@ def _protected_end(t: str, end: int) -> int:
         after = t[start_next:]
         # Require a separate verb in a follow-up step. "test-only versions" is a noun phrase.
         step = re.match(r"(?:and|then|finally|afterwards)\s+(?:run|check|test|have)\s+", t[more.end():], re.I)
-        if step or _order_start(after) or _LIST_EDIT.match(after) or _READ_ONLY.match(after):
+        if step or _order_start(after, in_list=in_list) or _LIST_EDIT.match(after) or _READ_ONLY.match(after):
             break
     else:
         end = len(t)  # Also retain the contents of an unfinished annotation.
@@ -415,11 +423,8 @@ def _join_examples(t: str) -> str:
     return "".join(sentences)
 
 
-def _limits(t: str) -> tuple[str, str]:
+def _limits(t: str, *, join_examples: bool = True) -> tuple[str, str]:
     """-> ("read" or "write" when a phrase about what may change decides it, that phrase), else ("", "")."""
-    # Like "or", an example continues the same limit (even "or edit any files")
-    # without starting an independent order. Normalize once for both parsers.
-    t = _join_examples(t)
     limits = []
     for m in _READ_ONLY.finditer(t):
         # Even inside a previous object, an explicit ban on all files wins.
@@ -429,6 +434,11 @@ def _limits(t: str) -> tuple[str, str]:
         limits.append((m, end, scope))
     if not limits:
         return "", ""
+
+    # A filename in the next sentence cannot supply an object to "Do not edit."
+    # Check the original bans first, then recheck only if examples were joined.
+    if join_examples and (joined := _join_examples(t)) != t:
+        return _limits(joined, join_examples=False)
 
     protected = tuple(scope for _, _, scope in limits)
     first, stop, _ = limits[0]

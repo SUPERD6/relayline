@@ -24,7 +24,7 @@ def test_only_a_complete_order_with_an_unrelated_limit_allows_an_edit(order, lim
 
 
 @pytest.mark.parametrize("verb", ["修改", "修复", "重构", "新建", "创建", "新增", "删除", "把"])
-@pytest.mark.parametrize(("prefix", "space"), [("请", ""), ("请", " "), ("", " ")])
+@pytest.mark.parametrize(("prefix", "space"), [("请", ""), ("请", " "), ("", " "), ("", "")])
 def test_explicit_file_orders_keep_their_targets_with_or_without_spaces(verb, prefix, space):
     order = f"{prefix}{verb}{space}src/login.py"
     protected = ["别改src/", r"别改src\login.py", "别改login.py", "别改*.py", r"别改tests\*.py", "别改任何文件"]
@@ -38,7 +38,26 @@ def test_explicit_file_orders_keep_their_targets_with_or_without_spaces(verb, pr
     assert resolve_mode(None, f"修复已经上线了，别改脚本：{verb}登录.py，{verb}src/login.py。")["mode"] == "read"
 
 
+@pytest.mark.parametrize("ban", [
+    "Do not edit", "Never change", "Don't touch", "Do not modify any files", "No changes",
+])
+def test_an_unqualified_prohibition_survives_a_filename_in_the_next_sentence(ban):
+    for name in ("update.py", "delete.py", "edit/config.py", "fix-login.py"):
+        for text in (f"{ban}. {name}: fix login.", f"{ban}, {name}: fix login."):
+            assert resolve_mode(None, text)["mode"] == "read", text
+            assert resolve_mode("write", text)["mode"] == "write"
+
+
 @pytest.mark.parametrize(("text", "expected"), [
+    ("Do not edit scripts, e.g. update.py. Fix login.", "write"),
+    ("Do not edit files in tests/. Fix login.", "write"),
+    ("Do not edit scripts, e.g. update.py. Please update from v1 to v2 in update.py.", "read"),
+    ("别改脚本：新建src/login.py，删除src/logout.py。", "read"),
+    ("别改脚本：新建src/login.py。修复登录报错。", "write"),
+    ("新建src/login.py 已完成，别改测试", "read"),
+    ("任务：新建src/login.py，别改测试", "write"),
+    (r"新建src\login.py，别改测试", "write"),
+    (r"别改src/，新建src\login.py", "read"),
     ("修复已经上线了，完成后跑一下测试，别改测试", "read"),
     ("把用户删除流程，完成后跑一下测试，别改测试", "read"),
     ("修复登录报错，完成后跑一下测试的进展，别改测试", "read"),
