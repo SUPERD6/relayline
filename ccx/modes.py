@@ -289,12 +289,12 @@ def _subject(clause: str, *, in_list: bool = False):
     return None
 
 
-def _order_start(clause: str, *, in_list: bool = False, protected: tuple[str, ...] = ()):
+def _order_start(clause: str, *, in_list: bool = False, protected: _Substrings | None = None):
     """A bare path such as 修复.py stays a name even when a shorter prefix is a verb."""
     # 把a.py改成b.py has both an object and an action despite the lack of spaces.
     if _FILE_TOKEN.match(clause):
         name = clause.strip(" .。;；!！\n")
-        in_list = in_list or any(name in part for part in protected)
+        in_list = in_list or (protected is not None and name in protected)
         if not _subject(clause, in_list=in_list):
             return None
     return _ORDER.match(clause) or _BUILD.match(clause)
@@ -487,10 +487,7 @@ def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
     first = _LAST.sub("", t)
     looks = asks or _WONDERS.search(first) or any(_LOOKS.match(c) or _ASKED.search(c) for s in _SENTENCE.findall(first) for c in _CLAUSE.split(s))
     depth, ordered = 0, False
-    # Normalize the shared scope once. A ban outside the code ("不动代码以外的")
-    # leaves the code itself editable.
-    scope = " ".join(part for part in protected if not re.fullmatch(_SOURCE_NOUN + r"[以之]外的?", part))
-    scope = scope.casefold().replace("\\", "/")
+    scope = _Scope(protected)
     for s in sentences:
         if s in asks:
             depth = _group_depth(depth, s)
@@ -506,7 +503,7 @@ def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
             # an example list, however, cannot by itself authorize the change.
             inside, depth = depth, _group_depth(depth, c)
             mends = _MENDS.match(c.rstrip(" .。;；!！\n"))
-            m = _order_start(c, protected=protected)
+            m = _order_start(c, protected=scope.original)
             named = bool(_NEWS.match(c) or _TITLED.search(c) or _REPORT_TITLE.search(c))
             told = _TELLS.search(c, m.start() if m else 0)
             if titled and not mends:
@@ -612,44 +609,118 @@ def _objects(fields: dict[str, str | None]):
                 yield key, part.strip()
 
 
-def _conflicts(fields: dict[str, str | None], scope: str) -> bool:
+class _Substrings:
+    """Keep substring checks exact without scanning all of a list per query."""
+
+    def __init__(self, text: str):
+        self.text = text
+        self.chars = set(text)
+        self.queried = False
+        self.edges: list[dict[str, int]] = []
+
+    def __contains__(self, word: str) -> bool:
+        if len(word) > len(self.text) or not self.chars.issuperset(word):
+            return False
+        if not self.queried:  # An ordinary single-file order needs no index.
+            self.queried = True
+            return word in self.text
+        if not self.edges:
+            self._build()
+        state = 0
+        for char in word:
+            state = self.edges[state].get(char, -1)
+            if state < 0:
+                return False
+        return True
+
+    def _build(self) -> None:
+        # A suffix automaton indexes all substrings in linear space. Each
+        # state groups substrings ending at the same positions. Its link
+        # points to the next shorter suffix with different end positions.
+        edges, link, length = self.edges, [-1], [0]
+        edges.append({})
+        last = 0
+        for char in self.text:
+            state = len(edges)
+            edges.append({})
+            link.append(0)
+            length.append(length[last] + 1)
+            parent, last = last, state
+            while parent >= 0 and char not in edges[parent]:
+                edges[parent][char] = state
+                parent = link[parent]
+            if parent < 0:
+                continue
+            old = edges[parent][char]
+            if length[parent] + 1 == length[old]:
+                link[state] = old
+                continue
+            # Split the shared suffix from the longer strings in old.
+            clone = len(edges)
+            edges.append(edges[old].copy())
+            link.append(link[old])
+            length.append(length[parent] + 1)
+            link[state] = link[old] = clone
+            while parent >= 0 and edges[parent].get(char) == old:
+                edges[parent][char] = clone
+                parent = link[parent]
+
+
+class _Scope:
+    """Index a brief's protected names once, across all orders and all their files."""
+
+    def __init__(self, protected: tuple[str, ...]):
+        # A clause cannot span a newline, so a list entry cannot match
+        # the end of one protected object and the start of another.
+        self.original = _Substrings("\n".join(protected))
+        # A ban outside the code ("不动代码以外的") leaves the code itself editable.
+        text = " ".join(p for p in protected if not re.fullmatch(_SOURCE_NOUN + r"[以之]外的?", p))
+        text = text.casefold().replace("\\", "/")
+        self.text = text
+        self.fragments = _Substrings(text)
+        self.unclear = bool(_UNCLEAR_SCOPE.search(text))
+        self.versions = "版本" in text or bool(re.search(r"(?<![a-z])versions?(?![a-z])", text))
+        self.single = text.rsplit("/", 1)[-1].strip("_") if text.isascii() and _FILE_TOKEN.fullmatch(text) else None
+        self.pattern = not re.fullmatch(r"""[\w\s.,，、:：()（）/'"`-]+""", text)
+        self.files = set(re.findall(r"[\w.-]+", text))
+        # Keep "tests.toml" distinct from the type "toml" when comparing
+        # the words of a target such as test_config.toml.
+        self.names = set(re.findall(r"[^\W_]+(?:\.[^\W_]+)*", text))
+        self.pairs = set(re.findall(r"(?=([\u4e00-\u9fff]{2}))", text))
+
+
+def _conflicts(fields: dict[str, str | None], scope: _Scope) -> bool:
     """Compare the target, not the follow-up test. Treat overlapping names conservatively."""
-    targets = []
+    if scope.unclear or ((fields.get("old") or fields.get("version")) and scope.versions):
+        return True
     for key, word in _objects(fields):
         name = word.casefold().replace("\\", "/")
         if key == "product" and name.isascii():
             # Go and Django are unrelated. A version can follow the
             # product directly, as in Python3.12 or Go1.22.
-            if re.search(r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z])", scope):
+            if re.search(r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z])", scope.text):
                 return True
             continue
-        if key not in ("file", "subject", "value") or not _FILE_TOKEN.fullmatch(name):
-            targets.append(name)
-            continue
-        # A ban can name the file without its directory, or just the directory.
-        path = name.removeprefix("./").split("/")
-        # A single ASCII filename has no adjoining Chinese prose. Compare it
-        # whole: src/test_login.py protects neither login.py nor all of src/.
-        if scope.isascii() and _FILE_TOKEN.fullmatch(scope):
-            basename = scope.rsplit("/", 1)[-1].strip("_")
-            if any(basename == part.strip("_") for part in path):
+        target = name
+        if key in ("file", "subject", "value") and _FILE_TOKEN.fullmatch(name):
+            path = name.removeprefix("./").split("/")
+            # A single ASCII filename has no adjoining Chinese prose. Compare
+            # it whole: src/test_login.py protects neither login.py nor all of src/.
+            if scope.single is not None:
+                if any(scope.single == part.strip("_") for part in path):
+                    return True
+                continue
+            # A ban can name the file without its directory, or just the directory.
+            target = path[-1]
+            if scope.pattern or target in scope.files or scope.names.intersection(path):
                 return True
-            continue
-        targets.extend((name, path[-1]))
-        # Compare plain names only. Do not guess which files a pattern protects.
-        if not re.fullmatch(r"""[\w\s.,，、:：()（）/'"`-]+""", scope):
+            if any(part in scope.names or part + "s" in scope.names for part in re.findall(r"[^\W_]+", name)):
+                return True
+        # Preserve embedded names (尤其是login.py) and shared Chinese
+        # terms (首页标题 / 标题文字) as vetoes even in mixed lists.
+        if target in scope.fragments or scope.pairs.intersection(re.findall(r"(?=([\u4e00-\u9fff]{2}))", name)):
             return True
-        # Keep a specific protected file ("tests.toml") distinct from a type ("toml").
-        names = set(re.findall(r"[^\W_]+(?:\.[^\W_]+)*", scope))
-        words = re.findall(r"[^\W_]+", name)
-        if names.intersection(path) or any(part in names or part + "s" in names for part in words):
-            return True
-    if ((fields.get("old") or fields.get("version"))
-            and (re.search(r"(?<![a-z])versions?(?![a-z])", scope) or "版本" in scope)):
-        return True
-    # A shared term in Chinese compounds (首页标题 / 标题文字) may name the same object.
-    terms = re.findall(r"(?=([\u4e00-\u9fff]{2}))", " ".join(targets))
-    return bool(_UNCLEAR_SCOPE.search(scope)) or any(word in scope for word in targets + terms)
+    return False
 
 
 def _join_examples(t: str) -> str:

@@ -1,6 +1,7 @@
 """#2046: what the person asks for beside a limit, without running any agent."""
 import pytest
 
+from ccx import modes
 from ccx.modes import resolve_mode
 
 
@@ -694,6 +695,53 @@ def test_limits_do_not_copy_the_rest_of_the_task_for_each_object(limits):
     # Measure work, not elapsed time. Allow several full passes, but not
     # a fresh copy of the remaining input for every ban or list item.
     assert text.copied <= 8 * len(text)
+
+
+@pytest.mark.parametrize("split_orders", [False, True])
+def test_many_files_do_not_reparse_the_same_protected_names(monkeypatch, split_orders):
+    size = 48
+    joiner = "，请修改" if split_orders else "、"
+    edit = "请修改" + joiner.join(f"a{i}.py" for i in range(size))
+    limit = "别改" + "、".join(f"b{i}.py" for i in range(size))
+    # Count matches, not elapsed time. Rebuilding a set of 48 names for
+    # every target generates at least 48 * 48 matches on this small input.
+    count = 0
+    findall = modes.re.findall
+
+    def counted(*args, **kwargs):
+        nonlocal count
+        found = findall(*args, **kwargs)
+        count += len(found)
+        return found
+
+    with monkeypatch.context() as patch:
+        patch.setattr(modes.re, "findall", counted)
+        result = resolve_mode(None, edit + "，" + limit)
+    assert result["mode"] == "write"
+    assert count <= 8 * size
+    assert resolve_mode(None, edit + "，" + limit + f"、a{size - 1}.py")["mode"] == "read"
+
+
+@pytest.mark.parametrize("edit, limit, want", [
+    ("请修改a0.py、src/a1.py", "别改b0.py、b1.py", "write"),
+    ("请修改a0.py、src/a1.py", "别改b0.py、src/", "read"),
+    ("请修改a0.py、src/a1.py", "别改b0.py、尤其是a1.py", "read"),
+    ("请修改a0.py、src/a1.py", "别改b0.py、ba1.pyc", "read"),
+    ("请修改ab.py、bc.py、cd.py、de.py", "别改ba.py、cb.py、dc.py、ed.py", "write"),
+    ("请修改ab.py、bc.py、cd.py、de.py", "别改ba.py、cb.py、dc.py、xde.pyc", "read"),
+    ("请修改a0.py、src/a1.py", "别改b0.py、*.py", "read"),
+    ("请修改a0.py、src/a1.py", "别改b0.py、任何文件", "read"),
+    ("请修改a0.py、标题栏.py", "别改b0.py、标题文字", "read"),
+    ("请修改a0.py、标题栏.py", "别改b0.py、其他文字", "write"),
+    ("Fix for-loop bounds in a0.py src/a1.py", "Don't touch b0.py or b1.py", "write"),
+    ("Fix for-loop bounds in a0.py src/a1.py", "Don't touch b0.py or a1.py", "read"),
+    ("Fix for-loop bounds in a0.py src/a1.py", "Don't touch b0.py or src/", "read"),
+])
+def test_a_limit_covers_each_edit_even_with_multiple_targets_on_both_sides(edit, limit, want):
+    for text in (f"{edit}. {limit}.", f"{limit}. {edit}."):
+        assert resolve_mode(None, text)["mode"] == want, text
+        for explicit in ("read", "write"):
+            assert resolve_mode(explicit, text)["mode"] == explicit
 
 
 def test_a_conjunction_in_a_follow_up_does_not_make_go_a_protected_name():
