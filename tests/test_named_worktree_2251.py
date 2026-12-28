@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 from unittest import mock
 
-from ccx import automerge, autonomy, cli, grant_dispatch, guardrails, same_task, workspace
+from ccx import automerge, autonomy, cli, closing, grant_dispatch, guardrails, handoff, named_worktree, queue, same_task, workspace
 from ccx.commands.delegation import dispatch_op
 from ccx.config import Paths
 from test_queue_accept import AcceptEnv, git
@@ -45,6 +45,10 @@ class TestNamedWorktree(AcceptEnv):
         out = self.start(plan, *args)
         for row in (out, self.rec(out["run_id"])):
             assert row["branch"] == plan["branch"] and row["base_sha"] == start
+        record = self.rec(out["run_id"])
+        assert autonomy.run_branch(Paths(self.hub), record, wt) == (plan["branch"], None)
+        with self.assertRaisesRegex(ValueError, "named worktree"):
+            named_worktree.require({**record, "base_sha": self.head})
         assert Path(out["worktree"]) == wt and (wt / "topic.txt").read_text() == "topic\n"
         assert git(wt, "symbolic-ref", "HEAD") == "refs/heads/feature/parser"
         assert git(wt, "rev-parse", "HEAD") == start
@@ -66,10 +70,13 @@ class TestNamedWorktree(AcceptEnv):
         after = self.j("run", "--after", resumed["run_id"], "--from", "user", "--to", "codex",
                        "--tier", "T1", "--mode", "write", "--review", "off", "edit shared.txt")
         assert (wt / "shared.txt").read_text().strip() == "handoff"
+        history = {r["run_id"]: r for r in handoff._recent_runs(p, self.work)}
         for row in (original, resumed, after):
             assert Path(row["worktree"]) == wt and row["branch"] == "feature/parser"
             assert row["base_sha"] == self.head
             assert autonomy.run_branch(p, self.rec(row["run_id"]), wt) == ("feature/parser", None)
+            note = history[row["run_id"]]
+            assert (self.work / note["worktree"]).resolve() == wt and note["branch"] == plan["branch"]
         assert guardrails.prune_project(self.work, p)["worktrees"]["kept"][0]["reason"] == "dirty_working_tree"
         assert self.j("undo", after["run_id"], "--apply")["applied"]
         assert (wt / "shared.txt").read_text() == "base\n"
@@ -77,7 +84,9 @@ class TestNamedWorktree(AcceptEnv):
         kept = guardrails.prune_project(self.work, p, apply=True)["worktrees"]["kept"]
         assert kept[0]["reason"] == "ignored_files" and ".ccx/undo" in kept[0]["ignored"]
         (wt / ".ccx" / "undo").rename(self.work.parent / "undo-backup")
-        removed = guardrails.prune_project(self.work, p, apply=True)["worktrees"]["removed"]
+        leave, errors, _ = closing.needed(self.work, p)
+        assert not errors and wt not in leave
+        removed = guardrails.prune_project(self.work, p, apply=True, leave=leave)["worktrees"]["removed"]
         assert [(Path(i["path"]), i["branch"]) for i in removed] == [(wt, "feature/parser")]
         assert not wt.exists() and git(self.work, "rev-parse", "feature/parser") == self.head
         assert git(self.work, "rev-parse", "HEAD") == self.head
@@ -92,6 +101,7 @@ class TestNamedWorktree(AcceptEnv):
         moved = wt.with_name("moved")
         git(self.work, "worktree", "move", str(wt), str(moved))
         git(self.work, "worktree", "add", "-q", "-b", "ccx/other", str(wt))
+        assert handoff._recent_runs(p, self.work)[-1]["worktree_changed"]
         for cmd in (("resume", rid, "edit shared.txt"), ("run", "--after", rid, "edit shared.txt"),
                     ("undo", rid, "--apply")):
             result = self.ccx(*cmd)
@@ -118,6 +128,20 @@ class TestNamedWorktree(AcceptEnv):
         assert wt == self.work / ".ccx" / "worktrees" / old["run_id"]
         assert git(wt, "symbolic-ref", "HEAD") == "refs/heads/ccx/" + old["run_id"]
         assert "named_worktree" not in self.rec(old["run_id"])
+
+    def test_accept_by_run_uses_the_verified_named_branch(self):
+        plan = self.preview(*self.names)
+        run = self.start(plan, *self.names)["run_id"]
+        assert autonomy.original_head(Paths(self.hub), self.rec(run), [run], Path(plan["worktree"])) == self.head
+        assert [item["run"] for item in self.accept(run, "--dry-run")["plan"]] == [run]
+        assert git(self.work, "rev-parse", "HEAD") == self.head and not self.items()
+        assert (self.work / "shared.txt").read_text() == "base\n"
+        accepted = self.accept(run)
+        assert accepted["accepted"][0]["run"] == run and accepted["into"] == "work"
+        assert (self.work / "shared.txt").read_text().strip() == "agent"
+        row, = queue.load(self.work)["items"].values()
+        assert row["branch"] == plan["branch"] and row["worktree"] == plan["worktree"]
+        assert git(self.work, "symbolic-ref", "HEAD") == "refs/heads/work"
 
     def test_missing_confirmation_or_changed_destination_or_commit_refused_before_start(self):
         plan = self.preview(*self.names)
@@ -162,6 +186,30 @@ class TestNamedWorktree(AcceptEnv):
         assert not Path(plan["worktree"]).exists()
         assert not git(self.work, "branch", "--list", plan["branch"])
 
+    def test_reject_an_alias_or_deleted_ref_even_when_head_has_the_right_name(self):
+        plan = workspace.worktree_plan(self.work, "parser", "feature/parser", None, None)
+        info = {}
+        wt = workspace.make_worktree(self.work, "first", destination=plan, base_info=info)
+        record = {**info, "cwd": str(wt), "branch": plan["branch"]}
+        named_worktree.require(record)
+        branch = "refs/heads/" + plan["branch"]
+        git(wt, "symbolic-ref", "refs/heads/alias", branch)
+        git(wt, "symbolic-ref", "HEAD", "refs/heads/alias")
+        with self.assertRaisesRegex(ValueError, "named worktree"):
+            named_worktree.require(record)
+        git(wt, "symbolic-ref", "HEAD", branch)
+        git(wt, "update-ref", "-d", branch)
+        with self.assertRaisesRegex(ValueError, "named worktree"):
+            named_worktree.require(record)
+        assert git(self.work, "rev-parse", "HEAD") == self.head
+
+    def test_non_directory_parent_is_not_offered_in_preview(self):
+        occupied = self.work.parent / ".ccx-worktrees"
+        occupied.write_text("mine", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            workspace.worktree_plan(self.work, "parser", "valid", None, None)
+        assert occupied.read_text() == "mine"
+
     def test_unusable_names_conflicting_refs_and_redirects(self):
         for leaf in ("", "..", "../next", "sub/next", r"sub\next", r"C:\out", ".git", "NUL.txt", "x:stream", "alias."):
             with self.subTest(leaf=leaf), self.assertRaises(ValueError):
@@ -170,7 +218,7 @@ class TestNamedWorktree(AcceptEnv):
         git(self.work, "tag", "tag")
         git(self.work, "symbolic-ref", "refs/heads/dangling", "refs/heads/missing")
         for branch in ("", "work", "HEAD", "-B", "@{-1}", "refs/heads/topic", "a..b", "x.lock", "x~1",
-                       "series/nested", "SERIES", "dangling", "tag"):
+                       "series/nested", "SERIES", "dangling", "tag", "FETCH_HEAD"):
             with self.subTest(branch=branch), self.assertRaises(ValueError):
                 workspace.worktree_plan(self.work, "parser", branch, None, None)
         plan = workspace.worktree_plan(self.work, "parser", "valid", None, None)

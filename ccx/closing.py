@@ -7,7 +7,7 @@ import os
 import time
 from pathlib import Path
 
-from . import archive, guardrails, ledger, oslock, project, queue, recover, tailread, tidy, workspace
+from . import archive, guardrails, ledger, named_worktree, oslock, project, queue, recover, tailread, tidy, workspace
 from .config import Paths
 from .transcript import claude_project_dirs, of_another_folder, redact_words
 
@@ -385,12 +385,13 @@ def needed(root: Path, p: Paths) -> tuple[frozenset[Path], list[dict], list[tupl
     later = [r for r in runs if r.waits and tree(r) in ours and (r.piece, r.run_id) not in noted
              and not (r.wrong and ours[tree(r)] <= given_up)]
     places += [r.cwd for r in (*later, *(r for r in runs if r.open or r.piece and (r.piece in unfinished or tree(r) not in ours)))]
-    # The record of the run it was made for, whose name it has, and at that place: in a project that was moved with its
+    # The record of the run it was made for, by its name or its owner mark, at that place: in a project moved with its
     # worktrees the records name the places they had; that some other run looked in there says nothing.
     known = {(r.run_id, tree(r)) for r in runs}
     # (where ccx puts them, as it is spelled in `trees`: another name when one of these folders is a link)
     spots = {d for c in (*trees, workspace.canonical(root)) for d in workspace.worktree_places(c)}
-    places += [t for t in trees if (workspace.made_by_ccx(t) or not spots.isdisjoint(t.parents)) and (t.name, t) not in known]
+    places += [t for t in trees if (workspace.made_by_ccx(t) or not spots.isdisjoint(t.parents))
+               and (named_worktree.owner(t) or t.name, t) not in known]
     return frozenset(places), [], [(r, sorted(ours[tree(r)])) for r in later
                                    if tree(r) in linked and not r.open and r.piece not in unfinished]
 

@@ -718,6 +718,23 @@ def _run_head(p: Paths, run_id: str, name: str) -> str | None:
         return None
 
 
+def original_head(p: Paths, rec: dict, chain: list[str], wt: Path) -> str | None:
+    """The first run's own snapshot, identified by its folder name or by matching ownership records."""
+    if not chain:
+        return None
+    if "named_worktree" not in rec:
+        return _run_head(p, chain[-1], "undo.json") if wt.name == chain[-1] else None
+    try:
+        plan = rec["named_worktree"]
+        if plan["owner"] == chain[-1] and plan["worktree"] == str(wt) and _is_run_id(chain[-1]):
+            snap = json.loads((p.runs / chain[-1] / "undo.json").read_text(encoding="utf-8"))
+            if snap["named_worktree"] == plan and Path(snap["repo"]) == wt and snap["head"] == plan["base_sha"]:
+                return snap["head"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return None
+
+
 def _merged_before(p: Paths, chain: list[str], repo: Path) -> set[str]:
     """The commits ccx's own earlier merges of this work brought in: the second parent of the merge commit in the
     merge.json of the run and of the runs it resumed. A resume after such a merge goes on from there, which says
@@ -770,9 +787,7 @@ def _not_straight(p: Paths, rec: dict, run_id: str, start: dict | None, repo: Pa
         return [f"cannot tell whether {branch} still grows from where its run started (无法确认运行分支是不是还接在原来的起点上；"
                 f"看过之后可以手动合), so the person merges it: {meet[-200:] or 'no output'}. {by_hand(repo, branch, wt)}"]
     chain = run_chain(p, rec, run_id)
-    began = (start or {}).get("sha")
-    if not began and chain and wt.name == chain[-1]:
-        began = _run_head(p, chain[-1], "undo.json")
+    began = (start or {}).get("sha") or original_head(p, rec, chain, wt)
     again = meet != began and meet in _merged_before(p, chain, repo)
     if (meet == began and chain == [run_id]) or ((meet == began or again) and _counts_from(p, run_id, meet)):
         return []
@@ -1063,7 +1078,7 @@ def run_branch(p: Paths, rec: dict, wt: Path, run_id: str | None = None,
         except ValueError as exc:
             return None, str(exc)
         chain = run_chain(p, rec, run_id or rec.get("run_id"), hops)
-        if not chain or rec["named_worktree"]["owner"] != chain[-1]:
+        if not original_head(p, rec, chain, wt):
             return None, "cannot verify the original run of this named worktree"
         return rec["branch"], None
     rc, cur = _git(wt, "symbolic-ref", "--short", "-q", "HEAD")

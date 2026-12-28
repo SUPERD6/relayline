@@ -769,6 +769,7 @@ def _prune_worktrees(
         wt_sibling, wt_inside = workspace.worktree_places(root)
         named = {r["run_id"]: r for r in runs["here"] if "named_worktree" in r}
         claimed = {r["cwd"] for r in named.values()}
+        named_branches = {r["branch"] for r in named.values() if isinstance(r.get("branch"), str)}
         base = _base_ref(root)
 
         parsed = _parse_worktrees(listed.stdout)
@@ -812,7 +813,7 @@ def _prune_worktrees(
                 continue
             mark = named_worktree.owner(wt_path)
             owner = named.get(mark)
-            if wt_path in claimed or mark is not None:
+            if wt_path in claimed or mark is not None or short_branch in named_branches:
                 if not _same_named(owner, wt_path, short_branch):
                     kept.append({"path": wt_str, "branch": short_branch, "reason": "named_worktree_changed"})
                     continue

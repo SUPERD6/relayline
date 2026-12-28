@@ -14,11 +14,13 @@ The incoming lead reads the note (a few hundred tokens), can `ccx task resume` a
 """
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 
-from . import ledger, memory, project
+from . import ledger, memory, named_worktree, project
 from .config import Paths
+from .transcript import redact_words
 from .workspace import canonical, worktree_repo
 
 
@@ -36,13 +38,22 @@ def _recent_runs(p: Paths, root: Path, hours: float = 24, limit: int = 12) -> li
         if not (cwd.is_relative_to(root) or worktree_repo(cwd) == root):
             continue
         try:
-            res = (ledger.load_run(p, r["run_id"]).get("result") or {})
+            record = ledger.load_run(p, r["run_id"])
         except FileNotFoundError:
-            res = {}
+            record = {}
+        res = record.get("result") or {}
+        checkout = {}
+        if "named_worktree" in record:
+            try:
+                named_worktree.require(record, cwd)
+                checkout = {"worktree": redact_words(Path(os.path.relpath(cwd, root)).as_posix()),
+                            "branch": redact_words(record["branch"])}
+            except ValueError:
+                checkout = {"worktree_changed": True}
         out.append({"run_id": r["run_id"], "agent": r["to"], "label": r.get("label") or "",
                     "status": r.get("status"), "verdict": verdicts.get(r["run_id"]),
                     "summary": (res.get("summary") or "")[:220], "files": res.get("files_changed", [])[:8],
-                    "next": res.get("next_step", "")})
+                    "next": res.get("next_step", ""), **checkout})
     return out[-limit:]
 
 
@@ -51,7 +62,6 @@ def _tasks(p: Paths, root: Path) -> str:
         from . import learn
         import contextlib
         import io
-        import os
         cp = learn.module(p, "checkpoint")
         old = os.environ.get("CHECKPOINT_ROOT")
         os.environ["CHECKPOINT_ROOT"] = str(root)
@@ -86,6 +96,10 @@ def write(p: Paths, root: Path, by: str, note: str, to: str | None = None) -> di
         for r in runs:
             v = {True: "verified", False: "rejected", None: "unverified"}[r["verdict"]]
             lines.append(f"- `{r['run_id']}` {r['agent']} {r['label']} — {r['status']}, {v}: {r['summary']}")
+            if r.get("worktree"):
+                lines.append(f"  worktree: `{r['worktree']}` on `{r['branch']}`")
+            elif r.get("worktree_changed"):
+                lines.append("  named worktree changed or unavailable. Inspect it before resuming.")
             if r["files"]:
                 lines.append(f"  files: {', '.join(r['files'])}")
             if r["next"]:

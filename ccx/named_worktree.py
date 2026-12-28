@@ -52,13 +52,18 @@ def _destination(root: Path, location: str, leaf: str) -> Path:
         parent, dest = root.parent, root.parent / SIBLING_WORKTREE_DIR / root.name / leaf
     if not path_stays_inside(dest, parent) or canonical(dest) != dest:
         raise ValueError(f"worktree destination is redirected: {dest}")
+    for folder in (dest.parent.parent, dest.parent):
+        if os.path.lexists(folder) and not folder.is_dir():
+            raise ValueError(f"worktree parent is not a directory: {folder}")
     return dest
 
 
 def _free(root: Path, common: Path, dest: Path, branch: str) -> None:
     if os.path.lexists(dest):
         raise ValueError(f"worktree destination already exists: {dest}")
-    if (branch.casefold() in ("head", "ccx") or branch.casefold().startswith("refs/")
+    if (branch.casefold() == "ccx" or branch.casefold().startswith("refs/")
+            or branch.upper() in {"HEAD", "FETCH_HEAD", "ORIG_HEAD", "MERGE_HEAD", "REBASE_HEAD",
+                                  "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_HEAD", "AUTO_MERGE"}
             or not all(map(_component, branch.split("/"))) or ".." in branch
             or re.fullmatch(r"ccx/\d{8}-\d{6}-[a-f0-9]{4}", branch, re.I)):
         raise ValueError("--new-branch needs a new local branch name, e.g. feature/parser")
@@ -72,14 +77,15 @@ def _free(root: Path, common: Path, dest: Path, branch: str) -> None:
         if field.casefold() == "branch " + head.casefold():
             raise ValueError(f"branch already checked out: {branch}")
     # Loose refs include dangling symbolic refs, which Git can otherwise follow on creation.
-    ref = common / head
-    if (os.path.lexists(ref) or not all(path_stays_inside(path, common)
-                                       for path in (ref, common / "logs" / head, common / "worktrees"))):
+    ref, log = common / head, common / "logs" / head
+    if (os.path.lexists(ref) or os.path.lexists(log)
+            or not all(path_stays_inside(path, common) for path in (ref, log, common / "worktrees"))):
         raise ValueError(f"branch exists or is redirected: {branch}")
     want = head.casefold()
+    aliases = {"refs/" + branch, "refs/tags/" + branch, "refs/remotes/" + branch, f"refs/remotes/{branch}/HEAD"}
+    conflicts = {want, *(name.casefold() for name in aliases)}
     for name in _git(root, "for-each-ref", "--format=%(refname)").casefold().split("\n"):
-        if (name in (want, "refs/tags/" + branch.casefold(), "refs/remotes/" + branch.casefold())
-                or name.startswith(want + "/") or want.startswith(name + "/")):
+        if name in conflicts or name.startswith(want + "/") or want.startswith(name + "/"):
             raise ValueError(f"branch already exists or conflicts with another ref: {branch}")
 
 
@@ -146,10 +152,14 @@ def _check(plan: dict, wt: Path) -> Path:
         raise ValueError("destination changed")
     common, repo = _repo(root)
     admin = _admin(wt)
+    ref = "refs/heads/" + branch
     if (repo != plan["repo_id"] or admin.parent != common / "worktrees"
+            or not all(path_stays_inside(path, common) for path in
+                       (admin / "gitdir", admin / "commondir", admin / "HEAD", common / ref, common / "logs" / ref))
             or canonical(admin / (admin / "gitdir").read_text(encoding="utf-8").rstrip("\r\n")) != wt / ".git"
             or canonical(_git(wt, "rev-parse", "--show-toplevel")) != wt or _repo(wt)[0] != common
-            or _git(wt, "symbolic-ref", "HEAD") != "refs/heads/" + branch):
+            or _git(wt, "symbolic-ref", "--no-recurse", "HEAD") != ref
+            or _git(wt, "for-each-ref", "--format=%(refname)%09%(symref)%09%(objecttype)", ref) != ref + "\t\tcommit"):
         raise ValueError("repository or branch changed")
     return admin
 
@@ -159,6 +169,11 @@ def require(record: dict, wt: Path | None = None) -> None:
         return
     try:
         plan = record["named_worktree"]
+        if not isinstance(plan, dict) or any(record.get(k, plan[k]) != plan[k] for k in BASE):
+            raise ValueError("inconsistent starting revision")
+        proposal = {k: v for k, v in plan.items() if k not in ("confirm", "owner", "folder_id")}
+        if plan["confirm"] != _digest(proposal)[:32]:
+            raise ValueError("inconsistent destination record")
         wt = wt or Path(record["cwd"])
         _check(plan, wt)
         if (record["cwd"] != str(wt) or record["branch"] != plan["branch"] or _identity(wt) != plan["folder_id"]

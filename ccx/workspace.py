@@ -282,6 +282,13 @@ def worktree_plan(cwd: Path, leaf: str | None, branch: str | None, base: str | N
     return named_worktree.preview(cwd, worktree_location(cfg), leaf, branch, start)
 
 
+def _warn_inside(root: Path, location: str) -> None:
+    if location == "inside" and _git(root, "check-ignore", "-q", ".ccx/")[0] != 0:
+        print("ccx: warning: worktree.location = inside, but git does not ignore .ccx/ in "
+              f"{root}. Add .ccx/ to {root / '.gitignore'} to keep worktrees out of git status; "
+              "ccx will not edit .gitignore.", file=sys.stderr)
+
+
 def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | None = None,
                   base: str | None = None, from_branch: str | None = None, branch_preview: dict | None = None,
                   destination: dict | None = None) -> Path:
@@ -304,6 +311,7 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
             plan = worktree_plan(cwd, Path(destination["worktree"]).name, destination["branch"], base, from_branch)
             if plan != destination or canonical(plan["root"]) != root:
                 raise BranchUnavailable("worktree changed after preview; repeat --dry-run")
+            _warn_inside(root, plan["location"])
             proof = named_worktree.create(plan, run_id)
         if base_info is not None:
             base_info.update(named_worktree=proof, **{k: plan[k] for k in named_worktree.BASE})
@@ -324,11 +332,7 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
     if base_info is not None:
         base_info.update(info)
     wt = worktree_path(root, run_id, location)
-    if location == "inside":
-        if _git(root, "check-ignore", "-q", ".ccx/")[0] != 0:
-            print("ccx: warning: worktree.location = inside, but git does not ignore .ccx/ in "
-                  f"{root}. Add .ccx/ to {root / '.gitignore'} to keep worktrees out of git status; "
-                  "ccx will not edit .gitignore.", file=sys.stderr)
+    _warn_inside(root, location)
     wt.parent.mkdir(parents=True, exist_ok=True)
     branch = f"ccx/{run_id}"
     with _worktree_lock(root):

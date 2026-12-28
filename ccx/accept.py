@@ -463,8 +463,7 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
     own = sha or autonomy._git(wt, "rev-parse", "HEAD")[1]
     rec = _rec(p, run) or {}
     chain = autonomy.run_chain(p, rec, run)
-    start = (autonomy.upstream_start(p, rec) or {}).get("sha") or (
-        autonomy._run_head(p, chain[-1], "undo.json") if chain and wt.name == chain[-1] else None)
+    start = (autonomy.upstream_start(p, rec) or {}).get("sha") or autonomy.original_head(p, rec, chain, wt)
 
     def by_hand() -> str:
         return (f"{autonomy.by_hand(root, autonomy.run_branch(p, rec, wt, run)[0] or own, wt)}. After that, "
