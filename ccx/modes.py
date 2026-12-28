@@ -153,13 +153,22 @@ def _built(t: str):
     return next((m for c in _CLAUSE.split(t) if (m := _BUILD.match(c)) and not _ASKED.search(c) and not _TELLS.search(c, m.end())), None)
 
 
+def _group_depth(depth: int, text: str) -> int:
+    """Carry parentheses across clauses, including nested and full-width examples."""
+    for mark in re.findall(r"[()（）]", text):
+        depth = depth + 1 if mark in "(（" else max(0, depth - 1)
+    return depth
+
+
 def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
     """Is a change of the project ordered, and not only asked or talked about ("explain how to add a button")?"""
     asks = [s for s in _SENTENCE.findall(t) if s.rstrip()[-1:] in ("?", "？") and not _REQUEST.search(s)]
     first = _LAST.sub("", t)
     looks = asks or _WONDERS.search(first) or any(_LOOKS.match(c) or _ASKED.search(c) for s in _SENTENCE.findall(first) for c in _CLAUSE.split(s))
+    depth = 0
     for s in _SENTENCE.findall(t):
         if s in asks:
+            depth = _group_depth(depth, s)
             continue
         talk = titled = False             # "how to find and fix": the second verb is as far from an order as the first
         for c in _CLAUSE.split(s):
@@ -167,6 +176,9 @@ def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
                 talk = talk and (c.lower() == "and" or c == "并且")
                 titled = titled or (c in ":：" and named)
                 continue
+            # Parenthetical text can still signal a review or a question. A verb in
+            # an example list, however, cannot by itself authorize the change.
+            inside, depth = depth, _group_depth(depth, c)
             mends = _MENDS.match(c.rstrip(" .。;；!！\n"))
             m = _ORDER.match(c) or _BUILD.match(c)
             news = _NEWS.match(c)
@@ -176,7 +188,7 @@ def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
                 talk = talk or bool(told or _HOW.search(c))
                 continue
             broken = m and _WRONG.search(c) and not _REPAIR.search(re.sub("修改", "", m.group(0)))
-            if m and (not looks or mends) and not (talk or told or broken or _ASKED.search(c) or _WHEN.search(c)):
+            if m and not inside and (not looks or mends) and not (talk or told or broken or _ASKED.search(c) or _WHEN.search(c)):
                 # A report can veto an existing order, never create one. Check just its
                 # clause: "and" and a fronted object like "其他的" belong to the limit.
                 if not (news or _NOT_AN_EDIT.match(c)):
@@ -188,13 +200,19 @@ def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
     return False
 
 
-def _spares(t: str, m) -> tuple[str, int]:
-    """What the phrase m leaves alone ("all", "rest" or "part"), and where that ends."""
+def _spares(t: str, m) -> tuple[str, int, str]:
+    """What m spares, where to resume looking for orders, and its full protected scope."""
     start = v.end() if (v := _VERBS.match(t, m.end())) else m.end()
     end = _OBJECT_ENDS.search(t, start).start()
+    stop = _protected_end(t, end)
     # A later object can have its own verb: "tests or edit any files". Apply
     # the same scope check to "any files" as to a standalone prohibition.
     named = _AND.split(_VERBS.sub(",", t[start:end]))
+    if stop > end:
+        # Keep the original object check and also apply it to continuations such
+        # as "(or edit any files)". Empty separators are not blanket bans.
+        extra = re.sub(r"[()（）:：，]", ",", t[end:stop])
+        named.extend(x for x in _AND.split(_VERBS.sub(",", extra)) if re.search(r"\w", x))
     # "and" can start a new order ("and fix the footer"). If it continues the
     # ban with a universal object instead, include that object in the scope check.
     if t[end:end + 1].isspace() and (verb := _VERBS.match(t, end)):
@@ -204,12 +222,21 @@ def _spares(t: str, m) -> tuple[str, int]:
     kinds = {"rest" if _REST.search(x) else "all" if _ALL.match(x) else "part" for x in (re.sub(r"[*`_]", "", x) for x in named)}
     if kinds == {"all"} and not "".join(named).strip():    # "其他的不要改": it stands before
         kinds = {"rest" if _BEFORE.search(t[:m.start()]) else "all"}
-    return next(k for k in ("all", "part", "rest") if k in kinds), end
+    return next(k for k in ("all", "part", "rest") if k in kinds), end, t[m.end():stop].strip()
 
 
-def _protected_object(t: str, start: int, end: int) -> str:
-    """A comma or 'and' may introduce another protected object, not a new order."""
-    while more := _AND.match(t, end):
+def _protected_end(t: str, end: int) -> int:
+    """Keep examples and lists in the scope, without hiding them from the order detector."""
+    depth = 0
+    for boundary in _OBJECT_ENDS.finditer(t, end):
+        # An annotation can contain its own list, punctuation or nested examples.
+        inside, depth = depth, _group_depth(depth, boundary[0])
+        if inside or depth:
+            continue
+        end = boundary.start()
+        more = _AND.match(t, end) or _CLAUSE.match(t, end)
+        if not more:
+            break
         start_next = more.end()
         # An Oxford comma can be followed by another name or a complete command.
         if join := _AND.match(t, start_next):
@@ -217,13 +244,14 @@ def _protected_object(t: str, start: int, end: int) -> str:
         after = t[start_next:]
         # Require a separate verb in a follow-up step. "test-only versions" is a noun phrase.
         step = re.match(r"(?:and|then|finally|afterwards)\s+(?:run|check|test|have)\s+", t[more.end():], re.I)
-        if step or _ORDER.match(after) or _BUILD.match(after) or _READ_ONLY.match(after):
+        if step or _ORDER.match(after) or _BUILD.match(after) or _LIST_EDIT.match(after) or _READ_ONLY.match(after):
             break
-        end = _OBJECT_ENDS.search(t, start_next).start()
+    else:
+        end = len(t)  # Also retain the contents of an unfinished annotation.
     # Keep a possible filename wildcard even though it also ends a sentence.
     if t.startswith("?", end):
         end += 1
-    return t[start:end].strip()
+    return end
 
 
 def _conflicts(direct, protected: tuple[str, ...]) -> bool:
@@ -232,7 +260,7 @@ def _conflicts(direct, protected: tuple[str, ...]) -> bool:
     targets = [word.casefold() for word in direct.groups() if word]
     if name := direct["file"]:
         # Compare plain names only. Do not guess which files a pattern protects.
-        if not re.fullmatch(r"""[\w\s.,/'"`-]+""", scope):
+        if not re.fullmatch(r"""[\w\s.,，:：()（）/'"`-]+""", scope):
             return True
         # Keep a specific protected file ("tests.toml") distinct from a type ("toml").
         names = set(re.findall(r"[^\W_]+(?:\.[^\W_]+)*", scope))
@@ -250,15 +278,15 @@ def _limits(t: str) -> tuple[str, str]:
     limits = []
     for m in _READ_ONLY.finditer(t):
         # Even inside a previous object, an explicit ban on all files wins.
-        spared, end = _spares(t, m)
+        spared, end, scope = _spares(t, m)
         if re.match(r"read|只|change nothing", m.group(0), re.I) or spared == "all":
             return "read", m.group(0)
-        limits.append((m, end))
+        limits.append((m, end, scope))
     if not limits:
         return "", ""
 
-    protected = tuple(_protected_object(t, m.end(), end) for m, end in limits)
-    first, stop = limits[0]
+    protected = tuple(scope for _, _, scope in limits)
+    first, stop, _ = limits[0]
     if len(limits) == 1:
         # Require one complete order on one side and nothing else on the other.
         before, after = (s.strip(" \t\r\n.,，。;；!！") for s in (t[:first.start()], t[stop:]))
@@ -268,7 +296,7 @@ def _limits(t: str) -> tuple[str, str]:
     # Keep the original order detector's input: removing extra clauses can hide
     # a request to review or explain and turn a read into a write.
     left, at, last = "", 0, ""
-    for m, end in limits:
+    for m, end, _ in limits:
         if m.start() < at or _ONLY_OF_ALL.match(m.group(0)):
             continue
         left, at, last = left + t[at:m.start()] + " ", end, last or m.group(0)

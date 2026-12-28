@@ -139,6 +139,11 @@ def test_upgrade_checks_all_named_objects_without_matching_inside_conversion(lim
     ("*.config.js", "read"),
     ("j?st.config.js", "read"),
     ("tests and j[ea]st.config.js", "read"),
+    ("build scripts (*.config.js)", "read"),
+    ("build scripts: *.config.js", "read"),
+    ("tests (unit, integration) and j?st.config.js", "read"),
+    ("scripts (templates （*.config.js）)", "read"),
+    ("build scripts (tests.config.js)", "write"),
     ("*.txt", "read"),
     ("tests.config.js", "write"),
 ])
@@ -146,6 +151,24 @@ def test_file_upgrade_requires_a_clear_limit_without_wildcards(limit, expected):
     order = f"Please update from Jest 28.0 to Jest 29.0 in jest.config.js, don't touch {limit}"
     assert resolve_mode(None, order)["mode"] == expected
     assert resolve_mode("read", order)["mode"] == "read"
+
+
+@pytest.mark.parametrize(("order", "limit", "separator", "expected"), [
+    ("Please update from Python 3.11 to Python 3.12", "don't touch tests (including Python)", ", ", "read"),
+    ("Please update from Python 3.11 to Python 3.12", "don't touch tests (unit, integration)", ", ", "write"),
+    ("Please update from Python 3.11 to Python 3.12", "don't touch tests (docs, edit Python)", ", ", "read"),
+    ("Please update from Python 3.11 to Python 3.12", "don't touch tests (or edit any files)", ", ", "read"),
+    ("把日志删掉再测一下", "别改后端（尤其是日志）", "，", "read"),
+    ("把日志删掉再测一下", "别改后端（尤其是缓存）", "，", "write"),
+    ("把日志删掉再测一下", "别动后端(缓存，日志)", "，", "read"),
+    ("把日志删掉再测一下", "别改后端（尤其是缓存，删除日志）", "，", "read"),
+    ("把日志删掉再测一下", "别改后端（或修改任何文件）", "，", "read"),
+    ("把日志删掉再测一下", "别改后端，尤其是日志", "，", "read"),
+    ("修复无法发布", "别改后端：发布流程", "，", "read"),
+])
+def test_protected_examples_belong_to_the_limit_in_either_position(order, limit, separator, expected):
+    for text in (order + separator + limit, limit + separator + order):
+        assert resolve_mode(None, text)["mode"] == expected, text
 
 
 @pytest.mark.parametrize("limit", ["不要修改其他文件", "别改测试文件", "别动接口", "别改测试和文档"])
@@ -159,6 +182,7 @@ def test_edits_and_reports_with_the_same_local_limit(limit):
 
 @pytest.mark.parametrize("text", [
     "给列表加个分页，别改别的",
+    "别改测试，给列表加个分页",
     "请给列表加一个分页，不要改测试",
     "Implement pagination in the list view. Don't touch the tests.",
     "Don't touch anything else, add pagination to the list view.",
