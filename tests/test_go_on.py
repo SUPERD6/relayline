@@ -214,6 +214,20 @@ class GoesOn(Alarmed):
             rid = self.ccx("resume", rid, "go on")[1]["run_id"]
             self.assertIn("agents.max_concurrent_threads_per_session=3", self.calls()[-1]["argv"])
 
+    def test_a_ban_added_in_the_same_session_is_actually_said(self):
+        rid = self.ccx("run", "--from", "claude", "--to", "codex", "--mode", "write", "--tier", "T2", "--review", "off",
+                       "--parallel", "write b.py")[1]["run_id"]
+        for flags in (["--no-subagents"], []):
+            rid = self.ccx("resume", rid, *flags, "go on")[1]["run_id"]
+            self.assertEqual(self.rec(rid)["subagent_tools"], "told only")
+            self.assertIn("do not start sub-agents of your own", self.calls()[-1]["prompt"])
+        self.ccx("resume", rid, "--subagents", "2", "继续")
+        last = self.calls()[-1]
+        self.assertIn("agents.max_concurrent_threads_per_session=2", last["argv"])
+        self.assertIn("继续", last["prompt"])
+        self.assertIn("your own sub-agents are fine when this task asks for them", last["prompt"])
+        self.assertIn("do not hand this task on to another agent CLI", last["prompt"])
+
     def test_manual_resume_does_not_climb_after_a_failure(self):
         rid, _ = self.stopped("--no-escalate", status="done")
         with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE="blocked"):
@@ -243,11 +257,18 @@ class GoesOn(Alarmed):
             rid = self.ccx("resume", rid, "--subagents", "2", "--auto-escalate", "--context", "on", "go on")[1]["run_id"]
         self.assertIn("what the lead did", self.calls()[-1]["prompt"])
         self.assertIn("one more level", self.calls()[-1]["prompt"])
+        argv = self.calls()[-1]["argv"]
+        self.assertIn("Agent", argv[argv.index("--tools") + 1].split(","))
+        self.assertNotIn("subagent_plan", self.rec(rid))  # Claude has the Agent switch but no numeric CLI limit
         rid = self.ccx("resume", rid, "go on")[1]["run_id"]
         self.assertEqual(self.rec(rid)["held_to"], {"subagents": "2", "budget_usd": 1.5})
         self.assertTrue(self.rec(rid)["no_fallback"])
         rid = self.ccx("resume", rid, "--no-subagents", "--no-escalate", "--context", "off", "go on")[1]["run_id"]
+        self.assertIn("do not hand this task on to another agent CLI", self.calls()[-1]["prompt"])
         rid = self.ccx("resume", rid, "--subagents", "auto", "go on")[1]["run_id"]
+        self.assertIn("one more level", self.calls()[-1]["prompt"])
+        argv = self.calls()[-1]["argv"]
+        self.assertIn("Agent", argv[argv.index("--tools") + 1].split(","))
         self.assertEqual(self.rec(rid)["held_to"], {"escalate": False, "share_context": "off", "budget_usd": 1.5})
 
     def test_a_tool_that_meanwhile_no_longer_keeps_to_reading_does_not_go_on(self):

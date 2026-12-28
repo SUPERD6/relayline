@@ -53,7 +53,7 @@ from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, ask_read_gu
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total, launch_kw  # noqa: F401
 from .plan import NoRungLeft, _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
 from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, HAND_ON_LEAD, LEAD_NOTE, hand_on, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, MCP_RETRY, PROMPT,  # noqa: F401
-                      CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
+                      CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, NO_HAND_ON, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
                       for_antigravity_read, for_no_shell_read, with_project_notes,
                       is_policy_line, review_permission, still_asked)
@@ -2043,11 +2043,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         _pv = provider_of(cfg, req.provider or req.to)
         if (_pv.get("agent", "claude") if _pv else req.to) == "claude":
             mode_text += READ_GIT_NOTE       # #682: how to write the git commands ccx's read-mode check lets through
+    no_subagents = "do not start sub-agents of your own (no spawn_agent / Agent tool)"
     if not req.allow_subagents:
         # codex-cli 0.164 offers its multi_agent v2 tools (spawn_agent ...) even with both features disabled and
         # --ignore-user-config (checked 2026-10-24), so the rule has to be said; the spend watchdog stays as backstop.
         # #1880: where ccx can read Codex's model catalog the tools are removed too (no_agents below); the rule stays
-        mode_text += "; do not start sub-agents of your own (no spawn_agent / Agent tool)"
+        mode_text += "; " + no_subagents
     # [brief] slim (#428, experimental, default off): see prompts.PROMPT_SLIM. ccx's own reviewer has no builder advice to
     # move out, so for it nothing changes. If guidance.md cannot be written, the run gets the full text as before.
     slim_cfg = slim_brief(cfg)
@@ -2132,8 +2133,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             run_id=run_id, caller=req.caller, cwd=cwd, brief=brief, mode_text=mode_text, selfcheck=selfcheck,
             lead_note=lead_note, guidance_line=guidance_line)
     elif prev and not restart and not next_leg:
-        first_prompt = FOLLOWUP.format(run_id=run_id, brief=(
-            "" if req.side_message else _unsent(p, prev, req.brief)) + req.brief)
+        more = ("" if req.side_message else _unsent(p, prev, req.brief)) + req.brief
+        if req.resume_overrides is not None and (not req.allow_subagents or "subagents" in req.resume_overrides):
+            # The same session may have been told the opposite, and Codex may still have the tools (#1880).
+            own = "your own sub-agents are fine when this task asks for them" if req.allow_subagents else no_subagents
+            more += f"\nThese replace ccx's earlier delegation rules: {hand_on(NO_HAND_ON, below)}; {own}."
+        first_prompt = FOLLOWUP.format(run_id=run_id, brief=more)
     else:
         first_prompt = fresh_prompt = make_fresh_prompt()
     from . import user_words

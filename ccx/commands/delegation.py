@@ -1826,6 +1826,13 @@ def cmd_namecheck(a) -> int:
     return 1 if res["hits"] else 0
 
 
+def _resume_subagents(value: str) -> str:
+    """On resume only an explicit auto may reset a limit. An empty value is not auto."""
+    if not value.strip():
+        raise argparse.ArgumentTypeError("give auto, off or a positive number")
+    return subagents_spec(value)
+
+
 def _pipeline_resume(a, p) -> int:
     """`ccx resume w-...` (experimental, #917 §6): go on with a `ccx way --preset` pipeline. Only --yes and --max-usd
     go with it; without --max-usd it keeps the cap it was started with (#1256)."""
@@ -2919,7 +2926,8 @@ def register(sub) -> None:
     adv.add_argument("--no-subagents", action="store_true", help="the sub-agent may not start its own sub-agents "
                    "(same as --subagents off)")
     adv.add_argument("--subagents", default="auto", metavar="auto|off|N", help="experimental: how many of its own at "
-                   "once: auto = the tool's default, fewer when quota is tight (default); off; or a number")
+                   "once: auto = the tool's default, fewer when quota is tight (default); off; or a number "
+                   "(passed only to native Codex; Claude gets an on/off switch)")
     adv.add_argument("--budget", type=float, metavar="USD", help="experimental: spending cap for its own sub-agents on "
                    "this piece (default [subagents] max_usd, $2); over it the run stops and can go on with "
                    "ccx resume --budget")
@@ -3058,8 +3066,9 @@ def register(sub) -> None:
     esc.add_argument("--auto-escalate", action="store_true", default=argparse.SUPPRESS,
                      help="return to [defaults] auto_escalate after --no-escalate")
     subs = radv.add_mutually_exclusive_group()
-    subs.add_argument("--subagents", type=subagents_spec, metavar="auto|off|N", default=argparse.SUPPRESS,
-                      help="experimental: replace the previous limit on its own sub-agents; auto leaves the number to the tool")
+    subs.add_argument("--subagents", type=_resume_subagents, metavar="auto|off|N", default=argparse.SUPPRESS,
+                      help="experimental: replace the previous limit on its own sub-agents; auto restores the usual policy. "
+                      "Only native Codex gets N; Claude gets an on/off switch")
     subs.add_argument("--no-subagents", dest="subagents", action="store_const", const="off", default=argparse.SUPPRESS,
                       help="same as --subagents off; kept on later resumes too")
     radv.add_argument("--context", choices=["auto", "on", "off"], default=argparse.SUPPRESS,
