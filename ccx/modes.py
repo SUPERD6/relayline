@@ -35,6 +35,7 @@ _OBJECT_ENDS = re.compile(
     r"\.(?=\s|$)|\sbut\b(?!\s+(?:the|this|that|these|those|my|our|an?|for|in|what)\b)|,(?!\s*(?:or|nor)\b)|[，。;；:：!！?？\n（）()]"
     r"|\s(?:so|then|while|when|just|only)\s|\sand\s(?!(?:the|any|all|my|our)\b)|的?(?:前提|情况|条件|基础)下|，?(?:而是|只|就)|$", re.I)
 _AND = re.compile(r"\s*(?:,|\b(?:or|nor|and)\b)+\s*|\s*(?:[、或和及与]|或者|以及)+\s*", re.I)
+_CHECK_STEP = re.compile(r"(?:and|then|finally|afterwards)\s+(?:run|check|test|have)\s+", re.I)
 # everything: nothing named, "anything", "the code", "any files in the repo", "一行代码"; not "the code in src/", "code style", "文件名"
 _WHOLE = r"(?:repo(?:sitory)?|project|code\s?base|folder|directory|work(?:ing\s)?(?:space|\s?tree|\s?copy)|tree|disk)\b"
 _SOURCE_NOUN = r"(?:代码|文件|源码)"
@@ -286,11 +287,14 @@ def _subject(clause: str, *, in_list: bool = False):
     return None
 
 
-def _order_start(clause: str, *, in_list: bool = False):
+def _order_start(clause: str, *, in_list: bool = False, protected: tuple[str, ...] = ()):
     """A bare path such as 修复.py stays a name even when a shorter prefix is a verb."""
     # 把a.py改成b.py has both an object and an action despite the lack of spaces.
-    if _FILE_TOKEN.match(clause) and not _subject(clause, in_list=in_list):
-        return None
+    if _FILE_TOKEN.match(clause):
+        name = clause.strip(" .。;；!！\n")
+        in_list = in_list or any(name in part for part in protected)
+        if not _subject(clause, in_list=in_list):
+            return None
     return _ORDER.match(clause) or _BUILD.match(clause)
 
 
@@ -471,15 +475,20 @@ def _order_parts(sentence: str) -> list[str]:
 
 def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
     """Is a change of the project ordered, and not only asked or talked about ("explain how to add a button")?"""
-    asks = [s for s in _SENTENCE.findall(t) if s.rstrip()[-1:] in ("?", "？") and not _REQUEST.search(s)]
+    sentences = _SENTENCE.findall(t)
+    asks = {s for s in sentences if s.rstrip()[-1:] in ("?", "？") and not _REQUEST.search(s)}
     first = _LAST.sub("", t)
     looks = asks or _WONDERS.search(first) or any(_LOOKS.match(c) or _ASKED.search(c) for s in _SENTENCE.findall(first) for c in _CLAUSE.split(s))
     depth, ordered = 0, False
-    for s in _SENTENCE.findall(t):
+    # Normalize the shared scope once. A ban outside the code ("不动代码以外的")
+    # leaves the code itself editable.
+    scope = " ".join(part for part in protected if not re.fullmatch(_SOURCE_NOUN + r"[以之]外的?", part))
+    scope = scope.casefold().replace("\\", "/")
+    for s in sentences:
         if s in asks:
             depth = _group_depth(depth, s)
             continue
-        talk = titled = False             # "how to find and fix": the second verb is as far from an order as the first
+        talk = titled = named = False     # "how to find and fix": the second verb is as far from an order as the first
         parts = _order_parts(s)
         for i, c in enumerate(parts):
             if _CLAUSE.fullmatch(c):
@@ -490,8 +499,7 @@ def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
             # an example list, however, cannot by itself authorize the change.
             inside, depth = depth, _group_depth(depth, c)
             mends = _MENDS.match(c.rstrip(" .。;；!！\n"))
-            in_list = any(c.strip(" .。;；!！\n") in part for part in protected)
-            m = _order_start(c, in_list=in_list)
+            m = _order_start(c, protected=protected)
             named = bool(_NEWS.match(c) or _TITLED.search(c) or _REPORT_TITLE.search(c))
             told = _TELLS.search(c, m.start() if m else 0)
             if titled and not mends:
@@ -502,21 +510,25 @@ def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
                     and not (talk or told or broken or _ASKED.search(c) or _WHEN.search(c))):
                 fields = _edit_targets(parts, i)
                 if fields is not None:
-                    if fields and _conflicts(fields, protected):
+                    if fields and _conflicts(fields, scope):
                         return False
                     ordered = True
             talk = talk or bool(told or _HOW.search(c))
     return ordered
 
 
-def _spares(t: str, m) -> tuple[str, int, str]:
-    """What m spares, where to resume looking for orders, and its full protected scope."""
-    start = v.end() if (v := _VERBS.match(t, m.end())) else m.end()
-    end = _OBJECT_ENDS.search(t, start).start()
-    stop = _protected_end(t, end)
+def _spares(t: str, m: re.Match[str], covered: int, bound: int) -> tuple[int, int, str] | None:
+    """Return the object end, scope end and protected text, or None for a blanket ban."""
+    start = v.end() if (v := _VERBS.match(t, m.end(), bound)) else m.end()
+    end = _OBJECT_ENDS.search(t, start, bound).start()
+    stop = _protected_end(t, end) if end >= covered else end
     # A later object can have its own verb: "tests or edit any files". Apply
     # the same scope check to "any files" as to a standalone prohibition.
     named = _AND.split(_VERBS.sub(",", t[start:end]))
+    # Cutting "scripts or don't touch tests" just before the second ban
+    # leaves a trailing separator, not an empty (unqualified) prohibition.
+    if end == bound < len(t) and not named[-1].strip():
+        named.pop()
     if stop > end:
         # Keep the original object check and also apply it to continuations such
         # as "(or edit any files)". Empty separators are not blanket bans.
@@ -527,17 +539,23 @@ def _spares(t: str, m) -> tuple[str, int, str]:
                      if re.search(r"\w", x) and not _COMPOUND_NAME.fullmatch(x.strip()))
     # "and" can start a new order ("and fix the footer"). If it continues the
     # ban with a universal object instead, include that object in the scope check.
-    if t[end:end + 1].isspace() and (verb := _VERBS.match(t, end)):
-        tail = t[verb.end():_OBJECT_ENDS.search(t, verb.end()).start()].strip()
+    if end < bound and t[end].isspace() and (verb := _VERBS.match(t, end, bound)):
+        tail = t[verb.end():_OBJECT_ENDS.search(t, verb.end(), bound).start()].strip()
         if re.match(r"(?:any|every|all\b|nothing\b)", tail, re.I):
             named.append(tail)
-    kinds = {"rest" if _REST.search(x) else "all" if _ALL.match(x) else "part" for x in (re.sub(r"[*`_]", "", x) for x in named)}
+    # Keep the inner object's word boundary too: in 别改甲别改src/ the
+    # directory must still be recognized as "src", not "甲别改src".
     scope = t[m.end():stop].strip()
     # In "其他的不要改" the object precedes the verb. Keep it for the same
-    # path and pattern checks as an object following the verb.
-    if not "".join(named).strip() and (before := _BEFORE.search(t[:m.start()])):
-        return "rest", end, before[0] + scope
-    return next(k for k in ("all", "part", "rest") if k in kinds), end, scope
+    # path and pattern checks as an object following the verb. _BEFORE
+    # matches a two-character label and up to twelve more characters.
+    if not "".join(named).strip() and (before := _BEFORE.search(t, max(0, m.start() - 14), m.start())):
+        return end, stop, before[0] + scope
+    for obj in named:
+        name = re.sub(r"[*`_]", "", obj)
+        if not _REST.search(name) and _ALL.match(name):
+            return None
+    return end, stop, scope
 
 
 def _protected_end(t: str, end: int) -> int:
@@ -558,10 +576,16 @@ def _protected_end(t: str, end: int) -> int:
         # An Oxford comma can be followed by another name or a complete command.
         if join := _AND.match(t, start_next):
             start_next = join.end()
-        after = t[start_next:]
         # Require a separate verb in a follow-up step. "test-only versions" is a noun phrase.
-        step = re.match(r"(?:and|then|finally|afterwards)\s+(?:run|check|test|have)\s+", t[more.end():], re.I)
-        if step or _order_start(after, in_list=in_list) or _LIST_EDIT.match(after) or _READ_ONLY.match(after):
+        if _CHECK_STEP.match(t, more.end()) or _LIST_EDIT.match(t, start_next) or _READ_ONLY.match(t, start_next):
+            break
+        # A conjunction can be part of the order ("go ahead and fix").
+        # Look ahead one more clause, not through the rest of the brief.
+        separator = _CLAUSE.search(t, start_next)
+        if separator:
+            separator = _CLAUSE.search(t, separator.end())
+        after = t[start_next:separator.start() if separator else len(t)]
+        if _order_start(after, in_list=in_list):
             break
     else:
         end = len(t)  # Also retain the contents of an unfinished annotation.
@@ -581,11 +605,8 @@ def _objects(fields: dict[str, str | None]):
                 yield key, part.strip()
 
 
-def _conflicts(fields: dict[str, str | None], protected: tuple[str, ...]) -> bool:
+def _conflicts(fields: dict[str, str | None], scope: str) -> bool:
     """Compare the target, not the follow-up test. Treat overlapping names conservatively."""
-    # A ban outside the code ("不动代码以外的") leaves the code itself editable.
-    scope = " ".join(part for part in protected if not re.fullmatch(_SOURCE_NOUN + r"[以之]外的?", part))
-    scope = scope.casefold().replace("\\", "/")
     targets = []
     for key, word in _objects(fields):
         name = word.casefold().replace("\\", "/")
@@ -658,31 +679,46 @@ def _join_examples(t: str) -> str:
 
 def _limits(t: str) -> tuple[str, str]:
     """-> ("read" or "write" when a phrase about what may change decides it, that phrase), else ("", "")."""
-    limits = []
-    for m in _READ_ONLY.finditer(t):
-        # Even inside a previous object, an explicit ban on all files wins.
-        spared, end, scope = _spares(t, m)
-        if re.match(r"read|只|change nothing", m.group(0), re.I) or spared == "all":
-            return "read", m.group(0)
-        limits.append((m, end, scope))
-    if not limits:
+    matches = _READ_ONLY.finditer(t)
+    first = next(matches, None)
+    if first is None:
         return "", ""
 
-    protected = tuple(scope for _, _, scope in limits)
-    first, stop, _ = limits[0]
-    if len(limits) == 1:
-        # Require one complete order on one side and nothing else on the other.
-        before, after = (s.strip(" \t\r\n.,，。;；!！") for s in (t[:first.start()], t[stop:]))
-        if not (before and after) and _LIST_EDIT.fullmatch(before or after):
-            return ("write" if _LIST_LIMIT.fullmatch(protected[0]) else "read"), first.group(0)
-
     # Keep the original order detector's input: removing extra clauses can hide
-    # a request to review or explain and turn a read into a write.
-    left, at, last = "", 0, ""
-    for m, end, _ in limits:
-        if m.start() < at or _ONLY_OF_ALL.match(m.group(0)):
-            continue
-        left, at, last = left + t[at:m.start()] + " ", end, last or m.group(0)
+    # a request to review or explain and turn a read into a write. The end of
+    # the masked object (at) can precede the end of its examples (covered).
+    scopes, left = [], []
+    covered = at = 0
+    last = ""
+    m = first
+    while m:
+        # Even inside a previous object, an explicit ban on all files wins.
+        if re.match(r"read|只|change nothing", m.group(0), re.I):
+            return "read", m.group(0)
+        following = next(matches, None)
+        mask = m.start() >= at and not _ONLY_OF_ALL.match(m.group(0))
+        # Scan a whole range once for its scope and once for masking. For
+        # other bans inside that range only recheck their own objects, so
+        # an embedded "don't edit any files" still wins.
+        bound = following.start() if following and m.start() < covered and not mask else len(t)
+        spared = _spares(t, m, covered, bound)
+        if spared is None:
+            return "read", m.group(0)
+        end, stop, scope = spared
+        if m is first and following is None:
+            # Require one complete order on one side and nothing else on the other.
+            before, after = (s.strip(" \t\r\n.,，。;；!！") for s in (t[:m.start()], t[end:]))
+            if not (before and after) and _LIST_EDIT.fullmatch(before or after):
+                return ("write" if _LIST_LIMIT.fullmatch(scope) else "read"), m.group(0)
+        if scope:
+            scopes.append(scope)
+        covered = max(covered, stop)
+        if mask:
+            left.append(t[at:m.start()])
+            at, last = end, last or m.group(0)
+        m = following
+
+    protected = tuple(scopes)
     if not last:
         # "never touch X" / "别动 X" alone normally falls through to the general verb
         # check. For the ambiguous cases above, only veto a write, never grant one.
@@ -694,7 +730,8 @@ def _limits(t: str) -> tuple[str, str]:
         if ambiguous and not _orders(t, protected):
             return "read", first.group(0)
         return "", ""
-    if _orders(left + t[at:], protected):
+    left.append(t[at:])
+    if _orders(" ".join(left), protected):
         return "write", last
     return "read", last
 

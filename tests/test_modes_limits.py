@@ -650,6 +650,62 @@ def test_a_global_ban_in_either_position_blocks_even_an_edit_order(orders, limit
                 assert resolve_mode(None, text)["mode"] == "read", text
 
 
+@pytest.mark.parametrize("limits", [
+    "别改甲" * 32, "别改甲，" * 32, "别改甲（" * 32 + "乙" + "）" * 32,
+    "别改甲" + ", item" * 32, "别改甲别改乙，" * 32,
+], ids=["adjacent", "separate", "nested", "list", "mixed"])
+def test_limits_do_not_copy_the_rest_of_the_task_for_each_object(limits):
+    class Task(str):
+        copied = 0
+
+        def __getitem__(self, key):
+            piece = super().__getitem__(key)
+            if isinstance(key, slice):
+                self.copied += len(piece)
+            return piece
+
+    text = Task("把标题改成蓝色，" + limits)
+    assert resolve_mode(None, text)["mode"] == "write"
+    # Measure work, not elapsed time. Allow several full passes, but not
+    # a fresh copy of the remaining input for every ban or list item.
+    assert text.copied <= 8 * len(text)
+
+
+def test_a_conjunction_in_a_follow_up_does_not_make_go_a_protected_name():
+    upgrade = "Please update from Go 1.21 to Go 1.22 in go.mod"
+    for target, expected in (("docs", "write"), ("Go", "read")):
+        text = f"{upgrade}, don't touch {target}, go ahead and fix the footer."
+        assert resolve_mode(None, text)["mode"] == expected
+
+
+@pytest.mark.parametrize("order, limits, want", [
+    ("把标题改成蓝色", "别改甲别改乙和别改丙", "write"),
+    ("请修改src/login.py", "别改甲别改src/", "read"),
+    ("请修改src/login.py", "别改甲别改docs/", "write"),
+    ("请修改src/login.py", "别改甲别改src/别改乙", "read"),
+    ("请修改src/login.py", "别改甲别改别改乙", "write"),
+    ("把标题改成蓝色", "别改甲（别改乙）和丙", "write"),
+    ("把标题改成蓝色", "别改甲（别改乙别动审查）", "write"),
+    ("把标题改成蓝色", "别改甲（别改乙）和标题", "read"),
+    ("把标题改成蓝色", "别改甲（别改乙）和任何文件", "read"),
+    ("把标题改成蓝色", "别改甲（别改乙（标题））", "read"),
+    ("把标题改成蓝色", "别改甲别改标题别改乙", "read"),
+    ("把标题改成蓝色", "别改甲别改任何文件别改乙", "read"),
+    ("把标题改成蓝色", "别改甲只读别改乙", "read"),
+    ("修复已经上线了", "别改甲别改乙", "read"),
+    ("Fix the footer", "Don't touch docs don't edit scripts or don't touch tests", "write"),
+    ("Fix the footer", "Never touch docs don't edit tests never touch reviews", "write"),
+    ("Fix the footer", "Don't touch docs don't edit any files don't touch tests", "read"),
+    ("Fix the footer", "Don't touch docs (don't edit any files) or tests", "read"),
+])
+def test_nested_limits_keep_local_targets_and_inner_blanket_bans(order, limits, want):
+    stop = ". " if order.isascii() else "。"
+    for text in (order + stop + limits, limits + stop + order):
+        assert resolve_mode(None, text)["mode"] == want, text
+        for explicit in ("read", "write"):
+            assert resolve_mode(explicit, text)["mode"] == explicit
+
+
 @pytest.mark.parametrize("text", [
     "Change nothing, and don't touch the tests",
     "Change nothing and don't touch the tests",
