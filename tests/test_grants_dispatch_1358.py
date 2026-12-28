@@ -539,6 +539,10 @@ class TestRunAndResume(DispatchEnv):
             ("修复无法发布，别改测试", "write"),
             ("修复无法发布，别改测试文件", "write"),
             ("修复已经发布了，别改测试", "read"),
+            ("Fix login.py, don't touch login.py.", "read"),
+            ("Don't edit src/. Please fix src/login.py.", "read"),
+            ("Fix login.py, don't touch logout.py.", "write"),
+            ("请修改 `login.py`，别改 login.py", "read"),
         ]:
             with self.subTest(text=text):
                 argv = self.run_argv(text=text)

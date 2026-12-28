@@ -80,6 +80,72 @@ def test_quoted_replacements_keep_their_targets_and_do_not_turn_into_test_flows(
         assert resolve_mode(None, action + "测一下，别改测试")["mode"] == "read"
 
 
+@pytest.mark.parametrize(("edit", "protected", "unrelated"), [
+    ("Fix login.py", "login.py", "logout.py"),
+    ("Update the error handling in login.py", "login.py", "login2.py"),
+    ("Please edit `src/login.py`", "src/", "docs/"),
+    ("Edit 'src/login.py'", "login.py", "tests/test_login.py"),
+    ("Rename old.py to new.py", "new.py", "notes.md"),
+    ("Rename old.py to new.py", "old.py", "src/other.py"),
+    ("Update login.py and auth.py", "auth.py", "logout.py"),
+    ("Edit client.js and .nvmrc", ".nvmrc", "README.md"),
+    ("Edit client.js, .nvmrc", ".nvmrc", "README.md"),
+    ("Update build/Dockerfile", "Dockerfile", "README.md"),
+    ("Update login.py, auth.py", "auth.py", "logout.py"),
+    ("Update login.py, auth.py, and lock.py", "lock.py", "readme.md"),
+    ("Update login.py, auth.py and lock.py", "lock.py", "tests and output.json"),
+    ("Edit login.py", "login.py", "tests, output.json"),
+    ("Edit login.py", "login.py", "tests and output.json"),
+    ("Fix src/login.py", "*.py", "README.md"),
+    (r"Refactor src\models\auth.py", "models/", "tests/"),
+    ("Change src/app.py", "src/app.py", "src/about.py"),
+    ("Please edit app.py", "`app.py`", "`test_app.py`"),
+])
+def test_a_limit_applies_to_each_named_edit_target(edit, protected, unrelated):
+    for ban in ("Don't touch", "Do not edit", "Never modify"):
+        for target, expected in ((protected, "read"), (unrelated, "write")):
+            limit = f"{ban} {target}"
+            for text in (f"{limit}. {edit}.", f"{edit}, {limit}."):
+                assert resolve_mode(None, text)["mode"] == expected, text
+                assert resolve_mode("read", text)["mode"] == "read"
+                assert resolve_mode("write", text)["mode"] == "write"
+
+
+@pytest.mark.parametrize("text", [
+    "请修改 `login.py`，别改 login.py",
+    "重构 'src/login.py'，别动 src/",
+    "修改 auth.py 和 login.py，别改 login.py",
+    "Fix login.py. Do not touch scripts such as login.py.",
+    "Fix login.py and update labels. Do not modify login.py.",
+    "Don't edit scripts: fix.py, edit.py.",
+    "Review the change to api.py, don't modify tests.",
+])
+def test_a_file_limit_or_an_example_cannot_enable_an_edit(text):
+    assert resolve_mode(None, text)["mode"] == "read"
+
+
+@pytest.mark.parametrize("order,target", [
+    ("Edit a.py", "a.py"),
+    ("Edit a.py and b.py", "b.py"),
+    ("Edit a.py, .nvmrc", ".nvmrc"),
+    ("Rename before.js to after.js", "after.js"),
+])
+def test_limit_is_not_a_second_target_in_the_same_clause(order, target):
+    assert resolve_mode(None, order + " without touching " + target + ".")["mode"] == "read"
+    assert resolve_mode(None, order + " without touching tests or docs.txt.")["mode"] == "write"
+    assert resolve_mode(None, order + " without touching tests.py.")["mode"] == "write"
+
+
+@pytest.mark.parametrize("file", ["src/Dockerfile", "src/.nvmrc", "src/login.py"])
+def test_a_config_path_is_a_target_even_without_a_space_after_the_verb(file):
+    edit = "请修改" + file
+    for name, expected in ((file, "read"), (file.split("/")[-1], "read"), ("other.txt", "write")):
+        limit = "别改" + name
+        for text in (edit + "，" + limit, limit + "，" + edit):
+            assert resolve_mode(None, text)["mode"] == expected
+    assert resolve_mode(None, "别改脚本：" + edit + "。")["mode"] == "read"
+
+
 @pytest.mark.parametrize(("order", "limit", "overlap", "separator", "status"), [
     ("新建login.py", "别改测试", "别改login.py", "，", "：已完成"),
     ("修改login.py", "别改测试", "别改*.py", "，", "：已上线"),
