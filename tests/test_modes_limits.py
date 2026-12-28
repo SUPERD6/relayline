@@ -124,16 +124,83 @@ def test_a_file_limit_or_an_example_cannot_enable_an_edit(text):
     assert resolve_mode(None, text)["mode"] == "read"
 
 
+@pytest.mark.parametrize("verb", ["touching", "modifying", "editing", "changing"])
 @pytest.mark.parametrize("order,target", [
     ("Edit a.py", "a.py"),
     ("Edit a.py and b.py", "b.py"),
     ("Edit a.py, .nvmrc", ".nvmrc"),
+    ("Edit a.py, b.py, and `src/c.py`", "src/"),
+    ("Edit a.py and src/Dockerfile", "Dockerfile"),
     ("Rename before.js to after.js", "after.js"),
 ])
-def test_limit_is_not_a_second_target_in_the_same_clause(order, target):
-    assert resolve_mode(None, order + " without touching " + target + ".")["mode"] == "read"
-    assert resolve_mode(None, order + " without touching tests or docs.txt.")["mode"] == "write"
-    assert resolve_mode(None, order + " without touching tests.py.")["mode"] == "write"
+def test_limit_is_not_a_second_target_in_the_same_clause(order, target, verb):
+    for name, expected in ((target, "read"), ("tests or docs.txt", "write"), ("tests.py", "write")):
+        text = f"{order} without {verb} {name}."
+        assert resolve_mode(None, text)["mode"] == expected, text
+
+
+def test_a_limit_stops_a_file_list_at_its_own_position():
+    # The same text in a separate example cannot join the two sides of a limit.
+    for suffix in ("", " Example: Edit a.py,   and b.py.", " Example: Edit a.py, and b.py."):
+        for name, expected in (("a.py", "read"), ("b.py", "write")):
+            text = f"Edit a.py, don't touch tests and {name}." + suffix
+            assert resolve_mode(None, text)["mode"] == expected, text
+        # A genuine second order must still respect the same limit.
+        text = "Edit a.py, don't touch tests and b.py. Edit a.py and b.py." + suffix
+        assert resolve_mode(None, text)["mode"] == "read", text
+    assert resolve_mode(None, "Don't edit x.py. Edit a.py and b.py without modifying b.py.")["mode"] == "read"
+    assert resolve_mode(None, "Edit a.py, b.py without editing b.py and c.py.")["mode"] == "read"
+    assert resolve_mode(None, "Edit a.py, b.py without editing tests and c.py.")["mode"] == "write"
+
+
+def test_repeated_file_lists_do_not_search_the_full_task_per_limit():
+    class Task(str):
+        searches = 0
+
+        def __contains__(self, value):
+            self.searches += 1
+            return super().__contains__(value)
+
+    text = Task(" ".join(f"Edit a{i}.py, don't touch tests and b.py." for i in range(48)))
+    assert resolve_mode(None, text)["mode"] == "write"
+    searches = text.searches
+    assert searches <= 4
+
+
+@pytest.mark.parametrize("file", ["src/Dockerfile", "src/.env", "src/login.py", "a.py、b.py"])
+def test_a_failed_file_repair_is_a_report_not_a_new_order(file):
+    for limit in ("别改测试", "别动测试"):
+        for action in (f"修复{file}失败", f"修复 {file} 失败了", f"修复{file}文件失败了"):
+            for text in (f"{action}，{limit}", f"{limit}，{action}"):
+                assert resolve_mode(None, text)["mode"] == "read", text
+        assert resolve_mode(None, f"修复{file}，{limit}")["mode"] == "write"
+        assert resolve_mode(None, f"修复{file}里的登录失败，{limit}")["mode"] == "write"
+        assert resolve_mode(None, f"修复{file}里的登录失败问题，{limit}")["mode"] == "write"
+
+
+@pytest.mark.parametrize("text", [
+    "修复`src/Dockerfile`失败，别改测试",
+    "别动测试，修复“src/.env”又失败了",
+    "修复 src/login.py 再次失败，别改测试",
+    "修复src/Dockerfile失败 别动测试",
+    "Fix 'src/login.py' failed. Don't touch tests.",
+    "Don't edit tests. Fix src/Dockerfile failed.",
+    "Fix login.py failed without touching tests.",
+])
+def test_a_file_outcome_remains_a_report_with_quotes_or_an_inline_limit(text):
+    assert resolve_mode(None, text)["mode"] == "read"
+    assert resolve_mode("write", text)["mode"] == "write"
+
+
+@pytest.mark.parametrize("names", ["修复.py、a.py", "删除.js、 src/foo.js", "修改.env、.nvmrc、a.py", "修复.py、a.py里的逻辑"])
+def test_a_later_filename_cannot_turn_the_first_name_into_a_verb(names):
+    for text in (names + "，别改测试", "别改测试，" + names):
+        assert resolve_mode(None, text)["mode"] == "read", text
+
+
+def test_a_separated_dotfile_can_start_an_explicit_file_list():
+    assert resolve_mode(None, "修改 .env、a.py，别改测试")["mode"] == "write"
+    assert resolve_mode(None, "修改 .env、a.py，别改a.py")["mode"] == "read"
 
 
 @pytest.mark.parametrize("file", ["src/Dockerfile", "src/.nvmrc", "src/login.py"])

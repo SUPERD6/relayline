@@ -496,7 +496,7 @@ class TestRunAndResume(DispatchEnv):
 
     def test_limits_in_the_grant_run_and_sandbox_agree(self):
         # #2046: the same words occur in orders and reports. No mode is supplied here.
-        for text, mode in [
+        self.check_inferred_modes([
             ("给列表加个分页，别改测试也不要改任何文件", "read"),
             ("Implement pagination in the list view. Don't touch tests or edit any files.", "read"),
             ("给列表加个分页，别改别的", "write"),
@@ -543,7 +543,18 @@ class TestRunAndResume(DispatchEnv):
             ("Don't edit src/. Please fix src/login.py.", "read"),
             ("Fix login.py, don't touch logout.py.", "write"),
             ("请修改 `login.py`，别改 login.py", "read"),
-        ]:
+        ])
+
+    def test_file_lists_and_reports_reach_the_granted_sandbox(self):
+        self.check_inferred_modes([
+            ("修复src/Dockerfile失败，别改测试", "read"),
+            ("修复.py、a.py，别改测试", "read"),
+            ("Edit a.py and b.py without modifying b.py.", "read"),
+            ("Edit a.py and b.py without modifying c.py.", "write"),
+        ])
+
+    def check_inferred_modes(self, cases):
+        for text, mode in cases:
             with self.subTest(text=text):
                 argv = self.run_argv(text=text)
                 gid = self.issue(argv)

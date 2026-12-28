@@ -148,8 +148,10 @@ _NOT_AN_EDIT = re.compile(
     r"|" + _PLEASE + r"(?:修(?:复.{0,32}(?:上线|发布|完成|好了|好啦)|好[了啦])[了啦。！\s]*$"
     r"|改成.{1,32}(?:好看|不错|挺好|很好)|把.+" + _TEST_STEP + r"|写一篇)", re.I)
 # A status field describes the preceding clause, even if the clause alone looks imperative.
+_OUTCOME = r"(?:\b(?:failed|passed|succeeded)|(?:失败|成功)了?)[.。;；!！\s]*$"
 _STATUS = re.compile(r"[,，:：]\s*(?:(?:already\s+)?(?:done|completed?|in progress|shipped|deployed|landed)\b|已|完成"
-                     r"|(?:failed|passed|succeeded|(?:失败|成功)了?)[.。;；!！\s]*$)", re.I)
+                     rf"|{_OUTCOME})", re.I)
+_FILE_OUTCOME = re.compile(r"(?:文件\s*)?(?:又|仍然?|还是|再次)?" + _OUTCOME, re.I)
 
 # A simple file name or a relative path, without parent references or patterns.
 _PATH_PART = r"\.?[\w-]+(?:\.[\w-]+)*"
@@ -272,8 +274,9 @@ def _subject(clause: str, *, in_list: bool = False):
     if edit := _FILE_EDIT.match(clause):
         # 修复.py might itself be a name. A separator or a named member
         # distinguishes it from an instruction to change a dotfile.
-        if (edit["file"].startswith(".") and "." not in edit["file"][1:]
-                and not edit["member"] and not clause[edit.start("file") - 1].isspace()):
+        first, more, _ = edit["file"].partition("、")
+        if (first.startswith(".") and "." not in first[1:] and (more or not edit["member"])
+                and not clause[edit.start("file") - 1].isspace()):
             return None
         report = (_MEMBER_REPORT.search(edit["member"]) if edit["member"]
                   else _FILE_REPORT.search(edit["subject"] or edit["tail"] or ""))
@@ -367,6 +370,21 @@ def _next_step(clause: str) -> bool:
 
 def _unquote(word: str) -> str:
     return word[1:-1] if word[0] + word[-1] in _QUOTES else word
+
+
+def _before_limit(text: str) -> str:
+    """A trailing 'without touching X' is neither part of the order nor its result."""
+    limit = _READ_ONLY.search(text)
+    return (text[:limit.start()] if limit else text).rstrip(" .。;；!！\n")
+
+
+def _file_result(clause: str, start: int) -> bool:
+    """修复src/login.py失败 reports a result. In 修复src/login.py里的登录失败
+    the verb and result enclose a named defect, not just a file."""
+    if not (outcome := _FILE_OUTCOME.search(_before_limit(clause), start)):
+        return False
+    names = clause[start:outcome.start()].split("、")
+    return all(name and _NAMED_FILE.fullmatch(_unquote(name)) for name in map(str.strip, names))
 
 
 def _compound_fix(action: str, note: re.Match[str]) -> dict[str, str] | None:
@@ -484,42 +502,45 @@ def _order_parts(sentence: str) -> list[str]:
     return [*parts, sentence[start:]]
 
 
-def _file_overlap(parts: list[str], i: int, start: int, limits: "_Scope", original: str) -> bool:
+def _file_overlap(parts: list[str], i: int, start: int, limits: "_Scope", cut: int) -> bool:
     """A veto only, for an already recognized order. Include both names in
     a rename and bare continuations, but not a later test or example."""
     if not limits.text:
         return False
 
-    def before_limit(text: str) -> str:
-        # "without touching X" can be in the same clause as the edit. X is
-        # a limit, never an additional target of the preceding verb.
-        limit = _READ_ONLY.search(text)
-        return (text[:limit.start()] if limit else text).rstrip(" .。;；!！\n")
-
-    action = _FINAL_TEST.sub("", before_limit(parts[i]))
+    action = _FINAL_TEST.sub("", _before_limit(parts[i]))
     for name in _NAMED_FILE.finditer(action[start:]):
         if _conflicts({"file": name[0]}, limits):
             return True
     # Splitting clauses also splits "edit a.py, b.py and c.py".
-    first = i
+    # cut is the first masked limit relative to this clause. A later
+    # "and b.py" belongs to that limit, not to "edit a.py" before it.
     while i + 2 < len(parts) and parts[i + 1].lower() in (",", "，", "and") and not _READ_ONLY.search(parts[i]):
+        if cut < len(parts[i]):
+            break
+        cut -= len(parts[i]) + len(parts[i + 1])
         i += 2
-        item = before_limit(parts[i]).strip().strip("'\"`")
+        candidate = parts[i][:cut]
+        item = _before_limit(candidate).strip().strip("'\"`")
         if not item:  # Oxford comma
             continue
         # A Chinese order can look like a bare name (请修改a.py).
         # Its own clause checks the target, and starts a new list.
-        if not _NAMED_FILE.fullmatch(item) or _order_start(parts[i], protected=limits.original):
+        if not _NAMED_FILE.fullmatch(item) or _order_start(candidate, protected=limits.original):
             break
         if _conflicts({"file": item}, limits):
-            # Removing "don't touch tests" must not attach its remaining
-            # "and b.py" to an earlier "edit a.py".
-            return "".join(parts[first:i + 1]).strip() in original
+            return True
     return False
 
 
-def _orders(t: str, protected: tuple[str, ...], original: str) -> bool:
+def _orders(chunks: list[str], protected: tuple[str, ...]) -> bool:
     """Is a change of the project ordered, and not only asked or talked about ("explain how to add a button")?"""
+    # Preserve the detector's single-space masks. Walk their positions
+    # once in order instead of searching the original brief for each list.
+    t = " ".join(chunks)
+    remaining = iter(chunks)
+    cut = len(next(remaining))
+    offset = 0
     sentences = _SENTENCE.findall(t)
     asks = {s for s in sentences if s.rstrip()[-1:] in ("?", "？") and not _REQUEST.search(s)}
     first = _LAST.sub("", t)
@@ -531,10 +552,13 @@ def _orders(t: str, protected: tuple[str, ...], original: str) -> bool:
     for s in sentences:
         if s in asks:
             depth = _group_depth(depth, s)
+            offset += len(s)
             continue
         talk = titled = named = False     # "how to find and fix": the second verb is as far from an order as the first
         parts = _order_parts(s)
         for i, c in enumerate(parts):
+            start = offset
+            offset += len(c)
             if _CLAUSE.fullmatch(c):
                 talk = talk and (c.lower() == "and" or c == "并且")
                 titled = titled or (c in ":：" and named)
@@ -551,10 +575,13 @@ def _orders(t: str, protected: tuple[str, ...], original: str) -> bool:
                 continue
             broken = m and _WRONG.search(c) and not _REPAIR.search(re.sub("修改", "", m.group(0)))
             if (m and not inside and (not looks or mends)
-                    and not (talk or told or broken or _ASKED.search(c) or _WHEN.search(c))):
+                    and not (talk or told or broken or _ASKED.search(c) or _WHEN.search(c) or _file_result(c, m.end()))):
                 fields = _edit_targets(parts, i)
                 if fields is not None:
-                    if (fields and _conflicts(fields, scope)) or _file_overlap(parts, i, m.end(), file_scope, original):
+                    while cut < start + m.end():
+                        cut += 1 + len(next(remaining))
+                    if ((fields and _conflicts(fields, scope))
+                            or _file_overlap(parts, i, m.end(), file_scope, cut - start)):
                         return False
                     ordered = True
             talk = talk or bool(told or _HOW.search(c))
@@ -851,11 +878,11 @@ def _limits(t: str) -> tuple[str, str]:
         ambiguous = named_verb or named_target or _STATUS.search(t) or any(
             _NEWS.match(c) or _NOT_AN_EDIT.match(c) or _subject(c) or _LIST_EDIT.search(c)
             for s in _SENTENCE.findall(t) for c in _CLAUSE.split(s))
-        if ambiguous and not _orders(t, protected, t):
+        if ambiguous and not _orders([t], protected):
             return "read", first.group(0)
         return "", ""
     left.append(t[at:])
-    if _orders(" ".join(left), protected, t):
+    if _orders(left, protected):
         return "write", last
     return "read", last
 
