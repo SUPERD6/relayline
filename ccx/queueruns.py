@@ -50,20 +50,25 @@ def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[
     if not p.runs.exists():
         return []
     since = time.strftime("%Y%m%d-%H%M%S", time.localtime(float(it.get("updated") or it.get("added") or 0) - 5))
-    if it.get("live"):       # named before the row was written, which may have waited long for the queue (#1632)
-        since = min(since, str(it["live"]))
+    live = it.get("live")
+    if live:       # named before the row was written, which may have waited long for the queue (#1632)
+        since = min(since, str(live)[:15])  # include a fix in the same second with a smaller random suffix
+    waiting = set(it.get("pending_fixes") or ()) if live and it.get("pending_cost") == live else set()
     out = []
     for d in sorted(p.runs.iterdir()):
-        if d.name < since or not (d / "run.json").exists():
+        if (d.name < since and d.name not in waiting) or not (d / "run.json").exists():
             continue
         try:
             rec = ledger.read_record(d / "run.json")
             if not isinstance(rec, dict):
                 raise ValueError("no record")
+            # A refused file could have been another piece's. Once that is clear it no longer holds us up.
+            if d.name in waiting and (rec.get("label") != f"q:{it['id']}" or rec.get("queue_dispatch_id", live) != live):
+                waiting.discard(d.name)
             if rec.get("label") == f"q:{it['id']}" and _here(Path(rec.get("cwd") or ""), root):
                 if _current_receipt(p, it, rec):
                     out.append(rec)
-            elif unread is not None and d.name == it.get("live"):
+            elif unread is not None and live and (d.name == live or rec.get("queue_dispatch_id") == live):
                 # Its own live id exists but no longer resolves to this project. Never treat a
                 # redirected checkout as an unstarted dispatch and launch a second worker.
                 unread.append(d.name)
@@ -72,7 +77,23 @@ def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[
         except (OSError, ValueError) as e:                 # refused, or damaged: whose it is and how it ended is not known
             if unread is not None and (isinstance(e, OSError) or d.name == it.get("live") or _names(d / "run.json", it["id"])):
                 unread.append(d.name)
-    return _by_start(out)
+    ordered = _by_start(out)
+    if not live:
+        return ordered
+    # Pre-#1338 receipts do not name the dispatch. The time window can include a paid earlier try.
+    # Start at the live run and follow its fixes, including old ones without an explicit parent.
+    current = []
+    for rec in ordered:
+        if rec.get("queue_dispatch_id", rec.get("run_id")) == live:
+            current.append(rec)
+        elif current and "dispatch_id" not in rec and "queue_dispatch_id" not in rec:
+            parent = rec.get("review_of") or rec.get("resumed_from")
+            if parent == current[-1]["run_id"] or (not parent and current[-1].get("kind") == "review_issues"
+                    and rec.get("run_id") not in (it.get("run"), it.get("again_of"))):
+                current.append(rec)
+    if unread is not None:
+        unread.extend(sorted(waiting.difference(unread, (r["run_id"] for r in current))))
+    return current
 
 
 def _by_start(recs: list[dict]) -> list[dict]:

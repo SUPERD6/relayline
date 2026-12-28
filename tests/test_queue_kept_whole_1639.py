@@ -326,7 +326,7 @@ def test_resume_leaves_a_piece_whose_fix_round_it_cannot_read(root, monkeypatch,
     now = time.strftime("%Y%m%d-%H%M%S")
     first, fix = f"{now}-0001", f"{now}-0002"
     wq.update(root, "q1", status="doing", live=first)
-    run = _run_of(root, p, {"status": "done", "summary": "ok"})
+    run = _run_of(root, p, {"status": "done", "summary": "ok"}, attempts=[{"ae_usd": 0.11}])
     rec = run(SimpleNamespace(run_id=first, label="q:q1"), p)
     (p.runs / first / "run.json").write_text(json.dumps({**rec, "ok": False, "kind": "review_issues"}), encoding="utf-8")
     run(SimpleNamespace(run_id=fix, label="q:q1"), p)
@@ -343,6 +343,16 @@ def test_resume_leaves_a_piece_whose_fix_round_it_cannot_read(root, monkeypatch,
         assert cli.main(["q", "resume"]) == 0
     assert fix in json.loads(capsys.readouterr().out)["results"][0]["skipped"]
     assert items(root)["q1"]["status"] == "doing"
+    record = p.runs / fix / "run.json"
+    saved = record.rename(record.with_suffix(".saved"))
+    assert cli.main(["q", "resume"]) == 0
+    assert items(root)["q1"]["live"] == first and items(root)["q1"]["cost_unknown"]
+    saved.rename(record)
+    for _ in range(2):
+        assert cli.main(["q", "resume"]) == 0
+        it = items(root)["q1"]
+        assert it["status"] == "done" and it["run"] == fix
+        assert it["cost_usd"] == 0.22 and not it.get("cost_unknown")
 
 
 @pytest.mark.parametrize("args", [[], ["--lanes", "1"]], ids=["refill", "lanes"])

@@ -311,6 +311,12 @@ class TestRecoveryCopy(FinishEnv):
         assert not self.calls()
 
     def test_recovering_a_continuation_checks_its_original_branch(self):
+        self.recover_new_branch(fix=False)
+
+    def test_recovering_a_fix_round_checks_the_initial_dispatch_branch(self):
+        self.recover_new_branch(fix=True)
+
+    def recover_new_branch(self, *, fix):
         wt, piece = self.left_in_queue()
         old = self.rec(wt.name)
         new = wt.name[:-4] + "dddd"
@@ -319,13 +325,29 @@ class TestRecoveryCopy(FinishEnv):
         git(wt, "switch", "-qc", "user")
         (wt / "shared.txt").write_bytes(b"mine")
         rec = {**old, "run_id": new, "branch": "user", "resumed_from": wt.name}
+        if fix:
+            old.update(ok=False, kind="review_issues")
+            (self.paths.runs / wt.name / "run.json").write_text(json.dumps(old), encoding="utf-8")
+            rec.update(review_of=wt.name, queue_dispatch_id=wt.name)
+        else:
+            wq.update(self.work, piece, live=new, run=wt.name, resume=True, branch=old["branch"], worktree=str(wt))
         (run / "run.json").write_text(json.dumps(rec), encoding="utf-8")
-        wq.update(self.work, piece, live=new, run=wt.name, resume=True, branch=old["branch"], worktree=str(wt))
         out = self.q("resume")
         assert git(wt, "symbolic-ref", "HEAD") == "refs/heads/user"
         assert git(wt, "log", "-1", "--format=%s") == "base", out
         assert not git(wt, "diff", "--cached", "--name-only") and not self.calls()
         assert self.items()[piece]["status"] == "blocked" and (wt / "shared.txt").read_bytes() == b"mine"
+
+    def test_live_recovery_does_not_charge_an_earlier_legacy_attempt_twice(self):
+        wt, piece = self.left_in_queue()
+        old = wt.name[:-4] + "aaaa"
+        run = self.paths.runs / old
+        run.mkdir()
+        rec = {**self.rec(wt.name), "run_id": old, "attempts": [{"ae_usd": 0.04}]}
+        (run / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        wq.update(self.work, piece, cost_usd=0.04, run=old, resume=True, branch=rec["branch"], worktree=str(wt))
+        out = self.q("resume")
+        assert not self.calls() and self.items()[piece]["cost_usd"] == 0.27, out
 
     def swapped(self, *, finished=True):
         piece = self.q("add", "part", "--brief", "write a", "--minutes", "5", "--mode", "write",
