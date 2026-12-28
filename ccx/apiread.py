@@ -507,6 +507,9 @@ class Reads:
                          options=[{"key": o, "say": clean(o)} for o in shown(held)["options"]], project=viewdata.project_key(viewdata.shown_project(root)),
                          job=of_run.get(it.get("run")), since=when(it.get("updated")), why=line(it.get("title"), 200),
                          yourself=say("api_do_answer", self.p, lang=lang, cmd=f'ccx q{in_folder(root)} decide {held["id"]} --answer "..."'))
+                elif retry := self._piece_cap(root, it, lang):
+                    need("cap", f"{root} {it['id']}", "cap", project=viewdata.project_key(viewdata.shown_project(root)),
+                         since=when(it.get("updated")) or when(it.get("added")), why=line(it.get("title"), 200), yourself=retry)
         # what is no run and no piece: `ccx now` and the workbench list the same
         asks, lost = waiting.asks(self.p, scratch=viewdata.scratch_roots(self.p))
         for x in asks:
@@ -518,6 +521,24 @@ class Reads:
         if lost:
             self.unread.add("needs")
         return sorted(out, key=lambda n: n.get("since", 0))
+
+    def _piece_cap(self, root: Path, it: dict, lang) -> str | None:
+        """A split piece can exhaust its share before there is a run to report."""
+        if not queue.is_stopped(it) or it.get("run") or it.get("live"):
+            return None
+        hit = it.get("cap_hit")
+        if not isinstance(hit, dict) or hit.get("day") or not queue.PIECE.fullmatch(it["id"]):
+            return None
+        n = hit.get("usd")                         # q run takes no token cap; zero would remove the cap
+        if not ledger.is_finite_num(n) or n <= 0:
+            return None
+        if not root.is_dir():
+            return say("api_no_folder", self.p, lang=lang)
+        where = in_folder(root)
+        if where == " --cwd FOLDER" or clean(root) != str(root):
+            where = ""                             # a placeholder or redacted path could name another queue
+        cmd = f'ccx q{where} run --retry {it["id"]} --max-usd {n}'
+        return say("api_do_max_usd", self.p, lang=lang, cmd=cmd, n=n) + ("" if where else say("api_do_there", self.p, lang=lang))
 
     def _to_type(self, f: Facts, lang, what: str) -> str:
         """What the person types to go on with a job that stopped, as the "needs you" list of `ccx ui` has it, and what to fill in."""

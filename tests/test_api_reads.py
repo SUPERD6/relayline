@@ -466,6 +466,63 @@ class TestReads(AdapterEnv):
         self.assertIn(f"`ccx q{there} run --retry k1`", said(max_usd=day, attempts=[{"agent": "codex"}], **piece)[1])
         self.assertIn("`ccx resume RID --max-tokens N`", said(max_usd=tokens, **piece)[1])                 # `ccx q run` has no such cap
 
+    def test_a_split_piece_at_its_cap_before_its_first_run(self):
+        import shlex
+        from ccx import cli
+
+        other = self.work.parent / "other project"
+        other.mkdir()
+        roots = [self.work.resolve(), other.resolve()]
+        projects.save(self.p, {"projects": [{"path": str(root)} for root in roots]})
+        for root in roots:
+            parent = queue.add(root, "whole", "big")
+            piece, = queue.add_split(root, parent, [{"title": "check docs", "brief": "small", "deps": []}])
+            queue.update(root, piece, status="blocked", why=queue.STOPPED,
+                         cap_hit={"said": "the parent used up its spending cap", "day": False, "usd": 0.5})
+        look = self.ask("look", lang="en")
+        self.assertEqual(look["jobs"], [])
+        self.assertEqual(len({n["id"] for n in look["needs"]}), 2)       # same piece number, different queues
+        for root in roots:
+            pid = viewdata.project_key(root)
+            need, = self.ask("look", lang="en", project=pid)["needs"]
+            self.assertEqual((need["kind"], need["project"], need["why"]), ("cap", pid, "check docs"))
+            self.assertEqual((need.get("job"), need.get("in_words"), need["options"]), (None, None, []))
+            self.assertEqual(need["since"], round(queue.load(root)["items"][piece]["updated"]))
+            cmd = need["yourself"].split("`")[1]
+            self.assertEqual(cmd, f"ccx q{runroot.in_folder(root)} run --retry {piece} --max-usd 0.5")
+            args = cli.parse(shlex.split(cmd)[1:])
+            self.assertEqual((args.q_cmd, args.cwd, args.retry, args.max_usd), ("run", str(root), piece, 0.5))
+            zh, = self.ask("look", caller=Caller("ai", "claude", root), lang="zh")["needs"]
+            self.assertEqual(zh["id"], need["id"])
+            self.assertIn("花费上限", zh["ask"])
+            self.assertIn(f"`{cmd}`。最后的 0.5", zh["yourself"])
+        self.no("cannot", "answer", {"need": need["id"], "say": "yes", "request_id": "1"})
+        queue.update(other, piece, status="done")
+        self.assertIn("needs", self.ask("changes", since=look["upto"])["again"])
+        self.assertEqual(self.ask("look", project=viewdata.project_key(other))["needs"], [])
+
+    def test_an_unquotable_queue_folder_is_not_a_literal_retry_target(self):
+        root = self.work.parent / "docs & tests"
+        root.mkdir()
+        projects.save(self.p, {"projects": [{"path": str(root)}]})
+        piece = queue.add(root, "docs", "work")["id"]
+        queue.update(root, piece, status="blocked", why=queue.STOPPED, cap_hit={"said": "used up", "usd": 1.25})
+        need, = self.ask("look", lang="en")["needs"]
+        self.assertIn(f"`ccx q run --retry {piece} --max-usd 1.25`", need["yourself"])
+        self.assertIn("in this project's folder", need["yourself"])
+
+    def test_only_a_spending_stop_without_a_run_needs_a_queue_cap_reminder(self):
+        root = self.work.resolve()
+        rid = self.record(ok=False, kind="max_usd", max_usd={"cap": 1, "spent": 1.2}, label="q:q1", parent_run="q-1")
+        hit = {"said": "used up", "day": False, "usd": 2.2}
+        for fields in ({"run": rid, "cap_hit": hit}, {}, {"why": "partial", "cap_hit": hit}, {"status": "failed", "cap_hit": hit},
+                       {"cap_hit": {"said": "daily limit", "day": True}}, {"cap_hit": {"said": "token limit", "day": False}},
+                       {"cap_hit": {"said": "damaged", "usd": "bad"}}, {"cap_hit": {"said": "damaged", "usd": 0}}):
+            item = queue.add(root, "piece", "work")
+            queue.update(root, item["id"], **{"status": "blocked", "why": queue.STOPPED, **fields})
+        need, = self.ask("look")["needs"]
+        self.assertEqual((need["kind"], need["job"]), ("cap", rid))
+
     def test_a_job_whose_folder_is_gone_does_not_go_on(self):
         rid = self.record(cwd=str(self.work / "gone"), result={"status": "blocked", "summary": "x", "open_questions": ["Which?"]})
         self.assertNotIn("go_on", self.row(rid)["can"])
