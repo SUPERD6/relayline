@@ -3536,8 +3536,9 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     # a later run may have changed a left file under its other spelling
     other_names = [n for n, r in pairs.items() if r in held and n != r]
     if mixed := [n for n in mixed if kind.get(n) != "dir"]:              # changed again since: what fits together is taken out all the same
-        joined_in, out_already = undoback.Join(repo, base, ends, of_group, p.runs / began_in, index_start, after_it,
-                                                {n: over[n] for n in staged_only if n in over}).each([n for n in mixed if n not in {*pairs, *pairs.values(), *staged_pairs, *staged_pairs.values(), *hidden}])
+        join = undoback.Join(repo, base, ends, of_group, p.runs / began_in, index_start, after_it,
+                             {n: over[n] for n in staged_only if n in over}, apply=apply)
+        joined_in, out_already = join.each([n for n in mixed if n not in {*pairs, *pairs.values(), *staged_pairs, *staged_pairs.values(), *hidden}])
         mixed = [n for n in mixed if n not in joined_in and n not in out_already]
         left, late_tracked, late_new = ([n for n in x if n not in joined_in] for x in (left, late_tracked, late_new))
         loose = {n: x for n, x in loose.items() if n not in joined_in and n not in out_already}

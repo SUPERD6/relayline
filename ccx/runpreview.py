@@ -1,7 +1,7 @@
-"""The change shown for a run and the undo proposed for it, shared by the API and the page. Reads only.
+"""The change shown for a run and the undo proposed for it, shared by the API and the page.
 
 The preview checks the proposed paths against the same recorded change the person can inspect. It never applies
-the undo or decides who may request or confirm it."""
+the undo, recovers interrupted file swaps or decides who may request or confirm it."""
 from __future__ import annotations
 
 import json
