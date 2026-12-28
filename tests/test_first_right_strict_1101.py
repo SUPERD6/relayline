@@ -45,6 +45,14 @@ class Base(unittest.TestCase):
 
 
 class TestOpeningFailed(Base):
+    def test_an_image_refusal_does_not_count_as_an_agent_mistake(self):
+        refusal = {"kind": "image_refused", "ok": False, "result": {"status": "failed"}}
+        self.assertFalse(ways.opening_failed(refusal))
+        later = {"ok": True}
+        self.assertFalse(ways.attempt_failed({"attempts": [refusal, later]}))
+        failure = {"kind": "error", "ok": False}
+        self.assertTrue(ways.attempt_failed({"attempts": [refusal, failure, later]}))
+
     def test_failed_run_accepted_by_the_lead_drops_out_of_the_strict_number_only(self):
         _run(self.p, "f1", "failed", ok=False, kind="error")
         _verify(self.p, "f1")
