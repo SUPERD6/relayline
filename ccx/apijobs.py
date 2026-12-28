@@ -218,6 +218,7 @@ class Facts:
     def __init__(self, rd, job: Job, verdicts: dict, landed: set, review_on: bool, lang: str | None, came: dict | None = None, tips: dict | None = None):
         self.rd, self.p, self.job, self.lang = rd, rd.p, job, lang
         self.queue_root: Path | None = None                # the list owns this job even when there is no safe command for it
+        self.adoptions: list[tuple[str, tuple[str, str]]] = []  # standalone copies now accepted through a queue
         self.listed: str | None = None                     # the command with which its list (`ccx q`) does this piece (again)
         self.came = came or {}                             # {call: [(when, page | line | ai)]} of what was asked for this job here
         wrote = [r for r in job.runs if r.get("mode") == "write"]
@@ -485,6 +486,8 @@ class Facts:
         rec = self.rec
         what = [rec["run_id"], self.state, rec.get("diffstat"), self.check, self.review, self.taken, self.undo, self.landed, self.copy.get("to"),
                 self.undone, self.in_folder(), self.by_git]
+        if self.adoptions:
+            what.append(self.adoptions)  # losing that association changes how the files would be brought in
         return "r" + hashlib.sha256(json.dumps(what, sort_keys=True, default=str).encode()).hexdigest()[:12]
 
     def by(self) -> dict | None:

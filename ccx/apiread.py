@@ -263,6 +263,8 @@ class Reads:
         self.queues = self._queues(jobs)
         self._where.clear()
         landed = {it.get("run") for q in self.queues.values() for it in q["items"].values() if it.get("merged")}
+        adopted = {it["run"]: (str(root), it["id"]) for root, q in self.queues.items()
+                   for it in q["items"].values() if it.get("adopted") is True and it.get("run") and it.get("worktree")}
         listed = {rid: (root, cmd) for root in self.queues for rid, cmd in self._held(root).items()}
         came = self._try("jobs", self.seen.came, {})
         good, bad, tips = {}, {}, {}
@@ -271,6 +273,8 @@ class Reads:
                 if job.unreadable:
                     raise ValueError
                 good[job.id] = Facts(self.rd, job, verdicts, landed, review_on, lang, came.get(job.id), tips)
+                if adopted:
+                    good[job.id].adoptions = sorted((rid, adopted[rid]) for rid in job.ids if rid in adopted)
                 if not (f := good[job.id]).running:
                     f.queue_root, f.listed = next((listed[rid] for rid in job.ids if rid in listed and f.goes_on_by_itself(rid)), (None, None))
             except DAMAGED:                                # a damaged one hides no other
@@ -695,7 +699,7 @@ class Reads:
             if any(ledger.load_run(self.p, r["run_id"]) != r for r in f.job.runs if r["run_id"] in (row["run"], rid)):
                 return ""
             items = q["items"]
-            if items.get(row["id"]) != row or rid in items:
+            if items.get(row["id"]) != row or queue.norm_id(rid, items) in items:
                 return ""
             if any(it["id"] != row["id"] and it.get("run") in f.job.ids for it in items.values()):
                 return ""

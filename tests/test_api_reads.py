@@ -1203,6 +1203,40 @@ class TestReads(AdapterEnv):
                 copy_back.assert_not_called()
                 launch.assert_not_called()
 
+    def test_accepting_an_adopted_run_requires_the_same_queue_association(self):
+        _, (side,) = self.held_worktrees("side")
+        copy = side.parent / ".ccx-worktrees" / side.name / "attempt"
+        copy.mkdir(parents=True)
+        rid = self.record(cwd=str(copy), asked_in=str(side), label="manual")
+        queue.update(side, "q1", run=rid, adopted=True, worktree=str(copy), status="done", questions=[])
+        before = self.row(rid)
+        queue.update(side, "q1", run=None)
+        with (mock.patch("ccx.filemoves.take", return_value=1) as take,
+              mock.patch("ccx.apidoes.Does._ccx", return_value={"accepted": True}) as merge):
+            out = self.api.call("accept", {"job": rid, "seen": before["rev"], "ok": True,
+                                           "request_id": "old-association"}, ME)
+            take.assert_not_called()
+            merge.assert_not_called()
+            self.assertEqual(out["error"]["code"], "changed", out)
+
+    def test_a_numeric_run_id_may_already_name_a_different_piece(self):
+        _, (side,) = self.held_worktrees("side")
+        copy = side.parent / ".ccx-worktrees" / side.name / "attempt"
+        copy.mkdir(parents=True)
+        queue.add(side, "another piece", "work")
+        (self.p.runs / "1").mkdir(parents=True)
+        with mock.patch.object(ledger, "new_run_id", return_value="1"):
+            rid = self.record(cwd=str(copy), asked_in=str(side), label="q:q2", parent_run="q-2")
+        queue.update(side, "q2", run=rid, worktree=str(copy), status="done", questions=[])
+        row = self.row(rid)
+        with (mock.patch("ccx.accept.as_it_ended"),
+              mock.patch("ccx.apidoes.Does._ccx", return_value={"accepted": False}) as merge):
+            out = self.api.call("accept", {"job": rid, "seen": row["rev"], "ok": True,
+                                           "request_id": "ambiguous-number"}, ME)
+            merge.assert_not_called()
+            self.assertEqual(out["error"]["code"], "cannot", out)
+            self.assertNotIn("next", out["error"])
+
     def test_a_single_queue_piece_cannot_claim_a_standalone_job_by_number(self):
         _, (side,) = self.held_worktrees("side")
         rid = self.record(cwd=str(side), label="standalone",
