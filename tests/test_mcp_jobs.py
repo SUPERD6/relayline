@@ -2044,6 +2044,17 @@ class TestJobs(JobsEnv):
     def test_stopping_by_an_answer_reaches_the_fix_after_a_late_review(self):
         self.assertEqual(self._stop_by_an_answer(), ("running", "the fix after its late review was told to stop"))
 
+    def test_an_answer_only_redirects_stop_to_work_started_by_this_sender(self):
+        from ccx import owed
+
+        jobs = self._jobs()
+        work = self._record_of(state="finished", ok=True, kind="ok")
+        self._job_row(jobs, work)
+        with mock.patch.object(owed, "being_made", return_value=True):
+            self.assertEqual(jobs._late_review_to_stop({"work_run": work}), work)
+            with mock.patch.object(jobs, "actor", "codex"):
+                self.assertIsNone(jobs._late_review_to_stop({"work_run": work}))
+
     def test_the_fix_starts_while_stopping_the_review_by_an_answer(self):
         self.assertEqual(self._stop_by_an_answer(starts_during_stop=True), ("running", "the fix after its late review was told to stop"))
 

@@ -1551,7 +1551,8 @@ class Jobs:
     def _late_review_to_stop(self, rec: dict) -> str | None:
         work = rec.get("work_run") or rec["run_id"]
         if owed.being_made(self.p, work):
-            return work
+            # The sender of an answer need not have started the work it names.
+            return work if not rec.get("work_run") or self._started_here(work, self.actor) else None
         # An answer names the fix once it starts. The late review is still marked on the original run.
         if not rec.get("work_run"):
             return None
