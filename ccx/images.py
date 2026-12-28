@@ -7,6 +7,7 @@ import hashlib
 import os
 import re
 import stat
+import string
 import struct
 import zlib
 from dataclasses import dataclass
@@ -92,17 +93,31 @@ def _spaced(literal: str) -> str:
 
 
 _PNG = b"\x89PNG\r\n\x1a\n"
-# Look for the file signature, regardless of the label on a dump. Whitespace
-# and field splits are handled by the same scanner for every representation.
-_HEADERS = ("data:image", base64.b64encode(_PNG[:6]).decode(), r"\x89PNG", "\x89PNG")
-# Decimal and hex dumps may be grouped or wrapped between fields. Match
-# separators in place, without building a normalized copy of the reply.
-_DUMP_HEADERS = tuple("".join(fmt.format(byte) for byte in _PNG)
-                      for fmt in ("{}", "{:03d}", "{:02x}", r"\x{:02x}", "0x{:02x}"))
-_DUMP_SEPARATORS = "-:,_"
-_DUMP_GAP = rf"[\s{re.escape(_DUMP_SEPARATORS)}]*"
-_INLINE = re.compile("|".join([*map(_spaced, _HEADERS),
-                             *(_DUMP_GAP.join(map(re.escape, h)) for h in _DUMP_HEADERS)]), re.I)
+# Each position has alternative spellings, none a prefix of another. Keep
+# choices local to a byte rather than generating every possible whole dump.
+_Header = tuple[tuple[str, ...], ...]
+_SEPARATORS = "".join(c for c in string.punctuation if c not in "\\$%") + "，；：、"
+
+
+def _byte_header(spec: str, *prefixes: str) -> tuple[_Header, str]:
+    """Short alternatives for field edges and a compact regex for scanning long strings in place."""
+    # Neither prefixes nor digits consume separators. Skip gaps once, even
+    # on a mismatch after a very long run of spaces.
+    gap = rf"[\s{re.escape(_SEPARATORS)}]*+"
+    prefix = "|".join(gap.join(map(re.escape, p)) for p in prefixes)
+    lead = f"(?:(?:{prefix}){gap})?" if prefix else ""
+    tokens, patterns = [], []
+    for byte in _PNG:
+        digits = format(byte, spec)
+        padding = 4 - len(digits)  # from unpadded up to a four-digit escape
+        tokens.append(tuple(p + "0" * n + digits for p in ("", *prefixes) for n in range(padding + 1)))
+        patterns.append(lead + rf"(?:0{gap}){{0,{padding}}}+" + gap.join(digits))
+    return tuple(tokens), gap.join(patterns)
+
+
+_TEXT = ("data:image", base64.b64encode(_PNG[:6]).decode().lower(), r"\x89png", "\x89png")
+_DUMPS = (_byte_header("d"), _byte_header("x", "0x", r"\x", r"\u", "$", "%"))
+_INLINE = re.compile("|".join([*map(_spaced, _TEXT), *(pattern for _, pattern in _DUMPS)]), re.I)
 _OMITTED = "[image omitted]"
 # For an unfinished image only, require every token to look like prose or a path.
 _TOKEN = re.compile(r"[A-Za-z0-9+/=\\._-]+")
@@ -223,38 +238,61 @@ def _header_edges(value: str, size: int, separators: str) -> str:
 def _header_offsets(text: dict[str, str]) -> dict[str, int]:
     """Find headers inside fields and across their boundaries, independent of JSON key order."""
     offsets = {k: m.start() for k, v in text.items() if (m := _INLINE.search(v))}
-    _split_headers(text, offsets, _HEADERS, "")
-    _split_headers(text, offsets, _DUMP_HEADERS, _DUMP_SEPARATORS)
+    if len(text) > 1:
+        _split_header(text, offsets, (_TEXT,), "")
+        for header, _ in _DUMPS:
+            _split_header(text, offsets, header, _SEPARATORS)
     return offsets
 
 
-def _split_headers(text: dict[str, str], offsets: dict[str, int], headers: tuple[str, ...], separators: str) -> None:
-    size = max(map(len, headers))
+def _remainder(header: _Header, piece: str) -> _Header | None:
+    """None for a mismatch, () for a complete header, otherwise what still needs matching."""
+    for index, forms in enumerate(header):
+        if not piece:
+            return header[index:]
+        for word in forms:
+            if piece.startswith(word):
+                piece = piece[len(word):]
+                break
+        else:
+            # A field can end inside a byte, including in its prefix.
+            partial = tuple(word[len(piece):] for word in forms if word.startswith(piece))
+            return (partial, *header[index + 1:]) if partial else None
+    return ()
+
+
+def _split_header(text: dict[str, str], offsets: dict[str, int], header: _Header, separators: str) -> None:
+    size = sum(max(map(len, forms)) for forms in header)
     compact = {k: piece for k, v in text.items() if (piece := _header_edges(v, size, separators))}
 
     # Only six possible fields. Follow matching prefixes of the short header, never shuffle whole replies.
     def continuations(rest, keys):
         for key in keys:
-            piece = compact[key]
-            if piece.startswith(rest):
+            more = _remainder(rest, compact[key])
+            if more == ():
                 yield (key,)
-            elif rest.startswith(piece):
-                for tail in continuations(rest[len(piece):], keys - {key}):
+            elif more:
+                for tail in continuations(more, keys - {key}):
                     yield (key, *tail)
 
-    for header in map(str.lower, headers):
-        for n in range(1, len(header)):
-            for key, piece in compact.items():
-                if not piece.endswith(header[:n]):
-                    continue
-                for others in continuations(header[n:], compact.keys() - {key}):
-                    start = len(text[key])
-                    for _ in range(n):
-                        start -= 1
-                        while text[key][start].isspace() or text[key][start] in separators:
-                            start -= 1
-                    offsets[key] = min(start, offsets.get(key, start))
-                    offsets.update(dict.fromkeys(others, 0))
+    for key, piece in compact.items():
+        longest = 0
+        for n in range(1, min(size, len(piece) + 1)):
+            rest = _remainder(header, piece[-n:])
+            if not rest:
+                continue
+            for others in continuations(rest, compact.keys() - {key}):
+                longest = n
+                offsets.update(dict.fromkeys(others, 0))
+        # Several suffixes (89, 089, 0x089) can match. Walk back over
+        # potentially long separators only once, to the earliest start.
+        if longest and offsets.get(key) != 0:
+            start = len(text[key])
+            for _ in range(longest):
+                start -= 1
+                while text[key][start].isspace() or text[key][start] in separators:
+                    start -= 1
+            offsets[key] = min(start, offsets.get(key, start))
 
 
 def _plain_text(value: str) -> bool:

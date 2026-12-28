@@ -155,6 +155,15 @@ class TestImageInput(AdapterEnv):
     def test_hex_dump_stays_out_of_the_receipt_and_run_files(self):
         self.check_byte_dump(png().hex())
 
+    def test_python_hex_dump_stays_out_of_the_receipt_and_run_files(self):
+        self.check_byte_dump(" ".join(map(hex, png())))
+
+    def test_split_byte_dump_stays_out_of_the_receipt_and_run_files(self):
+        dump = ", ".join(map(hex, png()))
+        parts = dump[:9], dump[9:31], dump[31:]
+        self.check_echo({"next_step": "Read " + parts[0], "verification": parts[1], "summary": parts[2]},
+                        extra=parts)
+
     def test_bitconverter_dump_stays_out_of_the_receipt_and_run_files(self):
         self.check_byte_dump(png().hex("-").upper())
 
@@ -172,13 +181,14 @@ class TestImageInput(AdapterEnv):
         for _ in range(2):
             forms.append(json.dumps(forms[-1])[1:-1])
         needles = {form.encode() for form in forms}
-        for needle in needles:
-            self.assertNotIn(needle, json.dumps(out).encode())
+        printed = json.dumps(out).encode()
+        leaks = ["receipt"] if any(needle in printed for needle in needles) else []
         for f in folder.rglob("*"):
             if f.is_file():
                 data = f.read_bytes()
-                for needle in needles:
-                    self.assertNotIn(needle, data, f)
+                if any(needle in data for needle in needles):
+                    leaks.append(str(f.relative_to(folder)))
+        self.assertEqual(leaks, [])
         self.assertIn("[image omitted]", out["summary"])
         self.assertIn("[image omitted]", self.rec(out["run_id"])["result"]["summary"])
 
@@ -980,6 +990,44 @@ def test_dump_signature_can_cross_fields_without_a_label(dump):
                      "commands_run": ["pytest -q"]}
 
 
+@pytest.mark.parametrize("tokens", [
+    list(map(hex, png())),
+    [f"{b:X}" for b in png()],
+    [fr"\x{b:x}" for b in png()],
+    [fr"\u{b:04x}" for b in png()],
+    [f"%{b:02X}" for b in png()],
+    [f"{b:03d}" if i % 2 else str(b) for i, b in enumerate(png())],
+    [("0X", "", "$")[i % 3] + format(b, "X" if i % 2 else "02x") for i, b in enumerate(png())],
+], ids=["python-hex", "bare", "escaped", "unicode", "percent", "decimal", "mixed-hex"])
+def test_byte_prefixes_and_padding_can_vary_even_across_fields(tokens):
+    sep = " | "
+    dump = sep.join(tokens)
+    assert images.without_data("Read " + dump) == "Read [image omitted]"
+    assert images.reply_text({"summary": "Read " + dump}) == {"summary": "Read [image omitted]"}
+    # Split even within the first prefix, then at every position in the
+    # remaining signature. Insert the last field first in the JSON object.
+    for cut in range(2, len(sep.join(tokens[:8]))):
+        fields = {"next_step": dump[cut:], "summary": "Read " + dump[:1],
+                  "verification": dump[1:cut], "commands_run": ["pytest -q"]}
+        assert images.reply_text(fields) == {
+            "summary": "Read [image omitted]", "verification": "[image omitted]",
+            "next_step": "[image omitted]", "commands_run": ["pytest -q"],
+        }, cut
+
+
+def test_quoted_byte_dump_in_a_command_preserves_unrelated_fields():
+    fields = {"summary": "Read the chart", "commands_run": ["git status", "print " + repr(list(map(hex, png())))],
+              "files_changed": ["src/services/HTTPClient.tsx"], "verification": "Tests passed."}
+    assert images.reply_text(fields) == {**fields, "commands_run": ["git status", "[image omitted]"]}
+
+
+def test_nearby_numeric_text_without_the_whole_signature_is_kept():
+    near = " ".join(map(hex, png()[:7] + b"\x0b"))
+    fields = {"summary": "Register " + near, "verification": "Tests: 12/12.", "commands_run": ["echo 0x89"]}
+    assert images.without_data(near) == near
+    assert images.reply_text(fields) == fields
+
+
 @pytest.mark.parametrize("sep", ["-", ":", ",", "_"])
 def test_separated_dump_keeps_its_signature_across_line_and_field_boundaries(sep):
     raw = png()
@@ -992,18 +1040,27 @@ def test_separated_dump_keeps_its_signature_across_line_and_field_boundaries(sep
     assert images.reply_text({"summary": dump[:11] + "\n" + dump[11:]})["summary"] == "[image omitted]"
 
 
-def test_large_separated_dump_does_not_copy_the_payload_to_recognize_its_header():
-    dump = png(note=b"x" * (128 * 1024)).hex("-").upper()
+@pytest.mark.parametrize("case", ["dump", "split", "near"])
+def test_large_separated_dump_does_not_copy_the_payload_to_recognize_its_header(case):
+    if case == "split":
+        dump = "0x0089" + " " * (128 * 1024)
+        fields = {"summary": dump, "verification": " ".join(map(hex, png()[1:]))}
+    elif case == "near":
+        dump = "0x89 0x50 0x4e 0x47 0xd 0xa 0x1a 0xb " * 4096
+        fields = {"summary": dump}
+    else:
+        dump = png(note=b"x" * (128 * 1024)).hex("-").upper()
+        fields = {"summary": dump}
     tracing = tracemalloc.is_tracing()
     if not tracing:
         tracemalloc.start()
     try:
-        reply = images.reply_text({"summary": dump})
+        reply = images.reply_text(fields)
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         if not tracing:
             tracemalloc.stop()
-    assert reply == {"summary": "[image omitted]"}
+    assert reply == (fields if case == "near" else dict.fromkeys(fields, "[image omitted]"))
     if not tracing:
         assert peak < len(dump)
 

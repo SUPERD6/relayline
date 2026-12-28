@@ -5,5 +5,6 @@
   These limits apply even to earlier run IDs in the same session. Image follow-ups override earlier requests
   for parallel work. Image writes skip configured page walks and explain why in the receipt.
   The receipt distinguishes a request from an explicit rejection, including a warning that Codex is proceeding
-  without images. Such runs fail. Logs omit decimal and hexadecimal PNG dumps. For a transcript missing its
+  without images. Such runs fail. Logs filter common decimal and hexadecimal PNG byte dumps, including
+  unpadded Python `hex()` output split across reply fields. For a transcript missing its
   session ID, a handoff checks the rollout filename and stops if it cannot rule out an image session (#2178).
