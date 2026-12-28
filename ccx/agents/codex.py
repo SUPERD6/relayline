@@ -444,9 +444,17 @@ def image_event(line: str, expected: dict | None = None, names: re.Pattern[str] 
     elif kind in ("error", "warning", codex_log.TURN_FAILED):
         # Never copy diagnostic text. Even a short, prefixed message can be a middle or last chunk.
         error = event.get("error")
-        fields = [event.get("message"), event.get("code"), event.get("detail")]
-        fields += [error.get("message"), error.get("code")] if isinstance(error, dict) else [error]
-        safe = image_diagnostic(" ".join(s for s in fields if isinstance(s, str)), names).strip()
+        fields = [obj.get(key) for obj in (event, error) if isinstance(obj, dict)
+                  for key in ("message", "code", "detail")]
+        if isinstance(error, str):
+            fields.append(error)
+        parts = [s for s in fields if isinstance(s, str) and s]
+        # A code or detail must not change the end of "Proceeding without images".
+        # Also classify the whole diagnostic when the fields split a sentence.
+        if len(parts) > 1 and any(image_diagnostic(s, names).strip() == IMAGE_REFUSED for s in parts):
+            safe = IMAGE_REFUSED
+        else:
+            safe = image_diagnostic(" ".join(parts), names).strip()
         if kind == "warning" and safe != IMAGE_REFUSED:
             return ""
         out = {"type": codex_log.TURN_FAILED if kind == codex_log.TURN_FAILED else "error",

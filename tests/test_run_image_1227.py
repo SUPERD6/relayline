@@ -847,6 +847,26 @@ def test_rejection_must_target_the_input(source, message, refused):
         assert answer.ok and answer.result["status"] == "done"
 
 
+@pytest.mark.parametrize("fields, refused", [
+    ({"message": "Proceeding without images", "code": "WARN"}, True),
+    ({"message": "Continuing without the input image", "detail": "Text only"}, True),
+    ({"error": {"message": "Proceeding without images", "code": "WARN"}}, True),
+    ({"error": {"code": "WARN", "detail": "Proceeding without images"}}, True),
+    ({"message": "Image inputs", "detail": "are disabled."}, True),
+    ({"message": "Proceeding without image previews", "code": "WARN"}, False),
+    ({"message": "Image attached.", "detail": "Failed to update cache."}, False),
+])
+def test_warning_fields_preserve_input_refusals(fields, refused):
+    warning = codex.image_event(json.dumps({"type": "warning", **fields}))
+    done = codex.image_event(json.dumps({"type": "item.completed", "item": {
+        "type": "agent_message", "text": '{"status":"done"}'}}))
+    answer = codex.parse_codex(warning + done, "", 0, None)
+    if refused:
+        assert not answer.ok and answer.kind == "image_refused" and answer.result is None
+    else:
+        assert answer.ok and answer.result["status"] == "done"
+
+
 def test_diagnostic_treats_selected_paths_as_a_unit(tmp_path):
     shot = tmp_path / "preview" / "report.txt [draft]; 10.30 am.PNG"
     names = codex.image_names(["exec", "--image", str(shot), "--json"], tmp_path)
