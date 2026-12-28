@@ -908,7 +908,9 @@ def _fixed(p, rec: dict) -> dict | None:
 
 def _broken_fix_link(rec: dict) -> bool:
     parent = rec.get("resumed_from")
-    return bool(rec.get("review_round")) and parent not in (None, "") and not printed.is_run_id(parent)
+    # Older fix rounds recorded review_of when they finished, without a review_round field.
+    fix = rec.get("review_of") or rec.get("review_round")
+    return bool(fix) and parent not in (None, "") and not printed.is_run_id(parent)
 
 
 def _needs_fix_limits(it: dict, rec: dict | None = None, *, p=None) -> bool:

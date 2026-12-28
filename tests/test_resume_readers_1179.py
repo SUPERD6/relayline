@@ -514,16 +514,22 @@ def test_an_interrupted_fix_with_no_recorded_attempt_does_not_invent_one(tmp_pat
     assert row["tries"] == 0 and row["tries_incomplete"] is True and "resumed_from" in row["summary"]
 
 
-def test_a_known_review_parent_still_allows_a_remaining_try(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_a_known_review_parent_still_allows_a_remaining_try(tmp_path, monkeypatch, legacy):
     p, middle, _ = chain(tmp_path, ["7"])
+    if legacy:
+        middle.pop("review_round")
     q, _ = recover_fix(p, {**middle, "review_of": "7"}, monkeypatch, earlier_failure=False)
     assert [it["failures"] for it in queue.ready(q)] == [1]
 
 
 @pytest.mark.parametrize("finished", [False, True], ids=["cut-off", "finished"])
-@pytest.mark.parametrize("contents", [None, "{", '["7"]'], ids=["missing", "truncated", "not-a-record"])
-def test_recovery_needs_a_readable_review_parent_to_retry(tmp_path, monkeypatch, finished, contents):
+@pytest.mark.parametrize("legacy,contents", [(False, None), (False, "{"), (False, '["7"]'), (True, None), (True, "{")],
+                         ids=["missing", "truncated", "not-a-record", "legacy-missing", "legacy-truncated"])
+def test_recovery_needs_a_readable_review_parent_to_retry(tmp_path, monkeypatch, finished, legacy, contents):
     p, middle, _ = chain(tmp_path, ["7"])
+    if legacy:
+        middle.pop("review_round")
     if contents is not None:
         (p.runs / "gone").mkdir()
         (p.runs / "gone" / "run.json").write_text(contents, encoding="utf-8")

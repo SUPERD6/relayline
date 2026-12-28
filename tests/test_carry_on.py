@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -983,9 +984,6 @@ def test_odd_values_in_a_record_do_not_end_it(p, tree):
 
 
 def test_which_resumed_runs_take_the_folder(p, tree):
-    from types import SimpleNamespace
-
-    from ccx.commands import carry_on
     on = {"route": {"carried_on": {"from": "claude", "session": CSID}}}
     d = record(p, tree, name=time.strftime("%Y%m%d") + "-000000-0001", state="finished", **on)
     for more, takes in (({}, True), ({"continued": True}, False)):
@@ -993,6 +991,54 @@ def test_which_resumed_runs_take_the_folder(p, tree):
         with mock.patch.object(folderhold, "hold", return_value=lambda: None) as hold:
             with carry_on.resumed(p, SimpleNamespace(), prev):
                 assert hold.called is takes
+
+
+@pytest.mark.parametrize("only_look", [False, True], ids=["foreground", "preflight"])
+@pytest.mark.parametrize("mode,after", [("write", None), ("read", "write")])
+def test_writing_with_a_broken_link_refuses_an_occupied_folder(p, tree, only_look, mode, after):
+    record(p, tree, host="elsewhere", session_id="another")
+    prev = {"run_id": "latest", "cwd": str(tree / "sub"), "mode": mode, "session_id": "mine",
+            "job_limits": {}, "resumed_from": ["bad"]}
+    with pytest.raises(delegate.SessionBusy, match="at work in this folder"):
+        with carry_on.resumed(p, SimpleNamespace(mode=after), prev, only_look=only_look):
+            pytest.fail("started a second writer")
+    assert not sessionguard._sessions
+
+
+@pytest.mark.parametrize("parent", [
+    None, "{", '["bad"]', "{}", '{"run_id":"parent"}', '{"run_id":"different"}',
+    '{"run_id":"parent","route":["bad"]}', '{"run_id":"parent","resume_chain":1}',
+    '{"run_id":"parent","resumed_from":"latest"}', '{"run_id":"parent","resumed_from":"parent"}',
+    '{"run_id":"parent","resumed_from":"../other"}',
+], ids=["gone", "truncated", "array", "empty", "id-only", "wrong-run", "bad-route", "lost-link", "cycle", "self", "bad-path"])
+def test_unknown_origin_holds_the_current_folder_only_while_writing(p, tree, parent):
+    if parent is not None:
+        (p.runs / "parent").mkdir()
+        (p.runs / "parent" / "run.json").write_text(parent, encoding="utf-8")
+    prev = {"run_id": "latest", "cwd": str(tree / "sub"), "mode": "write", "job_limits": {},
+            "resumed_from": "parent"}
+    with carry_on.resumed(p, SimpleNamespace(), prev):
+        assert folderhold._key(tree) in sessionguard._sessions
+    assert not sessionguard._sessions
+    with carry_on.resumed(p, SimpleNamespace(), prev, only_look=True):
+        assert not sessionguard._sessions
+
+
+@pytest.mark.parametrize("mode,after", [("read", None), ("write", "read")])
+def test_reading_across_a_bad_link_does_not_take_the_folder(p, tree, mode, after):
+    record(p, tree, host="elsewhere", session_id="another")
+    prev = {"run_id": "latest", "cwd": str(tree), "mode": mode, "resumed_from": {"id": "older"}}
+    with carry_on.resumed(p, SimpleNamespace(mode=after), prev):
+        assert not sessionguard._sessions
+
+
+def test_an_ordinary_writer_or_a_new_task_does_not_inherit_a_folder_hold(p, tree):
+    record(p, tree, host="elsewhere", session_id="another")
+    record(p, tree, name="ordinary", state="finished", resume_chain=0)
+    prev = {"run_id": "latest", "cwd": str(tree), "mode": "write"}
+    for more in ({}, {"resumed_from": ""}, {"resumed_from": "ordinary"}, {"continued": True, "resumed_from": ["bad"]}):
+        with carry_on.resumed(p, SimpleNamespace(), {**prev, **more}):
+            assert not sessionguard._sessions
 
 
 def test_the_folder_is_let_go_when_somebody_is_at_work_in_it(p, tree):

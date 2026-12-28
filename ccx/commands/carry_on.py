@@ -296,22 +296,35 @@ def _folder(p, a, cwd: Path, what: str, only_look: bool):
         let_go()
 
 
+def _needs_folder(p, prev: dict, writing: bool) -> bool:
+    """A carried job takes the folder again. When the chain cannot tell, protect a writer in its own folder."""
+    from .. import ledger
+    rec, rid = prev, prev.get("run_id")
+    seen = {rid} if printed.is_run_id(rid) else set()
+    while True:
+        route = rec.get("route")
+        if route is not None and not isinstance(route, dict):
+            return writing
+        if route and route.get("carried_on"):
+            return True
+        if rec.get("continued"):  # a new task in the same session
+            return False
+        up = rec.get("resumed_from")
+        if up in (None, ""):
+            return writing and bool(rec.get("resume_chain"))
+        if not printed.is_run_id(up) or up in seen:
+            return writing
+        seen.add(up)
+        rec, _ = ledger.look_record(p.runs / up / "run.json")
+        if not rec or rec.get("run_id") != up or len(rec) == 1:  # a missing record, another run or only its id
+            return writing
+
+
 @contextmanager
 def resumed(p, a, prev: dict, only_look: bool = False):
-    """Around `ccx resume` of a run that carried on: it takes the folder again, as another may have it by now."""
-    from .. import ledger
-    rec, seen = prev, set()
-    while rec and not (rec.get("route") or {}).get("carried_on"):
-        up = rec.get("resumed_from")
-        if not printed.is_run_id(up) or up in seen or rec.get("continued"):  # continued: a new task in that session
-            rec = {}
-            break
-        seen.add(up)
-        try:
-            rec = ledger.load_run(p, up)
-        except (ValueError, OSError):
-            rec = {}
-    if not rec or not prev.get("cwd"):
+    """`--after` can change the mode. Both it and `resume` work in the folder of the run named now."""
+    mode = getattr(a, "mode", None) or prev.get("mode")
+    if not prev.get("cwd") or not _needs_folder(p, prev, mode == "write"):
         yield
         return
     with _folder(p, a, Path(prev["cwd"]), f"resuming {prev.get('run_id')}", only_look):
