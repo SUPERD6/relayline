@@ -95,6 +95,15 @@ def test_one_that_is_not_named_again_is_kept(root, window):
     assert (req.budget_usd, jobcost.fields(req)["budget_usd"], window[0]) == (0.5, 0.5, [])
 
 
+def test_a_resume_from_when_only_held_to_recorded_the_budget(root, window):
+    prev = {**before(), "held_to": {"budget_usd": 0.5}}
+    req = Request(to="codex", brief="x", resume_run="r1")
+    jobcost.take_over(paths(), req, prev)
+    assert (req.budget_usd, window[0]) == (0.5, [])
+    jobcost.look(paths(), prev, {"budget_usd": 1, "caps_named": ("budget_usd",)}, ask=True)
+    assert window[0] == ["resume r1 --budget 1"]
+
+
 @pytest.mark.parametrize("amount", ["nan", "inf", "-1"])
 def test_what_is_no_amount_is_refused(root, window, amount):
     with pytest.raises(ValueError, match="--budget"):

@@ -362,6 +362,8 @@ class TestRefusals(StopResume):
                       self.cli("resume", "20261216-101500-ab12", "--yes", code=3)["error"])
         err = self.cli("resume", "w-20261216-101500-ab12", "--model", "m", "--check", "x", code=3)["error"]
         self.assertIn("--model, --check can't go with a pipeline id", err)
+        err = self.cli("resume", "w-20261216-101500-ab12", "--auto-escalate", "--subagents", "auto", "--context", "on", code=3)["error"]
+        self.assertIn("--auto-escalate, --subagents, --context can't go with a pipeline id", err)
         err = self.cli("resume", "w-20261216-101500-ab12", "--yes", "--max-usd", "2", code=3)["error"]
         self.assertIn("no pipeline w-20261216-101500-ab12", err)          # taken: only the id is unknown
 

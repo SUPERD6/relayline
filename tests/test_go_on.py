@@ -199,6 +199,57 @@ class GoesOn(Alarmed):
         self.rings()
         self.assertEqual((self.last()["went_on"]["n"], self.last()["mcp_asked"], self.last().get("held_to")), (1, False, None))
 
+    def test_manual_resumes_keep_subagents_off(self):
+        rid, _ = self.stopped("--no-subagents", status="done")
+        for _ in range(2):
+            rid = self.ccx("resume", rid, "go on")[1]["run_id"]
+            argv = self.calls()[-1]["argv"]
+            self.assertNotIn("Agent", argv[argv.index("--tools") + 1].split(","))
+            self.assertNotIn("went_on", self.rec(rid))
+
+    def test_manual_resumes_keep_the_number_of_subagents(self):
+        rid = self.ccx("run", "--from", "claude", "--to", "codex", "--mode", "write", "--tier", "T2", "--review", "off",
+                       "--subagents", "3", "write b.py")[1]["run_id"]
+        for _ in range(2):
+            rid = self.ccx("resume", rid, "go on")[1]["run_id"]
+            self.assertIn("agents.max_concurrent_threads_per_session=3", self.calls()[-1]["argv"])
+
+    def test_manual_resume_does_not_climb_after_a_failure(self):
+        rid, _ = self.stopped("--no-escalate", status="done")
+        with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE="blocked"):
+            new = self.ccx("resume", rid, "go on")[1]["run_id"]
+        self.assertEqual(len(self.rec(new)["attempts"]), 1)
+
+    def test_manual_restart_keeps_the_leads_work_out(self):
+        rid, _ = self.stopped("--context", "off", status="done")
+        self.went_down(rid, session_id=None)
+        with mock.patch("ccx.context_share.for_run", return_value=("what the lead did", {})) as share:
+            new = self.ccx("resume", rid, "go on")[1]["run_id"]
+        share.assert_not_called()
+        self.assertEqual(self.rec(new)["held_to"]["share_context"], "off")
+
+    def test_manual_resumes_keep_the_budget_last_named_even_when_zero(self):
+        rid, _ = self.stopped("--budget", "1.5", status="done")
+        for flags, budget in (([], 1.5), (["--budget", "0"], 0), ([], 0)):
+            rid = self.ccx("resume", rid, *flags, "go on")[1]["run_id"]
+            self.assertEqual(self.rec(rid)["budget_usd"], budget)
+
+    def test_a_manual_change_holds_when_resumed_again(self):
+        self.p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+        self.p.user_tiers.write_text("[defaults]\nmax_depth = 2\n", encoding="utf-8")
+        rid, _ = self.stopped("--no-subagents", "--no-escalate", "--context", "off", "--budget", "1.5", status="done")
+        self.went_down(rid, session_id=None)
+        with mock.patch("ccx.context_share.for_run", return_value=("what the lead did", {})):
+            rid = self.ccx("resume", rid, "--subagents", "2", "--auto-escalate", "--context", "on", "go on")[1]["run_id"]
+        self.assertIn("what the lead did", self.calls()[-1]["prompt"])
+        self.assertIn("one more level", self.calls()[-1]["prompt"])
+        rid = self.ccx("resume", rid, "go on")[1]["run_id"]
+        self.assertEqual(self.rec(rid)["held_to"], {"subagents": "2", "budget_usd": 1.5})
+        self.assertTrue(self.rec(rid)["no_fallback"])
+        rid = self.ccx("resume", rid, "--no-subagents", "--no-escalate", "--context", "off", "go on")[1]["run_id"]
+        rid = self.ccx("resume", rid, "--subagents", "auto", "go on")[1]["run_id"]
+        self.assertEqual(self.rec(rid)["held_to"], {"escalate": False, "share_context": "off", "budget_usd": 1.5})
+
     def test_a_tool_that_meanwhile_no_longer_keeps_to_reading_does_not_go_on(self):
         with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE="quota"):
             got = self.ccx("run", "--from", "codex", "--to", "claude", "--mode", "read", "--no-fallback", "--force",

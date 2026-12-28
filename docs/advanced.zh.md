@@ -40,7 +40,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `doctor --codex-rule` | 打印一条规则，让沙箱里的 Codex 主导能在沙箱外运行 ccx | 实验性（还没在真实运行里核对过） |
 | `run` | 把一件事交给另一个智能体（全部选项见下） | 实测：见[实测](measured.zh.md) |
 | `show` | 查看一次运行：`--full`、`--wait [秒]`、`--any`（多个 id） | 普通功能 |
-| `resume` | 在同一个子会话里接着做。`--bg --wait`、`--env-fixed`、`--model --effort`、`--review`、`--reviewer`、`--check`、`--tier`、`--no-escalate`、`--no-fallback`、`--budget`、`--max-usd`、`--max-tokens`、`--namecheck`、`--from`、`--brief-file`、`--user-task-file` | 普通功能 |
+| `resume` | 在同一个子会话里接着做。`--bg --wait`、`--env-fixed`、`--model --effort`、`--review`、`--reviewer`、`--check`、`--tier`、`--no-escalate`、`--no-fallback`、`--budget`、`--max-usd`、`--max-tokens`、`--namecheck`、`--from`、`--brief-file`、`--user-task-file`。保留已记录的子任务数量或禁令、子任务预算、`--no-escalate` 和 `--context off`。要改时用 `--subagents auto\|off\|N`（`--no-subagents` 等同 off）、`--budget USD`、`--auto-escalate`（恢复本机升档设置）或 `--context auto\|on\|off`（只有重开会话时才会分享主会话最近的工作）。 | 普通功能。手动续跑时保留和修改这几项限制仍属实验性，只用假 CLI 验过。 |
 | `stop` | 停掉正在跑的委派（整棵进程树）。`--wait`。只有确认进程已经退出才算停了；确认不了就返回 `status: stop_unknown`、退出码 2，并写明下一步查什么（#1340）。`--abandon`：不再管这个运行，不结束它的进程，记成 `abandoned`（实验性，只用假 CLI 测过） | 普通功能 |
 | `undo` | 把可写运行改过的文件放回去，已经收进项目的就从项目里撤；不带 `--apply` 只演练；`--wrong` 同时记一个判定；`--piece` 用于合并批次的运行；运行本身或接续它的运行还在跑时，在副本里的 `--apply` 会被拒绝（先 `ccx stop`；不带 `--apply` 的预演照常，并说明这一点；#888） | 普通功能 |
 | `ui` | 实时页面：`--project`、`--no-open`、`--port`、`--days`、`--export FILE`、`--demo`、`--keep`；`--chat` 打开[聊天页](chat-page.zh.md)，加 `--demo` 用虚构数据，`--window` 开成单独窗口，`--icon` 在 Windows 桌面放图标（实验性）；`--workbench` 改开[工作台](workbench.zh.md)，回复、验收、退回先预览、第二次点击才写（实验性） | 普通功能（`--workbench` 为实验性） |

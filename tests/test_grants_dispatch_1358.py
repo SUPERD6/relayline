@@ -741,6 +741,11 @@ class TestRunAndResume(DispatchEnv):
         gid = self.issue(argv)
         self.refused(self.run_it(["resume", rid, "now inspect gamma"], gid), gid, "mismatch")
         self.refused(self.run_it([*argv[:2], "--budget", "50", argv[2]], gid), gid, "mismatch")
+        lifted = [*argv, "--subagents", "auto", "--auto-escalate", "--context", "on"]
+        shown = grant_actions._describe(self.op(lifted), {"mode": "read"})
+        for flag in ("--subagents auto", "--auto-escalate", "--context on"):
+            self.assertIn(flag, shown)
+            self.refused(self.run_it([*argv, *flag.split()], gid), gid, "mismatch")
         self.ccx("verify", rid, "--ok", "0", "--note", "no")
         self.refused(self.run_it(argv, gid), gid, "changed")
         self.assertEqual((self.asked("beta"), self.asked("gamma")), (0, 0))

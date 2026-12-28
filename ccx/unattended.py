@@ -1,5 +1,5 @@
-"""What a run takes along that ccx's alarm started with nobody there (ccx/commands/go_on.py, ccx/standby.py): when and why, and
-what whoever gave the work held it to."""
+"""When and why ccx's alarm started a run (ccx/commands/go_on.py, ccx/standby.py), and the limits kept by both
+the alarm and a manual `ccx resume`."""
 from __future__ import annotations
 
 import json
@@ -23,14 +23,24 @@ LIMITS = {"allow_subagents": True, "subagents": "auto", "budget_usd": None, "esc
 
 def limits(req) -> dict:
     """For its record: what whoever gave the work held it to (--no-subagents, --subagents N, --budget, --no-escalate,
-    --context off), as `ccx resume` cannot be told all of these."""
+    --context off), for both manual and unattended resumes."""
     got = {k: v for k, usual in LIMITS.items() if (v := getattr(req, k)) != usual}
     got |= {"share_context": "off"} if req.share_context == "off" else {}
     return {"held_to": got} if got else {}
 
 
 def keep_limits(req, prev: dict) -> None:
-    """Nobody is there to say them again when ccx goes on by itself."""
-    if os.environ.get(WENT_ON) and isinstance(held := prev.get("held_to"), dict):
-        for k in held.keys() & {*LIMITS, "share_context"}:
-            setattr(req, k, held[k])
+    """Only `ccx resume` (including the alarm's). jobcost.take_over handles --budget and checks raises."""
+    if req.resume_overrides is None or not isinstance(held := prev.get("held_to"), dict):
+        return
+    if "subagents" not in req.resume_overrides:
+        if isinstance(spec := held.get("subagents"), str):
+            from .subagents import parse_spec
+            req.subagents = parse_spec(spec)
+        if req.subagents == "off" or held.get("allow_subagents") is False:
+            req.allow_subagents = False
+    if req.escalate is None and "auto_escalate" not in req.resume_overrides:
+        if isinstance(limit := held.get("escalate"), int) and limit >= 0:
+            req.escalate = limit
+    if req.share_context is None and held.get("share_context") == "off":
+        req.share_context = "off"

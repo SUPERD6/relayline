@@ -424,8 +424,9 @@ def _levels(cfg: dict, req: Request, resumed: dict | None) -> int | None:
     --no-subagents means nobody else, also when that job is resumed."""
     from .nested import levels_below
     left, held = levels_below(cfg), (resumed or {}).get("held_to")
+    # For ccx resume, keep_limits has already applied the ban or an explicit change to it.
     alone = (req.mode != "write" or not req.allow_subagents
-             or isinstance(held, dict) and held.get("allow_subagents") is False)
+             or req.resume_overrides is None and isinstance(held, dict) and held.get("allow_subagents") is False)
     return 0 if left and alone else left
 
 

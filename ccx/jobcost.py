@@ -348,6 +348,9 @@ def take_over(p, req, prev: dict | None, *, ask: bool = False) -> None:
             if k == "max_usd":
                 req.usual_cap = bool((named or prev).get("usual_cap"))
     budget = (job and named_last(job[0], "budget_usd") or prev).get("budget_usd")
+    if budget is None and isinstance(held := prev.get("held_to"), dict):  # older records kept it only here
+        if ledger.is_finite_num(old := held.get("budget_usd")) and old >= 0:
+            budget = old
     if "budget_usd" in req.caps_named and req.budget_usd > subagents.cap_usd(budget, load_config(p)):
         raised.append(f"--budget {req.budget_usd:g}")
     elif req.budget_usd is None:           # kept, as the others are
