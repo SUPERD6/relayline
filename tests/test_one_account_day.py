@@ -438,30 +438,29 @@ class TestHeld(Day):
     def test_a_record_nobody_can_read_holds_all_of_the_day(self):
         self.cap(1)
         child, rid = self.start(*self.argv("deepseek", "--model", "deepseek-flash"), FAKE_STATUS="hang", FAKE_HANG_S="60")
-        rec, f = self.rec(rid), self.p.runs / rid / "run.json"
-        with mock.patch("ccx.ledger.look_record", side_effect=lambda x, *a, _look=ledger.look_record: (None, ledger.REFUSED) if x == f else _look(x, *a)):
-            for who in THREE:
-                rest, why = self.left(who)
-                self.assertEqual((rest, f"the record of run {rid} cannot be read" in why), (0, True), why)
-            _, no = daymoney.take(self.p, self.cfg(), "dsh", {"run_id": "x", "attempts": []}, lambda: self.fail("it took a part"))
-            self.assertEqual((no["cap"], no["spent"]), (no["day"]["daily_usd"], round(no["day"]["daily_usd"], 4)))
-            self.assertEqual(self.left("claude"), (None, ""))
-            self.assertEqual(no["day"]["unreadable"], [rid])
-            closed = lambda x, *a, _stat=Path.stat, **k: (_ for _ in ()).throw(PermissionError()) if x.parent == f.parent else _stat(x, *a, **k)
-            hit = {**no, "stopped_before": "attempt"}
-            self.assertNotIn("raise", livecap.go_on(hit))                            # nor is that said later
-            self.assertNotIn("raise", workqueue._go_on({"id": "q1", "why": queue.STOPPED, "cap_hit": workqueue._cap_hit(hit)}))
-            self.assertEqual(needsyou._used_up(hit), ["w_day_unreadable", {"runs": rid}])
-            with mock.patch.object(Path, "stat", closed):                            # its folder is closed: the folder's own time tells
-                self.assertEqual(self.left("dsh")[0], 0)
-                was = f.parent.stat().st_mtime
-                os.utime(f.parent, (time.time() - 86400 * 1.5,) * 2)
-                self.assertAlmostEqual(self.left("dsh")[0], 1)
-                os.utime(f.parent, (was, was))
-        self.assertAlmostEqual(self.left("dsh")[0], 0.5)                             # it can be read again
-        self.ccx("stop", rid)
+        f = self.p.runs / rid / "run.json"
+        try:
+            self._check_live_record(rid, f)
+        finally:
+            self.ccx("stop", rid)
+            child.communicate(timeout=30)
+        # A live writer can make a backdated directory current again. Stop it
+        # before exercising the fallback to the directory's own timestamp.
         self.p.ledger.unlink(missing_ok=True)
-        f.write_text("{", encoding="utf-8")                                          # damaged for good
+        stat = Path.stat
+
+        def closed(path, *args, **kwargs):
+            if path.parent == f.parent:
+                raise PermissionError()
+            return stat(path, *args, **kwargs)
+
+        with self._refuse_record(f), mock.patch.object(Path, "stat", closed):
+            self.assertEqual(self.left("dsh")[0], 0)
+            was = f.parent.stat().st_mtime
+            os.utime(f.parent, (time.time() - 86400 * 1.5,) * 2)
+            self.assertAlmostEqual(self.left("dsh")[0], 1)
+            os.utime(f.parent, (was, was))
+        f.write_text("{", encoding="utf-8")
         self.assertEqual(self.left()[0], 0)
         r = self.ccx(*self.argv("dsh"))
         self.assertIn(f"the record of run {rid} cannot be read", r.stdout + r.stderr)
@@ -469,6 +468,25 @@ class TestHeld(Day):
         for x in f.parent.iterdir():
             os.utime(x, (time.time() - 86400 * 1.5,) * 2)
         self.assertEqual(self.left(), (1, ""))                                       # not today's money
+
+    def _refuse_record(self, f):
+        look = ledger.look_record
+        return mock.patch("ccx.ledger.look_record", side_effect=lambda x, *a: (None, ledger.REFUSED) if x == f else look(x, *a))
+
+    def _check_live_record(self, rid, f):
+        with self._refuse_record(f):
+            for who in THREE:
+                rest, why = self.left(who)
+                self.assertEqual((rest, f"the record of run {rid} cannot be read" in why), (0, True), why)
+            _, no = daymoney.take(self.p, self.cfg(), "dsh", {"run_id": "x", "attempts": []}, lambda: self.fail("it took a part"))
+            self.assertEqual((no["cap"], no["spent"]), (no["day"]["daily_usd"], round(no["day"]["daily_usd"], 4)))
+            self.assertEqual(self.left("claude"), (None, ""))
+            self.assertEqual(no["day"]["unreadable"], [rid])
+            hit = {**no, "stopped_before": "attempt"}
+            self.assertNotIn("raise", livecap.go_on(hit))                            # nor is that said later
+            self.assertNotIn("raise", workqueue._go_on({"id": "q1", "why": queue.STOPPED, "cap_hit": workqueue._cap_hit(hit)}))
+            self.assertEqual(needsyou._used_up(hit), ["w_day_unreadable", {"runs": rid}])
+        self.assertAlmostEqual(self.left("dsh")[0], 0.5)                             # it can be read again
 
     def test_a_run_at_work_holds_its_part_until_it_ends(self):
         self.cap(1)
