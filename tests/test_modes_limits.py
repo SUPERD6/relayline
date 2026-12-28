@@ -135,6 +135,19 @@ def test_upgrade_checks_all_named_objects_without_matching_inside_conversion(lim
     assert resolve_mode("read", order)["mode"] == "read"
 
 
+@pytest.mark.parametrize(("limit", "expected"), [
+    ("*.config.js", "read"),
+    ("j?st.config.js", "read"),
+    ("tests and j[ea]st.config.js", "read"),
+    ("*.txt", "read"),
+    ("tests.config.js", "write"),
+])
+def test_file_upgrade_requires_a_clear_limit_without_wildcards(limit, expected):
+    order = f"Please update from Jest 28.0 to Jest 29.0 in jest.config.js, don't touch {limit}"
+    assert resolve_mode(None, order)["mode"] == expected
+    assert resolve_mode("read", order)["mode"] == "read"
+
+
 @pytest.mark.parametrize("limit", ["不要修改其他文件", "别改测试文件", "别动接口", "别改测试和文档"])
 def test_edits_and_reports_with_the_same_local_limit(limit):
     for edit in ("把标题改成蓝色再测一下", "修复无法发布"):

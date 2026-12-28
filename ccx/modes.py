@@ -220,6 +220,9 @@ def _protected_object(t: str, start: int, end: int) -> str:
         if step or _ORDER.match(after) or _BUILD.match(after) or _READ_ONLY.match(after):
             break
         end = _OBJECT_ENDS.search(t, start_next).start()
+    # Keep a possible filename wildcard even though it also ends a sentence.
+    if t.startswith("?", end):
+        end += 1
     return t[start:end].strip()
 
 
@@ -228,8 +231,10 @@ def _conflicts(direct, protected: tuple[str, ...]) -> bool:
     scope = " ".join(protected).casefold()
     targets = [word.casefold() for word in direct.groups() if word]
     if name := direct["file"]:
-        # A ban can name a component ("tests") or a type ("*.toml"). Keep a
-        # specific protected file ("tests.toml") distinct from that type.
+        # Compare plain names only. Do not guess which files a pattern protects.
+        if not re.fullmatch(r"""[\w\s.,/'"`-]+""", scope):
+            return True
+        # Keep a specific protected file ("tests.toml") distinct from a type ("toml").
         names = set(re.findall(r"[^\W_]+(?:\.[^\W_]+)*", scope))
         if any(part in names or part + "s" in names for part in re.findall(r"[^\W_]+", name.casefold())):
             return True

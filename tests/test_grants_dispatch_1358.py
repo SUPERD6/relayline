@@ -507,6 +507,8 @@ class TestRunAndResume(DispatchEnv):
             ("Please update from Python 3.11 to Python 3.12, don't touch these tests", "write"),
             ("Please update from Python 3.11 to Python 3.12 in pyproject.toml, don't touch the tests", "write"),
             ("Please update from Python 3.11 to Python 3.12 in pyproject.toml, don't touch pyproject.toml", "read"),
+            ("Please update from Jest 28.0 to Jest 29.0 in jest.config.js, don't touch *.config.js", "read"),
+            ("Please update from Jest 28.0 to Jest 29.0 in jest.config.js, don't touch j?st.config.js", "read"),
             ("Please update from Python 3.11 to Python 3.12, don't touch the Python version", "read"),
             ("Please update from Python 3.11 to Python 3.12, don't change the _version_", "read"),
             ("Please update from Python 3.11 to Python 3.12, don't change __versions__", "read"),
