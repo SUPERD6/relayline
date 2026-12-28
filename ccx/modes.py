@@ -148,7 +148,13 @@ _FOLLOW_UP = re.compile(r"\s*完成[以之]?后\s*再?\s*(?:提交|推送|打包
 # unfamiliar. Only a complete action below can override the report checks.
 _BA_TARGET = _PLEASE + rf"把\s*(?P<subject>{_FILE_STEM})\s*"
 _DELETE = re.compile(_BA_TARGET + r"(?:删除|删掉)(?:一下)?(?:吧)?")
+_JOINED_EDIT = re.compile(rf"\s*并\s*(?:更新|{_FILE_VERB})\s*(?P<value>{_FILE_STEM})")
 _SUBJECT = re.compile(_BA_TARGET + rf"[改换][成为]\s*(?P<value>#?{_FILE_STEM})?")
+# In 修复Python3.11兼容性问题 the dot belongs to a version. Require a
+# named defect at the end, not a bare name or an outcome like 修复Python3.11失败.
+_VERSION_REPAIR = re.compile(
+    _PLEASE + r"修复\s*(?P<product>[A-Za-z][A-Za-z_+-]*)\s*(?P<version>\d+(?:\.\d+)+)\s*"
+    r"(?P<issue>[\u4e00-\u9fff]+)(?=\s*(?:[,，。;；!！:：\n]|\.(?=\s|$)|$))")
 _FILE_NAME = rf"{_FILE_STEM}\.[a-zA-Z][a-zA-Z0-9_]*"
 _FILE_EDIT = re.compile(
     _PLEASE + rf"(?:{_FILE_VERB}|改)\s*(?P<file>{_FILE_NAME}(?:\s*、\s*{_FILE_NAME})*)"
@@ -211,6 +217,11 @@ def _group_depth(depth: int, text: str) -> int:
 
 def _subject(clause: str, *, in_list: bool = False):
     """Split a verb from a path in an order, never in a list of protected filenames."""
+    if not in_list and (repair := _VERSION_REPAIR.match(clause)):
+        issue = repair["issue"]
+        defect = _WRONG.search(issue)
+        if defect and defect.start() > 0 and defect.end() == len(issue) and not _FILE_REPORT.search(issue):
+            return repair
     if edit := _FILE_EDIT.match(clause):
         report = (_MEMBER_REPORT.search(edit["member"]) if edit["member"]
                   else _FILE_REPORT.search(edit["subject"] or edit["tail"] or ""))
@@ -270,10 +281,19 @@ def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
                 return None
 
     # In 把用户删除流程 or 把文件删除了 the verb alone is only a prefix.
-    # Require the whole command, allowing just a final test after the verb.
+    # A joined edit has its own protected target. A final test has none.
     if subject and subject.re is _DELETE:
         tail = action[subject.end():].rstrip(" .。;；!！\n")
-        return subject.groupdict() if not tail or _FINAL_TEST.fullmatch(tail) else None
+        tail = _FINAL_TEST.sub("", tail)
+        if not tail:
+            return subject.groupdict()
+        follow = _JOINED_EDIT.fullmatch(tail)
+        if not follow:
+            return None
+        target = follow["value"]
+        if _FILE_REPORT.search(target) or _WRONG.search(target) or re.search("[了过]", target):
+            return None
+        return subject.groupdict() | follow.groupdict()
     if direct := _direct_edit(action):
         return direct.groupdict()
     # Check the action alone for news, and with the next step for a flow to
@@ -425,7 +445,8 @@ def _conflicts(fields: dict[str, str | None], protected: tuple[str, ...]) -> boo
         words = re.findall(r"[^\W_]+", name)
         if names.intersection(path) or any(part in names or part + "s" in names for part in words):
             return True
-    if fields.get("old") and (re.search(r"(?<![a-z])versions?(?![a-z])", scope) or "版本" in scope):
+    if ((fields.get("old") or fields.get("version"))
+            and (re.search(r"(?<![a-z])versions?(?![a-z])", scope) or "版本" in scope)):
         return True
     # A shared term in Chinese compounds (首页标题 / 标题文字) may name the same object.
     terms = re.findall(r"(?=([\u4e00-\u9fff]{2}))", " ".join(targets))
