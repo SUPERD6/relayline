@@ -627,6 +627,24 @@ class TestNamedWorktree(AcceptEnv):
         assert (wt.with_name("moved") / "shared.txt").read_text() == "base\n"
         assert not (p.runs / rid / "undone.json").exists()
 
+    def test_undo_rechecks_the_branch_before_retrying_a_busy_rename(self):
+        p, rid, wt, _ = self.reviewed_copy()
+        workspace.mark_run_end(p.runs / rid, wt)
+        replace = os.replace
+        old = swap.aside(wt / "shared.txt")
+
+        def busy(src, dst):
+            if Path(dst).name == old.name and git(wt, "branch", "--show-current") == "feature/first":
+                git(wt, "switch", "-qc", "other")
+                raise PermissionError("in use")
+            return replace(src, dst)
+
+        with (mock.patch.object(os, "replace", busy),
+              self.assertRaisesRegex(RuntimeError, "half-way.*named worktree")):
+            workspace.undo(p, rid, apply=True)
+        assert not old.exists() and (wt / "shared.txt").read_text() == "agent\n"
+        assert not (p.runs / rid / "undone.json").exists()
+
     def test_undo_leaves_line_ends_in_a_replacement_checkout(self):
         git(self.work, "config", "core.autocrlf", "input")
         (self.work / "shared.txt").write_bytes(b"before\n")
