@@ -1638,9 +1638,12 @@ class Jobs:
         if a["decision"] == "stop":
             if not self._started_here(a["id"], self.actor):
                 raise Rejected("only a job you started can be stopped here; the person can stop others")
-            if not running:
+            # _follow also says running while a finished job waits for its fix's first record.
+            # Its late review can still be active, so use the same stop receipt as before the findings.
+            if not running or (rec["run_id"] == a["id"] and rec.get("state") == "finished"):
                 if work := self._late_review_to_stop(rec):
                     return self._late_stop_reply(a["id"], work, self._ccx("stop", work, "--wait", "10"))
+            if not running:
                 # The fix may have finished between reading the answer and checking the work.
                 if named := rec.get("work_run"):
                     return self._late_stop_reply(a["id"], self._first(named))
