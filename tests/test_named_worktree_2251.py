@@ -497,6 +497,40 @@ class TestNamedWorktree(AcceptEnv):
         assert (wt / "note.txt").read_bytes() == b"second" and not (wt / ".ccx" / "undo").exists()
         assert not (p.runs / rid / "undone.json").exists()
 
+    def test_undo_rechecks_the_branch_before_putting_a_tracked_file_back(self):
+        p, rid, wt, _ = self.reviewed_copy()
+        workspace.mark_run_end(p.runs / rid, wt)
+        steps = workspace.undoback.Steps
+
+        def switch_after_comparisons(*args):
+            result = steps(*args)
+            git(wt, "switch", "-qc", "other")
+            return result
+
+        with mock.patch.object(workspace.undoback, "Steps", switch_after_comparisons):
+            out = workspace.undo(p, rid, apply=True)
+        assert not out["applied"] and "named worktree" in out["refused"], out
+        assert git(wt, "symbolic-ref", "HEAD") == "refs/heads/other"
+        assert (wt / "shared.txt").read_text() == "agent\n" and not (p.runs / rid / "undone.json").exists()
+
+    def test_undo_can_still_roll_back_and_retry_in_the_original_checkout(self):
+        p, rid, wt = self.undo_notes("a.txt", "note.txt")
+        move = workspace._move_new
+
+        def held(repo, src, dst):
+            if src == wt / "note.txt":
+                raise PermissionError("in use")
+            move(repo, src, dst)
+
+        with mock.patch.object(workspace, "_move_new", held):
+            out = workspace.undo(p, rid, apply=True)
+        assert not out["applied"] and out["not_moved"] == ["note.txt"], out
+        assert (wt / "a.txt").read_bytes() == (wt / "note.txt").read_bytes() == b"first"
+        assert not (p.runs / rid / "undone.json").exists()
+        retry = workspace.undo(p, rid, apply=True)
+        assert retry["applied"] and (p.runs / rid / "undone.json").exists(), retry
+        assert all((Path(retry["moved_to"]) / name).read_bytes() == b"first" for name in ("a.txt", "note.txt"))
+
     def test_undo_never_rolls_back_into_a_replacement_checkout(self):
         p, rid, wt = self.undo_notes("a.txt", "note.txt")
         move = workspace._move_new
@@ -516,6 +550,27 @@ class TestNamedWorktree(AcceptEnv):
         assert (moved / backup).read_bytes() == (moved / "note.txt").read_bytes() == b"first"
         assert (wt / backup).read_bytes() == b"unrelated" and not (wt / "a.txt").exists()
         assert (wt / "note.txt").read_bytes() == b"second" and not (p.runs / rid / "undone.json").exists()
+
+    def test_undo_stops_if_the_checkout_changes_during_rollback(self):
+        p, rid, wt = self.undo_notes("a.txt", "b.txt", "note.txt")
+        move = workspace._move_new
+        backup = Path(".ccx") / "undo" / rid / "b.txt"
+
+        def replace_during_rollback(repo, src, dst):
+            if src == wt / "note.txt":
+                raise PermissionError("in use")
+            move(repo, src, dst)
+            if dst == wt / "a.txt":
+                self.replace_copy(wt)
+                (wt / backup).parent.mkdir(parents=True)
+                (wt / backup).write_bytes(b"unrelated")
+
+        with mock.patch.object(workspace, "_move_new", replace_during_rollback):
+            with self.assertRaisesRegex(RuntimeError, "half-way.*named worktree"):
+                workspace.undo(p, rid, apply=True)
+        assert (wt.with_name("moved") / backup).read_bytes() == b"first"
+        assert (wt / backup).read_bytes() == b"unrelated" and not (wt / "b.txt").exists()
+        assert not (p.runs / rid / "undone.json").exists()
 
     def test_auto_merge_does_not_commit_matching_files_in_a_reused_directory(self):
         p, rid, wt, level = self.reviewed_copy()
