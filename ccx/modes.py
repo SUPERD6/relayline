@@ -877,11 +877,10 @@ def _config_mode(left: str, right: str, limit: str) -> str:
     files, comma, step = target.rpartition(",")
     step = step.strip()
     if comma and _FINAL_TEST.fullmatch(step):
-        # A dot in a directory argument is not the period after a result
-        # word in "pytest -q failed. Exit code 1". Check the actual command
-        # for status words, including any after a selector or path.
-        sentence = re.sub(r"(?<![^\s=])\.{1,2}(?=\s|$)", "_", step)
-        if not _SENTENCE.fullmatch(sentence) or not _next_step(step.rstrip(" .。;；!！")):
+        # The command grammar admits periods in paths, including ../tests.
+        # A word followed by a period and more prose ends the instruction
+        # ("pytest -q failed. Exit code 1"). Ignore quoted arguments here.
+        if re.search(r"\w\.+\s", re.sub(_QUOTED_ARG, "_", step)) or not _next_step(step.rstrip(" .。;；!！")):
             return "read"
         target = files.rstrip()
     names = [s.strip() for s in re.split(rf"{_FILE_JOIN.pattern}|,", target.removesuffix("文件"))]

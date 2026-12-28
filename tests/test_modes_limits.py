@@ -307,7 +307,10 @@ def test_a_test_command_cannot_swallow_the_next_sentence():
 
 
 @pytest.mark.parametrize("file", ["login.py", "Dockerfile"])
-@pytest.mark.parametrize("path", [".", "..", "./tests", "--rootdir=."])
+@pytest.mark.parametrize("path", [
+    ".", "..", "./tests", "--rootdir=.", "../tests", r"..\tests", "../../tests", r"lib\..\tests",
+    "--rootdir=../tests", "unit/../tests", "tests/unit.test.py", '"../unit tests"',
+])
 def test_a_path_argument_is_not_a_sentence_break(file, path):
     edit = f"请修改 {file}，完成后运行 pytest {path} -q"
     for name, expected in (("other.py", "write"), (file, "read")):
