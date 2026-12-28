@@ -10,7 +10,7 @@ from .assessment import asks, files_before, late_problems, open_issues, review_o
 from .config import Paths
 from .ledger import is_eval
 from .pagebuttons import _btn, _diff_cmd
-from .receipt import clock
+from .receipt import clock, queue_token_resume
 from .runroot import capped_piece, project_root
 from .viewdata import INTERNAL, STALE_MIN, is_scratch, said, scratch_roots
 from .viewreader import Reader
@@ -211,11 +211,17 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
         return {"kind": "decide", "what": "a_asks", "why": ["w_asks", {"s": said(" ".join(asked))}],
                 "buttons": [_btn("b_answer", answer_line(rec), "primary"), show]}
     cap = rec.get("max_usd") if isinstance(rec.get("max_usd"), dict) else {}
-    if cap and (queue := capped_piece(rec)):         # goes on in its queue; copied, since its folder may not be known
-        more = jobcost.raised(rec) or ["--max-usd", "N"]
+    if cap and (queue := capped_piece(rec)):         # copy only; the queue's folder may not be known
+        if cap.get("day"):
+            cmd = queue
+        elif cap.get("unit") == "tokens":            # q run accepts only dollars
+            cmd = queue_token_resume(rec)
+        else:
+            more = jobcost.raised(rec)
+            amount = more[more.index("--max-usd") + 1] if "--max-usd" in more else "N"
+            cmd = f"{queue} --max-usd {amount}"
         return {"kind": "decide", "what": "a_over_budget", "why": _used_up(cap),
-                "buttons": [show, _btn("b_resume" if cap.get("day") else "b_more_budget",
-                                       queue + ("" if cap.get("day") else f" --max-usd {more[1]}"), "primary")]}
+                "buttons": [show, _btn("b_resume" if cap.get("day") else "b_more_budget", cmd, "primary")]}
     if kind == "check_failed":
         c = rec.get("check") or {}
         return {"kind": "decide", "what": "a_check_failed", "why": ["w_check_failed", {"cmd": said(c.get("cmd")),
