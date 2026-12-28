@@ -348,6 +348,49 @@ def test_missing_record_can_still_lead_to_the_saved_limits(tmp_path, monkeypatch
         joblimits.of(p, middle)
 
 
+def test_after_a_stop_the_retry_keeps_its_unsent_words_at_a_bad_link(broken, monkeypatch):
+    p, middle, _ = broken
+    q, _ = recover_fix(p, {**middle, "attempts": [], "kind": "user_stopped", "job_limits": {},
+                           "session_id": "s"}, monkeypatch, finished=True)
+    (p.runs / "middle" / "follow-up.md").write_text("pending request", encoding="utf-8")
+    _, _, attempts, _, _ = retry_once(p, q, monkeypatch, "done")
+    [retry] = attempts
+    assert retry.resume_run == "middle"
+    prev = delegate.ledger.load_run(p, retry.resume_run)
+    assert delegate.ledger.never_sent(prev)
+    assert "pending request" in delegate._unsent(p, prev, retry.brief)
+
+
+def test_followups_and_review_stop_before_an_invalid_parent(broken, monkeypatch):
+    p, middle, _ = broken
+    (p.runs / "7" / "follow-up.md").write_text("unrelated", encoding="utf-8")
+    (p.runs / "middle" / "follow-up.md").write_text("local", encoding="utf-8")
+    middle.update(attempts=[], review_round=0)
+
+    def unexpected(path):
+        pytest.fail(f"invalid parent looked up at {path}")
+
+    monkeypatch.setattr(delegate.ledger, "look_record", unexpected)
+    assert delegate.asked_here(p, middle, {"chain_from": "7", "chain_broken": True}) == "local"
+    assert delegate.since_then(p, middle, report=False) == delegate.ASKED_THEN + "local"
+    assert "unrelated" not in delegate.all_asked(p, middle)
+    assert delegate._words_of(p, {**middle, "fresh_session": True}) is None
+    assert "unrelated" not in delegate._unsent(p, middle, "")
+
+
+def test_current_and_unsent_earlier_words_keep_their_order_on_a_real_link(tmp_path):
+    p, middle, _ = chain(tmp_path, "7")
+    for rid, text in (("7", "first request A"), ("middle", "second request B")):
+        folder = p.runs / rid
+        (folder / "follow-up.md").write_text(text, encoding="utf-8")
+        run = delegate.ledger.load_run(p, rid)
+        (folder / "run.json").write_text(json.dumps({**run, "attempts": []}), encoding="utf-8")
+    middle.update(attempts=[], review_round=0)
+    for text in (delegate.since_then(p, middle), delegate._unsent(p, middle, "")):
+        assert text.index("first request A") < text.index("second request B")
+    assert "first request A" not in delegate._unsent(p, middle, "first request A")
+
+
 def test_a_stop_still_holds_the_file_when_the_fix_link_is_bad(tmp_path, monkeypatch):
     p, middle, _ = chain(tmp_path, ["7"])
     q, out = recover_fix(p, {**middle, "kind": "user_stopped"}, monkeypatch, finished=True, neighbours=True)
