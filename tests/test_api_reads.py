@@ -536,15 +536,27 @@ class TestReads(AdapterEnv):
         self.assertIn("run --retry q1", by[root.name]["yourself"])
         self.assertIn("run --retry q1", by["other"]["yourself"])
         journal = queue.journal(root, self.p)
-        queue.update(root, "q1", status="done")
 
-        def locked(path, *args, **kwargs):
-            if path == journal:
-                raise PermissionError
-            return open(path, *args, **kwargs)
+        def locked(denied, read=open):
+            def read_other(path, *args, **kwargs):
+                if path == denied:
+                    raise PermissionError
+                return read(path, *args, **kwargs)
+            return read_other
+
+        # An unchanged copy can be served from cache. A fresh reader can open it while the project file is locked.
+        for denied, api in ((journal, self.api), (queuecopy.in_project(root), Api(self.p))):
+            with self.subTest(denied=denied.name), mock.patch.object(apiread.waiting, "asks", return_value=([], 0)):
+                with (mock.patch.object(Path, "read_bytes", locked(denied, Path.read_bytes)),
+                      mock.patch.object(viewreader, "open", locked(denied), create=True)):
+                    partial = self.ask("look", only=["needs"], api=api)
+                self.assertEqual(partial["needs"], [by["other"]])
+                self.assertEqual(partial.get("unread"), ["needs"])
+                self.assertCountEqual(self.ask("look", only=["needs"], api=api)["needs"], first["needs"])
 
         # The same reader can return its cached rows when it cannot open the changed journal.
-        with self.subTest("locked"), mock.patch.object(viewreader, "open", locked, create=True):
+        queue.update(root, "q1", status="done")
+        with self.subTest("locked"), mock.patch.object(viewreader, "open", locked(journal), create=True):
             partial = self.ask("look", only=["needs"])
             self.assertEqual(partial.get("unread"), ["needs"])
             self.assertEqual(partial["needs"], [by["other"]])

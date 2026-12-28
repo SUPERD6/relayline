@@ -57,6 +57,12 @@ def journal(root: Path, p=None) -> Path:
     return queuecopy.read_from(p or paths(), root)
 
 
+def journal_status(root: Path, p) -> tuple[Path, bool]:
+    """Like `journal`, also saying whether the source could be checked."""
+    from . import queuecopy
+    return queuecopy.journal_status(p, root)
+
+
 _WINDOWS = os.name == "nt"
 
 

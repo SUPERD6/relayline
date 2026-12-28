@@ -291,9 +291,9 @@ class Reads:
         self._queue_read = dict.fromkeys({*self.catalog(), *(j.root for j in jobs.values() if j.root)}, False)
         for root in self._queue_read:
             try:
-                journal = queue.journal(root, self.p)
+                journal, checked = queue.journal_status(root, self.p)
                 q = queue.from_events(root, self.rd.records(journal, queue.read_event))
-                if any(n and f == journal for f, n in self.rd.skipped.items()):
+                if not checked or self.rd.skipped.get(journal):
                     self.unread.add("needs")
                 else:
                     self._queue_read[root] = True
