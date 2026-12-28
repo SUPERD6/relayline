@@ -176,7 +176,7 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list
         up = None if r.get("continued") else r.get("resumed_from")
         return carried.get(r["run_id"]) if up is None or up == "" else up
 
-    positions = runlinks.positions({rid: r.get("review_of") or went_on(r) for rid, r in by_id.items()}, unread)
+    positions = runlinks.positions(by_id, went_on, unread)
     chains: dict[str, list[dict]] = {}           # the head run of a piece -> its follow-ups, oldest first
     for r in sorted(recs, key=lambda r: str(r["run_id"])):
         at = positions[r["run_id"]].head

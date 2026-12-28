@@ -46,6 +46,14 @@ def test_bad_resume_is_neither_a_completed_head_nor_a_reason_to_lose_other_work(
     assert [r["run_id"] for r in queueruns._by_start(runs)] == ["b", "z", "a", "c"]
 
 
+def test_legacy_numeric_review_is_not_a_numeric_resume(monkeypatch):
+    runs = [{"run_id": 7}, {"run_id": "b", "review_of": 7}, {"run_id": "c", "resumed_from": 7}]
+    unread = []
+    (piece,) = report(monkeypatch, runs, unread=unread)
+    assert (piece["run_id"], piece["follow_ups"], unread) == (7, 1, ["c"])
+    assert [r["run_id"] for r in queueruns._by_start(runs)] == [7, "c", "b"]
+
+
 def test_answers_are_skipped_as_work_but_link_their_children_and_verdicts(monkeypatch):
     runs = [{"run_id": "d", "resumed_from": "a", "resume_chain": 0},
             {"run_id": "b", "resumed_from": "a", "continued": True},
