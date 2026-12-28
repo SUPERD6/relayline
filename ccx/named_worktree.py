@@ -140,6 +140,15 @@ def _admin(wt: Path) -> Path:
     return canonical(wt / text[8:])
 
 
+def checkout_id(wt: Path) -> tuple[list[int], list[int]]:
+    """Identify both sides of a linked checkout, including automatic and detached ones."""
+    admin = _admin(wt)
+    if (canonical(wt) != wt or not wt.is_dir()
+            or canonical(admin / (admin / "gitdir").read_text(encoding="utf-8").rstrip("\r\n")) != wt / ".git"):
+        raise ValueError("worktree directory changed")
+    return _identity(wt), _identity(admin)
+
+
 def owner(wt: Path) -> str | None:
     """An owner hint for pruning, never proof. Empty means an unreadable mark, None means no mark."""
     try:

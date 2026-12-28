@@ -815,6 +815,10 @@ def _prune_worktrees(
             if item.get("locked"):
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "locked"})
                 continue
+            try:
+                checkout = named_worktree.checkout_id(wt_path)
+            except (OSError, ValueError, RuntimeError):
+                checkout = None
             mark = named_worktree.owner(wt_path)
             owner = named.get(mark)
             if wt_path in claimed or mark is not None or short_branch in named_branches:
@@ -837,8 +841,9 @@ def _prune_worktrees(
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "review_owed",
                              **({"state": _work_in(root, wt_path, base)} if wt_path.exists() else {})})
                 continue
-            if not wt_path.exists():
-                kept.append({"path": wt_str, "branch": short_branch, "reason": "missing_path"})
+            if checkout is None:
+                kept.append({"path": wt_str, "branch": short_branch,
+                             "reason": "status_unreadable" if wt_path.exists() else "missing_path"})
                 continue
             op = _has_git_op_in_progress(wt_path)
             if op is None:
@@ -880,7 +885,7 @@ def _prune_worktrees(
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "active_run"})
                 continue
             entry = {"path": wt_str, "branch": short_branch, "head": head}
-            if owner and not _same_named(owner, wt_path, short_branch):
+            if not _same_candidate(root, wt_path, item, checkout, owner, short_branch, head):
                 kept.append({**entry, "reason": "named_worktree_changed"})
                 continue
             candidates.append(entry)
@@ -898,6 +903,20 @@ def _prune_worktrees(
             "removed": removed,
             "errors": errors,
         }
+
+
+def _same_candidate(root: Path, wt: Path, item: dict, checkout: tuple, owner: dict | None,
+                    branch: str, head: str) -> bool:
+    """The merged commit, branch (or detached HEAD), registration and owner must all still match."""
+    try:
+        if owner and not _same_named(owner, wt, branch):
+            return False
+        listed = _git(root, "worktree", "list", "--porcelain")
+        return (not listed.returncode and item.get("head") == head and item in _parse_worktrees(listed.stdout)
+                and named_worktree.owner(wt) == (owner["run_id"] if owner else None)
+                and named_worktree.checkout_id(wt) == checkout)
+    except (OSError, ValueError, RuntimeError):
+        return False
 
 
 def _same_named(rec: dict | None, wt: Path, branch: str) -> bool:
