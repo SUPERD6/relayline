@@ -118,7 +118,7 @@ _HOW = re.compile(r"\b(?:how|if|whether|when|should|(?:where|what) to)\b|怎么|
 # These may start with an edit verb, but report a change, ask to test a flow or ask for prose.
 _VERSION = r"v?\d+(?:\.\d+)*(?:[-+][\w.-]+)?"
 _NEWS = re.compile(_POLITE + r"update\s+from\b", re.I)
-_TEST_STEP = r"(?:测(?:试)?一下|跑(?:一下|一遍)?测试)"
+_TEST_STEP = r"(?:测(?:试)?一下|(?:运行|跑)(?:一下|一遍)?\s*(?:测试|pytest))"
 _NOT_AN_EDIT = re.compile(
     _POLITE + r"(?:fix\s+(?:looks?|seems?|for|(?:has\s+)?(?:already\s+)?(?:shipped|deployed|landed)(?=[.!;\s]*$))"
     r"|write\s+(?:what\s+you\s+think|an?\s+article))\b"
@@ -140,7 +140,8 @@ _FINAL_TEST = re.compile(r"\s*(?:完成[以之]?后\s*再?|再)" + _TEST_STEP + 
 _SUBJECT = re.compile(_PLEASE + rf"把\s*(?P<subject>{_FILE_STEM})\s*(?:删掉|[改换][成为]\s*(?P<value>{_FILE_STEM})?)")
 _FILE_EDIT = re.compile(
     _PLEASE + rf"(?:{_FILE_VERB}|改)\s*(?P<file>{_FILE_STEM}\.[a-zA-Z][a-zA-Z0-9_]*)"
-    r"(?:\s*[里中]?的\s*(?P<subject>\w+))?(?=\s|[,，。;；!！:：.]|$)")
+    r"(?:文件)?(?:\s*[里中]?的\s*(?P<subject>\w+))?"
+    r"(?:\s*并保留(?!\w*(?:已|完成|进展|情况))\w{1,40})?(?=\s|[,，。;；!！:：.]|$)")
 # Require a version marker after a product name, not "team 1 to team 2".
 # Accept a file after "in", not arbitrary text like "in progress".
 _DIRECT_EDIT = re.compile(
