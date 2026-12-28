@@ -681,7 +681,7 @@ class _Scope:
         self.unclear = bool(_UNCLEAR_SCOPE.search(text))
         self.versions = "版本" in text or bool(re.search(r"(?<![a-z])versions?(?![a-z])", text))
         self.single = text.rsplit("/", 1)[-1].strip("_") if text.isascii() and _FILE_TOKEN.fullmatch(text) else None
-        self.pattern = not re.fullmatch(r"""[\w\s.,，、:：()（）/'"`-]+""", text)
+        self.pattern = bool(text) and not re.fullmatch(r"""[\w\s.,，、:：()（）/'"`-]+""", text)
         self.files = set(re.findall(r"[\w.-]+", text))
         # Keep "tests.toml" distinct from the type "toml" when comparing
         # the words of a target such as test_config.toml.

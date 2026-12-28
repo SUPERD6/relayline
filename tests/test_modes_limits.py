@@ -1035,3 +1035,12 @@ def test_a_change_to_a_list_view_is_not_a_request_for_a_list(text):
 def test_a_question_conflict_or_description_stays_read_only(text):
     assert resolve_mode(None, text)["mode"] == "read"
     assert resolve_mode("write", text)["mode"] == "write"
+
+
+@pytest.mark.parametrize("limit", ["不动代码以外的", "不动代码之外的", "别改源码以外的"])
+def test_outside_source_limit_is_not_a_wildcard_on_a_named_source_file(limit):
+    for command in (f"请修改login.py，{limit}", f"{limit}，请修改login.py"):
+        assert resolve_mode(None, command)["mode"] == "write"
+        assert resolve_mode("read", command)["mode"] == "read"
+        for extra in ("别改login.py", "别改 *.py", "不要修改任何文件"):
+            assert resolve_mode(None, f"{command}，{extra}")["mode"] == "read"
