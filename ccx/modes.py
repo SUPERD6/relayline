@@ -182,6 +182,7 @@ _FILE_JOIN = re.compile(r"以及|还有|[和与及、]")
 # A follow-up test is not part of the target. Strip it only at the very end so
 # a description of a test ("再测一下的进展") cannot become an edit.
 _FINAL_TEST = re.compile(r"\s*(?:(?:完成[以之]?)?后\s*再?|并|再)\s*" + _TEST_STEP + r"$")
+_EXIT_REPORT = re.compile(r"\b(?:exit|return)(?:ed)?\s+(?:with\s+)?(?:code|status)\s+[-+]?\d+\b", re.I)
 # A separate instruction after the edit is not a completion report.
 _FOLLOW_UP = re.compile(r"\s*完成[以之]?后\s*再?\s*(?:提交|推送|打包|部署|发布)(?!.*[的了])(?P<what>[\w ./-]*)")
 _AFTER = re.compile(r"\s*完成[以之]?后\s*(?P<next>\S.*)")
@@ -880,7 +881,11 @@ def _config_mode(left: str, right: str, limit: str) -> str:
         # The command grammar admits periods in paths, including ../tests.
         # A word followed by a period and more prose ends the instruction
         # ("pytest -q failed. Exit code 1"). Ignore quoted arguments here.
-        if re.search(r"\w\.+\s", re.sub(_QUOTED_ARG, "_", step)) or not _next_step(step.rstrip(" .。;；!！")):
+        prose = re.sub(_QUOTED_ARG, "_", step)
+        # A reported exit code is a result even after a directory, where
+        # the last period could also be part of the path ("../tests/.").
+        if (re.search(r"\w\.+\s", prose) or _EXIT_REPORT.search(prose)
+                or not _next_step(step.rstrip(" .。;；!！"))):
             return "read"
         target = files.rstrip()
     names = [s.strip() for s in re.split(rf"{_FILE_JOIN.pattern}|,", target.removesuffix("文件"))]

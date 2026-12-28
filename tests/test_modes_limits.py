@@ -306,6 +306,16 @@ def test_a_test_command_cannot_swallow_the_next_sentence():
     assert resolve_mode(None, text)["mode"] == "read"
 
 
+@pytest.mark.parametrize("path", ["../tests/", "..\\tests\\", ".", "src/", "../tests/.", ".."])
+@pytest.mark.parametrize("report", [
+    "Exit code 1", "exit status 0", "Return code 2", "Process exited with code 1", "returned status -1",
+])
+def test_an_exit_report_after_a_directory_is_not_a_test_argument(path, report):
+    order = f"修复src/Dockerfile，完成后运行 pytest {path}. {report}"
+    for text in ("别改测试。" + order + ".", order + "。别改测试"):
+        assert resolve_mode(None, text)["mode"] == "read", text
+
+
 @pytest.mark.parametrize("file", ["login.py", "Dockerfile"])
 @pytest.mark.parametrize("path", [
     ".", "..", "./tests", "--rootdir=.", "../tests", r"..\tests", "../../tests", r"lib\..\tests",
