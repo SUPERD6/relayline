@@ -1,3 +1,3 @@
-- The shared API now lists a queue piece stopped by its spending cap before its first run under `needs`.
-  It explains how to retry with a separate dollar cap for that piece. It checks the project and shows a command
-  only when it selects the original queue (#1966).
+- The shared API now lists a queue piece under `needs` when a spending cap blocks its start and it has no current run.
+  The suggested cap for a retry includes earlier spending on that piece. The API offers a retry command only when
+  it could read the queue in full and the command selects the original queue (#1966).

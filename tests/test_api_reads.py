@@ -507,6 +507,58 @@ class TestReads(AdapterEnv):
         self.assertIn("needs", self.ask("changes", since=look["upto"])["again"])
         self.assertEqual(self.ask("look", project=viewdata.project_key(other))["needs"], [])
 
+    def test_a_piece_cap_counts_earlier_spending_without_a_current_run(self):
+        root = self.work.resolve()
+        projects.save(self.p, {"projects": [{"path": str(root)}]})
+        piece = queue.add(root, "check docs", "work")["id"]
+        # Starting afresh can clear the run of a failed attempt without clearing its cost.
+        queue.update(root, piece, failures=1, cost_usd=0.75, run=None, live=None, status="blocked", why=queue.STOPPED,
+                     cap_hit={"said": "used up", "usd": 1.25})
+        for lang, attempt, spent in (("en", "this attempt", "includes its previous spending"),
+                                     ("zh", "这次", "包含它之前的花费")):
+            with self.subTest(lang=lang):
+                need, = self.ask("look", lang=lang)["needs"]
+                self.assertIn(attempt, need["ask"])
+                self.assertIn(spent, need["yourself"])
+                self.assertIn(f"run --retry {piece} --max-usd 1.25", need["yourself"])
+
+    def test_a_piece_retry_requires_a_readable_queue(self):
+        from ccx import viewreader
+
+        root, other = self.work.resolve(), self.work.parent / "other"
+        other.mkdir()
+        projects.save(self.p, {"projects": [{"path": str(r)} for r in (root, other)]})
+        for r in (root, other):
+            piece = queue.add(r, r.name, "work")["id"]
+            queue.update(r, piece, status="blocked", why=queue.STOPPED, cap_hit={"said": "used up", "usd": 1.25})
+        first = self.ask("look", only=["needs"])
+        by = {n["why"]: n for n in first["needs"]}
+        self.assertIn("run --retry q1", by[root.name]["yourself"])
+        self.assertIn("run --retry q1", by["other"]["yourself"])
+        journal = queue.journal(root, self.p)
+        queue.update(root, "q1", status="done")
+
+        def locked(path, *args, **kwargs):
+            if path == journal:
+                raise PermissionError
+            return open(path, *args, **kwargs)
+
+        # The same reader can return its cached rows when it cannot open the changed journal.
+        with self.subTest("locked"), mock.patch.object(viewreader, "open", locked, create=True):
+            partial = self.ask("look", only=["needs"])
+            self.assertEqual(partial.get("unread"), ["needs"])
+            self.assertEqual(partial["needs"], [by["other"]])
+        recovered = self.ask("look", only=["needs"])
+        self.assertNotIn("unread", recovered)
+        self.assertEqual(recovered["needs"], [by["other"]])
+
+        # A skipped update could also have changed the cap or settled the piece.
+        with queue.journal(other, self.p).open("ab") as f:
+            f.write(b'{"ev":"update","id":"q1","status":\n')
+        damaged = self.ask("look", only=["needs"])
+        self.assertEqual(damaged.get("unread"), ["needs"])
+        self.assertEqual(damaged["needs"], [])
+
     def test_an_unquotable_queue_folder_is_not_a_literal_retry_target(self):
         # An older catalog can list linked worktrees separately. They share a displayed project, but each has a q1.
         key = "sk-" + "a1b2" * 8

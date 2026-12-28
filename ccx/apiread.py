@@ -212,7 +212,7 @@ class Reads:
         self.listed: dict[str, str] = {}                   # the projects every caller has, by the name they have for all
         self.guessed: set[str] = set()                     # projects known only because a sentence named a folder without any mark of one
         self.queues, self.about = {}, {}                   # about: {id of a need: what an answer to it goes to}
-        self._queue_roots: set[Path] = set()              # all projects checked for a queue, even if empty
+        self._queue_read: dict[Path, bool] = {}          # every project checked, even if empty, and whether its queue was read in full
         self._piece_owners: dict[str, Path] = {}           # displayed project folder by queue cap need id
         self.does = set(does)                              # does: the calls whose buttons are named
 
@@ -288,12 +288,15 @@ class Reads:
 
     def _queues(self, jobs) -> dict[Path, dict]:
         out = {}
-        self._queue_roots = {*self.catalog(), *(j.root for j in jobs.values() if j.root)}
-        for root in self._queue_roots:
+        self._queue_read = dict.fromkeys({*self.catalog(), *(j.root for j in jobs.values() if j.root)}, False)
+        for root in self._queue_read:
             try:
-                q = queue.from_events(root, self.rd.records(queue.journal(root, self.p), queue.read_event))
-                if any(n and f == queue.journal(root, self.p) for f, n in self.rd.skipped.items()):
+                journal = queue.journal(root, self.p)
+                q = queue.from_events(root, self.rd.records(journal, queue.read_event))
+                if any(n and f == journal for f, n in self.rd.skipped.items()):
                     self.unread.add("needs")
+                else:
+                    self._queue_read[root] = True
             except DAMAGED:
                 self.unread.add("needs")
                 continue
@@ -517,7 +520,7 @@ class Reads:
                          yourself=say("api_do_answer", self.p, lang=lang, cmd=f'ccx q{in_folder(root)} decide {held["id"]} --answer "..."'))
                 elif amount := self._piece_cap(it):
                     stopped.append((it, amount))
-            if not stopped:
+            if not stopped or not self._queue_read[root]:   # cached or incomplete rows cannot justify a retry
                 continue
             if owners is None:
                 owners = self._piece_projects()
@@ -550,7 +553,7 @@ class Reads:
     def _piece_projects(self) -> dict[str, Path | None]:
         """One project per display id, including projects without a queue. Linked worktrees count as one project."""
         owners = {}
-        for folder in (*self._queue_roots, self.shared.here, *(path for path, _ in self.shared.found.values())):
+        for folder in (*self._queue_read, self.shared.here, *(path for path, _ in self.shared.found.values())):
             if folder:
                 owner = viewdata.shown_project(folder)
                 pid = viewdata.project_key(owner)
@@ -560,7 +563,7 @@ class Reads:
 
     @staticmethod
     def _piece_cap(it: dict) -> float | None:
-        """A split piece can exhaust its share before there is a run to report."""
+        """A cap can block a start with no current run, even when an earlier attempt cost money."""
         if not queue.is_stopped(it) or it.get("run") or it.get("live"):
             return None
         hit = it.get("cap_hit")
