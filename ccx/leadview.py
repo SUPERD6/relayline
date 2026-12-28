@@ -416,8 +416,8 @@ def line(res: dict) -> dict:
               "remote_main", "remote_main_not_checked"):
         if res.get(k):
             out[k] = res[k]
-    if res.get("worktree_base") == "branch":
-        out.update({k: res[k] for k in ("worktree_base", "base_ref", "base_sha") if k in res})
+    if res.get("worktree_base") == "branch" or (res.get("worktree") and res.get("branch")):
+        out.update({k: res[k] for k in ("branch", "worktree_base", "base_ref", "base_sha") if k in res})
     if res.get("planned_first_rung") and res.get("actual_first_rung") and \
             res["planned_first_rung"] != res["actual_first_rung"]:
         # #379: only when the start moved (strict floor, cheap-first, capacity/quota/model swap); the reasons

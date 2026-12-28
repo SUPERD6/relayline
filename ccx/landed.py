@@ -287,6 +287,10 @@ def _by_hand(out: dict, brings: str, why: str) -> dict:
 def refusal(p, run_id: str, apply: bool, wrong: bool = False, *, here: str | None = None) -> dict | None:
     """The answer of `ccx undo` when the work was put into the project, else None (see look). `here`: why it is not taken out
     of the project from here, or None: then it is, when it can be."""
+    from . import named_worktree
+    rec = _record(p, run_id)
+    if "named_worktree" in rec:
+        named_worktree.require(rec, Path(notin.snapshot(p.runs / run_id).get("repo") or "."))
     out, go = look(p, run_id)
     if not out:
         return None

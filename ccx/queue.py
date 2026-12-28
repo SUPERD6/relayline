@@ -1761,12 +1761,14 @@ def add_plan(root: Path, plan, request_id: str | None = None, once: bool = False
 
 def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | None, digest: str | None, once: bool) -> dict:
     """add_plan, under the queue lock."""
+    from .named_worktree import refuse_plan
     q = load(root)
     existing = dict(q["items"])
     if digest:
         _asked_before(q, request_id, digest)               # refused before anything is added
     keys: list[str] = []
     for n, t in enumerate(tasks):
+        refuse_plan(t)
         if not (t.get("brief") or t.get("title")):
             raise ValueError(f"plan task {t.get('id') or n}: needs a brief or a title")
         k = str(t.get("id") or f"#{n}")

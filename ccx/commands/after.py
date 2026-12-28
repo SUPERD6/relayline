@@ -20,12 +20,13 @@ def begin(p, a) -> dict | None:
     the folder, the mode and the review. None without --after."""
     if not getattr(a, "after", None):
         return None
-    from .. import fixrounds, joblimits, ledger
+    from .. import fixrounds, joblimits, ledger, named_worktree
     from ..snapshots import sweep
     if Path(a.after).name != a.after or a.after == "..":
         raise ValueError(f"--after {a.after}: that is no run id")
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     prev = fixrounds.last_that_ran(p, {**ledger.load_run(p, a.after), "run_id": a.after})
+    named_worktree.require(prev)
     rid = prev["run_id"]
     if prev.get("kind") in fixrounds.NOTHING_RAN or not prev.get("cwd") or not prev.get("mode"):
         raise ValueError(f"run {rid} never began, so there is nothing to go on from: send the task as a new run")

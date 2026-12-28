@@ -301,6 +301,8 @@ def off_branch(p, it: dict, why: str | None) -> str:
     rc, cur = autonomy._git(Path(it["worktree"]), "symbolic-ref", "--short", "-q", "HEAD")
     why = why.replace(cur, autonomy.shown(cur)) if rc == 0 and cur else why    # the name may be anybody's
     noted, run = it.get("branch") or "", it.get("run")
+    if "named_worktree" in (_rec(p, run) or {}):
+        return f"{why}: inspect the original worktree and its branch before accepting"
     ours = [f"ccx/{i}" for i in autonomy.run_chain(p, _rec(p, run) or {}, run) or [run]]
     branch = noted if noted.startswith("ccx/") else f"ccx/{run}"
     back = (f"switch it back (`git -C {printed.folder(it['worktree'])} switch {branch}`) and accept again, or "

@@ -45,6 +45,11 @@ def _row(p, root: Path, top: Path, q: dict, run: str) -> tuple[str | None, dict 
     rec, why = ledger.look_record(Path(p.runs) / run / "run.json")
     if rec is None:
         return None, None, ledger.cannot_read(run) if why != ledger.MISSING else f"there is no run {run}"
+    from . import named_worktree
+    try:
+        named_worktree.require(rec)
+    except ValueError as exc:
+        return None, None, str(exc)
     wt = Path(str(rec.get("cwd") or "."))
     if rec.get("mode") != "write":
         return None, None, "it was a read-only run: there is nothing to put into the project (只读的运行，没有改动)"

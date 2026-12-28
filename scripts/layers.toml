@@ -95,6 +95,7 @@ tools = [
     "hello",
     "lead",
     "metering",
+    "named_worktree",
     "overflow",
     "outlived",
     "own_files",

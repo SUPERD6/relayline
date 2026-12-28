@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .. import (allowlist, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson, remotemain,
                personcheck, plan_check, printed, quota, quotaprobe, router, usage, wholejob)
+from .. import named_worktree
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of, require_hub
 from ..tiermodels import tier_spec_safe
@@ -34,7 +35,7 @@ from ..runners import proc_start
 from ..rungs import split_rung
 from ..takeover_run import itself_since
 from ..stop import DispatchStopped, dispatch_guard
-from ..workspace import BranchUnavailable, branch_has_path, branch_start, canonical, missing_test_paths
+from ..workspace import BranchUnavailable, branch_has_path, branch_start, canonical, missing_test_paths, worktree_plan
 from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, answer_out as _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
     apply_mode, auto_agents, auto_pool, cash_ready, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
     picked_tier,
@@ -592,7 +593,7 @@ def dispatch_op(a, root: Path, *, project: str | None = None, executor: str | No
                    "mcp", "context", "seat", "new", "fork", "force", "autonomy", "task", "step", "risk", "namecheck")
     payload.update({key: getattr(a, key, None) for key in options})
     # Only when given: a yes from before the option existed stays valid.
-    for key in ("reviewer", "max_tokens", "after", "max_usd", "from_branch"):
+    for key in ("reviewer", "max_tokens", "after", "max_usd", "from_branch", *named_worktree.OPTIONS):
         if getattr(a, key, None) is not None:
             payload[key] = getattr(a, key)
     if getattr(a, "no_copy", False):
@@ -876,6 +877,9 @@ def _run_task(a, admission, held) -> int:
     after.check(a)
     p = paths()
     cfg = load_config(p)
+    naming = any(getattr(a, k, None) is not None for k in named_worktree.OPTIONS)
+    if naming and (a.proposal or a.after or a.carry_on):
+        raise ValueError("a named worktree needs a new run without --proposal, --after or --carry-on")
     try:
         before = after.begin(p, a)
     except (OSError, ValueError) as e:           # under --bg a finished record too, for whoever waits for it
@@ -885,7 +889,7 @@ def _run_task(a, admission, held) -> int:
     if not role and getattr(a, "mode", None) != "read" and _refused_off(p, cfg, a, "ccx run"):
         return 0                                 # --mode read (a review, a second opinion) edits nothing: it runs
     max_usd(a, cfg), max_tokens(a, cfg)          # a bad cap fails here, before --bg detaches anything
-    if getattr(a, "from_branch", None) is None:
+    if not naming and getattr(a, "from_branch", None) is None:
         _self_check(p, cfg, a)
     proj = None
     if a.project:                                # into a project from the catalog (ccx/commands/projects.py)
@@ -912,7 +916,7 @@ def _run_task(a, admission, held) -> int:
     elif not dry_run_flag(a):                    # a plain run: only L0 (propose only) applies; L1 and L2 leave it as it was
         auto = autonomy.plain_l0(p, cfg, a.cwd or os.getcwd())
     typed = a.check
-    if a.check and getattr(a, "from_branch", None) is None:
+    if a.check and not naming and getattr(a, "from_branch", None) is None:
         a.check = _check_names_real_tests(a.check, Path(a.cwd or os.getcwd()))
     if a.bg and not a.brief and not a.brief_file and not getattr(a, "carry_on", None):
         raise ValueError("--bg needs the task as text, --brief-file FILE, or - to read it from stdin")
@@ -941,13 +945,23 @@ def _run_task(a, admission, held) -> int:
     # Cache stdin too; check the caller's task before role/project/context wrapping and before detaching.
     a.brief = [text]
     folder = Path(a.cwd or os.getcwd())
-    branch = None
+    branch = destination = None
     background_id = os.environ.get("CCX_RUN_ID")
-    if getattr(a, "from_branch", None) is not None:
+    if naming or getattr(a, "from_branch", None) is not None:
         try:
             pin = os.environ.pop("CCX_BG_BRANCH", None) if background_id else None
-            a._branch_preview = branch = branch_start(folder, a.from_branch, mode=apply_mode(_run_spec(a, text))["mode"],
-                                                      worktree=a.worktree, expected=json.loads(pin) if pin else None)
+            mode = apply_mode(_run_spec(a, text))["mode"]
+            if naming:
+                if mode != "write" or not a.worktree or (a.worktree_dir is None and a.new_branch is None):
+                    raise ValueError("use --mode write --worktree with --worktree-dir or --new-branch")
+                destination = worktree_plan(folder, a.worktree_dir, a.new_branch, a.base, a.from_branch)
+                if not dry_run and a.confirm_worktree != destination["confirm"]:
+                    raise ValueError("missing or changed worktree confirmation: use --dry-run first, then --confirm-worktree TOKEN")
+                branch = destination
+            else:
+                branch = branch_start(folder, a.from_branch, mode=mode, worktree=a.worktree,
+                                      expected=json.loads(pin) if pin else None)
+            a._branch_preview = branch
             if a.check:
                 _check_names_real_tests(a.check, folder, branch=branch)  # keep the exact command
         except ValueError as e:
@@ -1005,7 +1019,7 @@ def _run_task(a, admission, held) -> int:
         advice = run_advice(p, cfg, a, text, _caller(a.caller), _small_self)
         if advice:
             if dry_run:
-                _out({"dry_run": True, **advice})
+                _out({"dry_run": True, **advice, **({"worktree_preview": destination} if destination else {})})
                 return 0
             ledger.append_event(p, {"type": "small_self_run", **advice})
             _bg_not_delegated(p, a, advice, _caller(a.caller))
@@ -1139,7 +1153,8 @@ def _run_task(a, admission, held) -> int:
         ranked = route.get("quota_routing") or {}
         hint = (f"建议自己做或等重置到 {quota.reset_text(ranked.get('resets_at'))}" if ranked.get("all_tight")
                 else "add --force to delegate anyway")
-        _out({**({"dry_run": True} if dry_run else {}), "delegated": False, "advice": route.get("advice"),
+        _out({**({"dry_run": True} if dry_run else {}), **({"worktree_preview": destination} if dry_run and destination else {}),
+              "delegated": False, "advice": route.get("advice"),
               "route": route, "hint": hint})
         human_tail([f"Not delegated: {route.get('advice')}", "Cost: $0 (nothing ran)",
                     hint if ranked.get("all_tight") else "Next: do it yourself, or add --force to delegate anyway"])
@@ -1154,6 +1169,7 @@ def _run_task(a, admission, held) -> int:
         print(NO_CHECK_NUDGE, file=sys.stderr, flush=True)
     if auto and not dry_run:
         plan = {"to": kw["to"], "model": kw.get("model"), "effort": kw.get("effort"), "mode": mode["mode"],
+                **({"worktree_preview": destination} if destination else {}),
                 **{k: route[k] for k in ("rung", "p", "expected_usd") if route.get(k) is not None},
                 **({"check": a.check} if a.check else {}), **({"budget_usd": a.budget} if a.budget else {}),
                 **({"project": proj["name"]} if proj else {})}
@@ -1186,7 +1202,7 @@ def _run_task(a, admission, held) -> int:
     if proj:
         text = f"{proj['header']}\n\n{text}"
     req = Request(brief=text, user_task=_user_task(a) if before else user_task,
-                  from_branch=getattr(a, "from_branch", None), branch_preview=branch,
+                  from_branch=getattr(a, "from_branch", None), branch_preview=branch, destination=destination,
                   worktree=a.worktree, worktree_base=getattr(a, "base", None), task=a.task, step=a.step, mcp=True if a.mcp else None,
                   lead_session=lead, resume_run=prev, continued=bool(prev and not before), fork_lead=fork,
                   explicit_session=bool(a.seat or before), not_agent=tuple(a.not_agent or ()) if before else (),
@@ -1306,7 +1322,11 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
     minutes = int(cfg["defaults"].get("timeout_sec", 1800)) / 60
     unpriced = livecap.unpriced(p, req.max_usd, plan, minutes, req.max_tokens)
     late = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, minutes, req.max_tokens, daymoney.held(cfg, plan))
+    hint = "run the same command without --dry-run"
+    if req.destination:
+        hint += " and add --confirm-worktree " + req.destination["confirm"]
     _out({"dry_run": True, "delegated": False, "to": plan[0]["agent"],
+          **({"worktree_preview": req.destination} if req.destination else {}),
           "planned_first_rung": why["planned_first_rung"], "first_rung": why["first_rung"],
           "rungs": [x["rung"] for x in plan], "mode": req.mode, "rung_why": why,
           **({"reviewer": reviewer} if reviewer else {}), **({"job_limits": req.job_limits} if req.job_limits else {}),
@@ -1317,10 +1337,10 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
           **({"max_usd_late": late} if late else {}),          # #1616: with a cap and a CLI that reports only at its end
           **({"pushing": pushing} if (pushing := remotemain.told(Path(req.cwd)) if req.mode == "write" else None) else {}),
           "route": _shown_route(route),
-          "hint": "nothing ran; run the same command without --dry-run to delegate it"})
+          "hint": f"nothing ran; {hint} to delegate it"})
     human_tail([f"Rung: {reasons_text(why)}", "Cost: $0 (dry run, nothing ran)",
                 *([f"Cap: {x['note']}" for x in (unpriced, late) if x]), *([f"Pushing: {pushing}"] if pushing else []),
-                "Next: run the same command without --dry-run"])
+                "Next: " + hint])
     return 0
 
 
@@ -1925,6 +1945,7 @@ def _cmd_resume(a, admission=None) -> int:
             _brief(a)
         _user_task(a)
         prev = ledger.load_run(p, a.run_id)          # an unknown run id fails here, not in the detached child
+        named_worktree.require(prev)
         if a.check:                                  # the same check the child makes, before anything detaches
             _check_names_real_tests(a.check, Path(prev.get("cwd") or os.getcwd()))
         sweep(p)
@@ -2088,6 +2109,7 @@ def cmd_batch(a) -> int:
     tasks = plan["tasks"]
     previews = {}
     for t in tasks:
+        named_worktree.refuse_plan(t)
         apply_mode(t)                            # a task without "mode" gets it from its brief
         if "from_branch" in t:
             previews[id(t)] = branch_start(Path(t.get("cwd") or os.getcwd()), t["from_branch"], mode=t["mode"],
@@ -2944,6 +2966,12 @@ def register(sub) -> None:
                    "HEAD with a note). ccx fetches only that upstream first when [worktree] fetch is on (default)")
     base.add_argument("--from-branch", metavar="NAME", help="with --worktree: start a write run from an existing "
                       "local or remote-tracking branch (e.g. topic or origin/topic), without fetching")
+    adv.add_argument("--worktree-dir", metavar="NAME", help="experimental: new folder under the configured worktree "
+                     "directory. With --worktree, preview with --dry-run first")
+    adv.add_argument("--new-branch", metavar="NAME", help="experimental: unused local branch for this new --worktree "
+                     "(the starting branch is --from-branch). Preview with --dry-run first")
+    adv.add_argument("--confirm-worktree", metavar="TOKEN", help="experimental: confirm the destination, branch and "
+                     "starting commit shown as worktree_preview.confirm by --dry-run. Grants no permissions")
     adv.add_argument("--quota", action="append", metavar="AGENT=USED",
                    help="share of a subscription's quota already used (claude=0.8; default: read by ccx, "
                         "`ccx quota`); the fuller it is, the dearer that quota is priced, so pay-per-token "

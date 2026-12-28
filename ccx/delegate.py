@@ -1032,6 +1032,11 @@ def _not_to_start(req: Request, p: Paths, cfg: dict, spec: dict, record: dict) -
     #1059: first_plan has already left out the ones ccx adds that are not in the list, so that does not fire in practice;
     it holds for a step added later. Read-only: a self-check that ended after this run began, or a switch that asked
     nobody's readiness."""
+    from . import named_worktree
+    try:
+        named_worktree.require(record)
+    except ValueError as exc:
+        return str(exc)
     gate = allowlist.verdict(cfg, spec["agent"], spec["model"])
     if not gate["allowed"]:
         step = f"attempt {len(record['attempts']) + 1} ({spec['rung']})"
@@ -1259,7 +1264,10 @@ def _first_snapshot(p: Paths, record: dict, cwd: Path, goes_on_from: str | None)
     Only while nobody else touched the tree between the links (no commit, no edit): otherwise, and for a
     board message answered in the session, the run takes a fresh snapshot of its own (chain_snapshot)."""
     try:
-        return chain_snapshot(p, record, cwd, goes_on_from) if goes_on_from else undo_snapshot(cwd)
+        snap = chain_snapshot(p, record, cwd, goes_on_from) if goes_on_from else undo_snapshot(cwd)
+        if snap and "named_worktree" in record:
+            snap["named_worktree"] = record["named_worktree"]
+        return snap
     except Exception:  # noqa: BLE001 — a missing git or an odd old record never fails the run
         return None
 
@@ -1870,14 +1878,30 @@ def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_
         req.before_start = None
 
 
+def _worktree_request(req: Request, prev: dict | None) -> None:
+    from . import named_worktree
+    if req.destination is not None and (prev or req.mode != "write" or not req.worktree):
+        raise ValueError("a named destination requires a new write run with --worktree")
+    if req.from_branch is not None and (req.mode != "write" or not req.worktree or req.worktree_base is not None):
+        raise ValueError("--from-branch needs a write run with --worktree and no --base")
+    if req.from_branch is not None and prev and not worktree_repo(prev.get("cwd")):
+        raise ValueError("--from-branch cannot continue a run outside its isolated worktree")
+    if prev:
+        named_worktree.require(prev)
+
+
 def _worktree_start(req: Request, run_id: str, prev: dict | None) -> tuple[Path, dict]:
     """The actual folder and base for this run. A resume stays in its existing folder."""
     cwd = req.cwd.resolve()
+    if prev and "named_worktree" in prev:
+        from . import named_worktree
+        named_worktree.require(prev, cwd)
+        return cwd, {"named_worktree": prev["named_worktree"]}
     if not req.worktree or req.mode != "write" or prev:
         return cwd, {}
     note, info = gitstate.base_note(cwd), {}
     wt = make_worktree(cwd, run_id, base_info=info, base=req.worktree_base, from_branch=req.from_branch,
-                       branch_preview=req.branch_preview)
+                       branch_preview=req.branch_preview, **({"destination": req.destination} if req.destination is not None else {}))
     if note:
         # Committing in the original checkout does not bring those changes into another branch.
         info["base_note"] = f"base: {info['base_ref']}, uncommitted changes not included" if info.get("base_ref") else note
@@ -1897,10 +1921,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     stall_sec = stall_seconds(cfg)
 
     prev = ledger.load_run(p, req.resume_run) if req.resume_run else None
-    if req.from_branch is not None and (req.mode != "write" or not req.worktree or req.worktree_base is not None):
-        raise ValueError("--from-branch needs a write run with --worktree and no --base")
-    if req.from_branch is not None and prev and not worktree_repo(prev.get("cwd")):
-        raise ValueError("--from-branch cannot continue a run outside its isolated worktree")
+    _worktree_request(req, prev)
     not_held = None
     if prev:
         if not req.handover:                 # another agent takes the job over: the one before need not be there

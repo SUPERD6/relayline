@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple
 
-from . import (assessment, gitpaths, handoff_receipt, handoff_receipt_store, ledger, oslock, owed, packs, project, readscope, recover, runners,
+from . import (assessment, gitpaths, handoff_receipt, handoff_receipt_store, ledger, named_worktree, oslock, owed, packs, project, readscope, recover, runners,
                tidy, workspace)
 from .cliparts import left_of
 from .config import Paths
@@ -463,6 +463,8 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
             continue
         at_work = _at_work(p, rec, d)
         here.append({"run_id": d.name, "cwd": cwd_path, "state": state, "at_work": at_work,
+                     **({"named_worktree": rec["named_worktree"], "branch": rec.get("branch")}
+                        if "named_worktree" in rec and not rec.get("resumed_from") else {}),
                      "resumed_from": _went_on_from(p, rec),
                      "settled": bool(rec.get("verdict") or rec.get("dismissed")), "waits_for": waits_for(rec), "only": _only(rec),
                      "review": review, "by_hand": owed.left_to_you(rec) if review else "",
@@ -765,6 +767,8 @@ def _prune_worktrees(
         root_can = workspace.canonical(root)
         cur_can = workspace.canonical(current_cwd) if current_cwd else None
         wt_sibling, wt_inside = workspace.worktree_places(root)
+        named = {r["run_id"]: r for r in runs["here"] if "named_worktree" in r}
+        claimed = {r["cwd"] for r in named.values()}
         base = _base_ref(root)
 
         parsed = _parse_worktrees(listed.stdout)
@@ -806,13 +810,19 @@ def _prune_worktrees(
             if item.get("locked"):
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "locked"})
                 continue
-            if not item.get("detached") and not short_branch.startswith("ccx/"):
+            mark = named_worktree.owner(wt_path)
+            owner = named.get(mark)
+            if wt_path in claimed or mark is not None:
+                if not _same_named(owner, wt_path, short_branch):
+                    kept.append({"path": wt_str, "branch": short_branch, "reason": "named_worktree_changed"})
+                    continue
+            elif not item.get("detached") and not short_branch.startswith("ccx/"):
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "non_ccx_branch"})
                 continue
             if any(_strictly_inside(other, wt_path) for other in all_wt_paths):
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "has_nested_worktree"})
                 continue
-            run_id_hint = short_branch[len("ccx/"):] if short_branch.startswith("ccx/") else ""
+            run_id_hint = owner["run_id"] if owner else short_branch[len("ccx/"):] if short_branch.startswith("ccx/") else ""
             if (any(_same_or_inside(a, wt_path) for a in active_cwds)
                     or wt_path.name in protected_run_ids
                     or (run_id_hint and run_id_hint in protected_run_ids)):
@@ -862,6 +872,9 @@ def _prune_worktrees(
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "active_run"})
                 continue
             entry = {"path": wt_str, "branch": short_branch, "head": head}
+            if owner and not _same_named(owner, wt_path, short_branch):
+                kept.append({**entry, "reason": "named_worktree_changed"})
+                continue
             candidates.append(entry)
             if apply:
                 rm = _git(root, "worktree", "remove", str(wt_path))
@@ -877,6 +890,16 @@ def _prune_worktrees(
             "removed": removed,
             "errors": errors,
         }
+
+
+def _same_named(rec: dict | None, wt: Path, branch: str) -> bool:
+    if not rec or rec.get("branch") != branch:
+        return False
+    try:
+        named_worktree.require({**rec, "cwd": str(rec["cwd"])}, wt)
+        return rec.get("run_id") == rec["named_worktree"]["owner"]
+    except ValueError:
+        return False
 
 
 def prune_project(
@@ -980,7 +1003,8 @@ def not_ccxs(root: Path, cwd: Path | None = None, leave: frozenset[Path] = froze
     # The first one is the main checkout, also when the project is a linked worktree itself.
     for wt, item in items[1:]:
         branch = (item.get("branch") or "").removeprefix("refs/heads/")
-        ours = not ccxs.isdisjoint(wt.parents) and (item.get("detached") or branch.startswith("ccx/"))
+        ours = not ccxs.isdisjoint(wt.parents) and (item.get("detached") or branch.startswith("ccx/")
+                                                   or named_worktree.owner(wt) is not None)
         if not ours and wt != top and os.path.lexists(wt):
             found.append((wt, branch, item))
     if not found:

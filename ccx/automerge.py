@@ -22,6 +22,13 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     is in the branch unchecked, so nothing is committed or merged on top of it (see _cut_off); a dry run says so."""
     from .workspace import worktree_repo
     rec = ledger.load_run(p, run_id)
+    if "named_worktree" in rec:
+        from . import named_worktree
+        try:
+            named_worktree.require(rec)
+        except ValueError as exc:
+            return {"run_id": run_id, "branch": rec.get("branch"), "merged": False, "can_merge": False,
+                    "why_not": [str(exc)], "assessment": assess(rec)}
     wt = Path(rec.get("cwd") or "")
     repo = autonomy.repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
     if not apply and repo is not None:        # the look only, nothing deleted, no lock (as before)
@@ -42,7 +49,7 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
                     cut, extra = _cut_off(p, repo, True)
                     if cut:
                         rc, target = autonomy._git(repo, "symbolic-ref", "--short", "HEAD")   # the keys of a refusal below
-                        return {"run_id": run_id, "branch": f"ccx/{run_id}", "merged": False, "repo": str(repo),
+                        return {"run_id": run_id, "branch": _branch(rec, run_id), "merged": False, "repo": str(repo),
                                 "into": target if rc == 0 else "", "can_merge": False, "why_not": [cut["why"]],
                                 "unfinished": _shown_cut(cut), "assessment": assess(rec), **extra,
                                 **({"not_locked": not_locked} if not_locked else {})}
@@ -50,12 +57,16 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
                     return {**out, "not_locked": not_locked} if not_locked else out
             except landing.Busy as e:
                 rc, target = autonomy._git(repo, "symbolic-ref", "--short", "HEAD")    # the same keys as a refusal below
-                return {"run_id": run_id, "branch": f"ccx/{run_id}", "merged": False, "repo": str(repo),
+                return {"run_id": run_id, "branch": _branch(rec, run_id), "merged": False, "repo": str(repo),
                         "into": target if rc == 0 else "", "can_merge": False, "busy": str(e),
                         "why_not": [f"{e}; nothing was committed or merged: "
                                     + autonomy._retry(run_id, "once it has finished", "等它结束后重新合并这次运行就行")],
                         "assessment": assess(rec)}       # no fingerprint read here: revision unknown
     return _merge(p, run_id, info, cfg, rules, apply)
+
+
+def _branch(rec: dict, run_id: str) -> str:
+    return rec["branch"] if "named_worktree" in rec else f"ccx/{run_id}"
 
 
 def _shown_cut(cut: dict) -> dict:
@@ -162,7 +173,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     st = autonomy.settings(cfg)
     rec = ledger.load_run(p, run_id)
     wt = Path(rec.get("cwd") or "")
-    branch = f"ccx/{run_id}"
+    branch = _branch(rec, run_id)
     no = []
     if info["level"] != "L2":
         no.append(f"autonomy is {info['level']}, merging needs L2")

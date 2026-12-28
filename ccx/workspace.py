@@ -22,6 +22,7 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager, nullco
 from pathlib import Path
 
 from . import childenv, diskroom, happened, holds, keptgit, lead, ledger, lineends, notkept, own_files, printed, staging, swap, undoback, waitlist, without
+from . import named_worktree
 from .awake import Awake
 from .check_programs import CMD_INTERNAL
 from .config import Paths, check_no_cwd_exe, check_skip_new_programs, hub_dir, load_config, worktree_location
@@ -269,8 +270,21 @@ def _resolve_base(root: Path, cfg: dict, base: str) -> tuple[str | None, dict]:
     return None, {"base_behind": behind}
 
 
+def worktree_plan(cwd: Path, leaf: str | None, branch: str | None, base: str | None, from_branch: str | None) -> dict:
+    """A choice of destination never fetches: the starting revision must be visible before approval."""
+    from .config import worktree_base
+    cfg = load_config()
+    if from_branch is not None and base is not None:
+        raise ValueError("choose either --base or --from-branch")
+    if from_branch is None and (base or worktree_base(cfg)) != "head":
+        raise ValueError("a named worktree needs --base head or --from-branch NAME (a local ref, no fetch)")
+    start = branch_start(cwd, from_branch) if from_branch is not None else None
+    return named_worktree.preview(cwd, worktree_location(cfg), leaf, branch, start)
+
+
 def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | None = None,
-                  base: str | None = None, from_branch: str | None = None, branch_preview: dict | None = None) -> Path:
+                  base: str | None = None, from_branch: str | None = None, branch_preview: dict | None = None,
+                  destination: dict | None = None) -> Path:
     """A new worktree on branch ccx/<run_id> in the configured location (beside the repo by default), started from
     `base`: head = the local HEAD, upstream = the current branch's upstream; None = [worktree] base (default head).
     `from_branch` instead pins an existing local or remote-tracking branch without fetching.
@@ -285,6 +299,15 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
     if top.returncode != 0:
         raise RuntimeError("--worktree needs a git repository")
     root = canonical(top.stdout.strip())
+    if destination is not None:
+        with _worktree_lock(root):
+            plan = worktree_plan(cwd, Path(destination["worktree"]).name, destination["branch"], base, from_branch)
+            if plan != destination or canonical(plan["root"]) != root:
+                raise BranchUnavailable("worktree changed after preview; repeat --dry-run")
+            proof = named_worktree.create(plan, run_id)
+        if base_info is not None:
+            base_info.update(named_worktree=proof, **{k: plan[k] for k in named_worktree.BASE})
+        return Path(plan["worktree"])
     cfg = load_config()
     location = worktree_location(cfg)
     if from_branch is not None:
@@ -3438,6 +3461,11 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         if content_hash({}, snap) != expected_snapshot:
             raise Refused("changed", detail="undo snapshot changed after approval")
     repo, base = Path(snap["repo"]), git_base(snap)
+    if "named_worktree" in snap:
+        rec = ledger.load_run(p, run_id)
+        if rec.get("named_worktree") != snap["named_worktree"]:
+            raise ValueError("named worktree and undo snapshot disagree")
+        named_worktree.require(rec, repo)
     # #1237: no commit at the start and no copy of the tracked files in the snapshot (an older ccx wrote it): there is
     # nothing git can put back from, and the word HEAD may name the run's own first commit by now
     blind = _unborn(snap) and base == "HEAD"

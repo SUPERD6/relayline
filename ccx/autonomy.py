@@ -1056,6 +1056,16 @@ def run_branch(p: Paths, rec: dict, wt: Path, run_id: str | None = None,
     branch is what its changes get committed to; it must be ccx/<id> of this run or of a run up its resume chain,
     else (detached, moved to another branch) nothing is merged. A chain that breaks before reaching that branch (a
     record missing or unreadable, a loop, more than `hops` resumes) is refused with the reason, never guessed."""
+    if "named_worktree" in rec:
+        from . import named_worktree
+        try:
+            named_worktree.require(rec, wt)
+        except ValueError as exc:
+            return None, str(exc)
+        chain = run_chain(p, rec, run_id or rec.get("run_id"), hops)
+        if not chain or rec["named_worktree"]["owner"] != chain[-1]:
+            return None, "cannot verify the original run of this named worktree"
+        return rec["branch"], None
     rc, cur = _git(wt, "symbolic-ref", "--short", "-q", "HEAD")
     if rc != 0 or not cur:
         return None, "the worktree is not on a branch (detached HEAD): the person merges it"

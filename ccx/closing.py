@@ -17,6 +17,7 @@ _SNAPSHOT = b"ccx-snapshot 1"                       # first words of the .keep f
 _WAITS = {"unseen": "nobody has read it", "receipts_unreadable": "whether it was received cannot be told",
           "unreadable": "it cannot be read", "unrecognized_header": "ccx cannot tell who it is for"}
 _WORK_LEFT = {"dirty_working_tree": "changes that are not committed", "unmerged_commits": "commits that are not merged",
+              "named_worktree_changed": "the named checkout no longer matches its run",
               "git_operation_in_progress": "a merge or rebase that is not finished",
               "ignored_files": "files git ignores, which exist only there", "locked": "it is locked",
               "unpushed_commits": "commits that are merged here and not pushed",

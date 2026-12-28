@@ -1,0 +1,235 @@
+"""#2251: choose where to write, leaving the checkout that gave out the work alone. Local Git and fakes."""
+import os
+from pathlib import Path
+from unittest import mock
+
+from ccx import automerge, autonomy, cli, grant_dispatch, guardrails, same_task, workspace
+from ccx.commands.delegation import dispatch_op
+from ccx.config import Paths
+from test_queue_accept import AcceptEnv, git
+
+
+class TestNamedWorktree(AcceptEnv):
+    run_args = ("run", "--from", "user", "--to", "codex", "--tier", "T1", "--mode", "write",
+                "--review", "off", "--worktree")
+    names = ("--worktree-dir", "parser", "--new-branch", "feature/parser")
+
+    def setUp(self):
+        super().setUp()
+        self.repo()
+        self.work = workspace.canonical(self.work)
+        self.head = git(self.work, "rev-parse", "HEAD")
+        self.env["FAKE_WRITE"] = "shared.txt=agent"
+
+    def preview(self, *options):
+        return self.j(*self.run_args, *options, "--dry-run", "edit shared.txt")["worktree_preview"]
+
+    def start(self, plan, *options):
+        return self.j(*self.run_args, *options, "--confirm-worktree", plan["confirm"], "edit shared.txt")
+
+    def test_choose_both_with_a_named_start(self):
+        git(self.work, "switch", "-qc", "topic")
+        (self.work / "topic.txt").write_text("topic\n", encoding="utf-8")
+        git(self.work, "add", "topic.txt")
+        git(self.work, "commit", "-qm", "topic only")
+        start = git(self.work, "rev-parse", "HEAD")
+        git(self.work, "switch", "-q", "work")
+        (self.work / "shared.txt").write_text("unfinished\n", encoding="utf-8")
+        args = (*self.names, "--from-branch", "topic")
+        plan = self.preview(*args)
+        assert plan == self.preview(*args)
+        wt = self.work.parent / ".ccx-worktrees" / self.work.name / "parser"
+        assert Path(plan["worktree"]) == wt
+        assert (plan["branch"], plan["base_ref"], plan["base_sha"]) == ("feature/parser", "refs/heads/topic", start)
+        assert not wt.exists() and not self.calls() and not git(self.work, "branch", "--list", "feature/parser")
+        out = self.start(plan, *args)
+        for row in (out, self.rec(out["run_id"])):
+            assert row["branch"] == plan["branch"] and row["base_sha"] == start
+        assert Path(out["worktree"]) == wt and (wt / "topic.txt").read_text() == "topic\n"
+        assert git(wt, "symbolic-ref", "HEAD") == "refs/heads/feature/parser"
+        assert git(wt, "rev-parse", "HEAD") == start
+        assert (wt / "shared.txt").read_text().strip() == "agent"
+        assert git(self.work, "symbolic-ref", "HEAD") == "refs/heads/work"
+        assert git(self.work, "rev-parse", "HEAD") == self.head
+        assert (self.work / "shared.txt").read_text() == "unfinished\n"
+
+    def test_resume_handoff_undo_and_cleanup_keep_the_same_checkout(self):
+        p = Paths(self.hub)
+        plan = self.preview(*self.names)
+        assert plan["base_sha"] == self.head and plan["base_ref"] == "refs/heads/work"
+        original = self.start(plan, *self.names)
+        wt = Path(plan["worktree"])
+        self.env["FAKE_WRITE"] = "shared.txt=resumed"
+        resumed = self.j("resume", original["run_id"], "edit shared.txt once more")
+        assert (wt / "shared.txt").read_text().strip() == "resumed"
+        self.env["FAKE_WRITE"] = "shared.txt=handoff"
+        after = self.j("run", "--after", resumed["run_id"], "--from", "user", "--to", "codex",
+                       "--tier", "T1", "--mode", "write", "--review", "off", "edit shared.txt")
+        assert (wt / "shared.txt").read_text().strip() == "handoff"
+        for row in (original, resumed, after):
+            assert Path(row["worktree"]) == wt and row["branch"] == "feature/parser"
+            assert row["base_sha"] == self.head
+            assert autonomy.run_branch(p, self.rec(row["run_id"]), wt) == ("feature/parser", None)
+        assert guardrails.prune_project(self.work, p)["worktrees"]["kept"][0]["reason"] == "dirty_working_tree"
+        assert self.j("undo", after["run_id"], "--apply")["applied"]
+        assert (wt / "shared.txt").read_text() == "base\n"
+        # Undo keeps a copy of the work. Pruning must wait for the person to put it somewhere else.
+        kept = guardrails.prune_project(self.work, p, apply=True)["worktrees"]["kept"]
+        assert kept[0]["reason"] == "ignored_files" and ".ccx/undo" in kept[0]["ignored"]
+        (wt / ".ccx" / "undo").rename(self.work.parent / "undo-backup")
+        removed = guardrails.prune_project(self.work, p, apply=True)["worktrees"]["removed"]
+        assert [(Path(i["path"]), i["branch"]) for i in removed] == [(wt, "feature/parser")]
+        assert not wt.exists() and git(self.work, "rev-parse", "feature/parser") == self.head
+        assert git(self.work, "rev-parse", "HEAD") == self.head
+        assert (self.work / "shared.txt").read_text() == "base\n"
+
+    def test_moved_checkout_and_replacement_are_left_alone(self):
+        p = Paths(self.hub)
+        args = ("--worktree-dir", "parser")
+        plan = self.preview(*args)
+        out = self.start(plan, *args)
+        wt, rid = Path(out["worktree"]), out["run_id"]
+        moved = wt.with_name("moved")
+        git(self.work, "worktree", "move", str(wt), str(moved))
+        git(self.work, "worktree", "add", "-q", "-b", "ccx/other", str(wt))
+        for cmd in (("resume", rid, "edit shared.txt"), ("run", "--after", rid, "edit shared.txt"),
+                    ("undo", rid, "--apply")):
+            result = self.ccx(*cmd)
+            assert result.returncode and "named worktree" in result.stdout, result.stdout + result.stderr
+        assert len(self.calls()) == 1
+        info = automerge.merge(p, rid, {"level": "L2", "auto_merge": True}, apply=True)
+        assert not info["merged"] and info["branch"] == plan["branch"] and "named worktree" in info["why_not"][0]
+        assert "named worktree" in self.accept(rid, code=2)["refused"][0]["why"]
+        kept = guardrails.prune_project(self.work, p, apply=True)["worktrees"]["kept"]
+        assert {Path(r["path"]) for r in kept if r["reason"] == "named_worktree_changed"} == {wt, moved}
+        assert (moved / "shared.txt").read_text().strip() == "agent"
+        assert (wt / "shared.txt").read_text() == (self.work / "shared.txt").read_text() == "base\n"
+
+    def test_only_branch_in_inside_layout_and_defaults_unchanged(self):
+        self.j("config", "set", "worktree.location", "inside")
+        args = ("--new-branch", "topic/parser")
+        plan = self.preview(*args)
+        assert plan == self.preview(*args)
+        assert Path(plan["worktree"]).parent == self.work / ".ccx" / "worktrees"
+        out = self.start(plan, *args)
+        assert out["worktree"] == plan["worktree"] and out["branch"] == "topic/parser"
+        old = self.j(*self.run_args, "edit shared.txt")
+        wt = Path(old["worktree"])
+        assert wt == self.work / ".ccx" / "worktrees" / old["run_id"]
+        assert git(wt, "symbolic-ref", "HEAD") == "refs/heads/ccx/" + old["run_id"]
+        assert "named_worktree" not in self.rec(old["run_id"])
+
+    def test_missing_confirmation_or_changed_destination_or_commit_refused_before_start(self):
+        plan = self.preview(*self.names)
+        token = ("--confirm-worktree", plan["confirm"])
+        for args in (self.names, ("--worktree-dir", "elsewhere", *self.names[2:], *token),
+                     (*self.names[:2], "--new-branch", "elsewhere", *token)):
+            r = self.ccx(*self.run_args, *args, "edit shared.txt")
+            assert r.returncode == 3 and "--confirm-worktree" in r.stdout
+        git(self.work, "commit", "--allow-empty", "-qm", "moved")
+        r = self.ccx(*self.run_args, *self.names, *token, "--bg", "edit shared.txt")
+        assert r.returncode == 3 and "--confirm-worktree" in r.stdout
+        assert not Path(plan["worktree"]).exists() and not self.calls()
+        assert not git(self.work, "branch", "--list", plan["branch"])
+
+    def test_taken_after_preview_including_empty_folder_or_branch(self):
+        plan = self.preview(*self.names)
+        wt = Path(plan["worktree"])
+        wt.mkdir(parents=True)
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            workspace.make_worktree(self.work, "other", destination=plan)
+        assert not list(wt.iterdir()) and not git(self.work, "branch", "--list", plan["branch"])
+        other = workspace.worktree_plan(self.work, "other", plan["branch"], None, None)
+        git(self.work, "branch", plan["branch"])
+        git(self.work, "pack-refs", "--all")
+        with self.assertRaisesRegex(ValueError, "branch"):
+            workspace.make_worktree(self.work, "other", destination=other)
+        assert git(self.work, "rev-parse", plan["branch"]) == self.head
+        assert not Path(other["worktree"]).exists()
+
+    def test_no_reuse_if_base_changes_under_lock(self):
+        git(self.work, "branch", "topic")
+        git(self.work, "commit", "--allow-empty", "-qm", "next")
+        plan = workspace.worktree_plan(self.work, "parser", "feature/parser", None, "topic")
+        lock = workspace._worktree_lock
+
+        def moved(root):
+            git(root, "branch", "-f", "topic", "HEAD")
+            return lock(root)
+
+        with mock.patch.object(workspace, "_worktree_lock", side_effect=moved), self.assertRaisesRegex(ValueError, "changed"):
+            workspace.make_worktree(self.work, "other", from_branch="topic", destination=plan)
+        assert not Path(plan["worktree"]).exists()
+        assert not git(self.work, "branch", "--list", plan["branch"])
+
+    def test_unusable_names_conflicting_refs_and_redirects(self):
+        for leaf in ("", "..", "../next", "sub/next", r"sub\next", r"C:\out", ".git", "NUL.txt", "x:stream", "alias."):
+            with self.subTest(leaf=leaf), self.assertRaises(ValueError):
+                workspace.worktree_plan(self.work, leaf, "valid", None, None)
+        git(self.work, "branch", "series")
+        git(self.work, "tag", "tag")
+        git(self.work, "symbolic-ref", "refs/heads/dangling", "refs/heads/missing")
+        for branch in ("", "work", "HEAD", "-B", "@{-1}", "refs/heads/topic", "a..b", "x.lock", "x~1",
+                       "series/nested", "SERIES", "dangling", "tag"):
+            with self.subTest(branch=branch), self.assertRaises(ValueError):
+                workspace.worktree_plan(self.work, "parser", branch, None, None)
+        plan = workspace.worktree_plan(self.work, "parser", "valid", None, None)
+        target, link = self.work.parent / "other", Path(plan["worktree"]).parent
+        target.mkdir()
+        link.parent.mkdir()
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            link.symlink_to(target, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "redirected"):
+            workspace.make_worktree(self.work, "other", destination=plan)
+        assert not list(target.iterdir()) and not git(self.work, "branch", "--list", "valid")
+
+    def test_plans_and_incompatible_run_options_cannot_silently_drop_names(self):
+        tasks = [{"brief": "edit a.py"}, {"brief": "edit b.py", "new_branch": "feature/parser"}]
+        assert "ccx run" in self.plan({"tasks": tasks}, code=3)
+        assert self.items() == {}
+        result = self.ccx("batch", str(self.work / "plan.json"))
+        assert result.returncode == 3 and "ccx run" in result.stdout
+        for args in (("--mode", "read"), ("--no-worktree",), ("--base", "upstream"), ("--proposal", "old")):
+            r = self.ccx(*self.run_args, *self.names, *args, "--dry-run", "edit shared.txt")
+            assert r.returncode == 3 and "worktree" in r.stdout, r.stdout + r.stderr
+        assert not self.calls() and not git(self.work, "branch", "--list", "feature/parser")
+
+    def test_both_grant_paths_bind_options_only_when_given(self):
+        def payload(options):
+            args = cli.parse([*self.run_args, "--cwd", str(self.work), *options, "edit shared.txt"])
+            return (grant_dispatch.operation(Paths(self.hub), args)["payload"],
+                    dispatch_op(args, self.work, mode="write", brief="edit shared.txt")["payload"])
+
+        for old, new in zip(payload(()), payload((*self.names, "--confirm-worktree", "fingerprint"))):
+            added = {k: new[k] for k in new.keys() - old.keys()}
+            assert added == {"worktree_dir": "parser", "new_branch": "feature/parser", "confirm_worktree": "fingerprint"}
+
+    def test_background_creation_and_changed_branch(self):
+        args = (*self.names, "--from-branch", "work")
+        plan = self.preview(*args)
+        out = self.start(plan, *args, "--bg", "--wait", "90")
+        rid, wt = out["run_id"], Path(plan["worktree"])
+        assert out["branch"] == plan["branch"] and out["worktree"] == plan["worktree"]
+        git(wt, "switch", "-qc", "other")
+        self.env["FAKE_WRITE"] = "shared.txt=wrong"
+        refused = self.ccx("resume", rid, "--bg", "edit shared.txt")
+        assert refused.returncode == 3 and "named worktree" in refused.stdout
+        assert len(self.calls()) == 1 and (wt / "shared.txt").read_text().strip() == "agent"
+        assert not git(self.work, "status", "--porcelain")
+
+    def test_inherited_repository_redirects_cannot_steer_a_named_checkout(self):
+        elsewhere = self.work.parent / "elsewhere"
+        elsewhere.mkdir()
+        r = self.ccx(*self.run_args, *self.names, "--dry-run", "edit shared.txt",
+                     env={"GIT_WORK_TREE": str(elsewhere)})
+        assert r.returncode == 3 and "overrides" in r.stdout
+        assert not self.calls() and not list(elsewhere.iterdir())
+
+
+def test_option_names_are_part_of_task_identity(tmp_path):
+    one = {"brief": "edit", "mode": "write", "worktree": True}
+    variants = (one, dict(one, worktree_dir="auto"), dict(one, new_branch="auto"), dict(one, new_branch="other"))
+    assert len({same_task.key_of(x, tmp_path) for x in variants}) == len(variants)
