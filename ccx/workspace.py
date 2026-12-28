@@ -1734,9 +1734,10 @@ def run_snapshot(p: Paths, record: dict, depth: int = 5, stored: bool = False) -
                 if isinstance(snap, dict):
                     snap.setdefault("began_in", snap.get("chain_from") or rec["run_id"])
                 return snap if not (isinstance(snap, dict) and snap.get("store")) or stored or keptgit.active() else None
-            if not rec.get("resumed_from"):
+            parent = rec.get("resumed_from")
+            if not printed.is_run_id(parent):
                 return None
-            rec = ledger.read_record(p.runs / rec["resumed_from"] / "run.json")
+            rec = ledger.read_record(p.runs / parent / "run.json")
         except (OSError, TypeError, ValueError):
             return None
     return None
