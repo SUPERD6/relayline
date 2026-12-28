@@ -148,7 +148,7 @@ _FOLLOW_UP = re.compile(r"\s*完成[以之]?后\s*再?\s*(?:提交|推送|打包
 # unfamiliar. Only a complete action below can override the report checks.
 _BA_TARGET = _PLEASE + rf"把\s*(?P<subject>{_FILE_STEM})\s*"
 _DELETE = re.compile(_BA_TARGET + r"(?:删除|删掉)")
-_SUBJECT = re.compile(_BA_TARGET + rf"[改换][成为]\s*(?P<value>{_FILE_STEM})?")
+_SUBJECT = re.compile(_BA_TARGET + rf"[改换][成为]\s*(?P<value>#?{_FILE_STEM})?")
 _FILE_NAME = rf"{_FILE_STEM}\.[a-zA-Z][a-zA-Z0-9_]*"
 _FILE_EDIT = re.compile(
     _PLEASE + rf"(?:{_FILE_VERB}|改)\s*(?P<file>{_FILE_NAME}(?:\s*、\s*{_FILE_NAME})*)"
@@ -164,9 +164,8 @@ _UPGRADE = re.compile(
     _POLITE + rf"update\s+from\s+(?:(?P<product>[a-z][\w.+-]*)\s+)?(?P<old>{_VERSION})"
     rf"\s+to\s+(?:(?P=product)\s+)?(?P<new>{_VERSION})"
     rf"""(?:\s+in\s+(?P<quote>['"`]?)(?P<file>{_UPGRADE_FILE})(?P=quote))?""", re.I)
-_DIRECT_EDIT = re.compile(
-    _PLEASE + r"(?:修复(?P<component>\w{0,16})(?:无法|不能|没法)(?:正常)?(?P<action>发布|上线|完成)"
-    r"|把(?P<subject>\w{1,24})[改换][成为]\s*(?P<value>#?\w{1,24}))", re.I)
+_REPAIR_ACTION = re.compile(
+    _PLEASE + r"修复(?P<component>\w{0,16})(?:无法|不能|没法)(?:正常)?(?P<action>发布|上线|完成)", re.I)
 
 # The only new write case: one list-view order plus one simple limit. Do not infer
 # permission from failing to find a conflict in arbitrary text or a compound limit.
@@ -233,10 +232,11 @@ def _direct_edit(clause: str):
         if upgrade["product"] and not upgrade["file"] and not re.match(r"v\d|\d+\.", upgrade["old"], re.I):
             return None
         return upgrade
-    direct = _DIRECT_EDIT.fullmatch(action)
-    if direct and direct["subject"] and _NOT_AN_EDIT.match(action):
-        return None  # Test flow or description, not a final step.
-    return direct
+    # Use the same path and version syntax as the protected-target check.
+    # A prefix or a missing replacement is not a complete edit.
+    if direct := _SUBJECT.fullmatch(action):
+        return direct if direct["value"] and not _NOT_AN_EDIT.match(action) else None
+    return _REPAIR_ACTION.fullmatch(action)
 
 
 def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
