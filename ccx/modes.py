@@ -30,9 +30,6 @@ _VERBS = re.compile(
 # Only an explicit example or explanation continues the list. A short filename
 # at the end of a sentence ("a.c.") must leave the next instruction intact.
 _INLINE_STOP = re.compile(r"(?<=\b(?:e\.g|i\.e))\.,?(?=[ \t]+\S)", re.I)
-# A standalone set of initials or a one-word list introduction ("configs, incl.")
-# may continue a limit. Match the entire token so a path like src/main.c ends it.
-_LIST_PAUSE = re.compile(r"(?:^|[\s,])(?:[A-Z]\.)+[A-Z]$|,[ \t]*[a-z]+$")
 _OBJECT_ENDS = re.compile(
     r"\.(?=\s|$)|\sbut\b(?!\s+(?:the|this|that|these|those|my|our|an?|for|in|what)\b)|,(?!\s*(?:or|nor)\b)|[，。;；:：!！?？\n（）()]"
     r"|\s(?:so|then|while|when|just|only)\s|\sand\s(?!(?:the|any|all|my|our)\b)|的?(?:前提|情况|条件|基础)下|，?(?:而是|只|就)|$", re.I)
@@ -129,6 +126,9 @@ _STATUS = re.compile(r"[,，:：]\s*(?:(?:already\s+)?(?:done|completed?|in prog
 # A follow-up test is not part of the target. Strip it only at the very end so
 # a description of a test ("再测一下的进展") cannot become an edit.
 _FINAL_TEST = re.compile(r"\s*再测(?:试)?一下$")
+# A protected subject is enough to veto an edit even if its new value is
+# unfamiliar. Only a complete action below can override the report checks.
+_SUBJECT = re.compile(_PLEASE + r"把\s*(?P<subject>\w+?)\s*(?=删掉|[改换][成为])")
 _DIRECT_EDIT = re.compile(
     _POLITE + r"update\s+from\s+(?P<product>[a-z][\w.+-]*)\s+(?=v\d|\d+\.)(?P<old>" + _VERSION + r")"
     + r"\s+to\s+(?:(?P=product)\s+)?(?P<new>" + _VERSION + r")"
@@ -183,6 +183,19 @@ def _direct_edit(clause: str):
     return direct
 
 
+def _reported(parts: list[str], i: int) -> bool:
+    """An edit with a colon and an annotation is a label, not a complete order."""
+    if i + 2 >= len(parts):
+        return False
+    mark, tail = parts[i + 1:i + 3]
+    if _STATUS.match(mark + tail):
+        return True
+    if mark not in ":：" or not (_NEWS.match(parts[i]) or _SUBJECT.match(parts[i])):
+        return False
+    tail = tail.strip(" .。;；!！\n")
+    return bool(tail and not _READ_ONLY.match(tail))
+
+
 def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
     """Is a change of the project ordered, and not only asked or talked about ("explain how to add a button")?"""
     asks = [s for s in _SENTENCE.findall(t) if s.rstrip()[-1:] in ("?", "？") and not _REQUEST.search(s)]
@@ -212,15 +225,15 @@ def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
                 talk = talk or bool(told or _HOW.search(c))
                 continue
             broken = m and _WRONG.search(c) and not _REPAIR.search(re.sub("修改", "", m.group(0)))
-            reported = i + 2 < len(parts) and _STATUS.match(parts[i + 1] + parts[i + 2])
             if (m and not inside and (not looks or mends)
-                    and not (talk or told or broken or reported or _ASKED.search(c) or _WHEN.search(c))):
+                    and not (talk or told or broken or _reported(parts, i) or _ASKED.search(c) or _WHEN.search(c))):
                 # A complete action must respect every limit, with or without a final test.
                 # Do not let an earlier verb authorize a later conflicting action.
                 direct = _direct_edit(c)
-                if direct and _conflicts(direct, protected):
-                    return False
                 if direct or not (news or _NOT_AN_EDIT.match(c)):
+                    target = direct or _SUBJECT.match(c)
+                    if target and _conflicts(target, protected):
+                        return False
                     ordered = True
             talk = talk or bool(told or _HOW.search(c))
     return ordered
@@ -237,7 +250,7 @@ def _spares(t: str, m) -> tuple[str, int, str]:
     if stop > end:
         # Keep the original object check and also apply it to continuations such
         # as "(or edit any files)". Empty separators are not blanket bans.
-        extra = re.sub(r"[()（）:：，]|\.(?=\s)", ",", t[end:stop])
+        extra = re.sub(r"[()（）:：，]", ",", t[end:stop])
         # A feature name like 文件上传 is still protected, but its first word
         # alone cannot prohibit all edits. A bare 文件 or 任何文件 still can.
         named.extend(x for x in _AND.split(_VERBS.sub(",", extra))
@@ -264,8 +277,6 @@ def _protected_end(t: str, end: int) -> int:
             continue
         end = boundary.start()
         more = _AND.match(t, end) or _CLAUSE.match(t, end)
-        if boundary[0] == "." and _LIST_PAUSE.search(t, 0, end):
-            more = boundary
         if not more:
             break
         start_next = more.end()
@@ -289,8 +300,9 @@ def _conflicts(direct, protected: tuple[str, ...]) -> bool:
     """Compare the target, not the follow-up test. Treat overlapping names conservatively."""
     # A ban outside the code ("不动代码以外的") leaves the code itself editable.
     scope = " ".join(part for part in protected if not re.fullmatch(_SOURCE_NOUN + r"[以之]外的?", part)).casefold()
-    targets = [word.casefold() for word in direct.groups() if word]
-    if name := direct["file"]:
+    fields = direct.groupdict()
+    targets = [word.casefold() for word in fields.values() if word]
+    if name := fields.get("file"):
         # Compare plain names only. Do not guess which files a pattern protects.
         if not re.fullmatch(r"""[\w\s.,，:：()（）/'"`-]+""", scope):
             return True
@@ -298,18 +310,52 @@ def _conflicts(direct, protected: tuple[str, ...]) -> bool:
         names = set(re.findall(r"[^\W_]+(?:\.[^\W_]+)*", scope))
         if any(part in names or part + "s" in names for part in re.findall(r"[^\W_]+", name.casefold())):
             return True
-    if direct["product"] and (re.search(r"(?<![a-z])versions?(?![a-z])", scope) or "版本" in scope):
+    if fields.get("product") and (re.search(r"(?<![a-z])versions?(?![a-z])", scope) or "版本" in scope):
         return True
     # A shared term in Chinese compounds (首页标题 / 标题文字) may name the same object.
     terms = re.findall(r"(?=([\u4e00-\u9fff]{2}))", " ".join(targets))
     return bool(_UNCLEAR_SCOPE.search(scope)) or any(word in scope for word in targets + terms)
 
 
+def _join_examples(t: str) -> str:
+    """Keep possible inline examples under their limit for both scope and order checks."""
+    t = _INLINE_STOP.sub(" or", t)
+    if "." not in t or not _READ_ONLY.search(t):
+        return t
+    sentences = _SENTENCE.findall(t)
+    for i, s in enumerate(sentences[:-1]):
+        if not s.endswith(".") or not _READ_ONLY.search(s):
+            continue
+        after = sentences[i + 1].lstrip(" \t")
+        if not after or after[0].isspace():
+            continue
+        # Never fold a request, a review title or a fresh prohibition into an
+        # example. The order detector still needs its full opening words.
+        title = (":" in after or "：" in after) and _TITLED.search(after)
+        if title or _REQUEST.match(after) or _READ_ONLY.match(after) or _LOOKS.match(after):
+            continue
+        # Look at the whole token. A path or a filename (even "a.c.") ends a
+        # sentence, whereas initials and a list introduction can continue it.
+        _, comma, last = s[:-1].rpartition(",")
+        words = last.split()
+        if not words:
+            continue
+        word = words[-1]
+        initials = re.fullmatch(r"(?:[A-Z]\.)+[A-Z]", word)
+        example = comma and len(words) == 1
+        filename = "." in after.split(maxsplit=1)[0].rstrip(".")
+        if (initials or after[0].isupper()) and (_ORDER.match(after) or _BUILD.match(after)):
+            continue
+        if initials or (word.isalpha() and (example or filename)):
+            sentences[i] = s[:-1] + " or "
+    return "".join(sentences)
+
+
 def _limits(t: str) -> tuple[str, str]:
     """-> ("read" or "write" when a phrase about what may change decides it, that phrase), else ("", "")."""
     # Like "or", an example continues the same limit (even "or edit any files")
     # without starting an independent order. Normalize once for both parsers.
-    t = _INLINE_STOP.sub(" or", t)
+    t = _join_examples(t)
     limits = []
     for m in _READ_ONLY.finditer(t):
         # Even inside a previous object, an explicit ban on all files wins.
@@ -339,7 +385,7 @@ def _limits(t: str) -> tuple[str, str]:
         # "never touch X" / "别动 X" alone normally falls through to the general verb
         # check. For the ambiguous cases above, only veto a write, never grant one.
         ambiguous = _STATUS.search(t) or any(
-            _NEWS.match(c) or _NOT_AN_EDIT.match(c) or _DIRECT_EDIT.match(c) or _LIST_EDIT.search(c)
+            _NEWS.match(c) or _NOT_AN_EDIT.match(c) or _SUBJECT.match(c) or _LIST_EDIT.search(c)
             for s in _SENTENCE.findall(t) for c in _CLAUSE.split(s))
         if ambiguous and not _orders(t, protected):
             return "read", first.group(0)
