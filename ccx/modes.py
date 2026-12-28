@@ -113,12 +113,14 @@ _NOT_AN_EDIT = re.compile(
 
 # Exceptions to the reports above, matched on an individual order clause.
 # Require a version marker after a product name, not "team 1 to team 2". Repeating the
-# product is optional. In Chinese, distinguish a failed release and an edit before a test.
+# product is optional. Allow a file name after "in", not arbitrary text like "in progress".
+# In Chinese a test may follow an explicit replacement or removal.
 _DIRECT_EDIT = re.compile(
     _POLITE + r"update\s+from\s+(?P<product>[a-z][\w.+-]*)\s+(?=v\d|\d+\.)(?P<old>" + _VERSION + r")"
     + r"\s+to\s+(?:(?P=product)\s+)?(?P<new>" + _VERSION + r")"
+    + r"(?:\s+in\s+(?P<file>[\w-]+(?:\.[\w-]+)*\.[a-z]\w*))?"
     + r"|" + _PLEASE + r"(?:修复(?P<component>\w{0,16})(?:无法|不能|没法)(?:正常)?(?P<action>发布|上线|完成)"
-    r"|把(?P<subject>\w{1,24})[改换][成为](?P<value>\w{1,24})再测(?:试)?一下)", re.I)
+    r"|把(?P<subject>\w{1,24})(?:删掉|[改换][成为]\s*(?P<value>#?\w{1,24}))\s*再测(?:试)?一下)", re.I)
 
 # The only new write case: one list-view order plus one simple limit. Do not infer
 # permission from failing to find a conflict in arbitrary text or a compound limit.
@@ -225,6 +227,12 @@ def _conflicts(direct, protected: tuple[str, ...]) -> bool:
     """Compare the target, not the follow-up test. Treat overlapping names conservatively."""
     scope = " ".join(protected).casefold()
     targets = [word.casefold() for word in direct.groups() if word]
+    if name := direct["file"]:
+        # A ban can name a component ("tests") or a type ("*.toml"). Keep a
+        # specific protected file ("tests.toml") distinct from that type.
+        names = set(re.findall(r"[^\W_]+(?:\.[^\W_]+)*", scope))
+        if any(part in names or part + "s" in names for part in re.findall(r"[^\W_]+", name.casefold())):
+            return True
     if direct["product"] and (re.search(r"(?<![a-z])versions?(?![a-z])", scope) or "版本" in scope):
         return True
     # A shared term in Chinese compounds (首页标题 / 标题文字) may name the same object.
