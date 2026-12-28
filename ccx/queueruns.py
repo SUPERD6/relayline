@@ -110,8 +110,10 @@ def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[
     current.sort(key=lambda rec: rec["run_id"] != live)  # the queue owner precedes its fixes even without timestamps
     if unread is not None:
         found = {r["run_id"] for r in current}
-        if live in found and current[0].get("kind") == "review_issues" and len(found & owned) == 2:
-            # Only one fix is possible (fixrounds.fix_rounds). A guess from timestamps alone cannot clear the wait.
+        if live in found and current[0].get("kind") == "review_issues" and (
+                current[0].get("fix_round_not_started") or len(found & owned) == 2):
+            # The only possible fix (fixrounds.fix_rounds) was explicitly refused or found by its link.
+            # Drop guesses, not records known to belong to this dispatch.
             waiting.clear()
         elif current and current[-1].get("kind") == "review_issues":
             waiting.update(refused)  # a refused file might be the fix it started

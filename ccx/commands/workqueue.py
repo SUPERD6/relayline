@@ -33,6 +33,7 @@ from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
 from ..receipt import alone, compact, stop_note
 from ..runners import proc_start, still_at_work
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
+from ..transcript import cut
 from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches, to_be_seen
 from ..workspace import BranchUnavailable, branch_start, canonical, run_check, worktree_repo
 from .common import _caller, _out, answer_out, other_mode, resolve, user_file
@@ -834,6 +835,8 @@ def _same_copy(original: dict | None, rec: dict) -> bool:
 def _changed_copy(p, root: Path, it: dict, live, rec: dict, cost: float, unknown: bool, *, recovery=None) -> dict:
     """Keep the original run and its charge, without accepting a replacement or retrying the task in it."""
     note = "worktree changed; inspect the original checkout before deciding what to do with this piece"
+    if rec.get("not_saved"):
+        note += ". " + cut(str(rec["not_saved"]), 180)
     fields = dict(status="blocked", summary=note, run=rec["run_id"], live=None, resume=False, cost_usd=cost,
                   worktree=rec.get("cwd"), branch=None, verdict=None)
     if unknown:
@@ -959,7 +962,6 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
     worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`).
     max_usd, cap_since: `ccx q run --max-usd`, and when it was said if the alarm says it again; the piece keeps what
     `wq.named_cap` makes of it."""
-    from ..transcript import cut
     rec, live = None, None
     published = finished = False
     batch = (got or {}).get("batch")

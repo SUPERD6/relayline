@@ -3745,7 +3745,12 @@ def run(req: Request, p: Paths, beat: _Beat) -> dict:
             record["fix_round_not_started"] = str(e)
         else:
             return link_fix(p, record, fix)
-        _write_record(run_dir, record)     # a refusal leaves the parent as the only result
+        try:
+            _write_record(run_dir, record)     # a refusal leaves the parent as the only result
+        except OSError as e:
+            if not (req.queue_run and record.get("worktree_changed")):
+                raise
+            record["not_saved"] = f"could not save the fix refusal on the parent run ({e})"
     return record
 
 
