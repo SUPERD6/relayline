@@ -1609,6 +1609,7 @@ class TestReads(AdapterEnv):
         queue.update(main, i, run=rid, worktree=str(copy), status="done", merged="abc")
         self.assertEqual(self.row(rid)["in_folder"], "yes")
         queue.update(main, i, run=None, merged=None)
+        self.assertNotIn("go_on", self.row(rid)["can"])
         with mock.patch("ccx.filemoves.take") as take, mock.patch("ccx.apidoes.Does._ccx") as merge:
             self.no("cannot", "accept", {"job": rid, "seen": self.row(rid)["rev"], "ok": True, "request_id": "lost"})
             take.assert_not_called()
@@ -1726,11 +1727,19 @@ class TestReads(AdapterEnv):
         return main, pkg, copy
 
     def test_an_older_copy_matches_only_one_listed_subproject_before_an_answer(self):
+        self.older_copy_answer(parent_run="q-1")
+
+    def test_an_older_copy_without_parent_run_also_needs_one_matching_queue(self):
+        self.older_copy_answer()
+
+    def older_copy_answer(self, **runner):
         from ccx import decisions
 
         main, pkg, copy = self.listed_subproject_copy()
-        rid = self.record(cwd=str(copy), label="q:q1", parent_run="q-1",
+        rid = self.record(cwd=str(copy), label="q:q1", **runner,
                           result={"status": "blocked", "summary": "waiting", "open_questions": ["Which colour?"]})
+        if not runner:  # A queue before parent_run was recorded already kept its dispatch.
+            ledger.write_record(self.p.runs / rid, {**self.rec(rid), "task_id": "q1", "dispatch_id": rid, "queue_dispatch_id": rid})
         decisions.hold(pkg, queue.add(pkg, "pkg piece", "work")["id"], "Which colour?", "blue,red")
         queue.update(pkg, "q1", run=rid, worktree=str(copy))
         look = self.ask("look")
@@ -1746,6 +1755,10 @@ class TestReads(AdapterEnv):
             uncertain = self.ask("look")
             self.assertEqual(uncertain["needs"], [])
             self.assertNotIn("go_on", uncertain["jobs"][0]["can"])
+        with mock.patch("ccx.queueruns._top", return_value=str(pkg)):  # a separate nested checkout
+            self.no("not_found", "job", {"id": rid}, Caller("ai", "claude", pkg))
+            self.no("not_found", "job", {"id": rid}, Caller("ai", "claude", main))
+            self.assertEqual(self.ask("look")["needs"], [])
         queue.update(pkg, "q1", worktree=str(copy.with_name("wrong")))
         self.no("changed", "answer", {"need": need["id"], "option": "red", "request_id": "old"})
         self.assertIsNotNone(queue.open_question(queue.load(pkg)["items"]["q1"]))

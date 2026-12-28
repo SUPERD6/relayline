@@ -418,7 +418,7 @@ class Reads:
         if job.id not in job.pieces:
             return
         first = records[job.id][1]
-        if first.get("asked_in") or not queue_piece(first) or not worktree_repo(first["cwd"]):
+        if first.get("asked_in") or not worktree_repo(first["cwd"]):
             return
         candidates = [job.queue_folders[rid] for rid in job.pieces]
         claims = {root for rid in job.pieces for root in named.get(rid, ()) if root in job.queue_folders[rid]}
@@ -433,10 +433,12 @@ class Reads:
                 for rid in job.pieces:
                     job.homes[rid] = root
                 return
-        # A missing or conflicting record must not make the checkout a
-        # fallback owner, either for reading the result or for starting it again.
+        # Even a run predating parent_run can have a queue dispatch. A label
+        # alone with no other evidence stays readable as before, but it cannot
+        # authorize a separate start or merge.
         self.unread.add("needs")
-        job.unreadable = True
+        job.unreadable = bool(queue_piece(first) or first.get("queue_dispatch_id")
+                              or any(rid in named for rid in job.pieces) or not complete)
         for rid in job.pieces:
             job.queue_folders[rid] = ()
 
@@ -487,7 +489,8 @@ class Reads:
                 out[root] = q
         # A partial read cannot authorize a second start. The run itself identifies its original queue
         # and piece even if the queue's question, last attempt or standing permission is unreadable.
-        held = {}
+        held = {rid: (job.homes[rid], None) for rid, (job, _) in records.items()
+                if rid in job.pieces and not job.queue_folders[rid]}
         if bad or not all(self._queue_read.values()):
             for rid, (job, _) in records.items():
                 root = job.homes[rid]
