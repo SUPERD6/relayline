@@ -1955,12 +1955,14 @@ class TestJobs(JobsEnv):
         self.assertEqual(self.client("write", "--rules-ok").call("run", **ask)["state"], "running")
 
     def _stop_by_an_answer(self, *, starts_during_stop=False, outcome=None, finished_before=False, left=False,
-                           record_left=False, probe_exit=False):
+                           record_left=False, probe_exit=False, answer_left=False):
         from ccx import owed, stop
 
         jobs = self._jobs()
         work = self._record_of(state="finished", ok=True, kind="ok", session_id="s", review=owed.mark("on", "later", []))
-        question = self._record_of(state="finished", ok=True, kind="ok", mode="read", resumed_from=work, review_round=0)
+        attempts = [{"left_running": [{"pid": 3131, "name": "worker", "started": "2026-12-26 00:00:00"}]}] if answer_left else []
+        question = self._record_of(state="finished", ok=True, kind="ok", mode="read", resumed_from=work, review_round=0,
+                                   attempts=attempts)
         self._job_row(jobs, question, request=question)
         self._job_row(jobs, work, request=work)
         self.assertEqual(jobs._record(question)[0]["work_run"], work)
@@ -2026,7 +2028,9 @@ class TestJobs(JobsEnv):
             out = jobs.call("ccx_decide", {"id": question, "decision": "stop"})
             self.assertEqual(owed.asked_to_stop(jobs.p, work), not finished_before)
             self.assertEqual(out["id"], question)
-            if left or record_left:
+            if answer_left:
+                self.assertCountEqual(out["left_running"], ["3131 (worker)", "4242 (server)"])
+            elif left or record_left:
                 self.assertEqual(out["left_running"], ["4242 (server)"])
             for rid in (work, question, other):
                 self.assertFalse((jobs.p.runs / rid / "stop.request").exists())
@@ -2103,6 +2107,10 @@ class TestJobs(JobsEnv):
 
     def test_the_same_process_in_a_fix_and_its_stop_receipt_is_named_once(self):
         self._stop_by_an_answer(outcome="pending", left=True, record_left=True)
+
+    def test_stopping_a_fix_keeps_what_the_answer_itself_left_running(self):
+        self._stop_by_an_answer(starts_during_stop=True, outcome="pending", left=True, answer_left=True)
+        self._stop_by_an_answer(record_left=True, answer_left=True)
 
     def test_how_the_fix_ended_while_stopping_by_an_answer(self):
         fix = "the fix after its late review"

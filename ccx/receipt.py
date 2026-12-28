@@ -177,10 +177,10 @@ def evidence(record: dict) -> dict:
             "coverage_note": "Executed test files only; behavior coverage and whole-task correctness are Unknown."}
 
 
-def left_behind(record: dict, *, others: list[dict] | None = None) -> list[str]:
+def left_behind(record: dict, *related: dict, others: list[dict] | None = None) -> list[str]:
     """What still ran after an agent of this run had ended (cliparts.left_of), or of the work it was asked about (wholejob.carried)."""
     # A stop can report remaining processes before the final attempt is written.
-    left = left_of([{"left_running": others}, *wholejob.left_in(record)])
+    left = left_of([{"left_running": others}, *(a for r in (record, *related) for a in wholejob.left_in(r))])
     return [f"{n} ({name or '?'})" for n, name, _ in left[:3]] + (["..."] if left[3:] else [])
 
 

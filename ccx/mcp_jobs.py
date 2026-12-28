@@ -1586,17 +1586,17 @@ class Jobs:
             if not running and (work := self._late_review_to_stop(rec)):
                 out = self._ccx("stop", work, "--wait", "10")
                 # A fix can start or finish on the way. If stop found nothing, the answer still names the fix.
-                current, running = self._record(a["id"])
-                named, fix = current.get("work_run"), None
+                answer, running = self._record(a["id"])
+                named, fix = answer.get("work_run"), None
                 if named and named != work and self._started_here(work, self.actor):
                     followed = out.get("followed_from") == work and out.get("run_id") == named
                     if followed or not out.get("followed_from") and self._first(named) == work:
-                        current, running = self._record(named)
-                        fix = current
-                reply = self._short(a["id"], current, running)
+                        fix, running = self._record(named)
+                reply = self._short(a["id"], fix or answer, running)
                 if fix:
                     from .receipt import left_behind
-                    if names := left_behind(fix, others=(out.get("left_running") or {}).get("others")):
+                    # Deduplicate across the answer, the fix, and the stop receipt before truncation.
+                    if names := left_behind(answer, fix, others=(out.get("left_running") or {}).get("others")):
                         reply["left_running"] = names
                 return reply | {"stop": _late_stop_message(out, fix)}
             if not running:
