@@ -16,6 +16,7 @@ from _own_procs import end_own
 from ccx import ledger, nod, queue as wq, workspace
 from ccx.commands import workqueue
 from ccx.config import paths
+from ccx.fixrounds import FIX_ROUND_STEP
 from ccx.transcript import without_keys
 from ccx.workspace import run_check, worktree_path
 from test_list_judged import ASKS, SUITE, ListEnv, wrote
@@ -89,6 +90,22 @@ class TestWhereAPieceGoesOn(ListEnv):
         self.run_list()
         self.assertEqual(self.item(one)["why"], wq.STOPPED)
         self.assertIn("spending cap", self.item(one)["cap_hit"]["said"])
+
+    def test_a_removed_copy_does_not_reverse_a_model_refusal(self):
+        one, two = self.two(one=[wrote(write={"one.py": "1\n"})], two=[wrote(write={"two.py": "1\n"})])
+        self.run_list()
+        run, copy = self.item(one)["run"], self.item(one)["worktree"]
+        rec = ledger.load_run(paths(), run)
+        rec.update(ok=False, kind="review_issues", model_allowlist={"step": FIX_ROUND_STEP, "action": "stop"})
+        ledger.write_record(paths().runs / run, rec)
+        wq.update(self.work, one, status="doing", live=run, run=None, worktree=None, branch=None, cost_usd=0)
+        self.assertEqual(Path(copy).resolve(), Path(rec["cwd"]).resolve())
+        self.assertTrue(Path(copy).resolve().is_relative_to(self.work.parent.resolve()))
+        shutil.rmtree(copy)
+        self.run_list()
+        self.assertEqual((self.state(one, two), len(self.asked("one"))), (["failed", "done"], 1))
+        self.assertEqual(self.item(one)["run"], run)
+        self.assertFalse((self.work / "one.py").exists())
 
     def test_its_copy_was_deleted(self):
         self.copy_deleted()
