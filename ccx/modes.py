@@ -142,19 +142,27 @@ _FILE_STEM = _RELATIVE_DIR + _PATH_PART
 # Recognize the same extensionless targets in the command and its limits.
 _CONFIG_NAME = r"(?:\.[a-z][\w-]*|[a-z][\w-]*file)"
 _FILE_TOKEN = re.compile(rf"\s*{_RELATIVE_DIR}(?:{_PATH_PART}\.\w+|{_CONFIG_NAME})", re.I)
+# A bare 修复.py can be a filename. An explicit member (修改.nvmrc里的版本号)
+# separates an adjacent verb from a dotfile. Stop before the Chinese prose.
+_MEMBER_OF = r"(?:文件)?\s*(?:里面?|中|内)的\s*"
+_FILE_NAME = _RELATIVE_DIR + rf"(?:{_PATH_PART}\.[a-zA-Z][a-zA-Z0-9_]*|(?ai:{_CONFIG_NAME})(?={_MEMBER_OF}))"
 
 # A follow-up test is not part of the target. Strip it only at the very end so
 # a description of a test ("再测一下的进展") cannot become an edit.
 _FINAL_TEST = re.compile(r"\s*(?:(?:完成[以之]?)?后\s*再?|并|再)\s*" + _TEST_STEP + r"$")
 # A separate instruction after the edit is not a completion report.
 _FOLLOW_UP = re.compile(r"\s*完成[以之]?后\s*再?\s*(?:提交|推送|打包|部署|发布)(?!.*[的了])(?P<what>[\w ./-]*)")
+_AFTER = re.compile(r"\s*完成[以之]?后\s*(?P<next>\S.*)")
 # A protected subject is enough to veto an edit even if its new value is
 # unfamiliar. Only a complete action below can override the report checks.
 # Match a whole pair of quotes, so the text between them can contain spaces.
 # For scope checks the quoted text is the target, not the delimiters.
 _QUOTES = ("“”", "‘’", "''", '""', "``")
 _QUOTED = "|".join(rf"{left}[^{right}\r\n]+{right}" for left, right in _QUOTES)
-_BA_TARGET = _PLEASE + rf"把\s*(?P<subject>{_FILE_STEM}|{_QUOTED})\s*"
+# Keep both targets in e.g. 把 login.py 里的重定向修好. Whitespace must
+# neither mask the requested edit nor hide the file from a conflicting limit.
+_BA_TARGET = (_PLEASE + rf"把\s*(?:(?P<file>{_FILE_NAME}){_MEMBER_OF})?"
+              rf"(?P<subject>{_FILE_STEM}|{_QUOTED})\s*")
 _MEND_TARGET = re.compile(_BA_TARGET + rf"(?:{_MEND_VERB}|修改一下|换掉)")
 _DELETE_VERB = r"删[除掉]"
 _DELETE = re.compile(_BA_TARGET + _DELETE_VERB + r"(?:一下)?(?:吧)?")
@@ -169,9 +177,6 @@ _DEFECT_END = re.compile(rf"(?:{_WRONG.pattern})\Z", _WRONG.flags)
 _VERSION_REPAIR = re.compile(
     _PLEASE + r"修复\s*(?P<product>[A-Za-z][A-Za-z_+-]*)\s*(?P<version>\d+(?:\.\d+)+)\s*"
     r"(?P<issue>[\u4e00-\u9fff]+)(?=\s*(?:[,，。;；!！:：\n]|\.(?=\s|$)|$))")
-# A bare 修复.py may itself be a filename. A following member (修改.nvmrc里的版本号)
-# distinguishes the verb and the dotfile. Stop the filename before Chinese prose.
-_FILE_NAME = _RELATIVE_DIR + rf"(?:{_PATH_PART}\.[a-zA-Z][a-zA-Z0-9_]*|(?ai:{_CONFIG_NAME})(?=(?:文件)?\s*[里中]的))"
 _IN_FILE = re.compile(_PLEASE + rf"把\s*(?P<file>{_FILE_NAME})(?P<detail>.+)")
 _FILE_EDIT = re.compile(
     _PLEASE + rf"(?:{_FILE_VERB}|改)\s*(?P<file>{_FILE_NAME}(?:\s*、\s*{_FILE_NAME})*)"
@@ -292,12 +297,27 @@ def _direct_edit(clause: str):
     # 把重定向修好再测一下 ends in a complete repair before the test.
     # 把用户删除流程再测一下 only names the flow to be tested.
     if repair := _MEND_TARGET.fullmatch(action):
-        return _IN_FILE.match(action) or repair
+        return repair
     # Use the same path and version syntax as the protected-target check.
     # A prefix or a missing replacement is not a complete edit.
     if direct := _SUBJECT.fullmatch(action):
         return direct if direct["value"] and not _NOT_AN_EDIT.match(action) else None
     return _REPAIR_ACTION.fullmatch(action)
+
+
+def _next_step(clause: str) -> bool:
+    """完成后 introduces a later step. 完成 on its own reports completion."""
+    if _FINAL_TEST.fullmatch(clause):
+        return True
+    after = _AFTER.fullmatch(clause)
+    if not after:
+        return False
+    # Check for a result, a question or another edit, not a whitelist of
+    # test runners and their switches. "完成后提交失败" is still a report.
+    text = after["next"]
+    return (not _FILE_REPORT.search(text) and not _WRONG.search(text)
+            and not _PAST_MARKER.search(text) and not _ASKED.search(text)
+            and not _TELLS.search(text) and not _order_start(text))
 
 
 def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
@@ -308,8 +328,7 @@ def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
     # past a whole step for a status, regardless of the type of edit.
     if i + 2 < len(parts) and parts[i + 1] in ",，":
         following = parts[i + 2].rstrip(" .。;；!！\n")
-        follow = _FOLLOW_UP.fullmatch(following)
-        if _FINAL_TEST.fullmatch(following) or (follow and not _FILE_REPORT.search(follow["what"]) and not _WRONG.search(following)):
+        if _next_step(following):
             step = parts[i + 2]
             i += 2
     news = _NEWS.match(action)

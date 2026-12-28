@@ -4,6 +4,32 @@ import pytest
 from ccx.modes import resolve_mode
 
 
+@pytest.mark.parametrize("name", ["login.py", "src/login.py"])
+@pytest.mark.parametrize("edit", ["修好", "改成蓝色", "删掉"])
+def test_spaces_around_a_file_member_do_not_change_the_target(name, edit):
+    for where in (f"{name}里的", f" {name} 里的", f" {name} 里面的 ", f" {name} 中的 "):
+        for step in ("", "再测一下", "，完成后运行单元测试"):
+            command = f"把{where}重定向{edit}{step}"
+            for protected in ("测试", "login.py", "重定向", "*.py", "任何文件"):
+                text = f"登录还是报错，{command}，别改{protected}"
+                mode = "write" if protected == "测试" else "read"
+                assert resolve_mode(None, text)["mode"] == mode, text
+
+
+@pytest.mark.parametrize("step", [
+    "通知我", "再给我发个消息", '运行 pytest -k "login"', "再跑 pytest -k 'login'",
+    "运行 npm run check -- --coverage=true", "截图给我", "再提交并部署",
+])
+def test_a_future_step_is_not_a_completion_report(step):
+    for action, target in (("修复登录报错", "登录"), ("请修改login.py", "login.py")):
+        for when in ("完成后", "完成之后", "完成以后"):
+            command = f"{action}，{when}{step}"
+            for suffix in ("", "失败", "，已完成", "的结果", "：已上线", "后又出了问题"):
+                text = f"{command}{suffix}，别改测试"
+                assert resolve_mode(None, text)["mode"] == ("read" if suffix else "write"), text
+            assert resolve_mode(None, f"{command}，别改{target}")["mode"] == "read"
+
+
 @pytest.mark.parametrize("where", ["", "login.py里的", "src/login.py里的"])
 @pytest.mark.parametrize("order", ["修好", "修一下", "改快", "修改一下", "换掉"])
 def test_the_last_step_can_check_a_repair(where, order):
