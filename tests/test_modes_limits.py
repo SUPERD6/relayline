@@ -19,12 +19,13 @@ def test_spaces_around_a_file_member_do_not_change_the_target(name, edit):
 @pytest.mark.parametrize("step", [
     "通知我", "再给我发个消息", '运行 pytest -k "login"', "再跑 pytest -k 'login'",
     "运行 npm run check -- --coverage=true", "截图给我", "再提交并部署",
+    "把测试结果发我", "把进度通知我", "给我一份报告",
 ])
 def test_a_future_step_is_not_a_completion_report(step):
     for action, target in (("修复登录报错", "登录"), ("请修改login.py", "login.py")):
         for when in ("完成后", "完成之后", "完成以后"):
             command = f"{action}，{when}{step}"
-            for suffix in ("", "失败", "，已完成", "的结果", "：已上线", "后又出了问题"):
+            for suffix in ("", "失败", "，已完成", "的结果", "的方案", "：已上线", "后又出了问题"):
                 text = f"{command}{suffix}，别改测试"
                 assert resolve_mode(None, text)["mode"] == ("read" if suffix else "write"), text
             assert resolve_mode(None, f"{command}，别改{target}")["mode"] == "read"
@@ -213,6 +214,10 @@ def test_an_unqualified_prohibition_survives_a_filename_in_the_next_sentence(ban
     ("修改login.py，完成后提交成功，别改测试", "read"),
     ("请修改login.py，完成后提交：已完成，别改测试", "read"),
     ("请修改login.py，完成后又出了问题，别改测试", "read"),
+    ("请修改login.py，完成后提交的报告，别改测试", "read"),
+    ("请修改login.py，完成后提交的进度，别改测试", "read"),
+    ("修复登录报错，完成后告诉我测试结果，别改测试", "read"),
+    ("修复登录报错，完成后把测试结果发给我，别改测试", "read"),
     ("修改login.py，完成，别改测试", "read"),
     ("别改脚本：修改login.py、更新测试.py。", "read"),
     ("修改login.py的结果，别改测试", "read"),
@@ -404,16 +409,26 @@ def test_a_test_command_may_follow_a_deletion(order):
     assert resolve_mode(None, order + "的结果，别改测试")["mode"] == "read"
 
 
+@pytest.mark.parametrize("product, other", [("Go", "Django templates"), ("R", "server"), ("Node.js", "anode.js")])
+def test_an_upgrade_protects_the_named_product_not_a_substring(product, other):
+    action = f"Please update from {product} 1.21 to {product} 1.22 in go.mod"
+    for name in ("tests", other, product, f"the {product} version", "go.mod", "versions"):
+        for text in (f"{action}, don't touch {name}.", f"Don't touch {name}. {action}."):
+            want = "write" if name in ("tests", other) else "read"
+            assert resolve_mode(None, text)["mode"] == want, text
+
+
 @pytest.mark.parametrize("product, old, new", [
     ("Python", "3.11", "3.12"), ("Node.js", "v18", "v20"),
 ])
 def test_a_version_change_can_explain_its_purpose_without_naming_a_file(product, old, new):
     command = f"Please update from {product} {old} to {product} {new}"
-    for purpose in (" for compatibility", " to fix CI"):
+    for purpose in (" for compatibility", " to fix CI", " to support Django 5.0", " for Node.js 18.2.1"):
         for target in ("tests", product, old, new, "versions"):
             text = command + purpose + f", don't touch {target}."
             assert resolve_mode(None, text)["mode"] == ("write" if target == "tests" else "read"), text
         assert resolve_mode(None, command + purpose + " is complete, don't touch tests.")["mode"] == "read"
+        assert resolve_mode(None, command + purpose + " failed, don't touch tests.")["mode"] == "read"
     assert resolve_mode(None, "Update from team 1 to team 2 for review, don't touch tests.")["mode"] == "read"
 
 

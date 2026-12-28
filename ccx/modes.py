@@ -194,7 +194,7 @@ _UPGRADE = re.compile(
     rf"""(?:\s+in\s+(?P<quote>['"`]?)(?P<file>{_UPGRADE_FILE})(?P=quote))?""", re.I)
 # An explicit upgrade can name a purpose. Do not mistake news about
 # that upgrade for an order, or include the purpose in the target path.
-_PURPOSE = re.compile(r"\s+(?:to|for)\s+[\w-]+(?:\s+[\w-]+)*", re.I)
+_PURPOSE = re.compile(r"\s+(?:to|for)(?:\s+[\w+-]+(?:\.[\w+-]+)*)+", re.I)
 _REPORTED = re.compile(r"\b(?:is|are|was|were|has|have|had|already|done|completed?|shipped|deployed|landed|in progress|pending|failed)\b", re.I)
 _BLOCKED_ACTION = re.compile(r"(?:无法|不能|没法)(?:正常)?(?P<action>发布|上线|完成)")
 _REPAIR_ACTION = re.compile(_PLEASE + r"修复(?P<component>\w{0,16})" + _BLOCKED_ACTION.pattern, re.I)
@@ -315,9 +315,13 @@ def _next_step(clause: str) -> bool:
     # Check for a result, a question or another edit, not a whitelist of
     # test runners and their switches. "完成后提交失败" is still a report.
     text = after["next"]
-    return (not _FILE_REPORT.search(text) and not _WRONG.search(text)
+    # Results can be objects of an instruction (把测试结果发我).
+    # A result of the step itself (运行测试的结果) is a report.
+    description = text.partition("的")[2]
+    return (not _MEMBER_REPORT.search(text) and not _WRONG.search(text)
             and not _PAST_MARKER.search(text) and not _ASKED.search(text)
-            and not _TELLS.search(text) and not _order_start(text))
+            and not _FILE_REPORT.search(description) and not _TELLS.search(description)
+            and not _order_start(text))
 
 
 def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
@@ -496,6 +500,12 @@ def _conflicts(fields: dict[str, str | None], protected: tuple[str, ...]) -> boo
     targets = []
     for key, word in _objects(fields):
         name = word.casefold().replace("\\", "/")
+        if key == "product" and name.isascii():
+            # Go and Django are unrelated. A version can follow the
+            # product directly, as in Python3.12 or Go1.22.
+            if re.search(r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z])", scope):
+                return True
+            continue
         if key not in ("file", "subject", "value") or not _FILE_TOKEN.fullmatch(name):
             targets.append(name)
             continue
