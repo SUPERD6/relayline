@@ -162,6 +162,11 @@ class Does:
         lang = a.get("lang")
         self.plans.no_secret((a.get("say"),), a, caller, lang)
         f, row = self.reads._one(a["job"], caller, lang)
+        # _one refreshed the needs. Their ids include both the run and its question. Never turn a stale
+        # answer into an ordinary follow-up, which could take the mode of earlier work that changed files.
+        gone = "need" in a and self.reads.about.get(a["need"]) != ("job", f.job.id)
+        if gone and not args:                            # a repeated request may already have started (Plans.begin)
+            raise Refused("changed", self._say("need_gone", a), self._say("look_again", a))
         if f.no_folder:
             raise Refused("cannot", self._say("no_folder", a))
         if f.listed and not args:
@@ -189,7 +194,7 @@ class Does:
             wish = self.plans.goes_on(args, a, held, who, wrote - {""}, f.job.root, was_off)
 
         def first():
-            if row["rev"] != a.get("seen", row["rev"]):
+            if gone or row["rev"] != a.get("seen", row["rev"]):
                 raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
             if f.rec["run_id"] != args["after"]:           # sent again after somebody else's word went on with it
                 raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))

@@ -337,11 +337,41 @@ def test_close_answers_a_question_with_the_caps_the_job_needs(proj):
 
 def test_close_does_not_offer_an_answer_when_one_cannot_help(proj):
     root, p = proj
-    for kind in ("check_broken", "check_baseline_failed", "needs_write", "user_stopped", "refused"):
+    for kind in ("needs_write", "user_stopped", "refused"):
         stopped(p, root, kind, "asks", kind=kind, ok=False)
-    stopped(p, root, "blank", "asks", result={"status": "blocked", "open_questions": [" ", None]})
     stopped(p, root, "settled", "asks", verdict={"ok": True})
     assert closing.preview(root, p)["unfinished"] == []
+
+
+def test_a_blocked_run_without_a_question_still_needs_its_folder(proj):
+    root, p = proj
+    wt = worktree(root, "blank")
+    stopped(p, wt, "blank", "asks", result={"status": "blocked", "open_questions": [" ", None]})
+    assert held(root, p) == (["blank"], ["unfinished"])
+    row, = closing.preview(root, p)["unfinished"]
+    assert "answer" not in row["text"] and "ccx resume" not in row["next"]
+
+
+@pytest.mark.parametrize("command", ["prune", "close"])
+def test_a_blocked_run_that_needs_its_check_fixed_keeps_its_worktree(proj, command):
+    root, p = proj
+    trees = {kind: worktree(root, kind) for kind in ("check_broken", "check_baseline_failed")}
+    for kind, wt in trees.items():
+        stopped(p, wt, kind, "asks", kind=kind, ok=False)
+    if command == "prune":
+        guardrails.prune_project(root, p, apply=True, leave=closing.needed(root, p)[0])
+    else:
+        closing.close(root, p)
+    assert all(wt.is_dir() for wt in trees.values())
+    left = {r["id"]: r for r in closing.preview(root, p)["unfinished"]}
+    assert left.keys() == trees.keys()
+    for rid, row in left.items():
+        assert "check" in row["text"] and "answer" not in row["text"]
+        assert f"ccx show {rid}" in row["next"] and "ccx resume" not in row["next"]
+    assert closing.close(root, p, anyway=True)["worktrees_cleared"] == 0
+    for kind, wt in trees.items():
+        stopped(p, wt, kind, "asks", kind=kind, ok=False, dismissed={"note": "set aside"})
+    assert closing.close(root, p)["worktrees_cleared"] == 2
 
 
 def test_until_someone_goes_on_with_it_or_settles_it(proj):

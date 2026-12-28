@@ -1067,14 +1067,15 @@ def _only(rec: dict) -> str:
 
 def waits_for(rec: dict) -> str:
     """What a run that is over waits for, to be gone on with where it stopped: "answer" (it says that it cannot go on
-    without one), "env" (something on this computer to be put right, or a tool too new for this ccx), "limit" (quota, a model that is full or not there, a
+    without one), "blocked" or a check problem (keep its folder even when no answer helps), "env" (something on this computer to
+    be put right, or a tool too new for this ccx), "limit" (quota, a model that is full or not there, a
     login, budget, time, a crash); "" for nothing. Not one that the person stopped, a one-shot question, a review or another run of ccx's own; and not a
     piece of a queue: the queue says what becomes of that."""
     if (rec.get("state") == "running" or rec.get("verdict") or rec.get("dismissed") or rec.get("ephemeral") or _is_answer(rec)
             or str(rec.get("label") or "").startswith((*ledger.OWN_LABELS, "q:"))):
         return ""
     kind = rec.get("kind")
-    if kind in NOTHING_RAN or kind == "user_stopped":
+    if kind in NOTHING_RAN or kind in ("user_stopped", "needs_write"):
         return ""
     if kind == "env":
         return "env"
@@ -1083,6 +1084,9 @@ def waits_for(rec: dict) -> str:
     if rec.get("auth_problem") or rec.get("stopped_midway") or kind in (
             "quota", "capacity", "model", "auth", "over_budget", "max_usd", "timeout"):
         return "limit"
+    result = rec.get("result")
+    if isinstance(result, dict) and result.get("status") == "blocked":
+        return kind if kind in ("check_broken", "check_baseline_failed") else "blocked"
     return ""
 
 

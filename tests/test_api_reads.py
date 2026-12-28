@@ -229,6 +229,54 @@ class TestReads(AdapterEnv):
         self.assertEqual(self.ask("look", lang="zh")["upto"], look["upto"])
         self.no("cannot", "answer", {"need": need["id"], "say": "yes", "request_id": "1"})
 
+    def test_write_decision_says_what_would_change_and_where_to_allow_it(self):
+        rid = self.record(mode="read", kind="needs_write", ok=False, result={
+            "status": "blocked", "summary": "NEEDS_WRITE: edit zone.py to use the new clock. token=hunter102"})
+        for lang in ("en", "zh"):
+            need, = self.ask("look", lang=lang)["needs"]
+            self.assertIn("edit zone.py", need.get("why", ""))
+            self.assertNotIn("hunter102", json.dumps(need))
+            self.assertIn(f"--after {rid}", need["yourself"])
+            self.assertIn("--mode write", need["yourself"])
+            self.assertNotIn("in_words", need)
+
+    def test_an_answer_stays_with_the_same_question_in_the_same_round(self):
+        reads = self.api.free[0].reads
+        one = reads._one
+        for change in ("needs_write", "round", "words"):
+            with self.subTest(change=change):
+                work = self.record(mode="write")
+                result = {"status": "blocked", "summary": "x", "open_questions": ["Which zone?"]}
+                asked = self.record(mode="read", ok=False, resumed_from=work, resume_chain=1, result=result)
+                need = next(n for n in self.ask("look")["needs"] if n.get("job") == work)
+
+                def moved(*args):
+                    if change == "words":
+                        ledger.write_record(self.p.runs / asked, {**self.rec(asked), "result": {**result, "open_questions": ["Which year?"]}})
+                    else:
+                        self.record(mode="read", ok=False, resumed_from=asked, resume_chain=2, result=result,
+                                    kind="needs_write" if change == "needs_write" else None)
+                    return one(*args)
+
+                with mock.patch.object(reads, "_one", side_effect=moved), mock.patch(
+                        "ccx.apistart.Starts.run", return_value={"state": "not started"}) as start:
+                    out = self.api.call("answer", {"need": need["id"], "say": "UTC", "request_id": change}, ME)
+                self.assertEqual((out["error"]["code"], start.call_args), ("changed", None))
+
+    def test_retrying_an_answer_is_not_a_new_instruction_for_the_work(self):
+        work = self.record(mode="write")
+        asked = self.record(mode="read", ok=False, resumed_from=work, resume_chain=1,
+                            result={"status": "blocked", "summary": "x", "open_questions": ["Which zone?"]})
+        answer = {"need": self.row(work)["need"], "say": "UTC", "request_id": "retry"}
+        with mock.patch("ccx.apistart.Starts.run", return_value={"state": "not started"}) as start:
+            self.no("cannot", "answer", answer)
+            self.assertEqual(start.call_args.args[0]["mode"], "read")
+            ledger.write_record(self.p.runs / asked, {**self.rec(asked), "kind": "needs_write"})
+            self.no("changed", "answer", answer)
+            self.assertEqual(start.call_count, 1)
+            self.no("cannot", "go_on", {"job": work, "seen": self.row(work)["rev"], "say": "change x", "request_id": "more"})
+            self.assertEqual(start.call_args.args[0]["mode"], "write")   # an explicit follow-up keeps the work's mode
+
     def test_a_question_of_a_job_at_its_cap_is_answered_with_a_higher_one(self):
         rid = self.record(ok=False, result={"status": "blocked", "summary": "x", "open_questions": ["Which zone?"]},
                           max_usd_cap=1.0, attempts=[{"agent": "codex", "ae_usd": 1.2, "started_at": time.time() - 60}])
