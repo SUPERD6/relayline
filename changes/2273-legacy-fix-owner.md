@@ -1,0 +1,1 @@
+- If a damaged older review receipt has no clear owner, the queue keeps the cost pending instead of adopting another attempt or retrying immediately. Once the owner is clear, recovery settles the known costs once (#2273).
