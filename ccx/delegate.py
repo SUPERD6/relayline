@@ -1715,7 +1715,7 @@ def task_so_far(p: Paths, prev: dict, words: str = "") -> str | None:
     return task and task + since_then(p, prev, report=False, words=words)
 
 
-def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) -> str:
+def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None, *, queue_copy: bool = False) -> str:
     """#1215: what a new session is sent in place of a run that never had one: the task as first given with what was asked
     since (nobody may be there to say it again, ccx/standby.py), a note that the earlier run ended before it had a session,
     and the words of this resume (which go first when they already hold the task, as a queue's resume brief does). `task`:
@@ -1732,6 +1732,8 @@ def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) ->
             f"that one instead, `ccx resume {again} --brief-file FILE` (starting it anew once more would do the work twice)")
     words = (words or "").strip()
     task, first = task or task_so_far(p, prev, words), task_text(p, prev) or ""
+    if not task and queue_copy and words:  # the queue supplies the full task even if brief.md was never written
+        return f"{words}\n\n{RESTART_NOTE.format(run_id=rid)}"
     if not (task or "").startswith(first):
         first = ""                              # the file changed since that was approved: what was approved is sent
     if not task:
@@ -2058,7 +2060,8 @@ def run(req: Request, p: Paths, beat: _Beat) -> dict:
     # new session gets the task as first given (its brief.md) with these words; without that text, refuse
     next_leg = bool(prev and req.handover and not cont)       # the same job in a conversation of its own (ccx/handover.py)
     restart = bool(prev and not cont and not next_leg and not prev.get("session_id"))
-    restart_brief = _restart_brief(p, prev, req.brief, req.restart_task) if restart else None
+    restart_brief = _restart_brief(p, prev, req.brief, req.restart_task,
+                                   queue_copy=bool(req.queue_run and req.worktree and not req.review_round)) if restart else None
     follow_up, first_task = _asked_before(req, p, prev) if prev and not (next_leg or restart) else (False, None)   # its agent knows the task
     # what came before is in the request, or no part of it, or the queue's own budget holds for it
     told = bool(req.pipeline or req.review_round or req.side_message or req.queue_run)

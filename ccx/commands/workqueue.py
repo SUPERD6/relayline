@@ -816,6 +816,21 @@ def _until_in_reach(step):
         time.sleep(2)
 
 
+def _copy_record(p, it: dict) -> dict | None:
+    """The piece's own receipt, before a continuation could adopt a different checkout."""
+    rec = _run_record(p, it.get("run"))
+    if (rec and rec.get("run_id") == it.get("run") and rec.get("cwd") == it["worktree"]
+            and rec.get("branch") and (not it.get("branch") or it["branch"] == rec["branch"])):
+        return rec
+    return None
+
+
+def _same_copy(original: dict | None, rec: dict) -> bool:
+    # Compare the receipts themselves. The check against disk follows, including the deletion case.
+    return bool(original and not original.get("worktree_changed") and all(
+        rec.get(k) == original[k] for k in ("cwd", "branch", "automatic_copy", "named_worktree") if k in original))
+
+
 def _changed_copy(p, root: Path, it: dict, live, rec: dict, cost: float, unknown: bool, *, recovery=None) -> dict:
     """Keep the original run and its charge, without accepting a replacement or retrying the task in it."""
     note = "worktree changed; inspect the original checkout before deciding what to do with this piece"
@@ -1021,9 +1036,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         resume = it.get("run") if it.get("resume") else None
         previous = None
         if it.get("worktree") and (resume or wq.is_stopped(it) or it.get("_copy_gone")):
-            previous = _run_record(p, it.get("run"))
-            if (not previous or previous.get("cwd") != it["worktree"] or not previous.get("branch")
-                    or it.get("branch") and it["branch"] != previous["branch"]):
+            previous = _copy_record(p, it)
+            if not previous:
                 return {"id": it["id"], "skipped": "cannot verify the worktree against its original run record"}
             if it.get("_copy_gone"):
                 if not named_worktree.removed_automatic(previous, it["worktree"]):
@@ -1173,8 +1187,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         unknown = _cost_unknown(p, rec)
         if unknown:                                      # the figure above is a floor: say so (#1061)
             fields["cost_unknown"] = True
-        if original and ("automatic_copy" in original or "named_worktree" in original) and (
-                original.get("cwd") != rec.get("cwd") or not lanes.can_finish(original)):
+        if original and (it.get("worktree") or "automatic_copy" in original or "named_worktree" in original) and (
+                not _same_copy(original, rec) or not lanes.can_finish(original)):
             rec["worktree_changed"] = True               # even if a later receipt names its new checkout as its own
         where, sha = _tree_fields(rec, root)
         if rec.get("worktree_changed"):
@@ -1614,9 +1628,11 @@ def _ready(a, q: dict, gate: bool) -> list[dict]:
     batch = getattr(a, "approved_batch", None)
 
     def anew(it):
-        if ((it.get("resume") or wq.is_stopped(it)) and it.get("run") and it.get("worktree") and not os.path.isdir(it["worktree"])
-                and named_worktree.removed_automatic(_run_record(paths(), it["run"]) or {}, it["worktree"])):
-            return {**it, "resume": False, "_copy_gone": True}
+        if (it.get("resume") or wq.is_stopped(it)) and it.get("run") and it.get("worktree"):
+            if not os.path.isdir(it["worktree"]) and named_worktree.removed_automatic(_copy_record(paths(), it) or {}, it["worktree"]):
+                return {**it, "resume": False, "_copy_gone": True}
+            if not it.get("resume"):  # no conversation yet: restart in the same copy, not the project
+                return {**it, "resume": True}
         return it
     if getattr(a, "retry", None) is None:
         ready = [anew(it) for it in wq.ready(q, gate) if not batch or batch.allows(it)]
@@ -2219,6 +2235,8 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 last = runs[-1] if runs else {}
                 stopped = _stopped(p, last or {"run_id": it.get("live")})
                 copy = _copy_of(last, root)                # nobody had written it down yet
+                if last and it.get("run") and it.get("worktree") and not _same_copy(_copy_record(p, it), last):
+                    last["worktree_changed"] = True
                 gone = named_worktree.removed_automatic(last, copy.get("worktree"))
                 if last and not gone and not lanes.can_finish(last):
                     if not stopped and (busy := _at_work(p, last)):
@@ -2262,15 +2280,14 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     done.append(row)
                     continue
                 if last and not stopped and (busy := _at_work(p, last)):      # only its `q run` is gone: it stays as it is
-                    if copy:                # what `ccx q done` then says is not in the project yet
+                    if copy and not it.get("worktree"):  # do not replace an earlier receipt while still at work
                         _write_back(p, root, it["id"], it.get("live"), recovery=batch, run=last["run_id"], **copy)
                     done.append({"id": it["id"], "status": "doing", "run": last["run_id"], "skipped": busy})
                     continue
                 # the run it was in the middle of (a review's fix round included): its session goes on
                 # The receipt identifies the copy even if there is no conversation to continue.
                 run_id = last["run_id"] if copy or last.get("session_id") else it.get("run")
-                resume = bool(last.get("session_id")) if copy else bool(run_id)
-                progress = dict(status="todo", resume=resume, run=run_id, cost_usd=cost, live=None, **copy, **unk)
+                progress = dict(status="todo", resume=bool(run_id), run=run_id, cost_usd=cost, live=None, **copy, **unk)
                 if stopped:                              # before its run had written anything
                     progress.update(status="blocked", why=wq.STOPPED, **_capped(last))
                 else:

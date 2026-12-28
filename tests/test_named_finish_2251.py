@@ -168,17 +168,37 @@ class TestRecoveryCopy(FinishEnv):
 
     def test_a_capped_piece_with_no_session_can_restart_after_deletion(self):
         wt, piece = self.left_in_queue()
+        shutil.rmtree(wt)
+        self.retry_without_session(wt, piece)
+
+    def retry_without_session(self, wt, piece):
         record = self.paths.runs / wt.name / "run.json"
         rec = {**self.rec(wt.name), "max_usd": {"cap": 0.2, "spent": 0.23}, "session_id": None,
                "ok": False, "kind": "max_usd", "result": None}
         record.write_text(json.dumps(rec), encoding="utf-8")
         wq.update(self.work, piece, max_usd=0.2)
-        shutil.rmtree(wt)
         self.q("resume")
         assert self.items()[piece]["why"] == wq.STOPPED and not self.calls()
         out = self.q("run", "--retry", piece, "--max-usd", "2", "--from", "claude")
         assert self.calls() and "resume" not in self.calls()[0]["argv"], out
         assert self.items()[piece]["cost_usd"] > 0.23
+
+    def test_a_capped_piece_without_a_session_still_owns_its_copy(self):
+        wt, piece = self.left_in_queue()
+        self.env["FAKE_WRITE"] = "marker.txt=new"
+        self.retry_without_session(wt, piece)
+        assert not (self.work / "marker.txt").exists()
+        assert (wt / "marker.txt").exists() and self.items()[piece]["worktree"] == str(wt)
+
+    def test_an_interrupted_piece_without_a_session_stays_in_its_copy(self):
+        wt, piece = self.left_in_queue()
+        self.env["FAKE_WRITE"] = "marker.txt=new"
+        record = self.paths.runs / wt.name / "run.json"
+        rec = {**self.rec(wt.name), "state": "interrupted", "kind": "interrupted", "ok": False, "result": None}
+        record.write_text(json.dumps(rec), encoding="utf-8")
+        out = self.q("resume", "--from", "claude")
+        assert not (self.work / "marker.txt").exists(), out
+        assert (wt / "marker.txt").exists() and self.items()[piece]["worktree"] == str(wt), out
 
     def test_a_manual_rename_in_the_worktree_folder_is_not_a_deletion(self):
         wt, piece = self.left_in_queue()
@@ -289,6 +309,23 @@ class TestRecoveryCopy(FinishEnv):
         assert not git(wt, "diff", "--cached", "--name-only")
         assert self.items()[piece]["status"] == "blocked"
         assert not self.calls()
+
+    def test_recovering_a_continuation_checks_its_original_branch(self):
+        wt, piece = self.left_in_queue()
+        old = self.rec(wt.name)
+        new = wt.name[:-4] + "dddd"
+        run = self.paths.runs / new
+        run.mkdir()
+        git(wt, "switch", "-qc", "user")
+        (wt / "shared.txt").write_bytes(b"mine")
+        rec = {**old, "run_id": new, "branch": "user", "resumed_from": wt.name}
+        (run / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        wq.update(self.work, piece, live=new, run=wt.name, resume=True, branch=old["branch"], worktree=str(wt))
+        out = self.q("resume")
+        assert git(wt, "symbolic-ref", "HEAD") == "refs/heads/user"
+        assert git(wt, "log", "-1", "--format=%s") == "base", out
+        assert not git(wt, "diff", "--cached", "--name-only") and not self.calls()
+        assert self.items()[piece]["status"] == "blocked" and (wt / "shared.txt").read_bytes() == b"mine"
 
     def swapped(self, *, finished=True):
         piece = self.q("add", "part", "--brief", "write a", "--minutes", "5", "--mode", "write",
