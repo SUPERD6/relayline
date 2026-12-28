@@ -770,6 +770,19 @@ class TestAccept(Writes):
     def test_two_rounds_undone_here_and_then_merged_by_git(self):
         self.undone_and_merged(2)
 
+    def test_a_third_round_can_come_in_after_two_queue_merges(self):
+        one = self.merged()
+        self.on(one, "c.py=z = 3", 1)
+        two = next(r for r in reversed(self.rounds()) if ledger.job_of(self.p.runs / r) == ledger.job_of(self.p.runs / one))
+        said = self.ccx("q", "accept", two, "--cwd", str(self.work))
+        self.assertTrue((self.work / "c.py").exists(), said.stdout + said.stderr)
+        rows = queue.load(self.work)["items"].values()
+        self.assertCountEqual([r["run"] for r in rows if r.get("adopted") and r.get("merged")], [one, two])
+        row = self.on(one, "d.py=w = 4", 2)
+        self.assertIn("accept", row["can"])
+        self.ask("accept", job=one, seen=row["rev"], ok=True, request_id="third")
+        self.assertEqual((self.work / "d.py").read_text(), "w = 4")
+
     def test_two_merges_of_one_job_go_out_one_by_one(self):
         """While one of them stays, the job is not undone, and the row changes with each. The branch may be gone by then."""
         one = self.merged()

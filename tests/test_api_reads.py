@@ -1387,6 +1387,33 @@ class TestReads(AdapterEnv):
             processes.run.side_effect = None
             self.assertEqual([j["in_folder"] for j in self.ask("look")["jobs"]], ["yes"] * 3)
 
+    def test_a_later_adoption_retries_only_after_the_earlier_round_was_merged(self):
+        main = self.work.resolve()
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        first = self.record(cwd=str(copy), asked_in=str(main), label="manual")
+        second = self.record(cwd=str(copy), asked_in=str(main), label="manual", resumed_from=first)
+        for rid in (first, second):
+            i = queue.add(main, "adopted", "work")["id"]
+            queue.update(main, i, run=rid, worktree=str(copy), adopted=True, status="done")
+        for case in ("two open", "older still open", "same run", "retry"):
+            queue.update(main, "q1", merged="abc" if case in ("same run", "retry") else None,
+                         run=second if case == "same run" else first)
+            queue.update(main, "q2", merged="def" if case == "older still open" else None)
+            with (self.subTest(case=case), mock.patch("ccx.filemoves.take") as take,
+                  mock.patch("ccx.accept.as_it_ended") as check,
+                  mock.patch("ccx.apidoes.Does._ccx", return_value={"error": "check failed"}) as merge):
+                row = self.row(first)
+                self.no("cannot", "accept", {"job": first, "seen": row["rev"], "ok": True, "request_id": case.replace(" ", "-")})
+                take.assert_not_called()
+                if case == "retry":
+                    self.assertIn("accept", row["can"])
+                    self.assertEqual(check.call_args.args[2]["id"], "q2")
+                    self.assertEqual(merge.call_args.args[2:], ("q", "accept", second, "--cwd", str(main)))
+                else:
+                    check.assert_not_called()
+                    merge.assert_not_called()
+
     def test_an_unreadable_or_ambiguous_adoption_never_means_standalone(self):
         _, (side, other) = self.held_worktrees("side", "other")
         copy = side.parent / ".ccx-worktrees" / side.name / "attempt"
@@ -1554,6 +1581,22 @@ class TestReads(AdapterEnv):
         self.assertIn("projects", look["unread"])
         self.assertIn(f"ccx q{runroot.in_folder(side)} decide q1.1", need["yourself"])
         self.assertEqual([p["id"] for p in look["projects"]], [need["project"]])
+
+    def test_a_damaged_piece_does_not_release_its_attempt_or_hold_a_standalone_job(self):
+        _, (side,) = self.held_worktrees("side")
+        result = {"status": "blocked", "summary": "waiting", "open_questions": ["Which colour?"]}
+        rid = self.record(cwd=str(side), label="q:q1", parent_run="q-1", result=result)
+        other = self.record(cwd=str(side), label="manual", result=result)
+        for link in ("run", "live", "tries"):
+            with self.subTest(link=link):
+                queue.update(side, "q1", run=rid if link == "run" else None, live=rid if link == "live" else None,
+                             tries=[{"run": rid, "why": "stopped"}] if link == "tries" else [], questions=[None])
+                look = self.ask("look")
+                rows = {j["id"]: j for j in look["jobs"]}
+                self.assertIn("needs", look["unread"])
+                self.assertNotIn("go_on", rows[rid]["can"])
+                self.assertIn("go_on", rows[other]["can"])
+                self.assertEqual([n["job"] for n in look["needs"]], [other])
 
     def test_a_bad_attempt_only_hides_its_piece(self):
         from ccx import decisions

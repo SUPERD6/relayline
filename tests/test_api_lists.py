@@ -42,6 +42,29 @@ class TestBesideAList(NodEnv, Writes):
         self.run_list()
         self.assertEqual((self.item(piece)["status"], [r["resuming"] for r in self.asked("asks")]), ("done", [False, True]))
 
+    def test_a_partial_queue_never_turns_its_question_into_a_separate_resume(self):
+        self.answers(asks=[ASKS, DONE])
+        self.add("asks")
+        self.q("nod")
+        self.run_list()
+        [need] = self.ask("look")["needs"]
+        journal = wq.journal(self.work, self.p)
+        whole = journal.read_bytes()
+        with journal.open("ab") as f:
+            f.write(b'{"ev":"update","id":"q1","status":\n')
+        look = self.ask("look")
+        [row] = look["jobs"]
+        self.assertIn("needs", look["unread"])
+        self.assertEqual(("go_on" in row["can"], "ccx resume" in str(look["needs"])), (False, False))
+        self.assertEqual(look["needs"], [])
+        self.no("changed", "answer", need=need["id"], say="euro", request_id="old")
+        self.no("cannot", "go_on", job=row["id"], seen=row["rev"], request_id="g", say="euro")
+        self.assertEqual(len(self.asked("asks")), 1)
+        journal.write_bytes(whole)
+        self.assertEqual(self.ask("look")["needs"], [need])
+        self.ask("answer", need=need["id"], say="euro", request_id="recovered")
+        self.assertEqual(self.item("q1")["questions"][0]["answer"], "euro")
+
     def test_and_a_list_that_was_started_goes_on_by_itself_with_it(self):
         self.answers(asks=[ASKS, DONE])
         self.add("asks")
