@@ -350,6 +350,121 @@ class TestNamedWorktree(AcceptEnv):
         assert other["run_id"] in out["refused"][0]["why"]
         assert git(self.work, "rev-parse", "HEAD") == self.head and not self.items()
 
+    def test_verify_does_not_credit_a_clean_replacement_to_the_original_run(self):
+        self.env["FAKE_WRITE"] = "a.txt=first"
+        first = self.start(self.preview(*self.names), *self.names)
+        wt, rid = Path(first["worktree"]), first["run_id"]
+        moved = wt.with_name("moved")
+        git(self.work, "worktree", "move", str(wt), str(moved))
+        opts = ("--worktree-dir", wt.name)
+        self.env["FAKE_WRITE"] = "b.txt=second"
+        second = self.start(self.preview(*opts), *opts)
+        self.accept(second["run_id"])
+        assert git(wt, "symbolic-ref", "HEAD") == "refs/heads/ccx/parser" and not git(wt, "status", "--porcelain")
+        # The queue asks the same question without going through the standalone verify command.
+        assert accept.landed_head(self.work, {"run": rid, "worktree": str(wt)}, p=Paths(self.hub)) is None
+        out = self.j("verify", rid, "--ok", "1")
+        assert self.rec(rid)["verdict"]["ok"] and not (Paths(self.hub).runs / rid / "merge.json").exists(), out
+        assert "in_project" not in out and "named worktree" in out["not_in_project"]["why"]
+        assert (moved / "a.txt").read_text().strip() == "first" and not (self.work / "a.txt").exists()
+        assert (self.work / "b.txt").read_text().strip() == "second"
+
+    def test_verify_of_an_automatic_run_does_not_use_a_moved_named_copy(self):
+        rid, wt = self.cleaned_automatic()
+        opts = ("--worktree-dir", "parser")
+        self.env["FAKE_WRITE"] = "other.txt=second"
+        second = self.start(self.preview(*opts), *opts)
+        self.accept(second["run_id"])
+        git(self.work, "worktree", "move", second["worktree"], str(wt))
+        assert accept.landed_head(self.work, {"run": rid, "worktree": str(wt)}, p=Paths(self.hub)) is None
+        out = self.j("verify", rid, "--ok", "1")
+        assert "in_project" not in out and not (Paths(self.hub).runs / rid / "merge.json").exists(), out
+        assert "named worktree" in out["not_in_project"]["why"]
+        assert (self.work / "shared.txt").read_text() == "base\n"
+
+    def test_verify_recognizes_a_manual_merge_of_the_named_branch(self):
+        first = self.start(self.preview(*self.names), *self.names)
+        wt, rid = Path(first["worktree"]), first["run_id"]
+        git(wt, "commit", "-qam", "first")
+        git(self.work, "merge", "-q", "--no-ff", "-m", "by hand", first["branch"])
+        head = git(self.work, "rev-parse", "HEAD")
+        out = self.j("verify", rid, "--ok", "1")
+        assert "in_project" in out and "not_in_project" not in out, out
+        note = json.loads((Paths(self.hub).runs / rid / "merge.json").read_text(encoding="utf-8"))
+        assert (note["result"], note["at"]) == ("by_hand", head) and git(self.work, "rev-parse", "HEAD") == head
+
+    def reviewed_copy(self):
+        """A local Git checkout with synthetic check and review records, as in test_autonomy.repo_with_run."""
+        p, rid, info = Paths(self.hub), "20261227-174500-abcd", {}
+        git(self.work, "config", "user.name", "t")
+        git(self.work, "config", "user.email", "t@t")
+        plan = workspace.worktree_plan(self.work, "parser", "feature/first", None, None)
+        wt = workspace.make_worktree(self.work, rid, destination=plan, base_info=info)
+        d = p.runs / rid
+        d.mkdir(parents=True)
+        snap = {**workspace.undo_snapshot(wt), "named_worktree": info["named_worktree"]}
+        (d / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
+        (wt / "shared.txt").write_text("agent\n", encoding="utf-8")
+        rec = {"run_id": rid, "mode": "write", "state": "finished", "ok": True, "result": {"status": "done"},
+               "cwd": str(wt), "branch": plan["branch"], "check": {"cmd": "true", "passed": True, "exit": 0},
+               "review": {"verdict": "pass"}, "checked_tree": workspace.full_tree(wt), **info}
+        (d / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        return p, rid, wt, {"level": "L2", "auto_merge": True}
+
+    def test_auto_merge_does_not_commit_matching_files_in_a_reused_directory(self):
+        p, rid, wt, level = self.reviewed_copy()
+        count, moved = autonomy._numstat, wt.with_name("moved")
+
+        def replace_after_count(*args):
+            result = count(*args)
+            git(self.work, "worktree", "move", str(wt), str(moved))
+            plan = workspace.worktree_plan(self.work, wt.name, "feature/other", None, None)
+            workspace.make_worktree(self.work, "20261227-174501-abcd", destination=plan)
+            (wt / "shared.txt").write_bytes((moved / "shared.txt").read_bytes())
+            return result
+
+        with mock.patch.object(autonomy, "_numstat", replace_after_count):
+            out = automerge.merge(p, rid, level, apply=True)
+        assert not out["merged"] and not out["can_merge"] and "named worktree" in out["why_not"][0], out
+        assert git(self.work, "rev-parse", "HEAD") == git(wt, "rev-parse", "HEAD") == git(moved, "rev-parse", "HEAD") == self.head
+        assert not git(wt, "diff", "--cached", "--name-only") and git(wt, "diff", "--name-only") == "shared.txt"
+        assert (self.work / "shared.txt").read_text() == "base\n" and not (p.runs / rid / "merge.json").exists()
+
+    def test_auto_merge_does_not_commit_on_another_branch_after_staging(self):
+        p, rid, wt, level = self.reviewed_copy()
+        add = autonomy.staging.add_all
+
+        def switch(command, at, env=None):
+            result = add(command, at, env)
+            if env is None:  # _numstat uses a temporary index first
+                git(wt, "switch", "-qc", "other")
+            return result
+
+        with mock.patch.object(autonomy.staging, "add_all", switch):
+            out = automerge.merge(p, rid, level, apply=True)
+        assert not out["merged"] and "named worktree" in out["why_not"][0], out
+        assert git(wt, "symbolic-ref", "HEAD") == "refs/heads/other" and git(wt, "rev-parse", "HEAD") == self.head
+        assert git(wt, "diff", "--cached", "--name-only") == "shared.txt"
+        assert git(self.work, "rev-parse", "HEAD") == self.head and not (p.runs / rid / "merge.json").exists()
+
+    def test_auto_merge_rechecks_the_checkout_after_comparing_the_commit(self):
+        p, rid, wt, level = self.reviewed_copy()
+        merges = autonomy.merges_of
+
+        def switch(*args):
+            result = merges(*args)
+            git(wt, "switch", "-qc", "other")
+            return result
+
+        with mock.patch.object(autonomy, "merges_of", switch):
+            out = automerge.merge(p, rid, level, apply=True)
+        assert not out["merged"] and not out["can_merge"] and "named worktree" in out["why_not"][0], out
+        assert git(self.work, "rev-parse", "HEAD") == self.head and not (p.runs / rid / "merge.json").exists()
+        assert git(wt, "rev-parse", "HEAD") == git(self.work, "rev-parse", "feature/first") != self.head
+        git(wt, "switch", "-q", "feature/first")
+        assert automerge.merge(p, rid, level, apply=True)["merged"]
+        assert (self.work / "shared.txt").read_text() == "agent\n"
+
     def test_default_branch_names_are_reserved_even_if_unused(self):
         for name in ("main", "master"):
             if git(self.work, "branch", "--list", name):
