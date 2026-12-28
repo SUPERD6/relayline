@@ -302,8 +302,8 @@ def refusal(p, run_id: str, apply: bool, wrong: bool = False, *, here: str | Non
         # snapshot there is no plan, even for an unprotected branch or a previously interrupted undo.
         named_worktree.require(record)
         out = {"run_id": run_id, "applied": False, "in_project": (
-            "This run has a record of a merge into the project, but the undo snapshot is missing or unreadable. "
-            "Check the project history by hand (有合并记录，但撤销快照丢失或损坏，请手动核对项目历史)")}
+            "Cannot verify what was merged into the project. The undo snapshot is missing or unreadable. "
+            "Check the project history by hand (撤销快照丢失或损坏，无法核实合并内容，请手动核对项目历史)")}
         go = None
     else:
         named_worktree.require_undo(record, snap, project_only=True)

@@ -329,6 +329,10 @@ def test_a_receipt_without_a_snapshot_cannot_take_out_an_unprotected_merge(proj)
     (proj.runs / run / "undo.json").unlink()
     out = refused(proj, run)
     assert "snapshot" in out["in_project"] and "take_out" not in out
+    (proj.runs / run / "events.jsonl").unlink()
+    (proj.runs / run / "merge.json").write_text("{", encoding="utf-8")
+    out = refused(proj, run)
+    assert "Cannot verify" in out["in_project"] and "take_out" not in out
 
 
 def test_its_own_snapshot_is_lost(proj):  # noqa: F811
