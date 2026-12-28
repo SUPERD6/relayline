@@ -226,7 +226,7 @@ def _away(f: Path) -> None:
             time.sleep(0.05)
 
 
-def written(repo: Path, base: str, names: list[str], work: Path) -> dict[str, tuple[str, Path]]:
+def written(repo: Path, base: str, names: list[str], work: Path, check) -> dict[str, tuple[str, Path]]:
     """These files of `base` as a checkout would write them, made in `work` and nowhere else: {name: (its print, the new file)}. Without
     links and repositories inside this one, which only a checkout can put there."""
     rows = {n: x for n, x in _rows(repo, base, names).items() if x[0] in (b"100644", b"100755")} if names else {}
@@ -247,7 +247,9 @@ def written(repo: Path, base: str, names: list[str], work: Path) -> dict[str, tu
     try:
         git("update-index", "-z", "--replace", "--index-info", data=b"".join(said))
         # git's own way to have a file as a checkout writes it, with the filters of the project, under a passing name at its top
+        check()
         made = git("checkout-index", "--temp", "-z", "--stdin", data=b"".join(os.fsencode(n) + b"\0" for n in rows))
+        check()
         (work / "plain").touch()
         usual = stat.S_IMODE((work / "plain").stat().st_mode)
         for i, row in enumerate(x for x in made.split(b"\0") if x):
@@ -256,12 +258,15 @@ def written(repo: Path, base: str, names: list[str], work: Path) -> dict[str, tu
             if n not in rows or from_git.parent != top or not from_git.name.startswith(PASSING) or not stat.S_ISREG(os.lstat(from_git).st_mode):
                 raise swap.Cannot(f"git could not make these files as they were: {n}")             # an older git gives no name then, and says nothing
             shutil.copyfile(from_git, new)
+            check()
             _away(from_git)
             if os.name != "nt":
                 os.chmod(new, usual | ((usual & 0o444) >> 2 if rows[n][0] == b"100755" else 0))
             out[n] = (swap.print_of(new), new)
     except BaseException as e:
+        check()  # only the original checkout's directory can be compared to 'before'
         for x in {*top.glob(PASSING + "*")} - before:       # git may have stopped before it named them
+            check()
             with suppress(OSError):
                 _away(x)
         if isinstance(e, subprocess.CalledProcessError):
@@ -605,7 +610,7 @@ class Back:
     """The files that undo writes back, all or none, each looked at as it is moved out of the way; git does the rest after that."""
 
     def __init__(self, repo: Path, ours: dict[str, tuple[Path, str | list]], joined: dict[str, tuple], work: Path, copies: Path,
-                 base: str, tracked: list[str]):
+                 base: str, tracked: list[str], check):
         """`tracked`: those that are to be as in `base`."""
         self.repo, self.copies, self.done = repo, copies, False
         clear(work)
@@ -618,7 +623,7 @@ class Back:
             (new := work / str(i)).write_bytes(text)
             _mode(new, repo / n, to.endswith("+x"))
             self.moves.append((n, was, far(copies) / n, to, new))
-        self.git_has = written(repo, base, tracked, work)
+        self.git_has = written(repo, base, tracked, work, check)
         self.moves += [(n, swap.print_of(far(repo) / n) or None, far(copies) / n, to, new) for n, (to, new) in self.git_has.items()]
 
     def do(self) -> None:
@@ -681,11 +686,12 @@ class Steps:
         said += [f"{e}\t{n}\0" for n, entries in rows.items() for e in entries]
         _git(self.repo, "update-index", "-z", "--replace", "--index-info", data=b"".join(map(os.fsencode, said)))
 
-    def back(self, move) -> list[str]:
+    def back(self, move, check=lambda: None) -> list[str]:
         """-> what is not as it was; what somebody else changed meanwhile stays as they have it. `move(from, to)`: for the new
-        files, which were moved aside."""
+        files, which were moved aside. `check()` stops even rollback if another checkout has taken over."""
         left, repo, copies = [], far(self.repo), far(self.copies)
         for n in self.moved:
+            check()
             try:
                 if os.path.lexists(undo_path(self.copies / n)):        # else it did not get that far
                     move(self.copies / n, self.repo / n)
@@ -699,16 +705,20 @@ class Steps:
                 if os.path.lexists(f) and not (n in self.again and swap.same_text(now, self.again[n])) and not self._gits(n):
                     left.append(n)
                 elif was is None:
+                    check()
                     swap.remove(repo, f, now)
                 elif swap.print_of(copies / n) == was:
+                    check()
                     swap.place(copies / n, f, now)
                 else:
                     left.append(n)
             except (OSError, swap.Cannot):
                 left.append(n)
         if self.loose.done:
-            left += swap.put_back(repo, [(n, was, old, self._wrote(n, to), new) for n, was, old, to, new in self.loose.moves])
-        return left if self._index_back() else [*left, "the git index"]
+            files = [(n, was, old, self._wrote(n, to), new) for n, was, old, to, new in self.loose.moves]
+            check()
+            left += swap.put_back(repo, files)
+        return left if self._index_back(check) else [*left, "the git index"]
 
     def _wrote(self, n: str, to: str | None) -> str | None:
         """What undo wrote there last, `to` or that with other line ends."""
@@ -728,7 +738,7 @@ class Steps:
         except (KeyError, OSError, subprocess.CalledProcessError):
             return False
 
-    def _index_back(self) -> bool:
+    def _index_back(self, check) -> bool:
         def ours() -> list[str] | None:
             """The entries that are as undo made them, and were not so before."""
             now = self.index()
@@ -742,6 +752,7 @@ class Steps:
             return False
         if not names:
             return True
+        check()
         try:
             self._write_index({n: self.entries.get(n) or [] for n in names})
         except (OSError, subprocess.CalledProcessError):

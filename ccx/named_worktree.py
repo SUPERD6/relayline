@@ -248,6 +248,25 @@ def require_undo(record: dict, snap: dict) -> None:
         check_automatic(Path(cwd))
 
 
+def check_copy(record: dict, repo: Path) -> None:
+    """Between full undo checks, detect a replacement without starting Git for each file."""
+    if "named_worktree" not in record:
+        check_automatic(repo)
+        return
+    plan = record["named_worktree"]  # already checked against the undo snapshot
+    try:
+        if (canonical(repo) != repo or _identity(repo) != plan["folder_id"]
+                or owner(repo) != plan["owner"]):
+            raise ValueError("checkout replaced")
+        # Git can store refs another way. Only the usual symbolic HEAD saves the round trip.
+        head = _admin(repo) / "HEAD"
+        if (is_link_or_reparse(head) or not head.is_file()
+                or head.read_text(encoding="utf-8").rstrip("\r\n") != "ref: refs/heads/" + plan["branch"]):
+            require(record, repo)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError("named worktree moved, changed or unavailable; check the original checkout") from exc
+
+
 def _unlock(plan: dict, wt: Path, folder: list[int], reason: str) -> None:
     """A path by itself is not ownership: somebody may have replaced the checkout or put a new lock on it."""
     root = Path(plan["root"])

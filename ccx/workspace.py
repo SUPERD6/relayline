@@ -3418,10 +3418,17 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
     return _undo(p, run_id, apply, wrong, piece)
 
 
+class _CheckoutChanged(Exception):
+    """The plan belongs to a different checkout. Even rollback must not use this path."""
+
+
 def _undo(p: Paths, run_id: str, *args, **kwargs) -> dict:
     """See _undo_in, which looks at a folder that is not in git through ccx's own copy."""
     with keptgit.kept(_json_or_none(p.runs / run_id / "undo.json")):
-        return _undo_in(p, run_id, *args, **kwargs)
+        try:
+            return _undo_in(p, run_id, *args, **kwargs)
+        except _CheckoutChanged as exc:
+            return {"run_id": run_id, "applied": False, "refused": f"not applied: {exc}"}
 
 
 def _recovered(p: Paths, repo: Path, names: list[str], locked: bool) -> bool:
@@ -3467,7 +3474,21 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         if content_hash({}, snap) != expected_snapshot:
             raise Refused("changed", detail="undo snapshot changed after approval")
     repo, base = Path(snap["repo"]), git_base(snap)
-    named_worktree.require_undo(ledger.load_run(p, run_id) if "named_worktree" in snap else {}, snap)
+    record = ledger.load_run(p, run_id) if "named_worktree" in snap else {}
+    named_worktree.require_undo(record, snap)
+    watch = bool(record) or worktree_repo(repo) is not None
+
+    def check_copy(*, full: bool = False) -> None:
+        if not watch:
+            return
+        try:
+            if full:
+                named_worktree.require_undo(record, snap)
+            else:
+                named_worktree.check_copy(record, repo)
+        except ValueError as exc:
+            raise _CheckoutChanged(str(exc)) from exc
+
     # #1237: no commit at the start and no copy of the tracked files in the snapshot (an older ccx wrote it): there is
     # nothing git can put back from, and the word HEAD may name the run's own first commit by now
     blind = _unborn(snap) and base == "HEAD"
@@ -3498,7 +3519,10 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         if _names_of(end["untracked"]) is None:
             raise _bad_record(run_id, name, "after.untracked", end["untracked"], base)
     before_untracked = at_start | set(between)
-    if not git_failed and _recovered(p, repo, undoback.beside(repo, base, [*sorted(before_untracked), *changed], untracked), apply):
+    beside = [] if git_failed else undoback.beside(repo, base, [*sorted(before_untracked), *changed], untracked)
+    if beside:
+        check_copy()  # even a preview can recover a file left by an interrupted undo
+    if not git_failed and _recovered(p, repo, beside, apply):
         rc_d, changed, added = _added_since(repo, base, snap.get("head"), snap.get("start_index"))
         rc_u, untracked = _git_z(repo, "ls-files", "--others", "--exclude-standard")
         git_failed = rc_d != 0 or rc_u != 0
@@ -3642,6 +3666,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                 x := {n: [over[n][0].split()[1]] for n in staged_only if n in over}) else []
             said += [f"{MAYBE_CUT_OFF}: {_names(x)}"] if (x := sorted({*staged_only} & _by_cut_off(repo, _index_ends(repo, of_group)))) else []
             later = ". ".join([*said, *([later] if later else [])])
+        if apply and wrong:
+            check_copy()  # this refusal can still record a verdict
         return _not_apart(p, run_id, mixed, _changed_since(mixed, later, base, ends), left, apply, wrong, piece, apply or grant_preview)
     restore = [x for x in restore if x not in left and x not in joined_in]
     new_files = [x for x in new_files if x not in left]
@@ -3857,6 +3883,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     if check_plan is not None:
         # The lists are final, but even the no-files --wrong path hasn't recorded a verdict yet.
         check_plan(out)
+    if apply:
+        check_copy()
     if blind:                                     # #1237: not a failure of git: this snapshot cannot be undone from
         out["git_error"] = (f"{_BLIND}; the lists above are not what --apply would do: it is refused")
     elif git_failed:
@@ -3938,9 +3966,11 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         # work (another session may have written there during the run): every such file is copied first, next to
         # the files moved aside. One whose copy fails stops it all.
         trash = _free_root(repo / ".ccx" / "undo" / run_id, [*copyable, *new_files, *gone, *over])
+        check_copy(full=True)  # before creating even the recovery folder in a potentially reused path
         if needs_recovery:
             _out_of_git(repo)
         for rel in copyable:
+            check_copy()
             try:
                 src = repo / rel
                 _copy_aside(src, _backup_path(repo, trash / rel, src, leftovers=leftovers))
@@ -3948,6 +3978,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             except OSError:
                 not_restored.append(rel)
         for rel in gone:                         # #1210: the index holds the only copy: keep it before the entry goes
+            check_copy()
             if current[rel] != "gone":
                 not_restored.append(rel)
                 continue
@@ -3959,8 +3990,14 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         work = p.runs / run_id / "undo-work"
         try:
             for rel in over:
+                check_copy()
                 _copy_aside(repo / rel, _backup_path(repo, trash / rel, repo / rel, leftovers=leftovers))
-            back = undoback.Back(repo, loose, joined_in, work, trash, base, [x for x in candidates if x not in ours and x not in not_restored])
+            check_copy()
+            back = undoback.Back(repo, loose, joined_in, work, trash, base,
+                                 [x for x in candidates if x not in ours and x not in not_restored], check_copy)
+        except _CheckoutChanged:
+            undoback.clear(work)
+            raise
         except (OSError, swap.Cannot, subprocess.CalledProcessError) as e:
             undoback.clear(work)
             return {**out, "refused": f"not applied, no file was put back or moved: {e}" + (f". The copies already made are in {trash}" if backed_up or over else "")}
@@ -3997,6 +4034,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         changed_copies = set()
         changed_index = set()
         stamps: dict[str, list] = {}
+        had_moves = bool(back.moves)  # saved_since can remove entries after Back wrote them
         steps = None                             # from here on it is all or nothing: what goes wrong takes back what was done
         try:
             with ExitStack() as copies_held:
@@ -4067,6 +4105,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                                         **{n: x[3] for n, x in joined_in.items() if x[3]}}, [x for x in todo if x not in same_entry])
                 if steps.entries is None:
                     raise undoback.Stop("git could not say what is in its index")
+                check_copy(full=True)  # the backups, byte comparisons and index reads may have taken seconds
                 # that took time: is there still what was copied, and nothing where nothing was?
                 # Of what only the index has, undo takes the entry out and no more: a file that is back may be in a folder of that name, or be it (case)
                 for done, copy_only in (((), ()), (back.git_has, gone)):
@@ -4075,15 +4114,21 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                                        *(x for x, state in _kinds(repo, [x for x in bare if x not in done]).items() if state != "gone"), *back.saved_since()]:
                         raise undoback.Stop(_not_put_back(saved_since, set(saved_since), set(), set(), [], []), not_restored=saved_since)
                     if not back.done:
+                        check_copy()
                         back.do()
+                check_copy()
                 steps.git_wrote = True
                 steps.join_index()
                 # what is left for git: links, and repositories inside this one
                 for act, names in ((("restore", f"--source={base}", "--worktree"), [x for x in todo if x in same_entry and x not in ours and x not in back.git_has]),
                                    (("checkout", base), [x for x in todo if x not in same_entry and x not in ours and x not in back.git_has])):
                     # a name git does not know (#896) or a locked index stops it before it writes anything, a file in use half-way
-                    if names and (said := _git_said(repo, "--literal-pathspecs", *act, "--", *names))[0]:
+                    if not names:
+                        continue
+                    check_copy()
+                    if (said := _git_said(repo, "--literal-pathspecs", *act, "--", *names))[0]:
                         raise undoback.Stop(f"git {act[0]} failed: {said[1] or f'exit {said[0]}, git said nothing'}")
+                check_copy()
                 not_compared = lineends.put_back(repo, base, todo, p.runs / began_in, steps.again, back.git_has)
                 # one that only had to get its line ends back, and did not (in use, on Windows), is as the run left it
                 if stuck := [x for x in not_compared if x in ours]:
@@ -4097,11 +4142,13 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                 later_index = _changed_index(repo, index_at_plan, planned, checked_out=todo)
                 if moved_on or later_index:
                     raise undoback.Stop(_not_put_back([], moved_on, later_index, set(), [], []), not_restored=sorted(moved_on | later_index))
+                check_copy()
                 steps.unstaged = True
                 if planned and (said := _git_said(repo, "update-index", "--force-remove", "--", *planned))[0]:
                     raise undoback.Stop(f"git update-index failed: {said[1] or f'exit {said[0]}, git said nothing'}")
             stuck_new = {}
             for rel in new_files:
+                check_copy()
                 steps.moved.append(rel)
                 try:
                     _move_new(repo, repo / rel, trash / rel)
@@ -4112,11 +4159,20 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             if stuck_new:
                 raise undoback.Stop(f"NOT moved aside, in use by another program or in the way under {trash}: {_names(list(stuck_new.values()))}",
                                     not_moved=list(stuck_new))
+            check_copy()
         except BaseException as e:
             if steps is None:
                 raise
             with swap.no_stop():
-                left = steps.back(lambda src, dst: _move_new(repo, src, dst))
+                try:
+                    check_copy(full=True)
+                    left = steps.back(lambda src, dst: _move_new(repo, src, dst), check_copy)
+                except _CheckoutChanged as changed:
+                    if (steps.moved or (back.done and had_moves) or (steps.git_wrote and (todo or steps.joined))
+                            or (steps.unstaged and planned)):
+                        raise RuntimeError(f"undo stopped half-way: {changed}. Cannot safely roll back here. "
+                                           f"Check {trash.relative_to(repo)} in the original checkout for recovery copies") from e
+                    raise
             if left or isinstance(e, swap.Halfway):
                 raise RuntimeError(f"undo stopped half-way: {e or type(e).__name__}. " + (
                     f"These could not be put back to what they were just before: {_names(left)}. " if left else "")
