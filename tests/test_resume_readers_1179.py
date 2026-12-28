@@ -1,10 +1,12 @@
 """Review, undo and queue readers of resumed_from on disk (#1179)."""
 import json
+import os
+import time
 from types import SimpleNamespace
 
 import pytest
 
-from ccx import daily_quota, delegate, jobcost, joblimits, queue, review, review_task, workspace
+from ccx import daily_quota, delegate, events, folderhold, jobcost, joblimits, ledger, queue, review, review_task, sessionguard, workspace
 from ccx.commands import carry_on, workqueue
 from ccx.config import Paths
 from ccx.request import Request
@@ -50,6 +52,64 @@ def test_carry_on_never_reads_an_invalid_parent(broken, monkeypatch):
     monkeypatch.setattr(carry_on, "_folder", unexpected)
     with carry_on.resumed(p, SimpleNamespace(), prev):
         pass
+
+
+def damaged_ancestor(tmp_path, damage=""):
+    p, cwd = Paths(tmp_path / "hub"), tmp_path / "project"
+    cwd.mkdir()
+    folder = p.runs / (time.strftime("%Y%m%d") + "-120000-abcd")
+    folder.mkdir(parents=True)
+    rec = {"run_id": folder.name, "cwd": str(cwd), "mode": "write", "ts": time.time(),
+           "started_by": {"who": "line"}, "state": "finished", "ok": True, "kind": "ok", "result": {"status": "done"}}
+    (folder / "beat").touch()
+    assert ledger.claim_final(folder, "stop" if damage == "stopped" else "run")
+    ledger.write_record(folder, rec)
+    if damage == "marker-only":
+        (folder / "final.row").touch()
+    elif damage != "event-only":
+        ledger.append(p, rec)
+    if damage == "new-heartbeat":
+        later = (folder / "final.row").stat().st_mtime + 5
+        os.utime(folder / "beat", (later, later))
+    if damage == "conflict":
+        events.append(folder, "end", "ccx", {"state": "interrupted", "ok": False})
+    (folder / "run.json").write_text("{", encoding="utf-8")
+    prev = {"run_id": "latest", "cwd": str(cwd), "mode": "write", "resumed_from": folder.name, "job_limits": {}}
+    return p, cwd, prev
+
+
+@pytest.mark.parametrize("preflight", [False, True])
+def test_finished_damaged_ancestor_does_not_block_the_folder_lock(tmp_path, preflight):
+    p, cwd, prev = damaged_ancestor(tmp_path)
+    # Only this resume can account for the ancestor. An unrelated job still sees the damaged record.
+    assert prev["resumed_from"] in folderhold.at_work(p, cwd)
+    with carry_on.resumed(p, SimpleNamespace(), prev, only_look=preflight):
+        assert (folderhold._key(cwd) in sessionguard._sessions) is not preflight
+    assert not sessionguard._sessions
+
+
+@pytest.mark.parametrize("preflight", [False, True])
+@pytest.mark.parametrize("damage", ["event-only", "marker-only", "stopped", "new-heartbeat", "conflict"])
+def test_uncertain_ancestor_still_blocks_writing(tmp_path, preflight, damage):
+    p, _, prev = damaged_ancestor(tmp_path, damage)
+    with pytest.raises(delegate.SessionBusy, match=prev["resumed_from"]):
+        with carry_on.resumed(p, SimpleNamespace(), prev, only_look=preflight):
+            pytest.fail("the ancestor may still be writing")
+    assert not sessionguard._sessions
+
+
+@pytest.mark.parametrize("preflight", [False, True])
+@pytest.mark.parametrize("unknown", [False, True])
+def test_finished_damaged_ancestor_cannot_hide_another_writer(tmp_path, preflight, unknown):
+    p, cwd, prev = damaged_ancestor(tmp_path)
+    other = p.runs / (time.strftime("%Y%m%d") + "-110000-aaaa")  # scanned after the ancestor
+    other.mkdir()
+    live = {"run_id": other.name, "host": "elsewhere", "cwd": str(cwd), "mode": "write", "state": "running"}
+    (other / "run.json").write_text("{" if unknown else json.dumps(live), encoding="utf-8")
+    with pytest.raises(delegate.SessionBusy, match=other.name):
+        with carry_on.resumed(p, SimpleNamespace(), prev, only_look=preflight):
+            pytest.fail("missed a second writer")
+    assert not sessionguard._sessions
 
 
 def test_an_invalid_parent_is_not_billed_as_another_job(broken):
