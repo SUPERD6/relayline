@@ -164,10 +164,16 @@ class Does:
         f, row = self.reads._one(a["job"], caller, lang)
         if f.no_folder:
             raise Refused("cannot", self._say("no_folder", a))
-        if f.queue_root and not args:
+
+        def check_list():
+            if not f.queue_root:
+                return
             if not f.listed:
                 raise Refused("cannot", self._say("list_no_command", a))
             raise Refused("cannot", self._say("its_list", a), self._say("do_go_on", a, cmd=f.listed))
+
+        if not args:
+            check_list()
         jobs, wish = self.plans.jobs(f.job.root, caller), None
         if not args:
             rec, said_in = f.rec, lang or current(self.p)
@@ -191,6 +197,7 @@ class Does:
             wish = self.plans.goes_on(args, a, held, who, wrote - {""}, f.job.root, was_off)
 
         def first():
+            check_list()    # a retry may recover a known start, but cannot start afresh past the list
             if row["rev"] != a.get("seen", row["rev"]):
                 raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
             if f.rec["run_id"] != args["after"]:           # sent again after somebody else's word went on with it

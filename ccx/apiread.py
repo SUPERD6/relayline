@@ -25,7 +25,7 @@ from .lang import say
 from .leadview import waits_for_the_person
 from .metering import cost_unknown
 from .needsyou import answer_line, raised_cap
-from .runroot import capped_piece, in_folder, project_root
+from .runroot import capped_piece, in_folder, project_root, queue_piece
 from .viewreader import Reader
 
 PARTS = ("projects", "agents", "spend", "jobs", "needs")
@@ -262,12 +262,12 @@ class Reads:
         self.booked = self._try("spend", self._ledger, [])
         verdicts = self._try("jobs", lambda: ledger.last_verdicts(self.booked), {})
         review_on = self._try("jobs", lambda: review_tests.trigger(cfg.get("review") or {}) != "off", True)
-        self.queues = self._queues(jobs, tops)
+        self.queues, listed = self._queues(jobs, tops)
         self._where.clear()
         landed = {it.get("run") for q in self.queues.values() for it in q["items"].values() if it.get("merged")}
         adopted = {it["run"]: (str(root), it["id"]) for root, q in self.queues.items()
                    for it in q["items"].values() if it.get("adopted") is True and it.get("run") and it.get("worktree")}
-        listed = {rid: (root, cmd) for root in self.queues for rid, cmd in self._held(root).items()}
+        listed.update((rid, (root, cmd)) for root in self.queues for rid, cmd in self._held(root).items())
         came = self._try("jobs", self.seen.came, {})
         good, bad, tips = {}, {}, {}
         for job in jobs.values():
@@ -356,20 +356,41 @@ class Reads:
             jobs.add(job.id)
         return jobs
 
+    @staticmethod
+    def _adoption_rounds(rows, records) -> bool:
+        """A new adoption after a merge gets a new piece. Only its last round can still be pending."""
+        root, first = rows[0]
+        if not all(r == root and it.get("adopted") is True and it["status"] in ("done", "unverified")
+                   and it.get("worktree") and it["worktree"] == first["worktree"]
+                   and it.get("run") and not it.get("live") and not it.get("tries") for r, it in rows):
+            return False
+        ids = [it["run"] for _, it in rows]
+        claimed = set(ids)
+        runs = records[ids[0]][0].runs
+        return (all(isinstance(it.get("merged"), str) and it["merged"] for _, it in rows[:-1])
+                and ids == [r["run_id"] for r in runs if r["run_id"] in claimed and not str(r.get("label") or "").startswith("q:")])
+
     def _check_claims(self, queues, records):
         """A checkout and one of its subprojects can both name a copy. Neither wins by being read first."""
-        claims = {}
+        claims, bad = {}, set()
         for root, q in queues.items():
             owner = viewdata.shown_project(root)
             for i, it in q["items"].items():
-                claims[root, i] = self._try("needs", lambda: self._piece_jobs(root, owner, it, records), None)
-        counts = Counter(job for jobs in claims.values() if jobs for job in jobs)
-        for (root, i), jobs in claims.items():
-            if jobs is None or any(counts[job] > 1 for job in jobs):
-                self.unread.add("needs")
-                rid = queues[root]["items"].pop(i).get("run")
-                if isinstance(rid, str) and rid in records and root in (job := records[rid][0]).queue_folders[rid]:
-                    self._uncertain.add(job.id)
+                jobs = self._try("needs", lambda: self._piece_jobs(root, owner, it, records), None)
+                if jobs is None:
+                    bad.add((root, i))
+                else:
+                    for job in jobs:
+                        claims.setdefault(job, []).append((root, it))
+        for rows in claims.values():
+            if len(rows) > 1 and not self._adoption_rounds(rows, records):
+                bad.update((root, it["id"]) for root, it in rows)
+        for root, i in bad:
+            self.unread.add("needs")
+            rid = queues[root]["items"].pop(i).get("run")
+            if isinstance(rid, str) and rid in records and root in (job := records[rid][0]).queue_folders[rid]:
+                self._uncertain.add(job.id)
+        return bad
 
     def _read_queue(self, root: Path) -> dict | None:
         """A fallback file or a cached question from a partial read cannot speak for a run."""
@@ -379,7 +400,7 @@ class Reads:
         q = queue.from_events(root, self.rd.records(journal, queue.read_event))
         return None if self.rd.skipped.get(journal) else q
 
-    def _queues(self, jobs, tops) -> dict[Path, dict]:
+    def _queues(self, jobs, tops) -> tuple[dict[Path, dict], dict]:
         queues, out = {}, {}
         self.standing.clear()
         self._uncertain.clear()
@@ -408,7 +429,7 @@ class Reads:
             extra = {r for r in (*named.get(rid, ()), *missing) if home in r.parents and r not in job.queue_folders[rid]}
             if extra:
                 job.queue_folders[rid] = self._try("needs", lambda: queueruns.queue_folders(home, rec, tops, extra), ())
-        self._check_claims(queues, records)
+        bad = self._check_claims(queues, records)
         for root, q in queues.items():
             try:
                 if root not in visible:
@@ -421,7 +442,15 @@ class Reads:
                 continue
             if q["items"]:
                 out[root] = q
-        return out
+        # A partial read cannot authorize a second start. The run itself identifies its original queue
+        # and piece even if the queue's question, last attempt or standing permission is unreadable.
+        held = {}
+        if bad or not all(self._queue_read.values()):
+            for rid, (job, rec) in records.items():
+                root = job.homes[rid]
+                if (piece := queue_piece(rec)) and (not self._queue_read[root] or (root, piece[1]) in bad):
+                    held[rid] = root, None
+        return out, held
 
     def _now(self, lang, *, since: str | None = None) -> dict:
         """All parts, the same for every caller: {part: value}, with `rows` {id: (project, row)} and `news`, what changed after

@@ -206,6 +206,20 @@ class TestBesideAList(NodEnv, Writes):
         self.assertEqual(("ccx resume" in need["yourself"], "go_on" in row["can"]), (True, True))
         self.assertTrue("FILE" in need["yourself"] and "in place of the dots" not in need["yourself"], need["yourself"])
 
+    def test_retrying_an_unstarted_answer_still_requires_a_readable_queue(self):
+        self.answers(asks=[ASKS, DONE])
+        self.add("asks")
+        self.q("run", "--from", "claude")
+        [need] = self.ask("look")["needs"]
+        answer = {"need": need["id"], "say": "euro", "request_id": "interrupted"}
+        with mock.patch("ccx.apistart.Starts.run", return_value={"state": "not started", "why": "interrupted"}) as start:
+            self.no("cannot", "answer", **answer)
+            start.assert_called_once()
+            with wq.journal(self.work, self.p).open("ab") as f:
+                f.write(b'{"ev":"update","id":"q1","status":\n')
+            self.no("cannot", "answer", **answer)
+            start.assert_called_once()
+
     def test_a_piece_at_its_limit_goes_on_with_its_list(self):
         self.nobody_else()
         self.env["FAKE_STATUS_CLAUDE"] = "quota"
