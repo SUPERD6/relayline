@@ -468,6 +468,69 @@ def test_a_fix_refusal_drops_only_guesses_about_other_records(root, refusal):
     assert unread == [fix]
 
 
+@pytest.mark.parametrize("bad", [7, [], ["missing"], "../missing"])
+@pytest.mark.parametrize("finish", ["owned", "elsewhere", "another-link"])
+@pytest.mark.parametrize("round_field", [True, False])
+def test_recovery_waits_for_the_owner_of_a_damaged_legacy_fix(root, monkeypatch, bad, finish, round_field):
+    from ccx import cli, ledger
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(workqueue, "run", lambda *a: pytest.fail("started a second worker"))
+    p = paths()
+    first, fix = ledger.new_run_id(p), ledger.new_run_id(p)
+    wq.update(root, "q1", status="doing", live=first)
+    run = _run_of(root, p, {"status": "done", "summary": "ok"}, attempts=[{"ae_usd": 0.11}])
+    parent = run(SimpleNamespace(run_id=first, label="q:q1"), p)
+    ledger.write_record(p.runs / first, {**parent, "ok": False, "kind": "review_issues", "ts": 1})
+    child = {**parent, "run_id": fix, "review_round": 1, "resumed_from": bad, "ts": 2,
+             "attempts": [{"ae_usd": 0.23}]}
+    if not round_field:
+        child.pop("review_round")
+    ledger.write_record(p.runs / fix, child)
+    # Neither a later lead resume nor an unrelated standalone success fixes this review.
+    for link in ({}, {"resumed_from": first}):
+        other = ledger.new_run_id(p)
+        ledger.write_record(p.runs / other, {**parent, "run_id": other, "review_round": 0, "ts": 3, **link})
+    for _ in range(2):
+        assert cli.main(["q", "resume"]) == 0
+        it = items(root)["q1"]
+        assert it.get("live") == first and it["pending_fixes"] == [fix] and it["cost_unknown"]
+        assert not it.get("cost_usd") and not it.get("failures")
+    if finish == "another-link":
+        child["resumed_from"] = "another"
+    else:
+        child["queue_dispatch_id"] = first if finish == "owned" else "another"
+    ledger.write_record(p.runs / fix, child)
+    unread = []
+    runs = workqueue.item_runs(p, root, items(root)["q1"], unread)
+    assert not unread and [r["run_id"] for r in runs] == ([first, fix] if finish == "owned" else [first])
+    if finish == "owned":
+        for _ in range(2):
+            assert cli.main(["q", "resume"]) == 0
+            it = items(root)["q1"]
+            assert not it.get("pending_cost") and it["cost_usd"] == 0.34 and it["run"] == fix
+
+
+def test_recovery_does_not_settle_an_unowned_fix_by_position(root):
+    from ccx import ledger
+    p = paths()
+    first, fix, other = (ledger.new_run_id(p) for _ in range(3))
+    wq.update(root, "q1", status="doing", live=first)
+    common = {"label": "q:q1", "cwd": str(root), "state": "finished", "mode": "read", "kind": "ok"}
+    ledger.write_record(p.runs / first, {**common, "ts": 1, "run_id": first, "kind": "review_issues"})
+    ledger.write_record(p.runs / fix, {**common, "ts": 2, "run_id": fix, "resumed_from": []})
+    ledger.write_record(p.runs / other, {**common, "ts": 3, "run_id": other})
+    unread = []
+    current = workqueue.item_runs(p, root, items(root)["q1"], unread)
+    assert unread == [fix] and [row["run_id"] for row in current] == [first]
+    # Now the only candidate we waited for proves to be another dispatch's.
+    # The unattached success was never a candidate and cannot take its place.
+    wq.update(root, "q1", pending_cost=first, pending_fixes=unread, cost_unknown=True)
+    ledger.write_record(p.runs / fix, {**common, "ts": 2, "run_id": fix, "queue_dispatch_id": "elsewhere"})
+    unread = []
+    current = workqueue.item_runs(p, root, items(root)["q1"], unread)
+    assert not unread and [row["run_id"] for row in current] == [first]
+
+
 @pytest.mark.parametrize("other_gone", [False, True])
 @pytest.mark.parametrize("route, linked", [
     ("ordinary", True), ("legacy", True), ("stopped", False), ("late", True), ("late", False)])

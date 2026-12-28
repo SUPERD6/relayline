@@ -12,6 +12,7 @@ from pathlib import Path
 from . import holds, ledger, queue as wq
 from .fixrounds import FIX_ROUND_STEP
 from .osproc import git_exe, pid_alive
+from .printed import is_run_id
 from .runners import same_process
 from .verdicts import receipt_matches
 from .workspace import canonical, worktree_repo
@@ -43,12 +44,23 @@ def _names(rec: Path, iid: str) -> bool:
         return True
 
 
+def _legacy_fix(rec: dict) -> bool:
+    """A lead's resume says round zero. A receipt older than this field can still be a fix."""
+    return bool(rec.get("review_of")) or rec.get("review_round", 1) not in (0, "0", None, "")
+
+
+def _legacy_parent(rec: dict) -> str | None:
+    """The best available link before receipts recorded the owning dispatch."""
+    link = rec.get("review_of") or rec.get("resumed_from")
+    return link if is_run_id(link) else None
+
+
 def _of_dispatch(rec: dict, live: str) -> bool:
     """An explicit queue owner takes precedence over links to an earlier conversation."""
     if "queue_dispatch_id" in rec:
         return rec["queue_dispatch_id"] == live
     return rec.get("run_id") == live or (
-        "dispatch_id" not in rec and (rec.get("review_of") or rec.get("resumed_from")) == live)
+        "dispatch_id" not in rec and _legacy_fix(rec) and _legacy_parent(rec) == live)
 
 
 def model_refused_fix(rec: dict) -> bool:
@@ -89,7 +101,8 @@ def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[
     if live:       # named before the row was written, which may have waited long for the queue (#1632)
         since = min(since, str(live)[:15])  # include a fix in the same second with a smaller random suffix
     pending = live and it.get("pending_cost") == live
-    waiting = set(it.get("pending_fixes") or ()) if pending else set()
+    pending_fixes = frozenset(it.get("pending_fixes") or ()) if pending else frozenset()
+    waiting = set(pending_fixes)
     owned = set()
     refused = set()
     out = []
@@ -108,6 +121,15 @@ def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[
                 # A refused file could have been another piece's. Once that is clear it no longer holds us up.
                 waiting.discard(d.name)
             if piece and _here(Path(rec.get("cwd") or ""), root):
+                # A malformed link is not the absence of a link. Neither accept this
+                # answer by position nor close its review as though no fix had run.
+                if (live and d.name != live and "dispatch_id" not in rec and "queue_dispatch_id" not in rec
+                        and d.name not in (it.get("run"), it.get("again_of"))):
+                    if not _legacy_fix(rec) or _legacy_parent(rec) is not None:
+                        waiting.discard(d.name)
+                    elif any(rec.get(k) not in (None, "") for k in ("review_of", "resumed_from")):
+                        refused.add(d.name)
+                        continue
                 # The launcher can still vouch for its own session and spend after rejecting the answer.
                 if (live and rec.get("kind") == "stale_receipt" and rec.get("state") == "finished"
                         and rec.get("run_id") == d.name and rec.get("task_id") == it["id"]
@@ -131,10 +153,13 @@ def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[
     for rec in ordered:
         if _of_dispatch(rec, live):
             current.append(rec)
-        elif current and "dispatch_id" not in rec and "queue_dispatch_id" not in rec:
+        elif current and "dispatch_id" not in rec and "queue_dispatch_id" not in rec and _legacy_fix(rec):
             parent = rec.get("review_of") or rec.get("resumed_from")
-            if parent == current[-1]["run_id"] or (not parent and current[-1].get("kind") == "review_issues"
-                    and rec.get("run_id") not in (it.get("run"), it.get("again_of"))):
+            guess = (not parent and current[-1].get("kind") == "review_issues" and not _fix_refused(current[-1])
+                     and rec.get("run_id") not in (it.get("run"), it.get("again_of"))
+                     and (not pending or rec.get("run_id") in pending_fixes)
+                     and not refused and not owned - {live} and not waiting - {rec.get("run_id")})
+            if parent == current[-1]["run_id"] or guess:
                 current.append(rec)
     current.sort(key=lambda rec: rec["run_id"] != live)  # the queue owner precedes its fixes even without timestamps
     if unread is not None:
@@ -161,7 +186,7 @@ def _by_start(recs: list[dict]) -> list[dict]:
     def depth(r: dict) -> int:
         n, seen = 0, set()
         while True:
-            up = by_id.get(r.get("review_of") or r.get("resumed_from"))
+            up = by_id.get(_legacy_parent(r))
             if up is None or id(up) in seen:
                 return n
             seen.add(id(r))

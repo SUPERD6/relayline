@@ -936,7 +936,7 @@ def _fixed(p, rec: dict) -> dict | None:
     """The run whose review this one answers (a fix round). It says so once it has ended; until then its own number of rounds does."""
     of = rec.get("review_of") or rec.get("review_round") and rec.get("resumed_from")
     try:
-        return ledger.load_run(p, of) if of else None
+        return ledger.load_run(p, of) if printed.is_run_id(of) else None
     except (OSError, ValueError):
         return None                              # only how often it climbed there is not counted then
 
@@ -2225,7 +2225,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                         prior = it.get("prior_cost_unknown") if pending else it.get("cost_unknown")
                         _write_back(p, root, it["id"], live, recovery=batch, cost_unknown=True, pending_cost=live,
                                     pending_fixes=fixes, prior_cost_unknown=bool(prior))
-                    done.append({"id": it["id"], "cost_unknown": True, "skipped": f"the record of run {', '.join(unread)} cannot be read now, so "
+                    done.append({"id": it["id"], "cost_unknown": True, "skipped": f"the record of run {', '.join(unread)} cannot be read now, or its owner is uncertain, so "
                                  "how this piece ended is not known: try `ccx q resume` again. If the record stays "
                                  f"unreadable: `ccx q done {it['id']} --ok 1` only once you see this piece's work in the "
                                  "project folder itself (it may still be in another folder of `git worktree list`, not "
