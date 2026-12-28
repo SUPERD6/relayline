@@ -411,6 +411,112 @@ class TestNamedWorktree(AcceptEnv):
         (d / "run.json").write_text(json.dumps(rec), encoding="utf-8")
         return p, rid, wt, {"level": "L2", "auto_merge": True}
 
+    def test_manual_merge_does_not_mix_two_commits_of_the_named_branch(self):
+        p, rid, wt, _ = self.reviewed_copy()
+        git(wt, "commit", "-qam", "only in this copy")
+        tip = git(wt, "rev-parse", "HEAD")
+        in_head = accept._in_head
+
+        def rewind(root, ref, seen, at):
+            # The branch has a commit beyond the fork. During the ancestry check alone it points at the fork.
+            git(wt, "branch", "-m", "saved")
+            git(wt, "switch", "-qc", "feature/first", self.head)
+            result = in_head(root, ref, seen, at)
+            git(wt, "branch", "-m", "at-fork")
+            git(wt, "switch", "-q", "saved")
+            git(wt, "branch", "-m", "feature/first")
+            return result
+
+        with mock.patch.object(accept, "_in_head", rewind):
+            head = accept.merged_by_hand(p, self.work, {"run": rid, "worktree": str(wt)})
+        assert git(self.work, "rev-parse", "at-fork") == git(self.work, "rev-parse", "HEAD") == self.head
+        assert git(wt, "rev-parse", "HEAD") == tip != self.head
+        assert head is None and not (p.runs / rid / "merge.json").exists()
+
+    def test_manual_merge_rechecks_the_named_tip_before_recording(self):
+        p, rid, wt, _ = self.reviewed_copy()
+        git(wt, "commit", "-qam", "first")
+        git(self.work, "merge", "-q", "--no-ff", "-m", "by hand", "feature/first")
+        confirmed = autonomy._confirmed
+
+        def commit_more(root):
+            result = confirmed(root)
+            (wt / "shared.txt").write_text("more\n", encoding="utf-8")
+            git(wt, "commit", "-qam", "not merged")
+            return result
+
+        with mock.patch.object(autonomy, "_confirmed", commit_more):
+            head = accept.merged_by_hand(p, self.work, {"run": rid, "worktree": str(wt)})
+        assert (wt / "shared.txt").read_text() == "more\n" and (self.work / "shared.txt").read_text() == "agent\n"
+        assert head is None and not (p.runs / rid / "merge.json").exists()
+
+    def undo_notes(self, *names):
+        p, rid, wt, _ = self.reviewed_copy()
+        (wt / "shared.txt").write_bytes((self.work / "shared.txt").read_bytes())
+        for name in names:
+            (wt / name).write_bytes(b"first")
+        workspace.mark_run_end(p.runs / rid, wt)
+        return p, rid, wt
+
+    def replace_copy(self, wt):
+        git(self.work, "worktree", "move", str(wt), str(wt.with_name("moved")))
+        plan = workspace.worktree_plan(self.work, wt.name, "feature/other", None, None)
+        workspace.make_worktree(self.work, "20261227-174501-abcd", destination=plan)
+        (wt / "note.txt").write_bytes(b"second")
+
+    def test_undo_rechecks_the_checkout_before_making_any_backup(self):
+        p, rid, wt = self.undo_notes("note.txt")
+        plan = workspace.notkept.not_back
+
+        def replace_after_plan(*args):
+            result = plan(*args)
+            self.replace_copy(wt)
+            return result
+
+        with mock.patch.object(workspace.notkept, "not_back", replace_after_plan):
+            out = workspace.undo(p, rid, apply=True, wrong=True)
+        assert not out["applied"] and "named worktree" in out["refused"], out
+        assert (wt.with_name("moved") / "note.txt").read_bytes() == b"first"
+        assert (wt / "note.txt").read_bytes() == b"second" and not (wt / ".ccx" / "undo").exists()
+        assert not (p.runs / rid / "undone.json").exists() and not self.rec(rid).get("verdict")
+
+    def test_undo_rechecks_the_checkout_after_the_final_index_read(self):
+        p, rid, wt = self.undo_notes("note.txt")
+        changed = workspace._changed_index
+
+        def replace_after_read(*args, **kwargs):
+            result = changed(*args, **kwargs)
+            if "checked_out" in kwargs:
+                self.replace_copy(wt)
+            return result
+
+        with mock.patch.object(workspace, "_changed_index", replace_after_read):
+            out = workspace.undo(p, rid, apply=True)
+        assert not out["applied"] and "named worktree" in out["refused"], out
+        assert (wt.with_name("moved") / "note.txt").read_bytes() == b"first"
+        assert (wt / "note.txt").read_bytes() == b"second" and not (wt / ".ccx" / "undo").exists()
+        assert not (p.runs / rid / "undone.json").exists()
+
+    def test_undo_never_rolls_back_into_a_replacement_checkout(self):
+        p, rid, wt = self.undo_notes("a.txt", "note.txt")
+        move = workspace._move_new
+        backup = Path(".ccx") / "undo" / rid / "a.txt"
+
+        def replace_after_move(repo, src, dst):
+            move(repo, src, dst)
+            if src == wt / "a.txt":
+                self.replace_copy(wt)
+                (wt / backup).parent.mkdir(parents=True)
+                (wt / backup).write_bytes(b"unrelated")
+
+        with mock.patch.object(workspace, "_move_new", replace_after_move):
+            with self.assertRaisesRegex(RuntimeError, "half-way.*named worktree"):
+                workspace.undo(p, rid, apply=True)
+        moved = wt.with_name("moved")
+        assert (moved / backup).read_bytes() == (moved / "note.txt").read_bytes() == b"first"
+        assert (wt / backup).read_bytes() == b"unrelated" and not (wt / "a.txt").exists()
+        assert (wt / "note.txt").read_bytes() == b"second" and not (p.runs / rid / "undone.json").exists()
+
     def test_auto_merge_does_not_commit_matching_files_in_a_reused_directory(self):
         p, rid, wt, level = self.reviewed_copy()
         count, moved = autonomy._numstat, wt.with_name("moved")
