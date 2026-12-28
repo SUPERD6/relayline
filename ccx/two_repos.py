@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import autonomy, grants, holds, projects
@@ -21,22 +22,37 @@ def _text(value, what: str) -> None:
         raise ValueError(f"pair needs a nonempty, single-line {what}")
 
 
-def _project(cat: dict, name: str) -> tuple[dict, Path]:
+@dataclass(frozen=True)
+class _Checkout:
+    entry: dict
+    root: Path
+    scan_root: Path
+
+
+def _project(cat: dict, name: str) -> _Checkout:
     # Never guess from a sentence, an alias, a missing folder or another checkout of this project.
     hits = [e for e in cat.get("projects", []) if e["name"].casefold() == name.casefold()]
     if len(hits) != 1:
         raise ValueError(f"{name!r} must name exactly one catalog project. See 'ccx projects'.")
     e = hits[0]
     root = Path(e["path"])
-    if (e.get("git") is not True or e.get("worktree_of") or not root.is_absolute()
-            or root != canonical(root) or e["name"] not in (root.name, f"{root.parent.name}/{root.name}")
-            or not root.is_dir() or is_link_or_reparse(root)):
+    roots = cat.get("roots")
+    if not isinstance(roots, list) or not all(isinstance(r, str) for r in roots):
+        raise ValueError("pair needs a catalog with scan roots")
+    # Reject catalog redirections before reading the repository's settings or invoking Git.
+    scan_roots = set(map(Path, roots))
+    around = [d for d in root.parents if d in scan_roots]
+    if not root.is_absolute() or ".." in root.parts or not around:
+        raise ValueError(f"{name!r} is outside the catalog's scan roots")
+    if (e.get("git") is not True or e.get("worktree_of")
+            or e["name"] not in (root.name, f"{root.parent.name}/{root.name}")
+            or root != canonical(root) or not root.is_dir() or is_link_or_reparse(root)):
         raise ValueError(f"{name!r} needs its original Git repository folder. Check the catalog and the path.")
     marker = root / ".git"
     if (not marker.is_dir() or is_link_or_reparse(marker) or os.path.lexists(marker / "commondir")
             or is_link_or_reparse(marker / "config") or not (marker / "config").is_file()):
         raise ValueError(f"{name!r} needs a main checkout with its own .git directory")
-    return e, root
+    return _Checkout(e, root, around[-1])
 
 
 def _version(root: Path) -> dict:
@@ -60,17 +76,11 @@ def _version(root: Path) -> dict:
     return {"branch": lines[4].removeprefix("refs/heads/"), "base_commit": lines[3], "directory_ids": ids}
 
 
-def _rules(cat: dict, e: dict, root: Path) -> dict:
+def _rules(repo: _Checkout) -> dict:
     # Re-discover inherited rules. A stale catalog must not send us to a rule file in another project.
-    roots = cat.get("roots")
-    if not isinstance(roots, list) or not all(isinstance(r, str) for r in roots):
-        raise ValueError("pair needs a catalog with scan roots")
-    scan_roots = set(map(Path, roots))
-    around = [d for d in root.parents if d in scan_roots]
-    if not around:
-        raise ValueError(f"{root} is outside the catalog's scan roots")
-    files = [d / x for d in (root, *root.parents) if d.is_relative_to(around[-1]) for x in projects.RULE_FILES]
-    old = e.get("rules", [])
+    root = repo.root
+    files = [d / x for d in (root, *root.parents) if d.is_relative_to(repo.scan_root) for x in projects.RULE_FILES]
+    old = repo.entry.get("rules", [])
     if not isinstance(old, list) or any(not isinstance(f, str) or Path(f) not in files for f in old):
         raise ValueError(f"unexpected rule path in the catalog for {root}")
     rules = []
@@ -84,19 +94,20 @@ def _rules(cat: dict, e: dict, root: Path) -> dict:
     return {"rules": rules, "approval_rules": projects.approval_rules({"rules": [r["path"] for r in rules]})}
 
 
-def _side(p: Paths, cfg: dict, cat: dict, e: dict, root: Path, check: str) -> dict:
+def _side(p: Paths, cfg: dict, repo: _Checkout, check: str) -> dict:
+    root = repo.root
     local = root / ".ccx"
     policy = local / "autonomy.toml"
     if (is_link_or_reparse(local) or is_link_or_reparse(policy)
             or os.path.lexists(policy) and not policy.is_file()):
         raise ValueError(f"pair needs regular permission settings for {root}")
-    level = autonomy.level_for(e, p, cfg)
+    level = autonomy.level_for(repo.entry, p, cfg)
     if level.get("problem"):
         raise ValueError(level["problem"])
     # firstchange.needed can write to the hub. A single-project yes would not cover the pair anyway.
     permission = {"level": level["level"], "source": level["source"], "pair_approval": "required"}
-    return {"project": e["name"], "path": str(root), "check": check, "check_result": None,
-            "worktree": "required", "permission": permission, **_rules(cat, e, root), **_version(root)}
+    return {"project": repo.entry["name"], "path": str(root), "check": check, "check_result": None,
+            "worktree": "required", "permission": permission, **_rules(repo), **_version(root)}
 
 
 def preflight(p: Paths, repos: Sequence[Sequence[str]], *, brief: str, budget_usd: float,
@@ -120,16 +131,16 @@ def preflight(p: Paths, repos: Sequence[Sequence[str]], *, brief: str, budget_us
         raise ValueError(problem)
     try:
         entries = [_project(cat, name) for name, _ in repos]
-        (_, a), (_, b) = entries
+        a, b = (repo.root for repo in entries)
         if a.is_relative_to(b) or b.is_relative_to(a) or a.samefile(b) or (a / ".git").samefile(b / ".git"):
             raise ValueError("pair needs two distinct, non-nested repositories")
-        remotes = [projects._remote_key(projects._remote_url(root)) for _, root in entries]
-        if any(e.get("remote", "") != remote for (e, _), remote in zip(entries, remotes)):
+        remotes = [projects._remote_key(projects._remote_url(repo.root)) for repo in entries]
+        if any(repo.entry.get("remote", "") != remote for repo, remote in zip(entries, remotes)):
             raise ValueError("a repository's remote changed since the catalog scan")
         if remotes[0] and remotes[0] == remotes[1]:
             raise ValueError("pair cannot use two checkouts of the same remote")
         cfg = load_config(p)
-        plans = [_side(p, cfg, cat, e, root, check) for (e, root), (_, check) in zip(entries, repos)]
+        plans = [_side(p, cfg, repo, check) for repo, (_, check) in zip(entries, repos)]
     except holds.Held:
         raise
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:

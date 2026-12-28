@@ -1,5 +1,6 @@
 """#2250. Local Git and a private hub. A preview never starts a check or an agent."""
 import json
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -162,6 +163,23 @@ def test_git_environment_cannot_redirect_the_preview_or_write_a_trace(repos, cap
     assert not (repos / "trace").exists()
 
 
+def test_wrong_project_is_rejected_before_reading_its_settings(repos, capsys, monkeypatch):
+    # Same folder name outside the scanned tree. It must not be visited even to compare its remote.
+    outside = repos.parent / "web"
+    (repos / "other").rename(outside)
+    cat = projects.load(paths())
+    next(e for e in cat["projects"] if e["name"] == "web")["path"] = str(outside)
+    projects.save(paths(), cat)
+    read = projects._remote_url
+
+    def checked(root):
+        assert root != outside
+        return read(root)
+
+    monkeypatch.setattr(projects, "_remote_url", checked)
+    assert "scan roots" in preview(capsys, *ARGS, code=3)["error"]
+
+
 def test_invalid_pair_input_is_rejected_before_lookup(monkeypatch):
     def unexpected(*args):
         pytest.fail("invalid input reached catalog lookup")
@@ -186,3 +204,14 @@ def test_pair_never_accepts_a_single_run_grant_or_duplicate_options(capsys):
         assert refusal.value.code == 2
     for arg in (["--budget", "3"], ["--expect-plan", "first", "--expect-plan", "last"]):
         assert preview(capsys, *ARGS, *arg, code=3)["ok"] is False
+
+
+def test_documented_pair_commands(repos, capsys):
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    for name in ("install.md", "install.zh.md"):
+        lines = (docs / name).read_text(encoding="utf-8").splitlines()
+        example = next(line for line in lines if line.startswith("ccx projects pair "))
+        plan = preview(capsys, *shlex.split(example)[1:])
+        assert plan["budget_usd"] == 2.5
+        assert [(s["project"], s["check"]) for s in plan["plans"]] == [
+            ("api", "python -m pytest"), ("web", "npm test")]
