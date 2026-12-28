@@ -121,7 +121,7 @@ _NEWS = re.compile(_POLITE + r"update\s+from\b", re.I)
 # A command can have options and paths. Keep it separate from Chinese prose
 # describing results ("运行 pytest -q 的结果") rather than listing every flag.
 _COMMAND = r"[a-zA-Z][a-zA-Z0-9._/-]*(?:[ \t]+[a-zA-Z0-9._/\\:=*+-]+)*"
-_TEST_STEP = rf"(?:测(?:试)?一下|(?:运行|跑)(?:一下|一遍)?\s*(?:测试|{_COMMAND}))"
+_TEST_STEP = rf"(?:测(?:试)?一下|(?:运行|跑)(?:一下|一遍)?\s*(?:[\u4e00-\u9fff]{{0,8}}测试|{_COMMAND}))"
 _NOT_AN_EDIT = re.compile(
     _POLITE + r"(?:fix\s+(?:looks?|seems?|for|(?:has\s+)?(?:already\s+)?(?:shipped|deployed|landed)(?=[.!;\s]*$))"
     r"|write\s+(?:what\s+you\s+think|an?\s+article))\b"
@@ -143,8 +143,12 @@ _FINAL_TEST = re.compile(r"\s*(?:完成[以之]?后\s*再?|再)" + _TEST_STEP + 
 _SUBJECT = re.compile(_PLEASE + rf"把\s*(?P<subject>{_FILE_STEM})\s*(?:删掉|[改换][成为]\s*(?P<value>{_FILE_STEM})?)")
 _FILE_EDIT = re.compile(
     _PLEASE + rf"(?:{_FILE_VERB}|改)\s*(?P<file>{_FILE_STEM}\.[a-zA-Z][a-zA-Z0-9_]*)"
-    r"(?:文件)?(?:\s*(?:[里中]?的)?(?P<subject>[\u4e00-\u9fff]\w*))?(?=\s|[,，。;；!！:：.]|$)")
+    r"(?:文件)?(?:\s*(?:[里中]的\s*(?P<member>\w+)|的\s*(?P<subject>\w+)|(?P<tail>[\u4e00-\u9fff]\w*)))?"
+    r"(?=\s|[,，。;；!！:：.]|$)")
 _FILE_REPORT = re.compile(r"已|完成|上线|进展|进度|情况|结果|完毕|成功|结束|做好|改好了")
+# “login.py的结果” can report an outcome. “login.py里的返回结果”
+# names something inside the file, unless the clause also reports completion.
+_MEMBER_REPORT = re.compile(r"已(?!读)|(?:完成|上线|完毕|成功|结束|做好|改好)(?:了|啦)?$")
 # Require a version marker after a product name, not "team 1 to team 2".
 # Accept a file after "in", not arbitrary text like "in progress".
 _DIRECT_EDIT = re.compile(
@@ -195,7 +199,9 @@ def _group_depth(depth: int, text: str) -> int:
 def _subject(clause: str, *, in_list: bool = False):
     """Split a verb from a path in an order, never in a list of protected filenames."""
     if edit := _FILE_EDIT.match(clause):
-        if not in_list and not _FILE_REPORT.search(edit["subject"] or ""):
+        report = (_MEMBER_REPORT.search(edit["member"]) if edit["member"]
+                  else _FILE_REPORT.search(edit["subject"] or edit["tail"] or ""))
+        if not in_list and not report:
             return edit
     return _SUBJECT.match(clause)
 
