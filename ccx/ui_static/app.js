@@ -92,6 +92,7 @@
   function walk(list, f, chain) { for (const p of list || []) { f(p, chain || []); if (p.children) walk(p.children, f, (chain || []).concat([p])); } }
   function acts(list) { const out = []; walk(list, (p, ch) => { if (p.act) out.push({p, chain: ch}); }); return out; }
   function below(p) { return acts(p.children || []).length; }
+  function hasTask(tasks) { return tasks.some(tk => tk.kind !== "start"); }
   /* evaluations, tests and dismissed leftovers (marked `test` by ccx ui) are left out unless asked for */
   function view(d) {
     HIDDEN = 0;
@@ -106,7 +107,7 @@
         if (tk.test) { walk(tk.pieces, () => HIDDEN++); continue; }
         tasks.push(Object.assign({}, tk, {pieces: prune(tk.pieces)}));
       }
-      if (tasks.length) projects.push(Object.assign({}, pr, {tasks}));
+      if (tasks.length) projects.push({...pr, tasks, lead_switch: hasTask(tasks) ? pr.lead_switch : null});
     }
     return Object.assign({}, d, {projects, leads: (d.leads || []).filter(l => !l.test),
                                  discussions: (d.discussions || []).filter(x => !x.test),
@@ -418,7 +419,7 @@
      top: this week's spend as the ledger has it, by the rung each run used (other ways only from the published
      table); middle: the agents and what they said to each other; left: shared memory -> the runs whose brief carried
      a note -> how they ended; right: the receipts; bottom: who is good at what, once enough work was judged. */
-  function maps() { return ((D && D.maps) || []).filter(m => TESTS || findProject(m.id)); }
+  function maps() { return ((D && D.maps) || []).filter(m => hasTask(findProject(m.id)?.tasks || [])); }
   function mapHref(id) { return "#/map/" + encodeURIComponent(id); }
   /* the piece (and its task) that shows run `rid`, as a link; "" when it is not on the page */
   function pieceHref(pid, rid) {
@@ -1453,7 +1454,15 @@
     return "/#/all";
   }
   function chatProjects() {
-    return (D.projects || []).filter(pr => pr.tasks.some(tk => tk.kind !== "start"));
+    const projects = (D.projects || []).filter(pr => hasTask(pr.tasks));
+    // A conversation or explicit scope can establish a target before its first run.
+    const ids = new Set(projects.map(p => p.id));
+    for (const p of [D.chat_default, ...convs()]) {
+      if (!p || (!TESTS && p.test) || ids.has(p.id)) continue;
+      projects.push(p);
+      ids.add(p.id);
+    }
+    return projects;
   }
   function selectChatProject(pid) {
     if (pid && !chatProjects().some(p => p.id === pid)) pid = "";
@@ -1516,7 +1525,8 @@
   function chatPanel() {
     if (SNAP) return "";
     const projects = chatProjects();
-    if (CHATPROJECT === null && projects.length) selectChatProject(projects[0].id);
+    if (CHATPROJECT === null && projects.length && (projects[0].tasks || projects[0].id === D.chat_default?.id))
+      selectChatProject(projects[0].id);
     const choose = CHATPROJECT ? "" : `<option value="" selected disabled>${t("chat_select_project")}</option>`;
     const roleButtons = CHATROLES.length ? `<div class="chat-roles" role="group" aria-label="${t("chat_roles")}"><span>${t("chat_roles")}</span> ${CHATROLES.map(r => `<button class="btn" data-chat-role="${esc(r.name)}" title="${esc(r.spec)}">${esc(r.name)}</button>`).join(" ")}</div>` : "";
     return `<section class="card ui-chat"><h2>${t("chat_title")}</h2><p>${t("chat_rule")}</p><label for="chat-project">${t("runs_project")}</label><select id="chat-project">${choose}${projects.map(p => `<option value="${esc(p.id)}"${p.id === CHATPROJECT ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select>${roleButtons}<label for="chat-input">${t("chat_input")}</label><textarea id="chat-input" maxlength="4000" rows="4">${esc(CHATDRAFT)}</textarea><button class="btn" data-chat="preview"${CHATPROJECT ? "" : " disabled"}>${t("chat_preview")}</button>`
@@ -1560,7 +1570,7 @@
     try {
       if (btn.dataset.chat === "preview") { await previewChat(); }
       else if (CHATPREP) {
-        const {nonce, cmd} = CHATPREP, of = {cmd, project: ((D.projects || []).find(p => p.id === CHATPROJECT) || {}).name || ""};
+        const {nonce, cmd} = CHATPREP, of = {cmd, project: (chatProjects().find(p => p.id === CHATPROJECT) || {}).name || ""};
         CHATPREP = null;
         try { CHATRESULT = {...await post("/api/chat/run", {nonce}), of}; } catch (err) { CHATRESULT = {error: err.message, of}; }      /* a preview made meanwhile stays */
       }

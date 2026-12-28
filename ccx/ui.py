@@ -1393,6 +1393,17 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     others = [{"name": e.get("name"), "path": e.get("path"), "last": e.get("last_active"),
                "summary": _short(e.get("summary") or ""), "test": is_scratch(e.get("path"), scratch)}
               for e in quiet[:12]]
+    # First dispatch can precede the first task. Neither an unlisted start nor its
+    # directory establishes a destination. Match chat_root's explicit project.
+    first = None
+    if proj:
+        first = project_root(str(proj)) or proj
+    elif len(catalog) == 1:
+        first = next(iter(catalog))
+    chat_default = None
+    if first:
+        chat_default = {"id": project_key(first), "name": catalog.get(first, {}).get("name") or first.name or str(first),
+                        "test": is_scratch(first, scratch)}
 
     providers = set((cfg.get("providers") or {}).keys())
     week = [r for r in shown.values() if float(r.get("ts") or 0) >= now - 7 * 86400]   # a review is in its run's
@@ -1455,7 +1466,8 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         "asks": asks,
         "billing": {"mode": billing["mode"]},
         "start": start_hint(),                   # what an empty overview tells a new user to do first
-        "projects": projects, "running": running, "quota": quota_view(rd, quota_wait), "leads": current,
+        "projects": projects, "chat_default": chat_default,
+        "running": running, "quota": quota_view(rd, quota_wait), "leads": current,
         "agents": workers,
         "maps": maps, "measured_ref": measured_ref(rd),
         "discussions": talks, "conversations": convs[:CONV_PROJECTS_MAX], "track": track, "track_min": ways.MIN_JUDGED, "suggestions": sugs,

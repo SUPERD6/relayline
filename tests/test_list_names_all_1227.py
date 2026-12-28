@@ -752,6 +752,84 @@ def picker_hub(tmp_path, monkeypatch):
     return Paths(tmp_path / "hub")
 
 
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check dispatch before the first task")
+@pytest.mark.parametrize("source", ["project", "catalog", "board"])
+def test_first_chat_does_not_require_a_run(tmp_path, picker_hub, source):
+    from ccx import board, projects
+    from test_ui_runs import HeadlessBrowser
+    from test_workbench import _serve
+    p, root, other = picker_hub, tmp_path / "first", tmp_path / "other"
+    (root / ".git").mkdir(parents=True)
+    if source == "catalog":
+        projects.save(p, {"projects": [{"name": "first", "path": str(root)}]})
+    if source == "board":
+        (other / ".git").mkdir(parents=True)
+        projects.save(p, {"projects": [{"name": d.name, "path": str(d)} for d in (other, root)]})
+        board.post(root, "codex:one", "all", "first discussion", "topic")
+    pid = ui.project_key(root)
+    srv = ui.UI(p, project=root if source == "project" else None, idle_s=60)
+    srv.demo = True
+    thread, browser = _serve(srv), None
+    try:
+        browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for("!!document.querySelector('#chat-project')")
+        if source == "board":
+            browser.evaluate(f"location.hash = '#/conv/{pid}'; true")
+            browser.wait_for(f"document.querySelector('#chat-project')?.value === '{pid}'")
+        assert browser.evaluate("document.querySelector('#chat-project').value") == pid
+        assert not browser.evaluate("document.querySelector('[data-chat=preview]').disabled")
+        browser.evaluate("""document.querySelector('#chat-input').value = 'read notes';
+            document.querySelector('#chat-input').dispatchEvent(new Event('input', {bubbles:true}));
+            document.querySelector('[data-chat=preview]').click(); true""")
+        browser.wait_for("!!document.querySelector('[data-chat=confirm]')")
+        with srv.lock:
+            job, = srv.chats.values()
+            assert job["root"] == root.resolve()
+        assert not p.ledger.exists()
+    finally:
+        if browser:
+            browser.close()
+        srv.stop()
+        thread.join(5)
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check a start alongside hidden tasks")
+def test_start_does_not_reveal_a_hidden_map_or_switch(tmp_path, picker_hub, monkeypatch):
+    from test_ui import put_run
+    from test_ui_runs import HeadlessBrowser
+    from test_workbench import _serve
+    p, root = picker_hub, tmp_path / "hidden"
+    (root / ".git").mkdir(parents=True)
+    put_run(p.hub, "r-eval", root, label="eval-7c:r1:memory:1:mem-log:hubmem")
+    monkeypatch.setattr(ui.quotaview, "_lead_ready", lambda *a: True)
+    rid = ledger.new_run_id(p)
+    ledger.note_background(p.runs / rid, root, False, None)
+    pid = ui.project_key(root)
+    srv = ui.UI(p, idle_s=60)
+    thread, browser = _serve(srv), None
+    try:
+        browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for(f"document.querySelector('#nav').textContent.includes('{rid}')")
+        assert not browser.evaluate("!!document.querySelector('#main .map')")
+        assert browser.evaluate("document.querySelector('[data-chat=preview]').disabled")
+        browser.evaluate(f"location.hash = '#/{pid}'; true")
+        browser.wait_for(f"document.querySelector('#main').textContent.includes('{rid}')")
+        assert not browser.evaluate("!!document.querySelector('#leadpanel,[data-lbtn]')")
+        browser.evaluate("document.querySelector('[data-do=tests]').click(); true")
+        browser.wait_for("!!document.querySelector('[data-lbtn]')")
+        browser.evaluate("location.hash = '#/'; true")
+        browser.wait_for("!!document.querySelector('#main .map')")
+        browser.evaluate("document.querySelector('[data-do=tests]').click(); true")
+        browser.wait_for("!document.querySelector('#main .map')")
+    finally:
+        if browser:
+            browser.close()
+        srv.stop()
+        thread.join(5)
+
+
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check chat targets across regular page polls")
 def test_chat_poll_never_selects_a_start_or_reuses_a_vanished_project(tmp_path, picker_hub):
     from test_ui import put_run
