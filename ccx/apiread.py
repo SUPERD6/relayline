@@ -297,8 +297,9 @@ class Reads:
 
     def _queue_roots(self, jobs) -> set[Path]:
         """Queues belong to folders, including worktrees that a scan lists only under their repository. Never
-        follow a stale entry into another project, nor look for worktrees that were not in the scan."""
+        follow a stale entry into another project, nor look beyond the scan and recorded checkouts."""
         roots = {j.root for j in jobs.values() if j.root}
+        roots.update(home for j in jobs.values() for home in j.homes.values())
         for entry in projects.by_folder(self._catalog()).values():
             try:
                 root = Path(entry["path"]).resolve()
@@ -313,8 +314,51 @@ class Reads:
                 self.unread.add("needs")
         return roots
 
+    @staticmethod
+    def _piece_jobs(root, owner, it, records) -> set[str] | None:
+        """Jobs this piece can speak for. Sharing the project on screen does not mean sharing the queue."""
+        questions, tries = it.get("questions"), it.get("tries")
+        if not queue.PIECE.fullmatch(it["id"]) or it.get("live") is not None and not isinstance(it["live"], str):
+            return None
+        if questions is not None and (not queue._fits(questions, queue.MAY["questions"])
+                                      or any(x["id"] != f"{it['id']}.{i}" for i, x in enumerate(questions, 1))):
+            return None
+        if tries is not None and not queue._fits(tries, [{"why": str, "run?": str}]):
+            return None
+        jobs = set()
+        for rid in (it.get("run"), it.get("live"), *(t.get("run") for t in tries or ())):
+            if not rid:
+                continue
+            if rid not in records:
+                if rid == it.get("run"):
+                    return None
+                continue                                   # a live run need not have written its record yet
+            job, rec = records[rid]
+            label = str(rec.get("label") or "")
+            if (job.root != owner or job.homes[job.id] != root or job.homes[rid] != root
+                    or label.startswith("q:") and label[2:] != it["id"]
+                    or rec.get("asked_in") and Path(rec["asked_in"]) != root
+                    or rid == it.get("run") and it.get("worktree") and Path(it["worktree"]) != Path(rec["cwd"])):
+                return None
+            jobs.add(job.id)
+        return jobs
+
+    def _checked_queue(self, root, q, records):
+        """Use the same pieces for questions, retries, merges and acceptance. No last-writer wins."""
+        owner = viewdata.shown_project(root)
+        claims = {i: self._try("needs", lambda: self._piece_jobs(root, owner, it, records), None)
+                  for i, it in q["items"].items()}
+        counts = Counter(job for jobs in claims.values() if jobs for job in jobs)
+        for i, jobs in claims.items():
+            if jobs is None or any(counts[job] > 1 for job in jobs):
+                self.unread.add("needs")
+                del q["items"][i]
+        q["order"] = [i for i in q["order"] if i in q["items"]]
+        return q
+
     def _queues(self, jobs) -> dict[Path, dict]:
         out = {}
+        records = {rec["run_id"]: (job, rec) for job in jobs.values() for rec in job.runs}
         self._queue_read = dict.fromkeys(self._queue_roots(jobs), False)
         for root in self._queue_read:
             try:
@@ -325,8 +369,9 @@ class Reads:
                 q = queue.from_events(root, self.rd.records(journal, queue.read_event))
                 if self.rd.skipped.get(journal):
                     self.unread.add("needs")
-                else:
-                    self._queue_read[root] = True
+                    continue
+                q = self._checked_queue(root, q, records)
+                self._queue_read[root] = True
             except DAMAGED:
                 self.unread.add("needs")
                 continue
@@ -546,11 +591,6 @@ class Reads:
                 continue
             asking, stopped = [], []
             for it in q["items"].values():
-                questions = it.get("questions")
-                if questions and (not queue._fits(questions, queue.MAY["questions"]) or not queue.PIECE.fullmatch(it["id"])
-                                  or any(x["id"] != f"{it['id']}.{i}" for i, x in enumerate(questions, 1))):
-                    self.unread.add("needs")              # an answer must go to this very piece and question
-                    continue
                 if held := queue.open_question(it):
                     asking.append((it, held))
                 elif amount := self._piece_cap(it):
@@ -573,7 +613,7 @@ class Reads:
             for it, held in asking:
                 title = line(it.get("title"), 200)
                 # A card that accepts an answer hides the command, so the folder belongs in its visible text.
-                if owner != root and title != labels[root]:
+                if root in labels and title != labels[root]:
                     title = f"{labels[root]} · {title}" if title else labels[root]
                 nid = need("question", [str(root), held["id"], bool(where)], clean(held.get("question")) or describe(held),
                            said=True, to=("queue", root, held["id"], it["id"]), project=pid,
@@ -612,7 +652,8 @@ class Reads:
 
     def _queue_labels(self) -> dict[Path, str]:
         """Distinguish worktrees even when two folder names look alike after shortening or redaction."""
-        names = {root: line(root.name, 80) for root in self.queues}
+        linked = {root: main for root in self.queues if (main := viewdata.shown_project(root)) != root}
+        names = {root: line(root.name, 80) for root in {*linked, *linked.values()} if root in self.queues}
         for longer in (lambda r, name: f"{line(r.parent.name, 80)}/{name}",
                        lambda r, name: f"{name} ({hashlib.sha256(str(r).encode('utf-8', 'surrogatepass')).hexdigest()[:8]})"):
             often = Counter(name.casefold() for name in names.values())

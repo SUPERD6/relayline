@@ -124,6 +124,7 @@ class Job:
     asides: list[dict] = field(default_factory=list)       # messages answered in its conversation
     reviewer: dict | None = None                           # the record of a review of it that is under way
     unreadable: bool = False
+    homes: dict[str, Path] = field(default_factory=dict)    # actual checkout per run, before grouping for display
 
     @property
     def last(self) -> dict:
@@ -156,13 +157,12 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
             if of.startswith("review:") and rec.get("state") == "running":
                 reviews[of[7:]] = rec
             if found := workbench._read_run(rd, rid, scratch, demo, places, rec):
-                root = homes.get(found[0]) or homes.setdefault(found[0], _group(found[0]))
-                seen[rid] = root, found[1]
+                seen[rid] = found
         except (OSError, ValueError, TypeError, AttributeError, RecursionError):
             broken.append(rid)
     jobs: dict[str, Job] = {}
     depth: dict[str, int] = {}
-    for rid, (root, rec) in sorted(seen.items(), key=lambda x: (when(x[1][1].get("ts")) or 0, x[0])):
+    for rid, (home, rec) in sorted(seen.items(), key=lambda x: (when(x[1][1].get("ts")) or 0, x[0])):
         first, aside, path = rid, False, {rid}
         while True:
             r = seen[first][1]
@@ -172,7 +172,9 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
                 break
             path.add(before)
             first = before
-        job = jobs.setdefault(first, Job(first, seen[first][0]))
+        start = seen[first][0]
+        job = jobs.setdefault(first, Job(first, homes.get(start) or homes.setdefault(start, _group(start))))
+        job.homes[rid] = home
         (job.asides if aside and first != rid else job.runs).append(rec)
         depth[rid] = len(path)
         if rid in reviews:
