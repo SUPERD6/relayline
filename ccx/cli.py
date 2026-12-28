@@ -132,6 +132,7 @@ def parse(argv: list[str], *, parser_class=argparse.ArgumentParser) -> argparse.
         build_parser(full=True, parser_class=parser_class).print_help()  # `ccx -h --all`
         raise SystemExit(0)
     ap = build_parser(parser_class=parser_class, only=_modules_for(argv))
+    argv = _run_spellings(argv)
     a, rest = ap.parse_known_args(argv)
     normalized = _canonical_options(ap, a, argv)
     options = normalized[:normalized.index("--")] if "--" in normalized else normalized
@@ -165,6 +166,22 @@ def _modules_for(argv: list[str]) -> tuple[str, ...] | None:
         return ()
     mod = commands.COMMANDS.get(first)
     return (mod,) if mod else None
+
+
+def _run_spellings(argv: list[str]) -> list[str]:
+    """Expand only the run prefixes made ambiguous by the worktree options, before argparse sees them."""
+    end = argv.index("--") if "--" in argv else len(argv)
+    cmd = next((i for i in range(end) if not argv[i].startswith("-")), end)
+    if cmd == end or argv[cmd] != "run":
+        return argv
+    old = {"--ne": "--new", "--fr": "--from", "--fro": "--from", "--con": "--context"}
+    out = argv.copy()
+    for i in range(cmd + 1, end):
+        option, eq, value = argv[i].partition("=")
+        if option.startswith("--wo") and "--worktree".startswith(option):
+            option = "--worktree"
+        out[i] = old.get(option, option) + eq + value
+    return out
 
 
 def _canonical_options(ap: argparse.ArgumentParser, args, argv: list[str]) -> list[str]:
