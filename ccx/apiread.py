@@ -489,6 +489,11 @@ class Reads:
             day = isinstance(cap, dict) and cap.get("day")
             if f.state == "needs_the_person":
                 need("look", rid, "look", **of, why=f.told(rec.get("error")), yourself=f.told(waits_for_the_person(rec) or rec.get("error")))
+            elif rec.get("kind") == "needs_write":
+                if not f.listed:                           # a decision for the person, never an answer to the read-only run
+                    what = say("a_needs_write", self.p, lang=lang)
+                    need("only_you", rid, "big", **of, words={"who": (f.by() or {}).get("agent", "AI"), "what": what},
+                         yourself=say("w_needs_write", self.p, lang=lang))
             elif f.listed and f.asks():
                 continue                                   # its list has that question, or the answer
             elif asked := f.asks():

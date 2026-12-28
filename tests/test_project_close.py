@@ -323,6 +323,27 @@ def test_a_run_that_waits_keeps_its_worktree(proj, how):
     assert held(root, p) == (["r-1"], ["unfinished"])
 
 
+def test_close_answers_a_question_with_the_caps_the_job_needs(proj):
+    root, p = proj
+    stopped(p, root, "spent", "asks", kind="check_failed", ok=False, max_usd_cap=1.0, max_tokens_cap=100,
+            cap_chain={"usd": 0.5, "tokens": 100}, attempts=[{"agent": "codex", "ae_usd": 0.7}])
+    stopped(p, root, "capped", "asks", kind="max_usd", ok=False, max_usd_cap=1.0, cap_chain={"usd": 1.0})
+    stopped(p, root, "left", "asks", max_usd_cap=1.0, attempts=[{"agent": "codex", "ae_usd": 0.7}])
+    lines = {r["id"]: r["next"] for r in closing.preview(root, p)["unfinished"]}
+    assert "ccx resume spent --brief-file FILE --max-usd 2.2 --max-tokens 200 (FILE: your answer)" in lines["spent"]
+    assert "ccx resume capped --brief-file FILE --max-usd 2.0" in lines["capped"]
+    assert "ccx resume left --brief-file FILE (FILE: your answer)" in lines["left"]
+
+
+def test_close_does_not_offer_an_answer_when_one_cannot_help(proj):
+    root, p = proj
+    for kind in ("check_broken", "check_baseline_failed", "needs_write", "user_stopped", "refused"):
+        stopped(p, root, kind, "asks", kind=kind, ok=False)
+    stopped(p, root, "blank", "asks", result={"status": "blocked", "open_questions": [" ", None]})
+    stopped(p, root, "settled", "asks", verdict={"ok": True})
+    assert closing.preview(root, p)["unfinished"] == []
+
+
 def test_until_someone_goes_on_with_it_or_settles_it(proj):
     root, p = proj
     wt = worktree(root, "r-1")

@@ -400,7 +400,7 @@ def _strictly_inside(child: Path, parent: Path) -> bool:
 def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tuple[dict, list[Path], set[str], set[str]]:
     """Read-only inventory of hub runs tied to this project; returns active cwds, protected ids, and seen run dirs.
     `output` in the first (prune_project takes it out): the finished ones with raw output, for `_run_output`. `here`
-    (taken out too): every run of the project, {run_id, cwd, state, at_work, resumed_from, settled, waits_for, only, review, by_hand, judged}
+    (taken out too): every run of the project, {run_id, cwd, state, at_work, resumed_from, settled, waits_for, answer, only, review, by_hand, judged}
     (`review`: owed.unsettled). `no_review` (taken out too): where the runs of any project worked whose review is owed."""
     output: list[dict] = []
     here: list[dict] = []
@@ -462,9 +462,13 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
         if not ours[cwd_path]:
             continue
         at_work = _at_work(p, rec, d)
+        waiting, answer = waits_for(rec), ""
+        if waiting == "answer":
+            from .needsyou import answer_line
+            answer = answer_line({**rec, "run_id": d.name})
         here.append({"run_id": d.name, "cwd": cwd_path, "state": state, "at_work": at_work,
                      "resumed_from": _went_on_from(p, rec),
-                     "settled": bool(rec.get("verdict") or rec.get("dismissed")), "waits_for": waits_for(rec), "only": _only(rec),
+                     "settled": bool(rec.get("verdict") or rec.get("dismissed")), "waits_for": waiting, "answer": answer, "only": _only(rec),
                      "review": review, "by_hand": owed.left_to_you(rec) if review else "",
                      "judged": bool(review and (v := rec.get("verdict")) and isinstance(v, dict) and not v.get("soft"))})
         total_runs += 1
@@ -1069,14 +1073,17 @@ def waits_for(rec: dict) -> str:
     if (rec.get("state") == "running" or rec.get("verdict") or rec.get("dismissed") or rec.get("ephemeral") or _is_answer(rec)
             or str(rec.get("label") or "").startswith((*ledger.OWN_LABELS, "q:"))):
         return ""
-    kind, said = rec.get("kind"), rec.get("result")
+    kind = rec.get("kind")
+    if kind in NOTHING_RAN or kind == "user_stopped":
+        return ""
     if kind == "env":
         return "env"
+    if assessment.asks(rec):
+        return "answer"
     if rec.get("auth_problem") or rec.get("stopped_midway") or kind in (
             "quota", "capacity", "model", "auth", "over_budget", "max_usd", "timeout"):
         return "limit"
-    # (needs_write: it only looked, and what it asks for is another run)
-    return "answer" if isinstance(said, dict) and said.get("status") == "blocked" and kind != "needs_write" else ""
+    return ""
 
 
 def gone_on_with(runs: Iterable[tuple[str, str | None, str]]) -> set[str]:

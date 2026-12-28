@@ -209,6 +209,26 @@ class TestReads(AdapterEnv):
         self.assertIn("+y = 1", text)
         self.assertTrue(text.startswith("("), text[:200])
 
+    def test_read_only_work_that_needs_write_is_not_resumed_with_an_answer(self):
+        result = {"status": "blocked", "summary": "NEEDS_WRITE: edit x", "open_questions": ["Which zone?"]}
+        rid = self.record(mode="read", kind="needs_write", ok=False, result=result)
+        settled = self.record(mode="read", kind="needs_write", ok=False, result=result, verdict={"ok": True})
+        soft = self.record(mode="read", kind="needs_write", ok=False, result=result, verdict={"ok": True, "soft": True})
+        failed = self.record(kind="check_failed", ok=False, result={**result, "summary": "missing zone"})
+        look = self.ask("look", lang="en")
+        rows = {j["id"]: j for j in look["jobs"]}
+        need, = [n for n in look["needs"] if n.get("job") == rid]
+        self.assertEqual((need["kind"], rows[rid]["need"]), ("only_you", need["id"]))
+        self.assertIn("read-only", need["ask"])
+        self.assertNotIn("in_words", need)
+        self.assertNotIn("ccx resume", need["yourself"])
+        self.assertNotIn("answer", rows[rid]["can"])
+        self.assertNotIn("need", rows[settled])
+        self.assertIn("need", rows[soft])                     # ccx's guess is no permission from the person
+        self.assertIn("answer", rows[failed]["can"])           # an unfinished job can fail its check and still need an answer
+        self.assertEqual(self.ask("look", lang="zh")["upto"], look["upto"])
+        self.no("cannot", "answer", {"need": need["id"], "say": "yes", "request_id": "1"})
+
     def test_a_question_of_a_job_at_its_cap_is_answered_with_a_higher_one(self):
         rid = self.record(ok=False, result={"status": "blocked", "summary": "x", "open_questions": ["Which zone?"]},
                           max_usd_cap=1.0, attempts=[{"agent": "codex", "ae_usd": 1.2, "started_at": time.time() - 60}])

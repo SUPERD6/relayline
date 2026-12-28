@@ -133,11 +133,13 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
                         "or no to this run since", "next": f"ccx show {r['run_id']}; when that is put right (ccx resume "
                         f"{r['run_id']} --brief-file FILE) or need not be: ccx verify {r['run_id']} --ok 1; to give it up: --ok 0"})
         elif r["waits_for"] and r["run_id"] not in gone_on and r["cwd"].is_dir():
-            asks = r["waits_for"] == "answer"
-            out.append({"kind": "run", "id": r["run_id"], "text": "stopped and waits for an answer" if asks else
+            answer = r["answer"]
+            resume = answer + " (FILE: your answer)" if answer else (
+                f"ccx resume {r['run_id']} " + ('--env-fixed "go on"' if r["waits_for"] == "env" else '"go on"'))
+            out.append({"kind": "run", "id": r["run_id"], "text": "stopped and waits for an answer" if answer else
                         "ended before it was done or checked, by nobody's wish, and nobody went on with it",
-                        "next": f"ccx show {r['run_id']} says what " + ("it asks" if asks else "ended it")
-                                + f"; then ccx resume {r['run_id']} " + {"answer": "--brief-file FILE (FILE: your answer)", "env": '--env-fixed "go on"'}.get(r["waits_for"], '"go on"')
+                        "next": f"ccx show {r['run_id']} says what " + ("it asks" if answer else "ended it")
+                                + f"; then {resume}"
                                 + f"; or, when it does not matter any more: ccx verify {r['run_id']} --dismiss"})
         else:
             continue
