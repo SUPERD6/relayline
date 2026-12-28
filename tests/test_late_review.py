@@ -1267,6 +1267,73 @@ class TestOneCompanyWroteIt(Late):
         i, it, _ = self.fixed_piece()
         self.assertEqual(it()["status"], "done")
 
+    def interrupted_piece(self):
+        """The writer finished but its queue runner was cut off before writing the result back."""
+        self.steps("codex", {"quota": True})
+        self.steps("claude", {"files": {"one.py": ONE, "two.py": TWO}}, {"files": {"two.py": TWO + "# fixed\n"}})
+        i, it = self.queued()
+        rid = it()["run"]
+        self.assertTrue(owed.is_owed(self.rec(rid)))
+        wq.update(self.repo, i, status="doing", run=None, live=rid, cost_usd=0)
+        self.quota("codex", 0.1)
+        self.says("codex", "issues", "pass")
+        return i, it, rid
+
+    def test_a_refused_late_fix_releases_a_missing_unrelated_receipt(self):
+        i, it, rid = self.interrupted_piece()
+        target = Path(self.rec(rid)["cwd"]) / "two.py"
+        target.write_text("mine = 1\n", encoding="utf-8")
+        # A previous recovery could not read another receipt. It has since moved away.
+        other = ledger.new_run_id(self.p)
+        ledger.write_record(self.p.runs / other, {"run_id": other, "label": "q:q2"})
+        wq.update(self.repo, i, pending_cost=rid, pending_fixes=[other], cost_unknown=True, prior_cost_unknown=False)
+        (self.p.runs / other / "run.json").rename(self.p.runs / other / "run.saved")
+        self.assertIn("the files were changed since", self.pay(rid)[0]["fix"])
+        (self.p.runs / rid / "stop.request").touch()  # settle the interrupted piece without dispatching it again
+        for _ in range(2):
+            self.j("q", "--cwd", str(self.repo), "resume")
+            row = it()
+            self.assertEqual((row["status"], row["run"], row["live"]), ("blocked", rid, None))
+            self.assertAlmostEqual(row["cost_usd"], _spent(self.rec(rid)), 6)
+            self.assertFalse(row.get("cost_unknown"))
+        self.assertEqual(target.read_text(encoding="utf-8"), "mine = 1\n")
+        self.assertFalse((self.plan / "claude.1.taken").exists())
+
+    def test_a_failed_late_link_waits_for_the_paid_fix(self):
+        from ccx import cli
+        _, it, rid = self.interrupted_piece()
+        write, read, locked = delegate._write_record, ledger.read_record, []
+
+        def write_record(folder, rec):
+            if rec.get("review_of") == rid:
+                locked.append(folder / "run.json")
+                raise PermissionError("in use")
+            write(folder, rec)
+
+        def read_record(path, *a, **kw):
+            if path in locked:
+                raise PermissionError("in use")
+            return read(path, *a, **kw)
+
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(delegate, "_write_record", write_record), \
+                mock.patch.object(ledger, "read_record", read_record):
+            latereview.pay_all(self.p, load_config(self.p), only=rid)
+            self.assertEqual(len(locked), 1)
+            self.assertIn("in use", self.rec(rid)["fix_round_not_started"])
+            self.assertEqual(cli.main(["q", "--cwd", str(self.repo), "resume"]), 0)
+            self.assertEqual((it()["live"], it()["cost_usd"], it()["cost_unknown"]), (rid, 0, True))
+        fix = self.rec(locked[0].parent.name)
+        self.assertEqual(fix["queue_dispatch_id"], rid)
+        self.assertNotIn("review_of", fix)
+        self.assertNotIn("cost_chain", fix)
+        self.assertGreater(_spent(fix), 0)
+        for _ in range(2):
+            self.j("q", "--cwd", str(self.repo), "resume")
+            row = it()
+            self.assertEqual((row["status"], row["run"], row["live"]), ("done", fix["run_id"], None))
+            self.assertAlmostEqual(row["cost_usd"], _spent(self.rec(rid)) + _spent(fix), 6)
+            self.assertFalse(row.get("cost_unknown"))
+
     def test_a_piece_whose_fix_broke_off_still_says_what_was_found(self):
         self.two_places()
         self.steps("codex", *[{"quota": True}] * 2)

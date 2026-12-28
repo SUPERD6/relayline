@@ -15,6 +15,7 @@ from _own_sleep import own_sleep
 from ccx import holds, queue as wq
 from ccx.commands import workqueue
 from ccx.config import paths
+from ccx.fixrounds import FIX_ROUND_STEP
 
 DENIED = PermissionError(13, "in use")
 PLAN = {"tasks": [{"id": "a", "brief": "x"}, {"id": "b", "brief": "y", "deps": ["a"]}, {"id": "c", "brief": "z"}]}
@@ -326,7 +327,7 @@ def test_resume_leaves_a_piece_whose_fix_round_it_cannot_read(root, monkeypatch,
     now = time.strftime("%Y%m%d-%H%M%S")
     first, fix = f"{now}-0001", f"{now}-0002"
     wq.update(root, "q1", status="doing", live=first)
-    run = _run_of(root, p, {"status": "done", "summary": "ok"})
+    run = _run_of(root, p, {"status": "done", "summary": "ok"}, attempts=[{"ae_usd": 0.11}])
     rec = run(SimpleNamespace(run_id=first, label="q:q1"), p)
     (p.runs / first / "run.json").write_text(json.dumps({**rec, "ok": False, "kind": "review_issues"}), encoding="utf-8")
     run(SimpleNamespace(run_id=fix, label="q:q1"), p)
@@ -343,6 +344,153 @@ def test_resume_leaves_a_piece_whose_fix_round_it_cannot_read(root, monkeypatch,
         assert cli.main(["q", "resume"]) == 0
     assert fix in json.loads(capsys.readouterr().out)["results"][0]["skipped"]
     assert items(root)["q1"]["status"] == "doing"
+    record = p.runs / fix / "run.json"
+    saved = record.rename(record.with_suffix(".saved"))
+    assert cli.main(["q", "resume"]) == 0
+    assert items(root)["q1"]["live"] == first and items(root)["q1"]["cost_unknown"]
+    saved.rename(record)
+    for _ in range(2):
+        assert cli.main(["q", "resume"]) == 0
+        it = items(root)["q1"]
+        assert it["status"] == "done" and it["run"] == fix
+        assert it["cost_usd"] == 0.22 and not it.get("cost_unknown")
+
+
+@pytest.mark.parametrize("already_waiting", [False, True])
+@pytest.mark.parametrize("refusal", [
+    {"worktree_changed": True, "fix_round_not_started": "branch switched"},
+    {"max_usd": {"stopped_before": "fix round", "cap": 0.10, "spent": 0.11}},
+    {"model_allowlist": {"step": FIX_ROUND_STEP, "action": "stop"}, "stop_requested": True},
+], ids=["branch", "cap", "allowlist"])
+def test_refused_fix_does_not_wait_for_unrelated_receipts(root, monkeypatch, already_waiting, refusal):
+    from ccx import cli, ledger
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(workqueue, "run", lambda *a: pytest.fail("started a second worker"))
+    p = paths()
+    first, other = ledger.new_run_id(p), ledger.new_run_id(p)
+    wq.update(root, "q1", status="doing", live=first, cost_usd=0.04)
+    run = _run_of(root, p, {"status": "done", "summary": "ok"}, attempts=[{"ae_usd": 0.11}])
+    rec = run(SimpleNamespace(run_id=first, label="q:q1"), p)
+    ledger.write_record(p.runs / first, {**rec, "ok": False, "kind": "review_issues", **refusal})
+    run(SimpleNamespace(run_id=other, label="q:q2"), p)
+    unrelated = p.runs / other / "run.json"
+    read = ledger.read_record
+
+    def read_record(path, *args, **kw):
+        if path == unrelated:
+            raise DENIED
+        return read(path, *args, **kw)
+
+    monkeypatch.setattr(ledger, "read_record", read_record)
+    if already_waiting:  # a previous resume saw the refused file, which has since moved away
+        wq.update(root, "q1", pending_cost=first, pending_fixes=[other], cost_unknown=True, prior_cost_unknown=False)
+        unrelated.rename(unrelated.with_suffix(".saved"))
+    for _ in range(2):
+        assert cli.main(["q", "resume"]) == 0
+        it = items(root)["q1"]
+        assert it["status"] == "blocked" and it["run"] == first
+        assert it["cost_usd"] == 0.15 and not it.get("cost_unknown")
+        assert not it.get("live") and not it.get("pending_fixes")
+        if "max_usd" in refusal:
+            assert it["why"] == wq.STOPPED and it["cap_hit"]["usd"] > 0
+
+
+@pytest.mark.parametrize("refusal", [
+    {"model_allowlist_earlier": [{"step": FIX_ROUND_STEP}]},
+    {"repo_settings_not_compared": "read failed"},
+    {"session_id": None},
+])
+def test_a_fix_refusal_drops_only_guesses_about_other_records(root, refusal):
+    from ccx import ledger
+    p = paths()
+    first, fix, missing = (ledger.new_run_id(p) for _ in range(3))
+    parent = {"run_id": first, "label": "q:q1", "cwd": str(root), "state": "finished",
+              "kind": "review_issues", "session_id": "s", **refusal}
+    ledger.write_record(p.runs / first, parent)
+    # Unlike the missing file, this receipt identifies its owner even with the checkout redirected.
+    ledger.write_record(p.runs / fix, {"run_id": fix, "label": "q:q1", "queue_dispatch_id": first, "cwd": str(root.parent)})
+    it = {**items(root)["q1"], "live": first, "pending_cost": first, "pending_fixes": [fix, missing]}
+    unread = []
+    workqueue.item_runs(p, root, it, unread)
+    assert unread == [fix]
+
+
+@pytest.mark.parametrize("other_gone", [False, True])
+@pytest.mark.parametrize("route, linked", [
+    ("ordinary", True), ("legacy", True), ("stopped", False), ("late", True), ("late", False)])
+def test_a_confirmed_fix_no_longer_waits_for_an_unrelated_refused_file(root, monkeypatch, other_gone, route, linked):
+    from ccx import cli, ledger
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(workqueue, "run", lambda *a: pytest.fail("started a second worker"))
+    p = paths()
+    first, fix, other = (ledger.new_run_id(p) for _ in range(3))
+    wq.update(root, "q1", status="doing", live=first)
+    run = _run_of(root, p, {"status": "done", "summary": "ok"}, attempts=[{"ae_usd": 0.11}])
+    rec = run(SimpleNamespace(run_id=first, label="q:q1"), p)
+    if route == "late":
+        # latereview._fix can fail to attach the result after the worker ran.
+        rec.update(review={"late": True, "verdict": "issues"}, fix_round_not_started="link write failed")
+    elif route == "stopped":
+        # A stop or a person's verdict can follow a paid fix. The list had only ruled out another step.
+        rec.update(stop_requested=True, verdict={"ok": False}, model_allowlist={"step": "attempt 1"})
+    elif route == "legacy":
+        rec.pop("session_id")  # an absent field is not an explicit null
+    ledger.write_record(p.runs / first, {**rec, "ok": False, "kind": "review_issues"})
+    rec = run(SimpleNamespace(run_id=fix, label="q:q1"), p)
+    if linked:  # before link_fix succeeds the raw receipt has only the dispatch id and its own spend
+        rec.update(review_of=first, cost_chain={"runs": [first, fix], "ae_usd": 0.22})
+    ledger.write_record(p.runs / fix, {**rec, "queue_dispatch_id": first})
+    run(SimpleNamespace(run_id=other, label="q:q2"), p)
+    denied, read = {fix, other}, ledger.read_record
+
+    def read_record(path, *args, **kw):
+        if path.parent.name in denied and path.name == "run.json":
+            raise DENIED
+        return read(path, *args, **kw)
+
+    monkeypatch.setattr(ledger, "read_record", read_record)
+    assert cli.main(["q", "resume"]) == 0
+    assert items(root)["q1"]["live"] == first and items(root)["q1"]["cost_unknown"]
+    denied.remove(fix)
+    if other_gone:
+        (p.runs / other / "run.json").rename(p.runs / other / "run.saved")
+    for _ in range(2):
+        assert cli.main(["q", "resume"]) == 0
+        it = items(root)["q1"]
+        assert it["status"] == "done" and it["run"] == fix
+        assert it["cost_usd"] == 0.22 and not it.get("cost_unknown")
+
+
+@pytest.mark.parametrize("link", ["review_of", "resumed_from", "queue_dispatch_id"])
+def test_a_fix_waits_for_its_dispatch_without_delaying_other_pieces(root, monkeypatch, link):
+    from ccx import cli
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(workqueue, "run", lambda *a: pytest.fail("started a second worker"))
+    p = paths()
+    now = time.strftime("%Y%m%d-%H%M%S")
+    first, fix, other = f"{now}-ffff", f"{now}-0001", f"{now}-0002"
+    wq.add(root, "Two", "Independent", minutes=5)
+    wq.update(root, "q1", status="doing", live=first)
+    wq.update(root, "q2", status="doing", live=other)
+    run = _run_of(root, p, {"status": "done", "summary": "ok"}, attempts=[{"ae_usd": 0.11}])
+    rec = run(SimpleNamespace(run_id=fix, label="q:q1"), p)
+    record = p.runs / fix / "run.json"
+    record.write_text(json.dumps({**rec, link: first}), encoding="utf-8")
+    run(SimpleNamespace(run_id=other, label="q:q2"), p)
+    assert cli.main(["q", "resume"]) == 0
+    assert items(root)["q1"]["cost_unknown"] and items(root)["q1"]["live"] == first
+    assert items(root)["q2"]["status"] == "done" and not items(root)["q2"].get("cost_unknown")
+    saved = record.rename(record.with_suffix(".saved"))
+    rec = run(SimpleNamespace(run_id=first, label="q:q1"), p)
+    (p.runs / first / "run.json").write_text(json.dumps({**rec, "ok": False, "kind": "review_issues"}), encoding="utf-8")
+    assert cli.main(["q", "resume"]) == 0
+    assert items(root)["q1"]["cost_unknown"] and items(root)["q1"]["live"] == first
+    saved.rename(record)
+    for _ in range(2):
+        assert cli.main(["q", "resume"]) == 0
+        it = items(root)["q1"]
+        assert it["status"] == "done" and it["run"] == fix and it["cost_usd"] == 0.22
+        assert bool(it.get("cost_unknown")) == (link == "review_of")  # no chain total on that old review
 
 
 @pytest.mark.parametrize("args", [[], ["--lanes", "1"]], ids=["refill", "lanes"])

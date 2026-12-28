@@ -69,7 +69,7 @@ from .review_task import ASKED_THEN, rules_from
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
                        verify_builtin)
 from .writers import BASE_CONTENT_CHECK, HANDOFF_CONTENT_CHECK, implementation_writers, inherit_writers
-from .workspace import (HANDOFF_TIMEOUT, _git, bash_form, chain_snapshot, commit_state, diffstat,  # noqa: F401
+from .workspace import (HANDOFF_TIMEOUT, BranchUnavailable, _git, bash_form, chain_snapshot, commit_state, diffstat,  # noqa: F401
                         handoff_content_matches, handoff_visible, handover_border, keep_start, make_worktree, mark_run_end,
                         full_tree, run_check, run_snapshot, undo, undo_snapshot, worktree_repo, write_end_tree)
 
@@ -1715,7 +1715,7 @@ def task_so_far(p: Paths, prev: dict, words: str = "") -> str | None:
     return task and task + since_then(p, prev, report=False, words=words)
 
 
-def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) -> str:
+def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None, *, queue_copy: bool = False) -> str:
     """#1215: what a new session is sent in place of a run that never had one: the task as first given with what was asked
     since (nobody may be there to say it again, ccx/standby.py), a note that the earlier run ended before it had a session,
     and the words of this resume (which go first when they already hold the task, as a queue's resume brief does). `task`:
@@ -1732,6 +1732,8 @@ def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) ->
             f"that one instead, `ccx resume {again} --brief-file FILE` (starting it anew once more would do the work twice)")
     words = (words or "").strip()
     task, first = task or task_so_far(p, prev, words), task_text(p, prev) or ""
+    if not task and queue_copy and words:  # the queue supplies the full task even if brief.md was never written
+        return f"{words}\n\n{RESTART_NOTE.format(run_id=rid)}"
     if not (task or "").startswith(first):
         first = ""                              # the file changed since that was approved: what was approved is sent
     if not task:
@@ -1966,6 +1968,16 @@ def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_
         req.before_start = None
 
 
+_CHECKOUT_CHANGED = "worktree changed; restore the original checkout and branch first"
+
+
+def _resume_checkout(req: Request, prev: dict, cwd: Path | None = None) -> None:
+    if not req.queue_run:                         # #1217: the person can intentionally change branches
+        named_worktree.require(prev, cwd)
+    elif named_worktree.unavailable(prev, cwd):
+        raise BranchUnavailable(_CHECKOUT_CHANGED)
+
+
 def _worktree_request(req: Request, prev: dict | None) -> None:
     if req.destination is not None and (prev or req.mode != "write" or not req.worktree):
         raise ValueError("a named destination requires a new write run with --worktree")
@@ -1974,14 +1986,14 @@ def _worktree_request(req: Request, prev: dict | None) -> None:
     if req.from_branch is not None and prev and not worktree_repo(prev.get("cwd")):
         raise ValueError("--from-branch cannot continue a run outside its isolated worktree")
     if prev:
-        named_worktree.require(prev)
+        _resume_checkout(req, prev)
 
 
 def _worktree_start(req: Request, run_id: str, prev: dict | None, p: Paths) -> tuple[Path, dict]:
     """The actual folder and base for this run. A resume stays in its existing folder."""
     cwd = req.cwd.resolve()
     if prev:
-        named_worktree.require(prev, cwd)
+        _resume_checkout(req, prev, cwd)
         return cwd, {"named_worktree": prev["named_worktree"]} if "named_worktree" in prev else {}
     if not req.worktree or req.mode != "write":
         return cwd, named_worktree.existing(p, cwd)
@@ -1992,6 +2004,29 @@ def _worktree_start(req: Request, run_id: str, prev: dict | None, p: Paths) -> t
         # Committing in the original checkout does not bring those changes into another branch.
         info["base_note"] = f"base: {info['base_ref']}, uncommitted changes not included" if info.get("base_ref") else note
     return wt, info
+
+
+def _bind_checkout(req: Request, run_id: str, prev: dict | None, p: Paths, beat: _Beat) -> tuple[Path, dict, str | None]:
+    """Bind all subsequent checks to the checkout and branch selected for this dispatch."""
+    cwd, base_info = _worktree_start(req, run_id, prev, p)
+    beat.checkout = named_worktree.Running(cwd, queue=bool(req.queue_run))
+    # A redirect after _worktree_start can make the path look like an ordinary project. Do not
+    # inspect it, let alone dispatch there, when this run must still be inside a checkout.
+    if req.queue_run and beat.checkout.root is None and (
+            req.worktree or "automatic_copy" in (prev or {}) or "named_worktree" in base_info):
+        raise BranchUnavailable(_CHECKOUT_CHANGED)
+    if beat.checkout.root is not None and "named_worktree" not in base_info:
+        base_info["automatic_copy"] = beat.checkout.identity()
+    branch = _branch(cwd)                 # #1217: a resume says when the project is on another branch than before
+    if req.queue_run and beat.checkout.root:
+        # Never adopt a branch or checkout that changed while preparing this queue run.
+        expected = (prev or base_info.get("named_worktree") or {}).get("branch")
+        if not prev and not expected:
+            expected = f"ccx/{run_id}" if req.worktree else branch
+        if not expected or branch != expected or (prev and "automatic_copy" in prev
+                                                   and prev["automatic_copy"] != base_info.get("automatic_copy")):
+            raise BranchUnavailable(_CHECKOUT_CHANGED)
+    return cwd, base_info, branch
 
 
 @quota.reading_scope()
@@ -2025,7 +2060,8 @@ def run(req: Request, p: Paths, beat: _Beat) -> dict:
     # new session gets the task as first given (its brief.md) with these words; without that text, refuse
     next_leg = bool(prev and req.handover and not cont)       # the same job in a conversation of its own (ccx/handover.py)
     restart = bool(prev and not cont and not next_leg and not prev.get("session_id"))
-    restart_brief = _restart_brief(p, prev, req.brief, req.restart_task) if restart else None
+    restart_brief = _restart_brief(p, prev, req.brief, req.restart_task,
+                                   queue_copy=bool(req.queue_run and req.worktree and not req.review_round)) if restart else None
     follow_up, first_task = _asked_before(req, p, prev) if prev and not (next_leg or restart) else (False, None)   # its agent knows the task
     # what came before is in the request, or no part of it, or the queue's own budget holds for it
     told = bool(req.pipeline or req.review_round or req.side_message or req.queue_run)
@@ -2130,16 +2166,12 @@ def run(req: Request, p: Paths, beat: _Beat) -> dict:
     if not room.take():             # #1876: before a worktree is made or anything is sent
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(run_dir))
 
-    cwd, base_info = _worktree_start(req, run_id, prev, p)
-    beat.checkout = named_worktree.Running(cwd)
-    if beat.checkout.root is not None and "named_worktree" not in base_info:
-        base_info["automatic_copy"] = beat.checkout.identity()
+    cwd, base_info, branch = _bind_checkout(req, run_id, prev, p, beat)
     beat.copied = folders.begin(p, cfg, req, run_dir, cwd, on_from)
     from . import git_pending
     # #766: in a read run ccx's own conflict check gets the read-mode git guard too (same switch as the sub-agent's)
     git_scratch = run_dir if req.mode == "read" and (cfg.get("claude_subagent") or {}).get("read_guard", True) else None
     git_before = git_pending.inspect(cwd, scratch=git_scratch)
-    branch = _branch(cwd)                 # #1217: a resume says when the project is on another branch than before
     ctx = _project_context(cwd)
     asked_by = _asked_by()
     private = (bool(asked_by) or req.private or os.environ.get("CCX_NO_NOTES") == "1"
@@ -3696,26 +3728,29 @@ def run(req: Request, p: Paths, beat: _Beat) -> dict:
             write_end_tree(run_dir, cwd)       # the tree before the fix, so its review can show the fix alone
         try:
             fix = run(fix_request(req, record, git_config, walking.setup), p)
+        except BranchUnavailable as e:
+            # The parent already ran. Keep its checkout and cost for the queue, even if
+            # the branch changes back before the caller sees this refusal.
+            record.update(worktree_changed=True, fix_round_not_started=str(e))
         except DispatchStopped as e:
             record |= {"fix_round_not_started": str(e)} if isinstance(e, HubUnknown) else {"stop_requested": True}
-            _write_record(run_dir, record)
-            return record
         except holds.Held:                 # #1656: nothing started: the review's issues stay the final result
             look_at_git_config()
-            _write_record(run_dir, record)
-            return record
         except ModelNotAllowed as e:       # #1059: the fix round's first rung is outside security.allowed_models
             # nothing started: like a capped fix round, the review's issues stay the final result (kind review_issues)
             _stopped_by_list(record, {"step": FIX_ROUND_STEP, "agent": req.to,
                                       "wanted": getattr(e, "wanted", None), "why": str(e), "action": "stop"})
-            _write_record(run_dir, record)
-            return record
         except (NoRungLeft, NotInstalled, diskroom.NotStarted, SessionBusy) as e:
             # #1687, today's budget, no space (#1876), or its agent itself is still at work: nothing started, the issues go to the lead
             record["fix_round_not_started"] = str(e)
-            _write_record(run_dir, record)
-            return record
-        return link_fix(p, record, fix)
+        else:
+            return link_fix(p, record, fix)
+        try:
+            _write_record(run_dir, record)     # a refusal leaves the parent as the only result
+        except OSError as e:
+            if not (req.queue_run and record.get("worktree_changed")):
+                raise
+            record["not_saved"] = f"could not save the fix refusal on the parent run ({e})"
     return record
 
 

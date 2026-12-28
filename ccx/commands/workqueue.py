@@ -14,7 +14,7 @@ from contextlib import ExitStack
 from contextvars import copy_context
 from pathlib import Path
 
-from .. import cliparts, decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
+from .. import cliparts, decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, named_worktree, nod, onlyperson, \
     own_files, personcheck, plan_check, printed, queue as wq, remotemain, resources, same_task, takeover_run, unattended, verdicts, viewdata, waitcount, \
     waitlist, wholejob
 from ..assessment import assess, late_problems, open_issues, review_of, review_status
@@ -33,6 +33,7 @@ from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
 from ..receipt import alone, compact, stop_note
 from ..runners import proc_start, still_at_work
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
+from ..transcript import cut
 from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches, to_be_seen
 from ..workspace import BranchUnavailable, branch_start, canonical, run_check, worktree_repo
 from .common import _caller, _out, answer_out, other_mode, resolve, user_file
@@ -786,6 +787,10 @@ def _write_back(p, root: Path, item_id: str, dispatch_id: str | None, *, recover
             return False
         if recovery and (not recovery.can_recover(item) or not held()):
             return False
+        if dispatch_id and item.get("pending_cost") == dispatch_id and "cost_usd" in fields:
+            # Clear only the temporary unknown for this dispatch, never an earlier unpriced attempt.
+            fields.update(pending_cost=None, pending_fixes=None, prior_cost_unknown=None)
+            fields.setdefault("cost_unknown", bool(item.get("prior_cost_unknown")))
         wq._append(root, {"ev": "update", "id": item_id, **fields})
         return True
 
@@ -812,9 +817,26 @@ def _until_in_reach(step):
         time.sleep(2)
 
 
+def _copy_record(p, it: dict) -> dict | None:
+    """The piece's own receipt, before a continuation could adopt a different checkout."""
+    rec = _run_record(p, it.get("run"))
+    if (rec and rec.get("run_id") == it.get("run") and rec.get("cwd") == it["worktree"]
+            and rec.get("branch") and (not it.get("branch") or it["branch"] == rec["branch"])):
+        return rec
+    return None
+
+
+def _same_copy(original: dict | None, rec: dict) -> bool:
+    # Compare the receipts themselves. The check against disk follows, including the deletion case.
+    return bool(original and not original.get("worktree_changed") and all(
+        rec.get(k) == original[k] for k in ("cwd", "branch", "automatic_copy", "named_worktree") if k in original))
+
+
 def _changed_copy(p, root: Path, it: dict, live, rec: dict, cost: float, unknown: bool, *, recovery=None) -> dict:
     """Keep the original run and its charge, without accepting a replacement or retrying the task in it."""
     note = "worktree changed; inspect the original checkout before deciding what to do with this piece"
+    if rec.get("not_saved"):
+        note += ". " + cut(str(rec["not_saved"]), 180)
     fields = dict(status="blocked", summary=note, run=rec["run_id"], live=None, resume=False, cost_usd=cost,
                   worktree=rec.get("cwd"), branch=None, verdict=None)
     if unknown:
@@ -940,7 +962,6 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
     worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`).
     max_usd, cap_since: `ccx q run --max-usd`, and when it was said if the alarm says it again; the piece keeps what
     `wq.named_cap` makes of it."""
-    from ..transcript import cut
     rec, live = None, None
     published = finished = False
     batch = (got or {}).get("batch")
@@ -1015,7 +1036,18 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             wq.update(root, it["id"], summary=route.get("advice"))
             return {"id": it["id"], "status": it.get("status", "todo"), "skipped": route.get("advice")}
         resume = it.get("run") if it.get("resume") else None
-        if resume and (agent := ledger.load_run(p, resume).get("to")):
+        previous = None
+        if it.get("worktree") and (resume or wq.is_stopped(it) or it.get("_copy_gone")):
+            previous = _copy_record(p, it)
+            if not previous:
+                return {"id": it["id"], "skipped": "cannot verify the worktree against its original run record"}
+            if it.get("_copy_gone"):
+                if not named_worktree.removed_automatic(previous, it["worktree"]):
+                    return {"id": it["id"], "skipped": "the missing worktree changed again; inspect it first"}
+                previous = None
+        elif resume:
+            previous = ledger.load_run(p, resume)
+        if resume and (agent := previous.get("to")):
             kw = {"to": agent, "tier": "auto"}    # #1621: that agent holds its session, so the model is that run's too
             #                                       (as `ccx resume`), not one routing now picked, maybe for another vendor
             route.pop("not_considered", None)     # said about that pick (#1757)
@@ -1028,6 +1060,11 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             start = upstream_start(p, last) or {}
             if (start.get("ref"), start.get("sha")) != (preview["base_ref"], preview["base_sha"]):
                 warm = None                # this part needs a different starting commit
+        # Check the original receipt before announcing a new run. A stopped piece keeps its session
+        # and stop reason, and an ordinary continuation can be tried again on its own branch.
+        if (previous and not lanes.can_finish(previous)) or (warm and not lanes.can_finish(last)):
+            return {"id": it["id"], "skipped": "worktree changed; restore the original checkout and branch first"}
+        original = last if warm else previous if resume else None
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
         # (ledger.new_run_id makes its folder: two pieces started in the same second can no longer draw one id and
         # share a run folder and a ccx/<run> branch)
@@ -1152,6 +1189,9 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         unknown = _cost_unknown(p, rec)
         if unknown:                                      # the figure above is a floor: say so (#1061)
             fields["cost_unknown"] = True
+        if original and (it.get("worktree") or "automatic_copy" in original or "named_worktree" in original) and (
+                not _same_copy(original, rec) or not lanes.can_finish(original)):
+            rec["worktree_changed"] = True               # even if a later receipt names its new checkout as its own
         where, sha = _tree_fields(rec, root)
         if rec.get("worktree_changed"):
             return _changed_copy(p, root, it, live, rec, fields["cost_usd"], unknown)
@@ -1445,11 +1485,6 @@ def _copy_of(rec: dict, root: Path) -> dict:
     return {} if cwd == canonical(root) or worktree_repo(str(cwd)) is None else {"worktree": str(cwd), "branch": rec.get("branch")}
 
 
-def _copy_gone(it: dict) -> bool:
-    """Somebody deleted the copy that this piece, or run, worked in."""
-    return bool(it.get("worktree")) and not os.path.isdir(it["worktree"])
-
-
 def _in_the_way(it: dict, there: list[dict], root: Path, st: dict) -> bool:
     """Has this piece to wait for one of those that are at work in the project folder now? Of two that write there, one waits
     unless the new one gets a copy of its own; under a yes no writer starts beside a piece that reads and is checked, or the reverse."""
@@ -1595,7 +1630,12 @@ def _ready(a, q: dict, gate: bool) -> list[dict]:
     batch = getattr(a, "approved_batch", None)
 
     def anew(it):
-        return {**it, "resume": False} if it.get("resume") and _copy_gone(it) else it
+        if (it.get("resume") or wq.is_stopped(it)) and it.get("run") and it.get("worktree"):
+            if not os.path.isdir(it["worktree"]) and named_worktree.removed_automatic(_copy_record(paths(), it) or {}, it["worktree"]):
+                return {**it, "resume": False, "_copy_gone": True}
+            if not it.get("resume"):  # no conversation yet: restart in the same copy, not the project
+                return {**it, "resume": True}
+        return it
     if getattr(a, "retry", None) is None:
         ready = [anew(it) for it in wq.ready(q, gate) if not batch or batch.allows(it)]
         # without a yes no list goes on by itself: those that met a limit last, or `q run` after `q run` they take every place
@@ -2175,10 +2215,17 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 unread: list[str] = []
                 runs = item_runs(p, root, it, unread)
                 # it may have finished, itself or in a review fix round: starting it again could redo it
-                lost = [r for r in unread if r == it.get("live")] or (
-                    unread if runs and runs[-1].get("kind") == "review_issues" else [])
-                if lost:
-                    done.append({"id": it["id"], "skipped": f"the record of run {', '.join(lost)} cannot be read now, so "
+                live = it.get("live")
+                pending = live and it.get("pending_cost") == live
+                if unread and (live or runs and runs[-1].get("kind") == "review_issues"):
+                    # Leave the prior spend alone until this dispatch can be settled exactly once.
+                    # A readable fix today can be missing when the parent comes back.
+                    fixes = sorted((set(unread) | {r["run_id"] for r in runs}) - {live})
+                    if live and (not pending or fixes != it.get("pending_fixes")):
+                        prior = it.get("prior_cost_unknown") if pending else it.get("cost_unknown")
+                        _write_back(p, root, it["id"], live, recovery=batch, cost_unknown=True, pending_cost=live,
+                                    pending_fixes=fixes, prior_cost_unknown=bool(prior))
+                    done.append({"id": it["id"], "cost_unknown": True, "skipped": f"the record of run {', '.join(unread)} cannot be read now, so "
                                  "how this piece ended is not known: try `ccx q resume` again. If the record stays "
                                  f"unreadable: `ccx q done {it['id']} --ok 1` only once you see this piece's work in the "
                                  "project folder itself (it may still be in another folder of `git worktree list`, not "
@@ -2190,13 +2237,20 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 last = runs[-1] if runs else {}
                 stopped = _stopped(p, last or {"run_id": it.get("live")})
                 copy = _copy_of(last, root)                # nobody had written it down yet
-                if last and not lanes.can_finish(last):
+                if (last and it.get("run") and it.get("worktree") and not _same_copy(_copy_record(p, it), last)
+                        or live and any(not _same_copy(r, last) for r in runs[:-1]
+                                        if copy or "automatic_copy" in r or "named_worktree" in r)):
+                    last["worktree_changed"] = True
+                gone = named_worktree.removed_automatic(last, copy.get("worktree"))
+                if last and not gone and not lanes.can_finish(last):
                     if not stopped and (busy := _at_work(p, last)):
                         done.append({"id": it["id"], "status": "doing", "run": last["run_id"], "skipped": busy})
                         continue
                     done.append(_changed_copy(p, root, it, it.get("live"), last, cost, bool(unk), recovery=batch))
                     continue
-                if not _copy_gone(copy) and (last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
+                stale = last.get("kind") == "stale_receipt"
+                if not stale and not gone and (
+                        last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
                         and (last.get("result") or {}).get("status") in ("done", PARTIAL)
                         or last and stopped or last.get("state") == "finished" and (
                             to_be_seen(last) or getattr(a, "nod", None) and not wq.parse_split(last.get("result")))):
@@ -2232,15 +2286,18 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     done.append(row)
                     continue
                 if last and not stopped and (busy := _at_work(p, last)):      # only its `q run` is gone: it stays as it is
-                    if copy:                # what `ccx q done` then says is not in the project yet
+                    if copy and not it.get("worktree"):  # do not replace an earlier receipt while still at work
                         _write_back(p, root, it["id"], it.get("live"), recovery=batch, run=last["run_id"], **copy)
                     done.append({"id": it["id"], "status": "doing", "run": last["run_id"], "skipped": busy})
                     continue
                 # the run it was in the middle of (a review's fix round included): its session goes on
-                run_id = last["run_id"] if last.get("session_id") else it.get("run")
+                # The receipt identifies the copy even if there is no conversation to continue.
+                run_id = last["run_id"] if stale or copy or last.get("session_id") else it.get("run")
                 progress = dict(status="todo", resume=bool(run_id), run=run_id, cost_usd=cost, live=None, **copy, **unk)
-                if stopped:                              # before its run had written anything
+                if stopped:
                     progress.update(status="blocked", why=wq.STOPPED, **_capped(last))
+                elif stale:                              # as in _one: no answer to check, commit or count as a failure
+                    progress["why"] = "stale_receipt"
                 else:
                     _look_after_all(a, p, root, it, last, cfg)
                     if last.get("worktree_changed"):
