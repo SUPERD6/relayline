@@ -1535,12 +1535,17 @@ def _weaker(p, last: dict, rec: dict, step: int) -> dict:
                       "--model ..."}
 
 
-def _same_job(p, last: dict, root: Path) -> dict:
-    """A missing project subfolder may fall back to the project. An isolated checkout never may."""
+def _recorded_task_folder(last: dict) -> Path:
     # A junction back to the project hides the old checkout from worktree_repo(), which resolves links.
     recorded = Path(last["cwd"])
     if recorded != canonical(recorded):
         raise ValueError("the task's recorded folder or worktree is redirected; check the original checkout")
+    return recorded
+
+
+def _same_job(p, last: dict, root: Path) -> dict:
+    """A missing project subfolder may fall back to the project. An isolated checkout never may."""
+    recorded = _recorded_task_folder(last)
     try:
         rec = ledger.load_run(p, last["run_id"])
     except (OSError, ValueError):
@@ -1690,6 +1695,7 @@ def _cmd_task(a, held) -> int:
         try:
             rec = ledger.load_run(p, last["run_id"])
         except (OSError, ValueError, KeyError):
+            _recorded_task_folder(last)    # report a redirected checkout even if its job limits are also unknown
             rec = {"run_id": last.get("run_id")}
         barred = (joblimits.of(p, rec) or {}).get("not_these") or ()        # ccx's own pick is no word of the person that lets one in again
         there = others(last["to"], load_config(p))

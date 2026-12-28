@@ -1984,7 +1984,7 @@ def _worktree_start(req: Request, run_id: str, prev: dict | None, p: Paths) -> t
         named_worktree.require(prev, cwd)
         return cwd, {"named_worktree": prev["named_worktree"]} if "named_worktree" in prev else {}
     if not req.worktree or req.mode != "write":
-        return cwd, named_worktree.existing(p, cwd)
+        return cwd, named_worktree.existing(p, cwd, look_record=ledger.look_record)
     note, info = gitstate.base_note(cwd), {}
     wt = make_worktree(cwd, run_id, base_info=info, base=req.worktree_base, from_branch=req.from_branch,
                        branch_preview=req.branch_preview, **({"destination": req.destination} if req.destination is not None else {}))
