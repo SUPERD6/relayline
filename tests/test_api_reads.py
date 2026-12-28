@@ -1912,6 +1912,40 @@ class TestReads(AdapterEnv):
         queue.update(main, "q1", run=rid, worktree=str(copy), status="done")
         self.assertFalse(line._ours(rid))
 
+    def test_an_older_handoff_must_descend_from_the_queues_current_run(self):
+        from ccx import apistart
+
+        main, pkg, copy = self.listed_subproject_copy()
+        first = self.record(cwd=str(copy), label="q:q1", task_id="q1")
+        common = dict(cwd=str(copy), label="next", task_id="q1")
+        handoff = self.record(**common, resumed_from=first, went_on_from={"run": first})
+        last = self.record(**common, resumed_from=handoff)
+        line = apistart.in_folder(self.p, pkg, {}, 2.0)["line"]
+        for root in (main, pkg):
+            queue.add(root, "same number", "work")
+        queue.update(pkg, "q1", run=first, worktree=str(copy), status="done")
+        self.assertTrue(line._ours(last))
+        self.assertFalse(mcp_jobs.Jobs._ours(line, last))
+        good = self.rec(handoff)
+        for change in (dict(resumed_from="missing"), dict(resumed_from=last), dict(resume_chain=0),
+                       dict(went_on_from=None), dict(went_on_from={"run": last}), dict(task_id="q2"),
+                       dict(cwd=str(copy.with_name("other"))), dict(dispatch_id=first)):
+            with self.subTest(change=change):
+                ledger.write_record(self.p.runs / handoff, {**good, **change})
+                self.assertFalse(line._ours(last))
+        ledger.write_record(self.p.runs / handoff, good)
+        queue.update(main, "q1", status="doing", live=last)
+        self.assertFalse(line._ours(last))
+        queue.update(main, "q1", status="todo", live=None)
+        queue.update(pkg, "q1", status="doing", live=first)
+        self.assertFalse(line._ours(last))
+        queue.update(pkg, "q1", status="done", live=None, worktree=str(copy.with_name("other")))
+        self.assertFalse(line._ours(last))
+        sibling = self.record(cwd=str(copy), label="q:q1", task_id="q1", resumed_from=first)
+        queue.update(pkg, "q1", run=sibling, worktree=str(copy))
+        self.assertTrue(line._ours(sibling))
+        self.assertFalse(line._ours(last))
+
     def test_accept_checks_the_folder_that_identified_an_older_copy(self):
         main, pkg, copy = self.listed_subproject_copy()
         rid = self.record(cwd=str(copy), label="q:q1", parent_run="q-1")

@@ -463,11 +463,22 @@ class Reads:
             return False
         queues, held = self._queues(jobs, tops)
         if ("projects" in self.unread or job.unreadable or job.id in self._uncertain
-                or rid in held or job.homes[rid] != project or project not in job.queue_folders[rid]):
+                or rid in held or job.homes[rid] != project):
             return False
-        item = queues.get(project, {}).get("items", {}).get(job.pieces[rid], {})
-        return (item.get("run") in job.pieces and item.get("worktree") == rec["cwd"]
-                and item.get("status") not in ("todo", "doing"))
+        piece = job.pieces[rid]
+        item = queues.get(project, {}).get("items", {}).get(piece, {})
+        claimed = item.get("run")
+        if (claimed not in job.pieces or project not in job.queue_folders[claimed]
+                or item.get("worktree") != rec["cwd"] or item.get("status") in ("todo", "doing")):
+            return False
+        # A terminal resume leaves the queue pointing to its last dispatch.
+        # Follow only links checked by piece_origin, never a sibling in the same copy.
+        parents = {r["run_id"]: r.get("resumed_from") for r in job.runs if not r.get("continued")}
+        while rid != claimed:
+            rid = parents.pop(rid, None)
+            if job.pieces.get(rid) != piece:
+                return False
+        return True
 
     def _queues(self, jobs, tops) -> tuple[dict[Path, dict], dict]:
         queues, out = {}, {}

@@ -212,7 +212,10 @@ def piece_origin(rec: dict, previous: Callable[[str], dict]) -> str | None:
             raise ValueError("conflicting queue resume links")
         if before is None or rec.get("continued"):
             break
-        if not rec.get("asked_in") and not str(rec.get("label") or "").startswith("q:"):
+        # Old copies have no asked_in. Even a non-queue label can be the
+        # result of a handoff, followed by any number of terminal resumes.
+        if (not rec.get("asked_in") and not str(rec.get("label") or "").startswith("q:")
+                and not worktree_repo(rec["cwd"])):
             return None
         if not _is_run_id(before) or before in seen or rec.get("resume_chain") == 0:
             raise ValueError("invalid queue resume link")
