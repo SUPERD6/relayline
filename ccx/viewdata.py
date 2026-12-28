@@ -76,11 +76,12 @@ def is_scratch(path: str | Path | None, roots: list[Path]) -> bool:
     if not path:
         return False
     c = _work_folder(str(path))
-    return ".ccx" in c.parts or any(c == _resolved(str(r)) or _resolved(str(r)) in c.parents for r in roots)
+    return ".ccx" in c.parts or any(c == resolved(str(r)) or resolved(str(r)) in c.parents for r in roots)
 
 
 @functools.lru_cache(maxsize=4096)
-def _resolved(path: str) -> Path:                   # the page asks every 3 s about the same few hundred folders
+def resolved(path: str) -> Path:
+    """Cached path for comparing recorded folders in views. Keep the spelling on error. Never use it to authorize work."""
     try:
         return Path(path).resolve()
     except (OSError, RuntimeError):                 # RuntimeError: a symlink loop (3.11, 3.12)
@@ -91,7 +92,7 @@ def _resolved(path: str) -> Path:                   # the page asks every 3 s ab
 def _work_folder(path: str) -> Path:
     """`path` resolved; a ccx worktree counts as its repository: with worktree.location = inside it is under
     <repo>/.ccx too (#1198)."""
-    c = _resolved(path)
+    c = resolved(path)
     if ".ccx" in c.parts:                           # only then: this runs for every record at session start
         with contextlib.suppress(RuntimeError):     # a symlink loop
             c = worktree_repo(c) or c
@@ -99,7 +100,7 @@ def _work_folder(path: str) -> Path:
 
 
 def project_key(root: Path) -> str:
-    return "p" + hashlib.sha1(str(_resolved(str(root))).lower().encode("utf-8")).hexdigest()[:10]
+    return "p" + hashlib.sha1(str(resolved(str(root))).lower().encode("utf-8")).hexdigest()[:10]
 
 
 def visible_run(rd: Reader, rid: str, scratch: list[Path], demo: bool, locations: dict, rec=None) -> tuple[Path, dict] | None:
@@ -160,13 +161,17 @@ def said(text) -> str:
     return redact_words(str(text or ""), commits=True)
 
 
-def _clip(s, n: int) -> str:
+def clip(s, n: int) -> str:
+    """The first n characters for display, followed by an ellipsis only when something was left out."""
     s = str(s or "")
     return s if len(s) <= n else s[:n] + "…"
 
 
+_clip = clip  # The workbench and quota view still use the old name.
+
+
 def _field(v) -> str:
-    return _clip(v if isinstance(v, str) else "" if v is None else str(v), CONV_FIELD)
+    return clip(v if isinstance(v, str) else "" if v is None else str(v), CONV_FIELD)
 
 
 def ui_lang(cfg: dict) -> str | None:
@@ -227,7 +232,7 @@ def undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
 def catalog_of(rd: Reader) -> dict[Path, dict]:
     """The `ccx projects` catalog by resolved folder (read again only when the file changes)."""
     cat = rd.json_file(projects.store(rd.p)) or {}
-    return {_resolved(str(e["path"])): e for e in cat.get("projects") or [] if isinstance(e, dict) and e.get("path")}
+    return {resolved(str(e["path"])): e for e in cat.get("projects") or [] if isinstance(e, dict) and e.get("path")}
 
 
 def handoff_history(rd: Reader, root: Path) -> list[dict]:

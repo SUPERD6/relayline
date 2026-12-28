@@ -106,8 +106,8 @@ from .stopreasons import NOT_WRONG  # stop reasons that say nothing about the wo
 from .uiactions import ACT_TTL_S, SAY_MAX
 from .viewdata import (
     CONV_FIELD, CONV_MSG_CHARS, CONV_MSGS_MAX, INTERNAL, JUDGE_FILES_MAX, UNDO_LIST_MAX, _activity_ts,
-    _board_ts, brief_of, catalog_of, check_view, cli_of, _clip, _field, handoff_history, is_demo, is_scratch,
-    _max_machine, month_start, project_key, _q, _reply_address, _resolved, run_activity, scratch_roots, _session_file,
+    _board_ts, brief_of, catalog_of, check_view, cli_of, clip as _clip, _field, handoff_history, is_demo, is_scratch,
+    _max_machine, month_start, project_key, _q, _reply_address, resolved as _resolved, run_activity, scratch_roots, _session_file,
     _short, shown_project, shown_root, ui_lang, undo_state, _waits,
 )
 from .viewreader import Reader, _later, board_entries

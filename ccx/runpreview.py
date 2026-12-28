@@ -15,7 +15,7 @@ from . import keptgit, ledger
 from .config import Paths
 from .outlived import outlived
 from .runners import git_exe, real_objects
-from .viewdata import JUDGE_FILES_MAX, UNDO_LIST_MAX, _clip, _resolved, check_view
+from .viewdata import JUDGE_FILES_MAX, UNDO_LIST_MAX, check_view, clip, resolved
 from .workspace import UndoRecordError, _names_of
 
 
@@ -90,7 +90,7 @@ def _said_path(f: str, cwd: str | None, repo: str) -> list[str]:
         s = s[2:]
     if s.startswith("//"):                            # UNC or network name: never ours, never touched
         return [s]
-    top = _resolved(repo).as_posix().rstrip("/")
+    top = resolved(repo).as_posix().rstrip("/")
     fold = (lambda x: x.casefold()) if os.name == "nt" else (lambda x: x)
     if PureWindowsPath(s).drive or s.startswith("/"):
         norm = posixpath.normpath(s)
@@ -99,7 +99,7 @@ def _said_path(f: str, cwd: str | None, repo: str) -> list[str]:
         return [s]
     out = [posixpath.normpath(s)]
     if cwd:
-        sub = _resolved(cwd).as_posix().rstrip("/")
+        sub = resolved(cwd).as_posix().rstrip("/")
         if fold(sub).startswith(fold(top) + "/"):
             out.insert(0, posixpath.normpath(f"{sub[len(top) + 1:]}/{s}"))
     return out
@@ -124,8 +124,8 @@ def judge(p: Paths, run_id: str, *, diff_max=JUDGE_DIFF_MAX) -> dict:
     res = rec.get("result") or {}
     said = [str(x) for x in (res.get("files_changed") or []) if str(x).strip()][:JUDGE_FILES_MAX]
     out = {"run_id": run_id,
-           "says": {"summary": _clip(res.get("summary") or rec.get("error"), JUDGE_TEXT_MAX),
-                    "verification": _clip(res.get("verification"), JUDGE_TEXT_MAX), "files": said},
+           "says": {"summary": clip(res.get("summary") or rec.get("error"), JUDGE_TEXT_MAX),
+                    "verification": clip(res.get("verification"), JUDGE_TEXT_MAX), "files": said},
            "ran": check_view(rec.get("check")),
            "changed": None, "diff": None, "truncated": False, "mismatch": None, "untracked_before": [],
            "note": None, "chain_from": None, "source": None}

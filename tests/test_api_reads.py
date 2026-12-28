@@ -76,7 +76,7 @@ class TestReads(AdapterEnv):
 
     def test_look_job_and_undo_preview_without_either_page(self):
         """A fresh interpreter, so an import by some earlier test cannot hide a dependency on a page (#2234)."""
-        rid = self.go("--review", "off", "add x", FAKE_WRITE="a.py=x = 1")
+        rid = self.go("--review", "off", "add x", FAKE_WRITE="a.py=x = 1;b.py=y = 2")
         other = self.work.parent / "other"
         (other / ".git").mkdir(parents=True)
         theirs = self.record(cwd=str(other))
@@ -114,11 +114,18 @@ for job in (live, rid):
         assert reply["ok"], reply
         done = reply["data"]["done"]
         assert not done["did"] and "a.py" in done["confirm"]["say"], done
+        assert Path("a.py").read_bytes() == b"x = 1"
+        # A new request must check again. The finished job now overlaps a later edit.
+        Path("a.py").write_bytes(b"x = 3")
+        refused = person.call("undo", dict(args, request_id="edited", lang="en"))
+        assert refused["error"]["code"] == "cannot", refused
+        assert "a.py" in refused["error"]["say"] and "changed again" in refused["error"]["say"], refused
 """
         result = subprocess.run([sys.executable, "-c", script, str(Path(__file__).resolve().parents[1]), rid, theirs, live],
                                 cwd=self.work, env=self.env, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
-        self.assertEqual((self.work / "a.py").read_bytes(), b"x = 1")
+        self.assertEqual((self.work / "a.py").read_bytes(), b"x = 3")
+        self.assertEqual((self.work / "b.py").read_bytes(), b"y = 2")
         self.assertFalse((self.p.runs / rid / "undone.json").exists())
 
     def test_a_reviewed_change(self):
