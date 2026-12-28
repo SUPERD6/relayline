@@ -1478,6 +1478,18 @@ def _unsent(p: Paths, prev: dict, words: str) -> str:
     return UNSENT.format(said="\n\n".join(reversed(said))) if said else ""
 
 
+_NO_SUBAGENTS = "do not start sub-agents of your own (no spawn_agent / Agent tool)"
+
+
+def _followup_prompt(req: Request, p: Paths, prev: dict, run_id: str, below: int | None) -> str:
+    more = ("" if req.side_message else _unsent(p, prev, req.brief)) + req.brief
+    if req.resume_overrides is not None:
+        # The same session may have heard another run's rules, or missed a change on a stopped run.
+        own = "your own sub-agents are fine when this task asks for them" if req.allow_subagents else _NO_SUBAGENTS
+        more += f"\nThese replace ccx's earlier delegation rules: {hand_on(NO_HAND_ON, below)}; {own}."
+    return FOLLOWUP.format(run_id=run_id, brief=more)
+
+
 def _settled(run: dict) -> bool:
     """The lead accepted it, or its review passed, it was `DONE` and nobody rejected it: what it changed has been looked at."""
     from .leadview import record_headline
@@ -2043,12 +2055,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         _pv = provider_of(cfg, req.provider or req.to)
         if (_pv.get("agent", "claude") if _pv else req.to) == "claude":
             mode_text += READ_GIT_NOTE       # #682: how to write the git commands ccx's read-mode check lets through
-    no_subagents = "do not start sub-agents of your own (no spawn_agent / Agent tool)"
     if not req.allow_subagents:
         # codex-cli 0.164 offers its multi_agent v2 tools (spawn_agent ...) even with both features disabled and
         # --ignore-user-config (checked 2026-10-24), so the rule has to be said.
         # #1880: where ccx can read Codex's model catalog the tools are removed too (no_agents below); the rule stays
-        mode_text += "; " + no_subagents
+        mode_text += "; " + _NO_SUBAGENTS
     # [brief] slim (#428, experimental, default off): see prompts.PROMPT_SLIM. ccx's own reviewer has no builder advice to
     # move out, so for it nothing changes. If guidance.md cannot be written, the run gets the full text as before.
     slim_cfg = slim_brief(cfg)
@@ -2133,13 +2144,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             run_id=run_id, caller=req.caller, cwd=cwd, brief=brief, mode_text=mode_text, selfcheck=selfcheck,
             lead_note=lead_note, guidance_line=guidance_line)
     elif prev and not restart and not next_leg:
-        more = ("" if req.side_message else _unsent(p, prev, req.brief)) + req.brief
-        if req.resume_overrides is not None:
-            # Always state the chosen run's rules on manual resume. This session may since have heard
-            # different rules, or a stopped run may never have passed a change on to it.
-            own = "your own sub-agents are fine when this task asks for them" if req.allow_subagents else no_subagents
-            more += f"\nThese replace ccx's earlier delegation rules: {hand_on(NO_HAND_ON, below)}; {own}."
-        first_prompt = FOLLOWUP.format(run_id=run_id, brief=more)
+        first_prompt = _followup_prompt(req, p, prev, run_id, below)
     else:
         first_prompt = fresh_prompt = make_fresh_prompt()
     from . import user_words
