@@ -533,41 +533,63 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
 
 def worktree_clean(it: dict) -> bool:
     """Nothing uncommitted in it, besides the files ccx leaves out of its commits."""
-    return staging.dirty(Path(it["worktree"])) is False
+    try:
+        return staging.dirty(Path(it["worktree"])) is False
+    except OSError:  # removed or moved since the existence check
+        return False
 
 
 def landed_head(root: Path, it: dict, *, p=None) -> str | None:
+    found = _manual_landing(p or paths(), root, it, recording=False)
+    return found[0] if found else None
+
+
+def _manual_landing(p, root: Path, it: dict, *, recording: bool) -> tuple[str, str] | None:
     """Record a hand merge only for a clean piece with commits beyond its original fork, and not while an accept or L2
     merge holds the landing lock: its merge may still be taken back. An accept that was killed holds no lock, but its
     record says that the merge it left was never checked (#1521)."""
     if Path(it["worktree"]).exists() and not worktree_clean(it):
         return None
     # After a merge, merge-base can be the branch tip itself. Use the pre-run snapshot instead.
-    p, run = p or paths(), it.get("run")
-    chain = autonomy.run_chain(p, _rec(p, run) or {}, run)
+    run = it.get("run")
+    rec = _rec(p, run) or {}
+    chain = autonomy.run_chain(p, rec, run)
     start = autonomy._run_head(p, chain[-1], "undo.json") if chain else None
     if not start:
         return None
     rc, head = autonomy._git(root, "rev-parse", "--verify", "HEAD")
     # Ask about this very commit: an accept that merges and takes its merge back meanwhile leaves the same HEAD behind.
-    if rc or not head or not branch_landed(root, it, since=start, at=head, p=p):
+    if rc or not head:
+        return None
+    tip = None
+    if "named_worktree" in rec:
+        tip = _named_landing(p, root, it, rec, start, head)
+        if not tip:
+            return None
+    elif not branch_landed(root, it, since=start, at=head, p=p):
         return None
     if landing.landing_busy(p, _top(root)):
         return None
     if unfinished.of_piece(p, root, _top(root), it):
         return None
-    # Read HEAD again after the lock: an accept that ended in between may have taken `head` back.
-    return head if autonomy._git(root, "rev-parse", "--verify", "HEAD") == (0, head) else None
+    into = autonomy._confirmed(root)[0] if recording else ""
+    # Check both ends after the slow checks. A named branch can advance even when the project never changes.
+    if tip and (not worktree_clean(it) or _named_tip(p, root, it, rec) != tip):
+        return None
+    return (head, into) if autonomy._git(root, "rev-parse", "--verify", "HEAD") == (0, head) else None
 
 
 def merged_by_hand(p, root: Path, it: dict, *, said: bool = False) -> str | None:
     """A run nobody queued whose work the person merged themselves: written down, so that no list asks for it again.
     `said`: `ccx q done` took the person's word for it, also where git cannot show it (a squash).
     -> the commit it was found in."""
-    head = None if (p.runs / it["run"] / "merge.json").exists() else landed_head(root, it, p=p)
-    if not head and (not said or (p.runs / it["run"] / "merge.json").exists()):
+    note = p.runs / it["run"] / "merge.json"
+    if note.exists():
         return None
-    into = autonomy._confirmed(root)[0]                # no `head` in merge.json: that is a merge commit ccx made
+    found = _manual_landing(p, root, it, recording=True)
+    if (not found and not said) or note.exists():
+        return None
+    head, into = found if found else (None, autonomy._confirmed(root)[0])
     autonomy.keep_merge(p, it["run"], {"ts": time.time(), "result": "by_hand", "into": into, "at": head})
     _write_down(p, {"run": it["run"], "key": "by_hand", "head": head, **({} if head else {
         "why": "the person said so (`ccx q done`); git does not show it"})}, into)
@@ -599,6 +621,31 @@ def merge_not_recorded(root: Path, ids: list[str]) -> tuple[str | None, list[str
             f"with `ccx q accept {named(ids)}`; for a branch you merged by hand, run `ccx q done {named(ids)} --ok 1` again"), ids
 
 
+def _named_tip(p, root: Path, it: dict, rec: dict) -> str | None:
+    """Resolve just the verified local branch. Its name can also be a tag, or its path another job's checkout."""
+    if not it.get("worktree"):
+        return None
+    branch, _ = autonomy.run_branch(p, rec, Path(it["worktree"]), it["run"])
+    if not branch or canonical(_top(root)) != Path(rec["named_worktree"]["root"]):
+        return None
+    rc, tip = autonomy._git(root, "show-ref", "--verify", "--hash", f"refs/heads/{branch}")
+    return tip if not rc and tip else None
+
+
+def _named_landing(p, root: Path, it: dict, rec: dict, since: str | None, at: str) -> str | None:
+    """Use one immutable commit for both 'beyond the fork' and 'already in the project'."""
+    if stillthere.taken_out(p, root, stillthere.own_runs(it), at, some=True):
+        return None
+    tip = _named_tip(p, root, it, rec)
+    if not tip:
+        return None
+    if since:
+        rc, commit = autonomy._git(root, "rev-list", "-1", f"{since}..{tip}")
+        if rc or not commit:
+            return None
+    return tip if _in_head(root, tip, {}, at) else None
+
+
 def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "HEAD", p=None) -> bool:
     """Are the piece's committed branch commits already ancestors of what the project has checked out (merged by
     hand, say)? `at`: judge this commit instead.
@@ -620,22 +667,17 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "
     not landed, commits made only on a detached worktree are not seen, and uncommitted work lost with the worktree
     is not noticed."""
     p = p or paths()
+    rec = _rec(p, it.get("run")) or {}
+    if "named_worktree" in rec:
+        tip = _named_landing(p, root, it, rec, since, at)
+        return bool(tip and _named_tip(p, root, it, rec) == tip)
     if stillthere.taken_out(p, root, stillthere.own_runs(it), at, some=True):
         return False                            # its commits are in, and `ccx undo` took their changes out again
     noted = it.get("branch")
     branch = noted if noted and noted != "HEAD" else f"ccx/{it.get('run')}"   # #384: `HEAD` is always an ancestor
     wt = it.get("worktree")
     head = None
-    rec = _rec(p, it.get("run")) or {}
-    if "named_worktree" in rec:
-        # The same path may now hold another job, even one on a ccx/* branch. Only use the verified local ref.
-        if not wt:
-            return False
-        verified, _ = autonomy.run_branch(p, rec, Path(wt), it["run"])
-        if not verified or canonical(_top(root)) != Path(rec["named_worktree"]["root"]):
-            return False
-        branch = f"refs/heads/{verified}"
-    elif wt and Path(wt).exists():
+    if wt and Path(wt).exists():
         try:
             named_worktree.check_automatic(Path(wt))
         except ValueError:  # a named copy moved onto an old automatic path
