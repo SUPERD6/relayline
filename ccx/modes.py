@@ -72,7 +72,10 @@ _CLAUSE = re.compile(r"([,，:：]|\b(?:and|then)\b|然后|并且)")
 _POLITE = r"\s*(?:[-*\d]+\s+)?(?:(?:please|can you|could you|would you|just|only|now|also|but|so|first|help me(?: to)?|go ahead and|i(?: want| need|'d like) you to|let's)\s+)*"
 _PLEASE = r"\s*(?:的?(?:前提|情况|条件|基础)下)?(?:请|帮我|帮忙|给我|麻烦|你|但是?|先|只|就|再|直接|我想|我要|想|要|需要)*"
 # Keep the order and its file target in sync when a Chinese verb abuts the path.
-_FILE_VERB = r"(?:修改(?!历史|记录|内容)|修复|改动一下|重构|实现|新增|添加|增加|删除|去掉|替换|编写|写入|创建|新建|迁移|格式化)"
+# The 把…并… construction can use either deletion verb without broadening
+# the set of verbs that can introduce a standalone filename.
+_EDIT_VERB = r"(?:修改(?!历史|记录|内容)|修复|改动一下|重构|实现|新增|添加|增加|去掉|替换|编写|写入|创建|新建|迁移|格式化)"
+_FILE_VERB = rf"(?:{_EDIT_VERB}|删除)"
 # English orders need a separate object. See _order_start for bare file names.
 _ORDER = re.compile(
     _POLITE + r"(?:(?:modify|delete|remove|refactor|implement|create|rename|replace|migrate|reformat|bump|rewrite|add|fix|change|update|edit|patch|make)"
@@ -147,8 +150,12 @@ _FOLLOW_UP = re.compile(r"\s*完成[以之]?后\s*再?\s*(?:提交|推送|打包
 # A protected subject is enough to veto an edit even if its new value is
 # unfamiliar. Only a complete action below can override the report checks.
 _BA_TARGET = _PLEASE + rf"把\s*(?P<subject>{_FILE_STEM})\s*"
-_DELETE = re.compile(_BA_TARGET + r"(?:删除|删掉)(?:一下)?(?:吧)?")
-_JOINED_EDIT = re.compile(rf"\s*并\s*(?:更新|{_FILE_VERB})\s*(?P<value>{_FILE_STEM})")
+_DELETE_VERB = r"删[除掉]"
+_DELETE = re.compile(_BA_TARGET + _DELETE_VERB + r"(?:一下)?(?:吧)?")
+_JOINED_EDIT = re.compile(rf"\s*并\s*(?:更新|{_EDIT_VERB}|{_DELETE_VERB})\s*(?P<value>{_FILE_STEM})")
+# In 删除过期缓存, 过 starts a modifier of the object. Keep the past
+# marker in 删除过缓存 and the final particle in 删除过期缓存了.
+_PAST_MARKER = re.compile(r"了|过(?!期)")
 _SUBJECT = re.compile(_BA_TARGET + rf"[改换][成为]\s*(?P<value>#?{_FILE_STEM})?")
 # In 修复Python3.11兼容性问题 the dot belongs to a version. Require a
 # named defect at the end, not a bare name or an outcome like 修复Python3.11失败.
@@ -175,8 +182,8 @@ _UPGRADE = re.compile(
 # that upgrade for an order, or include the purpose in the target path.
 _PURPOSE = re.compile(r"\s+(?:to|for)\s+[\w-]+(?:\s+[\w-]+)*", re.I)
 _REPORTED = re.compile(r"\b(?:is|are|was|were|has|have|had|already|done|completed?|shipped|deployed|landed|in progress|pending|failed)\b", re.I)
-_REPAIR_ACTION = re.compile(
-    _PLEASE + r"修复(?P<component>\w{0,16})(?:无法|不能|没法)(?:正常)?(?P<action>发布|上线|完成)", re.I)
+_BLOCKED_ACTION = re.compile(r"(?:无法|不能|没法)(?:正常)?(?P<action>发布|上线|完成)")
+_REPAIR_ACTION = re.compile(_PLEASE + r"修复(?P<component>\w{0,16})" + _BLOCKED_ACTION.pattern, re.I)
 
 # The only new write case: one list-view order plus one simple limit. Do not infer
 # permission from failing to find a conflict in arbitrary text or a compound limit.
@@ -223,7 +230,9 @@ def _subject(clause: str, *, in_list: bool = False):
         # The description may name several symptoms. A failure *after* a
         # named defect reports an unsuccessful repair, not another symptom.
         defect = _DEFECT_END.search(issue)
-        if (defect and defect.start() > 0 and not _FILE_REPORT.search(issue)
+        # 无法完成 describes the defect. Check the rest for a report and
+        # retain the complete issue for the protected-target comparison.
+        if (defect and defect.start() > 0 and not _FILE_REPORT.search(_BLOCKED_ACTION.sub(" ", issue))
                 and not (defect[0] == "失败" and _WRONG.search(issue, 0, defect.start()))):
             return repair
     if edit := _FILE_EDIT.match(clause):
@@ -299,7 +308,7 @@ def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
         if not follow:
             return None
         target = follow["value"]
-        if _FILE_REPORT.search(target) or _WRONG.search(target) or re.search("[了过]", target):
+        if _FILE_REPORT.search(target) or _WRONG.search(target) or _PAST_MARKER.search(target):
             return None
         return subject.groupdict() | follow.groupdict()
     if direct := _direct_edit(action):
