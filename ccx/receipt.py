@@ -85,12 +85,25 @@ def clock(at) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(at)) if ledger.is_finite_num(at) else "a time not kept"
 
 
-def queue_token_resume(record: dict, env_ok: str = "") -> str:
-    """Only resume takes a token cap. Allow as many again on top of the whole job's spend."""
-    hit = record["max_usd"]
+def more_tokens(hit: dict) -> int | None:
+    """Allow as many again on top of the whole job's spend."""
     cap, spent = hit.get("cap"), hit.get("spent")
-    more = max(cap, spent) + cap if isinstance(cap, int) and cap > 0 and isinstance(spent, int) else "N"
-    return f"ccx resume {record['run_id']}{env_ok} --max-tokens {more} --brief-file FILE"
+    return max(cap, spent) + cap if type(cap) is int and cap > 0 and type(spent) is int else None
+
+
+def queue_token_resume(rid: str | None, more: int | None, env_ok: str = "") -> str:
+    """A command to copy, separate from the steps the person takes in the queue."""
+    run = rid if printed._is_run_id(rid) else "RUN"
+    limit = more if type(more) is int and more > 0 else "N"
+    return f"ccx resume {run}{env_ok} --max-tokens {limit} --brief-file FILE"
+
+
+def queue_token_hint(rid: str | None, piece: str, more: int | None, env_ok: str = "") -> str:
+    name = printed.shown(piece)
+    return (f"`{queue_token_resume(rid, more, env_ok)}` (use your follow-up file and a higher token cap including "
+            f"what the whole job has spent). This resumes only the run. Queue piece {name} stays stopped. "
+            f"Check the work yourself in the original project. Only when complete, mark it with q done {name} --ok 1. "
+            f"Use q accept {name} if its worktree branch still needs merging.")
 
 
 def _tokens(record: dict) -> dict:
@@ -533,8 +546,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             hint = f"{livecap.said(m)}: the {m['stopped_before']} did not run; `{on}` {livecap.go_on(m)}"
         else:
             if queue and m.get("unit") == "tokens":
-                next_step = (f"`{queue_token_resume(record, env_ok)}` (FILE: your follow-up; "
-                             "the higher token cap includes what the whole job has spent)")
+                next_step = queue_token_hint(record["run_id"], record["label"][2:], more_tokens(m), env_ok)
             else:
                 next_step = (f"`{on} {livecap.flag(m)} <a higher cap in {'tokens' if m.get('unit') else 'USD'}: "
                              "it counts the whole job, what is spent included>`")

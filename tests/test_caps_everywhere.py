@@ -8,7 +8,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import cli, daymoney, jobcost, ledger, mcp_jobs, needsyou, queue as wq, receipt  # noqa: E402
+from ccx import cli, daymoney, jobcost, ledger, mcp_jobs, needsyou, queue as wq, receipt, ui  # noqa: E402
+from ccx.commands import workqueue  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.request import Request  # noqa: E402
 from test_one_account_day import HANG, Day  # noqa: E402
@@ -112,7 +113,13 @@ class TestQueue(QEnv):
                "attempts": [{"agent": "codex", "usage": {"input_tokens": 2000}}]}
         for kind in ("max_usd", "check_failed"):
             rec.update(kind=kind, check={"cmd": "test", "passed": False, "exit": 1} if kind == "check_failed" else None)
-            button = needsyou._act(rec, None, 0, None)["buttons"][-1]
+            act = needsyou._act(rec, None, 0, None)
+            self.assertEqual(act["why"][0], "w_q_tokens")
+            button = act["buttons"][-1]
+            it = {"id": "q1", "run": "r", "status": "blocked", "why": "stopped", **workqueue._capped(rec)}
+            q = {"items": {"q1": it}, "order": ["q1"]}
+            page = ui._queue_pieces(ui.Reader(self.p), self.work, q, {"r": rec}, {}, 0)[0]
+            self.assertEqual(page["act"], act)
             self.assertFalse(button["run"])                       # still copy only
             for where, text in (("page", button["cmd"]), ("receipt", receipt.compact(rec)["hint"])):
                 with self.subTest(kind=kind, where=where):
@@ -122,6 +129,30 @@ class TestQueue(QEnv):
                     self.assertTrue(cmd.startswith("ccx resume r --max-tokens 11000"), cmd)
                     a = cli.parse(cmd.split()[1:])
                     self.assertEqual((a.run_id, a.max_tokens, a.brief_file), ("r", 11000, "FILE"))
+                    if where == "receipt":
+                        self.assertIn("q1 stays stopped", text)
+                        self.assertIn("q done q1 --ok 1", text)
+                        self.assertIn("q accept q1", text)
+
+    def test_token_stop_in_the_queue_list_and_page(self):
+        hit = workqueue._cap_hit({"unit": "tokens", "cap": 5000, "spent": 6000})
+        old = {"day": False, "said": "its spending cap is used up (6,000 tokens of 5,000 tokens)"}
+        i = self.add()
+        for saved, amount in ((hit, "11000"), (old, "N")):
+            wq.update(self.work, i, run="r", status="blocked", why="stopped", cap_hit=saved)
+            q = wq.load(self.work)
+            cmd = f"ccx resume r --max-tokens {amount} --brief-file FILE"
+            with self.subTest(where="list", amount=amount):
+                text = self.ccx("q", "ls").stdout
+                self.assertNotIn("--max-usd", text)
+                self.assertIn(f"`{cmd}`", text)
+                self.assertIn(f"{i} stays stopped", text)
+            with self.subTest(where="page", amount=amount):
+                act = ui._queue_pieces(ui.Reader(self.p), self.work, q, {}, {}, 0)[0]["act"]
+                button = act["buttons"][-1]
+                self.assertEqual((button["cmd"], button["run"]), (cmd, False))
+                self.assertEqual(act["why"][0], "w_q_tokens")
+                self.assertEqual(self.item(i)["status"], "blocked")
 
     def test_the_parts_of_a_piece_share_its_cap(self):
         parts = json.dumps([{"title": "p1", "brief": "small one"}, {"title": "p2", "brief": "small two"}])

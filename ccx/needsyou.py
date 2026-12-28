@@ -10,7 +10,7 @@ from .assessment import asks, files_before, late_problems, open_issues, review_o
 from .config import Paths
 from .ledger import is_eval
 from .pagebuttons import _btn, _diff_cmd
-from .receipt import clock, queue_token_resume
+from .receipt import clock, more_tokens, queue_token_resume
 from .runroot import capped_piece, project_root
 from .viewdata import INTERNAL, STALE_MIN, is_scratch, said, scratch_roots
 from .viewreader import Reader
@@ -109,6 +109,12 @@ def _used_up(cap: dict) -> list:
         return ["w_day_money", {"cap": f"{day.get('setting') or 'daily_usd'} = {day.get('daily_usd')}"}]
     return ["w_max_usd", {"used": livecap.amount(cap, "spent", ",.2f"), "cap": livecap.amount(cap)} if {"cap", "spent"} <= {*cap}
             else {"used": "?", "cap": "?"}]
+
+
+def queue_token_act(rid: str | None, piece: str, more: int | None, spent: str, show: dict) -> dict:
+    """A manual resume leaves the queue stopped. Only the command belongs on the copy button."""
+    return {"kind": "decide", "what": "a_over_budget", "why": ["w_q_tokens", {"s": spent, "id": piece}],
+            "buttons": [show, _btn("b_more_budget", queue_token_resume(rid, more), "primary")]}
 
 
 def _found(rid: str, review: dict, show: dict, left: str | None = None) -> dict:
@@ -215,7 +221,8 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
         if cap.get("day"):
             cmd = queue
         elif cap.get("unit") == "tokens":            # q run accepts only dollars
-            cmd = queue_token_resume(rec)
+            amounts = _used_up(cap)[1]
+            return queue_token_act(rid, rec["label"][2:], more_tokens(cap), f"{amounts['used']} / {amounts['cap']}", show)
         else:
             more = jobcost.raised(rec)
             amount = more[more.index("--max-usd") + 1] if "--max-usd" in more else "N"
