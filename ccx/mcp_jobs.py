@@ -1590,13 +1590,17 @@ class Jobs:
                         current, running = self._record(named)
                         fix = current
                 reply = self._short(a["id"], current, running)
-                if fix and (others := (out.get("left_running") or {}).get("others")):
+                if fix:
                     from .receipt import left_behind
-                    if names := left_behind(fix, others=others):
+                    if names := left_behind(fix, others=(out.get("left_running") or {}).get("others")):
                         reply["left_running"] = names
                 return reply | {"stop": _late_stop_message(out, fix)}
             if not running:
-                return self._short(a["id"], rec, False)
+                # A fix can finish between reading the answer and checking the original job. Refresh the
+                # answer's view of the work even when there is no longer anything to stop.
+                if rec.get("work_run"):
+                    rec, running = self._record(a["id"])
+                return self._short(a["id"], rec, running)
             out = self._ccx("stop", rec["run_id"], "--wait", "10")
             unsure = out.get("status") == "stop_unknown"            # also when only a job it had started is unclear
             nothing = re.search(r"not running: nothing to stop(?! yet)", str(out.get("why") or ""))
