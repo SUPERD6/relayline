@@ -131,6 +131,9 @@ _ARGUMENT = r"(?!(?:and|then)\b)[a-zA-Z0-9._/\\=*+-]+"
 _QUOTED_ARG = "|".join(rf"{left}[a-zA-Z0-9._/\\:=*+() \t-]+{right}" for left, right in _QUOTES)
 # Try the whole --option="value" before consuming --option= as a plain word.
 _COMMAND_ARG = re.compile(rf"(?:[-\w]+=)?(?:{_QUOTED_ARG})|{_ARGUMENT}")
+# A selector consumes one argument. A flag like -q does not, so the
+# trailing "failed" in "pytest -k login -q failed" is still a result.
+_SELECTOR = re.compile(rf"(?<!\S)(?:-k|-m|--filter|--keyword|--grep|--match)[ \t]+(?:{_COMMAND_ARG.pattern})(?=\s|$)")
 _COMMAND = rf"[a-zA-Z][a-zA-Z0-9._/-]*(?:[ \t]+(?:{_COMMAND_ARG.pattern}))*"
 _TEST_STEP = rf"(?:测(?:试)?一下|(?:运行|跑)(?:一下|一遍)?\s*(?:[\u4e00-\u9fff]{{0,8}}测试|{_COMMAND}))"
 _STEP_OR_SEPARATOR = re.compile(_TEST_STEP + "|" + _CLAUSE.pattern)
@@ -150,6 +153,10 @@ _FILE_STEM = _RELATIVE_DIR + _PATH_PART
 # Recognize the same extensionless targets in the command and its limits.
 _CONFIG_NAME = r"(?:\.[a-z][\w-]*|[a-z][\w-]*file)"
 _FILE_TOKEN = re.compile(rf"\s*{_RELATIVE_DIR}(?:{_PATH_PART}\.\w+|{_CONFIG_NAME})", re.I)
+# An edit can be followed by a location or a second command, both with
+# their own protected objects. A bare "complete" still denotes a status.
+_DETAIL = re.compile(rf"\s*(?:已经?定位(?:到|在)\s*(?P<file>{_FILE_TOKEN.pattern})"
+                     r"|complete\s+(?:the|this|that|a|an|our)\s+(?P<value>[\w.-]+(?:\s+[\w.-]+)*))", re.I)
 # A bare 修复.py can be a filename. An explicit member (修改.nvmrc里的版本号)
 # separates an adjacent verb from a dotfile. Stop before the Chinese prose.
 _MEMBER_OF = r"(?:文件)?\s*(?:里面?|中|内)的\s*"
@@ -204,6 +211,8 @@ _UPGRADE = re.compile(
 # that upgrade for an order, or include the purpose in the target path.
 _PURPOSE = re.compile(r"\s+(?:to|for)(?:\s+[\w+-]+(?:\.[\w+-]+)*)+", re.I)
 _REPORTED = re.compile(r"\b(?:is|are|was|were|has|have|had|already|done|completed?|shipped|deployed|landed|in progress|pending|failed|passed|succeeded)\b", re.I)
+# Ignore the predicate of a condition, not a status before or after it.
+_CONDITION = re.compile(r"\b(?:when|where|if|while|whenever)\s+(?:[\w-]+\s+){1,8}?(?:is|are|has|have)\b(?=\s+\w)", re.I)
 _BLOCKED_ACTION = re.compile(r"(?:无法|不能|没法)(?:正常)?(?P<action>发布|上线|完成)")
 _REPAIR_ACTION = re.compile(_PLEASE + r"修复(?P<component>\w{0,16})" + _BLOCKED_ACTION.pattern, re.I)
 
@@ -320,7 +329,7 @@ def _bare_words(text: str) -> str:
 def _next_step(clause: str) -> bool:
     """完成后 introduces a later step. 完成 on its own reports completion."""
     if _FINAL_TEST.fullmatch(clause):
-        prose = _bare_words(clause)
+        prose = _bare_words(_SELECTOR.sub(" ", clause))
         return not _WRONG.search(prose) and not _REPORTED.search(prose)
     after = _AFTER.fullmatch(clause)
     if not after:
@@ -353,7 +362,7 @@ def _compound_fix(action: str, note: re.Match[str]) -> dict[str, str] | None:
         return None
     # A named change can still have a status or a protected target.
     detail = _bare_words(" ".join(rest))
-    if _REPORTED.search(detail) or re.search(r"\b(?:looks?|seems?)\b", detail, re.I):
+    if _REPORTED.search(_CONDITION.sub(" ", detail)) or re.search(r"\b(?:looks?|seems?)\b", detail, re.I):
         return None
     files = (word for word in map(_unquote, rest) if _FILE_TOKEN.fullmatch(word))
     return {"subject": name, "file": "、".join(files)}
@@ -361,6 +370,24 @@ def _compound_fix(action: str, note: re.Match[str]) -> dict[str, str] | None:
 
 def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
     """None for a report or a test flow, an empty dict for an order with no parsed target."""
+    action = parts[i]
+    if i + 2 < len(parts) and parts[i + 1] in ",，":
+        if detail := _DETAIL.fullmatch(parts[i + 2].rstrip(" .。;；!！\n")):
+            if _REPORTED.search(detail["value"] or ""):
+                return None
+            fields = _checked_edit([action, *parts[i + 3:]], 0)
+            if fields is None:
+                return None
+            target = (detail["file"] or detail["value"]).strip()
+            # Keep the original edit as well as the second object. A
+            # filename must remain a separate target for directory bans.
+            fields.setdefault("subject", action.strip())
+            fields["file"] = "、".join(filter(None, (fields.get("file"), target)))
+            return fields
+    return _checked_edit(parts, i)
+
+
+def _checked_edit(parts: list[str], i: int) -> dict[str, str | None] | None:
     action = parts[i]
     step = ""
     # 完成后再测一下 gives a sequence, while 完成 reports a result. Look

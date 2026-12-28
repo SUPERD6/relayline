@@ -444,6 +444,7 @@ def test_a_description_or_incomplete_command_is_not_a_final_step(order):
 @pytest.mark.parametrize("arguments", [
     "--failed-first", "--status=failed", "tests/failed/login.py", '-k "failed"',
     "-k 'login and not failed' -q", '--filter="failed or passed"',
+    "-k failed -q", "-k failed", "-m passed -x", "--filter failed -v",
 ])
 def test_only_a_result_outside_the_command_arguments_is_a_report(arguments):
     for link in ("并运行", "，完成后运行"):
@@ -458,6 +459,11 @@ def test_only_a_result_outside_the_command_arguments_is_a_report(arguments):
 
 @pytest.mark.parametrize(("action", "expected"), [
     ("Please fix for-loop bounds in parser.py", "write"),
+    ("Please fix for-loop bounds in parser.py when the input is empty", "write"),
+    ("Fix for-loop bounds if both lists are empty", "write"),
+    ("Fix for-loop bounds where the input has duplicates", "write"),
+    ("Fix for-loop bounds when the input is empty is complete", "read"),
+    ("Fix for-loop bounds is deployed when the input is empty", "read"),
     ("Fix for.py", "write"),
     ("Fix looks-like matching", "write"),
     ("Fix for the login bug is deployed", "read"),
@@ -474,6 +480,20 @@ def test_status_words_are_separate_from_the_name_to_fix(action, expected):
     assert resolve_mode(None, f"{action}. Don't touch any files.")["mode"] == "read"
 
 
+@pytest.mark.parametrize(("order", "limit", "overlap", "status", "sep"), [
+    ("请修复登录报错，已定位到 auth.py", "别改测试", "别改 auth.py", "已完成", "，"),
+    ("请修复登录报错，已经定位到 src/auth.py", "别改测试", "别改 src/", "已经修好", "，"),
+    ("Please fix login, complete the migration", "Don't touch tests", "Don't touch the migration", "complete", ". "),
+])
+def test_a_location_or_second_instruction_is_not_a_report(order, limit, overlap, status, sep):
+    for ban, expected in ((limit, "write"), (overlap, "read")):
+        for text in (sep.join((order, ban)), sep.join((ban, order))):
+            assert resolve_mode(None, text)["mode"] == expected, text
+    for mark in (", ", "，", ": "):
+        assert resolve_mode(None, order + mark + status + sep + limit)["mode"] == "read"
+    assert resolve_mode(None, order + sep + "read-only")["mode"] == "read"
+
+
 @pytest.mark.parametrize("file", ["parser.py", '"parser.py"', "'src/parser.py'"])
 def test_a_compound_fix_keeps_its_named_limits(file):
     for reserved in ("for-loop", "parser.py", "*.py"):
@@ -481,6 +501,12 @@ def test_a_compound_fix_keeps_its_named_limits(file):
         limit = f"Don't touch {reserved}"
         for text in (f"{order}. {limit}.", f"{limit}. {order}."):
             assert resolve_mode(None, text)["mode"] == "read", text
+            assert resolve_mode(None, f"{order} when input is empty. {limit}.")["mode"] == "read"
+
+
+@pytest.mark.parametrize("test", ["pytest -q failed", "pytest -x passed", "pytest -k login failed", "pytest -m passed failed"])
+def test_result_after_a_flag_or_a_selector_is_not_an_argument(test):
+    assert resolve_mode(None, f"把旧按钮删掉并运行 {test}，别改测试")["mode"] == "read"
 
 
 @pytest.mark.parametrize("product, other", [("Go", "Django templates"), ("R", "server"), ("Node.js", "anode.js")])
