@@ -1575,9 +1575,13 @@ class Jobs:
             named = out.get("run_id") if out.get("followed_from") == work else out.get("fix_run")
         # A fix can start or finish while stop waits. Check the answer against the original
         # job's own chain, even when stop found nothing running.
-        if named and named != work and self._started_here(work, self.actor):
+        if answer.get("work_run") and self._started_here(work, self.actor):
             latest, _ = self._record(work)
-            if latest.get("run_id") == named:
+            # If the fix was refused before stop reached the original job, neither the answer
+            # nor the stop receipt names it. Only that job's own chain can identify it.
+            if not named and latest.get("kind") in NOTHING_RAN:
+                named = latest.get("run_id")
+            if named and named != work and latest.get("run_id") == named:
                 fix = latest
         if not fix:
             return self._short(rid, answer, running) | {"stop": _late_stop_message(out, None)}

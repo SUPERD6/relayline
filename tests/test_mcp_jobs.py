@@ -2024,7 +2024,7 @@ class TestJobs(JobsEnv):
                 wait(jobs.p, active, 0)
                 owed.write(jobs.p, work, {"run_id": work})         # no longer marked as being reviewed
             result = probe(rid, active) if probe_exit else stop.stop_for_cli(jobs.p, rid, wait=0)
-            if unstarted and not probe_exit:
+            if unstarted and not probe_exit and not finished_before:
                 # A remote owner with no agent yet can finish between the acknowledgement and the next read.
                 self.assertTrue(result["requested"])
                 self.assertNotIn("kind", result)
@@ -2115,6 +2115,14 @@ class TestJobs(JobsEnv):
     def test_a_late_fix_can_be_refused_just_after_stop_was_acknowledged(self):
         self.assertEqual(self._stop_by_an_answer(outcome="refused"),
                          ("review found problems", "the fix after its late review did not start"))
+
+    def test_a_late_fix_can_be_refused_before_stop_reaches_the_review(self):
+        for started in (False, True):
+            for work_left in (False, True):
+                with self.subTest(started=started, work_left=work_left):
+                    result = self._stop_by_an_answer(starts_during_stop=not started, outcome="refused",
+                                                     finished_before=True, work_left=work_left, answer_left=True)
+                    self.assertEqual(result, ("review found problems", "the fix after its late review did not start"))
 
     def test_the_fix_starts_while_stopping_the_review_by_an_answer(self):
         self.assertEqual(self._stop_by_an_answer(starts_during_stop=True), ("running", "the fix after its late review was told to stop"))
