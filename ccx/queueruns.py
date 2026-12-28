@@ -101,7 +101,8 @@ def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[
     if live:       # named before the row was written, which may have waited long for the queue (#1632)
         since = min(since, str(live)[:15])  # include a fix in the same second with a smaller random suffix
     pending = live and it.get("pending_cost") == live
-    waiting = set(it.get("pending_fixes") or ()) if pending else set()
+    pending_fixes = frozenset(it.get("pending_fixes") or ()) if pending else frozenset()
+    waiting = set(pending_fixes)
     owned = set()
     refused = set()
     out = []
@@ -156,6 +157,7 @@ def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[
             parent = rec.get("review_of") or rec.get("resumed_from")
             guess = (not parent and current[-1].get("kind") == "review_issues" and not _fix_refused(current[-1])
                      and rec.get("run_id") not in (it.get("run"), it.get("again_of"))
+                     and (not pending or rec.get("run_id") in pending_fixes)
                      and not refused and not owned - {live} and not waiting - {rec.get("run_id")})
             if parent == current[-1]["run_id"] or guess:
                 current.append(rec)

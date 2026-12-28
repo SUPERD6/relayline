@@ -522,6 +522,13 @@ def test_recovery_does_not_settle_an_unowned_fix_by_position(root):
     unread = []
     current = workqueue.item_runs(p, root, items(root)["q1"], unread)
     assert unread == [fix] and [row["run_id"] for row in current] == [first]
+    # Now the only candidate we waited for proves to be another dispatch's.
+    # The unattached success was never a candidate and cannot take its place.
+    wq.update(root, "q1", pending_cost=first, pending_fixes=unread, cost_unknown=True)
+    ledger.write_record(p.runs / fix, {**common, "ts": 2, "run_id": fix, "queue_dispatch_id": "elsewhere"})
+    unread = []
+    current = workqueue.item_runs(p, root, items(root)["q1"], unread)
+    assert not unread and [row["run_id"] for row in current] == [first]
 
 
 @pytest.mark.parametrize("other_gone", [False, True])
