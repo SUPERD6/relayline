@@ -145,6 +145,9 @@ def _late_stop_message(out: dict, fix: dict | None) -> str:
     """The fix's record says how it ended. The stop receipt says what was requested and what was left running."""
     followed = out.get("followed_from")
     what = "the fix after its late review" if fix or followed or out.get("fix_run") else "its late review"
+    # A closed record also sets stopped when the agent was refused before it could start.
+    if (fix or followed) and (fix or out).get("kind") in NOTHING_RAN:
+        return what + " did not start"
     if fix:
         stopped = followed and fix.get("kind") == "user_stopped"
         ended = fix.get("state") in ("finished", "stopped") and not stopped
@@ -1567,6 +1570,9 @@ class Jobs:
         out = self._ccx("stop", work, "--wait", "10")
         answer, running = self._record(rid)
         named, fix = answer.get("work_run"), None
+        if named == work:
+            # last_that_ran skips an unstarted fix. Stop can still name it even before its final record arrives.
+            named = out.get("run_id") if out.get("followed_from") == work else out.get("fix_run")
         # A fix can start or finish while stop waits. Check the answer against the original
         # job's own chain, even when stop found nothing running.
         if named and named != work and self._started_here(work, self.actor):
