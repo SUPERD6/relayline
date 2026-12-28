@@ -202,10 +202,17 @@ If a read-only task needs edits, start a new `run --to codex --mode write` only 
 
 A check can print image data to its logs. ccx refuses `--image` with `--check` before starting Codex or running
 a baseline check. Run the check separately. If the previous run has a saved check, start a new image run.
+For the same reason, a write turn with images skips any configured `ccx walk`. The receipt explains why
+the page was not tested. Check the page separately.
 
-When ccx records an image request for a Codex session, `ccx handoff --from-transcript` (including `--print`)
-and `ccx fresh` (including `--launch`) refuse to create a text handoff from that session. To continue, choose
-the images again with `ccx resume RUN_ID --image FILE`.
+After an image request, even an earlier run ID in that Codex session cannot be used for a text-only
+`resume` or `run --after`. ccx checks the session IDs of individual attempts too, using the ledger and
+readable run records missing from it. `run --carry-on`, `handoff --from-transcript` (including `--print`)
+and `fresh` (including `--launch`) refuse a text handoff from that session. To continue, choose the images
+again with `ccx resume RUN_ID --image FILE`.
+
+On an image follow-up, ccx tells Codex to work alone even if an earlier turn requested `--parallel`.
+If the receipt says `subagent_tools: told only`, the instruction was sent but the tools may still be available.
 
 Use a direct foreground run. Other agents, providers, automatic routing, roles, named seats, project lookup, worktree
 creation, background runs, grants, proposals, checkpoint steps, pipelines, handoffs, sub-agent requests and separate

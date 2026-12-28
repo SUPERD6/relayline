@@ -191,9 +191,15 @@ ccx 不把图塞进简报，也不另存附件副本。原有的项目快照和�
 
 验收命令可能把图片内容打印到日志里。若同时使用 `--image` 和 `--check`，ccx 会在启动 Codex 或运行基线检查前拒绝请求。
 请单独运行验收命令。若上次运行已保存验收命令，请新开一次带图运行。
+出于同样的原因，带图写入会跳过已配置的 `ccx walk`。回执会说明为什么没测网页，请另行验收。
 
-若 ccx 记录显示某个 Codex 会话用过 `--image`，`ccx handoff --from-transcript`（含 `--print`）
-和 `ccx fresh`（含 `--launch`）会拒绝从该会话生成纯文字交接。要继续，请用 `ccx resume RUN_ID --image FILE` 重新选图。
+Codex 会话用过 `--image` 后，即使用这个会话里更早的运行编号，也不能用纯文字 `resume` 或 `run --after` 续做。
+ccx 会核对账本和未入账但仍可读的运行记录，包括每次尝试的会话编号。`run --carry-on`、
+`handoff --from-transcript`（含 `--print`）和 `fresh`（含 `--launch`）也会拒绝从该会话生成纯文字交接。
+要继续，请用 `ccx resume RUN_ID --image FILE` 重新选图。
+
+带图续做时，ccx 会明确撤销早先的 `--parallel` 要求，告诉 Codex 独自完成。若回执显示
+`subagent_tools: told only`，表示这条指令已发出，另派子任务的工具可能仍然可用。
 
 只支持在前台直接指定 Codex。其他工具、另选服务商、自动选工具、角色、固定席位、按项目名查找、新建工作树、后台、
 授权票、提案、断点步骤、流水线、接力、另派子任务和独立审查会话都不接收这些附件，恢复任务时也一样。

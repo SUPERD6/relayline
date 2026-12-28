@@ -298,20 +298,6 @@ def cmd_fresh(a) -> int:
     return 0
 
 
-def _unlogged_image_session(p, rows, sid: str) -> bool:
-    """A running or interrupted Codex turn can have a session before it has a ledger entry."""
-    from .. import images, ledger
-    logged, patience = ledger.runs_by_id(rows), ledger.Patience()
-    for path in reversed(ledger.record_files(p)):
-        if path.parent.name in logged:
-            continue
-        record, _ = ledger.look_record(path, patience=patience)
-        if record and record.get("to") == "codex" and images.attached(record):
-            if record.get("session_id") == sid or any(a.get("session_id") == sid for a in ledger.attempts_of(record)):
-                return True
-    return False
-
-
 def transcript_handoff(p, root: Path, agent: str, session: str | None = None, max_chars: int | None = None,
                        use_model: bool = True, where: Path | None = None,
                        unread: list | None = None, skip: list | None = None,
@@ -326,12 +312,10 @@ def transcript_handoff(p, root: Path, agent: str, session: str | None = None, ma
     import contextlib
     import io
     rows = ledger.rows(p)
-    mine, image_sessions = set(), set()
-    for row in rows:
-        ids = [s for s in (row.get("session_id"), *(row.get("sessions") or [])) if isinstance(s, str) and s]
-        mine.update(ids)
-        if agent == "codex" and row.get("to") == "codex" and images.attached(row):
-            image_sessions.update(ids)
+    image_sessions = ledger.image_sessions(p, rows) if agent == "codex" else set()
+    if session in image_sessions:       # also --carry-on, even if the transcript itself is gone
+        raise ValueError(f"A text handoff cannot carry these images. {images.FOLLOW_UP}")
+    mine = {s for row in rows for s in ledger.session_ids(row)}
     mine.update(x for x in skip or () if x)
     f = None
     if unread is not None:
@@ -355,7 +339,7 @@ def transcript_handoff(p, root: Path, agent: str, session: str | None = None, ma
     # An explicit selector can match part of a filename and bypass automatic
     # exclusions. Check the actual source before printing, writing or asking a model.
     sid = str(d.get("session") or session)
-    if sid in image_sessions or (agent == "codex" and session and _unlogged_image_session(p, rows, sid)):
+    if sid in image_sessions:
         raise ValueError(f"A text handoff cannot carry these images. {images.FOLLOW_UP}")
     if d.get("not_read_in_full"):
         if unread is not None:

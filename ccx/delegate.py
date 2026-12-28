@@ -458,6 +458,11 @@ class _Walking:
         # the steps of the run before are this one's too, unless that task is over and this is another one
         before = p.runs / req.resume_run if req.resume_run and not req.continued else None
         try:
+            if req.images:
+                # Do not request steps or run a start command whose output can include the PNG.
+                if req.walk_setup or walk.set_up(p, cwd):
+                    self.cannot = "ccx walk skipped with --image because page logs could contain the image"
+                return
             self.plan = walk.begin(p, cwd, run_id, before, req.walk_setup)
         except (OSError, ValueError) as e:
             self.cannot = str(e)[:300]
@@ -2715,6 +2720,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             sent = for_antigravity_read(prompt)
         elif shell_off:
             sent = for_no_shell_read(prompt)
+        if req.images and resume_id:
+            # Follow-ups and retries have no Permission line. The text task may have requested --parallel.
+            sent += ("\nIgnore any earlier permission or request for parallel work (--parallel). "
+                     "Work alone, do not start sub-agents (spawn_agent) or share images with other agents.")
         if sent != prompt and prompt is first_prompt and not record["attempts"]:
             (run_dir / "prompt.md").write_text(user_words.attach(sent, words), encoding="utf-8")
         text = deadline_prompt(user_words.attach(sent, words), cfg, timeout)

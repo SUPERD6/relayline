@@ -896,15 +896,41 @@ def check_image_history(p: Paths, record: dict) -> None:
             raise ValueError(cannot_verify) from exc
 
 
+def session_ids(record: dict) -> set[str]:
+    """The main session and those of the attempts, in a full record or its ledger row."""
+    more = record.get("sessions")
+    ids = (record.get("session_id"), *(more if isinstance(more, list) else ()),
+           *(a.get("session_id") for a in attempts_of(record)))
+    return {s for s in ids if isinstance(s, str) and s}
+
+
+def image_sessions(p: Paths, history: list[dict]) -> set[str]:
+    """A missing row can mean a live run or a damaged ledger, even with final.row still present.
+    List the run names once and open only records without a ledger row."""
+    from .images import attached
+
+    found = {sid for row in history if row.get("to") == "codex" and attached(row) for sid in session_ids(row)}
+    try:
+        missing = set(os.listdir(p.runs)).difference(runs_by_id(history))
+    except FileNotFoundError:
+        return found
+    patience = Patience()
+    for rid in missing:
+        record, _ = look_record(p.runs / rid / "run.json", patience=patience)
+        if record and record.get("to") == "codex" and attached(record):
+            found.update(session_ids(record))
+    return found
+
+
 def had_images(p: Paths, record: dict, history: list[dict] | None = None) -> bool:
     """An earlier run id can name the same conversation as a later turn that attached images."""
-    if record.get("images") or record.get("image_count"):
+    from .images import attached
+
+    if attached(record):
         return True
-    sid = record.get("session_id")
-    if not sid or record.get("to") != "codex":
+    if record.get("to") != "codex" or not (ids := session_ids(record)):
         return False
-    return any(r.get("image_count") and sid == r.get("session_id")
-               for r in reversed(rows(p) if history is None else history))
+    return not ids.isdisjoint(image_sessions(p, rows(p) if history is None else history))
 
 
 def read_row(line: str) -> dict | None:

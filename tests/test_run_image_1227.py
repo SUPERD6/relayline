@@ -15,7 +15,8 @@ import pytest
 
 from test_adapters import AdapterEnv
 
-from ccx import credential_guard, delegate, envfail, images, leadview, needsyou, queue, receipt, runners, same_task, standby, stop
+from ccx import (credential_guard, delegate, envfail, images, leadview, ledger, needsyou, queue, receipt, runners,
+                 same_task, standby, stop)
 from ccx.agents import codex
 from ccx.cli import parse
 from ccx.cliparts import Invocation
@@ -97,6 +98,21 @@ class TestImageInput(AdapterEnv):
         self.assertEqual(again["argv"][:2], ["exec", "resume"])
         self.assertEqual(attached(first), [str(self.shot.resolve())])
         self.assertEqual(attached(again), attached(first))
+        for call in (first, again):
+            self.assertIn("do not start sub-agents", call["prompt"].lower())
+
+    def test_image_resume_revokes_parallel_even_without_a_model_catalog(self):
+        rid = self.j("run", *READ, "--parallel", "Read both files")["run_id"]
+        self.assertIn("start one sub-agent", self.calls()[-1]["prompt"])
+        out = self.j("resume", rid, "--image", self.shot.name, "Check this detail")
+        self.assertEqual(out["subagent_tools"], "told only")
+        sent = self.calls()[-1]
+        self.assertEqual(sent["argv"][:3], ["exec", "resume", self.rec(rid)["session_id"]])
+        self.assertIn("multi_agent_v2", sent["argv"])
+        self.assertNotIn("start one sub-agent", sent["prompt"])
+        self.assertIn("do not start sub-agents", sent["prompt"].lower())
+        self.assertIn("earlier", sent["prompt"].lower())
+        self.assertIn("parallel", sent["prompt"].lower())
 
     def test_image_failure_overrides_a_successful_answer_and_zero_exit(self):
         for name, message in (("FAKE_ERROR_ITEM", "Could not attach image. Ignoring this input."),
@@ -369,6 +385,21 @@ class TestImageInput(AdapterEnv):
         self.assertEqual([attached(c) for c in self.calls()], [[], [str(self.shot.resolve())], []])
         self.assertTrue(all("resume" not in c["argv"] for c in self.calls()))
 
+    def test_older_run_cannot_bypass_a_damaged_image_row(self):
+        p = Paths(self.hub)
+        self.env["CCX_LEAD_SESSION"] = "synthetic-lead"
+        first = self.j("run", *READ, "Inspect")["run_id"]
+        second = self.j("resume", first, "--image", self.shot.name, "Check this detail")["run_id"]
+        self.assertEqual(self.rec(first)["session_id"], self.rec(second)["session_id"])
+        self.assertTrue((p.runs / second / "final.row").exists())
+        p.ledger.write_text(p.ledger.read_text(encoding="utf-8").replace(second, second + '"'), encoding="utf-8")
+        self.assertEqual(set(ledger.runs_by_id(ledger.rows(p))), {first})
+        for args in (("resume", first), ("run", "--after", first, "--to", "claude")):
+            with self.subTest(args=args):
+                self.refused(*args, "Continue")
+        self.j("run", *READ, "Unrelated")
+        self.assertNotIn("resume", self.calls()[-1]["argv"])
+
     def test_no_check_or_baseline_can_copy_an_attachment_into_the_run(self):
         self.j("config", "set", "check.baseline", "on_fail")
         (self.work / "echo_png.py").write_text(
@@ -444,6 +475,32 @@ class TestImageInput(AdapterEnv):
         out = self.j(*fresh, "--session", "personal-", "--no-model")
         self.assertIn("Inspect the menu", Path(out["handoff"]).read_text(encoding="utf-8"))
 
+    def test_carry_on_checks_an_old_unlogged_attempt_before_looking_for_a_transcript(self):
+        p = Paths(self.hub)
+        run = p.runs / "20000101-100000-abcd"
+        run.mkdir(parents=True)
+        sid = "01234567-89ab-cdef-0123-456789abcdef"
+        rec = {"run_id": run.name, "to": "codex", "images": [self.shot.name], "state": "finished",
+               "session_id": None, "attempts": [{"agent": "codex", "session_id": sid}]}
+        (run / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        (run / "final.row").touch()
+        self.refused("run", "--to", "claude", "--carry-on", f"codex:{sid}", "--old-stopped", "Continue")
+
+    def test_personal_transcript_does_not_reopen_unrelated_booked_runs(self):
+        from ccx.commands.memory import transcript_handoff
+
+        p = Paths(self.hub)
+        rows = [{"to": "codex", "run_id": f"run-{i}", "session_id": f"sid-{i}", "image_count": i % 2}
+                for i in range(32)]
+        for row in rows:
+            (p.runs / row["run_id"]).mkdir(parents=True)
+        p.ledger.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        self.rollout("01234567-89ab-cdef-0123-456789abcdef", "codex_desktop")
+        with mock.patch.object(ledger, "read_record", wraps=ledger.read_record) as opened:
+            _, text = transcript_handoff(p, self.work, "codex", use_model=False)
+            self.assertIn("Inspect the menu", text)
+            opened.assert_not_called()
+
     def test_no_start_on_bad_file_or_unsupported_route(self):
         self.refused("run", *READ, "--image", "missing.png", "Check", why="cannot be read")
         self.refused("run", "--to", "claude", "--image", self.shot.name, "Check", why="--to codex")
@@ -475,6 +532,53 @@ class TestImageInput(AdapterEnv):
         self.refused("q", "add", "--plan", str(plan), why="image inputs")
         self.assertFalse(queue.load(self.work)["items"])
         self.refused("batch", str(plan), why="image inputs")
+
+
+def test_image_write_never_starts_a_configured_walk(monkeypatch):
+    from ccx import walk
+    from test_walk import Shop, URL
+
+    # Even before the fix, only echo a generated PNG and exit. No server or browser.
+    monkeypatch.setattr(walk, "_free_port", lambda: 12345)
+    monkeypatch.setattr(walk, "_taken", lambda url: False)
+    monkeypatch.setattr(walk, "_answers", lambda url: False)
+    monkeypatch.setattr(walk, "BACKGROUND_S", 0)
+    with Shop("run") as shop:
+        shop.playwright(True)
+        (shop.work / "shot.png").write_bytes(png())
+        (shop.work / "echo.py").write_text(
+            "import base64, pathlib\n"
+            "print('data:image/png;base64,' + base64.b64encode(pathlib.Path('shot.png').read_bytes()).decode())\n",
+            encoding="utf-8")
+        walk.set_for(shop.p, shop.work, f'"{sys.executable}" echo.py {{port}}', URL)
+        rec = shop.go({"index.html": "<h1>New</h1>"}, [{"see": "New"}], images=images.check(shop.work, ["shot.png"]))
+        folder = shop.p.runs / rec["run_id"]
+        leaked = [f.name for f in folder.rglob("*") if f.is_file() and ENCODED.encode() in f.read_bytes()]
+        assert leaked == []
+        assert not (folder / "walk").exists()
+        assert ".ccx/walk/" not in shop.said_to("codex")[0]
+        assert rec["ok"] and rec["walk"]["state"] == walk.NOT_WALKED
+        assert "--image" in receipt.compact(rec)["walk"]
+
+
+@pytest.mark.parametrize("logged", [True, False])
+def test_history_checks_attempt_ids_without_reopening_booked_runs(tmp_path, logged):
+    p = Paths(tmp_path)
+    first = {"to": "codex", "run_id": "earlier", "session_id": "sid"}
+    later = {"to": "codex", "run_id": "later", "session_id": None, "images": ["shot.png"],
+             "attempts": [{"agent": "codex", "session_id": "sid"}]}
+    for rec in (first, later):
+        folder = p.runs / rec["run_id"]
+        folder.mkdir(parents=True)
+        (folder / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+    rows = [first]
+    if logged:
+        rows.append({"to": "codex", "run_id": "later", "image_count": 1, "sessions": ["sid"]})
+    with mock.patch.object(ledger, "read_record", wraps=ledger.read_record) as opened:
+        assert not ledger.had_images(p, {**first, "session_id": "unrelated"}, rows)
+        assert ledger.had_images(p, first, rows)
+        assert ledger.had_images(p, {**first, "session_id": None, "attempts": [{"session_id": "sid"}]}, rows)
+        assert {call.args[0].parent.name for call in opened.call_args_list} == (set() if logged else {"later"})
 
 
 def test_check_local_files_and_recheck_the_same_content(tmp_path):

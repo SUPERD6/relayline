@@ -90,9 +90,6 @@ def begin(p, a, held) -> dict | None:
     held.enter_context(_folder(p, a, cwd, f"carrying on from {a.carry_on} with {a.to}", a.bg or a.dry_run))
     tool, _, session = a.carry_on.partition(":")
     session = session or found or _the_one(p, tool, cwd, lead_session_id(_caller(a.caller)) or "", a.to)
-    if tool == "codex" and any(r.get("images") or r.get("image_count") for r in _runs_with(p, session)):
-        from ..images import FOLLOW_UP
-        raise ValueError(f"--carry-on cannot forward images. {FOLLOW_UP}")
     f, page, said = _read(p, tool, session, cwd)
     st, here, place = whereabouts.stands(tool, f, cwd)
     if not a.old_stopped:
