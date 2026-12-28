@@ -853,6 +853,33 @@ def _join_examples(t: str) -> str:
     return "".join(sentences)
 
 
+def _test_arguments_only(step: str) -> bool:
+    """A config edit needs positive evidence for the entire trailing command."""
+    # _FINAL_TEST already checked the syntax. Only the command and its
+    # arguments contain ASCII words. A selector takes exactly one value.
+    args = _COMMAND_ARG.finditer(_SELECTOR.sub(" ", step))
+    next(args, None)  # executable, if this is not a Chinese test instruction
+    option = False
+    for token in args:
+        arg = token[0]
+        # An option can carry its value (--maxfail=1) or take a
+        # separate count (--maxfail 1). A bare exit number cannot.
+        count = option and arg.isdecimal()
+        option = arg.startswith("-") and "=" not in arg
+        if count or re.match(r"-[-a-zA-Z]", arg) or _unquote(arg) != arg:
+            continue
+        # A directory may end in /. or \. and be followed by another
+        # path or option. Do not consume arbitrary prose or status=value
+        # as further arguments, even when a period touches the directory.
+        if "=" in arg:
+            return False
+        if arg in (".", "..", "run", "check", "test", "tests") or _NAMED_FILE.fullmatch(arg):
+            continue
+        if not re.search(r"[/\\*]", arg):
+            return False
+    return True
+
+
 def _config_mode(left: str, right: str, limit: str) -> str:
     """One complete config command, with a single, independent limit."""
     # A line break may follow the punctuation. Keep a leading dot on
@@ -877,7 +904,8 @@ def _config_mode(left: str, right: str, limit: str) -> str:
     target = action[head.end():].replace("，", ",")
     files, comma, step = target.rpartition(",")
     step = step.strip()
-    if comma and _FINAL_TEST.fullmatch(step):
+    test = comma and _FINAL_TEST.fullmatch(step)
+    if test:
         # The command grammar admits periods in paths, including ../tests.
         # A word followed by a period and more prose ends the instruction
         # ("pytest -q failed. Exit code 1"). Ignore quoted arguments here.
@@ -893,6 +921,8 @@ def _config_mode(left: str, right: str, limit: str) -> str:
         return ""
     if not all(s.isascii() and _NAMED_FILE.fullmatch(s) for s in names):
         return ""
+    if test and not _test_arguments_only(step.rstrip(" .")):
+        return "read"
     # No arbitrary prose in the limit either. A list of examples can
     # contain a verb-like filename, and is never an independent order.
     if not limit:

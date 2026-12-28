@@ -316,6 +316,28 @@ def test_an_exit_report_after_a_directory_is_not_a_test_argument(path, report):
         assert resolve_mode(None, text)["mode"] == "read", text
 
 
+@pytest.mark.parametrize(("args", "expected"), [
+    ("../tests/. Exit code = 1", "read"),
+    (r"..\tests\. Exit code=1", "read"),
+    ("../tests/.Exit code=1", "read"),
+    ("../tests/. Segmentation fault", "read"),
+    ("--rootdir=. 3 errors", "read"),
+    ("../tests/ status=1", "read"),
+    ("../tests/. -k failed", "write"),
+    ("../tests/ --maxfail 1 --status=failed", "write"),
+    (r"..\tests\ --rootdir=. -k 'failed or passed'", "write"),
+    ('. tests/failed.py --filter="Exit code = 1"', "write"),
+])
+def test_a_config_order_requires_a_complete_test_command(args, expected):
+    for space in ("", " "):
+        order = f"修复{space}src/Dockerfile，完成后运行 pytest {args}"
+        for text in ("别改测试。" + order + ".", order + "。别改测试"):
+            assert resolve_mode(None, text)["mode"] == expected, text
+            assert resolve_mode("read", text)["mode"] == "read"
+            assert resolve_mode("write", text)["mode"] == "write"
+        assert resolve_mode(None, "别改 Dockerfile。" + order)["mode"] == "read"
+
+
 @pytest.mark.parametrize("file", ["login.py", "Dockerfile"])
 @pytest.mark.parametrize("path", [
     ".", "..", "./tests", "--rootdir=.", "../tests", r"..\tests", "../../tests", r"lib\..\tests",
