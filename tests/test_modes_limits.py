@@ -5,6 +5,12 @@ from ccx.modes import resolve_mode
 
 
 @pytest.mark.parametrize(("order", "limit", "overlap", "separator", "status"), [
+    ("新建login.py", "别改测试", "别改login.py", "，", "：已完成"),
+    ("修改login.py", "别改测试", "别改*.py", "，", "：已上线"),
+    ("Please update from Python 3.11 to Python 3.12 in `pyproject.toml`", "don't touch the tests",
+     "don't touch `pyproject.toml`", ", ", ": done"),
+    ("Update from 1.0 to 2.0 in 'config.json'", "don't touch docs", "don't touch config.json", ", ", ": done"),
+    ('Update from 1.0 to 2.0 in "src/config.json"', "don't touch docs", "don't touch src/", ", ", ": done"),
     ("请修改src/main.py里的登录逻辑", "别改测试", "别改main.py", "，", "：已完成"),
     ("请修改src/main.py里的登录逻辑", "别改文档", "别改登录", "，", "：已上线"),
     ("请修改src/main.py里的登录逻辑", "其他的不要改", "其他的 *.py 不要改", "，", "：已完成"),
@@ -53,6 +59,11 @@ def test_an_unqualified_prohibition_survives_a_filename_in_the_next_sentence(ban
     ("Do not edit files in tests/. Fix login.", "write"),
     ("Do not edit scripts, e.g. update.py. Please update from v1 to v2 in update.py.", "read"),
     ("别改脚本：新建src/login.py，删除src/logout.py。", "read"),
+    ("别改脚本：新建login.py，修改exit.py。", "read"),
+    ("修复已经上线了，别改脚本：修改login.py，新建login.py。", "read"),
+    ("新建login.py 已完成，别改测试", "read"),
+    ("新建login.py，别改任何文件", "read"),
+    ("Update from 1.0 to 2.0 in `config.json', don't touch docs.", "read"),
     ("别改脚本：新建src/login.py。修复登录报错。", "write"),
     ("新建src/login.py 已完成，别改测试", "read"),
     ("任务：新建src/login.py，别改测试", "write"),

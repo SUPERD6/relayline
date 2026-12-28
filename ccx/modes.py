@@ -146,7 +146,7 @@ _FILE_EDIT = re.compile(
 _DIRECT_EDIT = re.compile(
     _POLITE + r"update\s+from\s+(?:(?P<product>[a-z][\w.+-]*)\s+(?=v\d|\d+\.))?(?P<old>" + _VERSION + r")"
     + r"\s+to\s+(?:(?P=product)\s+)?(?P<new>" + _VERSION + r")"
-    + rf"(?:\s+in\s+(?P<file>{_FILE_STEM}\.[a-z]\w*))?"
+    + rf"""(?:\s+in\s+(?P<quote>['"`]?)(?P<file>{_FILE_STEM}\.[a-z]\w*)(?P=quote))?"""
     + r"|" + _PLEASE + r"(?:修复(?P<component>\w{0,16})(?:无法|不能|没法)(?:正常)?(?P<action>发布|上线|完成)"
     r"|把(?P<subject>\w{1,24})(?:删掉|[改换][成为]\s*(?P<value>#?\w{1,24})))", re.I)
 
@@ -189,12 +189,13 @@ def _group_depth(depth: int, text: str) -> int:
 
 
 def _subject(clause: str, *, in_list: bool = False):
-    """A directory can separate a Chinese order from its target, except inside a file list."""
+    """Allow 修改login.py as an order, but never split a name from a protected list."""
     if edit := _FILE_EDIT.match(clause):
         prefix = clause[:edit.start("file")]
         if prefix[-1].isspace() or edit["subject"] or _REQUEST.search(prefix):
             return edit
-        if not in_list and ("/" in edit["file"] or "\\" in edit["file"]):
+        file = edit["file"]
+        if not in_list and (file.isascii() or "/" in file or "\\" in file):
             tail = clause[edit.end():].lstrip()
             if not tail or tail[0] in ",，。;；!！:：.":
                 return edit
@@ -360,7 +361,7 @@ def _conflicts(fields: dict[str, str | None], protected: tuple[str, ...]) -> boo
     scope = scope.casefold().replace("\\", "/")
     targets = []
     for key, word in fields.items():
-        if not word:
+        if not word or key == "quote":
             continue
         name = word.casefold().replace("\\", "/")
         if key not in ("file", "subject", "value") or not _FILE_TOKEN.fullmatch(name):
