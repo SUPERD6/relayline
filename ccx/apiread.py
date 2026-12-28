@@ -523,10 +523,12 @@ class Reads:
                 owners = self._piece_projects()
             owner = viewdata.shown_project(root)
             pid = viewdata.project_key(owner)
-            if owners.get(pid) != owner or not owner.is_dir() or "projects" in self.unread:
+            if "projects" in self.unread or owners.get(pid) != owner or not self._try("needs", owner.is_dir, False):
                 self.unread.add("needs")
                 continue
-            where = self._piece_folder(root)
+            # If only a linked worktree is inaccessible, keep the reminder under its known project without a command.
+            reachable = root == owner or self._try("needs", root.is_dir, False)
+            where = self._piece_folder(root) if reachable else ""
             for it, amount in stopped:
                 # Refresh the hint if the command would select a different queue, even without a new event.
                 nid = need("cap", [str(root), it["id"], amount, bool(where)], "piece_cap", project=pid,
@@ -571,7 +573,8 @@ class Reads:
     def _piece_folder(root: Path) -> str:
         """Only print a command if the folder can be named and still selects this exact queue."""
         where = in_folder(root)
-        if where == " --cwd FOLDER" or clean(root) != str(root) or not root.is_dir():
+        # The chat page collapses repeated spaces in inline code, even between quotes.
+        if where == " --cwd FOLDER" or "  " in where or clean(root) != str(root):
             return ""
         try:
             # Same choice as queuerules.root_of, but keep a failed Git lookup distinct from a non-repository.

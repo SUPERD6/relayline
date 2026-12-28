@@ -510,8 +510,9 @@ class TestReads(AdapterEnv):
     def test_an_unquotable_queue_folder_is_not_a_literal_retry_target(self):
         # An older catalog can list linked worktrees separately. They share a displayed project, but each has a q1.
         key = "sk-" + "a1b2" * 8
-        roots = {"main": self.work.resolve(), "side": self.work.parent / "side", "special": self.work.parent / "docs & tests",
-                 "private": self.work.parent / key}
+        # The chat page displays both "A  B" and "A B" as "A B" in inline code.
+        roots = {"main": self.work.resolve(), "side": self.work.parent / "A B", "double": self.work.parent / "A  B",
+                 "special": self.work.parent / "docs & tests", "private": self.work.parent / key}
         for name, root in roots.items():
             if name != "main":
                 subprocess.run(["git", "worktree", "add", "-q", "--detach", str(root)], cwd=self.work, check=True, capture_output=True)
@@ -525,13 +526,45 @@ class TestReads(AdapterEnv):
             self.assertEqual(set(by), set(roots))
             for name in ("main", "side"):
                 self.assertIn(f"`ccx q{runroot.in_folder(roots[name].resolve())} run --retry q1 --max-usd 1.25`", by[name])
-            for name in ("special", "private"):
+            for name in ("double", "special", "private"):
                 with self.subTest(lang=lang, queue=name):
                     self.assertNotIn("ccx q", by[name])
                     self.assertNotIn(key, by[name])
                     self.assertIn(guidance, by[name])
                     self.assertIn("q1", by[name])
                     self.assertIn("1.25", by[name])
+
+    def test_an_inaccessible_piece_folder_does_not_hide_other_needs(self):
+        main = self.work.resolve()
+        side, other = main.parent / "side", main.parent / "other"
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(side)], cwd=main, check=True, capture_output=True)
+        other.mkdir()
+        projects.save(self.p, {"projects": [{"path": str(root)} for root in (side, other)]})
+        for root in (side, other):
+            piece = queue.add(root, root.name, "work")["id"]
+            queue.update(root, piece, status="blocked", why=queue.STOPPED, cap_hit={"said": "used up", "usd": 1.25})
+        rid = self.record(cwd=str(other), ok=False, kind="max_usd", max_usd={"cap": 1, "spent": 1.2})
+        is_dir = Path.is_dir
+
+        def check(path):
+            if path == denied:
+                raise PermissionError
+            return is_dir(path)
+
+        # Check the piece reader's own unread flag, independent of the scan for unrelated approvals.
+        for denied in (main, side):
+            with (self.subTest(denied=denied), mock.patch.object(Path, "is_dir", check),
+                  mock.patch.object(apiread.waiting, "asks", return_value=([], 0))):
+                look = self.ask("look", only=["needs"], lang="en")
+                self.assertEqual(look.get("unread"), ["needs"])
+                self.assertIn(rid, [n.get("job") for n in look["needs"]])
+                by = {n["why"]: n["yourself"] for n in look["needs"] if not n.get("job")}
+                self.assertIn("run --retry q1", by["other"])
+                if denied == main:
+                    self.assertNotIn("side", by)
+                else:
+                    self.assertNotIn("ccx q", by["side"])
+                    self.assertIn("Do not retry", by["side"])
 
     def test_a_piece_retry_tracks_the_queue_selected_by_the_cli(self):
         import shlex
