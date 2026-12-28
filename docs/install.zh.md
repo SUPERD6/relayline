@@ -388,6 +388,24 @@ ccx sync [--apply] [--only skills,memory,hooks,mcp,command]
 ccx doctor
 ```
 
+**预览一件任务涉及的两个仓库（试用，#2250）。** 从 `ccx projects` 选两个准确的项目名，分别写一条单行检查命令。
+`--budget` 填两个仓库合计的美元预算，必须大于零。
+
+```bash
+ccx projects pair "同步订单字段" --repo api "python -m pytest" --repo web "npm test" --budget 2.50
+```
+
+先看 `plans` 中两份计划，逐一核对路径、本地分支、起始提交、检查命令、规则文件和自主级别。审批摘录只供提示，
+还要读完整的项目规则和上级目录规则。以后复核时，在原命令末尾加 `--expect-plan ID`，将 ID 换成第一次返回的完整
+`plan_id`。简报、两仓及顺序、检查、总预算、项目和 Git 目录身份、识别到的远端、分支或提交、规则内容、
+所列权限有变化时，复核会拒绝并返回退出码 3。计划编号只用来比对。即使两个项目分别获过单仓许可，
+本次双仓任务仍需两边各自授权。
+
+仅支持项目清单扫描范围内、已在本地分支上提交过的普通主工作目录。别名、关联工作树、相互嵌套的仓库和
+识别出同一远端的两份克隆都会被拒绝。首次预览要核对路径。复核不加锁，未提交的代码不参与比对。
+预检不建工作树、不跑检查、不预扣预算、不派活，`check_result` 为 `null`。只用临时仓库测过。
+尚未验证真实工具的隔离边界，也没有实现关联运行、恢复和撤回。
+
 **硬盘与上下文防爆护栏（`#1500`）**：新会话开局时，未读交接展示最新 1 条外加最多 **5** 条较早未读的单行摘要（`HANDOFF_OLDER_MAX = 5`），超出条数只写省略计数并推进已读游标，避免下次开局再次刷屏。这些只报过数、没显示过，所以 `prune` 不动它们（回执除外：它说的内容一般在原交接的记录里也有，原文在压缩包里）。`ccx project prune` 默认只读 **dry-run 预览**（`--cwd` 写在 `prune` 前后均可）；加 `--apply` 后，把旧文件收进一个能再打开的压缩包（[收拾旧文件](tidy.zh.md)）：① 仅收超出 `--keep-handoffs`（默认 `50`，始终保留最新 1 条、所有未读交接，以及对方其实还没收到的：开局只报过数的、要了回执（用了 `--target-session`，或经 `--wake`、`handoff.auto_wake` 给能显示提示的工具留了唤醒提示）还没回的、回了 `blocked` 的、从没标成 `read` 的；`kept` 写原因、`handoff_id` 和在等谁，`kept_note` 写怎么放行。旧版本开局只报过数的，只有 `.ccx/handoff.receipts.json` 里还记着 `delivered` 才认得出）的已读旧交接；② 仅收超过 `--keep-reports-days`（默认 `30` 天）的 `.ccx/reports/` 旧文件；③ hub 的 `runs/` 仅做只读统计（`--keep-runs-days`，默认 `30` 天，不删除账本记录；加 `--run-output` 才把旧运行的原始输出打包）；④ 仅对干净、已合入基线、未锁定、无活跃/启动中运行、无进行中 git 操作（如 rebase/merge）、无嵌套工作树的 `ccx/*`（或 detached）链接工作树执行不带 `--force` 的 `git worktree remove`（拒绝符号链接/Windows 联结越界，绝不静默删用户非 `ccx/` 分支或未合并改动）；没推送的、没做完的活还要用的也留着（[哪些算](tidy.zh.md)）；里面有被 git 忽略的文件（例如 `.env`）的也留着，在 `ignored` 里列出名字，因为删掉就没有第二份了，只有工具能重新生成的（`node_modules`、`__pycache__`、最上层没有别的东西的虚拟环境、带标记的缓存文件夹等）才跟着一起清。里面有让 git 别看的已跟踪文件（`assume-unchanged`、`skip-worktree`）的也留着，在 `hidden` 里列出名字。已经进了 git 的交接和报告照样归档，并列在 `tracked_by_git` 里：归档后 `git status` 会显示它们被删除。
 
 **可控交接唤醒与回执状态（`#1499`）**：`ccx handoff` 在 `.ccx/handoff.receipts.json` 中严格区分四态：`delivered`（已投递）、`read`（已读）、`accepted`（明确接手）、`blocked`（受阻）；开局展示或只读查看最多只推进到 `read`，绝不算作 `accepted`，也不会将已接手/受阻回退为已读。自动唤醒**默认关闭**（可用 `ccx config set handoff.auto_wake true` 开启，默认 `false`，不启常驻后台服务），仅在显式传 `--wake [--target-session ID]` 或开启配置时，为目标客户端/会话写入按项目隔离的 `UserPromptSubmit` 下一轮唤醒提示（由目标会话下一轮钩子读取，按 `ccx/wake.py` 24 小时后过期，不会直接强推空闲窗口；未传 `--target-session` 时由同目录目标厂商下一个触发轮次的会话接收，同厂商自交接须指定不同 `--target-session` 防止唤醒自己；广播 `--to any` 或无 hook 能力的工具会保持可见待收状态，不静默丢弃）。传入 `--handoff-id ID` 可对同源同内容重投幂等防重，并对不同发送方/目标/正文/会话的冲突重投报错。接收方可用 `ccx handoff --ack ID --by AGENT --state read|accepted|blocked [--step ...] [--reason ...] [--write-receipt]` 回报状态，用 `ccx handoff --receipt-status [--handoff-id ID]` 只读查看；回执固定带 `transfer_lead: false`（不转移总主管权）、不覆盖 `.ccx/handoff.md`、绝不触发循环唤醒，且回执本身不可被再次 `--ack`。
