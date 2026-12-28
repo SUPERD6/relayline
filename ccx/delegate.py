@@ -3732,28 +3732,20 @@ def run(req: Request, p: Paths, beat: _Beat) -> dict:
             # The parent already ran. Keep its checkout and cost for the queue, even if
             # the branch changes back before the caller sees this refusal.
             record.update(worktree_changed=True, fix_round_not_started=str(e))
-            _write_record(run_dir, record)
-            return record
         except DispatchStopped as e:
             record |= {"fix_round_not_started": str(e)} if isinstance(e, HubUnknown) else {"stop_requested": True}
-            _write_record(run_dir, record)
-            return record
         except holds.Held:                 # #1656: nothing started: the review's issues stay the final result
             look_at_git_config()
-            _write_record(run_dir, record)
-            return record
         except ModelNotAllowed as e:       # #1059: the fix round's first rung is outside security.allowed_models
             # nothing started: like a capped fix round, the review's issues stay the final result (kind review_issues)
             _stopped_by_list(record, {"step": FIX_ROUND_STEP, "agent": req.to,
                                       "wanted": getattr(e, "wanted", None), "why": str(e), "action": "stop"})
-            _write_record(run_dir, record)
-            return record
         except (NoRungLeft, NotInstalled, diskroom.NotStarted, SessionBusy) as e:
             # #1687, today's budget, no space (#1876), or its agent itself is still at work: nothing started, the issues go to the lead
             record["fix_round_not_started"] = str(e)
-            _write_record(run_dir, record)
-            return record
-        return link_fix(p, record, fix)
+        else:
+            return link_fix(p, record, fix)
+        _write_record(run_dir, record)     # a refusal leaves the parent as the only result
     return record
 
 
