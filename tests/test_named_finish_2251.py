@@ -117,8 +117,7 @@ class TestRecoveryCopy(FinishEnv):
         (run / "run.json").write_text(json.dumps(rec), encoding="utf-8")
         return wt, piece
 
-    def test_redirected_live_copy_is_not_treated_as_an_unstarted_job(self):
-        wt, piece = self.left_in_queue()
+    def redirect(self, wt):
         git(self.work, "worktree", "move", str(wt), str(wt.with_name("original")))
         folder = self.work.parent / "different-project"
         folder.mkdir()
@@ -127,21 +126,74 @@ class TestRecoveryCopy(FinishEnv):
             _winapi.CreateJunction(str(folder), str(wt))
         else:
             wt.symlink_to(folder, target_is_directory=True)
+        return folder
+
+    def restore(self, wt):
+        if os.name == "nt":
+            wt.rmdir()
+        else:
+            wt.unlink()
+        git(self.work, "worktree", "move", str(wt.with_name("original")), str(wt))
+
+    def test_redirected_live_copy_is_not_treated_as_an_unstarted_job(self):
+        wt, piece = self.left_in_queue()
+        folder = self.redirect(wt)
         out = self.q("resume")
         assert not self.calls() and not list(folder.iterdir()), out
         current = self.items()[piece]
         assert current["status"] in ("doing", "blocked") and (current.get("live") or current.get("run")) == wt.name
         assert current["cost_unknown"] and out["spent_usd"] is None and out["spent_unknown_pieces"] == 1, out
         assert self.q("resume")["spent_usd"] is None
-        if os.name == "nt":
-            wt.rmdir()
-        else:
-            wt.unlink()
-        git(self.work, "worktree", "move", str(wt.with_name("original")), str(wt))
+        self.restore(wt)
         for _ in range(2):
             recovered = self.q("resume")
             assert recovered["spent_usd"] == 0.23 and not recovered.get("spent_unknown_pieces"), recovered
         assert not self.calls() and self.items()[piece]["run"] == wt.name
+
+    def test_an_earlier_unknown_charge_does_not_hide_the_wait_for_a_live_receipt(self):
+        wt, piece = self.left_in_queue()
+        wq.update(self.work, piece, cost_unknown=True, cost_usd=0.04)
+        self.redirect(wt)
+        assert self.q("resume")["spent_usd"] == 0.04
+        record = self.paths.runs / wt.name / "run.json"
+        saved = record.rename(record.with_suffix(".saved"))
+        out = self.q("resume")
+        assert not self.calls() and self.items()[piece]["live"] == wt.name, out
+        saved.rename(record)
+        self.restore(wt)
+        for _ in range(2):
+            out = self.q("resume")
+            assert out["spent_usd"] == 0.27 and out["spent_unknown_pieces"] == 1, out
+        assert not self.calls() and not self.items()[piece].get("pending_cost")
+
+    def test_a_capped_piece_with_no_session_can_restart_after_deletion(self):
+        wt, piece = self.left_in_queue()
+        record = self.paths.runs / wt.name / "run.json"
+        rec = {**self.rec(wt.name), "max_usd": {"cap": 0.2, "spent": 0.23}, "session_id": None,
+               "ok": False, "kind": "max_usd", "result": None}
+        record.write_text(json.dumps(rec), encoding="utf-8")
+        wq.update(self.work, piece, max_usd=0.2)
+        shutil.rmtree(wt)
+        self.q("resume")
+        assert self.items()[piece]["why"] == wq.STOPPED and not self.calls()
+        out = self.q("run", "--retry", piece, "--max-usd", "2", "--from", "claude")
+        assert self.calls() and "resume" not in self.calls()[0]["argv"], out
+        assert self.items()[piece]["cost_usd"] > 0.23
+
+    def test_a_manual_rename_in_the_worktree_folder_is_not_a_deletion(self):
+        wt, piece = self.left_in_queue()
+        moved = wt.rename(wt.with_name("renamed"))
+        (moved / "shared.txt").write_bytes(b"mine")
+        out = self.q("resume")
+        assert not self.calls() and self.items()[piece]["status"] == "blocked", out
+        assert (moved / "shared.txt").read_bytes() == b"mine"
+
+    def test_a_missing_folder_with_a_different_registered_branch_does_not_restart(self):
+        wt, piece = self.left_in_queue()
+        git(wt, "switch", "-qc", "user")
+        wt.rename(self.work.parent / "elsewhere")
+        out = self.q("resume")
+        assert not self.calls() and self.items()[piece]["status"] == "blocked", out
 
     def test_moved_automatic_copy_is_not_a_deletion(self):
         wt, piece = self.left_in_queue()
@@ -189,6 +241,28 @@ class TestRecoveryCopy(FinishEnv):
         assert not git(wt, "diff", "--cached", "--name-only")
         current = self.items()[piece]
         assert current["run"] == wt.name and current["resume"] and not current.get("failures")
+
+    def test_redirect_after_start_selection_is_refused_before_dispatch(self):
+        wt, piece = self.left_in_queue()
+        record = self.paths.runs / wt.name / "run.json"
+        record.write_text(json.dumps({**self.rec(wt.name), "session_id": "existing"}), encoding="utf-8")
+        wq.update(self.work, piece, status="todo", resume=True, run=wt.name, live=None,
+                  branch="ccx/" + wt.name, worktree=str(wt))
+        item, start = wq.load(self.work)["items"][piece], delegate._worktree_start
+
+        def redirected(*args):
+            result = start(*args)
+            folder = self.redirect(wt)
+            git(folder, "init", "-q")
+            git(folder, "commit", "-qm", "base", "--allow-empty")
+            return result
+
+        self.env["FAKE_WRITE"] = "mark.txt=wrong"
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(delegate, "_worktree_start", redirected):
+            row = workqueue._one(item, self.work, "claude", self.paths, load_config(self.paths),
+                                 worktree=True, got={"queue_run": "q-test"})
+        assert not (wt / "mark.txt").exists() and not self.calls(), row
+        assert "worktree" in row["skipped"] and self.items()[piece]["run"] == wt.name
 
     def test_a_new_receipt_cannot_authorize_a_different_branch(self):
         wt, piece = self.left_in_queue()

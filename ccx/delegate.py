@@ -1966,11 +1966,14 @@ def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_
         req.before_start = None
 
 
+_CHECKOUT_CHANGED = "worktree changed; restore the original checkout and branch first"
+
+
 def _resume_checkout(req: Request, prev: dict, cwd: Path | None = None) -> None:
     if not req.queue_run:                         # #1217: the person can intentionally change branches
         named_worktree.require(prev, cwd)
     elif named_worktree.unavailable(prev, cwd):
-        raise BranchUnavailable("worktree changed; restore the original checkout and branch first")
+        raise BranchUnavailable(_CHECKOUT_CHANGED)
 
 
 def _worktree_request(req: Request, prev: dict | None) -> None:
@@ -1999,6 +2002,29 @@ def _worktree_start(req: Request, run_id: str, prev: dict | None, p: Paths) -> t
         # Committing in the original checkout does not bring those changes into another branch.
         info["base_note"] = f"base: {info['base_ref']}, uncommitted changes not included" if info.get("base_ref") else note
     return wt, info
+
+
+def _bind_checkout(req: Request, run_id: str, prev: dict | None, p: Paths, beat: _Beat) -> tuple[Path, dict, str | None]:
+    """Bind all subsequent checks to the checkout and branch selected for this dispatch."""
+    cwd, base_info = _worktree_start(req, run_id, prev, p)
+    beat.checkout = named_worktree.Running(cwd, queue=bool(req.queue_run))
+    # A redirect after _worktree_start can make the path look like an ordinary project. Do not
+    # inspect it, let alone dispatch there, when this run must still be inside a checkout.
+    if req.queue_run and beat.checkout.root is None and (
+            req.worktree or "automatic_copy" in (prev or {}) or "named_worktree" in base_info):
+        raise BranchUnavailable(_CHECKOUT_CHANGED)
+    if beat.checkout.root is not None and "named_worktree" not in base_info:
+        base_info["automatic_copy"] = beat.checkout.identity()
+    branch = _branch(cwd)                 # #1217: a resume says when the project is on another branch than before
+    if req.queue_run and beat.checkout.root:
+        # Never adopt a branch or checkout that changed while preparing this queue run.
+        expected = (prev or base_info.get("named_worktree") or {}).get("branch")
+        if not prev and not expected:
+            expected = f"ccx/{run_id}" if req.worktree else branch
+        if not expected or branch != expected or (prev and "automatic_copy" in prev
+                                                   and prev["automatic_copy"] != base_info.get("automatic_copy")):
+            raise BranchUnavailable(_CHECKOUT_CHANGED)
+    return cwd, base_info, branch
 
 
 @quota.reading_scope()
@@ -2137,19 +2163,7 @@ def run(req: Request, p: Paths, beat: _Beat) -> dict:
     if not room.take():             # #1876: before a worktree is made or anything is sent
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(run_dir))
 
-    cwd, base_info = _worktree_start(req, run_id, prev, p)
-    beat.checkout = named_worktree.Running(cwd, queue=bool(req.queue_run))
-    if beat.checkout.root is not None and "named_worktree" not in base_info:
-        base_info["automatic_copy"] = beat.checkout.identity()
-    branch = _branch(cwd)                 # #1217: a resume says when the project is on another branch than before
-    if req.queue_run and beat.checkout.root:
-        # Never adopt a branch or checkout that changed while preparing this queue run.
-        expected = (prev or base_info.get("named_worktree") or {}).get("branch")
-        if not prev and not expected:
-            expected = f"ccx/{run_id}" if req.worktree else branch
-        if not expected or branch != expected or (prev and "automatic_copy" in prev
-                                                   and prev["automatic_copy"] != base_info.get("automatic_copy")):
-            raise BranchUnavailable("worktree changed; restore the original checkout and branch first")
+    cwd, base_info, branch = _bind_checkout(req, run_id, prev, p, beat)
     beat.copied = folders.begin(p, cfg, req, run_dir, cwd, on_from)
     from . import git_pending
     # #766: in a read run ccx's own conflict check gets the read-mode git guard too (same switch as the sub-agent's)

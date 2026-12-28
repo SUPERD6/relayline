@@ -788,8 +788,8 @@ def _write_back(p, root: Path, item_id: str, dispatch_id: str | None, *, recover
             return False
         if dispatch_id and item.get("pending_cost") == dispatch_id and "cost_usd" in fields:
             # Clear only the temporary unknown for this dispatch, never an earlier unpriced attempt.
-            fields.update(pending_cost=None)
-            fields.setdefault("cost_unknown", False)
+            fields.update(pending_cost=None, prior_cost_unknown=None)
+            fields.setdefault("cost_unknown", bool(item.get("prior_cost_unknown")))
         wq._append(root, {"ev": "update", "id": item_id, **fields})
         return True
 
@@ -1614,7 +1614,7 @@ def _ready(a, q: dict, gate: bool) -> list[dict]:
     batch = getattr(a, "approved_batch", None)
 
     def anew(it):
-        if (it.get("resume") and it.get("run") and it.get("worktree") and not os.path.isdir(it["worktree"])
+        if ((it.get("resume") or wq.is_stopped(it)) and it.get("run") and it.get("worktree") and not os.path.isdir(it["worktree"])
                 and named_worktree.removed_automatic(_run_record(paths(), it["run"]) or {}, it["worktree"])):
             return {**it, "resume": False, "_copy_gone": True}
         return it
@@ -2199,12 +2199,14 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 # it may have finished, itself or in a review fix round: starting it again could redo it
                 lost = [r for r in unread if r == it.get("live")] or (
                     unread if runs and runs[-1].get("kind") == "review_issues" else [])
-                if not runs and it.get("live") and it.get("pending_cost") == it["live"]:
+                if (it.get("live") and it.get("pending_cost") == it["live"]
+                        and not any(r.get("run_id") == it["live"] for r in runs)):
                     lost = [it["live"]]  # a missing record seen earlier is no longer an unstarted dispatch
                 if lost:
                     # Leave the prior spend alone until this dispatch can be settled exactly once.
-                    if it.get("live") and not it.get("cost_unknown"):
-                        _write_back(p, root, it["id"], it["live"], recovery=batch, cost_unknown=True, pending_cost=it["live"])
+                    if it.get("live") and it.get("pending_cost") != it["live"]:
+                        _write_back(p, root, it["id"], it["live"], recovery=batch, cost_unknown=True,
+                                    pending_cost=it["live"], prior_cost_unknown=bool(it.get("cost_unknown")))
                     done.append({"id": it["id"], "cost_unknown": True, "skipped": f"the record of run {', '.join(lost)} cannot be read now, so "
                                  "how this piece ended is not known: try `ccx q resume` again. If the record stays "
                                  f"unreadable: `ccx q done {it['id']} --ok 1` only once you see this piece's work in the "
@@ -2265,8 +2267,10 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     done.append({"id": it["id"], "status": "doing", "run": last["run_id"], "skipped": busy})
                     continue
                 # the run it was in the middle of (a review's fix round included): its session goes on
-                run_id = last["run_id"] if last.get("session_id") else it.get("run")
-                progress = dict(status="todo", resume=bool(run_id), run=run_id, cost_usd=cost, live=None, **copy, **unk)
+                # The receipt identifies the copy even if there is no conversation to continue.
+                run_id = last["run_id"] if copy or last.get("session_id") else it.get("run")
+                resume = bool(last.get("session_id")) if copy else bool(run_id)
+                progress = dict(status="todo", resume=resume, run=run_id, cost_usd=cost, live=None, **copy, **unk)
                 if stopped:                              # before its run had written anything
                     progress.update(status="blocked", why=wq.STOPPED, **_capped(last))
                 else:
