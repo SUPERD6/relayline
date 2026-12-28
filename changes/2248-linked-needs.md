@@ -5,8 +5,10 @@
   offers to resume a queued run separately. Other pieces stay visible.
   When accepting work from a queue, the API checks the original folder and uses the run ID so another queue's
   piece with the same number cannot be accepted in its place. A copy adopted by the checkout or a subproject
-  goes through the checks of the queue that adopted it. Earlier rounds merged by that queue do not block
-  the next one. If ownership is unclear, acceptance stops.
+  goes through the checks of the queue that adopted it. Earlier rounds merged by a different queue in
+  that checkout do not block the next one. If ownership is unclear, acceptance stops.
+  A queue that cannot verify its checkout during recovery keeps its pending run. A verified subproject
+  can continue its own job in a copy of the checkout, including when it needs an answer.
   Folders that cannot be quoted safely in a terminal command can still be passed directly to the merge.
   The API checks the subproject's Git checkout on each refresh. Spending reminders that cannot offer a safe
   retry command also name the worktree.

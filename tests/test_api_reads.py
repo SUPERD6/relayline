@@ -1387,6 +1387,57 @@ class TestReads(AdapterEnv):
             processes.run.side_effect = None
             self.assertEqual([j["in_folder"] for j in self.ask("look")["jobs"]], ["yes"] * 3)
 
+    def test_a_subproject_keeps_its_live_attempt_on_a_failed_git_lookup(self):
+        from ccx import queueruns
+
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        pkg.mkdir()
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        rid = self.record(cwd=str(copy), label="q:q1", asked_in=str(pkg), parent_run="q-1")
+        it = {"id": "q1", "live": rid, "updated": time.time()}
+        for why in (PermissionError("busy"), subprocess.TimeoutExpired("git", 20), None):
+            with self.subTest(why=why), mock.patch("ccx.queueruns.subprocess.run", side_effect=why,
+                                                   return_value=subprocess.CompletedProcess([], 128, "", "failed")):
+                unread = []
+                self.assertEqual(queueruns.item_runs(self.p, pkg, it, unread), [])
+                self.assertEqual(unread, [rid])
+        unread = []
+        [rec] = queueruns.item_runs(self.p, pkg, it, unread)
+        self.assertEqual((rec["run_id"], unread), (rid, []))
+
+    def test_a_subproject_can_retry_its_own_adoption_after_a_previous_merge_in_the_checkout(self):
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        pkg.mkdir()
+        (pkg / ".ccx").mkdir()
+        (pkg / ".ccx" / "context.md").write_text("package", encoding="utf-8")
+        (pkg / "README.md").write_text("test", encoding="utf-8")
+        projects.save(self.p, projects.scan([str(main), str(pkg)]))
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        first = self.record(cwd=str(copy), asked_in=str(main), label="manual")
+        second = self.record(cwd=str(copy), asked_in=str(main), label="manual", resumed_from=first)
+        for root, rid in ((main, first), (pkg, second)):
+            i = queue.add(root, "adopted", "work")["id"]
+            queue.update(root, i, run=rid, worktree=str(copy), adopted=True, status="done")
+        for case in ("both open", "same run", "retry"):
+            queue.update(main, "q1", merged=None if case == "both open" else "abc",
+                         run=second if case == "same run" else first)
+            with (self.subTest(case=case), mock.patch("ccx.filemoves.take") as take,
+                  mock.patch("ccx.accept.as_it_ended") as check,
+                  mock.patch("ccx.apidoes.Does._ccx", return_value={"error": "check failed"}) as merge):
+                row = self.row(first)
+                self.no("cannot", "accept", {"job": first, "seen": row["rev"], "ok": True, "request_id": case.replace(" ", "-")})
+                take.assert_not_called()
+                if case == "retry":
+                    self.assertIn("accept", row["can"])
+                    self.assertEqual(merge.call_args.args[2:], ("q", "accept", second, "--cwd", str(pkg)))
+                else:
+                    check.assert_not_called()
+                    merge.assert_not_called()
+
     def test_a_later_adoption_retries_only_after_the_earlier_round_was_merged(self):
         main = self.work.resolve()
         copy = main.parent / ".ccx-worktrees" / main.name / "attempt"

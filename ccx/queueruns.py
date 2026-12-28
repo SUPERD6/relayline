@@ -127,7 +127,12 @@ def _here(cwd: Path, root: Path, tops: dict | None = None) -> bool:
     repo = worktree_repo(cwd)
     if repo is None or repo == root:
         return repo == root
-    return _checkout(root, tops) == repo
+    top = _checkout(root, tops)
+    if top is None and repo in root.parents:
+        # Failure to identify a possible parent checkout is not evidence that
+        # the worker ran elsewhere. item_runs marks it unread for q resume.
+        raise ValueError("cannot check which checkout owns the queue")
+    return top == repo
 
 
 def _given_below(home: Path, rec: dict, tops: dict | None = None) -> Path | None:

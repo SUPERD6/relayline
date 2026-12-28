@@ -63,6 +63,43 @@ class Writes(Calls):
 
 
 class TestGoOn(Writes):
+    def test_the_subprojects_question_in_a_copy_can_be_answered_in_place(self):
+        from ccx import apistart
+
+        pkg = self.work.resolve() / "pkg"
+        pkg.mkdir()
+        (pkg / ".gitignore").write_text(".ccx/\n", encoding="utf-8")
+        subprocess.run(["git", "add", "--", ".gitignore"], cwd=pkg, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-qm", "pkg"], cwd=pkg, check=True, capture_output=True)
+        self.known(pkg)
+        for title in ("add y to b.py", "beside it"):
+            self.ccx("q", "add", "--cwd", str(pkg), "--to", "codex", "--mode", "write", title)
+        said = self.ccx("q", "run", "--cwd", str(pkg), "--max", "2", env={"FAKE_WRITE": "b.py=y = 2"})
+        it = queue.load(pkg)["items"]["q1"]
+        self.assertTrue(it.get("worktree"), said.stdout + said.stderr)
+        rid = it["run"]
+        rec = ledger.load_run(self.p, rid)
+        self.assertEqual(Path(rec["asked_in"]), pkg)
+        sibling = pkg.with_name("other")
+        sibling.mkdir()
+        local = apistart.in_folder(self.p, pkg, {}, 2.0)["line"]
+        self.assertFalse(mcp_jobs.Jobs._ours(local, rid))
+        self.assertFalse(apistart.in_folder(self.p, sibling, {}, 2.0)["line"]._ours(rid))
+        with mock.patch("ccx.queueruns._top", side_effect=PermissionError("busy")):
+            self.assertFalse(local._ours(rid))
+        self.assertTrue(local._ours(rid))
+        ledger.write_record(self.p.runs / rid, {**rec, "ok": False, "result": {
+            "status": "blocked", "summary": "", "open_questions": ["Which zone?"]}})
+        [need] = [n for n in self.ask("look")["needs"] if n.get("job") == rid]
+        self.assertIn("answer", self.ask("job", id=rid)["job"]["can"])
+        with writes("c.py=z = 3"):
+            got = self.ask("answer", need=need["id"], say="shop", request_id="shop")["done"]
+            self.assertEqual((got["did"], got["job"]["id"]), (True, rid))
+            after = self.ended(rid)
+            self.assertEqual(after["project"], need["project"])
+        self.assertEqual((Path(it["worktree"]) / "c.py").read_text(), "z = 3")
+        self.assertFalse((self.work / "c.py").exists())
+
     def test_the_same_job_goes_on_once(self):
         row = self.made()
         self.no("changed", "go_on", job=row["id"], seen="r-old", say="and y", request_id="g0")

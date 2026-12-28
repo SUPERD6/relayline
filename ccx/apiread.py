@@ -359,16 +359,27 @@ class Reads:
     @staticmethod
     def _adoption_rounds(rows, records) -> bool:
         """A new adoption after a merge gets a new piece. Only its last round can still be pending."""
-        root, first = rows[0]
-        if not all(r == root and it.get("adopted") is True and it["status"] in ("done", "unverified")
+        _, first = rows[0]
+        if not all(it.get("adopted") is True and it["status"] in ("done", "unverified")
                    and it.get("worktree") and it["worktree"] == first["worktree"]
-                   and it.get("run") and not it.get("live") and not it.get("tries") for r, it in rows):
+                   and it.get("run") and not it.get("live") and not it.get("tries") for _, it in rows):
             return False
-        ids = [it["run"] for _, it in rows]
-        claimed = set(ids)
-        runs = records[ids[0]][0].runs
-        return (all(isinstance(it.get("merged"), str) and it["merged"] for _, it in rows[:-1])
-                and ids == [r["run_id"] for r in runs if r["run_id"] in claimed and not str(r.get("label") or "").startswith("q:")])
+        # Each folder's journal has an order, but the order in which we
+        # discover the folders says nothing about which round came last.
+        claims = {it["run"]: it for _, it in rows}
+        runs = records[first["run"]][0].runs
+        order = {r["run_id"]: i for i, r in enumerate(runs)
+                 if r["run_id"] in claims and not str(r.get("label") or "").startswith("q:")}
+        if len(order) != len(rows):
+            return False                              # duplicate or missing run
+        previous = {}
+        for root, it in rows:
+            rank = order[it["run"]]
+            if rank <= previous.get(root, -1):
+                return False
+            previous[root] = rank
+        last = max(order, key=order.get)
+        return all(isinstance(it.get("merged"), str) and it["merged"] for rid, it in claims.items() if rid != last)
 
     def _check_claims(self, queues, records):
         """A checkout and one of its subprojects can both name a copy. Neither wins by being read first."""
