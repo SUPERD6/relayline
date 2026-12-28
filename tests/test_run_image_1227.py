@@ -640,6 +640,8 @@ def test_earlier_tail_and_second_picture_are_removed_in_any_key_order(separator)
     ("commands_run", ["git diff -- src/components/NavigationBar.tsx", "pytest -q"]),
     ("commands_run", ["git diff -- src/notification-settings/feature_flags.spec.tsx"]),
     ("files_changed", ["src/components/NotificationSettings.tsx", "README.md"]),
+    ("files_changed", ["src/components/HeaderV2.tsx", "src/services/HTTPClientV2.tsx"]),
+    ("commands_run", ["git diff -- client/v2/HTTPClient.tsx"]),
 ])
 def test_image_echo_keeps_unrelated_text_and_complete_paths(picture, key, safe):
     reply = {"status": "done", "summary": "Read the chart " + picture, key: safe}
@@ -659,6 +661,22 @@ def test_complete_picture_does_not_swallow_the_following_text_or_commands(prefix
     })
     assert reply["summary"] == "Before [image omitted]. Updated src/components/NotificationSettings.tsx."
     assert reply["commands_run"] == ["git status", "[image omitted]", "git diff -- src/components/NavigationBar.tsx"]
+
+
+@pytest.mark.parametrize("verdict", ["Tests: PASS.", "Tests: 12/12.", "CI: OK"])
+def test_a_complete_image_does_not_turn_a_verdict_into_an_image_fragment(verdict):
+    reply = images.reply_text({"summary": ENCODED, "verification": verdict,
+                               "commands_run": ["show " + ENCODED, "pytest -q"]})
+    assert reply == {"summary": "[image omitted]", "verification": verdict,
+                     "commands_run": ["[image omitted]", "pytest -q"]}
+
+
+@pytest.mark.parametrize("field", ["commands_run", "files_changed"])
+@pytest.mark.parametrize("size", [8, 12])
+def test_a_path_separator_does_not_conceal_a_short_image_tail(field, size):
+    item = ("echo " if field == "commands_run" else "") + "src/" + ENCODED[-size:] + ".tsx"
+    reply = images.reply_text({"summary": ENCODED[:-size], field: [item]})
+    assert reply[field] == ["[image omitted]"]
 
 
 def test_unfinished_echo_cannot_expose_a_path_shaped_tail_as_a_command():

@@ -75,12 +75,16 @@ _PNG_LITERAL = re.compile(r"(?:data:image/png;base64,)?(iVBORw0KGgo[A-Za-z0-9+/]
 _CHUNK = re.compile(r"(?:^[ \t]*|:\s*)([A-Za-z0-9+/]+={0,2})(?=[^\w+/=]*$)|([A-Za-z0-9+/]{16,}={0,2})", re.M)
 _WORD = re.compile(r"[A-Z]?[a-z]+(?:[A-Z][a-z]+)*")
 _FILE_PATH = re.compile(r"(?<![\w./\\-])[\w./\\-]+\.[a-zA-Z0-9]+\b")
+_IEND = b"IEND\xaeB\x60\x82"
+# The final eight Base64 characters depend only on IEND and the encoding alignment.
+_PNG_TAIL = re.compile("|".join(re.escape(base64.b64encode(b"\0" * n + _IEND).decode()[-8:]) for n in range(3)))
+_B64_CHAR = re.compile(r"[A-Za-z0-9+/]")
 
 
 def _omit_png(match: re.Match) -> str:
     """Bound a contiguous PNG at the fixed IEND chunk. Never decode the image itself."""
     encoded = match[1]
-    if len(encoded) % 4 == 0 and base64.b64decode(encoded[-16:]).endswith(b"IEND\xaeB\x60\x82"):
+    if len(encoded) % 4 == 0 and base64.b64decode(encoded[-16:]).endswith(_IEND):
         return _OMITTED
     return match[0]  # the whole-reply pass handles unbounded or split data
 
@@ -128,9 +132,14 @@ def _echo_start(value: str, end: int) -> int:
     # in complete paths only, so an encoded component still gets checked.
     scan = value[:end].replace(_OMITTED, "\n" * len(_OMITTED))
     scan = _FILE_PATH.sub(lambda m: m[0].replace("/", "\\"), scan)
+    # A short tail can look like a filename in a command, even after splitting a path.
+    if tail := _PNG_TAIL.search(scan):
+        end = tail.start()
+        while end and _B64_CHAR.fullmatch(scan[end - 1]):
+            end -= 1
     for match in _CHUNK.finditer(scan):
         if not _WORD.fullmatch(match[1] or match[2]):
-            return match.start()
+            return min(match.start(), end)
     return end
 
 
@@ -145,7 +154,13 @@ def reply_text(result: dict) -> dict:
     # Join only to detect split headers. Adjacent commands or paths are separate units.
     text = {k: v if isinstance(v, str) else "\n".join(v) for k, v in fields.items()}
     offsets = _header_offsets(text)
-    if offsets or any(_OMITTED in v for v in text.values()):
+    # A fully bounded picture has already been removed. Look for continuations
+    # in other fields only if a header remains somewhere in the reply.
+    if not offsets:
+        for key, value in fields.items():
+            if isinstance(value, list):
+                fields[key] = [_OMITTED if _OMITTED in item else item for item in value]
+    else:
         for key, value in fields.items():
             end = offsets.get(key, len(text[key]))
             if isinstance(value, str):
