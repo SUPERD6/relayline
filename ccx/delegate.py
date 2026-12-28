@@ -3345,7 +3345,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             print(f"ccx: no command to go on with was worked out ({type(e).__name__}: {e})", file=sys.stderr)
     agent_over = False  # an incomplete look can also leave agent_running empty
     if oc and record["attempts"] and not itself:     # for who goes on with the job in another run: they look again, so no wait here
-        agent_over = takeover.itself_at_work(record, ended, cli, wait=0) is None and ended[0] is not None
+        agent_over = takeover.itself_at_work(record, ended, cli, wait=0, closing=True) is None and ended[0] is not None
         if record.get("agent_running"):              # the checks and reviews below may take long, and be cut off
             _write_record(run_dir, record)
     kept_back = kept_back or (oc.error if oc else None) or "stopped before it started"

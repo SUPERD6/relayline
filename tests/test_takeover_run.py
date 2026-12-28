@@ -934,6 +934,40 @@ def test_nobody_takes_over_while_something_it_started_still_runs():
         assert takeover_run.still_running(1, None, wait=0) == ["node (4242)"]
 
 
+@pytest.mark.parametrize("table,starts,alive,answer", [
+    ({43: (42, "Codex.exe")}, {}, {43}, "unknown"),       # alive, but its start could not be read
+    ({43: (42, "codex.exe")}, {}, set(), "unknown"),     # refused access can look like a dead process
+    ({42: (9000, "node.exe"), 43: (42, "codex.exe")}, {42: 5}, {43}, "unknown"),  # a handle keeps the launcher listed
+    ({42: (9000, "node.exe"), 43: (42, "node.exe")}, {42: 5}, {43}, "over"),
+    ({43: (42, "node.exe"), 44: (43, "codex.exe")}, {44: 10}, {43, 44}, "unknown"),
+    ({43: (42, "codex.exe")}, {43: 10}, {43}, "running"),
+    ({43: (42, "codex.exe")}, {43: 2}, {43}, "over"),    # began before the launcher
+    ({43: (42, "node.exe")}, {}, {43}, "over"),          # a generic program by itself is not the agent
+    ({43: (7, "codex.exe")}, {}, {43}, "over"),          # someone else's
+    (None, {}, set(), "unknown"),                         # a later snapshot cannot complete this one
+])
+def test_windows_agent_over_uses_the_scan_that_looked_for_children(monkeypatch, table, starts, alive, answer):
+    from ccx import agents, runners
+    windows = mock.Mock()
+    windows.name, windows.getpid.return_value = "nt", 9000
+    monkeypatch.setattr(runners, "os", windows)
+    monkeypatch.setattr(agents, "find_bin", lambda cli: None)
+    monkeypatch.setattr(runners, "pid_alive", alive.__contains__)
+    monkeypatch.setattr(runners, "_win_start_int", starts.get)
+    monkeypatch.setattr(runners, "proc_start", lambda pid: f"nt:{starts[pid]}" if pid in starts else None)
+    snapshot = mock.Mock(side_effect=[table, {9000: (1, "ccx.exe")}])
+    monkeypatch.setattr(runners, "_win_table", snapshot)
+    rec = {"run_id": "sample", "ok": True, "kind": "ok", "result": {"status": "done"}, "attempts": [{"agent": "codex"}]}
+    why = takeover_run.itself_at_work(rec, (42, "nt:5", rec), "codex", wait=0, closing=True)
+    row = ledger._slim({**rec, "agent_over": why is None})
+    assert (row.get("agent_over") is True) == (answer == "over")
+    assert bool(rec.get("agent_running")) == (answer == "running")
+    snapshot.assert_called_once()
+    # The ordinary list still names only the processes whose start it could check.
+    snapshot.side_effect = [table]
+    assert [p for p, _, _ in runners.win_left(42, "nt:5")] == ([43] if answer == "running" else [])
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
 def test_a_child_the_agent_left_behind_is_seen():
     p = subprocess.Popen([sys.executable, "-c", "import subprocess,sys;"

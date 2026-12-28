@@ -107,16 +107,18 @@ def left_by(pid: int | None, pid_start: str | None, record: dict | None = None,
 
 
 def _left_by(pid: int | None, pid_start: str | None, record: dict | None = None, wait: float | None = None,
-             stopped=None) -> tuple[list[tuple[int, str, str]], bool]:
+             stopped=None, confirm: set[str] | None = None) -> tuple[list[tuple[int, str, str]], bool]:
     """`left_by`, and whether ccx could look at everything. A look that did not come to its end is made again: it says of nobody that
     they have ended. `stopped`: of one that ccx ended, also the ccx commands it ran and all that ran under it then."""
-    from .runners import left_others, still_at_work
+    from .runners import scan_left, still_at_work
     end, record, seen = time.monotonic() + (WAIT_S if wait is None else wait), record or {}, {}
     tries = attempts_of(record)
     known, own = {(n, at) for n, _, at in left_of(tries[:-1])}, left_of(tries[-1:])
     while True:
         found, whole = still_at_work(record.get("run_id"), stopped.was_under if stopped else None, told=own, every=bool(stopped))
-        left = {x[0]: x for x in (*left_others(pid, pid_start), *found) if (x[0], x[2]) not in known}
+        children, checked = scan_left(pid, pid_start, confirm)
+        whole = whole and checked
+        left = {x[0]: x for x in (*children, *found) if (x[0], x[2]) not in known}
         seen = left if whole else {**seen, **left}
         if not seen and whole or time.monotonic() >= end:
             return list(seen.values()), whole
@@ -141,7 +143,7 @@ def note_left(record: dict, ended: tuple) -> None:
         record["attempts"][-1]["left_running"] = left_rows(left)
 
 
-def itself_at_work(record: dict, ended: tuple, cli: str, wait: float | None = None) -> str | None:
+def itself_at_work(record: dict, ended: tuple, cli: str, wait: float | None = None, *, closing: bool = False) -> str | None:
     """Why no other agent may start: it is not certain that the one before (its CLI was `cli`) is over. What it left running
     (`note_left`) keeps nobody from going on, the agent itself does. ccx has waited for the program it started; that one may be
     a small one that started the real one (Codex from npm), which is known by its name. It is noted in the record's
@@ -157,8 +159,9 @@ def itself_at_work(record: dict, ended: tuple, cli: str, wait: float | None = No
         if pid and pid_alive(pid) and not unreaped(pid) and start and same_process(pid, start):
             still, whole = [(pid, cli, "")], True
         else:
-            left, whole = _left_by(*ended, wait=0)
-            whole = whole and not (pid and win_unread(pid, start))
+            left, whole = _left_by(*ended, wait=0, confirm=names if closing else None)
+            if not closing:
+                whole = whole and not (pid and win_unread(pid, start))
             still = [x for x in left if Path(x[1] or "").stem.lower() in names]
         if not still and whole:
             return None
