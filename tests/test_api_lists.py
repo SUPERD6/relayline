@@ -1,6 +1,5 @@
 """The page and `ccx api` beside a list of work under one yes (`ccx q nod`): one question is asked once and answered in one
 place, and a stop reaches a list between two pieces. Fake AI tools only."""
-import json
 import os
 import subprocess
 import sys
@@ -183,19 +182,30 @@ class TestBesideAList(NodEnv, Writes):
         self.assertIn(" nod`", self.ask("answer", need=need["id"], say="euro", request_id="a")["done"]["say"])
 
     def test_a_piece_cut_off_in_its_fix_round_is_its_list_s_too(self):
-        self.answers(one=[DONE])
-        piece = self.add("one")
+        # Run an actual queue review with fake assistants so the correction
+        # has its own attempts and run id, but the first round's queue launch.
+        (self.hub / "ccx" / "tiers.toml").write_text('[review]\nmode = "on"\n', encoding="utf-8")
+        self.env.update(FAKE_REVIEW="issues,pass", FAKE_REVIEW_BY="codex")
+        self.answers(one=[{**DONE, "write": {"a.py": "1\n"}}, {**DONE, "write": {"a.py": "2\n"}}])
+        piece = self.add("one", mode="write")
         self.q("nod")
         self.run_list()
-        first = self.item(piece)["run"]
-        fix = {**ledger.load_run(self.p, first), "run_id": f"{first}-fix", "review_round": 1, "resumed_from": first, "state": "interrupted"}
-        (self.p.runs / fix["run_id"]).mkdir()
-        ledger.write_record(self.p.runs / fix["run_id"], fix)
-        with (self.p.state / "ledger.jsonl").open("a", encoding="utf-8", newline="") as f:
-            f.write(json.dumps(fix) + "\n")
-        wq.update(self.work, piece, status="doing", live=first)
+        rid = self.item(piece)["run"]
+        fix = ledger.load_run(self.p, rid)
+        first = fix["resumed_from"]
+        self.assertEqual((fix["review_round"], fix["resume_chain"], fix["queue_dispatch_id"]), (1, 1, first))
+        self.assertEqual((fix["dispatch_id"], fix["attempts"][0]["dispatch_id"]), (rid, rid))
+        fix.update(state="interrupted", kind="interrupted", ok=False, result=None)
+        fix.pop("review_of")  # the parent did not get to tag the fix or write its id back to the list
+        ledger.write_record(self.p.runs / rid, fix)
+        os.utime(self.p.runs / rid / "run.json", (time.time() - 60,) * 2)
+        wq.update(self.work, piece, status="doing", run=first, live=first)
         [row] = self.ask("look")["jobs"]
         self.assertEqual(("go_on" in row["can"], " run`" in row["proof_why"]), (False, True))
+        self.assertEqual(row["id"], first)
+        self.no("cannot", "go_on", job=first, seen=row["rev"], request_id="second-start")
+        ledger.write_record(self.p.runs / rid, {**fix, "dispatch_id": first})
+        self.no("unreadable", "job", id=rid)
 
     def test_without_a_yes_the_question_is_the_run_s_own(self):
         self.answers(asks=[ASKS, DONE])
