@@ -3343,8 +3343,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["stopped_midway"] = takeover.by_hand(req, record, oc, session, could, ended)
         except Exception as e:  # noqa: BLE001 — a hint only: the run has ended and its result still has to be written
             print(f"ccx: no command to go on with was worked out ({type(e).__name__}: {e})", file=sys.stderr)
+    agent_over = False  # an incomplete look can also leave agent_running empty
     if oc and record["attempts"] and not itself:     # for who goes on with the job in another run: they look again, so no wait here
-        takeover.itself_at_work(record, ended, cli, wait=0)
+        agent_over = takeover.itself_at_work(record, ended, cli, wait=0) is None and ended[0] is not None
         if record.get("agent_running"):              # the checks and reviews below may take long, and be cut off
             _write_record(run_dir, record)
     kept_back = kept_back or (oc.error if oc else None) or "stopped before it started"
@@ -3546,7 +3547,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record["stop_requested"] = True
     dispatch.receipt(record)
     _write_record(run_dir, record)
-    ledger.append(p, record)
+    ledger.append(p, {**record, "agent_over": agent_over})  # only the ledger needs this if run.json is later damaged
     beat.done = True
     # #1132: the heartbeat lasts until the row is written, so a slow closing step (git_pending.finish) on another
     # machine is not taken for a dead closer (recover._holder_gone); a way out before here stops it too (_with_beat)

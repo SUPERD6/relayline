@@ -54,20 +54,23 @@ def test_carry_on_never_reads_an_invalid_parent(broken, monkeypatch):
         pass
 
 
-def damaged_ancestor(tmp_path, damage=""):
+def damaged_ancestor(tmp_path, damage="", **extra):
     p, cwd = Paths(tmp_path / "hub"), tmp_path / "project"
     cwd.mkdir()
     folder = p.runs / (time.strftime("%Y%m%d") + "-120000-abcd")
     folder.mkdir(parents=True)
-    rec = {"run_id": folder.name, "cwd": str(cwd), "mode": "write", "ts": time.time(),
-           "started_by": {"who": "line"}, "state": "finished", "ok": True, "kind": "ok", "result": {"status": "done"}}
+    rec = {"run_id": folder.name, "cwd": str(cwd), "mode": "write", "ts": time.time(), "attempts": [{"agent": "codex"}],
+           "started_by": {"who": "line"}, "state": "finished", "ok": True, "kind": "ok", "result": {"status": "done"}, **extra}
     (folder / "beat").touch()
     assert ledger.claim_final(folder, "stop" if damage == "stopped" else "run")
     ledger.write_record(folder, rec)
     if damage == "marker-only":
         (folder / "final.row").touch()
     elif damage != "event-only":
-        ledger.append(p, rec)
+        ledger.append(p, rec if damage == "legacy" else {**rec, "agent_over": True})
+    if damage == "bad-flag":
+        row, = ledger.rows(p)
+        p.ledger.write_text(json.dumps({**row, "agent_over": 1}) + "\n", encoding="utf-8")
     if damage == "new-heartbeat":
         later = (folder / "final.row").stat().st_mtime + 5
         os.utime(folder / "beat", (later, later))
@@ -89,13 +92,33 @@ def test_finished_damaged_ancestor_does_not_block_the_folder_lock(tmp_path, pref
 
 
 @pytest.mark.parametrize("preflight", [False, True])
-@pytest.mark.parametrize("damage", ["event-only", "marker-only", "stopped", "new-heartbeat", "conflict"])
+@pytest.mark.parametrize("damage", ["event-only", "marker-only", "stopped", "new-heartbeat", "conflict", "legacy", "bad-flag"])
 def test_uncertain_ancestor_still_blocks_writing(tmp_path, preflight, damage):
     p, _, prev = damaged_ancestor(tmp_path, damage)
     with pytest.raises(delegate.SessionBusy, match=prev["resumed_from"]):
         with carry_on.resumed(p, SimpleNamespace(), prev, only_look=preflight):
             pytest.fail("the ancestor may still be writing")
     assert not sessionguard._sessions
+
+
+@pytest.mark.parametrize("extra", [
+    {"pid": 42},
+    {"agent_running": [{"pid": 42, "name": "private-name"}]},
+    {"attempts": [{"left_running": [{"pid": 42, "name": "private-name"}]}, {"agent": "codex"}]},
+    {"attempts": [{"tree_job": "private-name"}]},
+    {"attempts": [None, {"agent": "codex"}]},
+    {"check": {"tree_job": "private-name"}},
+    {"checks": [{"tree_job": "private-name"}, {"passed": True}]},
+    {"checks": [None]},
+    {"checks": 1},
+    {"work_left": [{"left_running": [{"pid": 42, "name": "private-name"}]}]},
+])
+def test_no_clearance_when_a_successful_run_may_have_left_work(tmp_path, extra):
+    p, cwd, prev = damaged_ancestor(tmp_path, **extra)
+    row, = ledger.rows(p)
+    assert "private-name" not in json.dumps(row)
+    assert "agent_over" not in row
+    assert prev["resumed_from"] in (folderhold.at_work(p, cwd, damaged_parent=prev["resumed_from"]) or "")
 
 
 @pytest.mark.parametrize("preflight", [False, True])

@@ -439,6 +439,28 @@ class TestRun(AdapterEnv):
                 delegate.refuse_if_busy(p, rec)
                 self.assertIsNone(folderhold.at_work(p, self.repo))
 
+    def test_a_successful_ancestor_may_still_have_its_agent(self):
+        from ccx import delegate
+        from ccx.commands import carry_on
+        p = Paths(self.hub)
+        for left, whole in (([(os.getpid(), "codex", "")], True), ([], False)):
+            with self.subTest(whole=whole):
+                rec, _ = self.run_here("ok", **{"takeover_run._left_by": lambda real: lambda *a, **kw: (left, whole)})
+                self.assertEqual((rec["state"], rec["ok"], rec["kind"], rec["result"]["status"]),
+                                 ("finished", True, "ok", "done"))
+                self.assertEqual(bool(rec.get("agent_running")), bool(left))
+                f = p.runs / rec["run_id"] / "run.json"
+                original = f.read_bytes()
+                f.write_text("{", encoding="utf-8")
+                prev = {"run_id": "latest", "resumed_from": rec["run_id"], "mode": "write", "cwd": str(self.repo)}
+                try:
+                    for preflight in (False, True):
+                        with self.subTest(preflight=preflight), self.assertRaisesRegex(delegate.SessionBusy, rec["run_id"]):
+                            with carry_on.resumed(p, object(), prev, only_look=preflight):
+                                self.fail("finished the run, but could not confirm its agent was gone")
+                finally:
+                    f.write_bytes(original)
+
     def test_one_that_ended_and_one_that_cannot_be_told(self):
         me, gone = os.getpid(), {"unreaped": True}
         rec = {"run_id": "r1", "agent_running": [{"pid": me, "name": "codex", "started": "", "start": proc_start(me)}]}

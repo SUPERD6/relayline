@@ -108,6 +108,7 @@ def _finished_parent(p, folder: Path) -> bool:
             return False
         rows = [r for r in ledger.rows(p) if not r.get("type") and r.get("run_id") == folder.name]
         return (end.get("state") == "finished" and end.get("ok") is True and len(rows) == 1
+                and rows[0].get("agent_over") is True  # a successful run can leave its agent at work
                 and rows[0].get("ts") == start["ts"] and rows[0].get("ok") is True
                 and rows[0].get("status") == "done" and rows[0].get("kind") == end.get("kind") == "ok")
     except nested.UNREADABLE:
