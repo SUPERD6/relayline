@@ -111,11 +111,11 @@ def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[
     if unread is not None:
         found = {r["run_id"] for r in current}
         parent = current[0] if live in found else {}
-        # A late review may record fix_round_not_started after the worker
-        # ran, e.g. when linking its result failed. That is not a refusal.
+        # A late review can write the same reason field before a decision or after a paid fix.
+        # Without explicit evidence of refusal (including older records), keep waiting.
         review = parent.get("review") or {}
         refused_before_start = (parent.get("fix_round_not_started") and isinstance(review, dict)
-                                and not review.get("late"))
+                                and (not review.get("late") or parent.get("late_fix_refused") is True))
         if parent.get("kind") == "review_issues" and (refused_before_start or len(found & owned) == 2):
             # The only possible fix (fixrounds.fix_rounds) was explicitly refused or found by its link.
             # Drop guesses, not records known to belong to this dispatch.

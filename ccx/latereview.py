@@ -704,6 +704,7 @@ def _settle(p: Paths, rid: str, review: dict, kind: str | None) -> dict | None:
                          "late": True, "since": old.get("since"), "at": time.time()}
         if kind:
             rec["kind"] = kind
+            rec.pop("late_fix_refused", None)             # the decision on this review is still pending
             rec["fix_round_not_started"] = CUT_OFF        # until it starts: a crash from here on still tells the person
         ledger.write_record(p.runs / rid, rec)
     with suppress(OSError):                               # a line for the history: what comes of the review goes on
@@ -778,15 +779,18 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
     from .review import fix_rereview
     from .workspace import run_snapshot, write_end_tree
     rid, release = rec["run_id"], None
+    admitted = False
 
     def last_look(*_) -> None:
+        nonlocal admitted
         if why := _asks_first(p, rec["cwd"], rec.get("asked_in")):
             raise RuntimeError(why)
         if owed.asked_to_stop(p, rid):
             raise RuntimeError("it was stopped (`ccx stop`)")
         if why := why_no_more(rec):
             raise RuntimeError(why)
-        _change(p, rid, fix_round_not_started=None)
+        _change(p, rid, fix_round_not_started=None, late_fix_refused=None)
+        admitted = True  # delegate can now create the fix run, even if it never returns a result
     try:
         try:
             release = folderhold.hold(p, Path(note["cwd"]), "a fix after a late review")
@@ -816,7 +820,9 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
     finally:
         if release:
             release()
-    _change(p, rid, fix_round_not_started=why, max_usd=rec.get("max_usd"))
+    # The reason also covers failures after the fix ran. Only a refusal before admission
+    # tells queue recovery that there cannot be a paid fix receipt to find (#2258).
+    _change(p, rid, fix_round_not_started=why, late_fix_refused=None if admitted else True, max_usd=rec.get("max_usd"))
     owed.drop(p, rid)
     return f"not started: {why}"
 

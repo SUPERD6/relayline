@@ -7,8 +7,10 @@
   that folder that leaves Git's registration unchanged can still look like a deletion.
   Recovery separates the live dispatch from earlier attempts. A review fix cannot stand in for
   the original run. The total stays incomplete until both known receipts are available, even if
-  they disappear in turn. Once the original run reports that no fix started or its linked fix is found,
-  unrelated unreadable files no longer delay recovery. If a worker returned a stale answer, the queue recovers
+  they disappear in turn. Once a fix is explicitly refused or its receipt is found,
+  unrelated unreadable files no longer delay recovery. If a late fix ran but attaching its receipt failed,
+  recovery waits for the unreadable receipt and counts the two runs once. Older late reviews without
+  a clear refusal can still wait for missing receipts. If a worker returned a stale answer, the queue recovers
   the cost and session from its own run record without accepting the answer or committing the work.
   A branch switch as a fix starts leaves the original copy for the lead, even if the queue
   cannot save that refusal in the original run's receipt. The queue reports that write error.
