@@ -75,10 +75,14 @@ def _spaced(literal: str) -> str:
 _PNG = b"\x89PNG\r\n\x1a\n"
 # Look for the file signature, regardless of the label on a dump. Whitespace
 # and field splits are handled by the same scanner for every representation.
-_HEADERS = ("data:image", base64.b64encode(_PNG[:6]).decode(), r"\x89PNG", "\x89PNG",
-            _PNG.hex(), ",".join(map(str, _PNG)), "".join(fr"\x{byte:02x}" for byte in _PNG),
-            ",".join(f"0x{byte:02x}" for byte in _PNG))
-_INLINE = re.compile("|".join(map(_spaced, _HEADERS)), re.I)
+_HEADERS = ("data:image", base64.b64encode(_PNG[:6]).decode(), r"\x89PNG", "\x89PNG", ",".join(map(str, _PNG)))
+_HEX_HEADERS = tuple("".join(f"{prefix}{byte:02x}" for byte in _PNG) for prefix in ("", r"\x", "0x"))
+# Byte dumps may be grouped or re-wrapped between fields. Accept these
+# separators only for hex, without building a normalized copy of the reply.
+_HEX_SEPARATORS = "-:,_"
+_HEX_GAP = rf"[\s{re.escape(_HEX_SEPARATORS)}]*"
+_INLINE = re.compile("|".join([*map(_spaced, _HEADERS),
+                             *(_HEX_GAP.join(map(re.escape, h)) for h in _HEX_HEADERS)]), re.I)
 _OMITTED = "[image omitted]"
 # For an unfinished image only, require every token to look like prose or a path.
 _TOKEN = re.compile(r"[A-Za-z0-9+/=\\._-]+")
@@ -185,12 +189,10 @@ def without_data(value: str) -> str:
     return value[:hit.start()] + _OMITTED if hit else value
 
 
-def _header_edges(value: str) -> str:
-    """Only the first and last few non-space characters can join a split header."""
-    size = max(map(len, _HEADERS))
-
+def _header_edges(value: str, size: int, separators: str) -> str:
+    """Only the first and last few significant characters can join a split header."""
     def edge(chars):
-        return "".join(islice((c for c in chars if not c.isspace()), size))
+        return "".join(islice((c for c in chars if not c.isspace() and c not in separators), size))
 
     head = edge(value)
     if len(head) == size:
@@ -201,7 +203,14 @@ def _header_edges(value: str) -> str:
 def _header_offsets(text: dict[str, str]) -> dict[str, int]:
     """Find headers inside fields and across their boundaries, independent of JSON key order."""
     offsets = {k: m.start() for k, v in text.items() if (m := _INLINE.search(v))}
-    compact = {k: piece for k, v in text.items() if (piece := _header_edges(v))}
+    _split_headers(text, offsets, _HEADERS, "")
+    _split_headers(text, offsets, _HEX_HEADERS, _HEX_SEPARATORS)
+    return offsets
+
+
+def _split_headers(text: dict[str, str], offsets: dict[str, int], headers: tuple[str, ...], separators: str) -> None:
+    size = max(map(len, headers))
+    compact = {k: piece for k, v in text.items() if (piece := _header_edges(v, size, separators))}
 
     # Only six possible fields. Follow matching prefixes of the short header, never shuffle whole replies.
     def continuations(rest, keys):
@@ -213,7 +222,7 @@ def _header_offsets(text: dict[str, str]) -> dict[str, int]:
                 for tail in continuations(rest[len(piece):], keys - {key}):
                     yield (key, *tail)
 
-    for header in map(str.lower, _HEADERS):
+    for header in map(str.lower, headers):
         for n in range(1, len(header)):
             for key, piece in compact.items():
                 if not piece.endswith(header[:n]):
@@ -222,11 +231,10 @@ def _header_offsets(text: dict[str, str]) -> dict[str, int]:
                     start = len(text[key])
                     for _ in range(n):
                         start -= 1
-                        while text[key][start].isspace():
+                        while text[key][start].isspace() or text[key][start] in separators:
                             start -= 1
                     offsets[key] = min(start, offsets.get(key, start))
                     offsets.update(dict.fromkeys(others, 0))
-    return offsets
 
 
 def _plain_text(value: str) -> bool:

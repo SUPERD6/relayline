@@ -124,8 +124,24 @@ class TestImageInput(AdapterEnv):
         self.assertNotIn("success despite refusal", json.dumps(out))
         self.assertEqual(len(self.calls()), 1)
 
+    def test_skipped_input_is_not_a_successful_text_answer(self):
+        screenshot = self.work / "Screenshot 2026-12-27 at 1.02.03 PM.png"
+        screenshot.write_bytes(png())
+        error = f"Skipping file: {screenshot.name} (unsupported format)"
+        out = self.j("run", *READ, "--image", screenshot.name, "Read", code=2,
+                     env={"FAKE_ERROR_EVENT": error, "FAKE_SUMMARY": "success despite refusal"})
+        self.assertEqual(out["kind"], "image_refused")
+        self.assertEqual(out["image_input"]["status"], "rejected")
+        self.assertNotIn("success despite refusal", json.dumps(out))
+        self.assertEqual(len(self.calls()), 1)
+
     def test_hex_dump_stays_out_of_the_receipt_and_run_files(self):
-        echo = png().hex()
+        self.check_hex_dump(png().hex())
+
+    def test_bitconverter_dump_stays_out_of_the_receipt_and_run_files(self):
+        self.check_hex_dump(png().hex("-").upper())
+
+    def check_hex_dump(self, echo):
         out = self.j("run", *READ, "--image", self.shot.name, "Read", env={"FAKE_SUMMARY": "PNG bytes: " + echo})
         folder = self.hub / "ccx" / "runs" / out["run_id"]
         self.assertTrue(list(folder.glob("events.*.log")))
@@ -580,6 +596,32 @@ def test_diagnostic_treats_selected_paths_as_a_unit(tmp_path):
             assert codex.IMAGE_REFUSED not in codex.image_diagnostic(other, names)
 
 
+@pytest.mark.parametrize("message,refused", [
+    ("Skipping file: {shot} (unsupported format)", True),
+    ("Warning: ignoring the local file '{shot}'", True),
+    ('Rejected attachment: "{shot}"', True),
+    ("File {shot} was skipped", True),
+    ("Warning: file {shot} was rejected", True),
+    ("{shot} was rejected: preview could not be generated", True),
+    ("Skipping file: notes.txt about {shot}", False),
+    ("Skipping preview for {shot}", False),
+    ("Failed to read metadata from {shot}", False),
+    ("{shot}: metadata missing", False),
+    ("File {shot} attached but preview failed", False),
+    ("Skipping file: {shot}.txt", False),
+    ("Skipping file: other-{shot}", False),
+    ("Could not upload file: unrelated.png", False),
+    ("Could not upload file: elsewhere/{shot}", False),
+])
+def test_selected_file_must_be_the_target_of_the_refusal(tmp_path, message, refused):
+    shot = tmp_path / "Shot 12.00 PM.png"
+    names = codex.image_names(["exec", "--image", str(shot)], tmp_path)
+    line = message.format(shot=shot.name)
+    event = json.dumps({"type": "warning", "message": line})
+    assert (codex.IMAGE_REFUSED in codex.image_event(event, names=names)) is refused
+    assert (codex.IMAGE_REFUSED in codex.image_diagnostic(line, names)) is refused
+
+
 def test_upload_failure_quoted_in_the_answer_is_not_a_diagnostic():
     reply = {"status": "done", "summary": "The test expected 'Failed to upload file: shot.png'."}
     event = {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(reply)}}
@@ -681,6 +723,34 @@ def test_dump_signature_can_cross_fields_without_a_label(dump):
                                "commands_run": ["pytest -q"]})
     assert reply == {"summary": "Read [image omitted]", "verification": "[image omitted]",
                      "commands_run": ["pytest -q"]}
+
+
+@pytest.mark.parametrize("sep", ["-", ":", ",", "_"])
+def test_separated_dump_keeps_its_signature_across_line_and_field_boundaries(sep):
+    raw = png()
+    dump = raw.hex(sep).upper()
+    assert images.without_data("See " + dump) == "See [image omitted]"
+    fields = {"summary": "See " + raw[:4].hex(sep), "verification": raw[4:].hex(sep),
+              "commands_run": ["pytest -q"]}
+    assert images.reply_text(fields) == {"summary": "See [image omitted]", "verification": "[image omitted]",
+                                         "commands_run": ["pytest -q"]}
+    assert images.reply_text({"summary": dump[:11] + "\n" + dump[11:]})["summary"] == "[image omitted]"
+
+
+def test_large_separated_dump_does_not_copy_the_payload_to_recognize_its_header():
+    dump = png(note=b"x" * (128 * 1024)).hex("-").upper()
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        reply = images.reply_text({"summary": dump})
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        if not tracing:
+            tracemalloc.stop()
+    assert reply == {"summary": "[image omitted]"}
+    if not tracing:
+        assert peak < len(dump)
 
 
 def test_plain_hexadecimal_and_control_text_are_kept_without_a_picture():

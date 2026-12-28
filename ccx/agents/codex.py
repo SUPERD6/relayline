@@ -371,11 +371,16 @@ _FILE_SEP = r"(?:\s*[:=]\s*|\s+)"
 _INPUT_ACTION = re.compile(
     r"\b(?:attach(?:ing|ments?)?|decod(?:e|ing)|(?:load|open|read|send|upload)(?:ing)?)"
     rf"{_FILE_SEP}(?:(?:the|an?|local|input)\s+)*(?P<label>file{_FILE_SEP})?")
+# Mark a whole selected name before parsing. NUL cannot occur in a file path.
+_SELECTED = "\0"
+_SELECTED_FILE = re.compile(
+    rf"(?:{_FILE_SEP})?(?:(?:warning|error){_FILE_SEP})?"
+    rf"""(?:(?:the|an?|local|input|file|attachment){_FILE_SEP})*['"`(]?{_SELECTED}""")
 _PNG_NAME = re.compile(r"""(?:"[^"]+\.png"|'[^']+\.png'|\S+\.png\b(?!\.\S|[/\\-]))""")
 _BARE_FILE = re.compile(r"""(?!['"])(?:[a-z]:[/\\])?[^:"]*?\.([\w-]+)(?=\s|[:!?)]|\.?$)""")
 _REJECTION = re.compile(
-    r"\b(?:unsupported|invalid|unrecognized|unexpected|ignored?|ignoring|skipped|skipping|discarded|dropped|"
-    r"rejected|refused|unreadable|missing|failed|failure|unable|cannot|can't|couldn't|(?:can|could)\s+not|"
+    r"\b(?:unsupported|invalid|unrecognized|unexpected|ignored?|ignoring|skip(?:ped|ping)?|discarded|dropped|"
+    r"reject(?:ed|ing)?|refus(?:ed?|ing)|unreadable|missing|failed|failure|unable|cannot|can't|couldn't|(?:can|could)\s+not|"
     r"(?:not|doesn't) (?:be )?(?:found|available|"
     r"supported|allowed|accept(?:ed)?|included|attached|sent|provided|loaded|read|processed|support|open|load|attach|"
     r"decoded?|received?|uploaded|opened)|"
@@ -393,7 +398,11 @@ def image_names(argv: list[str], cwd: Path) -> re.Pattern[str] | None:
             if path.is_relative_to(cwd):
                 relative = path.relative_to(cwd)
                 names.update((str(relative), relative.as_posix()))
-    return re.compile("|".join(map(re.escape, sorted(names, key=len, reverse=True))), re.I) if names else None
+    if not names:
+        return None
+    paths = "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
+    # A basename must stand on its own, not be the suffix of another path.
+    return re.compile(rf"""(?<![^\s'"`(\[=:])(?:\.[/\\])?(?:{paths})(?=$|[\s'"`)\]:,;!?]|\.(?:\s|$))""", re.I)
 
 
 def image_event(line: str, expected: dict | None = None, names: re.Pattern[str] | None = None) -> str:
@@ -483,6 +492,15 @@ def _png_input(clause: str) -> bool:
     return False
 
 
+def _selected_input(clause: str) -> bool:
+    """A selected path is the subject or direct object, not just mentioned nearby."""
+    if _SELECTED not in clause:
+        return False
+    return bool(_SELECTED_FILE.match(clause) or any(
+        _SELECTED_FILE.match(clause, match.end())
+        for pattern in (_REJECTION, _INPUT_ACTION) for match in pattern.finditer(clause)))
+
+
 def image_diagnostic(line: str, names: re.Pattern[str] | None = None) -> str:
     """stderr is unframed. Keep only recognized diagnostic categories, never arbitrary lines or continuations."""
     from ..images import without_data
@@ -490,20 +508,20 @@ def image_diagnostic(line: str, names: re.Pattern[str] | None = None) -> str:
         # Recognize the actual path before splitting clauses or guessing extensions.
         # Keep the surrounding words: "metadata for X" and "notes.txt about X"
         # are not failures to upload X. No diagnostic text is returned verbatim.
-        line = names.sub("selected.png", line)
+        line = names.sub(_SELECTED, line.replace(_SELECTED, " "))
     line = without_data(line)
     lower = line.lower().replace("_", " ")
     if "blocked by policy" in lower and "exec command" in lower:
         return "blocked by policy\n"
     # A failure updating a thumbnail cache and a successful input can be reported on the same line.
     for clause in re.split(r"[,;\n]+|[.!?]\s+", line.lower().replace("[image omitted]", "")):
-        # A preview and its source form one object. A bare filename counts only as the direct
-        # object of an attachment operation. Keep underscores intact in paths.
-        target = _DERIVED_IMAGE.sub("[derivative]", clause)
-        subject = target.replace("_", " ")
-        if (_IMAGE.search(subject) or _png_input(target)) and (
-                _REJECTION.search(subject) or "blocked by policy" in subject):
-            return IMAGE_REFUSED + "\n"
+        # Keep the failure and its object together. In "X attached but preview
+        # failed", the failure belongs to the preview, not the selected path X.
+        for target in _DERIVED_IMAGE.split(clause):
+            subject = target.replace("_", " ")
+            if _REJECTION.search(subject) or "blocked by policy" in subject:
+                if _IMAGE.search(subject) or (_selected_input(target) if names else _png_input(target)):
+                    return IMAGE_REFUSED + "\n"
     if "blocked by policy" in lower:
         return "blocked by policy\n"
     lower = line.lower()
