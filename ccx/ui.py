@@ -1173,6 +1173,11 @@ def _ordinary_run(rec: dict) -> bool:
     return not rec.get("ephemeral") and not str(rec.get("label") or "").startswith(INTERNAL)
 
 
+def _chat_scope(project: Path) -> Path:
+    """--project selects its checkout, even on another checkout's board. Never fall back up a missing path."""
+    return (project_root(str(project)) if project.is_dir() else None) or project
+
+
 def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader | None = None,
             now: float | None = None, quota_wait: bool = True) -> dict:
     """Reads the configuration strictly: the buttons and the export use this too. Only a GET that draws the page
@@ -1393,17 +1398,17 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     others = [{"name": e.get("name"), "path": e.get("path"), "last": e.get("last_active"),
                "summary": _short(e.get("summary") or ""), "test": is_scratch(e.get("path"), scratch)}
               for e in quiet[:12]]
-    # First dispatch can precede the first task. Neither an unlisted start nor its
-    # directory establishes a destination. Match chat_root's explicit project.
-    first = None
-    if proj:
-        first = project_root(str(proj)) or proj
-    elif len(catalog) == 1:
-        first = next(iter(catalog))
-    chat_default = None
-    if first:
-        chat_default = {"id": project_key(first), "name": catalog.get(first, {}).get("name") or first.name or str(first),
-                        "test": is_scratch(first, scratch)}
+    # A first task needs no run. A board has its own reply address but dispatches
+    # to the same checkout as the rest of the page (#1174), never to a start.
+    scope = _chat_scope(proj) if proj else None
+
+    def chat_target(folder: Path) -> dict:
+        root = scope or top_of(folder)
+        return {"id": project_key(root), "name": catalog.get(root, {}).get("name") or root.name or str(root),
+                "test": is_scratch(root, scratch), "scoped": scope is not None}
+
+    first = scope or (next(iter(catalog)) if len(catalog) == 1 else None)
+    chat_default = chat_target(first) if first else None
 
     providers = set((cfg.get("providers") or {}).keys())
     week = [r for r in shown.values() if float(r.get("ts") or 0) >= now - 7 * 86400]   # a review is in its run's
@@ -1426,6 +1431,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             c = None
         if c:
             top = top_of(root)
+            c["chat_target"] = chat_target(root)
             if top != root:                   # its own board and replies, listed under its repository (#1174)
                 c.update(group=project_key(top), name=f"{(catalog.get(top) or {}).get('name') or top.name} · {c['name']}")
                 linked.setdefault(c["group"], []).append((root, c))
@@ -3313,24 +3319,23 @@ class UI:
         """Select a server-known project, including one that has no board yet."""
         if pid and not _PID.fullmatch(pid):
             raise ValueError("bad project id")
-        roots = { project_key(r): r for r in catalog_of(self.reader) }
+        if self.project:
+            root = _chat_scope(self.project)
+            if not pid or pid in (project_key(root), project_key(shown_project(root))):
+                return root
+            raise ValueError("select a project shown on the page")
+        folders = set(catalog_of(self.reader))
         for f in self.p.runs.glob("*/run.json"):
             rec = self.reader.json_file(f)
             if not isinstance(rec, dict) or rec.get("run_id") != f.parent.name or not _ordinary_run(rec):
                 continue
             root = project_root(rec.get("cwd"))
             if root:
-                roots[project_key(root)] = root
-        # the page names a repository for its linked worktrees (#1174): picking it runs commands in the repository
-        for root in list(roots.values()):
-            top = shown_project(root)
-            roots.setdefault(project_key(top), top)
-        if self.project:                              # --project: its own folder, also under the repository's id
-            root = project_root(str(self.project)) or self.project
-            roots[project_key(root)] = roots[project_key(shown_project(root))] = root
-        tops = {project_key(shown_project(root)) for root in roots.values()}
-        if not pid and len(tops) == 1:
-            return roots[tops.pop()]
+                folders.add(root)
+        # Without --project only repository IDs are dispatch targets, not linked board IDs.
+        roots = {project_key(top): top for top in map(shown_project, folders)}
+        if not pid and len(roots) == 1:
+            return next(iter(roots.values()))
         if pid not in roots:
             raise ValueError("select a project shown on the page")
         return roots[pid]

@@ -1454,10 +1454,11 @@
     return "/#/all";
   }
   function chatProjects() {
+    if (D.chat_default?.scoped) return TESTS || !D.chat_default.test ? [D.chat_default] : [];
     const projects = (D.projects || []).filter(pr => hasTask(pr.tasks));
-    // A conversation or explicit scope can establish a target before its first run.
+    // A board can precede the first run. Only its dispatch target belongs in this picker.
     const ids = new Set(projects.map(p => p.id));
-    for (const p of [D.chat_default, ...convs()]) {
+    for (const p of [D.chat_default, ...convs().map(c => c.chat_target)]) {
       if (!p || (!TESTS && p.test) || ids.has(p.id)) continue;
       projects.push(p);
       ids.add(p.id);
@@ -1595,7 +1596,10 @@
     const {r, s} = route();
     const key = r.join("/") + (r[0] === "tokens" ? location.hash.split("?")[1] || "" : "");
     const sameRoute = key === lastRoute;
-    if (key !== lastRoute) { if (r[0] === "conv" && r[1]) selectChatProject(r[1]); lastRoute = key; filt = "all"; sel = s || null; RUNERR = ""; RUNSTAMP = 0; }
+    if (key !== lastRoute) {
+      if (r[0] === "conv" && r[1]) selectChatProject(convs().find(c => c.id === r[1])?.chat_target?.id || "");
+      lastRoute = key; filt = "all"; sel = s || null; RUNERR = ""; RUNSTAMP = 0;
+    }
     else if (s && pending !== s) { sel = s; }
     pending = s;
     renderSide(r);
