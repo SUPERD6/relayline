@@ -37,6 +37,23 @@ print("ok")
 
 
 class TestLeanImports(unittest.TestCase):
+    def test_queue_waits_to_load_task_inference_until_it_has_a_task(self):
+        code = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from ccx import listwake, queuerules
+assert 'ccx.modes' not in sys.modules
+mode = queuerules.mode_of
+assert mode({'mode': 'read', 'brief': 'fix a bug'})['mode'] == 'read'
+assert mode({'mode_from': 'fix a bug', 'brief': 'read only'})['mode'] == 'write'
+assert mode({'brief': 'read only'})['mode'] == 'read'
+"""
+        with tempfile.TemporaryDirectory() as hub:
+            env = dict(os.environ, CCX_HUB=hub)
+            r = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(ROOT)], cwd=hub, env=env,
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_ledger_and_ability_never_load_the_ui(self):
         with tempfile.TemporaryDirectory() as hub:
             env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "CCX_CONFIG")}
