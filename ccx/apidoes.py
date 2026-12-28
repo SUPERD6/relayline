@@ -16,7 +16,7 @@ from contextlib import closing
 from contextvars import copy_context
 from pathlib import Path, PurePosixPath
 
-from . import (accept, agents, decisions, filemoves, handoff_store, landed, ledger, listwake, nod, notin, onlyperson, oslock, printed, runners, stillthere,
+from . import (accept, agents, decisions, filemoves, handoff_store, landed, ledger, listwake, notin, onlyperson, oslock, runners, stillthere,
                stop, viewdata, waitlist, workspace, without)
 from .apijobs import Facts, clean, line, told
 from .apiread import Caller, Reads, Refused
@@ -498,6 +498,11 @@ class Does:
         except (handoff_store.Rejected, subprocess.TimeoutExpired) as exc:
             raise Refused("unsure" if isinstance(exc, subprocess.TimeoutExpired) else "cannot", f.told(exc)) from None
 
+    def _accept_command(self, f: Facts, a: dict, root: Path, row: dict) -> str:
+        if not (where := self.reads.accept_folder(root, row, f)):
+            raise Refused("cannot", self._say("accept_no_command", a))
+        return f'ccx q accept {f.work["run_id"]}{where}'
+
     def _bring_in(self, f: Facts, a: dict, caller: Caller) -> int | None:
         """What was made in a copy, into the project folder: a queue's piece as `ccx q accept` merges it, any other job's as
         changes that are not committed; how many files. So is what came after a merge. None: git merged it."""
@@ -512,21 +517,26 @@ class Does:
             row = next((it for it in rows if it["run"] == rid), None) or next((it for it in rows if not it.get("merged")), None)
             merged |= {it["run"] for it in rows if it.get("merged")}
             if row and not row.get("merged"):
-                name = row["id"] if row["run"] == rid else rid               # of an earlier round: git takes along what came since
+                # A local piece number such as q1 could refer to a different job if the checkout changes.
                 try:
                     accept.as_it_ended(self.p, root, row)
                 except (filemoves.Cannot, OSError) as exc:             # who put it right by hand says so in a terminal
-                    raise Refused("cannot", self._say("not_taken", a, why=f"{self._told(exc, a)} ({root})"), f'ccx q accept {name} --cwd {printed.folder(root)}') from None
-                got = self._ccx(f, caller, "q", "accept", name, "--cwd", str(root))
+                    cmd = self._accept_command(f, a, root, row)
+                    raise Refused("cannot", self._say("not_taken", a, why=f"{self._told(exc, a)} ({root})"), cmd) from None
+                self._accept_command(f, a, root, row)
+                got = self._ccx(f, caller, "q", "accept", rid, "--cwd", str(root))
                 if not got.get("accepted"):
                     why = "; ".join(str(x.get("why")) for x in got.get("refused") or []) or got.get("error") or "not merged"
-                    allow = f'ccx q accept {name} --cwd {printed.folder(root)} --into-protected' if "--into-protected" in why else None
+                    allow = self._accept_command(f, a, root, row) + " --into-protected" if "--into-protected" in why else None
                     raise Refused("cannot", self._told(why, a), allow)
                 with contextlib.suppress(OSError):         # not noted: asked again, `take` finds nothing more
                     notin.merged_with(self.p.runs, rid, row["run"])
             if row:
                 onlyperson.settled(self.p, set(earlier))
                 return None
+        # An unreadable or reassigned piece is not permission to copy its files back as a standalone job.
+        if not merged and not f.merges and not f.copy and any(str(r.get("label") or "").startswith("q:") for r in f.job.runs):
+            raise Refused("cannot", self._say("accept_no_command", a))
         with self._moving(a, "not_taken"):
             got = filemoves.take(self.p, f.job.runs[:f.job.runs.index(f.work) + 1], merged)
         onlyperson.settled(self.p, {rid, *earlier})
@@ -742,6 +752,6 @@ class Does:
         if list_on.news(root):
             return self._done(need.get("job"), caller, a, "answer_goes_on")
         q = self.reads.queues[root]
-        cmd = self.reads.list_goes_on(where, nod.standing(q), q["items"][piece])
+        cmd = self.reads.list_goes_on(where, self.reads.standing[root], q["items"][piece])
         moved = list_on.held_up(root)
         return self._done(need.get("job"), caller, a, "answer_kept" if not moved else "answer_waits" if moved["itself"] else "answer_branch", cmd=cmd)

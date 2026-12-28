@@ -1197,6 +1197,11 @@ class TestReads(AdapterEnv):
             check.side_effect = lambda *args: queue.update(side, "q1", run=None)
             self.assertNotIn("next", take("another"))
             launch.assert_not_called()
+            # With the link already gone, this must not silently turn into a standalone copy-back.
+            with mock.patch("ccx.filemoves.take", return_value=1) as copy_back:
+                self.assertNotIn("next", take("lost"))
+                copy_back.assert_not_called()
+                launch.assert_not_called()
 
     def test_a_single_queue_piece_cannot_claim_a_standalone_job_by_number(self):
         _, (side,) = self.held_worktrees("side")

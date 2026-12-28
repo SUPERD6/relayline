@@ -117,6 +117,22 @@ def _here(cwd: Path, root: Path) -> bool:
     return worktree_repo(cwd) in tops
 
 
+def piece_home(home: Path, rec: dict) -> Path:
+    """A private copy names the checkout, not the subproject where its queue started the run.
+    Only follow an explicit subfolder of that same checkout, never a sibling or a nested repository."""
+    asked = rec.get("asked_in")
+    if not isinstance(asked, str) or not str(rec.get("label") or "").startswith("q:"):
+        return home
+    folder = Path(asked)
+    try:
+        if (home in folder.parents and canonical(folder) == folder and folder.is_dir() and not worktree_repo(folder)
+                and worktree_repo(rec["cwd"]) == home and _here(Path(rec["cwd"]), folder)):
+            return folder
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return home
+
+
 def runner(root: Path) -> dict | None:
     """The `q run` working on this queue now, or None (no lock, or the process it names is gone). A lock that is there
     and stays refused (Windows, another program has it open) is held by someone not known: {"pid": None, "unknown":

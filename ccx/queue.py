@@ -486,6 +486,19 @@ def _unsound(it: dict, items: dict, new) -> str | None:
 PIECE = re.compile(r"q\d{1,6}")                  # the numbers ccx gives
 
 
+def readable_piece(it: dict) -> bool:
+    """Can a reader use this piece's attempts, standing yes and questions after replaying the journal?"""
+    if not PIECE.fullmatch(it["id"]) or it.get("status") not in STATUSES:
+        return False
+    for key in ("parent", "live", "run", "worktree", "mode", "mode_from", "questions"):
+        if it.get(key) is not None and not _fits(it[key], MAY[key]):
+            return False
+    if it.get("tries") is not None and not _fits(it["tries"], [{"why": str, "run?": str}]):
+        return False
+    return (isinstance(it.get("brief", ""), str)
+            and all(x["id"] == f"{it['id']}.{i}" for i, x in enumerate(it.get("questions") or (), 1)))
+
+
 def _nested(v, left: int = 20) -> bool:
     """Lists or objects in each other, more than `left` deep?"""
     if not isinstance(v, (dict, list)):

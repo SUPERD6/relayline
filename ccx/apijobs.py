@@ -15,10 +15,10 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import check_reach, filemoves, handdown, keptgit, ledger, notin, projects, recover, remotemain, viewdata, workbench
+from . import check_reach, filemoves, handdown, keptgit, ledger, notin, projects, queueruns, recover, remotemain, viewdata, workbench
 from .assessment import asks, check_status, files_before, open_issues, own_review, review_of, review_status
 from .folders import in_git
-from .gitpaths import _group, worktree_repo
+from .gitpaths import worktree_repo
 from .jsonfile import read_json
 from .lang import current, say
 from .mcp_jobs import Jobs, _moved
@@ -157,7 +157,7 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
             if of.startswith("review:") and rec.get("state") == "running":
                 reviews[of[7:]] = rec
             if found := workbench._read_run(rd, rid, scratch, demo, places, rec):
-                seen[rid] = found
+                seen[rid] = queueruns.piece_home(*found), found[1]
         except (OSError, ValueError, TypeError, AttributeError, RecursionError):
             broken.append(rid)
     jobs: dict[str, Job] = {}
@@ -173,7 +173,7 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
             path.add(before)
             first = before
         start = seen[first][0]
-        job = jobs.setdefault(first, Job(first, homes.get(start) or homes.setdefault(start, _group(start))))
+        job = jobs.setdefault(first, Job(first, homes.get(start) or homes.setdefault(start, viewdata.shown_project(start))))
         job.homes[rid] = home
         (job.asides if aside and first != rid else job.runs).append(rec)
         depth[rid] = len(path)
