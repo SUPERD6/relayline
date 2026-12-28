@@ -388,7 +388,8 @@ def test_refused_fix_does_not_wait_for_unrelated_receipts(root, monkeypatch, alr
 
 
 @pytest.mark.parametrize("other_gone", [False, True])
-def test_a_confirmed_fix_no_longer_waits_for_an_unrelated_refused_file(root, monkeypatch, other_gone):
+@pytest.mark.parametrize("late", [False, True])
+def test_a_confirmed_fix_no_longer_waits_for_an_unrelated_refused_file(root, monkeypatch, other_gone, late):
     from ccx import cli, ledger
     monkeypatch.chdir(root)
     monkeypatch.setattr(workqueue, "run", lambda *a: pytest.fail("started a second worker"))
@@ -397,6 +398,9 @@ def test_a_confirmed_fix_no_longer_waits_for_an_unrelated_refused_file(root, mon
     wq.update(root, "q1", status="doing", live=first)
     run = _run_of(root, p, {"status": "done", "summary": "ok"}, attempts=[{"ae_usd": 0.11}])
     rec = run(SimpleNamespace(run_id=first, label="q:q1"), p)
+    if late:
+        # latereview._fix can fail to attach the result after the worker ran.
+        rec.update(review={"late": True, "verdict": "issues"}, fix_round_not_started="link write failed")
     ledger.write_record(p.runs / first, {**rec, "ok": False, "kind": "review_issues"})
     rec = run(SimpleNamespace(run_id=fix, label="q:q1"), p)
     ledger.write_record(p.runs / fix, {**rec, "queue_dispatch_id": first, "review_of": first,

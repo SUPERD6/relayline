@@ -110,8 +110,13 @@ def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[
     current.sort(key=lambda rec: rec["run_id"] != live)  # the queue owner precedes its fixes even without timestamps
     if unread is not None:
         found = {r["run_id"] for r in current}
-        if live in found and current[0].get("kind") == "review_issues" and (
-                current[0].get("fix_round_not_started") or len(found & owned) == 2):
+        parent = current[0] if live in found else {}
+        # A late review may record fix_round_not_started after the worker
+        # ran, e.g. when linking its result failed. That is not a refusal.
+        review = parent.get("review") or {}
+        refused_before_start = (parent.get("fix_round_not_started") and isinstance(review, dict)
+                                and not review.get("late"))
+        if parent.get("kind") == "review_issues" and (refused_before_start or len(found & owned) == 2):
             # The only possible fix (fixrounds.fix_rounds) was explicitly refused or found by its link.
             # Drop guesses, not records known to belong to this dispatch.
             waiting.clear()
