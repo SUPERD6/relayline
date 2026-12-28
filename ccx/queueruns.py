@@ -51,6 +51,13 @@ def _of_dispatch(rec: dict, live: str) -> bool:
         "dispatch_id" not in rec and (rec.get("review_of") or rec.get("resumed_from")) == live)
 
 
+def model_refused_fix(rec: dict) -> bool:
+    """Only a final model decision about the fix stops retries of the reviewed piece."""
+    gate = rec.get("model_allowlist")
+    return (rec.get("kind") == "review_issues" and rec.get("state") == "finished"
+            and isinstance(gate, dict) and gate.get("step") == FIX_ROUND_STEP and gate.get("action") == "stop")
+
+
 def _fix_refused(parent: dict) -> bool:
     """Did the parent rule out a fix before it started? A stop or a verdict can come after a paid fix."""
     cap = parent.get("max_usd")

@@ -356,6 +356,59 @@ def test_resume_leaves_a_piece_whose_fix_round_it_cannot_read(root, monkeypatch,
         assert it["cost_usd"] == 0.22 and not it.get("cost_unknown")
 
 
+@pytest.mark.parametrize("scenario", ["ordinary", "recovery", "moved"])
+def test_a_model_refusal_to_fix_needs_a_named_retry(root, monkeypatch, scenario):
+    """The review ended. A missing queue write must not restart the job."""
+    from ccx import cli, ledger
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(workqueue, "resolve", lambda *a: ({"to": "codex"}, {}))
+    p, sent = paths(), []
+    run = _run_of(root, p, {"status": "done", "summary": "ok"}, attempts=[{"ae_usd": 0.11}])
+
+    def reviewed(req, hub):
+        sent.append(req.run_id)
+        rec = run(req, hub)
+        if len(sent) == 1:
+            rec.update(ok=False, kind="review_issues", model_allowlist={"step": FIX_ROUND_STEP, "action": "stop"})
+            ledger.write_record(p.runs / req.run_id, rec)
+        return rec
+
+    monkeypatch.setattr(workqueue, "run", reviewed)
+    if scenario == "ordinary":
+        cli.main(["q", "run"])
+    else:
+        first = ledger.new_run_id(p)
+        wq.update(root, "q1", status="doing", live=first)
+        reviewed(SimpleNamespace(run_id=first, label="q:q1"), p)
+        if scenario == "moved":
+            wq.update(root, "q1", pending_cost=first, pending_fixes=[ledger.new_run_id(p)],
+                      cost_unknown=True, prior_cost_unknown=False)
+    first, = sent
+    for _ in range(2):
+        cli.main(["q", "resume"])
+        it = items(root)["q1"]
+        assert sent == [first]
+        assert it["status"] == "failed" and it["run"] == first and not it.get("live")
+        assert it["failures"] == 1 and len(it["tries"]) == 1
+        assert it["cost_usd"] == 0.11 and not it.get("cost_unknown") and not it.get("pending_fixes")
+    assert cli.main(["q", "run", "--retry", "q1", "--force", "--reason", "model available"]) == 0
+    it = items(root)["q1"]
+    assert len(sent) == 2 and sent[-1] != first and it["run"] == sent[-1]
+    assert it["status"] == "done" and it["cost_usd"] == 0.22
+
+
+@pytest.mark.parametrize("gate", [
+    {"model_allowlist": {"step": "attempt 1", "action": "stop"}},
+    {"model_allowlist": {"step": FIX_ROUND_STEP, "action": "change"}},
+    {"model_allowlist_earlier": [{"step": FIX_ROUND_STEP, "action": "stop"}]},
+])
+def test_other_model_decisions_keep_the_ordinary_review_retry(root, gate):
+    from ccx import nod
+    rec = {"state": "finished", "kind": "review_issues", "ok": False, "run_id": "one", **gate}
+    fields = nod.after(None, items(root)["q1"], rec, "failed", None, {})
+    assert fields["status"] == "todo" and fields["failures"] == 1
+
+
 @pytest.mark.parametrize("already_waiting", [False, True])
 @pytest.mark.parametrize("refusal", [
     {"worktree_changed": True, "fix_round_not_started": "branch switched"},
