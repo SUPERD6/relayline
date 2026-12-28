@@ -152,6 +152,7 @@ _JOINED_EDIT = re.compile(rf"\s*并\s*(?:更新|{_FILE_VERB})\s*(?P<value>{_FILE
 _SUBJECT = re.compile(_BA_TARGET + rf"[改换][成为]\s*(?P<value>#?{_FILE_STEM})?")
 # In 修复Python3.11兼容性问题 the dot belongs to a version. Require a
 # named defect at the end, not a bare name or an outcome like 修复Python3.11失败.
+_DEFECT_END = re.compile(rf"(?:{_WRONG.pattern})\Z", _WRONG.flags)
 _VERSION_REPAIR = re.compile(
     _PLEASE + r"修复\s*(?P<product>[A-Za-z][A-Za-z_+-]*)\s*(?P<version>\d+(?:\.\d+)+)\s*"
     r"(?P<issue>[\u4e00-\u9fff]+)(?=\s*(?:[,，。;；!！:：\n]|\.(?=\s|$)|$))")
@@ -219,14 +220,21 @@ def _subject(clause: str, *, in_list: bool = False):
     """Split a verb from a path in an order, never in a list of protected filenames."""
     if not in_list and (repair := _VERSION_REPAIR.match(clause)):
         issue = repair["issue"]
-        defect = _WRONG.search(issue)
-        if defect and defect.start() > 0 and defect.end() == len(issue) and not _FILE_REPORT.search(issue):
+        # The description may name several symptoms. A failure *after* a
+        # named defect reports an unsuccessful repair, not another symptom.
+        defect = _DEFECT_END.search(issue)
+        if (defect and defect.start() > 0 and not _FILE_REPORT.search(issue)
+                and not (defect[0] == "失败" and _WRONG.search(issue, 0, defect.start()))):
             return repair
     if edit := _FILE_EDIT.match(clause):
         report = (_MEMBER_REPORT.search(edit["member"]) if edit["member"]
                   else _FILE_REPORT.search(edit["subject"] or edit["tail"] or ""))
         if not in_list and not report:
             return edit
+    # Split the first complete deletion before matching a second verb that
+    # could otherwise be swallowed by the filename (把旧按钮删掉并删除样式).
+    if (joined := _JOINED_EDIT.search(clause)) and (first := _DELETE.fullmatch(clause, 0, joined.start())):
+        return first
     return _SUBJECT.match(clause) or _DELETE.match(clause)
 
 
