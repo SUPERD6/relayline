@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 from .gitpaths import SIBLING_WORKTREE_DIR, canonical, is_link_or_reparse, path_stays_inside, worktree_repo
+from .jsonfile import read_json
 from .runners import git_exe, real_objects
 
 OPTIONS = ("worktree_dir", "new_branch", "confirm_worktree")
@@ -182,12 +183,11 @@ def enclosing(cwd: Path) -> Path | None:
 
 def existing(p, cwd: Path) -> dict:
     """Bind an independent run in a named checkout to its creator without making it a resume of that job."""
-    from . import ledger
     wt = enclosing(cwd)
     if wt is None or (mark := owner(wt)) is None:
         return {}
     if _RUN_ID.fullmatch(mark):
-        record = ledger.look_record(p.runs / mark / "run.json")[0]
+        record, _ = read_json(p.runs / mark / "run.json")
         if isinstance(record, dict) and record.get("run_id") == mark and "named_worktree" in record:
             require(record, wt)
             return {"named_worktree": record["named_worktree"]}
