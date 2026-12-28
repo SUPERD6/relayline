@@ -7,9 +7,11 @@ from ccx.modes import resolve_mode
 @pytest.mark.parametrize(("order", "limit", "overlap", "separator", "status"), [
     ("请修改src/main.py里的登录逻辑", "别改测试", "别改main.py", "，", "：已完成"),
     ("请修改src/main.py里的登录逻辑", "别改文档", "别改登录", "，", "：已上线"),
+    ("请修改src/main.py里的登录逻辑", "其他的不要改", "其他的 *.py 不要改", "，", "：已完成"),
     ("请修改src/main.py", "别动测试", "别动src/", "，", "：已完成"),
     ("修复登录报错，完成后跑一下测试", "别改测试", "别改登录", "，", "：已完成"),
     ("Please update from v1 to v2 in config.json", "don't touch the tests", "don't touch config.json", ", ", ": done"),
+    ("Please update from v1 to v2 in config.json", r"don't touch tests\test_login.py", r"don't touch .\config.json", ", ", ": done"),
     ("Update from 1.0 to 2.0 in src/config.json", "don't touch docs", "don't touch versions", ", ", ": done"),
 ])
 def test_only_a_complete_order_with_an_unrelated_limit_allows_an_edit(order, limit, overlap, separator, status):
@@ -19,6 +21,21 @@ def test_only_a_complete_order_with_an_unrelated_limit_allows_an_edit(order, lim
             assert resolve_mode(None, text)["mode"] == expected, text
             for explicit in ("read", "write"):
                 assert resolve_mode(explicit, text)["mode"] == explicit
+
+
+@pytest.mark.parametrize("verb", ["修改", "修复", "重构", "新建", "创建", "新增", "删除", "把"])
+@pytest.mark.parametrize(("prefix", "space"), [("请", ""), ("请", " "), ("", " ")])
+def test_explicit_file_orders_keep_their_targets_with_or_without_spaces(verb, prefix, space):
+    order = f"{prefix}{verb}{space}src/login.py"
+    protected = ["别改src/", r"别改src\login.py", "别改login.py", "别改*.py", r"别改tests\*.py", "别改任何文件"]
+    if verb == "把":
+        order += f"{space}改成{space}lib/user.py"
+        protected.extend(["别改lib/", "别改user.py"])
+    for limit in ["别改测试", "其他的不要改", r"别改tests\test_login.py", *protected]:
+        for text in (f"{order}，{limit}", f"{limit}，{order}"):
+            assert resolve_mode(None, text)["mode"] == ("read" if limit in protected else "write"), text
+    assert resolve_mode(None, f"{order}：已完成，别改测试")["mode"] == "read"
+    assert resolve_mode(None, f"修复已经上线了，别改脚本：{verb}登录.py，{verb}src/login.py。")["mode"] == "read"
 
 
 @pytest.mark.parametrize(("text", "expected"), [
@@ -120,6 +137,10 @@ def test_the_same_target_is_protected_with_or_without_a_final_test(order, limit,
     ("src/pyproject.toml", "src/", "read"),
     ("app.config/pyproject.toml", "app.config/", "read"),
     ("src/pyproject.toml", r"src\pyproject.toml", "read"),
+    ("config.json", r"tests\test_config.json", "write"),
+    ("src/config.json", "src/test_config.json", "write"),
+    ("src/test_config.json", "test_config.json", "read"),
+    ("src/config.json", "__config.json__", "read"),
     ("src/pyproject.toml", "*.toml", "read"),
     ("src/tests/pyproject.toml", "tests", "read"),
     ("src/pyproject.toml: done", "tests", "read"),

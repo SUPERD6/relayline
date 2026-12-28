@@ -70,12 +70,14 @@ _SENTENCE = re.compile(r"[^.。;；!！?？\n]*(?:\.(?=[\w/\\])[^.。;；!！?�
 _CLAUSE = re.compile(r"([,，:：]|\b(?:and|then)\b|然后|并且)")
 _POLITE = r"\s*(?:[-*\d]+\s+)?(?:(?:please|can you|could you|would you|just|only|now|also|but|so|first|help me(?: to)?|go ahead and|i(?: want| need|'d like) you to|let's)\s+)*"
 _PLEASE = r"\s*(?:的?(?:前提|情况|条件|基础)下)?(?:请|帮我|帮忙|给我|麻烦|你|但是?|先|只|就|再|直接|我想|我要|想|要|需要)*"
+# Keep the order and its file target in sync when a Chinese verb abuts the path.
+_FILE_VERB = r"(?:修改(?!历史|记录|内容)|修复|改动一下|重构|实现|新增|添加|增加|删除|去掉|替换|编写|写入|创建|新建|迁移|格式化)"
 # English orders need a separate object. See _order_start for bare file names.
 _ORDER = re.compile(
     _POLITE + r"(?:(?:modify|delete|remove|refactor|implement|create|rename|replace|migrate|reformat|bump|rewrite|add|fix|change|update|edit|patch|make)"
     r"(?!\s+(?:is|was|works|landed|sure|certain|sense|notes|an? (?:guess|note)|on|up|log|me|us)\b)"
     r"|write(?!\s+(?:it|this|that|them|up|down|me|us)\b))(?=[ \t]+\S)"
-    r"|" + _PLEASE + r"(?:修改(?!历史|记录|内容)|(?:改|修)(?![进养法辞动了天日改]|.了|不[改修])|改动一下|重构|实现|新增|添加|增加|删除|去掉|替换|编写|写入|写[一个成]|创建|新建|迁移|格式化|[加删换](?:一?[个下张条段行]|[了掉上成])"
+    r"|" + _PLEASE + r"(?:" + _FILE_VERB + r"|(?:改|修)(?![进养法辞动了天日改]|.了|不[改修])|写[一个成]|[加删换](?:一?[个下张条段行]|[了掉上成])"
     r"|把.{1,40}?(?:(?<![修更])改(?!动(?!一下))|[修更]改(?=[一下成为掉好得到]|$)|修(?!改)|[删换]|加(?![载密速]))(?![^,，]*的\s*[^\s,，]{2})|(?![^,，]*把|[^,，]{0,10}(?:如果|假如|要是|万一|假设|觉得|认为|以为|担心|怕|嫌|听|说|想|为啥|咋|谁|当初|考虑|打算|准备|计划))[^\s,，]{1,10}?(?:[改换][成为](?![^,，]*的\s*[^\s,，]{2})|改[大小快慢长短]))"
     r"(?!了|(?![成为])[^,，]{0,2}[的过])", re.I)
 _WHEN = re.compile(r"(?<![同小及临定实延])时(?![间区长刻钟效])|时候|[以之]后|后$", re.I)
@@ -136,7 +138,7 @@ _FINAL_TEST = re.compile(r"\s*(?:完成[以之]?后\s*再?|再)" + _TEST_STEP + 
 # unfamiliar. Only a complete action below can override the report checks.
 _SUBJECT = re.compile(_PLEASE + rf"把\s*(?P<subject>{_FILE_STEM})\s*(?:删掉|[改换][成为]\s*(?P<value>{_FILE_STEM})?)")
 _FILE_EDIT = re.compile(
-    _PLEASE + rf"(?:修改|修复|重构|删除|改)\s*(?P<file>{_FILE_STEM}\.[a-zA-Z][a-zA-Z0-9_]*)"
+    _PLEASE + rf"(?:{_FILE_VERB}|改)\s*(?P<file>{_FILE_STEM}\.[a-zA-Z][a-zA-Z0-9_]*)"
     r"(?:\s*[里中]?的\s*(?P<subject>\w+))?(?=\s|[,，。;；!！:：.]|$)")
 # Require a version marker after a product name, not "team 1 to team 2".
 # Accept a file after "in", not arbitrary text like "in progress".
@@ -186,10 +188,11 @@ def _group_depth(depth: int, text: str) -> int:
 
 
 def _subject(clause: str):
-    """Separate a Chinese order from its file only with a request or an object inside the file."""
-    edit = _FILE_EDIT.match(clause)
-    if edit and (edit["subject"] or _REQUEST.search(clause, 0, edit.start("file"))):
-        return edit
+    """A space separates the verb and file. Without one, require a request or an inner object."""
+    if edit := _FILE_EDIT.match(clause):
+        prefix = clause[:edit.start("file")]
+        if prefix[-1].isspace() or edit["subject"] or _REQUEST.search(prefix):
+            return edit
     return _SUBJECT.match(clause)
 
 
@@ -305,9 +308,12 @@ def _spares(t: str, m) -> tuple[str, int, str]:
         if re.match(r"(?:any|every|all\b|nothing\b)", tail, re.I):
             named.append(tail)
     kinds = {"rest" if _REST.search(x) else "all" if _ALL.match(x) else "part" for x in (re.sub(r"[*`_]", "", x) for x in named)}
-    if kinds == {"all"} and not "".join(named).strip():    # "其他的不要改": it stands before
-        kinds = {"rest" if _BEFORE.search(t[:m.start()]) else "all"}
-    return next(k for k in ("all", "part", "rest") if k in kinds), end, t[m.end():stop].strip()
+    scope = t[m.end():stop].strip()
+    # In "其他的不要改" the object precedes the verb. Keep it for the same
+    # path and pattern checks as an object following the verb.
+    if not "".join(named).strip() and (before := _BEFORE.search(t[:m.start()])):
+        return "rest", end, before[0] + scope
+    return next(k for k in ("all", "part", "rest") if k in kinds), end, scope
 
 
 def _protected_end(t: str, end: int) -> int:
@@ -342,21 +348,32 @@ def _protected_end(t: str, end: int) -> int:
 def _conflicts(fields: dict[str, str | None], protected: tuple[str, ...]) -> bool:
     """Compare the target, not the follow-up test. Treat overlapping names conservatively."""
     # A ban outside the code ("不动代码以外的") leaves the code itself editable.
-    scope = " ".join(part for part in protected if not re.fullmatch(_SOURCE_NOUN + r"[以之]外的?", part)).casefold()
-    targets = [word.casefold() for word in fields.values() if word]
-    for key in ("file", "subject", "value"):
-        name = fields.get(key)
-        if not name or not _FILE_TOKEN.fullmatch(name):
+    scope = " ".join(part for part in protected if not re.fullmatch(_SOURCE_NOUN + r"[以之]外的?", part))
+    scope = scope.casefold().replace("\\", "/")
+    targets = []
+    for key, word in fields.items():
+        if not word:
+            continue
+        name = word.casefold().replace("\\", "/")
+        if key not in ("file", "subject", "value") or not _FILE_TOKEN.fullmatch(name):
+            targets.append(name)
             continue
         # A ban can name the file without its directory, or just the directory.
-        path = name.casefold().replace("\\", "/").removeprefix("./").split("/")
-        targets.append(path[-1])
+        path = name.removeprefix("./").split("/")
+        # A single ASCII filename has no adjoining Chinese prose. Compare it
+        # whole: src/test_login.py protects neither login.py nor all of src/.
+        if scope.isascii() and _FILE_TOKEN.fullmatch(scope):
+            basename = scope.rsplit("/", 1)[-1].strip("_")
+            if any(basename == part.strip("_") for part in path):
+                return True
+            continue
+        targets.extend((name, path[-1]))
         # Compare plain names only. Do not guess which files a pattern protects.
         if not re.fullmatch(r"""[\w\s.,，:：()（）/'"`-]+""", scope):
             return True
         # Keep a specific protected file ("tests.toml") distinct from a type ("toml").
         names = set(re.findall(r"[^\W_]+(?:\.[^\W_]+)*", scope))
-        words = re.findall(r"[^\W_]+", name.casefold())
+        words = re.findall(r"[^\W_]+", name)
         if names.intersection(path) or any(part in names or part + "s" in names for part in words):
             return True
     if fields.get("old") and (re.search(r"(?<![a-z])versions?(?![a-z])", scope) or "版本" in scope):
