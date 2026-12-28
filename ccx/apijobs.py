@@ -239,6 +239,7 @@ class Facts:
     def __init__(self, rd, job: Job, verdicts: dict, landed: set, review_on: bool, lang: str | None, came: dict | None = None, tips: dict | None = None):
         self.rd, self.p, self.job, self.lang = rd, rd.p, job, lang
         self.queue_root: Path | None = None                # the list owns this job even when there is no safe command for it
+        self.held_question = ""                            # a terminal continuation asked this outside its list
         self.adoptions: list[tuple[str, tuple[str, str]]] | None = []  # []: no adoption, None: ownership uncertain
         self.listed: str | None = None                     # the command with which its list (`ccx q`) does this piece (again)
         self.came = came or {}                             # {call: [(when, page | line | ai)]} of what was asked for this job here
