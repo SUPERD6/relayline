@@ -1,2 +1,3 @@
 - The shared API now lists a queue piece stopped by its spending cap before its first run under `needs`.
-  It shows the command to retry just that piece with a higher dollar cap in its own project (#1966).
+  It explains how to retry with a separate dollar cap for that piece and shows a command only when it can safely
+  name the queue's folder (#1966).

@@ -508,7 +508,7 @@ class Reads:
                          job=of_run.get(it.get("run")), since=when(it.get("updated")), why=line(it.get("title"), 200),
                          yourself=say("api_do_answer", self.p, lang=lang, cmd=f'ccx q{in_folder(root)} decide {held["id"]} --answer "..."'))
                 elif retry := self._piece_cap(root, it, lang):
-                    need("cap", f"{root} {it['id']}", "cap", project=viewdata.project_key(viewdata.shown_project(root)),
+                    need("cap", f"{root} {it['id']}", "piece_cap", project=viewdata.project_key(viewdata.shown_project(root)),
                          since=when(it.get("updated")) or when(it.get("added")), why=line(it.get("title"), 200), yourself=retry)
         # what is no run and no piece: `ccx now` and the workbench list the same
         asks, lost = waiting.asks(self.p, scratch=viewdata.scratch_roots(self.p))
@@ -534,11 +534,13 @@ class Reads:
             return None
         if not root.is_dir():
             return say("api_no_folder", self.p, lang=lang)
+        cap = say("api_piece_cap_amount", self.p, lang=lang, n=n)
         where = in_folder(root)
         if where == " --cwd FOLDER" or clean(root) != str(root):
-            where = ""                             # a placeholder or redacted path could name another queue
+            # The displayed project can group worktrees with different queues and identical piece numbers.
+            return say("api_do_piece_manually", self.p, lang=lang, piece=it["id"], cap=cap)
         cmd = f'ccx q{where} run --retry {it["id"]} --max-usd {n}'
-        return say("api_do_max_usd", self.p, lang=lang, cmd=cmd, n=n) + ("" if where else say("api_do_there", self.p, lang=lang))
+        return say("api_do_piece_cap", self.p, lang=lang, cap=cap, cmd=cmd)
 
     def _to_type(self, f: Facts, lang, what: str) -> str:
         """What the person types to go on with a job that stopped, as the "needs you" list of `ccx ui` has it, and what to fill in."""

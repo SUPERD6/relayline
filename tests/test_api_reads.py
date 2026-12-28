@@ -492,24 +492,46 @@ class TestReads(AdapterEnv):
             self.assertEqual(cmd, f"ccx q{runroot.in_folder(root)} run --retry {piece} --max-usd 0.5")
             args = cli.parse(shlex.split(cmd)[1:])
             self.assertEqual((args.q_cmd, args.cwd, args.retry, args.max_usd), ("run", str(root), piece, 0.5))
+            self.assertIn("0.5 USD applies only to this piece", need["yourself"])
+            self.assertIn("parent and other pieces", need["yourself"])
+            self.assertNotIn("whole job", need["yourself"])
             zh, = self.ask("look", caller=Caller("ai", "claude", root), lang="zh")["needs"]
             self.assertEqual(zh["id"], need["id"])
             self.assertIn("花费上限", zh["ask"])
-            self.assertIn(f"`{cmd}`。最后的 0.5", zh["yourself"])
+            self.assertIn(f"`{cmd}`", zh["yourself"])
+            self.assertIn("0.5 美元，只适用于这个子任务", zh["yourself"])
+            self.assertIn("父任务和其他子任务的花费不计入", zh["yourself"])
+            self.assertNotIn("整件活", zh["yourself"])
         self.no("cannot", "answer", {"need": need["id"], "say": "yes", "request_id": "1"})
         queue.update(other, piece, status="done")
         self.assertIn("needs", self.ask("changes", since=look["upto"])["again"])
         self.assertEqual(self.ask("look", project=viewdata.project_key(other))["needs"], [])
 
     def test_an_unquotable_queue_folder_is_not_a_literal_retry_target(self):
-        root = self.work.parent / "docs & tests"
-        root.mkdir()
-        projects.save(self.p, {"projects": [{"path": str(root)}]})
-        piece = queue.add(root, "docs", "work")["id"]
-        queue.update(root, piece, status="blocked", why=queue.STOPPED, cap_hit={"said": "used up", "usd": 1.25})
-        need, = self.ask("look", lang="en")["needs"]
-        self.assertIn(f"`ccx q run --retry {piece} --max-usd 1.25`", need["yourself"])
-        self.assertIn("in this project's folder", need["yourself"])
+        # An older catalog can list linked worktrees separately. They share a displayed project, but each has a q1.
+        key = "sk-" + "a1b2" * 8
+        roots = {"main": self.work.resolve(), "side": self.work.parent / "side", "special": self.work.parent / "docs & tests",
+                 "private": self.work.parent / key}
+        for name, root in roots.items():
+            if name != "main":
+                subprocess.run(["git", "worktree", "add", "-q", "--detach", str(root)], cwd=self.work, check=True, capture_output=True)
+            piece = queue.add(root, name, "work")["id"]
+            self.assertEqual(piece, "q1")
+            queue.update(root, piece, status="blocked", why=queue.STOPPED, cap_hit={"said": "used up", "usd": 1.25})
+        projects.save(self.p, {"projects": [{"path": str(root)} for root in roots.values()]})
+        for lang, guidance in (("en", "original queue"), ("zh", "原队列")):
+            look = self.ask("look", project=viewdata.project_key(self.work), lang=lang)
+            by = {n["why"]: n["yourself"] for n in look["needs"]}
+            self.assertEqual(set(by), set(roots))
+            for name in ("main", "side"):
+                self.assertIn(f"`ccx q{runroot.in_folder(roots[name].resolve())} run --retry q1 --max-usd 1.25`", by[name])
+            for name in ("special", "private"):
+                with self.subTest(lang=lang, queue=name):
+                    self.assertNotIn("ccx q", by[name])
+                    self.assertNotIn(key, by[name])
+                    self.assertIn(guidance, by[name])
+                    self.assertIn("q1", by[name])
+                    self.assertIn("1.25", by[name])
 
     def test_only_a_spending_stop_without_a_run_needs_a_queue_cap_reminder(self):
         root = self.work.resolve()
