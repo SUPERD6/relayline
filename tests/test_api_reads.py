@@ -1472,6 +1472,17 @@ class TestReads(AdapterEnv):
         self.ask("accept", job=rid, seen=row["rev"], ok=True, request_id="standalone")
         self.assertEqual((self.work / "a.py").read_text(), "x")
 
+    def test_a_hand_labelled_copy_stays_readable_after_a_retry(self):
+        rid = self.go("--worktree", "--label", "q:q1", "--review", "off", "add x",
+                      FAKE_STATUS="blocked_then_done", FAKE_WRITE="a.py=x")
+        rec = self.rec(rid)
+        self.assertEqual((rec["queue_dispatch_id"], rec["dispatch_id"]), (rid, rid + ".2"))
+        self.assertEqual([a["dispatch_id"] for a in rec["attempts"]], [rid, rid + ".2"])
+        row = self.row(rid)
+        self.assertIn("accept", row["can"])
+        self.ask("accept", job=rid, seen=row["rev"], ok=True, request_id="retry")
+        self.assertEqual((self.work / "a.py").read_text(), "x")
+
     def test_only_a_matching_dispatch_can_continue_a_copy_in_a_subproject(self):
         from ccx import apistart
 
@@ -1497,6 +1508,41 @@ class TestReads(AdapterEnv):
         self.assertFalse(local._ours(last))
         self.no("unreadable", "job", {"id": last})
         self.assertEqual(next(row["can"] for row in self.ask("look")["jobs"] if row["id"] == last), [])
+
+    def test_a_subproject_checks_the_dispatch_of_each_attempt_and_handoff(self):
+        from ccx import apistart
+
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        pkg.mkdir()
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        common = dict(cwd=str(copy), asked_in=str(pkg), task_id="q1")
+        first = self.record(**common, label="q:q1", parent_run="q-1")
+        attempts = [{"dispatch_id": first + suffix} for suffix in ("", ".2", ".3")]
+        start = {**self.rec(first), "attempts": attempts, "dispatch_id": first + ".3", "queue_dispatch_id": first}
+        ledger.write_record(self.p.runs / first, start)
+        middle = self.record(**common, label="next", resumed_from=first, went_on_from={"run": first, "agent": "codex"})
+        last = self.record(**common, label="next", resumed_from=middle)
+        local = apistart.in_folder(self.p, pkg, {}, 2.0)["line"]
+        self.assertTrue(local._ours(first))
+        self.assertTrue(local._ours(last))
+        self.assertEqual(self.row(last)["id"], first)
+        for change in (dict(dispatch_id="foreign.3"), dict(dispatch_id=first + ".2"), dict(dispatch_id=first + ".4"),
+                       dict(queue_dispatch_id="another"), dict(attempts=[*attempts[:2], {"dispatch_id": "foreign.3"}])):
+            with self.subTest(change=change):
+                ledger.write_record(self.p.runs / first, {**start, **change})
+                self.assertFalse(local._ours(last))
+        ledger.write_record(self.p.runs / first, start)
+        handoff = self.rec(middle)
+        for change in (dict(went_on_from=None), dict(went_on_from={"run": last}), dict(asked_in=str(main)), dict(task_id="q2"),
+                       dict(cwd=str(copy.with_name("other"))), dict(dispatch_id="foreign.2")):
+            with self.subTest(change=change):
+                ledger.write_record(self.p.runs / middle, {**handoff, **change})
+                self.assertFalse(local._ours(last))
+        ledger.write_record(self.p.runs / middle, handoff)
+        ledger.write_record(self.p.runs / first, {**start, "state": "running", "attempts": attempts[:2], "current": {"n": 2}})
+        self.assertTrue(local._ours(last))
 
     def test_a_hand_piece_number_does_not_grant_a_subproject_access_or_bypass_adoption(self):
         from ccx import apistart

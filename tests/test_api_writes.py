@@ -69,9 +69,7 @@ class TestGoOn(Writes):
     def test_the_subprojects_question_after_a_terminal_resume_stays_in_the_copy(self):
         self.answer_in_subproject(after_resume=True)
 
-    def answer_in_subproject(self, *, after_resume):
-        from ccx import apistart
-
+    def subproject_copy(self):
         pkg = self.work.resolve() / "pkg"
         pkg.mkdir()
         (pkg / ".gitignore").write_text(".ccx/\n", encoding="utf-8")
@@ -83,6 +81,36 @@ class TestGoOn(Writes):
         said = self.ccx("q", "run", "--cwd", str(pkg), "--max", "2", env={"FAKE_WRITE": "b.py=y = 2"})
         it = queue.load(pkg)["items"]["q1"]
         self.assertTrue(it.get("worktree"), said.stdout + said.stderr)
+        return pkg, it
+
+    def test_the_subproject_can_continue_after_a_relabelled_handoff_and_a_resume(self):
+        from ccx import apistart
+
+        pkg, it = self.subproject_copy()
+        first = it["run"]
+        next_id = self.terminal("run", "--after", first, "--to", "claude", "--label", "next",
+                                "--force", "one more", what="b.py=y = 3")["run_id"]
+        handoff = ledger.load_run(self.p, next_id)
+        self.assertEqual((handoff["went_on_from"]["run"], handoff["label"]), (first, "next"))
+        last = self.terminal("resume", next_id, "update it", what="b.py=y = 4")["run_id"]
+        rec = ledger.load_run(self.p, last)
+        self.assertEqual((rec["resumed_from"], rec["label"], Path(rec["asked_in"])), (next_id, "next", pkg))
+        row = self.ask("job", id=last)["job"]
+        self.assertEqual(row["id"], first)
+        with writes("c.py=z = 3"):
+            got = self.ask("go_on", job=first, seen=row["rev"], say="add c", request_id="again")["done"]
+            self.assertEqual((got["did"], got["job"]["id"]), (True, first))
+            self.assertEqual(self.ended(first)["project"], row["project"])
+        self.assertEqual((Path(it["worktree"]) / "c.py").read_text(), "z = 3")
+        self.assertFalse((self.work / "c.py").exists())
+        local = apistart.in_folder(self.p, pkg, {}, 2.0)["line"]
+        self.assertTrue(local._ours(next_id))
+        self.assertFalse(mcp_jobs.Jobs._ours(local, last))
+
+    def answer_in_subproject(self, *, after_resume):
+        from ccx import apistart
+
+        pkg, it = self.subproject_copy()
         first = rid = it["run"]
         if after_resume:
             rid = self.terminal("resume", first, "one more", what="b.py=y = 3")["run_id"]

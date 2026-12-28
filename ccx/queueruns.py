@@ -153,44 +153,88 @@ def _given_below(home: Path, rec: dict, tops: dict | None = None) -> Path | None
     return None
 
 
+def _check_dispatch(rec: dict) -> None:
+    """Check the recorded launches without logging a stale receipt on a read. The queue's
+    dispatch stays fixed through retries, and a review round keeps the earlier queue launch."""
+    rid = rec["run_id"]
+    if "parent_run" in rec and not _is_run_id(rec["parent_run"]):
+        raise ValueError("invalid parent run")
+    if not rec.get("review_round") and rec.get("queue_dispatch_id", rid) != rid:
+        raise ValueError("invalid queue dispatch")
+    if "dispatch_id" not in rec:           # pre-#1338
+        return
+    attempts = rec.get("attempts", [])
+    if not isinstance(attempts, list):
+        raise ValueError("invalid queue attempts")
+    latest = rid
+    for n, attempt in enumerate(attempts, 1):
+        latest = rid if n == 1 else f"{rid}.{n}"
+        if not isinstance(attempt, dict) or attempt.get("dispatch_id", latest) != latest:
+            raise ValueError("invalid attempt dispatch")
+    # As in recover.close_dead, current.n counts the attempts saved when this one began.
+    current = rec.get("current")
+    n = current.get("n") if isinstance(current, dict) else None
+    if attempts and rec.get("state") == "running" and type(n) is int and n == len(attempts):
+        latest = f"{rid}.{len(attempts) + 1}"
+    if rec["dispatch_id"] != latest:
+        raise ValueError("invalid worker dispatch")
+
+
 def piece_origin(rec: dict, previous: Callable[[str], dict]) -> str | None:
-    """Which queue piece started this work? `--label` alone also sets the task and dispatch ids.
-    Terminal resumes keep the label but lose the queue runner. Follow only the same job in the
-    same copy. An unreadable link cannot grant a subproject access or allow a standalone copy-back."""
+    """Which queue piece started this work? A terminal resume loses the queue runner, and
+    an explicit `run --after` may change the label. Trace those links within the same copy.
+    Only the dispatch identifies the piece. A hand-written label sets task and dispatch ids too."""
+    seen, later = {rec["run_id"]}, []
+    while not (piece := queue_piece(rec)):
+        before = rec.get("resumed_from")
+        if before is None or rec.get("continued"):
+            break
+        if not rec.get("asked_in") and not str(rec.get("label") or "").startswith("q:"):
+            return None
+        if not _is_run_id(before) or before in seen or rec.get("resume_chain") == 0:
+            raise ValueError("invalid queue resume link")
+        seen.add(before)
+        later.append(rec)
+        rec = previous(before)
+        if not isinstance(rec, dict) or rec.get("run_id") != before:
+            raise ValueError("invalid earlier run")
+
     label = rec.get("label") or ""
     item = label[2:] if isinstance(label, str) and label.startswith("q:") else ""
     if not wq.PIECE.fullmatch(item):
         if str(rec.get("parent_run") or "").startswith("q-") and worktree_repo(rec["cwd"]):
             raise ValueError("invalid queue piece")
         return None
-    seen = {rec["run_id"]}
-    while True:
-        if ("parent_run" in rec and not _is_run_id(rec["parent_run"])
-                or rec.get("task_id", item) != item or rec.get("dispatch_id", rec["run_id"]) != rec["run_id"]):
-            raise ValueError("invalid queue dispatch")
-        if queue_piece(rec):
-            if not rec["parent_run"][2:]:
-                raise ValueError("invalid queue runner")
-            return item
-        before = rec.get("resumed_from")
-        if before is None or rec.get("continued"):
-            if rec.get("resume_chain") or rec.get("review_round"):
-                raise ValueError("missing queue resume link")
-            # Copies had parent_run before they had asked_in. With neither, a matching queue
-            # entry is still required, but there is no evidence for a subproject.
-            if not rec.get("asked_in"):
-                return item
-            if rec.get("dispatch_id") != rec["run_id"] or rec.get("queue_dispatch_id") != rec["run_id"]:
+    _check_dispatch(rec)
+    if rec.get("task_id", item) != item or (piece and not rec["parent_run"][2:]):
+        raise ValueError("invalid queue origin")
+    origin = item
+    if not piece:
+        if rec.get("resume_chain") or rec.get("review_round"):
+            raise ValueError("missing queue resume link")
+        # Copies had parent_run before asked_in. Without both, require a matching queue
+        # entry but never grant access to a subproject. A modern hand label is independent.
+        if rec.get("asked_in"):
+            if "dispatch_id" not in rec or rec.get("queue_dispatch_id") != rec["run_id"]:
                 raise ValueError("incomplete queue origin")
-            return None
-        if not _is_run_id(before) or before in seen or rec.get("resume_chain") == 0:
-            raise ValueError("invalid queue resume link")
-        seen.add(before)
-        earlier = previous(before)
-        if (not isinstance(earlier, dict) or earlier.get("run_id") != before or earlier.get("label") != label
-                or earlier.get("cwd") != rec["cwd"] or earlier.get("asked_in") != rec.get("asked_in")):
+            origin = None
+
+    for child in reversed(later):
+        _check_dispatch(child)
+        if child.get("cwd") != rec["cwd"] or child.get("asked_in") != rec.get("asked_in"):
             raise ValueError("cannot verify the original queue dispatch")
-        rec = earlier
+        handoff = child.get("went_on_from")
+        if handoff is not None:
+            if not isinstance(handoff, dict) or handoff.get("run") != rec["run_id"]:
+                raise ValueError("invalid handoff")
+        elif child.get("label") != rec.get("label"):
+            raise ValueError("no handoff for a changed label")
+        label = str(child.get("label") or "")
+        task = label[2:] if label.startswith("q:") else child.get("task") or rec.get("task_id")
+        if task and child.get("task_id", task) != task:
+            raise ValueError("invalid task in queue follow-up")
+        rec = child
+    return origin
 
 
 def piece_home(home: Path, rec: dict, tops: dict | None = None, *, piece: str | None) -> Path:
