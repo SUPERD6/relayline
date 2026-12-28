@@ -154,6 +154,64 @@ def test_remote_changes_and_two_clones_of_one_remote_are_refused(repos, capsys):
     assert "same remote" in preview(capsys, *ARGS, code=3)["error"]
 
 
+def test_pair_binds_the_fetch_url_even_after_a_pushurl(repos, capsys):
+    config = repos / "web" / ".git" / "config"
+    initial = config.read_text(encoding="utf-8")
+
+    def set_fetch(to):
+        config.write_text(initial + '[remote "origin"]\n\tpushurl = ../push.git\n'
+                          f'\turl = ../{to}.git\n\tURL = ../secondary.git\n', encoding="utf-8")
+
+    set_fetch("first")
+    projects.save(paths(), projects.scan([str(repos)]))
+    plan = preview(capsys, *ARGS)
+    set_fetch("second")
+    assert preview(capsys, *ARGS, "--expect-plan", plan["plan_id"], code=3)["ok"] is False
+    # Even after a rescan the previous plan cannot describe this new target.
+    projects.save(paths(), projects.scan([str(repos)]))
+    assert "--expect-plan" in preview(capsys, *ARGS, "--expect-plan", plan["plan_id"], code=3)["error"]
+    initial += "# " + "x" * 21000 + "\n"  # beyond the ordinary summary reader's 20k characters
+    set_fetch("SECOND")                  # same display key, different raw path
+    projects.save(paths(), projects.scan([str(repos)]))
+    long_plan = preview(capsys, *ARGS)
+    set_fetch("second")
+    assert "--expect-plan" in preview(capsys, *ARGS, "--expect-plan", long_plan["plan_id"], code=3)["error"]
+
+
+def test_pair_rejects_indirect_or_reset_fetch_addresses(repos, capsys):
+    config = repos / "web" / ".git" / "config"
+    initial = config.read_text(encoding="utf-8") + '[remote "origin"]\n\turl = ../local.git\n'
+    for extra in ('\turl =\n', '[include]\n\tpath = another-config\n',
+                  '[url "../elsewhere/"]\n\tinsteadOf = ../local\n'):
+        config.write_text(initial + extra, encoding="utf-8")
+        projects.save(paths(), projects.scan([str(repos)]))
+        assert preview(capsys, *ARGS, code=3)["ok"] is False
+
+
+def test_a_broken_checkout_never_probes_the_repository_above(repos, capsys, monkeypatch):
+    git(repos, "init", "-q", "-b", "parent")
+    git(repos, "commit", "--allow-empty", "-qm", "parent")
+    head = repos / "web" / ".git" / "HEAD"
+    head.rename(head.with_name("saved-head"))
+    run, discovered = subprocess.run, []
+
+    def record(argv, *args, **kwargs):
+        # Also try losing HEAD after validation, just as Git starts.
+        if "rev-parse" in argv and str(repos / "web") in argv and head.exists():
+            head.rename(head.with_name("saved-head"))
+        result = run(argv, *args, **kwargs)
+        if "rev-parse" in argv and "--show-toplevel" in argv and result.returncode == 0:
+            discovered.append(Path(result.stdout.decode("utf-8").splitlines()[0]))
+        return result
+
+    monkeypatch.setattr(subprocess, "run", record)
+    assert preview(capsys, *ARGS, code=3)["ok"] is False
+    assert repos not in discovered
+    head.with_name("saved-head").rename(head)
+    assert preview(capsys, *ARGS, code=3)["ok"] is False
+    assert not head.exists() and repos not in discovered
+
+
 def test_git_environment_cannot_redirect_the_preview_or_write_a_trace(repos, capsys, monkeypatch):
     original = preview(capsys, *ARGS)
     monkeypatch.setenv("GIT_DIR", str(repos / "other" / ".git"))
@@ -170,13 +228,13 @@ def test_wrong_project_is_rejected_before_reading_its_settings(repos, capsys, mo
     cat = projects.load(paths())
     next(e for e in cat["projects"] if e["name"] == "web")["path"] = str(outside)
     projects.save(paths(), cat)
-    read = projects._remote_url
+    read = projects.local_fetch_identity
 
-    def checked(root):
+    def checked(root, env):
         assert root != outside
-        return read(root)
+        return read(root, env)
 
-    monkeypatch.setattr(projects, "_remote_url", checked)
+    monkeypatch.setattr(projects, "local_fetch_identity", checked)
     assert "scan roots" in preview(capsys, *ARGS, code=3)["error"]
 
 

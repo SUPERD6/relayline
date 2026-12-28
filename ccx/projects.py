@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -142,7 +143,7 @@ def is_one(folder: Path) -> bool:
     return bool(_kind(*_names(folder), 1)) or (folder / ".ccx" / "context.md").exists()
 
 
-def _read(f: Path, limit: int = 20000) -> str:
+def _read(f: Path, limit: int | None = 20000) -> str:
     try:
         return f.read_text(encoding="utf-8", errors="replace")[:limit]
     except OSError:
@@ -223,9 +224,10 @@ def _git(d: Path, *args: str) -> str:
 
 def _remote_url(d: Path) -> str:
     """The origin URL (else the first remote's) from the repository's own config file; no git process."""
-    cfg = _read(d / ".git" / "config") if (d / ".git").is_dir() else ""
-    urls = re.findall(r"\[remote \"([^\"]+)\"\][^\[]*?url\s*=\s*(\S+)", cfg)
-    return next((u for n, u in urls if n == "origin"), urls[0][1] if urls else "")
+    cfg = _read(d / ".git" / "config", limit=None) if (d / ".git").is_dir() else ""
+    # Match a complete key, never the tail of pushurl. The fetch URL can follow a long list of branches.
+    urls = re.findall(r'^[ \t]*\[remote "([^"\n]+)"\][^\[]*?^[ \t]*url[ \t]*=[ \t]*("[^"\n]+"|\S+)', cfg, re.I | re.M)
+    return next((u for n, u in urls if n == "origin"), urls[0][1] if urls else "").strip('"')
 
 
 def _remote_name(d: Path) -> str:
@@ -249,6 +251,42 @@ def _remote_key(url: str) -> str:
         host, _, path = u.partition(":")
         u = host.rsplit("@", 1)[-1] + "/" + path
     return u.casefold()
+
+
+def local_fetch_identity(root: Path, env: dict) -> tuple[str, str]:
+    """Catalog comparison key and digest of the exact fetch target. Read only the selected checkout's config.
+
+    Let Git parse the complete local file without following includes, applying address rewrites or contacting
+    a remote. The identity must not depend on a push URL, user settings or a truncated display string.
+    """
+    result = subprocess.run([git_exe(root), "-C", str(root), "config", "--no-includes", "--file",
+                             str(root / ".git" / "config"), "-z", "--get-regexp",
+                             r"^(remote\..*\.(url|pushurl)|include\.path|includeif\..*\.path|"
+                             r"extensions\.worktreeconfig|core\.worktree|url\..*\.insteadof)$"],
+                            env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    if result.returncode == 1 and not result.stdout:      # no remote and no indirection
+        return "", ""
+    problem = f"cannot determine a direct local fetch URL for {root}"
+    if result.returncode or not result.stdout.endswith(b"\0"):
+        raise ValueError(problem)
+    remotes = {}
+    for row in result.stdout[:-1].decode("utf-8").split("\0"):
+        key, _, url = row.partition("\n")
+        m = re.fullmatch(r"remote\.(.+)\.(url|pushurl)", key)
+        if not m:                                       # an include, separate worktree config or URL rewrite
+            raise ValueError(problem)
+        urls = remotes.setdefault(m[1], [])
+        if m[2] == "url":
+            if not url.strip() or not url.isprintable():  # an empty value can reset the list
+                raise ValueError(problem)
+            urls.append(url)
+    if "origin" not in remotes and len(remotes) != 1:
+        raise ValueError(problem)
+    name = "origin" if "origin" in remotes else next(iter(remotes))
+    if not remotes[name]:
+        raise ValueError(problem)
+    url = remotes[name][0]                                # Git fetches from the first URL
+    return _remote_key(url), hashlib.sha256(f"{name}\0{url}".encode()).hexdigest()
 
 
 def _package_name(d: Path, files: set[str]) -> str:

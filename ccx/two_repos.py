@@ -50,20 +50,26 @@ def _project(cat: dict, name: str) -> _Checkout:
         raise ValueError(f"{name!r} needs its original Git repository folder. Check the catalog and the path.")
     marker = root / ".git"
     if (not marker.is_dir() or is_link_or_reparse(marker) or os.path.lexists(marker / "commondir")
-            or is_link_or_reparse(marker / "config") or not (marker / "config").is_file()):
+            or any(is_link_or_reparse(marker / x) for x in ("config", "HEAD", "objects", "refs"))
+            or not (marker / "config").is_file() or not (marker / "HEAD").is_file() or not holds.is_repo(marker)):
         raise ValueError(f"{name!r} needs a main checkout with its own .git directory")
     return _Checkout(e, root, around[-1])
 
 
-def _version(root: Path) -> dict:
+def _git_env(root: Path) -> dict:
     # No status/diff (filters, index refresh), fetch, inherited Git directory or trace-file settings.
     env = real_objects({k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")})
-    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_OPTIONAL_LOCKS="0",
-               GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="none", GIT_TERMINAL_PROMPT="0")
+    # Pin this exact Git directory. Even if HEAD disappears now, never discover a repository above it.
+    env.update(GIT_DIR=str(root / ".git"), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+               GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="none", GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def _version(root: Path) -> dict:
     result = subprocess.run([git_exe(root), "-C", str(root), "rev-parse", "--path-format=absolute",
                              "--show-toplevel", "--git-common-dir", "--absolute-git-dir",
                              "HEAD^{commit}", "--symbolic-full-name", "HEAD"],
-                            env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+                            env=_git_env(root), stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
     lines = result.stdout.decode("utf-8").splitlines()
     if (result.returncode or len(lines) != 5 or Path(lines[0]) != root
             or Path(lines[1]) != root / ".git" or Path(lines[2]) != root / ".git"
@@ -134,10 +140,10 @@ def preflight(p: Paths, repos: Sequence[Sequence[str]], *, brief: str, budget_us
         a, b = (repo.root for repo in entries)
         if a.is_relative_to(b) or b.is_relative_to(a) or a.samefile(b) or (a / ".git").samefile(b / ".git"):
             raise ValueError("pair needs two distinct, non-nested repositories")
-        remotes = [projects._remote_key(projects._remote_url(repo.root)) for repo in entries]
-        if any(repo.entry.get("remote", "") != remote for repo, remote in zip(entries, remotes)):
+        remotes = [projects.local_fetch_identity(repo.root, _git_env(repo.root)) for repo in entries]
+        if any(repo.entry.get("remote", "") != key for repo, (key, _) in zip(entries, remotes)):
             raise ValueError("a repository's remote changed since the catalog scan")
-        if remotes[0] and remotes[0] == remotes[1]:
+        if remotes[0][0] and remotes[0][0] == remotes[1][0]:
             raise ValueError("pair cannot use two checkouts of the same remote")
         cfg = load_config(p)
         plans = [_side(p, cfg, repo, check) for repo, (_, check) in zip(entries, repos)]

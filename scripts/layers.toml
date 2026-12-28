@@ -271,6 +271,7 @@ work = [
     "testrules",
     "timeouts",
     "trial",
+    "two_repos",
     "unfinished",
     "unattended",
     "undoback",
