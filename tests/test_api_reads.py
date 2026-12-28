@@ -107,9 +107,10 @@ for job in (live, rid):
     assert row["id"] == job
     args = dict(trial, job=job, seen=row["rev"], request_id=job)
     assert ai.call("undo", args)["error"]["code"] == "not_allowed"
-    reply = person.call("undo", args)
+    reply = person.call("undo", dict(args, lang="en"))
     if job == live:
         assert reply["error"]["code"] == "cannot", reply
+        assert "still at work" in reply["error"]["say"], reply
     else:
         assert reply["ok"], reply
         done = reply["data"]["done"]
