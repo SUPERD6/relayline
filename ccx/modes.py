@@ -161,6 +161,7 @@ _FILE_STEM = _RELATIVE_DIR + _PATH_PART
 # Recognize the same extensionless targets in the command and its limits.
 _CONFIG_NAME = r"(?:\.[a-z][\w-]*|[a-z][\w-]*file)"
 _FILE_TOKEN = re.compile(rf"\s*{_RELATIVE_DIR}(?:{_PATH_PART}\.\w+|{_CONFIG_NAME})", re.I)
+_CHINESE_FILE = re.compile(_RELATIVE_DIR + r"[\u4e00-\u9fff]+\.[a-zA-Z][a-zA-Z0-9_]*", re.A)
 # An edit can be followed by a location or a second command, both with
 # their own protected objects. A bare "complete" still denotes a status.
 # Validate the entire location as one file after stripping a matching pair of quotes.
@@ -775,7 +776,8 @@ class _Scope:
         self.fragments = _Substrings(text)
         self.unclear = bool(_UNCLEAR_SCOPE.search(text))
         self.versions = "版本" in text or bool(re.search(r"(?<![a-z])versions?(?![a-z])", text))
-        self.single = text.rsplit("/", 1)[-1].strip("_") if text.isascii() and _FILE_TOKEN.fullmatch(text) else None
+        single_file = _FILE_TOKEN.fullmatch(text) if text.isascii() else _CHINESE_FILE.fullmatch(text)
+        self.single = text.rsplit("/", 1)[-1].strip("_") if single_file else None
         self.pattern = bool(text) and not re.fullmatch(r"""[\w\s.,，、:：()（）/'"`-]+""", text)
         self.files = set(re.findall(r"[\w.-]+", text))
         # Keep "tests.toml" distinct from the type "toml" when comparing
@@ -799,9 +801,9 @@ def _conflicts(fields: dict[str, str | None], scope: _Scope) -> bool:
         target = name
         if key in ("file", "subject", "value") and _FILE_TOKEN.fullmatch(name):
             path = name.removeprefix("./").split("/")
-            # A single ASCII filename has no adjoining Chinese prose. Compare
-            # it whole: src/test_login.py protects neither login.py nor all of src/.
-            if scope.single is not None:
+            # Protect the file, not a shared directory. Keep the overlap
+            # checks below when both names can contain Chinese prose.
+            if scope.single is not None and (scope.single.isascii() or name.isascii()):
                 if any(scope.single == part.strip("_") for part in path):
                     return True
                 continue
@@ -875,7 +877,9 @@ def _config_mode(left: str, right: str, limit: str) -> str:
     files, comma, step = target.rpartition(",")
     step = step.strip()
     if comma and _FINAL_TEST.fullmatch(step):
-        if not _next_step(step):  # an unquoted status after the command is a report
+        # A command argument cannot consume a second sentence and hide a
+        # result word before the period, e.g. "pytest -q failed. Exit code 1".
+        if not _SENTENCE.fullmatch(step) or not _next_step(step.rstrip(" .。;；!！")):
             return "read"
         target = files.rstrip()
     names = [s.strip() for s in re.split(rf"{_FILE_JOIN.pattern}|,", target.removesuffix("文件"))]
@@ -890,10 +894,8 @@ def _config_mode(left: str, right: str, limit: str) -> str:
     name = _unquote(limit)
     # Accept an unambiguous Chinese basename with an extension (docs/说明.md),
     # without treating prose attached to an ASCII name as another file.
-    if re.fullmatch(_RELATIVE_DIR + r"[\u4e00-\u9fff]+\.[a-zA-Z][a-zA-Z0-9_]*", name, re.A):
-        # This names one file, not the directory it shares with a target.
-        name = name.replace("\\", "/").rsplit("/", 1)[-1]
-    elif not (_LIST_LIMIT.fullmatch(limit) or re.fullmatch(_FILE_STEM + r"[/\\]?", name, re.A)):
+    if not (_LIST_LIMIT.fullmatch(limit) or _CHINESE_FILE.fullmatch(name)
+            or re.fullmatch(_FILE_STEM + r"[/\\]?", name, re.A)):
         return "read"
     scope = _Scope((name,))
     return "read" if _conflicts({"file": "、".join(names)}, scope) else "write"

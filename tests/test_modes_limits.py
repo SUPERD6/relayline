@@ -264,6 +264,9 @@ def test_only_an_independent_limit_can_authorize_a_config_order():
     ("修复 Dockerfile，完成后运行 pytest -k login failed", "别改测试", "，", "read"),
     ("修复 Dockerfile，完成后运行 pytest -k failed", "别改测试", "，", "write"),
     ("修复 Dockerfile，完成后运行 pytest -k failed", "别改 Dockerfile", "，", "read"),
+    ("修复 Dockerfile，完成后运行 pytest -q failed. Exit code 1", "别改测试", "。", "read"),
+    ("修复 Dockerfile，完成后运行 pytest -m smoke passed. Error", "别改测试", "。", "read"),
+    ("修复 Dockerfile，完成后运行 pytest -k failed", "别改测试", "。", "write"),
     ("请修改 Dockerfile", "别改 README.md", "。\n\n", "write"),
     ("请修改 Dockerfile", "别改 Dockerfile", "。\r\n \t\r\n  ", "read"),
     ("请修改 src/Dockerfile，Makefile", "别改 docs/说明.md", "。\n\n", "write"),
@@ -289,6 +292,18 @@ def test_only_an_independent_limit_can_authorize_a_config_order():
 def test_config_order_and_single_file_limit_in_either_order(order, limit, separator, expected):
     for text in (order + separator + limit + "。", limit + separator + order + "。"):
         assert resolve_mode(None, text)["mode"] == expected, text
+
+
+@pytest.mark.parametrize("file", ["docs/Dockerfile", "docs/Makefile"])
+def test_a_named_file_in_the_same_folder_does_not_protect_the_whole_folder(file):
+    for name, expected in (("docs/说明.md", "write"), ("docs/", "read"), (file, "read")):
+        for text in (f"Edit {file}. Don't touch {name}.", f"Don't touch {name}. Edit {file}."):
+            assert resolve_mode(None, text)["mode"] == expected, text
+
+
+def test_a_test_command_cannot_swallow_the_next_sentence():
+    text = "别改测试。修复 Dockerfile，完成后运行 pytest -q failed. Exit code 1."
+    assert resolve_mode(None, text)["mode"] == "read"
 
 
 @pytest.mark.parametrize("order", [
