@@ -251,6 +251,23 @@ def test_only_an_independent_limit_can_authorize_a_config_order():
     assert resolve_mode(None, "请修改src/Dockerfile， 别改测试。")["mode"] == "write"
 
 
+@pytest.mark.parametrize(("order", "limit", "separator", "expected"), [
+    ("请修改 Dockerfile", "别改 README.md", "。\n", "write"),
+    ("请修改 Dockerfile", "别改 README.md", ".\r\n  ", "write"),
+    ("请修改 Dockerfile", "别改说明.md", "，", "write"),
+    ("请修改 .env", "别改使用指南.txt", "；\n", "write"),
+    ("请修改 Dockerfile", "别改 Dockerfile", "。\n", "read"),
+    ("请修改 Dockerfile", "别改Dockerfile文件", "，", "read"),
+    ("请修改 .env", "别改 .env", ".\n", "read"),
+    ("修复 Dockerfile，又失败了", "别改说明.md", "。\n", "read"),
+    ("模板：请修改 Dockerfile", "别改说明.md", "。\n", "read"),
+    (".修复src/Dockerfile", "别改测试", "。\n", "read"),
+])
+def test_config_order_and_single_file_limit_in_either_order(order, limit, separator, expected):
+    for text in (order + separator + limit + "。", limit + separator + order + "。"):
+        assert resolve_mode(None, text)["mode"] == expected, text
+
+
 @pytest.mark.parametrize("order", [
     "修改src/Dockerfile和Makefile里的配置",
     "修改src/app.py和Makefile文件",

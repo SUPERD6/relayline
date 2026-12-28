@@ -852,13 +852,13 @@ def _join_examples(t: str) -> str:
 
 def _config_mode(left: str, right: str, limit: str) -> str:
     """One complete config command, with a single, independent limit."""
-    # Consume exactly one separator. Stripping punctuation would turn the
-    # literal name .修复src/Dockerfile into a command.
-    separator = r"[,，。.;；!！\n]"
+    # A line break may follow the punctuation. Keep a leading dot on
+    # the next line: .修复src/Dockerfile is a name, not a command.
+    separator = r"(?:[,，。.;；!！](?:[ \t]*\r?\n)?|\r?\n)"
     if left.strip():
         if right.strip() not in ("", "。", ".", "!", "！", ";", "；"):
             return ""
-        order = re.fullmatch(rf"(.+){separator}[ \t]*", left)
+        order = re.fullmatch(rf"(.+?){separator}[ \t]*", left)
     else:
         order = re.fullmatch(rf"{separator}(.+?)[。.;；!！]?", right.rstrip())
     if not order:
@@ -876,9 +876,15 @@ def _config_mode(left: str, right: str, limit: str) -> str:
         return ""
     # No arbitrary prose in the limit either. A list of examples can
     # contain a verb-like filename, and is never an independent order.
-    if not limit or not (_LIST_LIMIT.fullmatch(limit) or re.fullmatch(_FILE_STEM + r"[/\\]?", _unquote(limit), re.A)):
+    if not limit:
         return "read"
-    scope = _Scope((_unquote(limit),))
+    name = _unquote(limit)
+    # Accept an unambiguous Chinese basename with an extension (说明.md),
+    # without treating prose attached to an ASCII name as another file.
+    if not (_LIST_LIMIT.fullmatch(limit) or re.fullmatch(_FILE_STEM + r"[/\\]?", name, re.A)
+            or re.fullmatch(r"[\u4e00-\u9fff]+\.[a-zA-Z][a-zA-Z0-9_]*", name)):
+        return "read"
+    scope = _Scope((name,))
     return "read" if _conflicts({"file": "、".join(names)}, scope) else "write"
 
 
