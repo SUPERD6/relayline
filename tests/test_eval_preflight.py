@@ -433,16 +433,38 @@ def test_a_killed_but_unreaped_child_does_not_count_as_alive():
         p.wait(timeout=20)
 
 
-def test_after_unit_kills_and_logs_a_leftover_process(tmp_path, capsys):
+def test_after_unit_kills_and_logs_a_leftover_process(tmp_path, capsys, monkeypatch):
     if PF.snapshot() is None:
         pytest.skip("cannot list processes here")
     work = tmp_path / "work"
     u = PF.Unit(key="1-t-ccx", work=work, repo=work / "1-t-ccx", hub=work / "h-1-t-ccx", label="eval-r5:t:1:t:ccx")
     u.repo.mkdir(parents=True)
     before = PF.snapshot()
-    p = _spawn_detached(str(u.repo / "marker"))
+    marker = str(u.repo / "marker")
+    p = _spawn_detached(marker)
     try:
-        time.sleep(1)
+        # A new child can be missing, then listed with no command line.
+        # Never let the fixture pass any other process to cleanup.
+        snapshot = PF.snapshot
+        delayed = iter([[], [{"pid": p.pid, "ppid": os.getpid(), "cmd": "", "name": "python"}]])
+
+        def listing():
+            # Keep after_unit's discovery and fresh check separate. Both have
+            # to see this actual child and its command before it can be killed.
+            deadline = time.monotonic() + 20
+            while p.poll() is None:
+                rows = next(delayed, None)
+                if rows is None:
+                    rows = snapshot() or []
+                child = [row for row in rows if row["pid"] == p.pid and marker in row["cmd"]]
+                if child:
+                    return child
+                if time.monotonic() >= deadline:
+                    pytest.fail(f"process listing never showed the marker for test child {p.pid}")
+                time.sleep(0.1)
+            pytest.fail(f"test child {p.pid} exited before cleanup (code {p.returncode})")
+
+        monkeypatch.setattr(PF, "snapshot", listing)
         res = PF.after_unit(u, before)
         assert p.pid in [x["pid"] for x in res["procs"]] and res["unkilled"] == [] and res["snapshot"]
         assert p.wait(timeout=20) is not None
@@ -450,6 +472,7 @@ def test_after_unit_kills_and_logs_a_leftover_process(tmp_path, capsys):
     finally:
         if p.poll() is None:
             p.kill()
+        p.wait(timeout=20)
 
 
 @pytest.mark.skipif(not NT, reason="Job Objects are Windows-only")
