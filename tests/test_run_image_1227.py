@@ -671,6 +671,14 @@ def test_a_complete_image_does_not_turn_a_verdict_into_an_image_fragment(verdict
                      "commands_run": ["[image omitted]", "pytest -q"]}
 
 
+@pytest.mark.parametrize("tail", [ENCODED[8:], ENCODED[27:], ENCODED[-8:], PARTS[1]])
+def test_a_complete_picture_does_not_excuse_another_copy_of_its_data(tail):
+    reply = images.reply_text({"summary": ENCODED, "verification": "last chunk: " + tail,
+                               "commands_run": ["echo " + tail, "pytest -q"]})
+    assert tail not in reply["verification"]
+    assert reply["commands_run"] == ["[image omitted]", "pytest -q"]
+
+
 @pytest.mark.parametrize("field", ["commands_run", "files_changed"])
 @pytest.mark.parametrize("size", [8, 12])
 def test_a_path_separator_does_not_conceal_a_short_image_tail(field, size):

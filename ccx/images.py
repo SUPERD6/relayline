@@ -126,7 +126,7 @@ def _header_offsets(text: dict[str, str]) -> dict[str, int]:
     return offsets
 
 
-def _echo_start(value: str, end: int) -> int:
+def _echo_start(value: str, end: int, *, split: bool) -> int:
     """Check only the text before a known header. It may finish a different picture."""
     # Preserve offsets. An omitted picture is a boundary. Slashes separate components
     # in complete paths only, so an encoded component still gets checked.
@@ -138,7 +138,10 @@ def _echo_start(value: str, end: int) -> int:
         while end and _B64_CHAR.fullmatch(scan[end - 1]):
             end -= 1
     for match in _CHUNK.finditer(scan):
-        if not _WORD.fullmatch(match[1] or match[2]):
+        chunk = match[1] or match[2]
+        # A short labelled result such as "Tests: PASS" is ambiguous only if
+        # a picture is still open. Always check long repeats and known endings.
+        if (split or len(chunk) >= 16) and not _WORD.fullmatch(chunk):
             return min(match.start(), end)
     return end
 
@@ -154,17 +157,11 @@ def reply_text(result: dict) -> dict:
     # Join only to detect split headers. Adjacent commands or paths are separate units.
     text = {k: v if isinstance(v, str) else "\n".join(v) for k, v in fields.items()}
     offsets = _header_offsets(text)
-    # A fully bounded picture has already been removed. Look for continuations
-    # in other fields only if a header remains somewhere in the reply.
-    if not offsets:
-        for key, value in fields.items():
-            if isinstance(value, list):
-                fields[key] = [_OMITTED if _OMITTED in item else item for item in value]
-    else:
+    if offsets or any(_OMITTED in v for v in text.values()):
         for key, value in fields.items():
             end = offsets.get(key, len(text[key]))
             if isinstance(value, str):
-                cut = _echo_start(value, end)
+                cut = _echo_start(value, end, split=bool(offsets))
                 if cut < len(value):
                     fields[key] = value[:cut] + _OMITTED
             else:
@@ -174,7 +171,7 @@ def reply_text(result: dict) -> dict:
                     if len(item) > end:
                         kept.append(_OMITTED)
                         break
-                    safe = _OMITTED not in item and _echo_start(item, len(item)) == len(item)
+                    safe = _OMITTED not in item and _echo_start(item, len(item), split=bool(offsets)) == len(item)
                     kept.append(item if safe else _OMITTED)
                     end -= len(item) + 1
                 fields[key] = kept
