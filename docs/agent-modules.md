@@ -2,6 +2,8 @@
 
 English · [中文](agent-modules.zh.md)
 
+The [one-command approval trial](command-pause.md) works only with a local fixture. ACP keeps refusing permission requests.
+
 **Experimental.** An agent CLI that speaks [ACP](acp.md) can be added to ccx with one small file and no code. ccx
 ships none yet. Everything is off until you turn it on by name.
 
