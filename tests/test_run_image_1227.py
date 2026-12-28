@@ -118,8 +118,9 @@ class TestImageInput(AdapterEnv):
         for name, message in (("FAKE_ERROR_ITEM", "Could not attach image. Ignoring this input."),
                               ("FAKE_ERROR_EVENT", "Input image rejected: blocked by policy"),
                               ("FAKE_ERROR_EVENT", "Failed to upload file: shot.png"),
+                              ("FAKE_ERROR_EVENT", "Image input disabled. Proceeding without images."),
                               ("FAKE_ERROR_EVENT", "Image input is not supported by this model.")):
-            with self.subTest(name=name):
+            with self.subTest(name=name, message=message):
                 before = len(self.calls())
                 out = self.j("run", *READ, "--image", self.shot.name, "Inspect", code=2,
                              env={name: message, "FAKE_SUMMARY": "success despite refusal"})
@@ -152,19 +153,34 @@ class TestImageInput(AdapterEnv):
         self.assertEqual(len(self.calls()), 1)
 
     def test_hex_dump_stays_out_of_the_receipt_and_run_files(self):
-        self.check_hex_dump(png().hex())
+        self.check_byte_dump(png().hex())
 
     def test_bitconverter_dump_stays_out_of_the_receipt_and_run_files(self):
-        self.check_hex_dump(png().hex("-").upper())
+        self.check_byte_dump(png().hex("-").upper())
 
-    def check_hex_dump(self, echo):
+    def test_decimal_dump_stays_out_of_the_receipt_and_run_files(self):
+        for separator in (" ", "\n"):
+            with self.subTest(separator=separator):
+                self.check_byte_dump(separator.join(map(str, png())))
+
+    def check_byte_dump(self, echo):
         out = self.j("run", *READ, "--image", self.shot.name, "Read", env={"FAKE_SUMMARY": "PNG bytes: " + echo})
         folder = self.hub / "ccx" / "runs" / out["run_id"]
         self.assertTrue(list(folder.glob("events.*.log")))
-        leaked = [f.name for f in folder.rglob("*") if f.is_file() and echo.encode() in f.read_bytes()]
-        self.assertEqual(leaked, [])
-        self.assertNotIn(echo, json.dumps(out))
-        self.assertNotIn(echo, json.dumps(self.rec(out["run_id"])))
+        # A wrapped dump can be JSON-escaped twice in an event containing a receipt.
+        forms = [echo]
+        for _ in range(2):
+            forms.append(json.dumps(forms[-1])[1:-1])
+        needles = {form.encode() for form in forms}
+        for needle in needles:
+            self.assertNotIn(needle, json.dumps(out).encode())
+        for f in folder.rglob("*"):
+            if f.is_file():
+                data = f.read_bytes()
+                for needle in needles:
+                    self.assertNotIn(needle, data, f)
+        self.assertIn("[image omitted]", out["summary"])
+        self.assertIn("[image omitted]", self.rec(out["run_id"])["result"]["summary"])
 
     def test_redaction_does_not_retry_a_blocked_control_reply(self):
         for marker in ("NEEDS_WRITE", "SPLIT"):
@@ -428,12 +444,29 @@ class TestImageInput(AdapterEnv):
         rid = self.j("run", *READ, "Read another")["run_id"]
         self.refused("resume", rid, "--image", self.shot.name, "--check", check, "Read again", why="--check")
 
-    def rollout(self, sid, originator):
+    def rollout(self, sid, originator=None):
         path = self.home_codex / "sessions" / "2026" / "rollout-test-{}.jsonl".format(sid)
         path.parent.mkdir(parents=True, exist_ok=True)
         events = [{"type": "session_meta", "payload": {"id": sid, "originator": originator, "cwd": str(self.work)}},
                   {"type": "event_msg", "payload": {"type": "user_message", "message": "Inspect the menu"}}]
+        if originator is None:
+            events = events[1:]
         path.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+
+    def test_handoff_without_session_meta_checks_the_full_id_in_the_filename(self):
+        rid = self.j("run", *READ, "--image", self.shot.name, "Read")["run_id"]
+        sid = self.rec(rid)["session_id"]
+        handoff = ("handoff", "--from-transcript", "codex", "--to", "claude", "--print", "--session")
+        self.rollout(sid)
+        self.refused(*handoff, sid[:12])
+        self.rollout("unknown")
+        self.refused(*handoff, "unknown")
+        # The same prefix can name a different text-only session.
+        other = sid[:-1] + ("0" if sid[-1] != "0" else "1")
+        self.rollout(other)
+        printed = self.ccx(*handoff, other[-12:])
+        self.assertEqual(printed.returncode, 0, printed.stderr)
+        self.assertIn("Inspect the menu", printed.stdout)
 
     def test_transcript_handoff_checks_the_actual_codex_session_before_writing_or_launching(self):
         rid = self.j("run", *READ, "--image", self.shot.name, "Read")["run_id"]
@@ -768,6 +801,15 @@ def test_invalid_receipt_values_remain_contradictions_without_echoing_them(value
     ("Unsupported format for input image", True),
     ("This model does not accept images.", True),
     ("This model doesn't accept images.", True),
+    ("Image inputs are disabled.", True),
+    ("image_input_disabled", True),
+    ("Proceeding without images.", True),
+    ("Continuing without the input image", True),
+    ("Image input attached, image output disabled.", False),
+    ("Image input validation disabled", False),
+    ("Image cache disabled, proceeding without image previews.", False),
+    ("Proceeding without image generation.", False),
+    ("Image attached without errors.", False),
     ("Failed to upload file: notes.txt about shot.png", False),
     ("Failed to upload file: one note.txt about one shot.png", False),
     ("Failed to upload file: 'one note.txt' about one shot.png", False),
@@ -927,9 +969,10 @@ def test_the_inline_header_and_its_payload_may_span_reply_fields(fields):
 
 
 @pytest.mark.parametrize("dump", [
-    png().hex(), png().hex(" ").upper(), ", ".join(map(str, png())),
+    png().hex(), png().hex(" ").upper(), ", ".join(map(str, png())), "\t".join(map(str, png())),
+    " ".join(f"{b:03d}" for b in png()),
     "".join(fr"\x{b:02x}" for b in png()), ", ".join(f"0x{b:02X}" for b in png()),
-], ids=["hex", "spaced", "decimal", "escaped", "prefixed"])
+], ids=["hex", "spaced", "decimal", "tab-decimal", "padded-decimal", "escaped", "prefixed"])
 def test_dump_signature_can_cross_fields_without_a_label(dump):
     reply = images.reply_text({"verification": dump[10:], "summary": "Read " + dump[:10],
                                "commands_run": ["pytest -q"]})

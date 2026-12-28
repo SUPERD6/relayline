@@ -338,9 +338,17 @@ def transcript_handoff(p, root: Path, agent: str, session: str | None = None, ma
         transcript.end_decoding()                       # nothing decoded is kept past this handoff
     # An explicit selector can match part of a filename and bypass automatic
     # exclusions. Check the actual source before printing, writing or asking a model.
-    sid = str(d.get("session") or session)
-    if sid in image_sessions:
-        raise ValueError(f"A text handoff cannot carry these images. {images.FOLLOW_UP}")
+    if image_sessions:
+        sid = d.get("session")
+        if not isinstance(sid, str) or not sid.strip():
+            # --session can match any part of the name. Only a complete rollout
+            # UUID can stand in for missing metadata, including in archives.
+            match = re.search(r"-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl(?:\.zst)?\Z", f.name, re.I)
+            if not match:
+                raise ValueError("Cannot verify whether this Codex session used --image. Text handoff refused.")
+            sid = match[1]
+        if sid in image_sessions or sid.lower() in image_sessions:
+            raise ValueError(f"A text handoff cannot carry these images. {images.FOLLOW_UP}")
     if d.get("not_read_in_full"):
         if unread is not None:
             unread.append(f.name)                       # the handoff below is from what could be read, and says so

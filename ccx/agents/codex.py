@@ -379,6 +379,10 @@ _SELECTED_FILE = re.compile(
 _PNG_NAME = re.compile(r"""(?:"[^"]+\.png"|'[^']+\.png'|\S+\.png\b(?!\.\S|[/\\-]))""")
 _BARE_FILE = re.compile(r"""(?!['"])(?:[a-z]:[/\\])?[^:"]*?\.([\w-]+)(?=\s|[:!?)]|\.?$)""")
 _REJECTION = re.compile(
+    # Tie a disabled feature or a text-only continuation to its object.
+    # "Image output disabled" and "without image generation" are unrelated.
+    r"(?:\b(?:image\s+(?:inputs?|support)|input\s+images?)|--image)\s+(?:(?:is|are|was|were)\s+)?disabled\b|"
+    r"\b(?:proceed(?:ing)?|continu(?:e|ing))\s+without\s+(?:the\s+)?(?:input\s+)?images?(?=\s*$|[.!?:])|"
     r"\b(?:unsupported|invalid|unrecognized|unexpected|ignored?|ignoring|skip(?:ped|ping)?|discarded|dropped|"
     r"reject(?:ed|ing)?|refus(?:ed?|ing)|unreadable|missing|failed|failure|unable|cannot|can't|couldn't|(?:can|could)\s+not|"
     r"(?:not|doesn't) (?:be )?(?:found|available|"

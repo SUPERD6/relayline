@@ -299,6 +299,19 @@ def test_handoff_by_session_id_reads_an_archived_compressed_file(dec, tmp_path):
     assert transcript.read_codex(got)["users"] == ["made-up goal"]
 
 
+def test_short_selector_cannot_handoff_an_archived_image_session_missing_metadata(dec, tmp_path):
+    from ccx.config import paths
+    sid = UUID.format(4)
+    f = put("archived", 4, packed=True, rows=lines_for(tmp_path, sid, "made-up goal")[1:])
+    ledger = paths().ledger
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text(text([{"run_id": "example", "to": "codex", "session_id": sid, "image_count": 1}]),
+                      encoding="utf-8")
+    with pytest.raises(ValueError, match="--image"):
+        handoff(tmp_path, session=sid[:12])
+    assert dec.calls == [f.name]
+
+
 def test_handoff_without_a_decoder_says_how_many_it_could_not_read(tmp_path):
     put("archived", 1, packed=True, rows=lines_for(tmp_path, UUID.format(1), "made-up goal"))
     f, unread = find(tmp_path)

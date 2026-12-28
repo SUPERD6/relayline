@@ -94,14 +94,15 @@ def _spaced(literal: str) -> str:
 _PNG = b"\x89PNG\r\n\x1a\n"
 # Look for the file signature, regardless of the label on a dump. Whitespace
 # and field splits are handled by the same scanner for every representation.
-_HEADERS = ("data:image", base64.b64encode(_PNG[:6]).decode(), r"\x89PNG", "\x89PNG", ",".join(map(str, _PNG)))
-_HEX_HEADERS = tuple("".join(f"{prefix}{byte:02x}" for byte in _PNG) for prefix in ("", r"\x", "0x"))
-# Byte dumps may be grouped or re-wrapped between fields. Accept these
-# separators only for hex, without building a normalized copy of the reply.
-_HEX_SEPARATORS = "-:,_"
-_HEX_GAP = rf"[\s{re.escape(_HEX_SEPARATORS)}]*"
+_HEADERS = ("data:image", base64.b64encode(_PNG[:6]).decode(), r"\x89PNG", "\x89PNG")
+# Decimal and hex dumps may be grouped or wrapped between fields. Match
+# separators in place, without building a normalized copy of the reply.
+_DUMP_HEADERS = tuple("".join(fmt.format(byte) for byte in _PNG)
+                      for fmt in ("{}", "{:03d}", "{:02x}", r"\x{:02x}", "0x{:02x}"))
+_DUMP_SEPARATORS = "-:,_"
+_DUMP_GAP = rf"[\s{re.escape(_DUMP_SEPARATORS)}]*"
 _INLINE = re.compile("|".join([*map(_spaced, _HEADERS),
-                             *(_HEX_GAP.join(map(re.escape, h)) for h in _HEX_HEADERS)]), re.I)
+                             *(_DUMP_GAP.join(map(re.escape, h)) for h in _DUMP_HEADERS)]), re.I)
 _OMITTED = "[image omitted]"
 # For an unfinished image only, require every token to look like prose or a path.
 _TOKEN = re.compile(r"[A-Za-z0-9+/=\\._-]+")
@@ -223,7 +224,7 @@ def _header_offsets(text: dict[str, str]) -> dict[str, int]:
     """Find headers inside fields and across their boundaries, independent of JSON key order."""
     offsets = {k: m.start() for k, v in text.items() if (m := _INLINE.search(v))}
     _split_headers(text, offsets, _HEADERS, "")
-    _split_headers(text, offsets, _HEX_HEADERS, _HEX_SEPARATORS)
+    _split_headers(text, offsets, _DUMP_HEADERS, _DUMP_SEPARATORS)
     return offsets
 
 

@@ -4,4 +4,6 @@
   filtered event logs and require manual file selection after a stop or a request for write access.
   These limits apply even to earlier run IDs in the same session. Image follow-ups override earlier requests
   for parallel work. Image writes skip configured page walks and explain why in the receipt.
-  The receipt distinguishes a request from an explicit rejection, which fails the run (#2178).
+  The receipt distinguishes a request from an explicit rejection, including a warning that Codex is proceeding
+  without images. Such runs fail. Logs omit decimal and hexadecimal PNG dumps. For a transcript missing its
+  session ID, a handoff checks the rollout filename and stops if it cannot rule out an image session (#2178).
