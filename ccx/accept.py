@@ -24,8 +24,8 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, leftcopy, ledger, notin, own_files, plan_check,
-               printed, queue as wq, staging, stillthere, unfinished, wholejob)
+from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, leftcopy, ledger,
+               named_worktree, notin, own_files, plan_check, printed, queue as wq, staging, stillthere, unfinished, wholejob)
 from .assessment import assess, late_problems, open_issues
 from .config import paths
 from .jsonfile import read_json
@@ -298,16 +298,27 @@ def off_branch(p, it: dict, why: str | None) -> str:
     command to switch back names only a branch ccx made for this work (ccx/<id> of its run or of one it resumed); when
     the queue noted another ccx/* branch, the work is on that one and switching would leave it behind."""
     why = (why or "its worktree is not on its run's branch").removesuffix(": the person merges it")
-    rc, cur = autonomy._git(Path(it["worktree"]), "symbolic-ref", "--short", "-q", "HEAD")
-    why = why.replace(cur, autonomy.shown(cur)) if rc == 0 and cur else why    # the name may be anybody's
     noted, run = it.get("branch") or "", it.get("run")
     if "named_worktree" in (_rec(p, run) or {}):
         return f"{why}: inspect the original worktree and its branch before accepting"
+    rc, cur = autonomy._git(Path(it["worktree"]), "symbolic-ref", "--short", "-q", "HEAD")
+    why = why.replace(cur, autonomy.shown(cur)) if rc == 0 and cur else why    # the name may be anybody's
     ours = [f"ccx/{i}" for i in autonomy.run_chain(p, _rec(p, run) or {}, run) or [run]]
     branch = noted if noted.startswith("ccx/") else f"ccx/{run}"
     back = (f"switch it back (`git -C {printed.folder(it['worktree'])} switch {branch}`) and accept again, or "
             if branch in ours and autonomy.plain_name(branch) else "")
     return f"{why}: {back}merge it by hand and `{_by_hand_said(it)}`; look first that its commits add no file with keys"
+
+
+def _branch_change(p, it: dict, planned: str) -> str | None:
+    """A previous piece's check or a commit hook could have moved this checkout since the batch was planned."""
+    try:
+        current, why = piece_branch(p, it)
+        if not current:
+            return off_branch(p, it, why)
+    except OSError as exc:
+        return f"cannot recheck its worktree: {exc}"
+    return "the worktree changed branch during acceptance" if current != planned else None
 
 
 def _meet(root: Path, a: str, b: str) -> set[str] | None:
@@ -340,6 +351,7 @@ def _runs_in(p, wt: Path, chain: list[str]) -> list[str] | None:
     """The write runs that worked in this worktree: the chain, and later ones the queue item does not name (after
     `ccx resume <run>` it still names the run before). None when a record cannot be read."""
     home, out = canonical(wt), list(chain)
+    mine = _rec(p, chain[0]) or {}
     try:
         for d in Path(p.runs).iterdir():            # ids start with their time: no run before the first one counts
             if d.name <= chain[-1] or d.name in chain:
@@ -353,7 +365,8 @@ def _runs_in(p, wt: Path, chain: list[str]) -> list[str] | None:
             if rec is None:
                 return None
             cwd = canonical(rec.get("cwd") or ".")
-            if rec.get("mode") == "write" and home in (cwd, *cwd.parents):
+            # Moving a named copy away frees its path. Keep shared or uncertain histories together.
+            if rec.get("mode") == "write" and home in (cwd, *cwd.parents) and not named_worktree.separate(mine, rec):
                 out.append(d.name)
     except OSError:
         return None
@@ -460,16 +473,18 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
     rebase does. Files both sides changed pass when they were settled after the runs (_joined_during), and what came
     after a merge by ccx is the piece's own."""
     run, wt = it.get("run"), Path(it["worktree"])
-    own = sha or autonomy._git(wt, "rev-parse", "HEAD")[1]
     rec = _rec(p, run) or {}
+    branch, why = autonomy.run_branch(p, rec, wt, run)
+    if not branch:
+        return off_branch(p, it, why)
+    own = sha or autonomy._git(wt, "rev-parse", "HEAD")[1]
     chain = autonomy.run_chain(p, rec, run)
     start = (autonomy.upstream_start(p, rec) or {}).get("sha") or autonomy.original_head(p, rec, chain, wt)
 
     def by_hand() -> str:
-        return (f"{autonomy.by_hand(root, autonomy.run_branch(p, rec, wt, run)[0] or own, wt)}. After that, "
-                f"`{_by_hand_said(it)}`")
+        return f"{autonomy.by_hand(root, branch, wt)}. After that, `{_by_hand_said(it)}`"
 
-    keys = autonomy.key_commits(root, tip, own, autonomy.run_branch(p, rec, wt, run)[0] or own, wt)
+    keys = autonomy.key_commits(root, tip, own, branch, wt)
     # with keys it does not land now: to take its commits back would take back those of a piece before it that is not in
     other = _piece_before(p, root, chain, tip, landing=bool(keys) or landing and bool(sha))
     if other:
@@ -1442,6 +1457,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     sha, after, err = own_end(p, root, it)
     if after:
         row["not_with_it"] = after
+    err = err or _branch_change(p, it, branch)
     if err:                                                     # it could be told a moment ago
         ledger.append_event(p, {"type": "q_accept", "id": it["id"], "run_id": run_id, "repo": str(root), "into": target, "branch": branch,
                                 "result": "refused", "error": err, "ts": time.time()})
@@ -1496,12 +1512,14 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     if again:
         tip = str(cut["prev"])                                  # what a failed check takes it back to
         event.update({"from": tip, "cut_off_before": True})
+    # Preparing the commit and checking its contents may have taken time since the batch selected it.
+    if new and pin is None:
+        why, _ = _decision_change(p, root, it, known)
+        if why:
+            return refused(why)
+    if why := _branch_change(p, it, branch):
+        return refused(why)
     if new:
-        # Preparing the commit and checking its contents may have taken time since the batch selected it.
-        if pin is None:
-            why, _ = _decision_change(p, root, it, known)
-            if why:
-                return refused(why)
         note = unfinished.begin(p, _top(root), {"id": it["id"], "run": run_id, "branch": branch, "into": target,
                                                 "ref": ref, "prev": tip, "sha": sha, "check": step.get("check"),
                                                 **{k: step[k] for k in ("check_origin", "check_spec") if k in step},
