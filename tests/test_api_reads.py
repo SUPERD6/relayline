@@ -1887,6 +1887,31 @@ class TestReads(AdapterEnv):
         self.assertTrue(self.ask("answer", need=need["id"], option="blue", request_id="pkg")["done"]["did"])
         self.assertIsNone(queue.open_question(queue.load(pkg)["items"]["q1"]))
 
+    def test_continuing_an_older_copy_needs_its_current_queue_owner(self):
+        from ccx import apistart, mcp_jobs
+
+        main, pkg, copy = self.listed_subproject_copy()
+        rid = self.record(cwd=str(copy), label="q:q1")
+        for root in (main, pkg):
+            queue.add(root, "same number", "work")
+        line = apistart.in_folder(self.p, pkg, {}, 2.0)["line"]
+        self.assertFalse(line._ours(rid))       # a handwritten label
+        queue.update(pkg, "q1", run=rid, worktree=str(copy), status="done")
+        self.assertTrue(line._ours(rid))
+        self.assertFalse(mcp_jobs.Jobs._ours(line, rid))
+        queue.update(main, "q1", live=rid, status="doing")
+        self.assertFalse(line._ours(rid))
+        queue.update(main, "q1", live=None, status="todo")
+        queue.update(pkg, "q1", status="doing", live=rid)
+        self.assertFalse(line._ours(rid))       # only the queue can continue the piece
+        queue.update(pkg, "q1", live=None, status="done", worktree=str(copy.with_name("other")))
+        self.assertFalse(line._ours(rid))
+        queue.update(pkg, "q1", worktree=str(copy))
+        self.assertTrue(line._ours(rid))
+        queue.update(pkg, "q1", run=None)
+        queue.update(main, "q1", run=rid, worktree=str(copy), status="done")
+        self.assertFalse(line._ours(rid))
+
     def test_accept_checks_the_folder_that_identified_an_older_copy(self):
         main, pkg, copy = self.listed_subproject_copy()
         rid = self.record(cwd=str(copy), label="q:q1", parent_run="q-1")

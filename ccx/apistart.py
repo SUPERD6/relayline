@@ -80,7 +80,8 @@ class Starts(Jobs):
         from . import queueruns
 
         try:
-            return queueruns.subproject_run(self.p, rid, self.project)
+            return queueruns.subproject_run(
+                self.p, rid, self.project, older=lambda rec, root: Reads(self.p).owns_older_copy(rec, root))
         except (OSError, ValueError, TypeError, KeyError, RuntimeError):
             return False
 

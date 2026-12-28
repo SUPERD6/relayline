@@ -452,6 +452,23 @@ class Reads:
         for rid in job.pieces:
             job.queue_folders[rid] = ()
 
+    def owns_older_copy(self, rec: dict, project: Path) -> bool:
+        """Rebuild the CLI queue's claim before continuing a legacy copy. A label,
+        a visible worktree or an old project selection alone cannot grant access."""
+        rid = rec["run_id"]
+        tops = {}
+        jobs = collect(self.rd, tops=tops)
+        job = next((j for j in jobs.values() if rid in j.pieces and rec in j.runs), None)
+        if not job:
+            return False
+        queues, held = self._queues(jobs, tops)
+        if ("projects" in self.unread or job.unreadable or job.id in self._uncertain
+                or rid in held or job.homes[rid] != project or project not in job.queue_folders[rid]):
+            return False
+        item = queues.get(project, {}).get("items", {}).get(job.pieces[rid], {})
+        return (item.get("run") in job.pieces and item.get("worktree") == rec["cwd"]
+                and item.get("status") not in ("todo", "doing"))
+
     def _queues(self, jobs, tops) -> tuple[dict[Path, dict], dict]:
         queues, out = {}, {}
         self.standing.clear()

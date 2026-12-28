@@ -83,6 +83,25 @@ class TestGoOn(Writes):
         self.assertTrue(it.get("worktree"), said.stdout + said.stderr)
         return pkg, it
 
+    def test_queue_can_resume_an_older_run_in_the_project_itself(self):
+        # A single reader runs in the project even if it has no worktree.
+        self.ccx("q", "add", "--cwd", str(self.work), "--to", "codex", "--mode", "read", "list the inputs")
+        self.ccx("q", "run", "--cwd", str(self.work))
+        first = queue.load(self.work)["items"]["q1"]["run"]
+        old = ledger.load_run(self.p, first)
+        self.assertEqual(Path(old["cwd"]), self.work)
+        self.assertNotIn("asked_in", old)
+        del old["parent_run"]
+        ledger.write_record(self.p.runs / first, old)
+        queue.update(self.work, "q1", status="todo", resume=True)
+        result = self.ccx("q", "run", "--cwd", str(self.work))
+        rid = queue.load(self.work)["items"]["q1"]["run"]
+        self.assertNotEqual(first, rid, result.stdout + result.stderr)
+        current = ledger.load_run(self.p, rid)
+        self.assertEqual((current["resumed_from"], current["cwd"]), (first, old["cwd"]))
+        self.assertTrue(current["parent_run"].startswith("q-"))
+        self.assertEqual(self.ask("job", Caller("ai", "claude", self.work), id=rid)["job"]["id"], first)
+
     def test_a_new_queue_run_continues_a_copy_from_before_parent_run(self):
         pkg, it = self.subproject_copy()
         first = it["run"]
@@ -105,6 +124,13 @@ class TestGoOn(Writes):
         self.assertFalse((self.work / "b.py").exists())
         self.assertEqual(self.ask("job", Caller("ai", "claude", pkg), id=rid)["job"]["id"], first)
         self.no("not_found", "job", Caller("ai", "claude", self.work), id=first)
+        row = self.ask("job", id=rid)["job"]
+        with writes("c.py=z = 3"):
+            got = self.ask("go_on", job=first, seen=row["rev"], say="add c", request_id="continue-old")["done"]
+            self.assertEqual((got["did"], got["job"]["id"]), (True, first))
+            self.assertEqual(self.ended(first)["project"], row["project"])
+        self.assertEqual((Path(old["cwd"]) / "c.py").read_text(), "z = 3")
+        self.assertFalse((self.work / "c.py").exists())
 
     def test_the_subproject_can_continue_after_a_relabelled_handoff_and_a_resume(self):
         from ccx import apistart

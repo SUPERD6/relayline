@@ -185,10 +185,10 @@ def _check_dispatch(rec: dict, previous: dict | None = None) -> None:
         raise ValueError("invalid worker dispatch")
 
 
-def _resumes_older_copy(previous: dict, resumed: dict) -> bool:
-    """A new queue dispatch can continue a copy from before parent_run and asked_in.
-    The queue still has to identify the run and worktree before the folder is known."""
-    if previous.get("parent_run") or previous.get("asked_in") or not worktree_repo(previous["cwd"]):
+def _resumes_older_run(previous: dict, resumed: dict) -> bool:
+    """An upgrade can occur in place or in a worktree. Check the exact folder and
+    dispatch below as for any other continuation. This alone cannot identify its owner."""
+    if previous.get("parent_run") or previous.get("asked_in"):
         return False
     if resumed.get("review_round") or resumed.get("review_of") or resumed.get("went_on_from"):
         return False
@@ -221,7 +221,7 @@ def piece_origin(rec: dict, previous: Callable[[str], dict]) -> str | None:
         rec = previous(before)
         if not isinstance(rec, dict) or rec.get("run_id") != before:
             raise ValueError("invalid earlier run")
-        if piece and not queue_piece(rec) and not _resumes_older_copy(rec, later[-1]):
+        if piece and not queue_piece(rec) and not _resumes_older_run(rec, later[-1]):
             raise ValueError("a queue follow-up needs its queue launch")
 
     label = rec.get("label") or ""
@@ -260,7 +260,7 @@ def piece_origin(rec: dict, previous: Callable[[str], dict]) -> str | None:
     return origin
 
 
-def subproject_run(p, rid: str, project: Path) -> bool:
+def subproject_run(p, rid: str, project: Path, *, older: Callable[[dict, Path], bool] | None = None) -> bool:
     """Can the subproject continue this run in its copy of the enclosing checkout?"""
     def original(before: str) -> dict:
         directory = p.runs / before
@@ -272,9 +272,11 @@ def subproject_run(p, rid: str, project: Path) -> bool:
         return False
     rec = original(rid)
     home = worktree_repo(rec["cwd"])
-    if rec.get("run_id") != rid or not home or home not in project.parents or not rec.get("asked_in"):
+    if rec.get("run_id") != rid or not home or home not in project.parents:
         return False
     piece = piece_origin(rec, original)
+    if piece and not rec.get("asked_in"):
+        return bool(older and older(rec, project))
     return bool(piece and piece_home(home, rec, piece=piece) == project)
 
 
