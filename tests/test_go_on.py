@@ -249,6 +249,18 @@ class GoesOn(Alarmed):
         self.assertIn("your own sub-agents are fine when this task asks for them", last["prompt"])
         self.assertNotIn("do not start sub-agents of your own", last["prompt"])
 
+    def test_resuming_the_original_run_restates_its_limits_to_the_same_session(self):
+        rid = self.ccx("run", "--from", "claude", "--to", "codex", "--mode", "write", "--tier", "T2", "--review", "off",
+                       "--subagents", "2", "write b.py")[1]["run_id"]
+        other = self.ccx("resume", rid, "--no-subagents", "test the change")[1]["run_id"]
+        self.assertIn("do not start sub-agents of your own", self.calls()[-1]["prompt"])
+        again = self.ccx("resume", rid, "finish b.py")[1]["run_id"]
+        self.assertEqual(self.rec(again)["session_id"], self.rec(other)["session_id"])
+        last = self.calls()[-1]
+        self.assertIn("agents.max_concurrent_threads_per_session=2", last["argv"])
+        self.assertIn("your own sub-agents are fine when this task asks for them", last["prompt"])
+        self.assertNotIn("do not start sub-agents of your own", last["prompt"])
+
     def test_manual_resume_does_not_climb_after_a_failure(self):
         rid, _ = self.stopped("--no-escalate", status="done")
         with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE="blocked"):

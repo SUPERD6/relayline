@@ -2134,10 +2134,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             lead_note=lead_note, guidance_line=guidance_line)
     elif prev and not restart and not next_leg:
         more = ("" if req.side_message else _unsent(p, prev, req.brief)) + req.brief
-        if req.resume_overrides is not None and (
-                not req.allow_subagents or "subagents" in req.resume_overrides or ledger.never_sent(prev)):
-            # The same session may have been told the opposite. A stopped run may never have passed the
-            # change on: _unsent replays the person's words, not ccx's instructions.
+        if req.resume_overrides is not None:
+            # Always state the chosen run's rules on manual resume. This session may since have heard
+            # different rules, or a stopped run may never have passed a change on to it.
             own = "your own sub-agents are fine when this task asks for them" if req.allow_subagents else no_subagents
             more += f"\nThese replace ccx's earlier delegation rules: {hand_on(NO_HAND_ON, below)}; {own}."
         first_prompt = FOLLOWUP.format(run_id=run_id, brief=more)
