@@ -23,6 +23,7 @@ def at_exit(path):
 
 @pytest.mark.parametrize("platform, stop, reused, should_end", [
     ("posix", "exit", False, True),
+    ("posix", "pid_check", False, True),  # an interrupted ownership check has not yet stopped anything
     ("posix", "interrupt", False, True),  # Ctrl+C during cleanup must propagate without a second stop
     ("posix", "answer", False, True),    # a result already completed is still handed back
     ("posix", "watcher", False, True),   # stop exactly once even when the watcher got there first
@@ -56,7 +57,8 @@ def test_stop_at_wait_targets_only_the_subagents_group(tmp_path, monkeypatch, pl
     proc.wait.side_effect = wait
     monkeypatch.setattr(runners.subprocess, "Popen", lambda *a, **kw: proc)
     monkeypatch.setattr(runners, "os", SimpleNamespace(name=platform, linesep=os.linesep))
-    monkeypatch.setattr(runners, "pid_alive", lambda pid: reused)
+    alive = Mock(side_effect=[KeyboardInterrupt, reused]) if stop == "pid_check" else lambda pid: reused
+    monkeypatch.setattr(runners, "pid_alive", alive)
     monkeypatch.setattr(runners, "look_under", lambda pid: ({}, True, {}))
     monkeypatch.setattr(runners, "still_at_work", lambda *a, **kw: ([], True))
     monkeypatch.setattr(runners, "_tree_job_new", lambda: ("job", ""))
@@ -68,7 +70,7 @@ def test_stop_at_wait_targets_only_the_subagents_group(tmp_path, monkeypatch, pl
     monkeypatch.setattr(runners, "kill_tree", end_tree)
     inv = Invocation(argv=[sys.executable], stdin="", cwd=tmp_path)
     file = request if stop == "watcher" else at_exit(request)
-    with pytest.raises(KeyboardInterrupt) if stop == "interrupt" else contextlib.nullcontext():
+    with pytest.raises(KeyboardInterrupt) if stop in ("interrupt", "pid_check") else contextlib.nullcontext():
         oc, _, _ = runners.execute("codex", inv, 60, {}, stop_file=file, watch_every=0.05)
         assert (oc.ok, oc.kind == "user_stopped") == (completed, not completed)
     assert groups == ([proc.pid] if should_end else [])
