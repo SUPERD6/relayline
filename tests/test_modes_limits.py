@@ -36,6 +36,17 @@ from ccx.modes import resolve_mode
     ("请重构用户页.py增加分页", "别改测试", "别改用户页.py", "，", "：已完成"),
     ("Please update from Python 3.11 to Python 3.12 in `pyproject.toml`", "don't touch the tests",
      "don't touch `pyproject.toml`", ", ", ": done"),
+    ("Please update from Python 3.11 to Python 3.12 in Dockerfile", "don't touch the tests",
+     "don't touch Dockerfile", ", ", ": done"),
+    ("Please update from Node 18 to Node 20 in package.json", "don't touch tests",
+     "don't touch package.json", ", ", ": already deployed"),
+    ("Update from Node 18 to 20 in `build/Dockerfile`", "don't touch docs",
+     "don't touch Dockerfile", ", ", ": done"),
+    ("Please update from Node 18 to Node 20 in .nvmrc", "don't touch docs",
+     "don't touch .nvmrc", ", ", ", already deployed"),
+    ("请把旧按钮删除，完成后再测一下", "别改测试", "别改旧按钮", "，", "：已完成"),
+    ("把src/login.py删除再测试一下", "别改测试", "别改login.py", "，", "：已完成"),
+    ("把build/Dockerfile删除，完成后再测一下", "别改测试", "别改Dockerfile", "，", "：已完成"),
     ("Update from 1.0 to 2.0 in 'config.json'", "don't touch docs", "don't touch config.json", ", ", ": done"),
     ('Update from 1.0 to 2.0 in "src/config.json"', "don't touch docs", "don't touch src/", ", ", ": done"),
     ("请修改src/main.py里的登录逻辑", "别改测试", "别改main.py", "，", "：已完成"),
@@ -208,11 +219,33 @@ def test_a_status_belongs_to_its_order_but_not_to_a_new_instruction(order, limit
     ("把标题改成蓝色", "别改后端（文件预览功能）", "write"),
     ("把日志删掉", "别动后端（尤其是日志）", "read"),
     ("把日志删掉", "别动后端（尤其是缓存）", "write"),
+    ("请把旧按钮删除", "别改旧按钮", "read"),
+    ("请把旧按钮删除", "别改测试", "write"),
 ])
 def test_the_same_target_is_protected_with_or_without_a_final_test(order, limit, expected):
     for check in ("", "再测试一下", "，完成后再测一下"):
         for text in (order + check + "，" + limit, limit + "，" + order + check):
             assert resolve_mode(None, text)["mode"] == expected, text
+
+
+@pytest.mark.parametrize("text", [
+    "Update from Node 18 to Node 20 in progress, don't touch tests.",
+    "Update from Node 18 to Node 20 in package.json is complete, don't touch tests.",
+    "Summary: Update from Node 18 to Node 20 in package.json, don't touch tests.",
+    "Please update from Node 18 to Node 20 in package.json, don't touch versions.",
+    "Please update from Node 18 to Node 20 in package.json, don't touch *.json.",
+    "Update from Python 3.11 to Python 3.12 in build/Dockerfile, don't touch build/.",
+    "Update from Python 3.11 to Python 3.12 in Dockerfile, don't touch Docker*.",
+    "摘要：把旧按钮删除，完成后再测一下，别改测试",
+    "请把旧按钮删除，完成后再测一下的结果，别改测试",
+    "请把旧按钮删除流程再测一下，别改测试",
+    "把src/login.py删除了，别改测试",
+    "把src/login.py删除流程，完成后提交，别改测试",
+    "请把旧按钮删除，完成后再测一下，别改任何文件",
+])
+def test_reports_test_flows_and_protected_targets_stay_read_only(text):
+    assert resolve_mode(None, text)["mode"] == "read"
+    assert resolve_mode("write", text)["mode"] == "write"
 
 
 @pytest.mark.parametrize(("path", "limit", "expected"), [

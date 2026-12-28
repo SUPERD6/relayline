@@ -118,6 +118,7 @@ _HOW = re.compile(r"\b(?:how|if|whether|when|should|(?:where|what) to)\b|怎么|
 # These may start with an edit verb, but report a change, ask to test a flow or ask for prose.
 _VERSION = r"v?\d+(?:\.\d+)*(?:[-+][\w.-]+)?"
 _NEWS = re.compile(_POLITE + r"update\s+from\b", re.I)
+_REPORT_TITLE = re.compile(r"(?:\b(?:summary|report|status|news)|摘要|报告|进展|进度|状态|总结)\s*$", re.I)
 # A command can have options and paths. Keep it separate from Chinese prose
 # describing results ("运行 pytest -q 的结果") rather than listing every flag.
 _COMMAND = r"[a-zA-Z][a-zA-Z0-9._/-]*(?:[ \t]+[a-zA-Z0-9._/\\:=*+-]+)*"
@@ -128,12 +129,15 @@ _NOT_AN_EDIT = re.compile(
     r"|" + _PLEASE + r"(?:修(?:复.{0,32}(?:上线|发布|完成|好了|好啦)|好[了啦])[了啦。！\s]*$"
     r"|改成.{1,32}(?:好看|不错|挺好|很好)|把.+" + _TEST_STEP + r"|写一篇)", re.I)
 # A status field describes the preceding clause, even if the clause alone looks imperative.
-_STATUS = re.compile(r"[,，:：]\s*(?:(?:already\s+)?(?:done|completed?|in progress)\b|已|完成)", re.I)
+_STATUS = re.compile(r"[,，:：]\s*(?:(?:already\s+)?(?:done|completed?|in progress|shipped|deployed|landed)\b|已|完成)", re.I)
 
 # A simple file name or a relative path, without parent references or patterns.
 _PATH_PART = r"\.?[\w-]+(?:\.[\w-]+)*"
-_FILE_STEM = rf"(?:\.[/\\])?(?:{_PATH_PART}[/\\])*{_PATH_PART}"
-_FILE_TOKEN = re.compile(rf"\s*{_FILE_STEM}\.\w+")
+_RELATIVE_DIR = rf"(?:\.[/\\])?(?:{_PATH_PART}[/\\])*"
+_FILE_STEM = _RELATIVE_DIR + _PATH_PART
+# Recognize the same extensionless targets in the command and its limits.
+_CONFIG_NAME = r"(?:\.[a-z][\w-]*|[a-z][\w-]*file)"
+_FILE_TOKEN = re.compile(rf"\s*{_RELATIVE_DIR}(?:{_PATH_PART}\.\w+|{_CONFIG_NAME})", re.I)
 
 # A follow-up test is not part of the target. Strip it only at the very end so
 # a description of a test ("再测一下的进展") cannot become an edit.
@@ -142,7 +146,9 @@ _FINAL_TEST = re.compile(r"\s*(?:完成[以之]?后\s*再?|再)" + _TEST_STEP + 
 _FOLLOW_UP = re.compile(r"\s*完成[以之]?后\s*再?\s*(?:提交|推送|打包|部署|发布)(?!.*[的了])(?P<what>[\w ./-]*)")
 # A protected subject is enough to veto an edit even if its new value is
 # unfamiliar. Only a complete action below can override the report checks.
-_SUBJECT = re.compile(_PLEASE + rf"把\s*(?P<subject>{_FILE_STEM})\s*(?:删掉|[改换][成为]\s*(?P<value>{_FILE_STEM})?)")
+_BA_TARGET = _PLEASE + rf"把\s*(?P<subject>{_FILE_STEM})\s*"
+_DELETE = re.compile(_BA_TARGET + r"(?:删除|删掉)")
+_SUBJECT = re.compile(_BA_TARGET + rf"[改换][成为]\s*(?P<value>{_FILE_STEM})?")
 _FILE_NAME = rf"{_FILE_STEM}\.[a-zA-Z][a-zA-Z0-9_]*"
 _FILE_EDIT = re.compile(
     _PLEASE + rf"(?:{_FILE_VERB}|改)\s*(?P<file>{_FILE_NAME}(?:\s*、\s*{_FILE_NAME})*)"
@@ -152,14 +158,15 @@ _FILE_REPORT = re.compile(r"已|完成|上线|进展|进度|情况|结果|完毕
 # “login.py的结果” can report an outcome. “login.py里的返回结果”
 # names something inside the file, unless the clause also reports completion.
 _MEMBER_REPORT = re.compile(r"已(?!读)|(?:完成|上线|完毕|成功|结束|做好|改好)(?:了|啦)?$")
-# Require a version marker after a product name, not "team 1 to team 2".
-# Accept a file after "in", not arbitrary text like "in progress".
+# After "in" require a filename (package.json, .nvmrc, Dockerfile), never just "progress".
+_UPGRADE_FILE = _RELATIVE_DIR + rf"(?:{_PATH_PART}\.[a-z]\w*|{_CONFIG_NAME})"
+_UPGRADE = re.compile(
+    _POLITE + rf"update\s+from\s+(?:(?P<product>[a-z][\w.+-]*)\s+)?(?P<old>{_VERSION})"
+    rf"\s+to\s+(?:(?P=product)\s+)?(?P<new>{_VERSION})"
+    rf"""(?:\s+in\s+(?P<quote>['"`]?)(?P<file>{_UPGRADE_FILE})(?P=quote))?""", re.I)
 _DIRECT_EDIT = re.compile(
-    _POLITE + r"update\s+from\s+(?:(?P<product>[a-z][\w.+-]*)\s+(?=v\d|\d+\.))?(?P<old>" + _VERSION + r")"
-    + r"\s+to\s+(?:(?P=product)\s+)?(?P<new>" + _VERSION + r")"
-    + rf"""(?:\s+in\s+(?P<quote>['"`]?)(?P<file>{_FILE_STEM}\.[a-z]\w*)(?P=quote))?"""
-    + r"|" + _PLEASE + r"(?:修复(?P<component>\w{0,16})(?:无法|不能|没法)(?:正常)?(?P<action>发布|上线|完成)"
-    r"|把(?P<subject>\w{1,24})(?:删掉|[改换][成为]\s*(?P<value>#?\w{1,24})))", re.I)
+    _PLEASE + r"(?:修复(?P<component>\w{0,16})(?:无法|不能|没法)(?:正常)?(?P<action>发布|上线|完成)"
+    r"|把(?P<subject>\w{1,24})[改换][成为]\s*(?P<value>#?\w{1,24}))", re.I)
 
 # The only new write case: one list-view order plus one simple limit. Do not infer
 # permission from failing to find a conflict in arbitrary text or a compound limit.
@@ -206,7 +213,7 @@ def _subject(clause: str, *, in_list: bool = False):
                   else _FILE_REPORT.search(edit["subject"] or edit["tail"] or ""))
         if not in_list and not report:
             return edit
-    return _SUBJECT.match(clause)
+    return _SUBJECT.match(clause) or _DELETE.match(clause)
 
 
 def _order_start(clause: str, *, in_list: bool = False):
@@ -220,6 +227,12 @@ def _order_start(clause: str, *, in_list: bool = False):
 def _direct_edit(clause: str):
     """Recognize the same target in an edit alone and an edit followed by a test."""
     action = _FINAL_TEST.sub("", clause.rstrip(" .。;；!！\n"))
+    if upgrade := _UPGRADE.fullmatch(action):
+        # "team 1 to team 2" alone could be news. Bare numbers after a
+        # product need an explicit file to establish an upgrade request.
+        if upgrade["product"] and not upgrade["file"] and not re.match(r"v\d|\d+\.", upgrade["old"], re.I):
+            return None
+        return upgrade
     direct = _DIRECT_EDIT.fullmatch(action)
     if direct and direct["subject"] and _NOT_AN_EDIT.match(action):
         return None  # Test flow or description, not a final step.
@@ -249,6 +262,11 @@ def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
             if tail and not _READ_ONLY.match(tail):
                 return None
 
+    # In 把用户删除流程 or 把文件删除了 the verb alone is only a prefix.
+    # Require the whole command, allowing just a final test after the verb.
+    if subject and subject.re is _DELETE:
+        tail = action[subject.end():].rstrip(" .。;；!！\n")
+        return subject.groupdict() if not tail or _FINAL_TEST.fullmatch(tail) else None
     if direct := _direct_edit(action):
         return direct.groupdict()
     # Check the action alone for news, and with the next step for a flow to
@@ -284,7 +302,7 @@ def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
             mends = _MENDS.match(c.rstrip(" .。;；!！\n"))
             in_list = any(c.strip(" .。;；!！\n") in part for part in protected)
             m = _order_start(c, in_list=in_list)
-            named = bool(_NEWS.match(c) or _TITLED.search(c))
+            named = bool(_NEWS.match(c) or _TITLED.search(c) or _REPORT_TITLE.search(c))
             told = _TELLS.search(c, m.start() if m else 0)
             if titled and not mends:
                 talk = talk or bool(told or _HOW.search(c))
