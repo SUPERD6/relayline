@@ -2046,7 +2046,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     no_subagents = "do not start sub-agents of your own (no spawn_agent / Agent tool)"
     if not req.allow_subagents:
         # codex-cli 0.164 offers its multi_agent v2 tools (spawn_agent ...) even with both features disabled and
-        # --ignore-user-config (checked 2026-10-24), so the rule has to be said; the spend watchdog stays as backstop.
+        # --ignore-user-config (checked 2026-10-24), so the rule has to be said.
         # #1880: where ccx can read Codex's model catalog the tools are removed too (no_agents below); the rule stays
         mode_text += "; " + no_subagents
     # [brief] slim (#428, experimental, default off): see prompts.PROMPT_SLIM. ccx's own reviewer has no builder advice to
@@ -2134,8 +2134,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             lead_note=lead_note, guidance_line=guidance_line)
     elif prev and not restart and not next_leg:
         more = ("" if req.side_message else _unsent(p, prev, req.brief)) + req.brief
-        if req.resume_overrides is not None and (not req.allow_subagents or "subagents" in req.resume_overrides):
-            # The same session may have been told the opposite, and Codex may still have the tools (#1880).
+        if req.resume_overrides is not None and (
+                not req.allow_subagents or "subagents" in req.resume_overrides or ledger.never_sent(prev)):
+            # The same session may have been told the opposite. A stopped run may never have passed the
+            # change on: _unsent replays the person's words, not ccx's instructions.
             own = "your own sub-agents are fine when this task asks for them" if req.allow_subagents else no_subagents
             more += f"\nThese replace ccx's earlier delegation rules: {hand_on(NO_HAND_ON, below)}; {own}."
         first_prompt = FOLLOWUP.format(run_id=run_id, brief=more)

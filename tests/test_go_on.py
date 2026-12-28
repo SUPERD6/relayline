@@ -228,6 +228,27 @@ class GoesOn(Alarmed):
         self.assertIn("your own sub-agents are fine when this task asks for them", last["prompt"])
         self.assertIn("do not hand this task on to another agent CLI", last["prompt"])
 
+    def test_lifting_a_ban_survives_a_stop_before_the_first_attempt(self):
+        rid = self.ccx("run", "--from", "claude", "--to", "codex", "--mode", "write", "--tier", "T2", "--review", "off",
+                       "--no-subagents", "write b.py")[1]["run_id"]
+        real = ledger.new_run_id
+
+        def stopped(p, *a, **k):
+            new = real(p, *a, **k)
+            (p.runs / new).mkdir(parents=True, exist_ok=True)
+            (p.runs / new / "stop.request").write_text("stop", encoding="utf-8")
+            return new
+
+        with mock.patch.object(ledger, "new_run_id", stopped):
+            held = self.ccx("resume", rid, "--subagents", "2", "finish b.py")[1]["run_id"]
+        self.assertTrue(ledger.never_sent(self.rec(held)))
+        self.ccx("resume", held, "go on")
+        last = self.calls()[-1]
+        self.assertIn("finish b.py", last["prompt"])
+        self.assertIn("agents.max_concurrent_threads_per_session=2", last["argv"])
+        self.assertIn("your own sub-agents are fine when this task asks for them", last["prompt"])
+        self.assertNotIn("do not start sub-agents of your own", last["prompt"])
+
     def test_manual_resume_does_not_climb_after_a_failure(self):
         rid, _ = self.stopped("--no-escalate", status="done")
         with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE="blocked"):
