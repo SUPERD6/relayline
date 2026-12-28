@@ -8,7 +8,9 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import subprocess
+import sys
 from pathlib import Path
 
 from .gitpaths import SIBLING_WORKTREE_DIR, canonical, is_link_or_reparse, path_stays_inside
@@ -17,6 +19,7 @@ from .runners import git_exe, real_objects
 OPTIONS = ("worktree_dir", "new_branch", "confirm_worktree")
 BASE = ("worktree_base", "base_ref", "base_sha")
 _MARK = "ccx-named-worktree"
+LOCK_PREFIX = "ccx preparing named worktree "
 _DEVICE = re.compile(r"(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)", re.I)
 
 
@@ -183,6 +186,20 @@ def require(record: dict, wt: Path | None = None) -> None:
         raise ValueError("named worktree moved, changed or unavailable; check the original checkout") from exc
 
 
+def _unlock(plan: dict, wt: Path, folder: list[int], reason: str) -> None:
+    """A path by itself is not ownership: somebody may have replaced the checkout or put a new lock on it."""
+    root = Path(plan["root"])
+    if (_repo(root)[1] == plan["repo_id"] and wt == _destination(root, plan["location"], wt.name)
+            and _identity(wt) == folder):
+        for entry in _git(root, "worktree", "list", "--porcelain", "-z").split("\0\0"):
+            place, *fields = entry.split("\0")
+            if (place.startswith("worktree ") and canonical(place[9:]) == wt
+                    and "branch refs/heads/" + plan["branch"] in fields and "locked " + reason in fields):
+                _git(root, "worktree", "unlock", str(wt))
+                return
+    raise ValueError("cannot verify the worktree creation lock")
+
+
 def create(plan: dict, run_id: str) -> dict:
     """Called under the repository lock after a second preview. Never retry with an existing branch or folder."""
     root, wt = Path(plan["root"]), Path(plan["worktree"])
@@ -191,20 +208,35 @@ def create(plan: dict, run_id: str) -> dict:
         raise ValueError("worktree destination changed")
     wt.mkdir()  # Git accepts existing empty folders. Only hand it the one we just reserved ourselves.
     folder = _identity(wt)
+    reason = LOCK_PREFIX + run_id + " " + secrets.token_hex(12)
+    added = False
     try:
-        _git(root, "worktree", "add", "--no-track", "--lock", "-b", plan["branch"], str(wt), plan["base_sha"])
-    except (OSError, ValueError):
-        # A concurrent branch creation can leave our empty reservation. Never remove a ref or a populated folder.
+        _git(root, "worktree", "add", "--no-track", "--lock", "--reason", reason,
+             "-b", plan["branch"], str(wt), plan["base_sha"])
+        added = True
+        admin = _check(plan, wt)
+        if _identity(wt) != folder or _git(wt, "rev-parse", "HEAD") != plan["base_sha"]:
+            raise ValueError("worktree did not start in the confirmed directory at the confirmed commit")
+        with (admin / _MARK).open("x", encoding="ascii") as f:
+            f.write(run_id)
+        _unlock(plan, wt, folder, reason)
+    except (OSError, ValueError, RuntimeError, KeyboardInterrupt) as exc:
         try:
-            if wt == _destination(root, plan["location"], wt.name) and _identity(wt) == folder:
-                wt.rmdir()
+            _unlock(plan, wt, folder, reason)
+            note = "The creation lock was released."
         except (OSError, ValueError, RuntimeError):
-            pass
-        raise
-    admin = _check(plan, wt)
-    if _identity(wt) != folder or _git(wt, "rev-parse", "HEAD") != plan["base_sha"]:
-        raise ValueError("worktree did not start in the confirmed directory at the confirmed commit")
-    with (admin / _MARK).open("x", encoding="ascii") as f:
-        f.write(run_id)
-    _git(root, "worktree", "unlock", str(wt))
+            note = f"Only use 'git worktree unlock PATH' if the checkout and lock reason '{reason}' still match."
+        if not added:
+            # A concurrent branch creation can leave our empty reservation. Never remove a ref or a populated folder.
+            try:
+                if wt == _destination(root, plan["location"], wt.name) and _identity(wt) == folder:
+                    wt.rmdir()
+            except (OSError, ValueError, RuntimeError):
+                pass
+        message = (f"Could not finish creating {wt} on {plan['branch']}: {exc}. Check 'git worktree list --porcelain' "
+                   f"and 'git status' in the checkout. {note} Keep any files and branch. Preview new names to retry.")
+        if isinstance(exc, KeyboardInterrupt):
+            print(message, file=sys.stderr)
+            raise
+        raise ValueError(message) from exc
     return {**plan, "owner": run_id, "folder_id": folder}

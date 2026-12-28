@@ -543,14 +543,22 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
         return subprocess.CompletedProcess([git_exe, *args], 1, "", str(exc))
 
 
-def _base_ref(root: Path) -> str:
+def _base_ref(root: Path, trees: Iterable[dict], named: Iterable[str] = ()) -> str:
+    # A job named main or master is not a merge target, for itself or for any other copy.
+    # The marker also covers a job whose record is in a different hub.
+    excluded = {"refs/heads/" + name.casefold() for name in named}
+    for item in trees:
+        ref = item.get("branch", "").casefold()
+        if ref in ("refs/heads/main", "refs/heads/master") and item.get("path") and (
+                item.get("creating_named") or named_worktree.owner(Path(item["path"])) is not None):
+            excluded.add(ref)
     sym = _git(root, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
     if sym.returncode == 0 and sym.stdout.strip():
         target = sym.stdout.strip()
-        if _git(root, "rev-parse", "--verify", "--quiet", target).returncode == 0:
+        if target.casefold() not in excluded and _git(root, "rev-parse", "--verify", "--quiet", target).returncode == 0:
             return target
     for ref in ("refs/remotes/origin/main", "refs/heads/main", "refs/remotes/origin/master", "refs/heads/master"):
-        if _git(root, "rev-parse", "--verify", "--quiet", ref).returncode == 0:
+        if ref not in excluded and _git(root, "rev-parse", "--verify", "--quiet", ref).returncode == 0:
             return ref
     return "HEAD"
 
@@ -585,6 +593,8 @@ def _parse_worktrees(text: str) -> list[dict]:
             cur["detached"] = True
         elif line == "locked" or line.startswith("locked "):
             cur["locked"] = True
+            if line.startswith("locked " + named_worktree.LOCK_PREFIX):
+                cur["creating_named"] = True
         elif line == "prunable" or line.startswith("prunable "):
             cur["prunable"] = True
     if cur:
@@ -770,9 +780,8 @@ def _prune_worktrees(
         named = {r["run_id"]: r for r in runs["here"] if "named_worktree" in r}
         claimed = {r["cwd"] for r in named.values()}
         named_branches = {r["branch"] for r in named.values() if isinstance(r.get("branch"), str)}
-        base = _base_ref(root)
-
         parsed = _parse_worktrees(listed.stdout)
+        base = _base_ref(root, parsed, named_branches)
         all_wt_paths: list[Path] = []
         for entry in parsed:
             rp = entry.get("path")
@@ -1010,7 +1019,7 @@ def not_ccxs(root: Path, cwd: Path | None = None, leave: frozenset[Path] = froze
             found.append((wt, branch, item))
     if not found:
         return []
-    base = _base_ref(top)
+    base = _base_ref(top, (item for _, item in items))
 
     def look(one: tuple[Path, str, dict]) -> dict:
         wt, branch, item = one

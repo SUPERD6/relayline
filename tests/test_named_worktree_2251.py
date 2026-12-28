@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 from unittest import mock
 
-from ccx import automerge, autonomy, cli, closing, grant_dispatch, guardrails, handoff, named_worktree, queue, same_task, workspace
+from ccx import automerge, autonomy, cli, closing, filemoves, grant_dispatch, guardrails, handoff, named_worktree, queue, same_task, workspace
 from ccx.commands.delegation import dispatch_op
 from ccx.config import Paths
 from test_queue_accept import AcceptEnv, git
@@ -142,6 +142,102 @@ class TestNamedWorktree(AcceptEnv):
         row, = queue.load(self.work)["items"].values()
         assert row["branch"] == plan["branch"] and row["worktree"] == plan["worktree"]
         assert git(self.work, "symbolic-ref", "HEAD") == "refs/heads/work"
+
+    def test_prune_does_not_use_a_named_main_as_the_target_for_any_copy(self):
+        for name in ("main", "master"):
+            if git(self.work, "branch", "--list", name):
+                git(self.work, "branch", "-m", name, "original-" + name)
+        args = ("--new-branch", "main")
+        plan = self.preview(*args)
+        self.start(plan, *args)
+        wt = Path(plan["worktree"])
+        git(wt, "commit", "-qam", "not merged into work")
+        sibling = wt.with_name("sibling")
+        git(self.work, "worktree", "add", "-q", "-b", "ccx/sibling", str(sibling), "main")
+        for apply in (False, True):
+            trees = guardrails.prune_project(self.work, Paths(self.hub), apply=apply)["worktrees"]
+            assert not trees["candidates"] and not trees["removed"]
+            assert {Path(t["path"]) for t in trees["kept"] if t["reason"] == "unmerged_commits"} == {wt, sibling}
+        assert (self.work / "shared.txt").read_text() == "base\n"
+        assert git(self.work, "rev-parse", "HEAD") == self.head
+
+    def test_a_regular_main_is_still_the_target_for_prune(self):
+        if not git(self.work, "branch", "--list", "main"):
+            git(self.work, "branch", "main")
+        primary = self.work.parent / "primary"
+        git(self.work, "worktree", "add", "-q", str(primary), "main")
+        git(primary, "commit", "--allow-empty", "-qm", "on main but not on work")
+        sibling = workspace.worktree_path(self.work, "sibling")
+        git(self.work, "worktree", "add", "-q", "-b", "ccx/sibling", str(sibling), "main")
+        trees = guardrails.prune_project(self.work, Paths(self.hub))["worktrees"]
+        assert [Path(t["path"]) for t in trees["candidates"]] == [sibling]
+        assert git(self.work, "rev-parse", "HEAD") == self.head
+
+    def test_take_verifies_a_named_copy_even_if_the_files_match(self):
+        plan = self.preview(*self.names)
+        record = self.rec(self.start(plan, *self.names)["run_id"])
+        wt, p = Path(plan["worktree"]), Paths(self.hub)
+        git(wt, "switch", "-qc", "other")
+        with self.assertRaisesRegex(filemoves.Cannot, "named worktree"):
+            filemoves.take(p, [record])
+        assert not filemoves.taken(p, record) and (self.work / "shared.txt").read_text() == "base\n"
+        git(wt, "switch", "-q", plan["branch"])
+        made = filemoves._made
+
+        def switch_after_reading(*args):
+            result = made(*args)
+            git(wt, "switch", "-q", "other")
+            return result
+
+        with mock.patch.object(filemoves, "_made", side_effect=switch_after_reading), \
+                self.assertRaisesRegex(filemoves.Cannot, "named worktree"):
+            filemoves.take(p, [record])
+        assert not filemoves.taken(p, record) and (self.work / "shared.txt").read_text() == "base\n"
+        git(wt, "switch", "-q", plan["branch"])
+        assert filemoves.take(p, [record]) == 1
+        assert (self.work / "shared.txt").read_text().strip() == "agent"
+
+    def test_failed_creation_only_releases_its_own_lock_and_reports_the_checkout(self):
+        for case in ("check", "write", "unlock", "relocked"):
+            with self.subTest(case=case):
+                plan = workspace.worktree_plan(self.work, case, "feature/" + case, None, None)
+                wt, branch = Path(plan["worktree"]), plan["branch"]
+                check, ask, open_path = named_worktree._check, named_worktree._git, Path.open
+                attempted = []
+
+                def fail_check(*args):
+                    if case == "relocked":
+                        git(self.work, "worktree", "unlock", str(wt))
+                        git(self.work, "worktree", "lock", "--reason", "someone else", str(wt))
+                    if case in ("check", "relocked"):
+                        raise ValueError("interrupted")
+                    return check(*args)
+
+                def fail_write(path, *args, **kwargs):
+                    if case == "write" and path.name == "ccx-named-worktree" and args == ("x",):
+                        raise OSError("interrupted")
+                    return open_path(path, *args, **kwargs)
+
+                def fail_unlock(at, *args):
+                    if case == "unlock" and args[:2] == ("worktree", "unlock") and not attempted:
+                        attempted.append(True)
+                        raise ValueError("interrupted")
+                    return ask(at, *args)
+
+                with mock.patch.object(named_worktree, "_check", side_effect=fail_check), \
+                        mock.patch.object(Path, "open", fail_write), \
+                        mock.patch.object(named_worktree, "_git", side_effect=fail_unlock), \
+                        self.assertRaises((ValueError, OSError)) as error:
+                    workspace.make_worktree(self.work, case, destination=plan)
+                assert git(wt, "symbolic-ref", "HEAD") == "refs/heads/" + branch
+                assert git(self.work, "rev-parse", branch) == self.head
+                assert (wt / "shared.txt").read_text() == (self.work / "shared.txt").read_text() == "base\n"
+                locked = Path(git(wt, "rev-parse", "--absolute-git-dir")) / "locked"
+                if case == "relocked":
+                    assert locked.read_text().strip() == "someone else"
+                else:
+                    assert not locked.exists()
+                assert all(s in str(error.exception) for s in (str(wt), branch, "git worktree list", "interrupted"))
 
     def test_missing_confirmation_or_changed_destination_or_commit_refused_before_start(self):
         plan = self.preview(*self.names)

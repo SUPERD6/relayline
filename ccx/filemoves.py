@@ -12,7 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import folderhold, holds, landing, ledger, nested, without
+from . import folderhold, holds, landing, ledger, named_worktree, nested, without
 from .gitpaths import remove_tree, worktree_repo
 from .jsonfile import atomic_json, read_json
 from .leftcopy import INNER, changed_since, changes_between, git_out as _git, names_of
@@ -299,6 +299,13 @@ def _made(p, copy: Path, runs: list[dict], landed) -> tuple[str, str, str, str |
     return base, made, tree, merged or i >= 0 and known[i]["run_id"]
 
 
+def _check_copy(rec: dict, copy: Path) -> None:
+    try:
+        named_worktree.require(rec, copy)
+    except ValueError as exc:
+        raise Cannot(str(exc)) from exc
+
+
 def take(p, runs: list[dict], landed=()) -> int:
     """Bring what the rounds of one job left in its copy into the project folder, as changes that are not committed; how many
     files. Asked again it does nothing more."""
@@ -314,11 +321,13 @@ def take(p, runs: list[dict], landed=()) -> int:
         if "to" not in state and not state.get("in"):      # else all that it takes is in the run's own folder
             if not copy:
                 raise Cannot(COPY_GONE, "no_folder")
+            _check_copy(rec, copy)
             here = [r for r in runs if r.get("mode") == "write" and r.get("cwd") and Path(r["cwd"]).resolve().is_relative_to(copy)]
             for r in here[:-1]:                            # an earlier round's files were cut off on their way: those first
                 if "to" in (cut := taken(p, r)):
                     _move(p, r, top, cut, cut["to"])
             base, made, tree, again = _made(p, copy, here, landed)
+            _check_copy(rec, copy)
             items = _stage(d, top, copy, base, made)
             along = []
             for r in reversed(here[:-1]):                  # what is in already is not a part of this
