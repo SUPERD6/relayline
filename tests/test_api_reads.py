@@ -229,6 +229,24 @@ class TestReads(AdapterEnv):
         self.assertEqual(self.ask("look", lang="zh")["upto"], look["upto"])
         self.no("cannot", "answer", {"need": need["id"], "say": "yes", "request_id": "1"})
 
+    def test_a_write_decision_requests_a_higher_cap_only_when_needed(self):
+        # The last response of a read-only run can use up one or both caps.
+        cases = [(0.2, 10, ""), (0.7, 10, " --max-usd 2.2"),
+                 (0.2, 100, " --max-tokens 200"), (0.7, 100, " --max-usd 2.2 --max-tokens 200")]
+        jobs = {self.record(mode="read", kind="needs_write", ok=False, max_usd_cap=1.0, max_tokens_cap=100,
+                            cap_chain={"usd": 0.5, "tokens": tokens}, attempts=[{"agent": "codex", "ae_usd": usd}],
+                            result={"status": "blocked", "summary": "NEEDS_WRITE: update zone.py"}): flags
+                for usd, tokens, flags in cases}
+        for lang, warning in (("en", "higher"), ("zh", "提高")):
+            needs = {n.get("job"): n for n in self.ask("look", lang=lang)["needs"]}
+            for rid, flags in jobs.items():
+                with self.subTest(lang=lang, flags=flags):
+                    need = needs[rid]
+                    self.assertEqual(need["kind"], "only_you")
+                    self.assertNotIn("in_words", need)
+                    self.assertIn(f"`ccx run --after {rid} --mode write --brief-file FILE{flags}`", need["yourself"])
+                    self.assertEqual(warning in need["yourself"], bool(flags))
+
     def test_write_decision_says_what_would_change_and_where_to_allow_it(self):
         rid = self.record(mode="read", kind="needs_write", ok=False, result={
             "status": "blocked", "summary": "NEEDS_WRITE: edit zone.py to use the new clock. token=hunter102"})

@@ -493,8 +493,11 @@ class Reads:
                 if not f.listed:                           # a decision for the person, never an answer to the read-only run
                     result = rec.get("result")
                     summary = line(result.get("summary"), 400) if isinstance(result, dict) else ""
+                    extra = raised_cap(rec)
+                    cmd = " ".join([f"ccx run --after {rid} --mode write --brief-file FILE", *extra])
+                    key = "api_do_write_higher" if extra else "api_do_write"
                     need("only_you", rid, "write", **of, why=re.sub(r"^NEEDS_WRITE\b[\s:：]*", "", summary, flags=re.I),
-                         yourself=say("api_no_folder" if f.no_folder else "api_do_write", self.p, lang=lang, rid=rid))
+                         yourself=say("api_no_folder" if f.no_folder else key, self.p, lang=lang, rid=rid, cmd=cmd))
             elif f.listed and f.asks():
                 continue                                   # its list has that question, or the answer
             elif asked := f.asks():
