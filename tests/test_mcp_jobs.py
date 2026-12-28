@@ -2221,9 +2221,10 @@ class TestJobs(JobsEnv):
             self._job_row(jobs, work, request=work)
             started = begin() if active else None
             with self.subTest(kind=kind), mock.patch.object(jobs, "_sweep"), mock.patch.object(jobs, "_may_start"), \
-                    mock.patch.object(jobs, "_ccx", side_effect=ask) as sent, mock.patch.object(runners, "ccx_alive", return_value=True), \
+                    mock.patch.object(jobs, "_ccx", side_effect=ask) as sent, \
+                    mock.patch.object(runners, "ccx_alive", return_value=not active), \
                     mock.patch.object(stop, "socket") as host, mock.patch.object(stop, "_wait_record", side_effect=finish), \
-                    owed.making(jobs.p, work, {"ccx_pid": 42}, {}):
+                    owed.making(jobs.p, work, {"ccx_pid": 42, "host": "elsewhere"}, {}):
                 host.gethostname.return_value = "here"
                 self.assertEqual(jobs.call("ccx_show", {"id": work})["state"], "running" if fix_due else "not reviewed yet")
                 out = jobs.call("ccx_decide", {"id": work, "decision": "stop"})

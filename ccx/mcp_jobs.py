@@ -1648,10 +1648,10 @@ class Jobs:
                 if named := rec.get("work_run"):
                     return self._late_stop_reply(a["id"], self._first(named))
                 return self._short(a["id"], rec, running)
-            # If we already followed the original job to its late fix, stop targets
-            # the fix directly. The review marker may disappear while stop waits.
-            late_fix = (rec["run_id"] != a["id"] and rec.get("review_round")
-                        and self._first(rec["run_id"]) == a["id"] and owed.being_made(self.p, a["id"]))
+            # When stop targets a fix directly, its original job owns the late
+            # review record. Its reviewer may be on a different machine.
+            original = self._rounds(rec)[0] if rec["run_id"] != a["id"] else {}
+            late_fix = original.get("run_id") == a["id"] and (original.get("review") or {}).get("late")
             out = self._ccx("stop", rec["run_id"], "--wait", "10")
             if late_fix and out.get("run_id") == rec["run_id"]:
                 reply = self._late_stop_reply(a["id"], a["id"], {**out, "followed_from": a["id"]})
