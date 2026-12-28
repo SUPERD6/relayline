@@ -122,11 +122,17 @@ _HOW = re.compile(r"\b(?:how|if|whether|when|should|(?:where|what) to)\b|怎么|
 # These may start with an edit verb, but report a change, ask to test a flow or ask for prose.
 _VERSION = r"v?\d+(?:\.\d+)*(?:[-+][\w.-]+)?"
 _NEWS = re.compile(_POLITE + r"update\s+from\b", re.I)
-_REPORT_TITLE = re.compile(r"(?:\b(?:summary|report|status|news)|摘要|报告|进展|进度|状态|总结)\s*$", re.I)
+_REPORT_TITLE = re.compile(r"(?:\b(?:summary|report|status|news|quote|example)|摘要|报告|进展|进度|状态|总结|引用|示例)\s*$", re.I)
+_QUOTES = ("“”", "‘’", "''", '""', "``")
 # A command can have options and paths. Keep it separate from Chinese prose
-# describing results ("运行 pytest -q 的结果") rather than listing every flag.
-_COMMAND = r"[a-zA-Z][a-zA-Z0-9._/-]*(?:[ \t]+[a-zA-Z0-9._/\\:=*+-]+)*"
+# describing results ("运行 pytest -q 的结果"). A quoted argument admits
+# spaces but still requires a closing quote and a complete command.
+_ARGUMENT = r"(?!(?:and|then)\b)[a-zA-Z0-9._/\\=*+-]+"
+_QUOTED_ARG = "|".join(rf"{left}[a-zA-Z0-9._/\\:=*+() \t-]+{right}" for left, right in _QUOTES)
+# Try the whole --option="value" before consuming --option= as a plain word.
+_COMMAND = rf"[a-zA-Z][a-zA-Z0-9._/-]*(?:[ \t]+(?:(?:[-\w]+=)?(?:{_QUOTED_ARG})|{_ARGUMENT}))*"
 _TEST_STEP = rf"(?:测(?:试)?一下|(?:运行|跑)(?:一下|一遍)?\s*(?:[\u4e00-\u9fff]{{0,8}}测试|{_COMMAND}))"
+_STEP_OR_SEPARATOR = re.compile(_TEST_STEP + "|" + _CLAUSE.pattern)
 _NOT_AN_EDIT = re.compile(
     _POLITE + r"(?:fix\s+(?:looks?|seems?|for|(?:has\s+)?(?:already\s+)?(?:shipped|deployed|landed)(?=[.!;\s]*$))"
     r"|write\s+(?:what\s+you\s+think|an?\s+article))\b"
@@ -157,12 +163,12 @@ _AFTER = re.compile(r"\s*完成[以之]?后\s*(?P<next>\S.*)")
 # unfamiliar. Only a complete action below can override the report checks.
 # Match a whole pair of quotes, so the text between them can contain spaces.
 # For scope checks the quoted text is the target, not the delimiters.
-_QUOTES = ("“”", "‘’", "''", '""', "``")
 _QUOTED = "|".join(rf"{left}[^{right}\r\n]+{right}" for left, right in _QUOTES)
 # Keep both targets in e.g. 把 login.py 里的重定向修好. Whitespace must
 # neither mask the requested edit nor hide the file from a conflicting limit.
 _BA_TARGET = (_PLEASE + rf"把\s*(?:(?P<file>{_FILE_NAME}){_MEMBER_OF})?"
               rf"(?P<subject>{_FILE_STEM}|{_QUOTED})\s*")
+_DELIVERY = re.compile(_BA_TARGET + r"(?:给|(?:发|转|通知|同步|交)给?)我(?:们)?")
 _MEND_TARGET = re.compile(_BA_TARGET + rf"(?:{_MEND_VERB}|修改一下|换掉)")
 _DELETE_VERB = r"删[除掉]"
 _DELETE = re.compile(_BA_TARGET + _DELETE_VERB + r"(?:一下)?(?:吧)?")
@@ -195,7 +201,7 @@ _UPGRADE = re.compile(
 # An explicit upgrade can name a purpose. Do not mistake news about
 # that upgrade for an order, or include the purpose in the target path.
 _PURPOSE = re.compile(r"\s+(?:to|for)(?:\s+[\w+-]+(?:\.[\w+-]+)*)+", re.I)
-_REPORTED = re.compile(r"\b(?:is|are|was|were|has|have|had|already|done|completed?|shipped|deployed|landed|in progress|pending|failed)\b", re.I)
+_REPORTED = re.compile(r"\b(?:is|are|was|were|has|have|had|already|done|completed?|shipped|deployed|landed|in progress|pending|failed|passed|succeeded)\b", re.I)
 _BLOCKED_ACTION = re.compile(r"(?:无法|不能|没法)(?:正常)?(?P<action>发布|上线|完成)")
 _REPAIR_ACTION = re.compile(_PLEASE + r"修复(?P<component>\w{0,16})" + _BLOCKED_ACTION.pattern, re.I)
 
@@ -276,9 +282,8 @@ def _order_start(clause: str, *, in_list: bool = False):
     return _ORDER.match(clause) or _BUILD.match(clause)
 
 
-def _direct_edit(clause: str):
+def _direct_edit(action: str):
     """Recognize the same target in an edit alone and an edit followed by a test."""
-    action = _FINAL_TEST.sub("", clause.rstrip(" .。;；!！\n"))
     if upgrade := _UPGRADE.match(action):
         purpose = action[upgrade.end():]
         # A trailing local limit is checked against the upgrade's targets by
@@ -307,6 +312,9 @@ def _direct_edit(clause: str):
 
 def _next_step(clause: str) -> bool:
     """完成后 introduces a later step. 完成 on its own reports completion."""
+    # A result after a command can look just like one more argument.
+    if _WRONG.search(clause) or _REPORTED.search(clause):
+        return False
     if _FINAL_TEST.fullmatch(clause):
         return True
     after = _AFTER.fullmatch(clause)
@@ -315,13 +323,15 @@ def _next_step(clause: str) -> bool:
     # Check for a result, a question or another edit, not a whitelist of
     # test runners and their switches. "完成后提交失败" is still a report.
     text = after["next"]
-    # Results can be objects of an instruction (把测试结果发我).
-    # A result of the step itself (运行测试的结果) is a report.
+    if (_MEMBER_REPORT.search(text) or _PAST_MARKER.search(text)
+            or _ASKED.search(text) or _order_start(text)):
+        return False
+    # In 把今天的测试结果发我 the result is an object, followed by a
+    # delivery verb. In 运行测试的结果 the result describes the step.
+    if _DELIVERY.fullmatch(text):
+        return True
     description = text.partition("的")[2]
-    return (not _MEMBER_REPORT.search(text) and not _WRONG.search(text)
-            and not _PAST_MARKER.search(text) and not _ASKED.search(text)
-            and not _FILE_REPORT.search(description) and not _TELLS.search(description)
-            and not _order_start(text))
+    return not _FILE_REPORT.search(description) and not _TELLS.search(description)
 
 
 def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
@@ -348,9 +358,13 @@ def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
 
     # In 把用户删除流程 or 把文件删除了 the verb alone is only a prefix.
     # A joined edit has its own protected target. A final test has none.
+    primary = action.rstrip(" .。;；!！\n")
+    if test := _FINAL_TEST.search(primary):
+        if not _next_step(test[0]):
+            return None
+        primary = primary[:test.start()]
     if subject and subject.re is _DELETE:
-        tail = action[subject.end():].rstrip(" .。;；!！\n")
-        tail = _FINAL_TEST.sub("", tail)
+        tail = primary[subject.end():]
         if not tail:
             return subject.groupdict()
         follow = _JOINED_EDIT.fullmatch(tail)
@@ -360,7 +374,7 @@ def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
         if _FILE_REPORT.search(target) or _WRONG.search(target) or _PAST_MARKER.search(target):
             return None
         return subject.groupdict() | follow.groupdict()
-    if direct := _direct_edit(action):
+    if direct := _direct_edit(primary):
         return direct.groupdict()
     if subject and subject.re is _IN_FILE:
         tail = action[_ORDER.match(action).end():]
@@ -380,6 +394,17 @@ def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
     return {"subject": action.strip()} if step else {}
 
 
+def _order_parts(sentence: str) -> list[str]:
+    """Keep a runner's quoted selector intact, e.g. pytest -k "login and not slow"."""
+    parts = []
+    start = 0
+    for token in _STEP_OR_SEPARATOR.finditer(sentence):
+        if token[1]:  # Only separators split the sentence. Keep the step for the target check.
+            parts.extend((sentence[start:token.start()], token[1]))
+            start = token.end()
+    return [*parts, sentence[start:]]
+
+
 def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
     """Is a change of the project ordered, and not only asked or talked about ("explain how to add a button")?"""
     asks = [s for s in _SENTENCE.findall(t) if s.rstrip()[-1:] in ("?", "？") and not _REQUEST.search(s)]
@@ -391,7 +416,7 @@ def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
             depth = _group_depth(depth, s)
             continue
         talk = titled = False             # "how to find and fix": the second verb is as far from an order as the first
-        parts = _CLAUSE.split(s)
+        parts = _order_parts(s)
         for i, c in enumerate(parts):
             if _CLAUSE.fullmatch(c):
                 talk = talk and (c.lower() == "and" or c == "并且")

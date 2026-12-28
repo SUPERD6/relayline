@@ -18,8 +18,10 @@ def test_spaces_around_a_file_member_do_not_change_the_target(name, edit):
 
 @pytest.mark.parametrize("step", [
     "通知我", "再给我发个消息", '运行 pytest -k "login"', "再跑 pytest -k 'login'",
+    '运行 pytest -k "login and not slow"',
     "运行 npm run check -- --coverage=true", "截图给我", "再提交并部署",
     "把测试结果发我", "把进度通知我", "给我一份报告",
+    "把今天的测试结果发我", "再把本周的部署进度通知我", "把最新的运行结果给我",
 ])
 def test_a_future_step_is_not_a_completion_report(step):
     for action, target in (("修复登录报错", "登录"), ("请修改login.py", "login.py")):
@@ -29,6 +31,8 @@ def test_a_future_step_is_not_a_completion_report(step):
                 text = f"{command}{suffix}，别改测试"
                 assert resolve_mode(None, text)["mode"] == ("read" if suffix else "write"), text
             assert resolve_mode(None, f"{command}，别改{target}")["mode"] == "read"
+            assert resolve_mode(None, f"别改{target}，{command}")["mode"] == "read"
+            assert resolve_mode(None, f"别改测试，{command}")["mode"] == "write"
 
 
 @pytest.mark.parametrize("where", ["", "login.py里的", "src/login.py里的"])
@@ -401,12 +405,39 @@ def test_reports_test_flows_and_protected_targets_stay_read_only(text):
     "把旧按钮删掉并运行测试",
     "请把旧按钮删除后再跑测试",
     "请把旧按钮删除一下并运行 pytest -q",
+    '把旧按钮删掉并运行 pytest -k "login"',
+    "请把旧按钮删除后再跑 python -m pytest -k 'login or signup' -q",
+    '把旧按钮删除并运行 pytest -k "login and not slow"',
+    '把旧按钮删除并运行 pytest -k="login and not slow"',
 ])
 def test_a_test_command_may_follow_a_deletion(order):
     for ban, want in (("别改测试", "write"), ("别改旧按钮", "read"), ("不要改任何文件", "read")):
         assert resolve_mode(None, f"{order}，{ban}")["mode"] == want
         assert resolve_mode(None, f"{ban}，{order}")["mode"] == want
     assert resolve_mode(None, order + "的结果，别改测试")["mode"] == "read"
+
+
+@pytest.mark.parametrize("order", [
+    "修复登录报错，完成后把今天的测试结果发我",
+    '把旧按钮删掉并运行 pytest -k "login"',
+])
+def test_a_follow_up_does_not_authorize_a_report_question_or_example(order):
+    for text in (f"报告：{order}", f"引用：{order}", f"“{order}”", f"{order}？", f"{order}，已完成", f"{order}失败"):
+        assert resolve_mode(None, text + "，别改测试")["mode"] == "read", text
+
+
+@pytest.mark.parametrize("order", [
+    "修复登录报错，完成后运行今天的测试的结果",
+    "修复登录报错，完成后把今天的测试结果发我的进展",
+    '把用户删除流程并运行 pytest -k "login"',
+    '把旧按钮删掉并运行 pytest -k "login',
+    '把旧按钮删掉并运行 pytest -k "login" 的进展',
+    '把旧按钮删掉并运行 pytest -k "login" failed',
+    '把旧按钮删掉并运行 pytest -k "login" passed',
+    '修复登录报错，完成后运行 pytest -k "login" failed',
+])
+def test_a_description_or_incomplete_command_is_not_a_final_step(order):
+    assert resolve_mode(None, order + "，别改测试")["mode"] == "read"
 
 
 @pytest.mark.parametrize("product, other", [("Go", "Django templates"), ("R", "server"), ("Node.js", "anode.js")])
