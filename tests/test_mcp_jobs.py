@@ -1954,33 +1954,47 @@ class TestJobs(JobsEnv):
         self.assertEqual(self.client().call("run", **ask)["state"], "needs the person")
         self.assertEqual(self.client("write", "--rules-ok").call("run", **ask)["state"], "running")
 
-    def test_stopping_by_an_answer_reaches_the_fix_after_a_late_review(self):
+    def _stop_by_an_answer(self, *, starts_during_stop=False, outcome=None):
         from ccx import owed, stop
 
         jobs = self._jobs()
         work = self._record_of(state="finished", ok=True, kind="ok", session_id="s", review=owed.mark("on", "later", []))
         question = self._record_of(state="finished", ok=True, kind="ok", mode="read", resumed_from=work, review_round=0)
-        self._job_row(jobs, question)
-        self._job_row(jobs, work, request="work")
+        self._job_row(jobs, question, request=question)
+        self._job_row(jobs, work, request=work)
         self.assertEqual(jobs._record(question)[0]["work_run"], work)
-        ledger.write_record(jobs.p.runs / work, {**ledger.load_run(jobs.p, work), "ok": False, "kind": "review_issues",
-                                                 "review": {"verdict": "issues", "late": True, "issues": ["x"]}})
-        fix = self._record_of(state="running", review_round=1, resumed_from=work, host="elsewhere")
+
+        def start_fix():
+            ledger.write_record(jobs.p.runs / work, {**ledger.load_run(jobs.p, work), "ok": False, "kind": "review_issues",
+                                                     "review": {"verdict": "issues", "late": True, "issues": ["x"]}})
+            return self._record_of(state="running", review_round=1, resumed_from=work, host="elsewhere", pid=42 if outcome else None)
+
+        # Only the synthetic remote record changes while stop waits. There is no process to signal.
+        def wait(p, rid, deadline):
+            rec = ledger.load_run(p, rid)
+            if outcome in ("ok", "user_stopped"):
+                rec.update(state="finished" if outcome == "ok" else "stopped", kind=outcome, ok=outcome == "ok")
+                ledger.write_record(p.runs / rid, rec)
+            return rec
+
+        fix = None if starts_during_stop else start_fix()
         other = self._record_of(state="running", review_round=0, resumed_from=work, host="elsewhere")
-        self.assertEqual(jobs._record(question)[0]["work_run"], fix)
+        self.assertEqual(jobs._record(question)[0]["work_run"], fix or work)
 
         def ask(command, rid, *args):
-            self.assertEqual(command, "stop")
-            return stop.stop_for_cli(jobs.p, rid, wait=0)
+            self.assertEqual((command, rid), ("stop", work))
+            active = fix or start_fix()
+            result = stop.stop_for_cli(jobs.p, rid, wait=0)
+            self.assertEqual((result.get("followed_from"), result["run_id"]), (work, active))
+            self.assertTrue((jobs.p.runs / active / "stop.request").exists(), result)
+            return result
 
         with mock.patch.object(jobs, "_sweep"), mock.patch.object(jobs, "_may_start"), \
                 mock.patch.object(jobs, "_ccx", side_effect=ask), mock.patch.object(runners, "ccx_alive", return_value=True), \
-                owed.making(jobs.p, work, {"ccx_pid": 42}, {}):
+                mock.patch.object(stop, "_wait_record", side_effect=wait), owed.making(jobs.p, work, {"ccx_pid": 42}, {}):
             out = jobs.call("ccx_decide", {"id": question, "decision": "stop"})
-            self.assertTrue((jobs.p.runs / fix / "stop.request").exists(), out)
             self.assertTrue(owed.asked_to_stop(jobs.p, work))
-            self.assertEqual((out["id"], out["stop"]), (question, "the fix after its late review was told to stop"))
-            self.assertEqual(out["state"], "running")  # it has not acknowledged the request
+            self.assertEqual(out["id"], question)
             for rid in (work, question, other):
                 self.assertFalse((jobs.p.runs / rid / "stop.request").exists())
 
@@ -1988,6 +2002,21 @@ class TestJobs(JobsEnv):
         with mock.patch.object(jobs, "_sweep"), mock.patch.object(jobs, "_may_start"), mock.patch.object(jobs, "_ccx") as sent:
             self.assertNotIn("stop", jobs.call("ccx_decide", {"id": question, "decision": "stop"}))
             sent.assert_not_called()
+        return out["state"], out["stop"]
+
+    def test_stopping_by_an_answer_reaches_the_fix_after_a_late_review(self):
+        self.assertEqual(self._stop_by_an_answer(), ("running", "the fix after its late review was told to stop"))
+
+    def test_the_fix_starts_while_stopping_the_review_by_an_answer(self):
+        self.assertEqual(self._stop_by_an_answer(starts_during_stop=True), ("running", "the fix after its late review was told to stop"))
+
+    def test_how_the_fix_ended_while_stopping_by_an_answer(self):
+        fix = "the fix after its late review"
+        for kind, state, what in (("ok", "done", "had already ended"),
+                                  ("user_stopped", "stopped", "was stopped; files may be half changed"),
+                                  ("unknown", "running", "is not known to have stopped")):
+            with self.subTest(kind=kind):
+                self.assertEqual(self._stop_by_an_answer(outcome=kind), (state, f"{fix} {what}"))
 
     def test_a_question_that_ends_during_stop_did_not_stop_with_its_work(self):
         jobs = self._jobs()

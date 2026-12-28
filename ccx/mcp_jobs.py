@@ -1557,14 +1557,21 @@ class Jobs:
                 out = self._ccx("stop", work, "--wait", "10")
                 gone, on = out.get("stopped"), (out.get("left_running") or {}).get("sub_agent_ended")
                 what = "the fix after its late review" if out.get("followed_from") or out.get("fix_run") else "its late review"
-                # A finished question cannot tell us whether the fix is still running.
-                named = rec.get("work_run")
-                status_of = named if named and named != work else a["id"]
-                return self._short(a["id"], *self._record(status_of)) | {
+                ended = out.get("fix_run") or gone and out.get("had_ended")
+                # A fix can start while stop is on its way. Match its id to what the answer points to now.
+                current, running = self._record(a["id"])
+                fix = current.get("work_run")
+                if (fix and fix != work and out.get("followed_from") == work and out.get("run_id") == fix
+                        and self._started_here(work, self.actor)):
+                    current, running = self._record(fix)
+                    # stop also returns stopped=True when the fix finished by itself during the wait.
+                    gone = current.get("kind") == "user_stopped"
+                    ended = current.get("state") == "finished" and not gone
+                return self._short(a["id"], current, running) | {
                     "stop": what + (" was stopped, but not all it had started; files may be half changed" if on else
                                     " is not known to have stopped" if out.get("status") == "stop_unknown" else
-                                    " was stopped; files may be half changed" if out.get("stopped") and out.get("followed_from") else
-                                    " had already ended" if out.get("fix_run") or gone and out.get("had_ended") else
+                                    " was stopped; files may be half changed" if gone and out.get("followed_from") else
+                                    " had already ended" if ended else
                                     " was stopped" if gone else " was told to stop")}
             if not running:
                 return self._short(a["id"], rec, False)
