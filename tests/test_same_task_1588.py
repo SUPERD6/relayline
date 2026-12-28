@@ -122,7 +122,8 @@ class TestSameTask(Busy):
         old = json.loads(rec.read_text(encoding="utf-8"))
         last = rec.parent.with_name(first + "-2") / "run.json"
         last.parent.mkdir()
-        last.write_text(json.dumps({**old, "run_id": last.parent.name, "review_of": first, "review_round": 1}), encoding="utf-8")
+        last.write_text(json.dumps({**old, "run_id": last.parent.name, "review_of": first, "review_round": 1,
+                                    "resumed_from": first, "resume_chain": 1}), encoding="utf-8")
         rec.write_text(json.dumps({**old, "kind": "review_issues", "session_id": "s"}), encoding="utf-8")
         self.assertIn(f"as run {last.parent.name} (", self.ccx(*RUN, "look at a.py").stderr)
 
