@@ -1775,6 +1775,76 @@ class TestReads(AdapterEnv):
     def test_an_older_copy_without_parent_run_also_needs_one_matching_queue(self):
         self.older_copy_answer()
 
+    def test_an_older_live_attempt_neither_belongs_to_the_checkout_nor_proves_its_queue(self):
+        main, pkg, copy = self.listed_subproject_copy()
+        rid = self.record(cwd=str(copy), label="q:q1")
+        for root in (main, pkg):
+            queue.add(root, "same number", "work")
+        for link in (dict(live=rid, tries=[]), dict(live=None, tries=[{"run": rid, "why": "stopped"}])):
+            with self.subTest(link=link):
+                # v0.8.2 wrote live first and only recorded run and worktree on completion.
+                queue.update(pkg, "q1", status="doing", run=None, **link)
+                for root in (main, pkg):
+                    self.no("not_found", "job", {"id": rid}, Caller("ai", "claude", root))
+                self.no("unreadable", "job", {"id": rid})
+                self.assertEqual(self.ask("look")["jobs"][0]["can"], [])
+        queue.update(pkg, "q1", status="done", run=rid, worktree=str(copy), tries=[])
+        before = self.row(rid)
+        self.assertEqual(before["project"], viewdata.project_key(pkg))
+        with (mock.patch("ccx.accept.as_it_ended", side_effect=lambda *_: queue.update(main, "q1", status="doing", live=rid)),
+              mock.patch("ccx.apidoes.Does._ccx", return_value={"accepted": True}) as merge):
+            self.no("cannot", "accept", {"job": rid, "seen": before["rev"], "ok": True, "request_id": "conflict"})
+            merge.assert_not_called()
+        self.no("unreadable", "job", {"id": rid})
+
+    def test_a_live_number_alone_cannot_hold_a_standalone_copy(self):
+        main, pkg, copy = self.listed_subproject_copy()
+        rid = self.record(cwd=str(copy), asked_in=str(main), label="manual")
+        queue.add(pkg, "other piece", "work")
+        queue.update(pkg, "q1", status="doing", live=rid)
+        with mock.patch("ccx.filemoves.take", return_value=1) as take:
+            self.ask("accept", job=rid, seen=self.row(rid)["rev"], ok=True, request_id="manual")
+            take.assert_called_once()
+
+    def test_a_queue_resume_of_an_older_copy_needs_one_matching_run_and_copy(self):
+        from ccx import decisions
+
+        main, pkg, copy = self.listed_subproject_copy()
+        first = self.record(cwd=str(copy), label="q:q1")
+        rid = self.record(cwd=str(copy), label="q:q1", parent_run="q-new", task_id="q1", review_round=0,
+                          resumed_from=first, resume_chain=1, result={"status": "blocked", "open_questions": ["Blue?"]})
+        good = {**self.rec(rid), "dispatch_id": rid, "queue_dispatch_id": rid}
+        ledger.write_record(self.p.runs / rid, good)
+        self.no("not_found", "job", {"id": first}, Caller("ai", "claude", main))
+        decisions.hold(pkg, queue.add(pkg, "piece", "work")["id"], "Blue?", "blue,red")
+        queue.update(pkg, "q1", run=rid, worktree=str(copy), tries=[{"run": first, "why": "stopped"}])
+        [need] = self.ask("look")["needs"]
+        self.assertEqual((need["job"], need["project"]), (first, viewdata.project_key(pkg)))
+        self.assertNotIn("go_on", self.row(rid)["can"])
+        self.no("not_found", "job", {"id": first}, Caller("ai", "claude", main))
+        for change in (dict(cwd=str(copy.with_name("wrong"))), dict(asked_in=str(pkg)), dict(task_id="q2"),
+                       dict(label="q:q2", task_id="q2"), dict(queue_dispatch_id=first), dict(dispatch_id=first),
+                       dict(review_of=first), dict(review_round=1, queue_dispatch_id=first),
+                       dict(went_on_from={"run": first})):
+            with self.subTest(change=change):
+                ledger.write_record(self.p.runs / rid, {**good, **change})
+                self.no("unreadable", "job", {"id": rid})
+                self.assertEqual(self.ask("look")["needs"], [])
+        # A message on the side has no job of its own. Neither id can stand for a queue resume.
+        ledger.write_record(self.p.runs / rid, {**good, "resume_chain": 0})
+        self.no("not_found", "job", {"id": rid})
+        self.no("unreadable", "job", {"id": first})
+        self.assertEqual(self.ask("look")["needs"], [])
+        queue.update(pkg, "q1", tries=[])
+        self.no("not_found", "job", {"id": first}, Caller("ai", "claude", main))
+        ledger.write_record(self.p.runs / rid, good)
+        queue.add(main, "same number", "work")
+        queue.update(main, "q1", run=first, worktree=str(copy))
+        self.no("unreadable", "job", {"id": first})
+        self.no("changed", "answer", {"need": need["id"], "option": "blue", "request_id": "two"})
+        queue.update(main, "q1", run=None)
+        self.assertTrue(self.ask("answer", need=need["id"], option="blue", request_id="one")["done"]["did"])
+
     def older_copy_answer(self, **runner):
         from ccx import decisions
 

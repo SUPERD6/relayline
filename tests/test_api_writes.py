@@ -83,6 +83,29 @@ class TestGoOn(Writes):
         self.assertTrue(it.get("worktree"), said.stdout + said.stderr)
         return pkg, it
 
+    def test_a_new_queue_run_continues_a_copy_from_before_parent_run(self):
+        pkg, it = self.subproject_copy()
+        first = it["run"]
+        old = ledger.load_run(self.p, first)
+        # Older queues kept task and dispatch ids, but neither of these two fields.
+        del old["parent_run"], old["asked_in"]
+        ledger.write_record(self.p.runs / first, old)
+        queue.update(pkg, "q1", status="todo", resume=True)
+        result = self.ccx("q", "run", "--cwd", str(pkg), env={"FAKE_WRITE": "b.py=y = 3"})
+        item = queue.load(pkg)["items"]["q1"]
+        rid = item["run"]
+        self.assertNotEqual(rid, first, result.stdout + result.stderr)
+        new = ledger.load_run(self.p, rid)
+        self.assertEqual((new["resumed_from"], new["resume_chain"], new["review_round"]), (first, 1, 0))
+        self.assertTrue(new["parent_run"].startswith("q-"))
+        self.assertNotIn("asked_in", new)
+        self.assertEqual((new["task_id"], new["dispatch_id"], new["queue_dispatch_id"]), ("q1", rid, rid))
+        self.assertEqual((new["cwd"], item["worktree"]), (old["cwd"], old["cwd"]))
+        self.assertEqual((Path(old["cwd"]) / "b.py").read_text(), "y = 3")
+        self.assertFalse((self.work / "b.py").exists())
+        self.assertEqual(self.ask("job", Caller("ai", "claude", pkg), id=rid)["job"]["id"], first)
+        self.no("not_found", "job", Caller("ai", "claude", self.work), id=first)
+
     def test_the_subproject_can_continue_after_a_relabelled_handoff_and_a_resume(self):
         from ccx import apistart
 

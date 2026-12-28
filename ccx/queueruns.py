@@ -185,6 +185,19 @@ def _check_dispatch(rec: dict, previous: dict | None = None) -> None:
         raise ValueError("invalid worker dispatch")
 
 
+def _resumes_older_copy(previous: dict, resumed: dict) -> bool:
+    """A new queue dispatch can continue a copy from before parent_run and asked_in.
+    The queue still has to identify the run and worktree before the folder is known."""
+    if previous.get("parent_run") or previous.get("asked_in") or not worktree_repo(previous["cwd"]):
+        return False
+    if resumed.get("review_round") or resumed.get("review_of") or resumed.get("went_on_from"):
+        return False
+    item = resumed.get("task_id")
+    return (isinstance(item, str) and wq.PIECE.fullmatch(item) is not None
+            and previous.get("label") == resumed.get("label") == f"q:{item}"
+            and "dispatch_id" in resumed and resumed.get("queue_dispatch_id") == resumed["run_id"])
+
+
 def piece_origin(rec: dict, previous: Callable[[str], dict]) -> str | None:
     """Which queue piece started this work? A terminal resume loses the queue runner, and
     an explicit `run --after` may change the label. Trace those links within the same copy.
@@ -208,7 +221,7 @@ def piece_origin(rec: dict, previous: Callable[[str], dict]) -> str | None:
         rec = previous(before)
         if not isinstance(rec, dict) or rec.get("run_id") != before:
             raise ValueError("invalid earlier run")
-        if piece and not queue_piece(rec):
+        if piece and not queue_piece(rec) and not _resumes_older_copy(rec, later[-1]):
             raise ValueError("a queue follow-up needs its queue launch")
 
     label = rec.get("label") or ""

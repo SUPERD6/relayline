@@ -49,6 +49,18 @@ def unsaid(row: dict) -> dict:
     return {k: {n: x for n, x in v.items() if n != "why"} if k in ("moved", "handed_to") and isinstance(v, dict) else v for k, v in row.items()}
 
 
+def _piece_runs(it: dict, *, attempts: set[str] | None = None) -> set[str]:
+    """All references when checking a piece. When looking for owners, live and previous
+    attempts can put an old queue copy in doubt, but cannot claim an independent run."""
+    ids = [it.get("live")]
+    if isinstance(tries := it.get("tries"), list):
+        ids.extend(t.get("run") for t in tries if isinstance(t, dict))
+    refs = {rid for rid in ids if isinstance(rid, str) and rid and (attempts is None or rid in attempts)}
+    if isinstance(rid := it.get("run"), str) and rid:
+        refs.add(rid)
+    return refs
+
+
 class Refused(Exception):
     """A call that is turned down: one of the words of `word:error`, and a sentence."""
 
@@ -332,9 +344,7 @@ class Reads:
         if not queue.readable_piece(it):
             return None
         jobs = set()
-        for rid in (it.get("run"), it.get("live"), *(t.get("run") for t in it.get("tries") or ())):
-            if not rid:
-                continue
+        for rid in _piece_runs(it):
             if rid not in records:
                 if rid == it.get("run"):
                     return None
@@ -437,8 +447,8 @@ class Reads:
         # alone with no other evidence stays readable as before, but it cannot
         # authorize a separate start or merge.
         self.unread.add("needs")
-        job.unreadable = bool(queue_piece(first) or first.get("queue_dispatch_id")
-                              or any(rid in named for rid in job.pieces) or not complete)
+        job.unreadable = (not complete or any(rid in named for rid in job.pieces)
+                          or any(queue_piece(r) or r.get("queue_dispatch_id") for r in (*job.runs, *job.asides)))
         for rid in job.pieces:
             job.queue_folders[rid] = ()
 
@@ -460,11 +470,13 @@ class Reads:
                 queues[root] = q
         # q accept can run in another listed subproject of the same checkout. A shared project name
         # is insufficient: require an explicit adoption and check its Git top, even for a known run.
+        older = {rid for rid, (job, rec) in records.items() if rid in job.pieces and not rec.get("asked_in")}
         named = {}
         for root, q in queues.items():
             for it in q["items"].values():
-                if isinstance(rid := it.get("run"), str) and rid in records:
-                    named.setdefault(rid, set()).add(root)
+                for rid in _piece_runs(it, attempts=older):
+                    if rid in records:
+                        named.setdefault(rid, set()).add(root)
         missing = self._queue_read.keys() - queues.keys()
         for rid, (job, rec) in records.items():
             home = job.homes[rid]
@@ -820,9 +832,10 @@ class Reads:
     def copy_queue_unchanged(self, f: Facts, *, accepting: Path | None = None) -> bool:
         """Recheck every queue that could own this copy, including one that was empty at the last look."""
         ids = f.job.ids
+        older = {r["run_id"] for r in f.job.runs if r["run_id"] in f.job.pieces and not r.get("asked_in")}
 
         def claims(q):
-            return {i: it for i, it in q.get("items", {}).items() if it.get("run") in ids}
+            return {i: it for i, it in q.get("items", {}).items() if not ids.isdisjoint(_piece_runs(it, attempts=older))}
 
         try:
             checkout = project_root(f.work["cwd"])
@@ -831,7 +844,7 @@ class Reads:
             # compare queues that already belonged to this read, never search for other folders.
             checked, named, missing = {}, {}, set()
             runs = [r for r in f.job.runs if Path(r["cwd"]) == Path(f.work["cwd"])]
-            if any(r["run_id"] not in f.job.pieces or not r.get("asked_in") for r in runs):
+            if older or any(r["run_id"] not in f.job.pieces for r in runs):
                 for root in self._queue_read:
                     if checkout not in root.parents:
                         continue
@@ -839,8 +852,9 @@ class Reads:
                     if q is None:
                         missing.add(root)
                     else:
-                        for it in claims(q).values():
-                            named.setdefault(it["run"], set()).add(root)
+                        for it in q["items"].values():
+                            for rid in ids & _piece_runs(it, attempts=older):
+                                named.setdefault(rid, set()).add(root)
             for rec in runs:
                 rid = rec["run_id"]
                 if ledger.load_run(self.p, rid) != rec:
