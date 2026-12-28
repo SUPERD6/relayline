@@ -296,9 +296,28 @@ class Reads:
                     f.adoptions = sorted((rid, adopted[rid]) for rid in job.ids if rid in adopted)
                 if not f.running:
                     f.queue_root, f.listed = next((listed[rid] for rid in job.ids if rid in listed and f.goes_on_by_itself(rid)), (None, None))
+                    if not f.queue_root and f.apart:
+                        self._hold_older_copy(f)
             except DAMAGED:                                # a damaged one hides no other
                 bad[job.id] = job
         return good, bad
+
+    def _hold_older_copy(self, f: Facts) -> None:
+        """A terminal continuation has its own id. The queue verified by _older_copy
+        still holds the copy, but its command would resume the earlier dispatch."""
+        job = f.job
+        rid = job.last["run_id"]
+        if job.last.get("asked_in") or not (piece := job.pieces.get(rid)):
+            return
+        root = job.homes[rid]
+        item = self.queues.get(root, {}).get("items", {}).get(piece, {})
+        if (item.get("status") not in ("todo", "doing") or item.get("worktree") != job.last["cwd"]
+                or job.pieces.get(item.get("run")) != piece):
+            return
+        f.queue_root = root
+        if item["run"] != rid:
+            queued = clean((queue.open_question(item) or {}).get("question"))
+            f.held_question = " ".join(q for q in f.asks() if q != queued)
 
     def _held(self, root: Path) -> dict[str, str | None]:
         """{run: the command with which that list goes on with it}, for the runs it takes up again by itself: of the pieces to be
@@ -732,6 +751,9 @@ class Reads:
             day = isinstance(cap, dict) and cap.get("day")
             if f.state == "needs_the_person":
                 need("look", rid, "look", **of, why=f.told(rec.get("error")), yourself=f.told(waits_for_the_person(rec) or rec.get("error")))
+            elif f.held_question:
+                # Visible, with no answer target until the list releases the copy.
+                need("question", rid, f.held_question, said=True, **of, yourself=self._to_type(f, lang, "answer"))
             elif f.queue_root and f.asks():
                 continue                                   # its list has that question, or the answer
             elif asked := f.asks():

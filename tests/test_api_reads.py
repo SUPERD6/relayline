@@ -1939,12 +1939,67 @@ class TestReads(AdapterEnv):
         queue.update(main, "q1", status="todo", live=None)
         queue.update(pkg, "q1", status="doing", live=first)
         self.assertFalse(line._ours(last))
+        self.assertNotIn("go_on", self.row(last)["can"])
+        queue.update(pkg, "q1", status="todo", live=None)
+        self.assertFalse(line._ours(last))
+        held = self.row(last)
+        self.assertNotIn("go_on", held["can"])
+        self.assertNotIn("ccx q", held.get("proof_why", ""))
+        manual = dict(cwd=str(pkg), label="manual", task_id="q1")
+        ordinary = self.record(**manual, resumed_from=self.record(**manual))
+        self.assertIn("go_on", self.row(ordinary)["can"])
+        queue.update(pkg, "q1", status="done")
+        self.assertTrue(line._ours(last))
+        self.assertIn("go_on", self.row(last)["can"])  # q1 in the other queue is still todo
         queue.update(pkg, "q1", status="done", live=None, worktree=str(copy.with_name("other")))
         self.assertFalse(line._ours(last))
         sibling = self.record(cwd=str(copy), label="q:q1", task_id="q1", resumed_from=first)
         queue.update(pkg, "q1", run=sibling, worktree=str(copy))
         self.assertTrue(line._ours(sibling))
         self.assertFalse(line._ours(last))
+
+    def test_a_held_terminal_question_stays_visible_but_cannot_start_another_run(self):
+        from ccx import decisions
+
+        _, pkg, copy = self.listed_subproject_copy()
+        first = self.record(cwd=str(copy), label="q:q1", task_id="q1")
+        common = dict(cwd=str(copy), label="next", task_id="q1")
+        handoff = self.record(**common, resumed_from=first, went_on_from={"run": first})
+        last = self.record(**common, resumed_from=handoff,
+                           result={"status": "blocked", "open_questions": ["Which zone?"]})
+        queue.add(pkg, "zones", "work")
+        queue.update(pkg, "q1", run=first, worktree=str(copy), status="doing", live=first)
+        look = self.ask("look")
+        [row] = look["jobs"]
+        self.assertEqual([n["ask"] for n in look["needs"]], ["Which zone?"])
+        [question] = look["needs"]
+        self.assertEqual((row["lane"], row["need"], question["job"]), ("needs_you", question["id"], first))
+        self.assertNotIn("in_words", question)
+        self.assertEqual(question["options"], [])
+        self.assertNotIn("ccx resume", question.get("yourself", ""))
+        self.assertNotIn("ccx q", question.get("yourself", ""))
+        self.assertTrue({"answer", "go_on"}.isdisjoint(row["can"]))
+        self.no("cannot", "answer", {"need": question["id"], "say": "East", "request_id": "held-answer"})
+        self.no("cannot", "go_on", {"job": last, "seen": row["rev"], "request_id": "held-start"})
+
+        queue.update(pkg, "q1", status="todo", live=None)
+        decisions.hold(pkg, "q1", "Which zone?", "East,West")
+        [pending] = self.ask("look")["needs"]
+        self.assertIn("decide q1.1", pending["yourself"])
+        self.assertEqual(pending["ask"], "Which zone?")
+        rec = self.rec(last)
+        rec["result"]["open_questions"].append("Which city?")
+        ledger.write_record(self.p.runs / last, rec)
+        both = self.ask("look")["needs"]
+        self.assertCountEqual([n["ask"] for n in both], ["Which zone?", "Which city?"])
+        self.assertNotIn("in_words", next(n for n in both if n["ask"] == "Which city?"))
+
+        queue.update(pkg, "q1", status="done")
+        released = self.ask("look")
+        [question] = released["needs"]
+        self.assertTrue(question["in_words"])
+        self.assertTrue({"answer", "go_on"}.issubset(released["jobs"][0]["can"]))
+        self.assertIn(f"ccx resume {last}", question["yourself"])
 
     def test_accept_checks_the_folder_that_identified_an_older_copy(self):
         main, pkg, copy = self.listed_subproject_copy()
