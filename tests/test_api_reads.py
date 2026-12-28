@@ -1714,9 +1714,7 @@ class TestReads(AdapterEnv):
         queue.update(side, "q1", adopted=True)
         self.assertEqual(self.row(manual)["in_folder"], "yes")
 
-    def test_a_subproject_queue_can_own_a_run_in_a_copy_of_the_whole_repository(self):
-        from ccx import decisions
-
+    def listed_subproject_copy(self):
         main = self.work.resolve()
         pkg = main / "pkg"
         (pkg / ".ccx").mkdir(parents=True)
@@ -1725,6 +1723,66 @@ class TestReads(AdapterEnv):
         projects.save(self.p, projects.scan([str(main)]))
         copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
         copy.mkdir(parents=True)
+        return main, pkg, copy
+
+    def test_an_older_copy_matches_only_one_listed_subproject_before_an_answer(self):
+        from ccx import decisions
+
+        main, pkg, copy = self.listed_subproject_copy()
+        rid = self.record(cwd=str(copy), label="q:q1", parent_run="q-1",
+                          result={"status": "blocked", "summary": "waiting", "open_questions": ["Which colour?"]})
+        decisions.hold(pkg, queue.add(pkg, "pkg piece", "work")["id"], "Which colour?", "blue,red")
+        queue.update(pkg, "q1", run=rid, worktree=str(copy))
+        look = self.ask("look")
+        [row] = look["jobs"]
+        self.assertNotIn("go_on", row["can"])
+        [need] = look["needs"]
+        self.assertEqual((need["job"], need["project"], row["project"]), (rid, viewdata.project_key(pkg), viewdata.project_key(pkg)))
+        self.assertIn(f"ccx q{runroot.in_folder(pkg)} decide q1.1", need["yourself"])
+        self.assertNotIn("unread", look)
+        self.assertEqual(self.ask("look", caller=Caller("ai", "claude", main))["jobs"], [])
+
+        with mock.patch("ccx.queueruns._top", side_effect=PermissionError("busy")):
+            uncertain = self.ask("look")
+            self.assertEqual(uncertain["needs"], [])
+            self.assertNotIn("go_on", uncertain["jobs"][0]["can"])
+        queue.update(pkg, "q1", worktree=str(copy.with_name("wrong")))
+        self.no("changed", "answer", {"need": need["id"], "option": "red", "request_id": "old"})
+        self.assertIsNotNone(queue.open_question(queue.load(pkg)["items"]["q1"]))
+        queue.update(pkg, "q1", worktree=str(copy))
+        queue.add(main, "same number", "work")
+        queue.update(main, "q1", run=rid, worktree=str(copy))
+        ambiguous = self.ask("look")
+        self.assertIn("needs", ambiguous["unread"])
+        self.assertNotIn("go_on", ambiguous["jobs"][0]["can"])
+        self.assertEqual(ambiguous["needs"], [])
+        self.no("unreadable", "go_on", {"job": rid, "seen": ambiguous["jobs"][0]["rev"], "request_id": "twice"})
+        queue.update(main, "q1", run=None)
+        self.assertTrue(self.ask("answer", need=need["id"], option="blue", request_id="pkg")["done"]["did"])
+        self.assertIsNone(queue.open_question(queue.load(pkg)["items"]["q1"]))
+
+    def test_accept_checks_the_folder_that_identified_an_older_copy(self):
+        main, pkg, copy = self.listed_subproject_copy()
+        rid = self.record(cwd=str(copy), label="q:q1", parent_run="q-1")
+        for root in (main, pkg):
+            queue.add(root, "same number", "work")
+        queue.update(pkg, "q1", run=rid, worktree=str(copy), status="done")
+        before = self.row(rid)
+        with (mock.patch("ccx.accept.as_it_ended"), mock.patch("ccx.filemoves.take") as take,
+              mock.patch("ccx.apidoes.Does._ccx", return_value={"error": "not merged"}) as merge):
+            self.no("cannot", "accept", {"job": rid, "seen": before["rev"], "ok": True, "request_id": "in-pkg"})
+            self.assertEqual(merge.call_args.args[2:], ("q", "accept", rid, "--cwd", str(pkg)))
+            merge.reset_mock()
+            queue.update(pkg, "q1", run=None)
+            queue.update(main, "q1", run=rid, worktree=str(copy), status="done")
+            self.no("changed", "accept", {"job": rid, "seen": before["rev"], "ok": True, "request_id": "moved"})
+            merge.assert_not_called()
+            take.assert_not_called()
+
+    def test_a_subproject_queue_can_own_a_run_in_a_copy_of_the_whole_repository(self):
+        from ccx import decisions
+
+        main, pkg, copy = self.listed_subproject_copy()
         rid = self.record(cwd=str(copy), label="q:q1", asked_in=str(pkg), parent_run="q-1",
                           result={"status": "blocked", "summary": "waiting", "open_questions": ["Which colour?"]})
         decisions.hold(pkg, queue.add(pkg, "pkg piece", "work")["id"], "Which colour?", "blue,red")

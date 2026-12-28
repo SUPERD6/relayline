@@ -21,11 +21,12 @@ from . import agents, apispec, available, holds, jobcost, joblimits, ledger, liv
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, told, unreadable, when
 from .config import hub_away
 from .decisions import describe, shown
+from .gitpaths import worktree_repo
 from .lang import say
 from .leadview import waits_for_the_person
 from .metering import cost_unknown
 from .needsyou import answer_line, raised_cap
-from .runroot import capped_piece, in_folder, project_root
+from .runroot import capped_piece, in_folder, project_root, queue_piece
 from .viewreader import Reader
 
 PARTS = ("projects", "agents", "spend", "jobs", "needs")
@@ -411,6 +412,34 @@ class Reads:
         q = queue.from_events(root, self.rd.records(journal, queue.read_event))
         return None if self.rd.skipped.get(journal) else q
 
+    def _older_copy(self, job, records, named, queues, visible):
+        """Before asked_in, only a queue's own record of this exact run in this
+        copy can distinguish a subproject from the surrounding checkout."""
+        if job.id not in job.pieces:
+            return
+        first = records[job.id][1]
+        if first.get("asked_in") or not queue_piece(first) or not worktree_repo(first["cwd"]):
+            return
+        candidates = [job.queue_folders[rid] for rid in job.pieces]
+        claims = {root for rid in job.pieces for root in named.get(rid, ()) if root in job.queue_folders[rid]}
+        complete = all(roots and all(root in queues for root in roots) for roots in candidates)
+        if complete and len(claims) == 1 and claims <= visible:
+            root, = claims
+            it = queues[root]["items"].get(job.pieces[job.id], {})
+            rid = it.get("run")
+            if (isinstance(rid, str) and rid in job.pieces and root in job.queue_folders[rid]
+                    and it.get("worktree") == records[rid][1]["cwd"]):
+                job.root = viewdata.shown_project(root)
+                for rid in job.pieces:
+                    job.homes[rid] = root
+                return
+        # A missing or conflicting record must not make the checkout a
+        # fallback owner, either for reading the result or for starting it again.
+        self.unread.add("needs")
+        job.unreadable = True
+        for rid in job.pieces:
+            job.queue_folders[rid] = ()
+
     def _queues(self, jobs, tops) -> tuple[dict[Path, dict], dict]:
         queues, out = {}, {}
         self.standing.clear()
@@ -441,6 +470,8 @@ class Reads:
             if extra:
                 piece = job.pieces.get(rid)
                 job.queue_folders[rid] = self._try("needs", lambda: queueruns.queue_folders(home, rec, tops, extra, piece=piece), ())
+        for job in jobs.values():
+            self._older_copy(job, records, named, queues, visible)
         bad = self._check_claims(queues, records)
         for root, q in queues.items():
             try:
@@ -797,7 +828,7 @@ class Reads:
             # compare queues that already belonged to this read, never search for other folders.
             checked, named, missing = {}, {}, set()
             runs = [r for r in f.job.runs if Path(r["cwd"]) == Path(f.work["cwd"])]
-            if any(r["run_id"] not in f.job.pieces for r in runs):
+            if any(r["run_id"] not in f.job.pieces or not r.get("asked_in") for r in runs):
                 for root in self._queue_read:
                     if checkout not in root.parents:
                         continue

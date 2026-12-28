@@ -282,9 +282,10 @@ def piece_home(home: Path, rec: dict, tops: dict | None = None, *, piece: str | 
 
 def queue_folders(home: Path, rec: dict, tops: dict, listed=(), *, piece: str | None) -> tuple[Path, ...]:
     """Look along the recorded path of a manual copy and at claims already found by the catalog.
+    An old queue copy without asked_in also needs those claims to identify its folder.
     Never discover other folders by scanning the checkout. An empty tuple means ownership is unknown."""
     asked = rec.get("asked_in")
-    if (rec.get("mode") != "write" or piece
+    if (rec.get("mode") != "write" or piece and asked
             or not listed and (not asked or Path(asked) == home)
             or worktree_repo(rec["cwd"]) != home):
         return (home,)

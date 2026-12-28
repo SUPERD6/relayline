@@ -510,7 +510,8 @@ class Facts:
         if self.adoptions is None or self.adoptions:
             what.append(self.adoptions)  # losing that association changes how the files would be brought in
         if self.apart and self.job.pieces:
-            what.append(self.job.pieces)
+            # An old copy can change owners without changing its local piece number.
+            what.append({rid: (piece, self.job.homes[rid]) for rid, piece in self.job.pieces.items()})
         return "r" + hashlib.sha256(json.dumps(what, sort_keys=True, default=str).encode()).hexdigest()[:12]
 
     def by(self) -> dict | None:
