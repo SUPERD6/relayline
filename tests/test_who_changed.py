@@ -148,8 +148,15 @@ def test_a_merge_left_open(proj, both, conflict):
     proj.git("checkout", "-q", "work")
     if conflict:
         proj.commit({"a.txt": "mine\n"})
-    do = "import subprocess; subprocess.run(['git', 'merge', '-q', '--no-commit', '--no-ff', 'other'])\n"
-    rec, r = proj.run_it(do, "run", "--to", "codex", "--mode", "write", "--worktree", "--no-escalate", "--review", "off", "take it in")
+    # Even --no-commit needs a committer. Check that the merge actually started in both cases.
+    do = ("import subprocess\n"
+          "p = subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', "
+          "'merge', '-q', '--no-commit', '--no-ff', 'other'])\n"
+          f"assert p.returncode == {int(conflict)}, p.returncode\n")
+    rec = proj.give(do, "take it in")
+    copy = rec["cwd"]
+    assert proj.git("rev-parse", "--verify", "MERGE_HEAD", cwd=copy) == proj.git("rev-parse", "other")
+    assert bool(proj.git("ls-files", "--unmerged", cwd=copy)) is conflict
     for name in ("a.txt", "c.txt"):
         out = show(proj, name)
         assert runs(out) == [([rec["run_id"]], False)] and who.MERGING in out["jobs"][0]["why_maybe"], out
