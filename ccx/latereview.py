@@ -852,4 +852,5 @@ def _take_over(p: Paths, rec: dict, fix: dict) -> None:
     with suppress(Exception):
         if (_ended(fix) or told) and queuerules.piece_of(rec):
             lanes.commit_block(fix)                       # as `ccx q run` does: a merge of the piece takes commits only
-            queuerules.late_fix(rec, fix)
+            if not fix.get("worktree_changed"):
+                queuerules.late_fix(rec, fix)

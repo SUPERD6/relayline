@@ -28,7 +28,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import events, holds, ledger, lineends, oslock, recover
+from . import events, holds, ledger, lineends, named_worktree, oslock, recover
 from .config import Paths, load_config
 from .gitpaths import canonical, places, worktree_repo
 from .jsonfile import atomic_json
@@ -491,7 +491,7 @@ def late(p: Paths, run_id: str) -> None:
         run_dir, rec = p.runs / run_id, ledger.load_run(p, run_id)
         if (rec.get("mode") == "write" and rec.get("cwd") and rec.get("state") != "running"
                 and (load_config(p).get("snapshots") or {}).get("end") and not copies(run_dir)[1]
-                and Path(rec["cwd"]).is_dir()):
+                and Path(rec["cwd"]).is_dir() and not named_worktree.unavailable(rec)):
             end(run_dir, Path(rec["cwd"]), late=True)
 
 

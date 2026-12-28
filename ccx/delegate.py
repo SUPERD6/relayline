@@ -1289,6 +1289,8 @@ def _first_snapshot(p: Paths, record: dict, cwd: Path, goes_on_from: str | None)
         snap = chain_snapshot(p, record, cwd, goes_on_from) if goes_on_from else undo_snapshot(cwd)
         if snap and "named_worktree" in record:
             snap["named_worktree"] = record["named_worktree"]
+        elif snap and "automatic_copy" in record:
+            snap["automatic_copy"] = record["automatic_copy"]
         return snap
     except Exception:  # noqa: BLE001 — a missing git or an odd old record never fails the run
         return None
@@ -1378,7 +1380,8 @@ def _unverified(record: dict, why: str, oc: Outcome | None) -> None:
         record["unverified_result"] = result
     for key in ("check", "checked_tree", "written_end", "git_pending"):
         record.pop(key, None)
-    record.update(ok=False, state="finished", kind="refused", result=None, error=why, worktree_changed=True, pid=None)
+    kind = "interrupted" if record.get("attempts") else "refused"
+    record.update(ok=False, state="finished", kind=kind, result=None, error=why, worktree_changed=True, pid=None)
 
 
 def _abnormal_end(p: Paths, beat: _Beat, why: str, *, changed: bool = False) -> dict:
@@ -1401,7 +1404,7 @@ def _abnormal_end(p: Paths, beat: _Beat, why: str, *, changed: bool = False) -> 
         if beat.unlisted:                  # its price is not worked out: unknown, not 0
             who = {k: cur.get(k) for k in ("agent", "tier", "model", "effort")}
             record["attempts"].append({**who, "vendor": cur.get("vendor"), "rung": cur.get("rung"), "ok": False,
-                                       "kind": "refused" if changed else oc.kind if oc else "error",
+                                       "kind": "interrupted" if changed else oc.kind if oc else "error",
                                        "seconds": round(time.time() - cur["t0"], 1),
                                        "usage": (oc and oc.usage) or {}, "usage_partial": True, "cost_usd": None,
                                        "ae_usd": None, "error": (oc and oc.error) or why, "auth_problem": False,
@@ -2129,6 +2132,8 @@ def run(req: Request, p: Paths, beat: _Beat) -> dict:
 
     cwd, base_info = _worktree_start(req, run_id, prev, p)
     beat.checkout = named_worktree.Running(cwd)
+    if beat.checkout.root is not None and "named_worktree" not in base_info:
+        base_info["automatic_copy"] = beat.checkout.identity()
     beat.copied = folders.begin(p, cfg, req, run_dir, cwd, on_from)
     from . import git_pending
     # #766: in a read run ccx's own conflict check gets the read-mode git guard too (same switch as the sub-agent's)

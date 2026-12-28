@@ -17,7 +17,7 @@ from contextvars import copy_context
 from pathlib import Path
 from typing import Callable
 
-from . import holds, staging
+from . import holds, named_worktree, staging
 from .workspace import _git, worktree_repo
 
 # what ends a lane's session: the next piece then starts a new one
@@ -64,6 +64,14 @@ def used(rec: dict) -> int:
     return t["input"] + t["cached"] + t["output"]
 
 
+def can_finish(rec: dict) -> bool:
+    """The running command's own check and a fresh check must agree before acting on a receipt."""
+    if named_worktree.unavailable(rec):
+        rec.update(worktree_changed=True, not_committed="worktree changed; inspect the original checkout")
+        return False
+    return True
+
+
 def commit_block(rec: dict) -> str | None:
     """Inside a ccx worktree, one commit per piece, so a piece is undone with `git revert <sha>` there. New files that look
     like keys stay out of it: rec["left_out"] then says which (staging.said). rec["not_committed"]: why there is no
@@ -71,11 +79,20 @@ def commit_block(rec: dict) -> str | None:
     cwd = rec.get("cwd") or ""
     if rec.get("mode") != "write" or worktree_repo(cwd) is None or holds.held(cwd, "git"):      # held: #1656
         return None
+    if not can_finish(rec):
+        return None
+
+    def checked_git(*args, **kwargs):
+        # Staging enumerates files before issuing the add. The enumeration alone is not a check.
+        if not can_finish(rec):
+            return 1, rec["not_committed"]
+        return _git(*args, **kwargs)
+
     wt = Path(cwd)
     _, dirty = _git(wt, "status", "--porcelain")
     if not dirty:
         return None
-    rc, why, out = staging.add_all(_git, wt)
+    rc, why, out = staging.add_all(checked_git, wt)
     if out:
         rec["left_out"] = staging.said(out)
     if rc != 0:
@@ -84,10 +101,12 @@ def commit_block(rec: dict) -> str | None:
     if _git(wt, "diff", "--cached", "--quiet", "HEAD")[0] == 0:
         return None                                  # nothing besides those files, or only line ends git evens out
     state = "ok" if rec.get("ok") and (rec.get("kind") or "ok") == "ok" else (rec.get("kind") or "failed")
-    rc, why = _git(wt, "-c", "user.name=ccx", "-c", "user.email=ccx@localhost", "commit", "-qm",
-                   f"{staging.title(wt, rec['run_id'])} ({state})")
+    rc, why = checked_git(wt, "-c", "user.name=ccx", "-c", "user.email=ccx@localhost", "commit", "-qm",
+                          f"{staging.title(wt, rec['run_id'])} ({state})")
     if rc != 0:
         rec["not_committed"] = f"git commit failed: {why[-300:] or f'exit {rc}, no output'}"
+        return None
+    if not can_finish(rec):
         return None
     _, sha = _git(wt, "rev-parse", "HEAD")
     return sha or None
@@ -117,6 +136,7 @@ def walk(lane: list, step: Callable, lim: dict, n: int = 0) -> list[dict]:
                 res.pop("commit_state", None)       # the receipt's "left uncommitted" no longer holds
             res.update(commit_said(rec))
         ok = bool(rec and rec.get("ok") and (rec.get("result") or {}).get("status") == "done"
+                  and not rec.get("worktree_changed")
                   and (rec.get("kind") or "ok") not in BAD_KINDS and rec.get("session_id"))
         if not ok:
             warm, blocks, tokens = None, 0, 0

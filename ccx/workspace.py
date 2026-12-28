@@ -3474,8 +3474,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         if content_hash({}, snap) != expected_snapshot:
             raise Refused("changed", detail="undo snapshot changed after approval")
     repo, base = Path(snap["repo"]), git_base(snap)
-    record = ledger.load_run(p, run_id) if "named_worktree" in snap else {}
-    # Automatic copies have no recorded owner. At least bind this undo to the directory it
+    record = ledger.load_run(p, run_id) if "named_worktree" in snap or "automatic_copy" in snap else {}
+    # Older automatic copies have no recorded owner. At least bind this undo to the directory it
     # started in, even if another unmarked worktree takes its place during the operation.
     try:
         automatic = repo.stat() if not record and worktree_repo(repo) is not None else None

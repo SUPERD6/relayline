@@ -812,11 +812,26 @@ def _until_in_reach(step):
         time.sleep(2)
 
 
+def _changed_copy(p, root: Path, it: dict, live, rec: dict, cost: float, unknown: bool, *, recovery=None) -> dict:
+    """Keep the original run and its charge, without accepting a replacement or retrying the task in it."""
+    note = "worktree changed; inspect the original checkout before deciding what to do with this piece"
+    fields = dict(status="blocked", summary=note, run=rec["run_id"], live=None, resume=False, cost_usd=cost,
+                  worktree=rec.get("cwd"), branch=None, verdict=None)
+    if unknown:
+        fields["cost_unknown"] = True
+    if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, recovery=recovery, **fields)):
+        return {"id": it["id"], "status": "ignored", "why": "stale_receipt"}
+    return {"id": it["id"], "status": "blocked", "restored": "decide", "run": rec["run_id"],
+            "needs_lead": note, "not_committed": note, **({"cost_unknown": True} if unknown else {})}
+
+
 def _tree_fields(rec: dict, root: Path) -> tuple[dict, str | None]:
     """Fields for a finished run's item: where its work sits. In a ccx worktree its work is not in the project
     folder: one commit there, and whatever waits on it waits for the lead to merge that branch and accept the item
     (`ccx q done <id> --ok 1`; queue.accepted). In the project folder the fields are cleared, so a worktree or a
     verdict left from an earlier run of the item does not stick."""
+    if (rec.get("worktree_changed") or "automatic_copy" in rec or "named_worktree" in rec) and not lanes.can_finish(rec):
+        return {"worktree": rec.get("cwd"), "branch": None, "verdict": None}, None
     if not (cwd := _copy_of(rec, root).get("worktree")):
         return {"worktree": None, "branch": None, "verdict": None}, None
     from ..lanes import commit_block
@@ -824,6 +839,8 @@ def _tree_fields(rec: dict, root: Path) -> tuple[dict, str | None]:
     if holds.held(cwd, "git"):                            # #1656: no git there now; the work is not accepted either
         return {"worktree": cwd, "branch": None, "verdict": None}, None
     sha = commit_block(rec)
+    if not lanes.can_finish(rec):
+        return {"worktree": cwd, "branch": None, "verdict": None}, None
     _, branch = _git(Path(cwd), "rev-parse", "--abbrev-ref", "HEAD")
     return {"worktree": cwd, "branch": branch or None, "verdict": None}, sha
 
@@ -1136,6 +1153,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         if unknown:                                      # the figure above is a floor: say so (#1061)
             fields["cost_unknown"] = True
         where, sha = _tree_fields(rec, root)
+        if rec.get("worktree_changed"):
+            return _changed_copy(p, root, it, live, rec, fields["cost_usd"], unknown)
         fields.update(where)
         stopped = _stopped(p, rec)
         pieces = wq.parse_split(rec.get("result")) if status == "blocked" and not stopped else None
@@ -2125,7 +2144,8 @@ def _run(a, root: Path) -> int:
 def _look_after_all(a, p, root: Path, it: dict, last: dict, cfg: dict) -> None:
     """The check of a piece whose AI had ended when ccx was gone, run now: whether it is to be tried again hangs on that."""
     check = plan_check.for_item(it, cfg, p, root)[0]
-    if check and nod.not_looked_at(last) and not (last.get("check") or {}).get("passed") and Path(str(last.get("cwd") or "?")).is_dir():
+    if (check and nod.not_looked_at(last) and not (last.get("check") or {}).get("passed")
+            and Path(str(last.get("cwd") or "?")).is_dir() and lanes.can_finish(last)):
         nod.looked_at(last, run_check(check, Path(last["cwd"]), log_dir=p.runs / last["run_id"], log_name="check.after",
                                       stop_file=getattr(a, "stop_request", None)))
 
@@ -2170,6 +2190,12 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 last = runs[-1] if runs else {}
                 stopped = _stopped(p, last or {"run_id": it.get("live")})
                 copy = _copy_of(last, root)                # nobody had written it down yet
+                if last and not lanes.can_finish(last):
+                    if not stopped and (busy := _at_work(p, last)):
+                        done.append({"id": it["id"], "status": "doing", "run": last["run_id"], "skipped": busy})
+                        continue
+                    done.append(_changed_copy(p, root, it, it.get("live"), last, cost, bool(unk), recovery=batch))
+                    continue
                 if not _copy_gone(copy) and (last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
                         and (last.get("result") or {}).get("status") in ("done", PARTIAL)
                         or last and stopped or last.get("state") == "finished" and (
@@ -2177,6 +2203,9 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     # it finished; only writing it back to the queue was cut off. In a worktree: commit it there
                     # and keep its branch, so what waits on it still waits for the lead's merge (as in _one)
                     where, sha = _tree_fields(last, root)
+                    if last.get("worktree_changed"):
+                        done.append(_changed_copy(p, root, it, it.get("live"), last, cost, bool(unk), recovery=batch))
+                        continue
                     status, why = _settle(whole := wholejob.Earlier(p)(last), stopped)
                     fields = {"resume": _same_session(why, last), **({"why": why} if why else {}),
                               **nod.after(getattr(a, "nod", None), it, last, status, why, cfg,
@@ -2214,6 +2243,9 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     progress.update(status="blocked", why=wq.STOPPED, **_capped(last))
                 else:
                     _look_after_all(a, p, root, it, last, cfg)
+                    if last.get("worktree_changed"):
+                        done.append(_changed_copy(p, root, it, it.get("live"), last, cost, bool(unk), recovery=batch))
+                        continue
                     progress |= nod.cut(getattr(a, "nod", None), it, last, cfg, _fixed(p, last))
                 if _write_back(p, root, it["id"], it.get("live"), recovery=batch, **progress):
                     if batch:

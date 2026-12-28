@@ -686,8 +686,8 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "
     head = None
     if wt and Path(wt).exists():
         try:
-            named_worktree.check_automatic(Path(wt))
-        except ValueError:  # a named copy moved onto an old automatic path
+            named_worktree.require(rec, Path(wt))
+        except ValueError:  # a different checkout occupies the old path
             return False
         rc, top = autonomy._git(Path(wt), "rev-parse", "--show-toplevel")
         # a folder left after the worktree was removed (under .ccx/worktrees, say) would answer for the project

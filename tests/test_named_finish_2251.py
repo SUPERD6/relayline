@@ -3,11 +3,14 @@ import errno
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 from unittest import mock
 
-from ccx import delegate, git_pending, guardrails, workspace
-from ccx.config import Paths
+from ccx import autonomy, delegate, fixrounds, git_pending, guardrails, lanes, named_worktree, snapshots, workspace
+from ccx import queue as wq
+from ccx.commands import workqueue
+from ccx.config import Paths, load_config
 from test_queue_accept import AcceptEnv, git
 
 
@@ -99,6 +102,64 @@ class TestPruneFinish(FinishEnv):
         assert len(self.prune()["removed"]) == 2
 
 
+class TestRecoveryCopy(FinishEnv):
+    def swapped(self, *, finished=True):
+        piece = self.q("add", "part", "--brief", "write a", "--minutes", "5", "--mode", "write",
+                       "--to", "codex", "--check", 'python -c "open(\'checked\', \'w\').close()"')
+        wq.update(self.work, piece["id"], status="doing")
+        rid = time.strftime("%Y%m%d-%H%M%S") + "-aaaa"
+        target = workspace.make_worktree(self.work, rid)
+        run = self.paths.runs / rid
+        run.mkdir(parents=True)
+        rec = {"run_id": rid, "label": f"q:{piece['id']}", "cwd": str(target), "ok": finished,
+               "state": "finished" if finished else "interrupted", "kind": "ok" if finished else "interrupted",
+               "mode": "write", "to": "codex", "attempts": [{"agent": "codex", "kind": "ok"}],
+               "result": {"status": "done", "summary": "made it"} if finished else None}
+        (run / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        other = self.named()
+        git(self.work, "worktree", "move", str(target), str(target.with_name("was-automatic")))
+        git(self.work, "worktree", "move", str(other), str(target))
+        (target / "shared.txt").write_bytes(b"someone else's edit")
+        return target, piece["id"], rec
+
+    def test_resume_cannot_commit_another_copy(self):
+        target, piece, _ = self.swapped()
+        out = self.q("resume")
+        assert git(target, "log", "-1", "--format=%s") == "base", out
+        assert not git(target, "diff", "--cached", "--name-only")
+        assert self.items()[piece]["status"] == "blocked"
+        assert not self.calls()
+
+    def test_resume_does_not_run_the_typed_check_elsewhere(self):
+        target, piece, _ = self.swapped(finished=False)
+        out = self.q("resume")
+        assert not (target / "checked").exists(), out
+        assert self.items()[piece]["status"] == "blocked", out
+        assert not self.calls()
+
+    def test_lane_honors_the_receipt_even_if_the_path_still_looks_automatic(self):
+        wt = workspace.make_worktree(self.work, "automatic")
+        (wt / "shared.txt").write_bytes(b"not the agent")
+        rec = {"cwd": str(wt), "mode": "write", "run_id": "automatic", "worktree_changed": True}
+        assert lanes.commit_block(rec) is None
+        assert "worktree" in rec["not_committed"]
+        assert git(wt, "log", "-1", "--format=%s") == "base"
+        assert not git(wt, "diff", "--cached", "--name-only")
+
+    def test_late_snapshot_cannot_capture_another_copy(self):
+        wt = self.named()
+        rid = "20261227-174500-abcd"
+        run = self.paths.runs / rid
+        first = snapshots.start(run, wt, undo=False)
+        assert first and first.get("tree"), first
+        git(self.work, "worktree", "move", str(wt), str(wt.with_name("was-named")))
+        git(self.work, "worktree", "add", "-b", "other", str(wt))
+        (wt / "shared.txt").write_bytes(b"not part of this job")
+        with mock.patch.object(snapshots, "load_config", return_value={"snapshots": {"end": True}}):
+            snapshots.late(self.paths, rid)
+        assert not (snapshots.copies(run)[1] or {}).get("tree")
+
+
 class TestDelegateFinish(FinishEnv):
     def setUp(self):
         super().setUp()
@@ -152,12 +213,21 @@ class TestDelegateFinish(FinishEnv):
             if full:
                 assert saved["disk_full"]
         assert not delegate.compact(record)["ok"]
+        return record
 
     def test_swap_after_agent_skips_the_check_and_finish(self):
         self.switched_after(delegate, "execute")
 
     def test_swap_before_check_does_not_write_in_the_replacement(self):
-        self.switched_after(delegate, "_namecheck")
+        record = self.switched_after(delegate, "_namecheck")
+        assert record["kind"] not in fixrounds.NOTHING_RAN
+        assert record["worktree_changed"]
+        git(self.work, "worktree", "move", str(self.wt), str(self.wt.with_name("other")))
+        git(self.work, "worktree", "move", str(self.moved), str(self.wt))
+        from argparse import Namespace
+        from ccx.commands import after
+        prev = after.begin(self.paths, Namespace(after=record["run_id"], cwd=None, mode=None))
+        assert prev["run_id"] == record["run_id"]
 
     def test_swap_as_the_check_returns_invalidates_the_pass(self):
         self.req.escalate = True
@@ -185,7 +255,58 @@ class TestDelegateFinish(FinishEnv):
         self.req.destination = None
         self.req.run_id = "20261227-174501-abcd"
         self.wt = workspace.worktree_path(self.work, self.req.run_id)
-        self.switched_after(delegate, "execute")
+        record = self.switched_after(delegate, "execute")
+        assert not lanes.commit_block(record)
+        assert git(self.wt, "log", "-1", "--format=%s") == "base"
+
+    def test_automatic_replacement_after_exit_is_not_same_job(self):
+        self.req.destination = self.req.check = None
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            record = delegate.run(self.req, self.paths)
+        rid, wt = record["run_id"], Path(record["cwd"])
+        run = self.paths.runs / rid
+        saved = self.rec(rid)
+        assert record["ok"] and saved["automatic_copy"]
+        assert not named_worktree.unavailable(saved)
+        snap = json.loads((run / "undo.json").read_text(encoding="utf-8"))
+        named_worktree.require_undo(saved, snap)
+        assert autonomy.run_branch(self.paths, saved, wt)[0] == "ccx/" + rid
+        # Even the Git registration, branch, HEAD and file contents are the same.
+        wt.rename(self.moved)
+        shutil.copytree(self.moved, wt)
+        assert named_worktree.unavailable(saved)
+        assert not lanes.commit_block(saved)
+        assert not git(wt, "diff", "--cached", "--name-only")
+        assert autonomy.run_branch(self.paths, self.rec(rid), wt)[0] is None
+        with self.assertRaisesRegex(ValueError, "worktree"):
+            named_worktree.require_undo(self.rec(rid), snap)
+        with self.assertRaisesRegex((ValueError, RuntimeError), "worktree"):
+            workspace.undo(self.paths, rid, apply=True)
+        assert (wt / "shared.txt").read_text().strip() == "agent"
+
+    def test_active_piece_is_blocked_before_staging_a_replacement(self):
+        item = wq.add(self.work, "one", "edit shared.txt", to="codex", mode="write", minutes=5)
+        real = delegate.execute
+        got = {}
+
+        def swap_after_agent(*args, **kwargs):
+            result = real(*args, **kwargs)
+            self.wt, = self.wt.parent.iterdir()
+            self.replace(same_registration=True)
+            return result
+
+        with (mock.patch.dict(os.environ, self.env, clear=True),
+              mock.patch.object(delegate, "execute", swap_after_agent)):
+            out = workqueue._one(item, self.work, "claude", self.paths, load_config(self.paths), worktree=True, got=got)
+        current = wq.load(self.work)["items"][item["id"]]
+        assert out["status"] == current["status"] == "blocked", out
+        assert "worktree" in out["needs_lead"] and not got.get("again")
+        assert current["run"] and not current["live"] and not current["resume"]
+        assert git(self.wt, "log", "-1", "--format=%s") == "base"
+        assert not git(self.wt, "diff", "--cached", "--name-only")
+        assert (self.wt / "shared.txt").read_bytes() == b"replacement"
+        assert (self.moved / "shared.txt").read_text().strip() == "agent"
+        assert len(self.calls()) == 1
 
     def test_swap_after_conflict_inspection_does_not_stage_the_other_copy(self):
         self.j("config", "set", "git.auto_stage_resolved", "true")

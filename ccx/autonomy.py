@@ -1073,10 +1073,7 @@ def run_branch(p: Paths, rec: dict, wt: Path, run_id: str | None = None,
     else (detached, moved to another branch) nothing is merged. A chain that breaks before reaching that branch (a
     record missing or unreadable, a loop, more than `hops` resumes) is refused with the reason, never guessed."""
     try:
-        if "named_worktree" in rec:
-            named_worktree.require(rec, wt)
-        else:
-            named_worktree.check_automatic(wt)
+        named_worktree.require(rec, wt)
     except ValueError as exc:
         return None, str(exc)
     if "named_worktree" in rec:

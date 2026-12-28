@@ -221,8 +221,20 @@ def separate(a: dict, b: dict) -> bool:
 
 def require(record: dict, wt: Path | None = None) -> None:
     if "named_worktree" not in record:
-        if isinstance(previous := record.get("cwd"), (str, Path)):
+        previous = record.get("cwd")
+        if wt is not None:
+            check_automatic(wt)
+        if isinstance(previous, (str, Path)) and Path(previous) != wt:
             check_automatic(Path(previous))
+        if "automatic_copy" in record:
+            try:
+                cwd = Path(previous)
+                copy = Running(cwd)
+                if (copy.root is None or (wt is not None and wt not in (cwd, copy.root))
+                        or copy.identity() != record["automatic_copy"]):
+                    raise ValueError("different checkout")
+            except (OSError, RuntimeError, ValueError, TypeError) as exc:
+                raise ValueError("automatic worktree changed; check the original checkout") from exc
         return
     try:
         plan = record["named_worktree"]
@@ -253,6 +265,11 @@ def require_undo(record: dict, snap: dict) -> None:
                 or Path(snap["repo"]) != Path(str(plan.get("worktree")))):
             raise ValueError("named worktree and undo snapshot disagree")
         require(record, Path(snap["repo"]))
+    elif "automatic_copy" in record or "automatic_copy" in snap:
+        if (not record.get("automatic_copy") or snap.get("automatic_copy") != record["automatic_copy"]
+                or not isinstance(snap.get("repo"), str)):
+            raise ValueError("automatic worktree and undo snapshot disagree")
+        require(record, Path(snap["repo"]))
     elif isinstance(cwd := snap.get("repo") or record.get("cwd"), str):
         check_automatic(Path(cwd))
 
@@ -260,7 +277,7 @@ def require_undo(record: dict, snap: dict) -> None:
 def check_copy(record: dict, repo: Path) -> None:
     """Between full undo checks, detect a replacement without starting Git for each file."""
     if "named_worktree" not in record:
-        check_automatic(repo)
+        require(record, repo)
         return
     plan = record["named_worktree"]  # already checked against the undo snapshot
     try:
@@ -281,11 +298,15 @@ class Changed(RuntimeError):
 
 
 class Running:
-    """Bind a run to the directory it started in, also when no permanent ownership record is made."""
+    """Bind a run to the directory it started in, also for an automatic checkout."""
     def __init__(self, cwd: Path):
         self.cwd, self.root = cwd, enclosing(cwd)
         if self.root is not None:
             self.start = checkout_id(self.root), _identity(cwd)
+
+    def identity(self) -> list[list[int]]:
+        """On-disk form: checkout root, Git registration and actual working directory, including subdirectories."""
+        return [*self.start[0], self.start[1]] if self.root is not None else []
 
     def check(self, record: dict, *, full: bool = False) -> None:
         if self.root is None and "named_worktree" not in record:
@@ -306,6 +327,17 @@ class Running:
                 check_copy(record, self.root)
         except (OSError, RuntimeError, ValueError) as exc:
             raise Changed("worktree moved, changed or unavailable; result unverified; check the original checkout") from exc
+
+
+def unavailable(record: dict) -> bool:
+    """A queue, lane or late snapshot must not use a different checkout, even after a restart."""
+    if record.get("worktree_changed"):
+        return True
+    try:
+        require(record)
+    except (OSError, RuntimeError, ValueError):
+        return True
+    return False
 
 
 def _unlock(plan: dict, wt: Path, folder: list[int], reason: str) -> None:
