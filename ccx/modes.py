@@ -854,13 +854,13 @@ def _config_mode(left: str, right: str, limit: str) -> str:
     """One complete config command, with a single, independent limit."""
     # A line break may follow the punctuation. Keep a leading dot on
     # the next line: .修复src/Dockerfile is a name, not a command.
-    separator = r"(?:[,，。.;；!！](?:[ \t]*\r?\n)?|\r?\n)"
+    separator = r"(?:[,，。.;；!！]|\r?\n)"
     if left.strip():
         if right.strip() not in ("", "。", ".", "!", "！", ";", "；"):
             return ""
-        order = re.fullmatch(rf"(.+?){separator}[ \t]*", left)
+        order = re.fullmatch(rf"(.+?){separator}[ \t\r\n]*", left)
     else:
-        order = re.fullmatch(rf"{separator}(.+?)[。.;；!！]?", right.rstrip())
+        order = re.fullmatch(rf"{separator}[ \t\r\n]*(\S.*?)[。.;；!！]?", right.rstrip())
     if not order:
         return ""
     action = order[1].strip()
@@ -869,7 +869,13 @@ def _config_mode(left: str, right: str, limit: str) -> str:
         return ""
     if action.startswith(".", head.end()) and not action[head.end() - 1].isspace():
         return ""  # 修复.py may be a filename. Leave member edits to the ordinary grammar.
-    names = [s.strip() for s in _FILE_JOIN.split(action[head.end():].removesuffix("文件"))]
+    # A comma may introduce another filename or an explicit final test
+    # step. Never ignore a trailing status report or another instruction.
+    target = action[head.end():].replace("，", ",")
+    files, comma, step = target.rpartition(",")
+    if comma and _FINAL_TEST.fullmatch(step.strip()):
+        target = files.rstrip()
+    names = [s.strip() for s in re.split(rf"{_FILE_JOIN.pattern}|,", target.removesuffix("文件"))]
     if not any(_CONFIG_PATH.fullmatch(s) for s in names):
         return ""
     if not all(s.isascii() and _NAMED_FILE.fullmatch(s) for s in names):
@@ -879,10 +885,10 @@ def _config_mode(left: str, right: str, limit: str) -> str:
     if not limit:
         return "read"
     name = _unquote(limit)
-    # Accept an unambiguous Chinese basename with an extension (说明.md),
+    # Accept an unambiguous Chinese basename with an extension (docs/说明.md),
     # without treating prose attached to an ASCII name as another file.
     if not (_LIST_LIMIT.fullmatch(limit) or re.fullmatch(_FILE_STEM + r"[/\\]?", name, re.A)
-            or re.fullmatch(r"[\u4e00-\u9fff]+\.[a-zA-Z][a-zA-Z0-9_]*", name)):
+            or re.fullmatch(_RELATIVE_DIR + r"[\u4e00-\u9fff]+\.[a-zA-Z][a-zA-Z0-9_]*", name, re.A)):
         return "read"
     scope = _Scope((name,))
     return "read" if _conflicts({"file": "、".join(names)}, scope) else "write"
