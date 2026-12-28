@@ -130,16 +130,18 @@ _QUOTES = ("“”", "‘’", "''", '""', "``")
 _ARGUMENT = r"(?!(?:and|then)\b)[a-zA-Z0-9._/\\=*+-]+"
 _QUOTED_ARG = "|".join(rf"{left}[a-zA-Z0-9._/\\:=*+() \t-]+{right}" for left, right in _QUOTES)
 # Try the whole --option="value" before consuming --option= as a plain word.
-_COMMAND = rf"[a-zA-Z][a-zA-Z0-9._/-]*(?:[ \t]+(?:(?:[-\w]+=)?(?:{_QUOTED_ARG})|{_ARGUMENT}))*"
+_COMMAND_ARG = re.compile(rf"(?:[-\w]+=)?(?:{_QUOTED_ARG})|{_ARGUMENT}")
+_COMMAND = rf"[a-zA-Z][a-zA-Z0-9._/-]*(?:[ \t]+(?:{_COMMAND_ARG.pattern}))*"
 _TEST_STEP = rf"(?:测(?:试)?一下|(?:运行|跑)(?:一下|一遍)?\s*(?:[\u4e00-\u9fff]{{0,8}}测试|{_COMMAND}))"
 _STEP_OR_SEPARATOR = re.compile(_TEST_STEP + "|" + _CLAUSE.pattern)
 _NOT_AN_EDIT = re.compile(
-    _POLITE + r"(?:fix\s+(?:looks?|seems?|for|(?:has\s+)?(?:already\s+)?(?:shipped|deployed|landed)(?=[.!;\s]*$))"
+    _POLITE + r"(?:fix\s+(?:(?P<head>looks?|seems?|for)|(?:has\s+)?(?:already\s+)?(?:shipped|deployed|landed)(?=[.!;\s]*$))"
     r"|write\s+(?:what\s+you\s+think|an?\s+article))\b"
     r"|" + _PLEASE + r"(?:修(?:复.{0,32}(?:上线|发布|完成|好了|好啦)|好[了啦])[了啦。！\s]*$"
     r"|改成.{1,32}(?:好看|不错|挺好|很好)|把.+" + _TEST_STEP + r"|写一篇)", re.I)
 # A status field describes the preceding clause, even if the clause alone looks imperative.
-_STATUS = re.compile(r"[,，:：]\s*(?:(?:already\s+)?(?:done|completed?|in progress|shipped|deployed|landed)\b|已|完成)", re.I)
+_STATUS = re.compile(r"[,，:：]\s*(?:(?:already\s+)?(?:done|completed?|in progress|shipped|deployed|landed)\b|已|完成"
+                     r"|(?:failed|passed|succeeded|(?:失败|成功)了?)[.。;；!！\s]*$)", re.I)
 
 # A simple file name or a relative path, without parent references or patterns.
 _PATH_PART = r"\.?[\w-]+(?:\.[\w-]+)*"
@@ -310,28 +312,51 @@ def _direct_edit(action: str):
     return _REPAIR_ACTION.fullmatch(action)
 
 
+def _bare_words(text: str) -> str:
+    """Keep prose, ignoring status words inside options, paths and quoted arguments."""
+    return _COMMAND_ARG.sub(lambda arg: arg[0] if arg[0].isalpha() else " ", text)
+
+
 def _next_step(clause: str) -> bool:
     """完成后 introduces a later step. 完成 on its own reports completion."""
-    # A result after a command can look just like one more argument.
-    if _WRONG.search(clause) or _REPORTED.search(clause):
-        return False
     if _FINAL_TEST.fullmatch(clause):
-        return True
+        prose = _bare_words(clause)
+        return not _WRONG.search(prose) and not _REPORTED.search(prose)
     after = _AFTER.fullmatch(clause)
     if not after:
         return False
     # Check for a result, a question or another edit, not a whitelist of
     # test runners and their switches. "完成后提交失败" is still a report.
     text = after["next"]
-    if (_MEMBER_REPORT.search(text) or _PAST_MARKER.search(text)
-            or _ASKED.search(text) or _order_start(text)):
+    if _ASKED.search(text) or _order_start(text):
         return False
-    # In 把今天的测试结果发我 the result is an object, followed by a
-    # delivery verb. In 运行测试的结果 the result describes the step.
+    # In 把失败的测试结果发我 the failure describes the object. Only
+    # a complete delivery can make that distinction (发我失败 cannot).
     if _DELIVERY.fullmatch(text):
         return True
+    if _WRONG.search(text) or _REPORTED.search(text) or _MEMBER_REPORT.search(text) or _PAST_MARKER.search(text):
+        return False
     description = text.partition("的")[2]
     return not _FILE_REPORT.search(description) and not _TELLS.search(description)
+
+
+def _unquote(word: str) -> str:
+    return word[1:-1] if word[0] + word[-1] in _QUOTES else word
+
+
+def _compound_fix(action: str, note: re.Match[str]) -> dict[str, str] | None:
+    """A word boundary can be inside a name. Compare 'Fix for the bug' and 'Fix for-loop bounds'."""
+    if not note["head"]:
+        return None
+    name, *rest = action[note.start("head"):].split()
+    if name == note["head"] or not re.fullmatch(_FILE_STEM, name):
+        return None
+    # A named change can still have a status or a protected target.
+    detail = _bare_words(" ".join(rest))
+    if _REPORTED.search(detail) or re.search(r"\b(?:looks?|seems?)\b", detail, re.I):
+        return None
+    files = (word for word in map(_unquote, rest) if _FILE_TOKEN.fullmatch(word))
+    return {"subject": name, "file": "、".join(files)}
 
 
 def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
@@ -386,7 +411,11 @@ def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
             return None
     # Check the action alone for news, and with the next step for a flow to
     # exercise. A comma cannot turn a test into a request to edit.
-    if news or _NOT_AN_EDIT.match(action) or (step and _NOT_AN_EDIT.match(action + step)):
+    if news:
+        return None
+    if note := _NOT_AN_EDIT.match(action):
+        return _compound_fix(primary, note)
+    if step and _NOT_AN_EDIT.match(action + step):
         return None
     if subject:
         return subject.groupdict()
@@ -511,8 +540,8 @@ def _objects(fields: dict[str, str | None]):
     """A Chinese list separator can join file names within one clause."""
     for key, word in fields.items():
         if word and key != "quote":
-            if key in ("value", "subject") and word[0] + word[-1] in _QUOTES:
-                word = word[1:-1]
+            if key in ("value", "subject"):
+                word = _unquote(word)
             for part in word.split("、") if key == "file" else (word,):
                 yield key, part.strip()
 

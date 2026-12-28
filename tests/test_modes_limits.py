@@ -22,6 +22,7 @@ def test_spaces_around_a_file_member_do_not_change_the_target(name, edit):
     "运行 npm run check -- --coverage=true", "截图给我", "再提交并部署",
     "把测试结果发我", "把进度通知我", "给我一份报告",
     "把今天的测试结果发我", "再把本周的部署进度通知我", "把最新的运行结果给我",
+    "把失败的测试结果发我", "再把今天报错的测试结果通知我",
 ])
 def test_a_future_step_is_not_a_completion_report(step):
     for action, target in (("修复登录报错", "登录"), ("请修改login.py", "login.py")):
@@ -438,6 +439,48 @@ def test_a_follow_up_does_not_authorize_a_report_question_or_example(order):
 ])
 def test_a_description_or_incomplete_command_is_not_a_final_step(order):
     assert resolve_mode(None, order + "，别改测试")["mode"] == "read"
+
+
+@pytest.mark.parametrize("arguments", [
+    "--failed-first", "--status=failed", "tests/failed/login.py", '-k "failed"',
+    "-k 'login and not failed' -q", '--filter="failed or passed"',
+])
+def test_only_a_result_outside_the_command_arguments_is_a_report(arguments):
+    for link in ("并运行", "，完成后运行"):
+        order = f"把旧按钮删掉{link} pytest {arguments}"
+        for ban, expected in (("别改测试", "write"), ("别改旧按钮", "read"), ("别改任何文件", "read")):
+            for text in (f"{order}，{ban}", f"{ban}，{order}"):
+                assert resolve_mode(None, text)["mode"] == expected, text
+        for result in (" failed", " passed", " is complete", "失败", "的结果", "：已完成", "，失败", ", failed"):
+            text = f"{order}{result}，别改测试"
+            assert resolve_mode(None, text)["mode"] == "read", text
+
+
+@pytest.mark.parametrize(("action", "expected"), [
+    ("Please fix for-loop bounds in parser.py", "write"),
+    ("Fix for.py", "write"),
+    ("Fix looks-like matching", "write"),
+    ("Fix for the login bug is deployed", "read"),
+    ("Fix for-loop bounds is deployed", "read"),
+    ("Fix for-loop bounds looks good", "read"),
+    ("Fix for-loop bounds in failed-first.py", "write"),
+    ("Fix for-loop bounds: failed", "read"),
+    ("Fix looks good", "read"),
+    ("Review PR 12: fix for-loop bounds", "read"),
+])
+def test_status_words_are_separate_from_the_name_to_fix(action, expected):
+    for text in (f"{action}. Don't touch the tests.", f"Don't touch the tests. {action}."):
+        assert resolve_mode(None, text)["mode"] == expected, text
+    assert resolve_mode(None, f"{action}. Don't touch any files.")["mode"] == "read"
+
+
+@pytest.mark.parametrize("file", ["parser.py", '"parser.py"', "'src/parser.py'"])
+def test_a_compound_fix_keeps_its_named_limits(file):
+    for reserved in ("for-loop", "parser.py", "*.py"):
+        order = f"Please fix for-loop bounds in {file}"
+        limit = f"Don't touch {reserved}"
+        for text in (f"{order}. {limit}.", f"{limit}. {order}."):
+            assert resolve_mode(None, text)["mode"] == "read", text
 
 
 @pytest.mark.parametrize("product, other", [("Go", "Django templates"), ("R", "server"), ("Node.js", "anode.js")])
