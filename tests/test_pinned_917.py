@@ -160,6 +160,9 @@ class TestResume(Base):
         self.assertEqual((rec["pinned"], len(rec["attempts"])), (True, 1))
         plain = self.cli_run("--model", SOL, "--effort", "medium", "--mode", "read", "--no-escalate", "x", env=env)
         out = self.j("resume", plain["run_id"], "go on", env=env)
+        self.assertEqual(len(self.rec(out["run_id"])["attempts"]), 1)  # inherits --no-escalate (#1938)
+        # Unlike a pinned run, an ordinary run may escalate when explicitly asked.
+        out = self.j("resume", out["run_id"], "--auto-escalate", "go on", env=env)
         self.assertGreater(len(self.rec(out["run_id"])["attempts"]), 1)
 
     def test_resume_with_another_model_keeps_the_effort_and_stays_pinned(self):
