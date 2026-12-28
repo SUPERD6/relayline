@@ -892,6 +892,18 @@ def _fixed(p, rec: dict) -> dict | None:
         return None                              # only how often it climbed there is not counted then
 
 
+def _hold_incomplete_fix(rec: dict, fields: dict) -> dict:
+    """Keep the known tries, but do not grant another from a partial count. Return the note for the receipt too."""
+    parent = rec.get("resumed_from")
+    if (fields["status"] not in ("todo", "failed") or not rec.get("review_round")
+            or printed.is_run_id(rec.get("review_of")) or parent in (None, "") or printed.is_run_id(parent)):
+        return {}
+    note = ("The fix round has an invalid resumed_from link. The number of earlier tries is unknown, "
+            "so this piece will not retry automatically.")
+    fields.update(status="failed", resume=False, summary=note)
+    return {"summary": note}
+
+
 def _first_run(p, it: dict) -> str | None:
     """Of a piece whose last run was the round after a review: the one that did the work."""
     try:
@@ -1125,11 +1137,12 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         fields |= nod.after(standing, it, rec, attempt, why, cfg, pressure=_held_up(rec), fixed=_fixed(p, rec))
         if fields["status"] == "todo":
             fields.pop("why", None)
+        incomplete = _hold_incomplete_fix(rec, fields)
         again = nod.goes_on(standing, fields, limited)
         if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, **fields)):
             return stale()
         out = {"id": it["id"], "status": "blocked" if "questions" in fields else attempt, "run": rec["run_id"],
-               **({"done_before": before} if before else {}),
+               **({"done_before": before} if before else {}), **incomplete,
                "assessment": res.get("assessment") or assess(rec), **_retry_hint(it["id"], fields, cfg, again), **_still_open(rec)}
         if "questions" in fields:
             out["asks"] = decisions.describe(fields["questions"][-1])
@@ -2145,12 +2158,13 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                                           pressure=_held_up(last), fixed=_fixed(p, last))}
                     if fields["status"] == "todo":
                         fields.pop("why", None)
+                    incomplete = _hold_incomplete_fix(last, fields)
+                    fields.setdefault("summary", str((last.get("result") or {}).get("summary") or last.get("error") or "")[:300])
                     if not _write_back(p, root, it["id"], it.get("live"), recovery=batch, **fields, run=last["run_id"],
                                        agent=last.get("to"), cost_usd=cost, live=None,
-                                       summary=str((last.get("result") or {}).get("summary") or last.get("error") or "")[:300],
                                        **(_capped(last) if why == wq.STOPPED else {}), **where, **unk):
                         continue
-                    row = {"id": it["id"], "status": status, "run": last["run_id"],
+                    row = {"id": it["id"], "status": status, "run": last["run_id"], **incomplete,
                            "restored": "decide" if fields.get("why") or to_be_seen(last) else "finished", **unk, "assessment": assess(whole),
                            **_retry_hint(it["id"], fields, cfg), **_look_first({**it, **where}, last), **_still_open(whole)}
                     remotemain.note(row, last)
@@ -2177,6 +2191,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 else:
                     _look_after_all(a, p, root, it, last, cfg)
                     progress |= nod.cut(getattr(a, "nod", None), it, last, cfg, _fixed(p, last))
+                    _hold_incomplete_fix(last, progress)
                 if _write_back(p, root, it["id"], it.get("live"), recovery=batch, **progress):
                     if batch:
                         batch.recovered(it, progress)

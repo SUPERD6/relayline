@@ -2,5 +2,6 @@
   queue entries. A malformed resume link no longer interrupts either reader. Statistics list the affected record as
   unreadable and leave the incomplete chain out of the rates (#2169, #1179).
 - Reviews, undo snapshot lookups and queue fix rounds stop at a malformed `resumed_from` link. Reviewers get a
-  warning if this prevents them from seeing the original task. An unreadable link in a running job
-  blocks undo until it is safe. Quota statistics no longer match a broken link to an unrelated job (#1179).
+  warning if this prevents them from seeing the original task. Undo names the running job and the broken link.
+  The queue holds off on automatic retries when the link hides earlier attempts in a fix round. Quota statistics
+  no longer match a broken link to an unrelated job (#1179).

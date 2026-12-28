@@ -148,8 +148,12 @@ def _is_new_root(p: Paths, rec: dict) -> bool:
     """One original task is one event: a run is a root when no run it was resumed from hit the limit. A chain that
     cannot be read (a parent run.json is missing) counts only if this run hit the limit by itself."""
     cur, n = rec, 0
-    while (parent := cur.get("resumed_from")) not in (None, "") and n < 20:
-        cur = _load(p, parent) if is_run_id(parent) else None
+    while (parent := cur.get("resumed_from")) not in (None, ""):
+        if not is_run_id(parent):
+            return _own_hit(rec)
+        if n >= 20:
+            break
+        cur = _load(p, parent)
         if cur is None:
             return _own_hit(rec)
         if _raw_hit(cur):
