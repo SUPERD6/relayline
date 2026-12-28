@@ -4,6 +4,23 @@ import pytest
 from ccx.modes import resolve_mode
 
 
+@pytest.mark.parametrize(("opening", "closing"), [("“", "”"), ("‘", "’"), ("'", "'"), ('"', '"'), ("`", "`")])
+def test_quoted_replacements_keep_their_targets_and_do_not_turn_into_test_flows(opening, closing):
+    for subject, value in [("标题", "蓝色"), (opening + "栏目标题" + closing, "Light blue"),
+                           ("标题", "新标题"), ("a.py", "src/b.py")]:
+        action = f"把{subject}改成{opening}{value}{closing}"
+        for step in ("", "再测一下", "，完成后再测一下", "完成后再提交"):
+            for scope, mode in [("测试", "write"), (subject.strip(opening + closing), "read"), (value, "read")]:
+                for pair in ((action + step, "别改" + scope), ("别改" + scope, action + step)):
+                    text = "，".join(pair)
+                    assert resolve_mode(None, text)["mode"] == mode, text
+            for tail in ("：已完成", "，已上线"):
+                assert resolve_mode(None, action + step + tail + "，别改测试")["mode"] == "read"
+        assert resolve_mode(None, action + "已经完成，别改测试")["mode"] == "read"
+        assert resolve_mode(None, action + "再测一下的进展，别改测试")["mode"] == "read"
+        assert resolve_mode(None, action + "测一下，别改测试")["mode"] == "read"
+
+
 @pytest.mark.parametrize(("order", "limit", "overlap", "separator", "status"), [
     ("新建login.py", "别改测试", "别改login.py", "，", "：已完成"),
     ("修改login.py", "别改测试", "别改*.py", "，", "：已上线"),

@@ -149,14 +149,18 @@ _FINAL_TEST = re.compile(r"\s*(?:(?:完成[以之]?)?后\s*再?|并|再)\s*" + _
 _FOLLOW_UP = re.compile(r"\s*完成[以之]?后\s*再?\s*(?:提交|推送|打包|部署|发布)(?!.*[的了])(?P<what>[\w ./-]*)")
 # A protected subject is enough to veto an edit even if its new value is
 # unfamiliar. Only a complete action below can override the report checks.
-_BA_TARGET = _PLEASE + rf"把\s*(?P<subject>{_FILE_STEM})\s*"
+# Match a whole pair of quotes, so the text between them can contain spaces.
+# For scope checks the quoted text is the target, not the delimiters.
+_QUOTES = ("“”", "‘’", "''", '""', "``")
+_QUOTED = "|".join(rf"{left}[^{right}\r\n]+{right}" for left, right in _QUOTES)
+_BA_TARGET = _PLEASE + rf"把\s*(?P<subject>{_FILE_STEM}|{_QUOTED})\s*"
 _DELETE_VERB = r"删[除掉]"
 _DELETE = re.compile(_BA_TARGET + _DELETE_VERB + r"(?:一下)?(?:吧)?")
 _JOINED_EDIT = re.compile(rf"\s*并\s*(?:更新|{_EDIT_VERB}|{_DELETE_VERB})\s*(?P<value>{_FILE_STEM})")
 # In 删除过期缓存, 过 starts a modifier of the object. Keep the past
 # marker in 删除过缓存 and the final particle in 删除过期缓存了.
 _PAST_MARKER = re.compile(r"了|过(?!期)")
-_SUBJECT = re.compile(_BA_TARGET + rf"[改换][成为]\s*(?P<value>#?{_FILE_STEM})?")
+_SUBJECT = re.compile(_BA_TARGET + rf"[改换][成为]\s*(?P<value>#?{_FILE_STEM}|{_QUOTED})?")
 # In 修复Python3.11兼容性问题 the dot belongs to a version. Require a
 # named defect at the end, not a bare name or an outcome like 修复Python3.11失败.
 _DEFECT_END = re.compile(rf"(?:{_WRONG.pattern})\Z", _WRONG.flags)
@@ -321,6 +325,10 @@ def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
         return subject.groupdict() | follow.groupdict()
     if direct := _direct_edit(action):
         return direct.groupdict()
+    if subject and subject.re is _SUBJECT:
+        tail = action[subject.end():].rstrip(" .。;；!！\n")
+        if _FILE_REPORT.search(tail) and not _FOLLOW_UP.fullmatch(tail):
+            return None
     # Check the action alone for news, and with the next step for a flow to
     # exercise. A comma cannot turn a test into a request to edit.
     if news or _NOT_AN_EDIT.match(action) or (step and _NOT_AN_EDIT.match(action + step)):
@@ -437,6 +445,8 @@ def _objects(fields: dict[str, str | None]):
     """A Chinese list separator can join file names within one clause."""
     for key, word in fields.items():
         if word and key != "quote":
+            if key in ("value", "subject") and word[0] + word[-1] in _QUOTES:
+                word = word[1:-1]
             for part in word.split("、") if key == "file" else (word,):
                 yield key, part.strip()
 
