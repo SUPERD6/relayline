@@ -225,8 +225,9 @@ def _git(d: Path, *args: str) -> str:
 def _remote_url(d: Path) -> str:
     """The origin URL (else the first remote's) from the repository's own config file; no git process."""
     cfg = _read(d / ".git" / "config", limit=None) if (d / ".git").is_dir() else ""
-    # Match a complete key, never the tail of pushurl. The fetch URL can follow a long list of branches.
-    urls = re.findall(r'^[ \t]*\[remote "([^"\n]+)"\][^\[]*?^[ \t]*url[ \t]*=[ \t]*("[^"\n]+"|\S+)', cfg, re.I | re.M)
+    # A complete key can start immediately after the header or on a later line. Never match the tail of pushurl.
+    urls = re.findall(r'^[ \t]*\[remote "([^"\n]+)"\](?:[^\[\n]*\n)*?'
+                      r'[ \t]*url[ \t]*=[ \t]*("[^"\n]+"|\S+)', cfg, re.I | re.M)
     return next((u for n, u in urls if n == "origin"), urls[0][1] if urls else "").strip('"')
 
 
@@ -261,7 +262,7 @@ def local_fetch_identity(root: Path, env: dict) -> tuple[str, str]:
     """
     result = subprocess.run([git_exe(root), "-C", str(root), "config", "--no-includes", "--file",
                              str(root / ".git" / "config"), "-z", "--get-regexp",
-                             r"^(remote\..*\.(url|pushurl)|include\.path|includeif\..*\.path|"
+                             r"^(remote\..*\..+|include\.path|includeif\..*\.path|"
                              r"extensions\.worktreeconfig|core\.worktree|url\..*\.insteadof)$"],
                             env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
     if result.returncode == 1 and not result.stdout:      # no remote and no indirection
@@ -272,7 +273,8 @@ def local_fetch_identity(root: Path, env: dict) -> tuple[str, str]:
     remotes = {}
     for row in result.stdout[:-1].decode("utf-8").split("\0"):
         key, _, url = row.partition("\n")
-        m = re.fullmatch(r"remote\.(.+)\.(url|pushurl)", key)
+        # Any setting names a remote, even a lone fetch refspec. remote.pushDefault has no subsection.
+        m = re.fullmatch(r"remote\.(.+)\.([^.]+)", key)
         if not m:                                       # an include, separate worktree config or URL rewrite
             raise ValueError(problem)
         urls = remotes.setdefault(m[1], [])

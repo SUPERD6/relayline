@@ -154,6 +154,41 @@ def test_remote_changes_and_two_clones_of_one_remote_are_refused(repos, capsys):
     assert "same remote" in preview(capsys, *ARGS, code=3)["error"]
 
 
+@pytest.mark.parametrize("extra", ["origin", "another.remote"])
+def test_fetch_only_remote_invalidates_a_single_remote_plan(repos, capsys, extra):
+    web = repos / "web"
+    git(web, "remote", "add", "upstream", "../tool.git")
+    git(web, "config", "remote.pushDefault", "upstream")  # not a second remote
+    projects.save(paths(), projects.scan([str(repos)]))
+    plan = preview(capsys, *ARGS)
+
+    git(web, "config", f"remote.{extra}.fetch", f"+refs/heads/*:refs/remotes/{extra}/*")
+    assert set(git(web, "remote").splitlines()) == {"upstream", extra}
+    assert "fetch URL" in preview(capsys, *ARGS, "--expect-plan", plan["plan_id"], code=3)["error"]
+    projects.save(paths(), projects.scan([str(repos)]))
+    assert "fetch URL" in preview(capsys, *ARGS, code=3)["error"]
+
+
+@pytest.mark.parametrize("rest", ["", "\turl = ../secondary.git\n"], ids=["only", "first"])
+def test_catalog_and_pair_use_the_url_on_the_section_line(repos, capsys, rest):
+    web = repos / "web"
+    url = "https://example.invalid/acme/tool.git"
+    with (web / ".git" / "config").open("a", encoding="utf-8", newline="") as config:
+        config.write(f'[remote "origin"] url = {url}\n{rest}')
+    assert git(web, "remote", "get-url", "origin") == url
+    git(repos / "other", "remote", "add", "origin", "git@example.invalid:acme/tool.git")
+    catalog = projects.scan([str(repos)])
+    entry = next(e for e in catalog["projects"] if e["name"] == "web")
+    assert entry["remote"] == "example.invalid/acme/tool" and "tool" in entry["aliases"]
+    projects.save(paths(), catalog)
+    plan = preview(capsys, *ARGS)
+    assert preview(capsys, *ARGS, "--expect-plan", plan["plan_id"]) == plan
+
+    del entry["remote"]  # old catalogs need the same lookup for clone hints
+    matches = {e["name"]: e for e in projects.where(catalog, "tool")["candidates"]}
+    assert matches["web"]["same_repo_as"] == [str(repos / "other")]
+
+
 def test_pair_binds_the_fetch_url_even_after_a_pushurl(repos, capsys):
     config = repos / "web" / ".git" / "config"
     initial = config.read_text(encoding="utf-8")
