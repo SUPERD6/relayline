@@ -78,6 +78,119 @@ def test_stop_at_wait_targets_only_the_subagents_group(tmp_path, monkeypatch, pl
     proc.kill.assert_not_called()
 
 
+@pytest.fixture
+def group(tmp_path, monkeypatch):
+    """Exercise the real end_tree, with the OS and the group behind it replaced even on POSIX."""
+    proc = Mock(pid=1950, returncode=None, stdin=io.BytesIO(), stdout=io.BytesIO(), stderr=io.BytesIO())
+    proc.poll.side_effect = lambda: proc.returncode
+    request = tmp_path / "stop.request"
+    inv = Invocation(argv=[sys.executable], stdin="", cwd=tmp_path)
+    term, force = [], []
+
+    def run():
+        return runners.execute("codex", inv, 60, {}, stop_file=at_exit(request))[0]
+
+    def exit():
+        proc.returncode = 1
+        return 1
+
+    def killpg(pid, sig):
+        if sig:
+            assert sig == signal.SIGTERM
+            term.append(pid)
+
+    proc.wait.side_effect = exit
+    monkeypatch.setattr(runners.subprocess, "Popen", lambda *a, **kw: proc)
+    monkeypatch.setattr(runners, "os", SimpleNamespace(name="posix", linesep=os.linesep, killpg=killpg))
+    monkeypatch.setattr(runners, "pid_alive", lambda pid: False)
+    monkeypatch.setattr(runners, "kill_tree", force.append)
+    monkeypatch.setattr(runners, "look_under", lambda pid: ({}, True, {}))
+    monkeypatch.setattr(runners, "still_at_work", lambda *a, **kw: ([], True))
+    monkeypatch.setattr(runners, "END_GRACE_SEC", 0)
+    return SimpleNamespace(run=run, proc=proc, request=request, exit=exit, term=term, force=force)
+
+
+@pytest.mark.parametrize("where", ["term", "probe", "force"])
+def test_interrupted_signals_still_force_the_group_once(group, monkeypatch, where):
+    def wait():
+        group.request.touch()
+        return group.exit()
+
+    group.proc.wait.side_effect = wait
+    send = runners.os.killpg
+    interrupted = False
+
+    def signal_group(pid, sig):
+        nonlocal interrupted
+        send(pid, sig)
+        if not interrupted and where == ("term" if sig else "probe"):
+            interrupted = True
+            raise KeyboardInterrupt(where)
+
+    def force(pid):
+        group.force.append(pid)
+        if where == "force":
+            raise KeyboardInterrupt(where)
+        return True
+
+    monkeypatch.setattr(runners.os, "killpg", signal_group)
+    monkeypatch.setattr(runners, "kill_tree", force)
+    with pytest.raises(KeyboardInterrupt, match=where):
+        group.run()
+    assert group.term == group.force == [group.proc.pid]
+    group.proc.kill.assert_not_called()
+
+
+@pytest.mark.parametrize("reused", [False, True])
+def test_ctrl_c_during_wait_then_again_while_checking_the_pid(group, monkeypatch, reused):
+    def wait():
+        group.exit()
+        raise KeyboardInterrupt("wait")
+
+    group.proc.wait.side_effect = wait
+    checks = []
+
+    def alive(pid):
+        checks.append(pid)
+        if len(checks) == 1:
+            raise KeyboardInterrupt("checking")
+        return reused
+
+    monkeypatch.setattr(runners, "pid_alive", alive)
+    with pytest.raises(KeyboardInterrupt):
+        group.run()
+    assert len(checks) >= 2
+    assert group.term == group.force == ([] if reused else [group.proc.pid])
+    group.proc.kill.assert_not_called()
+
+
+def test_reused_pid_is_not_forced_after_term(group, monkeypatch):
+    def wait():
+        group.request.touch()
+        return group.exit()
+
+    group.proc.wait.side_effect = wait
+    monkeypatch.setattr(runners, "pid_alive", lambda pid: bool(group.term))
+    assert group.run().kind == "user_stopped"
+    assert group.term == [group.proc.pid] and group.force == []
+    group.proc.kill.assert_not_called()
+
+
+@pytest.mark.parametrize("reused", [False, True])
+def test_stop_first_seen_while_reading_the_result(group, monkeypatch, reused):
+    read = runners.read_back
+
+    def read_and_stop(*args):
+        group.request.touch()
+        return read(*args)
+
+    monkeypatch.setattr(runners, "read_back", read_and_stop)
+    monkeypatch.setattr(runners, "pid_alive", lambda pid: reused)
+    assert group.run().kind == "user_stopped"
+    assert group.term == group.force == ([] if reused else [group.proc.pid])
+    group.proc.kill.assert_not_called()
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process groups only")
 def test_program_in_the_group_is_gone_even_when_the_leader_exits_itself(tmp_path):
     agent = """\
