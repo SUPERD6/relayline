@@ -1487,7 +1487,11 @@ def _review_asked(p, row: dict) -> dict:
             "risk": row.get("risk")}
 
 
-def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str, begin) -> int:
+def _restart_step(p, a, step: dict, last: dict, brief: str, begin) -> int:
+    named_worktree.require(last)
+    cwd = Path(last["cwd"])  # _of_project has already required a recorded folder
+    if worktree_repo(cwd) and not cwd.is_dir():
+        raise ValueError("the task's worktree is unavailable; check the original checkout")
     f = p.runs / last["run_id"] / "brief.md"
     own = f.read_text(encoding="utf-8") if f.exists() else step["title"]
     text = (f"{own}\n\n(An earlier attempt at this step, run {last['run_id']}, was cut off before its session "
@@ -1496,13 +1500,16 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str, begin) -
     rung = split_rung(first) if first.count(":") >= 2 else ()      # #1223: a model name may hold ':'
     model, effort = (rung[1], rung[2]) if rung and rung[0] == last["to"] else (None, None)
     from ..takeover_run import inherit, provider
-    req = Request(to=last["to"], brief=text, mode=last.get("mode") or "write", cwd=Path(last.get("cwd") or root),
+    req = Request(to=last["to"], brief=text, mode=last.get("mode") or "write", cwd=cwd,
                   caller=_caller(a.caller), task=a.task, step=step["n"],
                   label=last.get("label") or f"{a.task}#{step['n']}",    # the same step: keep its label
                   model=model, effort=effort, provider=provider(last),
                   pinned=bool(last.get("pinned")), model_named=bool(model),
                   review=last.get("review_mode") or "auto", reviewer=last.get("reviewer"), reviewer_kept=True,
                   risk=last.get("risk"))
+    if "named_worktree" in last:
+        # The normal no-session resume starts a fresh agent but keeps the checkout, undo chain and receipt.
+        req.resume_run, req.restart_task, req.brief = last["run_id"], own, brief
     # the earlier run's check: a typed one as it was, a plan's resolved again (ccx/plan_check.py::from_record)
     plan_check.take_from_record(req, last, load_config(p))
     inherit(req, last)
@@ -1528,16 +1535,27 @@ def _weaker(p, last: dict, rec: dict, step: int) -> dict:
                       "--model ..."}
 
 
-def _same_job(p, last: dict) -> dict:
-    """What makes the hand-over of a step go on as the same job; nothing when that run's record or folder is gone."""
+def _same_job(p, last: dict, root: Path) -> dict:
+    """A missing project subfolder may fall back to the project. An isolated checkout never may."""
+    # A junction back to the project hides the old checkout from worktree_repo(), which resolves links.
+    recorded = Path(last["cwd"])
+    if recorded != canonical(recorded):
+        raise ValueError("the task's recorded folder or worktree is redirected; check the original checkout")
     try:
         rec = ledger.load_run(p, last["run_id"])
     except (OSError, ValueError):
-        return {"mode": last.get("mode") or "write"}
+        if worktree_repo(recorded):
+            raise ValueError("cannot verify the task's worktree without its run record") from None
+        return {"mode": last.get("mode") or "write", "cwd": root}
     there = rec.get("cwd") and Path(rec["cwd"]).is_dir()
+    if "named_worktree" in rec or worktree_repo(recorded) or worktree_repo(rec.get("cwd")):
+        if not there or rec["cwd"] != last.get("cwd"):
+            raise ValueError("the task's worktree changed or is unavailable; check the original checkout")
+        named_worktree.require(rec)
     # the same step goes on: the MCP tools it was given, or asked for, come with it (a hand-over leg does not inherit
     # them by itself, ccx/delegate.py)
-    return {"mode": rec.get("mode") or "write", **({"resume_run": last["run_id"], "handover": True} if there else {}),
+    return {"mode": rec.get("mode") or "write", "cwd": Path(rec["cwd"]) if there else root,
+            **({"resume_run": last["run_id"], "handover": True} if there else {}),
             **({"mcp": rec["mcp_asked"]} if rec.get("mcp_asked") else {})}
 
 
@@ -1652,7 +1670,7 @@ def _cmd_task(a, held) -> int:
     if not runs and started:
         # killed before its agent session began (seen in a real run, killed after 12 s): there is no session to
         # resume, so start the step again from the person's brief instead of only printing advice
-        return _restart_step(p, a, root, nxt, started[-1], brief, begin)
+        return _restart_step(p, a, nxt, started[-1], brief, begin)
     if not runs:
         _out({"task": a.task, "step": nxt["n"], "title": nxt["title"], "delegated_before": None if unread else False,
               **({"unreadable_runs": unread, "why": "whether this step was delegated before is not known: the records "
@@ -1691,8 +1709,8 @@ def _cmd_task(a, held) -> int:
             got = transcript_handoff(p, root, last["to"], last["session_id"], 3000, use_model=False)
             if got:
                 text += "\n\n# Where the cut-off session stood\n" + got[1]
-        req = Request(to=to, brief=text, tier="T2", caller=_caller(a.caller), **_same_job(p, last), cwd=root, task=a.task, step=nxt["n"], label=last.get("label") or f"{a.task}#{nxt['n']}",
-                      **asked)
+        req = Request(to=to, brief=text, tier="T2", caller=_caller(a.caller), **_same_job(p, last, root),
+                      task=a.task, step=nxt["n"], label=last.get("label") or f"{a.task}#{nxt['n']}", **asked)
         rec = _run_step(req, p, last, begin)
         out = compact(rec) | {"handoff": f"{last['to']} -> {to} (quota)"} | _weaker(p, last, rec, nxt["n"])
     else:

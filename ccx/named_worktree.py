@@ -172,10 +172,42 @@ def _check(plan: dict, wt: Path) -> Path:
     return admin
 
 
-def check_automatic(wt: Path) -> None:
-    # A git worktree move can still put a named copy at an old automatic path.
-    if _RUN_ID.fullmatch(wt.name) and worktree_repo(wt, root_only=True) and owner(wt) is not None:
-        raise ValueError("a named worktree has replaced the automatic checkout of this run")
+def enclosing(cwd: Path) -> Path | None:
+    """The ccx worktree, also for a run started with --cwd in one of its subdirectories."""
+    if not worktree_repo(cwd):
+        return None
+    at = canonical(cwd)
+    return next((d for d in (at, *at.parents) if worktree_repo(d, root_only=True)), None)
+
+
+def existing(p, cwd: Path) -> dict:
+    """Bind an independent run in a named checkout to its creator without making it a resume of that job."""
+    from . import ledger
+    wt = enclosing(cwd)
+    if wt is None or (mark := owner(wt)) is None:
+        return {}
+    if _RUN_ID.fullmatch(mark):
+        record = ledger.look_record(p.runs / mark / "run.json")[0]
+        if isinstance(record, dict) and record.get("run_id") == mark and "named_worktree" in record:
+            require(record, wt)
+            return {"named_worktree": record["named_worktree"]}
+    raise ValueError("cannot verify the owner of this named worktree")
+
+
+def check_automatic(cwd: Path) -> None:
+    # Old runs have no proof. A named copy can also be moved to an old automatic path.
+    if (wt := enclosing(cwd)) and owner(wt) is not None:
+        raise ValueError("a named worktree occupies the path of a run without matching ownership")
+
+
+def separate(a: dict, b: dict) -> bool:
+    """Two recorded copies at the same path. With incomplete or old records, keep shared-copy protections."""
+    left, right = a.get("named_worktree"), b.get("named_worktree")
+    for plan in (left, right):
+        if not (isinstance(plan, dict) and isinstance(plan.get("owner"), str) and plan["owner"]
+                and isinstance(plan.get("folder_id"), list) and len(plan["folder_id"]) == 2):
+            return False
+    return left["owner"] != right["owner"] and left["folder_id"] != right["folder_id"]
 
 
 def require(record: dict, wt: Path | None = None) -> None:
@@ -190,13 +222,30 @@ def require(record: dict, wt: Path | None = None) -> None:
         proposal = {k: v for k, v in plan.items() if k not in ("confirm", "owner", "folder_id")}
         if plan["confirm"] != _digest(proposal)[:32]:
             raise ValueError("inconsistent destination record")
-        wt = wt or Path(record["cwd"])
-        _check(plan, wt)
-        if (record["cwd"] != str(wt) or record["branch"] != plan["branch"] or _identity(wt) != plan["folder_id"]
-                or not plan["owner"] or owner(wt) != plan["owner"]):
+        cwd, root = Path(record["cwd"]), Path(plan["worktree"])
+        if ((wt is not None and wt not in (root, cwd)) or record["cwd"] != str(cwd)
+                or not cwd.is_dir() or canonical(cwd) != cwd or enclosing(cwd) != root
+                or (cwd != root and (record.get("run_id") == plan["owner"]
+                                     or canonical(_git(cwd, "rev-parse", "--show-toplevel")) != root))):
+            raise ValueError("working directory changed")
+        _check(plan, root)
+        if (record["branch"] != plan["branch"] or _identity(root) != plan["folder_id"]
+                or not plan["owner"] or owner(root) != plan["owner"]):
             raise ValueError("checkout replaced")
     except (OSError, RuntimeError, KeyError, TypeError, ValueError) as exc:
         raise ValueError("named worktree moved, changed or unavailable; check the original checkout") from exc
+
+
+def require_undo(record: dict, snap: dict) -> None:
+    """Both the merge and the local undo must validate the same checkout before touching files."""
+    if "named_worktree" in record or "named_worktree" in snap:
+        plan = record.get("named_worktree")
+        if (not isinstance(plan, dict) or snap.get("named_worktree") != plan or not isinstance(snap.get("repo"), str)
+                or Path(snap["repo"]) != Path(str(plan.get("worktree")))):
+            raise ValueError("named worktree and undo snapshot disagree")
+        require(record, Path(snap["repo"]))
+    elif isinstance(cwd := snap.get("repo") or record.get("cwd"), str):
+        check_automatic(Path(cwd))
 
 
 def _unlock(plan: dict, wt: Path, folder: list[int], reason: str) -> None:

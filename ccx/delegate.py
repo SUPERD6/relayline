@@ -1890,15 +1890,15 @@ def _worktree_request(req: Request, prev: dict | None) -> None:
         named_worktree.require(prev)
 
 
-def _worktree_start(req: Request, run_id: str, prev: dict | None) -> tuple[Path, dict]:
+def _worktree_start(req: Request, run_id: str, prev: dict | None, p: Paths) -> tuple[Path, dict]:
     """The actual folder and base for this run. A resume stays in its existing folder."""
+    from . import named_worktree
     cwd = req.cwd.resolve()
-    if prev and "named_worktree" in prev:
-        from . import named_worktree
+    if prev:
         named_worktree.require(prev, cwd)
-        return cwd, {"named_worktree": prev["named_worktree"]}
-    if not req.worktree or req.mode != "write" or prev:
-        return cwd, {}
+        return cwd, {"named_worktree": prev["named_worktree"]} if "named_worktree" in prev else {}
+    if not req.worktree or req.mode != "write":
+        return cwd, named_worktree.existing(p, cwd)
     note, info = gitstate.base_note(cwd), {}
     wt = make_worktree(cwd, run_id, base_info=info, base=req.worktree_base, from_branch=req.from_branch,
                        branch_preview=req.branch_preview, **({"destination": req.destination} if req.destination is not None else {}))
@@ -2044,7 +2044,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if not room.take():             # #1876: before a worktree is made or anything is sent
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(run_dir))
 
-    cwd, base_info = _worktree_start(req, run_id, prev)
+    cwd, base_info = _worktree_start(req, run_id, prev, p)
     beat.copied = folders.begin(p, cfg, req, run_dir, cwd, on_from)
     from . import git_pending
     # #766: in a read run ccx's own conflict check gets the read-mode git guard too (same switch as the sub-agent's)

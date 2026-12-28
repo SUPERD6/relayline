@@ -1,12 +1,16 @@
 """#2251: choose where to write, leaving the checkout that gave out the work alone. Local Git and fakes."""
 import json
 import os
+import subprocess
+import sys
+import time
 from pathlib import Path
 from unittest import mock
 
-from ccx import automerge, autonomy, cli, closing, filemoves, grant_dispatch, guardrails, handoff, named_worktree, queue, same_task, workspace
+from ccx import automerge, autonomy, cli, closing, filemoves, grant_dispatch, guardrails, handoff, landed, named_worktree, queue, same_task, workspace
 from ccx.commands.delegation import dispatch_op
 from ccx.config import Paths
+from test_delegate_v02 import CHECKPOINT
 from test_queue_accept import AcceptEnv, git
 
 
@@ -27,6 +31,119 @@ class TestNamedWorktree(AcceptEnv):
 
     def start(self, plan, *options):
         return self.j(*self.run_args, *options, "--confirm-worktree", plan["confirm"], "edit shared.txt")
+
+    def task(self):
+        return subprocess.run([sys.executable, str(CHECKPOINT), "init", "--title", "long job", "--step", "part a"],
+                              cwd=self.work, env=self.env, check=True, capture_output=True, text=True).stdout.strip()
+
+    def interrupted_step(self):
+        task, rid, info = self.task(), "20261227-174500-abcd", {}
+        plan = workspace.worktree_plan(self.work, "parser", "feature/first", None, None)
+        wt = workspace.make_worktree(self.work, rid, destination=plan, base_info=info)
+        # Killed after run.json, before either a session id or a ledger row.
+        d = Paths(self.hub).runs / rid
+        d.mkdir(parents=True)
+        (d / "brief.md").write_text("edit shared.txt", encoding="utf-8")
+        (d / "run.json").write_text(json.dumps({
+            "run_id": rid, "to": "codex", "mode": "write", "cwd": str(wt), "branch": plan["branch"],
+            "session_id": None, "attempts": [], "state": "running", "task": task, "step": 1, "ts": time.time(),
+            "first_rung": "codex:gpt-6-luna:low", "review_mode": "off", **info}), encoding="utf-8")
+        return task, rid, wt
+
+    def test_task_restart_checks_the_original_owner_before_using_a_recycled_path(self):
+        task, _, wt = self.interrupted_step()
+        moved = wt.with_name("moved")
+        git(self.work, "worktree", "move", str(wt), str(moved))
+        self.start(self.preview(*self.names), *self.names)
+        self.env["FAKE_WRITE"] = "shared.txt=wrong"
+        result = self.ccx("task", "resume", task)
+        assert result.returncode == 3 and "named worktree" in result.stdout, result.stdout + result.stderr
+        assert len(self.calls()) == 1 and (wt / "shared.txt").read_text().strip() == "agent"
+        assert (moved / "shared.txt").read_text() == (self.work / "shared.txt").read_text() == "base\n"
+
+    def test_task_restart_keeps_the_owner_for_later_resumes(self):
+        task, rid, wt = self.interrupted_step()
+        out = self.j("task", "resume", task)
+        assert out["restarted"] == rid and (wt / "shared.txt").read_text().strip() == "agent"
+        assert out["branch"] == "feature/first" and out["base_sha"] == self.head
+        git(self.work, "worktree", "move", str(wt), str(wt.with_name("moved")))
+        self.start(self.preview(*self.names), *self.names)
+        self.env["FAKE_WRITE"] = "shared.txt=wrong"
+        result = self.ccx("resume", out["run_id"], "edit shared.txt")
+        assert result.returncode == 3 and "named worktree" in result.stdout, result.stdout + result.stderr
+        assert len(self.calls()) == 2 and (wt / "shared.txt").read_text().strip() == "agent"
+
+    def test_quota_handoff_never_falls_back_to_the_project_for_a_missing_checkout(self):
+        task = self.task()
+        plan = self.preview(*self.names)
+        out = self.j(*self.run_args, *self.names, "--confirm-worktree", plan["confirm"], "--task", task,
+                     "--step", "1", "--no-fallback", "edit shared.txt", env={"FAKE_STATUS": "quota"}, code=2)
+        wt = Path(plan["worktree"])
+        git(self.work, "worktree", "move", str(wt), str(wt.with_name("moved")))
+        before = len(self.calls())
+        d = Paths(self.hub).runs / out["run_id"]
+        for missing in (False, True):
+            if missing:
+                (d / "run.json").rename(d / "lost.json")  # only the ledger row still names the checkout
+            result = self.ccx("task", "resume", task)
+            assert result.returncode == 3 and "worktree" in result.stdout, result.stdout + result.stderr
+            assert len(self.calls()) == before and (self.work / "shared.txt").read_text() == "base\n"
+        (d / "lost.json").rename(d / "run.json")
+        git(self.work, "worktree", "move", str(wt.with_name("moved")), str(wt))
+        done = self.j("task", "resume", task, env={"FAKE_WRITE": "shared.txt=handoff"})
+        assert done["handoff"] == "codex -> claude (quota)" and done["branch"] == plan["branch"]
+        assert (wt / "shared.txt").read_text().strip() == "handoff"
+        assert (self.work / "shared.txt").read_text() == "base\n"
+
+    def test_undo_separates_two_named_copies_with_the_same_path(self):
+        p = Paths(self.hub)
+        first = self.start(self.preview(*self.names), *self.names)
+        wt = Path(first["worktree"])
+        moved = wt.with_name("moved")
+        git(self.work, "worktree", "move", str(wt), str(moved))
+        options = ("--worktree-dir", "parser", "--new-branch", "feature/second")
+        self.env["FAKE_WRITE"] = "shared.txt=second"
+        second = self.start(self.preview(*options), *options)["run_id"]
+        self.accept(second)
+        assert (self.work / "shared.txt").read_text().strip() == "second"
+        undo = self.j("undo", second, "--apply")
+        assert undo["applied"] and undo["taken_out_of"] == "work"
+        assert (self.work / "shared.txt").read_text() == "base\n"
+        assert (wt / "shared.txt").read_text().strip() == "second"
+        assert (moved / "shared.txt").read_text().strip() == "agent"
+        assert landed.recorded(p, first["run_id"], landed.copies(p))[1:] == ([], [])
+
+    def test_independent_run_in_a_named_copy_keeps_its_identity(self):
+        first = self.start(self.preview(*self.names), *self.names)
+        wt = Path(first["worktree"])
+        inside = wt / "src"
+        inside.mkdir()
+        self.env["FAKE_WRITE"] = "shared.txt=another"
+        other = self.j(*self.run_args[:-1], "--new", "--cwd", str(inside), "edit shared.txt")
+        assert (inside / "shared.txt").read_text().strip() == "another"
+        git(self.work, "worktree", "move", str(wt), str(wt.with_name("moved")))
+        options = ("--worktree-dir", "parser", "--new-branch", "feature/second")
+        self.start(self.preview(*options), *options)
+        (wt / "src").mkdir()
+        (wt / "src" / "shared.txt").write_text("another", encoding="utf-8")
+        self.env["FAKE_WRITE"] = "shared.txt=wrong"
+        for args in (("resume", other["run_id"], "edit shared.txt"), ("undo", other["run_id"], "--apply")):
+            result = self.ccx(*args)
+            assert result.returncode == 3 and "named worktree" in result.stdout, result.stdout + result.stderr
+        assert len(self.calls()) == 3 and (wt / "src" / "shared.txt").read_text() == "another"
+
+    def test_undo_still_protects_another_job_in_the_same_named_copy(self):
+        first = self.start(self.preview(*self.names), *self.names)
+        self.env["FAKE_WRITE"] = "second.txt=second"
+        second = self.j("run", "--after", first["run_id"], "--to", "codex", "--mode", "write", "edit second.txt")
+        self.accept(second["run_id"])
+        d = Paths(self.hub).runs / first["run_id"]
+        rec = {**self.rec(first["run_id"]), "task_id": "another"}
+        (d / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        result = self.j("undo", second["run_id"], "--apply", code=2)
+        assert "another job" in result["in_project"] and first["run_id"] in result["in_project"]
+        assert (self.work / "shared.txt").read_text().strip() == "agent"
+        assert (self.work / "second.txt").read_text().strip() == "second"
 
     def test_choose_both_with_a_named_start(self):
         git(self.work, "switch", "-qc", "topic")
@@ -454,6 +571,22 @@ class TestNamedWorktree(AcceptEnv):
                      env={"GIT_WORK_TREE": str(elsewhere)})
         assert r.returncode == 3 and "overrides" in r.stdout
         assert not self.calls() and not list(elsewhere.iterdir())
+
+    def test_quota_handoff_does_not_follow_a_redirected_path_when_only_the_ledger_survives(self):
+        from ccx import ledger
+        task = self.task()
+        old = workspace.worktree_path(self.work, "parser")
+        old.parent.mkdir(parents=True)
+        ledger.append(Paths(self.hub), {"run_id": "20261227-174500-abcd", "to": "codex", "mode": "write",
+                                       "task": task, "step": 1, "kind": "quota", "ts": time.time(), "cwd": str(old)})
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(self.work), str(old))
+        else:
+            old.symlink_to(self.work, target_is_directory=True)
+        result = self.ccx("task", "resume", task)
+        assert result.returncode == 3 and "worktree" in result.stdout, result.stdout + result.stderr
+        assert not self.calls() and (self.work / "shared.txt").read_text() == "base\n"
 
 
 def test_option_names_are_part_of_task_identity(tmp_path):

@@ -2179,7 +2179,8 @@ def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
             other = json.loads(text) if wanted else None
         except (OSError, ValueError):
             continue
-        if not isinstance(other, dict) or other.get("repo") != snap.get("repo") or _never_ran(d, other):
+        if (not isinstance(other, dict) or other.get("repo") != snap.get("repo")
+                or named_worktree.separate(snap, other) or _never_ran(d, other)):
             continue
         if broken is not None and other.get("chain_broken"):
             broken[d.name] = other
@@ -2991,10 +2992,11 @@ def _ids(versions: dict[str, list[str]]) -> str:
     return _names([f"{n} (`git cat-file blob {x[:12]}`)" for n, ids in versions.items() for x in ids])
 
 
-def _runs_since(p: Paths, repo: Path, group: set[str]) -> list[dict]:
+def _runs_since(p: Paths, repo: Path, group: set[str], snap: dict) -> list[dict]:
     """The undo.json of the other runs in this folder that began after the first of these, first to last."""
     since = [d for d in sorted(p.runs.iterdir()) if d.name > min(group) and d.name not in group]
-    said = {d.name: s for d in since if isinstance(s := _json_or_none(d / "undo.json"), dict) and s.get("index_began") and Path(str(s.get("repo"))) == repo}
+    said = {d.name: s for d in since if isinstance(s := _json_or_none(d / "undo.json"), dict) and s.get("index_began")
+            and Path(str(s.get("repo"))) == repo and not named_worktree.separate(snap, s)}
     return _taken_back(p, said)
 
 
@@ -3465,13 +3467,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         if content_hash({}, snap) != expected_snapshot:
             raise Refused("changed", detail="undo snapshot changed after approval")
     repo, base = Path(snap["repo"]), git_base(snap)
-    if "named_worktree" in snap:
-        rec = ledger.load_run(p, run_id)
-        if rec.get("named_worktree") != snap["named_worktree"]:
-            raise ValueError("named worktree and undo snapshot disagree")
-        named_worktree.require(rec, repo)
-    else:
-        named_worktree.check_automatic(repo)
+    named_worktree.require_undo(ledger.load_run(p, run_id) if "named_worktree" in snap else {}, snap)
     # #1237: no commit at the start and no copy of the tracked files in the snapshot (an older ccx wrote it): there is
     # nothing git can put back from, and the word HEAD may name the run's own first commit by now
     blind = _unborn(snap) and base == "HEAD"
@@ -3830,7 +3826,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         stage_only |= {n for n, was in index_seen.items() if n in {*restore, *planned, *joined_in} and (index_at_plan or {}).get(n) != was}
         to_be = first | restaged | {n: x[3] for n, x in joined_in.items() if x[3]}
         touches = {*restore, *planned, *own_hand, *new_files}
-        own, others = _index_ends(repo, _taken_back(p, snaps)), _index_ends(repo, _runs_since(p, repo, group)) if touches else []
+        own = _index_ends(repo, _taken_back(p, snaps))
+        others = _index_ends(repo, _runs_since(p, repo, group, snap)) if touches else []
         with suppress(OSError, subprocess.CalledProcessError):
             lost_in_index = undoback.replaced(repo, own, others, touches,
                                                 ["HEAD", *(x for s in (*own, *others) for x in (s.get("head"), git_base(s), *map(_after(s).get, ("head", "tree"))))],

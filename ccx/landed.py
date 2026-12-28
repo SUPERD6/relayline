@@ -8,7 +8,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from . import autonomy, events, landing, ledger, notin, printed, queue as wq, untracked, workspace
+from . import autonomy, events, landing, ledger, named_worktree, notin, printed, queue as wq, untracked, workspace
 from .gitpaths import canonical, worktree_repo
 from .happened import UNDO_LISTS
 from .jsonfile import read_json
@@ -47,12 +47,7 @@ def _began(p, run: str) -> float:
 
 def _copy(folder: object) -> str:
     """The top folder of the ccx worktree this folder is (in); "" when it is in none."""
-    if not isinstance(folder, str) or not folder or not (project := worktree_repo(folder)):
-        return ""
-    at = canonical(folder)
-    while worktree_repo(at.parent) == project:
-        at = at.parent
-    return str(at)
+    return str(named_worktree.enclosing(Path(folder)) or "") if isinstance(folder, str) and folder else ""
 
 
 def copies(p) -> dict[str, str]:
@@ -70,6 +65,20 @@ def copies(p) -> dict[str, str]:
         if isinstance(x.get("repo"), str) and (at := names.get((canonical(x["repo"]), x.get("branch")))):
             out[d.name] = at
     return out
+
+
+def _same_copy(p, run: str, where: dict[str, str]) -> list[str]:
+    """Compare the saved identities, not the checkout that happens to be there today."""
+    def identity(i: str) -> dict:
+        snap = notin.snapshot(p.runs / i)
+        return snap if "named_worktree" in snap else _record(p, i)
+
+    path = where.get(run)
+    candidates = [i for i, x in where.items() if path and x == path and i != run]
+    if not candidates:
+        return []
+    mine = identity(run)
+    return [i for i in candidates if not named_worktree.separate(mine, identity(i))]
 
 
 def _taken_back(p, run: str, same: list[str]) -> float:
@@ -113,7 +122,7 @@ def recorded(p, run_id: str, where: dict[str, str], *, covered: bool = False, bu
     the same copy, which took it along; the times, newest first, [] when none says so; the later runs). `where`: copies().
     `covered`: also the earlier ones that `ccx undo` of it takes back too, those in `but` not."""
     copy = where.get(run_id) or ""
-    same = [i for i, x in where.items() if copy and x == copy and i != run_id]
+    same = _same_copy(p, run_id, where)
     began, mine, back = {i: _began(p, i) for i in same}, _began(p, run_id), _taken_back(p, run_id, same) if copy else 0
     later = sorted((i for i in same if not began[i] or began[i] >= mine), key=began.get)
     group = notin.undo_group(p.runs / run_id)
@@ -127,10 +136,10 @@ def recorded(p, run_id: str, where: dict[str, str], *, covered: bool = False, bu
 def _along(p, project: Path, run_id: str, where: dict[str, str], ts: float, merge: object) -> list[str]:
     """The other runs whose change this merge of `ts` brought in too: of the same copy, there by then and not taken back or
     put in before. Not one that found all it brought there already: a piece comes in as it ended, what a later one did does not."""
-    same = [i for i, x in where.items() if x == where.get(run_id) and i != run_id]
+    same = _same_copy(p, run_id, where)
     out = []
     for i in same:
-        rec, back = _record(p, i), _taken_back(p, i, [x for x in where if where[x] == where[i] and x != i])
+        rec, back = _record(p, i), _taken_back(p, i, [run_id, *(x for x in same if x != i)])
         if (_began(p, i) <= ts and not 0 < back <= ts and (not rec or rec.get("mode") == "write" and rec.get("kind") != "no_changes")
                 and not any(x.get("ts", 0) < ts for x in _put(p, "", i))
                 and not ((at := str(notin.snapshot(p.runs / i).get("began") or "").partition(" ")[0]) and merge
@@ -287,10 +296,7 @@ def _by_hand(out: dict, brings: str, why: str) -> dict:
 def refusal(p, run_id: str, apply: bool, wrong: bool = False, *, here: str | None = None) -> dict | None:
     """The answer of `ccx undo` when the work was put into the project, else None (see look). `here`: why it is not taken out
     of the project from here, or None: then it is, when it can be."""
-    from . import named_worktree
-    rec = _record(p, run_id)
-    if "named_worktree" in rec:
-        named_worktree.require(rec, Path(notin.snapshot(p.runs / run_id).get("repo") or "."))
+    named_worktree.require_undo(_record(p, run_id), notin.snapshot(p.runs / run_id))
     out, go = look(p, run_id)
     if not out:
         return None
