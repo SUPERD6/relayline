@@ -584,6 +584,8 @@ class TestRunAndResume(DispatchEnv):
             ("别改测试。修复src/Dockerfile，完成后运行 pytest ../tests/. Exit code = 1.", "read"),
             (r"修复 src/Dockerfile，完成后运行 pytest ..\tests\. Segmentation fault。别改测试", "read"),
             ("别改测试。修复src/Dockerfile，完成后运行 pytest ../tests/. -k failed", "write"),
+            ("别改 other.py。请修改 Dockerfile，完成后运行 python -m unittest discover -s tests", "write"),
+            ("别改 Dockerfile。请修改 Dockerfile，完成后运行 python -m unittest discover -s tests", "read"),
             ("别改 login.py。请修改 login.py，完成后运行 pytest . -q", "read"),
             ("别改 Dockerfile。请修改 Dockerfile，完成后运行 pytest . -q", "read"),
             ("别改测试。修复 Dockerfile，完成后运行 pytest . -q failed. Exit code 1.", "read"),

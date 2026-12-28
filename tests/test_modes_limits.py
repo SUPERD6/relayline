@@ -321,9 +321,11 @@ def test_an_exit_report_after_a_directory_is_not_a_test_argument(path, report):
     (r"..\tests\. Exit code=1", "read"),
     ("../tests/.Exit code=1", "read"),
     ("../tests/. Segmentation fault", "read"),
+    ("../tests/.Segmentation fault", "read"),
     ("--rootdir=. 3 errors", "read"),
     ("../tests/ status=1", "read"),
     ("../tests/. -k failed", "write"),
+    ("../tests/. --filter status=failed", "write"),
     ("../tests/ --maxfail 1 --status=failed", "write"),
     (r"..\tests\ --rootdir=. -k 'failed or passed'", "write"),
     ('. tests/failed.py --filter="Exit code = 1"', "write"),
@@ -336,6 +338,19 @@ def test_a_config_order_requires_a_complete_test_command(args, expected):
             assert resolve_mode("read", text)["mode"] == "read"
             assert resolve_mode("write", text)["mode"] == "write"
         assert resolve_mode(None, "别改 Dockerfile。" + order)["mode"] == "read"
+
+
+@pytest.mark.parametrize("command", [
+    "python -m unittest discover -s tests", "pytest --color yes", "pytest src",
+    "pytest ../tests/. --color yes", "pytest src -k failed",
+    "pytest --rootdir=. tests", "pytest . src -q", "pytest .. src",
+])
+def test_subcommands_and_bare_test_arguments_keep_the_file_limit(command):
+    order = f"请修改 Dockerfile，完成后运行 {command}"
+    for name, mode in (("other.py", "write"), ("Dockerfile", "read")):
+        for text in (f"别改 {name}。{order}", f"{order}。别改 {name}"):
+            assert resolve_mode(None, text)["mode"] == mode, text
+    assert resolve_mode(None, f"别改 other.py。{order}. Exit code=1.")["mode"] == "read"
 
 
 @pytest.mark.parametrize("file", ["login.py", "Dockerfile"])

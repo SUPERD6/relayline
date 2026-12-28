@@ -183,6 +183,7 @@ _FILE_JOIN = re.compile(r"以及|还有|[和与及、]")
 # a description of a test ("再测一下的进展") cannot become an edit.
 _FINAL_TEST = re.compile(r"\s*(?:(?:完成[以之]?)?后\s*再?|并|再)\s*" + _TEST_STEP + r"$")
 _EXIT_REPORT = re.compile(r"\b(?:exit|return)(?:ed)?\s+(?:with\s+)?(?:code|status)\s+[-+]?\d+\b", re.I)
+_BARE_TEST_PATH = re.compile(r"[ \t]+[a-zA-Z_][\w-]*(?=$|[ \t]+-)")
 # A separate instruction after the edit is not a completion report.
 _FOLLOW_UP = re.compile(r"\s*完成[以之]?后\s*再?\s*(?:提交|推送|打包|部署|发布)(?!.*[的了])(?P<what>[\w ./-]*)")
 _AFTER = re.compile(r"\s*完成[以之]?后\s*(?P<next>\S.*)")
@@ -854,29 +855,27 @@ def _join_examples(t: str) -> str:
 
 
 def _test_arguments_only(step: str) -> bool:
-    """A config edit needs positive evidence for the entire trailing command."""
-    # _FINAL_TEST already checked the syntax. Only the command and its
-    # arguments contain ASCII words. A selector takes exactly one value.
-    args = _COMMAND_ARG.finditer(_SELECTOR.sub(" ", step))
-    next(args, None)  # executable, if this is not a Chinese test instruction
-    option = False
-    for token in args:
+    """Do not let a directory's final period introduce another sentence."""
+    # _FINAL_TEST already checked the syntax. A bare word can be a
+    # subcommand, option value or directory. Only require a marked
+    # continuation (option, quote or path) at an ambiguous sentence end.
+    # Keep the selector in place as an option, including its single value.
+    command = _SELECTOR.sub("--", step)
+    after_dot = False
+    for token in _COMMAND_ARG.finditer(command):
         arg = token[0]
-        # An option can carry its value (--maxfail=1) or take a
-        # separate count (--maxfail 1). A bare exit number cannot.
-        count = option and arg.isdecimal()
-        option = arg.startswith("-") and "=" not in arg
-        if count or re.match(r"-[-a-zA-Z]", arg) or _unquote(arg) != arg:
-            continue
-        # A directory may end in /. or \. and be followed by another
-        # path or option. Do not consume arbitrary prose or status=value
-        # as further arguments, even when a period touches the directory.
-        if "=" in arg:
-            return False
-        if arg in (".", "..", "run", "check", "test", "tests") or _NAMED_FILE.fullmatch(arg):
-            continue
-        if not re.search(r"[/\\*]", arg):
-            return False
+        if not re.match(r"-[-a-zA-Z]", arg) and _unquote(arg) == arg:
+            # status=1 is a result field, --status=1 is an option.
+            if "=" in arg:
+                return False
+            if after_dot and not (arg in (".", "..") or re.search(r"[/\\*]", arg) or _NAMED_FILE.fullmatch(arg)):
+                return False
+        # The first word of a report can touch the period after a slash.
+        after_dot = arg.endswith(".") or bool(re.search(r"[/\\]\.\w+$", arg))
+        # A standalone directory value can precede another path
+        # (--rootdir=. tests), but not a sentence or count (3 errors).
+        if after_dot and re.fullmatch(r"(?:--?[\w-]+=)?\.{1,2}", arg):
+            after_dot = not _BARE_TEST_PATH.match(command, token.end())
     return True
 
 
