@@ -2300,13 +2300,17 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
 
   The directory name is one new child of the configured worktree directory above. Use letters, numbers,
   underscores, dots or hyphens, starting with a letter, number or underscore. A branch can join names with
-  `/`. Avoid device names, `refs/` and reserved `ccx/<run_id>` names. Supplying only the directory selects
+  `/`. Avoid device names and `refs/`. The directory pattern `YYYYMMDD-HHMMSS-xxxx` (four hexadecimal digits
+  at the end) and branches `ccx/<run_id>` are reserved for automatic runs, even after cleanup.
+  `main` and `master` are reserved as new branch names, regardless of case. Existing branches with those
+  names can still be starting points with `--from-branch`. Supplying only the directory selects
   `ccx/<directory>`. Supplying only the branch derives a stable `named-…` folder. Omit both to keep automatic
   placement and naming without a confirmation step. For named destinations, use local HEAD (`--base head`)
   or `--from-branch`. The `--base upstream` option, a proposal and queue or batch plans cannot
   use these options. `ccx resume` and `ccx run --after` reuse the recorded checkout. If it moved or changed
   branch, inspect it before continuing. `ccx project prune` verifies ownership and applies the usual
-  clean-and-merged checks. Removing the checkout leaves its branch in Git.
+  clean-and-merged checks. If a named copy is switched to the branch used to check merges, pruning also
+  keeps the other copies until you check which branch belongs there. Removing a checkout leaves its branch in Git.
 
   **Start on another branch (experimental, tested with fake agents).** Use
   `ccx run --mode write --worktree --from-branch topic/next "edit the parser"` or name a remote-tracking
