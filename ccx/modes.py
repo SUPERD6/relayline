@@ -457,7 +457,7 @@ def _join_examples(t: str) -> str:
     return "".join(sentences)
 
 
-def _limits(t: str, *, join_examples: bool = True) -> tuple[str, str]:
+def _limits(t: str) -> tuple[str, str]:
     """-> ("read" or "write" when a phrase about what may change decides it, that phrase), else ("", "")."""
     limits = []
     for m in _READ_ONLY.finditer(t):
@@ -468,11 +468,6 @@ def _limits(t: str, *, join_examples: bool = True) -> tuple[str, str]:
         limits.append((m, end, scope))
     if not limits:
         return "", ""
-
-    # A filename in the next sentence cannot supply an object to "Do not edit."
-    # Check the original bans first, then recheck only if examples were joined.
-    if join_examples and (joined := _join_examples(t)) != t:
-        return _limits(joined, join_examples=False)
 
     protected = tuple(scope for _, _, scope in limits)
     first, stop, _ = limits[0]
@@ -509,6 +504,12 @@ def infer_mode(text: str) -> tuple[str, str]:
     """-> (mode, why). mode is "read" or "write"; why names the words that decided it (or that none did)."""
     t = text or ""
     mode, words = _limits(t)
+    # Rejoining possible examples can extend a ban, never authorize an edit.
+    # The original sentence may say that "fix login" is a title for review.
+    if mode != "read" and _READ_ONLY.search(t) and (joined := _join_examples(t)) != t:
+        restriction, why = _limits(joined)
+        if restriction == "read":
+            mode, words = restriction, why
     if mode:
         return mode, f"says read-only ({words!r})" if mode == "read" else f"asks for a change, with a limit ({words!r})"
     m = _WRITE.search(t) or _weak_edit(t) or _built(t)

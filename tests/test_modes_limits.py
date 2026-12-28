@@ -94,6 +94,10 @@ def test_an_unqualified_prohibition_survives_a_filename_in_the_next_sentence(ban
 
 @pytest.mark.parametrize(("text", "expected"), [
     ("Do not edit scripts, e.g. update.py. Fix login.", "write"),
+    ("Don't touch tests. auth.py review only: fix login.", "read"),
+    ("Don't touch tests. auth.py code review: fix login.", "read"),
+    ("Don't touch tests. auth.py review. Fix login.", "read"),
+    ("Don't touch tests. auth.py, then fix login.", "write"),
     ("Do not edit files in tests/. Fix login.", "write"),
     ("Do not edit scripts, e.g. update.py. Please update from v1 to v2 in update.py.", "read"),
     ("别改脚本：新建src/login.py，删除src/logout.py。", "read"),
