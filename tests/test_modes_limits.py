@@ -4,6 +4,20 @@ import pytest
 from ccx.modes import resolve_mode
 
 
+@pytest.mark.parametrize("where", ["", "login.py里的", "src/login.py里的"])
+@pytest.mark.parametrize("order", ["修好", "修一下", "改快", "修改一下", "换掉"])
+def test_the_last_step_can_check_a_repair(where, order):
+    command = f"把{where}重定向{order}"
+    for step in ("再测一下", "，完成后再测一下", "并运行 pytest -q"):
+        for limit in ("测试", "重定向", "任何文件", "login.py", "*.py"):
+            if not where and limit.endswith(".py"):
+                continue
+            mode = "write" if limit == "测试" else "read"
+            for text in (f"登录还是报错，{command}{step}，别改{limit}", f"别改{limit}，{command}{step}"):
+                assert resolve_mode(None, text)["mode"] == mode, text
+        assert resolve_mode(None, command + step + "，已完成，别改测试")["mode"] == "read"
+
+
 @pytest.mark.parametrize("name", ["login.py", "src/login.py", "逻辑.py"])
 @pytest.mark.parametrize("action", ["修好", "修一下", "改快", "修改一下", "换掉"])
 def test_a_repair_can_locate_the_component_inside_a_file(name, action):
@@ -362,6 +376,19 @@ def test_a_test_command_may_follow_a_deletion(order):
         assert resolve_mode(None, f"{order}，{ban}")["mode"] == want
         assert resolve_mode(None, f"{ban}，{order}")["mode"] == want
     assert resolve_mode(None, order + "的结果，别改测试")["mode"] == "read"
+
+
+@pytest.mark.parametrize("product, old, new", [
+    ("Python", "3.11", "3.12"), ("Node.js", "v18", "v20"),
+])
+def test_a_version_change_can_explain_its_purpose_without_naming_a_file(product, old, new):
+    command = f"Please update from {product} {old} to {product} {new}"
+    for purpose in (" for compatibility", " to fix CI"):
+        for target in ("tests", product, old, new, "versions"):
+            text = command + purpose + f", don't touch {target}."
+            assert resolve_mode(None, text)["mode"] == ("write" if target == "tests" else "read"), text
+        assert resolve_mode(None, command + purpose + " is complete, don't touch tests.")["mode"] == "read"
+    assert resolve_mode(None, "Update from team 1 to team 2 for review, don't touch tests.")["mode"] == "read"
 
 
 def test_an_upgrade_can_say_what_it_is_for():

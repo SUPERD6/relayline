@@ -103,7 +103,8 @@ _LAST = re.compile(r"(?:最后(?!一?[个次份处])|(?:做|改|写|修)(?:完|�
                    r"|(?<!go ahead )\b(?:and|then|finally|afterwards)\s+(?:run|check|test|have)\b[^,.;:!?\n]*(?=[,.;!?\n]|$)", re.I)
 # "PR 12: fix the login", "这个改动：修复登录": what follows the colon is its title to the end of the sentence, not an order
 _TITLED = re.compile(r"\b(?:PRs?|pull requests?|MRs?|merge requests?|issues?|tickets?|commits?|diffs?|patch|branch|(?<!small )(?<!quick )(?<!tiny )(?<!simple )changes?|bugs?)\b|(?<![a-z])PR(?![a-z])|提交|(?<!小)(?:改动|修改|变更)|(?:[这那]|最近|刚才|昨天|今天|我)[^,，]{0,3}(?:改动|修改|变更)|分支(?!上)|合并请求|议题|工单|补丁", re.I)
-_MENDS = re.compile(_POLITE + r"(?:fix|patch|correct|solve|repair)\s+(?:it|them|that|this)\s*$|" + _PLEASE + r"(?:修好|修掉|修复|修正|修一下|改好|改快|改掉|解决)(?:它|掉|一下|一点|一些)?\s*$", re.I)
+_MEND_VERB = r"(?:修好|修掉|修复|修正|修一下|改好|改快|改掉|解决)(?:它|掉|一下|一点|一些)?"
+_MENDS = re.compile(_POLITE + r"(?:fix|patch|correct|solve|repair)\s+(?:it|them|that|this)\s*$|" + _PLEASE + _MEND_VERB + r"\s*$", re.I)
 # "make a page", "做个网页": something that is built can only be meant as a change; "做个网站安全检查" is to look
 _BUILD = re.compile(
     _POLITE + r"(?:make|build)\s+(?:me\s+|us\s+)?(?:an?|one)\s+(?:[\w-]+\s+){0,4}?"
@@ -154,6 +155,7 @@ _FOLLOW_UP = re.compile(r"\s*完成[以之]?后\s*再?\s*(?:提交|推送|打包
 _QUOTES = ("“”", "‘’", "''", '""', "``")
 _QUOTED = "|".join(rf"{left}[^{right}\r\n]+{right}" for left, right in _QUOTES)
 _BA_TARGET = _PLEASE + rf"把\s*(?P<subject>{_FILE_STEM}|{_QUOTED})\s*"
+_MEND_TARGET = re.compile(_BA_TARGET + rf"(?:{_MEND_VERB}|修改一下|换掉)")
 _DELETE_VERB = r"删[除掉]"
 _DELETE = re.compile(_BA_TARGET + _DELETE_VERB + r"(?:一下)?(?:吧)?")
 _JOINED_EDIT = re.compile(rf"\s*并\s*(?:更新|{_EDIT_VERB}|{_DELETE_VERB})\s*(?P<value>{_FILE_STEM})")
@@ -185,7 +187,7 @@ _UPGRADE = re.compile(
     _POLITE + rf"update\s+from\s+(?:(?P<product>[a-z][\w.+-]*)\s+)?(?P<old>{_VERSION})"
     rf"\s+to\s+(?:(?P=product)\s+)?(?P<new>{_VERSION})"
     rf"""(?:\s+in\s+(?P<quote>['"`]?)(?P<file>{_UPGRADE_FILE})(?P=quote))?""", re.I)
-# An explicit file upgrade can name a purpose. Do not mistake news about
+# An explicit upgrade can name a purpose. Do not mistake news about
 # that upgrade for an order, or include the purpose in the target path.
 _PURPOSE = re.compile(r"\s+(?:to|for)\s+[\w-]+(?:\s+[\w-]+)*", re.I)
 _REPORTED = re.compile(r"\b(?:is|are|was|were|has|have|had|already|done|completed?|shipped|deployed|landed|in progress|pending|failed)\b", re.I)
@@ -280,13 +282,17 @@ def _direct_edit(clause: str):
             if _REPORTED.search(purpose[limit.end():]):
                 return None
             purpose = purpose[:limit.start()].rstrip()
-        if purpose and not (upgrade["file"] and _PURPOSE.fullmatch(purpose) and not _REPORTED.search(purpose)):
+        if purpose and (not _PURPOSE.fullmatch(purpose) or _REPORTED.search(purpose)):
             return None
-        # "team 1 to team 2" alone could be news. Bare numbers after a
-        # product need an explicit file to establish an upgrade request.
-        if upgrade["product"] and not upgrade["file"] and not re.match(r"v\d|\d+\.", upgrade["old"], re.I):
+        # A purpose cannot disambiguate "team 1 to team 2". Require
+        # a file or version syntax even when the reason is given.
+        if (upgrade["product"] or purpose) and not upgrade["file"] and not re.match(r"v\d|\d+\.", upgrade["old"], re.I):
             return None
         return upgrade
+    # 把重定向修好再测一下 ends in a complete repair before the test.
+    # 把用户删除流程再测一下 only names the flow to be tested.
+    if repair := _MEND_TARGET.fullmatch(action):
+        return _IN_FILE.match(action) or repair
     # Use the same path and version syntax as the protected-target check.
     # A prefix or a missing replacement is not a complete edit.
     if direct := _SUBJECT.fullmatch(action):
