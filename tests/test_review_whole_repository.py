@@ -365,16 +365,26 @@ def test_nothing_was_left_out_and_yet_something_was(word, some):
     assert (said.get("status") == "not all seen") == some, said
 
 
-def test_a_file_whose_text_no_diff_gives_is_named_and_a_key_file_only_by_ccx(repo):
+@pytest.mark.parametrize("with_link", [False, True], ids=["regular", "file-link"])
+def test_a_file_whose_text_no_diff_gives_is_named_and_a_key_file_only_by_ccx(repo, with_link):
     snap = undo_snapshot(repo)
     put(repo, "logo.png", "")
     (repo / "logo.png").write_bytes(b"\0\1\2")
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@e.invalid"]
     subprocess.run([*git, "add", "logo.png"], cwd=repo, check=True)
-    (repo / "to").symlink_to("logo.png")
+    if with_link:
+        try:
+            (repo / "to").symlink_to("logo.png")
+        except OSError as exc:
+            if sys.platform == "win32" and getattr(exc, "winerror", None) == 1314:
+                pytest.skip("Windows denied permission to create the file symlink")
+            raise
     put(repo, "deploy.env", "PASSWORD=x\n")
     put(repo, "notes.py", f"# {changed.KEY_FILE}\n" + "x = 1\n" * 1000)       # a file that says so of itself is not one
-    names = review_seen.not_whole(changed.changes(repo, snap)[1], 100_000)
+    diff = changed.changes(repo, snap)[1]
+    if with_link:
+        assert "+logo.png" in diff.splitlines()  # the target name, not the binary contents
+    names = review_seen.not_whole(diff, 100_000)
     assert names == ["logo.png", "notes.py"]
     assert not review_seen.UNSEEN.search("\n+Binary files a and b differ\n Binary files a and b differ\nBinary files a/x and /dev/null differ\n")
 
