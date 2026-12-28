@@ -464,7 +464,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
         at_work = _at_work(p, rec, d)
         waiting, answer = waits_for(rec), ""
         if waiting == "answer":
-            from .needsyou import answer_line
+            from .jobcost import answer_line
             answer = answer_line({**rec, "run_id": d.name})
         here.append({"run_id": d.name, "cwd": cwd_path, "state": state, "at_work": at_work,
                      "resumed_from": _went_on_from(p, rec),

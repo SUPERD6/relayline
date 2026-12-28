@@ -231,10 +231,11 @@ class TestReads(AdapterEnv):
 
     def test_a_write_decision_requests_a_higher_cap_only_when_needed(self):
         # The last response of a read-only run can use up one or both caps.
-        cases = [(0.2, 10, ""), (0.7, 10, " --max-usd 2.2"),
-                 (0.2, 100, " --max-tokens 200"), (0.7, 100, " --max-usd 2.2 --max-tokens 200")]
+        cases = [(0.2, 89, ""), (0.7, 89, " --max-usd 2.2"),
+                 (0.2, 90, " --max-tokens 200"), (0.7, 90, " --max-usd 2.2 --max-tokens 200")]
         jobs = {self.record(mode="read", kind="needs_write", ok=False, max_usd_cap=1.0, max_tokens_cap=100,
-                            cap_chain={"usd": 0.5, "tokens": tokens}, attempts=[{"agent": "codex", "ae_usd": usd}],
+                            cap_chain={"usd": 0.5, "tokens": tokens},
+                            attempts=[{"agent": "codex", "ae_usd": usd, "usage": {"input_tokens": 7, "output_tokens": 3}}],
                             result={"status": "blocked", "summary": "NEEDS_WRITE: update zone.py"}): flags
                 for usd, tokens, flags in cases}
         for lang, warning in (("en", "higher"), ("zh", "提高")):

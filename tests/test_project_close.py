@@ -326,7 +326,7 @@ def test_a_run_that_waits_keeps_its_worktree(proj, how):
 def test_close_answers_a_question_with_the_caps_the_job_needs(proj):
     root, p = proj
     stopped(p, root, "spent", "asks", kind="check_failed", ok=False, max_usd_cap=1.0, max_tokens_cap=100,
-            cap_chain={"usd": 0.5, "tokens": 100}, attempts=[{"agent": "codex", "ae_usd": 0.7}])
+            cap_chain={"usd": 0.5, "tokens": 90}, attempts=[{"agent": "codex", "ae_usd": 0.7, "usage": {"input_tokens": 10}}])
     stopped(p, root, "capped", "asks", kind="max_usd", ok=False, max_usd_cap=1.0, cap_chain={"usd": 1.0})
     stopped(p, root, "left", "asks", max_usd_cap=1.0, attempts=[{"agent": "codex", "ae_usd": 0.7}])
     lines = {r["id"]: r["next"] for r in closing.preview(root, p)["unfinished"]}

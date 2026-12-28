@@ -24,7 +24,7 @@ from .decisions import describe, shown
 from .lang import say
 from .leadview import waits_for_the_person
 from .metering import cost_unknown
-from .needsyou import answer_line, raised_cap
+from .jobcost import answer_line, raised_for_answer as raised_cap
 from .runroot import capped_piece, in_folder
 from .viewreader import Reader
 

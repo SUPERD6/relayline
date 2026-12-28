@@ -439,3 +439,16 @@ def raised(rec: dict) -> list[str]:
         if cap and spent >= cap:
             out += [flag, str(more(spent, cap) if flag == "--max-usd" else spent + cap)]
     return out
+
+
+def raised_for_answer(rec: dict) -> list[str]:
+    """Only suggest a higher cap when it can be calculated from the record."""
+    try:
+        return raised(rec)
+    except (TypeError, ValueError, AttributeError, OverflowError):
+        return []
+
+
+def answer_line(rec: dict) -> str:
+    """The resume command shared by the project, command line and page."""
+    return " ".join([f'ccx resume {rec["run_id"]} --brief-file FILE', *raised_for_answer(rec)])

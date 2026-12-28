@@ -8,6 +8,7 @@ from pathlib import Path
 from . import holds, jobcost, leadview, ledger, livecap, notin, owed, own_files, wholejob
 from .assessment import asks, files_before, late_problems, open_issues, review_of, review_shown
 from .config import Paths
+from .jobcost import answer_line, raised_for_answer as raised_cap  # also used through needsyou by earlier callers
 from .ledger import is_eval
 from .pagebuttons import _btn, _diff_cmd
 from .receipt import clock
@@ -128,19 +129,6 @@ def _found(rid: str, review: dict, show: dict, left: str | None = None) -> dict:
                                                  "review overruled: the person accepted it"], "good"),
                         _btn("b_myself", ["ccx", "verify", rid, "--ok", "0", "--reason", "wrong", "--note",
                                           "handled by hand"])]}
-
-
-def answer_line(rec: dict) -> str:
-    """What the person types to answer the question of a run (assessment.asks), the answer in FILE, with a higher cap when its job has used up the one it had."""
-    return " ".join([f'ccx resume {rec["run_id"]} --brief-file FILE', *raised_cap(rec)])
-
-
-def raised_cap(rec: dict) -> list[str]:
-    """The option with a higher cap that going on needs, when the job has used up the one it had."""
-    try:
-        return jobcost.raised(rec)
-    except (TypeError, ValueError, AttributeError, OverflowError):              # a damaged record
-        return []
 
 
 def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
