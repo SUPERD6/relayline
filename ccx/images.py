@@ -9,7 +9,9 @@ import re
 import stat
 import struct
 import zlib
+from array import array
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 
 from .gitpaths import path_stays_inside
@@ -81,25 +83,62 @@ _IEND = b"IEND\xaeB\x60\x82"
 # The final eight Base64 characters depend only on IEND and the encoding alignment.
 _PNG_TAIL = re.compile("|".join(re.escape(base64.b64encode(b"\0" * n + _IEND).decode()[-8:]) for n in range(3)))
 _B64_CHAR = re.compile(r"[A-Za-z0-9+/]")
+_ALNUM = re.compile(r"[A-Za-z0-9]")
 # Compare two Base64 blocks (the shortest tail checked above), ignoring whitespace.
 # Look ahead so overlapping copies are found even inside a path or across a line wrap.
 _WINDOW = re.compile(r"(?=([A-Za-z0-9+/=](?:\s*[A-Za-z0-9+/=]){7}))")
 
 
-def _copies(pictures: set[str], text: dict[str, str]) -> set[str]:
-    """Index only the remaining reply. Scan each complete PNG once, without indexing its megabytes."""
-    if not pictures:
-        return set()
-    wanted = {"".join(m[1].split()) for value in text.values() for m in _WINDOW.finditer(value)}
-    return wanted.intersection(png[i:i + 8] for png in pictures for i in range(len(png) - 7))
+class _Copies:
+    """Look for exact eight-character fragments without keeping a set of substrings."""
+
+    def __init__(self, pictures: set[str]):
+        self.data = "\n".join(pictures)
+        self.scans = 0
+        self.offsets = array("I")
+
+    def _slot(self, piece: str) -> int:
+        slot = hash(piece) % len(self.offsets)
+        while offset := self.offsets[slot]:
+            if self.data.startswith(piece, offset - 1):
+                break
+            slot = (slot + 1) % len(self.offsets)
+        return slot
+
+    def __contains__(self, piece: str) -> bool:
+        # Short replies or early matches need no index. Bound repeated full scans.
+        if self.scans < 64:
+            self.scans += 1
+            return piece in self.data
+        if not self.offsets:
+            # At most half full. Store one offset per distinct fragment (zero means
+            # empty), even for a very long run of the same Base64 character.
+            self.offsets = array("I", [0]) * (2 * len(self.data))
+            for i in range(len(self.data) - 7):
+                self.offsets[self._slot(self.data[i:i + 8])] = i + 1
+        return bool(self.offsets[self._slot(piece)])
 
 
-def _copy_spans(value: str, copies: set[str]):
-    """Offsets in the unmodified field, including wraps between list entries."""
-    if copies:
-        for match in _WINDOW.finditer(value):
-            if "".join(match[1].split()) in copies:
-                yield match.span(1)
+def _copy_spans(value: str, copies: _Copies | None):
+    """A match crossing whitespace may only redact whole words at either edge."""
+    if copies is None:
+        return
+    for match in _WINDOW.finditer(value):
+        parts = match[1].split()
+        if "".join(parts) not in copies:
+            continue
+        start, end = match.span(1)
+        if len(parts) > 1:
+            # The K of "OK" can complete a match with the next line. Leave it
+            # in place. Overlapping windows still cover every full wrapped word.
+            if start and _ALNUM.match(value, start - 1):
+                start += len(parts[0])
+                while value[start].isspace():
+                    start += 1
+            if _ALNUM.match(value, end):
+                end -= len(parts[-1])
+        if start < end:
+            yield start, end
 
 
 def without_data(value: str) -> str:
@@ -108,10 +147,23 @@ def without_data(value: str) -> str:
     return value[:hit.start()] + _OMITTED if hit else value
 
 
+def _header_edges(value: str) -> str:
+    """Only the first and last few non-space characters can join a split header."""
+    size = max(map(len, _HEADERS))
+
+    def edge(chars):
+        return "".join(islice((c for c in chars if not c.isspace()), size))
+
+    head = edge(value)
+    if len(head) == size:
+        head += edge(reversed(value))[::-1]
+    return head.lower()
+
+
 def _header_offsets(text: dict[str, str]) -> dict[str, int]:
     """Find headers inside fields and across their boundaries, independent of JSON key order."""
     offsets = {k: m.start() for k, v in text.items() if (m := _INLINE.search(v))}
-    compact = {k: re.sub(r"\s+", "", v).lower() for k, v in text.items() if v.strip()}
+    compact = {k: piece for k, v in text.items() if (piece := _header_edges(v))}
 
     # Only six possible fields. Follow matching prefixes of the short header, never shuffle whole replies.
     def continuations(rest, keys):
@@ -182,7 +234,7 @@ def reply_text(result: dict) -> dict:
     if offsets or pictures:
         for key, end in offsets.items():
             text[key] = text[key][:end]
-        copies = _copies(pictures, text)
+        copies = _Copies(pictures) if pictures else None
         for key, value in fields.items():
             spans = _copy_spans(text[key], copies)
             span = next(spans, None)

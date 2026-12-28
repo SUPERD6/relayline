@@ -701,6 +701,42 @@ def test_wrapped_copy_across_list_entries_keeps_only_unrelated_commands():
     assert reply["commands_run"] == ["git status"] + ["[image omitted]"] * len(parts) + ["pytest -q"]
 
 
+@pytest.mark.parametrize("width", [1, 3, 4, 11, 12, len(ENCODED)])
+def test_a_copy_cannot_borrow_the_last_character_of_an_earlier_line_or_command(width):
+    parts = [ENCODED[i:i + width] for i in range(8, len(ENCODED), width)]
+    reply = images.reply_text({"summary": ENCODED, "verification": "CI: OK\n" + "\n".join(parts),
+                               "commands_run": ["echo OK", *parts, "pytest -q"]})
+    assert reply["verification"] == "CI: OK\n[image omitted]"
+    assert reply["commands_run"] == ["echo OK"] + ["[image omitted]"] * len(parts) + ["pytest -q"]
+
+
+def test_a_copy_does_not_borrow_the_start_of_the_next_command():
+    # The next encoded character after this fragment is also S.
+    reply = images.reply_text({"summary": ENCODED, "commands_run": [ENCODED[8:16], "Smoke test"]})
+    assert reply["commands_run"] == ["[image omitted]", "Smoke test"]
+
+
+def test_wrapped_copies_inside_a_path_or_option_are_still_filtered():
+    start, end = ENCODED[8:12], ENCODED[12:16]
+    reply = images.reply_text({"summary": ENCODED, "files_changed": ["src/" + start, end + ".tsx"],
+                               "commands_run": ["echo --data=" + start, end, "pytest -q"]})
+    assert reply["files_changed"] == ["[image omitted]", "[image omitted]"]
+    assert reply["commands_run"] == ["[image omitted]", "[image omitted]", "pytest -q"]
+
+
+def test_wrapped_copy_can_touch_non_base64_text():
+    reply = images.reply_text({"summary": ENCODED, "verification": "检查" + ENCODED[8:12] + "\n" + ENCODED[12:16]})
+    assert reply["verification"] == "检查[image omitted]"
+
+
+def test_late_fragments_from_multiple_pictures_keep_unrelated_commands():
+    other = base64.b64encode(png(b"\x03\x04\x05")).decode()
+    commands = [f"echo task{i}" for i in range(50)]
+    reply = images.reply_text({"summary": ENCODED + ", " + other,
+                               "commands_run": [*commands, ENCODED[52:64], other[52:64], "pytest -q"]})
+    assert reply["commands_run"] == [*commands, "[image omitted]", "[image omitted]", "pytest -q"]
+
+
 def test_acronym_like_chunk_in_an_unfinished_png_is_not_a_filename():
     reply = images.reply_text({"summary": ENCODED[:11], "verification": ENCODED[11:19], "next_step": ENCODED[19:]})
     assert reply["verification"] == "[image omitted]"
