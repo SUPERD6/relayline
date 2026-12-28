@@ -17,7 +17,7 @@ from _argv_names import bare
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ccx import queue as wq  # noqa: E402
-from ccx import ui, viewdata, workspace  # noqa: E402
+from ccx import runpreview, ui, viewdata, workspace  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
 from test_ui import get, pieces, put_run  # noqa: E402
@@ -472,8 +472,9 @@ class TestPageMarkup(unittest.TestCase):
         self.assertIn("data-actbox", self.fn("runningHTML"))            # the confirmation box shows the command
 
     def test_notes_and_new_words_exist_in_both_languages(self):
-        py = Path(ui.__file__).read_text(encoding="utf-8")
-        keys = set(re.findall(r'"(j_[a-z_]+)"', py)) | set(re.findall(r'"(j_[a-z_]+)"', self.js))
+        keys = set(re.findall(r'"(j_[a-z_]+)"', self.js))
+        for module in (ui, runpreview):
+            keys.update(re.findall(r'"(j_[a-z_]+)"', Path(module.__file__).read_text(encoding="utf-8")))
         self.assertIn("j_no_snapshot", keys)
         for k in sorted(keys | {"run_now", "run_for", "run_tokens", "run_stale", "todo_new"}):
             for lg in ("zh", "en"):
