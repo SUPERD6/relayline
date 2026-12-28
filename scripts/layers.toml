@@ -302,6 +302,7 @@ views = [
     "relay_hint",
     "publish",
     "report",
+    "runpreview",
     "tokenflow",
     "viewdata",
     "viewreader",

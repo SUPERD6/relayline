@@ -8,7 +8,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import socket
 import threading
 import time
@@ -17,12 +16,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import board, decisions as queue_decisions, desk_seen, holds, ledger, metering, needsyou, queue, runners, runroot, viewdata, viewreader
-from . import notin, waiting, wholejob, workbench_history, workspace
+from . import notin, waiting, wholejob, workbench_history
 from .assessment import asks, assess, review_of
 from .gitpaths import _group
+from .viewdata import RUN_ID as RUN_ID, visible_run as _read_run
 from .workbench_history import parent as _parent
 
-RUN_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
 ATTENTION = ("asks", "stuck", "review", "unverified", "partial", "rework", "blocked", "quota", "stale",
              "conflict", "undo_partial", "undo_unknown")
 ORDER = (*ATTENTION, "running", "queued", "message", "answered", "accepted", "rejected", "undone", "history")
@@ -375,31 +374,6 @@ class Entry:
                               "seconds": None if a.get("seconds_unknown") else a.get("seconds")}
                              for a in rec.get("attempts") or [] if isinstance(a, dict)],
                 "usage": _totals(rec), "chain": _dict(rec.get("cost_chain")) or None}
-
-
-def _read_run(rd, rid, scratch, demo, locations, rec=None):
-    if not isinstance(rid, str) or not RUN_ID.fullmatch(rid):
-        return None
-    directory = rd.p.runs / rid
-    f = directory / "run.json"
-    if rec is None:
-        rec = rd.json_file(f)
-    if not isinstance(rec, dict) or rec.get("run_id") != rid or not isinstance(rec.get("cwd"), str):
-        if f.exists():
-            raise ValueError("incomplete run")
-        return None
-    if (rec.get("ephemeral") or rec.get("dismissed") or str(rec.get("label") or "").startswith(viewdata.INTERNAL)
-            or not demo and ledger.is_eval({**rec, "no_ab": _dict(rec.get("route")).get("no_ab")})):
-        return None
-    cwd = rec["cwd"]
-    if not Path(cwd).is_absolute() or directory.is_symlink() or f.is_symlink():
-        return None
-    # Many runs share the same checkout. Resolve it once per scan, never reuse it to authorize a later click.
-    if cwd not in locations:
-        owner = workspace.worktree_repo(cwd) or cwd
-        locations[cwd] = None if not demo and viewdata.is_scratch(owner, scratch) else runroot.project_root(cwd)
-    root = locations[cwd]
-    return (root, rec) if root else None
 
 
 def _bound_run(item):

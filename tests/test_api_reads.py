@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from contextlib import closing
@@ -72,6 +73,53 @@ class TestReads(AdapterEnv):
         return self.ask("job", {"id": rid}, caller)["job"]
 
     # ---- real jobs ----
+
+    def test_look_job_and_undo_preview_without_either_page(self):
+        """A fresh interpreter, so an import by some earlier test cannot hide a dependency on a page (#2234)."""
+        rid = self.go("--review", "off", "add x", FAKE_WRITE="a.py=x = 1")
+        other = self.work.parent / "other"
+        (other / ".git").mkdir(parents=True)
+        theirs = self.record(cwd=str(other))
+        live = self.record(state="running", ok=False, result=None, ccx_pid=os.getpid())
+        for hidden in ({"dismissed": True}, {"ephemeral": True}, {"label": "review:old"},
+                       {"route": {"no_ab": True}}, {"cwd": str(self.work / ".ccx" / "try")}):
+            self.record(**hidden)
+        script = """
+import os
+import sys
+from pathlib import Path
+
+root, rid, theirs, live = sys.argv[1:]
+sys.path.insert(0, root)
+sys.modules["ccx.ui"] = sys.modules["ccx.workbench"] = None
+from ccx.api import Api, Caller
+from ccx.config import Paths
+
+api = Api(Paths(Path(os.environ["CCX_HUB"])))
+person = api.at(Caller("person"))
+ai = api.at(Caller("ai", "claude", Path.cwd()))
+trial = {"trial": True}
+assert {r["id"] for r in person.call("look", trial)["data"]["jobs"]} == {rid, live, theirs}
+assert {r["id"] for r in ai.call("look", trial)["data"]["jobs"]} == {rid, live}
+assert ai.call("job", dict(trial, id=theirs))["error"]["code"] == "not_found"
+for job in (live, rid):
+    row = person.call("job", dict(trial, id=job))["data"]["job"]
+    assert row["id"] == job
+    args = dict(trial, job=job, seen=row["rev"], request_id=job)
+    assert ai.call("undo", args)["error"]["code"] == "not_allowed"
+    reply = person.call("undo", args)
+    if job == live:
+        assert reply["error"]["code"] == "cannot", reply
+    else:
+        assert reply["ok"], reply
+        done = reply["data"]["done"]
+        assert not done["did"] and "a.py" in done["confirm"]["say"], done
+"""
+        result = subprocess.run([sys.executable, "-c", script, str(Path(__file__).resolve().parents[1]), rid, theirs, live],
+                                cwd=self.work, env=self.env, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+        self.assertEqual((self.work / "a.py").read_bytes(), b"x = 1")
+        self.assertFalse((self.p.runs / rid / "undone.json").exists())
 
     def test_a_reviewed_change(self):
         rid = self.go("--review", "on", "--check", "exit 0", "add x to a.py", FAKE_WRITE="a.py=x = 1")

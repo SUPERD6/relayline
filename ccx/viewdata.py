@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import agents, board, printed, projects, sessions, tidy
+from . import agents, board, ledger, printed, projects, sessions, tidy
 from .assessment import task_program
 from .gitpaths import _group, worktree_repo
 from .happened import UNDO_LISTS
@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from .viewreader import Reader
 
 INTERNAL = ("review:", "quota-probe", "selftest", "handoff-from-transcript")
+RUN_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
 STALE_MIN = 10                # a running run with no write for this long may be stuck
 TITLE_MAX = 90
 TAIL_MAX = 800                # the check's last output (run_check keeps the same)
@@ -99,6 +100,33 @@ def _work_folder(path: str) -> Path:
 
 def project_key(root: Path) -> str:
     return "p" + hashlib.sha1(str(_resolved(str(root))).lower().encode("utf-8")).hexdigest()[:10]
+
+
+def visible_run(rd: Reader, rid: str, scratch: list[Path], demo: bool, locations: dict, rec=None) -> tuple[Path, dict] | None:
+    """The checkout and record for a run shown by the API and workbench, before either scopes it to a project."""
+    if not isinstance(rid, str) or not RUN_ID.fullmatch(rid):
+        return None
+    directory = rd.p.runs / rid
+    f = directory / "run.json"
+    if rec is None:
+        rec = rd.json_file(f)
+    if not isinstance(rec, dict) or rec.get("run_id") != rid or not isinstance(rec.get("cwd"), str):
+        if f.exists():
+            raise ValueError("incomplete run")
+        return None
+    route = rec.get("route")
+    if (rec.get("ephemeral") or rec.get("dismissed") or str(rec.get("label") or "").startswith(INTERNAL)
+            or not demo and ledger.is_eval({**rec, "no_ab": route.get("no_ab") if isinstance(route, dict) else None})):
+        return None
+    cwd = rec["cwd"]
+    if not Path(cwd).is_absolute() or directory.is_symlink() or f.is_symlink():
+        return None
+    # Many runs share the same checkout. Resolve it once per scan, never reuse it to authorize a later click.
+    if cwd not in locations:
+        owner = worktree_repo(cwd) or cwd
+        locations[cwd] = None if not demo and is_scratch(owner, scratch) else project_root(cwd)
+    root = locations[cwd]
+    return (root, rec) if root else None
 
 
 def brief_of(run_dir: Path, rd: Reader | None = None) -> str:
