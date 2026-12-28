@@ -59,6 +59,61 @@ class TestReceipts(QEnv):
         self.assertIsNone(self.items()[self.qid].get("why"))
         self.assertEqual(len(self.stale()), 1)
 
+    def test_recover_the_spend_and_session_after_a_stale_report_could_not_be_written_back(self):
+        replay = {"task_id": self.qid, "dispatch_id": "old"}
+        with patch.dict("os.environ", {**self.env, "FAKE_RECEIPT": json.dumps(replay)}, clear=True), \
+                patch.object(workqueue, "resolve", return_value=({"to": "codex"}, {})), \
+                patch.object(workqueue, "_write_back", side_effect=PermissionError("queue held")), \
+                patch.object(workqueue, "REACH_WAIT_S", -1):
+            row = workqueue._one(self.item, self.work, "claude", self.p, {})
+        self.assertEqual(row["status"], "doing")
+        stale = self.rec(row["run"])
+        self.assertEqual(stale["kind"], "stale_receipt")
+        self.assertIsNone(stale["result"])
+        first = sum(a["ae_usd"] for a in stale["attempts"])
+        self.assertGreater(first, 0)
+        resumed = self.q("resume")["results"][0]
+        self.assertEqual(resumed.get("status"), "done", resumed)
+        current = self.rec(resumed["run"])
+        self.assertEqual(current["resumed_from"], stale["run_id"])
+        total = round(first + sum(a["ae_usd"] for a in current["attempts"]), 6)
+        self.assertEqual(self.q("resume")["spent_usd"], total)
+        self.assertEqual(len([c for c in self.calls() if "exec" in c["argv"]]), 2)
+        self.assertEqual(len(self.stale()), 1)
+
+    def test_a_stopped_stale_run_keeps_its_copy_and_never_commits_a_replayed_result(self):
+        from ccx import named_worktree, workspace
+        from test_queue_accept import git
+
+        self.git_init()
+        rid = ledger.new_run_id(self.p)
+        wt = workspace.make_worktree(self.work, rid)
+        before = git(wt, "rev-parse", "HEAD")
+        (wt / "draft.txt").write_bytes(b"unfinished")
+        queue.update(self.work, self.qid, status="doing", live=rid, mode="write", cost_usd=0.04)
+        rec = dict(run_id=rid, task_id=self.qid, dispatch_id=rid, queue_dispatch_id=rid, label=f"q:{self.qid}",
+                   cwd=str(wt), branch=f"ccx/{rid}", automatic_copy=named_worktree.Running(wt).identity(),
+                   kind="stale_receipt", state="finished", stop_requested=True, mode="write", to="codex",
+                   attempts=[{"ae_usd": 0.23}], ok=True, result={"status": "done", "dispatch_id": "old"})
+        for wrong in ({"task_id": "q2"}, {"queue_dispatch_id": "old"}, {"run_id": "other"}):
+            ledger.write_record(self.p.runs / rid, {**rec, **wrong})
+            self.q("resume")
+            item = queue.load(self.work)["items"][self.qid]
+            self.assertEqual((item["status"], item["live"], item["cost_usd"]), ("doing", rid, 0.04))
+            self.assertTrue(item["cost_unknown"])
+        ledger.write_record(self.p.runs / rid, rec)
+        for _ in range(2):
+            self.q("resume")
+            item = queue.load(self.work)["items"][self.qid]
+            self.assertEqual((item["status"], item.get("why"), item.get("run")), ("blocked", queue.STOPPED, rid))
+            self.assertEqual((item["worktree"], item["branch"]), (str(wt), f"ccx/{rid}"))
+            self.assertEqual(item["cost_usd"], 0.27)
+            self.assertFalse(item.get("cost_unknown"))
+        self.assertFalse(self.calls())
+        self.assertEqual(git(wt, "rev-parse", "HEAD"), before)
+        self.assertEqual(git(wt, "status", "--porcelain"), "?? draft.txt")
+        self.assertEqual((wt / "draft.txt").read_bytes(), b"unfinished")
+
     def test_warm_lane_echoes_new_task_and_dispatch(self):
         other = queue.add(self.work, "next", "look at y", to="codex", mode="read", minutes=5)
         first, second = self.q("run", "--lanes", "1")["results"]

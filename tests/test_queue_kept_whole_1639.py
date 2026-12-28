@@ -355,6 +355,41 @@ def test_resume_leaves_a_piece_whose_fix_round_it_cannot_read(root, monkeypatch,
         assert it["cost_usd"] == 0.22 and not it.get("cost_unknown")
 
 
+@pytest.mark.parametrize("other_gone", [False, True])
+def test_a_confirmed_fix_no_longer_waits_for_an_unrelated_refused_file(root, monkeypatch, other_gone):
+    from ccx import cli, ledger
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(workqueue, "run", lambda *a: pytest.fail("started a second worker"))
+    p = paths()
+    first, fix, other = (ledger.new_run_id(p) for _ in range(3))
+    wq.update(root, "q1", status="doing", live=first)
+    run = _run_of(root, p, {"status": "done", "summary": "ok"}, attempts=[{"ae_usd": 0.11}])
+    rec = run(SimpleNamespace(run_id=first, label="q:q1"), p)
+    ledger.write_record(p.runs / first, {**rec, "ok": False, "kind": "review_issues"})
+    rec = run(SimpleNamespace(run_id=fix, label="q:q1"), p)
+    ledger.write_record(p.runs / fix, {**rec, "queue_dispatch_id": first, "review_of": first,
+                                      "cost_chain": {"runs": [first, fix], "ae_usd": 0.22}})
+    run(SimpleNamespace(run_id=other, label="q:q2"), p)
+    denied, read = {fix, other}, ledger.read_record
+
+    def read_record(path, *args, **kw):
+        if path.parent.name in denied and path.name == "run.json":
+            raise DENIED
+        return read(path, *args, **kw)
+
+    monkeypatch.setattr(ledger, "read_record", read_record)
+    assert cli.main(["q", "resume"]) == 0
+    assert items(root)["q1"]["live"] == first and items(root)["q1"]["cost_unknown"]
+    denied.remove(fix)
+    if other_gone:
+        (p.runs / other / "run.json").rename(p.runs / other / "run.saved")
+    for _ in range(2):
+        assert cli.main(["q", "resume"]) == 0
+        it = items(root)["q1"]
+        assert it["status"] == "done" and it["run"] == fix
+        assert it["cost_usd"] == 0.22 and not it.get("cost_unknown")
+
+
 @pytest.mark.parametrize("link", ["review_of", "resumed_from", "queue_dispatch_id"])
 def test_a_fix_waits_for_its_dispatch_without_delaying_other_pieces(root, monkeypatch, link):
     from ccx import cli

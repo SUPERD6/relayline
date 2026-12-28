@@ -7,5 +7,8 @@
   that folder that leaves Git's registration unchanged can still look like a deletion.
   Recovery separates the live dispatch from earlier attempts. A review fix cannot stand in for
   the original run. The total stays incomplete until both known receipts are available, even if
-  they disappear in turn. A branch switch as a fix starts leaves the original copy for the lead.
+  they disappear in turn. Once the original run and its one linked fix are accounted for, unrelated
+  unreadable files no longer delay recovery. If a worker returned a stale answer, the queue recovers
+  the cost and session from its own run record without accepting the answer or committing the work.
+  A branch switch as a fix starts leaves the original copy for the lead.
   Tested with local Git and fake agents (#2258).

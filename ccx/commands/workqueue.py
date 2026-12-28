@@ -2246,7 +2246,9 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                         continue
                     done.append(_changed_copy(p, root, it, it.get("live"), last, cost, bool(unk), recovery=batch))
                     continue
-                if not gone and (last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
+                stale = last.get("kind") == "stale_receipt"
+                if not stale and not gone and (
+                        last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
                         and (last.get("result") or {}).get("status") in ("done", PARTIAL)
                         or last and stopped or last.get("state") == "finished" and (
                             to_be_seen(last) or getattr(a, "nod", None) and not wq.parse_split(last.get("result")))):
@@ -2288,10 +2290,12 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     continue
                 # the run it was in the middle of (a review's fix round included): its session goes on
                 # The receipt identifies the copy even if there is no conversation to continue.
-                run_id = last["run_id"] if copy or last.get("session_id") else it.get("run")
+                run_id = last["run_id"] if stale or copy or last.get("session_id") else it.get("run")
                 progress = dict(status="todo", resume=bool(run_id), run=run_id, cost_usd=cost, live=None, **copy, **unk)
-                if stopped:                              # before its run had written anything
+                if stopped:
                     progress.update(status="blocked", why=wq.STOPPED, **_capped(last))
+                elif stale:                              # as in _one: no answer to check, commit or count as a failure
+                    progress["why"] = "stale_receipt"
                 else:
                     _look_after_all(a, p, root, it, last, cfg)
                     if last.get("worktree_changed"):
