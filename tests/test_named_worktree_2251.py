@@ -497,6 +497,25 @@ class TestNamedWorktree(AcceptEnv):
         assert (wt / "note.txt").read_bytes() == b"second" and not (wt / ".ccx" / "undo").exists()
         assert not (p.runs / rid / "undone.json").exists()
 
+    def test_undo_leaves_git_temp_files_in_a_replacement_checkout(self):
+        p, rid, wt, _ = self.reviewed_copy()
+        workspace.mark_run_end(p.runs / rid, wt)
+        run = subprocess.run
+        other = wt / ".merge_file_other"
+
+        def replace_after_checkout(argv, **kwargs):
+            result = run(argv, **kwargs)
+            if "checkout-index" in argv and "--temp" in argv:
+                self.replace_copy(wt)
+                other.write_bytes(b"second")
+            return result
+
+        with mock.patch.object(subprocess, "run", replace_after_checkout):
+            out = workspace.undo(p, rid, apply=True)
+        assert other.read_bytes() == b"second"
+        assert not out["applied"] and "named worktree" in out["refused"], out
+        assert not (p.runs / rid / "undone.json").exists() and not (p.runs / rid / "undo-work").exists()
+
     def test_undo_rechecks_the_branch_before_putting_a_tracked_file_back(self):
         p, rid, wt, _ = self.reviewed_copy()
         workspace.mark_run_end(p.runs / rid, wt)
