@@ -974,7 +974,12 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             #                                       (as `ccx resume`), not one routing now picked, maybe for another vendor
             route.pop("not_considered", None)     # said about that pick (#1757)
         kw = nod.last_start(p, it, kw, cfg)
-        if warm and (resume or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
+        # A retry or split continues an earlier job. Reusing a different session
+        # here would skip the settings that delegate.carried_on reads from again_of.
+        again = it.get("run") or it.get("again_of")
+        if not again and it.get("parent"):
+            again = (wq.load(root)["items"].get(it["parent"]) or {}).get("run")
+        if warm and (again or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
                      or other_mode(last, spec["mode"], kw["to"]) or takeover_run.itself_since(last)):
             warm = None                    # its own session, another agent's (#1612), one that keeps the other mode, or still in use
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
@@ -1007,8 +1012,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             note.update(max_usd=named, **({"cap_own": True} if part else {}), **({"cap_at": time.time()} if cap_since is None else {}))
         if part:
             note["cap_now"] = cap or 0
-        again = it.get("run") or it.get("again_of")        # begun anew; else a part of a piece that ran before it was split
-        if again := again or (wq.load(root)["items"].get(it.get("parent")) or {}).get("run"):
+        if again:
             note["again_of"] = again
         if not resume and it.get("run"):
             note["run"] = None             # a verdict given before this one is written back must not go to that one (#1659)
