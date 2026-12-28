@@ -149,7 +149,19 @@
         <div class="qnote">${note} · ${reset}<br>${age}${w.stale ? " · " + t("q_stale") : ""}${w.error ? `<br><span class="fail">${t("q_probe_error", {e: w.error})}</span>` : ""}</div></div>`;
     }).join("");
   }
+  function toggleMenu(open) {
+    $("side").classList.toggle("expanded", open);
+    $("nav-menu").setAttribute("aria-expanded", String(open));
+  }
+  function updateSearch(input) {
+    if (narrow.matches && input.value !== query) toggleMenu(true);
+    query = input.value;
+    renderSide(route().r);
+  }
   function renderSide(route) {
+    // Also defer sidebar redraws from late responses until the IME has finished with this node.
+    if (composing?.isConnected && composing.id === "search") return;
+    const side = $("side"), open = side.classList.contains("expanded");
     const all = [];
     for (const pr of (D && D.projects) || []) for (const tk of pr.tasks) all.push(...acts(tk.pieces));
     all.push(...convTodos(), ...asks());
@@ -158,7 +170,9 @@
     let h = `<div class="brand"><b>ccx</b><span style="color:var(--muted)">${t("now")}</span>${D && D.demo ? `<span class="demo-tag">${t("demo_tag")}</span>` : ""}<span class="live">${state}</span></div>
       <input class="search" id="search" placeholder="${esc(t("search"))}" value="${esc(query)}" aria-label="${esc(t("search"))}">
       <nav class="nav" id="nav"><a href="#/" class="${!route.length || route[0] === "map" ? "cur" : ""}">${t("map_nav")}</a><a href="#/all" class="${route[0] === "all" ? "cur" : ""}">${t("overview")}${all.length ? `<span class="badge">${all.length}</span>` : ""}</a>`;
-    h += `<a href="#/tokens" class="${route[0] === "tokens" ? "cur" : ""}">${t("tok_nav")}</a>`;
+    h += `<a href="#/quota" class="nav-quota${route[0] === "quota" ? " cur" : ""}">${t("quota")}</a>
+      <button type="button" id="nav-menu" aria-expanded="${open}" aria-controls="nav-more side-tools">${t("nav_menu")}</button>
+      <div id="nav-more"><a href="#/tokens" class="${route[0] === "tokens" ? "cur" : ""}">${t("tok_nav")}</a>`;
     h += `<a href="/#/runs" class="${route[0] === "runs" ? "cur" : ""}">${t("runs_nav")}</a>`;
     const talks = (D && D.discussions) || [];
     if (talks.length) h += `<a href="#/discuss" class="${route[0] === "discuss" ? "cur" : ""}">${t("disc_nav")}<span class="mini-n">${talks.length}</span></a>`;
@@ -187,19 +201,36 @@
       if (!pmatch && !inner) continue;
       h += `<a class="proj ${route[0] === pr.id && !route[1] ? "cur" : ""}" href="${href([pr.id])}" title="${esc(pr.path)}">▾ ${esc(pr.name)}${need ? `<span class="badge">${need}</span>` : ""}</a>` + inner;
     }
-    h += `</nav><div class="foot" id="quota-panel"><div>${t("quota")}</div>${quotaHTML()}
-      <div class="tools"><button data-do="lang">${t("lang_other")}</button><button data-do="theme">${t("theme")}</button>
+    h += `</div></nav><div class="foot" id="quota-panel"><div class="quota-details"><div>${t("quota")}</div>${quotaHTML()}</div>
+      <div class="tools" id="side-tools"><button data-do="lang">${t("lang_other")}</button><button data-do="theme">${t("theme")}</button>
       <button data-do="tests" aria-pressed="${TESTS}">${TESTS ? t("tests_hide") : t("tests_show", {n: HIDDEN})}</button></div></div>`;
-    const side = $("side");
-    const focused = document.activeElement && document.activeElement.id === "search";
-    const pos = focused ? document.activeElement.selectionStart : null;
+    const active = document.activeElement, focused = side.contains(active);
+    const scroll = open ? $("nav-more").scrollTop : 0;
+    const pos = active?.id === "search" ? active.selectionStart : null;
     side.innerHTML = h;
-    if (focused) { const s = $("search"); s.focus(); try { s.setSelectionRange(pos, pos); } catch (e) { /* ok */ } }
+    if (scroll && active?.id !== "search") $("nav-more").scrollTop = scroll;
+    side.querySelector(".nav a.cur")?.setAttribute("aria-current", "page");
+    if (focused) {
+      const next = active.id ? $(active.id) : [...side.querySelectorAll("a,button")].find(x =>
+        active.href ? x.href === active.href : x.dataset.do === active.dataset.do);
+      next?.focus({preventScroll: true});
+      if (pos != null) next?.setSelectionRange(pos, pos);
+    }
   }
   function subPath(pr, tk, p) { const f = findPiece(tk.pieces, p.id); return [pr.id, tk.id].concat((f ? f.chain : []).map(x => x.id)).concat([p.id]); }
   function stats(list) { return {n: list.length, d: list.filter(p => p.status === "done").length}; }
 
   /* ---------- overview ---------- */
+  /* Move the summary itself so the first Tab after the heading follows the visible reading order. */
+  const narrow = matchMedia("(max-width:720px)");
+  function placeToday() {
+    const main = $("main"), today = main.querySelector(".today"), waiting = $("waiting");
+    if (!today || !waiting || route().r[0] !== "all") return;
+    const active = document.activeElement;
+    (narrow.matches ? waiting : main.querySelector("h1")).after(today);
+    if (today.contains(active)) active.focus({preventScroll: true});
+  }
+  narrow.addEventListener("change", placeToday);
   function quotaWarn() {
     const bad = ((D && D.quota) || []).filter(w => w.used != null && !w.note && w.projected > 1).sort((a, b) => b.projected - a.projected)[0];
     return bad ? `<span class="warn">${t("ov_quota_bad", {a: agentName(bad.agent), p: Math.round(bad.projected * 100)})}</span>` : "";
@@ -222,7 +253,7 @@
     const ct = convTodos(), as = asks();
     let h = banner() + `<h1>${t("ov_title")}</h1>` + todayHTML() + unreadHTML();
     if (!tasks) {
-      h += `<p class="lead">${t("empty")}</p>` + startHTML() + (ct.length + as.length ? `<h2>${t("todo_all")}</h2><div class="todo">${askHTML(as)}${convTodoHTML(ct)}</div>` : "")
+      h += `<p class="lead">${t("empty")}</p>` + startHTML() + (ct.length + as.length ? `<h2>${t("todo_all")}</h2><div class="todo" id="waiting">${askHTML(as)}${convTodoHTML(ct)}</div>` : "")
         + sugHTML() + leadsHTML() + discRecentHTML() + othersHTML() + weekHTML();
       return h;
     }
@@ -234,7 +265,7 @@
     if (D.inbox) parts.push(`<span class="warn">${t("ov_inbox", {n: D.inbox})}</span>`);
     h += `<p class="lead">${parts.join(" · ")}</p>`;
     if (nwait) {
-      h += `<h2>${t("todo_all")}</h2><div class="todo">` + askHTML(as) + convTodoHTML(ct);
+      h += `<h2>${t("todo_all")}</h2><div class="todo" id="waiting">` + askHTML(as) + convTodoHTML(ct);
       todos.sort((a, b) => (a.p.act.kind === "review") - (b.p.act.kind === "review"));
       for (const x of todos) h += todoRow(x.p.act.kind === "review" ? "review" : "decide", href([x.pr.id, x.tk.id].concat(x.ch.map(c => c.id)), x.p.id),
         t(x.p.act.what), esc(x.p.title), esc(x.pr.name) + " › " + esc(cut(taskTitle(x.tk), 40)));
@@ -359,7 +390,7 @@
     const amount = t("today_spend", {u: cost(d), n: d.runs || 0});
     const units = D.billing && D.billing.mode === "subscription" ? " · " + t("today_units", {n: Number((d.quota_units || 0).toFixed(2))}) : "";
     const quotas = ((D && D.quota) || []).map(w => `${esc(agentName(w.agent))}${w.window ? " " + quotaWindow(w) : ""}: ${quotaValue(w)}${w.stale ? " (" + t("q_stale") + ")" : ""}`).join(" · ");
-    return `<section class="today" aria-label="${t("today_title")}"><b>${t("today_title")}</b> <a href="#/tokens?period=today&project=all">${amount}${units}</a> · <a href="#/all">${t("today_waiting", {n: d.waiting})}</a><br><a href="#/quota">${quotas || t("q_none")}</a><small>${t("today_basis")}</small></section>`;
+    return `<section class="today" aria-label="${t("today_title")}"><b>${t("today_title")}</b> <a href="#/tokens?period=today&project=all">${amount}${units}</a> · <a href="#/all">${t("today_waiting", {n: d.waiting})}</a><span class="quota-details"><br><a href="#/quota">${quotas || t("q_none")}</a></span><small>${t("today_basis")}</small></section>`;
   }
   /* H9: who is right the first time, per kind of work (judged pieces only) */
   function trackHTML() {
@@ -647,7 +678,10 @@
   /* While an input method composes a word nothing is redrawn or taken out of its box: that would break it off. */
   let composing = null;
   document.addEventListener("compositionstart", e => { composing = e.target; });
-  document.addEventListener("compositionend", () => { composing = null; });
+  document.addEventListener("compositionend", e => {
+    composing = null;
+    if (e.target.id === "search") updateSearch(e.target);
+  });
   const composed = async () => { while (composing?.isConnected) await new Promise(r => setTimeout(r, 60)); };
   async function post(path, body) {
     let r, j = {};
@@ -815,7 +849,7 @@
   function drawConv(pid, th) {
     const ta = $("saytext"), focused = ta && document.activeElement === ta, a = focused ? ta.selectionStart : 0, b = focused ? ta.selectionEnd : 0;
     const keep = window.scrollY;
-    $("main").innerHTML = renderConv(pid, th) + chatPanel();
+    replaceMain(renderConv(pid, th) + chatPanel());
     const nt = $("saytext");
     if (focused && nt) { nt.focus(); try { nt.setSelectionRange(a, b); } catch (e) { /* ok */ } }
     window.scrollTo(0, keep);
@@ -991,7 +1025,7 @@
   }
   function drawTokens() {
     const keep = window.scrollY;
-    $("main").innerHTML = renderTokens();
+    replaceMain(renderTokens());
     window.scrollTo(0, keep);
   }
 
@@ -1529,7 +1563,7 @@
     renderSide(r);
     if (sameRoute && document.activeElement && document.activeElement.id === "chat-input" && document.querySelector(".ui-chat")) return;
     const main = $("main");
-    if (r[0] === "runs") { main.innerHTML = r[1] ? runPageHTML(r[1]) : runListHTML(); return; }
+    if (r[0] === "runs") { replaceMain(r[1] ? runPageHTML(r[1]) : runListHTML()); return; }
     if (r[0] === "discuss") { main.innerHTML = discHTML(r[1]); return; }
     if (r[0] === "conv") { drawConv(r[1], r[2]); return; }
     if (r[0] === "tokens") {
@@ -1538,10 +1572,17 @@
       if (!sameRoute && params.get("project") === "all") TOKPROJ = "all";
       drawTokens(); return;
     }
-    if (r[0] === "quota") { main.innerHTML = banner() + `<h1>${t("quota")}</h1>` + quotaHTML(); return; }
+    if (r[0] === "quota") { replaceMain(banner() + `<h1>${t("quota")}</h1>` + quotaHTML()); return; }
     const pr = r.length ? findProject(r[0]) : null;
     const tk = pr && r[1] ? findTask(pr, r[1]) : null;
-    if (r[0] === "all") { main.innerHTML = renderOverview(); paintAct(); return; }
+    if (r[0] === "all") {
+      const active = document.activeElement, waitingLink = active?.matches("#waiting > a");
+      replaceMain(renderOverview()); placeToday(); paintAct();
+      if (sameRoute && waitingLink) {
+        [...main.querySelectorAll("#waiting > a")].find(a => a.href === active.href)?.focus({preventScroll: true});
+      }
+      return;
+    }
     if (!pr) { main.innerHTML = renderMap(r[0] === "map" ? r[1] : null) + chatPanel(); paintAct(); return; }   /* P2-10: #/ and #/map/<project> */
     if (!tk) {
       main.innerHTML = renderProject(pr); paintAct();
@@ -1560,7 +1601,30 @@
   }
 
   /* ---------- events (one listener; no inline handlers, the page's CSP forbids them) ---------- */
+  // Read focus at replacement time, not when the request started. The user may have moved on.
+  let headingHash = "";
+  function replaceMain(html) {
+    const keepHeading = headingHash === location.hash && document.activeElement?.matches("#main > h1");
+    $("main").innerHTML = html;
+    if (keepHeading) focusContent(false);
+  }
+  function focusContent(scroll = true) {
+    const main = $("main"), heading = main.querySelector("h1") || main;
+    headingHash = location.hash;
+    heading.tabIndex = -1;
+    heading.focus({preventScroll: true});
+    if (scroll) main.scrollIntoView({block: "start"});
+  }
+  let navTarget = "";
   document.addEventListener("click", (e) => {
+    if (e.target.closest("#nav-menu")) { toggleMenu(!$("side").classList.contains("expanded")); return; }
+    const link = e.target.closest("#nav a, .today a, #waiting > a, .pwrap .pcard, a[href='#/all']");
+    if (link && !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && !e.button) {
+      toggleMenu(false);
+      if (link.href === location.href) { e.preventDefault(); focusContent(); }
+      else navTarget = link.href;
+      return;
+    }
     const el = e.target.closest("[data-sel],[data-filt],[data-more],[data-btn],[data-tbtn],[data-rbtn],[data-lbtn],[data-reason],[data-do],[data-sug],[data-tperiod]");
     if (!el) return;
     if (el.dataset.tperiod) { TOKPERIOD = el.dataset.tperiod; drawTokens(); return; }
@@ -1624,6 +1688,10 @@
     }
   });
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && narrow.matches && $("side").classList.contains("expanded") && $("side").contains(e.target)) {
+      if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229 || composing?.isConnected) return;
+      e.preventDefault(); toggleMenu(false); $("nav-menu").focus(); return;
+    }
     if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches(".piece[data-sel]")) { e.preventDefault(); e.target.click(); }
     /* j / k: the next / previous piece that waits for you (not while typing) */
     if ((e.key === "j" || e.key === "k") && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target.closest && e.target.closest("input,textarea,select,[contenteditable]"))) {
@@ -1631,7 +1699,7 @@
     }
   });
   document.addEventListener("input", (e) => {
-    if (e.target.id === "search") { query = e.target.value; const {r} = route(); renderSide(r); }
+    if (e.target.id === "search" && !e.isComposing && composing !== e.target) updateSearch(e.target);
     if (e.target.id === "usdin" && ACT) ACT.usd = e.target.value;
     if (e.target.id === "saytext") {
       const key = e.target.dataset.saykey, max = (CONV && CONV.say_max) || 4000;
@@ -1652,7 +1720,11 @@
     if (ds.lead !== undefined && !!LEADOPEN[ds.lead] !== e.target.open) { LEADOPEN[ds.lead] = e.target.open; if (e.target.open) drawTokens(); }
   }, true);
   document.addEventListener("change", (e) => { if (e.target.id === "tokproj") { TOKPROJ = e.target.value; drawTokens(); } });
-  addEventListener("hashchange", render);
+  addEventListener("hashchange", () => {
+    render();
+    if (navTarget === location.href) focusContent();
+    navTarget = "";
+  });
 
   /* ---------- talking to ccx ui ---------- */
   async function api(path, opts) {
