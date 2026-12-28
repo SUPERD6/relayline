@@ -344,17 +344,40 @@ def test_inside_a_hook_the_wait_is_short_and_inside_the_budget():
     assert seen[1] == hookbudget.HOOK_LOCK_WAIT_S
 
 
+def test_two_busy_memory_locks_leave_time_for_the_rest_of_a_two_second_hook(tmp_path, monkeypatch):
+    elapsed = 0.0
+    waits = []
+
+    def busy(path, wait, held):
+        nonlocal elapsed
+        waits.append(wait)
+        elapsed += wait
+        raise held()
+
+    monkeypatch.setattr(oslock, "take", busy)
+    with hookbudget.using(hookbudget.Budget(2.0, clock=lambda: elapsed)):
+        for place in (paths(), project.ProjectPaths(tmp_path)):
+            with pytest.raises(memory.Busy), memory.locked(place):
+                pytest.fail("wrote under a busy lock")
+        assert len(waits) == 2 and all(0 < wait <= 0.5 for wait in waits)
+        assert hookbudget.time_left() >= 1.0
+
+
 class TestHooksSkipABusyLock(Env):
     HOOK = {"CCX_HOOK_TIMEOUT_S": "2", "CCX_NO_START_ARCHIVE": "1"}
 
     def test_session_start_skips_busy_memory_and_shows_it_next_time(self):
+        # Exercise real locks and cursor recovery. A hard timeout in an unrelated
+        # later step emits the saved hints but not buffered stderr. Test the actual
+        # two-second lock budget above, independently of runner load.
+        env = {**self.HOOK, "CCX_HOOK_TIMEOUT_S": "10"}
         p = paths()
         project.init(self.work)
         memory.add(p, "hub note one", by="codex")
         memory.add(project.ProjectPaths(self.work), "project line one", by="codex")
         with held(p.state / memory.LOCK_NAME), held(self.work / ".ccx" / memory.LOCK_NAME):
             t0 = time.monotonic()
-            r = self.ccx("mem", "delta", "--as", "claude", env=self.HOOK)
+            r = self.ccx("mem", "delta", "--as", "claude", env=env)
             took = time.monotonic() - t0
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertLess(took, 15)                            # a busy lock never waits out the old 10 s per step
@@ -366,7 +389,7 @@ class TestHooksSkipABusyLock(Env):
         self.assertFalse(hooktimeout.log_file(p).exists())   # inside the budget: no os._exit
         rows = [json.loads(x) for x in hooktimeout.error_log(p).read_text(encoding="utf-8").splitlines()]
         self.assertIn("shared memory notes", {x["step"] for x in rows})
-        r = self.ccx("mem", "delta", "--as", "claude", env=self.HOOK)
+        r = self.ccx("mem", "delta", "--as", "claude", env=env)
         self.assertIn("hub note one", r.stdout)                # the cursor had not moved
         self.assertIn("project line one", r.stdout)
 
