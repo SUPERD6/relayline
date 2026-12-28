@@ -215,9 +215,10 @@ def _rows(repo: Path, tree: str, names: list[str]) -> dict[str, tuple[bytes, byt
 PASSING = ".merge_file_"                                    # what git calls them
 
 
-def _away(f: Path) -> None:
+def _away(f: Path, check) -> None:
     """As `swap.put`, it waits for a program that looks at the file (Windows)."""
     for i in range(60):
+        check()
         try:
             return f.unlink()
         except PermissionError:
@@ -258,17 +259,15 @@ def written(repo: Path, base: str, names: list[str], work: Path, check) -> dict[
             if n not in rows or from_git.parent != top or not from_git.name.startswith(PASSING) or not stat.S_ISREG(os.lstat(from_git).st_mode):
                 raise swap.Cannot(f"git could not make these files as they were: {n}")             # an older git gives no name then, and says nothing
             shutil.copyfile(from_git, new)
-            check()
-            _away(from_git)
+            _away(from_git, check)
             if os.name != "nt":
                 os.chmod(new, usual | ((usual & 0o444) >> 2 if rows[n][0] == b"100755" else 0))
             out[n] = (swap.print_of(new), new)
     except BaseException as e:
         check()  # only the original checkout's directory can be compared to 'before'
         for x in {*top.glob(PASSING + "*")} - before:       # git may have stopped before it named them
-            check()
             with suppress(OSError):
-                _away(x)
+                _away(x, check)
         if isinstance(e, subprocess.CalledProcessError):
             raise swap.Cannot(f"git could not make these files as they were: {(e.stderr or b'').decode('utf-8', 'replace').strip() or f'exit {e.returncode}'}") from None
         raise
@@ -684,7 +683,9 @@ class Steps:
         size = max((len(x.split()[1]) for each in (self.entries or rows).values() for x in each), default=40)
         said = [f"0 {'0' * size}\t{n}\0" for n in rows]                 # all of them out first: `d` cannot come in beside `d/a`
         said += [f"{e}\t{n}\0" for n, entries in rows.items() for e in entries]
-        _git(self.repo, "update-index", "-z", "--replace", "--index-info", data=b"".join(map(os.fsencode, said)))
+        data = b"".join(map(os.fsencode, said))
+        swap.check()  # both join_index and the rollback of an earlier update
+        _git(self.repo, "update-index", "-z", "--replace", "--index-info", data=data)
 
     def back(self, move, check=lambda: None) -> list[str]:
         """-> what is not as it was; what somebody else changed meanwhile stays as they have it. `move(from, to)`: for the new

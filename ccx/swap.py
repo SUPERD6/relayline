@@ -13,11 +13,33 @@ import signal
 import stat
 import threading
 import time
+from collections.abc import Callable
+from contextvars import ContextVar
 from pathlib import Path
 
 from .lang import Keyed
-from .logfile import replace, to_disk
+from .logfile import to_disk
 from .untracked import behind_link
+
+
+_CHECK: ContextVar[Callable[[], None] | None] = ContextVar("ccx_swap_check", default=None)
+
+
+@contextlib.contextmanager
+def guarded(checkout: Callable[[], None]):
+    """Guard all writes in this undo, including retries, cleanup and rollback. Other users of swap
+    (and simultaneous calls in other threads) keep their own context, as with keptgit.kept."""
+    token = _CHECK.set(checkout)
+    try:
+        yield
+    finally:
+        _CHECK.reset(token)
+
+
+def check() -> None:
+    """The checkout must still be ours. A refusal must escape even best-effort cleanup."""
+    if checkout := _CHECK.get():
+        checkout()
 
 
 class Cannot(Keyed):
@@ -65,7 +87,9 @@ def same_text(a: str | None, b: str | None) -> bool:
 
 
 def copy_file(src: Path, dst: Path) -> None:
+    check()
     dst.parent.mkdir(parents=True, exist_ok=True)
+    check()
     shutil.copy2(src, dst, follow_symlinks=False)
 
 
@@ -77,6 +101,7 @@ def remove(top: Path, f: Path, was: str | None) -> None:
         if folder == top:
             break
         try:
+            check()
             folder.rmdir()
         except OSError:
             break
@@ -96,9 +121,19 @@ def aside(target: Path) -> Path:
 def put(new: Path, target: Path) -> None:
     """Give the file `new` this name. FileExistsError when there is something of that name; nothing is written over. As `replace`,
     it waits for a program that looks at a file (Windows)."""
+    _move(_put, new, target)
+
+
+def replace(new: Path, target: Path) -> None:
+    """As logfile.replace, but a busy file can be in a different checkout by the next try."""
+    _move(os.replace, new, target)
+
+
+def _move(move, new: Path, target: Path) -> None:
     for i in range(60):
         try:
-            return _put(new, target)
+            check()
+            return move(new, target)
         except PermissionError:
             if i == 59:
                 raise
@@ -109,12 +144,14 @@ def _put(new: Path, target: Path) -> None:
     if os.name != "nt":                                    # there a rename does that by itself
         try:
             os.link(new, target, follow_symlinks=False)
+            check()
             return os.unlink(new)
         except FileExistsError:
             raise
         except (OSError, NotImplementedError):             # no second name for a file on this disk
             if os.path.lexists(target):
                 raise FileExistsError(errno.EEXIST, "there is a file of that name", str(target)) from None
+        check()
     os.rename(new, target)
 
 
@@ -167,10 +204,12 @@ def _holds(old: Path, name: str) -> Cannot:
 def _gone(old: Path) -> None:
     for _ in range(60 if os.name == "nt" else 2):          # in use there, for a moment: the next call takes away what stays
         try:
+            check()
             return old.unlink(missing_ok=True)
         except OSError:
             with contextlib.suppress(OSError):
                 if not old.is_symlink():                   # Windows does not delete one that is only for reading
+                    check()
                     old.chmod(stat.S_IWRITE)
             time.sleep(0.05)
 
@@ -192,6 +231,7 @@ def place(src: Path, target: Path, was: str | None) -> None:
     """A copy of `src` in the place of `target`, which is `was`."""
     if target.is_dir() and not target.is_symlink():        # only empty folders are left in it: `swap` looked
         for folder, _, _ in os.walk(target, topdown=False):
+            check()
             os.rmdir(folder)
     new = beside(target)
     try:
@@ -204,6 +244,7 @@ def place(src: Path, target: Path, was: str | None) -> None:
         switch(new, target, was)
     finally:
         with contextlib.suppress(OSError):
+            check()
             new.unlink()
 
 
@@ -231,6 +272,7 @@ def swap(top: Path, moves: list[tuple], kept: str = "") -> None:
         raise Cannot(f"the copy of {lost[0]} is not there any more")
     for name in now:                                       # one that was killed while it wrote a file left this
         with contextlib.suppress(OSError):
+            check()
             beside(top / name).unlink()
     begun = []
     try:
@@ -247,6 +289,7 @@ def swap(top: Path, moves: list[tuple], kept: str = "") -> None:
             begun.remove(name)
             exc = Saved(name, exc.also)                     # with the folder it is in
         with no_stop():
+            check()
             going = [m for m in todo if m[0] in begun]
             with contextlib.suppress(OSError):             # one that was in use as it was to go (Windows) would stop that
                 recover(top, {name: (was, to) for name, was, _, to, _ in going}, strict=False)

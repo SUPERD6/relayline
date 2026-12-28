@@ -3475,18 +3475,25 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             raise Refused("changed", detail="undo snapshot changed after approval")
     repo, base = Path(snap["repo"]), git_base(snap)
     record = ledger.load_run(p, run_id) if "named_worktree" in snap else {}
+    # Automatic copies have no recorded owner. At least bind this undo to the directory it
+    # started in, even if another unmarked worktree takes its place during the operation.
+    try:
+        automatic = repo.stat() if not record and worktree_repo(repo) is not None else None
+    except OSError as exc:
+        raise _CheckoutChanged("automatic worktree unavailable") from exc
     named_worktree.require_undo(record, snap)
-    watch = bool(record) or worktree_repo(repo) is not None
 
     def check_copy(*, full: bool = False) -> None:
-        if not watch:
+        if not record and automatic is None:
             return
         try:
+            if automatic is not None and not os.path.samestat(automatic, repo.stat()):
+                raise ValueError("automatic worktree moved or replaced")
             if full:
                 named_worktree.require_undo(record, snap)
             else:
                 named_worktree.check_copy(record, repo)
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
             raise _CheckoutChanged(str(exc)) from exc
 
     # #1237: no commit at the start and no copy of the tracked files in the snapshot (an older ccx wrote it): there is
@@ -3520,12 +3527,15 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             raise _bad_record(run_id, name, "after.untracked", end["untracked"], base)
     before_untracked = at_start | set(between)
     beside = [] if git_failed else undoback.beside(repo, base, [*sorted(before_untracked), *changed], untracked)
-    if beside:
-        check_copy()  # even a preview can recover a file left by an interrupted undo
-    if not git_failed and _recovered(p, repo, beside, apply):
-        rc_d, changed, added = _added_since(repo, base, snap.get("head"), snap.get("start_index"))
-        rc_u, untracked = _git_z(repo, "ls-files", "--others", "--exclude-standard")
-        git_failed = rc_d != 0 or rc_u != 0
+    if beside:  # even a preview can recover a file left by an interrupted undo
+        with swap.guarded(check_copy):
+            check_copy()
+            recovered = _recovered(p, repo, beside, apply)
+            check_copy()
+        if recovered:
+            rc_d, changed, added = _added_since(repo, base, snap.get("head"), snap.get("start_index"))
+            rc_u, untracked = _git_z(repo, "ls-files", "--others", "--exclude-standard")
+            git_failed = rc_d != 0 or rc_u != 0
     # .ccx/ is ccx's own folder (copies, moved-aside files, notes): never "new files" (#871), as in diffstat / unchanged
     # nor what is in a folder that was there and could not be looked into, or was a repository of its own
     closed = (".ccx/", *(n for n in before_untracked if n.endswith("/")))
@@ -4037,7 +4047,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         had_moves = bool(back.moves)  # saved_since can remove entries after Back wrote them
         steps = None                             # from here on it is all or nothing: what goes wrong takes back what was done
         try:
-            with ExitStack() as copies_held:
+            with swap.guarded(check_copy), ExitStack() as copies_held:
                 for rel in gone:
                     if rel not in saved:
                         continue
@@ -4163,10 +4173,11 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         except BaseException as e:
             if steps is None:
                 raise
-            with swap.no_stop():
+            with swap.no_stop(), swap.guarded(check_copy):
                 try:
                     check_copy(full=True)
                     left = steps.back(lambda src, dst: _move_new(repo, src, dst), check_copy)
+                    check_copy()
                 except _CheckoutChanged as changed:
                     if (steps.moved or (back.done and had_moves) or (steps.git_wrote and (todo or steps.joined))
                             or (steps.unstaged and planned)):

@@ -298,7 +298,8 @@ def hidden(repo: Path, names: set[str]) -> list[str]:
 
 def put_back(repo: Path, base: str, names: list[str], run_dir: Path, wrote: dict[str, str] | None = None, fresh: Iterable[str] = ()) -> list[str]:
     """After these files were written as they are in `base`: make them what they were on disk when the run of `run_dir` began, byte
-    for byte. -> those of which that cannot be said: their text is back, their line ends are as git writes them. Never raises.
+    for byte. -> those of which that cannot be said: their text is back, their line ends are as git writes them.
+    A change of checkout stops the undo even when a failed comparison would not.
     `wrote`: gets the print of each that is written again. `fresh`: those that git did not write itself, so its index has another size of them."""
     wrote = {} if wrote is None else wrote
     left, done, ids = dict.fromkeys(names), [], {}
@@ -353,16 +354,20 @@ def _look_again(repo: Path, names: list[str], ids: dict[str, bytes]) -> None:
             if (tag, stage) == (b"H", b"0") and x == ids[os.fsdecode(name)]:       # not one marked "take it for unchanged"
                 rows.append(mode + b" " + x + b"\t" + name + b"\0")
     if rows:
-        _git(repo, "update-index", "-z", "--index-info", data=b"".join(rows))
+        data = b"".join(rows)
+        swap.check()  # the rows came from this checkout's index, possibly several Git calls ago
+        _git(repo, "update-index", "-z", "--index-info", data=data)
 
 
 def _write(f: Path, data: bytes, was: os.stat_result, now: bytes) -> None:
     """`now`: what is in it, as `was` says it was when that was read."""
+    swap.check()
     fd, tmp = tempfile.mkstemp(prefix=".ccx-", dir=f.parent)
     try:
         with os.fdopen(fd, "wb") as h:
             h.write(data)
             to_disk(h)
+        swap.check()
         os.chmod(tmp, stat.S_IMODE(was.st_mode))
         try:
             swap.switch(Path(tmp), f, hashlib.sha256(now).hexdigest() + ("+x" if os.name != "nt" and was.st_mode & 0o100 else ""))
@@ -370,5 +375,6 @@ def _write(f: Path, data: bytes, was: os.stat_result, now: bytes) -> None:
             raise OSError(str(exc)) from exc
     except BaseException:
         with suppress(OSError):
+            swap.check()
             os.unlink(tmp)
         raise
