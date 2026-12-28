@@ -1427,6 +1427,9 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         if not is_test(r, scratch):
             real_by_root.setdefault(top_of(root_of(r)), []).append(r)
     for pr in projects:
+        # A start can be listed before any task exists. It cannot supply a board to the map.
+        if all(t["kind"] == "start" for t in pr["tasks"]):
+            continue
         root = _resolved(pr["path"])
         try:
             maps.append(project_map(rd, p, pr, real_by_root.get(root, []), verdicts,
