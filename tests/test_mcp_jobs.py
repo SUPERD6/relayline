@@ -1995,6 +1995,10 @@ class TestJobs(JobsEnv):
             else:
                 self.assertEqual((result.get("followed_from"), result["run_id"]), (work, active))
             self.assertEqual((jobs.p.runs / active / "stop.request").exists(), not finished_before, result)
+            if outcome == "pending" and left:
+                # The execution process has exited. Its owner has not written a final record yet.
+                result = stop._goes_on({**result, "process_exited": True},
+                                       [(4242, "server", "2026-12-26 01:00:00")])
             return result
 
         with mock.patch.object(jobs, "_sweep"), mock.patch.object(jobs, "_may_start"), \
@@ -2027,6 +2031,12 @@ class TestJobs(JobsEnv):
     def test_a_fix_that_finished_on_its_own_left_a_process_running(self):
         self.assertEqual(self._stop_by_an_answer(outcome="ok", left=True),
                          ("done", "the fix after its late review has ended, but not all it started"))
+
+    def test_a_process_exit_does_not_finish_the_fix_while_its_record_is_pending(self):
+        state, message = self._stop_by_an_answer(outcome="pending", left=True)
+        self.assertEqual(state, "running")
+        self.assertIn("not yet confirmed", message)
+        self.assertIn("still running", message)
 
     def test_how_the_fix_ended_while_stopping_by_an_answer(self):
         fix = "the fix after its late review"

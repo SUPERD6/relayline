@@ -151,6 +151,8 @@ def _late_stop_message(out: dict, fix: dict | None) -> str:
         stopped = out.get("stopped")
         ended = out.get("fix_run") or stopped and out.get("had_ended")
     if (out.get("left_running") or {}).get("sub_agent_ended"):
+        if fix and not (ended or stopped):
+            return what + " is not yet confirmed to have ended; its agent exited but other processes are still running"
         if fix and not stopped:
             return what + " has ended, but not all it started"
         return what + " was stopped, but not all it had started; files may be half changed"
@@ -1587,7 +1589,12 @@ class Jobs:
                     if followed or not out.get("followed_from") and self._first(named) == work:
                         current, running = self._record(named)
                         fix = current
-                return self._short(a["id"], current, running) | {"stop": _late_stop_message(out, fix)}
+                reply = self._short(a["id"], current, running)
+                if fix and (others := (out.get("left_running") or {}).get("others")):
+                    from .receipt import left_behind
+                    if names := left_behind(fix, others=others):
+                        reply["left_running"] = names
+                return reply | {"stop": _late_stop_message(out, fix)}
             if not running:
                 return self._short(a["id"], rec, False)
             out = self._ccx("stop", rec["run_id"], "--wait", "10")
