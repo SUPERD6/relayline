@@ -99,6 +99,7 @@ class TestImageInput(AdapterEnv):
     def test_image_failure_overrides_a_successful_answer_and_zero_exit(self):
         for name, message in (("FAKE_ERROR_ITEM", "Could not attach image. Ignoring this input."),
                               ("FAKE_ERROR_EVENT", "Input image rejected: blocked by policy"),
+                              ("FAKE_ERROR_EVENT", "Failed to upload file: shot.png"),
                               ("FAKE_ERROR_EVENT", "Image input is not supported by this model.")):
             with self.subTest(name=name):
                 before = len(self.calls())
@@ -467,7 +468,13 @@ def test_invalid_receipt_values_remain_contradictions_without_echoing_them(value
 @pytest.mark.parametrize("message,refused", [
     ("Input attachment shot.png rejected: file too large", True),
     ("Skipping attachment 'my screenshot.PNG': invalid format", True),
+    ("Failed to upload file: shot.png", True),
+    ('Failed to upload the local file = "one shot.PNG"', True),
+    ("Unable to open input file: my_shot.png", True),
     ("Unsupported format for input image", True),
+    ("Failed to upload file: notes.txt about shot.png", False),
+    ("Failed to upload file: shot.png.txt", False),
+    ("Failed to upload file: preview of shot.png", False),
     ("Unable to read the thumbnail for shot.png", False),
     ("Failed to load a preview of the input image shot.png", False),
     ("Failed to load a preview of attachment shot.png", False),
@@ -485,6 +492,13 @@ def test_rejection_must_target_the_input(source, message, refused):
         assert not answer.ok and answer.kind == "image_refused" and answer.result is None
     else:
         assert answer.ok and answer.result["status"] == "done"
+
+
+def test_upload_failure_quoted_in_the_answer_is_not_a_diagnostic():
+    reply = {"status": "done", "summary": "The test expected 'Failed to upload file: shot.png'."}
+    event = {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(reply)}}
+    answer = codex.parse_codex(codex.image_event(json.dumps(event)), "", 0, None)
+    assert answer.ok and answer.result == reply
 
 
 def test_refusals_and_recoverable_diagnostics_are_distinct():

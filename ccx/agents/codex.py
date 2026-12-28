@@ -366,10 +366,11 @@ WINDOWS_SHELL = ("[ccx note: Windows] Your shell is Windows PowerShell 5.1. File
 IMAGE_REFUSED = "Codex rejected or ignored an --image input. Check native image support and the selected files."
 _IMAGE = re.compile(r"--image\b|\b(?:images?|input attachments?|(?<!\.)png)\b")
 _DERIVED_IMAGE = re.compile(r"\b(?:images?\s+)?(?:cache|thumbnails?|previews?)\b(?:\s+(?:for|of)\b.*)?")
+_FILE_SEP = r"(?:\s*[:=]\s*|\s+)"
 _PNG_INPUT = re.compile(
     r"\b(?:attach(?:ing|ments?)?|decod(?:e|ing)|(?:load|open|read|send|upload)(?:ing)?)"
-    r"(?:\s*[:=]\s*|\s+)(?:(?:the|an?|local|input|file)\s+)*"
-    r"""(?:"[^"]+\.png"|'[^']+\.png'|\S+\.png\b)""")
+    rf"{_FILE_SEP}(?:(?:the|an?|local|input)\s+)*(?:file{_FILE_SEP})?"
+    r"""(?:"[^"]+\.png"|'[^']+\.png'|\S+\.png\b(?!\.\S|[/\\-]))""")
 _REJECTION = re.compile(
     r"\b(?:unsupported|invalid|unrecognized|unexpected|ignored?|ignoring|skipped|skipping|discarded|dropped|"
     r"rejected|refused|unreadable|missing|failed|failure|unable|cannot|can't|couldn't|not (?:be )?(?:found|available|"
