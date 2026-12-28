@@ -1084,6 +1084,112 @@ class TestReads(AdapterEnv):
         self.assertEqual([n for n in recovered["needs"] if n["kind"] == "question"], look["needs"])
         self.assertTrue(any(n["kind"] == "look" and "confirm" in n["yourself"] for n in recovered["needs"]))
 
+    def test_a_readable_worktree_queue_cannot_take_another_projects_run(self):
+        _, (side,) = self.held_worktrees("side")
+        other = side.parent / "other"
+        other.mkdir()
+        rid = self.record(cwd=str(other), result={"status": "blocked", "summary": "waiting", "open_questions": ["Real?"]})
+        [before] = [n for n in self.ask("look", only=["needs"])["needs"] if n["ask"] == "Which colour?"]
+        queue.update(side, "q1", run=rid)
+        look = self.ask("look")
+        self.assertEqual([(n.get("job"), n["ask"]) for n in look["needs"]], [(rid, "Real?")])
+        self.assertEqual(look["unread"], ["needs"])
+        [row] = look["jobs"]
+        self.assertIn("go_on", row["can"])
+        self.assertNotIn("ccx q", row["proof_why"])
+        self.assertEqual(row["need"], look["needs"][0]["id"])
+        self.assertEqual(self.ask("look", caller=Caller("ai", "claude", side))["needs"], [])
+        self.no("changed", "answer", {"need": before["id"], "option": "blue", "request_id": "old"})
+
+    def test_a_queue_cannot_resume_another_checkouts_attempt_or_report_it_merged(self):
+        main = self.work.resolve()
+        _, (side,) = self.held_worktrees("side")
+        copy = main / ".ccx" / "worktrees" / "one"
+        copy.mkdir(parents=True)
+        rid = self.record(cwd=str(copy), asked_in=str(main), label="q:q1", parent_run="q-1")
+        queue.update(side, "q1", tries=[{"run": rid, "why": "stopped"}])
+        self.assertIn("go_on", self.row(rid)["can"])
+        queue.update(side, "q1", run=rid, worktree=str(copy), status="done", merged="abc")
+        self.assertEqual(self.row(rid)["in_folder"], "no")
+        queue.add(main, "mine", "work")
+        queue.update(main, "q1", run=rid, worktree=str(copy), status="done", merged="abc")
+        self.assertEqual(self.row(rid)["in_folder"], "yes")
+
+    def test_only_the_owning_worktree_can_claim_a_shared_run_number(self):
+        _, (left, right) = self.held_worktrees("left", "right")
+        rid = self.record(cwd=str(right), label="q:q1", parent_run="q-1",
+                          result={"status": "blocked", "summary": "waiting", "open_questions": ["Which colour?"]})
+        for root in (left, right):
+            queue.update(root, "q1", run=rid)
+        look = self.ask("look")
+        [need], [row] = look["needs"], look["jobs"]
+        self.assertEqual(look["unread"], ["needs"])
+        self.assertEqual(need["job"], rid)
+        for text in (need["yourself"], row["proof_why"]):
+            self.assertIn(runroot.in_folder(right), text)
+        self.assertNotIn("go_on", row["can"])
+        queue.update(right, "q1", run=None)
+        self.assertIn("go_on", self.row(rid)["can"])
+
+    def test_two_pieces_claiming_a_run_without_a_piece_label_are_ambiguous(self):
+        from ccx import decisions
+
+        _, (side,) = self.held_worktrees("side")
+        rid = self.record(cwd=str(side), result={"status": "blocked", "summary": "waiting", "open_questions": ["Real?"]})
+        decisions.hold(side, queue.add(side, "another", "work")["id"], "Another?", None)
+        for i in ("q1", "q2"):
+            queue.update(side, i, run=rid)
+        look = self.ask("look")
+        self.assertEqual(look["unread"], ["needs"])
+        self.assertEqual([(n["job"], n["ask"]) for n in look["needs"]], [(rid, "Real?")])
+        self.assertIn("go_on", look["jobs"][0]["can"])
+
+    def test_a_run_in_a_private_copy_still_finds_its_linked_queue(self):
+        _, (side,) = self.held_worktrees("side")
+        projects.save(self.p, {"projects": []})
+        copy = side.parent / ".ccx-worktrees" / side.name / "attempt"
+        copy.mkdir(parents=True)
+        rid = self.record(cwd=str(copy), label="q:q1", asked_in=str(side), parent_run="q-1",
+                          result={"status": "blocked", "summary": "waiting", "open_questions": ["Which colour?"]})
+        queue.update(side, "q1", run=rid, worktree=str(copy))
+        look = self.ask("look")
+        [need], [row] = look["needs"], look["jobs"]
+        self.assertEqual((need["job"], need["project"]), (rid, viewdata.project_key(self.work.resolve())))
+        self.assertIn(f"ccx q{runroot.in_folder(side)} decide q1.1", need["yourself"])
+        self.assertNotIn("go_on", row["can"])
+        self.assertNotIn("unread", look)
+
+    def test_a_bad_attempt_only_hides_its_piece(self):
+        from ccx import decisions
+
+        _, (side, other) = self.held_worktrees("side", "other")
+        decisions.hold(side, queue.add(side, "good", "work")["id"], "Another?", None)
+        for tries in ([None], [{"run": [], "why": "oops"}], 1):
+            with self.subTest(tries=tries):
+                queue.update(side, "q1", tries=tries)
+                look = self.ask("look")
+                self.assertEqual(look.get("unread"), ["needs"])
+                self.assertCountEqual([n["ask"] for n in look["needs"]], ["Which colour?", "Another?"])
+                self.assertIn(runroot.in_folder(other), next(n["yourself"] for n in look["needs"] if n["ask"] == "Which colour?"))
+
+    def test_matching_main_and_linked_titles_still_show_the_queue(self):
+        from ccx import decisions
+
+        main = self.work.resolve()
+        _, (side, namesake) = self.held_worktrees("topic", f"elsewhere/{main.name}")
+        decisions.hold(main, queue.add(main, side.name, "work")["id"], "Which colour?", "blue,red")
+        for title in (side.name, main.name):
+            for root in (main, side, namesake):
+                queue.update(root, "q1", title=title)
+            needs = self.ask("look", only=["needs"])["needs"]
+            self.assertEqual(len({n["why"] for n in needs}), 3)
+            for root in (main, side, namesake):
+                [need] = [n for n in needs if runroot.in_folder(root) in n["yourself"]]
+                self.assertIn(root.name, need["why"])
+                self.assertIn(title, need["why"])
+                if root != side:
+                    self.assertIn(root.parent.name, need["why"])
+
     def test_identical_worktree_questions_name_the_folder_without_secrets(self):
         secret = "sk-" + "a1b2" * 8
         _, roots = self.held_worktrees("left/topic", "right/topic", secret)
