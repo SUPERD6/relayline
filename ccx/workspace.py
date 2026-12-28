@@ -3214,12 +3214,17 @@ def chain_running(p: Paths, run_id: str, patience: ledger.Patience | None = None
         snap = _json_or_none(d / "undo.json")
         if isinstance(snap, dict) and snap.get("chain_from") == run_id:
             return d.name, None
-        cur, seen = rec, 0
-        while cur and cur.get("resumed_from") and seen < 6:
-            prev = str(cur["resumed_from"])
+        cur, current_id, seen = rec, d.name, 0
+        while cur and (prev := cur.get("resumed_from")) not in (None, "") and seen < 6:
+            if not printed.is_run_id(prev):
+                # The running job may still depend on this work. Report the
+                # record that lost its parent, never the untrusted value.
+                unsure = unsure or (d.name, current_id)
+                break
             if prev == run_id:
                 return d.name, None
             cur, why = ledger.look_record(p.runs / prev / "run.json", patience=patience)
+            current_id = prev
             if why in (ledger.REFUSED, ledger.DAMAGED):       # this run does work, on what is not known
                 unsure = unsure or (d.name, prev)
             seen += 1

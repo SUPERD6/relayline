@@ -178,7 +178,10 @@ def first_commit(p: Paths, record: dict, snap: dict | None = None) -> tuple[str,
         if on.get("began"):
             return str(on["began"]), unsure
         # first what it resumes, whose route it has too: that one tells more when the run `again_of` cannot be read
-        before = (None if record.get("continued") else record.get("resumed_from")) or route.get("again_of") or (
+        parent = None if record.get("continued") else record.get("resumed_from")
+        if parent not in (None, "") and not is_run_id(parent):
+            return commit, rid
+        before = parent or route.get("again_of") or (
             None if record.get("continued") else record.get("merge_of") or _reviewed(record))
         if not before:
             break

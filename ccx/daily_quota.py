@@ -29,6 +29,7 @@ from pathlib import Path
 from . import ledger
 from .config import Paths
 from .memory import loads_line, log_lines, read_log_text
+from .printed import is_run_id
 from .rungs import model_of
 from .ways import INTERNAL
 from .workspace import worktree_repo
@@ -147,8 +148,8 @@ def _is_new_root(p: Paths, rec: dict) -> bool:
     """One original task is one event: a run is a root when no run it was resumed from hit the limit. A chain that
     cannot be read (a parent run.json is missing) counts only if this run hit the limit by itself."""
     cur, n = rec, 0
-    while cur.get("resumed_from") and n < 20:
-        cur = _load(p, cur["resumed_from"])
+    while (parent := cur.get("resumed_from")) not in (None, "") and n < 20:
+        cur = _load(p, parent) if is_run_id(parent) else None
         if cur is None:
             return _own_hit(rec)
         if _raw_hit(cur):
@@ -168,8 +169,9 @@ def _running_resumes(p: Paths, ctx: dict) -> dict[str, list[str]]:
             dirs = []
         for d in dirs:
             rec = _load(p, d.name)
-            if rec and rec.get("resumed_from") and (rec.get("status") == "running" or rec.get("state") == "running"):
-                found.setdefault(str(rec["resumed_from"]), []).append(d.name)
+            if (rec and is_run_id(parent := rec.get("resumed_from"))
+                    and (rec.get("status") == "running" or rec.get("state") == "running")):
+                found.setdefault(parent, []).append(d.name)
         ctx["running"] = found
     return ctx["running"]
 

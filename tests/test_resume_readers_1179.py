@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from ccx import review_task, workspace
+from ccx import daily_quota, review, review_task, workspace
 from ccx.commands import workqueue
 from ccx.config import Paths
 from ccx.request import Request
@@ -60,6 +60,44 @@ def test_pending_fix_does_not_count_an_unrelated_run(broken):
     assert workqueue._fixed(p, {**middle, "review_of": "7"})["run_id"] == "7"
 
 
+def test_a_review_cannot_claim_a_complete_change_list_or_start(broken):
+    p, middle, _ = broken
+    record = {**middle, "result": {"files_changed": ["here.py"]}}
+    assert review.own_words(p, record) == ({"here.py"}, False, False)
+    assert review_task.first_commit(p, record, {"head": "near"}) == ("near", "middle")
+
+
+def running(p, middle):
+    (p.runs / "middle" / "run.json").write_text(
+        json.dumps({**middle, "state": "running"}), encoding="utf-8")
+
+
+def test_an_unknown_live_parent_blocks_undo_without_lending_it_an_id(broken):
+    p, middle, _ = broken
+    running(p, middle)
+    assert workspace.chain_running(p, "7") == ("middle", "middle")
+    assert workspace.chain_running(p, "other") == ("middle", "middle")
+
+
+def test_undo_names_the_record_holding_the_bad_link(tmp_path):
+    p, middle, _ = chain(tmp_path, {"bad": 1})
+    live = p.runs / "latest"
+    live.mkdir()
+    (live / "run.json").write_text(
+        json.dumps({"run_id": "latest", "state": "running", "resumed_from": middle["run_id"]}),
+        encoding="utf-8")
+    assert workspace.chain_running(p, "7") == ("latest", "middle")
+    assert workspace.chain_running(p, "middle") == ("latest", None)
+
+
+def test_quota_does_not_count_an_unreadable_link_as_a_root_or_a_live_resume(broken):
+    p, middle, _ = broken
+    running(p, middle)
+    assert not daily_quota._is_new_root(p, middle)
+    assert daily_quota._is_new_root(p, {**middle, "quota_stop": True})
+    assert daily_quota._running_resumes(p, {}) == {}
+
+
 def test_readers_follow_a_valid_resume(tmp_path):
     p, middle, fix = chain(tmp_path, "7")
     assert workspace.run_snapshot(p, middle) == {"base": "original", "began_in": "7"}
@@ -67,6 +105,12 @@ def test_readers_follow_a_valid_resume(tmp_path):
     assert review_task.find_task(p, fix) == ("original brief", None)
     assert review_task.task_for_review(p, fix) == "original brief"
     assert workqueue._fixed(p, middle)["run_id"] == "7"
+    running(p, middle)
+    assert workspace.chain_running(p, "7") == ("middle", None)
+    assert workspace.chain_running(p, "other") is None
+    assert daily_quota._running_resumes(p, {}) == {"7": ["middle"]}
+    assert daily_quota._is_new_root(p, middle)
+    assert review_task.first_commit(p, middle, {"head": "near"}) == ("near", "")
 
 
 def test_a_nearer_brief_survives_a_broken_user_task_search(tmp_path):
