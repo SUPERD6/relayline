@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from . import holds, ledger, queue as wq
+from .fixrounds import FIX_ROUND_STEP
 from .osproc import git_exe, pid_alive
 from .runners import same_process
 from .verdicts import receipt_matches
@@ -48,6 +49,27 @@ def _of_dispatch(rec: dict, live: str) -> bool:
         return rec["queue_dispatch_id"] == live
     return rec.get("run_id") == live or (
         "dispatch_id" not in rec and (rec.get("review_of") or rec.get("resumed_from")) == live)
+
+
+def _fix_refused(parent: dict) -> bool:
+    """Did the parent rule out a fix before it started? A stop or a verdict can come after a paid fix."""
+    cap = parent.get("max_usd")
+    if isinstance(cap, dict) and cap.get("stopped_before") == "fix round":
+        return True
+    review = parent.get("review") or {}
+    if not isinstance(review, dict):
+        return False
+    if review.get("late"):
+        # The reason alone can also mean that attaching a paid fix failed.
+        return parent.get("late_fix_refused") is True and bool(parent.get("fix_round_not_started"))
+    if parent.get("fix_round_not_started") or parent.get("repo_settings_not_compared"):
+        return True
+    if parent.get("state") == "finished" and "session_id" in parent and parent["session_id"] is None:
+        return True  # delegate needs a session. Older records can omit the field even when a fix ran.
+    earlier = parent.get("model_allowlist_earlier")
+    stops = earlier if isinstance(earlier, list) else ()
+    return any(isinstance(stop, dict) and stop.get("step") == FIX_ROUND_STEP
+               for stop in (parent.get("model_allowlist"), *stops))
 
 
 def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[dict]:
@@ -111,12 +133,7 @@ def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[
     if unread is not None:
         found = {r["run_id"] for r in current}
         parent = current[0] if live in found else {}
-        # A late review can write the same reason field before a decision or after a paid fix.
-        # Without explicit evidence of refusal (including older records), keep waiting.
-        review = parent.get("review") or {}
-        refused_before_start = (parent.get("fix_round_not_started") and isinstance(review, dict)
-                                and (not review.get("late") or parent.get("late_fix_refused") is True))
-        if parent.get("kind") == "review_issues" and (refused_before_start or len(found & owned) == 2):
+        if parent.get("kind") == "review_issues" and (_fix_refused(parent) or len(found & owned) == 2):
             # The only possible fix (fixrounds.fix_rounds) was explicitly refused or found by its link.
             # Drop guesses, not records known to belong to this dispatch.
             waiting.clear()
