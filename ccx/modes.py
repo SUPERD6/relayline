@@ -125,6 +125,10 @@ _VERSION = r"v?\d+(?:\.\d+)*(?:[-+][\w.-]+)?"
 _NEWS = re.compile(_POLITE + r"update\s+from\b", re.I)
 _REPORT_TITLE = re.compile(r"(?:\b(?:summary|report|status|news|quote|example)|摘要|报告|进展|进度|状态|总结|引用|示例)\s*$", re.I)
 _QUOTES = ("“”", "‘’", "''", '""', "``")
+# Keep a matched pair intact. A colon in a quoted location (auth.py:42:7)
+# separates coordinates, not a new clause or a status field.
+_QUOTED = "|".join(rf"{left}[^{right}\r\n]+{right}" for left, right in _QUOTES)
+_LOCATION = r"已经?定位(?:到|在)\s*"
 # A command can have options and paths. Keep it separate from Chinese prose
 # describing results ("运行 pytest -q 的结果"). A quoted argument admits
 # spaces but still requires a closing quote and a complete command.
@@ -137,7 +141,7 @@ _COMMAND_ARG = re.compile(rf"(?:[-\w]+=)?(?:{_QUOTED_ARG})|{_ARGUMENT}")
 _SELECTOR = re.compile(rf"(?<!\S)(?:-k|-m|--filter|--keyword|--grep|--match)[ \t]+(?:{_COMMAND_ARG.pattern})(?=\s|$)")
 _COMMAND = rf"[a-zA-Z][a-zA-Z0-9._/-]*(?:[ \t]+(?:{_COMMAND_ARG.pattern}))*"
 _TEST_STEP = rf"(?:测(?:试)?一下|(?:运行|跑)(?:一下|一遍)?\s*(?:[\u4e00-\u9fff]{{0,8}}测试|{_COMMAND}))"
-_STEP_OR_SEPARATOR = re.compile(_TEST_STEP + "|" + _CLAUSE.pattern)
+_STEP_OR_SEPARATOR = re.compile(rf"{_TEST_STEP}|{_LOCATION}(?:{_QUOTED})|{_CLAUSE.pattern}")
 _NOT_AN_EDIT = re.compile(
     _POLITE + r"(?:fix\s+(?:(?P<head>looks?|seems?|for)|(?:has\s+)?(?:already\s+)?(?:shipped|deployed|landed)(?=[.!;\s]*$))"
     r"|write\s+(?:what\s+you\s+think|an?\s+article))\b"
@@ -157,7 +161,7 @@ _FILE_TOKEN = re.compile(rf"\s*{_RELATIVE_DIR}(?:{_PATH_PART}\.\w+|{_CONFIG_NAME
 # An edit can be followed by a location or a second command, both with
 # their own protected objects. A bare "complete" still denotes a status.
 # Validate the entire location as one file after stripping a matching pair of quotes.
-_DETAIL = re.compile(r"\s*(?:已经?定位(?:到|在)\s*(?P<file>\S.*)"
+_DETAIL = re.compile(rf"\s*(?:{_LOCATION}(?P<file>\S.*)"
                      r"|complete\s+(?:the|this|that|a|an|our)\s+(?P<value>[\w.-]+(?:\s+[\w.-]+)*))", re.I)
 # A bare 修复.py can be a filename. An explicit member (修改.nvmrc里的版本号)
 # separates an adjacent verb from a dotfile. Stop before the Chinese prose.
@@ -172,9 +176,7 @@ _FOLLOW_UP = re.compile(r"\s*完成[以之]?后\s*再?\s*(?:提交|推送|打包
 _AFTER = re.compile(r"\s*完成[以之]?后\s*(?P<next>\S.*)")
 # A protected subject is enough to veto an edit even if its new value is
 # unfamiliar. Only a complete action below can override the report checks.
-# Match a whole pair of quotes, so the text between them can contain spaces.
 # For scope checks the quoted text is the target, not the delimiters.
-_QUOTED = "|".join(rf"{left}[^{right}\r\n]+{right}" for left, right in _QUOTES)
 # Keep both targets in e.g. 把 login.py 里的重定向修好. Whitespace must
 # neither mask the requested edit nor hide the file from a conflicting limit.
 _BA_TARGET = (_PLEASE + rf"把\s*(?:(?P<file>{_FILE_NAME}){_MEMBER_OF})?"
@@ -383,11 +385,16 @@ def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
     action = parts[i]
     if i + 2 < len(parts) and parts[i + 1] in ",，":
         if detail := _DETAIL.fullmatch(parts[i + 2].rstrip(" .。;；!！\n")):
-            target = _unquote(detail["file"]) if detail["file"] else detail["value"]
-            if detail["file"] and not _FILE_TOKEN.fullmatch(target):
-                return None
-            if _REPORTED.search(detail["value"] or ""):
-                return None
+            if file := detail["file"]:
+                target = _unquote(file)
+                if target != file:
+                    target = re.sub(r"(?::[0-9]+){1,2}\Z", "", target)
+                if not _FILE_TOKEN.fullmatch(target):
+                    return None
+            else:
+                target = detail["value"]
+                if _REPORTED.search(target):
+                    return None
             fields = _checked_edit(action, parts, i + 2)
             if fields is None:
                 return None
@@ -463,7 +470,7 @@ def _checked_edit(action: str, parts: list[str], i: int) -> dict[str, str | None
 
 
 def _order_parts(sentence: str) -> list[str]:
-    """Keep a runner's quoted selector intact, e.g. pytest -k "login and not slow"."""
+    """Keep quoted locations and test selectors intact, e.g. pytest -k "login and not slow"."""
     parts = []
     start = 0
     for token in _STEP_OR_SEPARATOR.finditer(sentence):

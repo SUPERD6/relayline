@@ -509,6 +509,31 @@ def test_a_quoted_location_still_names_a_file_and_needs_a_complete_order(quotes)
         assert resolve_mode(None, f"{action}{invalid}，别改测试")["mode"] == "read"
 
 
+@pytest.mark.parametrize("quotes", ["``", "''", '""', "“”", "‘’"])
+@pytest.mark.parametrize("position", [":42", ":42:7"])
+def test_line_and_column_belong_to_a_quoted_location_not_the_file_limit(quotes, position):
+    left, right = quotes
+    for path in ("auth.py", "src/auth.py", r"src\登录.py"):
+        order = f"请修复登录报错，已定位到 {left}{path}{position}{right}"
+        basename = path.replace("\\", "/").split("/")[-1]
+        for limit in ("测试", "登录", basename, path, "src/", "*.py", "任何文件"):
+            want = "write" if limit == "测试" or (limit == "src/" and path == basename) else "read"
+            for text in (f"{order}，别改{limit}", f"别改{limit}，{order}"):
+                assert resolve_mode(None, text)["mode"] == want, text
+                for explicit in ("read", "write"):
+                    assert resolve_mode(explicit, text)["mode"] == explicit
+        for report in (f"报告：{order}", f"{order}：已完成", f"{order}，已上线", f"{order}失败"):
+            assert resolve_mode(None, f"{report}，别改测试")["mode"] == "read"
+
+
+@pytest.mark.parametrize("invalid", [
+    "`auth.py:42", "`auth.py:42'", "`auth.py:done`", "`auth.py:42:已完成`",
+    "`auth.py:42:7:2`", "`auth.py:42:`", "`../auth.py:42`", "`auth.py:42`：已完成",
+])
+def test_a_malformed_or_reported_location_cannot_authorize_a_repair(invalid):
+    assert resolve_mode(None, f"请修复登录报错，已定位到 {invalid}，别改测试")["mode"] == "read"
+
+
 @pytest.mark.parametrize(("order", "limit", "overlap", "status", "sep"), [
     ("请修复登录报错，已定位到 auth.py", "别改测试", "别改 auth.py", "已完成", "，"),
     ("请修复登录报错，已经定位到 src/auth.py", "别改测试", "别改 src/", "已经修好", "，"),
