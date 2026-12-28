@@ -794,6 +794,75 @@ def test_first_chat_does_not_require_a_run(tmp_path, picker_hub, source):
         thread.join(5)
 
 
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check dispatch from another folder's board")
+@pytest.mark.parametrize("source", ["worktree", "subfolder", "all", "catalog"])
+def test_board_reply_and_chat_dispatch_use_their_own_folders(tmp_path, picker_hub, monkeypatch, source):
+    from ccx import board, projects
+    from test_ui import linked_worktree, put_run
+    from test_ui_runs import HeadlessBrowser
+    from test_workbench import _serve
+    p, main = picker_hub, tmp_path / "main"
+    scope = None
+    if source == "subfolder":
+        (main / ".git").mkdir(parents=True)
+        scope = board_dir = main / "docs"
+        board_dir.mkdir()
+    else:
+        board_dir = linked_worktree(main, "beta")
+        if source == "worktree":
+            scope = linked_worktree(main, "alpha")
+        if source == "catalog":
+            projects.save(p, {"projects": [{"name": "beta", "path": str(board_dir)}]})
+        else:
+            put_run(p.hub, "one", board_dir)
+    target = (scope if source == "worktree" else main).resolve()
+    board.post(board_dir, "codex:one", "all", "question", "topic")
+    dispatched = []
+
+    def fake_chat(p, argv, root):
+        dispatched.append((root, argv))
+        return {"ok": True, "started": True, "action": "fake"}
+
+    monkeypatch.setattr(ui, "execute_chat", fake_chat)
+    srv = ui.UI(p, project=scope, idle_s=60)
+    thread, browser = _serve(srv), None
+    try:
+        browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for("!!document.querySelector('#chat-project')")
+        browser.evaluate(f"location.hash = '#/conv/{ui.project_key(board_dir)}/topic'; true")
+        browser.wait_for("!!document.querySelector('#saytext')")
+        browser.evaluate("""document.querySelector('#saytext').value = 'board reply';
+            document.querySelector('#saytext').dispatchEvent(new Event('input', {bubbles:true}));
+            document.querySelector('[data-do=say-prep]').click(); true""")
+        browser.wait_for("!!document.querySelector('[data-do=say-run]')")
+        browser.evaluate("document.querySelector('[data-do=say-run]').click(); true")
+        browser.wait_for("document.querySelector('.chat').textContent.includes('board reply')")
+        assert [m["text"] for m in board.entries(board_dir)] == ["question", "board reply"]
+        assert not board.journal(target).exists()
+
+        browser.evaluate("""document.querySelector('#chat-input').value = 'read notes';
+            document.querySelector('#chat-input').dispatchEvent(new Event('input', {bubbles:true}));
+            document.querySelector('[data-chat=preview]').click(); true""")
+        browser.wait_for("!!document.querySelector('[data-chat=confirm], .ui-chat [role=status]')")
+        assert browser.evaluate("!!document.querySelector('[data-chat=confirm]')"), browser.evaluate(
+            "document.querySelector('.ui-chat [role=status]').innerText")
+        with srv.lock:
+            job, = srv.chats.values()
+            assert job["root"] == target
+            assert job["argv"][4:6] == ["--cwd", str(target)]
+        assert browser.evaluate("document.querySelector('#chat-project').options.length") == 1
+        browser.evaluate("document.querySelector('[data-chat=confirm]').click(); true")
+        browser.wait_for("!!document.querySelector('.ui-chat [role=status]')")
+        assert dispatched == [(target, job["argv"])]
+        assert [m["text"] for m in board.entries(board_dir)] == ["question", "board reply"]
+    finally:
+        if browser:
+            browser.close()
+        srv.stop()
+        thread.join(5)
+
+
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check a start alongside hidden tasks")
 def test_start_does_not_reveal_a_hidden_map_or_switch(tmp_path, picker_hub, monkeypatch):
     from test_ui import put_run
