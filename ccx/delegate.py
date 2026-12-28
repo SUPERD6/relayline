@@ -994,7 +994,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
             raise NoRungLeft(_reviewer_rungs_text(req))
         plan = kept
     if req.images:
-        plan = [x for x in plan if x["agent"] == "codex"]
+        plan = [x for x in plan if images.native_target(x["agent"])]
         if not plan:
             raise NoRungLeft(images.ONLY_CODEX)
     if req.only_there:
@@ -1900,8 +1900,8 @@ def _image_scope(req: Request, prev: dict | None, cfg: dict, p: Paths) -> None:
     if prev:
         ledger.check_image_history(p, prev)
     images.check_context(vars(req))
-    if (req.to != "codex" or req.provider or provider_of(cfg, req.to)
-            or prev and (not prev.get("session_id") or req.session_of != "codex" or not req.explicit_session)):
+    if (not images.native_target(req.to) or req.provider or provider_of(cfg, req.to)
+            or prev and (not prev.get("session_id") or not images.native_target(req.session_of) or not req.explicit_session)):
         raise ValueError(images.ONLY_CODEX)
     if (req.handover or req.continued or req.fork_lead or req.pipeline or req.queue_run or req.task or req.worktree
             or req.label.startswith("q:") or req.side_message or req.parallel):

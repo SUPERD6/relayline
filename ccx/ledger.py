@@ -907,9 +907,9 @@ def session_ids(record: dict) -> set[str]:
 def image_sessions(p: Paths, history: list[dict]) -> set[str]:
     """A missing row can mean a live run or a damaged ledger, even with final.row still present.
     List the run names once and open only records without a ledger row."""
-    from .images import attached
+    from .images import attached, native_target
 
-    found = {sid for row in history if row.get("to") == "codex" and attached(row) for sid in session_ids(row)}
+    found = {sid for row in history if native_target(row.get("to")) and attached(row) for sid in session_ids(row)}
     try:
         missing = set(os.listdir(p.runs)).difference(runs_by_id(history))
     except FileNotFoundError:
@@ -917,18 +917,18 @@ def image_sessions(p: Paths, history: list[dict]) -> set[str]:
     patience = Patience()
     for rid in missing:
         record, _ = look_record(p.runs / rid / "run.json", patience=patience)
-        if record and record.get("to") == "codex" and attached(record):
+        if record and native_target(record.get("to")) and attached(record):
             found.update(session_ids(record))
     return found
 
 
 def had_images(p: Paths, record: dict, history: list[dict] | None = None) -> bool:
     """An earlier run id can name the same conversation as a later turn that attached images."""
-    from .images import attached
+    from .images import attached, native_target
 
     if attached(record):
         return True
-    if record.get("to") != "codex" or not (ids := session_ids(record)):
+    if not native_target(record.get("to")) or not (ids := session_ids(record)):
         return False
     return not ids.isdisjoint(image_sessions(p, rows(p) if history is None else history))
 

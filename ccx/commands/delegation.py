@@ -423,7 +423,7 @@ def _image_files(a, prev: dict | None = None) -> tuple[images.Image, ...]:
         raise ValueError("--image does not support sub-agents")
     images.check_context(vars(a))
     if prev is None:
-        if a.to != "codex":
+        if not images.native_target(a.to):
             raise ValueError(images.ONLY_CODEX)
         a.new = True                       # never send an attachment to an implicitly reused conversation
         cwd = a.cwd or os.getcwd()
@@ -431,7 +431,7 @@ def _image_files(a, prev: dict | None = None) -> tuple[images.Image, ...]:
         ledger.check_image_history(paths(), prev)
         if prev.get("check_cmd") or prev.get("check_spec"):
             raise ValueError(images.NO_CHECK)
-        if prev.get("to") != "codex" or prev.get("provider") or not prev.get("cwd"):
+        if not images.native_target(prev.get("to")) or prev.get("provider") or not prev.get("cwd"):
             raise ValueError(images.ONLY_CODEX)
         if not prev.get("session_id"):
             raise ValueError(images.manual(prev))
@@ -1104,7 +1104,7 @@ def _run_task(a, admission, held) -> int:
     # Tier pre-authorisation and a tier's "self" plan are not a person's yes.
     person_proposal = a.proposal if not preauth and not tier_self else None
     if kw is not None:
-        if files and (kw["to"] != "codex" or kw.get("provider") or provider_of(cfg, kw["to"])):
+        if files and (not images.native_target(kw["to"]) or kw.get("provider") or provider_of(cfg, kw["to"])):
             raise ValueError(images.ONLY_CODEX)
         _check_reviewer(p, a, cfg, caller, mode["mode"], kw.get("provider") or kw["to"], a.reviewer, a.review)
         if a.fork:

@@ -312,7 +312,7 @@ def transcript_handoff(p, root: Path, agent: str, session: str | None = None, ma
     import contextlib
     import io
     rows = ledger.rows(p)
-    image_sessions = ledger.image_sessions(p, rows) if agent == "codex" else set()
+    image_sessions = ledger.image_sessions(p, rows) if images.native_target(agent) else set()
     if session in image_sessions:       # also --carry-on, even if the transcript itself is gone
         raise ValueError(f"A text handoff cannot carry these images. {images.FOLLOW_UP}")
     mine = {s for row in rows for s in ledger.session_ids(row)}

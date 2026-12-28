@@ -1429,3 +1429,12 @@ def test_clean_lead_line_keeps_only_image_metadata(monkeypatch, tmp_path):
     assert out["image_input"]["count"] == 2
     assert out["image_input"]["channel"] == "codex --image"
     assert ".png" not in json.dumps(out)
+
+
+def test_native_image_protocol_requires_an_explicit_target():
+    from ccx import images
+    from ccx.agents import NAMES
+
+    assert [name for name in NAMES if images.native_target(name)] == ["codex"]
+    for target in (None, "", "auto", "Codex", "codex:other", ["codex"], {"to": "codex"}):
+        assert not images.native_target(target)

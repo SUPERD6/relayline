@@ -27,6 +27,11 @@ HELP = ("experimental: attach a PNG within the run folder to Codex only (repeat 
         "Foreground, no handoff or --check. Write runs require --review off")
 
 
+def native_target(agent: object) -> bool:
+    """The direct CLI whose --image, resume, thread IDs and event decoder form one protocol."""
+    return agent == "codex"
+
+
 def attached(record: dict) -> bool:
     """A full run or its ledger entry. Neither authorizes replay of any file."""
     return bool(record.get("images") or record.get("image_count"))
@@ -473,7 +478,7 @@ def summary(count: int, *, rejected: bool = False) -> dict:
 def before_launch(files: tuple[Image, ...], cwd: Path, agent: str, session: str | None,
                   record: dict, *, protected: list[str] | None = None) -> str | None:
     """A check or an earlier attempt can change a file. Never send a replacement or start a different session."""
-    if agent != "codex":
+    if not native_target(agent):
         return ONLY_CODEX
     if record["attempts"] and (not session or session != record.get("session_id")):
         return "--image cannot be sent to a new session on retry. Start a new run explicitly"

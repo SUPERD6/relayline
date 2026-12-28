@@ -4,6 +4,12 @@
 # Generated once from the code of #1199 step 3, then kept by hand: an entry goes when its place asks the adapter.
 
 [[allow]]
+file = "ccx/images.py"
+code = "agent == 'codex'"
+kind = "own"
+why = "Only the direct Codex CLI has this PNG flag, thread identity and event protocol. Images sits below adapters."
+
+[[allow]]
 file = "ccx/config.py"
 code = '''('codex', 'claude')'''
 kind = "list"

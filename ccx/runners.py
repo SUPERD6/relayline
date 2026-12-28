@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from . import keptgit
+from . import images, keptgit
 from .agents import all_adapters
 from .awake import STEP, Awake
 from .cliparts import Invocation, Outcome, decode_output, quota_hint, read_back
@@ -1280,7 +1280,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
                 on_start(proc.pid)
             except Exception:  # noqa: BLE001 — bookkeeping must never kill the run
                 pass
-        if agent == "codex" and "--image" in inv.argv:
+        if "--image" in inv.argv and images.native_target(agent):
             from .agents.codex import image_diagnostic, image_event, image_names
 
             names = image_names(inv.argv, inv.cwd)
