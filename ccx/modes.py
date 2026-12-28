@@ -170,6 +170,7 @@ _VERSION_REPAIR = re.compile(
 # A bare 修复.py may itself be a filename. A following member (修改.nvmrc里的版本号)
 # distinguishes the verb and the dotfile. Stop the filename before Chinese prose.
 _FILE_NAME = _RELATIVE_DIR + rf"(?:{_PATH_PART}\.[a-zA-Z][a-zA-Z0-9_]*|(?ai:{_CONFIG_NAME})(?=(?:文件)?\s*[里中]的))"
+_IN_FILE = re.compile(_PLEASE + rf"把\s*(?P<file>{_FILE_NAME})(?P<detail>.+)")
 _FILE_EDIT = re.compile(
     _PLEASE + rf"(?:{_FILE_VERB}|改)\s*(?P<file>{_FILE_NAME}(?:\s*、\s*{_FILE_NAME})*)"
     r"(?:文件)?(?:\s*(?:[里中]的\s*(?P<member>\w+)|的\s*(?P<subject>\w+)|(?P<tail>[\u4e00-\u9fff]\w*)))?"
@@ -250,7 +251,14 @@ def _subject(clause: str, *, in_list: bool = False):
     # could otherwise be swallowed by the filename (把旧按钮删掉并删除样式).
     if (joined := _JOINED_EDIT.search(clause)) and (first := _DELETE.fullmatch(clause, 0, joined.start())):
         return first
-    return _SUBJECT.match(clause) or _DELETE.match(clause)
+    if subject := _SUBJECT.match(clause) or _DELETE.match(clause):
+        return subject
+    # 把login.py里的重定向修好: the extension runs into the name of a component.
+    # Reuse the order grammar. A verb within the file name is not an instruction.
+    if not in_list and (where := _IN_FILE.match(clause)) and (order := _ORDER.match(clause)):
+        if order.end() > where.end("file"):
+            return where
+    return None
 
 
 def _order_start(clause: str, *, in_list: bool = False):
@@ -325,6 +333,10 @@ def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
         return subject.groupdict() | follow.groupdict()
     if direct := _direct_edit(action):
         return direct.groupdict()
+    if subject and subject.re is _IN_FILE:
+        tail = action[_ORDER.match(action).end():]
+        if _FILE_REPORT.search(tail) or _PAST_MARKER.search(tail):
+            return None
     if subject and subject.re is _SUBJECT:
         tail = action[subject.end():].rstrip(" .。;；!！\n")
         if _FILE_REPORT.search(tail) and not _FOLLOW_UP.fullmatch(tail):

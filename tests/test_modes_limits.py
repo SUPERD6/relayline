@@ -4,6 +4,18 @@ import pytest
 from ccx.modes import resolve_mode
 
 
+@pytest.mark.parametrize("name", ["login.py", "src/login.py", "逻辑.py"])
+@pytest.mark.parametrize("action", ["修好", "修一下", "改快", "修改一下", "换掉"])
+def test_a_repair_can_locate_the_component_inside_a_file(name, action):
+    for space in ("", " "):
+        command = f"把{space}{name}里的重定向{action}"
+        for limit, mode in (("测试", "write"), (name, "read"), ("重定向", "read"), ("*.py", "read")):
+            for text in (f"登录还是报错，{command}，别改{limit}", f"别改{limit}，{command}"):
+                assert resolve_mode(None, text)["mode"] == mode, text
+        for suffix in ("了", "：已完成", "，已完成", "的进展"):
+            assert resolve_mode(None, command + suffix + "，别改测试")["mode"] == "read"
+
+
 @pytest.mark.parametrize(("opening", "closing"), [("“", "”"), ("‘", "’"), ("'", "'"), ('"', '"'), ("`", "`")])
 def test_quoted_replacements_keep_their_targets_and_do_not_turn_into_test_flows(opening, closing):
     for subject, value in [("标题", "蓝色"), (opening + "栏目标题" + closing, "Light blue"),
