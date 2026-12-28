@@ -108,6 +108,11 @@ Omit `--options` for free text. `q ls`, `q run` and `ccx ui` show the question. 
 `answer_conflict`. Run `ccx q run` again to send the question and answer when the piece is ready.
 While the question is open, even `ccx q done q1 --ok 0` is refused. Answer with `q decide` before using `q done`.
 
+If the model policy explicitly stops a fix after review, the queue keeps that piece as `failed`.
+Restarting the queue preserves the recorded cost and does not retry the piece automatically.
+After resolving the model choice, request one more attempt with `ccx q run --retry ID --force --reason "what changed"`.
+The model policy still applies.
+
 `ccx q nod` is one yes to every piece that is open now, and to the parts one of them is split into. `ccx q run --bg` then
 works through them without asking again, also when it is started again after a restart. A piece that fails is tried again
 with a note of what was tried: with a yes or without, an AI is called for it at most `defaults.queue_failure_limit` times (3), and not again after

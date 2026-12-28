@@ -26,7 +26,7 @@ from .ledger import midnight
 from .printed import one_line
 from .prompts import still_asked
 from .queuerules import mode_of
-from .queueruns import asked_to_stop, runner
+from .queueruns import asked_to_stop, model_refused_fix, runner
 from .transcript import redact_all
 from .verdicts import PARTIAL
 
@@ -352,6 +352,10 @@ def after(nod: Nod | None, it: dict, rec: dict, status: str, why: str | None, cf
     if nod and (status == "blocked" and why in (None, PARTIAL) or unfinished) and (ask := _question(rec, result)):
         return {**_before(it, rec, fixed, cfg), "status": "todo", "resume": session and "answer", "questions": [
             *it.get("questions", []), decisions.new(it, ask)]}
+    if status == "failed" and model_refused_fix(rec):
+        # Record the actual tries. Another automatic dispatch would repeat
+        # the work without resolving the policy decision on its fix.
+        return _count(it, _tries(it, rec, error, fixed), cfg) | {"status": "failed"}
     if status == "failed" and pressure:             # a model that failed before the limit came had its try all the same
         fields = _before(it, rec, fixed, cfg) or {"status": "todo"}
         return {**fields, **({"resume": session and "limit"} if fields["status"] == "todo" else {})}

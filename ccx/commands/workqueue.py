@@ -29,7 +29,7 @@ from ..learn import SkillError, _no_price, cost_unknown
 from ..metering import of_reviews, own_usd
 from ..plan import DayUsedUp, NoRungLeft
 from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, no_record, refuse_at_work, root_of, settlement
-from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
+from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, model_refused_fix, runner
 from ..receipt import alone, compact, stop_note
 from ..runners import proc_start, still_at_work
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
@@ -2249,14 +2249,22 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     done.append(_changed_copy(p, root, it, it.get("live"), last, cost, bool(unk), recovery=batch))
                     continue
                 stale = last.get("kind") == "stale_receipt"
-                if not stale and not gone and (
+                # A lost copy can require redoing the work. It cannot authorize
+                # a new attempt after the model policy rejected the fix.
+                refused_fix = model_refused_fix(last)
+                # A stop keeps the old path so a named restart can verify its removal.
+                if not stale and (not gone or refused_fix and not stopped) and (
                         last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
                         and (last.get("result") or {}).get("status") in ("done", PARTIAL)
                         or last and stopped or last.get("state") == "finished" and (
-                            to_be_seen(last) or getattr(a, "nod", None) and not wq.parse_split(last.get("result")))):
+                            to_be_seen(last) or refused_fix
+                            or getattr(a, "nod", None) and not wq.parse_split(last.get("result")))):
                     # it finished; only writing it back to the queue was cut off. In a worktree: commit it there
                     # and keep its branch, so what waits on it still waits for the lead's merge (as in _one)
-                    where, sha = _tree_fields(last, root)
+                    if gone:
+                        where, sha = {"worktree": None, "branch": None, "verdict": None}, None
+                    else:
+                        where, sha = _tree_fields(last, root)
                     if last.get("worktree_changed"):
                         done.append(_changed_copy(p, root, it, it.get("live"), last, cost, bool(unk), recovery=batch))
                         continue
