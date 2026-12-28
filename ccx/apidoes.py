@@ -164,7 +164,9 @@ class Does:
         f, row = self.reads._one(a["job"], caller, lang)
         if f.no_folder:
             raise Refused("cannot", self._say("no_folder", a))
-        if f.listed and not args:
+        if f.queue_root and not args:
+            if not f.listed:
+                raise Refused("cannot", self._say("list_no_command", a))
             raise Refused("cannot", self._say("its_list", a), self._say("do_go_on", a, cmd=f.listed))
         jobs, wish = self.plans.jobs(f.job.root, caller), None
         if not args:
@@ -732,8 +734,14 @@ class Does:
                 raise Refused("changed", self._say("need_gone", a), self._say("look_again", a)) from None
             raise Refused("cannot", self._told(exc, a), need.get("yourself")) from None
         self._note(a, caller, job=need.get("job") or "-")
-        q = self.reads.queues[to[1]]
-        if list_on.news(to[1]):
+        _, root, _, piece = to
+        # Recheck after writing. Both the automatic start and the command below resolve --cwd again.
+        where = self.reads._piece_folder(root)
+        if not where:
+            return self._done(need.get("job"), caller, a, "answer_no_command")
+        if list_on.news(root):
             return self._done(need.get("job"), caller, a, "answer_goes_on")
-        it = next(q["items"][i] for i, asked in decisions.held(q).items() if asked["id"] == to[2])
-        return self._done(need.get("job"), caller, a, "answer_kept" if not (moved := list_on.held_up(to[1])) else "answer_waits" if moved["itself"] else "answer_branch", cmd=self.reads.list_goes_on(to[1], nod.standing(q), it))
+        q = self.reads.queues[root]
+        cmd = self.reads.list_goes_on(where, nod.standing(q), q["items"][piece])
+        moved = list_on.held_up(root)
+        return self._done(need.get("job"), caller, a, "answer_kept" if not moved else "answer_waits" if moved["itself"] else "answer_branch", cmd=cmd)

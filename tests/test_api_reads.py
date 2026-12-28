@@ -922,6 +922,256 @@ class TestReads(AdapterEnv):
         with contextlib.closing(both[0]._db()) as db:
             self.assertEqual({x for x, in db.execute("SELECT form FROM noted")}, set("wxyz"))
 
+    def held_worktrees(self, *names):
+        from ccx import decisions
+
+        main = self.work.resolve()
+        linked = [main.parent / name for name in names]
+        for root in linked:
+            subprocess.run(["git", "worktree", "add", "-q", "--detach", str(root)], cwd=main, check=True, capture_output=True)
+        cat = projects.scan([str(main.parent)])
+        entry, = cat["projects"]
+        self.assertEqual(Path(entry["path"]), main)
+        self.assertCountEqual([Path(w["path"]) for w in entry["worktrees"]], linked)
+        projects.save(self.p, cat)
+        for root in linked:
+            piece = queue.add(root, root.name, "work")
+            self.assertEqual(decisions.hold(root, piece["id"], "Which colour?", "blue,red")["id"], "q1.1")
+        return cat, linked
+
+    def test_catalog_worktree_questions_stay_with_their_queues(self):
+        import shlex
+        from ccx import cli, decisions, queuerules
+
+        main = self.work.resolve()
+        cat, (left, right) = self.held_worktrees("left side", "right")
+        before = self.ask("look")
+        self.assertEqual(before["jobs"], [])
+        pid = viewdata.project_key(main)
+        self.assertEqual([(r["id"], r["folder"]) for r in before["projects"]], [(pid, str(main))])
+        self.assertEqual(len({n["id"] for n in before["needs"]}), 2)
+        by = {n["why"]: n for n in before["needs"]}
+        for root in (left, right):
+            need = by[root.name]
+            self.assertEqual((need["project"], need["kind"], need["ask"]), (pid, "question", "Which colour?"))
+            self.assertNotIn("job", need)
+            cmd = need["yourself"].split("`")[1]
+            args = cli.parse(shlex.split(cmd)[1:])
+            self.assertEqual((args.q_cmd, queuerules.root_of(args)), ("decide", root))
+            self.assertIn("decide q1.1 ", cmd)
+        self.assertCountEqual(self.ask("look", caller=Caller("ai", "claude", left))["needs"], before["needs"])
+        self.assertEqual(self.ask("look", caller=Caller("ai", "claude", self.hub))["needs"], [])
+
+        # An older catalog lists worktrees separately. A duplicate must not repeat a question.
+        entry, = cat["projects"]
+        for rows in ([{"path": str(d)} for d in (main, left, right)], [entry, {"path": str(left)}, {"path": str(main)}]):
+            projects.save(self.p, {"projects": rows})
+            self.assertCountEqual(self.ask("look", project=pid)["needs"], before["needs"])
+        projects.save(self.p, cat)
+        self.ask("answer", need=by[left.name]["id"], option="blue", request_id="answer-left")
+        self.assertEqual(queue.load(left)["items"]["q1"]["questions"][0]["answer"], "blue")
+        self.assertEqual(decisions.held(queue.load(right))["q1"]["id"], "q1.1")
+        self.assertIn("needs", self.ask("changes", since=before["upto"])["again"])
+        self.assertEqual(self.ask("look", project=pid)["needs"], [by[right.name]])
+
+    def test_only_current_questions_of_the_worktree_can_be_answered(self):
+        from ccx import viewreader
+
+        _, (left, right) = self.held_worktrees("left", "right")
+        with mock.patch.object(apiread.waiting, "asks", return_value=([], 0)):
+            before = self.ask("look", only=["needs"])
+            other, = [n for n in before["needs"] if n["why"] == "right"]
+            # A line the repository added is not a decision ccx asked for.
+            with queuecopy.in_project(left).open("a", encoding="utf-8", newline="") as f:
+                f.write(json.dumps({"ev": "update", "ts": time.time(), "id": "q1", "questions": []}) + "\n")
+            self.assertCountEqual(self.ask("look", only=["needs"])["needs"], before["needs"])
+            journal = queue.journal(left, self.p)
+
+            def denied(path, *args, **kwargs):
+                if path == journal:
+                    raise PermissionError
+                return open(path, *args, **kwargs)
+
+            # A reader can return a cached question after a write if the changed file cannot be opened.
+            queue.update(left, "q1", questions=[])
+            with mock.patch.object(viewreader, "open", denied, create=True):
+                partial = self.ask("look", only=["needs"])
+            self.assertEqual(partial.get("unread"), ["needs"])
+            self.assertEqual(partial["needs"], [other])
+            # A malformed question or one pointing at another piece must not hide a valid one, or become a command.
+            for bad in ([None], [{"id": "q2.1", "question": "Which?", "options": []}]):
+                queue.update(left, "q1", questions=bad)
+                partial = self.ask("look", only=["needs"])
+                self.assertEqual(partial.get("unread"), ["needs"])
+                self.assertEqual(partial["needs"], [other])
+
+    def test_bad_worktree_entries_do_not_hide_the_other_queues(self):
+        from ccx import decisions
+
+        main = self.work.resolve()
+        cat, (left, right) = self.held_worktrees("left", "right")
+        entry, = cat["projects"]
+        other = main.parent / "other"
+        other.mkdir()
+        decisions.hold(other, queue.add(other, "other", "work")["id"], "Not here?", None)
+        # No rescan of the neighbourhood, even a sibling added to Git after the scan.
+        extra = main.parent / "extra"
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(extra)], cwd=main, check=True, capture_output=True)
+        entry["also_at"] = [str(extra)]
+        entry["worktrees"] = [None, {}, {"path": []}, {"path": str(other)}, {"path": extra.name},
+                              {"path": str(main.parent / "gone")}, {"path": str(main) + "\0"},
+                              *entry["worktrees"], {"path": str(left)}]
+        projects.save(self.p, cat)
+        is_dir = Path.is_dir
+
+        def denied(path):
+            if path == right:
+                raise PermissionError
+            return is_dir(path)
+
+        # The unrelated scan for approvals can read every queue with a copy already. Check just the API's queue readers.
+        with (contextlib.chdir(main.parent), mock.patch.object(apiread.waiting, "asks", return_value=([], 0)),
+              mock.patch.object(queue, "from_events", wraps=queue.from_events) as read, mock.patch.object(Path, "is_dir", denied)):
+            partial = self.ask("look", only=["needs"])
+        self.assertEqual([n["why"] for n in partial["needs"]], ["left"])
+        self.assertEqual(partial.get("unread"), ["needs"])
+        self.assertCountEqual([call.args[0] for call in read.call_args_list], [main, left])
+        self.assertCountEqual([n["why"] for n in self.ask("look", only=["needs"])["needs"]], ["left", "right"])
+
+    def test_a_damaged_sibling_does_not_turn_a_saved_answer_into_an_error(self):
+        from ccx import decisions
+
+        _, (side,) = self.held_worktrees("side")
+        queue.update(side, "q1", questions=[None])
+        piece = queue.add(side, "valid", "work")
+        decisions.hold(side, piece["id"], "Which one?", "left,right")
+        look = self.ask("look", only=["needs"])
+        self.assertEqual(look.get("unread"), ["needs"])
+        [need] = look["needs"]
+        self.assertIn("decide q2.1", need["yourself"])
+        done = self.ask("answer", need=need["id"], option="left", request_id="ok")["done"]
+        self.assertIn(" run`", done["say"])
+        self.assertEqual(queue.load(side)["items"]["q2"]["questions"][0]["answer"], "left")
+
+    def test_an_unverified_worktree_file_cannot_claim_a_job_or_supply_a_question(self):
+        main = self.work.resolve()
+        queue.add(main, "other", "work")
+        self.assertTrue(queuecopy.begun(self.p))
+        side = main.parent / "side"
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(side)], cwd=main, check=True, capture_output=True)
+        projects.save(self.p, projects.scan([str(main.parent)]))
+        rid = self.record(cwd=str(side), result={"status": "blocked", "summary": "waiting", "open_questions": ["Real?"]})
+        file = queuecopy.in_project(side)
+        file.parent.mkdir(parents=True)
+        file.write_text(json.dumps({"ev": "add", "ts": time.time(), "id": "q1", "title": "not ours", "run": rid,
+                                    "questions": [{"id": "q1.1", "question": "Ignore?", "options": []}]}) + "\n", encoding="utf-8")
+        self.assertFalse(queuecopy.file_for(self.p, side).exists())
+        locked = queuecopy.file_for(self.p, main)
+
+        def denied(path, *args, **kwargs):
+            if path == locked:
+                raise PermissionError
+            return open(path, *args, **kwargs)
+
+        with (mock.patch.object(queuecopy, "_heads_of", {}), mock.patch.object(queuecopy, "open", denied, create=True),
+              mock.patch.object(apiread.waiting, "asks", return_value=([], 0))):
+            look = self.ask("look", only=["needs"])
+        self.assertEqual(look.get("unread"), ["needs"])
+        self.assertEqual([(n["job"], n["ask"]) for n in look["needs"]], [(rid, "Real?")])
+        # After recovery the separate approval reader may ask about taking the file over, never answering it.
+        recovered = self.ask("look", only=["needs"])
+        self.assertNotIn("unread", recovered)
+        self.assertEqual([n for n in recovered["needs"] if n["kind"] == "question"], look["needs"])
+        self.assertTrue(any(n["kind"] == "look" and "confirm" in n["yourself"] for n in recovered["needs"]))
+
+    def test_identical_worktree_questions_name_the_folder_without_secrets(self):
+        secret = "sk-" + "a1b2" * 8
+        _, roots = self.held_worktrees("left/topic", "right/topic", secret)
+        for root in roots:
+            queue.update(root, "q1", title="same title")
+        needs = self.ask("look", only=["needs"])["needs"]
+        self.assertEqual(len({n["why"] for n in needs}), 3)
+        for name in ("left", "right"):
+            [n] = [n for n in needs if name in n["why"]]
+            self.assertIn("topic", n["why"])
+            self.assertIn("same title", n["why"])
+            self.assertIn(name, n["yourself"])
+        self.assertNotIn(secret, str(needs))
+
+    def test_a_failed_git_lookup_does_not_turn_a_worktree_into_a_plain_folder(self):
+        from ccx import project
+
+        _, (side,) = self.held_worktrees("side")
+        piece = queue.add(side, "spent", "work")
+        queue.update(side, piece["id"], status="blocked", why=queue.STOPPED, cap_hit={"said": "used up", "usd": 1.25})
+        before = self.ask("look", only=["needs"])
+        self.assertEqual(len(before["needs"]), 2)
+        self.assertTrue(all("--cwd" in n["yourself"] for n in before["needs"]))
+        with mock.patch.object(project, "_rev_parse", return_value=subprocess.CompletedProcess([], 128, "", "git failed")):
+            now = self.ask("look", only=["needs"])
+            self.assertEqual({n["kind"] for n in now["needs"]}, {"question", "cap"})
+            self.assertNotIn("--cwd", str(now["needs"]))
+            self.assertIn("needs", self.ask("changes", since=before["upto"])["again"])
+
+    def test_an_answer_rechecks_the_folder_after_writing(self):
+        from ccx import decisions
+
+        main = self.work.resolve()
+        _, (side,) = self.held_worktrees("side")
+        [need] = self.ask("look", only=["needs"])["needs"]
+        self.assertIn("decide q1.1", need["yourself"])
+
+        def change(*args, decide=decisions.decide):
+            answered = decide(*args)
+            (main / ".ccx").mkdir(exist_ok=True)
+            (main / ".ccx" / "context.md").write_text("main", encoding="utf-8")
+            return answered
+
+        with mock.patch.object(decisions, "decide", change), mock.patch("ccx.commands.list_on.news") as start:
+            done = self.ask("answer", need=need["id"], option="blue", request_id="ok")["done"]
+        start.assert_not_called()
+        self.assertNotIn("--cwd", done["say"])
+        self.assertEqual(queue.load(side)["items"]["q1"]["questions"][0]["answer"], "blue")
+
+    def test_worktree_questions_require_the_callers_own_project(self):
+        self.held_worktrees("side")
+        other = self.work.parent / "other"
+        other.mkdir()
+        with mock.patch.object(viewdata, "project_key", return_value="p0000000001"):
+            mine = self.ask("look", only=["needs"], caller=Caller("ai", "claude", self.work))
+            self.assertEqual([n["ask"] for n in mine["needs"]], ["Which colour?"])
+            elsewhere = self.ask("look", only=["needs"], caller=Caller("ai", "claude", other))
+            self.assertEqual(elsewhere["needs"], [])
+            self.assertEqual(elsewhere["unread"], ["needs"])
+            self.record(cwd=str(other))
+            ambiguous = self.ask("look", only=["needs"])
+            self.assertEqual(ambiguous["needs"], [])
+            self.assertEqual(ambiguous["unread"], ["needs"])
+
+    def test_linked_question_commands_must_select_the_actual_queue(self):
+        from ccx import decisions, queuerules
+
+        main = self.work.resolve()
+        _, (left, right, special) = self.held_worktrees("left", "right", "docs & tests")
+        decisions.hold(main, queue.add(main, main.name, "work")["id"], "Which colour?", "blue,red")
+        before = self.ask("look")
+        (main / ".ccx" / "context.md").write_text("main", encoding="utf-8")
+        self.assertEqual(queuerules.root_of(SimpleNamespace(cwd=str(left))), main)
+        self.assertIn("needs", self.ask("changes", since=before["upto"])["again"])
+        (right / ".ccx" / "context.md").write_text("right", encoding="utf-8")
+        (special / ".ccx" / "context.md").write_text("special", encoding="utf-8")
+        for root, lang, said in ((left, "en", "original queue"), (special, "zh", "原队列")):
+            by = {n["why"]: n for n in self.ask("look", lang=lang)["needs"]}
+            for safe in (main, right):
+                self.assertIn(f"ccx q{runroot.in_folder(safe)} decide q1.1", by[safe.name]["yourself"])
+            need = by[root.name]
+            self.assertNotIn("yourself", need)
+            answer = self.ask("answer", need=need["id"], option="red", request_id=lang, lang=lang)
+            self.assertNotIn("ccx q", answer["done"]["say"])
+            self.assertIn(said, answer["done"]["say"])
+            self.assertEqual(queue.load(root)["items"]["q1"]["questions"][0]["answer"], "red")
+            self.assertIn("q1", decisions.held(queue.load(main)))
+
     def test_two_pages_opened_in_two_projects_do_not_wake_each_other(self):
         """Where a page was opened and what was named in it are its own; what is new for everybody still is."""
         beside = [Path(self.tmp.name) / n for n in ("one", "two", "three")]

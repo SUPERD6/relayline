@@ -55,6 +55,43 @@ class TestBesideAList(NodEnv, Writes):
         self.assertNotIn("`", said)
         self.assertEqual([x[:2] for x in started], [["q", "run"]])
 
+    def test_an_answer_cannot_restart_a_different_queue_after_a_context_change(self):
+        from ccx import projects
+
+        main = self.work.resolve()
+        side = main.parent / "side"
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(side)], cwd=main, check=True, capture_output=True)
+        projects.save(self.p, projects.scan([str(main.parent)]))
+        self.answers(asks=[ASKS, DONE])
+        with mock.patch.object(self, "work", side):
+            self.add("asks")
+            self.q("nod")
+            self.run_list()
+        before = self.ask("look")
+        self.assertIn(" run`", before["jobs"][0]["proof_why"])
+        wq.add(main, "different", "another task")
+        (main / ".ccx" / "context.md").write_text("main", encoding="utf-8")
+        look = self.ask("look")
+        [need], [job] = look["needs"], look["jobs"]
+        self.assertEqual(need["job"], job["id"])
+        self.assertNotIn("go_on", job["can"])
+        self.assertNotIn("yourself", need)
+        with self.subTest("guidance"):
+            self.assertNotIn("--cwd", job["proof_why"])
+            [refresh] = self.ask("changes", since=before["upto"])["jobs"]
+            self.assertEqual((refresh["id"], refresh["proof_why"]), (job["id"], job["proof_why"]))
+        with self.subTest("a separate resume stays blocked"):
+            result = self.api.call("go_on", {"job": job["id"], "seen": job["rev"], "request_id": "g"}, ME)
+            self.assertEqual(result["error"]["code"], "cannot")
+            self.assertNotIn("--cwd", str(result["error"]))
+        with mock.patch.dict(os.environ), mock.patch("ccx.commands.common.detach") as start:
+            os.environ.pop("CCX_NO_ALARM", None)
+            said = self.ask("answer", need=need["id"], say="euro", request_id="a")["done"]["say"]
+        self.assertEqual(wq.load(side)["items"]["q1"]["questions"][0]["answer"], "euro")
+        self.assertNotIn("questions", wq.load(main)["items"]["q1"])
+        start.assert_not_called()
+        self.assertIn("original queue", said)
+
     def test_a_piece_that_was_cut_off_goes_on_with_its_list_only(self):
         self.answers(slow=[{**DONE, "hang": 60}, DONE])
         piece = self.add("slow")

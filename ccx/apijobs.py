@@ -215,6 +215,7 @@ class Facts:
 
     def __init__(self, rd, job: Job, verdicts: dict, landed: set, review_on: bool, lang: str | None, came: dict | None = None, tips: dict | None = None):
         self.rd, self.p, self.job, self.lang = rd, rd.p, job, lang
+        self.queue_root: Path | None = None                # the list owns this job even when there is no safe command for it
         self.listed: str | None = None                     # the command with which its list (`ccx q`) does this piece (again)
         self.came = came or {}                             # {call: [(when, page | line | ai)]} of what was asked for this job here
         wrote = [r for r in job.runs if r.get("mode") == "write"]
@@ -387,8 +388,10 @@ class Facts:
         return "reviewed" if self.review == "passed" else "own_word"
 
     def proof_why(self) -> str | None:
-        if not self.listed:
+        if not self.queue_root:
             return self._proof_why()
+        if not self.listed:
+            return self.say("list_no_command")
         why = None if self.proof == "unfinished" else self._proof_why()        # None also: it never began
         return self.say("why_listed", why=why or self.say("why_open"), cmd=self.listed)
 
@@ -577,7 +580,7 @@ class Facts:
             if self.waits or self.of.get("mode") == "write" and not self.verdict and not self.taken_out:
                 if self.work_state not in ("interrupted", "stopped") and self.taken != "no" and not self.unread:
                     out.append("accept")
-            if not self.no_folder and not self.listed:     # both would do the work twice
+            if not self.no_folder and not self.queue_root:     # both would do the work twice
                 out.append("go_on")
             if self.can_undo and not self.undo and not self.unread:
                 out.append("undo")
