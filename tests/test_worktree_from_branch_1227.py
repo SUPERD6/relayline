@@ -185,6 +185,14 @@ run_cli({str(root / "ccx.py")!r})
         assert git(wt, "rev-parse", "HEAD") == info["base_sha"] == self.start
         assert git(self.work, "rev-parse", "HEAD") == self.original
 
+    def test_named_start_checks_and_checks_out_the_commit_itself(self):
+        git(self.work, "replace", self.start, self.original)
+        preview = workspace.branch_start(self.work, "topic/next")
+        assert preview["base_sha"] == self.start
+        assert workspace.branch_has_path(self.work, self.start, "inherited.txt")
+        tree = workspace.make_worktree(self.work, "actual", from_branch="topic/next", branch_preview=preview)
+        assert (tree / "inherited.txt").read_text(encoding="utf-8") == "already here\n"
+
     def test_branch_moving_after_preflight_does_not_start_a_different_tree(self):
         preview = workspace.branch_start(self.work, "topic/next")
         git(self.work, "branch", "-f", "topic/next", self.original)

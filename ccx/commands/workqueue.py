@@ -1990,7 +1990,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
                          "park it with `ccx q done <id> --ok 0`")
         more = "; ".join(hints)
         out["next"] = f"{out['next']}; {more}" if out.get("next") else more
-    if shared_here := [i for i in dict.fromkeys(shared) if not q["items"].get(i, {}).get("from_branch")]:
+    if shared_here := [i for i in dict.fromkeys(shared or ()) if not q["items"].get(i, {}).get("from_branch")]:
         out["shared_folder"] = {"ids": shared_here, "why": TURNS_WHY}
     clash = report.out(lambda i: q["items"].get(i, {}).get("status") != "todo") if report else {}
     if clash:                            # #1259: only when a port, database or file was shared or could not be told

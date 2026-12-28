@@ -138,7 +138,7 @@ BASE_TIP = ("ccx: tip: --base upstream (or `ccx config set worktree.base upstrea
 
 def _local_git_env() -> dict:
     # A partial clone may otherwise fetch missing objects while inspecting a ref or checking out the tree.
-    return {**real_objects(), "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none", "GIT_TERMINAL_PROMPT": "0"}
+    return {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none", "GIT_TERMINAL_PROMPT": "0"}
 
 
 class BranchUnavailable(ValueError):
@@ -162,7 +162,7 @@ def branch_start(cwd: Path, name: str, *, mode: str = "write", worktree: bool = 
     refs = [name] if name.startswith("refs/") else [heads + name] + ([remotes + name] if "/" in name else [])
     # A for-each-ref pattern also matches children. Compare the exact full names, including case.
     r = subprocess.run([git_exe(cwd), "for-each-ref", "--format=%(refname)%09%(symref)%09%(objecttype)%09%(objectname)",
-                        *refs], cwd=cwd, env=_local_git_env(), stdin=subprocess.DEVNULL, capture_output=True)
+                        *refs], cwd=cwd, env=real_objects(_local_git_env()), stdin=subprocess.DEVNULL, capture_output=True)
     wanted = {ref.encode("utf-8") for ref in refs}
     matches = [row.split(b"\t") for row in r.stdout.splitlines() if row.partition(b"\t")[0] in wanted]
     if r.returncode or not matches:
@@ -186,7 +186,7 @@ def branch_has_path(cwd: Path, sha: str, value: str) -> bool:
     if path.anchor or ".." in path.parts:
         return False
     spec = f"{sha}:{path.as_posix()}" if path.parts else f"{sha}:"
-    return subprocess.run([git_exe(cwd), "cat-file", "-e", spec], cwd=cwd, env=_local_git_env(),
+    return subprocess.run([git_exe(cwd), "cat-file", "-e", spec], cwd=cwd, env=real_objects(_local_git_env()),
                           stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
 
 
@@ -313,7 +313,7 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
         args = ["--no-track", "-b", branch, str(wt), start] if start else ["-b", branch, str(wt)]
         for n in range(tries):
             r = subprocess.run([git_exe(root), "worktree", "add", *args], cwd=root,
-                               env=_local_git_env() if from_branch is not None else real_objects(),
+                               env=real_objects(_local_git_env() if from_branch is not None else None),
                                capture_output=True, text=True, encoding="utf-8", errors="replace")
             if r.returncode == 0:
                 if from_branch is not None and (_git(wt, "rev-parse", "HEAD") != (0, start)
