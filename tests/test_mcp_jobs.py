@@ -1955,14 +1955,18 @@ class TestJobs(JobsEnv):
         self.assertEqual(self.client("write", "--rules-ok").call("run", **ask)["state"], "running")
 
     def _stop_by_an_answer(self, *, starts_during_stop=False, outcome=None, finished_before=False, left=False,
-                           record_left=False, probe_exit=False, answer_left=False):
+                           record_left=False, probe_exit=False, answer_left=False, work_left=False):
         from ccx import owed, stop
 
         jobs = self._jobs()
-        work = self._record_of(state="finished", ok=True, kind="ok", session_id="s", review=owed.mark("on", "later", []))
-        attempts = [{"left_running": [{"pid": 3131, "name": "worker", "started": "2026-12-26 00:00:00"}]}] if answer_left else []
+        attempts = [{"left_running": [{"pid": 2121, "name": "watch", "started": "2026-12-25 23:00:00"}]}] if work_left else []
+        work = self._record_of(state="finished", ok=True, kind="ok", session_id="s", review=owed.mark("on", "later", []),
+                               host="elsewhere", attempts=attempts)
+        answer = {"agent": "claude", "ae_usd": 0.125}
+        if answer_left:
+            answer["left_running"] = [{"pid": 3131, "name": "worker", "started": "2026-12-26 00:00:00"}]
         question = self._record_of(state="finished", ok=True, kind="ok", mode="read", resumed_from=work, review_round=0,
-                                   attempts=attempts)
+                                   attempts=[answer], result={"status": "done", "summary": "answered"})
         self._job_row(jobs, question, request=question)
         self._job_row(jobs, work, request=work)
         self.assertEqual(jobs._record(question)[0]["work_run"], work)
@@ -1972,7 +1976,7 @@ class TestJobs(JobsEnv):
                                                      "review": {"verdict": "issues", "late": True, "issues": ["x"]}})
             attempts = [{"left_running": [{"pid": 4242, "name": "server", "started": "2026-12-26 01:00:00"}]}] if record_left else []
             return self._record_of(state="running", review_round=1, resumed_from=work, host="elsewhere", attempts=attempts,
-                                   pid=123456 if outcome else None)
+                                   first_rung="codex:fix", pid=123456 if outcome else None)
 
         # Only the synthetic remote record changes while stop waits. There is no process to signal.
         def wait(p, rid, deadline):
@@ -2011,7 +2015,11 @@ class TestJobs(JobsEnv):
                 wait(jobs.p, active, 0)
                 owed.write(jobs.p, work, {"run_id": work})         # no longer marked as being reviewed
             result = probe(rid, active) if probe_exit else stop.stop_for_cli(jobs.p, rid, wait=0)
-            if finished_before:
+            if finished_before and work_left:
+                self.assertEqual(result["run_id"], work)
+                self.assertNotIn("followed_from", result)
+                self.assertTrue(result["left_running"]["sub_agent_ended"])
+            elif finished_before:
                 self.assertEqual(result["why"], stop.NOT_RUNNING)
             else:
                 self.assertEqual((result.get("followed_from"), result["run_id"]), (work, active))
@@ -2028,10 +2036,20 @@ class TestJobs(JobsEnv):
             out = jobs.call("ccx_decide", {"id": question, "decision": "stop"})
             self.assertEqual(owed.asked_to_stop(jobs.p, work), not finished_before)
             self.assertEqual(out["id"], question)
+            expected = ["2121 (watch)"] if work_left else []
             if answer_left:
-                self.assertCountEqual(out["left_running"], ["3131 (worker)", "4242 (server)"])
-            elif left or record_left:
-                self.assertEqual(out["left_running"], ["4242 (server)"])
+                expected.append("3131 (worker)")
+            if left or record_left:
+                expected.append("4242 (server)")
+            self.assertCountEqual(out.get("left_running", []), expected)
+            if outcome in ("ok", "user_stopped"):
+                shown = jobs.call("ccx_show", {"id": question})
+                fields = ("by", "summary", "usd")
+                self.assertEqual(tuple(shown[k] for k in fields), ("claude", "answered", 0.125))
+                with self.subTest(receipt="answer"):
+                    self.assertEqual(tuple(out.get(k) for k in fields), tuple(shown[k] for k in fields))
+            else:
+                self.assertEqual(out["by"], "codex:fix")
             for rid in (work, question, other):
                 self.assertFalse((jobs.p.runs / rid / "stop.request").exists())
 
@@ -2060,6 +2078,10 @@ class TestJobs(JobsEnv):
 
     def test_the_fix_finished_before_a_stop_by_an_answer_reached_it(self):
         self.assertEqual(self._stop_by_an_answer(outcome="ok", finished_before=True),
+                         ("done", "the fix after its late review had already ended"))
+
+    def test_a_finished_fix_is_not_blamed_for_what_the_original_job_left_running(self):
+        self.assertEqual(self._stop_by_an_answer(outcome="ok", finished_before=True, work_left=True),
                          ("done", "the fix after its late review had already ended"))
 
     def test_a_fix_that_finished_on_its_own_left_a_process_running(self):
