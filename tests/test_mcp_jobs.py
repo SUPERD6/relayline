@@ -1954,7 +1954,8 @@ class TestJobs(JobsEnv):
         self.assertEqual(self.client().call("run", **ask)["state"], "needs the person")
         self.assertEqual(self.client("write", "--rules-ok").call("run", **ask)["state"], "running")
 
-    def _stop_by_an_answer(self, *, starts_during_stop=False, outcome=None, finished_before=False, left=False, record_left=False):
+    def _stop_by_an_answer(self, *, starts_during_stop=False, outcome=None, finished_before=False, left=False,
+                           record_left=False, probe_exit=False):
         from ccx import owed, stop
 
         jobs = self._jobs()
@@ -1969,14 +1970,14 @@ class TestJobs(JobsEnv):
                                                      "review": {"verdict": "issues", "late": True, "issues": ["x"]}})
             attempts = [{"left_running": [{"pid": 4242, "name": "server", "started": "2026-12-26 01:00:00"}]}] if record_left else []
             return self._record_of(state="running", review_round=1, resumed_from=work, host="elsewhere", attempts=attempts,
-                                   pid=42 if outcome else None)
+                                   pid=123456 if outcome else None)
 
         # Only the synthetic remote record changes while stop waits. There is no process to signal.
         def wait(p, rid, deadline):
             rec = ledger.load_run(p, rid)
             if outcome in ("ok", "user_stopped"):
                 rec.update(state="finished" if outcome == "ok" else "stopped", kind=outcome, ok=outcome == "ok")
-                if left:
+                if left and not probe_exit:
                     rec["attempts"] = [{"left_running": [{"pid": 4242, "name": "server", "started": "2026-12-26 01:00:00"}]}]
                 ledger.write_record(p.runs / rid, rec)
             return rec
@@ -1985,19 +1986,35 @@ class TestJobs(JobsEnv):
         other = self._record_of(state="running", review_round=0, resumed_from=work, host="elsewhere")
         self.assertEqual(jobs._record(question)[0]["work_run"], fix or work)
 
+        def probe(rid, active):
+            # Simulate the run host. Its owner may close the record while stop checks the process.
+            def exited(pid, start):
+                wait(jobs.p, active, 0)
+                return left     # otherwise even the agent's own exit is unconfirmed
+
+            with mock.patch.object(stop, "socket") as host, mock.patch.object(stop, "ccx_alive", return_value=True), \
+                    mock.patch.object(stop, "_end", return_value=True), mock.patch.object(stop, "_exited", side_effect=exited), \
+                    mock.patch.object(runners, "left_others", return_value=[(4242, "server", "2026-12-26 01:00:00")]):
+                host.gethostname.return_value = "elsewhere"
+                result = stop.stop_for_cli(jobs.p, rid, wait=0)
+            self.assertEqual(result["status"], "stop_unknown")
+            self.assertNotIn("sub_agent_ended", result["left_running"])
+            self.assertEqual(bool(result["left_running"].get("others")), left)
+            return result
+
         def ask(command, rid, *args):
             self.assertEqual((command, rid), ("stop", work))
             active = fix or start_fix()
             if finished_before:
                 wait(jobs.p, active, 0)
                 owed.write(jobs.p, work, {"run_id": work})         # no longer marked as being reviewed
-            result = stop.stop_for_cli(jobs.p, rid, wait=0)
+            result = probe(rid, active) if probe_exit else stop.stop_for_cli(jobs.p, rid, wait=0)
             if finished_before:
                 self.assertEqual(result["why"], stop.NOT_RUNNING)
             else:
                 self.assertEqual((result.get("followed_from"), result["run_id"]), (work, active))
             self.assertEqual((jobs.p.runs / active / "stop.request").exists(), not finished_before, result)
-            if outcome == "pending" and left:
+            if outcome == "pending" and left and not probe_exit:
                 # The execution process has exited. Its owner has not written a final record yet.
                 result = stop._goes_on({**result, "process_exited": True},
                                        [(4242, "server", "2026-12-26 01:00:00")])
@@ -2039,6 +2056,18 @@ class TestJobs(JobsEnv):
         self.assertEqual(state, "running")
         self.assertIn("not yet confirmed", message)
         self.assertIn("still running", message)
+
+    def test_a_fix_leaves_processes_when_stop_checks_its_agent_on_the_run_host(self):
+        fix = "the fix after its late review"
+        for kind, state, what in (("ok", "done", "has ended, but not all it started"),
+                                  ("user_stopped", "stopped", "was stopped, but not all it had started; files may be half changed"),
+                                  ("pending", "running", "is not yet confirmed to have ended; its agent exited but other processes are still running")):
+            with self.subTest(kind=kind):
+                self.assertEqual(self._stop_by_an_answer(outcome=kind, left=True, probe_exit=True), (state, f"{fix} {what}"))
+
+    def test_a_pid_alone_keeps_the_stop_unknown_even_if_the_fix_record_closed(self):
+        self.assertEqual(self._stop_by_an_answer(outcome="user_stopped", record_left=True, probe_exit=True),
+                         ("stopped", "the fix after its late review is not known to have stopped"))
 
     def test_the_fix_finishes_between_reading_the_answer_and_checking_the_work(self):
         from ccx import owed
