@@ -76,6 +76,17 @@ def test_the_branch_is_deleted_after_it_was_merged_on(proj):  # noqa: F811
     assert "taken out again with commit " + out["commit"][:12] in refused(proj, run)["in_project"]
 
 
+def test_merged_work_survives_cleanup_of_the_automatic_copy(proj):  # noqa: F811
+    """A project-only undo still has the recorded merge. No missing copy is created."""
+    was = files(proj)
+    run = put(proj)
+    copy = Path(json.loads((proj.runs / run / "run.json").read_text(encoding="utf-8"))["cwd"])
+    proj.git("worktree", "remove", str(copy))
+    assert not copy.exists()
+    taken(proj, run)
+    assert not copy.exists() and files(proj) == was
+
+
 def test_the_folder_of_the_project_was_renamed(proj):  # noqa: F811
     """Both still say what the records have, before and after it was taken out, and when it was put in again."""
     run = put(proj)

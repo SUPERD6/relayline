@@ -63,6 +63,10 @@ def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[
             if rec.get("label") == f"q:{it['id']}" and _here(Path(rec.get("cwd") or ""), root):
                 if _current_receipt(p, it, rec):
                     out.append(rec)
+            elif unread is not None and d.name == it.get("live"):
+                # Its own live id exists but no longer resolves to this project. Never treat a
+                # redirected checkout as an unstarted dispatch and launch a second worker.
+                unread.append(d.name)
         except FileNotFoundError:
             continue
         except (OSError, ValueError) as e:                 # refused, or damaged: whose it is and how it ended is not known

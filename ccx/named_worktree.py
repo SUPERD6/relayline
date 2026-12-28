@@ -257,7 +257,7 @@ def require(record: dict, wt: Path | None = None) -> None:
         raise ValueError("named worktree moved, changed or unavailable; check the original checkout") from exc
 
 
-def require_undo(record: dict, snap: dict) -> None:
+def require_undo(record: dict, snap: dict, *, project_only: bool = False) -> None:
     """Both the merge and the local undo must validate the same checkout before touching files."""
     if "named_worktree" in record or "named_worktree" in snap:
         plan = record.get("named_worktree")
@@ -269,7 +269,18 @@ def require_undo(record: dict, snap: dict) -> None:
         if (not record.get("automatic_copy") or snap.get("automatic_copy") != record["automatic_copy"]
                 or not isinstance(snap.get("repo"), str)):
             raise ValueError("automatic worktree and undo snapshot disagree")
-        require(record, Path(snap["repo"]))
+        repo = Path(snap["repo"])
+        # An accepted merge is undone *in the project*. A removed automatic copy has no files to touch.
+        # If the project moved, landed.look can still explain the recorded merge. A replacement is not
+        # a removal. The separate workspace undo below that route always requires a live matching copy.
+        if (project_only and repo == canonical(repo) and enclosing(Path(record.get("cwd") or "")) == repo
+                and (project := worktree_repo(repo)) and not is_link_or_reparse(repo)):
+            try:
+                project.stat()
+                repo.stat()
+            except FileNotFoundError:
+                return
+        require(record, repo)
     elif isinstance(cwd := snap.get("repo") or record.get("cwd"), str):
         check_automatic(Path(cwd))
 
@@ -335,6 +346,16 @@ def unavailable(record: dict) -> bool:
         return True
     try:
         require(record)
+        if ("named_worktree" not in record and (branch := record.get("branch"))
+                and (wt := enclosing(Path(record.get("cwd") or "")))):
+            # A hand-started resume may intentionally switch branches (#1217). A queue or background
+            # snapshot must never pick up edits on such a branch on behalf of a previous attempt.
+            head = _admin(wt) / "HEAD"
+            if is_link_or_reparse(head) or not head.is_file():
+                return True
+            ref = head.read_text(encoding="utf-8").rstrip("\r\n")
+            if ref != f"ref: refs/heads/{branch}":
+                return True
     except (OSError, RuntimeError, ValueError):
         return True
     return False

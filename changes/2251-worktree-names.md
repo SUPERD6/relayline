@@ -10,6 +10,8 @@
   The queue holds the piece for inspection, including after a restart. New automatic copies also record their
   directory and Git registration for recovery and undo. Old automatic records cannot identify an unmarked
   replacement between commands, but a named replacement is refused. Late snapshots skip a changed copy.
+  When the recorded branch has changed, automatic commits and recovery checks stop. Removing an accepted
+  automatic copy does not prevent taking its recorded merge back out of the project.
   Cleanup rechecks the checkout, branch and commit before removing a worktree. Earlier run abbreviations such
   as `--worktr` and `--ne` still select `--worktree` and `--new`.
   Omitting both options keeps the existing automatic names. Those names are reserved. New branches cannot

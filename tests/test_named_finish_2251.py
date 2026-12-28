@@ -103,6 +103,45 @@ class TestPruneFinish(FinishEnv):
 
 
 class TestRecoveryCopy(FinishEnv):
+    def left_in_queue(self):
+        piece = wq.add(self.work, "part", "edit shared.txt", mode="write", to="codex", minutes=5)["id"]
+        rid = time.strftime("%Y%m%d-%H%M%S") + "-cccc"
+        wq.update(self.work, piece, status="doing", live=rid)
+        wt = workspace.make_worktree(self.work, rid)
+        run = self.paths.runs / rid
+        run.mkdir(parents=True)
+        rec = {"run_id": rid, "label": f"q:{piece}", "cwd": str(wt), "ok": True, "state": "finished",
+               "mode": "write", "kind": "ok", "to": "codex", "branch": "ccx/" + rid,
+               "automatic_copy": named_worktree.Running(wt).identity(), "attempts": [],
+               "result": {"status": "done", "summary": "made it"}}
+        (run / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        return wt, piece
+
+    def test_redirected_live_copy_is_not_treated_as_an_unstarted_job(self):
+        wt, piece = self.left_in_queue()
+        git(self.work, "worktree", "move", str(wt), str(wt.with_name("original")))
+        folder = self.work.parent / "different-project"
+        folder.mkdir()
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(folder), str(wt))
+        else:
+            wt.symlink_to(folder, target_is_directory=True)
+        out = self.q("resume")
+        assert not self.calls() and not list(folder.iterdir()), out
+        current = self.items()[piece]
+        assert current["status"] in ("doing", "blocked") and (current.get("live") or current.get("run")) == wt.name
+
+    def test_resuming_piece_does_not_commit_edits_to_a_user_branch(self):
+        wt, piece = self.left_in_queue()
+        git(wt, "switch", "-qc", "user")
+        (wt / "shared.txt").write_bytes(b"user")
+        out = self.q("resume")
+        assert git(wt, "log", "-1", "--format=%s") == "base", out
+        assert not git(wt, "diff", "--cached", "--name-only")
+        assert self.items()[piece]["status"] == "blocked"
+        assert not self.calls()
+
     def swapped(self, *, finished=True):
         piece = self.q("add", "part", "--brief", "write a", "--minutes", "5", "--mode", "write",
                        "--to", "codex", "--check", 'python -c "open(\'checked\', \'w\').close()"')
