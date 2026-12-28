@@ -484,7 +484,10 @@ def _agent_over(record: dict, attempts: list[dict]) -> bool:
     """Only the run itself can confirm this. A skipped attempt or unreadable check could hide work it left behind."""
     if record.get("agent_over") is not True or record.get("agent_running") or record.get("work_left") or record.get("pid"):
         return False
-    if not attempts or len(attempts) != len(record["attempts"]) or any(a.get("left_running") or a.get("tree_job") for a in attempts):
+    # The closing scan describes only the last launcher, never an earlier attempt's process tree.
+    if len(attempts) != 1 or len(record["attempts"]) != 1:
+        return False
+    if attempts[0].get("left_running") or attempts[0].get("tree_job"):
         return False
     checks = record.get("checks", [])
     return (isinstance(checks, list) and all(isinstance(c, dict) and not c.get("tree_job") for c in checks)

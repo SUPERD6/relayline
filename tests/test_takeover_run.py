@@ -961,6 +961,9 @@ def test_windows_agent_over_uses_the_scan_that_looked_for_children(monkeypatch, 
     why = takeover_run.itself_at_work(rec, (42, "nt:5", rec), "codex", wait=0, closing=True)
     row = ledger._slim({**rec, "agent_over": why is None})
     assert (row.get("agent_over") is True) == (answer == "over")
+    # A final launch outside the earlier process tree does not cover the earlier attempt.
+    retry = {**rec, "attempts": [{"agent": "codex", "ok": False}, *rec["attempts"]]}
+    assert "agent_over" not in ledger._slim({**retry, "agent_over": why is None})
     assert bool(rec.get("agent_running")) == (answer == "running")
     snapshot.assert_called_once()
     # The ordinary list still names only the processes whose start it could check.

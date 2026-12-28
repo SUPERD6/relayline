@@ -101,6 +101,19 @@ def test_uncertain_ancestor_still_blocks_writing(tmp_path, preflight, damage):
     assert not sessionguard._sessions
 
 
+@pytest.mark.parametrize("preflight", [False, True])
+def test_the_last_exit_does_not_clear_an_earlier_attempt(tmp_path, preflight):
+    # The closing process scan can see the last launch only. The first
+    # attempt's unreadable child would not appear in the second tree.
+    attempts = [{"agent": "codex", "ok": False}, {"agent": "codex", "ok": True}]
+    p, _, prev = damaged_ancestor(tmp_path, attempts=attempts)
+    with pytest.raises(delegate.SessionBusy, match=prev["resumed_from"]):
+        with carry_on.resumed(p, SimpleNamespace(), prev, only_look=preflight):
+            pytest.fail("earlier attempts do not have their own exit evidence")
+    assert not sessionguard._sessions
+    assert "agent_over" not in next(iter(ledger.rows(p)))
+
+
 @pytest.mark.parametrize("extra", [
     {"pid": 42},
     {"agent_running": [{"pid": 42, "name": "private-name"}]},
