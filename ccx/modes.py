@@ -29,7 +29,7 @@ _VERBS = re.compile(
     r"|(?:\s*(?:[、/或和及与]|或者|以及|也?不要|也?别)+\s*(?:修改|改动|删除|删掉|删|新增|增加|添加|新建|创建|移动|提交|写入|改|写|碰|动))+", re.I)
 # Only an explicit example or explanation continues the list. A short filename
 # at the end of a sentence ("a.c.") must leave the next instruction intact.
-_INLINE_STOP = re.compile(r"(?<=\b(?:e\.g|i\.e))\.,?(?=[ \t]+\S)", re.I)
+_INLINE_STOP = re.compile(r"(?<![\w./\\-])(e\.g|i\.e|incl)\.,?(?=[ \t]+\S)", re.I)
 _OBJECT_ENDS = re.compile(
     r"\.(?=\s|$)|\sbut\b(?!\s+(?:the|this|that|these|those|my|our|an?|for|in|what)\b)|,(?!\s*(?:or|nor)\b)|[，。;；:：!！?？\n（）()]"
     r"|\s(?:so|then|while|when|just|only)\s|\sand\s(?!(?:the|any|all|my|our)\b)|的?(?:前提|情况|条件|基础)下|，?(?:而是|只|就)|$", re.I)
@@ -70,11 +70,15 @@ _SENTENCE = re.compile(r"[^.。;；!！?？\n]*(?:\.(?=\w)[^.。;；!！?？\n]*
 _CLAUSE = re.compile(r"([,，:：]|\b(?:and|then)\b|然后|并且)")
 _POLITE = r"\s*(?:[-*\d]+\s+)?(?:(?:please|can you|could you|would you|just|only|now|also|but|so|first|help me(?: to)?|go ahead and|i(?: want| need|'d like) you to|let's)\s+)*"
 _PLEASE = r"\s*(?:的?(?:前提|情况|条件|基础)下)?(?:请|帮我|帮忙|给我|麻烦|你|但是?|先|只|就|再|直接|我想|我要|想|要|需要)*"
+# The same test ends a protected list and starts an order. English needs
+# a separate object. In Chinese a file extension can also follow a verb.
 _ORDER = re.compile(
-    _POLITE + r"(?:modify|delete|remove|refactor|implement|create|rename|replace|migrate|reformat|bump|rewrite|add|fix|change|update|edit|patch|make)\b(?!\s*$|\s+(?:is|was|works|landed|sure|certain|sense|notes|an? (?:guess|note)|on|up|log|me|us)\b)"
-    r"|" + _POLITE + r"write\b(?!\s+(?:it|this|that|them|up|down|me|us)\b)"
+    _POLITE + r"(?:(?:modify|delete|remove|refactor|implement|create|rename|replace|migrate|reformat|bump|rewrite|add|fix|change|update|edit|patch|make)"
+    r"(?!\s+(?:is|was|works|landed|sure|certain|sense|notes|an? (?:guess|note)|on|up|log|me|us)\b)"
+    r"|write(?!\s+(?:it|this|that|them|up|down|me|us)\b))(?=[ \t]+\S)"
     r"|" + _PLEASE + r"(?:修改(?!历史|记录|内容)|(?:改|修)(?![进养法辞动了天日改]|.了|不[改修])|改动一下|重构|实现|新增|添加|增加|删除|去掉|替换|编写|写入|写[一个成]|创建|新建|迁移|格式化|[加删换](?:一?[个下张条段行]|[了掉上成])"
-    r"|把.{1,40}?(?:(?<![修更])改(?!动(?!一下))|[修更]改(?=[一下成为掉好得到]|$)|修(?!改)|[删换]|加(?![载密速]))(?![^,，]*的\s*[^\s,，]{2})|(?![^,，]*把|[^,，]{0,10}(?:如果|假如|要是|万一|假设|觉得|认为|以为|担心|怕|嫌|听|说|想|为啥|咋|谁|当初|考虑|打算|准备|计划))[^\s,，]{1,10}?(?:[改换][成为](?![^,，]*的\s*[^\s,，]{2})|改[大小快慢长短]))(?!了|(?![成为])[^,，]{0,2}[的过])", re.I)
+    r"|把.{1,40}?(?:(?<![修更])改(?!动(?!一下))|[修更]改(?=[一下成为掉好得到]|$)|修(?!改)|[删换]|加(?![载密速]))(?![^,，]*的\s*[^\s,，]{2})|(?![^,，]*把|[^,，]{0,10}(?:如果|假如|要是|万一|假设|觉得|认为|以为|担心|怕|嫌|听|说|想|为啥|咋|谁|当初|考虑|打算|准备|计划))[^\s,，]{1,10}?(?:[改换][成为](?![^,，]*的\s*[^\s,，]{2})|改[大小快慢长短]))"
+    r"(?!\.\w|了|(?![成为])[^,，]{0,2}[的过])", re.I)
 _WHEN = re.compile(r"(?<![同小及临定实延])时(?![间区长刻钟效])|时候|[以之]后|后$", re.I)
 # "the delete button is broken", "删除功能坏了": what goes wrong, not what to do, unless it is to be fixed
 _WRONG = re.compile(r"\b(?:is|are|was|were|fails?|failed|breaks?|broken|crash\w*|does(?:n't| not)|throws?|hangs?)\b|坏|报错|错误|出错|失败|问题|不了|不对|不上|不动|崩|卡住|没反应|没用|没刷新|无法|无效|空白|异常|\bdo(?:es)? nothing\b|\bno longer\b|\bcan(?:'t|not)\b", re.I)
@@ -125,7 +129,7 @@ _STATUS = re.compile(r"[,，:：]\s*(?:(?:already\s+)?(?:done|completed?|in prog
 # product is optional. Allow a file name after "in", not arbitrary text like "in progress".
 # A follow-up test is not part of the target. Strip it only at the very end so
 # a description of a test ("再测一下的进展") cannot become an edit.
-_FINAL_TEST = re.compile(r"\s*再测(?:试)?一下$")
+_FINAL_TEST = re.compile(r"\s*(?:完成[以之]?后\s*)?再测(?:试)?一下$")
 # A protected subject is enough to veto an edit even if its new value is
 # unfamiliar. Only a complete action below can override the report checks.
 _SUBJECT = re.compile(_PLEASE + r"把\s*(?P<subject>\w+?)\s*(?=删掉|[改换][成为])")
@@ -184,13 +188,19 @@ def _direct_edit(clause: str):
 
 
 def _reported(parts: list[str], i: int) -> bool:
-    """An edit with a colon and an annotation is a label, not a complete order."""
+    """Check for a report after the action, including its optional test step."""
+    action = parts[i]
+    # 完成后再测一下 is a next step only after a complete action. A status
+    # following that step still belongs to the action.
+    if (i + 2 < len(parts) and parts[i + 1] in ",，"
+            and _FINAL_TEST.fullmatch(parts[i + 2].rstrip(" .。;；!！\n")) and _direct_edit(action)):
+        i += 2
     if i + 2 >= len(parts):
         return False
     mark, tail = parts[i + 1:i + 3]
     if _STATUS.match(mark + tail):
         return True
-    if mark not in ":：" or not (_NEWS.match(parts[i]) or _SUBJECT.match(parts[i])):
+    if mark not in ":：" or not (_NEWS.match(action) or _SUBJECT.match(action)):
         return False
     tail = tail.strip(" .。;；!！\n")
     return bool(tail and not _READ_ONLY.match(tail))
@@ -319,7 +329,7 @@ def _conflicts(direct, protected: tuple[str, ...]) -> bool:
 
 def _join_examples(t: str) -> str:
     """Keep possible inline examples under their limit for both scope and order checks."""
-    t = _INLINE_STOP.sub(" or", t)
+    t = _INLINE_STOP.sub(r"\1 or", t)
     if "." not in t or not _READ_ONLY.search(t):
         return t
     sentences = _SENTENCE.findall(t)
@@ -329,10 +339,11 @@ def _join_examples(t: str) -> str:
         after = sentences[i + 1].lstrip(" \t")
         if not after or after[0].isspace():
             continue
-        # Never fold a request, a review title or a fresh prohibition into an
-        # example. The order detector still needs its full opening words.
+        # A new instruction can start in lower case. Only explicit example
+        # markers (already joined above) can take precedence over a command.
         title = (":" in after or "：" in after) and _TITLED.search(after)
-        if title or _REQUEST.match(after) or _READ_ONLY.match(after) or _LOOKS.match(after):
+        if (title or _REQUEST.match(after) or _READ_ONLY.match(after) or _LOOKS.match(after)
+                or _ORDER.match(after) or _BUILD.match(after)):
             continue
         # Look at the whole token. A path or a filename (even "a.c.") ends a
         # sentence, whereas initials and a list introduction can continue it.
@@ -344,8 +355,6 @@ def _join_examples(t: str) -> str:
         initials = re.fullmatch(r"(?:[A-Z]\.)+[A-Z]", word)
         example = comma and len(words) == 1
         filename = "." in after.split(maxsplit=1)[0].rstrip(".")
-        if (initials or after[0].isupper()) and (_ORDER.match(after) or _BUILD.match(after)):
-            continue
         if initials or (word.isalpha() and (example or filename)):
             sentences[i] = s[:-1] + " or "
     return "".join(sentences)
@@ -384,7 +393,9 @@ def _limits(t: str) -> tuple[str, str]:
     if not last:
         # "never touch X" / "别动 X" alone normally falls through to the general verb
         # check. For the ambiguous cases above, only veto a write, never grant one.
-        ambiguous = _STATUS.search(t) or any(
+        # The general check would count a verb in a protected name (delete.py).
+        named_verb = any(_WRITE.search(part) or _WEAK.search(part) for part in protected)
+        ambiguous = named_verb or _STATUS.search(t) or any(
             _NEWS.match(c) or _NOT_AN_EDIT.match(c) or _SUBJECT.match(c) or _LIST_EDIT.search(c)
             for s in _SENTENCE.findall(t) for c in _CLAUSE.split(s))
         if ambiguous and not _orders(t, protected):

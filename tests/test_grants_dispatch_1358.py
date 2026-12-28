@@ -520,6 +520,7 @@ class TestRunAndResume(DispatchEnv):
             ("Don't touch tests, and please update from Python 3.11 to Python 3.12", "write"),
             ("Please update from Python 3.11 to Python 3.12, don't touch docs, then run Python tests", "write"),
             ("Update from the client: don't touch the tests", "read"),
+            ("Fix looks good. Don't touch scripts: update.py, delete.py.", "read"),
             ("把标题改成蓝色再测一下，别改测试", "write"),
             ("把标题改成蓝色再测一下，别改后端（文件上传）", "write"),
             ("Don't touch a.c. Review PR 12: fix login.", "read"),
