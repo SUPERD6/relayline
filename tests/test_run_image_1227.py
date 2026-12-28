@@ -293,6 +293,27 @@ class TestImageInput(AdapterEnv):
         path.write_text(json.dumps({**self.rec(rid), "went_on_from": {"run": "x"}}), encoding="utf-8")
         self.refused("resume", follow, "--image", self.shot.name, "Again")
 
+    def test_image_resume_refuses_an_actual_quota_switch_to_codex(self):
+        self.env.pop("CCX_GEMINI_BIN")
+        out = self.j("run", "--from", "user", "--to", "claude", "--model", "opus", "--effort", "xhigh",
+                     "--mode", "read", "Read", env={"FAKE_STATUS_CLAUDE": "quota"})
+        rid = out["run_id"]
+        rec = self.rec(rid)
+        self.assertEqual([a["agent"] for a in rec["attempts"]], ["claude", "codex"])
+        self.assertEqual(rec["quota_fallback"]["to"], "codex")
+        self.assertTrue(rec["session_id"])
+        self.refused("resume", rid, "--image", self.shot.name, "Read again", why="handoff")
+
+    def test_image_resume_keeps_same_tool_recovery_and_stops_without_a_switch(self):
+        rid = self.j("run", *READ, "Read")["run_id"]
+        rec = self.rec(rid)
+        rec.update(takeover={"from": "codex", "to": None, "not_switched": "no other agent"},
+                   capacity_recovery=[{"from": "codex:a:low", "to": "codex:b:high", "same_vendor": True},
+                                      {"from": "codex:b:high", "to": None, "action": "stop", "same_vendor": False}])
+        (Paths(self.hub).runs / rid / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        self.j("resume", rid, "--image", self.shot.name, "Read again")
+        self.assertEqual(self.calls()[-1]["argv"][:3], ["exec", "resume", rec["session_id"]])
+
     def test_guard_applies_to_the_cli_before_preview_or_launch(self):
         rid = self.j("run", *READ, "Read")["run_id"]
         Paths(self.hub).user_tiers.write_text(
@@ -398,6 +419,30 @@ class TestImageInput(AdapterEnv):
         for command in (handoff, fresh):
             out = self.j(*command, "--session", "personal-", "--no-model")
             self.assertIn("Inspect the menu", Path(out["handoff"]).read_text(encoding="utf-8"))
+
+    def test_unlogged_image_session_blocks_handoff_and_fresh(self):
+        p = Paths(self.hub)
+        run = p.runs / "20260101-100000-abcd"
+        run.mkdir(parents=True)
+        p.ledger.write_text("", encoding="utf-8")
+        sid = "01234567-89ab-cdef-0123-456789abcdef"
+        self.rollout(sid, "codex_exec")
+        handoff = ("handoff", "--from-transcript", "codex", "--to", "claude")
+        fresh = ("fresh", "--as", "codex")
+        running = {"state": "running", "session_id": sid, "attempts": []}
+        interrupted = {"state": "interrupted", "session_id": None, "attempts": [{"agent": "codex", "session_id": sid}]}
+        for fields, command, selector in ((running, handoff, sid), (running, fresh, sid[:12]),
+                                          (interrupted, (*handoff, "--print"), sid[:12]),
+                                          (interrupted, (*fresh, "--launch"), sid)):
+            with self.subTest(state=fields["state"], command=command):
+                rec = {"run_id": run.name, "to": "codex", "images": [self.shot.name], **fields}
+                (run / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+                self.refused(*command, "--session", selector)
+                self.assertFalse((self.work / ".ccx" / "handoff.md").exists())
+        self.assertEqual(p.ledger.read_text(encoding="utf-8"), "")
+        self.rollout("personal-" + sid, "codex_desktop")
+        out = self.j(*fresh, "--session", "personal-", "--no-model")
+        self.assertIn("Inspect the menu", Path(out["handoff"]).read_text(encoding="utf-8"))
 
     def test_no_start_on_bad_file_or_unsupported_route(self):
         self.refused("run", *READ, "--image", "missing.png", "Check", why="cannot be read")
@@ -520,6 +565,10 @@ def test_sends_no_text_only_packet_even_when_relay_is_available(tmp_path):
 SPECIAL = ({"route": {"role": "build"}}, {"label": "seat:desk"}, {"caller": "ccx-review"},
            {"caller": "ccx-test-review"}, {"label": "review:parent"}, {"review_round": 1},
            {"route": {"carried_on": {"from": "abc"}}}, {"route": {"proposal": "example"}},
+           {"quota_fallback": {"from": "claude", "to": "codex"}},
+           {"takeover": {"from": "claude", "to": "codex"}},
+           {"capacity_recovery": [{"from": "claude:opus:high", "to": "codex:gpt:high", "same_vendor": False},
+                                  {"from": "codex:gpt:high", "to": "codex:gpt:xhigh", "same_vendor": True}]},
            {"went_on_from": {"run": "earlier", "agent": "codex"}})
 
 

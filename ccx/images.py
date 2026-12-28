@@ -56,6 +56,20 @@ def manual(record: dict) -> str:
             f"In the original folder use `{how}` and supply the task")
 
 
+def _switched_tools(record: dict) -> bool:
+    """Quota and takeover name agents, capacity recovery names agent:model:effort rungs."""
+    moves = [record.get("quota_fallback"), record.get("takeover")]
+    recovery = record.get("capacity_recovery")
+    if isinstance(recovery, list):
+        moves.extend(recovery)
+    for move in moves:
+        if not isinstance(move, dict) or not move.get("to"):
+            continue  # no other tool took over
+        if str(move.get("from")).partition(":")[0] != str(move["to"]).partition(":")[0]:
+            return True
+    return False
+
+
 def check_context(record: dict) -> None:
     """Both the previous session and the effective request must be direct, non-review work."""
     # On CLI arguments and the resolved request, check is the command. On a
@@ -63,7 +77,7 @@ def check_context(record: dict) -> None:
     if isinstance(record.get("check"), str):
         raise ValueError(NO_CHECK)
     route = record.get("route") or {}
-    if (record.get("went_on_from") or record.get("went_on") or record.get("proposal")
+    if (record.get("went_on_from") or record.get("went_on") or record.get("proposal") or _switched_tools(record)
             or isinstance(route, dict) and (route.get("carried_on") or route.get("proposal"))):
         raise ValueError("--image cannot continue a handoff, automatic restart or proposal. Start a direct ccx run --to codex")
     if (not isinstance(route, dict) or route.get("role") or record.get("role") or record.get("seat")
