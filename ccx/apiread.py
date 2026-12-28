@@ -296,6 +296,15 @@ class Reads:
                     f.adoptions = sorted((rid, adopted[rid]) for rid in job.ids if rid in adopted)
                 if not f.running:
                     f.queue_root, f.listed = next((listed[rid] for rid in job.ids if rid in listed and f.goes_on_by_itself(rid)), (None, None))
+                    # A terminal continuation has its own id. The queue verified by _older_copy
+                    # still holds the copy, but its command would resume the earlier dispatch.
+                    rid = job.last["run_id"]
+                    if not f.queue_root and f.apart and not job.last.get("asked_in") and (piece := job.pieces.get(rid)):
+                        root = job.homes[rid]
+                        item = self.queues.get(root, {}).get("items", {}).get(piece, {})
+                        if (item.get("status") in ("todo", "doing") and item.get("worktree") == job.last["cwd"]
+                                and job.pieces.get(item.get("run")) == piece):
+                            f.queue_root = root
             except DAMAGED:                                # a damaged one hides no other
                 bad[job.id] = job
         return good, bad
