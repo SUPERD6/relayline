@@ -167,10 +167,11 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list
             if not r.get("ephemeral") and not r.get("pipeline") and not str(r.get("label") or "").startswith(INTERNAL)
             and (include_evals or not is_eval({"label": r.get("label"), "no_ab": (r.get("route") or {}).get("no_ab"),
                                                     "dismissed": r.get("dismissed")}))]
-    visible = {r["run_id"] for r in recs}
     # a run another agent's conversation was carried on with goes on from that one, if ccx ran it (as jobcost counts it)
     book = rows(p)
-    carried = {rid: up for rid, up in jobcost.carried_sources(book, recs) if up in visible}
+    sources = jobcost.carried_sources(book, recs)
+    visible = {r["run_id"] for r in recs} if sources else set()
+    carried = {rid: up for rid, up in sources if up in visible}
 
     def went_on(r):
         up = None if r.get("continued") else r.get("resumed_from")
@@ -178,15 +179,15 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list
 
     positions = runlinks.positions(recs, went_on, unread)
     chains: dict[str, list[dict]] = {}           # the head run of a piece -> its follow-ups, oldest first
-    for r in sorted(recs, key=lambda r: str(r["run_id"])):
+    linked = (r for r in recs if id(r) in positions)
+    for r in sorted(linked, key=lambda r: str(r["run_id"])):
         at = positions[id(r)].head
         if at is not None and at != r["run_id"] and not _is_answer(r):  # an answer to a message is no work
             chains.setdefault(at, []).append(r)
     verdicts = _verdicts(book)
     out = []
     for r in recs:
-        origin = positions[id(r)]
-        if origin.head is None or origin.depth:
+        if id(r) in positions:
             continue
         later = chains.get(r["run_id"], [])
         v = next((verdicts[x] for x in [*(x["run_id"] for x in reversed(later)), r["run_id"]] if x in verdicts), None)

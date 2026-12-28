@@ -3,7 +3,7 @@ import random
 
 import pytest
 
-from ccx import ledger, queueruns, ways
+from ccx import ledger, queueruns, runlinks, ways
 
 
 def report(monkeypatch, runs, *verdicts, unread=None):
@@ -44,6 +44,13 @@ def test_bad_resume_is_neither_a_completed_head_nor_a_reason_to_lose_other_work(
     assert (piece["run_id"], piece["follow_ups"], piece["judged"]) == ("z", 1, False)
     assert unread == ["b"]
     assert [r["run_id"] for r in queueruns._by_start(runs)] == ["b", "z", "a", "c"]
+
+
+def test_independent_work_does_not_need_a_chain_index():
+    runs = [{"run_id": str(i)} for i in range(1000)]
+    assert runlinks.positions(runs, lambda r: r.get("resumed_from")) == {}
+    runs[-1]["resumed_from"] = "0"
+    assert runlinks.positions(runs, lambda r: r.get("resumed_from")) == {id(runs[-1]): ("0", 1)}
 
 
 def test_duplicate_ids_do_not_replace_a_records_own_start(monkeypatch):

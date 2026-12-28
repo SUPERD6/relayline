@@ -80,7 +80,8 @@ def _by_start(recs: list[dict]) -> list[dict]:
     def key(r: dict):
         ts = r.get("ts")
         start = float(ts) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else 0.0
-        return start, positions[id(r)].depth, str(r.get("run_id") or "")
+        location = positions.get(id(r))
+        return start, location.depth if location else 0, str(r.get("run_id") or "")
     return sorted(recs, key=key)
 
 
