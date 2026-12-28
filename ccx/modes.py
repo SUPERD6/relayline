@@ -185,7 +185,7 @@ _FINAL_TEST = re.compile(r"\s*(?:(?:完成[以之]?)?后\s*再?|并|再)\s*" + _
 _EXIT_REPORT = re.compile(r"\b(?:exit|return)(?:ed)?\s+(?:with\s+)?(?:code|status)\s+[-+]?\d+\b", re.I)
 _BARE_TEST_PATH = re.compile(r"[ \t]+[a-zA-Z_][\w-]*(?=$|[ \t]+-)")
 _TEST_COUNTS = re.compile(
-    r"(?<!\S)\d+\s+(?:errors?|failures?|warnings?|failed|passed|skipped|deselected|xfailed|xpassed|tests?)\b", re.I)
+    r"(?<!\S)\d+\s+(?:errors?|failures?|warnings?|failed|passed|skipped|deselected|xfailed|xpassed)(?=\s|$)", re.I)
 _INI_VALUE = re.compile(r"(?<!\S)(?:-o|--override-ini)[ \t]+[\w.-]+=([^\s]*)")
 # A separate instruction after the edit is not a completion report.
 _FOLLOW_UP = re.compile(r"\s*完成[以之]?后\s*再?\s*(?:提交|推送|打包|部署|发布)(?!.*[的了])(?P<what>[\w ./-]*)")
@@ -933,7 +933,9 @@ def _config_mode(left: str, right: str, limit: str) -> str:
         return ""
     if not all(s.isascii() and _NAMED_FILE.fullmatch(s) for s in names):
         return ""
-    compact_path = not action[head.end() - 1].isspace() and any("/" in s or "\\" in s for s in names)
+    # Only the first target can touch the verb. A later comma or list
+    # separator makes the next name independent.
+    compact_path = not action[head.end() - 1].isspace() and ("/" in names[0] or "\\" in names[0])
     if test and not _test_arguments_only(step.rstrip(" ."), compact_path):
         return "read"
     # No arbitrary prose in the limit either. A list of examples can

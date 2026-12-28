@@ -355,6 +355,8 @@ def test_an_ambiguous_path_and_unmarked_test_output_do_not_grant_an_edit(report)
 @pytest.mark.parametrize("command", [
     "python -m unittest discover -s tests", "pytest --color yes", "pytest src",
     "python -m pytest -q -o addopts=", "python -m pytest --override-ini addopts=-q",
+    "pytest --maxfail 1 tests/", "pytest --maxfail 1 tests/unit", "pytest --maxfail 1 tests",
+    "pytest --maxfail 1 errors/logging.py", "pytest -n 2 test",
     "pytest ../tests/. --color yes", "pytest src -k failed",
     "pytest --rootdir=. tests", "pytest . src -q", "pytest .. src",
 ])
@@ -364,6 +366,13 @@ def test_subcommands_and_bare_test_arguments_keep_the_file_limit(command):
         for text in (f"别改 {name}。{order}", f"{order}。别改 {name}"):
             assert resolve_mode(None, text)["mode"] == mode, text
     assert resolve_mode(None, f"别改 other.py。{order}. Exit code=1.")["mode"] == "read"
+
+
+@pytest.mark.parametrize("limit,mode", [("other.py", "write"), ("app.py", "read"), ("src/", "read"), ("Makefile", "read")])
+def test_a_later_directory_is_not_part_of_the_first_target(limit, mode):
+    order = "请修改app.py，src/Makefile，完成后运行 pytest src"
+    for text in (f"别改 {limit}。{order}", f"{order}。别改 {limit}"):
+        assert resolve_mode(None, text)["mode"] == mode, text
 
 
 @pytest.mark.parametrize("file", ["login.py", "Dockerfile"])
