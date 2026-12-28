@@ -574,9 +574,12 @@ def _manual_landing(p, root: Path, it: dict, *, recording: bool) -> tuple[str, s
         return None
     into = autonomy._confirmed(root)[0] if recording else ""
     # Check both ends after the slow checks. A named branch can advance even when the project never changes.
-    if tip and (not worktree_clean(it) or _named_tip(p, root, it, rec) != tip):
+    if tip:
+        if not worktree_clean(it) or _named_tip(p, root, it, rec, project_head=head) != tip:
+            return None
+    elif autonomy._git(root, "rev-parse", "--verify", "HEAD") != (0, head):
         return None
-    return (head, into) if autonomy._git(root, "rev-parse", "--verify", "HEAD") == (0, head) else None
+    return head, into
 
 
 def merged_by_hand(p, root: Path, it: dict, *, said: bool = False) -> str | None:
@@ -621,15 +624,23 @@ def merge_not_recorded(root: Path, ids: list[str]) -> tuple[str | None, list[str
             f"with `ccx q accept {named(ids)}`; for a branch you merged by hand, run `ccx q done {named(ids)} --ok 1` again"), ids
 
 
-def _named_tip(p, root: Path, it: dict, rec: dict) -> str | None:
+def _named_tip(p, root: Path, it: dict, rec: dict, *, project_head: str | None = None) -> str | None:
     """Resolve just the verified local branch. Its name can also be a tag, or its path another job's checkout."""
     if not it.get("worktree"):
         return None
     branch, _ = autonomy.run_branch(p, rec, Path(it["worktree"]), it["run"])
     if not branch or canonical(_top(root)) != Path(rec["named_worktree"]["root"]):
         return None
-    rc, tip = autonomy._git(root, "show-ref", "--verify", "--hash", f"refs/heads/{branch}")
-    return tip if not rc and tip else None
+    # At recording time ask for both commits in the same Git invocation.
+    refs = [f"refs/heads/{branch}"] + (["HEAD"] if project_head else [])
+    rc, answer = autonomy._git(root, "show-ref", "--verify", "--hash", *refs)
+    tip, _, current = answer.partition("\n")
+    return tip if not rc and tip and (not project_head or current == project_head) else None
+
+
+def _beyond_fork(root: Path, since: str, tip: str) -> bool:
+    rc, commit = autonomy._git(root, "rev-list", "-1", f"{since}..{tip}")
+    return not rc and bool(commit)
 
 
 def _named_landing(p, root: Path, it: dict, rec: dict, since: str | None, at: str) -> str | None:
@@ -637,12 +648,8 @@ def _named_landing(p, root: Path, it: dict, rec: dict, since: str | None, at: st
     if stillthere.taken_out(p, root, stillthere.own_runs(it), at, some=True):
         return None
     tip = _named_tip(p, root, it, rec)
-    if not tip:
+    if not tip or (since and not _beyond_fork(root, since, tip)):
         return None
-    if since:
-        rc, commit = autonomy._git(root, "rev-list", "-1", f"{since}..{tip}")
-        if rc or not commit:
-            return None
     return tip if _in_head(root, tip, {}, at) else None
 
 
@@ -687,10 +694,8 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "
         if rc == 0 and top and canonical(top) == canonical(wt):
             rc, out = autonomy._git(Path(wt), "rev-parse", "--verify", "-q", "HEAD^{commit}")
             head = out if rc == 0 and out else None
-    if since:
-        rc, commit = autonomy._git(root, "rev-list", "-1", f"{since}..{head or branch}")
-        if rc or not commit:
-            return False
+    if since and not _beyond_fork(root, since, head or branch):
+        return False
     if head is None:
         if autonomy._git(root, "rev-parse", "--verify", "-q", f"{branch}^{{commit}}")[0] != 0:
             return False
