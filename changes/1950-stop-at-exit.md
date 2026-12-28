@@ -1,2 +1,3 @@
-- On Linux and macOS, if a stop request arrives just as the sub-agent exits, ccx also stops the programs still in
-  its process group. A normal exit without a stop request leaves them running as before (#1950).
+- On Linux and macOS, ccx stops the remaining process group even when it first sees the stop request as the
+  sub-agent exits or while reading a failed result. Ctrl-C during cleanup still reaches the caller. A normal exit
+  without a stop request leaves those programs running as before (#1950).
