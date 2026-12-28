@@ -13,6 +13,9 @@ from ccx.modes import resolve_mode
     ("请修改login.py里的登录成功提示", "别改测试", "别改提示", "，", "：已完成"),
     ("请修改login.py里的查询结果排序", "别改测试", "别改排序", "，", "：已完成"),
     ("请修改login.py中的任务进度", "别改测试", "别改进度", "，", "：已完成"),
+    ("请修改.nvmrc里的版本号", "别改测试", "别改.nvmrc", "，", "：已完成"),
+    ("修改.gitignore中的文档路径", "别改测试", "别改路径", "，", "：已完成"),
+    ("请修改 .nvmrc里的版本号", "别改测试", "别改版本号", "，", "：已完成"),
     ("请修改login.py里的返回结果", "别改测试", "别改返回", "，", "：已完成"),
     ("请修改login.py里的已读标记", "别改测试", "别改标记", "，", "：已完成"),
     ("请修改login.py里的 timeout", "别改测试", "别改timeout", "，", "：已完成"),
@@ -78,6 +81,17 @@ def test_only_a_complete_order_with_an_unrelated_limit_allows_an_edit(order, lim
             assert resolve_mode(None, text)["mode"] == expected, text
             for explicit in ("read", "write"):
                 assert resolve_mode(explicit, text)["mode"] == explicit
+
+
+@pytest.mark.parametrize("limit", ["touching", "editing", "modifying", "changing"])
+def test_inline_limits_on_upgrades(limit):
+    action = "Please update from Python 3.11 to Python 3.12"
+    for suffix, target, expected in (("", "the tests", "write"), ("", "anything", "read"),
+                                     (" in pyproject.toml", "pyproject.toml", "read"),
+                                     (" in pyproject.toml", "the docs", "write"),
+                                     (", already deployed", "the tests", "read")):
+        text = f"{action}{suffix} without {limit} {target}"
+        assert resolve_mode(None, text)["mode"] == expected, text
 
 
 @pytest.mark.parametrize("verb", ["修改", "修复", "重构", "新建", "创建", "新增", "删除", "把"])

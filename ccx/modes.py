@@ -163,7 +163,9 @@ _DEFECT_END = re.compile(rf"(?:{_WRONG.pattern})\Z", _WRONG.flags)
 _VERSION_REPAIR = re.compile(
     _PLEASE + r"修复\s*(?P<product>[A-Za-z][A-Za-z_+-]*)\s*(?P<version>\d+(?:\.\d+)+)\s*"
     r"(?P<issue>[\u4e00-\u9fff]+)(?=\s*(?:[,，。;；!！:：\n]|\.(?=\s|$)|$))")
-_FILE_NAME = rf"{_FILE_STEM}\.[a-zA-Z][a-zA-Z0-9_]*"
+# A bare 修复.py may itself be a filename. A following member (修改.nvmrc里的版本号)
+# distinguishes the verb and the dotfile. Stop the filename before Chinese prose.
+_FILE_NAME = _RELATIVE_DIR + rf"(?:{_PATH_PART}\.[a-zA-Z][a-zA-Z0-9_]*|(?ai:{_CONFIG_NAME})(?=(?:文件)?\s*[里中]的))"
 _FILE_EDIT = re.compile(
     _PLEASE + rf"(?:{_FILE_VERB}|改)\s*(?P<file>{_FILE_NAME}(?:\s*、\s*{_FILE_NAME})*)"
     r"(?:文件)?(?:\s*(?:[里中]的\s*(?P<member>\w+)|的\s*(?P<subject>\w+)|(?P<tail>[\u4e00-\u9fff]\w*)))?"
@@ -260,6 +262,12 @@ def _direct_edit(clause: str):
     action = _FINAL_TEST.sub("", clause.rstrip(" .。;；!！\n"))
     if upgrade := _UPGRADE.match(action):
         purpose = action[upgrade.end():]
+        # A trailing local limit is checked against the upgrade's targets by
+        # _orders. It need not be separated from the action by a comma.
+        if limit := _READ_ONLY.search(purpose):
+            if _REPORTED.search(purpose[limit.end():]):
+                return None
+            purpose = purpose[:limit.start()].rstrip()
         if purpose and not (upgrade["file"] and _PURPOSE.fullmatch(purpose) and not _REPORTED.search(purpose)):
             return None
         # "team 1 to team 2" alone could be news. Bare numbers after a
