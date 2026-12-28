@@ -185,7 +185,8 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list
     verdicts = _verdicts(book)
     out = []
     for r in recs:
-        if positions[id(r)].head != r["run_id"]:
+        origin = positions[id(r)]
+        if origin.head is None or origin.depth:
             continue
         later = chains.get(r["run_id"], [])
         v = next((verdicts[x] for x in [*(x["run_id"] for x in reversed(later)), r["run_id"]] if x in verdicts), None)

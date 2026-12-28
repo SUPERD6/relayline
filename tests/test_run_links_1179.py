@@ -55,6 +55,9 @@ def test_duplicate_ids_do_not_replace_a_records_own_start(monkeypatch):
     review = {"run_id": "a", "review_of": "z"}
     other = {"run_id": "z"}
     assert queueruns._by_start([review, head, other]) == [head, other, review]
+    # A broken copy can also point back to a different record with its own ID.
+    (piece,) = report(monkeypatch, [{"run_id": "a", "resumed_from": "b"}, {"run_id": "b", "resumed_from": "a"}, head])
+    assert (piece["run_id"], piece["follow_ups"]) == ("a", 1)
 
 
 def test_legacy_numeric_review_is_not_a_numeric_resume(monkeypatch):
