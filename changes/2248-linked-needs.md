@@ -10,9 +10,10 @@
   A queue that cannot verify its checkout during recovery keeps its pending run. A verified subproject
   can continue work in its own copy after a terminal resume or a `run --after` handoff with a new
   label. The API checks the folder and copy across rounds and recognises retries within one run.
-  Automatic fixes must trace back to the same queue dispatch. Dismissing an earlier round keeps its
-  follow-up visible. For older copies without a recorded source folder the API checks which listed
-  queue holds that exact run and copy. Conflicting claims prevent a separate start. Changing the
+  A new queue runner must continue the same piece in the same copy. The API and MCP check that
+  the fix they follow belongs to the original dispatch. Dismissing an earlier round keeps its
+  follow-up visible. Even before the runner and source folder were recorded, the API checks which
+  listed queue holds that exact run and copy. Conflicting claims prevent a separate start. Changing the
   owning folder invalidates an earlier acceptance preview.
   A hand-written `q:` label alone does not make a copy a queue job.
   Folders that cannot be quoted safely in a terminal command can still be passed directly to the merge.

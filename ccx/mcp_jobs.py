@@ -23,7 +23,7 @@ from pathlib import Path
 
 from . import check_reach, config, daymoney, diskroom, firstchange, gitconfig, handdown, holds, lead, ledger, nested, owed, putoff, remotemain, runners
 from .agents.claude_start import not_checked
-from .fixrounds import NOTHING_RAN
+from .fixrounds import NOTHING_RAN, check_fix
 from .wholejob import mode_of_job, whole
 from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .jsonfile import atomic_json
@@ -1104,7 +1104,7 @@ class Jobs:
             if why := self._never_began(rid):
                 return {"run_id": rid, "state": "finished", "ok": False, "kind": "never_began", "error": why}, False
             return None, True
-        rec, last = follow_chain(self.p, ledger.load_run(self.p, rid))
+        rec, last = follow_chain(self.p, ledger.load_run(self.p, rid), strict=True)
         if last == rid and rec.get("kind") in NOTHING_RAN and (self.p.runs / rid / REPLACED).exists():        # the person is asked under the new id, if at all
             rec = {**rec, "repo_settings_stop": None, "same_as": self._instead(rid),
                    "error": "nothing ran under this id; its request was sent again since"}
@@ -1136,22 +1136,23 @@ class Jobs:
 
     def _first(self, rid: str) -> str:
         """The id a job began under: a fix round has one of its own."""
-        for _ in range(5):
-            try:
-                rec = ledger.load_run(self.p, rid)
-            except DAMAGED:
-                break
-            if not (rec.get("review_round") and rec.get("resumed_from")):
-                break
-            rid = rec["resumed_from"]
-        return rid
+        try:
+            rec = ledger.load_run(self.p, rid)
+            return self._rounds(rec)[0]["run_id"] if rec["run_id"] == rid else rid
+        except DAMAGED:
+            return rid
 
     def _rounds(self, rec: dict) -> list[dict]:
         """The records of the job this one belongs to, oldest first: a review's fix rounds each have one."""
         out = [rec]
         while out[0].get("review_round") and out[0].get("resumed_from") and len(out) < 6:
             try:
-                out.insert(0, ledger.load_run(self.p, out[0]["resumed_from"]))
+                before = out[0]["resumed_from"]
+                if not re.fullmatch(JOB, before):
+                    break
+                parent = ledger.load_run(self.p, before)
+                check_fix(parent, out[0])
+                out.insert(0, parent)
             except DAMAGED:
                 break
         return out
@@ -1185,6 +1186,8 @@ class Jobs:
             if not self._ours(rid):
                 raise ValueError
             rec, running = self._follow(rid)
+            if rec and rec["run_id"] != rid and not self._ours(rec["run_id"]):
+                raise ValueError("fix round outside this project")
         except DAMAGED as exc:
             if (self.p.runs / rid / "run.json").exists() and self._started_here(rid):
                 raise Unreadable(f"the record of {rid} cannot be read just now ({type(exc).__name__}); ask again in a moment"

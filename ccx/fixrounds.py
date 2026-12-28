@@ -22,6 +22,27 @@ def _is_fix_round_of(r: dict, rid: str) -> bool:
     return r.get("resumed_from") == rid and ("review_round" not in r or int(r.get("review_round") or 0) >= 1)
 
 
+def check_fix(parent: dict, fix: dict) -> None:
+    """A fix continues the same job in the same folder. Both directions of
+    traversal must agree, even while the parent has yet to write review_of."""
+    rid = parent["run_id"]
+    if (fix.get("resumed_from", rid) != rid or fix.get("review_of") not in (None, rid)
+            or fix.get("review_round") and not fix.get("resumed_from")
+            or fix.get("continued") or fix.get("resume_chain") == 0):
+        raise ValueError("conflicting fix round links")
+    if fix.get("cwd") != parent.get("cwd") or fix.get("asked_in") != parent.get("asked_in"):
+        raise ValueError("different folder for a fix round")
+    if not any(str(r.get("label") or "").startswith("q:") for r in (parent, fix)):
+        return
+    if fix.get("label") != parent.get("label") or fix.get("parent_run") != parent.get("parent_run"):
+        raise ValueError("different queue runner or piece for a fix round")
+    if any(r.get("task_id", r["label"][2:]) != r["label"][2:] for r in (parent, fix)):
+        raise ValueError("different task for a queue fix round")
+    if "dispatch_id" in fix or "queue_dispatch_id" in fix or "queue_dispatch_id" in parent:
+        if fix.get("queue_dispatch_id") != parent.get("queue_dispatch_id", rid):
+            raise ValueError("different queue dispatch for a fix round")
+
+
 def _fix_may_start(rec: dict) -> bool:
     """A finished review_issues run with a session to fix in: its fix round may still be about to start. Not once
     the lead has given a verdict or dismissed it (that rewrites run.json, which says nothing about a fix round)."""
@@ -31,9 +52,10 @@ def _fix_may_start(rec: dict) -> bool:
                         for x in [rec.get("model_allowlist"), *(rec.get("model_allowlist_earlier") or [])]))
 
 
-def fix_round(p, rec: dict) -> dict | None:
+def fix_round(p, rec: dict, *, strict: bool = False) -> dict | None:
     """The review fix round a finished run started (delegate.run resumes the same sub-session once when the
-    independent review finds problems), or None. The fix run's record points back with review_of / review_round."""
+    independent review finds problems), or None. The fix run's record points back with review_of / review_round.
+    A reader can skip a conflicting link. A caller about to resume the job must stop on one (strict)."""
     if rec.get("kind") != "review_issues" or not rec.get("session_id") or not p.runs.exists():
         return None
     rid = rec["run_id"]
@@ -49,17 +71,25 @@ def fix_round(p, rec: dict) -> dict | None:
         except (OSError, ValueError):
             continue
         if isinstance(r, dict) and _is_fix_round_of(r, rid):
+            try:
+                if r.get("run_id") != d.name or d.is_symlink() or f.is_symlink():
+                    raise ValueError("invalid fix round record")
+                check_fix(rec, r)
+            except ValueError:
+                if strict:
+                    raise
+                continue
             return r
     return None
 
 
-def follow_chain(p, rec: dict) -> tuple[dict, str]:
+def follow_chain(p, rec: dict, *, strict: bool = False) -> tuple[dict, str]:
     """The last record of the review fix round chain rec started (rec itself when there is none yet), and its id.
     `ccx show ID` without --wait reports the same final state and kind as `--wait`, never the first run's stale
     result; a fix round still running shows as running."""
     seen = {rec["run_id"]}
     while True:
-        nxt = fix_round(p, rec)
+        nxt = fix_round(p, rec, strict=strict)
         if not nxt or nxt.get("run_id") in seen:
             return rec, rec["run_id"]
         seen.add(nxt["run_id"])

@@ -10,6 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import holds, ledger, queue as wq
+from .fixrounds import check_fix
 from .osproc import git_exe, pid_alive
 from .printed import _is_run_id
 from .runroot import queue_piece
@@ -157,18 +158,12 @@ def _check_dispatch(rec: dict, previous: dict | None = None) -> None:
     """Check the recorded launches without logging a stale receipt on a read. The queue's
     dispatch stays fixed through retries, and a review round keeps the earlier queue launch."""
     rid = rec["run_id"]
-    if "parent_run" in rec and not _is_run_id(rec["parent_run"]):
+    if "parent_run" in rec and (not _is_run_id(rec["parent_run"]) or rec["parent_run"] == "q-"):
         raise ValueError("invalid parent run")
     if rec.get("review_round"):
-        if previous is None or rec.get("label") != previous.get("label"):
+        if previous is None:
             raise ValueError("invalid queue fix round")
-        if queue_piece(rec) or queue_piece(previous):
-            if rec.get("parent_run") != previous.get("parent_run"):
-                raise ValueError("different queue runner for a fix round")
-        if str(rec.get("label") or "").startswith("q:") and (
-                "dispatch_id" in rec or "queue_dispatch_id" in rec or "queue_dispatch_id" in previous):
-            if rec.get("queue_dispatch_id") != previous.get("queue_dispatch_id", previous["run_id"]):
-                raise ValueError("different queue dispatch for a fix round")
+        check_fix(previous, rec)
     elif rec.get("queue_dispatch_id", rid) != rid:
         raise ValueError("invalid queue dispatch")
     if "dispatch_id" not in rec:           # pre-#1338
@@ -195,10 +190,13 @@ def piece_origin(rec: dict, previous: Callable[[str], dict]) -> str | None:
     an explicit `run --after` may change the label. Trace those links within the same copy.
     Only the dispatch identifies the piece. A hand-written label sets task and dispatch ids too."""
     seen, later = {rec["run_id"]}, []
-    # A fix runs under the same queue runner as its parent. Only the first
-    # round of that launch can vouch for its dispatch and private copy.
-    while not (piece := queue_piece(rec)) or rec.get("review_round"):
+    # A queue that picks up a piece again has a new dispatch. It still
+    # continues the same copy, just like a terminal resume or a fix round.
+    while True:
+        piece = queue_piece(rec)
         before = rec.get("resumed_from")
+        if rec.get("review_of") and rec.get("review_of") != before and (piece or rec.get("review_round")):
+            raise ValueError("conflicting queue resume links")
         if before is None or rec.get("continued"):
             break
         if not rec.get("asked_in") and not str(rec.get("label") or "").startswith("q:"):
@@ -211,7 +209,7 @@ def piece_origin(rec: dict, previous: Callable[[str], dict]) -> str | None:
         if not isinstance(rec, dict) or rec.get("run_id") != before:
             raise ValueError("invalid earlier run")
         if piece and not queue_piece(rec):
-            raise ValueError("a queue fix needs its queue launch")
+            raise ValueError("a queue follow-up needs its queue launch")
 
     label = rec.get("label") or ""
     item = label[2:] if isinstance(label, str) and label.startswith("q:") else ""
@@ -220,14 +218,12 @@ def piece_origin(rec: dict, previous: Callable[[str], dict]) -> str | None:
             raise ValueError("invalid queue piece")
         return None
     _check_dispatch(rec)
-    if rec.get("task_id", item) != item or (piece and not rec["parent_run"][2:]):
+    if rec.get("task_id", item) != item or rec.get("resume_chain") or rec.get("review_round"):
         raise ValueError("invalid queue origin")
     origin = item
     if not piece:
-        if rec.get("resume_chain") or rec.get("review_round"):
-            raise ValueError("missing queue resume link")
-        # Copies had parent_run before asked_in. Without both, require a matching queue
-        # entry but never grant access to a subproject. A modern hand label is independent.
+        # A copy predating both parent_run and asked_in needs a matching
+        # queue entry. A modern hand label is independent.
         if rec.get("asked_in"):
             if "dispatch_id" not in rec or rec.get("queue_dispatch_id") != rec["run_id"]:
                 raise ValueError("incomplete queue origin")

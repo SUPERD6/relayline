@@ -1509,25 +1509,68 @@ class TestReads(AdapterEnv):
         self.no("unreadable", "job", {"id": last})
         self.assertEqual(next(row["can"] for row in self.ask("look")["jobs"] if row["id"] == last), [])
 
+    def queue_copy(self, name):
+        main = self.work.resolve()
+        folder = main / name
+        (folder / ".ccx").mkdir(parents=True)
+        (folder / ".ccx" / "context.md").write_text("package", encoding="utf-8")
+        copy = main.parent / ".ccx-worktrees" / main.name / name
+        copy.mkdir(parents=True)
+        self.assertEqual(queue.add(folder, "a piece", "work")["id"], "q1")
+        fields = dict(cwd=str(copy), asked_in=str(folder), label="q:q1", task_id="q1", parent_run=f"q-{name}")
+        rid = self.record(**fields)
+        ledger.write_record(self.p.runs / rid, {**self.rec(rid), "dispatch_id": rid, "queue_dispatch_id": rid})
+        return rid, fields
+
+    def test_a_new_queue_runner_can_resume_only_the_same_piece_in_the_same_copy(self):
+        from ccx import apistart
+
+        first, a = self.queue_copy("a")
+        other, b = self.queue_copy("b")
+        local = apistart.in_folder(self.p, Path(a["asked_in"]), {}, 2.0)["line"]
+        foreign = Caller("ai", "claude", Path(b["asked_in"]))
+        resumed = self.record(**{**a, "parent_run": "q-new"}, resumed_from=first, resume_chain=1, review_round=0)
+        good = {**self.rec(resumed), "dispatch_id": resumed, "queue_dispatch_id": resumed}
+        ledger.write_record(self.p.runs / resumed, good)
+        self.assertEqual(self.row(resumed)["id"], first)
+        self.assertTrue(local._ours(resumed))
+        for change in (dict(resumed_from=other), dict(resumed_from=None), dict(cwd=b["cwd"]),
+                       dict(asked_in=b["asked_in"]), dict(queue_dispatch_id=first)):
+            with self.subTest(change=change):
+                ledger.write_record(self.p.runs / resumed, {**good, **change})
+                self.no("not_found", "job", {"id": resumed}, foreign)
+                self.no("unreadable", "job", {"id": resumed})
+                self.assertFalse(local._ours(resumed))
+
+    def test_the_selected_fix_is_checked_before_a_subproject_can_resume_it(self):
+        from ccx import apistart
+
+        first, a = self.queue_copy("a")
+        other, b = self.queue_copy("b")
+        for rid in (first, other):
+            ledger.write_record(self.p.runs / rid, {**self.rec(rid), "session_id": "s", "kind": "review_issues"})
+        fix = self.record(**a, review_round=1, resumed_from=first, review_of=first, resume_chain=1, queue_dispatch_id=first)
+        good = {**self.rec(fix), "dispatch_id": fix}
+        ledger.write_record(self.p.runs / fix, good)
+        local = apistart.in_folder(self.p, Path(a["asked_in"]), {}, 2.0)["line"]
+        foreign = apistart.in_folder(self.p, Path(b["asked_in"]), {}, 2.0)["line"]
+        self.assertEqual(local._record(first)[0]["run_id"], fix)
+        for room, parent, change in ((foreign, other, dict(review_of=other)), (local, first, dict(cwd=b["cwd"])),
+                                     (local, first, dict(asked_in=b["asked_in"])), (local, first, dict(queue_dispatch_id=other)),
+                                     (local, first, dict(task_id="q2")), (local, first, dict(dispatch_id=first))):
+            with self.subTest(change=change):
+                ledger.write_record(self.p.runs / fix, {**good, **change})
+                with self.assertRaises(mcp_jobs.Rejected):
+                    room._record(parent)
+                self.no("unreadable", "job", {"id": fix})
+                self.assertFalse(local._ours(fix))
+
     def test_a_queue_fix_must_belong_to_its_original_dispatch_and_copy(self):
         from ccx import apistart
 
         main = self.work.resolve()
-
-        def start(name):
-            folder = main / name
-            (folder / ".ccx").mkdir(parents=True)
-            (folder / ".ccx" / "context.md").write_text("package", encoding="utf-8")
-            copy = main.parent / ".ccx-worktrees" / main.name / name
-            copy.mkdir(parents=True)
-            self.assertEqual(queue.add(folder, "a piece", "work")["id"], "q1")
-            fields = dict(cwd=str(copy), asked_in=str(folder), label="q:q1", task_id="q1", parent_run=f"q-{name}")
-            rid = self.record(**fields)
-            ledger.write_record(self.p.runs / rid, {**self.rec(rid), "dispatch_id": rid, "queue_dispatch_id": rid})
-            return rid, fields
-
-        first, a = start("a")
-        other, b = start("b")
+        first, a = self.queue_copy("a")
+        other, b = self.queue_copy("b")
         fix = self.record(**a, review_round=1, resumed_from=first, resume_chain=1, queue_dispatch_id=first)
         fixed = {**self.rec(fix), "dispatch_id": fix}
         ledger.write_record(self.p.runs / fix, fixed)

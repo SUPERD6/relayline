@@ -589,6 +589,26 @@ class TestJobs(JobsEnv):
         shutil.rmtree(jobs.p.runs / rid)
         self.assertEqual(jobs.call("ccx_show", {"id": rid})["state"], "done")
 
+    def test_a_link_to_a_local_job_does_not_authorize_a_different_copy(self):
+        jobs = self._jobs()
+        first = self._record_of(state="finished", ok=False, kind="review_issues", session_id="s")
+        self._job_row(jobs, first)
+        other = self.top / "other"
+        other.mkdir()
+        fix = self._record_of(state="finished", ok=True, kind="ok", cwd=str(other), review_round=1,
+                              resumed_from=first, review_of=first)
+        with self.assertRaises(Rejected):
+            jobs._record(fix)
+
+    def test_a_refused_fix_cannot_redirect_a_resume_to_another_folder(self):
+        other = self.top / "other"
+        other.mkdir()
+        first = self._record_of(state="finished", ok=False, kind="review_issues", session_id="s", cwd=str(other))
+        fix = self._record_of(state="finished", ok=False, kind="refused", review_round=1, resumed_from=first, error="held")
+        jobs = self._jobs()
+        with self.assertRaises(Rejected):
+            self._in_env(jobs.call, "ccx_run", {"task": "go on", "after": fix, "mode": "write", "plan_only": True})
+
     def test_a_late_fix_round_is_part_of_its_job(self):
         jobs = self._jobs()
         rid = self._record_of(state="finished", ok=False, kind="review_issues", session_id="s1",
