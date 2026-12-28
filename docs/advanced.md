@@ -200,6 +200,13 @@ After a stop, ccx cannot select images for you or restart automatically. Use the
 folder and choose the files again. Use `resume` if a Codex session started, otherwise start a new `run`.
 If a read-only task needs edits, start a new `run --to codex --mode write` only if you approve them.
 
+A check can print image data to its logs. ccx refuses `--image` with `--check` before starting Codex or running
+a baseline check. Run the check separately. If the previous run has a saved check, start a new image run.
+
+When ccx records an image request for a Codex session, `ccx handoff --from-transcript` (including `--print`)
+and `ccx fresh` (including `--launch`) refuse to create a text handoff from that session. To continue, choose
+the images again with `ccx resume RUN_ID --image FILE`.
+
 Use a direct foreground run. Other agents, providers, automatic routing, roles, named seats, project lookup, worktree
 creation, background runs, grants, proposals, checkpoint steps, pipelines, handoffs, sub-agent requests and separate
 review sessions cannot take these attachments. A text follow-up does not clear those restrictions. For each

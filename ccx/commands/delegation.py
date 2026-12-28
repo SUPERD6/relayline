@@ -429,6 +429,8 @@ def _image_files(a, prev: dict | None = None) -> tuple[images.Image, ...]:
         cwd = a.cwd or os.getcwd()
     else:
         ledger.check_image_history(paths(), prev)
+        if prev.get("check_cmd") or prev.get("check_spec"):
+            raise ValueError(images.NO_CHECK)
         if prev.get("to") != "codex" or prev.get("provider") or not prev.get("cwd"):
             raise ValueError(images.ONLY_CODEX)
         if not prev.get("session_id"):
@@ -1169,7 +1171,8 @@ def _run_task(a, admission, held) -> int:
     for line in _not_considered(route):
         print(f"ccx: {line}", file=sys.stderr, flush=True)
     if mode["mode"] == "write" and not a.check:  # stderr only: stdout (the JSON a lead reads) stays as it was
-        print(NO_CHECK_NUDGE, file=sys.stderr, flush=True)
+        print("ccx: for --image, run the acceptance command separately" if files else NO_CHECK_NUDGE,
+              file=sys.stderr, flush=True)
     if auto and not dry_run:
         plan = {"to": kw["to"], "model": kw.get("model"), "effort": kw.get("effort"), "mode": mode["mode"],
                 **{k: route[k] for k in ("rung", "p", "expected_usd") if route.get(k) is not None},

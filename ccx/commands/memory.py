@@ -308,10 +308,15 @@ def transcript_handoff(p, root: Path, agent: str, session: str | None = None, ma
     (#1741: the conversation asking, so a tool reads its own earlier one). `said` gets what the session file holds and
     `continued_from`, the conversation it took its goal from, for a caller that gives them on whole. `on_disk`: see
     `transcript.build`."""
-    from .. import ledger, queue, transcript
+    from .. import images, ledger, queue, transcript
     import contextlib
     import io
-    mine = {s for r in ledger.rows(p) for s in [r.get("session_id"), *(r.get("sessions") or [])] if s}
+    mine, image_sessions = set(), set()
+    for row in ledger.rows(p):
+        ids = [s for s in (row.get("session_id"), *(row.get("sessions") or [])) if isinstance(s, str) and s]
+        mine.update(ids)
+        if agent == "codex" and row.get("to") == "codex" and images.attached(row):
+            image_sessions.update(ids)
     mine.update(x for x in skip or () if x)
     f = None
     if unread is not None:
@@ -332,6 +337,10 @@ def transcript_handoff(p, root: Path, agent: str, session: str | None = None, ma
         d = sessions.read(agent, f) if sessions.of(agent) else handoff_only(agent).read(f)
     finally:
         transcript.end_decoding()                       # nothing decoded is kept past this handoff
+    # An explicit selector can match part of a filename and bypass automatic
+    # exclusions. Check the actual source before printing, writing or asking a model.
+    if image_sessions and str(d.get("session") or session) in image_sessions:
+        raise ValueError(f"A text handoff cannot carry these images. {images.FOLLOW_UP}")
     if d.get("not_read_in_full"):
         if unread is not None:
             unread.append(f.name)                       # the handoff below is from what could be read, and says so

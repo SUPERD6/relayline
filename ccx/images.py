@@ -14,15 +14,16 @@ from itertools import islice
 from pathlib import Path
 
 from .gitpaths import path_stays_inside
-from .prompts import NEEDS_WRITE
 
 MAX_COUNT = 4
 MAX_BYTES = 5 * 1024 * 1024
 ONLY_CODEX = "--image requires a direct Codex run (--to codex) or an existing Codex session, without a provider"
 STAYS = "--image is for this Codex session only, no fallback or handoff"
 FOLLOW_UP = "this run used --image. To continue, use ccx resume with explicit --image files for this turn"
+NO_CHECK = ("--image cannot be combined with --check, including an inherited check. Check logs could contain the "
+            "image. Start a separate image run and run the acceptance command separately")
 HELP = ("experimental: attach a PNG within the run folder to Codex only (repeat up to 4, 5 MiB each). "
-        "Foreground, no handoff. Write runs require --review off")
+        "Foreground, no handoff or --check. Write runs require --review off")
 
 
 def attached(record: dict) -> bool:
@@ -57,6 +58,10 @@ def manual(record: dict) -> str:
 
 def check_context(record: dict) -> None:
     """Both the previous session and the effective request must be direct, non-review work."""
+    # On CLI arguments and the resolved request, check is the command. On a
+    # saved run, check is a result, not an instruction to execute it again.
+    if isinstance(record.get("check"), str):
+        raise ValueError(NO_CHECK)
     route = record.get("route") or {}
     if (record.get("went_on_from") or record.get("went_on") or record.get("proposal")
             or isinstance(route, dict) and (route.get("carried_on") or route.get("proposal"))):
@@ -300,7 +305,7 @@ def reply_text(result: dict) -> dict:
     # summary must not cause an escalation or another send of the files.
     if result.get("status") == "blocked" and fields.get("summary") == _OMITTED:
         summary = result["summary"].lstrip()
-        for marker in (NEEDS_WRITE, "SPLIT"):
+        for marker in ("NEEDS_WRITE", "SPLIT"):
             if summary[:len(marker)].upper() == marker:
                 fields["summary"] = marker + ": " + _OMITTED
                 break

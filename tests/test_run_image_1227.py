@@ -348,6 +348,57 @@ class TestImageInput(AdapterEnv):
         self.assertEqual([attached(c) for c in self.calls()], [[], [str(self.shot.resolve())], []])
         self.assertTrue(all("resume" not in c["argv"] for c in self.calls()))
 
+    def test_no_check_or_baseline_can_copy_an_attachment_into_the_run(self):
+        self.j("config", "set", "check.baseline", "on_fail")
+        (self.work / "echo_png.py").write_text(
+            "import base64, pathlib\n"
+            "print('data:image/png;base64,' + base64.b64encode(pathlib.Path('shot.png').read_bytes()).decode())\n",
+            encoding="utf-8")
+        check = f'"{sys.executable}" echo_png.py'
+        args = ("run", *READ, "--image", self.shot.name, "--check", check)
+        proc = self.ccx(*args, "Read")
+        runs = self.hub / "ccx" / "runs"
+        leaked = [f.name for f in runs.rglob("*") if f.is_file() and ENCODED.encode() in f.read_bytes()]
+        self.assertEqual(leaked, [])
+        self.assertNotEqual(proc.returncode, 0)
+        for flag in ("--check", "--image"):
+            self.assertIn(flag, proc.stderr + proc.stdout)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(list(runs.rglob("check*")))
+        self.refused(*args, "--dry-run", "Read", why="--check")
+
+    def test_image_resume_refuses_both_inherited_and_new_checks(self):
+        (self.work / "probe.py").write_text("print('checked')\n", encoding="utf-8")
+        check = f'"{sys.executable}" probe.py'
+        rid = self.j("run", *READ, "--check", check, "Read")["run_id"]
+        self.assertTrue(self.rec(rid)["check"]["passed"])
+        self.refused("resume", rid, "--image", self.shot.name, "Read again", why="--check")
+        rid = self.j("run", *READ, "Read another")["run_id"]
+        self.refused("resume", rid, "--image", self.shot.name, "--check", check, "Read again", why="--check")
+
+    def rollout(self, sid, originator):
+        path = self.home_codex / "sessions" / "2026" / "rollout-test-{}.jsonl".format(sid)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        events = [{"type": "session_meta", "payload": {"id": sid, "originator": originator, "cwd": str(self.work)}},
+                  {"type": "event_msg", "payload": {"type": "user_message", "message": "Inspect the menu"}}]
+        path.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+
+    def test_transcript_handoff_checks_the_actual_codex_session_before_writing_or_launching(self):
+        rid = self.j("run", *READ, "--image", self.shot.name, "Read")["run_id"]
+        sid = self.rec(rid)["session_id"]
+        self.rollout(sid, "codex_exec")
+        handoff = ("handoff", "--from-transcript", "codex", "--to", "claude")
+        fresh = ("fresh", "--as", "codex")
+        for command, selector in ((handoff, sid), ((*handoff, "--print"), sid[:12]),
+                                  (fresh, sid), ((*fresh, "--launch"), sid[:12])):
+            with self.subTest(command=command):
+                self.refused(*command, "--session", selector)
+                self.assertFalse((self.work / ".ccx" / "handoff.md").exists())
+        self.rollout("personal-" + sid, "codex_desktop")
+        for command in (handoff, fresh):
+            out = self.j(*command, "--session", "personal-", "--no-model")
+            self.assertIn("Inspect the menu", Path(out["handoff"]).read_text(encoding="utf-8"))
+
     def test_no_start_on_bad_file_or_unsupported_route(self):
         self.refused("run", *READ, "--image", "missing.png", "Check", why="cannot be read")
         self.refused("run", "--to", "claude", "--image", self.shot.name, "Check", why="--to codex")
@@ -444,6 +495,14 @@ def test_duplicate_suppression_distinguishes_the_picture(tmp_path):
     changed = key("--image", shot.name)
     assert first[0] != changed[0]
     assert first[1] != changed[1]
+
+
+def test_effective_image_request_refuses_a_resolved_acceptance_command(tmp_path):
+    (tmp_path / "shot.png").write_bytes(png())
+    req = delegate.Request(to="codex", brief="Read", mode="read", images=images.check(tmp_path, ["shot.png"]),
+                           check="probe", check_origin="plan")
+    with pytest.raises(ValueError, match="--check"):
+        delegate._image_scope(req, None, {}, None)
 
 
 def test_sends_no_text_only_packet_even_when_relay_is_available(tmp_path):
