@@ -61,7 +61,7 @@ def test_pending_fix_does_not_count_an_unrelated_run(broken):
     assert workqueue._fixed(p, {**middle, "review_of": "7"})["run_id"] == "7"
 
 
-def recover_fix(p, fix, monkeypatch, *, finished=False, earlier_failure=True, neighbours=False, limit=2):
+def recover_fix(p, fix, monkeypatch, *, finished=False, earlier_failure=True, neighbours=False, limit=2, previous=None):
     root = p.hub.parent / "project"
     root.mkdir()
     monkeypatch.setenv("CCX_HUB", str(p.hub))
@@ -72,7 +72,7 @@ def recover_fix(p, fix, monkeypatch, *, finished=False, earlier_failure=True, ne
     if neighbours:
         queue.add(root, "same file", "also x", mode="read", files=["x.py"])
         queue.add(root, "other file", "only y", mode="read", files=["y.py"])
-    queue.update(root, item, status="doing", live="7")
+    queue.update(root, item, status="doing", live="7", **({"run": previous} if previous else {}))
     common = {"label": f"q:{item}", "cwd": str(root), "to": "codex", "mode": "read", "ok": False}
     first = [{"kind": "error", "error": "first"}] if earlier_failure else []
     original = {**common, "ts": 1, "run_id": "7", "state": "finished", "kind": "review_issues",
@@ -128,6 +128,43 @@ def test_partial_fix_keeps_its_question_and_its_file_hold(tmp_path, monkeypatch)
     assert [it["id"] for it in queue.ready(q)] == [other]
 
 
+@pytest.mark.parametrize("kind,delivery,check,why,evidence", [
+    ("check_baseline_failed", "partial", {}, "partial", "failed"),
+    ("check_baseline_failed", "done", {}, None, "failed"),
+    ("main_moved", "partial", {}, "partial", "missing"),
+    ("check_broken", "partial", {"own_files_changed": ["settings.toml"]}, "partial", "broken"),
+    ("check_failed", "partial", {"passed": False}, "partial", "failed"),
+    ("user_stopped", "partial", {}, queue.STOPPED, "missing"),
+])
+def test_a_check_hold_does_not_mask_a_partial_file_hold(tmp_path, monkeypatch, kind, delivery, check, why, evidence):
+    p, middle, _ = chain(tmp_path, ["7"])
+    fix = {**partial(middle), "ok": kind != "user_stopped", "kind": kind, "result": {"status": delivery}}
+    if check:
+        fix["check"] = check
+    q, out = recover_fix(p, fix, monkeypatch, finished=True, neighbours=True)
+    first, same, other = q["order"]
+    item, row = q["items"][first], out["results"][0]
+    assert [it["id"] for it in queue.ready(q)] == ([other] if why else [same, other])
+    assert (item["status"], item.get("why")) == (row["status"], row.get("why")) == ("blocked", why)
+    assert (row["assessment"]["delivery"], row["assessment"]["check"]) == (delivery, evidence)
+    assert row["restored"] == "decide" and "retry" not in row
+    if check.get("own_files_changed"):
+        assert row["own_files_changed"] == check["own_files_changed"]
+
+
+@pytest.mark.parametrize("state,kind", [("interrupted", "interrupted"), ("finished", "check_failed")])
+def test_partial_fix_recovered_without_a_standing_yes_still_reports_its_hold(tmp_path, monkeypatch, state, kind):
+    p, middle, _ = chain(tmp_path, ["7"])
+    fix = {**partial(middle), "ok": False, "state": state, "kind": kind, "session_id": None}
+    q, out = recover_fix(p, fix, monkeypatch, neighbours=True)
+    first, same, other = q["order"]
+    assert [it["id"] for it in queue.ready(q)] == [other] and queue.held_by(q, q["items"][same]) == [first]
+    row, = out["results"]
+    assert (row["status"], row["why"], row["run"]) == ("blocked", "partial", middle["run_id"])
+    assert row["assessment"]["check"] == ("failed" if kind == "check_failed" else "missing")
+    assert f"ccx q done {first}" in row["next"] and "ccx resume" not in row["next"]
+
+
 def test_an_unanswered_partial_fix_still_holds_files_after_a_failed_check(broken, monkeypatch):
     p, middle, _ = broken
     fix = {**partial(middle, "Which half?"), "ok": False, "kind": "check_failed",
@@ -154,7 +191,7 @@ def test_a_fix_waiting_for_an_answer_keeps_the_file(tmp_path, monkeypatch):
     assert "ccx q decide" in out["results"][0]["next"]
 
 
-def retry_once(p, q, monkeypatch, outcome):
+def retry_once(p, q, monkeypatch, outcome, *, warm=None):
     """Run the queue's retry and a later ordinary batch, with a local stand-in for the worker and no thread pool."""
     root, selected, attempts = p.hub.parent / "project", [], []
     piece = q["order"][0]
@@ -162,7 +199,8 @@ def retry_once(p, q, monkeypatch, outcome):
 
     def run(req, paths):
         # As in delegate.run, a fresh attempt of the same piece inherits the earlier job limits first.
-        delegate.carried_on(paths, req, {})
+        if not req.resume_run:
+            delegate.carried_on(paths, req, {})
         attempts.append(req)
         if outcome == "exception":
             raise ValueError("another error")
@@ -180,7 +218,7 @@ def retry_once(p, q, monkeypatch, outcome):
         ready = workqueue._ready(a, queue.load(root), False)
         selected.append([it["id"] for it in ready])
         if a.retry:
-            done.append(workqueue._one(ready[0], root, caller, paths, cfg))
+            done.append(workqueue._one(ready[0], root, caller, paths, cfg, warm=warm))
 
     monkeypatch.setattr(workqueue, "run", run)
     monkeypatch.setattr(workqueue, "_refill", one_round)
@@ -222,9 +260,52 @@ def test_a_retry_refused_for_unknown_limits_costs_no_attempt(tmp_path, monkeypat
     assert later["given_up"] == first["given_up"]
 
 
+@pytest.mark.parametrize("session,limits,previous,finished", [
+    (None, None, None, False),
+    ("", None, "7", False),
+    (None, {"not_these": ["claude"]}, None, False),
+    ("", {"not_these": ["claude"]}, "7", False),
+    (None, {}, None, False),
+    ("s", {"not_these": ["claude"]}, "7", False),
+    (None, None, "7", True),
+    (None, {"not_these": ["claude"]}, None, True),
+])
+def test_retry_inherits_the_fix_limits_without_reusing_its_session(tmp_path, monkeypatch, session, limits, previous, finished):
+    p, middle, _ = chain(tmp_path, ["7"])
+    fix = {**middle, "session_id": session}
+    if limits is not None:
+        fix["job_limits"] = limits
+    q, first = recover_fix(p, fix, monkeypatch, finished=finished, limit=3, previous=previous)
+    piece = q["items"][q["order"][0]]
+    item, row, attempts, later, selected = retry_once(p, q, monkeypatch, "failed")
+    assert not selected and not piece["resume"]
+    if limits is None:
+        assert not attempts and "resumed_from" in row["skipped"]
+        assert later["given_up"] == first["given_up"] and item["failures"] == 1
+    else:
+        assert len(attempts) == 1 and attempts[0].job_limits == limits
+        assert not attempts[0].resume_run and attempts[0].route["again_of"] == middle["run_id"]
+        if limits:
+            assert not attempts[0].fallback
+
+
+@pytest.mark.parametrize("previous,older", [(None, None), (None, "7"), ("7", None)])
+def test_an_older_incomplete_fix_without_an_origin_cannot_start_unrestricted(tmp_path, monkeypatch, previous, older):
+    p, middle, _ = chain(tmp_path, ["7"])
+    q, first = recover_fix(p, middle, monkeypatch, limit=3)
+    root = tmp_path / "project"
+    queue.update(root, q["order"][0], run=previous, again_of=older)
+    item, row, attempts, later, selected = retry_once(p, queue.load(root), monkeypatch, "failed")
+    assert not attempts and not selected and "skipped" in row
+    assert later["given_up"] == first["given_up"] and item["failures"] == 1
+
+
 @pytest.mark.parametrize("finished", [False, True])
-def test_unknown_job_limits_point_to_manual_settlement(tmp_path, monkeypatch, finished):
+@pytest.mark.parametrize("review", [None, "7"])
+def test_unknown_job_limits_point_to_manual_settlement(tmp_path, monkeypatch, finished, review):
     p, middle, _ = chain(tmp_path, {"id": "7"})
+    if review:
+        middle["review_of"] = review
     q, out = recover_fix(p, partial(middle) if finished else middle, monkeypatch, finished=finished, neighbours=True)
     piece, row = q["order"][0], out["results"][0]
     listing = workqueue.compact_ls(tmp_path / "project", q)
@@ -319,6 +400,30 @@ def test_a_known_review_parent_still_allows_a_remaining_try(tmp_path, monkeypatc
     p, middle, _ = chain(tmp_path, ["7"])
     q, _ = recover_fix(p, {**middle, "review_of": "7"}, monkeypatch, earlier_failure=False)
     assert [it["failures"] for it in queue.ready(q)] == [1]
+
+
+@pytest.mark.parametrize("warm", [None, "7"])
+def test_a_known_review_parent_counts_tries_but_does_not_supply_the_fix_limits(tmp_path, monkeypatch, warm):
+    p, middle, _ = chain(tmp_path, ["7"])
+    limits = {"not_these": ["claude"]}
+    fix = {**middle, "review_of": "7", "session_id": None, "job_limits": limits}
+    q, _ = recover_fix(p, fix, monkeypatch, previous="7")
+    piece = q["items"][q["order"][0]]
+    assert piece["failures"] == 2 and not piece.get("tries_incomplete")
+    _, _, attempts, _, _ = retry_once(p, q, monkeypatch, "failed", warm=warm)
+    assert len(attempts) == 1 and attempts[0].job_limits == limits
+    assert not attempts[0].resume_run and attempts[0].route["again_of"] == middle["run_id"]
+
+
+def test_known_review_counts_do_not_cancel_the_file_hold_of_a_broken_link(tmp_path, monkeypatch):
+    p, middle, _ = chain(tmp_path, ["7"])
+    fix = {**partial(middle), "review_of": "7", "kind": "check_baseline_failed"}
+    q, out = recover_fix(p, fix, monkeypatch, finished=True, neighbours=True)
+    first, same, other = q["order"]
+    assert queue.held_by(q, q["items"][same]) == [first] and [it["id"] for it in queue.ready(q)] == [other]
+    assert not q["items"][first].get("tries_incomplete")
+    assert out["results"][0]["assessment"]["check"] == "failed"
+    assert f"ccx q done {first}" in out["results"][0]["next"] and "ccx resume" not in out["next"]
 
 
 def test_recovery_counts_both_failures_with_a_valid_link(tmp_path, monkeypatch):

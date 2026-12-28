@@ -512,7 +512,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             row += f" next: ccx q accept {i}"
         elif st == "dep_blocked" and it.get("blocked_by"):
             row += f" fix {','.join(it['blocked_by'])} first"
-        elif st in ("failed", "blocked") and it.get("tries_incomplete") is True and it.get("verdict") is None:
+        elif st in ("failed", "blocked") and it.get("verdict") is None and _needs_fix_limits(it, rec or {}):
             row += (" partial: " if it.get("why") == PARTIAL else " ") + _manual_next(it)
             if i in left:
                 row += f" (worktree {left[i]['worktree']})"
@@ -694,7 +694,7 @@ def _manual_next(it: dict) -> str:
 
 def _go_on(it: dict) -> str:
     """The ways on for a piece that is only part done or was stopped."""
-    if it.get("tries_incomplete") is True:
+    if _needs_fix_limits(it):
         return _manual_next(it)
     if it.get("why") != wq.STOPPED:
         return _partial_next(it["id"], it.get("run") or "<run>", it.get("worktree"))
@@ -844,8 +844,8 @@ def restored(old_run: str, rec: dict) -> str:
     return "resumed" if rec.get("continued") or rec.get("resumed_from") == old_run else "fresh"
 
 
-def _retry_hint(piece: str, fields: dict, cfg: dict, again: bool = False) -> dict:
-    if fields.get("tries_incomplete") is True:
+def _retry_hint(piece: str, fields: dict, cfg: dict, again: bool = False, *, rec: dict | None = None) -> dict:
+    if fields["status"] in ("failed", "blocked") and _needs_fix_limits(fields, rec):
         return {"next": _manual_next({"id": piece, **fields})}
     if fields["status"] == "todo" and fields.get("failures"):
         if again:
@@ -909,28 +909,60 @@ def _fixed(p, rec: dict) -> dict | None:
         return None                              # only how often it climbed there is not counted then
 
 
+def _broken_fix_link(rec: dict) -> bool:
+    parent = rec.get("resumed_from")
+    return bool(rec.get("review_round")) and parent not in (None, "") and not printed.is_run_id(parent)
+
+
+def _needs_fix_limits(it: dict, rec: dict | None = None, *, p=None) -> bool:
+    """A known review parent counts tries, but does not repair the link to the job's limits."""
+    if it.get("tries_incomplete") is True:
+        return True
+    if rec is None and printed.is_run_id(run := it.get("run")):
+        rec = _run_record(p or paths(), run)
+    return _broken_fix_link(rec or {})
+
+
+def _lost_fix_origin(p, it: dict) -> bool:
+    """Older queues could keep a previous session's id or none at all instead of the interrupted fix."""
+    if it.get("tries_incomplete") is not True:
+        return False
+    run = it.get("run")
+    if not printed.is_run_id(run):
+        return True
+    latest = (it.get("tries") or [{}])[-1].get("run")
+    if printed.is_run_id(latest) and latest in (run, it.get("again_of")):
+        return False  # the last counted attempt, or its retry cut off before another attempt was counted
+    return not _broken_fix_link(_run_record(p, run) or {})  # the fix itself may have had no counted attempts
+
+
+def _hold_unfinished(rec: dict, fields: dict) -> None:
+    """A check can already block this piece without holding its files. A partial delivery still holds them (#1079)."""
+    result = rec.get("result")
+    if isinstance(result, dict) and result.get("status") == PARTIAL and fields.get("why") != wq.STOPPED:
+        fields["why"] = PARTIAL
+    if fields["status"] != "blocked":
+        fields.update(status="blocked" if fields.get("why") == PARTIAL or fields.get("questions") else "failed",
+                      resume=False)
+
+
 def _settle_tries(it: dict, rec: dict, fields: dict) -> dict:
     """Settle retries and holds together, including after a manual retry. Return the same decision for the receipt."""
     known_incomplete = it.get("tries_incomplete") is True
-    parent, status = rec.get("resumed_from"), fields["status"]
-    broken = (rec.get("review_round") and not printed.is_run_id(rec.get("review_of"))
-              and parent not in (None, "") and not printed.is_run_id(parent))
-    if not known_incomplete and not broken:
-        if status == "todo" and fields.get("why") == PARTIAL:
-            fields.pop("why", None)
-        return {}
+    status = fields["status"]
     if status not in ("todo", "failed", "blocked"):
         if status == "done" and known_incomplete:
             fields["tries_incomplete"] = False
         return {}
-    # A failed check can mask a partial result (#1079). Keep that file hold and any question, without
-    # changing an existing stop or check hold. The assessment still reports the check failure.
-    if status != "blocked":
-        result = rec.get("result")
-        if isinstance(result, dict) and result.get("status") == PARTIAL:
-            fields["why"] = PARTIAL
-        fields.update(status="blocked" if fields.get("why") == PARTIAL or fields.get("questions") else "failed",
-                      resume=False)
+    # An explicit review parent can account for the tries, but cannot settle an unfinished delivery.
+    broken = _broken_fix_link(rec)
+    incomplete = known_incomplete or (broken and not printed.is_run_id(rec.get("review_of")))
+    if incomplete or (broken and status != "todo"):
+        _hold_unfinished(rec, fields)
+    if not incomplete:
+        if status == "todo" and fields.get("why") == PARTIAL:
+            fields.pop("why", None)
+        return {"status": fields["status"]} if fields["status"] != status else {}
     note = nod.INCOMPLETE_FIX + " This piece will not retry automatically."
     summary = f"{note} {fields['summary']}"[:300] if fields.get("summary") else note
     fields.update(summary=summary, tries_incomplete=True)
@@ -993,6 +1025,9 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                 stop["cap_hit"]["said"] = f"the piece it was split from ({wq.payer(now, it)['id']}) has used up its spending cap"
             wq.update(root, it["id"], **stop)
             return {"id": it["id"], "status": "blocked", "why": wq.STOPPED, "next": _go_on({**it, **stop})}
+        if _lost_fix_origin(p, it):
+            return {"id": it["id"], "skipped": "the fix run cannot be identified, so its job limits cannot be checked",
+                    "next": _manual_next(it)}
         m = mode_of(it)                                      # before SPLIT_HINT is added (see mode_of)
         spec = {"brief": it["brief"] + ("\n\n" + wq.SPLIT_HINT if it.get("depth", 0) < wq.MAX_DEPTH else ""),
                 "to": it.get("to"), "minutes": it.get("minutes"), "kind": it.get("kind"), "mode": m["mode"],
@@ -1019,7 +1054,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             #                                       (as `ccx resume`), not one routing now picked, maybe for another vendor
             route.pop("not_considered", None)     # said about that pick (#1757)
         kw = nod.last_start(p, it, kw, cfg)
-        if warm and (resume or it.get("tries_incomplete") is True or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
+        if warm and (resume or _needs_fix_limits(it, p=p) or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
                      or other_mode(last, spec["mode"], kw["to"]) or takeover_run.itself_since(last)):
             warm = None                    # its own session, another agent's (#1612), one that keeps the other mode, or still in use
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
@@ -1175,7 +1210,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             return stale()
         out = {"id": it["id"], "status": "blocked" if "questions" in fields else attempt, "run": rec["run_id"],
                **({"done_before": before} if before else {}), **incomplete,
-               "assessment": res.get("assessment") or assess(rec), **_retry_hint(it["id"], fields, cfg, again), **_still_open(rec)}
+               "assessment": res.get("assessment") or assess(rec), **_retry_hint(it["id"], fields, cfg, again, rec=rec), **_still_open(rec)}
         if "questions" in fields:
             out["asks"] = decisions.describe(fields["questions"][-1])
         if got is not None:
@@ -1312,7 +1347,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                                **{**ran, **fields}, live=None):
                 return stale()
             again = nod.goes_on(standing, fields)
-            row.update(_retry_hint(it["id"], fields, cfg, again))
+            row.update(_retry_hint(it["id"], fields, cfg, again, rec=tried))
             if got is not None:
                 got["again"] = again
         except Exception as e2:  # noqa: BLE001   writing the failure back failed too: still report, never raise
@@ -2149,6 +2184,14 @@ def _keep_typed(a, root: Path, cfg: dict, batch) -> None:
             for it in parts))
 
 
+def _interrupted_origin(it: dict, last: dict, progress: dict) -> dict:
+    """A manual retry inherits limits from the fix itself, even if that run never acquired a session."""
+    if progress.get("tries_incomplete") is True or (_broken_fix_link(last) and not last.get("session_id")):
+        return {"run": last.get("run_id") or it.get("run"), "resume": False}
+    session = last["run_id"] if last.get("session_id") else it.get("run")
+    return {"run": session, "resume": progress.get("resume", bool(session))}
+
+
 def _locked_run(a, root: Path) -> tuple[dict, int]:
     p = paths()
     cfg = load_config(p)
@@ -2199,7 +2242,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                         continue
                     row = {"id": it["id"], "status": status, "run": last["run_id"], **incomplete,
                            "restored": "decide" if fields.get("why") or incomplete or to_be_seen(last) else "finished", **unk, "assessment": assess(whole),
-                           **_retry_hint(it["id"], fields, cfg), **_look_first({**it, **where}, last), **_still_open(whole)}
+                           **_retry_hint(it["id"], fields, cfg, rec=last), **_look_first({**it, **where}, last), **_still_open(whole)}
                     remotemain.note(row, last)
                     if "questions" in fields:
                         row["asks"] = decisions.describe(fields["questions"][-1])
@@ -2216,21 +2259,23 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                         _write_back(p, root, it["id"], it.get("live"), recovery=batch, run=last["run_id"], **copy)
                     done.append({"id": it["id"], "status": "doing", "run": last["run_id"], "skipped": busy})
                     continue
-                # the run it was in the middle of (a review's fix round included): its session goes on
-                run_id = last["run_id"] if last.get("session_id") else it.get("run")
-                progress = dict(status="todo", resume=bool(run_id), run=run_id, cost_usd=cost, live=None, **copy, **unk)
+                progress = dict(status="todo", cost_usd=cost, live=None, **copy, **unk)
                 if stopped:                              # before its run had written anything
                     progress.update(status="blocked", why=wq.STOPPED, **_capped(last))
                 else:
                     _look_after_all(a, p, root, it, last, cfg)
                     progress |= nod.cut(getattr(a, "nod", None), it, last, cfg, _fixed(p, last))
                 _settle_tries(it, last, progress)
+                progress.update(_interrupted_origin(it, last, progress))
                 if _write_back(p, root, it["id"], it.get("live"), recovery=batch, **progress):
                     if batch:
                         batch.recovered(it, progress)
-                    if progress["status"] == "failed":
-                        done.append({"id": it["id"], "status": "failed", "run": run_id, "summary": progress["summary"],
-                                     **_retry_hint(it["id"], progress, cfg)})
+                    if progress["status"] == "failed" or progress.get("why") == PARTIAL:
+                        row = {"id": it["id"], "status": progress["status"], "run": progress["run"],
+                               "summary": progress["summary"], **_retry_hint(it["id"], progress, cfg, rec=last)}
+                        if progress.get("why") == PARTIAL:
+                            row.update(why=PARTIAL, restored="decide", assessment=assess(last))
+                        done.append(row)
     q = wq.load(root)
     left = {it["id"]: rec for it in q["items"].values() if _writer(it) and it["status"] != "done"       # see _left_inside
             and (rec := _run_record(p, it.get("live") or it.get("run")))

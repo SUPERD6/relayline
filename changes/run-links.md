@@ -5,5 +5,6 @@
   warning if this prevents them from seeing the original task. Undo names the running job and the broken link.
   When a broken link hides earlier attempts in a fix round, the queue stops automatic retries even after a manual
   retry and marks the count as incomplete. Partly finished work and unanswered questions still hold other tasks on
-  the same files. If ccx cannot recover the job's limits, it refuses to continue without counting an attempt and the
+  the same files even when a check also failed. A retry keeps the fix's job limits even if the fix had no session.
+  If ccx cannot recover the job's limits, it refuses to continue without counting an attempt and the
   queue explains how to finish by hand. Quota statistics no longer match a broken link to an unrelated job (#1179).
