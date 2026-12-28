@@ -5,6 +5,23 @@ from ccx.modes import resolve_mode
 
 
 @pytest.mark.parametrize(("text", "expected"), [
+    ("修复已经上线了，别改脚本：修复.py。", "read"),
+    ("修复已经上线了，别改脚本：修复登录-v2.py、改名.py。", "read"),
+    ("修复已经上线了，别改脚本：删除.001，修复.旧。", "read"),
+    ("别改脚本：修复.py。修复登录报错。", "write"),
+    ("把版本改成3.12，别改测试", "write"),
+    ("别改测试，把版本改成3.12", "write"),
+    ("把版本改成3.12，别改版本", "read"),
+    ("把a.py改成b.py，别改测试", "write"),
+    ("把a.py改成b.py，别改a.py", "read"),
+    ("把a.py改成b.py，别改b.py", "read"),
+    ("把src/a.py改成src/b.py，别改a.py", "read"),
+    ("修复登录报错，完成后再测一下，别改测试", "write"),
+    ("别改测试，重构登录模块，完成之后再测试一下。", "write"),
+    ("修复已经上线了，完成后再测一下，别改测试", "read"),
+    ("修复登录报错，完成后再测一下：已完成，别改测试", "read"),
+    ("修复登录报错，完成后再测一下，别改登录", "read"),
+    ("Please update from Python 3.11 to Python 3.12 in src/pyproject.toml, don't touch the tests.", "write"),
     ("Fix looks good. Don't touch scripts: update.py, delete.py.", "read"),
     ("Fix looks good. Don't touch scripts: update-v2.py and write.py.", "read"),
     ("Fix looks good. Don't touch scripts:e.g. edit login.", "read"),
@@ -65,9 +82,31 @@ def test_a_status_belongs_to_its_order_but_not_to_a_new_instruction(order, limit
     ("把日志删掉", "别动后端（尤其是缓存）", "write"),
 ])
 def test_the_same_target_is_protected_with_or_without_a_final_test(order, limit, expected):
-    for check in ("", "再测试一下"):
+    for check in ("", "再测试一下", "，完成后再测一下"):
         for text in (order + check + "，" + limit, limit + "，" + order + check):
             assert resolve_mode(None, text)["mode"] == expected, text
+
+
+@pytest.mark.parametrize(("path", "limit", "expected"), [
+    ("app/config/pyproject.toml", "tests", "write"),
+    (r"app\config\pyproject.toml", "tests", "write"),
+    ("./src/pyproject.toml", "tests", "write"),
+    (".github/workflows/build.yml", "tests", "write"),
+    (".github/workflows/build.yml", "workflows/", "read"),
+    ("src/pyproject.toml", "pyproject.toml", "read"),
+    ("src/pyproject.toml", "src/", "read"),
+    ("app.config/pyproject.toml", "app.config/", "read"),
+    ("src/pyproject.toml", r"src\pyproject.toml", "read"),
+    ("src/pyproject.toml", "*.toml", "read"),
+    ("src/tests/pyproject.toml", "tests", "read"),
+    ("src/pyproject.toml: done", "tests", "read"),
+    ("src/pyproject.toml is complete", "tests", "read"),
+    ("../pyproject.toml", "tests", "read"),
+])
+def test_upgrade_checks_relative_paths_against_file_and_directory_limits(path, limit, expected):
+    order = f"Please update from Python 3.11 to Python 3.12 in {path}"
+    for text in (f"Don't touch {limit}. {order}.", f"{order}, don't touch {limit}."):
+        assert resolve_mode(None, text)["mode"] == expected, text
 
 
 @pytest.mark.parametrize(("limit", "expected"), [

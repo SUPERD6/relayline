@@ -66,19 +66,18 @@ _DET = {"the", "this", "that", "these", "those", "a", "an", "my", "your", "its",
 
 # An order stands at the start of a clause; anywhere else a verb is only talked about ("a plan to refactor", "when I delete a
 # user") or forbidden ("don't commit"). Counted only beside a limit ("别改别的").
-_SENTENCE = re.compile(r"[^.。;；!！?？\n]*(?:\.(?=\w)[^.。;；!！?？\n]*)*[.。;；!！?？\n]?")
+_SENTENCE = re.compile(r"[^.。;；!！?？\n]*(?:\.(?=[\w/\\])[^.。;；!！?？\n]*)*[.。;；!！?？\n]?")
 _CLAUSE = re.compile(r"([,，:：]|\b(?:and|then)\b|然后|并且)")
 _POLITE = r"\s*(?:[-*\d]+\s+)?(?:(?:please|can you|could you|would you|just|only|now|also|but|so|first|help me(?: to)?|go ahead and|i(?: want| need|'d like) you to|let's)\s+)*"
 _PLEASE = r"\s*(?:的?(?:前提|情况|条件|基础)下)?(?:请|帮我|帮忙|给我|麻烦|你|但是?|先|只|就|再|直接|我想|我要|想|要|需要)*"
-# The same test ends a protected list and starts an order. English needs
-# a separate object. In Chinese a file extension can also follow a verb.
+# English orders need a separate object. See _order_start for bare file names.
 _ORDER = re.compile(
     _POLITE + r"(?:(?:modify|delete|remove|refactor|implement|create|rename|replace|migrate|reformat|bump|rewrite|add|fix|change|update|edit|patch|make)"
     r"(?!\s+(?:is|was|works|landed|sure|certain|sense|notes|an? (?:guess|note)|on|up|log|me|us)\b)"
     r"|write(?!\s+(?:it|this|that|them|up|down|me|us)\b))(?=[ \t]+\S)"
     r"|" + _PLEASE + r"(?:修改(?!历史|记录|内容)|(?:改|修)(?![进养法辞动了天日改]|.了|不[改修])|改动一下|重构|实现|新增|添加|增加|删除|去掉|替换|编写|写入|写[一个成]|创建|新建|迁移|格式化|[加删换](?:一?[个下张条段行]|[了掉上成])"
     r"|把.{1,40}?(?:(?<![修更])改(?!动(?!一下))|[修更]改(?=[一下成为掉好得到]|$)|修(?!改)|[删换]|加(?![载密速]))(?![^,，]*的\s*[^\s,，]{2})|(?![^,，]*把|[^,，]{0,10}(?:如果|假如|要是|万一|假设|觉得|认为|以为|担心|怕|嫌|听|说|想|为啥|咋|谁|当初|考虑|打算|准备|计划))[^\s,，]{1,10}?(?:[改换][成为](?![^,，]*的\s*[^\s,，]{2})|改[大小快慢长短]))"
-    r"(?!\.\w|了|(?![成为])[^,，]{0,2}[的过])", re.I)
+    r"(?!了|(?![成为])[^,，]{0,2}[的过])", re.I)
 _WHEN = re.compile(r"(?<![同小及临定实延])时(?![间区长刻钟效])|时候|[以之]后|后$", re.I)
 # "the delete button is broken", "删除功能坏了": what goes wrong, not what to do, unless it is to be fixed
 _WRONG = re.compile(r"\b(?:is|are|was|were|fails?|failed|breaks?|broken|crash\w*|does(?:n't| not)|throws?|hangs?)\b|坏|报错|错误|出错|失败|问题|不了|不对|不上|不动|崩|卡住|没反应|没用|没刷新|无法|无效|空白|异常|\bdo(?:es)? nothing\b|\bno longer\b|\bcan(?:'t|not)\b", re.I)
@@ -124,19 +123,23 @@ _NOT_AN_EDIT = re.compile(
 # A status field describes the preceding clause, even if the clause alone looks imperative.
 _STATUS = re.compile(r"[,，:：]\s*(?:(?:already\s+)?(?:done|completed?|in progress)\b|已|完成)", re.I)
 
-# Exceptions to the reports above, matched on an individual order clause.
-# Require a version marker after a product name, not "team 1 to team 2". Repeating the
-# product is optional. Allow a file name after "in", not arbitrary text like "in progress".
+# A simple file name or a relative path, without parent references or patterns.
+_PATH_PART = r"\.?[\w-]+(?:\.[\w-]+)*"
+_FILE_STEM = rf"(?:\.[/\\])?(?:{_PATH_PART}[/\\])*{_PATH_PART}"
+_FILE_TOKEN = re.compile(rf"\s*{_FILE_STEM}\.\w+")
+
 # A follow-up test is not part of the target. Strip it only at the very end so
 # a description of a test ("再测一下的进展") cannot become an edit.
 _FINAL_TEST = re.compile(r"\s*(?:完成[以之]?后\s*)?再测(?:试)?一下$")
 # A protected subject is enough to veto an edit even if its new value is
 # unfamiliar. Only a complete action below can override the report checks.
-_SUBJECT = re.compile(_PLEASE + r"把\s*(?P<subject>\w+?)\s*(?=删掉|[改换][成为])")
+_SUBJECT = re.compile(_PLEASE + rf"把\s*(?P<subject>{_FILE_STEM})\s*(?:删掉|[改换][成为]\s*(?P<value>{_FILE_STEM})?)")
+# Require a version marker after a product name, not "team 1 to team 2".
+# Accept a file after "in", not arbitrary text like "in progress".
 _DIRECT_EDIT = re.compile(
     _POLITE + r"update\s+from\s+(?P<product>[a-z][\w.+-]*)\s+(?=v\d|\d+\.)(?P<old>" + _VERSION + r")"
     + r"\s+to\s+(?:(?P=product)\s+)?(?P<new>" + _VERSION + r")"
-    + r"(?:\s+in\s+(?P<file>[\w-]+(?:\.[\w-]+)*\.[a-z]\w*))?"
+    + rf"(?:\s+in\s+(?P<file>{_FILE_STEM}\.[a-z]\w*))?"
     + r"|" + _PLEASE + r"(?:修复(?P<component>\w{0,16})(?:无法|不能|没法)(?:正常)?(?P<action>发布|上线|完成)"
     r"|把(?P<subject>\w{1,24})(?:删掉|[改换][成为]\s*(?P<value>#?\w{1,24})))", re.I)
 
@@ -178,6 +181,14 @@ def _group_depth(depth: int, text: str) -> int:
     return depth
 
 
+def _order_start(clause: str):
+    """A bare path such as 修复.py stays a name even when a shorter prefix is a verb."""
+    # 把a.py改成b.py has both an object and an action despite the lack of spaces.
+    if _FILE_TOKEN.match(clause) and not _SUBJECT.match(clause):
+        return None
+    return _ORDER.match(clause) or _BUILD.match(clause)
+
+
 def _direct_edit(clause: str):
     """Recognize the same target in an edit alone and an edit followed by a test."""
     action = _FINAL_TEST.sub("", clause.rstrip(" .。;；!！\n"))
@@ -187,23 +198,37 @@ def _direct_edit(clause: str):
     return direct
 
 
-def _reported(parts: list[str], i: int) -> bool:
-    """Check for a report after the action, including its optional test step."""
+def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
+    """None for a report or a test flow, an empty dict for an order with no parsed target."""
     action = parts[i]
-    # 完成后再测一下 is a next step only after a complete action. A status
-    # following that step still belongs to the action.
+    test = ""
+    # 完成后再测一下 gives a sequence, while 完成 reports a result. Look
+    # past a whole test step for a status, regardless of the type of edit.
     if (i + 2 < len(parts) and parts[i + 1] in ",，"
-            and _FINAL_TEST.fullmatch(parts[i + 2].rstrip(" .。;；!！\n")) and _direct_edit(action)):
+            and _FINAL_TEST.fullmatch(parts[i + 2].rstrip(" .。;；!！\n"))):
+        test = parts[i + 2]
         i += 2
-    if i + 2 >= len(parts):
-        return False
-    mark, tail = parts[i + 1:i + 3]
-    if _STATUS.match(mark + tail):
-        return True
-    if mark not in ":：" or not (_NEWS.match(action) or _SUBJECT.match(action)):
-        return False
-    tail = tail.strip(" .。;；!！\n")
-    return bool(tail and not _READ_ONLY.match(tail))
+    news = _NEWS.match(action)
+    subject = _SUBJECT.match(action)
+    if i + 2 < len(parts):
+        mark, tail = parts[i + 1:i + 3]
+        if _STATUS.match(mark + tail):
+            return None
+        if mark in ":：" and (test or news or subject):
+            tail = tail.strip(" .。;；!！\n")
+            if tail and not _READ_ONLY.match(tail):
+                return None
+
+    if direct := _direct_edit(action):
+        return direct.groupdict()
+    # Check the action alone for news, and with the test for a flow to
+    # exercise. A comma cannot turn a test into a request to edit.
+    if news or _NOT_AN_EDIT.match(action) or (test and _NOT_AN_EDIT.match(action + test)):
+        return None
+    if subject:
+        return subject.groupdict()
+    # An ordinary edit followed by a test must still respect named limits.
+    return {"subject": action.strip()} if test else {}
 
 
 def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
@@ -227,22 +252,18 @@ def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
             # an example list, however, cannot by itself authorize the change.
             inside, depth = depth, _group_depth(depth, c)
             mends = _MENDS.match(c.rstrip(" .。;；!！\n"))
-            m = _ORDER.match(c) or _BUILD.match(c)
-            news = _NEWS.match(c)
-            named = bool(news or _TITLED.search(c))
+            m = _order_start(c)
+            named = bool(_NEWS.match(c) or _TITLED.search(c))
             told = _TELLS.search(c, m.start() if m else 0)
             if titled and not mends:
                 talk = talk or bool(told or _HOW.search(c))
                 continue
             broken = m and _WRONG.search(c) and not _REPAIR.search(re.sub("修改", "", m.group(0)))
             if (m and not inside and (not looks or mends)
-                    and not (talk or told or broken or _reported(parts, i) or _ASKED.search(c) or _WHEN.search(c))):
-                # A complete action must respect every limit, with or without a final test.
-                # Do not let an earlier verb authorize a later conflicting action.
-                direct = _direct_edit(c)
-                if direct or not (news or _NOT_AN_EDIT.match(c)):
-                    target = direct or _SUBJECT.match(c)
-                    if target and _conflicts(target, protected):
+                    and not (talk or told or broken or _ASKED.search(c) or _WHEN.search(c))):
+                fields = _edit_targets(parts, i)
+                if fields is not None:
+                    if fields and _conflicts(fields, protected):
                         return False
                     ordered = True
             talk = talk or bool(told or _HOW.search(c))
@@ -296,7 +317,7 @@ def _protected_end(t: str, end: int) -> int:
         after = t[start_next:]
         # Require a separate verb in a follow-up step. "test-only versions" is a noun phrase.
         step = re.match(r"(?:and|then|finally|afterwards)\s+(?:run|check|test|have)\s+", t[more.end():], re.I)
-        if step or _ORDER.match(after) or _BUILD.match(after) or _LIST_EDIT.match(after) or _READ_ONLY.match(after):
+        if step or _order_start(after) or _LIST_EDIT.match(after) or _READ_ONLY.match(after):
             break
     else:
         end = len(t)  # Also retain the contents of an unfinished annotation.
@@ -306,19 +327,25 @@ def _protected_end(t: str, end: int) -> int:
     return end
 
 
-def _conflicts(direct, protected: tuple[str, ...]) -> bool:
+def _conflicts(fields: dict[str, str | None], protected: tuple[str, ...]) -> bool:
     """Compare the target, not the follow-up test. Treat overlapping names conservatively."""
     # A ban outside the code ("不动代码以外的") leaves the code itself editable.
     scope = " ".join(part for part in protected if not re.fullmatch(_SOURCE_NOUN + r"[以之]外的?", part)).casefold()
-    fields = direct.groupdict()
     targets = [word.casefold() for word in fields.values() if word]
-    if name := fields.get("file"):
+    for key in ("file", "subject", "value"):
+        name = fields.get(key)
+        if not name or not _FILE_TOKEN.fullmatch(name):
+            continue
+        # A ban can name the file without its directory, or just the directory.
+        path = name.casefold().replace("\\", "/").removeprefix("./").split("/")
+        targets.append(path[-1])
         # Compare plain names only. Do not guess which files a pattern protects.
         if not re.fullmatch(r"""[\w\s.,，:：()（）/'"`-]+""", scope):
             return True
         # Keep a specific protected file ("tests.toml") distinct from a type ("toml").
         names = set(re.findall(r"[^\W_]+(?:\.[^\W_]+)*", scope))
-        if any(part in names or part + "s" in names for part in re.findall(r"[^\W_]+", name.casefold())):
+        words = re.findall(r"[^\W_]+", name.casefold())
+        if names.intersection(path) or any(part in names or part + "s" in names for part in words):
             return True
     if fields.get("product") and (re.search(r"(?<![a-z])versions?(?![a-z])", scope) or "版本" in scope):
         return True
@@ -342,8 +369,7 @@ def _join_examples(t: str) -> str:
         # A new instruction can start in lower case. Only explicit example
         # markers (already joined above) can take precedence over a command.
         title = (":" in after or "：" in after) and _TITLED.search(after)
-        if (title or _REQUEST.match(after) or _READ_ONLY.match(after) or _LOOKS.match(after)
-                or _ORDER.match(after) or _BUILD.match(after)):
+        if title or _REQUEST.match(after) or _READ_ONLY.match(after) or _LOOKS.match(after) or _order_start(after):
             continue
         # Look at the whole token. A path or a filename (even "a.c.") ends a
         # sentence, whereas initials and a list introduction can continue it.
