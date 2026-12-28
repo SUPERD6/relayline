@@ -1,0 +1,188 @@
+"""#2250. Local Git and a private hub. A preview never starts a check or an agent."""
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from ccx import cli, firstchange, holds, projects
+from ccx.config import paths
+from ccx.two_repos import preflight
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                           "-c", "maintenance.auto=false", "-c", "gc.auto=0", *args],
+                          cwd=repo, check=True, capture_output=True, encoding="utf-8").stdout.strip()
+
+
+def init(repo):
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "order.txt").write_text(repo.name, encoding="utf-8")
+    git(repo, "add", "order.txt")
+    git(repo, "commit", "-qm", "base")
+
+
+@pytest.fixture
+def repos(tmp_path):
+    root = tmp_path.resolve() / "my projects"
+    for name in ("api", "web", "other"):
+        init(root / name)
+    projects.save(paths(), projects.scan([str(root)]))
+    return root
+
+
+ARGS = ["projects", "pair", "Sync order field", "--repo", "api", "echo ran > api-check",
+        "--repo", "web", "echo ran > web-check", "--budget", "2.5"]
+
+
+def preview(capsys, *argv, code=0):
+    assert cli.main(list(argv)) == code
+    return json.loads(capsys.readouterr().out)
+
+
+def test_pair_previews_two_checkouts_without_authorizing_either(repos, capsys, monkeypatch):
+    (repos / "AGENTS.md").write_text("Ask for approval before changing files.", encoding="utf-8")
+    (repos / "web" / "CLAUDE.md").write_text("Owner approval needed.", encoding="utf-8")
+    (repos / "web" / ".ccx").mkdir()
+    (repos / "web" / ".ccx" / "autonomy.toml").write_text('level = "L0"', encoding="utf-8")
+    for name in ("api", "web"):
+        firstchange.agree(repos / name)  # neither single-project permission covers the pair
+    monkeypatch.setattr(cli, "_backup_first", lambda: pytest.fail("backed up the hub"))
+    monkeypatch.setattr(cli, "_with_late_reviews", lambda *a: pytest.fail("started unrelated work"))
+
+    def files():
+        return {f: (f.stat().st_mtime_ns, f.read_bytes()) for base in (paths().hub, repos)
+                for f in base.rglob("*") if f.is_file()}
+
+    before = files()
+    plan = preview(capsys, *ARGS)
+    assert plan["delegated"] is False and plan["authorized"] is False
+    assert plan["adapter_boundary"] == "unverified"
+    assert plan["brief"] == "Sync order field" and plan["budget_usd"] == 2.5
+    assert len(plan["plans"]) == 2 and plan["plan_id"]
+    for name, level, side in zip(("api", "web"), ("L1", "L0"), plan["plans"]):
+        assert side["project"] == name and Path(side["path"]) == repos / name
+        assert side["branch"] == "main" and side["base_commit"] == git(repos / name, "rev-parse", "HEAD")
+        assert side["check"] == f"echo ran > {name}-check" and side["check_result"] is None
+        assert side["permission"]["level"] == level and side["permission"]["pair_approval"] == "required"
+        assert side["worktree"] == "required"
+    assert [len(s["approval_rules"]) for s in plan["plans"]] == [1, 2]
+    assert preview(capsys, *ARGS, "--expect-plan", plan["plan_id"]) == plan
+    assert files() == before
+
+
+def test_recheck_binds_the_whole_request_and_both_versions(repos, capsys):
+    plan = preview(capsys, *ARGS)
+    expected = ["--expect-plan", plan["plan_id"]]
+    for index, new in ((2, "Another task"), (5, "another check"), (7, "other"), (8, "new check"), (10, "3")):
+        changed = ARGS.copy()
+        changed[index] = new
+        assert "--expect-plan" in preview(capsys, *changed, *expected, code=3)["error"]
+
+    git(repos / "web", "branch", "-m", "renamed")  # same commit
+    assert "--expect-plan" in preview(capsys, *ARGS, *expected, code=3)["error"]
+    git(repos / "web", "branch", "-m", "main")
+    git(repos / "api", "commit", "--allow-empty", "-qm", "new commit")  # same branch
+    assert "--expect-plan" in preview(capsys, *ARGS, *expected, code=3)["error"]
+
+
+def test_recheck_binds_rules_even_without_approval_keywords_and_the_project_level(repos, capsys):
+    rules = repos / "web" / "AGENTS.md"
+    rules.write_text("Only edit order.txt", encoding="utf-8")
+    original = preview(capsys, *ARGS)
+    rules.write_text("Only edit other.txt", encoding="utf-8")
+    assert "--expect-plan" in preview(capsys, *ARGS, "--expect-plan", original["plan_id"], code=3)["error"]
+    changed = preview(capsys, *ARGS)
+    (repos / "api" / ".ccx").mkdir()
+    (repos / "api" / ".ccx" / "autonomy.toml").write_text('level = "L0"', encoding="utf-8")
+    assert "--expect-plan" in preview(capsys, *ARGS, "--expect-plan", changed["plan_id"], code=3)["error"]
+
+
+def test_copied_checkout_at_same_path_is_not_the_one_previewed(repos, capsys):
+    original = preview(capsys, *ARGS)
+    old = repos / "old"
+    (repos / "web").rename(old)
+    shutil.copytree(old, repos / "web")
+    assert "--expect-plan" in preview(capsys, *ARGS, "--expect-plan", original["plan_id"], code=3)["error"]
+
+
+def test_no_guessing_or_falling_back_to_the_other_project(repos, capsys):
+    catalog = projects.load(paths())
+    web = next(e for e in catalog["projects"] if e["name"] == "web")
+    web["aliases"] = ["client"]
+    projects.save(paths(), catalog)
+    for name in ("api", "API", "client", "fix web", str(repos / "other"), "unknown"):
+        assert preview(capsys, *ARGS[:7], name, *ARGS[8:], code=3)["ok"] is False
+    for changes in ({"path": str(repos / "other")}, {"path": "web"}, {"git": False},
+                    {"rules": [str(repos / "other" / "CLAUDE.md")]}):
+        projects.save(paths(), {**catalog, "projects": [{**e, **changes} if e is web else e
+                                                        for e in catalog["projects"]]})
+        assert preview(capsys, *ARGS, code=3)["ok"] is False
+    projects.save(paths(), {**catalog, "projects": [*catalog["projects"], web]})
+    assert preview(capsys, *ARGS, code=3)["ok"] is False
+    projects.save(paths(), catalog)
+    (repos / "web").rename(repos / "api" / "web")
+    assert preview(capsys, *ARGS, code=3)["ok"] is False
+    web["path"] = str(repos / "api" / "web")
+    projects.save(paths(), catalog)
+    assert "non-nested" in preview(capsys, *ARGS, code=3)["error"]
+
+
+def test_reject_git_file_unborn_branch_detached_head_and_holds(repos, capsys):
+    web = repos / "web"
+    git(web, "checkout", "-q", "--detach")
+    assert preview(capsys, *ARGS, code=3)["ok"] is False
+    git(web, "symbolic-ref", "HEAD", "refs/heads/unborn")
+    assert preview(capsys, *ARGS, code=3)["ok"] is False
+    git(web, "symbolic-ref", "HEAD", "refs/heads/main")
+    holds.hold("git", web, look_at=web / ".git" / "config", names=["config"], why="inspect settings")
+    assert "inspect settings" in preview(capsys, *ARGS, code=3)["error"]
+    (web / ".git").rename(web / "saved")
+    (web / ".git").write_text(f"gitdir: {repos / 'api' / '.git'}\n", encoding="utf-8")
+    assert "main checkout" in preview(capsys, *ARGS, code=3)["error"]
+
+
+def test_remote_changes_and_two_clones_of_one_remote_are_refused(repos, capsys):
+    git(repos / "web", "remote", "add", "origin", "https://example.invalid/api.git")
+    assert "remote changed" in preview(capsys, *ARGS, code=3)["error"]
+    git(repos / "api", "remote", "add", "origin", "git@example.invalid:api.git")
+    projects.save(paths(), projects.scan([str(repos)]))
+    assert "same remote" in preview(capsys, *ARGS, code=3)["error"]
+
+
+def test_git_environment_cannot_redirect_the_preview_or_write_a_trace(repos, capsys, monkeypatch):
+    original = preview(capsys, *ARGS)
+    monkeypatch.setenv("GIT_DIR", str(repos / "other" / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(repos / "other"))
+    monkeypatch.setenv("GIT_TRACE", str(repos / "trace"))
+    assert preview(capsys, *ARGS) == original
+    assert not (repos / "trace").exists()
+
+
+def test_invalid_pair_input_is_rejected_before_lookup(monkeypatch):
+    def unexpected(*args):
+        pytest.fail("invalid input reached catalog lookup")
+    monkeypatch.setattr(projects, "look", unexpected)
+    sides = [("api", "pytest"), ("web", "npm test")]
+    for bad in ([], sides[:1], [*sides, sides[0]], ["ab", "cd"], [sides[0], ("web",)],
+                [("", "x"), sides[1]], [sides[0], ("web", "  ")], [sides[0], ("web", "a\nb")],
+                [sides[0], ("web", "\0")], [sides[0], ("web", "# skip")]):
+        with pytest.raises(ValueError):
+            preflight(paths(), bad, brief="sync", budget_usd=1)
+    for bad in (None, True, "2", 0, -1, 10**400, float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            preflight(paths(), sides, brief="sync", budget_usd=bad)
+    with pytest.raises(ValueError):
+        preflight(paths(), sides, brief="  ", budget_usd=1)
+
+
+def test_pair_never_accepts_a_single_run_grant_or_duplicate_options(capsys):
+    for arg in (["--approved"], ["--grant", "id"], ["--rules-ok"], ["--apply"]):
+        with pytest.raises(SystemExit) as refusal:
+            cli.parse([*ARGS, *arg])
+        assert refusal.value.code == 2
+    for arg in (["--budget", "3"], ["--expect-plan", "first", "--expect-plan", "last"]):
+        assert preview(capsys, *ARGS, *arg, code=3)["ok"] is False

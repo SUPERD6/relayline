@@ -302,6 +302,9 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd in ("ui", "demo"):
         a.parse = parse        # the page checks what a button would run with this same parser
     try:
+        if a.cmd == "projects" and a.projects_cmd == "pair":
+            # A preview must neither write an upgrade backup nor start an unrelated outstanding review.
+            return onlyperson.through(a, argv, a.fn)
         if name := hooktimeout.hook_name(argv):          # L4: a slow hook prints nothing instead of holding the turn
             from .config import paths
             return hooktimeout.run(name, lambda: a.fn(a), paths(), as_=getattr(a, "as_", None))

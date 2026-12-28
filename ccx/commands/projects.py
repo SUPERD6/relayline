@@ -1,4 +1,4 @@
-"""ccx projects [scan|show] — the person's project catalog (ccx/projects.py), kept in the hub on this machine."""
+"""ccx projects [scan|show|pair] — the person's project catalog (ccx/projects.py), kept in the hub on this machine."""
 from __future__ import annotations
 
 import os
@@ -20,8 +20,15 @@ def _catalog(p) -> dict:
 
 def cmd_projects(a) -> int:
     p = paths()
-    cfg = load_config(p)
     sub = getattr(a, "projects_cmd", None)
+    if sub == "pair":
+        from ..two_repos import preflight
+        if a.closed or len(a.budget) != 1 or len(a.expect_plan) > 1:
+            raise ValueError("pair takes one --budget, at most one --expect-plan and no --closed")
+        _out(preflight(p, a.repo, brief=a.brief, budget_usd=a.budget[0],
+                       expect_plan=a.expect_plan[0] if a.expect_plan else None))
+        return 0
+    cfg = load_config(p)
     if sub == "scan":
         cat = projects.refresh(p, cfg, roots=a.root or None)
         out = {"catalog": str(projects.store(p)), "roots": cat["roots"], "missing_roots": cat["missing_roots"],
@@ -126,11 +133,20 @@ def register(sub) -> None:
     wh.add_argument("words", nargs="+")
     wh.add_argument("--limit", type=int, default=5)
     wh.set_defaults(fn=cmd_where)
-    pj = sub.add_parser("projects", help="your projects on this machine (catalog in the hub): list, scan, show")
+    pj = sub.add_parser("projects", help="your projects on this machine (catalog in the hub): list, scan, show, pair")
     pj.add_argument("--closed", action="store_true", help="only those put away with `ccx project close`")
     pjs = pj.add_subparsers(dest="projects_cmd")
     sc = pjs.add_parser("scan", help="find every project under projects.roots (full rescan)")
     sc.add_argument("--root", action="append", help="scan this folder instead of projects.roots (repeatable)")
     sh = pjs.add_parser("show", help="one project: path, summary, aliases, rule and state files, recent work")
     sh.add_argument("name")
+    pair = pjs.add_parser("pair", allow_abbrev=False, help="preview a task in two Git repositories (experimental)",
+                          description="Read-only preview. Starts no work, runs no checks and grants no permission.")
+    pair.add_argument("brief", help="one shared task, in quotes")
+    pair.add_argument("--repo", metavar=("NAME", "CHECK"), nargs=2, required=True, action="append",
+                      help="exact catalog name and quoted check command. Give this twice.")
+    pair.add_argument("--budget", metavar="USD", required=True, action="append", type=float,
+                      help="one positive total for both repositories together")
+    pair.add_argument("--expect-plan", metavar="ID", action="append", default=[],
+                      help="refuse if the preview no longer matches this plan_id")
     pj.set_defaults(fn=cmd_projects)

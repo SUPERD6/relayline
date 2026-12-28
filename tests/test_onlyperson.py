@@ -29,7 +29,8 @@ MAY = {
         ctx add | project init | project status | project compact | inbox | skills find | skills stats | improve add
         improve list | doctor | sum | agents | lead | show | stats | config get | config list
         q hold | q ls | q tree | ab done | notify | now | demo | peek | turn | say | reply
-        board | where | projects scan | projects show | intake status | intake list | intake pull | intake ask | intake done
+        board | where | projects scan | projects show | projects pair
+        intake status | intake list | intake pull | intake ask | intake done
         ability show | ability rebuild | roles show | trial start | trial stop | trial tag | trial report | relay capture""",
     "refused in its own code (_confirm), and what it is about is on the person's list by itself (waiting._queues)": "q confirm",
     "shows; refused in its own code when it is to start the reviews (owed.cmd_owed)": "owed",
