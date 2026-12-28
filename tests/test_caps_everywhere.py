@@ -1,6 +1,7 @@
 """`[run] max_usd` holds every job, whichever command or connection starts it, and `[run] paid_daily_usd` what all agents
 billed per token cost together in a day. Fake CLIs only."""
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -10,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ccx import cli, daymoney, jobcost, ledger, mcp_jobs, needsyou, queue as wq, receipt, ui  # noqa: E402
 from ccx.commands import workqueue  # noqa: E402
-from ccx.config import Paths  # noqa: E402
+from ccx.config import Paths, load_config  # noqa: E402
 from ccx.request import Request  # noqa: E402
 from test_one_account_day import HANG, Day  # noqa: E402
 from test_queue_pipeline import QEnv  # noqa: E402
@@ -123,7 +124,7 @@ class TestQueue(QEnv):
             self.assertFalse(button["run"])                       # still copy only
             for where, text in (("page", button["cmd"]), ("receipt", receipt.compact(rec)["hint"])):
                 with self.subTest(kind=kind, where=where):
-                    self.assertNotIn("ccx q", text)
+                    self.assertNotIn("ccx q run", text)
                     self.assertNotIn("--max-usd", text)
                     cmd = text.split("`")[1] if where == "receipt" else text
                     self.assertTrue(cmd.startswith("ccx resume r --max-tokens 11000"), cmd)
@@ -131,8 +132,26 @@ class TestQueue(QEnv):
                     self.assertEqual((a.run_id, a.max_tokens, a.brief_file), ("r", 11000, "FILE"))
                     if where == "receipt":
                         self.assertIn("q1 stays stopped", text)
-                        self.assertIn("q done q1 --ok 1", text)
-                        self.assertIn("q accept q1", text)
+                        self.assertIn("ccx q done q1 --ok 1", text)
+                        self.assertIn("ccx q accept q1", text)
+
+    def test_a_token_stop_in_a_run_names_the_follow_up_and_the_queue_separately(self):
+        i = self.add()
+
+        def at_limit(req, p):
+            return {"run_id": req.run_id, "to": req.to, "mode": req.mode, "tier": "T1", "label": req.label,
+                    "cwd": str(self.work), "state": "finished", "kind": "max_usd", "ok": False,
+                    "max_usd": {"unit": "tokens", "cap": 5000, "spent": 6000, "stopped_before": "review"},
+                    "attempts": [{"agent": "codex", "usage": {"input_tokens": 6000}}]}
+
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(workqueue, "run", at_limit):
+            row = workqueue._one(self.item(i), self.work, "claude", self.p, load_config(self.p))
+        saved = self.item(i)
+        self.assertEqual((saved["status"], saved["why"]), ("blocked", "stopped"))
+        self.assertIn(f"ccx resume {saved['run']} --max-tokens 11000 --brief-file FILE", row["next"])
+        self.assertNotIn("--max-usd", row["next"])
+        self.assertIn(f"ccx q done {i} --ok 1", row["next"])
+        self.assertIn(f"ccx q accept {i}", row["next"])
 
     def test_token_stop_in_the_queue_list_and_page(self):
         hit = workqueue._cap_hit({"unit": "tokens", "cap": 5000, "spent": 6000})
@@ -147,6 +166,8 @@ class TestQueue(QEnv):
                 self.assertNotIn("--max-usd", text)
                 self.assertIn(f"`{cmd}`", text)
                 self.assertIn(f"{i} stays stopped", text)
+                self.assertIn(f"ccx q done {i} --ok 1", text)
+                self.assertIn(f"ccx q accept {i}", text)
             with self.subTest(where="page", amount=amount):
                 act = ui._queue_pieces(ui.Reader(self.p), self.work, q, {}, {}, 0)[0]["act"]
                 button = act["buttons"][-1]

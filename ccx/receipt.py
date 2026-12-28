@@ -102,8 +102,8 @@ def queue_token_hint(rid: str | None, piece: str, more: int | None, env_ok: str 
     name = printed.shown(piece)
     return (f"`{queue_token_resume(rid, more, env_ok)}` (use your follow-up file and a higher token cap including "
             f"what the whole job has spent). This resumes only the run. Queue piece {name} stays stopped. "
-            f"Check the work yourself in the original project. Only when complete, mark it with q done {name} --ok 1. "
-            f"Use q accept {name} if its worktree branch still needs merging.")
+            f"Check the work yourself in the original project. Only when complete, mark it with ccx q done {name} --ok 1. "
+            f"Use ccx q accept {name} if its worktree branch still needs merging.")
 
 
 def _tokens(record: dict) -> dict:
