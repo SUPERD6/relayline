@@ -470,7 +470,8 @@ def test_a_fix_refusal_drops_only_guesses_about_other_records(root, refusal):
 
 @pytest.mark.parametrize("bad", [7, [], ["missing"], "../missing"])
 @pytest.mark.parametrize("finish", ["owned", "elsewhere", "another-link"])
-def test_recovery_waits_for_the_owner_of_a_damaged_legacy_fix(root, monkeypatch, bad, finish):
+@pytest.mark.parametrize("round_field", [True, False])
+def test_recovery_waits_for_the_owner_of_a_damaged_legacy_fix(root, monkeypatch, bad, finish, round_field):
     from ccx import cli, ledger
     monkeypatch.chdir(root)
     monkeypatch.setattr(workqueue, "run", lambda *a: pytest.fail("started a second worker"))
@@ -482,7 +483,13 @@ def test_recovery_waits_for_the_owner_of_a_damaged_legacy_fix(root, monkeypatch,
     ledger.write_record(p.runs / first, {**parent, "ok": False, "kind": "review_issues", "ts": 1})
     child = {**parent, "run_id": fix, "review_round": 1, "resumed_from": bad, "ts": 2,
              "attempts": [{"ae_usd": 0.23}]}
+    if not round_field:
+        child.pop("review_round")
     ledger.write_record(p.runs / fix, child)
+    # Neither a later lead resume nor an unrelated standalone success fixes this review.
+    for link in ({}, {"resumed_from": first}):
+        other = ledger.new_run_id(p)
+        ledger.write_record(p.runs / other, {**parent, "run_id": other, "review_round": 0, "ts": 3, **link})
     for _ in range(2):
         assert cli.main(["q", "resume"]) == 0
         it = items(root)["q1"]
@@ -501,6 +508,20 @@ def test_recovery_waits_for_the_owner_of_a_damaged_legacy_fix(root, monkeypatch,
             assert cli.main(["q", "resume"]) == 0
             it = items(root)["q1"]
             assert not it.get("pending_cost") and it["cost_usd"] == 0.34 and it["run"] == fix
+
+
+def test_recovery_does_not_settle_an_unowned_fix_by_position(root):
+    from ccx import ledger
+    p = paths()
+    first, fix, other = (ledger.new_run_id(p) for _ in range(3))
+    wq.update(root, "q1", status="doing", live=first)
+    common = {"label": "q:q1", "cwd": str(root), "state": "finished", "mode": "read", "kind": "ok"}
+    ledger.write_record(p.runs / first, {**common, "ts": 1, "run_id": first, "kind": "review_issues"})
+    ledger.write_record(p.runs / fix, {**common, "ts": 2, "run_id": fix, "resumed_from": []})
+    ledger.write_record(p.runs / other, {**common, "ts": 3, "run_id": other})
+    unread = []
+    current = workqueue.item_runs(p, root, items(root)["q1"], unread)
+    assert unread == [fix] and [row["run_id"] for row in current] == [first]
 
 
 @pytest.mark.parametrize("other_gone", [False, True])

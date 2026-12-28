@@ -44,6 +44,11 @@ def _names(rec: Path, iid: str) -> bool:
         return True
 
 
+def _legacy_fix(rec: dict) -> bool:
+    """A lead's resume says round zero. A receipt older than this field can still be a fix."""
+    return bool(rec.get("review_of")) or rec.get("review_round", 1) not in (0, "0", None, "")
+
+
 def _legacy_parent(rec: dict) -> str | None:
     """The best available link before receipts recorded the owning dispatch."""
     link = rec.get("review_of") or rec.get("resumed_from")
@@ -55,7 +60,7 @@ def _of_dispatch(rec: dict, live: str) -> bool:
     if "queue_dispatch_id" in rec:
         return rec["queue_dispatch_id"] == live
     return rec.get("run_id") == live or (
-        "dispatch_id" not in rec and _legacy_parent(rec) == live)
+        "dispatch_id" not in rec and _legacy_fix(rec) and _legacy_parent(rec) == live)
 
 
 def model_refused_fix(rec: dict) -> bool:
@@ -119,11 +124,10 @@ def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[
                 # answer by position nor close its review as though no fix had run.
                 if (live and d.name != live and "dispatch_id" not in rec and "queue_dispatch_id" not in rec
                         and d.name not in (it.get("run"), it.get("again_of"))):
-                    if _legacy_parent(rec) is not None:
+                    if not _legacy_fix(rec) or _legacy_parent(rec) is not None:
                         waiting.discard(d.name)
                     elif any(rec.get(k) not in (None, "") for k in ("review_of", "resumed_from")):
-                        if rec.get("review_round") or "review_of" in rec:
-                            refused.add(d.name)
+                        refused.add(d.name)
                         continue
                 # The launcher can still vouch for its own session and spend after rejecting the answer.
                 if (live and rec.get("kind") == "stale_receipt" and rec.get("state") == "finished"
@@ -148,10 +152,12 @@ def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[
     for rec in ordered:
         if _of_dispatch(rec, live):
             current.append(rec)
-        elif current and "dispatch_id" not in rec and "queue_dispatch_id" not in rec:
+        elif current and "dispatch_id" not in rec and "queue_dispatch_id" not in rec and _legacy_fix(rec):
             parent = rec.get("review_of") or rec.get("resumed_from")
-            if parent == current[-1]["run_id"] or (not parent and current[-1].get("kind") == "review_issues"
-                    and rec.get("run_id") not in (it.get("run"), it.get("again_of"))):
+            guess = (not parent and current[-1].get("kind") == "review_issues" and not _fix_refused(current[-1])
+                     and rec.get("run_id") not in (it.get("run"), it.get("again_of"))
+                     and not refused and not owned - {live} and not waiting - {rec.get("run_id")})
+            if parent == current[-1]["run_id"] or guess:
                 current.append(rec)
     current.sort(key=lambda rec: rec["run_id"] != live)  # the queue owner precedes its fixes even without timestamps
     if unread is not None:
