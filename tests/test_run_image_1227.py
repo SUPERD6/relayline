@@ -775,7 +775,8 @@ def test_recheck_respects_child_paths_and_changed_protected_aliases(tmp_path):
         named.symlink_to(folder, target_is_directory=True)
     except OSError:
         named = folder
-    for env, extra in (({"CODEX_HOME": str(folder)}, []), ({}, [str(named)]), ({}, ["pri*/auth*"])):
+    homes = {"CODEX_HOME": str(folder), "CODEX_SQLITE_HOME": str(folder)}
+    for env, extra in ((homes, []), ({}, [str(named)]), ({}, ["pri*/auth*"])):
         cfg = {"security": {"credential_guard": True, "credential_dirs": extra}}
         protected = credential_guard.image_targets(cfg, tmp_path, tmp_path, env)
         for attempts in ([], [{}]):
@@ -783,7 +784,7 @@ def test_recheck_respects_child_paths_and_changed_protected_aliases(tmp_path):
                 why = images.before_launch(files, tmp_path, "codex", "s", {"attempts": attempts, "session_id": "s"},
                                            protected=protected)
                 assert "protected" in why
-    assert not credential_guard.image_targets({}, tmp_path, tmp_path, {"CODEX_HOME": str(folder)})
+    assert not credential_guard.image_targets({}, tmp_path, tmp_path, homes)
 
 
 @pytest.mark.parametrize("value", [123, False, [], {"part": PARTS[1]}, "part: " + PARTS[2]])
