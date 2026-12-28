@@ -921,7 +921,8 @@ class TestAccept(Writes):
         mine.write_bytes(b"y = 3")
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.work, capture_output=True, text=True).stdout
         got = self.api.call("accept", {"job": it["run"], "seen": row["rev"], "ok": True, "request_id": "a"}, ME)["error"]
-        self.assertTrue(got["code"] == "cannot" and "b.py" in got["say"] and got["next"].startswith("ccx q accept q1"), got)
+        self.assertTrue(got["code"] == "cannot" and "b.py" in got["say"] and got["next"].startswith(f"ccx q accept {it['run']} --cwd "), got)
+        self.assertIn(str(self.work.resolve()), got["next"])
         self.assertEqual((subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.work, capture_output=True, text=True).stdout, mine.read_bytes()), (head, b"y = 3"))
         look = json.loads(self.ccx("q", "accept", "q1", "--dry-run", "--cwd", str(self.work)).stdout)
         self.assertIn("b.py", look["plan"][0]["changed_after"])
