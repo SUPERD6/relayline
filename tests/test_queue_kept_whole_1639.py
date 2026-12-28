@@ -388,8 +388,8 @@ def test_refused_fix_does_not_wait_for_unrelated_receipts(root, monkeypatch, alr
 
 
 @pytest.mark.parametrize("other_gone", [False, True])
-@pytest.mark.parametrize("late", [False, True])
-def test_a_confirmed_fix_no_longer_waits_for_an_unrelated_refused_file(root, monkeypatch, other_gone, late):
+@pytest.mark.parametrize("late, linked", [(False, True), (True, True), (True, False)])
+def test_a_confirmed_fix_no_longer_waits_for_an_unrelated_refused_file(root, monkeypatch, other_gone, late, linked):
     from ccx import cli, ledger
     monkeypatch.chdir(root)
     monkeypatch.setattr(workqueue, "run", lambda *a: pytest.fail("started a second worker"))
@@ -403,8 +403,9 @@ def test_a_confirmed_fix_no_longer_waits_for_an_unrelated_refused_file(root, mon
         rec.update(review={"late": True, "verdict": "issues"}, fix_round_not_started="link write failed")
     ledger.write_record(p.runs / first, {**rec, "ok": False, "kind": "review_issues"})
     rec = run(SimpleNamespace(run_id=fix, label="q:q1"), p)
-    ledger.write_record(p.runs / fix, {**rec, "queue_dispatch_id": first, "review_of": first,
-                                      "cost_chain": {"runs": [first, fix], "ae_usd": 0.22}})
+    if linked:  # before link_fix succeeds the raw receipt has only the dispatch id and its own spend
+        rec.update(review_of=first, cost_chain={"runs": [first, fix], "ae_usd": 0.22})
+    ledger.write_record(p.runs / fix, {**rec, "queue_dispatch_id": first})
     run(SimpleNamespace(run_id=other, label="q:q2"), p)
     denied, read = {fix, other}, ledger.read_record
 
