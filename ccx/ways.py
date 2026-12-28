@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import diskroom, gitconfig, jobcost, own_files, remotemain
+from . import diskroom, gitconfig, jobcost, own_files, remotemain, runlinks
 from .jsonfile import atomic_json
 from .ledger import OWN_LABELS
 from .plan import NoRungLeft
@@ -171,20 +171,21 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list
     # a run another agent's conversation was carried on with goes on from that one, if ccx ran it (as jobcost counts it)
     book = rows(p)
     carried = {rid: up for rid, up in jobcost.carried_sources(book, recs) if up in by_id}
-    went_on = lambda r: (None if r.get("continued") else r.get("resumed_from")) or carried.get(r["run_id"])  # noqa: E731
-    # (continued: another task)
+
+    def went_on(r):
+        up = None if r.get("continued") else r.get("resumed_from")
+        return carried.get(r["run_id"]) if up is None or up == "" else up
+
+    positions = runlinks.positions({rid: r.get("review_of") or went_on(r) for rid, r in by_id.items()}, unread)
     chains: dict[str, list[dict]] = {}           # the head run of a piece -> its follow-ups, oldest first
     for r in sorted(recs, key=lambda r: str(r["run_id"])):
-        at, seen = r["run_id"], set()
-        while (up := by_id.get(at) and (by_id[at].get("review_of") or went_on(by_id[at]))) and at not in seen:
-            seen.add(at)
-            at = up
-        if at != r["run_id"] and not _is_answer(r):         # an answer to a message is no work
+        at = positions[r["run_id"]].head
+        if at is not None and at != r["run_id"] and not _is_answer(r):  # an answer to a message is no work
             chains.setdefault(at, []).append(r)
     verdicts = _verdicts(book)
     out = []
     for r in recs:
-        if r.get("review_of") or went_on(r):
+        if positions[r["run_id"]].head != r["run_id"]:
             continue
         later = chains.get(r["run_id"], [])
         v = next((verdicts[x] for x in [*(x["run_id"] for x in reversed(later)), r["run_id"]] if x in verdicts), None)
