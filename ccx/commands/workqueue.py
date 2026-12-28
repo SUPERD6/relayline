@@ -2252,7 +2252,8 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 # A lost copy can require redoing the work. It cannot authorize
                 # a new attempt after the model policy rejected the fix.
                 refused_fix = model_refused_fix(last)
-                if not stale and (not gone or refused_fix) and (
+                # A stop keeps the old path so a named restart can verify its removal.
+                if not stale and (not gone or refused_fix and not stopped) and (
                         last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
                         and (last.get("result") or {}).get("status") in ("done", PARTIAL)
                         or last and stopped or last.get("state") == "finished" and (
