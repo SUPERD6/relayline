@@ -132,6 +132,7 @@ def test_task_for_review_keeps_the_fix_brief(broken):
 
 def test_pending_fix_does_not_count_an_unrelated_run(broken):
     p, middle, _ = broken
+    (p.runs / "7" / "run.json").write_text('{"run_id":"7","attempts":[{"kind":"ok"}]}', encoding="utf-8")
     assert workqueue._fixed(p, middle) is None
     assert workqueue._fixed(p, {**middle, "review_of": "7"})["run_id"] == "7"
 
@@ -523,9 +524,28 @@ def test_a_known_review_parent_still_allows_a_remaining_try(tmp_path, monkeypatc
     assert [it["failures"] for it in queue.ready(q)] == [1]
 
 
+def test_a_fix_cannot_count_itself_as_the_missing_review_parent(tmp_path, monkeypatch):
+    p, middle, _ = chain(tmp_path, ["7"])
+    q, _ = recover_fix(p, {**middle, "review_of": middle["run_id"], "job_limits": {}}, monkeypatch)
+    item = q["items"][q["order"][0]]
+    assert not queue.ready(q) and item["tries_incomplete"] and item["failures"] == 1
+
+
 @pytest.mark.parametrize("finished", [False, True], ids=["cut-off", "finished"])
-@pytest.mark.parametrize("legacy,contents", [(False, None), (False, "{"), (False, '["7"]'), (True, None), (True, "{")],
-                         ids=["missing", "truncated", "not-a-record", "legacy-missing", "legacy-truncated"])
+@pytest.mark.parametrize("legacy,contents", [
+    pytest.param(False, None, id="missing"),
+    pytest.param(False, "{", id="truncated"),
+    pytest.param(False, '["7"]', id="not-a-record"),
+    pytest.param(True, None, id="legacy-missing"),
+    pytest.param(True, "{", id="legacy-truncated"),
+    pytest.param(False, '{"run_id":"gone"}', id="id-only"),
+    pytest.param(True, '{"run_id":"other","attempts":[{"kind":"ok"}]}', id="legacy-wrong-run"),
+    pytest.param(False, '{"attempts":[{"kind":"ok"}]}', id="no-id"),
+    pytest.param(False, '{"run_id":"gone","attempts":[]}', id="no-reviewed-attempt"),
+    pytest.param(False, '{"run_id":"gone","attempts":{"kind":"ok"}}', id="not-a-list"),
+    pytest.param(False, '{"run_id":"gone","attempts":[7,{"kind":"ok"}]}', id="lost-attempt"),
+    pytest.param(True, '{"run_id":"gone","attempts":[{}]}', id="legacy-unknown-kind"),
+])
 def test_recovery_needs_a_readable_review_parent_to_retry(tmp_path, monkeypatch, finished, legacy, contents):
     p, middle, _ = chain(tmp_path, ["7"])
     if legacy:

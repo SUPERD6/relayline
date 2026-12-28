@@ -903,7 +903,19 @@ def _none_here(a, p, root: Path) -> dict | None:
 def _fixed(p, rec: dict) -> dict | None:
     """The run whose review this one answers (a fix round). It says so once it has ended; until then its own number of rounds does."""
     of = rec.get("review_of") or rec.get("review_round") and rec.get("resumed_from")
-    return _run_record(p, of) if printed.is_run_id(of) else None
+    fixed = _run_record(p, of) if printed.is_run_id(of) else None
+    if fixed is None or not _broken_fix_link(rec):
+        return fixed
+    # With no usable resume link, only the named parent's own attempts can justify another try.
+    # nod counts those before the last one, which is the attempt the review addressed.
+    if fixed.get("run_id") != of or of == rec.get("run_id"):
+        return None
+    attempts = fixed.get("attempts")
+    if not isinstance(attempts, list) or not attempts:
+        return None
+    if not all(isinstance(a, dict) and isinstance(a.get("kind"), str) and a["kind"] for a in attempts):
+        return None
+    return fixed
 
 
 def _broken_fix_link(rec: dict) -> bool:
