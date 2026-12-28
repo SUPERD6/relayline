@@ -903,10 +903,7 @@ def _none_here(a, p, root: Path) -> dict | None:
 def _fixed(p, rec: dict) -> dict | None:
     """The run whose review this one answers (a fix round). It says so once it has ended; until then its own number of rounds does."""
     of = rec.get("review_of") or rec.get("review_round") and rec.get("resumed_from")
-    try:
-        return ledger.load_run(p, of) if printed.is_run_id(of) else None
-    except (OSError, ValueError):
-        return None                              # only how often it climbed there is not counted then
+    return _run_record(p, of) if printed.is_run_id(of) else None
 
 
 def _broken_fix_link(rec: dict) -> bool:
@@ -946,7 +943,7 @@ def _hold_unfinished(rec: dict, fields: dict) -> None:
                       resume=False)
 
 
-def _settle_tries(it: dict, rec: dict, fields: dict) -> dict:
+def _settle_tries(it: dict, rec: dict, fields: dict, fixed: dict | None) -> dict:
     """Settle retries and holds together, including after a manual retry. Return the same decision for the receipt."""
     known_incomplete = it.get("tries_incomplete") is True
     status = fields["status"]
@@ -954,9 +951,9 @@ def _settle_tries(it: dict, rec: dict, fields: dict) -> dict:
         if status == "done" and known_incomplete:
             fields["tries_incomplete"] = False
         return {}
-    # An explicit review parent can account for the tries, but cannot settle an unfinished delivery.
+    # Only the parent actually read for counting can account for the tries, not its id alone.
     broken = _broken_fix_link(rec)
-    incomplete = known_incomplete or (broken and not printed.is_run_id(rec.get("review_of")))
+    incomplete = known_incomplete or (broken and not fixed)
     if incomplete or (broken and status != "todo"):
         _hold_unfinished(rec, fields)
     if not incomplete:
@@ -1165,7 +1162,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             back = {"status": "todo", "run": rec["run_id"], "resume": True, "live": None, "why": "stale_receipt",
                     "cost_usd": round(float(it.get("cost_usd") or 0) + _item_cost(rec), 6), **_copy_of(rec, root),
                     **({"cost_unknown": True} if _cost_unknown(p, rec) else {})}
-            _settle_tries(it, rec, back)
+            _settle_tries(it, rec, back, _fixed(p, rec))
             _until_in_reach(lambda: _write_back(p, root, it["id"], live, **back))
             return stale()
         if not _current_receipt(p, current, rec):
@@ -1203,8 +1200,9 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         if why:
             fields.update(why=why, resume=_same_session(why, rec), **(_capped(rec) if why == wq.STOPPED else {}))
         # another tool that went on after a limit and failed at the work itself: that is a try
-        fields |= nod.after(standing, it, rec, attempt, why, cfg, pressure=_held_up(rec), fixed=_fixed(p, rec))
-        incomplete = _settle_tries(it, rec, fields)
+        fixed = _fixed(p, rec)
+        fields |= nod.after(standing, it, rec, attempt, why, cfg, pressure=_held_up(rec), fixed=fixed)
+        incomplete = _settle_tries(it, rec, fields, fixed)
         again = nod.goes_on(standing, fields, limited)
         if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, **fields)):
             return stale()
@@ -1340,8 +1338,10 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             fields = nod.not_begun(standing, it, tried, cfg, why) if no_record(p, live) else None
             if fields:                                    # its session is that of the run before
                 ran = earlier
-            fields = {"resume": False, "summary": why, **(fields or nod.after(standing, it, tried, "failed", None, cfg, error=why))}
-            row.update(_settle_tries(it, tried, fields))
+            fixed = _fixed(p, tried) if _broken_fix_link(tried) else None
+            fields = {"resume": False, "summary": why,
+                      **(fields or nod.after(standing, it, tried, "failed", None, cfg, error=why, fixed=fixed))}
+            row.update(_settle_tries(it, tried, fields, fixed))
             # Reserving a run folder does not make it the queue's live dispatch if publication failed.
             if not _write_back(p, root, it["id"], live if published else None,
                                **{**ran, **fields}, live=None):
@@ -2231,11 +2231,12 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     # and keep its branch, so what waits on it still waits for the lead's merge (as in _one)
                     where, sha = _tree_fields(last, root)
                     status, why = _settle(whole := wholejob.Earlier(p)(last), stopped)
+                    fixed = _fixed(p, last)
                     fields = {"resume": _same_session(why, last), **({"why": why} if why else {}),
                               **nod.after(getattr(a, "nod", None), it, last, status, why, cfg,
-                                          pressure=_held_up(last), fixed=_fixed(p, last))}
+                                          pressure=_held_up(last), fixed=fixed)}
                     fields.setdefault("summary", str((last.get("result") or {}).get("summary") or last.get("error") or "")[:300])
-                    incomplete = _settle_tries(it, last, fields)
+                    incomplete = _settle_tries(it, last, fields, fixed)
                     if not _write_back(p, root, it["id"], it.get("live"), recovery=batch, **fields, run=last["run_id"],
                                        agent=last.get("to"), cost_usd=cost, live=None,
                                        **(_capped(last) if why == wq.STOPPED else {}), **where, **unk):
@@ -2260,12 +2261,13 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     done.append({"id": it["id"], "status": "doing", "run": last["run_id"], "skipped": busy})
                     continue
                 progress = dict(status="todo", cost_usd=cost, live=None, **copy, **unk)
+                fixed = _fixed(p, last)
                 if stopped:                              # before its run had written anything
                     progress.update(status="blocked", why=wq.STOPPED, **_capped(last))
                 else:
                     _look_after_all(a, p, root, it, last, cfg)
-                    progress |= nod.cut(getattr(a, "nod", None), it, last, cfg, _fixed(p, last))
-                _settle_tries(it, last, progress)
+                    progress |= nod.cut(getattr(a, "nod", None), it, last, cfg, fixed)
+                _settle_tries(it, last, progress, fixed)
                 progress.update(_interrupted_origin(it, last, progress))
                 if _write_back(p, root, it["id"], it.get("live"), recovery=batch, **progress):
                     if batch:

@@ -303,7 +303,7 @@ def resumed(p, a, prev: dict, only_look: bool = False):
     rec, seen = prev, set()
     while rec and not (rec.get("route") or {}).get("carried_on"):
         up = rec.get("resumed_from")
-        if not up or up in seen or rec.get("continued"):        # continued: a task of its own in that session
+        if not printed.is_run_id(up) or up in seen or rec.get("continued"):  # continued: a new task in that session
             rec = {}
             break
         seen.add(up)

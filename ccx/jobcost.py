@@ -357,7 +357,10 @@ def before(p, prev: dict, job=None) -> dict:
             if was or not up:
                 # Keep recorded totals as a lower bound. A broken link cannot certify that they are complete.
                 _, broken = _up(rec)
-                add(was.get("usd") or 0, was.get("tokens") or 0, was.get("cache_reads") or 0,
+                subtotal = was.get("usd")
+                if broken and subtotal is None:  # before cap_chain, only max_usd_chain kept the amount
+                    subtotal = usd[0]
+                add(subtotal or 0, was.get("tokens") or 0, was.get("cache_reads") or 0,
                     max(usd[1], int(broken)), max(was.get("unknown_attempts") or 0, int(broken)))
             else:
                 c = ledger.chain_cost(p, [up])

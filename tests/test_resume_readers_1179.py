@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from ccx import daily_quota, delegate, jobcost, joblimits, queue, review, review_task, workspace
-from ccx.commands import workqueue
+from ccx.commands import carry_on, workqueue
 from ccx.config import Paths
 from ccx.request import Request
 
@@ -34,6 +34,22 @@ def chain(tmp_path, parent):
 def test_snapshot_stops_at_the_bad_link(broken):
     p, middle, _ = broken
     assert workspace.run_snapshot(p, middle) is None
+
+
+def test_carry_on_never_reads_an_invalid_parent(broken, monkeypatch):
+    p, middle, _ = broken
+    # A valid first hop brings us to the damaged link. A path like middle/../7
+    # would lead to a different task, even though the file exists.
+    prev = {"run_id": "latest", "cwd": str(p.hub.parent), "resumed_from": middle["run_id"]}
+    (p.runs / "7" / "run.json").write_text(
+        json.dumps({"run_id": "7", "route": {"carried_on": {"session": "other"}}}), encoding="utf-8")
+
+    def unexpected(*args):
+        pytest.fail("took the folder for an unrelated task")
+
+    monkeypatch.setattr(carry_on, "_folder", unexpected)
+    with carry_on.resumed(p, SimpleNamespace(), prev):
+        pass
 
 
 def test_an_invalid_parent_is_not_billed_as_another_job(broken):
@@ -69,6 +85,22 @@ def test_a_bad_link_keeps_the_recorded_subtotal_but_not_a_session_guess(broken):
         "chain_unknown": 1, "chain_unread": 1,
     }
     assert set(jobcost.past_damaged(p, {"middle": middle}, [middle["resumed_from"]])) == {"middle"}
+
+
+@pytest.mark.parametrize("newer,expected", [
+    ({}, 1.7),
+    ({"cap_chain": {"tokens": 250}}, 1.7),
+    ({"cap_chain": {"usd": 2.0}}, 2.2),  # use the newer subtotal once when present
+])
+def test_legacy_subtotal_at_a_bad_link_still_stops_a_spent_job(tmp_path, newer, expected):
+    p, middle, _ = chain(tmp_path, [])
+    middle.update(review_of="7", max_usd_chain=[1.5, 0], max_usd_cap=1.6,
+                  attempts=[{"kind": "ok", "ae_usd": 0.2}], **newer)
+    cost = jobcost.before(p, middle)
+    assert cost["chain_usd"] == pytest.approx(expected)
+    assert cost["chain_unknown"] == cost["chain_unread"] == 1
+    with pytest.raises(jobcost.JobSpent, match="unknown"):
+        jobcost.take_over(p, Request(to="codex", brief="again"), middle)
 
 
 @pytest.mark.parametrize("empty", [None, ""])
@@ -486,6 +518,22 @@ def test_a_known_review_parent_still_allows_a_remaining_try(tmp_path, monkeypatc
     p, middle, _ = chain(tmp_path, ["7"])
     q, _ = recover_fix(p, {**middle, "review_of": "7"}, monkeypatch, earlier_failure=False)
     assert [it["failures"] for it in queue.ready(q)] == [1]
+
+
+@pytest.mark.parametrize("finished", [False, True], ids=["cut-off", "finished"])
+@pytest.mark.parametrize("contents", [None, "{", '["7"]'], ids=["missing", "truncated", "not-a-record"])
+def test_recovery_needs_a_readable_review_parent_to_retry(tmp_path, monkeypatch, finished, contents):
+    p, middle, _ = chain(tmp_path, ["7"])
+    if contents is not None:
+        (p.runs / "gone").mkdir()
+        (p.runs / "gone" / "run.json").write_text(contents, encoding="utf-8")
+    fix = {**middle, "review_of": "gone", "job_limits": {}}
+    q, out = recover_fix(p, fix, monkeypatch, finished=finished)
+    item = q["items"][q["order"][0]]
+    assert not queue.ready(q)
+    assert item["status"] == "failed" and not item["resume"]
+    assert item["tries_incomplete"] and item["failures"] == 1
+    assert out["given_up"][item["id"]]["tries_incomplete"] and "retry" not in out["results"][0]
 
 
 @pytest.mark.parametrize("warm", [None, "7"])
