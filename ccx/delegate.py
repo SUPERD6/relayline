@@ -102,9 +102,8 @@ def _in_session(p: Paths, prev: dict, scan: int = 300, not_agent: tuple[int, ...
         return None
     left, whole = None, jobcost.root(p, prev)
     for d in dirs:
-        try:
-            rec = ledger.read_record(d / "run.json") or {}
-        except (OSError, ValueError):            # no record yet, or one being replaced
+        rec, _ = ledger.look_record(d / "run.json")
+        if rec is None:  # missing or unreadable, keep looking for a live run in this session
             continue
         by = rec.get("started_by")
         if os.getpid() in (rec.get("ccx_pid"), by.get("pid") if isinstance(by, dict) else None):
