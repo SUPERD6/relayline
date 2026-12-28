@@ -6,5 +6,8 @@
   before backing up or changing files and stops if the path changes during rollback. `ccx verify` checks one
   commit of the named branch and rechecks both tips before recording a manual merge. Both `ccx q accept` and
   automatic merges recheck each checkout before staging, committing and merging, even in a batch.
+  A replaced checkout stops the remaining checks and automatic staging. A reply from that run is unverified.
+  Cleanup rechecks the checkout, branch and commit before removing a worktree. Earlier run abbreviations such
+  as `--worktr` and `--ne` still select `--worktree` and `--new`.
   Omitting both options keeps the existing automatic names. Those names are reserved. New branches cannot
   be named `main` or `master`. Tested with local Git and fake agents (#2251).
