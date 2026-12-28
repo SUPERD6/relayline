@@ -323,6 +323,12 @@ def test_an_exit_report_after_a_directory_is_not_a_test_argument(path, report):
     ("../tests/. Segmentation fault", "read"),
     ("../tests/.Segmentation fault", "read"),
     ("--rootdir=. 3 errors", "read"),
+    ("-q 3 errors in 0.12s", "read"),
+    ("-q 1 warning", "read"),
+    ("-q 2 skipped", "read"),
+    ("-q -o addopts=", "write"),
+    ("-q --override-ini cache_dir=../cache", "write"),
+    ("-o addopts= 3 errors", "read"),
     ("../tests/ status=1", "read"),
     ("../tests/. -k failed", "write"),
     ("../tests/. --filter status=failed", "write"),
@@ -340,8 +346,15 @@ def test_a_config_order_requires_a_complete_test_command(args, expected):
         assert resolve_mode(None, "别改 Dockerfile。" + order)["mode"] == "read"
 
 
+@pytest.mark.parametrize("report", ["Segmentation fault", "out of memory", "collection interrupted", "internal error"])
+def test_an_ambiguous_path_and_unmarked_test_output_do_not_grant_an_edit(report):
+    text = f"别改测试。修复src/Dockerfile，完成后运行 pytest -q {report}"
+    assert resolve_mode(None, text)["mode"] == "read"
+
+
 @pytest.mark.parametrize("command", [
     "python -m unittest discover -s tests", "pytest --color yes", "pytest src",
+    "python -m pytest -q -o addopts=", "python -m pytest --override-ini addopts=-q",
     "pytest ../tests/. --color yes", "pytest src -k failed",
     "pytest --rootdir=. tests", "pytest . src -q", "pytest .. src",
 ])

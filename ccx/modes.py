@@ -184,6 +184,9 @@ _FILE_JOIN = re.compile(r"以及|还有|[和与及、]")
 _FINAL_TEST = re.compile(r"\s*(?:(?:完成[以之]?)?后\s*再?|并|再)\s*" + _TEST_STEP + r"$")
 _EXIT_REPORT = re.compile(r"\b(?:exit|return)(?:ed)?\s+(?:with\s+)?(?:code|status)\s+[-+]?\d+\b", re.I)
 _BARE_TEST_PATH = re.compile(r"[ \t]+[a-zA-Z_][\w-]*(?=$|[ \t]+-)")
+_TEST_COUNTS = re.compile(
+    r"(?<!\S)\d+\s+(?:errors?|failures?|warnings?|failed|passed|skipped|deselected|xfailed|xpassed|tests?)\b", re.I)
+_INI_VALUE = re.compile(r"(?<!\S)(?:-o|--override-ini)[ \t]+[\w.-]+=([^\s]*)")
 # A separate instruction after the edit is not a completion report.
 _FOLLOW_UP = re.compile(r"\s*完成[以之]?后\s*再?\s*(?:提交|推送|打包|部署|发布)(?!.*[的了])(?P<what>[\w ./-]*)")
 _AFTER = re.compile(r"\s*完成[以之]?后\s*(?P<next>\S.*)")
@@ -854,22 +857,32 @@ def _join_examples(t: str) -> str:
     return "".join(sentences)
 
 
-def _test_arguments_only(step: str) -> bool:
+def _test_arguments_only(step: str, compact_path: bool) -> bool:
     """Do not let a directory's final period introduce another sentence."""
     # _FINAL_TEST already checked the syntax. A bare word can be a
     # subcommand, option value or directory. Only require a marked
     # continuation (option, quote or path) at an ambiguous sentence end.
     # Keep the selector in place as an option, including its single value.
-    command = _SELECTOR.sub("--", step)
+    command = _INI_VALUE.sub("--", _SELECTOR.sub("--", step))
+    if _TEST_COUNTS.search(re.sub(_QUOTED_ARG, "_", command)):
+        return False
     after_dot = False
-    for token in _COMMAND_ARG.finditer(command):
+    args = _COMMAND_ARG.finditer(command)
+    next(args, None)  # executable
+    option = False
+    for token in args:
         arg = token[0]
         if not re.match(r"-[-a-zA-Z]", arg) and _unquote(arg) == arg:
             # status=1 is a result field, --status=1 is an option.
             if "=" in arg:
                 return False
-            if after_dot and not (arg in (".", "..") or re.search(r"[/\\*]", arg) or _NAMED_FILE.fullmatch(arg)):
-                return False
+            path = arg in (".", "..") or re.search(r"[/\\*]", arg) or _NAMED_FILE.fullmatch(arg)
+            if not path:
+                # An unseparated verb and directory can also name a file.
+                # Never grant a new edit on the strength of trailing prose.
+                if after_dot or compact_path and not (option and arg.isdecimal()):
+                    return False
+        option = arg.startswith("-") and "=" not in arg
         # The first word of a report can touch the period after a slash.
         after_dot = arg.endswith(".") or bool(re.search(r"[/\\]\.\w+$", arg))
         # A standalone directory value can precede another path
@@ -920,7 +933,8 @@ def _config_mode(left: str, right: str, limit: str) -> str:
         return ""
     if not all(s.isascii() and _NAMED_FILE.fullmatch(s) for s in names):
         return ""
-    if test and not _test_arguments_only(step.rstrip(" .")):
+    compact_path = not action[head.end() - 1].isspace() and any("/" in s or "\\" in s for s in names)
+    if test and not _test_arguments_only(step.rstrip(" ."), compact_path):
         return "read"
     # No arbitrary prose in the limit either. A list of examples can
     # contain a verb-like filename, and is never an independent order.

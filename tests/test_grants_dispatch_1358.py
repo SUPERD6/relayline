@@ -575,6 +575,8 @@ class TestRunAndResume(DispatchEnv):
             ("Edit docs/Dockerfile. Don't touch docs/.", "read"),
             ("别改 other.py。请修改 login.py，完成后运行 pytest . -q", "write"),
             ("别改 other.py。请修改 Dockerfile，完成后运行 pytest . -q", "write"),
+            ("别改测试。修复src/Dockerfile，完成后运行 pytest -q 3 errors in 0.12s", "read"),
+            ("别改 other.py。请修改 Dockerfile，完成后运行 python -m pytest -q -o addopts=", "write"),
             ("别改 other.py。请修改 login.py，完成后运行 pytest ../tests -q", "write"),
             (r"别改 other.py。请修改 Dockerfile，完成后运行 pytest ..\tests -q", "write"),
             ("别改 Dockerfile。请修改 Dockerfile，完成后运行 pytest ../tests -q", "read"),
