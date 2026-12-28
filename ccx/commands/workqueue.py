@@ -14,7 +14,7 @@ from contextlib import ExitStack
 from contextvars import copy_context
 from pathlib import Path
 
-from .. import cliparts, decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
+from .. import cliparts, decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, named_worktree, nod, onlyperson, \
     own_files, personcheck, plan_check, printed, queue as wq, remotemain, resources, same_task, takeover_run, unattended, verdicts, viewdata, waitcount, \
     waitlist, wholejob
 from ..assessment import assess, late_problems, open_issues, review_of, review_status
@@ -786,6 +786,10 @@ def _write_back(p, root: Path, item_id: str, dispatch_id: str | None, *, recover
             return False
         if recovery and (not recovery.can_recover(item) or not held()):
             return False
+        if dispatch_id and item.get("pending_cost") == dispatch_id and "cost_usd" in fields:
+            # Clear only the temporary unknown for this dispatch, never an earlier unpriced attempt.
+            fields.update(pending_cost=None)
+            fields.setdefault("cost_unknown", False)
         wq._append(root, {"ev": "update", "id": item_id, **fields})
         return True
 
@@ -1015,7 +1019,19 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             wq.update(root, it["id"], summary=route.get("advice"))
             return {"id": it["id"], "status": it.get("status", "todo"), "skipped": route.get("advice")}
         resume = it.get("run") if it.get("resume") else None
-        if resume and (agent := ledger.load_run(p, resume).get("to")):
+        previous = None
+        if it.get("worktree") and (resume or wq.is_stopped(it) or it.get("_copy_gone")):
+            previous = _run_record(p, it.get("run"))
+            if (not previous or previous.get("cwd") != it["worktree"] or not previous.get("branch")
+                    or it.get("branch") and it["branch"] != previous["branch"]):
+                return {"id": it["id"], "skipped": "cannot verify the worktree against its original run record"}
+            if it.get("_copy_gone"):
+                if not named_worktree.removed_automatic(previous, it["worktree"]):
+                    return {"id": it["id"], "skipped": "the missing worktree changed again; inspect it first"}
+                previous = None
+        elif resume:
+            previous = ledger.load_run(p, resume)
+        if resume and (agent := previous.get("to")):
             kw = {"to": agent, "tier": "auto"}    # #1621: that agent holds its session, so the model is that run's too
             #                                       (as `ccx resume`), not one routing now picked, maybe for another vendor
             route.pop("not_considered", None)     # said about that pick (#1757)
@@ -1028,6 +1044,11 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             start = upstream_start(p, last) or {}
             if (start.get("ref"), start.get("sha")) != (preview["base_ref"], preview["base_sha"]):
                 warm = None                # this part needs a different starting commit
+        # Check the original receipt before announcing a new run. A stopped piece keeps its session
+        # and stop reason, and an ordinary continuation can be tried again on its own branch.
+        if (previous and not lanes.can_finish(previous)) or (warm and not lanes.can_finish(last)):
+            return {"id": it["id"], "skipped": "worktree changed; restore the original checkout and branch first"}
+        original = last if warm else previous if resume else None
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
         # (ledger.new_run_id makes its folder: two pieces started in the same second can no longer draw one id and
         # share a run folder and a ccx/<run> branch)
@@ -1152,6 +1173,9 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         unknown = _cost_unknown(p, rec)
         if unknown:                                      # the figure above is a floor: say so (#1061)
             fields["cost_unknown"] = True
+        if original and ("automatic_copy" in original or "named_worktree" in original) and (
+                original.get("cwd") != rec.get("cwd") or not lanes.can_finish(original)):
+            rec["worktree_changed"] = True               # even if a later receipt names its new checkout as its own
         where, sha = _tree_fields(rec, root)
         if rec.get("worktree_changed"):
             return _changed_copy(p, root, it, live, rec, fields["cost_usd"], unknown)
@@ -1445,11 +1469,6 @@ def _copy_of(rec: dict, root: Path) -> dict:
     return {} if cwd == canonical(root) or worktree_repo(str(cwd)) is None else {"worktree": str(cwd), "branch": rec.get("branch")}
 
 
-def _copy_gone(it: dict) -> bool:
-    """Somebody deleted the copy that this piece, or run, worked in."""
-    return bool(it.get("worktree")) and not os.path.isdir(it["worktree"])
-
-
 def _in_the_way(it: dict, there: list[dict], root: Path, st: dict) -> bool:
     """Has this piece to wait for one of those that are at work in the project folder now? Of two that write there, one waits
     unless the new one gets a copy of its own; under a yes no writer starts beside a piece that reads and is checked, or the reverse."""
@@ -1595,7 +1614,10 @@ def _ready(a, q: dict, gate: bool) -> list[dict]:
     batch = getattr(a, "approved_batch", None)
 
     def anew(it):
-        return {**it, "resume": False} if it.get("resume") and _copy_gone(it) else it
+        if (it.get("resume") and it.get("run") and it.get("worktree") and not os.path.isdir(it["worktree"])
+                and named_worktree.removed_automatic(_run_record(paths(), it["run"]) or {}, it["worktree"])):
+            return {**it, "resume": False, "_copy_gone": True}
+        return it
     if getattr(a, "retry", None) is None:
         ready = [anew(it) for it in wq.ready(q, gate) if not batch or batch.allows(it)]
         # without a yes no list goes on by itself: those that met a limit last, or `q run` after `q run` they take every place
@@ -2177,8 +2199,13 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 # it may have finished, itself or in a review fix round: starting it again could redo it
                 lost = [r for r in unread if r == it.get("live")] or (
                     unread if runs and runs[-1].get("kind") == "review_issues" else [])
+                if not runs and it.get("live") and it.get("pending_cost") == it["live"]:
+                    lost = [it["live"]]  # a missing record seen earlier is no longer an unstarted dispatch
                 if lost:
-                    done.append({"id": it["id"], "skipped": f"the record of run {', '.join(lost)} cannot be read now, so "
+                    # Leave the prior spend alone until this dispatch can be settled exactly once.
+                    if it.get("live") and not it.get("cost_unknown"):
+                        _write_back(p, root, it["id"], it["live"], recovery=batch, cost_unknown=True, pending_cost=it["live"])
+                    done.append({"id": it["id"], "cost_unknown": True, "skipped": f"the record of run {', '.join(lost)} cannot be read now, so "
                                  "how this piece ended is not known: try `ccx q resume` again. If the record stays "
                                  f"unreadable: `ccx q done {it['id']} --ok 1` only once you see this piece's work in the "
                                  "project folder itself (it may still be in another folder of `git worktree list`, not "
@@ -2190,13 +2217,14 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 last = runs[-1] if runs else {}
                 stopped = _stopped(p, last or {"run_id": it.get("live")})
                 copy = _copy_of(last, root)                # nobody had written it down yet
-                if last and not lanes.can_finish(last):
+                gone = named_worktree.removed_automatic(last, copy.get("worktree"))
+                if last and not gone and not lanes.can_finish(last):
                     if not stopped and (busy := _at_work(p, last)):
                         done.append({"id": it["id"], "status": "doing", "run": last["run_id"], "skipped": busy})
                         continue
                     done.append(_changed_copy(p, root, it, it.get("live"), last, cost, bool(unk), recovery=batch))
                     continue
-                if not _copy_gone(copy) and (last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
+                if not gone and (last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
                         and (last.get("result") or {}).get("status") in ("done", PARTIAL)
                         or last and stopped or last.get("state") == "finished" and (
                             to_be_seen(last) or getattr(a, "nod", None) and not wq.parse_split(last.get("result")))):

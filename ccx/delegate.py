@@ -69,7 +69,7 @@ from .review_task import ASKED_THEN, rules_from
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
                        verify_builtin)
 from .writers import BASE_CONTENT_CHECK, HANDOFF_CONTENT_CHECK, implementation_writers, inherit_writers
-from .workspace import (HANDOFF_TIMEOUT, _git, bash_form, chain_snapshot, commit_state, diffstat,  # noqa: F401
+from .workspace import (HANDOFF_TIMEOUT, BranchUnavailable, _git, bash_form, chain_snapshot, commit_state, diffstat,  # noqa: F401
                         handoff_content_matches, handoff_visible, handover_border, keep_start, make_worktree, mark_run_end,
                         full_tree, run_check, run_snapshot, undo, undo_snapshot, worktree_repo, write_end_tree)
 
@@ -1966,6 +1966,13 @@ def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_
         req.before_start = None
 
 
+def _resume_checkout(req: Request, prev: dict, cwd: Path | None = None) -> None:
+    if not req.queue_run:                         # #1217: the person can intentionally change branches
+        named_worktree.require(prev, cwd)
+    elif named_worktree.unavailable(prev, cwd):
+        raise BranchUnavailable("worktree changed; restore the original checkout and branch first")
+
+
 def _worktree_request(req: Request, prev: dict | None) -> None:
     if req.destination is not None and (prev or req.mode != "write" or not req.worktree):
         raise ValueError("a named destination requires a new write run with --worktree")
@@ -1974,14 +1981,14 @@ def _worktree_request(req: Request, prev: dict | None) -> None:
     if req.from_branch is not None and prev and not worktree_repo(prev.get("cwd")):
         raise ValueError("--from-branch cannot continue a run outside its isolated worktree")
     if prev:
-        named_worktree.require(prev)
+        _resume_checkout(req, prev)
 
 
 def _worktree_start(req: Request, run_id: str, prev: dict | None, p: Paths) -> tuple[Path, dict]:
     """The actual folder and base for this run. A resume stays in its existing folder."""
     cwd = req.cwd.resolve()
     if prev:
-        named_worktree.require(prev, cwd)
+        _resume_checkout(req, prev, cwd)
         return cwd, {"named_worktree": prev["named_worktree"]} if "named_worktree" in prev else {}
     if not req.worktree or req.mode != "write":
         return cwd, named_worktree.existing(p, cwd)
@@ -2131,15 +2138,23 @@ def run(req: Request, p: Paths, beat: _Beat) -> dict:
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(run_dir))
 
     cwd, base_info = _worktree_start(req, run_id, prev, p)
-    beat.checkout = named_worktree.Running(cwd)
+    beat.checkout = named_worktree.Running(cwd, queue=bool(req.queue_run))
     if beat.checkout.root is not None and "named_worktree" not in base_info:
         base_info["automatic_copy"] = beat.checkout.identity()
+    branch = _branch(cwd)                 # #1217: a resume says when the project is on another branch than before
+    if req.queue_run and beat.checkout.root:
+        # Never adopt a branch or checkout that changed while preparing this queue run.
+        expected = (prev or base_info.get("named_worktree") or {}).get("branch")
+        if not prev and not expected:
+            expected = f"ccx/{run_id}" if req.worktree else branch
+        if not expected or branch != expected or (prev and "automatic_copy" in prev
+                                                   and prev["automatic_copy"] != base_info.get("automatic_copy")):
+            raise BranchUnavailable("worktree changed; restore the original checkout and branch first")
     beat.copied = folders.begin(p, cfg, req, run_dir, cwd, on_from)
     from . import git_pending
     # #766: in a read run ccx's own conflict check gets the read-mode git guard too (same switch as the sub-agent's)
     git_scratch = run_dir if req.mode == "read" and (cfg.get("claude_subagent") or {}).get("read_guard", True) else None
     git_before = git_pending.inspect(cwd, scratch=git_scratch)
-    branch = _branch(cwd)                 # #1217: a resume says when the project is on another branch than before
     ctx = _project_context(cwd)
     asked_by = _asked_by()
     private = (bool(asked_by) or req.private or os.environ.get("CCX_NO_NOTES") == "1"

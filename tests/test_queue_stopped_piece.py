@@ -16,6 +16,7 @@ from ccx.commands import workqueue
 from ccx.config import Paths, load_config
 from ccx.delegate import SessionBusy
 from test_ccx import ROOT
+from test_queue_accept import git
 from test_queue_pipeline import NEW_FILE, QEnv
 from test_stop import wait_for
 
@@ -121,7 +122,7 @@ class TestStoppedPiece(QEnv):
         self.assertGreater(it["cost_usd"], cost)                         # what it cost before the stop still counts
         self.assertEqual([r["id"] for r in self.q("run", "--from", "claude")["results"]], [two])
 
-    def test_a_stopped_writer_goes_on_in_its_own_worktree(self):
+    def stopped_writers(self):
         self.git_init()
         (self.work / ".gitignore").write_text(".ccx/\n", encoding="utf-8")
         for args in (["add", ".gitignore"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
@@ -131,6 +132,29 @@ class TestStoppedPiece(QEnv):
         self.assertEqual([r["why"] for r in out["results"]], ["stopped", "stopped"])
         trees = [self.item(i)["worktree"] for i in ids]
         self.assertTrue(all(trees) and trees[0] != trees[1], trees)
+        return ids, recs, trees
+
+    def test_changed_branch_stops_a_retry_and_an_ordinary_continuation(self):
+        ids, recs, trees = self.stopped_writers()
+        # A plain continuation and a named retry both belong to their original branch.
+        for pos, cmd in ((1, ("run", "--retry", ids[1])), (0, ("run",))):
+            i, wt = ids[pos], Path(trees[pos])
+            if not pos:
+                wq.update(self.work, i, status="todo", why=None, resume=True)
+            original = self.item(i)
+            git(wt, "switch", "-qc", f"user-{pos}")
+            (wt / "personal.txt").write_bytes(b"mine")
+            before = len(self.calls())
+            out = self.q(*cmd, "--from", "claude")
+            assert git(wt, "log", "-1", "--format=%s") == "x", out
+            assert not git(wt, "diff", "--cached", "--name-only")
+            assert (wt / "personal.txt").read_bytes() == b"mine"
+            assert len(self.calls()) == before
+            assert "worktree" in out["results"][0]["skipped"]
+            assert self.item(i) == original and original["run"] == recs[pos]["run_id"]
+
+    def test_a_stopped_writer_goes_on_in_its_own_worktree(self):
+        ids, recs, trees = self.stopped_writers()
         named = self.q("run", "--retry", ids[1], "--from", "claude")
         self.assertEqual([r["id"] for r in named["results"]], [ids[1]])
         self.assertEqual((self.record(ids[1])["cwd"], self.item(ids[1])["worktree"]), (recs[1]["cwd"], trees[1]))

@@ -285,6 +285,45 @@ def require_undo(record: dict, snap: dict, *, project_only: bool = False) -> Non
         check_automatic(Path(cwd))
 
 
+def removed_automatic(record: dict, worktree: str | None) -> bool:
+    """#2053: a new start is allowed after deletion, not after a move, redirect or failed lookup."""
+    copy = record.get("automatic_copy")
+    if (not worktree or worktree != record.get("cwd") or record.get("worktree_changed")
+            or "named_worktree" in record or not isinstance(copy, list) or len(copy) != 3
+            or not all(isinstance(pair, list) and len(pair) == 2 and all(type(n) is int for n in pair) for pair in copy)):
+        return False
+    wt = Path(worktree)
+    try:
+        if (record.get("branch") != f"ccx/{wt.name}" or canonical(wt) != wt
+                or not (project := worktree_repo(wt, root_only=True))):
+            return False
+        wt.parent.stat()
+        try:
+            wt.lstat()
+        except FileNotFoundError:
+            # A directory removed by hand still has a Git registration. If Git moved it, that
+            # registration follows it and now names a different directory.
+            common, _ = _repo(project)
+            try:
+                entries = list((common / "worktrees").iterdir())
+            except FileNotFoundError:
+                return True
+            for admin in entries:
+                if _identity(admin) == copy[1]:
+                    link = (admin / "gitdir").read_text(encoding="utf-8").rstrip("\r\n")
+                    return canonical(admin / link) == wt / ".git"
+            return True  # git worktree remove also removes the registration
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return False
+
+
+def _on_branch(wt: Path, branch: str | None) -> bool:
+    head = _admin(wt) / "HEAD"
+    return bool(branch and not is_link_or_reparse(head) and head.is_file()
+                and head.read_text(encoding="utf-8").rstrip("\r\n") == f"ref: refs/heads/{branch}")
+
+
 def check_copy(record: dict, repo: Path) -> None:
     """Between full undo checks, detect a replacement without starting Git for each file."""
     if "named_worktree" not in record:
@@ -296,9 +335,7 @@ def check_copy(record: dict, repo: Path) -> None:
                 or owner(repo) != plan["owner"]):
             raise ValueError("checkout replaced")
         # Git can store refs another way. Only the usual symbolic HEAD saves the round trip.
-        head = _admin(repo) / "HEAD"
-        if (is_link_or_reparse(head) or not head.is_file()
-                or head.read_text(encoding="utf-8").rstrip("\r\n") != "ref: refs/heads/" + plan["branch"]):
+        if not _on_branch(repo, plan["branch"]):
             require(record, repo)
     except (OSError, RuntimeError, ValueError) as exc:
         raise ValueError("named worktree moved, changed or unavailable; check the original checkout") from exc
@@ -310,8 +347,9 @@ class Changed(RuntimeError):
 
 class Running:
     """Bind a run to the directory it started in, also for an automatic checkout."""
-    def __init__(self, cwd: Path):
+    def __init__(self, cwd: Path, *, queue: bool = False):
         self.cwd, self.root = cwd, enclosing(cwd)
+        self.queue = queue
         if self.root is not None:
             self.start = checkout_id(self.root), _identity(cwd)
 
@@ -332,6 +370,8 @@ class Running:
             elif "named_worktree" not in record:
                 if owner(self.root) is not None:
                     raise ValueError("worktree owner changed")
+                if self.queue and not _on_branch(self.root, record.get("branch")):
+                    raise ValueError("queue worktree branch changed")
             elif full:
                 require(record, self.cwd)
             else:
@@ -340,22 +380,17 @@ class Running:
             raise Changed("worktree moved, changed or unavailable; result unverified; check the original checkout") from exc
 
 
-def unavailable(record: dict) -> bool:
+def unavailable(record: dict, checkout: Path | None = None) -> bool:
     """A queue, lane or late snapshot must not use a different checkout, even after a restart."""
-    if record.get("worktree_changed"):
+    if record.get("worktree_changed") or ("automatic_copy" in record and not record.get("branch")):
         return True
     try:
-        require(record)
+        require(record, checkout)
         if ("named_worktree" not in record and (branch := record.get("branch"))
                 and (wt := enclosing(Path(record.get("cwd") or "")))):
             # A hand-started resume may intentionally switch branches (#1217). A queue or background
             # snapshot must never pick up edits on such a branch on behalf of a previous attempt.
-            head = _admin(wt) / "HEAD"
-            if is_link_or_reparse(head) or not head.is_file():
-                return True
-            ref = head.read_text(encoding="utf-8").rstrip("\r\n")
-            if ref != f"ref: refs/heads/{branch}":
-                return True
+            return not _on_branch(wt, branch)
     except (OSError, RuntimeError, ValueError):
         return True
     return False

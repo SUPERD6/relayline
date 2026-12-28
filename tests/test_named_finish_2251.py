@@ -112,7 +112,7 @@ class TestRecoveryCopy(FinishEnv):
         run.mkdir(parents=True)
         rec = {"run_id": rid, "label": f"q:{piece}", "cwd": str(wt), "ok": True, "state": "finished",
                "mode": "write", "kind": "ok", "to": "codex", "branch": "ccx/" + rid,
-               "automatic_copy": named_worktree.Running(wt).identity(), "attempts": [],
+               "automatic_copy": named_worktree.Running(wt).identity(), "attempts": [{"ae_usd": 0.23}],
                "result": {"status": "done", "summary": "made it"}}
         (run / "run.json").write_text(json.dumps(rec), encoding="utf-8")
         return wt, piece
@@ -131,6 +131,80 @@ class TestRecoveryCopy(FinishEnv):
         assert not self.calls() and not list(folder.iterdir()), out
         current = self.items()[piece]
         assert current["status"] in ("doing", "blocked") and (current.get("live") or current.get("run")) == wt.name
+        assert current["cost_unknown"] and out["spent_usd"] is None and out["spent_unknown_pieces"] == 1, out
+        assert self.q("resume")["spent_usd"] is None
+        if os.name == "nt":
+            wt.rmdir()
+        else:
+            wt.unlink()
+        git(self.work, "worktree", "move", str(wt.with_name("original")), str(wt))
+        for _ in range(2):
+            recovered = self.q("resume")
+            assert recovered["spent_usd"] == 0.23 and not recovered.get("spent_unknown_pieces"), recovered
+        assert not self.calls() and self.items()[piece]["run"] == wt.name
+
+    def test_moved_automatic_copy_is_not_a_deletion(self):
+        wt, piece = self.left_in_queue()
+        moved = wt.with_name("elsewhere")
+        git(self.work, "worktree", "move", str(wt), str(moved))
+        (moved / "shared.txt").write_bytes(b"mine")
+        out = self.q("resume")
+        assert not self.calls() and self.items()[piece]["status"] == "blocked", out
+        assert out["spent_usd"] == 0.23 and (moved / "shared.txt").read_bytes() == b"mine"
+
+    def test_named_copy_changed_or_missing_is_not_a_new_task(self):
+        wt = self.named()
+        rid = "20261227-174500-abcd"
+        piece = wq.add(self.work, "part", "edit shared.txt", mode="write", to="codex", minutes=5)["id"]
+        wq.update(self.work, piece, status="todo", resume=True, run=rid, branch="feature/parser", worktree=str(wt))
+        git(wt, "switch", "-qc", "user")
+        (wt / "shared.txt").write_bytes(b"mine")
+        assert "worktree" in self.q("run")["results"][0]["skipped"]
+        assert git(wt, "log", "-1", "--format=%s") == "base" and not git(wt, "diff", "--cached", "--name-only")
+        moved = wt.with_name("original")
+        git(self.work, "worktree", "move", str(wt), str(moved))
+        assert "worktree" in self.q("run")["results"][0]["skipped"]
+        assert not self.calls() and self.items()[piece]["run"] == rid
+        assert (moved / "shared.txt").read_bytes() == b"mine"
+
+    def test_switch_while_reading_the_new_branch_does_not_rebind_the_queue(self):
+        wt, piece = self.left_in_queue()
+        record = self.paths.runs / wt.name / "run.json"
+        record.write_text(json.dumps({**self.rec(wt.name), "session_id": "existing"}), encoding="utf-8")
+        wq.update(self.work, piece, status="todo", resume=True, run=wt.name, live=None, branch="ccx/" + wt.name,
+                  worktree=str(wt))
+        item = wq.load(self.work)["items"][piece]
+        read = delegate._branch
+
+        def switch(cwd):
+            git(cwd, "switch", "-qc", "user")
+            (cwd / "shared.txt").write_bytes(b"mine")
+            return read(cwd)
+
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(delegate, "_branch", switch):
+            row = workqueue._one(item, self.work, "claude", self.paths, load_config(self.paths),
+                                 worktree=True, got={"queue_run": "q-test"})
+        assert "worktree" in row["skipped"] and not self.calls(), row
+        assert (wt / "shared.txt").read_bytes() == b"mine"
+        assert not git(wt, "diff", "--cached", "--name-only")
+        current = self.items()[piece]
+        assert current["run"] == wt.name and current["resume"] and not current.get("failures")
+
+    def test_a_new_receipt_cannot_authorize_a_different_branch(self):
+        wt, piece = self.left_in_queue()
+        wq.update(self.work, piece, status="todo", resume=True, run=wt.name, live=None,
+                  branch="ccx/" + wt.name, worktree=str(wt), cost_usd=0.04)
+        item = wq.load(self.work)["items"][piece]
+
+        def switched(req, paths):
+            git(wt, "switch", "-qc", "user")
+            (wt / "shared.txt").write_bytes(b"mine")
+            return {**self.rec(wt.name), "run_id": req.run_id, "branch": "user", "tier": "T1"}
+
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(workqueue, "run", switched):
+            row = workqueue._one(item, self.work, "claude", self.paths, load_config(self.paths), worktree=True)
+        assert row["status"] == "blocked" and self.items()[piece]["cost_usd"] == 0.27, row
+        assert git(wt, "log", "-1", "--format=%s") == "base" and not git(wt, "diff", "--cached", "--name-only")
 
     def test_resuming_piece_does_not_commit_edits_to_a_user_branch(self):
         wt, piece = self.left_in_queue()
@@ -322,6 +396,23 @@ class TestDelegateFinish(FinishEnv):
         with self.assertRaisesRegex((ValueError, RuntimeError), "worktree"):
             workspace.undo(self.paths, rid, apply=True)
         assert (wt / "shared.txt").read_text().strip() == "agent"
+
+    def test_branch_change_during_a_queue_run_stops_its_check(self):
+        self.req.destination, self.req.queue_run = None, "q-test"
+        real = delegate.execute
+
+        def switch(*args, **kwargs):
+            result = real(*args, **kwargs)
+            self.wt, = self.wt.parent.iterdir()
+            git(self.wt, "switch", "-qc", "user")
+            return result
+
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(delegate, "execute", switch):
+            record = delegate.run(self.req, self.paths)
+        assert record["worktree_changed"] and not record["ok"] and len(self.calls()) == 1
+        assert not (self.wt / "checked").exists() and not lanes.commit_block(record)
+        assert git(self.wt, "log", "-1", "--format=%s") == "base"
+        assert not git(self.wt, "diff", "--cached", "--name-only")
 
     def test_active_piece_is_blocked_before_staging_a_replacement(self):
         item = wq.add(self.work, "one", "edit shared.txt", to="codex", mode="write", minutes=5)
