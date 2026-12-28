@@ -117,7 +117,7 @@ class TestSweep(RecoverEnv):
         r = self.ccx("run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low",
                      "--bg", "--no-ab", "x", env={"FAKE_STATUS": "hang", "FAKE_HANG_S": "60", **env})
         run_id = json.loads(r.stdout)["run_id"]
-        self._bg = [run_id]
+        self._bg = [*getattr(self, "_bg", []), run_id]     # each subtest leaves its own writer alive
         rec = wait_for(lambda: (x := self.record(run_id)).get("pid") and x.get("session_id") and x)
         self.assertTrue(rec)
         time.sleep(2.5)                                   # the fake's session file grows every 2 s
