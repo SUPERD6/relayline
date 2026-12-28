@@ -7,9 +7,10 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from ccx import automerge, autonomy, cli, closing, filemoves, grant_dispatch, guardrails, handoff, landed, named_worktree, queue, same_task, workspace
+from ccx import (accept, automerge, autonomy, cli, closing, filemoves, grant_dispatch, guardrails, handoff, landed,
+                 named_worktree, queue, same_task, workspace)
 from ccx.commands.delegation import dispatch_op
-from ccx.config import Paths
+from ccx.config import Paths, load_config
 from test_delegate_v02 import CHECKPOINT
 from test_queue_accept import AcceptEnv, git
 
@@ -260,6 +261,94 @@ class TestNamedWorktree(AcceptEnv):
         row, = queue.load(self.work)["items"].values()
         assert row["branch"] == plan["branch"] and row["worktree"] == plan["worktree"]
         assert git(self.work, "symbolic-ref", "HEAD") == "refs/heads/work"
+
+    def test_batch_accept_leaves_a_replacement_at_the_next_path_unstaged(self):
+        p = Paths(self.hub)
+        git(self.work, "branch", "start-point")
+        first = self.piece("first", {"first.txt": "one"})
+        next_run = self.start(self.preview(*self.names), *self.names)
+        wt, rid = Path(next_run["worktree"]), next_run["run_id"]
+        moved = wt.with_name("moved")
+
+        def joint(*args, **kwargs):
+            if not moved.exists():
+                git(self.work, "worktree", "move", str(wt), str(moved))
+                opts = ("--worktree-dir", wt.name, "--new-branch", "feature/other", "--from-branch", "start-point")
+                self.env["FAKE_WRITE"] = "other.txt=other"
+                self.start(self.preview(*opts), *opts)
+            return {"cmd": "joint", "passed": True, "exit": 0, "seconds": 0.1, "tail": ""}
+
+        with mock.patch.object(accept, "run_check", joint):
+            out, code = accept.accept(p, load_config(p), self.work, [first, rid], check="joint")
+        assert code == 2 and [x["id"] for x in out["accepted"]] == [first], out
+        assert "named worktree" in out["refused"][0]["why"]
+        assert git(wt, "rev-parse", "HEAD") == git(moved, "rev-parse", "HEAD") == self.head
+        assert git(wt, "status", "--porcelain") == "?? other.txt"
+        assert (moved / "shared.txt").read_text().strip() == "agent"
+        assert (self.work / "first.txt").read_text() == "one" and not (self.work / "other.txt").exists()
+        assert (self.work / "shared.txt").read_text() == "base\n"
+        assert not self.rec(rid).get("verdict") and not (p.runs / rid / "merge.json").exists()
+
+    def test_accept_stops_if_the_checkout_changes_after_commit(self):
+        p = Paths(self.hub)
+        run = self.start(self.preview(*self.names), *self.names)
+        wt, rid = Path(run["worktree"]), run["run_id"]
+        commit = autonomy.commit_sha
+
+        def switch(*args, **kwargs):
+            result = commit(*args, **kwargs)
+            git(wt, "switch", "-qc", "other")
+            return result
+
+        with mock.patch.object(autonomy, "commit_sha", switch):
+            out, code = accept.accept(p, load_config(p), self.work, [rid])
+        assert code == 2 and "named worktree" in out["refused"][0]["why"], out
+        assert git(wt, "rev-parse", "HEAD") == git(self.work, "rev-parse", run["branch"]) != self.head
+        assert git(self.work, "rev-parse", "HEAD") == self.head
+        assert not self.rec(rid).get("verdict") and not (p.runs / rid / "merge.json").exists()
+
+    def test_accept_rechecks_the_checkout_after_comparing_commits(self):
+        p = Paths(self.hub)
+        run = self.start(self.preview(*self.names), *self.names)
+        wt, rid = Path(run["worktree"]), run["run_id"]
+        moved = wt.with_name("moved")
+        merges = autonomy.merges_of
+
+        def move(*args):
+            result = merges(*args)
+            git(self.work, "worktree", "move", str(wt), str(moved))
+            return result
+
+        with mock.patch.object(autonomy, "merges_of", move):
+            out, code = accept.accept(p, load_config(p), self.work, [rid])
+        assert code == 2 and "named worktree" in out["refused"][0]["why"], out
+        assert git(moved, "rev-parse", "HEAD") == git(self.work, "rev-parse", run["branch"]) != self.head
+        assert git(self.work, "rev-parse", "HEAD") == self.head and not self.rec(rid).get("verdict")
+
+    def test_accept_after_returning_a_named_checkout_ignores_the_intervening_job(self):
+        first = self.start(self.preview(*self.names), *self.names)
+        wt = Path(first["worktree"])
+        original, other = wt.with_name("original"), wt.with_name("other")
+        git(self.work, "worktree", "move", str(wt), str(original))
+        opts = ("--worktree-dir", wt.name, "--new-branch", "feature/other")
+        self.env["FAKE_WRITE"] = "other.txt=other"
+        second = self.start(self.preview(*opts), *opts)
+        git(self.work, "worktree", "move", str(wt), str(other))
+        git(self.work, "worktree", "move", str(original), str(wt))
+        out = self.accept(first["run_id"])
+        assert [x["run"] for x in out["accepted"]] == [first["run_id"]]
+        assert "changed_after" not in out["accepted"][0]
+        assert (self.work / "shared.txt").read_text().strip() == "agent" and not (self.work / "other.txt").exists()
+        assert git(other, "status", "--porcelain") == "?? other.txt"
+        assert not self.rec(second["run_id"]).get("verdict")
+
+    def test_accept_still_waits_for_later_changes_in_the_same_named_checkout(self):
+        first = self.start(self.preview(*self.names), *self.names)
+        self.env["FAKE_WRITE"] = "other.txt=other"
+        other = self.j(*self.run_args[:-1], "--new", "--cwd", first["worktree"], "edit other.txt")
+        out = self.accept(first["run_id"], code=2)
+        assert other["run_id"] in out["refused"][0]["why"]
+        assert git(self.work, "rev-parse", "HEAD") == self.head and not self.items()
 
     def test_default_branch_names_are_reserved_even_if_unused(self):
         for name in ("main", "master"):
