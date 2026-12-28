@@ -227,15 +227,24 @@ def _remote_url(d: Path) -> str:
     cfg = _read(d / ".git" / "config", limit=None) if (d / ".git").is_dir() else ""
     # A complete key can start immediately after the header or on a later line. Never match the tail of pushurl.
     urls = re.findall(r'^[ \t]*\[remote "([^"\n]+)"\](?:[^\[\n]*\n)*?'
-                      r'[ \t]*url[ \t]*=[ \t]*("[^"\n]+"|\S+)', cfg, re.I | re.M)
-    return next((u for n, u in urls if n == "origin"), urls[0][1] if urls else "").strip('"')
+                      r'[ \t]*url[ \t]*=[ \t]*(.*)', cfg, re.I | re.M)
+    line = next((u for n, u in urls if n == "origin"), urls[0][1] if urls else "")
+    # One literal, optionally quoted. Keep internal spaces and quoted comment characters.
+    literal = re.fullmatch(r'("[^"]*"[ \t]*|[^"#;]*)(?:[#;].*)?', line)
+    if not literal:
+        return ""
+    url = literal[1].rstrip(" \t").strip('"')
+    # Git doubles backslashes in Windows paths. Leave other escapes and continuations to Git.
+    if "\\" in url.replace("\\\\", ""):
+        return ""
+    return url.replace("\\\\", "\\")
 
 
 def _remote_name(d: Path) -> str:
     url = _remote_url(d)
     if not url:
         return ""
-    return re.sub(r"\.git$", "", url.rstrip("/").replace(":", "/").rsplit("/", 1)[-1])
+    return re.sub(r"\.git$", "", url.replace("\\", "/").rstrip("/").replace(":", "/").rsplit("/", 1)[-1])
 
 
 def _remote_key(url: str) -> str:

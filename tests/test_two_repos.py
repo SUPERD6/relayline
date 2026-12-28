@@ -189,6 +189,48 @@ def test_catalog_and_pair_use_the_url_on_the_section_line(repos, capsys, rest):
     assert matches["web"]["same_repo_as"] == [str(repos / "other")]
 
 
+def test_pair_binds_the_whole_local_path_after_a_space(repos, capsys):
+    web = repos / "web"
+    git(web, "remote", "add", "origin", "../shared repos/tool.git")
+    projects.save(paths(), projects.scan([str(repos)]))
+    plan = preview(capsys, *ARGS)
+    assert preview(capsys, *ARGS, "--expect-plan", plan["plan_id"]) == plan
+
+    git(web, "remote", "set-url", "origin", "../shared repos/other.git")
+    assert "remote changed" in preview(capsys, *ARGS, "--expect-plan", plan["plan_id"], code=3)["error"]
+    projects.save(paths(), projects.scan([str(repos)]))
+    assert "--expect-plan" in preview(capsys, *ARGS, "--expect-plan", plan["plan_id"], code=3)["error"]
+
+
+def test_catalog_reads_literal_local_urls_like_git(repos, capsys):
+    web = repos / "web"
+    config = web / ".git" / "config"
+    initial = config.read_text(encoding="utf-8") + '[remote "origin"]\n\turl = '
+    for value, target in (
+        ("../shared   repos/tool.git  \t", "../shared   repos/tool.git"),
+        ("../shared repos/tool.git  # note", "../shared repos/tool.git"),
+        ("../shared repos/tool.git;note", "../shared repos/tool.git"),
+        ('"../shared #1;repos/tool.git" ; note', "../shared #1;repos/tool.git"),
+        (r"D:\\shared repos\\tool.git", r"D:\shared repos\tool.git"),
+    ):
+        config.write_text(initial + value + "\n", encoding="utf-8", newline="")
+        assert git(web, "remote", "get-url", "origin") == target
+        catalog = projects.scan([str(repos)])
+        entry = next(e for e in catalog["projects"] if e["name"] == "web")
+        assert "tool" in entry["aliases"]
+        assert entry["remote"] == target.replace("\\", "/").lower().removesuffix(".git")
+        projects.save(paths(), catalog)
+        preview(capsys, *ARGS)
+
+    # Git joins pieces of a value. The catalog must not guess at a partial address.
+    config.write_text(initial + '../sha"re#d" repos/tool.git\n', encoding="utf-8", newline="")
+    assert git(web, "remote", "get-url", "origin") == "../share#d repos/tool.git"
+    catalog = projects.scan([str(repos)])
+    assert not next(e for e in catalog["projects"] if e["name"] == "web")["remote"]
+    projects.save(paths(), catalog)
+    assert "remote changed" in preview(capsys, *ARGS, code=3)["error"]
+
+
 def test_pair_binds_the_fetch_url_even_after_a_pushurl(repos, capsys):
     config = repos / "web" / ".git" / "config"
     initial = config.read_text(encoding="utf-8")
