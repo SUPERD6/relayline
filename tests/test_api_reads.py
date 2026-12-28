@@ -1220,20 +1220,34 @@ class TestReads(AdapterEnv):
             self.assertEqual(out["error"]["code"], "changed", out)
 
     def test_accept_retries_the_queue_check_for_a_copy_given_from_a_subfolder(self):
+        self.retry_adoption(in_subproject=False)
+
+    def test_accept_retries_the_subprojects_own_check_in_its_queue_folder(self):
+        self.retry_adoption(in_subproject=True)
+
+    def retry_adoption(self, *, in_subproject):
         import sys
 
         main = self.work.resolve()
         pkg = main / "pkg"
         pkg.mkdir()
+        root = pkg if in_subproject else main
+        if in_subproject:
+            (pkg / ".ccx").mkdir()
+            (pkg / ".ccx" / "context.md").write_text("package", encoding="utf-8")
+            (pkg / "README.md").write_text("package", encoding="utf-8")
+            catalog = projects.scan([str(main), str(pkg)])
+            projects.save(self.p, catalog)
+            self.assertIn(pkg, {Path(e["path"]) for e in catalog["projects"]})
         subprocess.run(["git", "switch", "-qc", "work"], cwd=main, check=True, capture_output=True)
         check = f'"{sys.executable}" -c "import os,sys; sys.exit(os.path.exists(\'bad.txt\'))"'
         rid = self.go("--cwd", str(pkg), "--worktree", "--check", check, "--review", "off", "add a file", FAKE_WRITE="a.py=x")
         self.assertEqual(Path(self.rec(rid)["asked_in"]), pkg)
-        (main / "bad.txt").write_text("x", encoding="utf-8")
+        (root / "bad.txt").write_text("x", encoding="utf-8")
         for args in (["add", "bad.txt"], ["commit", "-qm", "break the joint check"]):
-            subprocess.run(["git", *args], cwd=main, check=True, capture_output=True)
-        self.assertTrue(self.j("q", "accept", rid, "--cwd", str(main), code=2)["rolled_back"])
-        [piece] = queue.load(main)["items"].values()
+            subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+        self.assertTrue(self.j("q", "accept", rid, "--cwd", str(root), code=2)["rolled_back"])
+        [piece] = queue.load(root)["items"].values()
         self.assertTrue(piece["adopted"] and piece["run"] == rid and not piece.get("merged"))
         row = self.row(rid)
         with mock.patch("ccx.filemoves.take", return_value=1) as take:
@@ -1241,11 +1255,75 @@ class TestReads(AdapterEnv):
             self.assertEqual(take.call_count, 0)
         self.assertEqual(out["error"]["code"], "cannot", out)
         self.assertFalse((main / "a.py").exists())
-        (main / "bad.txt").unlink()
-        subprocess.run(["git", "commit", "-qm", "restore the joint check", "--", "bad.txt"], cwd=main, check=True, capture_output=True)
+        (root / "bad.txt").unlink()
+        subprocess.run(["git", "commit", "-qm", "restore the joint check", "--", "bad.txt"], cwd=root, check=True, capture_output=True)
         self.ask("accept", job=rid, seen=self.row(rid)["rev"], ok=True, request_id="fixed")
-        self.assertTrue(queue.load(main)["items"][piece["id"]]["merged"])
+        self.assertTrue(queue.load(root)["items"][piece["id"]]["merged"])
         self.assertEqual((main / "a.py").read_text(), "x")
+
+    def test_competing_and_unreadable_subproject_adoptions_block_both_paths(self):
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        pkg.mkdir()
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        rid = self.record(cwd=str(copy), asked_in=str(pkg), label="manual")
+        for root in (main, pkg):
+            queue.add(root, "adopted", "work")
+            queue.update(root, "q1", run=rid, adopted=True, worktree=str(copy), status="done")
+        for damage in ("both", "broken"):
+            if damage == "broken":
+                queue.update(main, "q1", run=None, worktree=None)
+                with queue.journal(pkg, self.p).open("ab") as journal:
+                    journal.write(b'{"ev":"update","id":"q1","status":\n')
+            with (self.subTest(damage=damage), mock.patch("ccx.accept.as_it_ended"),
+                  mock.patch("ccx.filemoves.take", return_value=1) as take,
+                  mock.patch("ccx.apidoes.Does._ccx", return_value={"error": "not accepted"}) as merge):
+                row = self.row(rid)
+                out = self.api.call("accept", {"job": rid, "seen": row["rev"], "ok": True, "request_id": damage}, ME)
+                self.assertEqual((take.call_count, merge.call_count), (0, 0))
+                self.assertEqual(out["error"]["code"], "cannot", out)
+                self.assertNotIn("accept", row["can"])
+
+    def test_accept_passes_unquotable_paths_as_arguments_but_never_as_hints(self):
+        _, roots = self.held_worktrees("docs & tests", "two  spaces")
+        for root in roots:
+            copy = root.parent / ".ccx-worktrees" / root.name / "attempt"
+            copy.mkdir(parents=True)
+            rid = self.record(cwd=str(copy), asked_in=str(root), label="q:q1", parent_run="q-1")
+            queue.update(root, "q1", run=rid, worktree=str(copy), status="done", questions=[])
+            row = self.row(rid)
+            with (self.subTest(root=root.name), mock.patch("ccx.accept.as_it_ended"),
+                  mock.patch("ccx.apidoes.Does._ccx", return_value={"error": "--into-protected"}) as merge):
+                out = self.api.call("accept", {"job": rid, "seen": row["rev"], "ok": True, "request_id": rid}, ME)
+                self.assertEqual(merge.call_count, 1)
+                self.assertEqual(merge.call_args.args[2:], ("q", "accept", rid, "--cwd", str(root)))
+                self.assertEqual(out["error"]["code"], "cannot", out)
+                self.assertNotIn("next", out["error"])
+
+    def test_adopted_copies_share_one_bounded_git_lookup_only_during_a_read(self):
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        pkg.mkdir()
+        for n in range(3):
+            copy = main.parent / ".ccx-worktrees" / main.name / str(n)
+            copy.mkdir(parents=True)
+            rid = self.record(cwd=str(copy), asked_in=str(pkg), label="manual")
+            i = queue.add(main, "adopted", "work")["id"]
+            queue.update(main, i, run=rid, adopted=True, worktree=str(copy), status="done", merged="abc")
+        processes = SimpleNamespace(run=mock.Mock(wraps=subprocess.run), DEVNULL=subprocess.DEVNULL, TimeoutExpired=subprocess.TimeoutExpired)
+        with mock.patch("ccx.queueruns.subprocess", processes):
+            for calls in (1, 2):
+                self.assertEqual([j["in_folder"] for j in self.ask("look")["jobs"]], ["yes"] * 3)
+                self.assertEqual(processes.run.call_count, calls)
+                self.assertGreater(processes.run.call_args.kwargs.get("timeout", 0), 0)
+            processes.run.side_effect = subprocess.TimeoutExpired("git", 20)
+            timed_out = self.ask("look")
+            self.assertEqual(processes.run.call_count, 3)
+            self.assertIn("needs", timed_out["unread"])
+            self.assertTrue(all("accept" not in j["can"] for j in timed_out["jobs"]))
+            processes.run.side_effect = None
+            self.assertEqual([j["in_folder"] for j in self.ask("look")["jobs"]], ["yes"] * 3)
 
     def test_an_unreadable_or_ambiguous_adoption_never_means_standalone(self):
         _, (side, other) = self.held_worktrees("side", "other")
