@@ -154,6 +154,32 @@ class TestStartTargets(Calls):
 
 
 @pytest.mark.parametrize("gone", [False, True])
+def test_overview_start_does_not_open_a_project_map(tmp_path, monkeypatch, gone):
+    from ccx import board
+    from test_workbench import _run
+    p, root, known = Paths(tmp_path / "hub"), tmp_path / "unlisted", tmp_path / "known"
+    monkeypatch.setenv("CCX_HUB", str(p.hub))
+    root.mkdir()
+    _run(p, known, "known-run")
+    board.post(root, "codex:one", "all", "unlisted thread", "topic")
+    board.post(known, "codex:two", "all", "listed thread", "other")
+    monkeypatch.setattr(runners, "starting", lambda rec: not gone)
+    monkeypatch.setattr(runners, "win_unread", lambda *a: False)
+    pending = p.runs / ledger.new_run_id(p)
+    ledger.note_background(pending, root, False, 42)
+    with patch.object(ui, "board_entries", wraps=ui.board_entries) as reads:
+        home = overview(p, None, monkeypatch)
+    folders = {call.args[1] for call in reads.call_args_list}
+    assert known in folders and root not in folders
+    notice, = [pr for pr in home["projects"] if pr["path"] == str(root)]
+    task, = notice["tasks"]
+    assert task["kind"] == "start" and task["pieces"][0]["run_id"] == pending.name
+    assert [m["id"] for m in home["maps"]] == [ui.project_key(known)]
+    assert [t["text"] for t in home["maps"][0]["threads"]] == ["listed thread"]
+    assert "unlisted thread" not in json.dumps(home)
+
+
+@pytest.mark.parametrize("gone", [False, True])
 def test_workbench_only_reads_a_queue_and_board_with_an_independent_project(tmp_path, monkeypatch, gone):
     from ccx import project
     from test_workbench import _run
