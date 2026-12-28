@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ccx import daily_quota, delegate, joblimits, queue, review, review_task, workspace
+from ccx import daily_quota, delegate, jobcost, joblimits, queue, review, review_task, workspace
 from ccx.commands import workqueue
 from ccx.config import Paths
 from ccx.request import Request
@@ -34,6 +34,49 @@ def chain(tmp_path, parent):
 def test_snapshot_stops_at_the_bad_link(broken):
     p, middle, _ = broken
     assert workspace.run_snapshot(p, middle) is None
+
+
+def test_an_invalid_parent_is_not_billed_as_another_job(broken):
+    p, middle, _ = broken
+    found, first = jobcost.runs(p, middle)
+    assert set(found) == {"middle"}
+    assert first == {"middle": None}
+    assert set(jobcost.in_its_folder(p, middle)) == {"middle"}
+    cost = jobcost.before(p, middle)
+    assert cost["chain_unknown"] > 0
+    assert cost["chain_unread"] > 0
+
+
+def test_cost_reader_keeps_known_history_and_an_ordinary_root(tmp_path):
+    p, middle, _ = chain(tmp_path, "7")
+    found, first = jobcost.runs(p, middle)
+    assert set(found) == {"7", "middle"}
+    assert first == {"7": None}
+    assert jobcost.before(p, middle)["chain_unknown"] == 0
+    assert jobcost.before(p, middle)["chain_unread"] == 0
+
+
+def test_a_bad_link_keeps_the_recorded_subtotal_but_not_a_session_guess(broken):
+    p, middle, _ = broken
+    middle.update(cap_chain={"usd": 1.5, "tokens": 250, "cache_reads": 10},
+                  resume_chain=1, route={"carried_on": {"session": "same"}})
+    (p.runs / "middle" / "run.json").write_text(json.dumps(middle), encoding="utf-8")
+    rows = [{"run_id": "7", "session_id": "same", "ts": 1}, {**middle, "session_id": "same", "ts": 2}]
+    assert set(jobcost.whole(p, rows)) == {"7", "middle"}
+    assert jobcost.root(p, middle) == "middle"
+    assert jobcost.before(p, middle) == {
+        "chain_usd": 1.5, "chain_tokens": 250, "chain_cache_reads": 10,
+        "chain_unknown": 1, "chain_unread": 1,
+    }
+    assert set(jobcost.past_damaged(p, {"middle": middle}, [middle["resumed_from"]])) == {"middle"}
+
+
+@pytest.mark.parametrize("empty", [None, ""])
+def test_a_missing_parent_or_a_new_job_is_not_a_broken_resume(tmp_path, empty):
+    p, middle, _ = chain(tmp_path, empty)
+    for row in (middle, {**middle, "continued": True, "resumed_from": "middle/../7"}):
+        assert jobcost.before(p, row)["chain_unknown"] == 0
+        assert jobcost.before(p, row)["chain_unread"] == 0
 
 
 def test_assigned_task_marks_the_incomplete_source(broken):

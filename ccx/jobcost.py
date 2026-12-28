@@ -11,6 +11,7 @@ import time
 from . import daymoney, happened, ledger, livecap, onlyperson, readscope, subagents
 from .config import load_config
 from .metering import of_reviews
+from .printed import is_run_id
 from .receipt import _spent, _tokens, _unknown, _unread
 from .request import Request
 from .runroot import queue_piece
@@ -82,10 +83,16 @@ def stopped_at(hit: dict, req, record: dict) -> dict:
     return {**hit, "spent": max(spent, hit["spent"]), "stopped_before": livecap.REST}
 
 
-def _up(rec: dict) -> str | None:
-    """The run this one goes on from as the same job (`continued`: a new task in an old session)."""
-    before = None if rec.get("continued") else rec.get("resumed_from") or rec.get("review_of")
-    return before if isinstance(before, str) else None
+def _up(rec: dict) -> tuple[str | None, bool]:
+    """(previous run, broken link). A bad link is not an invitation to guess from the session."""
+    if rec.get("continued"):   # a new task in an old session
+        return None, False
+    before = rec.get("resumed_from")
+    if before is None or before == "":
+        before = rec.get("review_of")
+    if is_run_id(before):
+        return before, False
+    return None, before is not None and before != ""
 
 
 def _carried(rec: dict) -> str | None:
@@ -96,6 +103,8 @@ def _carried(rec: dict) -> str | None:
 
 
 def _load(p, rid) -> dict | None:
+    if not is_run_id(rid):
+        return None
     try:
         rec = ledger.load_run(p, rid)
     except (OSError, ValueError, RecursionError):
@@ -181,8 +190,10 @@ def carried_sources(rows: list[dict], records: list[dict]) -> list[tuple[str, st
 
 def _before(p, rec: dict) -> tuple[str | None, dict | None]:
     """(the run this one is said to go on from, its record when there is one)."""
-    up = _up(rec) or last_id(p, _carried(rec), rec)
-    return up, _load(p, up) if up else None
+    up, broken = _up(rec)
+    if not up and not broken:
+        up = last_id(p, _carried(rec), rec)
+    return (up, _load(p, up)) if is_run_id(up) else (None, None)
 
 
 def _on_the_job(rec: dict) -> bool:
@@ -261,7 +272,15 @@ def whole(p, rows: list[dict]) -> dict[str, list[dict]]:
         elif r.get("resume_chain") or r.get("carried_on"):
             try:
                 rec = _load(p, rid)
-                came[rid] = _up(rec) or last(_carried(rec)) if rec else happened.after(p.runs / rid) or last(r.get("carried_on"))
+                if rec:
+                    up, broken = _up(rec)
+                    if broken:
+                        continue
+                    came[rid] = up or last(_carried(rec))
+                elif is_run_id(rid):
+                    came[rid] = happened.after(p.runs / rid) or last(r.get("carried_on"))
+                else:
+                    continue
             except Exception:  # noqa: BLE001 — an odd old record: its conversation tells
                 came[rid] = None
             came[rid] = came[rid] or last(r.get("session_id"))
@@ -282,7 +301,8 @@ def past_damaged(p, found: dict, up: list[str], answers: bool = False) -> dict:
     and events.jsonl says what it went on from. up: what the first ones went on from. `answers`: with those `_answered`."""
     found = dict(found)
     while up:
-        if (rid := up.pop()) not in found:
+        rid = up.pop()
+        if is_run_id(rid) and rid not in found:
             found[rid] = _load(p, rid)
             up += [x for x in [_from(p, rid, found[rid])] if x]
     first, rows = _day_before(found), {r.get("run_id"): r for r in ledger.rows(p) if not r.get("type")}
@@ -335,8 +355,10 @@ def before(p, prev: dict, job=None) -> dict:
             up = first_ones[rid]
             was, usd = rec.get("cap_chain") or {}, rec.get("max_usd_chain") or [0, 0]
             if was or not up:
-                add(was.get("usd") or 0, was.get("tokens") or 0, was.get("cache_reads") or 0, usd[1],
-                    was.get("unknown_attempts") or 0)
+                # Keep recorded totals as a lower bound. A broken link cannot certify that they are complete.
+                _, broken = _up(rec)
+                add(was.get("usd") or 0, was.get("tokens") or 0, was.get("cache_reads") or 0,
+                    max(usd[1], int(broken)), max(was.get("unknown_attempts") or 0, int(broken)))
             else:
                 c = ledger.chain_cost(p, [up])
                 t = c["tokens"]
