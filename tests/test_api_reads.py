@@ -1282,6 +1282,36 @@ class TestReads(AdapterEnv):
             self.ask("accept", job=run, seen=self.row(run)["rev"], ok=True, request_id="elsewhere")
             take.assert_called_once()
 
+    def test_the_adoption_and_checkout_are_rechecked_before_moving_files(self):
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        pkg.mkdir()
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        rid = self.record(cwd=str(copy), asked_in=str(pkg), label="manual")
+        before = self.row(rid)
+
+        def adopt(*args, **kwargs):
+            queue.add(main, "adopted", "work")
+            queue.update(main, "q1", run=rid, adopted=True, worktree=str(copy), status="done")
+
+        def separate(*args):
+            subprocess.run(["git", "init", "-q"], cwd=pkg, check=True)
+
+        with (mock.patch("ccx.filemoves.take", return_value=1) as take,
+              mock.patch("ccx.apidoes.Does._ccx", return_value={"accepted": True}) as merge):
+            with mock.patch("ccx.stillthere.not_wanted_back", side_effect=adopt):
+                self.no("cannot", "accept", {"job": rid, "seen": before["rev"], "ok": True, "request_id": "adopt"})
+            known = self.row(rid)
+            self.assertNotEqual(before["rev"], known["rev"])
+            with mock.patch("ccx.accept.as_it_ended", side_effect=separate):
+                self.no("cannot", "accept", {"job": rid, "seen": known["rev"], "ok": True, "request_id": "nested"})
+            take.assert_not_called()
+            merge.assert_not_called()
+        unclear = self.row(rid)
+        self.assertNotIn(unclear["rev"], (before["rev"], known["rev"]))
+        self.assertNotIn("accept", unclear["can"])
+
     def test_a_numeric_run_id_may_already_name_a_different_piece(self):
         _, (side,) = self.held_worktrees("side")
         copy = side.parent / ".ccx-worktrees" / side.name / "attempt"
@@ -1353,11 +1383,14 @@ class TestReads(AdapterEnv):
         queue.update(pkg, "q1", run=rid, worktree=str(copy), status="done", merged="abc")
         with mock.patch("ccx.queueruns.subprocess") as processes:
             processes.run.return_value = subprocess.CompletedProcess([], 128, "", "temporary failure")
-            self.assertNotEqual(self.row(rid).get("in_folder"), "yes")
+            self.assertEqual(self.ask("look", caller=Caller("ai", "claude", main))["jobs"], [])
         row = self.row(rid)
         self.assertEqual((row["project"], row["in_folder"]), (viewdata.project_key(pkg), "yes"))
         subprocess.run(["git", "init", "-q"], cwd=pkg, check=True)
-        self.assertNotEqual(self.row(rid).get("in_folder"), "yes")
+        for root in (main, pkg):
+            self.assertEqual(self.ask("look", caller=Caller("ai", "claude", root))["jobs"], [])
+        [unknown] = self.ask("look")["jobs"]
+        self.assertEqual((unknown["id"], unknown["state"], unknown["can"]), (rid, "unreadable", []))
 
     def test_a_bad_parent_in_a_list_with_a_yes_only_hides_its_piece(self):
         from ccx import decisions, nod
