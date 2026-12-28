@@ -57,7 +57,7 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
                       for_antigravity_read, for_no_shell_read, with_project_notes,
                       is_policy_line, review_permission, still_asked)
-from . import check_reach, coverage
+from . import check_reach, coverage, named_worktree
 from .coverage import SELF_CHECKED, on_self_checked
 from .assessment import assess, files_before, positive_self_report, review_status
 from .fixrounds import FIX_ROUND_STEP, fix_brief
@@ -462,7 +462,13 @@ class _Walking:
         except (OSError, ValueError) as e:
             self.cannot = str(e)[:300]
         if self.plan:
-            beat.after.callback(walk.tidy, self.plan)
+            beat.after.callback(self._tidy, beat)
+
+    def _tidy(self, beat) -> None:
+        # Runs on every exit. The same relative path in another checkout is not ours to remove.
+        with contextlib.suppress(named_worktree.Changed):
+            beat.check()
+            walk.tidy(self.plan)
 
     def __bool__(self) -> bool:
         return self.plan is not None
@@ -1032,7 +1038,6 @@ def _not_to_start(req: Request, p: Paths, cfg: dict, spec: dict, record: dict) -
     #1059: first_plan has already left out the ones ccx adds that are not in the list, so that does not fire in practice;
     it holds for a step added later. Read-only: a self-check that ended after this run began, or a switch that asked
     nobody's readiness."""
-    from . import named_worktree
     try:
         named_worktree.require(record)
     except ValueError as exc:
@@ -1193,6 +1198,8 @@ def _with_beat(fn):
                     beat.after.callback(standby.Watch(p, beat).end)
                 try:
                     return fn(req, p, beat)
+                except named_worktree.Changed as exc:
+                    return _abnormal_end(p, beat, str(exc), changed=True)
                 except OSError as e:
                     if not (beat.room and diskroom.is_full(e)):
                         raise
@@ -1215,6 +1222,21 @@ class _Beat(threading.Event):
         self.before: tuple = ()         # (to, session, a takeover decided on, the one before it) before the attempt in preparation
         # what came of the run is decided; it claimed its end; that end is written
         self.unlisted = self.decided = self.closing = self.done = False
+        self.checkout = None
+
+    def check(self, *, full: bool = False) -> None:
+        if self.record and self.record.get("worktree_changed"):
+            raise named_worktree.Changed(self.record["error"])
+        if self.checkout is not None and self.record is not None:
+            self.checkout.check(self.record, full=full)
+
+    def finish_copies(self, p: Paths, cwd: Path, both: bool) -> None:
+        """The tree a resume will use, on both the normal and full-disk exits."""
+        self.check(full=True)
+        mark_run_end(self.room.dir, cwd)
+        self.check()
+        self.record["copies"] = folders.finish(p, self.room.dir, cwd, both, self.copied)
+        self.check()
 
 
 def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
@@ -1334,27 +1356,53 @@ def _nobody_went_on(record: dict, why: str) -> None:
 def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
     """#1876: one of ccx's own writes met a full disk where the run could not go on. What is known is written into the
     room kept for it, and returned either way, so that the receipt has the sub-agent's answer."""
-    from . import takeover_run
-    room, record, oc = beat.room, beat.record, beat.outcome
+    room, record = beat.room, beat.record
     room.give()
     if record is None:
         raise diskroom.DiskFull(f"not started, this run sent nothing: a disk is full ({e}). Free some space") from e
     if beat.done:                          # its end is written; only what comes after that is missing
         return record
     room.mark()
-    run_id, run_dir, why = record["run_id"], room.dir, f"{diskroom.FULL} ({e})"
+    why = f"{diskroom.FULL} ({e})"
+    try:
+        beat.check()
+    except named_worktree.Changed as exc:
+        record["disk_full"] = why
+        return _abnormal_end(p, beat, str(exc), changed=True)
+    return _abnormal_end(p, beat, why)
+
+
+def _unverified(record: dict, why: str, oc: Outcome | None) -> None:
+    """Keep the answer for inspection, never a verdict from a directory that changed hands."""
+    if result := record.get("result") or (oc and oc.result):
+        record["unverified_result"] = result
+    for key in ("check", "checked_tree", "written_end", "git_pending"):
+        record.pop(key, None)
+    record.update(ok=False, state="finished", kind="refused", result=None, error=why, worktree_changed=True, pid=None)
+
+
+def _abnormal_end(p: Paths, beat: _Beat, why: str, *, changed: bool = False) -> dict:
+    """Finish once from the hub alone if the checkout is lost. Share the full-disk attempt accounting."""
+    from . import takeover_run
+    record, oc = beat.record, beat.outcome
+    if beat.done:
+        return record
+    if changed:
+        beat.room.give()
+    run_id, run_dir = record["run_id"], beat.room.dir
     if beat.review:
         _finish_review(beat.review, record, p, keep=False)
     cur = record.pop("current", None) or {}
     if not beat.closing and (run_dir / "final.lock").exists():
         return _closed_by_another(p, run_id, run_dir)
-    if beat.decided:                       # what came of it stands: only its record is missing
+    if beat.decided and not changed:       # what came of it stands: only its record is missing
         record["disk_full"] = why
     else:
         if beat.unlisted:                  # its price is not worked out: unknown, not 0
             who = {k: cur.get(k) for k in ("agent", "tier", "model", "effort")}
             record["attempts"].append({**who, "vendor": cur.get("vendor"), "rung": cur.get("rung"), "ok": False,
-                                       "kind": oc.kind if oc else "error", "seconds": round(time.time() - cur["t0"], 1),
+                                       "kind": "refused" if changed else oc.kind if oc else "error",
+                                       "seconds": round(time.time() - cur["t0"], 1),
                                        "usage": (oc and oc.usage) or {}, "usage_partial": True, "cost_usd": None,
                                        "ae_usd": None, "error": (oc and oc.error) or why, "auth_problem": False,
                                        "retry_after": oc and oc.retry_after,
@@ -1370,9 +1418,12 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
         takeover_run.crowd_not_left(record, why)
         readmcp.not_gone_on(record)
         daymoney.give(record)
-        oc = _disk_stop(oc or Outcome(ok=False, kind="error"), record, why)
-        record.update(state="stopped" if oc.kind == "user_stopped" else "finished", ok=False, kind=oc.kind, error=oc.error,
-                      result=oc.result)
+        if changed:
+            _unverified(record, why, oc)
+        else:
+            oc = _disk_stop(oc or Outcome(ok=False, kind="error"), record, why)
+            record.update(state="stopped" if oc.kind == "user_stopped" else "finished", ok=False, kind=oc.kind, error=oc.error,
+                          result=oc.result)
         if (moved := record.get("quota_fallback")) and [a["agent"] for a in record["attempts"][-1:]] == [moved["from"]]:
             _nobody_went_on(record, why)
     try:
@@ -1384,12 +1435,16 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
         print(f"ccx: run {run_id}: {record['not_saved']}", file=sys.stderr)
         return record
     try:                                   # it is written; what follows may meet the full disk again
-        if record.get("mode") == "write" and not beat.decided:
+        if not changed and record.get("mode") == "write" and not beat.decided:
+            beat.check()
             if ds := diffstat(run_snapshot(p, record)):      # which files it had written
                 record["diffstat"] = ds
                 _write_record(run_dir, record)
-            mark_run_end(run_dir, Path(record["cwd"]))       # the tree a resume goes on from
-            record["copies"] = folders.finish(p, run_dir, Path(record["cwd"]), False, beat.copied)
+            beat.finish_copies(p, Path(record["cwd"]), False)
+            _write_record(run_dir, record)
+    except named_worktree.Changed as exc:
+        _unverified(record, str(exc), oc)
+        with contextlib.suppress(OSError):
             _write_record(run_dir, record)
     except Exception:  # noqa: BLE001 — git may fail on it too; the receipt matters more
         pass
@@ -1398,7 +1453,8 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
     except OSError as x:
         print(f"ccx: run {run_id}: its ledger row could not be written ({x}); the next command that looks for unfinished "
               "runs adds it", file=sys.stderr)
-    board_run(record, "finished")
+    if not record.get("worktree_changed"):
+        board_run(record, "finished")
     return record
 
 
@@ -1848,6 +1904,35 @@ def _before_anything(p: Paths, cfg: dict, parent: str | None, cwd: str) -> None:
     queuecopy.begin(p, cwd=cwd)              # before an agent can write in a project: what its queue holds now is known
 
 
+def _learn_result(p: Paths, record: dict, oc: Outcome, status: str | None, check_passed: bool | None) -> None:
+    run_id = record["run_id"]
+    # provisional learning: a definite failure, or a success the sub-agent itself checked.
+    # `ccx verify` (the lead's verdict) adds or corrects this later.
+    # Review writes the final kind to the record. The earlier worker outcome can still say ok.
+    # Keep learning from a definite check failure, never reward an unresolved review.
+    checked = check_passed is True and not record["check"].get("none_ran") or (not record.get("check") and
+                                        positive_self_report((oc.result or {}).get("verification")))
+    verified = check_passed is False or (checked and not record.get("stop_requested")
+                                         and not record.get("max_usd")
+                                         and review_status(record) in ("passed", "missing", "skipped", "not-independent", "part"))
+    if oc.kind not in ("quota", "capacity", "auth", "timeout", "model", "needs_write", "split", "over_budget", "user_stopped",
+                       "max_usd", "review_issues", "review_failed", "env", "stale_receipt", "main_moved") and record.get("kind") not in ("check_broken", BASELINE_FAILED, "no_changes", "no_answer") and (status in ("blocked", "failed") or not oc.ok
+                                                        or (status == "done" and verified)):
+        try:
+            learn.record_outcomes(p, record, final_ok=oc.ok and status == "done" and check_passed is not False)
+            record["learned"] = "auto" if (record.get("route") or {}).get("b") is not None else None
+        except learn.Busy:
+            # #1526: nothing learned; `learned` stays unset, so the lead's `ccx verify` learns it. The sweep only judges
+            # runs that ended ok and done: a failed run is learned only when someone gives it a verdict.
+            print(f"ccx: run {record.get('run_id')} written, its outcome not learned (routing state busy); "
+                  f"`ccx verify {record.get('run_id')} --ok 0|1` learns it", file=sys.stderr)
+        except learn.SkillError as e:      # #1565: a bug in the installed skill: the run stands, said
+            print(f"ccx: run {record.get('run_id')} written, its outcome not learned: {e}; "
+                  f"`ccx verify {record.get('run_id')} --ok 0|1` learns it", file=sys.stderr)
+        except Exception:  # noqa: BLE001 — learning is best effort
+            pass
+
+
 def _what_changed(p: Paths, record: dict, prev: dict | None, cwd: Path) -> dict | None:
     """Put into the record what a write run changed; the snapshot it began from."""
     snap = None
@@ -1879,7 +1964,6 @@ def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_
 
 
 def _worktree_request(req: Request, prev: dict | None) -> None:
-    from . import named_worktree
     if req.destination is not None and (prev or req.mode != "write" or not req.worktree):
         raise ValueError("a named destination requires a new write run with --worktree")
     if req.from_branch is not None and (req.mode != "write" or not req.worktree or req.worktree_base is not None):
@@ -1892,7 +1976,6 @@ def _worktree_request(req: Request, prev: dict | None) -> None:
 
 def _worktree_start(req: Request, run_id: str, prev: dict | None, p: Paths) -> tuple[Path, dict]:
     """The actual folder and base for this run. A resume stays in its existing folder."""
-    from . import named_worktree
     cwd = req.cwd.resolve()
     if prev:
         named_worktree.require(prev, cwd)
@@ -1910,7 +1993,7 @@ def _worktree_start(req: Request, run_id: str, prev: dict | None, p: Paths) -> t
 
 @quota.reading_scope()
 @_with_beat
-def run(req: Request, p: Paths, beat: threading.Event) -> dict:
+def run(req: Request, p: Paths, beat: _Beat) -> dict:
     from .stop import DispatchStopped, HubUnknown, dispatch_guard
     cfg = load_config(p)
     parent = req.queue_run or os.environ.get("CCX_PARENT_RUN")
@@ -2045,6 +2128,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(run_dir))
 
     cwd, base_info = _worktree_start(req, run_id, prev, p)
+    beat.checkout = named_worktree.Running(cwd)
     beat.copied = folders.begin(p, cfg, req, run_dir, cwd, on_from)
     from . import git_pending
     # #766: in a read run ccx's own conflict check gets the read-mode git guard too (same switch as the sub-agent's)
@@ -2281,6 +2365,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     else:
         publish()
     beat.record = record
+    beat.check()
     unknown_hub = None
     # A stop may have scanned the hub during preparation, before this record became visible.
     try:
@@ -2300,6 +2385,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     main_watch = None                      # from the first start on: a run that starts nothing asks no remote
 
     def look_at_repo_settings() -> None:
+        beat.check()
         record.pop("repo_settings_not_compared", None)
         try:
             repofiles.hold_changed(repo_before, cwd, record)
@@ -2335,9 +2421,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
     def look_at_git_config() -> bool:
         """After anything that could have written it, and before ccx's own next git command there."""
-        return gitconfig.settle(git_config, cwd, run_id, record)
+        held = gitconfig.settle(git_config, cwd, run_id, record)
+        beat.check()
+        return held
 
     def check_and_look(*args, **kwargs) -> dict:
+        beat.check(full=True)
         try:
             return run_check(*args, **kwargs, watch_git=False)
         finally:
@@ -2368,7 +2457,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     stop_file = run_dir / "stop.request"         # written by `ccx stop <run_id>`
     checks = Checks(dispatch.check_config(cfg, cheap_dispatch), cwd, run_dir, record, check_and_look,
                     enabled=bool(req.check or str(req.label or "").startswith(("merge:", "eval-merge:"))),
-                    stop_file=stop_file,
+                    stop_file=stop_file, guard=beat.check,
                     snapshot=_seen_tree if req.mode == "write" and worktree_repo(cwd) is not None else None,
                     reach=(lambda: check_reach.before(checks, cwd, run_snapshot(p, record))) if req.mode == "write" else None)
     want_review = req.mode == "write" and req.review != "off" and not req.ephemeral
@@ -2806,9 +2895,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if _cap:
                 _cap.add(line)
         try:
+            beat.check()
             oc, so, se = execute(cli, inv, timeout, child_env,
                                  on_session=on_session, watch=watch, watch_every=watch_every,
                                  on_start=on_start, stop_file=stop_file, stall_sec=stall_sec, on_line=on_line)
+        except named_worktree.Changed:
+            raise
         except BaseException as cut:
             # Ctrl+C or a crash in ccx itself (execute has killed the tree): count what was spent, keep it resumable
             hb.close()
@@ -2823,8 +2915,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 _write_record(run_dir, record)
                 recover.close_dead(p, run_id, "killed", "interrupted",
                                    f"ccx itself was interrupted; continue with `ccx resume {run_id}`", "run")
+                beat.check()
                 snapshots.late(p, run_id)
                 board_run(ledger.load_run(p, run_id), "finished")
+            except named_worktree.Changed as exc:
+                if record.get("pid"):
+                    beat.outcome, beat.unlisted = None, True
+                _abnormal_end(p, beat, str(exc), changed=True)
             except Exception:  # noqa: BLE001 — never hide the original exception
                 pass
             raise
@@ -2987,6 +3084,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             **({"codex_total": codex_total} if codex_total else {})})
         beat.unlisted = False
         daymoney.give(record)
+        beat.check()
         if req.mode == "write":
             if not oc.started_at:
                 record["attempts"][-1]["contributed"] = False
@@ -3211,6 +3309,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # "done" but ccx's own run of the check fails: that is a failure too, so climb while a rung is left.
             # Before, only blocked/failed escalated, and a cheap model that wrongly said done stopped there
             # (needed once tradeoff = save picks cheap models first, 2026-10-25)
+            beat.check()
             if want_review and not defer_review and not stop_file.exists():
                 bg_review = beat.review = _start_review(req, p, cfg, record, cwd, run_dir, oc.result)
             # did this attempt change anything: told before the check runs, so files the check writes don't count
@@ -3219,6 +3318,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             chk_started = wall_now()
             chk = (_namecheck(req, p, cfg, record, cwd)         # mode fail + a hit: the command is not run
                    or checks(req.check, **({"tail_chars": CHECK_TAIL_CHARS} if focused else {})))
+            beat.check()
             _time_check(record["attempts"][-1], chk, chk_started)
             early_check = (len(record["attempts"]), chk, left)
             # #828: `ccx stop` ended the check: no verdict, so no retry, no next rung. Nor when the check changed git's
@@ -3398,6 +3498,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if stop_file.exists():
         record["stop_requested"] = True
     note_paid(p, cfg, record)
+    beat.check()
     check_passed = None
     # a write run that says done/partial but left the tree as it found it (no edit, no new file, no commit of its
     # own): measured before ccx's check runs on this attempt (the in-loop check's own measure when it ran there),
@@ -3411,6 +3512,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         _finish_review(bg_review, record, p, keep=False)         # not this attempt's (cannot happen; be safe)
         bg_review = None
     nc_fail = _namecheck(req, p, cfg, record, cwd)      # always: an earlier rung's hits are stale now
+    beat.check()
     if nc_fail and oc.ok and status in ("done", "partial"):
         record["check"], record["kind"], check_passed = nc_fail, "check_failed", False
     elif req.check and oc.ok and status in ("done", "partial"):
@@ -3445,6 +3547,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # #828: `ccx stop` came after the sub-agent ended. A check still running was ended (no verdict); one that had
         # finished keeps its result. Start nothing more: no review, no fix round; the run ends as stopped
         oc, check_passed = _mark_stopped(oc, record), None
+    beat.check()
     if walking.go(oc, status, record, cfg, run_dir, stop_file):
         look_at_git_config()                  # the page's code ran, as in a check
         check_passed = None if record.get("kind") == "check_broken" else check_passed
@@ -3452,6 +3555,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         oc, check_passed = _git_stop(oc, record), None
     if req.mode == "write" and owed.on(cfg):
         record["written_end"] = _seen_tree(cwd, timeout=60)      # before the review that follows: somebody may edit during it
+        beat.check()
     if (run_dir / "final.lock").exists():
         if bg_review is not None:
             _finish_review(bg_review, record, p, keep=False)
@@ -3465,7 +3569,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["review_skip"] = {"stopped": "not run: `ccx stop` was requested before it began"}  # no verdict: status stays
         else:
             look_at_repo_settings()          # the check ran since
+            beat.check()
             _timed_review(req, p, cfg, record, cwd, run_dir)
+    beat.check()
     if (stop_file.exists() and oc.kind != "user_stopped" and (record.get("check") or
                                                               (record.get("review") or {}).get("verdict") not in
                                                               (None, "not-run", "skipped"))):
@@ -3487,6 +3593,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         _nothing_changed(record)
     if (run_dir / "final.lock").exists():     # a review can outlive abandonment too
         return _closed_by_another(p, run_id, run_dir)
+    beat.check()
     if req.task and req.step and oc.kind != "stale_receipt":
         if oc.kind in ("quota", "capacity", "timeout", "user_stopped"):
             args = ["fail", req.task, str(req.step), "--reason", "quota" if oc.kind == "quota" else "error",
@@ -3501,38 +3608,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             write_on_the_way(lambda: learn.checkpoint(
                 p, cwd, "note", req.task, f"ccx run {run_id} returned {status}; verify, then `ccx verify {run_id} --ok 1|0`",
                 "--step", str(req.step)))
-    # provisional learning: a definite failure, or a success the sub-agent itself checked.
-    # `ccx verify` (the lead's verdict) adds or corrects this later.
-    # Review writes the final kind to the record. The earlier worker outcome can still say ok.
-    # Keep learning from a definite check failure, never reward an unresolved review.
-    checked = check_passed is True and not record["check"].get("none_ran") or (not record.get("check") and
-                                        positive_self_report((oc.result or {}).get("verification")))
-    verified = check_passed is False or (checked and not record.get("stop_requested")
-                                         and not record.get("max_usd")
-                                         and review_status(record) in ("passed", "missing", "skipped", "not-independent", "part"))
-    if oc.kind not in ("quota", "capacity", "auth", "timeout", "model", "needs_write", "split", "over_budget", "user_stopped",
-                       "max_usd", "review_issues", "review_failed", "env", "stale_receipt", "main_moved") and record.get("kind") not in ("check_broken", BASELINE_FAILED, "no_changes", "no_answer") and (status in ("blocked", "failed") or not oc.ok
-                                                        or (status == "done" and verified)):
-        try:
-            learn.record_outcomes(p, record, final_ok=oc.ok and status == "done" and check_passed is not False)
-            record["learned"] = "auto" if (record.get("route") or {}).get("b") is not None else None
-        except learn.Busy:
-            # #1526: nothing learned; `learned` stays unset, so the lead's `ccx verify` learns it. The sweep only judges
-            # runs that ended ok and done: a failed run is learned only when someone gives it a verdict.
-            print(f"ccx: run {record.get('run_id')} written, its outcome not learned (routing state busy); "
-                  f"`ccx verify {record.get('run_id')} --ok 0|1` learns it", file=sys.stderr)
-        except learn.SkillError as e:      # #1565: a bug in the installed skill: the run stands, said
-            print(f"ccx: run {record.get('run_id')} written, its outcome not learned: {e}; "
-                  f"`ccx verify {record.get('run_id')} --ok 0|1` learns it", file=sys.stderr)
-        except Exception:  # noqa: BLE001 — learning is best effort
-            pass
+    if not beat.checkout.root:
+        _learn_result(p, record, oc, status, check_passed)
     if look_at_git_config() and oc.ok:             # during the review, or by something the sub-agent left running
         oc = _git_stop(oc, record)
     if req.mode == "write":
         snap = _what_changed(p, record, prev, cwd)
         look_at_repo_settings()              # once more: the check and what it started may have written there
-        mark_run_end(run_dir, cwd)           # the tree as this run left it: a resume inherits only if still so
-        record["copies"] = folders.finish(p, run_dir, cwd, bool((cfg.get("snapshots") or {}).get("end")), beat.copied)
+        beat.finish_copies(p, cwd, bool((cfg.get("snapshots") or {}).get("end")))
         if checks.snapshot is not None:
             # #1054, for `ccx autonomy merge`: the tree the check saw, only if it is still that now, after the review
             record["checked_tree"] = checks.tree if checks.tree and _seen_tree(cwd) == checks.tree else None
@@ -3553,6 +3636,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 coverage.of_run(record, cwd, snap, ed, diff)
             if ed:
                 record["edited_tests"] = ed
+        beat.check()
         if owed.is_owed(record) or owed.on(cfg):
             owed.keep(p, record, cwd, prev, req)
     record.pop("current", None)
@@ -3562,13 +3646,20 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # Do not inspect/mutate Git or overwrite git_pending after another finalizer owns this receipt.
         return _closed_by_another(p, run_id, run_dir)
     beat.closing = True
-    record["git_pending"] = git_pending.finish(cwd, cfg, git_before, write=req.mode == "write", scratch=git_scratch)
+    beat.check()
+    record["git_pending"] = git_pending.finish(cwd, cfg, git_before, write=req.mode == "write", scratch=git_scratch,
+                                               guard=beat.check)
+    beat.check()
+    if beat.checkout.root:              # only once this checkout has survived the end checks
+        _learn_result(p, record, oc, status, check_passed)
     if stop_file.exists():
         # also when it came during the review (#828), and (#849) as late as possible: git_pending.finish above is the
         # longest step before the record and the ledger row are written, and a stop landing in it is kept in both
         record["stop_requested"] = True
     dispatch.receipt(record)
+    beat.check()
     _write_record(run_dir, record)
+    beat.check()
     ledger.append(p, record)
     beat.done = True
     # #1132: the heartbeat lasts until the row is written, so a slow closing step (git_pending.finish) on another
@@ -3595,6 +3686,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # the reviewer's own text, up to review.ISSUE_FULL_CHARS an item: its fix and test notes reach the fixer
         # (r5: about 2 in 3 [must] items were cut at 300 characters here); compact / needs_lead keep the short form
         from .review import fix_rereview
+        beat.check()
         if fix_rereview(cfg.get("review") or {}) == "focus":
             write_end_tree(run_dir, cwd)       # the tree before the fix, so its review can show the fix alone
         try:

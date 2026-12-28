@@ -276,6 +276,38 @@ def check_copy(record: dict, repo: Path) -> None:
         raise ValueError("named worktree moved, changed or unavailable; check the original checkout") from exc
 
 
+class Changed(RuntimeError):
+    """End a live run without inspecting or writing the replacement checkout."""
+
+
+class Running:
+    """Bind a run to the directory it started in, also when no permanent ownership record is made."""
+    def __init__(self, cwd: Path):
+        self.cwd, self.root = cwd, enclosing(cwd)
+        if self.root is not None:
+            self.start = checkout_id(self.root), _identity(cwd)
+
+    def check(self, record: dict, *, full: bool = False) -> None:
+        if self.root is None and "named_worktree" not in record:
+            return
+        try:
+            if (self.root is None or (checkout_id(self.root), _identity(self.cwd)) != self.start
+                    or canonical(self.cwd) != self.cwd):
+                raise ValueError("worktree replaced")
+            if record.get("git_held"):    # #1656: no Git call, including check_copy's fallback
+                if owner(self.root) != (record.get("named_worktree") or {}).get("owner"):
+                    raise ValueError("worktree owner changed")
+            elif "named_worktree" not in record:
+                if owner(self.root) is not None:
+                    raise ValueError("worktree owner changed")
+            elif full:
+                require(record, self.cwd)
+            else:
+                check_copy(record, self.root)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise Changed("worktree moved, changed or unavailable; result unverified; check the original checkout") from exc
+
+
 def _unlock(plan: dict, wt: Path, folder: list[int], reason: str) -> None:
     """A path by itself is not ownership: somebody may have replaced the checkout or put a new lock on it."""
     root = Path(plan["root"])

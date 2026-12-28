@@ -154,7 +154,7 @@ def inspect(cwd: Path, before: dict | None = None, *, only: str | None = None, s
 
 
 def finish(cwd: Path, cfg: dict, before: dict | None = None, *, write: bool = False,
-           scratch: Path | None = None) -> dict:
+           scratch: Path | None = None, guard=None) -> dict:
     """Stage only changed UU/AA conflicts established by the dispatch-time content snapshot."""
     pending = inspect(cwd, before, scratch=scratch)
     reason = None
@@ -170,15 +170,21 @@ def finish(cwd: Path, cfg: dict, before: dict | None = None, *, write: bool = Fa
         except (OSError, subprocess.TimeoutExpired):
             root = None
         for name in candidates:
+            if guard:
+                guard()
             current = inspect(root, before, only=name) if root else {}
             if name not in current.get("resolved_unstaged", []):
                 failed.append(name)
                 continue
+            if guard:
+                guard()  # the content check may be from a checkout that no longer occupies this path
             try:
                 _git(root, "add", "--", name)
                 staged.append(name)
             except (OSError, subprocess.TimeoutExpired):
                 failed.append(name)
+        if guard:
+            guard()
         pending = inspect(cwd, before)
     pending["auto_stage"] = {"enabled": enabled, "staged": staged, "failed": failed,
                              "not_staged": sorted(set(candidates) - set(staged) | set(pending["unmerged"]))}

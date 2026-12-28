@@ -327,8 +327,9 @@ class Checks:
     """One baseline per distinct command; each actual attempt retains its own check and log paths."""
     def __init__(self, cfg: dict, cwd: Path, run_dir: Path, record: dict, runner, enabled: bool, *,
                  start: dict | None = None, mark_attempt: bool = True, stop_file: Path | None = None,
-                 snapshot=None, reach=None):
+                 snapshot=None, reach=None, guard=None):
         self.cwd, self.run_dir, self.record, self.runner = cwd, run_dir, record, runner
+        self.guard = guard
         self.snapshot, self.tree = snapshot, None   # #1054: snapshot(cwd) as the latest check left it
         self.timeout = int(cfg["defaults"].get("check_timeout_sec", 900))
         self.sensitivity = (cfg.get("check") or {}).get("sensitivity", "off")
@@ -360,6 +361,8 @@ class Checks:
                                                       *(self.record.get("own_files_longer") or [])})
 
     def __call__(self, cmd: str, **kwargs) -> dict:
+        if self.guard:
+            self.guard()
         checks = self.record.setdefault("checks", [])
         look = self.reach() if self.reach else None        # before the check writes anything
         if self.stop_file is not None:
@@ -375,6 +378,8 @@ class Checks:
             return check
         if self.snapshot is not None:        # at once: a baseline run, the review and the closing all come after
             self.tree = self.snapshot(self.cwd)
+            if self.guard:
+                self.guard()
         checks.append(check)
         # With baseline mode off, delegate retains its original failure-only timing field.
         if self.start is not None and self.mark_attempt and self.record.get("attempts"):
@@ -384,6 +389,8 @@ class Checks:
             self.record["check_sensitivity"] = "unknown"
         if look and check.get("passed") is True:
             look(check)
+            if self.guard:
+                self.guard()
         if (self.start is None or check.get("broken") or check.get("stopped")
                 or (check["passed"] and self.sensitivity == "off")):
             return check
@@ -392,6 +399,8 @@ class Checks:
             name = "check.baseline" + (f".{len(self.baselines) + 1}" if self.baselines else "")
             baseline = {"cmd": cmd, **run_baseline(self.start, cmd, self.run_dir, self.timeout, self.runner, name,
                                                    self.stop_file)}
+            if self.guard:
+                self.guard()
             self.baselines[cmd] = baseline
             self.record.setdefault("check_baseline", baseline)
             self.record["check_baselines"] = list(self.baselines.values())
