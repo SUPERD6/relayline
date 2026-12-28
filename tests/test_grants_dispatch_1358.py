@@ -519,6 +519,8 @@ class TestRunAndResume(DispatchEnv):
             ("Update from the client: don't touch the tests", "read"),
             ("把标题改成蓝色再测一下，别改测试", "write"),
             ("把标题改成蓝色再测一下，别改后端（文件上传）", "write"),
+            ("Don't touch a.c. Review PR 12: fix login.", "read"),
+            ("把标题改成蓝色再测一下，别改后端，文件一律勿动", "read"),
             ("把标题改成 #0088ff 再测一下，别改测试", "write"),
             ("把日志删掉再测一下，别改测试", "write"),
             ("把日志删掉再测一下，别改日志", "read"),

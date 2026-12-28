@@ -4,6 +4,17 @@ import pytest
 from ccx.modes import resolve_mode
 
 
+@pytest.mark.parametrize(("text", "expected"), [
+    ("Don't touch a.c. Review PR 12: fix login.", "read"),
+    ("Don't touch a.c. Fix login.", "write"),
+    ("Don't touch src/a.c. Review PR 12: fix login.", "read"),
+    ("把标题改成蓝色再测一下，别改后端，文件一律勿动", "read"),
+    ("把标题改成蓝色再测一下，别改后端（文件保持原样）", "read"),
+])
+def test_a_filename_can_end_a_limit_but_a_general_prohibition_is_not_a_label(text, expected):
+    assert resolve_mode(None, text)["mode"] == expected
+
+
 @pytest.mark.parametrize(("orders", "limits", "separator"), [
     (("给列表加个分页", "把标题改成蓝色再测一下", "修复无法发布"),
      ("别改测试也不要改任何文件", "别改测试也别动代码", "别改测试或修改任何文件",

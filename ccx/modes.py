@@ -27,9 +27,9 @@ _ONLY_OF_ALL = re.compile(r"never|.*touching|.*mak(?:e|ing)|.*(?:得|禁|(?<!改
 _VERBS = re.compile(
     r"(?:\s*(?:,|/|\bor\b|\bnor\b|\band\b)+\s*(?:to\s+)?(?:modify|change|edit|touch|create|delete|remove|add|write|rename|move|commit|push|update|fix)(?:ing)?\b)+"
     r"|(?:\s*(?:[、/或和及与]|或者|以及|也?不要|也?别)+\s*(?:修改|改动|删除|删掉|删|新增|增加|添加|新建|创建|移动|提交|写入|改|写|碰|动))+", re.I)
-# The final stop (and optional comma) of an inline initialism, as in "e.g., *.js",
-# ends neither the list of protected names nor the sentence containing it.
-_INLINE_STOP = re.compile(r"(?<=\b[a-z]\.[a-z])\.,?(?=[ \t]+\S)", re.I)
+# Only an explicit example or explanation continues the list. A short filename
+# at the end of a sentence ("a.c.") must leave the next instruction intact.
+_INLINE_STOP = re.compile(r"(?<=\b(?:e\.g|i\.e))\.,?(?=[ \t]+\S)", re.I)
 _OBJECT_ENDS = re.compile(
     r"\.(?=\s|$)|\sbut\b(?!\s+(?:the|this|that|these|those|my|our|an?|for|in|what)\b)|,(?!\s*(?:or|nor)\b)|[，。;；:：!！?？\n（）()]"
     r"|\s(?:so|then|while|when|just|only)\s|\sand\s(?!(?:the|any|all|my|our)\b)|的?(?:前提|情况|条件|基础)下|，?(?:而是|只|就)|$", re.I)
@@ -37,8 +37,9 @@ _AND = re.compile(r"\s*(?:,|\b(?:or|nor|and)\b)+\s*|\s*(?:[、或和及与]|或�
 # everything: nothing named, "anything", "the code", "any files in the repo", "一行代码"; not "the code in src/", "code style", "文件名"
 _WHOLE = r"(?:repo(?:sitory)?|project|code\s?base|folder|directory|work(?:ing\s)?(?:space|\s?tree|\s?copy)|tree|disk)\b"
 _SOURCE_NOUN = r"(?:代码|文件|源码)"
-# Only a bare compound can be a label. Quantifiers and negation still restrict edits.
-_COMPOUND_NAME = re.compile(_SOURCE_NOUN + r"(?!.*(?:任何|所有|一[行处点]|[全都也不禁别]))[\u4e00-\u9fff]{2,}")
+# Keep the global ban for ambiguous continuations. Only clear feature names
+# count as labels, and they still take part in the target overlap check.
+_COMPOUND_NAME = re.compile(r"文件(?:上传|下载)|代码生成")
 _ALL = re.compile(
     r"\s*(?:(?:to|in|on)\s+)?(?:(?:the|any|a|an|one|my|our|your|this|that|these|those|all|every|each|of|existing|original|current|local|tracked|production|source|single|whole|entire|actual|project|repo)\s+)*"
     r"(?:" + _WHOLE + r"|(?:code|sources?|files?|lines?|anything|a?thing|nothing|something|everything|stuff|things?|bits?|places?|parts?|contents?)\b"
