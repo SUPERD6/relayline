@@ -148,10 +148,11 @@ _NOT_AN_EDIT = re.compile(
     r"|" + _PLEASE + r"(?:修(?:复.{0,32}(?:上线|发布|完成|好了|好啦)|好[了啦])[了啦。！\s]*$"
     r"|改成.{1,32}(?:好看|不错|挺好|很好)|把.+" + _TEST_STEP + r"|写一篇)", re.I)
 # A status field describes the preceding clause, even if the clause alone looks imperative.
-_OUTCOME = r"(?:\b(?:failed|passed|succeeded)|(?:失败|成功)了?)[.。;；!！\s]*$"
+_OUTCOME = (r"(?:\b(?:failed|passed|succeeded)(?:\s+again)?|"
+            r"(?:(?:但(?:是)?|不过|结果|却)\s*)?(?:(?:又|仍然?|还是|再次)\s*)?(?:失败|成功)了?)[.。;；!！\s]*$")
 _STATUS = re.compile(r"[,，:：]\s*(?:(?:already\s+)?(?:done|completed?|in progress|shipped|deployed|landed)\b|已|完成"
                      rf"|{_OUTCOME})", re.I)
-_FILE_OUTCOME = re.compile(r"(?:文件\s*)?(?:又|仍然?|还是|再次)?" + _OUTCOME, re.I)
+_FILE_OUTCOME = re.compile(r"(?:文件\s*)?" + _OUTCOME, re.I)
 
 # A simple file name or a relative path, without parent references or patterns.
 _PATH_PART = r"\.?[\w-]+(?:\.[\w-]+)*"
@@ -502,16 +503,27 @@ def _order_parts(sentence: str) -> list[str]:
     return [*parts, sentence[start:]]
 
 
-def _file_overlap(parts: list[str], i: int, start: int, limits: "_Scope", cut: int) -> bool:
+_FILE_JOIN = re.compile(r"以及|还有|[和与及]")
+
+
+def _file_overlap(parts: list[str], i: int, start: int, limits: "_Scope", cut: int, checked: str | None) -> bool:
     """A veto only, for an already recognized order. Include both names in
     a rename and bare continuations, but not a later test or example."""
     if not limits.text:
         return False
 
     action = _FINAL_TEST.sub("", _before_limit(parts[i]))
-    for name in _NAMED_FILE.finditer(action[start:]):
-        if _conflicts({"file": name[0]}, limits):
-            return True
+    # A conjunction can adjoin both names (a.py和b.py). Keep the unsplit
+    # target too: Chinese filenames can contain the conjunction themselves.
+    target = action[start:].strip()
+    # Most orders have one already checked target. Never repeat that check.
+    segments = [target] if target != checked else []
+    if _FILE_JOIN.search(target):
+        segments.extend(_FILE_JOIN.split(target))
+    for segment in segments:
+        for name in _NAMED_FILE.finditer(segment):
+            if _conflicts({"file": name[0]}, limits):
+                return True
     # Splitting clauses also splits "edit a.py, b.py and c.py".
     # cut is the first masked limit relative to this clause. A later
     # "and b.py" belongs to that limit, not to "edit a.py" before it.
@@ -521,9 +533,10 @@ def _file_overlap(parts: list[str], i: int, start: int, limits: "_Scope", cut: i
         cut -= len(parts[i]) + len(parts[i + 1])
         i += 2
         candidate = parts[i][:cut]
-        item = _before_limit(candidate).strip().strip("'\"`")
+        item = _before_limit(candidate).strip()
         if not item:  # Oxford comma
             continue
+        item = _unquote(item)
         # A Chinese order can look like a bare name (请修改a.py).
         # Its own clause checks the target, and starts a new list.
         if not _NAMED_FILE.fullmatch(item) or _order_start(candidate, protected=limits.original):
@@ -580,8 +593,9 @@ def _orders(chunks: list[str], protected: tuple[str, ...]) -> bool:
                 if fields is not None:
                     while cut < start + m.end():
                         cut += 1 + len(next(remaining))
+                    checked = fields.get("file") if file_scope is scope else None
                     if ((fields and _conflicts(fields, scope))
-                            or _file_overlap(parts, i, m.end(), file_scope, cut - start)):
+                            or _file_overlap(parts, i, m.end(), file_scope, cut - start, checked)):
                         return False
                     ordered = True
             talk = talk or bool(told or _HOW.search(c))

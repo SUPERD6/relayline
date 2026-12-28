@@ -192,6 +192,32 @@ def test_a_file_outcome_remains_a_report_with_quotes_or_an_inline_limit(text):
     assert resolve_mode("write", text)["mode"] == "write"
 
 
+@pytest.mark.parametrize("status", ["又失败了", "再次失败", "仍然失败", "还是失败了", "又成功了", "但是失败了", "但仍失败了"])
+def test_a_separated_outcome_does_not_grant_an_edit(status):
+    for path in ("src/Dockerfile", "a.py", "src/.env"):
+        action = f"修复{path}，{status}"
+        for text in (action + "，别改测试", "别改测试，" + action):
+            assert resolve_mode(None, text)["mode"] == "read", text
+
+
+@pytest.mark.parametrize("join", ["和", "与", "及", "以及", "还有"])
+def test_a_joined_limit_names_either_file(join):
+    for a, b in (("src/Dockerfile", "Makefile"), ("src/a.py", "b.py"), ("a.py", "src/.env")):
+        edit = f"修改{a}{join}{b}"
+        for name in (a, b, a.split("/")[-1], b.split("/")[-1]):
+            for text in (f"{edit}，别改{name}", f"别改{name}，{edit}"):
+                assert resolve_mode(None, text)["mode"] == "read", text
+        assert resolve_mode(None, edit + "，别改c.py")["mode"] == "write", edit
+
+
+@pytest.mark.parametrize("quotes", ["“”", "‘’", "''", '""', "``"])
+def test_a_quoted_second_name_keeps_its_veto(quotes):
+    second = quotes[0] + "b.py" + quotes[1]
+    for name, expected in (("a.py", "read"), ("b.py", "read"), (second, "read"), ("c.py", "write")):
+        for text in (f"Edit a.py and {second} without modifying {name}.", f"Don't modify {name}. Edit a.py, {second}."):
+            assert resolve_mode(None, text)["mode"] == expected, text
+
+
 @pytest.mark.parametrize("names", ["修复.py、a.py", "删除.js、 src/foo.js", "修改.env、.nvmrc、a.py", "修复.py、a.py里的逻辑"])
 def test_a_later_filename_cannot_turn_the_first_name_into_a_verb(names):
     for text in (names + "，别改测试", "别改测试，" + names):

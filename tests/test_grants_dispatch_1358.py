@@ -548,6 +548,9 @@ class TestRunAndResume(DispatchEnv):
     def test_file_lists_and_reports_reach_the_granted_sandbox(self):
         self.check_inferred_modes([
             ("修复src/Dockerfile失败，别改测试", "read"),
+            ("修复src/Dockerfile，又失败了，别改测试", "read"),
+            ("修改src/Dockerfile和Makefile，别改Makefile", "read"),
+            ("Edit a.py and “b.py” without modifying b.py.", "read"),
             ("修复.py、a.py，别改测试", "read"),
             ("Edit a.py and b.py without modifying b.py.", "read"),
             ("Edit a.py and b.py without modifying c.py.", "write"),
