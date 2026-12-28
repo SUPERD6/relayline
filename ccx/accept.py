@@ -135,7 +135,7 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
         if it.get("verdict") is True:
             return "already accepted"
         return f"its work is already in the project folder (no branch to merge): `ccx q done {it['id']} --ok 1`"
-    if (it.get("verdict") is True and not cut_off and not wq.awaiting_merge(it) and branch_landed(root, it)
+    if (it.get("verdict") is True and not cut_off and not wq.awaiting_merge(it) and branch_landed(root, it, p=p)
             and (not it.get("worktree") or not Path(it["worktree"]).exists() or worktree_clean(it))):
         return "already accepted (its branch is already in the checked-out branch)"
     if rec is None:
@@ -312,13 +312,12 @@ def off_branch(p, it: dict, why: str | None) -> str:
 
 def _branch_change(p, it: dict, planned: str) -> str | None:
     """A previous piece's check or a commit hook could have moved this checkout since the batch was planned."""
+    run = it["run"]
+    why = autonomy.checkout_change(p, _rec(p, run) or {}, Path(it["worktree"]), run, planned)
     try:
-        current, why = piece_branch(p, it)
-        if not current:
-            return off_branch(p, it, why)
-    except OSError as exc:
-        return f"cannot recheck its worktree: {exc}"
-    return "the worktree changed branch during acceptance" if current != planned else None
+        return off_branch(p, it, why) if why else None
+    except OSError:  # no checkout left to ask for the new branch name
+        return why
 
 
 def _meet(root: Path, a: str, b: str) -> set[str] | None:
@@ -537,21 +536,21 @@ def worktree_clean(it: dict) -> bool:
     return staging.dirty(Path(it["worktree"])) is False
 
 
-def landed_head(root: Path, it: dict) -> str | None:
+def landed_head(root: Path, it: dict, *, p=None) -> str | None:
     """Record a hand merge only for a clean piece with commits beyond its original fork, and not while an accept or L2
     merge holds the landing lock: its merge may still be taken back. An accept that was killed holds no lock, but its
     record says that the merge it left was never checked (#1521)."""
     if Path(it["worktree"]).exists() and not worktree_clean(it):
         return None
     # After a merge, merge-base can be the branch tip itself. Use the pre-run snapshot instead.
-    p, run = paths(), it.get("run")
+    p, run = p or paths(), it.get("run")
     chain = autonomy.run_chain(p, _rec(p, run) or {}, run)
     start = autonomy._run_head(p, chain[-1], "undo.json") if chain else None
     if not start:
         return None
     rc, head = autonomy._git(root, "rev-parse", "--verify", "HEAD")
     # Ask about this very commit: an accept that merges and takes its merge back meanwhile leaves the same HEAD behind.
-    if rc or not head or not branch_landed(root, it, since=start, at=head):
+    if rc or not head or not branch_landed(root, it, since=start, at=head, p=p):
         return None
     if landing.landing_busy(p, _top(root)):
         return None
@@ -565,7 +564,7 @@ def merged_by_hand(p, root: Path, it: dict, *, said: bool = False) -> str | None
     """A run nobody queued whose work the person merged themselves: written down, so that no list asks for it again.
     `said`: `ccx q done` took the person's word for it, also where git cannot show it (a squash).
     -> the commit it was found in."""
-    head = None if (p.runs / it["run"] / "merge.json").exists() else landed_head(root, it)
+    head = None if (p.runs / it["run"] / "merge.json").exists() else landed_head(root, it, p=p)
     if not head and (not said or (p.runs / it["run"] / "merge.json").exists()):
         return None
     into = autonomy._confirmed(root)[0]                # no `head` in merge.json: that is a merge commit ccx made
@@ -600,11 +599,12 @@ def merge_not_recorded(root: Path, ids: list[str]) -> tuple[str | None, list[str
             f"with `ccx q accept {named(ids)}`; for a branch you merged by hand, run `ccx q done {named(ids)} --ok 1` again"), ids
 
 
-def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "HEAD") -> bool:
+def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "HEAD", p=None) -> bool:
     """Are the piece's committed branch commits already ancestors of what the project has checked out (merged by
     hand, say)? `at`: judge this commit instead.
 
-    #402: with its worktree still there, the commit the worktree has checked out must be in, so new commits on a
+    #2251: a named checkout must still match its owner's snapshot. Its branch need not have a ccx/ prefix.
+    #402: with an automatic worktree still there, the commit the worktree has checked out must be in, so new commits on a
     detached worktree count, and a resumed piece (whose own ccx/<run> never existed: its worktree is on the first
     run's branch, see autonomy.run_branch) is judged by the branch it is really on. The branch the queue noted (or
     ccx/<run> when it noted `HEAD` or nothing) must be in too when that ref exists, so a worktree moved to a branch
@@ -616,16 +616,30 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "
     #1347: with `since` (the commit the run started from), the branch must also have a commit of its own after it,
     so a branch still at its fork point (its per-piece commit failed) is not landed.
     Limits: uncommitted changes in the worktree are not looked at here (landed_head checks a worktree that still
-    exists). With the worktree gone only the noted name is left: a resumed piece that noted no branch then reads as
+    exists). With an automatic worktree gone only the noted name is left: a resumed piece that noted no branch reads as
     not landed, commits made only on a detached worktree are not seen, and uncommitted work lost with the worktree
     is not noticed."""
-    if stillthere.taken_out(paths(), root, stillthere.own_runs(it), at, some=True):
+    p = p or paths()
+    if stillthere.taken_out(p, root, stillthere.own_runs(it), at, some=True):
         return False                            # its commits are in, and `ccx undo` took their changes out again
     noted = it.get("branch")
     branch = noted if noted and noted != "HEAD" else f"ccx/{it.get('run')}"   # #384: `HEAD` is always an ancestor
     wt = it.get("worktree")
     head = None
-    if wt and Path(wt).exists():
+    rec = _rec(p, it.get("run")) or {}
+    if "named_worktree" in rec:
+        # The same path may now hold another job, even one on a ccx/* branch. Only use the verified local ref.
+        if not wt:
+            return False
+        verified, _ = autonomy.run_branch(p, rec, Path(wt), it["run"])
+        if not verified or canonical(_top(root)) != Path(rec["named_worktree"]["root"]):
+            return False
+        branch = f"refs/heads/{verified}"
+    elif wt and Path(wt).exists():
+        try:
+            named_worktree.check_automatic(Path(wt))
+        except ValueError:  # a named copy moved onto an old automatic path
+            return False
         rc, top = autonomy._git(Path(wt), "rev-parse", "--show-toplevel")
         # a folder left after the worktree was removed (under .ccx/worktrees, say) would answer for the project
         if rc == 0 and top and canonical(top) == canonical(wt):
@@ -1463,7 +1477,8 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
                                 "result": "refused", "error": err, "ts": time.time()})
         return {**{k: v for k, v in row.items() if k != "not_with_it"}, "key": "refused", "why": err}
     if not sha:
-        sha, err = autonomy.commit_sha(wt, run_id, ident=True, approved=pin, out=left)
+        sha, err = autonomy.commit_sha(wt, run_id, ident=True, approved=pin, out=left,
+                                       recheck=lambda: _branch_change(p, it, branch))
     if left:
         row["left_out"] = staging.said(left)
     event = {"type": "q_accept", "id": it["id"], "run_id": run_id, "repo": str(root), "into": target,

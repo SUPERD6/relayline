@@ -25,9 +25,10 @@ import re
 import subprocess
 import tempfile
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 
-from . import ledger, oslock, projects, staging
+from . import ledger, named_worktree, oslock, projects, staging
 from .assessment import assess
 from .config import Paths, keep_hub_words, load_config, paths
 from .jsonfile import atomic_json, read_json
@@ -1067,16 +1068,18 @@ def upstream_start(p: Paths, rec: dict, hops: int = 20) -> dict | None:
 def run_branch(p: Paths, rec: dict, wt: Path, run_id: str | None = None,
                hops: int = 20) -> tuple[str | None, str | None]:
     """#374: the branch run `rec` worked on -> (branch, None), or (None, why not). A resume works in the worktree of
-    the run it resumed, so a resumed run's branch is ccx/<first run_id>, not ccx/<its own>. The worktree's checked-out
-    branch is what its changes get committed to; it must be ccx/<id> of this run or of a run up its resume chain,
+    the run it resumed. A named worktree must match the original checkout and branch in its run and undo records.
+    For an automatic worktree the checked-out branch must be ccx/<id> of this run or of a run up its resume chain,
     else (detached, moved to another branch) nothing is merged. A chain that breaks before reaching that branch (a
     record missing or unreadable, a loop, more than `hops` resumes) is refused with the reason, never guessed."""
-    if "named_worktree" in rec:
-        from . import named_worktree
-        try:
+    try:
+        if "named_worktree" in rec:
             named_worktree.require(rec, wt)
-        except ValueError as exc:
-            return None, str(exc)
+        else:
+            named_worktree.check_automatic(wt)
+    except ValueError as exc:
+        return None, str(exc)
+    if "named_worktree" in rec:
         chain = run_chain(p, rec, run_id or rec.get("run_id"), hops)
         if not original_head(p, rec, chain, wt):
             return None, "cannot verify the original run of this named worktree"
@@ -1106,6 +1109,17 @@ def run_branch(p: Paths, rec: dict, wt: Path, run_id: str | None = None,
     mine = ", ".join(f"ccx/{shown(str(i))}" for i in ids if i)
     return None, (f"the worktree is on {shown(cur)}, not a branch of this run or of the runs it resumed ({mine}): "
                   "the person merges it")
+
+
+def checkout_change(p: Paths, rec: dict, wt: Path, run_id: str, branch: str) -> str | None:
+    """A checked tree or a commit identifies content, not the checkout allowed to receive the commit."""
+    try:
+        current, why = run_branch(p, rec, wt, run_id)
+    except OSError as exc:
+        return f"cannot recheck its worktree: {exc}"
+    if current != branch:
+        return why or "the worktree changed branch since it was checked"
+    return None
 
 
 def unknown_start(start: dict) -> str:
@@ -1143,7 +1157,8 @@ def _ident(repo: Path) -> list[str]:
 
 
 def commit_sha(wt: Path, run_id: str, ident: bool = False, *, approved: dict | None = None,
-               out: list[str] | None = None) -> tuple[str | None, str | None]:
+               out: list[str] | None = None,
+               recheck: Callable[[], str | None] | None = None) -> tuple[str | None, str | None]:
     """Commit whatever the worktree of `run_id` still has uncommitted (a piece's work is normally committed already) and
     say which commit that leaves it on. -> (sha of the worktree's HEAD, None), or (None, why it could not: never empty).
     #1077: the untracked files are listed with --untracked-files=all, so `status.showUntrackedFiles=no` cannot hide a
@@ -1161,7 +1176,14 @@ def commit_sha(wt: Path, run_id: str, ident: bool = False, *, approved: dict | N
         return None, "the approved worktree changed before staging"
     if not wdirty:
         return pre, None
-    rc, msg, left = staging.add_all(_git, wt)
+
+    def write(cwd, *args):
+        # Listing files and staging them can each take time. Check again at every write to the real index or branch.
+        if recheck and (why := recheck()):
+            return 1, why
+        return _git(cwd, *args)
+
+    rc, msg, left = staging.add_all(write, wt)
     if out is not None:
         out += left
     if rc != 0:
@@ -1172,7 +1194,7 @@ def commit_sha(wt: Path, run_id: str, ident: bool = False, *, approved: dict | N
             return None, "the worktree changed during staging. Changes are staged, nothing committed"
     if left and _git(wt, "diff", "--cached", "--quiet", "HEAD")[0] == 0:
         return pre, None                      # they were all there was
-    rc, msg = _git(wt, *(_ident(wt) if ident else []), "commit", "-qm", staging.title(wt, run_id))
+    rc, msg = write(wt, *(_ident(wt) if ident else []), "commit", "-qm", staging.title(wt, run_id))
     if rc != 0:
         return None, msg[-300:] or f"git commit failed (exit {rc}, no output)"
     rc, sha = _git(wt, "rev-parse", "HEAD")

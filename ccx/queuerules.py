@@ -7,7 +7,7 @@ import os
 import re
 from pathlib import Path
 
-from . import decisions, holds, ledger, notin, project, queue as wq, staging, wholejob
+from . import decisions, holds, ledger, named_worktree, notin, project, queue as wq, staging, wholejob
 from .config import paths
 from .gitpaths import canonical
 from .modes import resolve_mode
@@ -429,6 +429,12 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
     if p and (root := notin.waits(p.runs / record["run_id"], record)):
         from .accept import merged_by_hand
         rid = record["run_id"]
+        try:
+            named_worktree.require(record)
+        except ValueError as exc:
+            return {**out, "not_in_project": {
+                "why": f"judged right, but ccx cannot verify a merge: {exc}",
+                "next": f"check `git -C {folder(root)} worktree list` and restore the original checkout before retrying"}}
         if head := merged_by_hand(p, root, {"run": rid, "worktree": record["cwd"]}):
             return {**out, "in_project": f"its changes are in {root} already ({head[:12]})"}
         out["not_in_project"] = {"why": f"judged right; its changes are still only in its own copy, not in {root} "
@@ -447,7 +453,7 @@ def _on_its_piece(record: dict, *, granted: bool = False, p=None) -> dict | None
         from .accept import landed_head
         if granted:
             before = wq.load(root)["items"].get(item_id, {})
-            head = (landed_head(root, before) if before.get("run") == rid and record["verdict"]["ok"]
+            head = (landed_head(root, before, p=p) if before.get("run") == rid and record["verdict"]["ok"]
                     and before.get("worktree") and not before.get("merged") else None)
         with wq._lock(root):
             it = wq.load(root)["items"].get(item_id, {})
@@ -473,7 +479,7 @@ def _on_its_piece(record: dict, *, granted: bool = False, p=None) -> dict | None
             unmerged = event["verdict"] and it.get("worktree") and not it.get("merged")
             if unmerged and verified:
                 if not granted:
-                    head = landed_head(root, it)
+                    head = landed_head(root, it, p=p)
                 if head and (not granted or it == before):
                     event["merged"] = head
             elif unmerged:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import autonomy, landing, ledger, notin, oslock, owed, staging
+from . import autonomy, landing, ledger, named_worktree, notin, oslock, owed, staging
 from .assessment import assess, task_program
 from .config import Paths, load_config
 from .printed import folder, shown
@@ -22,13 +22,11 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     is in the branch unchecked, so nothing is committed or merged on top of it (see _cut_off); a dry run says so."""
     from .workspace import worktree_repo
     rec = ledger.load_run(p, run_id)
-    if "named_worktree" in rec:
-        from . import named_worktree
-        try:
-            named_worktree.require(rec)
-        except ValueError as exc:
-            return {"run_id": run_id, "branch": rec.get("branch"), "merged": False, "can_merge": False,
-                    "why_not": [str(exc)], "assessment": assess(rec)}
+    try:
+        named_worktree.require(rec)
+    except ValueError as exc:
+        return {"run_id": run_id, "branch": rec.get("branch"), "merged": False, "can_merge": False,
+                "why_not": [str(exc)], "assessment": assess(rec)}
     wt = Path(rec.get("cwd") or "")
     repo = autonomy.repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
     if not apply and repo is not None:        # the look only, nothing deleted, no lock (as before)
@@ -162,6 +160,8 @@ def _turned_down(p: Paths, repo: Path, run_id: str, rec: dict) -> tuple[list[str
     said = [*against, *autonomy.assessed(assessment, told)]
     if now.get("checked_tree") != rec.get("checked_tree"):
         said.append("it was checked again meanwhile, on other content")
+    if now.get("named_worktree") != rec.get("named_worktree"):
+        said.append("the named worktree record changed meanwhile")
     if gone := not_wanted_back(p, repo, [run_id], f"ccx verify {run_id} --ok 0"):
         said.append(gone)
     return said, {"assessment": assessment}
@@ -250,6 +250,12 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
             no.append("cannot measure the change (无法统计改动大小), so the person merges it: "
                       + " ".join(f"{type(e).__name__}: {e}".split())[:200])
     out.update(lines=lines, files=files)    # 0 and [] where it could not be measured; the reason says so
+
+    def checkout_change() -> str | None:
+        return autonomy.checkout_change(p, rec, wt, run_id, branch)
+
+    if found and (change := checkout_change()):
+        return {**out, "can_merge": False, "why_not": [*no, change]}
     if keys := staging.said(staging.left_out(wt)):
         out["left_out"] = keys
     had = None
@@ -276,11 +282,13 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     if moved:
         return {**out, "can_merge": False, "why_not": moved}
     left: list[str] = []
-    sha, err = autonomy.commit_sha(wt, run_id, out=left)
+    sha, err = autonomy.commit_sha(wt, run_id, out=left, recheck=checkout_change)
     if left:
         out["left_out"] = staging.said(left)
     if err is not None or sha is None:
         return {**out, "can_merge": False, "why_not": [f"could not commit the worktree: {err or 'unknown'}"]}
+    if change := checkout_change():
+        return {**out, "can_merge": False, "why_not": [change]}
     bent = autonomy._not_straight(p, rec, run_id, start, repo, sha, branch, wt)   # again, on the very commit that gets merged
     if keys := autonomy.key_commits(repo, head0, sha, branch, wt):
         bent.append(". ".join(keys))
@@ -326,6 +334,8 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
             if said:
                 return {**out, "can_merge": False, **as_it_is,
                         "why_not": [*said, f"nothing was merged; {stays}"]}
+            if change := checkout_change():
+                return {**out, "can_merge": False, "why_not": [change]}
             moved = autonomy.project_moved(repo, target, head0)
             if moved:
                 return {**out, "can_merge": False,
