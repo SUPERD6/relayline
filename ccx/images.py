@@ -67,7 +67,8 @@ def check_context(record: dict) -> None:
 
 _HEADERS = ("data:image", "iVBORw0K", r"\x89PNG", "\x89PNG")
 _INLINE = re.compile("|".join(r"\s*".join(map(re.escape, header)) for header in _HEADERS), re.I)
-_CHUNK = re.compile(r"[A-Za-z0-9+/]{16,}|(?:^|:\s*)[A-Za-z0-9+/]+={0,2}\s*$", re.M)
+_CHUNK = re.compile(r"[A-Za-z0-9+/]{16,}|(?:^[ \t]*|:\s*)[A-Za-z0-9+/]+={0,2}\s*$", re.M)
+_FILE_PATH = re.compile(r"(?:(?:[A-Za-z]:)?[\\/])?(?:[\w.-]+[\\/])*[\w.-]+\.[A-Za-z0-9]+")
 
 
 def without_data(value: str) -> str:
@@ -118,14 +119,25 @@ def reply_text(result: dict) -> dict:
     text = {k: v if isinstance(v, str) else "".join(v) for k, v in fields.items()}
     if offsets := _header_offsets(text):
         for key, value in fields.items():
-            # Only in a reply with an image header, omit Base64-shaped lines or long runs
-            # embedded in prose. Short single-token lines can be the very end of the image.
-            cut = offsets.get(key)
-            if cut is None and (chunk := _CHUNK.search(text[key])):
+            # A field can finish one image before starting another. Scan the prefix, even
+            # for a short final token immediately before the next header.
+            cut = offsets.get(key, len(text[key]))
+            if chunk := _CHUNK.search(text[key], 0, cut):
                 cut = chunk.start()
-            if cut is not None:
-                # A partial path, command or question must never be presented as a complete one.
-                fields[key] = value[:cut] + "[image omitted]" if isinstance(value, str) else ["[image omitted]"]
+            if cut == len(text[key]):
+                continue
+            if isinstance(value, str):
+                fields[key] = value[:cut] + "[image omitted]"
+            elif key == "files_changed" and key not in offsets:
+                # '/' is also Base64. Only treat it as a separator in a complete path with a
+                # suffix, and still check each component. A split or inline header always wins.
+                fields[key] = [
+                    path if _FILE_PATH.fullmatch(path) and not _CHUNK.search(path.replace("/", "\\"))
+                    else "[image omitted]" for path in value
+                ]
+            else:
+                # Never present part of a path, command or question as a complete one.
+                fields[key] = ["[image omitted]"]
     return fields
 
 

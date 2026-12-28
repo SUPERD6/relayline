@@ -135,6 +135,9 @@ class TestImageInput(AdapterEnv):
         # The fake updates fields in place. Put the header in its last free-text field.
         self.check_echo({"summary": "chunk: " + PARTS[2], "verification": PARTS[1], "next_step": PARTS[0]})
 
+    def test_a_second_header_cannot_hide_an_earlier_tail_in_run_files(self):
+        self.check_echo({"summary": PARTS[0], "verification": PARTS[1], "next_step": PARTS[2] + "\n" + ENCODED})
+
     def check_echo(self, reply):
         out = self.j("run", *READ, "--image", self.shot.name, "Read", env={"FAKE_RECEIPT": json.dumps(reply)})
         self.assertTrue(out["ok"])
@@ -601,6 +604,48 @@ def test_echo_filter_is_independent_of_json_key_order(parts):
         assert answer.ok and answer.result["summary"] == "Read the chart [image omitted]"
         for key in (*ids, "status", "commands_run", "open_questions"):
             assert answer.result[key] == reply[key]
+
+
+@pytest.mark.parametrize("separator", ["\n", " "])
+def test_earlier_tail_and_second_picture_are_removed_in_any_key_order(separator):
+    second = base64.b64encode(png(b"\0\1\2")).decode()
+    parts = PARTS[0], ENCODED[len(PARTS[0]):-8], ENCODED[-8:]
+    fields = {"summary": "Read both " + parts[0], "verification": parts[1],
+              "next_step": "  " + parts[2] + separator + second}
+    for keys in permutations(fields):
+        reply = {"status": "done", **{key: fields[key] for key in keys}}
+        line = codex.image_event(json.dumps({"type": "item.completed", "item": {
+            "type": "agent_message", "text": json.dumps(reply)}}))
+        assert not any(part in line for part in (*parts, second)), keys
+        answer = codex.parse_codex(line, "", 0, None)
+        assert answer.ok and answer.result["summary"] == "Read both [image omitted]"
+        assert answer.result["next_step"] == "[image omitted]"
+
+
+def test_image_echo_keeps_recognizable_changed_paths():
+    paths = ["src/components/NavigationBar.tsx", "src/lib/routing.ts", "README.md", "/src/lib/app.ts"]
+    for files in (paths[:1], paths):
+        reply = {"status": "done", "summary": ENCODED, "files_changed": files}
+        line = codex.image_event(json.dumps({"type": "item.completed", "item": {
+            "type": "agent_message", "text": json.dumps(reply)}}))
+        answer = codex.parse_codex(line, "", 0, None)
+        assert answer.ok and answer.result["files_changed"] == files
+        assert ENCODED not in line
+
+
+@pytest.mark.parametrize("tail", [PARTS[1], PARTS[2], f"src/{PARTS[1]}.tsx", f"src/{PARTS[2]}.tsx"])
+def test_a_path_does_not_authorize_an_echo_in_the_file_list(tail):
+    name = "src/components/NavigationBar.tsx"
+    for files in ([name, tail], [tail, name]):
+        reply = images.reply_text({"summary": PARTS[0], "files_changed": files})
+        assert name in reply["files_changed"] and "[image omitted]" in reply["files_changed"]
+        assert not any(part in json.dumps(reply) for part in PARTS)
+
+
+def test_path_shaped_fragments_cannot_restore_a_split_header():
+    files = ["src/" + ENCODED[:4], ENCODED[4:8] + ".tsx"]
+    reply = images.reply_text({"files_changed": files, "next_step": ENCODED[8:]})
+    assert not any(part in json.dumps(reply) for part in (*files, ENCODED[8:]))
 
 
 def test_diagnostic_categories_do_not_copy_arbitrary_output():
