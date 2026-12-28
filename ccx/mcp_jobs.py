@@ -1594,10 +1594,8 @@ class Jobs:
                 fix = latest
         if not fix:
             reply = self._short(rid, answer, running)
-            return reply | {"stop": _late_stop_message(out, None)} if out is not None else reply
-
-        # The job can still be waiting for the fix to be tagged after its record closed.
-        if rid == work or fix.get("state") == "running":
+        elif rid == work or fix.get("state") == "running":
+            # The job can still be waiting for the fix to be tagged after its record closed.
             reply = self._short(rid, fix, fix.get("state") == "running")
         else:
             # As in ccx_show, the answer carries the outcome but keeps its own author, summary and cost.
@@ -1605,16 +1603,18 @@ class Jobs:
             reply = self._short(rid, answer, running)
         # Until the fix is tagged, its record may still lack processes left by the original job.
         # List them too, without treating them as evidence that the fix itself was stopped.
-        rounds = self._rounds(fix)
-        if rounds[0].get("run_id") != work:
+        # The host can already list processes before the fix record is visible here.
+        rounds = self._rounds(fix) if fix else []
+        if rounds and rounds[0].get("run_id") != work:
             rounds = [fix]
         left = (out or {}).get("left_running") or {}
         if names := left_behind(answer, *rounds, others=left.get("others")):
             reply["left_running"] = names
         if out is None:
             return reply
-        followed = out.get("followed_from") == work and out.get("run_id") == fix["run_id"]
-        return reply | {"stop": _late_stop_message(out if followed else {}, fix)}
+        if fix and (out.get("followed_from") != work or out.get("run_id") != fix["run_id"]):
+            out = {}
+        return reply | {"stop": _late_stop_message(out, fix)}
 
     def decide(self, a: dict, cancel) -> dict:
         self._sweep()

@@ -2270,6 +2270,19 @@ class TestJobs(JobsEnv):
             out = jobs.call("ccx_decide", {"id": question, "decision": "stop"})
         self.assertEqual((out["state"], out.get("stop")), ("stopped", "the question had already ended"), out)
 
+    def test_a_remote_stop_lists_the_fix_processes_before_its_record_arrives(self):
+        jobs = self._jobs()
+        watch = {"pid": 2121, "name": "watch", "started": "2026-12-25 23:00:00"}
+        server = {"pid": 4242, "name": "server", "started": "2026-12-25 23:02:00"}
+        original = {"run_id": "r", "attempts": [{"left_running": [watch]}]}
+        stop = {"followed_from": "r", "run_id": "f", "state": "finished", "kind": "ok", "stopped": True,
+                "left_running": {"others": [server, watch]}}
+        with mock.patch.object(jobs, "_record", return_value=(original, False)), \
+                mock.patch.object(jobs, "_short", return_value={"id": "r", "left_running": ["2121 (watch)"]}):
+            reply = jobs._late_stop_reply("r", "r", stop)
+        self.assertEqual(reply["stop"], "the fix after its late review has ended, but not all it started")
+        self.assertCountEqual(reply["left_running"], ["2121 (watch)", "4242 (server)"])
+
     def test_what_a_stop_says_is_passed_on_as_it_is(self):
         jobs = self._jobs()
         nothing, soon = "not running: nothing to stop", "not running: nothing to stop yet. Its review fix round may start"
