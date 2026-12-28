@@ -23,6 +23,7 @@ def at_exit(path):
 
 @pytest.mark.parametrize("platform, stop, reused, should_end", [
     ("posix", "exit", False, True),
+    ("posix", "interrupt", False, True),  # Ctrl+C during cleanup must propagate without a second stop
     ("posix", "answer", False, True),    # a result already completed is still handed back
     ("posix", "watcher", False, True),   # stop exactly once even when the watcher got there first
     ("posix", None, False, False),       # an ordinary exit leaves its programs running
@@ -40,6 +41,8 @@ def test_stop_at_wait_targets_only_the_subagents_group(tmp_path, monkeypatch, pl
     def end_tree(pid, reap=None):
         groups.append(pid)
         ended.set()
+        if stop == "interrupt":
+            raise KeyboardInterrupt
         return True
 
     def wait():
@@ -65,9 +68,9 @@ def test_stop_at_wait_targets_only_the_subagents_group(tmp_path, monkeypatch, pl
     monkeypatch.setattr(runners, "kill_tree", end_tree)
     inv = Invocation(argv=[sys.executable], stdin="", cwd=tmp_path)
     file = request if stop == "watcher" else at_exit(request)
-    oc, _, _ = runners.execute("codex", inv, 60, {}, stop_file=file, watch_every=0.05)
-
-    assert (oc.ok, oc.kind == "user_stopped") == (completed, not completed)
+    with pytest.raises(KeyboardInterrupt) if stop == "interrupt" else contextlib.nullcontext():
+        oc, _, _ = runners.execute("codex", inv, 60, {}, stop_file=file, watch_every=0.05)
+        assert (oc.ok, oc.kind == "user_stopped") == (completed, not completed)
     assert groups == ([proc.pid] if should_end else [])
     assert jobs == (["job"] if platform == "nt" else [])
     proc.kill.assert_not_called()

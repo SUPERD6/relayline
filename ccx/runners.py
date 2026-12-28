@@ -1263,9 +1263,12 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
             nonlocal group_ended
             if os.name != "nt" and proc.poll() is not None:
                 # #1950: the group can outlive its leader. Once wait has reaped it, a live pid means reuse.
-                if not group_ended and not pid_alive(proc.pid):
-                    end_tree(proc.pid)
-                group_ended = True
+                if not group_ended:
+                    # end_tree finishes cleanup even on Ctrl+C. Do not signal a second time or
+                    # revisit a PID already seen in use when the exception handler calls _stop.
+                    group_ended = True
+                    if not pid_alive(proc.pid):
+                        end_tree(proc.pid)
                 return
             try:
                 found, whole, more = look_under(proc.pid)
