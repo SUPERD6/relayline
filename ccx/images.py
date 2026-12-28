@@ -14,6 +14,7 @@ from itertools import islice
 from pathlib import Path
 
 from .gitpaths import path_stays_inside
+from .prompts import NEEDS_WRITE
 
 MAX_COUNT = 4
 MAX_BYTES = 5 * 1024 * 1024
@@ -71,7 +72,12 @@ def _spaced(literal: str) -> str:
     return r"\s*".join(map(re.escape, literal))
 
 
-_HEADERS = ("data:image", "iVBORw0K", r"\x89PNG", "\x89PNG")
+_PNG = b"\x89PNG\r\n\x1a\n"
+# Look for the file signature, regardless of the label on a dump. Whitespace
+# and field splits are handled by the same scanner for every representation.
+_HEADERS = ("data:image", base64.b64encode(_PNG[:6]).decode(), r"\x89PNG", "\x89PNG",
+            _PNG.hex(), ",".join(map(str, _PNG)), "".join(fr"\x{byte:02x}" for byte in _PNG),
+            ",".join(f"0x{byte:02x}" for byte in _PNG))
 _INLINE = re.compile("|".join(map(_spaced, _HEADERS)), re.I)
 _OMITTED = "[image omitted]"
 # For an unfinished image only, require every token to look like prose or a path.
@@ -282,6 +288,14 @@ def reply_text(result: dict) -> dict:
                     kept.append(item if safe else _OMITTED)
                     start = stop + 1
                 fields[key] = kept
+    # delegate.run treats these blocked replies as a stop. Redacting the
+    # summary must not cause an escalation or another send of the files.
+    if result.get("status") == "blocked" and fields.get("summary") == _OMITTED:
+        summary = result["summary"].lstrip()
+        for marker in (NEEDS_WRITE, "SPLIT"):
+            if summary[:len(marker)].upper() == marker:
+                fields["summary"] = marker + ": " + _OMITTED
+                break
     return fields
 
 
@@ -295,7 +309,7 @@ class Image:
 def _png(raw: bytes) -> bool:
     """Check the container, dimensions and bounded scanline stream of a non-interlaced PNG.
     Pixel decoding belongs to the receiving tool."""
-    if not raw.startswith(b"\x89PNG\r\n\x1a\n") or raw[8:16] != b"\0\0\0\rIHDR" or len(raw) < 33:
+    if not raw.startswith(_PNG) or raw[8:16] != b"\0\0\0\rIHDR" or len(raw) < 33:
         return False
     width, height, bits, color, compression, filtering, interlace = struct.unpack(">IIBBBBB", raw[16:29])
     channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color)

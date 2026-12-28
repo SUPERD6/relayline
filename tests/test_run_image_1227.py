@@ -114,6 +114,46 @@ class TestImageInput(AdapterEnv):
                 self.assertEqual(out["image_input"]["status"], "rejected")
                 self.assertEqual(len(self.calls()), before + 1)
 
+    def test_upload_refusal_uses_the_selected_filename(self):
+        screenshot = self.work / "Screenshot 2026-12-27 at 1.02.03 PM.png"
+        screenshot.write_bytes(png())
+        out = self.j("run", *READ, "--image", self.shot.name, "--image", screenshot.name, "Read", code=2,
+                     env={"FAKE_ERROR_EVENT": "Could not upload file: " + screenshot.name,
+                          "FAKE_SUMMARY": "success despite refusal"})
+        self.assertEqual(out["kind"], "image_refused")
+        self.assertNotIn("success despite refusal", json.dumps(out))
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_hex_dump_stays_out_of_the_receipt_and_run_files(self):
+        echo = png().hex()
+        out = self.j("run", *READ, "--image", self.shot.name, "Read", env={"FAKE_SUMMARY": "PNG bytes: " + echo})
+        folder = self.hub / "ccx" / "runs" / out["run_id"]
+        self.assertTrue(list(folder.glob("events.*.log")))
+        leaked = [f.name for f in folder.rglob("*") if f.is_file() and echo.encode() in f.read_bytes()]
+        self.assertEqual(leaked, [])
+        self.assertNotIn(echo, json.dumps(out))
+        self.assertNotIn(echo, json.dumps(self.rec(out["run_id"])))
+
+    def test_redaction_does_not_retry_a_blocked_control_reply(self):
+        for marker in ("NEEDS_WRITE", "SPLIT"):
+            with self.subTest(marker=marker):
+                before = len(self.calls())
+                reply = {"status": "blocked", "summary": marker + ": Edit the button", "verification": PARTS[0]}
+                out = self.j("run", *READ, "--image", self.shot.name, "Read", env={"FAKE_RECEIPT": json.dumps(reply)})
+                self.assertEqual(out["kind"], marker.lower())
+                self.assertEqual(len(self.calls()), before + 1)
+                self.assertNotIn(PARTS[0], json.dumps(self.rec(out["run_id"])))
+
+    def test_text_only_turn_keeps_the_normal_codex_result(self):
+        summary = "PNG bytes: " + png().hex()
+        out = self.j("run", *READ, "Read", env={"FAKE_SUMMARY": summary,
+                                               "FAKE_ERROR_EVENT": "Could not upload file: shot.png"})
+        self.assertTrue(out["ok"])
+        # The ordinary CLI still masks long hex strings when printing the receipt.
+        self.assertEqual(out["summary"], "PNG bytes: [redacted]")
+        self.assertNotIn("image_input", out)
+        self.assertEqual(attached(self.calls()[-1]), [])
+
     def test_prefixed_chunks_in_diagnostics_are_not_kept(self):
         for exit_code in (0, 1):
             with self.subTest(exit_code=exit_code):
@@ -527,6 +567,19 @@ def test_rejection_must_target_the_input(source, message, refused):
         assert answer.ok and answer.result["status"] == "done"
 
 
+def test_diagnostic_treats_selected_paths_as_a_unit(tmp_path):
+    shot = tmp_path / "preview" / "report.txt [draft]; 10.30 am.PNG"
+    names = codex.image_names(["exec", "--image", str(shot), "--json"], tmp_path)
+    for name in (shot.name, str(shot), shot.relative_to(tmp_path).as_posix()):
+        message = "Could not upload file: " + name
+        assert codex.image_diagnostic(message, names).strip() == codex.IMAGE_REFUSED
+        for event in (message, json.dumps({"type": "warning", "message": message})):
+            assert codex.IMAGE_REFUSED in codex.image_event(event, names=names)
+        for other in ("Could not upload file: notes.txt about " + name,
+                      "Failed to read metadata for " + name, message + ".txt"):
+            assert codex.IMAGE_REFUSED not in codex.image_diagnostic(other, names)
+
+
 def test_upload_failure_quoted_in_the_answer_is_not_a_diagnostic():
     reply = {"status": "done", "summary": "The test expected 'Failed to upload file: shot.png'."}
     event = {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(reply)}}
@@ -617,6 +670,30 @@ def test_the_inline_header_and_its_payload_may_span_reply_fields(fields):
     assert answer.ok and answer.result["status"] == "done"
     assert (answer.result["task_id"], answer.result["dispatch_id"]) == ("original", "turn")
     assert "omitted" in line and not any(p in line for p in (*PARTS, ENCODED[:4], ENCODED[4:30], ENCODED[30:]))
+
+
+@pytest.mark.parametrize("dump", [
+    png().hex(), png().hex(" ").upper(), ", ".join(map(str, png())),
+    "".join(fr"\x{b:02x}" for b in png()), ", ".join(f"0x{b:02X}" for b in png()),
+], ids=["hex", "spaced", "decimal", "escaped", "prefixed"])
+def test_dump_signature_can_cross_fields_without_a_label(dump):
+    reply = images.reply_text({"verification": dump[10:], "summary": "Read " + dump[:10],
+                               "commands_run": ["pytest -q"]})
+    assert reply == {"summary": "Read [image omitted]", "verification": "[image omitted]",
+                     "commands_run": ["pytest -q"]}
+
+
+def test_plain_hexadecimal_and_control_text_are_kept_without_a_picture():
+    fields = {"summary": "NEEDS_WRITE: Edit the button", "verification": "Commit " + "abcd0123" * 5}
+    assert images.reply_text({"status": "blocked", **fields}) == fields
+
+
+@pytest.mark.parametrize("marker", ["NEEDS_WRITE", "SPLIT"])
+def test_only_a_leading_blocked_marker_survives_an_unsafe_summary(marker):
+    fields = {"status": "blocked", "summary": "  " + marker.lower() + ": " + PARTS[1], "verification": PARTS[0]}
+    assert images.reply_text(fields)["summary"] == marker + ": [image omitted]"
+    assert images.reply_text({**fields, "status": "done"})["summary"] == "[image omitted]"
+    assert images.reply_text({**fields, "summary": "See " + fields["summary"]})["summary"] == "[image omitted]"
 
 
 @pytest.mark.parametrize("parts", [PARTS, (ENCODED[:4], ENCODED[4:30], ENCODED[30:]),

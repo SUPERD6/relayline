@@ -1281,13 +1281,15 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
             except Exception:  # noqa: BLE001 — bookkeeping must never kill the run
                 pass
         if agent == "codex" and "--image" in inv.argv:
-            from .agents.codex import image_diagnostic, image_event
+            from .agents.codex import image_diagnostic, image_event, image_names
+
+            names = image_names(inv.argv, inv.cwd)
 
             def decode(raw):
-                return image_event(decode_output(raw), inv.receipt)
+                return image_event(decode_output(raw), inv.receipt, names)
 
             def diagnostic(raw):
-                return image_diagnostic(decode_output(raw))
+                return image_diagnostic(decode_output(raw), names)
         else:
             decode = diagnostic = decode_output
         t_err = threading.Thread(target=lambda: err_chunks.extend(s for raw in proc.stderr if (s := diagnostic(raw))),

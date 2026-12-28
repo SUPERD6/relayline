@@ -383,7 +383,20 @@ _REJECTION = re.compile(
     r"no image support|omitted|discarding)\b", re.I)
 
 
-def image_event(line: str, expected: dict | None = None) -> str:
+def image_names(argv: list[str], cwd: Path) -> re.Pattern[str] | None:
+    """Spellings of this launch's attachments, with the most specific first."""
+    names = set()
+    for flag, arg in zip(argv, argv[1:]):
+        if flag == "--image":
+            path = Path(arg)
+            names.update((path.name, str(path), path.as_posix()))
+            if path.is_relative_to(cwd):
+                relative = path.relative_to(cwd)
+                names.update((str(relative), relative.as_posix()))
+    return re.compile("|".join(map(re.escape, sorted(names, key=len, reverse=True))), re.I) if names else None
+
+
+def image_event(line: str, expected: dict | None = None, names: re.Pattern[str] | None = None) -> str:
     """Rebuild only the JSONL fields used by ccx, before a live callback, parsing or logging.
 
     Physical wraps and malformed lines have no safe boundary for a payload. A final message has
@@ -395,7 +408,7 @@ def image_event(line: str, expected: dict | None = None) -> str:
         event = loads_deep_safe(line)
     except ValueError:
         # An older CLI can reject the flag before it starts emitting JSON.
-        if image_diagnostic(line).strip() != IMAGE_REFUSED:
+        if image_diagnostic(line, names).strip() != IMAGE_REFUSED:
             return ""
         event = {"type": "error", "message": IMAGE_REFUSED}
     if not isinstance(event, dict):
@@ -420,7 +433,7 @@ def image_event(line: str, expected: dict | None = None) -> str:
         error = event.get("error")
         fields = [event.get("message"), event.get("code"), event.get("detail")]
         fields += [error.get("message"), error.get("code")] if isinstance(error, dict) else [error]
-        safe = image_diagnostic(" ".join(s for s in fields if isinstance(s, str))).strip()
+        safe = image_diagnostic(" ".join(s for s in fields if isinstance(s, str)), names).strip()
         if kind == "warning" and safe != IMAGE_REFUSED:
             return ""
         out = {"type": codex_log.TURN_FAILED if kind == codex_log.TURN_FAILED else "error",
@@ -470,9 +483,14 @@ def _png_input(clause: str) -> bool:
     return False
 
 
-def image_diagnostic(line: str) -> str:
+def image_diagnostic(line: str, names: re.Pattern[str] | None = None) -> str:
     """stderr is unframed. Keep only recognized diagnostic categories, never arbitrary lines or continuations."""
     from ..images import without_data
+    if names:
+        # Recognize the actual path before splitting clauses or guessing extensions.
+        # Keep the surrounding words: "metadata for X" and "notes.txt about X"
+        # are not failures to upload X. No diagnostic text is returned verbatim.
+        line = names.sub("selected.png", line)
     line = without_data(line)
     lower = line.lower().replace("_", " ")
     if "blocked by policy" in lower and "exec command" in lower:
