@@ -138,11 +138,14 @@ _FILE_TOKEN = re.compile(rf"\s*{_FILE_STEM}\.\w+")
 # A follow-up test is not part of the target. Strip it only at the very end so
 # a description of a test ("再测一下的进展") cannot become an edit.
 _FINAL_TEST = re.compile(r"\s*(?:完成[以之]?后\s*再?|再)" + _TEST_STEP + r"$")
+# A separate instruction after the edit is not a completion report.
+_FOLLOW_UP = re.compile(r"\s*完成[以之]?后\s*再?\s*(?:提交|推送|打包|部署|发布)(?!.*[的了])(?P<what>[\w ./-]*)")
 # A protected subject is enough to veto an edit even if its new value is
 # unfamiliar. Only a complete action below can override the report checks.
 _SUBJECT = re.compile(_PLEASE + rf"把\s*(?P<subject>{_FILE_STEM})\s*(?:删掉|[改换][成为]\s*(?P<value>{_FILE_STEM})?)")
+_FILE_NAME = rf"{_FILE_STEM}\.[a-zA-Z][a-zA-Z0-9_]*"
 _FILE_EDIT = re.compile(
-    _PLEASE + rf"(?:{_FILE_VERB}|改)\s*(?P<file>{_FILE_STEM}\.[a-zA-Z][a-zA-Z0-9_]*)"
+    _PLEASE + rf"(?:{_FILE_VERB}|改)\s*(?P<file>{_FILE_NAME}(?:\s*、\s*{_FILE_NAME})*)"
     r"(?:文件)?(?:\s*(?:[里中]的\s*(?P<member>\w+)|的\s*(?P<subject>\w+)|(?P<tail>[\u4e00-\u9fff]\w*)))?"
     r"(?=\s|[,，。;；!！:：.]|$)")
 _FILE_REPORT = re.compile(r"已|完成|上线|进展|进度|情况|结果|完毕|成功|结束|做好|改好了")
@@ -226,34 +229,36 @@ def _direct_edit(clause: str):
 def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
     """None for a report or a test flow, an empty dict for an order with no parsed target."""
     action = parts[i]
-    test = ""
+    step = ""
     # 完成后再测一下 gives a sequence, while 完成 reports a result. Look
-    # past a whole test step for a status, regardless of the type of edit.
-    if (i + 2 < len(parts) and parts[i + 1] in ",，"
-            and _FINAL_TEST.fullmatch(parts[i + 2].rstrip(" .。;；!！\n"))):
-        test = parts[i + 2]
-        i += 2
+    # past a whole step for a status, regardless of the type of edit.
+    if i + 2 < len(parts) and parts[i + 1] in ",，":
+        following = parts[i + 2].rstrip(" .。;；!！\n")
+        follow = _FOLLOW_UP.fullmatch(following)
+        if _FINAL_TEST.fullmatch(following) or (follow and not _FILE_REPORT.search(follow["what"]) and not _WRONG.search(following)):
+            step = parts[i + 2]
+            i += 2
     news = _NEWS.match(action)
     subject = _subject(action)
     if i + 2 < len(parts):
         mark, tail = parts[i + 1:i + 3]
         if _STATUS.match(mark + tail):
             return None
-        if mark in ":：" and (test or news or subject):
+        if mark in ":：" and (step or news or subject):
             tail = tail.strip(" .。;；!！\n")
             if tail and not _READ_ONLY.match(tail):
                 return None
 
     if direct := _direct_edit(action):
         return direct.groupdict()
-    # Check the action alone for news, and with the test for a flow to
+    # Check the action alone for news, and with the next step for a flow to
     # exercise. A comma cannot turn a test into a request to edit.
-    if news or _NOT_AN_EDIT.match(action) or (test and _NOT_AN_EDIT.match(action + test)):
+    if news or _NOT_AN_EDIT.match(action) or (step and _NOT_AN_EDIT.match(action + step)):
         return None
     if subject:
         return subject.groupdict()
-    # An ordinary edit followed by a test must still respect named limits.
-    return {"subject": action.strip()} if test else {}
+    # An ordinary edit followed by another step must still respect named limits.
+    return {"subject": action.strip()} if step else {}
 
 
 def _orders(t: str, protected: tuple[str, ...] = ()) -> bool:
@@ -358,15 +363,21 @@ def _protected_end(t: str, end: int) -> int:
     return end
 
 
+def _objects(fields: dict[str, str | None]):
+    """A Chinese list separator can join file names within one clause."""
+    for key, word in fields.items():
+        if word and key != "quote":
+            for part in word.split("、") if key == "file" else (word,):
+                yield key, part.strip()
+
+
 def _conflicts(fields: dict[str, str | None], protected: tuple[str, ...]) -> bool:
     """Compare the target, not the follow-up test. Treat overlapping names conservatively."""
     # A ban outside the code ("不动代码以外的") leaves the code itself editable.
     scope = " ".join(part for part in protected if not re.fullmatch(_SOURCE_NOUN + r"[以之]外的?", part))
     scope = scope.casefold().replace("\\", "/")
     targets = []
-    for key, word in fields.items():
-        if not word or key == "quote":
-            continue
+    for key, word in _objects(fields):
         name = word.casefold().replace("\\", "/")
         if key not in ("file", "subject", "value") or not _FILE_TOKEN.fullmatch(name):
             targets.append(name)
@@ -382,7 +393,7 @@ def _conflicts(fields: dict[str, str | None], protected: tuple[str, ...]) -> boo
             continue
         targets.extend((name, path[-1]))
         # Compare plain names only. Do not guess which files a pattern protects.
-        if not re.fullmatch(r"""[\w\s.,，:：()（）/'"`-]+""", scope):
+        if not re.fullmatch(r"""[\w\s.,，、:：()（）/'"`-]+""", scope):
             return True
         # Keep a specific protected file ("tests.toml") distinct from a type ("toml").
         names = set(re.findall(r"[^\W_]+(?:\.[^\W_]+)*", scope))
