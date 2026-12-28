@@ -97,6 +97,7 @@ class TestImageInput(AdapterEnv):
 
     def test_image_failure_overrides_a_successful_answer_and_zero_exit(self):
         for name, message in (("FAKE_ERROR_ITEM", "Could not attach image. Ignoring this input."),
+                              ("FAKE_ERROR_EVENT", "Input image rejected: blocked by policy"),
                               ("FAKE_ERROR_EVENT", "Image input is not supported by this model.")):
             with self.subTest(name=name):
                 before = len(self.calls())
@@ -123,6 +124,20 @@ class TestImageInput(AdapterEnv):
                         if f.is_file():
                             self.assertNotIn(part.encode(), f.read_bytes(), f)
                 self.assertEqual(out["image_input"]["status"], "requested")
+
+    def test_a_single_echo_cannot_continue_in_the_receipt_or_run_files(self):
+        reply = dict(zip(("summary", "verification", "next_step"), PARTS))
+        out = self.j("run", *READ, "--image", self.shot.name, "Read", env={"FAKE_RECEIPT": json.dumps(reply)})
+        self.assertTrue(out["ok"])
+        folder = self.hub / "ccx" / "runs" / out["run_id"]
+        rec = self.rec(out["run_id"])
+        self.assertIn("omitted", rec["result"]["summary"])
+        for part in PARTS:
+            self.assertNotIn(part, json.dumps(out))
+            self.assertNotIn(part, json.dumps(rec))
+            for f in folder.rglob("*"):
+                if f.is_file():
+                    self.assertNotIn(part.encode(), f.read_bytes(), f)
 
     def test_invalid_receipt_id_cannot_become_missing(self):
         rid = self.j("run", *READ, "Read")["run_id"]
@@ -444,16 +459,21 @@ def test_refusals_and_recoverable_diagnostics_are_distinct():
     result = codex.image_event(json.dumps(event))
     for msg in ("failed to load image", "input image ignored", "unexpected argument '--image'",
                 "model does not support images", "invalid_image", "Image could not be decoded",
-                "Input image omitted", "image too large", "--image blocked by policy"):
+                "Input image omitted", "image too large", "--image blocked by policy",
+                "Input image rejected: blocked by policy", "Unable to read image file: shot.png",
+                "Failed while decoding shot.png", "Failed to upload picture.png"):
         warning = codex.image_event(json.dumps({"type": "warning", "message": msg}))
         for out, err in ((result + warning, ""), (result, codex.image_diagnostic(msg))):
             answer = codex.parse_codex(out, err, 0, None)
             assert not answer.ok and answer.kind == "image_refused" and answer.result is None, msg
     for msg in ("reconnecting after a failed request", "transient error " + PARTS[1],
+                "Failed to update thumbnail cache for shot.png, input attached successfully",
+                "Image cache update failed", "Failed to update image preview", "Unable to read thumbnail for shot.png",
                 "connection failed, retrying: data:image/png;base64," + ENCODED):
-        diagnostic = codex.image_event(json.dumps({"type": "error", "message": msg}))
-        assert codex.parse_codex(result + diagnostic, "", 0, None).ok, msg
-        assert not any(part in diagnostic for part in PARTS)
+        for kind in ("error", "warning"):
+            diagnostic = codex.image_event(json.dumps({"type": kind, "message": msg}))
+            assert codex.parse_codex(result + diagnostic, codex.image_diagnostic(msg), 0, None).ok, msg
+            assert not any(part in diagnostic for part in PARTS)
     assert codex.image_diagnostic("exec_command failed: read shot.png rejected: blocked by policy").strip() == "blocked by policy"
     assert "try again at" in codex.image_diagnostic("Usage limit reached, try again at Mar 19th, 2035 2:15 PM")
 
@@ -502,6 +522,21 @@ def test_embedded_result_keeps_identifiers_and_safe_fields_only():
     assert not codex.image_event('{"type": "error", "message": "' + PARTS[0])
     assert not codex.image_event(PARTS[1])
     assert not codex.image_event(PARTS[2] + '"}')
+
+
+@pytest.mark.parametrize("fields", [
+    {"summary": PARTS[0], "verification": PARTS[1], "next_step": PARTS[2]},
+    {"summary": "Read " + ENCODED[:4], "open_questions": [ENCODED[4:30]], "next_step": ENCODED[30:]},
+    {"summary": "Read the chart", "commands_run": [PARTS[0]], "open_questions": [PARTS[1]], "verification": PARTS[2]},
+])
+def test_the_inline_header_and_its_payload_may_span_reply_fields(fields):
+    reply = {"status": "done", **fields, "task_id": "original", "dispatch_id": "turn"}
+    line = codex.image_event(json.dumps({"type": "item.completed", "item": {
+        "type": "agent_message", "text": json.dumps(reply)}}))
+    answer = codex.parse_codex(line, "", 0, None)
+    assert answer.ok and answer.result["status"] == "done"
+    assert (answer.result["task_id"], answer.result["dispatch_id"]) == ("original", "turn")
+    assert "omitted" in line and not any(p in line for p in (*PARTS, ENCODED[:4], ENCODED[4:30], ENCODED[30:]))
 
 
 def test_diagnostic_categories_do_not_copy_arbitrary_output():

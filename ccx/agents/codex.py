@@ -364,7 +364,9 @@ WINDOWS_SHELL = ("[ccx note: Windows] Your shell is Windows PowerShell 5.1. File
 
 
 IMAGE_REFUSED = "Codex rejected or ignored an --image input. Check native image support and the selected files."
-_IMAGE = re.compile(r"(?:--image\b|\bimages?\b|\bpng\b)", re.I)
+_IMAGE = re.compile(r"(?:--image\b|\bimages?\b(?!\s+(?:cache|thumbnails?|previews?)\b)|(?<![.\w])png\b)", re.I)
+_FILE_ACTION = re.compile(r"\b(?:attach(?:ing)?|decod(?:e|ing)|(?:load|open|read|send|upload)(?:ing)?)\b"
+                          r"(?!\s+(?:cache|thumbnails?|previews?)\b)", re.I)
 _REJECTION = re.compile(
     r"\b(?:unsupported|invalid|unrecognized|unexpected|ignored?|ignoring|skipped|skipping|discarded|dropped|"
     r"rejected|refused|unreadable|missing|failed|failure|unable|cannot|can't|couldn't|not (?:be )?(?:found|available|"
@@ -380,7 +382,7 @@ def image_event(line: str, expected: dict | None = None) -> str:
     Physical wraps and malformed lines have no safe boundary for a payload. A final message has
     two levels of JSON escaping: remove data only after decoding both, preserving status and IDs.
     """
-    from ..images import without_data
+    from ..images import reply_text, without_data
 
     try:
         event = loads_deep_safe(line)
@@ -431,15 +433,9 @@ def image_event(line: str, expected: dict | None = None) -> str:
                     value = result[key]
                     valid = isinstance(value, str) and (expected is None or value == expected.get(key))
                     kept[key] = value if value in (None, "") or valid and without_data(value) == value else False
-            for key in ("status", "summary", "verification", "next_step"):
-                if isinstance(value := result.get(key), str):
-                    kept[key] = without_data(value)
-            for key in ("commands_run", "files_changed", "open_questions"):
-                if isinstance(values := result.get(key), list):
-                    # A list can itself be the chunks of a single image.
-                    kept[key] = [v for v in values if isinstance(v, str)]
-                    if any(without_data(v) != v for v in kept[key]):
-                        kept[key] = ["[image omitted]"]
+            if isinstance(status := result.get("status"), str):
+                kept["status"] = status if status in ("done", "partial", "blocked", "failed") else "failed"
+            kept.update(reply_text(result))
             if not kept:
                 return ""
             out["item"] = {"type": what, "text": json.dumps(kept)}
@@ -461,11 +457,15 @@ def image_diagnostic(line: str) -> str:
     from ..images import without_data
     line = without_data(line)
     lower = line.lower().replace("_", " ")
-    if "blocked by policy" in lower and ("exec command" in lower or "rejected:" in lower):
+    if "blocked by policy" in lower and "exec command" in lower:
         return "blocked by policy\n"
-    subject = lower.replace("[image omitted]", "")
-    if _IMAGE.search(subject) and (_REJECTION.search(subject) or "blocked by policy" in subject):
-        return IMAGE_REFUSED + "\n"
+    # A failure updating a thumbnail cache and a successful input can be reported on the same line.
+    for subject in re.split(r"[,;\n]+|[.!?]\s+", lower.replace("[image omitted]", "")):
+        path = subject.rfind(".png")
+        if not _IMAGE.search(subject) and not (path > 0 and _FILE_ACTION.search(subject, 0, path)):
+            continue
+        if _REJECTION.search(subject) or "blocked by policy" in subject:
+            return IMAGE_REFUSED + "\n"
     if "blocked by policy" in lower:
         return "blocked by policy\n"
     lower = line.lower()

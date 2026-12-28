@@ -74,6 +74,27 @@ def without_data(value: str) -> str:
     return value[:hit.start()] + "[image omitted]" if hit else value
 
 
+def reply_text(result: dict) -> dict:
+    """Treat free text as a single stream. Neither a field change nor a list ends an inline payload."""
+    fields = {}
+    for key, value in result.items():
+        if key in ("summary", "verification", "next_step") and isinstance(value, str):
+            fields[key] = value
+        elif key in ("commands_run", "files_changed", "open_questions") and isinstance(value, list):
+            fields[key] = [v for v in value if isinstance(v, str)]
+    # Search after JSON decoding, including the case where the header itself straddles fields.
+    text = "".join(v if isinstance(v, str) else "".join(v) for v in fields.values())
+    if hit := _INLINE.search(text):
+        remaining = hit.start()
+        for key, value in fields.items():
+            size = len(value) if isinstance(value, str) else sum(map(len, value))
+            if size and size > remaining:
+                # A partial path, command or question must never be presented as a complete one.
+                fields[key] = value[:remaining] + "[image omitted]" if isinstance(value, str) else ["[image omitted]"]
+            remaining = max(0, remaining - size)
+    return fields
+
+
 @dataclass(frozen=True)
 class Image:
     path: Path
