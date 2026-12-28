@@ -17,7 +17,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from . import agents, apispec, available, holds, jobcost, joblimits, ledger, livecap, nod, project, projects, queue, review_tests, viewdata, waiting
+from . import agents, apispec, available, holds, jobcost, joblimits, ledger, livecap, nod, project, projects, queue, queueruns, review_tests, viewdata, waiting
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, told, unreadable, when
 from .config import hub_away
 from .decisions import describe, shown
@@ -214,6 +214,7 @@ class Reads:
         self.queues, self.about = {}, {}                   # about: {id of a need: what an answer to it goes to}
         self.standing = {}                                # the standing yes of each readable queue
         self._queue_read: dict[Path, bool] = {}            # every project checked, even if empty, and whether its queue was read in full
+        self._uncertain: set[str] = set()                  # jobs with a conflicting or damaged claim in their own queue
         self._piece_owners: dict[str, Path] = {}           # displayed project folder by queue need id
         self._where: dict[Path, str] = {}                  # only for one look: a context file can redirect a command
         self.does = set(does)                              # does: the calls whose buttons are named
@@ -272,10 +273,13 @@ class Reads:
             try:
                 if job.unreadable:
                     raise ValueError
-                good[job.id] = Facts(self.rd, job, verdicts, landed, review_on, lang, came.get(job.id), tips)
-                if adopted:
-                    good[job.id].adoptions = sorted((rid, adopted[rid]) for rid in job.ids if rid in adopted)
-                if not (f := good[job.id]).running:
+                f = good[job.id] = Facts(self.rd, job, verdicts, landed, review_on, lang, came.get(job.id), tips)
+                home = job.homes[f.work["run_id"]]
+                if f.apart and (job.id in self._uncertain or not self._queue_read.get(home)):
+                    f.adoptions = None
+                elif adopted:
+                    f.adoptions = sorted((rid, adopted[rid]) for rid in job.ids if rid in adopted)
+                if not f.running:
                     f.queue_root, f.listed = next((listed[rid] for rid in job.ids if rid in listed and f.goes_on_by_itself(rid)), (None, None))
             except DAMAGED:                                # a damaged one hides no other
                 bad[job.id] = job
@@ -337,9 +341,12 @@ class Reads:
             adopted = it.get("adopted") is True and rid == it.get("run") and not label.startswith("q:")
             if (job.root != owner or job.homes[job.id] != root or job.homes[rid] != root
                     or not adopted and label != f"q:{it['id']}"
-                    or rec.get("asked_in") and Path(rec["asked_in"]) != root
                     or rid == it.get("run") and it.get("worktree") and Path(it["worktree"]) != Path(rec["cwd"])):
                 return None
+            # q accept can adopt a private copy at the checkout root even when the person started it below.
+            if rec.get("asked_in") and Path(rec["asked_in"]) != root:
+                if not (adopted and it.get("worktree") and queueruns.given_below(root, rec)):
+                    return None
             jobs.add(job.id)
         return jobs
 
@@ -352,7 +359,9 @@ class Reads:
         for i, jobs in claims.items():
             if jobs is None or any(counts[job] > 1 for job in jobs):
                 self.unread.add("needs")
-                del q["items"][i]
+                rid = q["items"].pop(i).get("run")
+                if rid in records and (job := records[rid][0]).homes[rid] == root:
+                    self._uncertain.add(job.id)
         q["order"] = [i for i in q["order"] if i in q["items"]]
         return q
 
@@ -367,6 +376,7 @@ class Reads:
     def _queues(self, jobs) -> dict[Path, dict]:
         out = {}
         self.standing.clear()
+        self._uncertain.clear()
         records = {rec["run_id"]: (job, rec) for job in jobs.values() for rec in job.runs}
         self._queue_read = dict.fromkeys(self._queue_roots(jobs), False)
         for root in self._queue_read:
@@ -632,9 +642,13 @@ class Reads:
                 self._piece_owners[nid] = owner
             for it, amount in stopped:
                 # Refresh the hint if the command would select a different queue, even without a new event.
+                hint = self._piece_retry(it["id"], amount, where, lang)
+                if not where and root in labels:
+                    # In a manual hint the command cannot identify the folder. Keep names out of inline code.
+                    hint = labels[root].replace("`", "ˋ") + " · " + hint
                 nid = need("cap", [str(root), it["id"], amount, bool(where)], "piece_cap", project=pid,
                            since=when(it.get("updated")) or when(it.get("added")), why=line(it.get("title"), 200),
-                           yourself=self._piece_retry(it["id"], amount, where, lang))
+                           yourself=hint)
                 self._piece_owners[nid] = owner
         # what is no run and no piece: `ccx now` and the workbench list the same
         asks, lost = waiting.asks(self.p, scratch=viewdata.scratch_roots(self.p))
@@ -696,8 +710,14 @@ class Reads:
                 return ""
             if not (where := self._piece_folder(root)) or not (q := self._read_queue(root)):
                 return ""
-            if any(ledger.load_run(self.p, r["run_id"]) != r for r in f.job.runs if r["run_id"] in (row["run"], rid)):
-                return ""
+            for rec in f.job.runs:
+                if rec["run_id"] not in (row["run"], rid):
+                    continue
+                if ledger.load_run(self.p, rec["run_id"]) != rec:
+                    return ""
+                if row.get("adopted") and rec.get("asked_in") and Path(rec["asked_in"]) != root:
+                    if not queueruns.given_below(root, rec):
+                        return ""
             items = q["items"]
             if items.get(row["id"]) != row or queue.norm_id(rid, items) in items:
                 return ""
@@ -706,6 +726,20 @@ class Reads:
             return where
         except DAMAGED:
             return ""
+
+    def copy_queue_unchanged(self, f: Facts) -> bool:
+        """A new adoption or unreadable journal since the last look must not turn into a plain copy-back."""
+        root = f.job.homes[f.work["run_id"]]
+        ids = f.job.ids
+
+        def claims(q):
+            return {i: it for i, it in q.get("items", {}).items() if it.get("run") in ids}
+
+        try:
+            q = self._read_queue(root)
+            return q is not None and claims(q) == claims(self.queues.get(root, {}))
+        except DAMAGED:
+            return False
 
     @staticmethod
     def _piece_folder(root: Path) -> str:

@@ -2,7 +2,6 @@
 works on the queue now. Read by the queue commands, the page and the workbench. Reads only."""
 from __future__ import annotations
 
-import functools
 import json
 import socket
 import subprocess
@@ -52,7 +51,7 @@ def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[
     since = time.strftime("%Y%m%d-%H%M%S", time.localtime(float(it.get("updated") or it.get("added") or 0) - 5))
     if it.get("live"):       # named before the row was written, which may have waited long for the queue (#1632)
         since = min(since, str(it["live"]))
-    out = []
+    out, tops = [], {}
     for d in sorted(p.runs.iterdir()):
         if d.name < since or not (d / "run.json").exists():
             continue
@@ -60,7 +59,7 @@ def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[
             rec = ledger.read_record(d / "run.json")
             if not isinstance(rec, dict):
                 raise ValueError("no record")
-            if rec.get("label") == f"q:{it['id']}" and _here(Path(rec.get("cwd") or ""), root):
+            if rec.get("label") == f"q:{it['id']}" and _here(Path(rec.get("cwd") or ""), root, tops):
                 if _current_receipt(p, it, rec):
                     out.append(rec)
         except FileNotFoundError:
@@ -93,7 +92,6 @@ def _by_start(recs: list[dict]) -> list[dict]:
     return sorted(recs, key=key)
 
 
-@functools.lru_cache(maxsize=64)
 def _top(root: str) -> str | None:
     try:
         git = git_exe(root)
@@ -104,32 +102,47 @@ def _top(root: str) -> str | None:
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
 
 
-def _here(cwd: Path, root: Path) -> bool:
+def _here(cwd: Path, root: Path, tops: dict | None = None) -> bool:
     """A run in this project: in its folder, or in a ccx worktree of it (workspace.make_worktree's layout, named
     after the repository's top folder, which is not the project folder when the queue lives in a subfolder)."""
     cwd, root = canonical(cwd), canonical(root)
     if cwd == root:
         return True
-    tops = {root}
-    top = _top(str(root))
-    if top:
-        tops.add(canonical(top))
-    return worktree_repo(cwd) in tops
+    repo = worktree_repo(cwd)
+    if repo is None or repo == root:
+        return repo == root
+    # A failed lookup or a new repository must be seen on the next read.
+    if tops is None:
+        tops = {}
+    if root not in tops:
+        tops[root] = _top(str(root))
+    return bool(tops[root] and canonical(tops[root]) == repo)
 
 
-def piece_home(home: Path, rec: dict) -> Path:
-    """A private copy names the checkout, not the subproject where its queue started the run.
-    Only follow an explicit subfolder of that same checkout, never a sibling or a nested repository."""
+def given_below(home: Path, rec: dict, tops: dict | None = None) -> Path | None:
+    """A private copy given from a subfolder of its checkout, never a sibling or a nested repository."""
     asked = rec.get("asked_in")
-    if not isinstance(asked, str) or not str(rec.get("label") or "").startswith("q:"):
-        return home
+    if not isinstance(asked, str):
+        return None
     folder = Path(asked)
     try:
         if (home in folder.parents and canonical(folder) == folder and folder.is_dir() and not worktree_repo(folder)
-                and worktree_repo(rec["cwd"]) == home and _here(Path(rec["cwd"]), folder)):
+                and worktree_repo(rec["cwd"]) == home and _here(Path(rec["cwd"]), folder, tops)):
             return folder
     except (OSError, ValueError, RuntimeError):
         pass
+    return None
+
+
+def piece_home(home: Path, rec: dict, tops: dict | None = None) -> Path:
+    """A queue that started a run owns it in its own folder. A later adoption stays in the checkout."""
+    asked = rec.get("asked_in")
+    if (str(rec.get("label") or "").startswith("q:") and asked and Path(asked) != home
+            and worktree_repo(rec["cwd"]) == home):
+        if folder := given_below(home, rec, tops):
+            return folder
+        # The checkout alone does not entitle its caller to see the subproject's job.
+        raise ValueError("cannot verify the queue folder of this copy")
     return home
 
 

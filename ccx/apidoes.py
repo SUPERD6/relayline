@@ -509,6 +509,8 @@ class Does:
         rid, merged = f.work["run_id"], set()
         if not f.copy and notin.merged(self.p.runs / rid):                       # by an earlier try, and its yes was not noted
             return None
+        if f.adoptions is None:
+            raise Refused("cannot", self._say("accept_no_command", a))
         earlier = [r["run_id"] for r in f.job.runs[:f.job.runs.index(f.work)] if r.get("cwd") == f.work["cwd"]]
         if why := stillthere.not_wanted_back(self.p, notin.project_of(f.work), [rid], f"ccx verify {rid} --ok 0", earlier=earlier, some=True):
             raise Refused("cannot", self._told(why, a))            # only what came after it would come in, and it would say all of it did
@@ -536,6 +538,8 @@ class Does:
                 return None
         # An unreadable or reassigned piece is not permission to copy its files back as a standalone job.
         if not merged and not f.merges and not f.copy and any(str(r.get("label") or "").startswith("q:") for r in f.job.runs):
+            raise Refused("cannot", self._say("accept_no_command", a))
+        if not self.reads.copy_queue_unchanged(f):
             raise Refused("cannot", self._say("accept_no_command", a))
         with self._moving(a, "not_taken"):
             got = filemoves.take(self.p, f.job.runs[:f.job.runs.index(f.work) + 1], merged)

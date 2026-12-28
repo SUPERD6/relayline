@@ -144,7 +144,7 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
     is a job of which only that is known. went_on: {run: the run it goes on from} where `go_on` gave the job to another AI
     or mode, which starts a run whose record names none."""
     scratch, demo, places, homes = viewdata.scratch_roots(rd.p), viewdata.is_demo(rd.p), {}, {}
-    seen, reviews, broken = {}, {}, []
+    seen, reviews, broken, tops = {}, {}, [], {}
     for f in ledger.record_files(rd.p):
         rid = f.parent.name
         try:
@@ -157,7 +157,7 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
             if of.startswith("review:") and rec.get("state") == "running":
                 reviews[of[7:]] = rec
             if found := workbench._read_run(rd, rid, scratch, demo, places, rec):
-                seen[rid] = queueruns.piece_home(*found), found[1]
+                seen[rid] = queueruns.piece_home(*found, tops), found[1]
         except (OSError, ValueError, TypeError, AttributeError, RecursionError):
             broken.append(rid)
     jobs: dict[str, Job] = {}
@@ -218,7 +218,7 @@ class Facts:
     def __init__(self, rd, job: Job, verdicts: dict, landed: set, review_on: bool, lang: str | None, came: dict | None = None, tips: dict | None = None):
         self.rd, self.p, self.job, self.lang = rd, rd.p, job, lang
         self.queue_root: Path | None = None                # the list owns this job even when there is no safe command for it
-        self.adoptions: list[tuple[str, tuple[str, str]]] = []  # standalone copies now accepted through a queue
+        self.adoptions: list[tuple[str, tuple[str, str]]] | None = []  # []: no adoption, None: ownership uncertain
         self.listed: str | None = None                     # the command with which its list (`ccx q`) does this piece (again)
         self.came = came or {}                             # {call: [(when, page | line | ai)]} of what was asked for this job here
         wrote = [r for r in job.runs if r.get("mode") == "write"]
@@ -486,7 +486,7 @@ class Facts:
         rec = self.rec
         what = [rec["run_id"], self.state, rec.get("diffstat"), self.check, self.review, self.taken, self.undo, self.landed, self.copy.get("to"),
                 self.undone, self.in_folder(), self.by_git]
-        if self.adoptions:
+        if self.adoptions is None or self.adoptions:
             what.append(self.adoptions)  # losing that association changes how the files would be brought in
         return "r" + hashlib.sha256(json.dumps(what, sort_keys=True, default=str).encode()).hexdigest()[:12]
 
@@ -579,11 +579,14 @@ class Facts:
         if self.running:
             return ["stop"]
         if self.cut_off:
-            return [] if self.unread else ["accept"] if self.half_in else ["accept", "undo"]
+            if self.unread:
+                return []
+            return (["accept"] if self.adoptions is not None else []) + ([] if self.half_in else ["undo"])
         out = []
         if self.began:
             if self.waits or self.of.get("mode") == "write" and not self.verdict and not self.taken_out:
-                if self.work_state not in ("interrupted", "stopped") and self.taken != "no" and not self.unread:
+                if (self.work_state not in ("interrupted", "stopped") and self.taken != "no" and not self.unread
+                        and not (self.waits and self.adoptions is None)):
                     out.append("accept")
             if not self.no_folder and not self.queue_root:     # both would do the work twice
                 out.append("go_on")
