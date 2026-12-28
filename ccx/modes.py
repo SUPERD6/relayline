@@ -155,7 +155,8 @@ _CONFIG_NAME = r"(?:\.[a-z][\w-]*|[a-z][\w-]*file)"
 _FILE_TOKEN = re.compile(rf"\s*{_RELATIVE_DIR}(?:{_PATH_PART}\.\w+|{_CONFIG_NAME})", re.I)
 # An edit can be followed by a location or a second command, both with
 # their own protected objects. A bare "complete" still denotes a status.
-_DETAIL = re.compile(rf"\s*(?:已经?定位(?:到|在)\s*(?P<file>{_FILE_TOKEN.pattern})"
+# Validate the entire location as one file after stripping a matching pair of quotes.
+_DETAIL = re.compile(r"\s*(?:已经?定位(?:到|在)\s*(?P<file>\S.*)"
                      r"|complete\s+(?:the|this|that|a|an|our)\s+(?P<value>[\w.-]+(?:\s+[\w.-]+)*))", re.I)
 # A bare 修复.py can be a filename. An explicit member (修改.nvmrc里的版本号)
 # separates an adjacent verb from a dotfile. Stop before the Chinese prose.
@@ -322,8 +323,13 @@ def _direct_edit(action: str):
 
 
 def _bare_words(text: str) -> str:
-    """Keep prose, ignoring status words inside options, paths and quoted arguments."""
-    return _COMMAND_ARG.sub(lambda arg: arg[0] if arg[0].isalpha() else " ", text)
+    """Hide status words in arguments but keep their place in a condition like 'when n is 0'."""
+    def mask(arg: re.Match[str]) -> str:
+        if arg[0].isalpha():
+            return arg[0]
+        return " _ " if re.search(r"\w", arg[0]) else " "
+
+    return _COMMAND_ARG.sub(mask, text)
 
 
 def _next_step(clause: str) -> bool:
@@ -373,22 +379,24 @@ def _edit_targets(parts: list[str], i: int) -> dict[str, str | None] | None:
     action = parts[i]
     if i + 2 < len(parts) and parts[i + 1] in ",，":
         if detail := _DETAIL.fullmatch(parts[i + 2].rstrip(" .。;；!！\n")):
+            target = _unquote(detail["file"]) if detail["file"] else detail["value"]
+            if detail["file"] and not _FILE_TOKEN.fullmatch(target):
+                return None
             if _REPORTED.search(detail["value"] or ""):
                 return None
-            fields = _checked_edit([action, *parts[i + 3:]], 0)
+            fields = _checked_edit(action, parts, i + 2)
             if fields is None:
                 return None
-            target = (detail["file"] or detail["value"]).strip()
             # Keep the original edit as well as the second object. A
             # filename must remain a separate target for directory bans.
             fields.setdefault("subject", action.strip())
             fields["file"] = "、".join(filter(None, (fields.get("file"), target)))
             return fields
-    return _checked_edit(parts, i)
+    return _checked_edit(action, parts, i)
 
 
-def _checked_edit(parts: list[str], i: int) -> dict[str, str | None] | None:
-    action = parts[i]
+def _checked_edit(action: str, parts: list[str], i: int) -> dict[str, str | None] | None:
+    """Check the original order and look past any location already consumed at i."""
     step = ""
     # 完成后再测一下 gives a sequence, while 完成 reports a result. Look
     # past a whole step for a status, regardless of the type of edit.

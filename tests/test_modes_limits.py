@@ -480,6 +480,35 @@ def test_status_words_are_separate_from_the_name_to_fix(action, expected):
     assert resolve_mode(None, f"{action}. Don't touch any files.")["mode"] == "read"
 
 
+@pytest.mark.parametrize("condition", [
+    "when n is 0", "if item_count is -1", "when the ratio is 0.5",
+    "where n is `0`", "while page2 is 2", "when `args.size` is 10",
+])
+def test_a_condition_needs_its_operands_but_does_not_hide_a_status(condition):
+    action = f"Fix for-loop bounds {condition}"
+    for limit, want in (("the tests", "write"), ("for-loop", "read"), ("any files", "read")):
+        ban = f"Don't touch {limit}."
+        for text in (f"{action}. {ban}", f"{ban} {action}."):
+            assert resolve_mode(None, text)["mode"] == want, text
+    for report in (f"{action} is complete", f"Fix for-loop bounds is deployed {condition}", f"{action} failed"):
+        assert resolve_mode(None, f"{report}. Don't touch the tests.")["mode"] == "read"
+
+
+@pytest.mark.parametrize("quotes", ["``", "''", '""', "“”", "‘’"])
+def test_a_quoted_location_still_names_a_file_and_needs_a_complete_order(quotes):
+    left, right = quotes
+    action = "请修复登录报错，已定位到 "
+    for path, folder in (("auth.py", ()), ("src/auth.py", ("src/",))):
+        order = f"{action}{left}{path}{right}"
+        for limit in ("测试", "登录", "auth.py", "*.py", "任何文件", *folder):
+            for text in (f"{order}，别改{limit}", f"别改{limit}，{order}"):
+                assert resolve_mode(None, text)["mode"] == ("write" if limit == "测试" else "read"), text
+        for report in (f"{order}，已完成", f"{order}：已上线", f"报告：{order}", f"{order}失败"):
+            assert resolve_mode(None, f"{report}，别改测试")["mode"] == "read", report
+    for invalid in (f"{left}auth.py", f"{left}../auth.py{right}", f"{left}已完成{right}"):
+        assert resolve_mode(None, f"{action}{invalid}，别改测试")["mode"] == "read"
+
+
 @pytest.mark.parametrize(("order", "limit", "overlap", "status", "sep"), [
     ("请修复登录报错，已定位到 auth.py", "别改测试", "别改 auth.py", "已完成", "，"),
     ("请修复登录报错，已经定位到 src/auth.py", "别改测试", "别改 src/", "已经修好", "，"),
