@@ -1648,7 +1648,18 @@ class Jobs:
                 if named := rec.get("work_run"):
                     return self._late_stop_reply(a["id"], self._first(named))
                 return self._short(a["id"], rec, running)
+            # If we already followed the original job to its late fix, stop targets
+            # the fix directly. The review marker may disappear while stop waits.
+            late_fix = (rec["run_id"] != a["id"] and rec.get("review_round")
+                        and self._first(rec["run_id"]) == a["id"] and owed.being_made(self.p, a["id"]))
             out = self._ccx("stop", rec["run_id"], "--wait", "10")
+            if late_fix and out.get("run_id") == rec["run_id"]:
+                reply = self._late_stop_reply(a["id"], a["id"], {**out, "followed_from": a["id"]})
+                if out.get("note"):
+                    reply["note"] = out["note"]
+                if reply["state"] == "running":
+                    reply.update(_kept({"why": _cut(out.get("why") or out.get("hint"), 200), "next": "ccx_show"}))
+                return reply
             unsure = out.get("status") == "stop_unknown"            # also when only a job it had started is unclear
             nothing = re.search(r"not running: nothing to stop(?! yet)", str(out.get("why") or ""))
             if not unsure and (out.get("stopped") or nothing):
