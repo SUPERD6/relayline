@@ -1295,9 +1295,22 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   看不到里面的 worktree。智能体参数和权限不变（Codex 仍带 `--skip-git-repo-check`）；`ccx doctor` 显示当前选择。
   改设置不会移动已有运行；undo、stop、resume 和会话归档仍使用运行记录里的路径。确认改动可丢弃后，可用
   `git worktree remove <路径>` 清理已完成的 worktree。
+  **指定新目录或新分支（实验性，用本地 Git 和模拟助手验证）。** 单次写任务可以先预览。
+  `ccx run --mode write --worktree --worktree-dir parser --new-branch feature/parser --from-branch topic --dry-run "修改解析器"`
+  会在 `worktree_preview` 列出完整路径、新分支、起点引用和提交号。核对后，把 `--dry-run` 换成
+  `--confirm-worktree 确认值`，填入 `worktree_preview.confirm` 的值。确认只针对工作树，原有审批和推送限制照常生效。
+  预览不占用目录或分支。计划变化要重新预览。目录已存在（即使为空）、路径经过链接或引用冲突都会停止创建。
+
+  目录只能是上面所设位置下的一级新目录，名字用字母、数字、下划线、点和短横线，开头用字母、数字或下划线。
+  分支名允许用 `/` 分段，避开设备名、`refs/` 和预留的 `ccx/<run_id>` 名字。只指定目录时使用 `ccx/<目录名>` 分支。
+  只指定分支时会按分支名生成固定的 `named-…` 目录名。两项都省略就沿用原来的自动命名，无需多一步确认。
+  命名时可选本地 HEAD（`--base head`）或 `--from-branch`，不支持 `--base upstream`、提案、队列和批处理计划。
+  `ccx resume` 和 `ccx run --after` 沿用原工作树。移动或换过分支时，先检查原工作树。
+  `ccx project prune` 会核对工作树归属，并照常检查有无未提交或未合并的工作。清理工作树后分支仍保留在 Git 中。
+
   **从另一条分支开始（实验性，用模拟助手验证）。** 例如
   `ccx run --mode write --worktree --from-branch topic/next "修改解析器"`。也可以指定本机已有的远程跟踪分支，
-  如 `origin/topic`。这个选项和 `--base` 互斥。即使开启了 fetch，选起点也只查本地记录。ccx 新建
+  如 `origin/topic`。这个选项和 `--base` 互斥。即使开启了 fetch，选起点也只查本地记录。ccx 默认新建
   `ccx/<id>` 分支，不设置跟踪关系，也不切换你的工作区。推送限制和远端主线的只读检查照常生效，
   因此运行时仍可能联系远端。`ccx run` 按所选提交预检能识别的相对路径。`--check` 明确指定的
   `tests/` 目录下的 Python 测试文件要准确匹配，包括 `pkg/tests/test_parser.py` 这样的子目录路径。

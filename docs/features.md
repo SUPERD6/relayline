@@ -2290,10 +2290,28 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `--skip-git-repo-check`). `ccx doctor` shows the selected placement. Existing runs keep their recorded paths, so
   changing the setting does not move them or change where undo, stop, resume or session archiving act; remove a
   finished worktree with `git worktree remove <path>` when its changes are safe to discard.
+  **Choose a new folder or branch (experimental, local Git and fake agents).**
+  Preview a single write run with
+  `ccx run --mode write --worktree --worktree-dir parser --new-branch feature/parser --from-branch topic --dry-run "edit the parser"`.
+  Check `worktree_preview` for the full path, new branch, starting ref and commit. Replace `--dry-run` with
+  `--confirm-worktree TOKEN`, using the value of `worktree_preview.confirm`. This confirms the checkout only.
+  The usual approval and push rules still apply. A changed plan needs a fresh preview. The preview reserves
+  nothing. An occupied directory (even empty), a link on the way or a conflicting ref stops creation.
+
+  The directory name is one new child of the configured worktree directory above. Use letters, numbers,
+  underscores, dots or hyphens, starting with a letter, number or underscore. A branch can join names with
+  `/`. Avoid device names, `refs/` and reserved `ccx/<run_id>` names. Supplying only the directory selects
+  `ccx/<directory>`. Supplying only the branch derives a stable `named-…` folder. Omit both to keep automatic
+  placement and naming without a confirmation step. For named destinations, use local HEAD (`--base head`)
+  or `--from-branch`. The `--base upstream` option, a proposal and queue or batch plans cannot
+  use these options. `ccx resume` and `ccx run --after` reuse the recorded checkout. If it moved or changed
+  branch, inspect it before continuing. `ccx project prune` verifies ownership and applies the usual
+  clean-and-merged checks. Removing the checkout leaves its branch in Git.
+
   **Start on another branch (experimental, tested with fake agents).** Use
   `ccx run --mode write --worktree --from-branch topic/next "edit the parser"` or name a remote-tracking
   branch already here, such as `origin/topic`. This option excludes `--base`. It uses local refs only, even
-  with fetching enabled. It creates a fresh `ccx/<id>` branch without tracking or switching your checkout.
+  with fetching enabled. By default it creates a fresh `ccx/<id>` branch without tracking or switching your checkout.
   The push guard and the usual read-only remote main branch checks still apply. A run can therefore contact
   remotes even though choosing the starting point never fetches. For `ccx run`, file preflight looks up recognized
   relative inputs in that commit. Explicit Python test paths under a `tests/` folder, including
