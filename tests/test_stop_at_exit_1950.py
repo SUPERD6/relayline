@@ -90,16 +90,20 @@ def group(tmp_path, monkeypatch):
     def run():
         return runners.execute("codex", inv, 60, {}, stop_file=at_exit(request))[0]
 
-    def exit():
+    def reap():
         proc.returncode = 1
         return 1
+
+    def stop_and_exit():
+        request.touch()
+        return reap()
 
     def killpg(pid, sig):
         if sig:
             assert sig == signal.SIGTERM
             term.append(pid)
 
-    proc.wait.side_effect = exit
+    proc.wait.side_effect = stop_and_exit
     monkeypatch.setattr(runners.subprocess, "Popen", lambda *a, **kw: proc)
     monkeypatch.setattr(runners, "os", SimpleNamespace(name="posix", linesep=os.linesep, killpg=killpg))
     monkeypatch.setattr(runners, "pid_alive", lambda pid: False)
@@ -107,16 +111,11 @@ def group(tmp_path, monkeypatch):
     monkeypatch.setattr(runners, "look_under", lambda pid: ({}, True, {}))
     monkeypatch.setattr(runners, "still_at_work", lambda *a, **kw: ([], True))
     monkeypatch.setattr(runners, "END_GRACE_SEC", 0)
-    return SimpleNamespace(run=run, proc=proc, request=request, exit=exit, term=term, force=force)
+    return SimpleNamespace(run=run, proc=proc, request=request, reap=reap, term=term, force=force)
 
 
-@pytest.mark.parametrize("where", ["term", "probe", "force"])
+@pytest.mark.parametrize("where", ["term", "grace", "probe", "force"])
 def test_interrupted_signals_still_force_the_group_once(group, monkeypatch, where):
-    def wait():
-        group.request.touch()
-        return group.exit()
-
-    group.proc.wait.side_effect = wait
     send = runners.os.killpg
     interrupted = False
 
@@ -135,6 +134,10 @@ def test_interrupted_signals_still_force_the_group_once(group, monkeypatch, wher
 
     monkeypatch.setattr(runners.os, "killpg", signal_group)
     monkeypatch.setattr(runners, "kill_tree", force)
+    if where == "grace":
+        monkeypatch.setattr(runners, "END_GRACE_SEC", 3)
+        monkeypatch.setattr(runners, "time", SimpleNamespace(monotonic=lambda: 0,
+                                                            sleep=Mock(side_effect=KeyboardInterrupt(where))))
     with pytest.raises(KeyboardInterrupt, match=where):
         group.run()
     assert group.term == group.force == [group.proc.pid]
@@ -144,7 +147,7 @@ def test_interrupted_signals_still_force_the_group_once(group, monkeypatch, wher
 @pytest.mark.parametrize("reused", [False, True])
 def test_ctrl_c_during_wait_then_again_while_checking_the_pid(group, monkeypatch, reused):
     def wait():
-        group.exit()
+        group.reap()
         raise KeyboardInterrupt("wait")
 
     group.proc.wait.side_effect = wait
@@ -165,12 +168,38 @@ def test_ctrl_c_during_wait_then_again_while_checking_the_pid(group, monkeypatch
 
 
 def test_reused_pid_is_not_forced_after_term(group, monkeypatch):
+    monkeypatch.setattr(runners, "pid_alive", lambda pid: bool(group.term))
+    assert group.run().kind == "user_stopped"
+    assert group.term == [group.proc.pid] and group.force == []
+    group.proc.kill.assert_not_called()
+
+
+def test_agent_reaped_during_term_is_not_confused_with_its_successor(group, monkeypatch):
     def wait():
-        group.request.touch()
-        return group.exit()
+        raise KeyboardInterrupt("wait")   # the leader is still running
+
+    def send(pid, sig):
+        if sig:
+            group.term.append(pid)
+            group.reap()                  # the other thread reaps it just as SIGTERM arrives
+            raise KeyboardInterrupt("term")
 
     group.proc.wait.side_effect = wait
-    monkeypatch.setattr(runners, "pid_alive", lambda pid: bool(group.term))
+    monkeypatch.setattr(runners.os, "killpg", send)
+    monkeypatch.setattr(runners, "pid_alive", lambda pid: True)
+    with pytest.raises(KeyboardInterrupt):
+        group.run()
+    assert group.term == [group.proc.pid] and group.force == []
+    group.proc.kill.assert_not_called()
+
+
+def test_no_signal_after_the_group_was_seen_gone(group, monkeypatch):
+    def send(pid, sig):
+        if sig:
+            group.term.append(pid)
+            raise ProcessLookupError
+
+    monkeypatch.setattr(runners.os, "killpg", send)
     assert group.run().kind == "user_stopped"
     assert group.term == [group.proc.pid] and group.force == []
     group.proc.kill.assert_not_called()
@@ -179,6 +208,7 @@ def test_reused_pid_is_not_forced_after_term(group, monkeypatch):
 @pytest.mark.parametrize("reused", [False, True])
 def test_stop_first_seen_while_reading_the_result(group, monkeypatch, reused):
     read = runners.read_back
+    group.proc.wait.side_effect = group.reap
 
     def read_and_stop(*args):
         group.request.touch()
