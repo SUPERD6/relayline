@@ -323,6 +323,14 @@ def test_took_over_what_the_project_had_since(proj):  # noqa: F811
     assert code == 0 and out["applied"], out
 
 
+def test_a_receipt_without_a_snapshot_cannot_take_out_an_unprotected_merge(proj):  # noqa: F811
+    run = proj.give(DO, "change a")["run_id"]
+    proj.accept(run)
+    (proj.runs / run / "undo.json").unlink()
+    out = refused(proj, run)
+    assert "snapshot" in out["in_project"] and "take_out" not in out
+
+
 def test_its_own_snapshot_is_lost(proj):  # noqa: F811
     one = proj.give(DO, "change a")["run_id"]
     two = proj.give("open('b.txt','w').write('b')", "and b", after=one)["run_id"]

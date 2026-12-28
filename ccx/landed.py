@@ -296,8 +296,18 @@ def _by_hand(out: dict, brings: str, why: str) -> dict:
 def refusal(p, run_id: str, apply: bool, wrong: bool = False, *, here: str | None = None) -> dict | None:
     """The answer of `ccx undo` when the work was put into the project, else None (see look). `here`: why it is not taken out
     of the project from here, or None: then it is, when it can be."""
-    named_worktree.require_undo(_record(p, run_id), notin.snapshot(p.runs / run_id), project_only=True)
-    out, go = look(p, run_id)
+    record, snap = _record(p, run_id), notin.snapshot(p.runs / run_id)
+    if not snap and record.get("automatic_copy") and "named_worktree" not in record and _put(p, "", run_id):
+        # Only this run's own merge receipt, never an inference from a sibling or the queue. Without the
+        # snapshot there is no plan, even for an unprotected branch or a previously interrupted undo.
+        named_worktree.require(record)
+        out = {"run_id": run_id, "applied": False, "in_project": (
+            "This run has a record of a merge into the project, but the undo snapshot is missing or unreadable. "
+            "Check the project history by hand (有合并记录，但撤销快照丢失或损坏，请手动核对项目历史)")}
+        go = None
+    else:
+        named_worktree.require_undo(record, snap, project_only=True)
+        out, go = look(p, run_id)
     if not out:
         return None
     from . import takeout                                   # here: it loads all that `ccx q accept` needs
