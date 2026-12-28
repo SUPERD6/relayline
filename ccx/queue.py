@@ -792,7 +792,7 @@ def open_question(item: dict) -> dict | None:
     # Older queues may retain an unanswered question after the piece was settled.
     # A fix with a broken link must stay blocked on its files even while it asks (#1179).
     if item.get("status") not in QUESTION_STATES and not (
-            item.get("status") == "blocked" and item.get("why") == "partial" and item.get("tries_incomplete") is True):
+            item.get("status") == "blocked" and item.get("tries_incomplete") is True):
         return None
     questions = item.get("questions")
     return questions[-1] if questions and "answer" not in questions[-1] else None
@@ -887,6 +887,8 @@ def awaiting_merge(it: dict) -> bool:
 def verdict_fields(it: dict, ok: bool) -> dict:
     """The exact q done update, apart from a merge that must be checked in Git."""
     fields = {"status": "done" if ok else "failed", "verdict": ok}
+    if ok and it.get("tries_incomplete") is True:
+        fields["tries_incomplete"] = False
     if it.get("why"):
         fields["why"] = None  # your verdict settles why it was stuck (#1053)
     if it.get("run"):
@@ -955,7 +957,7 @@ def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
         st, first = o["status"], line[j] < line.get(it["id"], 0)
         if overlaps(it, o, q.get("root")):
             if (st in ("doing", "unverified") or (st == "done" and not accepted(o, gate, q)) or (first and st == "todo")
-                    or (st == "blocked" and o.get("why") in ("partial", STOPPED))):
+                    or (st == "blocked" and (o.get("why") in ("partial", STOPPED) or open_question(o)))):
                 out.append(j)
         elif (st == "doing" or (first and st == "todo")) and shared_uses(it, o, q.get("root")):
             out.append(j)

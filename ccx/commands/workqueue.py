@@ -14,7 +14,7 @@ from contextlib import ExitStack
 from contextvars import copy_context
 from pathlib import Path
 
-from .. import cliparts, decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
+from .. import cliparts, decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, joblimits, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
     own_files, personcheck, plan_check, printed, queue as wq, remotemain, resources, same_task, takeover_run, unattended, verdicts, viewdata, waitcount, \
     waitlist, wholejob
 from ..assessment import assess, late_problems, open_issues, review_of, review_status
@@ -512,6 +512,10 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             row += f" next: ccx q accept {i}"
         elif st == "dep_blocked" and it.get("blocked_by"):
             row += f" fix {','.join(it['blocked_by'])} first"
+        elif st in ("failed", "blocked") and it.get("tries_incomplete") is True and it.get("verdict") is None:
+            row += (" partial: " if it.get("why") == PARTIAL else " ") + _manual_next(it)
+            if i in left:
+                row += f" (worktree {left[i]['worktree']})"
         elif st == "blocked" and it.get("why") in (PARTIAL, wq.STOPPED):
             row += (" " if wq.is_stopped(it) else " partial: ") + _go_on(it)     # #1080
             if i in left:
@@ -679,8 +683,19 @@ def _partial_next(item_id: str, run_id: str, worktree: str | None) -> str:
             f"`ccx q done {item_id} --ok 1`" + (f" and `ccx q accept {item_id}`" if worktree else ""))
 
 
+def _manual_next(it: dict) -> str:
+    """A broken fix link can hide the job's limits too. Do not suggest a resume that may be refused."""
+    pending = wq.open_question(it)
+    answer = f'answer `ccx q decide {pending["id"]} --answer "<text>"` first, then ' if pending else ""
+    stop = f"{it['cap_hit']['said']}. " if it.get("cap_hit") else ""
+    return (f"{stop}{answer}finish and check the work by hand. Only once it is complete, run `ccx q done {it['id']} --ok 1`"
+            + (f" and `ccx q accept {it['id']}` to land its branch" if it.get("worktree") else ""))
+
+
 def _go_on(it: dict) -> str:
     """The ways on for a piece that is only part done or was stopped."""
+    if it.get("tries_incomplete") is True:
+        return _manual_next(it)
     if it.get("why") != wq.STOPPED:
         return _partial_next(it["id"], it.get("run") or "<run>", it.get("worktree"))
     if hit := it.get("cap_hit"):
@@ -830,6 +845,8 @@ def restored(old_run: str, rec: dict) -> str:
 
 
 def _retry_hint(piece: str, fields: dict, cfg: dict, again: bool = False) -> dict:
+    if fields.get("tries_incomplete") is True:
+        return {"next": _manual_next({"id": piece, **fields})}
     if fields["status"] == "todo" and fields.get("failures"):
         if again:
             return {"retry": f"again now (failure {fields['failures']} of {wq.failure_limit(cfg)})"}
@@ -892,20 +909,32 @@ def _fixed(p, rec: dict) -> dict | None:
         return None                              # only how often it climbed there is not counted then
 
 
-def _hold_incomplete_fix(rec: dict, fields: dict) -> dict:
-    """Keep the known tries, but do not grant another from a partial count. Return the note for the receipt too."""
-    partial = fields.get("why") == PARTIAL
-    if fields["status"] not in ("todo", "failed") and not (fields["status"] == "blocked" and partial):
+def _settle_tries(it: dict, rec: dict, fields: dict) -> dict:
+    """Settle retries and holds together, including after a manual retry. Return the same decision for the receipt."""
+    known_incomplete = it.get("tries_incomplete") is True
+    parent, status = rec.get("resumed_from"), fields["status"]
+    broken = (rec.get("review_round") and not printed.is_run_id(rec.get("review_of"))
+              and parent not in (None, "") and not printed.is_run_id(parent))
+    if not known_incomplete and not broken:
+        if status == "todo" and fields.get("why") == PARTIAL:
+            fields.pop("why", None)
         return {}
-    parent = rec.get("resumed_from")
-    if (not rec.get("review_round") or printed.is_run_id(rec.get("review_of"))
-            or parent in (None, "") or printed.is_run_id(parent)):
+    if status not in ("todo", "failed", "blocked"):
+        if status == "done" and known_incomplete:
+            fields["tries_incomplete"] = False
         return {}
-    # A partial result holds other work on the same files (#1079), even if the queue would normally try the rest.
+    # A failed check can mask a partial result (#1079). Keep that file hold and any question, without
+    # changing an existing stop or check hold. The assessment still reports the check failure.
+    if status != "blocked":
+        result = rec.get("result")
+        if isinstance(result, dict) and result.get("status") == PARTIAL:
+            fields["why"] = PARTIAL
+        fields.update(status="blocked" if fields.get("why") == PARTIAL or fields.get("questions") else "failed",
+                      resume=False)
     note = nod.INCOMPLETE_FIX + " This piece will not retry automatically."
-    summary = f"{note} {fields['summary']}"[:300] if partial and fields.get("summary") else note
-    fields.update(status="blocked" if partial else "failed", resume=False, summary=summary, tries_incomplete=True)
-    return {"summary": note}
+    summary = f"{note} {fields['summary']}"[:300] if fields.get("summary") else note
+    fields.update(summary=summary, tries_incomplete=True)
+    return {"summary": note, "status": fields["status"]}
 
 
 def _first_run(p, it: dict) -> str | None:
@@ -990,7 +1019,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             #                                       (as `ccx resume`), not one routing now picked, maybe for another vendor
             route.pop("not_considered", None)     # said about that pick (#1757)
         kw = nod.last_start(p, it, kw, cfg)
-        if warm and (resume or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
+        if warm and (resume or it.get("tries_incomplete") is True or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
                      or other_mode(last, spec["mode"], kw["to"]) or takeover_run.itself_since(last)):
             warm = None                    # its own session, another agent's (#1612), one that keeps the other mode, or still in use
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
@@ -1101,6 +1130,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             back = {"status": "todo", "run": rec["run_id"], "resume": True, "live": None, "why": "stale_receipt",
                     "cost_usd": round(float(it.get("cost_usd") or 0) + _item_cost(rec), 6), **_copy_of(rec, root),
                     **({"cost_unknown": True} if _cost_unknown(p, rec) else {})}
+            _settle_tries(it, rec, back)
             _until_in_reach(lambda: _write_back(p, root, it["id"], live, **back))
             return stale()
         if not _current_receipt(p, current, rec):
@@ -1139,9 +1169,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             fields.update(why=why, resume=_same_session(why, rec), **(_capped(rec) if why == wq.STOPPED else {}))
         # another tool that went on after a limit and failed at the work itself: that is a try
         fields |= nod.after(standing, it, rec, attempt, why, cfg, pressure=_held_up(rec), fixed=_fixed(p, rec))
-        incomplete = _hold_incomplete_fix(rec, fields)
-        if fields["status"] == "todo":
-            fields.pop("why", None)
+        incomplete = _settle_tries(it, rec, fields)
         again = nod.goes_on(standing, fields, limited)
         if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, **fields)):
             return stale()
@@ -1171,7 +1199,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         if unknown or it.get("cost_unknown"):
             out["cost_unknown"] = True
         if fields.get("why"):
-            out.update(why=why, next=_go_on({**it, **fields}), **(_stop_words(rec) if why == wq.STOPPED else {}))
+            out.update(why=fields["why"], next=_go_on({**it, **fields}), **(_stop_words(rec) if why == wq.STOPPED else {}))
         if fields.get("worktree"):
             out.update(worktree=fields["worktree"], branch=fields.get("branch"))
             if sha:
@@ -1237,7 +1265,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             if not published:                               # no attempt was made
                 _dropped_empty_run(p, live)
                 return {"id": it["id"], "skipped": why}
-        if (wq.is_stopped(it) or isinstance(e, SessionBusy)) and not isinstance(rec, dict) and (
+        if (wq.is_stopped(it) or isinstance(e, (SessionBusy, joblimits.UnknownLimits))) and not isinstance(rec, dict) and (
                 not live or _run_record(p, live) is None):
             # its agent is still at work, say (SessionBusy): never started, so it stays as it was
             if live:
@@ -1253,6 +1281,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                 _until_in_reach(lambda: _write_back(p, root, it["id"], live if published else None, **back))
             except OUT_OF_REACH as e2:
                 left = {"not_recorded": cut(f"{type(e2).__name__}: {e2}", 300), "next": LEFT_DOING}
+            if isinstance(e, joblimits.UnknownLimits):
+                left.setdefault("next", _manual_next(it))
             return {"id": it["id"], "skipped": said, **left}
         row = {"id": it["id"], "status": "failed", "error": why}
         ran = {}
@@ -1275,10 +1305,11 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             fields = nod.not_begun(standing, it, tried, cfg, why) if no_record(p, live) else None
             if fields:                                    # its session is that of the run before
                 ran = earlier
-            fields = {"resume": False, **(fields or nod.after(standing, it, tried, "failed", None, cfg, error=why))}
+            fields = {"resume": False, "summary": why, **(fields or nod.after(standing, it, tried, "failed", None, cfg, error=why))}
+            row.update(_settle_tries(it, tried, fields))
             # Reserving a run folder does not make it the queue's live dispatch if publication failed.
             if not _write_back(p, root, it["id"], live if published else None,
-                               **{**ran, **fields}, summary=why, live=None):
+                               **{**ran, **fields}, live=None):
                 return stale()
             again = nod.goes_on(standing, fields)
             row.update(_retry_hint(it["id"], fields, cfg, again))
@@ -2161,21 +2192,19 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                               **nod.after(getattr(a, "nod", None), it, last, status, why, cfg,
                                           pressure=_held_up(last), fixed=_fixed(p, last))}
                     fields.setdefault("summary", str((last.get("result") or {}).get("summary") or last.get("error") or "")[:300])
-                    incomplete = _hold_incomplete_fix(last, fields)
-                    if fields["status"] == "todo":
-                        fields.pop("why", None)
+                    incomplete = _settle_tries(it, last, fields)
                     if not _write_back(p, root, it["id"], it.get("live"), recovery=batch, **fields, run=last["run_id"],
                                        agent=last.get("to"), cost_usd=cost, live=None,
                                        **(_capped(last) if why == wq.STOPPED else {}), **where, **unk):
                         continue
                     row = {"id": it["id"], "status": status, "run": last["run_id"], **incomplete,
-                           "restored": "decide" if fields.get("why") or to_be_seen(last) else "finished", **unk, "assessment": assess(whole),
+                           "restored": "decide" if fields.get("why") or incomplete or to_be_seen(last) else "finished", **unk, "assessment": assess(whole),
                            **_retry_hint(it["id"], fields, cfg), **_look_first({**it, **where}, last), **_still_open(whole)}
                     remotemain.note(row, last)
                     if "questions" in fields:
                         row["asks"] = decisions.describe(fields["questions"][-1])
                     if fields.get("why"):
-                        row.update(why=why, next=_go_on({**it, "run": last["run_id"], "why": why, "cost_usd": cost, **(_capped(last) if why == wq.STOPPED else {}), **where}),
+                        row.update(why=fields["why"], next=_go_on({**it, **fields, "run": last["run_id"], "cost_usd": cost, **(_capped(last) if why == wq.STOPPED else {}), **where}),
                                    **(_stop_words(last) if why == wq.STOPPED else {}))
                     if where["worktree"]:
                         row.update(worktree=where["worktree"], branch=where["branch"], **({"commit": sha} if sha else {}),
@@ -2195,7 +2224,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 else:
                     _look_after_all(a, p, root, it, last, cfg)
                     progress |= nod.cut(getattr(a, "nod", None), it, last, cfg, _fixed(p, last))
-                    _hold_incomplete_fix(last, progress)
+                _settle_tries(it, last, progress)
                 if _write_back(p, root, it["id"], it.get("live"), recovery=batch, **progress):
                     if batch:
                         batch.recovered(it, progress)

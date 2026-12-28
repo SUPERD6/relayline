@@ -13,11 +13,16 @@ from contextlib import closing
 from . import happened, ledger
 from .config import load_config
 from .handoff_store import DATABASE, open_db
+from .printed import is_run_id
 from .rungs import split_spec
 from .tiermodels import whose
 
 WISHES = ("not_these", "reviewer", "no_review", "check", "check_cmd")
 ROOMS, SEEN = "api-jobs", "api.db"           # in the state folder: the jobs begun at the page, and what was wished of them
+
+
+class UnknownLimits(ValueError):
+    """The job cannot safely go on. No attempt has started."""
 
 
 def asked(p, run: str) -> dict | None:
@@ -38,8 +43,8 @@ def asked(p, run: str) -> dict | None:
     except (sqlite3.Error, ValueError) as e:
         if "no such table" in str(e):
             return None
-        raise ValueError(f"what was said at the page of the job of run {run} cannot be read ({e}), so it may not go on as if nothing "
-                      "had been said; try again, or give the work as a new task") from None
+        raise UnknownLimits(f"what was said at the page of the job of run {run} cannot be read ({e}), so it may not go on as if nothing "
+                            "had been said; try again, or give the work as a new task") from None
     return wish if isinstance(wish, dict) else None
 
 
@@ -59,15 +64,26 @@ def of(p, rec: dict) -> dict | None:
 
 
 def _back(p, rec: dict) -> Iterator[dict]:
-    """A run whose record cannot be read is passed on by its id alone: that is what the page knows it by."""
-    seen: set = set()
-    while rec.get("run_id") not in seen:
+    """Check each run and the page's wishes first. A missing record can still have a start event or a page entry."""
+    seen = set()
+    while True:
         rid = rec.get("run_id")
+        if rid is not None and not is_run_id(rid):
+            raise UnknownLimits("the job limits cannot be checked because the run id is invalid")
         seen.add(rid)
         yield rec
-        up = rec.get("resumed_from") if len(rec) > 1 else happened.after(p.runs / str(rid)) if rid else None
-        if not up or rec.get("continued"):                # a new task in an old session: what was said of the old one is not said of it
+        if rec.get("continued"):                         # a new task in an old session
             return
+        up = rec.get("resumed_from")
+        if rid and len(rec) == 1:                         # only its id survived. No start event is not proof of a new job.
+            start = happened.began(p.runs / rid)
+            if not start:
+                raise UnknownLimits(f"the job limits cannot be checked because the record of run {rid} is missing or unreadable")
+            up = None if start.get("new_task") else start.get("after")
+        if up in (None, ""):
+            return
+        if not is_run_id(up) or up in seen:
+            raise UnknownLimits(f"the job limits cannot be checked because run {rid} has an invalid resumed_from link")
         try:
             rec = {**ledger.load_run(p, up), "run_id": up}
         except (OSError, ValueError, TypeError, RecursionError):

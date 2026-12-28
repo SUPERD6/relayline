@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ccx import daily_quota, queue, review, review_task, workspace
+from ccx import daily_quota, delegate, joblimits, queue, review, review_task, workspace
 from ccx.commands import workqueue
 from ccx.config import Paths
 from ccx.request import Request
@@ -61,11 +61,11 @@ def test_pending_fix_does_not_count_an_unrelated_run(broken):
     assert workqueue._fixed(p, {**middle, "review_of": "7"})["run_id"] == "7"
 
 
-def recover_fix(p, fix, monkeypatch, *, finished=False, earlier_failure=True, neighbours=False):
+def recover_fix(p, fix, monkeypatch, *, finished=False, earlier_failure=True, neighbours=False, limit=2):
     root = p.hub.parent / "project"
     root.mkdir()
     monkeypatch.setenv("CCX_HUB", str(p.hub))
-    monkeypatch.setattr(workqueue, "load_config", lambda p: {"defaults": {"queue_failure_limit": 2}})
+    monkeypatch.setattr(workqueue, "load_config", lambda p: {"defaults": {"queue_failure_limit": limit}})
     # Stop before dispatch. Check which pieces the scheduler could take from the queue on disk.
     monkeypatch.setattr(workqueue, "_refill", lambda *args: None)
     item = queue.add(root, "piece", "look at this", mode="read", files=["x.py"])["id"]
@@ -128,11 +128,151 @@ def test_partial_fix_keeps_its_question_and_its_file_hold(tmp_path, monkeypatch)
     assert [it["id"] for it in queue.ready(q)] == [other]
 
 
+def test_an_unanswered_partial_fix_still_holds_files_after_a_failed_check(broken, monkeypatch):
+    p, middle, _ = broken
+    fix = {**partial(middle, "Which half?"), "ok": False, "kind": "check_failed",
+           "check": {"passed": False, "exit": 1, "tail": "missing half"}}
+    q, out = recover_fix(p, fix, monkeypatch, finished=True, neighbours=True)
+    first, same, other = q["order"]
+    item, row = q["items"][first], out["results"][0]
+    assert queue.held_by(q, q["items"][same]) == [first]
+    assert [it["id"] for it in queue.ready(q)] == [other]
+    assert (item["status"], item["why"]) == (row["status"], row["why"]) == ("blocked", "partial")
+    assert out["held"][first]["question"] == "Which half?" and "given_up" not in out
+    assert row["assessment"]["check"] == "failed"
+    assert "ccx q decide" in row["next"] and "ccx resume" not in row["next"]
+
+
+def test_a_fix_waiting_for_an_answer_keeps_the_file(tmp_path, monkeypatch):
+    p, middle, _ = chain(tmp_path, [])
+    fix = {**middle, "ok": True, "kind": "ok", "result": {"status": "blocked", "open_questions": ["Which file?"]}}
+    q, out = recover_fix(p, fix, monkeypatch, finished=True, neighbours=True)
+    first, same, other = q["order"]
+    assert [it["id"] for it in queue.ready(q)] == [other]
+    assert queue.held_by(q, q["items"][same]) == [first]
+    assert out["held"][first]["question"] == "Which file?"
+    assert "ccx q decide" in out["results"][0]["next"]
+
+
+def retry_once(p, q, monkeypatch, outcome):
+    """Run the queue's retry and a later ordinary batch, with a local stand-in for the worker and no thread pool."""
+    root, selected, attempts = p.hub.parent / "project", [], []
+    piece = q["order"][0]
+    monkeypatch.setattr(workqueue, "resolve", lambda *args: ({"to": "codex"}, {}))
+
+    def run(req, paths):
+        # As in delegate.run, a fresh attempt of the same piece inherits the earlier job limits first.
+        delegate.carried_on(paths, req, {})
+        attempts.append(req)
+        if outcome == "exception":
+            raise ValueError("another error")
+        good = outcome == "done"
+        rec = {"run_id": req.run_id, "label": req.label, "cwd": str(root), "to": "codex", "agent": "codex", "tier": None,
+               "ok": good, "state": "finished", "mode": "read", "ts": 3, "job_limits": req.job_limits,
+               "kind": "ok" if good else "error", "attempts": [{"kind": "ok" if good else "error"}],
+               "result": {"status": outcome, "summary": "another result"}}
+        if outcome == "stale":
+            rec["kind"] = "stale_receipt"
+        (p.runs / req.run_id / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        return rec
+
+    def one_round(a, root, caller, paths, cfg, width, done, *args):
+        ready = workqueue._ready(a, queue.load(root), False)
+        selected.append([it["id"] for it in ready])
+        if a.retry:
+            done.append(workqueue._one(ready[0], root, caller, paths, cfg))
+
+    monkeypatch.setattr(workqueue, "run", run)
+    monkeypatch.setattr(workqueue, "_refill", one_round)
+    args = SimpleNamespace(q_cmd="run", caller="test", max=1, lanes=0, retry=piece, force=True, reason="changed")
+    workqueue._check_retry_options(args.retry, args.force, args.reason, q)
+    manual, _ = workqueue._locked_run(args, root)
+    args.retry = args.reason = None
+    later, _ = workqueue._locked_run(args, root)
+    assert selected[0] == [piece]
+    return queue.load(root)["items"][piece], manual["results"][0], attempts, later, selected[1]
+
+
+@pytest.mark.parametrize("outcome", ["failed", "exception", "stale", "done"])
+def test_a_manual_retry_does_not_grant_an_automatic_one(tmp_path, monkeypatch, outcome):
+    p, middle, _ = chain(tmp_path, ["7"])
+    limits = {"not_these": ["claude"]}
+    q, _ = recover_fix(p, {**middle, "job_limits": limits}, monkeypatch, limit=3)
+    item, row, attempts, later, selected = retry_once(p, q, monkeypatch, outcome)
+    assert len(attempts) == 1 and attempts[0].job_limits == limits and not attempts[0].fallback
+    if outcome != "exception":
+        assert "error" not in row, row
+    assert not selected and "retry" not in row, row
+    if outcome == "done":
+        assert item["status"] == "done" and not item.get("tries_incomplete") and "given_up" not in later
+    else:
+        assert item["status"] == "failed" and item["failures"] == (1 if outcome == "stale" else 2)
+        assert later["given_up"][item["id"]]["tries_incomplete"] is True
+        assert attempts[0].enough({"attempts": [{"kind": "error"}]})
+
+
+def test_a_retry_refused_for_unknown_limits_costs_no_attempt(tmp_path, monkeypatch):
+    p, middle, _ = chain(tmp_path, ["7"])
+    q, first = recover_fix(p, middle, monkeypatch, limit=3)
+    item, row, attempts, later, selected = retry_once(p, q, monkeypatch, "failed")
+    assert not attempts and not selected
+    assert item["status"] == "failed" and item["run"] == middle["run_id"] and not item["live"]
+    assert "resumed_from" in row["skipped"] and item["failures"] == 1
+    assert f"ccx q done {item['id']} --ok 1" in row["next"]
+    assert later["given_up"] == first["given_up"]
+
+
+@pytest.mark.parametrize("finished", [False, True])
+def test_unknown_job_limits_point_to_manual_settlement(tmp_path, monkeypatch, finished):
+    p, middle, _ = chain(tmp_path, {"id": "7"})
+    q, out = recover_fix(p, partial(middle) if finished else middle, monkeypatch, finished=finished, neighbours=True)
+    piece, row = q["order"][0], out["results"][0]
+    listing = workqueue.compact_ls(tmp_path / "project", q)
+    for said in (str(out), listing):
+        assert "ccx resume" not in said and "--retry" not in said
+        assert f"ccx q done {piece} --ok 1" in said
+    assert f"ccx q done {piece} --ok 1" in row["next"]
+    assert not queue.judge_runs(p, q, [piece], dry_run=True)[piece].error
+
+
+def test_resume_never_discards_job_limits_at_a_bad_link(broken):
+    p, middle, _ = broken
+    with pytest.raises(ValueError, match="resumed_from"):
+        delegate.hold_limits(p, Request(to="codex", brief="again"), middle, {})
+    assert joblimits.of(p, {**middle, "continued": True}) is None
+    assert joblimits.of(p, {**middle, "job_limits": {"not_these": ["claude"]}}) == {"not_these": ["claude"]}
+
+
+def test_missing_parent_needs_a_known_source_of_job_limits(tmp_path, monkeypatch):
+    p, middle, _ = chain(tmp_path, "gone")
+    with pytest.raises(ValueError, match="gone"):
+        joblimits.of(p, middle)
+    limits = {"not_these": ["claude"], "check_cmd": "a known check"}
+    monkeypatch.setattr(joblimits, "asked", lambda p, rid: limits if rid == "gone" else None)
+    assert joblimits.of(p, middle) == limits
+    assert joblimits.of(p, {**middle, "resumed_from": "7"}) is None
+
+
+def test_missing_record_can_still_lead_to_the_saved_limits(tmp_path, monkeypatch):
+    p, middle, _ = chain(tmp_path, "gone")
+    limits = {"not_these": ["claude"], "no_review": True, "check_cmd": "a known check"}
+    (p.runs / "7" / "run.json").write_text(json.dumps({"run_id": "7", "job_limits": limits}), encoding="utf-8")
+    monkeypatch.setattr(joblimits.happened, "began", lambda path: {"after": "7"})
+    req = Request(to="codex", mode="write", brief="again")
+    delegate.hold_limits(p, req, middle, {})
+    assert req.job_limits == limits and not req.fallback
+    assert req.check == limits["check_cmd"] and req.review == "off"
+    monkeypatch.setattr(joblimits.happened, "began", lambda path: {"after": ["7"]})
+    with pytest.raises(ValueError, match="resumed_from"):
+        joblimits.of(p, middle)
+
+
 def test_a_stop_still_holds_the_file_when_the_fix_link_is_bad(tmp_path, monkeypatch):
     p, middle, _ = chain(tmp_path, ["7"])
     q, out = recover_fix(p, {**middle, "kind": "user_stopped"}, monkeypatch, finished=True, neighbours=True)
     first, _, other = q["order"]
     assert queue.is_stopped(q["items"][first]) and out["results"][0]["why"] == queue.STOPPED
+    assert "--retry" not in str(out) and "ccx q done" in out["results"][0]["next"]
     assert [it["id"] for it in queue.ready(q)] == [other]
 
 
