@@ -282,6 +282,13 @@ token view with **all projects** selected, quota details and the waiting-work ov
 projects by the run's local start date, including its review; they exclude lead conversations, tests and
 evaluations and do not split a run across midnight.
 
+At 720 CSS pixels or less, **Overview** (`#/all`) puts waiting work before **Today**. **Quota** opens all
+vendor windows, including unavailable readings. Open **Menu** for projects, tasks, team conversations and
+display controls. Typing in search also opens it. Press Esc in the menu or search to close it. Esc in a reply
+keeps the cursor in the editor. Selecting **Overview** focuses the page heading even if you are already there.
+The next Tab reaches the first waiting link when there is one.
+When conversations, token usage or runs finish loading, focus stays on the heading if you left it there.
+
 When lines of the ledger, a board or a queue cannot be read (damaged, not UTF-8, or without the fields every line has), the home
 page and the overview say how many are left out (`unreadable_lines` in `/api/data`), and the workbench counts them in
 its notice. `ccx now` counts them in `incomplete`. A board message with an id but no thread, sender or addressee is
