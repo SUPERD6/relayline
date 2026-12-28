@@ -141,6 +141,30 @@ def _kept(d: dict) -> dict:
     return {k: v for k, v in d.items() if v not in (None, "", [], {})}
 
 
+def _late_stop_message(out: dict, fix: dict | None) -> str:
+    """The fix's record says how it ended. The stop receipt says what was requested and what was left running."""
+    what = "the fix after its late review" if fix or out.get("followed_from") or out.get("fix_run") else "its late review"
+    if fix:
+        stopped = out.get("followed_from") and fix.get("kind") == "user_stopped"
+        ended = fix.get("state") in ("finished", "stopped") and not stopped
+    else:
+        stopped = out.get("stopped")
+        ended = out.get("fix_run") or stopped and out.get("had_ended")
+    if (out.get("left_running") or {}).get("sub_agent_ended"):
+        if fix and not stopped:
+            return what + " has ended, but not all it started"
+        return what + " was stopped, but not all it had started; files may be half changed"
+    if out.get("status") == "stop_unknown":
+        return what + " is not known to have stopped"
+    if ended:
+        return what + " had already ended"
+    if stopped:
+        return what + (" was stopped; files may be half changed" if out.get("followed_from") else " was stopped")
+    if (not fix or out.get("followed_from")) and (out.get("requested") or out.get("process_exited")):
+        return what + " was told to stop"
+    return what + " is not known to have stopped"
+
+
 def _alone(a: dict, last: dict | None) -> bool | None:
     """Nobody else goes on with this job: said now, or of the job it goes on from. What the answers say as `only_to`."""
     return bool(a.get("only_to") or last and last.get("no_fallback")) or None
@@ -1555,24 +1579,15 @@ class Jobs:
                 raise Rejected("only a job you started can be stopped here; the person can stop others")
             if not running and (work := self._late_review_to_stop(rec)):
                 out = self._ccx("stop", work, "--wait", "10")
-                gone, on = out.get("stopped"), (out.get("left_running") or {}).get("sub_agent_ended")
-                what = "the fix after its late review" if out.get("followed_from") or out.get("fix_run") else "its late review"
-                ended = out.get("fix_run") or gone and out.get("had_ended")
-                # A fix can start while stop is on its way. Match its id to what the answer points to now.
+                # A fix can start or finish on the way. If stop found nothing, the answer still names the fix.
                 current, running = self._record(a["id"])
-                fix = current.get("work_run")
-                if (fix and fix != work and out.get("followed_from") == work and out.get("run_id") == fix
-                        and self._started_here(work, self.actor)):
-                    current, running = self._record(fix)
-                    # stop also returns stopped=True when the fix finished by itself during the wait.
-                    gone = current.get("kind") == "user_stopped"
-                    ended = current.get("state") == "finished" and not gone
-                return self._short(a["id"], current, running) | {
-                    "stop": what + (" was stopped, but not all it had started; files may be half changed" if on else
-                                    " is not known to have stopped" if out.get("status") == "stop_unknown" else
-                                    " was stopped; files may be half changed" if gone and out.get("followed_from") else
-                                    " had already ended" if ended else
-                                    " was stopped" if gone else " was told to stop")}
+                named, fix = current.get("work_run"), None
+                if named and named != work and self._started_here(work, self.actor):
+                    followed = out.get("followed_from") == work and out.get("run_id") == named
+                    if followed or not out.get("followed_from") and self._first(named) == work:
+                        current, running = self._record(named)
+                        fix = current
+                return self._short(a["id"], current, running) | {"stop": _late_stop_message(out, fix)}
             if not running:
                 return self._short(a["id"], rec, False)
             out = self._ccx("stop", rec["run_id"], "--wait", "10")
