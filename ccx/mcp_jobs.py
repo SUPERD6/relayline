@@ -1593,8 +1593,12 @@ class Jobs:
             # As in ccx_show, the answer carries the outcome but keeps its own author, summary and cost.
             answer, running = self._record(rid)
             reply = self._short(rid, answer, running)
-        # Name all remaining processes, but only attribute a stop or survivors to the run it reached.
-        if names := left_behind(answer, fix, others=(out.get("left_running") or {}).get("others")):
+        # Until the fix closes, its record may still lack processes left by the original job.
+        # List them too, without treating them as evidence that the fix itself was stopped.
+        rounds = self._rounds(fix)
+        if rounds[0].get("run_id") != work:
+            rounds = [fix]
+        if names := left_behind(answer, *rounds, others=(out.get("left_running") or {}).get("others")):
             reply["left_running"] = names
         followed = out.get("followed_from") == work and out.get("run_id") == named
         return reply | {"stop": _late_stop_message(out if followed else {}, fix)}

@@ -2186,6 +2186,13 @@ class TestJobs(JobsEnv):
             self.assertNotIn("stop", out)
             self.assertEqual((out["id"], out["state"]), (question, "done"))
 
+    def test_the_fix_and_the_answer_keep_processes_of_the_original_job(self):
+        for starts in (True, False):
+            with self.subTest(starts_during_stop=starts):
+                result = self._stop_by_an_answer(starts_during_stop=starts, work_left=True,
+                                                 answer_left=True, record_left=True)
+                self.assertEqual(result, ("running", "the fix after its late review was told to stop"))
+
     def test_a_fix_already_named_a_process_missing_from_the_stop_receipt(self):
         self.assertEqual(self._stop_by_an_answer(record_left=True), ("running", "the fix after its late review was told to stop"))
 
