@@ -15,21 +15,23 @@ class Position(NamedTuple):
     depth: int
 
 
-def positions(records: dict[RunID, dict], resumed: Callable[[dict], object],
-              unread: list[str] | None = None) -> dict[RunID, Position]:
+def positions(records: list[dict], resumed: Callable[[dict], object],
+              unread: list[str] | None = None) -> dict[int, Position]:
     """Walk each record once, even for a long chain presented newest first.
 
+    Results are keyed by id(record), not run id. If a backup shares an id, each record still has its
+    own starting edge; references to that id use the last record as before.
     Callers decide which edges matter (e.g. a continuation is a separate piece in statistics).
     A missing parent can just be outside the time window. Only malformed links are unreadable.
     """
-    known: dict[RunID, Position] = {}
-    for rid in records:
-        if rid in known:
+    by_id = {r.get("run_id"): r for r in records}
+    known: dict[int, Position] = {}
+    for record in records:
+        if id(record) in known:
             continue
-        at = rid
-        path: list[RunID] = []
-        visiting: dict[RunID, int] = {}
-        while at not in known:
+        path: list[int] = []
+        visiting: dict[int, int] = {}
+        while (at := id(record)) not in known:
             if at in visiting:
                 # Keep the queue's tie break: stop before revisiting a record (a self-link counts once).
                 cycle = path[visiting[at]:]
@@ -37,23 +39,22 @@ def positions(records: dict[RunID, dict], resumed: Callable[[dict], object],
                     known[member] = Position(None, max(1, len(cycle) - 1))
                 del path[visiting[at]:]
                 break
-            record = records[at]
             review = record.get("review_of")
             up = review or resumed(record)
             if up is None or up == "":
-                known[at] = Position(at, 0)
+                known[at] = Position(record.get("run_id"), 0)
                 break
             if not is_run_id(up) and not (review and type(up) is int):
                 if unread is not None:
-                    unread.append(str(at))
+                    unread.append(str(record.get("run_id")))
                 known[at] = Position(None, 0)
                 break
-            if up not in records:
+            if up not in by_id:
                 known[at] = Position(None, 0)
                 break
             visiting[at] = len(path)
             path.append(at)
-            at = up
+            record = by_id[up]
         head, depth = known[at]
         for member in reversed(path):
             depth += 1

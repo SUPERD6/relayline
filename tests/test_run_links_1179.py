@@ -46,6 +46,17 @@ def test_bad_resume_is_neither_a_completed_head_nor_a_reason_to_lose_other_work(
     assert [r["run_id"] for r in queueruns._by_start(runs)] == ["b", "z", "a", "c"]
 
 
+def test_duplicate_ids_do_not_replace_a_records_own_start(monkeypatch):
+    broken = {"run_id": "a", "resumed_from": "gone"}
+    head = {"run_id": "a"}
+    for runs in ([broken, head], [head, broken]):
+        (piece,) = report(monkeypatch, runs)
+        assert (piece["run_id"], piece["follow_ups"]) == ("a", 0)
+    review = {"run_id": "a", "review_of": "z"}
+    other = {"run_id": "z"}
+    assert queueruns._by_start([review, head, other]) == [head, other, review]
+
+
 def test_legacy_numeric_review_is_not_a_numeric_resume(monkeypatch):
     runs = [{"run_id": 7}, {"run_id": "b", "review_of": 7}, {"run_id": "c", "resumed_from": 7}]
     unread = []
