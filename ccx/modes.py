@@ -30,6 +30,9 @@ _VERBS = re.compile(
 # Only an explicit example or explanation continues the list. A short filename
 # at the end of a sentence ("a.c.") must leave the next instruction intact.
 _INLINE_STOP = re.compile(r"(?<=\b(?:e\.g|i\.e))\.,?(?=[ \t]+\S)", re.I)
+# A dot can end a sentence or belong to initials ("the U.S. locale or ...").
+# Extend the possible protected names only. Never remove an instruction boundary.
+_INITIAL_DOT = re.compile(r"(?<=[a-z]\.[a-z])\.(?=[ \t]+\S)", re.I)
 _OBJECT_ENDS = re.compile(
     r"\.(?=\s|$)|\sbut\b(?!\s+(?:the|this|that|these|those|my|our|an?|for|in|what)\b)|,(?!\s*(?:or|nor)\b)|[，。;；:：!！?？\n（）()]"
     r"|\s(?:so|then|while|when|just|only)\s|\sand\s(?!(?:the|any|all|my|our)\b)|的?(?:前提|情况|条件|基础)下|，?(?:而是|只|就)|$", re.I)
@@ -39,7 +42,7 @@ _WHOLE = r"(?:repo(?:sitory)?|project|code\s?base|folder|directory|work(?:ing\s)
 _SOURCE_NOUN = r"(?:代码|文件|源码)"
 # Keep the global ban for ambiguous continuations. Only clear feature names
 # count as labels, and they still take part in the target overlap check.
-_COMPOUND_NAME = re.compile(r"文件(?:上传|下载)|代码生成")
+_COMPOUND_NAME = re.compile(r"(?:文件(?:上传|下载|预览)|代码生成)(?:功能)?")
 _ALL = re.compile(
     r"\s*(?:(?:to|in|on)\s+)?(?:(?:the|any|a|an|one|my|our|your|this|that|these|those|all|every|each|of|existing|original|current|local|tracked|production|source|single|whole|entire|actual|project|repo)\s+)*"
     r"(?:" + _WHOLE + r"|(?:code|sources?|files?|lines?|anything|a?thing|nothing|something|everything|stuff|things?|bits?|places?|parts?|contents?)\b"
@@ -244,7 +247,7 @@ def _protected_end(t: str, end: int) -> int:
         if inside or depth:
             continue
         end = boundary.start()
-        more = _AND.match(t, end) or _CLAUSE.match(t, end)
+        more = _AND.match(t, end) or _CLAUSE.match(t, end) or _INITIAL_DOT.match(t, end)
         if not more:
             break
         start_next = more.end()

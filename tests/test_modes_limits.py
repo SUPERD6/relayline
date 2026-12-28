@@ -5,6 +5,14 @@ from ccx.modes import resolve_mode
 
 
 @pytest.mark.parametrize(("text", "expected"), [
+    ("Please update from Python 3.11 to Python 3.12 in pyproject.toml, don't touch the U.S. locale or pyproject.toml.", "read"),
+    ("Don't touch the U.K. locale or pyproject.toml. Please update from Python 3.11 to Python 3.12 in pyproject.toml.", "read"),
+    ("Don't touch the U.S. locale or docs. Please update from Python 3.11 to Python 3.12 in pyproject.toml.", "write"),
+    ("Please update from Python 3.11 to Python 3.12 in pyproject.toml, don't touch the U.S. locale or any files.", "read"),
+    ("把标题改成蓝色再测一下，别改后端（文件上传功能）", "write"),
+    ("把标题改成蓝色再测一下，别改后端（文件预览）", "write"),
+    ("把文件预览改成异步再测一下，别改后端（文件预览功能）", "read"),
+    ("把标题改成蓝色再测一下，别改后端（文件预览、任何文件）", "read"),
     ("Don't touch a.c. Review PR 12: fix login.", "read"),
     ("Don't touch a.c. Fix login.", "write"),
     ("Don't touch src/a.c. Review PR 12: fix login.", "read"),
