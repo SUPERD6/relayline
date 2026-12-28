@@ -210,6 +210,58 @@ def test_a_joined_limit_names_either_file(join):
         assert resolve_mode(None, edit + "，别改c.py")["mode"] == "write", edit
 
 
+@pytest.mark.parametrize("text", [
+    "修复src/Dockerfile和Makefile又失败了",
+    "修复src/Dockerfile出错了",
+    "修复src/Dockerfile，出现错误",
+    "修复src/.env、Makefile，操作取消",
+    "修复src/Dockerfile和Makefile文件，进程意外退出",
+    "修改src/Dockerfile以及尚未确定的文件",
+    "修改src/Dockerfile和Makefile里的配置",
+    "修改src/Dockerfile和",
+    ".修复src/Dockerfile",
+    "修复src/Dockerfile和Makefile，日志已保存",
+    "模板：修复src/Dockerfile",
+    "引用：修复src/Dockerfile",
+    "“修复src/Dockerfile”",
+])
+def test_a_config_order_needs_the_whole_instruction(text):
+    for limit in ("别改测试", "别动测试"):
+        for request in (f"{text}，{limit}", f"{limit}，{text}"):
+            assert resolve_mode(None, request)["mode"] == "read", request
+            assert resolve_mode("write", request)["mode"] == "write"
+
+
+@pytest.mark.parametrize("order", [
+    "修改src/Dockerfile和Makefile文件",
+    "请修复src/.env、build/Dockerfile及Makefile",
+    "修改src/Dockerfile 与 Makefile",
+])
+def test_a_complete_config_list_checks_each_file(order):
+    for name, mode in (("Makefile", "read"), ("src/", "read"), ("*.txt", "read"), ("other.txt", "write")):
+        for text in (f"{order}，别改{name}", f"别改{name}，{order}"):
+            assert resolve_mode(None, text)["mode"] == mode, text
+            assert resolve_mode("read", text)["mode"] == "read"
+
+
+def test_only_an_independent_limit_can_authorize_a_config_order():
+    for text in ("别改脚本：修复src/Dockerfile。", "修复src/Dockerfile，别改测试是模板",
+                 "修复src/Dockerfile，修改b.py，别改Dockerfile", "别改Dockerfile，修复src/Dockerfile，修改b.py"):
+        assert resolve_mode(None, text)["mode"] == "read", text
+    assert resolve_mode(None, "请修改src/Dockerfile， 别改测试。")["mode"] == "write"
+
+
+@pytest.mark.parametrize("order", [
+    "修改src/Dockerfile和Makefile里的配置",
+    "修改src/app.py和Makefile文件",
+    "修改src/app.py和Makefile里的配置",
+    "修改a.py和build/Makefile文件中的命令",
+])
+def test_prose_after_the_last_name_does_not_hide_a_protected_file(order):
+    for text in (f"{order}，别改Makefile", f"别改Makefile，{order}"):
+        assert resolve_mode(None, text)["mode"] == "read", text
+
+
 @pytest.mark.parametrize("quotes", ["“”", "‘’", "''", '""', "``"])
 def test_a_quoted_second_name_keeps_its_veto(quotes):
     second = quotes[0] + "b.py" + quotes[1]

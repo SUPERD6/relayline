@@ -166,9 +166,17 @@ _FILE_TOKEN = re.compile(rf"\s*{_RELATIVE_DIR}(?:{_PATH_PART}\.\w+|{_CONFIG_NAME
 # Validate the entire location as one file after stripping a matching pair of quotes.
 _DETAIL = re.compile(rf"\s*(?:{_LOCATION}(?P<file>\S.*)"
                      r"|complete\s+(?:the|this|that|a|an|our)\s+(?P<value>[\w.-]+(?:\s+[\w.-]+)*))", re.I)
-# Stop configuration names before any adjoining Chinese prose.
+# In ordinary prose a verb touching a dotfile can be part of its name
+# (修复.py). Only a named member disambiguates it here. Standalone config
+# orders have a separate, whole-instruction grammar below.
 _MEMBER_OF = r"(?:文件)?\s*(?:里面?|中|内)的\s*"
-_FILE_NAME = _RELATIVE_DIR + rf"(?:{_PATH_PART}\.[a-zA-Z][a-zA-Z0-9_]*|(?ai:{_CONFIG_NAME}))"
+_WITH_EXTENSION = rf"{_PATH_PART}\.[a-zA-Z][a-zA-Z0-9_]*"
+_FILE_NAME = _RELATIVE_DIR + rf"(?:{_WITH_EXTENSION}|(?ai:{_CONFIG_NAME})(?={_MEMBER_OF}))"
+_FILE_PREFIX = _PLEASE + rf"(?:{_FILE_VERB}|改)\s*"
+_CONFIG_PATH = re.compile(rf"(?ai:{_RELATIVE_DIR}{_CONFIG_NAME})")
+_CONFIG_START = re.compile(_FILE_PREFIX + r"(?:(?<=\s)|(?!\.))" + _CONFIG_PATH.pattern
+                           + rf"(?![a-zA-Z0-9_/\\-]|\.\w|{_MEMBER_OF})")
+_FILE_JOIN = re.compile(r"以及|还有|[和与及、]")
 
 # A follow-up test is not part of the target. Strip it only at the very end so
 # a description of a test ("再测一下的进展") cannot become an edit.
@@ -200,19 +208,22 @@ _VERSION_REPAIR = re.compile(
     r"(?P<issue>[\u4e00-\u9fff]+)(?=\s*(?:[,，。;；!！:：\n]|\.(?=\s|$)|$))")
 _IN_FILE = re.compile(_PLEASE + rf"把\s*(?P<file>{_FILE_NAME})(?P<detail>.+)")
 _FILE_EDIT = re.compile(
-    _PLEASE + rf"(?:{_FILE_VERB}|改)\s*(?P<file>{_FILE_NAME}(?:\s*、\s*{_FILE_NAME})*)"
+    _FILE_PREFIX + rf"(?P<file>{_FILE_NAME}(?:\s*、\s*{_FILE_NAME})*)"
     r"(?:文件)?(?:\s*(?:[里中]的\s*(?P<member>\w+)|的\s*(?P<subject>\w+)|(?P<tail>[\u4e00-\u9fff]\w*)))?"
     r"(?=\s|[,，。;；!！:：.]|$)")
 _FILE_REPORT = re.compile(r"已|完成|上线|进展|进度|情况|结果|完毕|成功|结束|做好|改好了")
 # “login.py的结果” can report an outcome. “login.py里的返回结果”
 # names something inside the file, unless the clause also reports completion.
 _MEMBER_REPORT = re.compile(r"已(?!读)|(?:完成|上线|完毕|成功|结束|做好|改好)(?:了|啦)?$")
+# A filename next to Chinese prose can veto an edit (Makefile里的配置).
+# Recognizing it does not make the clause an order.
+_FILE_PATH = _RELATIVE_DIR + rf"(?:{_WITH_EXTENSION}|(?ai:{_CONFIG_NAME}))"
+_NAMED_FILE = re.compile(rf"(?<![\w./\\-]){_FILE_PATH}(?![a-zA-Z0-9_/\\-]|\.\w)")
 # After "in" require a filename (package.json, .nvmrc, Dockerfile), never just "progress".
-_NAMED_FILE = re.compile(rf"(?<![\w./\\-]){_FILE_NAME}(?![\w/\\-]|\.\w)")
 _UPGRADE = re.compile(
     _POLITE + rf"update\s+from\s+(?:(?P<product>[a-z][\w.+-]*)\s+)?(?P<old>{_VERSION})"
     rf"\s+to\s+(?:(?P=product)\s+)?(?P<new>{_VERSION})"
-    rf"""(?:\s+in\s+(?P<quote>['"`]?)(?P<file>{_FILE_NAME})(?P=quote))?""", re.I)
+    rf"""(?:\s+in\s+(?P<quote>['"`]?)(?P<file>{_FILE_PATH})(?P=quote))?""", re.I)
 # An explicit upgrade can name a purpose. Do not mistake news about
 # that upgrade for an order, or include the purpose in the target path.
 _PURPOSE = re.compile(r"\s+(?:to|for)(?:\s+[\w+-]+(?:\.[\w+-]+)*)+", re.I)
@@ -384,8 +395,11 @@ def _file_result(clause: str, start: int) -> bool:
     the verb and result enclose a named defect, not just a file."""
     if not (outcome := _FILE_OUTCOME.search(_before_limit(clause), start)):
         return False
-    names = clause[start:outcome.start()].split("、")
-    return all(name and _NAMED_FILE.fullmatch(_unquote(name)) for name in map(str.strip, names))
+    def complete(names: list[str]) -> bool:
+        return all(name and _NAMED_FILE.fullmatch(_unquote(name)) for name in map(str.strip, names))
+
+    names = clause[start:outcome.start()]
+    return complete(names.split("、")) or complete(_FILE_JOIN.split(names))
 
 
 def _compound_fix(action: str, note: re.Match[str]) -> dict[str, str] | None:
@@ -503,9 +517,6 @@ def _order_parts(sentence: str) -> list[str]:
     return [*parts, sentence[start:]]
 
 
-_FILE_JOIN = re.compile(r"以及|还有|[和与及]")
-
-
 def _file_overlap(parts: list[str], i: int, start: int, limits: "_Scope", cut: int, checked: str | None) -> bool:
     """A veto only, for an already recognized order. Include both names in
     a rename and bare continuations, but not a later test or example."""
@@ -580,7 +591,10 @@ def _orders(chunks: list[str], protected: tuple[str, ...]) -> bool:
             # an example list, however, cannot by itself authorize the change.
             inside, depth = depth, _group_depth(depth, c)
             mends = _MENDS.match(c.rstrip(" .。;；!！\n"))
-            m = _order_start(c, protected=scope.original)
+            # A config prefix can veto another edit but cannot authorize one.
+            # Splitting at a comma loses the result in 修复src/Dockerfile，出现错误.
+            config = _CONFIG_START.match(c)
+            m = _ORDER.match(c) if config else _order_start(c, protected=scope.original)
             named = bool(_NEWS.match(c) or _TITLED.search(c) or _REPORT_TITLE.search(c))
             told = _TELLS.search(c, m.start() if m else 0)
             if titled and not mends:
@@ -597,7 +611,7 @@ def _orders(chunks: list[str], protected: tuple[str, ...]) -> bool:
                     if ((fields and _conflicts(fields, scope))
                             or _file_overlap(parts, i, m.end(), file_scope, cut - start, checked)):
                         return False
-                    ordered = True
+                    ordered = ordered or not config
             talk = talk or bool(told or _HOW.search(c))
     return ordered
 
@@ -836,6 +850,38 @@ def _join_examples(t: str) -> str:
     return "".join(sentences)
 
 
+def _config_mode(left: str, right: str, limit: str) -> str:
+    """One complete config command, with a single, independent limit."""
+    # Consume exactly one separator. Stripping punctuation would turn the
+    # literal name .修复src/Dockerfile into a command.
+    separator = r"[,，。.;；!！\n]"
+    if left.strip():
+        if right.strip() not in ("", "。", ".", "!", "！", ";", "；"):
+            return ""
+        order = re.fullmatch(rf"(.+){separator}[ \t]*", left)
+    else:
+        order = re.fullmatch(rf"{separator}(.+?)[。.;；!！]?", right.rstrip())
+    if not order:
+        return ""
+    action = order[1].strip()
+    head = re.match(_FILE_PREFIX, action)
+    if not head or not _ORDER.match(action):
+        return ""
+    if action.startswith(".", head.end()) and not action[head.end() - 1].isspace():
+        return ""  # 修复.py may be a filename. Leave member edits to the ordinary grammar.
+    names = [s.strip() for s in _FILE_JOIN.split(action[head.end():].removesuffix("文件"))]
+    if not any(_CONFIG_PATH.fullmatch(s) for s in names):
+        return ""
+    if not all(s.isascii() and _NAMED_FILE.fullmatch(s) for s in names):
+        return ""
+    # No arbitrary prose in the limit either. A list of examples can
+    # contain a verb-like filename, and is never an independent order.
+    if not limit or not (_LIST_LIMIT.fullmatch(limit) or re.fullmatch(_FILE_STEM + r"[/\\]?", _unquote(limit), re.A)):
+        return "read"
+    scope = _Scope((_unquote(limit),))
+    return "read" if _conflicts({"file": "、".join(names)}, scope) else "write"
+
+
 def _limits(t: str) -> tuple[str, str]:
     """-> ("read" or "write" when a phrase about what may change decides it, that phrase), else ("", "")."""
     matches = _READ_ONLY.finditer(t)
@@ -871,9 +917,14 @@ def _limits(t: str) -> tuple[str, str]:
             outside = max(outside, end)
         if m is first and following is None:
             # Require one complete order on one side and nothing else on the other.
-            before, after = (s.strip(" \t\r\n.,，。;；!！") for s in (t[:m.start()], t[end:]))
+            prefix, suffix = t[:m.start()], t[end:]
+            before, after = (s.strip(" \t\r\n.,，。;；!！") for s in (prefix, suffix))
             if not (before and after) and _LIST_EDIT.fullmatch(before or after):
                 return ("write" if _LIST_LIMIT.fullmatch(scope) else "read"), m.group(0)
+            # The protected examples (stop) may include a verb-like filename.
+            # Only the independent object ending at end can grant a config edit.
+            if mode := _config_mode(prefix, suffix, t[m.end():end].strip()):
+                return mode, m.group(0)
         if scope:
             scopes.append(scope)
         covered = max(covered, stop)
@@ -890,7 +941,7 @@ def _limits(t: str) -> tuple[str, str]:
         named_verb = any(_WRITE.search(part) or _WEAK.search(part) for part in protected)
         named_target = named_target or _NAMED_FILE.search(t, outside)
         ambiguous = named_verb or named_target or _STATUS.search(t) or any(
-            _NEWS.match(c) or _NOT_AN_EDIT.match(c) or _subject(c) or _LIST_EDIT.search(c)
+            _NEWS.match(c) or _NOT_AN_EDIT.match(c) or _subject(c) or _CONFIG_START.match(c) or _LIST_EDIT.search(c)
             for s in _SENTENCE.findall(t) for c in _CLAUSE.split(s))
         if ambiguous and not _orders([t], protected):
             return "read", first.group(0)
