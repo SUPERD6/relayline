@@ -3470,6 +3470,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         if rec.get("named_worktree") != snap["named_worktree"]:
             raise ValueError("named worktree and undo snapshot disagree")
         named_worktree.require(rec, repo)
+    else:
+        named_worktree.check_automatic(repo)
     # #1237: no commit at the start and no copy of the tracked files in the snapshot (an older ccx wrote it): there is
     # nothing git can put back from, and the word HEAD may name the run's own first commit by now
     blind = _unborn(snap) and base == "HEAD"

@@ -13,13 +13,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .gitpaths import SIBLING_WORKTREE_DIR, canonical, is_link_or_reparse, path_stays_inside
+from .gitpaths import SIBLING_WORKTREE_DIR, canonical, is_link_or_reparse, path_stays_inside, worktree_repo
 from .runners import git_exe, real_objects
 
 OPTIONS = ("worktree_dir", "new_branch", "confirm_worktree")
 BASE = ("worktree_base", "base_ref", "base_sha")
 _MARK = "ccx-named-worktree"
-LOCK_PREFIX = "ccx preparing named worktree "
+_RUN_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{4}", re.I)  # ledger._run_id, including Windows case aliases
 _DEVICE = re.compile(r"(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)", re.I)
 
 
@@ -47,6 +47,8 @@ def _component(name: str) -> bool:
 
 
 def _destination(root: Path, location: str, leaf: str) -> Path:
+    if _RUN_ID.fullmatch(leaf):
+        raise ValueError("--worktree-dir: run IDs are reserved for automatic checkouts, even after cleanup")
     if not _component(leaf):
         raise ValueError("--worktree-dir needs a single new folder name (letters, numbers, _, . and -)")
     if location == "inside":
@@ -64,11 +66,14 @@ def _destination(root: Path, location: str, leaf: str) -> Path:
 def _free(root: Path, common: Path, dest: Path, branch: str) -> None:
     if os.path.lexists(dest):
         raise ValueError(f"worktree destination already exists: {dest}")
+    if branch.casefold() in ("main", "master"):
+        raise ValueError("--new-branch: main and master are reserved for the repository")
+    if branch.casefold().startswith("ccx/") and _RUN_ID.fullmatch(branch[4:]):
+        raise ValueError("--new-branch: ccx/<run_id> is reserved for automatic checkouts")
     if (branch.casefold() == "ccx" or branch.casefold().startswith("refs/")
             or branch.upper() in {"HEAD", "FETCH_HEAD", "ORIG_HEAD", "MERGE_HEAD", "REBASE_HEAD",
                                   "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_HEAD", "AUTO_MERGE"}
-            or not all(map(_component, branch.split("/"))) or ".." in branch
-            or re.fullmatch(r"ccx/\d{8}-\d{6}-[a-f0-9]{4}", branch, re.I)):
+            or not all(map(_component, branch.split("/"))) or ".." in branch):
         raise ValueError("--new-branch needs a new local branch name, e.g. feature/parser")
     if _git(root, "check-ref-format", "--branch", branch) != branch:
         raise ValueError("invalid --new-branch")
@@ -167,8 +172,16 @@ def _check(plan: dict, wt: Path) -> Path:
     return admin
 
 
+def check_automatic(wt: Path) -> None:
+    # A git worktree move can still put a named copy at an old automatic path.
+    if _RUN_ID.fullmatch(wt.name) and worktree_repo(wt, root_only=True) and owner(wt) is not None:
+        raise ValueError("a named worktree has replaced the automatic checkout of this run")
+
+
 def require(record: dict, wt: Path | None = None) -> None:
     if "named_worktree" not in record:
+        if isinstance(previous := record.get("cwd"), (str, Path)):
+            check_automatic(Path(previous))
         return
     try:
         plan = record["named_worktree"]
@@ -208,7 +221,7 @@ def create(plan: dict, run_id: str) -> dict:
         raise ValueError("worktree destination changed")
     wt.mkdir()  # Git accepts existing empty folders. Only hand it the one we just reserved ourselves.
     folder = _identity(wt)
-    reason = LOCK_PREFIX + run_id + " " + secrets.token_hex(12)
+    reason = f"ccx preparing named worktree {run_id} {secrets.token_hex(12)}"
     added = False
     try:
         _git(root, "worktree", "add", "--no-track", "--lock", "--reason", reason,

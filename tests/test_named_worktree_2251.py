@@ -1,4 +1,5 @@
 """#2251: choose where to write, leaving the checkout that gave out the work alone. Local Git and fakes."""
+import json
 import os
 from pathlib import Path
 from unittest import mock
@@ -143,23 +144,102 @@ class TestNamedWorktree(AcceptEnv):
         assert row["branch"] == plan["branch"] and row["worktree"] == plan["worktree"]
         assert git(self.work, "symbolic-ref", "HEAD") == "refs/heads/work"
 
-    def test_prune_does_not_use_a_named_main_as_the_target_for_any_copy(self):
+    def test_default_branch_names_are_reserved_even_if_unused(self):
         for name in ("main", "master"):
             if git(self.work, "branch", "--list", name):
                 git(self.work, "branch", "-m", name, "original-" + name)
-        args = ("--new-branch", "main")
+        for name in ("main", "MaIn", "master", "MASTER"):
+            with self.subTest(branch=name), self.assertRaisesRegex(ValueError, "reserved"):
+                workspace.worktree_plan(self.work, "parser", name, None, None)
+        result = self.ccx(*self.run_args, "--new-branch", "main", "--dry-run", "edit shared.txt")
+        assert result.returncode == 3 and "reserved" in result.stdout
+        assert not self.calls() and not git(self.work, "branch", "--list", "main", "master")
+        git(self.work, "branch", "main")
+        plan = self.preview("--worktree-dir", "parser", "--from-branch", "main")
+        assert plan["base_ref"] == "refs/heads/main" and plan["branch"] == "ccx/parser"
+
+    def cleaned_automatic(self):
+        first = self.j(*self.run_args, "edit shared.txt")
+        rid, wt = first["run_id"], Path(first["worktree"])
+        assert wt.name == rid and git(wt, "symbolic-ref", "HEAD") == "refs/heads/ccx/" + rid
+        git(wt, "restore", "--", "shared.txt")         # put aside the fake edit before pruning the finished copy
+        assert not git(wt, "status", "--porcelain")
+        removed = guardrails.prune_project(self.work, Paths(self.hub), apply=True)["worktrees"]["removed"]
+        assert [Path(row["path"]) for row in removed] == [wt] and not wt.exists()
+        return rid, wt
+
+    def test_a_freed_automatic_folder_is_reserved_even_with_another_branch(self):
+        rid, wt = self.cleaned_automatic()
+        for leaf in (rid, "20261227-174500-ABCD"):
+            with self.subTest(leaf=leaf), self.assertRaisesRegex(ValueError, "reserved"):
+                workspace.worktree_plan(self.work, leaf, "feature/new", None, None)
+        with self.assertRaisesRegex(ValueError, "reserved"):
+            workspace.worktree_plan(self.work, "unused", "CcX/" + rid.upper(), None, None)
+        result = self.ccx(*self.run_args, "--worktree-dir", rid, "--new-branch", "feature/new", "--dry-run", "edit shared.txt")
+        assert result.returncode == 3 and "reserved" in result.stdout
+        assert not wt.exists() and not git(self.work, "branch", "--list", "feature/new")
+        assert git(self.work, "rev-parse", "ccx/" + rid) == self.head and len(self.calls()) == 1
+
+    def test_a_named_copy_moved_to_a_freed_automatic_folder_cannot_be_written_by_the_old_run(self):
+        rid, wt = self.cleaned_automatic()
+        # Leave the same contents as the first fake edit. Even a matching snapshot is not ownership.
+        plan = self.preview(*self.names)
+        self.start(plan, *self.names)
+        git(self.work, "worktree", "move", plan["worktree"], str(wt))
+        self.env["FAKE_WRITE"] = "shared.txt=wrong"
+        for command in (("run", "--after", rid, "--mode", "write", "edit shared.txt"),
+                        ("resume", rid, "edit shared.txt"), ("undo", rid, "--apply")):
+            result = self.ccx(*command)
+            assert result.returncode == 3 and "named worktree" in result.stdout, result.stdout + result.stderr
+        assert len(self.calls()) == 2
+        assert (wt / "shared.txt").read_text().strip() == "agent"
+        assert (self.work / "shared.txt").read_text() == "base\n"
+
+    def test_a_past_task_does_not_override_the_current_main_when_work_is_ahead(self):
+        if not git(self.work, "branch", "--list", "main"):
+            git(self.work, "branch", "-m", "master", "main")
+        p, old = Paths(self.hub), "20261227-174500-abcd"
+        d = p.runs / old
+        d.mkdir(parents=True)
+        # A stale record from before main was reserved. That checkout is gone.
+        record = {"run_id": old, "state": "finished", "mode": "write", "branch": "main",
+                  "cwd": str(workspace.worktree_path(self.work, "former")), "named_worktree": {"branch": "main", "owner": old}}
+        (d / "run.json").write_text(json.dumps(record), encoding="utf-8")
+        git(self.work, "commit", "--allow-empty", "-qm", "only in work")
+        out = self.j(*self.run_args, "edit shared.txt")
+        wt = Path(out["worktree"])
+        git(wt, "restore", "--", "shared.txt")
+        assert wt.name == out["run_id"] and git(wt, "rev-parse", "HEAD") == git(self.work, "rev-parse", "work")
+        for apply in (False, True):
+            trees = guardrails.prune_project(self.work, p, apply=apply)["worktrees"]
+            assert not trees["candidates"] and not trees["removed"]
+            assert [(Path(t["path"]), t["reason"]) for t in trees["kept"]] == [(wt, "unmerged_commits")]
+        assert wt.is_dir() and git(self.work, "rev-parse", "main") == self.head
+
+    def test_prune_does_not_use_a_named_feature_as_the_target_for_any_copy(self):
+        for name in ("main", "master"):
+            if git(self.work, "branch", "--list", name):
+                git(self.work, "branch", "-m", name, "original-" + name)
+        args = ("--new-branch", "feature/parser")
         plan = self.preview(*args)
         self.start(plan, *args)
         wt = Path(plan["worktree"])
         git(wt, "commit", "-qam", "not merged into work")
         sibling = wt.with_name("sibling")
-        git(self.work, "worktree", "add", "-q", "-b", "ccx/sibling", str(sibling), "main")
+        git(self.work, "worktree", "add", "-q", "-b", "ccx/sibling", str(sibling), "feature/parser")
         for apply in (False, True):
             trees = guardrails.prune_project(self.work, Paths(self.hub), apply=apply)["worktrees"]
             assert not trees["candidates"] and not trees["removed"]
             assert {Path(t["path"]) for t in trees["kept"] if t["reason"] == "unmerged_commits"} == {wt, sibling}
         assert (self.work / "shared.txt").read_text() == "base\n"
         assert git(self.work, "rev-parse", "HEAD") == self.head
+        # A manual branch switch after creation must not make both copies disposable.
+        git(wt, "switch", "-qc", "main")
+        for apply in (False, True):
+            trees = guardrails.prune_project(self.work, Paths(self.hub), apply=apply)["worktrees"]
+            assert not trees["candidates"] and not trees["removed"]
+            assert {Path(t["path"]) for t in trees["kept"]} == {wt, sibling}
+        assert git(self.work, "rev-parse", "work") == self.head
 
     def test_a_regular_main_is_still_the_target_for_prune(self):
         if not git(self.work, "branch", "--list", "main"):
@@ -171,6 +251,9 @@ class TestNamedWorktree(AcceptEnv):
         git(self.work, "worktree", "add", "-q", "-b", "ccx/sibling", str(sibling), "main")
         trees = guardrails.prune_project(self.work, Paths(self.hub))["worktrees"]
         assert [Path(t["path"]) for t in trees["candidates"]] == [sibling]
+        removed = guardrails.prune_project(self.work, Paths(self.hub), apply=True)["worktrees"]["removed"]
+        assert [Path(t["path"]) for t in removed] == [sibling] and not sibling.exists()
+        assert primary.is_dir() and git(primary, "symbolic-ref", "HEAD") == "refs/heads/main"
         assert git(self.work, "rev-parse", "HEAD") == self.head
 
     def test_take_verifies_a_named_copy_even_if_the_files_match(self):
