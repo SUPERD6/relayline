@@ -1256,9 +1256,17 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     every: dict[int, tuple] = {}             # and with what a ccx had started there
     unseen: list[bool] = []                  # that look did not come to its end
     cut: list[bool] = []                     # it was asked to end while it ran: an exit code of 0 is then no success
+    group_ended = False                      # shared by the watcher and the wait below, under job.end's lock
 
     def _stop():
         def tree():
+            nonlocal group_ended
+            if os.name != "nt" and proc.poll() is not None:
+                # #1950: the group can outlive its leader. Once wait has reaped it, a live pid means reuse.
+                if not group_ended and not pid_alive(proc.pid):
+                    end_tree(proc.pid)
+                group_ended = True
+                return
             try:
                 found, whole, more = look_under(proc.pid)
                 below.update(found)
@@ -1270,6 +1278,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
                     cut.append(True)
                 if not end_tree(proc.pid, proc.poll):       # the whole tree: a .cmd shim's child would otherwise run on
                     proc.kill()
+                group_ended = True
         job.end(tree)
     try:                        # from here on Ctrl-C ends the sub-agent, also while it is still starting
         job.add(proc)
@@ -1358,7 +1367,10 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
                         pass
         rc = proc.wait()
         if fired or stopped or stop_file and stop_file.exists():
-            job.end()           # `ccx stop` may have ended the tree itself, before the thread above saw its file
+            if os.name == "nt":
+                job.end()       # the job still holds its programs, even after the leader has exited
+            else:
+                _stop()         # the sub-agent may have exited before the watcher saw the stop file
             left, whole = still_at_work(env.get("CCX_PARENT_RUN"), below, group=proc.pid, wait=LEFT_GRACE_SEC)
             job.why = job.why or ("" if whole and not unseen else "ccx could not look at all programs it may have left running")
     except BaseException:
