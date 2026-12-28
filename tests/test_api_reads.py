@@ -74,6 +74,35 @@ class TestReads(AdapterEnv):
 
     # ---- real jobs ----
 
+    def test_a_preview_never_recovers_an_interrupted_file_swap(self):
+        from ccx import landed, runpreview, swap, workspace
+
+        path = self.work / "a.py"
+        path.write_bytes(b"x = 0\n")
+        for args in (["add", "--", "a.py"], ["commit", "-q", "-m", "track a.py"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        rid = self.go("--review", "off", "edit x", FAKE_WRITE="a.py=x = 1")
+        old = swap.aside(path)
+        os.replace(path, old)  # Simulate an interruption after moving the original.
+        body = old.read_bytes()
+        row = self.row(rid)
+        reply = self.api.call("undo", dict(job=rid, seen=row["rev"], request_id="peek", lang="en"), ME)
+        self.assertFalse(path.exists(), "the preview put a file back in the working tree")
+        self.assertEqual(old.read_bytes(), body)
+        self.assertEqual(reply["error"]["code"], "cannot", reply)
+        self.assertIn("interrupted", reply["error"]["say"])
+        with self.assertRaisesRegex(LookupError, "interrupted"):
+            runpreview.undo_preview(self.p, rid)
+        with self.assertRaisesRegex(ValueError, "interrupted"):
+            landed.preview(self.p, rid)
+        self.assertFalse(path.exists())
+        self.assertEqual(old.read_bytes(), body)
+        self.assertFalse((self.p.runs / rid / "undone.json").exists())
+        # The existing terminal recovery route still sees the file first.
+        workspace.undo(self.p, rid)
+        self.assertEqual(path.read_bytes(), body)
+        self.assertFalse(old.exists())
+
     def test_look_job_and_undo_preview_without_either_page(self):
         """A fresh interpreter, so an import by some earlier test cannot hide a dependency on a page (#2234)."""
         rid = self.go("--review", "off", "add x", FAKE_WRITE="a.py=x = 1;b.py=y = 2")

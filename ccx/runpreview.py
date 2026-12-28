@@ -230,7 +230,7 @@ def undo_preview(p: Paths, run_id: str, *, full=False, read_change=judge) -> dic
     changed (a later commit, the person's own edits elsewhere, other runs' work: `ccx undo` restores everything
     that differs from the run's base). Those go to the terminal, where the dry run lists them first. Checked when
     the button is prepared and again just before it runs."""
-    from .landed import said_whole, undo
+    from .landed import proposed_undo, said_whole
     from .workspace import chain_running
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id or ""):
         raise LookupError("bad run id")
@@ -253,7 +253,7 @@ def undo_preview(p: Paths, run_id: str, *, full=False, read_change=judge) -> dic
     if busy:
         raise LookupError(f"run {busy} goes on from this one and is running, or its agent still is: undo after it has finished")
     try:
-        dry = undo(p, run_id, apply=False)
+        dry = proposed_undo(p, run_id)
     except UndoRecordError as e:                # the reason and the ways out are long: the terminal shows them
         raise LookupError(record_unreadable(run_id)) from e
     except (OSError, ValueError, KeyError) as e:

@@ -340,8 +340,17 @@ def _said(p, run_id: str, copy: str, out: dict) -> dict:
 
 def preview(p, run_id: str, **args) -> dict:
     """What a grant to undo this run would do."""
-    out = refusal(p, run_id, True, here=NOT_HERE) or workspace._undo(p, run_id, grant_preview=True, **args)
+    out = refusal(p, run_id, True, here=NOT_HERE) or workspace._undo(
+        p, run_id, grant_preview=True, recover_files=False, **args)
     return _said(p, run_id, copy, out) if not out.get("in_project") and (copy := _copy_of(p, run_id)) else out
+
+
+def proposed_undo(p, run_id: str) -> dict:
+    """What the API or page can offer to undo before asking for confirmation."""
+    if there := refusal(p, run_id, False):
+        return there
+    out = workspace.undo(p, run_id, recover_files=False)
+    return _said(p, run_id, copy, out) if (copy := _copy_of(p, run_id)) else out
 
 
 def undo(p, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *, authorize=None) -> dict:
