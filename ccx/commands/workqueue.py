@@ -485,8 +485,8 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
                f"${float(it.get('cost_usd') or 0):.3f}" + (" (some cost unknown)" if it.get("cost_unknown") else ""))
         if st == "doing" and it.get("live"):
             row += f" live {it['live']}"
-        elif it.get("rejected"):
-            row += f" blocks what builds on it: {it['rejected']}"
+        elif why := wq.rejection(q, i):
+            row += f" blocks what builds on it: {why}"
             there = already_in(root, q, it)
             if there:
                 row += f"; {there}"
@@ -1999,7 +1999,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
                          "`ccx q done <id> --ok 1` and `ccx q run` again")
         if steps:
             out["settle"] = "; ".join(steps)
-    no = {i: q["items"][i]["rejected"] for i in q["order"] if q["items"][i].get("rejected")}
+    no = {i: why for i in q["order"] if (why := wq.rejection(q, i, notice=True))}
     if no:
         out["rejected"] = no             # #1224: judged wrong; nothing built on them starts
     waits = wq.waiting(q, gate)
@@ -2007,9 +2007,16 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         out["waiting"] = waits
         part = list(dict.fromkeys(x for w in waits for x in w.get("partial", [])))
         steps = []
-        repairs = {x: wq.repair_next(q["items"][x]) for w in waits for x in w["on"] if wq.repair_to_judge(q["items"][x])}
+        repairs = {x: wq.repair_next(q["items"][x]) for w in waits for x in w["on"]
+                   if x not in no and wq.repair_to_judge(q["items"][x])}
         steps += [f"{x}: {say}" for x, say in repairs.items()]
-        if any(x not in w.get("partial", []) and x not in no and x not in pending and x not in repairs
+        failed = list(dict.fromkeys(x for w in waits for x in w["on"] if q["items"][x]["status"] == "failed"))
+        if failed:                                     # judged wrong after what waits here was built on it
+            steps.append(f"resolve {', '.join(failed)} manually, then `ccx q done <id> --ok 1`; or, if the piece built on it "
+                         "is right without it, merge that one by hand if its work is still in a worktree, then say "
+                         "`ccx q done <that piece> --ok 1` again (landing what comes after "
+                         f"it still asks for {', '.join(failed)})")
+        if any(x not in w.get("partial", []) and x not in no and x not in pending and x not in repairs and x not in failed
                for w in waits for x in w["on"]):
             steps.append("they wait for your verdict on what they depend on: a piece on a worktree branch lands with "
                          "`ccx q accept <id>` (merge + joint check), one in the project folder with "

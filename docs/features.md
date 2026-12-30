@@ -2433,8 +2433,15 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   piece starts once that work is merged: by `ccx q accept`, or by hand before you say `ccx q done <id> --ok 1`. If you
   said yes first and merged by hand afterwards, or git cannot show the merge (a squash that you edited, work you did
   yourself, files in its worktree that are not committed), say `ccx q done <id> --ok 1` once more; when the piece's
-  worktree is gone, once is enough. After that second word what waits starts whether the work is in the project or not,
-  so do not say it before the merge. The answer of `ccx q done` (`not_merged`) says what still waits and what does not
+  worktree is gone, once is enough for its first delivery, not for a repair. After that second word what waits starts
+  whether the work is in the project or not, so do not say it before the merge. A repair of a piece that was merged
+  before is merged by hand, on its own: ccx counts it as merged when a commit made since the repair began is in the
+  project, or when the repair changed nothing. (Where ccx did not write down that beginning, a commit after the merge
+  that it recorded is enough.) With `--gate`, a yes to an older run does not release what waits once a
+  newer run of the piece is what counts: say yes to that one (#2303).
+  After `ccx q done <id> --ok 0` for a piece that was done, everything built on it waits, also behind a piece in between
+  that is done. If that piece in between is right without it, merge it by hand first when its work is still in a worktree, then
+  say `ccx q done <that piece> --ok 1` again, and what comes after it can start. A piece that never got done and was given up holds nobody who did the next one without it. The answer of `ccx q done` (`not_merged`) says what still waits and what does not
   (#1219).
   For the final write, ccx locks the verdicts for the piece and its prerequisites,
   including runs that resumed those tasks. It then rechecks the queue and run records.

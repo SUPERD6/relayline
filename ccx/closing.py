@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 from . import archive, guardrails, ledger, oslock, project, queue, recover, tailread, tidy, workspace
 from .config import Paths
@@ -159,7 +160,12 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
     except (OSError, ValueError) as e:
         out.append({"kind": "queue", "id": "", "text": f"the queue cannot be read: {e}", "next": look})
         pieces, places, theirs, waits = [], guardrails.checkouts(root), set(), []       # any of them may be needed
-    for i, kind, text in pieces:
+    for i, kind, text, repair in pieces:
+        if repair:
+            runs.add(repair)
+            out.append({"kind": "run", "id": repair, "text": text,
+                        "next": f"ccx show {repair}, then ccx verify {repair} --ok 1 if it is right; {look}"})
+            continue
         out.append({"kind": kind, "id": i, "text": text,
                     "next": look if kind == "decision" else f"{look}; or, when it does not matter any more: "
                                                             + command(root, cwd, f"q done {i} --ok 0")})
@@ -169,8 +175,15 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
     return out, frozenset((*needs, *places)), runs | theirs
 
 
-def _pieces(root: Path, p: Paths) -> tuple[list[tuple[str, str, str]], list[Path], set[str]]:
-    """What is not finished in the queue of the project at `root`: ([(id, kind, text)], worktrees it needs, its runs).
+class _Piece(NamedTuple):
+    item: str
+    kind: str
+    text: str
+    repair: str | None = None
+
+
+def _pieces(root: Path, p: Paths) -> tuple[list[_Piece], list[Path], set[str]]:
+    """Unfinished pieces, the worktrees they need and their runs.
     OSError or ValueError when it cannot be read."""
     out, needs, runs = [], [], set()
     try:
@@ -182,13 +195,24 @@ def _pieces(root: Path, p: Paths) -> tuple[list[tuple[str, str, str]], list[Path
         it = q["items"][i]
         title = redact_words(str(it.get("title") or ""), commits=True)
         if ask := queue.open_question(it):
-            out.append((i, "decision", f"asks: {ask.get('text') or title}"))
+            out.append(_Piece(i, "decision", f"asks: {ask.get('text') or title}"))
         elif it.get("status") != "done" and it.get("verdict") is not False:         # (False there: given up)
-            out.append((i, "queue", f"{title or i}: is {it.get('status')}"))
-        elif it.get("status") == "done" and (it.get("rejected") or it.get("verdict") is False or i in unmerged):
-            state = "was rejected" if it.get("rejected") else (
-                "is done and not merged" if it.get("verdict") is not False else "was judged wrong and not put right")
-            out.append((i, "queue", f"{title or i}: {state}"))
+            out.append(_Piece(i, "queue", f"{title or i}: is {it.get('status')}"))
+        elif it.get("status") == "done" and (it.get("rejected") or it.get("verdict") is False or i in unmerged
+                                             or queue.awaiting_merge(it)):
+            # Keep the piece in the retention set, but name the run to inspect.
+            repair = queue.repair_to_judge(it) if it.get("verdict") is False and not it.get("merged") else None
+            if repair:
+                state = f"repair of {i} still needs a verdict"
+            elif it.get("rejected"):
+                state = "was rejected"
+            elif it.get("verdict") is False:
+                state = "was judged wrong and not put right"
+            elif it.get("merged"):
+                state = "was repaired after it was merged, and the repair is not merged"
+            else:
+                state = "is done and not merged"
+            out.append(_Piece(i, "queue", f"{title or i}: {state}", repair))
         else:
             continue
         if isinstance(it.get("worktree"), str):
@@ -380,7 +404,7 @@ def needed(root: Path, p: Paths) -> tuple[frozenset[Path], list[dict], list[tupl
     except (OSError, ValueError) as e:
         return (frozenset((*(r.cwd for r in runs if r.open), *trees)),
                 [{"path": str(queue.qdir(root)), "error": f"the queue cannot be read, so all worktrees stay: {e}"}], [])
-    unfinished = {i for i, _, _ in pieces}
+    unfinished = {piece.item for piece in pieces}
     linked = set(trees[1:])
 
     def tree(r):                                # (it may have been started in a folder of the worktree)
