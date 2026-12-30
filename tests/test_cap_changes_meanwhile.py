@@ -508,5 +508,33 @@ def test_what_another_command_gave_the_piece_is_not_taken_for_the_amount_of_the_
     assert queue.load(root)["items"]["q1"]["max_usd"] == 9
 
 
+def test_an_amount_named_for_the_piece_stays_a_named_one_however_often_the_line_is_said_again(root):
+    """The alarm says the line of before again, twice, and the default is lowered in between."""
+    settings.set_setting(paths(), "run.max_usd", "2")
+    queue.add(root, "one", "one", to="codex", mode="read")
+
+    def one(**said):
+        queue.update(root, "q1", status="todo", verdict=None)
+        return workqueue._one(queue.load(root)["items"]["q1"], root, "claude", paths(), load_config(paths()), no_lift=True, **said)
+    line = dict(max_usd=1.5, cap_line="1.0")
+    assert one(**line)["status"] == "done"
+    assert one(max_usd=0.5, cap_line="q-2")["status"] == "done"
+    assert one(cap_since=1.0, **line)["status"] == "done"
+    settings.set_setting(paths(), "run.max_usd", "1")
+    assert one(cap_since=1.0, **line)["status"] == "done" and calls(root) == 4
+    assert queue.load(root)["items"]["q1"]["max_usd"] == 0.5
+
+
+@pytest.mark.parametrize("default, starts", [("5", False), ("10", True)])
+def test_a_part_is_held_to_the_lower_default_also_where_the_line_may_raise_others(root, default, starts):
+    """The person agreed to a raise for some pieces, not for this one, which had begun with the 8 of the line and then split."""
+    settings.set_setting(paths(), "run.max_usd", default)
+    parent = queue.add(root, "whole", "whole", to="codex", mode="read")
+    a, _ = queue.add_split(root, parent, [{"title": x, "brief": x, "deps": []} for x in "ab"])
+    queue.update(root, "q1", max_usd=8, cap_line="1.0", cap_at=2.0)
+    row = workqueue._one(queue.load(root)["items"][a], root, "claude", paths(), load_config(paths()), max_usd=8, cap_line="1.0", cap_since=1.0)
+    assert (calls(root) == 1) is starts and ("its spending cap is lower now" in row.get("skipped", "")) is not starts
+
+
 def test_waiting_for_the_settings_ends_before_the_queue_lock_is_stale():
     assert queue.CAP_WAIT_S < 9 / 2

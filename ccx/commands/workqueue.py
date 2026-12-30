@@ -981,8 +981,9 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                 raise wq.StartRefused("piece status changed, check ccx q ls")
             latest, default = _cap_config()
             was, piece = wq.before_typed(q, current, cap_line)
+            lower = "its spending cap is lower now than when this was typed, and stays: look at `ccx q ls`, then type it again"
             if typed is not None and may_only_lower(current) and onlyperson.lifts(was, [piece], typed, latest, cap_since, alone=retry):
-                raise wq.StartRefused("its spending cap is lower now than when this was typed, and stays: look at `ccx q ls`, then type it again")
+                raise wq.StartRefused(lower)
             if part and not retry and typed is not None:
                 # A sibling may have prevented the whole list cap from being saved. Check the effective
                 # shared amount, before dividing it, even for a part with a cap of its own (including 0).
@@ -990,6 +991,9 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                 actual = wq.shared_cap(q, current, default)
                 if wanted and (not actual or actual > wanted):
                     raise wq.StartRefused("the shared spending cap could not be applied, check `ccx q ls` and type it again")
+                without = wq.shared_cap(was, piece, default)       # the piece it was split from may have kept this line's amount
+                if without and (not actual or actual > without):
+                    raise wq.StartRefused(lower)
             # A late review can charge this run during routing. Keep that cost for the request and every write-back.
             it = {**it, **{k: current[k] for k in ("cost_usd", "cost_unknown", "budget_usd") if k in current}}
             return _piece_cap(q, current, default, max_usd, cap_since, retry)
@@ -1087,6 +1091,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                 fields["max_usd"] = named
                 if part:
                     fields["cap_own"] = True
+                elif cap_since is not None and (current.get("cap_at") or 0) > cap_since:
+                    pass                                    # said again: the amount on the piece stays, and so does whose it is
                 elif (current.get("max_usd") is None or current.get("cap_line")) and only_lowers(q, current):
                     fields["cap_line"] = cap_line
                 elif current.get("cap_line"):

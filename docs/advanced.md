@@ -106,7 +106,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 shared cap for split work. For example, if you lower the default from $10 to $5 while the first piece runs, the
 next piece without its own cap gets $5. A command with `--max-usd 8` that was allowed only because it lowered
 the old default skips that piece. Run the command again to authorize the increase. If the piece had already begun
-with $8, it goes on with $8 then. A piece already running
+with $8, it goes on with $8 then, also if you lower the default only after typing the command again. A piece already running
 keeps its cap. Changing the default leaves explicit caps in place. A lower cap you give the list also limits
 parts with their own cap, even if their old cap was 0 (unlimited). If another part prevents the list cap from
 being saved, ccx skips any part that would exceed it.
