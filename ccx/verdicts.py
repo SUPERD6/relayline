@@ -7,7 +7,8 @@ import time
 from pathlib import Path
 
 from . import lead, learn, ledger, notin, oslock, waitlist, wholejob
-from .assessment import assess, check_status, open_issues, review_status, task_program
+from .assessment import assess, check_status, evidence_source, open_issues, review_status, task_program, unverified_write
+from .assessment import CHECK_NOT_COUNTED as NOT_COUNTED, check_not_counted, shows_nothing  # noqa: F401 — old imports (#2303)
 from .coverage import reviewed_ok, text
 from .config import Paths
 from .ledger import write_record as _write_record
@@ -19,33 +20,18 @@ SOFT_AFTER_H = 12.0          # a finished run nobody judged for this long, with 
 REASONS = ("unfinished", "wrong", "overreach", "other")
 
 
-def shows_nothing(check: dict) -> str:
-    """Why a check that passed is no evidence for the work, "" when it is: a self-written, edited or otherwise weak one stays
-    evidence for an ordinary run; one that may have run a program the run brought in (#774), or that ran no test, is none."""
-    return task_program(check) if check.get("program_from_task_dir") else str(check.get("none_ran") or "")
-
-
 def evidence(record: dict) -> str | None:
-    """What says a piece's work is right: its check passed, its review passed, or your verdict. None = nothing.
-    The one answer to that: `q run` and `q resume` settle a piece with it (unverified_write), `q accept` and
-    `q done` of several pieces ask it too."""
-    said = assess(record)
-    if said["decision"] == "accepted":
+    """Describe the same evidence the queue uses to settle a piece, including what a passing check covered."""
+    source = evidence_source(record)
+    if source == "verdict":
         return "your verdict: ok"
-    if record.get("max_usd"):           # P0-15: --max-usd stopped a step (its review, say): only your verdict counts
-        return None
-    if said["check"] in ("passed", "self_checked", "weak") and not shows_nothing(record["check"]):
+    if source == "check":
         c = record["check"]
         cov, note = text(c.get("covers")), task_program(c)
         return f"check passed{f' ({cov})' if cov else ''}: {c.get('cmd')}{f' ({note})' if note else ''}"
-    if said["review"] == "passed":      # an independent one: the writer's own vendor is no evidence (#1796)
+    if source == "review":
         return "review passed"
     return None
-
-
-def unverified_write(record: dict) -> bool:
-    """A write that ended with no evidence: the queue keeps it, and what depends on it, for the lead's acceptance."""
-    return record.get("mode") == "write" and evidence(record) is None
 
 
 PARTIAL = "partial"   # an item's `why`: blocked because its sub-agent reported that it did only part of it (#1053)
@@ -83,18 +69,6 @@ def how_it_ended(rec: dict) -> tuple[str, str | None]:
     if unverified_write(rec) or said["review"] in ("owed", "mutual"):
         return "unverified", None
     return "done", None
-
-
-NOT_COUNTED = "its check passed but is not counted: "
-
-
-def check_not_counted(record: dict | None) -> str:
-    """Why a check that passed was no evidence for this work, "" when that is not what it lacks. For the lead: without
-    it, the piece looks stuck although its check passed."""
-    if not record or evidence(record) is not None or check_status(record) != "weak":
-        return ""
-    why = shows_nothing(record["check"])
-    return f"{NOT_COUNTED}{why}" if why else ""
 
 
 def receipt_matches(p: Paths, expected: dict, receipt: dict, run_id: str) -> bool:
@@ -386,10 +360,12 @@ def verify_locked(p: Paths, run_id: str, ok: bool, note: str, reason: str, *, st
         archive.after_run(p, record)
     except Exception:  # noqa: BLE001
         pass
+    included = notin.included_in(p, run_id, record) if ok and record.get("left_out") else None
     return {"run_id": run_id, "verdict": ok, "learned": learned, **({"reason": reason} if reason else {}),
             **({"learn_skipped": learn_skipped} if learn_skipped else {}),
             **({"note": "work accepted; the sub-agent reported partial, so this run is not counted as done right"}
                if partial and ok else
+               {"note": f"already merged with run {included}"} if included else
                {"note": f"it stays out of the project, as was said with --dismiss: `ccx q accept {run_id}` puts it in after all"}
                if ok and record.get("left_out") else {})}
 
@@ -405,6 +381,9 @@ def dismiss(p: Paths, run_id: str, note: str = "") -> dict:
 
 def _dismiss_locked(p: Paths, run_id: str, note: str) -> dict:
     record = ledger.load_run(p, run_id)
+    # An automatic merge of a continuation can include a run nobody judged. Its lock, too, was held until this note.
+    if included := notin.included_in(p, run_id, record):
+        raise ValueError(f"run {run_id} was already merged with run {included}; --dismiss cannot take it back")
     if record.get("state") != "running" and notin.waits(p.runs / run_id, record):       # the yes stays, and what it taught
         record["left_out"] = {"note": note, "ts": time.time(), **lead.behind()}
         _write_record(p.runs / run_id, record)

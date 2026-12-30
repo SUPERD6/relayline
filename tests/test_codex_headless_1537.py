@@ -21,7 +21,9 @@ def home(tmp_path, monkeypatch):
     day = home / "sessions" / time.strftime("%Y") / time.strftime("%m") / time.strftime("%d")
     day.mkdir(parents=True)
     for sid, meta in (("mine", {**DESKTOP, "source": "vscode"}), ("from-the-app", {**DESKTOP, "source": "exec"}),
-                      ("from-a-terminal", {"originator": "codex_exec", "source": "exec"})):
+                      ("from-a-terminal", {"originator": "codex_exec", "source": "exec"}),
+                      ("child", {**DESKTOP, "source": {"subagent": {"thread_spawn": {"parent_thread_id": "mine"}}}}),
+                      ("review", {**DESKTOP, "source": {"subagent": "review"}})):
         (day / f"rollout-x-{sid}.jsonl").write_text(json.dumps(
             {"type": "session_meta", "payload": {"id": sid, "cwd": str(tmp_path), **meta}}) + "\n", encoding="utf-8")
         os.utime(day / f"rollout-x-{sid}.jsonl")
@@ -50,3 +52,19 @@ def test_a_header_without_a_source_goes_by_its_originator():
     assert codex_headless({"originator": "codex_exec"}) is True
     assert codex_headless(DESKTOP) is False
     assert codex_headless({}) is False
+
+
+def test_an_automatic_board_target_is_the_person_even_when_a_child_is_newer(home):
+    from ccx.commands.board import _codex_thread
+    mine, = home.rglob("rollout-x-mine.jsonl")
+    os.utime(mine, (time.time() - 60,) * 2)
+    assert _codex_thread(home.parent, None) == "mine"
+    assert _codex_thread(home.parent, "chosen") == "chosen"
+
+
+def test_no_automatic_board_target_when_only_background_threads_remain(home):
+    from ccx.commands.board import _codex_thread
+    mine, = home.rglob("rollout-x-mine.jsonl")
+    mine.unlink()
+    with pytest.raises(ValueError, match="no recent"):
+        _codex_thread(home.parent, None)

@@ -64,14 +64,19 @@ def before_change(p, record: dict, cwd: Path, limit: int = 24000) -> str:
     return "\n".join(parts) or "Unknown: no pre-change Python interface available"
 
 
-def reviewer(candidates: list, rc: dict) -> tuple[str, str, str]:
-    """An optional vendor:model[:effort] pin; unqualified legacy models still work."""
-    agent, model, effort = candidates[0]
+def reviewer(candidates: list, rc: dict, *, providers=()) -> tuple[str, str, str] | None:
+    """Only a model without an agent needs a candidate to supply one."""
     pin = rc.get("tests_model") or ""
     from .agents import NAMES
-    if ":" in pin and pin.split(":", 1)[0] in NAMES:
+    from .config import PROVIDER_AGENTS
+    name, sep, _ = pin.partition(":")
+    name = name.strip()
+    if sep and (name in PROVIDER_AGENTS or name in providers):
+        # Providers review by reading only. Never hand their pin to another agent as a legacy model name.
+        raise ValueError(f"{name} can only review by reading and cannot write review tests")
+    if sep and name in NAMES:
         from .rungs import split_spec        # #1223: the model may hold ':'; only a known effort name ends it
-        agent, model, pinned_effort = split_spec(pin)
+        agent, model, pinned_effort = split_spec(pin.strip())
         if agent not in NAMES or not model or any(not x for x in model.split(":")) or pinned_effort == "":
             raise ValueError("test reviewer must be vendor:model[:effort]")
         from .rungs import EFFORT_NAMES
@@ -79,7 +84,11 @@ def reviewer(candidates: list, rc: dict) -> tuple[str, str, str]:
             # `claude:sonnet:low:extra`: an effort name inside the model with a last part that is none: a mistyped pin
             raise ValueError("test reviewer must be vendor:model[:effort]; when the model name itself holds an "
                              "effort name, write the effort again at the end (codex:x:high:medium)")
-        effort = pinned_effort or next((c[2] for c in candidates if c[0] == agent), effort)
+        fallback = candidates[0][2] if candidates else "default"
+        effort = pinned_effort or next((c[2] for c in candidates if c[0] == agent), fallback)
     else:
+        if not candidates:
+            return None
+        agent, model, effort = candidates[0]
         model = pin or model
     return agent, model, rc.get("tests_effort") or effort

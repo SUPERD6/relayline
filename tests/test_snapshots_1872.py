@@ -15,6 +15,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).res
 
 from ccx import events, snapshots as sn, workspace as ws  # noqa: E402
 from ccx.config import Paths  # noqa: E402
+from ccx.transcript import long_path  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
 FAKE = b"TOKEN=not-a-real-one\n"
@@ -116,21 +117,24 @@ def test_undo_still_works_after_git_cleaned_up(tmp_path, p, repo, born, killed):
         git(repo, "init", "-q")
         git(repo, "config", "core.autocrlf", "false")
     git(repo, "config", "core.longpaths", "true")
+    # Python creates the deep paths and walks even the longer undo copies. Keep the plain
+    # checkout path for Git and ccx, exactly as they receive it from the caller.
+    files = long_path(repo, 260)
     for name, data in DIRTY.items():
-        put(repo, name, data)
+        put(files, name, data)
     git(repo, "add", "-A")
-    put(repo, "a.py", DIRTY["a.py"] + b"and one more\n")
-    before = folder(repo)
+    put(files, "a.py", DIRTY["a.py"] + b"and one more\n")
+    before = folder(files)
     run = Run(p, repo)
     for name in [*DIRTY, "d/b.txt"]:
-        put(repo, name, b"the sub-agent was here\n")
-    put(repo, "new.py", "new\n")
+        put(files, name, b"the sub-agent was here\n")
+    put(files, "new.py", "new\n")
     if not killed:
         assert run.end() == {}
     forty_days_later(repo)
     out = ws.undo(p, run.id, apply=True)
     assert "git_error" not in out, out
-    assert folder(repo) == before, out
+    assert folder(files) == before, out
 
 
 def test_without_the_copy_git_takes_it_away(p, repo, monkeypatch):

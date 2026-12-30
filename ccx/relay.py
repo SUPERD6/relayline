@@ -436,17 +436,18 @@ def _run_check(cwd: Path, out: dict, base=None) -> None:
     """After the child ended, run the user's check here (the lock is still held) with the ordinary check runner and
     write the verdict into the record and the ledger. pass / fail (a timeout is a fail) / broken (it could not test).
     `base`: a check_programs.Start from before the child started."""
+    from .assessment import not_seen_to_run
     from .workspace import run_check
     spec = out["check"]
     try:
         r = run_check(spec["cmd"], cwd, timeout=int(math.ceil(out["check_timeout_seconds"])), base=base)
         timed_out = r["exit"] == -1 and "timed out after" in str(r.get("tail", "")).removeprefix(
             f"{r.get('broken')}\n")[:15]
-        verdict = "broken" if r.get("status") == "check_broken" else "pass" if r["passed"] else "fail"
+        verdict = "broken" if r.get("status") == "check_broken" else "fail" if not r["passed"] else "unconfirmed" if not_seen_to_run(r) else "pass"
         result = {"exit": r["exit"], "seconds": r["seconds"], "tail": r["tail"], "timed_out": timed_out,
                   **{k: r[k] for k in ("broken", "shell_warning", "tree_job", "git_config_changed", "git_held",
                                       "program_from_task_dir", "programs_passed_over", "env_withheld", "login_hint",
-                                      "own_files_changed", "own_files_longer", "none_ran")
+                                      "own_files_changed", "own_files_longer", "none_ran", "unconfirmed", "note")
                      if k in r}}
     except Exception as exc:  # noqa: BLE001 — the child already ended; record that the check could not run
         verdict = "broken"

@@ -3,7 +3,9 @@
 For each piece: merge its branch (ccx/<run>) into the branch the project has checked out (autonomy's merge steps:
 commit what the worktree still has, `git merge --no-ff`, abort on a conflict), then run the joint check on the
 merged tree (the --check given here, else the piece's own check) and take that one merge back (_take_back) when it
-fails, or when somebody switched the project or committed meanwhile (#1112). A merged piece is accepted as `ccx q
+fails, or when somebody switched the project or committed meanwhile (#1112). A check that shows no test run gives no
+answer (#2314): then only a verdict or an independent review of the piece lands it, or that somebody named an
+unverified piece here and gave no --check. A merged piece is accepted as `ccx q
 done <id> --ok 1` would (its run gets the lead's verdict, what waited on it is released) and the merge goes into the
 ledger (`q_accept` rows, runs/<run>/merge.json).
 
@@ -26,7 +28,7 @@ from pathlib import Path
 
 from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, leftcopy, ledger, notin, own_files, plan_check,
                printed, queue as wq, staging, stillthere, unfinished, wholejob)
-from .assessment import assess, late_problems, open_issues
+from .assessment import assess, late_problems, not_seen_to_run, open_issues
 from .config import paths
 from .jsonfile import read_json
 from .keyfiles import is_key
@@ -122,7 +124,7 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
     if it.get("merged"):
         there = already_in(root, q, it) if it.get("rejected") else ""
         if wq.repair_to_judge(it):
-            return f"its first work is merged already, and you rejected that: {wq.repair_next(it)}"
+            return f"its first work is merged already, and a later run of it is what counts now: {wq.repair_next(it)}"
         return "already accepted (merged)" + (f", but {it['rejected']}; {there}" if there else "")
     if it.get("rejected"):
         there = already_in(root, q, it)
@@ -521,6 +523,44 @@ def worktree_clean(it: dict) -> bool:
     return staging.dirty(Path(it["worktree"])) is False
 
 
+def repair_landed(root: Path, it: dict) -> bool:
+    """Use the repair's current checkout. The old path may now point to a different clean tree.
+    The branch was merged before, so only a commit made since the repair began can prove its delivery."""
+    branch = it.get("branch")
+    if not branch or branch == "HEAD":
+        return False
+    ref = f"refs/heads/{branch}"
+    rc, out = autonomy._git(root, "for-each-ref", "--format=%(refname)%00%(worktreepath)%00", ref)
+    name, _, path = out.partition("\0")
+    if rc or name != ref or not path.endswith("\0") or path.count("\0") != 1:
+        return False
+    changed, since = _repair_start(it)
+    since = since or (it.get("merged") if changed else None)
+    if changed and not since:
+        return False
+    if path == "\0":
+        return bool(it.get("merged") and branch_landed(root, it, since=since))
+    checkout = Path(path[:-1])
+    if not (checkout / ".git").is_file():
+        return False
+    current = {**it, "worktree": str(checkout)}
+    return branch_landed(root, current, since=since) and worktree_clean(current)
+
+
+def _repair_start(it: dict) -> tuple[bool, str | None]:
+    """(did a run after the piece's own one change anything, the commit the last of those went on from). No commit when it
+    was not written down. When the records break off, something was changed as far as anybody can tell."""
+    p, run = paths(), wq.settled_run(it)
+    chain = autonomy.run_chain(p, _rec(p, run) or {}, run)
+    if it.get("run") not in chain:
+        return True, None
+    for rid in chain[:chain.index(it["run"])]:
+        if notin.stands(p.runs / rid, _rec(p, rid) or {"mode": "write"}):
+            snap = notin.snapshot(p.runs / rid)          # its `head` can be where the whole chain began, `began` never is
+            return True, str(snap.get("began") or "").partition(" ")[0] or None if snap.get("chain_from") else snap.get("head")
+    return False, None
+
+
 def landed_head(root: Path, it: dict) -> str | None:
     """Record a hand merge only for a clean piece with commits beyond its original fork, and not while an accept or L2
     merge holds the landing lock: its merge may still be taken back. An accept that was killed holds no lock, but its
@@ -895,6 +935,9 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         if branch and not held:
             step = {"id": i, "run": items[i].get("run"), "branch": branch,
                     **planned_check(p, cfg, root, items[i], cut, check), **_assessment(p, items[i])}
+            if items[i]["status"] == "unverified" and not check and not step.get("check_from"):      # --all-ready never gets here with
+                # one; `check_from`: the check of an accept that was cut off, which may have been a --check
+                step["named"] = True
             if after := own_end(p, root, items[i])[1]:
                 step["not_with_it"] = after
             elif keys := staging.said(staging.left_out(Path(items[i]["worktree"]))):
@@ -921,7 +964,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     if dry_run:
         out.pop("accepted")
         name = {pieces[r]: r for r in lines} if runs else {}         # no row is written yet: only the run's id says which
-        out["plan"] = [{k: v for k, v in s.items() if k not in ("check_origin", "check_spec")} for s in plan]
+        out["plan"] = [{k: v for k, v in s.items() if k not in ("check_origin", "check_spec", "named")} for s in plan]
         for x in (*out["plan"], *out["refused"]):
             x["id"] = name.get(x["id"], x["id"])
         if order:
@@ -952,8 +995,9 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             continue
         if not it.get("worktree"):
             chk = run_check(check, root, timeout, base=_run_start(p, it)) if check else None
-            if chk and not chk["passed"]:
-                out.setdefault("failed", []).append({"id": i, "why": "project check failed", "check": chk})
+            unsure = _no_answer(p, it, chk)
+            if chk and (unsure or not chk["passed"]):
+                out.setdefault("failed", []).append({"id": i, "why": unsure or "project check failed", "check": chk})
                 if chk.get("git_held"):              # #1656
                     halt = f"stopped: {gitconfig.said_held(chk['git_held'])}"
                 if chk.get("own_files_changed"):
@@ -1022,6 +1066,21 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     bad = (out["refused"] or out.get("conflict") or out.get("rolled_back") or out.get("rollback_failed")
            or out.get("failed") or out.get("skipped") or out.get("dirty_after") or out.get("unfinished"))
     return _tidy(out), (2 if bad else 0)
+
+
+def _no_answer(p, it: dict, chk: dict | None, named: bool = False) -> str | None:
+    """#2314: why a check that passed cannot let this piece in: it ran no test, or nothing shows that one ran, and
+    nobody has said the work is right (no verdict, no independent review; `named`: they do so now, by naming an
+    unverified piece). None when it can, or when it failed."""
+    if not chk or not chk["passed"] or not (why := not_seen_to_run(chk)):
+        return None
+    run_id = it.get("latest_run") or it.get("run")
+    rec = _rec(p, run_id)
+    if named or rec and evidence({**wholejob.whole(p, rec), "check": chk}):
+        return None
+    again = f", then `ccx q accept {it['id']}` again" if it.get("worktree") else ""
+    return (f"the check does not count: {why} (once you have looked at the work and it is right: `ccx verify {run_id} "
+            f"--ok 1`{again}; or give --check a command that shows its tests)")
 
 
 def planned_check(p, cfg, root, item, cut, given):
@@ -1583,13 +1642,14 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
                     else " (看过放行后再验收一次：会重新检查)")}
     if chk:
         moved = _moved(root, target, ref, at)
-    why = None if not chk or chk["passed"] else (
+    why = _no_answer(p, it, chk, bool(step.get("named"))) if not chk or chk["passed"] else (
         f"the joint check does not count: {chk['broken']}" if chk.get("own_files_changed") else
         "the joint check failed on the merged tree")
     if not moved and not why:
         note = f"ccx q accept: merged {branch} into {target} at {at[:12]}"
         if chk:
-            note += f"; joint check passed: {cmd}"
+            unsure = not_seen_to_run(chk)
+            note += f"; joint check does not count ({unsure}): {cmd}" if unsure else f"; joint check passed: {cmd}"
         skipped = []
         try:
             why = _record_accept(p, root, it, pin, known, note, skipped, merged=at)
@@ -1620,7 +1680,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
                 row["warning"] += (f"; still with this merge in it, made on top of it: {_few(kept)} "
                                    "(这些分支是在合并之后建的，里面还有这一块)")
         brief = {"cmd": cmd, "exit": chk["exit"], "tail": chk["tail"][-400:], **own_files.kept(chk),
-                 **({"login_hint": chk["login_hint"]} if chk.get("login_hint") else {})} if chk else None
+                 **{k: chk[k] for k in ("login_hint", "none_ran", "unconfirmed", "note") if chk.get(k)}} if chk else None
         # #959: the pids a check left running go only into the ledger; the row is printed for the lead agent,
         # whose tail keeps only how many
         logged = {**brief, **({"tree_job": chk["tree_job"]} if chk.get("tree_job") else {})} if chk else None
@@ -1655,7 +1715,8 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
                        f"{f'still in {target}' if still else f'not cleanly out of {target}'}, not accepted"}
     head = at
     brief = {"cmd": cmd, "passed": True, "seconds": chk["seconds"],
-             **{k: chk[k] for k in ("program_from_task_dir", "programs_passed_over", "login_hint", "none_ran", "note") if k in chk},
+             **{k: chk[k] for k in ("program_from_task_dir", "programs_passed_over", "login_hint", "none_ran", "unconfirmed", "note")
+                if k in chk},
              **own_files.kept(chk)} if chk else None
     rowl = {**event, "result": "merged", "head": head, "check": brief}
     ledger.append_event(p, rowl)

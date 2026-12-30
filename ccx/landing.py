@@ -25,9 +25,29 @@ class Busy(Exception):
     """#1212: another merge into the same working tree is under way; nothing was done."""
 
 
+class NoLock(Busy):
+    """Nothing can be locked here (a read-only hub, a file system without locks)."""
+
+
 def _landing_name(top: Path) -> str:
     key = os.path.normcase(str(canonical(top)))
     return "land-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:16] + ".lock"
+
+
+@contextmanager
+def copy_lock(p: Paths, wt: Path):
+    """Serialize publication of a write continuation with automatic merges of this worktree. Take before
+    verdict and archive locks. Never wait while holding another lock. A merge never proceeds without this one, so where
+    nothing can be locked (NoLock) a continuation has none to wait for."""
+    try:
+        lock = oslock.take(p.state / ("publish-" + _landing_name(wt)), 0,
+                           lambda: Busy("a run is starting or merging in this copy; retry when it has finished"))
+    except oslock.Unlockable as e:
+        raise NoLock(f"cannot lock this copy ({e}); retry when it can be locked") from e
+    try:
+        yield
+    finally:
+        oslock.let_go(lock)
 
 
 def _take_landing(p: Paths, name: str, wait: float):

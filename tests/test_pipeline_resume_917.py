@@ -635,6 +635,54 @@ class TestStopRequests(Unit):
         self.assertNotIn(row["headline"], ("FAILED", "NOTHING_TO_CHANGE"))
 
 
+class TestCheckThatShowsNoTest(Unit):
+    """#2314: the newest check decides: the build's, the one ccx runs after a change by hand, or the one after the docs stage."""
+
+    def setUp(self):
+        super().setUp()
+        script = self.root / "test_it.py"
+        script.write_text("print('' if 'x = 3' in open('a.py').read() else '1 passed in 0.1s')\n", encoding="utf-8")
+        self.check = f'"{sys.executable}" "{script}"'
+        self.act["build"] = self.act["build (fix)"] = lambda n, rec, req: rec.update(
+            check={"cmd": self.check, "passed": True, "exit": 0}, result={**rec["result"], "files_changed": ["a.py"]}, mode="write")
+
+    def after_a_hand_edit(self, review):
+        wid = self.stopped_at_review(check=self.check)
+        self.act["review"] = review
+        (self.cwd / "a.py").write_text("x = 3\n", encoding="utf-8")
+        out = self.resume(wid, yes=True)
+        self.assertEqual(out["resumes"][0]["check"], "unconfirmed")
+        return out
+
+    def test_after_a_hand_edit_it_is_unverified_and_so_it_stays_when_stopped_once_more(self):
+        out = self.after_a_hand_edit(lambda n, rec, req: stopped(rec) if n == 2 else None)
+        self.assertEqual(out["state"], "stopped")
+        out = self.resume(out["pipeline"])                      # nothing changed since: no check runs
+        self.assertEqual((out["state"], len(out["resumes"]), out["headline"]), ("done", 2, "UNVERIFIED"), out.get("why"))
+        self.assertIn("does not count", out["unverified"])
+
+    def test_the_check_of_a_later_build_counts_again(self):
+        issues = {"status": "done", "summary": "REVIEW: issues", "files_changed": [], "open_questions": ["[must] a.py:1 wrong"]}
+        out = self.after_a_hand_edit(lambda n, rec, req: rec.update(result=issues))
+        self.assertIn("build (fix)", [s["stage"] for s in out["stages"]])
+        self.assertEqual((out["state"], out["headline"]), ("done", "DONE"), out.get("why"))
+
+    def test_a_build_that_ended_before_the_hand_edit_does_not_make_it_count(self):
+        """Its ccx was cut off before it noted the build's end: `ccx resume` reads that record after its own, newer, check."""
+        build = self.act["build"]
+        self.act["build"] = lambda n, rec, req: build(n, rec, req) or KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.go(check=self.check)
+        wid = next(self.folder("x").parent.iterdir()).name
+        (self.cwd / "a.py").write_text("x = 3\n", encoding="utf-8")
+        out = self.resume(wid, yes=True)
+        self.assertEqual((out["state"], self.n["build"], out["resumes"][0]["check"], out["headline"]), ("done", 1, "unconfirmed", "UNVERIFIED"))
+
+    def test_without_the_hand_edit_it_is_done(self):
+        wid = self.stopped_at_review(check=self.check)
+        self.assertEqual(self.resume(wid)["headline"], "DONE")
+
+
 class TestFinishedButNotRecorded(Unit):
     def test_a_stage_that_ended_before_its_ccx_was_cut_off_is_not_run_again(self):
         self.act["build"] = lambda n, rec, req: KeyboardInterrupt() if n == 1 else None

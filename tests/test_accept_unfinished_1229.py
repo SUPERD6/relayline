@@ -381,6 +381,20 @@ class TestReviewOfPR1252(KilledEnv):
         self.assertIn("cut-off", out["accepted"][0]["check_from"])
         self.assertEqual(wq.load(self.work)["items"][q1]["merged"], git(self.work, "rev-parse", "HEAD"))
 
+    def test_accepted_again_without_check_one_that_shows_no_test_takes_it_back(self):
+        """#2314: naming an unverified piece is enough only where no --check was given, and that one may have been."""
+        q1, q2, prev = self.killed()
+        run = Paths(self.hub).runs / wq.load(self.work)["items"][q1]["run"] / "run.json"
+        run.write_text(json.dumps({k: v for k, v in json.loads(run.read_text(encoding="utf-8")).items() if k != "check"}), encoding="utf-8")
+        wq.update(self.work, q1, status="unverified")
+        silent = self.work.parent / "test_silent.py"
+        silent.write_text("pass\n", encoding="utf-8")
+        left, = Paths(self.hub).state.glob("*.open.json")
+        left.write_text(json.dumps({**json.loads(left.read_text(encoding="utf-8")), "check": f'"{sys.executable}" "{silent}"'}), encoding="utf-8")
+        out = self.next_accept(q1, code=2)
+        self.assertIn("does not count", out["rolled_back"][0]["why"])
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), prev)
+
     def test_accepted_again_without_check_a_failing_one_takes_it_back(self):
         q1, q2, prev = self.killed(check_code=1)
         held = Path(f"{self.gate}.held")

@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from .. import hooktimeout, leadmodel, learn, memory, runners
+from ..assessment import not_seen_to_run
 from ..config import AGENTS, DELEGATE_AGENTS, data_dir, keep_hub_words, lead_name, load_config, paths, require_hub
 from ..agents import leads, start_notices
 from ..handoff_files import FRESH_PROMPT, SAY_FIRST, arrival
@@ -414,7 +415,8 @@ def session_runs(p, session: str | None, limit: int = 5) -> str:
             rec = {}
         res, chk, v = rec.get("result") or {}, rec.get("check") or {}, verdict.get(r["run_id"])
         last = (rec.get("attempts") or [{}])[-1]
-        check = ("no check" if not chk else "check passed" if chk.get("passed") else
+        check = ("no check" if not chk else "check not confirmed (no test was seen to run)" if chk.get("passed") and not_seen_to_run(chk) else
+                 "check passed" if chk.get("passed") else
                  "check stopped (no result)" if chk.get("stopped") else "check FAILED")
         judged = "dismissed" if r.get("dismissed") else "unjudged" if not v else (("right" if v.get("ok") else "wrong") + (" (probable)" if v.get("soft") else ""))
         summary = " ".join(redact_words(str(res.get("summary") or rec.get("error") or "")).split())[:200]

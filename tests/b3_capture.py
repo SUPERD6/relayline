@@ -11,10 +11,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import runpy
 import shutil
 import sys
 import tempfile
 from pathlib import Path
+
+restore_env = runpy.run_path(str(Path(__file__).with_name("_restore_env.py")))["restore_env"]
 
 FAKES = Path(__file__).resolve().parent / "fakes"
 ENV_KEYS = ("HOME", "USERPROFILE", "CODEX_HOME", "DSH_HOME", "GIT_CONFIG_GLOBAL", "CCX_AGENT_HOME",
@@ -117,8 +120,7 @@ def capture(to: str, mode: str, parallel: bool = False, subagent: dict | None = 
                            if p.ledger.exists() else None}}
     finally:
         delegate.execute = real_execute
-        os.environ.clear()
-        os.environ.update(keep)
+        restore_env(keep)
         shutil.rmtree(tmp, ignore_errors=True)
 
 

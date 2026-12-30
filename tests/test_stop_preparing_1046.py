@@ -118,9 +118,10 @@ def test_a_pid_that_shows_up_while_stop_waits_is_not_called_not_started(hub):
     assert (d / "stop.request").exists()
 
 
-def test_execute_with_a_stop_request_already_there_starts_nothing(tmp_path):
+@pytest.mark.parametrize("there", ["stop.request", "final.lock"])           # the second: closed meanwhile, `ccx stop --abandon`
+def test_execute_with_a_stop_request_already_there_starts_nothing(tmp_path, there):
     stop_file = tmp_path / "stop.request"
-    stop_file.write_text("{}", encoding="utf-8")
+    (tmp_path / there).write_text("{}", encoding="utf-8")
     inv = Invocation(argv=[sys.executable, "-c", "open(r'%s', 'w').write('started')" % (tmp_path / "ran.txt")],
                      cwd=tmp_path, stdin="")
     with mock.patch.object(subprocess, "Popen") as popen:
@@ -128,6 +129,66 @@ def test_execute_with_a_stop_request_already_there_starts_nothing(tmp_path):
     popen.assert_not_called()
     assert (oc.ok, oc.kind) == (False, "user_stopped")
     assert not (tmp_path / "ran.txt").exists()
+
+
+@pytest.mark.parametrize("there", ["stop.request", "final.lock"])
+def test_stop_during_command_preparation_starts_no_process(tmp_path, there):
+    def prepare(argv):
+        (tmp_path / there).touch()
+        return argv
+
+    inv = Invocation(argv=[sys.executable, "-c", "pass"], cwd=tmp_path, stdin="task")
+    with mock.patch("ccx.semantic_cli.launch_argv", prepare), \
+            mock.patch.object(subprocess, "Popen", side_effect=OSError("must not start")) as popen:
+        oc, _, _ = execute("codex", inv, 30, {}, stop_file=tmp_path / "stop.request")
+    popen.assert_not_called()
+    assert (oc.ok, oc.kind) == (False, "user_stopped")
+
+
+READ_TASK = "import sys, pathlib; data = sys.stdin.buffer.read(); data and pathlib.Path('sent').write_bytes(data)"
+
+
+@pytest.mark.parametrize("failure", [PermissionError, RuntimeError])
+def test_refused_start_sends_nothing_even_when_the_tree_stop_fails(tmp_path, failure):
+    began = []
+
+    def refuse(pid):
+        began.append(pid)
+        return False
+
+    inv = Invocation(argv=[sys.executable, "-c", READ_TASK], cwd=tmp_path, stdin="task")
+    # On a regression, let the outer exception handler's second attempt fall back to killing this very child.
+    with mock.patch.object(runners, "_tree_job_new", return_value=(None, "no job")), \
+            mock.patch.object(runners, "end_tree", side_effect=[failure("cannot stop tree"), False]):
+        oc, _, _ = execute("codex", inv, 30, dict(os.environ), on_start=refuse)
+    pid, = began
+    assert not runners.pid_alive(pid)
+    assert not (tmp_path / "sent").exists()
+    assert (oc.ok, oc.kind) == (False, "user_stopped")
+    assert failure.__name__ in oc.tree_job
+
+
+def test_plain_stop_after_registration_before_the_sender_runs(tmp_path):
+    import threading
+    stop_file, began = tmp_path / "stop.request", []
+    start = threading.Thread.start
+
+    def registered(pid):
+        began.append(pid)
+        return True
+
+    def schedule(thread):
+        if began:
+            stop_file.touch()
+        return start(thread)
+
+    inv = Invocation(argv=[sys.executable, "-c", READ_TASK], cwd=tmp_path, stdin="task")
+    with mock.patch.object(threading.Thread, "start", schedule):
+        oc, _, _ = execute("codex", inv, 30, dict(os.environ), on_start=registered, stop_file=stop_file)
+    pid, = began
+    assert stop_file.exists() and not runners.pid_alive(pid)
+    assert not (tmp_path / "sent").exists()
+    assert (oc.ok, oc.kind) == (False, "user_stopped")
 
 
 def test_execute_without_a_request_runs_as_before(tmp_path):

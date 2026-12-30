@@ -43,7 +43,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `run` | delegate one task to the other agent (all options below) | Measured: see [Measured](measured.md) |
 | `show` | show a run: `--full`, `--wait [SECONDS]`, `--any` for several ids | Shipped |
 | `resume` | follow up in the same sub-session. `--bg --wait`, `--env-fixed`, `--model --effort`, `--review`, `--reviewer`, `--check`, `--tier`, `--no-escalate`, `--no-fallback`, `--budget`, `--max-usd`, `--max-tokens`, `--namecheck`, `--from`, `--brief-file`, `--user-task-file`. A run keeps its recorded sub-agent setting, budget, `--no-escalate` and `--context off`. Change them with `--subagents auto\|off\|N` (`--no-subagents` means off, only native Codex gets the number, Claude gets on/off), `--budget USD`, `--auto-escalate` (restore the configured policy) or `--context auto\|on\|off` (the lead's recent work is shared only when starting a new session). | Shipped. Keeping and changing these limits on manual resumes is experimental (fake CLIs only). |
-| `stop` | stop a running delegation (its whole process tree). `--wait`. A run counts as stopped only when its process is confirmed gone; otherwise `status: stop_unknown`, exit 2, with what to check next (#1340). `--abandon`: stop tracking the run without ending its process, recorded as `abandoned` (experimental, fake CLIs only) | Shipped |
+| `stop` | stop a running delegation (its whole process tree). `--wait`. A run counts as stopped only when its process is confirmed gone; otherwise `status: stop_unknown`, exit 2, with what to check next (#1340). `--abandon`: stop tracking the run, recorded as `abandoned`. An agent whose process ID is recorded keeps running; one without a recorded ID is cancelled or ended (experimental, fake CLIs only) | Shipped |
 | `undo` | put back the files a write run changed, or take its accepted work out of the project; a dry run unless `--apply`; `--wrong` also records a verdict; `--piece` for a merged batch run; `--apply` in the run's copy is refused while the run, or a run that goes on from it, is running (`ccx stop` it first; the dry run still works and says so; #888) | Shipped |
 | `ui` | live page: `--project`, `--no-open`, `--port`, `--days`, `--export FILE`, `--demo`, `--keep`; `--chat` opens the [chat page](chat-page.md), with `--demo` on made-up data, `--window` in a window of its own, `--icon` for a desktop icon on Windows (experimental); `--workbench` opens the [workbench](workbench.md) instead, where a reply, an accept or a return is previewed, then written on a second click (experimental) | Shipped (`--workbench`: experimental) |
 
@@ -101,6 +101,20 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `held` | what ccx stopped until a person has looked, and where to look; `--ok`: you looked, it goes on (for a person in a terminal, [how far that is checked](threat-model.md#settings-a-repository-brings-itself)). `--kind`, a folder: only that; `--lang zh\|en`: the language it asks in | Shipped |
 | `walk` | go through a changed page's steps in a browser before the review, a picture of each: `set --start CMD --url ADDRESS` (for a person in a terminal), `off`, `show RUN`; nothing: how it is set here. Needs Playwright next to ccx ([walk.md](walk.md)) | Experimental, off until set |
 | `demo` | `ccx ui` on made-up data, no account needed: `--no-open`, `--port`, `--export`, `--dir`, `--keep`, `--workbench` (experimental) | Shipped |
+
+`ccx q run` and `ccx q resume` check `[run] max_usd` again when marking each piece as running and when saving a
+shared cap for split work. For example, if you lower the default from $10 to $5 while the first piece runs, the
+next piece without its own cap gets $5. A command with `--max-usd 8` that was allowed only because it lowered
+the old default skips that piece. Run the command again to authorize the increase. If the piece had already begun
+with $8, it goes on with $8 then, also if you lower the default only after typing the command again. A piece already running
+keeps its cap. Changing the default leaves explicit caps in place. A lower cap you give the list also limits
+parts with their own cap, even if their old cap was 0 (unlimited). If another part prevents the list cap from
+being saved, ccx skips any part that would exceed it.
+
+The queue counts charges recorded during routing. A piece at its spending cap becomes `blocked` and can continue
+with `ccx q run --retry ID --max-usd N`. A part waiting for another part to release reserved money stays pending.
+Starting a piece requires a file lock on the hub's `settings.lock`, even without `--max-usd`. If the lock is
+unavailable, no attempt is charged. Retry once the hub is writable and its file system supports locking.
 
 `ccx q hold q1 --question "Keep the old parser?" --options yes,no` pauses that piece until answered.
 Omit `--options` for free text. `q ls`, `q run` and `ccx ui` show the question. Use its ID in

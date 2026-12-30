@@ -4,9 +4,25 @@
 
 用 `ccx config set review.mode tests` 开启。默认 `read` 保持原有只读审查的提示和触发规则。
 
-`review.tests_model` 也接受 `vendor:model[:effort]`，如 `claude:sonnet:medium` 或
-`codex:gpt-6.1-sol:medium`；空值继续沿用候选。指定厂商仍须满足跨厂商审查，
-不能绕过独立性检查。单独的 `review.tests_effort` 优先于 model 中的 effort。
+默认由另一家厂商的助手审查。`review.tests_model` 和 `review.tests_effort` 默认留空，只影响测试审查。
+只写模型名时，必须有自动候选人。要同时指定助手，用 `vendor:model[:effort]`，
+如 `claude:sonnet:medium` 或 `codex:gpt-6.1-sol:medium`。单独设置的 `tests_effort`
+优先于模型名中附带的推理强度。两处都没写强度、也没有自动候选人时，ccx 使用 `default`。
+
+指定的助手必须已安装，能按只读限制工作，且未被本任务排除。凡是写过本次保留改动的厂商，
+都不能担任测试审查人。实际选择的模型要符合 `security.allowed_models` 和预算限制。
+明确指定助手和模型时，订阅助手无需配置 T1 档位，即使没有自动候选人也能审查。按量付费的助手仍须已通过
+`review.by` 或 `review.also` 取得候选资格。选人时不符合条件，ccx 会记为 Unknown 并说明原因，
+不会改叫其他助手。与写作者同厂商时还会记录 `independent=false`。
+
+如果账号用不了设置里的型号，ccx 可以在预算内换用**同一助手**的其他获准型号。
+发生替换时，回执会列出原先指定和实际使用的型号。单次运行的 `--reviewer` 优先于上述两项设置，
+并禁止这种型号替换。在网页上排除某个助手，或看完计划再继续，预览里的自动人选都不会算作用户单次点名。
+点名的审查人也要遵守任务的排除名单，补审时同样如此。
+如果保存的补审人已被排除，即使它同时用完预算或缺少授权，ccx 也会提示人工审查。
+
+`[providers.*]` 中的服务商只能做只读审查。测试审查指定 `deepseek:deepseek-flash:high` 时，
+ccx 不会启动审查人。冒号前的名称如果不属于已知助手或服务商，仍按原样处理 `llama3:8b` 这类旧模型名。
 
 测试型审查会附上改动前的 Python 接口：普通运行从 undo snapshot 读取，回放明确读取
 已提交的原始 stub。保留签名、注解、继承、装饰器、字面量默认值和 docstring，
@@ -19,9 +35,6 @@
 旧配置 `auto/on/off` 继续有效，含义不变；`--review auto/on/off` 仍控制何时审查。
 没有删除命令或选项，没有改已有退出码。
 
-复用现有的跨厂商审查员选择。同厂商候选明确标 `independent=false` 和 Unknown，不运行。
-`review.tests_model`、`review.tests_effort` 仅覆盖测试审查候选的模型和 effort，默认均为空，
-沿用原候选。模型必须属于已选审查员厂商；不会开启测试模式，也不影响 read 审查。
 测试审查先传已保存的 `user-words.md` 原话，再传已记录的 `user_task`；没有
 `user_task` 才回退原始 brief，修复轮仍回到原任务。两份分别标明来源，内容相同
 也保留两份，不合并、不去重。原话标明采集来源和保留字符数，保留原有截断提示，

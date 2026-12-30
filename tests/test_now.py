@@ -1077,19 +1077,26 @@ def test_github_invalid_cache_shape_still_backs_off(project, github, damaged):
     ("refs", "12"), ("refs", [12]), ("refs", ["1", "bad"]),
 ])
 def test_github_invalid_cached_fields_keep_only_local_work(project, github, field, value):
-    state, _ = github
-    state.write_text(json.dumps([_pr(1)]), encoding="utf-8")
-    assert now(project, "--json")["github"] == "live"
-    cache, = paths().state.glob("now-github-*.json")
-    data = json.loads(cache.read_text(encoding="utf-8"))
-    data["pulls"][0][field] = value
-    if field == "merged":
-        data["pulls"][0]["at"] = 0  # validate before filtering old merges
-    cache.write_text(json.dumps(data), encoding="utf-8")
+    _, log = github
     queue.add(project, "Local #1 #2", "brief")
+    key = hashlib.sha256(b"github.com/own/example").hexdigest()[:20]
+    cache = paths().state / f"now-github-{key}.json"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    # An old open PR still shows up. Validate merged before filtering old merges.
+    pull = {"number": 1, "title": "Same title", "branch": "feature", "draft": False, "merged": False,
+            "at": 0, "ci": "passing", "review": "APPROVED", "refs": []}
+    data = {"pulls": [pull], "limited": False, "merged_capped": False}
+    cache.write_text(json.dumps(data), encoding="utf-8")
+    valid = now(project, "--offline", "--json")
+    assert valid["github"] == "cached" and valid["incomplete"] == 0
+    assert [r["number"] for r in valid["items"] if r["source"] == "github"] == [1]
+
+    pull[field] = value
+    cache.write_text(json.dumps(data), encoding="utf-8")
     card = now(project, "--offline", "--json")
     assert card["github"] == "unavailable" and card["incomplete"] == 1
-    assert [r["title"] for r in card["items"]] == ["Local #1 #2"]
+    assert [(r["source"], r["title"]) for r in card["items"]] == [("queue", "Local #1 #2")]
+    assert not log.exists()
 
 
 def test_github_invalid_live_draft_preserves_last_good_snapshot(project, github):

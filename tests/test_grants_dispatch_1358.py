@@ -236,6 +236,18 @@ class TestBatch(DispatchEnv):
         self.assertEqual((self.row(gid)["state"], self.calls()), ("approved", []))
         self.assertEqual(self.run_it(argv, gid)["results"][0]["status"], "done")
 
+    def test_the_queue_launch_line_is_not_part_of_the_grant(self):
+        self.add("alpha")
+        for cmd in ("run", "resume"):
+            line = self.batch(cmd=cmd)
+            expected = grant_dispatch.operation(self.p, cli.parse(line))
+            for flag in ("--bg", "--b"):
+                with self.subTest(cmd=cmd, flag=flag):
+                    launch = cli.parse([*line, flag, "--grant", "example"])
+                    self.assertEqual(grant_dispatch.operation(self.p, launch), expected)
+                    other = cli.parse([*line, flag, "--grant", "example", "--once"])
+                    self.assertNotEqual(grant_dispatch.operation(self.p, other), expected)
+
     def test_in_the_background(self):
         self.add("alpha")
         argv = self.batch("--bg")

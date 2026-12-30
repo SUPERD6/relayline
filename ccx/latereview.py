@@ -239,11 +239,11 @@ def _plan(p: Paths, cfg: dict, rec: dict) -> tuple[list[dict] | None, list[dict]
     cfg = joblimits.within(cfg, rec.get("job_limits"))
     seen = dict(rec)                                     # reading who wrote may add a mark to it
     writers = implementation_writers(None, seen, cfg)
-    if rec.get("reviewer"):
+    if named := joblimits.reviewer_of(cfg, rec):
         try:
-            can, waiting = owed.able(p, cfg, [named_reviewer(cfg, rec["reviewer"], find_bin)])
+            can, waiting = owed.able(p, cfg, [named_reviewer(cfg, named, find_bin)])
         except ValueError as e:
-            only = {getattr(e, "rung", rec["reviewer"]): str(e)}
+            only = {getattr(e, "rung", named): str(e)}
             raise NotNow(str(e), not_today(p, cfg, only, writers, named=True), "" if may_come_back(p, cfg, only, writers) else
                          "the reviewer named for this work cannot be asked: look at the change yourself") from None
         if can:
@@ -414,7 +414,7 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict, cost: list[dict]
     asked = all_asked(p, rec)
     req = Request(to=rec["to"], brief=asked, whole_task=asked_here(p, rec, run_snapshot(p, rec)) or asked, cwd=at.cwd, review="on", risk=rec.get("risk"), resume_run=fix_of,
                   review_round=int(rec.get("review_round") or 0), user_task=rec.get("user_task"),
-                  reviewer=part.get("rung") or rec.get("reviewer"), **caps)
+                  reviewer=part.get("rung") or joblimits.reviewer_of(cfg, rec), **caps)
     jobcost.later(p, req, rec, shadow)
     started, t0 = utc_now(), time.perf_counter()
     capped = req.max_usd is not None or req.max_tokens is not None
@@ -794,7 +794,7 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
         except (folderhold.InUse, OSError, ValueError) as e:
             why = str(e)
         if not why:
-            req = Request(to=rec["to"], brief="", cwd=Path(note["cwd"]), mode="write", reviewer=rec.get("reviewer"),
+            req = Request(to=rec["to"], brief="", cwd=Path(note["cwd"]), mode="write", reviewer=joblimits.reviewer_of(cfg, rec),
                           risk=rec.get("risk"), task=rec.get("task"), label=rec.get("label") or "",
                           check_origin=rec.get("check_origin") or "flag", namecheck=rec.get("namecheck_mode"),
                           whole_task=delegate.asked_here(p, rec, run_snapshot(p, rec)),

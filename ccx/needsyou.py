@@ -8,9 +8,10 @@ from pathlib import Path
 from . import holds, jobcost, leadview, ledger, livecap, notin, owed, own_files, wholejob
 from .assessment import asks, files_before, late_problems, open_issues, review_of, review_shown
 from .config import Paths
+from .jobcost import answer_line, raised_for_answer as raised_cap  # also used through needsyou by earlier callers
 from .ledger import is_eval
 from .pagebuttons import _btn, _diff_cmd
-from .receipt import clock
+from .receipt import clock, more_tokens, queue_token_resume
 from .runroot import capped_piece, project_root
 from .viewdata import INTERNAL, STALE_MIN, is_scratch, said, scratch_roots
 from .viewreader import Reader
@@ -111,6 +112,12 @@ def _used_up(cap: dict) -> list:
             else {"used": "?", "cap": "?"}]
 
 
+def queue_token_act(rid: str | None, piece: str, more: int | None, spent: str, show: dict) -> dict:
+    """A manual resume leaves the queue stopped. Only the command belongs on the copy button."""
+    return {"kind": "decide", "what": "a_over_budget", "why": ["w_q_tokens", {"s": spent, "id": piece}],
+            "buttons": [show, _btn("b_more_budget", queue_token_resume(rid, more), "primary")]}
+
+
 def _found(rid: str, review: dict, show: dict, left: str | None = None) -> dict:
     """What a review found and nobody has settled: `review` of this run, or (`left`) of an earlier run of the same work."""
     found = [said(x) for x in review.get("issues") or []]
@@ -128,19 +135,6 @@ def _found(rid: str, review: dict, show: dict, left: str | None = None) -> dict:
                                                  "review overruled: the person accepted it"], "good"),
                         _btn("b_myself", ["ccx", "verify", rid, "--ok", "0", "--reason", "wrong", "--note",
                                           "handled by hand"])]}
-
-
-def answer_line(rec: dict) -> str:
-    """What the person types to answer the question of a run (assessment.asks), the answer in FILE, with a higher cap when its job has used up the one it had."""
-    return " ".join([f'ccx resume {rec["run_id"]} --brief-file FILE', *raised_cap(rec)])
-
-
-def raised_cap(rec: dict) -> list[str]:
-    """The option with a higher cap that going on needs, when the job has used up the one it had."""
-    try:
-        return jobcost.raised(rec)
-    except (TypeError, ValueError, AttributeError, OverflowError):              # a damaged record
-        return []
 
 
 def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
@@ -211,11 +205,18 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
         return {"kind": "decide", "what": "a_asks", "why": ["w_asks", {"s": said(" ".join(asked))}],
                 "buttons": [_btn("b_answer", answer_line(rec), "primary"), show]}
     cap = rec.get("max_usd") if isinstance(rec.get("max_usd"), dict) else {}
-    if cap and (queue := capped_piece(rec)):         # goes on in its queue; copied, since its folder may not be known
-        more = jobcost.raised(rec) or ["--max-usd", "N"]
+    if cap and (queue := capped_piece(rec)):         # copy only; the queue's folder may not be known
+        if cap.get("day"):
+            cmd = queue
+        elif cap.get("unit") == "tokens":            # q run accepts only dollars
+            amounts = _used_up(cap)[1]
+            return queue_token_act(rid, rec["label"][2:], more_tokens(cap), f"{amounts['used']} / {amounts['cap']}", show)
+        else:
+            more = jobcost.raised(rec)
+            amount = more[more.index("--max-usd") + 1] if "--max-usd" in more else "N"
+            cmd = f"{queue} --max-usd {amount}"
         return {"kind": "decide", "what": "a_over_budget", "why": _used_up(cap),
-                "buttons": [show, _btn("b_resume" if cap.get("day") else "b_more_budget",
-                                       queue + ("" if cap.get("day") else f" --max-usd {more[1]}"), "primary")]}
+                "buttons": [show, _btn("b_resume" if cap.get("day") else "b_more_budget", cmd, "primary")]}
     if kind == "check_failed":
         c = rec.get("check") or {}
         return {"kind": "decide", "what": "a_check_failed", "why": ["w_check_failed", {"cmd": said(c.get("cmd")),

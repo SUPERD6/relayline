@@ -455,15 +455,18 @@ def max_usd(a, cfg: dict) -> float | None:
     """P0-15: --max-usd, else [run] max_usd; 0 = no limit (None)."""
     if getattr(a, "budget", None) is not None and not 0 <= a.budget < math.inf:
         raise ValueError("--budget has to be an amount in dollars, 0 or more")
-    return jobcost.usd(a.max_usd) if getattr(a, "max_usd", None) is not None else jobcost.from_settings(cfg)
+    if getattr(a, "max_usd", None) is not None:
+        return jobcost.usd(a.max_usd)
+    return jobcost.from_settings(cfg, connection=getattr(a, "usual_cap", False) and lead.by_connection())
 
 
 def caps(a, cfg: dict) -> dict:
     """Those for a Request, and which of them this command names."""
     named = tuple(k for k in jobcost.CAPS if getattr(a, k, None) is not None)
     budget = getattr(a, "budget", None)                                              # of its own sub-agents
+    usual = getattr(a, "usual_cap", False) and lead.by_connection()
     return {"max_usd": max_usd(a, cfg), "max_tokens": max_tokens(a, cfg), "budget_usd": budget,
-            "caps_given": named, "caps_named": named + (("budget_usd",) if budget is not None else ()), "usual_cap": getattr(a, "usual_cap", False) and lead.by_connection()}
+            "caps_given": named, "caps_named": named + (("budget_usd",) if budget is not None else ()), "usual_cap": usual}
 
 
 def max_tokens(a, cfg: dict) -> int | None:
@@ -1426,14 +1429,15 @@ def _run_records(p, unread: list):
             unread.append(f.parent.name)
 
 
-def _review_asked(p, row: dict) -> dict:
+def _review_asked(p, cfg: dict, row: dict) -> dict:
     """The review and the risk a run was started with, for the run that goes on for it. From its record: a ledger row
     lacks them."""
     try:
         row = ledger.load_run(p, row["run_id"])
     except (OSError, ValueError, KeyError):
         pass
-    return {"review": row.get("review_mode") or "auto", "reviewer": row.get("reviewer"), "reviewer_kept": True,
+    from ..joblimits import reviewer_of
+    return {"review": row.get("review_mode") or "auto", "reviewer": reviewer_of(cfg, row), "reviewer_kept": True,
             "risk": row.get("risk")}
 
 
@@ -1445,13 +1449,14 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str, begin) -
     first = last.get("first_rung") or ""
     rung = split_rung(first) if first.count(":") >= 2 else ()      # #1223: a model name may hold ':'
     model, effort = (rung[1], rung[2]) if rung and rung[0] == last["to"] else (None, None)
+    from ..joblimits import reviewer_of
     from ..takeover_run import inherit, provider
     req = Request(to=last["to"], brief=text, mode=last.get("mode") or "write", cwd=Path(last.get("cwd") or root),
                   caller=_caller(a.caller), task=a.task, step=step["n"],
                   label=last.get("label") or f"{a.task}#{step['n']}",    # the same step: keep its label
                   model=model, effort=effort, provider=provider(last),
                   pinned=bool(last.get("pinned")), model_named=bool(model),
-                  review=last.get("review_mode") or "auto", reviewer=last.get("reviewer"), reviewer_kept=True,
+                  review=last.get("review_mode") or "auto", reviewer=reviewer_of(load_config(p), last), reviewer_kept=True,
                   risk=last.get("risk"))
     # the earlier run's check: a typed one as it was, a plan's resolved again (ccx/plan_check.py::from_record)
     plan_check.take_from_record(req, last, load_config(p))
@@ -1612,7 +1617,7 @@ def _cmd_task(a, held) -> int:
               "brief": brief})
         return 0
     last = runs[-1]
-    asked = _review_asked(p, last)
+    asked = _review_asked(p, load_config(p), last)
     quota_out = last.get("kind") == "quota" and not a.same and not last.get("pinned")    # #917: no other agent
     if quota_out:
         # the old session's agent is (probably) still out of quota: a fresh session on the other agent,
@@ -2968,7 +2973,7 @@ def register(sub) -> None:
     adv.add_argument("--label")
     r.add_argument("--dry-run", action="store_true", help="show the rungs it would try, the first one and why "
                    "(vendor, model, effort); runs nothing")
-    r.set_defaults(fn=cmd_run)
+    r.set_defaults(fn=cmd_run, job_caps=jobcost.caps_now)
     ak = sub.add_parser("ask", help="quick read-only second opinion from the other agent (low effort)")
     ak.add_argument("brief", nargs="*"); ak.add_argument("--brief-file")
     ak.add_argument("--to", choices=["auto", *DELEGATE_AGENTS, *PROVIDER_AGENTS], default="auto")
@@ -3099,7 +3104,7 @@ def register(sub) -> None:
                     "cannot be compared), a stage still to come would now be done by another agent or model, its last "
                     "stage stopped on a machine problem (kind env), or a snapshot the docs check needs is gone; "
                     "without --yes it lists them and runs nothing")
-    rs.set_defaults(fn=cmd_resume)
+    rs.set_defaults(fn=cmd_resume, job_caps=jobcost.caps_now)
     nc = sub.add_parser("namecheck", help="static check for names no scope defines (NameError waiting to happen) "
                         "in changed Python functions; exit 1 on a hit")
     nc.add_argument("files", nargs="*", help="check these whole files instead of changed functions")
@@ -3116,7 +3121,8 @@ def register(sub) -> None:
     target.add_argument("--lift", action="store_true", help="allow new dispatch again (person only)")
     sp.add_argument("--yes", action="store_true", help="confirm --lift without a terminal prompt")
     sp.add_argument("--wait", type=float, default=15.0, help="seconds to wait for the run to record the stop (15)")
-    sp.add_argument("--abandon", action="store_true", help="mark a run abandoned without stopping its process")
+    sp.add_argument("--abandon", action="store_true", help="mark a run abandoned. Cancel a pending launch and end "
+                    "a child whose PID is not yet recorded. Leave a registered agent running.")
     sp.set_defaults(fn=cmd_stop)
     b = sub.add_parser("batch", help="run independent tasks in parallel from plan.json",
                        epilog="See also `ccx q add --plan` + `ccx q run` (experimental): a queue kept on disk that "

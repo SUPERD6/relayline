@@ -638,10 +638,15 @@ class TestConcurrentDecision(RejectEnv):
         self.assertIs(self.rec(rejected)["verdict"]["ok"], False)
         self.assertIn("not verified", self.accept(i, code=2)["refused"][0]["why"])
 
+    def changed_nothing(self, run):
+        """What a resume in a worktree writes down that left the files as it found them."""
+        (self.p.runs / run / "undo.json").write_text(json.dumps({"began": "commit tree", "ended": "commit tree"}), encoding="utf-8")
+
     def test_manual_no_cannot_move_dependency_approval_to_a_passing_redo(self):
         a = self.piece("base", {"a": "a"})
         first = self.item(a)["run"]
         redo = self.redo(first, "20990101-000000-redo")
+        self.changed_nothing(redo)
         ledger.append(self.p, self.rec(redo))
         self.accept(a)
         prior = self.item(a)
@@ -674,6 +679,7 @@ class TestConcurrentDecision(RejectEnv):
         a = self.piece("base", {"a": "a"})
         first = self.item(a)["run"]
         redo = self.redo(first, "20990101-000000-redo")
+        self.changed_nothing(redo)
         ledger.append(self.p, self.rec(redo))
         verdicts.verify(self.p, redo, True)
         earlier = self.rec(redo)

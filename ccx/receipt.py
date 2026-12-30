@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, printed, remotemain, staging, wholejob
-from .assessment import assess, files_before, open_issues, receipt_ok, review_of, review_word
+from .assessment import assess, files_before, not_seen_to_run, open_issues, receipt_ok, review_of, review_word
 from .check_baseline import BASELINE_FAILED
 from .cliparts import left_of
 from .config import load_config
@@ -83,6 +83,27 @@ def alone(record: dict) -> dict:
 
 def clock(at) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(at)) if ledger.is_finite_num(at) else "a time not kept"
+
+
+def more_tokens(hit: dict) -> int | None:
+    """Allow as many again on top of the whole job's spend."""
+    cap, spent = hit.get("cap"), hit.get("spent")
+    return max(cap, spent) + cap if type(cap) is int and cap > 0 and type(spent) is int else None
+
+
+def queue_token_resume(rid: str | None, more: int | None, env_ok: str = "") -> str:
+    """A command to copy, separate from the steps the person takes in the queue."""
+    run = rid if printed._is_run_id(rid) else "RUN"
+    limit = more if type(more) is int and more > 0 else "N"
+    return f"ccx resume {run}{env_ok} --max-tokens {limit} --brief-file FILE"
+
+
+def queue_token_hint(rid: str | None, piece: str, more: int | None, env_ok: str = "") -> str:
+    name = printed.shown(piece)
+    return (f"`{queue_token_resume(rid, more, env_ok)}` (use your follow-up file and a higher token cap including "
+            f"what the whole job has spent). This resumes only the run. Queue piece {name} stays stopped. "
+            f"Check the work yourself in the original project. Only when complete, mark it with ccx q done {name} --ok 1. "
+            f"Use ccx q accept {name} if its worktree branch still needs merging.")
 
 
 def _tokens(record: dict) -> dict:
@@ -162,7 +183,7 @@ def evidence(record: dict) -> dict:
     covers = check.get("covers") or {}
     review = record.get("review") or {}
     level, scope = "unverified", []
-    if check.get("passed") is True and not check.get("unchanged_tree") and not check.get("none_ran"):
+    if check.get("passed") is True and not check.get("unchanged_tree") and not not_seen_to_run(check):
         if covers.get("self_authored"):
             level, scope = "self_checked", covers.get("files") or []
         elif (covers.get("files") and not any(covers.get(k) for k in
@@ -177,9 +198,10 @@ def evidence(record: dict) -> dict:
             "coverage_note": "Executed test files only; behavior coverage and whole-task correctness are Unknown."}
 
 
-def left_behind(record: dict) -> list[str]:
+def left_behind(record: dict, *related: dict, others: list[dict] | None = None) -> list[str]:
     """What still ran after an agent of this run had ended (cliparts.left_of), or of the work it was asked about (wholejob.carried)."""
-    left = left_of(wholejob.left_in(record))
+    # A stop can report remaining processes before the final attempt is written.
+    left = left_of([{"left_running": others}, *(a for r in (record, *related) for a in wholejob.left_in(r))])
     return [f"{n} ({name or '?'})" for n, name, _ in left[:3]] + (["..."] if left[3:] else [])
 
 
@@ -468,6 +490,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["check"].update(passed=None, status=NO_CHANGES_NOTE)
         elif c.get("unchanged_tree"):
             out["check"]["note"] = NO_CHANGES_NOTE
+        elif c.get("passed") and not_seen_to_run(c):        # #2314: it ended well, and that is all that is known
+            out["check"]["status"] = "unconfirmed"
     if (record.get("namecheck") or {}).get("hits"):     # weak evidence for the lead; mode fail: also the check
         from .namecheck import line
         out["namecheck"] = [line(h) for h in record["namecheck"]["hits"][:5]]
@@ -519,14 +543,19 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["max_usd"] = {**m, "note": "budget cap reached"}
         out["needs_lead"] = (f"max_usd: budget cap reached, the {m['stopped_before']} did not run"
                              + (f"; {out['needs_lead']}" if out.get("needs_lead") else ""))
-        queue = capped_piece(record)                                          # its queue goes on with it, not a run beside it
+        queue = capped_piece(record)
         on = queue or f"ccx resume {record['run_id']}{env_ok} --brief-file FILE"
-        out["hint"] = ((f"{livecap.said(m)}: the {m['stopped_before']} did not run; `{on}` {livecap.go_on(m)}" if m.get("day") else
-                        f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
-                        "run; check the work yourself, or go on with "
-                        f"`{on} {livecap.flag(m)} "
-                        f"<a higher cap in {'tokens' if m.get('unit') else 'USD'}: it counts the whole job, what is spent included>`")
-                       + (f"; {out['hint']}" if out.get("hint") and not queue else ""))
+        if m.get("day"):
+            hint = f"{livecap.said(m)}: the {m['stopped_before']} did not run; `{on}` {livecap.go_on(m)}"
+        else:
+            if queue and m.get("unit") == "tokens":
+                next_step = queue_token_hint(record["run_id"], record["label"][2:], more_tokens(m), env_ok)
+            else:
+                next_step = (f"`{on} {livecap.flag(m)} <a higher cap in {'tokens' if m.get('unit') else 'USD'}: "
+                             "it counts the whole job, what is spent included>`")
+            hint = (f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): "
+                    f"the {m['stopped_before']} did not run; check the work yourself, or go on with {next_step}")
+        out["hint"] = hint + (f"; {out['hint']}" if out.get("hint") and not queue else "")
     if isinstance(before := record.get("cap_chain"), dict):       # #1616: in both units, whichever cap was set
         out["cap_used"] = {k: round((before.get(k) or 0) + v, 4) for k, v in
                            # a stage of `ccx way` is told the dollars of the stages before it, not their tokens
@@ -657,6 +686,7 @@ def recap(record: dict, res: dict) -> str:
     from .leadview import receipt_notes, receipt_outcome, receipt_status
     c = res.get("check")
     check = "none" if not c else (NO_CHANGES_NOTE.replace(" ", "-") if c.get("status") == NO_CHANGES_NOTE else
+                                  f"unconfirmed ({c.get('weak')})" if c.get("status") == "unconfirmed" else
                                   "passed" if c.get("passed") else
                                   # #828: ended by `ccx stop`, or never started because of it: not a failure
                                   ("not-run (stopped)" if c.get("started") is False else "interrupted (no result)")

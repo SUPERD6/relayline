@@ -1,0 +1,1 @@
+- Document which command-line, web and MCP reads can be compared and check them on shared examples (#2312).

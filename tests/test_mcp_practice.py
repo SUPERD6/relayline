@@ -147,6 +147,22 @@ class TestPractice(unittest.TestCase):
         self.assertIn("new or empty folder", r.stderr)
         self.assertEqual([f.name for f in self.folder.iterdir()], ["mine.txt"])
 
+    def test_a_refusal_names_the_folder_in_utf8_on_a_legacy_pipe(self):
+        self.folder.mkdir()
+        mine = self.folder / "mine.txt"
+        mine.write_bytes(b"keep this")
+        # Simulate a non-UTF-8 stderr even on hosts where UTF-8 is the default.
+        legacy = ("import runpy, sys; sys.stderr.reconfigure(encoding='ascii'); "
+                  "sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')")
+        argv = [*SERVER[:-1], "-c", legacy, *self.argv()[len(SERVER) - 1:]]
+        r = subprocess.run(argv, env=self.env, capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, b"")
+        self.assertIn(str(self.folder.resolve()), r.stderr.decode("utf-8"))
+        self.assertIn(b"new or empty folder", r.stderr)
+        self.assertEqual(list(self.folder.iterdir()), [mine])
+        self.assertEqual(mine.read_bytes(), b"keep this")
+
     def test_no_other_ai_program_can_be_reached(self):
         c = self.client()
         self.assertEqual([x.split(":")[0] for x in c.call("show", part="agents")["agents"]], ["codex", "claude"])

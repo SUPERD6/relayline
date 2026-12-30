@@ -10,6 +10,7 @@ from . import events, ledger
 from .gitpaths import worktree_repo
 from .happened import UNDO_LISTS
 from .jsonfile import atomic_json, read_json
+from .printed import is_run_id
 
 
 def project_of(rec: dict) -> Path | None:
@@ -21,14 +22,27 @@ def project_of(rec: dict) -> Path | None:
 def waits(run_dir: Path, rec: dict, verdict: dict | None = None) -> Path | None:
     """The project that this run, judged right, is not in yet. None too for one of an older ccx (no events.jsonl: they are
     not brought up again) and for a piece of a queue, which has its own row."""
+    project = _right_in_its_copy(run_dir, rec, verdict)
+    return None if project and (run_dir / "merge.json").exists() else project
+
+
+def came_along(run_dir: Path, rec: dict) -> Path | None:
+    """The project that this run, judged right only now, is in already: the automatic merge of a later run took it along."""
+    row, _ = read_json(run_dir / "merge.json")
+    along = isinstance(row, dict) and row.get("type") == "auto_merge" and row.get("with")
+    return _right_in_its_copy(run_dir, rec, turned_down=True) if along else None
+
+
+def _right_in_its_copy(run_dir: Path, rec: dict, verdict: dict | None = None, turned_down: bool = False) -> Path | None:
+    """`turned_down`: also one that was dismissed before it was judged right."""
     said = verdict if verdict is not None else rec.get("verdict") or {}
     if (said.get("ok") is not True or said.get("soft") or rec.get("state") == "running" or rec.get("kind") == "no_changes"
-            or aside(rec) or str(rec.get("label") or "").startswith("q:")):
+            or aside(rec) and not turned_down or str(rec.get("label") or "").startswith("q:")):
         return None
     project = project_of(rec)
     if not project or not Path(rec["cwd"]).is_dir() or not (run_dir / events.NAME).is_file():
         return None
-    return None if any((run_dir / x).exists() for x in ("merge.json", "undone.json")) or taken_in(run_dir) in ("in", "out") else project
+    return None if (run_dir / "undone.json").exists() or taken_in(run_dir) in ("in", "out") else project
 
 
 def aside(rec: dict) -> dict | None:
@@ -59,6 +73,25 @@ def merged_with(runs: Path, rid: str, of: str) -> None:
     said, _ = read_json(runs / of / "merge.json")
     if of != rid and isinstance(said, dict) and not merged(runs / rid):
         atomic_json(runs / rid / "merge.json", {**said, "with": of})
+
+
+def including_merge(p, run_id: str, record: dict) -> dict | None:
+    """An earlier run's link (also older merges), or the merge's own row if the link could not be saved."""
+    merged, _ = read_json(p.runs / run_id / "merge.json")
+    if merged and merged.get("type") == "auto_merge" and is_run_id(merged.get("with")) and merged["with"] == merged.get("run_id"):
+        return merged
+    if repo := project_of(record):
+        for row in reversed(ledger.rows(p)):
+            if (row.get("type") == "auto_merge" and is_run_id(row.get("run_id")) and row["run_id"] != run_id
+                    and row.get("repo") == str(repo)
+                    and isinstance(row.get("included_runs"), list) and run_id in row["included_runs"]):
+                return row
+    return None
+
+
+def included_in(p, run_id: str, record: dict) -> str | None:
+    """A historical merge, even if it has since been reverted. Dismissing a run cannot undo it."""
+    return (including_merge(p, run_id, record) or {}).get("run_id")
 
 
 def noted_merge(run_dir: Path, read) -> dict:
