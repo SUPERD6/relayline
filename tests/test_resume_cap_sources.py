@@ -37,7 +37,8 @@ def start(p, rid, argv, *, agreed=False):
                   caps_agreed=agreed, **caps(a, load_config(p)))
     jobcost.take_over(p, req, prev)
     chain = prev.get("resume_chain", 0) + 1 if prev else 0
-    return save(p, rid, agent=req.to, resumed_from=on, resume_chain=chain, **jobcost.fields(req))
+    by = {"asked_by": delegate._asked_by()} if delegate._asked_by() else {}
+    return save(p, rid, agent=req.to, resumed_from=on, resume_chain=chain, **by, **jobcost.fields(req))
 
 
 @pytest.mark.parametrize("first, second, want", [(2, 10, [2, 5]), (10, 2, [5, 2]), (2, 0, [2, 5])])
@@ -78,7 +79,7 @@ def test_a_fix_round_carries_the_original_ceiling_independently_of_the_default(h
 
 def connection(p, root, channel, entry=None, *, level="look"):
     project = root / "project"
-    project.mkdir()
+    project.mkdir(parents=True)
     if channel != "mcp":
         return apistart.Plans(apiread.Reads(p)).jobs(project, apiread.Caller(channel))
     state = root / "state"
@@ -190,7 +191,8 @@ def test_a_higher_cap_in_the_entry_counts_for_the_jobs_of_connections(hub, tmp_p
                                     dict(caps_given=["max_usd"], caps_named=["max_usd"], max_usd_cap=2),
                                     dict(caps_given=["max_usd"], usual_cap=True, max_usd_cap=2, pipeline={"id": "w", "stage": "build"}),
                                     dict(caps_given=["max_usd"], caps_named=["max_usd"], usual_cap=True, max_usd_cap=2, label="q:q1",
-                                         parent_run="q-1")])
+                                         parent_run="q-1"),
+                                    dict(caps_given=[], usual_cap=True, max_usd_cap=2, resumed_from="gone", resume_chain=1)])
 def test_a_higher_cap_in_the_entry_does_not_count_for_other_jobs(hub, tmp_path, monkeypatch, fields):
     setting(hub, 2)
     first = save(hub, "r1", **fields)
@@ -207,6 +209,8 @@ def test_the_way_on_that_a_refusal_names_is_one_that_works(hub, tmp_path, monkey
     spent = dict(cwd=str(jobs.project), max_usd_cap=2, attempts=[{"ae_usd": 2.0}])
     for rid, said, fields in (("20260101-120000-aaaa", "--max-usd of this connection", dict(usual_cap=True, caps_given=[])),
                               ("20260101-120000-bbbb", "ccx resume 20260101-120000-bbbb --max-usd N", dict(caps_given=[])),
+                              ("20260101-120000-dddd", "ccx resume 20260101-120000-dddd --max-usd N", dict(
+                                  usual_cap=True, caps_given=[], asked_by="page")),
                               ("20260101-120000-cccc", "ccx resume 20260101-120000-cccc --max-usd N", dict(
                                   usual_cap=True, caps_given=["max_usd"], caps_named=["max_usd"], label="q:q1", parent_run="q-1"))):
         save(hub, rid, **spent, **fields)
@@ -214,16 +218,25 @@ def test_the_way_on_that_a_refusal_names_is_one_that_works(hub, tmp_path, monkey
             jobs.call("ccx_run", {"after": rid, "task": "look", "mode": "read"})
 
 
-def test_a_job_from_elsewhere_stays_so_after_a_connection_went_on_with_it(hub, tmp_path, monkeypatch):
-    """The first one started at a terminal, a connection took over with its default. A higher entry counts no more than before."""
+@pytest.mark.parametrize("lost", [False, True])
+@pytest.mark.parametrize("channel", ["terminal", "person", "line"])
+def test_a_job_from_elsewhere_stays_so_after_a_connection_went_on_with_it(hub, tmp_path, monkeypatch, channel, lost):
+    """It began elsewhere, a connection took over with its default. A higher entry counts no more than before, also once the record of
+    the first run is gone."""
     setting(hub, 2)
-    first = start(hub, "r1", ["run", "--to", "codex", "look"])
-    assert first["max_usd_cap"] == 2 and not first.get("usual_cap")
+    if channel == "terminal":
+        first = start(hub, "r1", ["run", "--to", "codex", "look"])
+    else:
+        first = connected_start(connection(hub, tmp_path / channel, channel), monkeypatch, "r1")
+        assert first["asked_by"] == {"person": "page"}.get(channel, channel)
+    assert first["max_usd_cap"] == 2 and bool(first.get("usual_cap")) is (channel != "terminal")
     jobs = connection(hub, tmp_path, "mcp")
     monkeypatch.setattr(lead, "_handed_on", jobs._behind())
     second = start(hub, "r2", ["resume", "r1", "--usual-cap", "look"])
     assert second["usual_cap"] and second["max_usd_cap"] == 2
-    for rid in ("r1", "r2"):
+    if lost:
+        (hub.runs / "r1" / "run.json").unlink()
+    for rid in ("r2",) if lost else ("r1", "r2"):
         with pytest.raises(onlyperson.NoAnswer):
             start(hub, "blocked", ["resume", rid, "--usual-cap", "--max-usd", "9", "look"])
 

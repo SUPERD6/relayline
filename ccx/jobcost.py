@@ -334,9 +334,13 @@ def _connection_default(prev: dict) -> bool:
 
 
 def of_connection(job: tuple | None, legacy: float | None) -> bool:
-    """Is a connection's cap all that this job ever had, in each of its runs? Then a higher one, which only the person can
-    write into the connection's entry, counts for it as well."""
-    return bool(job and not legacy and all(map(_connection_default, job[0].values())))
+    """Is an MCP connection's cap all that this job ever had, in each of its runs? Then a higher one, which only the person can
+    write into the connection's entry, counts for it as well. A run whose record is gone may have had another, and the page
+    and the API have no entry: what they give is `[run]`'s."""
+    from .apistart import PLACES
+    if not job or legacy or any(job[1].values()):
+        return False
+    return all(_connection_default(r) and r.get("asked_by") not in PLACES for r in job[0].values())
 
 
 def caps_now(p, prev: dict) -> tuple:
