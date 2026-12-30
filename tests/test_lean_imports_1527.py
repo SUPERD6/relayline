@@ -1,5 +1,6 @@
 """#1527: the ledger, the ability table and the locks they share do not import the web UI (ccx/ui.py, with
 http.server, email and ssl). ability used to import ui for one constant, and every ledger row took ability's lock."""
+import json
 import os
 import subprocess
 import sys
@@ -7,6 +8,8 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+
+from test_queue_pipeline import QEnv, checked_output
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -34,6 +37,26 @@ import ccx.console, ccx.desk_events, ccx.notify, ccx.now, ccx.workbench_actions 
 assert 'ccx.ui' not in sys.modules, 'reading for a page loaded the page'
 print("ok")
 """
+
+
+class TestQueueImports(QEnv):
+    def test_resume_does_not_load_task_inference_for_done_items(self):
+        self.q("add", "fix the parser", "--to", "codex", "--minutes", "5", "--check", checked_output(self.env))
+        first = self.q("resume")["results"][0]
+        self.assertEqual(first["status"], "done")
+        self.assertEqual(self.rec(first["run"])["mode"], "write")
+        code = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from ccx.cli import main
+rc = main(["q", "resume"])
+assert 'ccx.modes' not in sys.modules, 'resuming a finished queue loaded task inference'
+sys.exit(rc)
+"""
+        r = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(ROOT)], cwd=self.work, env=self.env,
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout)["results"], [])
 
 
 class TestLeanImports(unittest.TestCase):
