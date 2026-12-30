@@ -1027,11 +1027,13 @@ def _stopped_by_list(record: dict, item: dict) -> None:
     record["model_allowlist"] = item
 
 
-def _not_to_start(req: Request, p: Paths, cfg: dict, spec: dict, record: dict) -> str | None:
+def _not_to_start(req: Request, p: Paths, cfg: dict, spec: dict, record: dict, session: str | None) -> str | None:
     """The last look before a model starts, whichever step put this rung in the plan: why it does not, also in `record`.
     #1059: first_plan has already left out the ones ccx adds that are not in the list, so that does not fire in practice;
     it holds for a step added later. Read-only: a self-check that ended after this run began, or a switch that asked
     nobody's readiness."""
+    if req.required_session and req.required_session != (spec["agent"], session):
+        return "a queued follow-up cannot start in a different conversation"
     gate = allowlist.verdict(cfg, spec["agent"], spec["model"])
     if not gate["allowed"]:
         step = f"attempt {len(record['attempts']) + 1} ({spec['rung']})"
@@ -1752,6 +1754,7 @@ def fix_request(req: Request, record: dict, git_config: dict | None = None, walk
     return Request(to=req.to, brief=fix_brief(record["review"], bool(req.check)) + (REVIEW_LINE if req.finish_note else ""),
                    resume_run=record["run_id"], caller=req.caller, cwd=req.cwd, review="on", reviewer=req.reviewer, risk=req.risk,
                    review_round=req.review_round + 1, check=req.check, fallback=req.fallback, stays=req.stays, task=req.task,
+                   required_session=req.required_session,
                    check_not_run=req.check_not_run, check_origin=req.check_origin,
                    check_spec=req.check_spec,
                    escalate=_escalations_left(req, record),      # #1058: --no-escalate holds for the fix round too
@@ -2442,7 +2445,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             break
         plan[i:] = careful(req, p, cfg, plan[i:])                # a model swapped in or a fallback on the way, too
         spec = plan[i]
-        if why := _not_to_start(req, p, cfg, spec, record):
+        if why := _not_to_start(req, p, cfg, spec, record, session):
             # not kind "model" (that asks for a replacement): the last attempt's kind stays, and with none it is "refused"
             oc, kept_back = oc or Outcome(ok=False, kind="refused", error=why), why
             _write_record(run_dir, record)

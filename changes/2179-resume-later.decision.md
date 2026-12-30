@@ -1,0 +1,1 @@
+| 2026-12-27 | Keep pending conversation turns in the hub and record a claim before dispatch | 后续简报保存在本机共享目录，派发前先记录领取状态 | Read-only projects stay untouched and ambiguous sends wait for inspection / 只读项目无需落盘，发送结果不明时交人核对 | `ccx/queue.py`, `ccx/commands/follow_ups.py` |

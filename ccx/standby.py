@@ -70,8 +70,13 @@ def look(p, got: dict) -> None:
 
 # ---------------------------------------------------------------- a run begins and ends
 def own(rec: dict) -> bool:
-    """Work somebody gave ccx, that ccx alone goes on with: not a question, a review, a piece of a queue (`ccx q run` goes
-    on with those), or a run inside another one."""
+    """Only jobs the alarm may resume independently. It cannot restore a queued turn's session constraint."""
+    held = rec.get("held_to") or {}
+    return standalone(rec) and isinstance(held, dict) and not held.get("required_session")
+
+
+def standalone(rec: dict) -> bool:
+    """Exclude questions, reviews, project queue pieces, pipelines and nested runs."""
     label = str(rec.get("label") or "")
     return not (rec.get("ephemeral") or rec.get("parent_run") or rec.get("pipeline")
                 or rec.get("queue_dispatch_id") or label.startswith((*ledger.OWN_LABELS, "q:"))

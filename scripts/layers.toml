@@ -335,6 +335,7 @@ shells = [
     "commands.common",
     "commands.delegation",
     "commands.discuss",
+    "commands.follow_ups",
     "commands.go_on",
     "commands.held",
     "commands.install",

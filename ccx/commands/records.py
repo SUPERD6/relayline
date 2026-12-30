@@ -183,10 +183,14 @@ def wait_run(p, run_id: str, seconds: float) -> tuple[dict | None, str]:
 
 
 def _result(rec: dict, asked: str, rid: str, full: bool, cfg: dict | None = None) -> dict:
+    from .follow_ups import shown
+    turns = shown(paths(), rid=asked)
     rec = wholejob.whole(paths(), rec)
     if full:
-        return leadview.with_headline(rec)
+        return leadview.with_headline({**rec, "follow_ups": turns} if turns else rec)
     res = compact(rec, cfg)
+    if turns:
+        res["follow_ups"] = turns
     route = rec.get("route") or {}
     if route.get("role"):
         from .. import roles
@@ -275,7 +279,10 @@ def cmd_show(a) -> int:
         t0 = time.time()
         rec, rid = wait_run(p, run_id, a.wait)
         if rec is None:
+            from .follow_ups import shown
+            turns = shown(p, rid=run_id)
             _out({"run_id": rid, "status": "running", **_doing(p, ledger.look_record(p.runs / rid / "run.json")[0], rid),
+                  **({"follow_ups": turns} if turns else {}),
                   "waited_s": round(time.time() - t0, 1),
                   "next": f"ccx show {rid} --wait"})
             return 0

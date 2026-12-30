@@ -28,6 +28,7 @@ WHO_CHARS = 300      # the line on who did it instead of whom
 NOTE_CHARS = 200     # its note is cut to this; `next` is a command with the worktree path and stays whole
 # any of these in a result means the lead has something to look at: the whole result goes out
 ATTENTION = ("needs_lead", "hint", "kind", "edited_tests", "namecheck", "policy_blocked", "cost_chain_error",
+             "follow_ups",               # show keeps pending turns visible after --wait
              "files_before",             # left changed by the runs this one goes on from
              "files_before_error",       # ... or that could not be told
              "edited_tests_before",      # by the conversation this run carries on: not in what it changed itself

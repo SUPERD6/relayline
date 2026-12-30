@@ -926,6 +926,30 @@ docs but **not yet checked on a real run**: keep `workspace-write` and let only 
 (`run`, `ask`, `resume`, `discuss`) run outside the sandbox with a Codex rule: `ccx doctor --codex-rule >>
 ~/.codex/rules/ccx.rules` (rules are experimental in Codex; `ccx doctor` then says Unknown, not ok).
 
+**Can I leave the next instruction while a job runs?** (Experimental, tested with fake CLIs.) For an ordinary
+standalone run, use `ccx resume RUN "Check the examples too" --when-done`. When busy, ccx saves those words
+(or the contents of `--brief-file`) in the hub, returns a queue ID immediately and waits in the background.
+The same pending request gets the same ID. When the run is already over, the command resumes as usual.
+Plain `ccx resume` still refuses a busy run.
+If `--bg` just returned and the first record is missing, `queued: false` and `retryable: true` mean
+the brief was not saved. Retry with the same text when the run appears.
+While an automatic review fix runs, its ID and the original run ID refer to one queue. A retry that
+would open a new conversation stops before sending the queued text.
+
+- See the turns and any reason for waiting in `ccx show RUN` or the project's `ccx q ls` (`--long` for JSON).
+  A linked Git worktree that uses the main checkout's project context shares its queue. A turn still runs in
+  the original working directory. Changing which project owns the queue puts the turn on hold.
+  Cancel an unsent turn with `ccx resume RUN --cancel-follow-up q1`, using the ID shown for that turn.
+  Once dispatch has started, use `ccx stop` with the new run ID.
+- Each turn waits for a complete result in the same conversation, in submission order. A failure, stop, partial
+  result, unanswered question, missing approval or insufficient allowance holds the line. The job's caps still
+  apply. You can tighten them with `--max-usd` or `--max-tokens`. Changes of project, branch, session or settings,
+  per-token billing and jobs that need a person's approval require a manual check. One-use grants cannot be queued.
+- If the waiter ends or the machine restarts, inspect `ccx show RUN` and run `ccx resume RUN --drain-follow-ups`
+  to wait again. No service is installed. Even with `run.go_on` enabled, only this queue handles recovery of a
+  claimed turn. It checks the existing receipt. A missing receipt
+  leaves it blocked for inspection. Cancel waiting turns before continuing manually with new instructions.
+
 **What if the same task is started twice?** While a `ccx run` is still at work, a second one with the same task (folder,
 text, names of the files with the person's words, agent, provider, model, effort, tier, mode, role, seat, label, check, worktree or not, `--task` and `--step`) starts nothing: it answers
 with the first run, in the form `--bg` uses (`run_id`, `state: running`, `next`), so whoever asked goes on with that one;

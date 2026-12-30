@@ -94,13 +94,20 @@ def _cmd_q(a) -> int:
     elif a.q_cmd == "nod":
         return _nod(a, root)
     elif a.q_cmd in ("ls", "tree"):
+        from .follow_ups import shown
         from ..snapshots import sweep
         sweep(paths())                  # as `ccx stats` does: a run whose ccx was killed shows as interrupted
         q = wq.view(wq.judged(paths(), wq.load(root)), wq.failure_limit(load_config(paths())))
         yes = nod.standing(wq.load(root), left_alone(root))
         on = listwake.words(paths(), waitlist.lists(paths()).get(listwake.key(root), {}), left_alone(root))
         strange = [*_strange(root), *(yes.line(q) if yes else []), *([f"goes on {on}"] if on else [])]
-        if a.q_cmd == "tree":
+        turns = shown(paths(), root=root)
+        for it in turns:
+            strange.append(f"follow-up {it.get('id', '?')} after {it.get('anchor', '?')} [{it['status']}] "
+                           f"{it.get('brief', '')[:100]} {it.get('why', '')}".rstrip())
+        if not getattr(a, "long", False) and turns and not q["order"]:
+            print("\n".join(strange))
+        elif a.q_cmd == "tree":
             print("\n".join([*(wq.tree(q) or ["(queue empty)"]), *strange]))
         elif not getattr(a, "long", False):
             print("\n".join([compact_ls(root, q, bool(getattr(a, "gate", False))), *strange]))
@@ -108,6 +115,8 @@ def _cmd_q(a) -> int:
             gate = bool(getattr(a, "gate", False))
             out = {"items": [q["items"][i] for i in q["order"]], "ready": [x["id"] for x in wq.ready(q, gate)],
                    "spent_usd": wq.spent(q), **wq.spent_unknown(q), "budget_usd": q["budget_usd"]}
+            if turns:
+                out["follow_ups"] = turns
             if questions := decisions.held(q):
                 out["held"] = {i: decisions.shown(x) for i, x in questions.items()}
             if yes:
