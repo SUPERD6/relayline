@@ -133,15 +133,133 @@ class TestRedoEvidence(RejectEnv):
     def test_original_merge_does_not_cover_a_committed_repair(self):
         self.assert_original_merge_does_not_cover_repair(True, "--gate")
 
-    def test_hand_confirmation_of_a_repair_survives_a_verdict_change(self):
+    def unmerged_repair(self, *, reject_resume=False, indirect=False):
         self.repo()
         a = self.piece("writer", {"a.txt": "old\n"})
         self.accept(a)
         first = self.items()[a]
-        reader = queue.add(self.work, "reader", "read a.txt", deps=[a], mode="read")["id"]
-        self.verdict(first["run"], False)
+        readers = [queue.add(self.work, "reader", "read a.txt", deps=[a], mode="read")["id"]]
+        if indirect:
+            middle = queue.add(self.work, "middle", "read before the repair", deps=[a], mode="read")["id"]
+            self.q("done", middle, "--ok", "1")
+            readers.append(queue.add(self.work, "indirect", "follow up", deps=[middle], mode="read")["id"])
+        rejected = self.redo(first["run"], "20980101-000000-more") if reject_resume else first["run"]
+        self.verdict(rejected, False)
         (Path(first["worktree"]) / "a.txt").write_text("repair\n", encoding="utf-8")
-        new = self.redo(first["run"], "20990101-000000-redo", check=None)
+        new = self.redo(rejected, "20990101-000000-redo", check=None)
+        return first, readers, new
+
+    def test_the_first_no_can_be_on_a_resume_after_the_merge(self):
+        first, readers, new = self.unmerged_repair(reject_resume=True, indirect=True)
+        self.assertEqual(self.ready(), [])
+        self.verdict(new, True)
+        for flags in ((), ("--gate",)):
+            self.assertEqual(self.q("ls", "--long", *flags)["ready"], [])
+        self.assertEqual(self.items()[first["id"]]["verdict_run"], new)
+        git(first["worktree"], "commit", "-qm", "repair", "--", "a.txt")
+        git(self.work, "merge", "--no-edit", first["branch"])
+        self.verdict(new, True)
+        self.assertEqual(self.q("ls", "--long", "--gate")["ready"], readers)
+
+    def test_q_done_rejecting_the_repair_is_not_a_merge_confirmation(self):
+        first, readers, new = self.unmerged_repair(indirect=True)
+        a = first["id"]
+        self.q("done", a, "--ok", "0")
+        self.assertIs(self.rec(new)["verdict"]["ok"], False)
+        self.assertEqual(self.ready(), [])
+        out = self.q("done", a, "--ok", "1")
+        self.assertEqual(self.ready(), [])
+        self.assertIn(f"ccx q done {a} --ok 1", out["not_merged"]["next"])
+        (self.work / "a.txt").write_text("repair\n", encoding="utf-8")
+        self.q("done", a, "--ok", "1")
+        self.assertEqual(self.ready(), readers)
+
+    def test_a_check_after_a_rejected_resume_is_no_merge(self):
+        first, readers, new = self.unmerged_repair(reject_resume=True, indirect=True)
+        a = first["id"]
+        checked = self.redo(new, "20990101-000001-checked", check={"cmd": "test", "passed": True, "exit": 0})
+        self.assertEqual(self.q("ls", "--long", "--gate")["ready"], [])
+        self.assertEqual(self.ready(), [])
+        self.assertIn(checked, self.row(a))
+        git(first["worktree"], "commit", "-qm", "repair", "--", "a.txt")
+        git(self.work, "merge", "--no-edit", first["branch"])
+        self.q("done", a, "--ok", "1")
+        self.assertEqual(self.ready(), readers)
+
+    def test_a_no_saved_only_on_the_resume_still_invalidates_the_old_approval(self):
+        from ccx import verdicts
+
+        self.repo()
+        a = self.piece("writer", {"a.txt": "old\n"})
+        self.accept(a)
+        first = self.items()[a]
+        queue.add(self.work, "reader", "read a.txt", deps=[a], mode="read")
+        rejected = self.redo(first["run"], "20980101-000000-more")
+        verdicts.verify(Paths(self.hub), rejected, False)  # as an older ccx left it, no queue update
+        (Path(first["worktree"]) / "a.txt").write_text("repair\n", encoding="utf-8")
+        new = self.redo(rejected, "20990101-000000-redo")  # its check passed
+        self.assertEqual(self.ready(), [])
+        self.assertIn(new, self.row(a))
+        self.verdict(new, True)
+        self.assertEqual(self.ready(), [])
+        self.assertEqual(self.items()[a]["verdict_run"], new)
+
+    def test_old_branch_cannot_confirm_a_repair_in_a_moved_worktree(self):
+        first, readers, new = self.unmerged_repair()
+        moved = self.work.parent / "moved tree"
+        git(self.work, "worktree", "move", first["worktree"], str(moved))
+        self.assertEqual((moved / "a.txt").read_text(encoding="utf-8"), "repair\n")
+        self.assertEqual(git(self.work, "show", "HEAD:a.txt"), "old")
+        self.verdict(new, True)
+        self.assertEqual(self.ready(), [])
+        away = moved.rename(self.work.parent / "unavailable")
+        self.verdict(new, True)  # even Git's recorded location may no longer be available
+        self.assertEqual(self.ready(), [])
+        away.rename(moved)
+        git(moved, "commit", "-qm", "repair", "--", "a.txt")
+        self.verdict(new, True)
+        self.assertEqual(self.ready(), [])
+        git(self.work, "merge", "--no-edit", first["branch"])
+        self.verdict(new, True)
+        self.assertEqual(self.ready(), readers)
+
+    def test_partial_merge_after_a_move_still_needs_manual_confirmation(self):
+        first, readers, new = self.unmerged_repair()
+        moved = self.work.parent / "moved tree"
+        git(self.work, "worktree", "move", first["worktree"], str(moved))
+        (moved / "shared.txt").write_text("part one\n", encoding="utf-8")
+        git(moved, "commit", "-qm", "partial", "--", "shared.txt")
+        git(self.work, "merge", "--no-edit", first["branch"])
+        a = first["id"]
+        self.q("done", a, "--ok", "1")
+        self.assertEqual(self.ready(), [])
+        self.verdict(new, True)
+        self.assertEqual(self.ready(), [])
+        (self.work / "a.txt").write_text("repair\n", encoding="utf-8")
+        self.q("done", a, "--ok", "1")
+        self.assertEqual(self.ready(), readers)
+
+    def test_page_offers_manual_steps_instead_of_a_second_accept(self):
+        from ccx import ui
+
+        first, _, new = self.unmerged_repair()
+        self.verdict(new, True)
+        p = Paths(self.hub)
+        q = queue.load(self.work)
+        piece = ui._queue_pieces(ui.Reader(p), self.work, q, {first["run"]: self.rec(first["run"])}, {}, 0)[0]
+        act = piece["act"]
+        self.assertEqual(act["buttons"][0]["argv"], ["ccx", "show", new, "--full"])
+        self.assertFalse(any(b.get("argv", [])[:3] == ["ccx", "q", "accept"] for b in act["buttons"] + piece["ctl"]))
+        key, words = act["why"]
+        for lang, verify in (("en", "verify the project files"), ("zh", "核对项目文件")):
+            hint = say(key, lang=lang, **words)
+            self.assertIn(new, hint)
+            self.assertIn(verify, hint)
+            self.assertIn(f"ccx q done {first['id']} --ok 1", hint)
+
+    def test_hand_confirmation_of_a_repair_survives_a_verdict_change(self):
+        first, readers, new = self.unmerged_repair()
+        a = first["id"]
         self.verdict(new, False)
         hint = self.q("done", a, "--ok", "1")["not_merged"]["next"]
         self.assertIn(f"ccx q done {a} --ok 1", hint)
@@ -150,11 +268,11 @@ class TestRedoEvidence(RejectEnv):
         (self.work / "a.txt").write_text("edited repair\n", encoding="utf-8")
         git(self.work, "commit", "-qm", "by hand", "--", "a.txt")
         self.q("done", a, "--ok", "1")  # explicitly confirm despite leftovers in the worktree
-        self.assertEqual(self.ready(), [reader])
+        self.assertEqual(self.ready(), readers)
         self.verdict(new, False)
         self.assertEqual(self.ready(), [])
         self.verdict(new, True)
-        self.assertEqual(self.ready(), [reader])
+        self.assertEqual(self.ready(), readers)
         self.assertEqual(self.items()[a]["merged"], first["merged"])
 
     def test_reapproving_the_merged_run_does_not_approve_the_repair(self):

@@ -521,6 +521,27 @@ def worktree_clean(it: dict) -> bool:
     return staging.dirty(Path(it["worktree"])) is False
 
 
+def repair_landed(root: Path, it: dict) -> bool:
+    """Check the repair's checkout even after git worktree move. With the checkout removed,
+    the old branch tip alone is no evidence of a delivery after the recorded merge."""
+    if not (Path(it["worktree"]) / ".git").exists():
+        branch = it.get("branch")
+        if not branch or branch == "HEAD":
+            return False
+        ref = f"refs/heads/{branch}"
+        rc, out = autonomy._git(root, "for-each-ref", "--format=%(refname)%00%(worktreepath)%00", ref)
+        name, _, path = out.partition("\0")
+        if rc or name != ref or not path.endswith("\0") or path.count("\0") != 1:
+            return False
+        if path == "\0":
+            return branch_landed(root, it, since=it["merged"])
+        moved = Path(path[:-1])
+        if not (moved / ".git").is_file():
+            return False
+        it = {**it, "worktree": str(moved)}
+    return branch_landed(root, it) and worktree_clean(it)
+
+
 def landed_head(root: Path, it: dict) -> str | None:
     """Record a hand merge only for a clean piece with commits beyond its original fork, and not while an accept or L2
     merge holds the landing lock: its merge may still be taken back. An accept that was killed holds no lock, but its

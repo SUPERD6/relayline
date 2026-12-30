@@ -922,13 +922,27 @@ def awaiting_merge(it: dict) -> bool:
     return verified == it.get("run")
 
 
+def settled_run(it: dict) -> str | None:
+    """The run a piece was settled with. Older queues may only name the original run."""
+    return it.get("verdict_run") or it.get("run")
+
+
+def verdict_binding(it: dict, run: str) -> dict:
+    """A new delivery starts without its own merge, even when its first verdict is a no.
+    Changing the verdict on the same delivery preserves any hand confirmation."""
+    fields = {"verdict_run": run}
+    if it.get("merged") and it.get("worktree") and run != settled_run(it):
+        fields["verified_run"] = run
+    return fields
+
+
 def verdict_fields(it: dict, ok: bool) -> dict:
     """The exact q done update, apart from a merge that must be checked in Git."""
     fields = {"status": "done" if ok else "failed", "verdict": ok}
     if it.get("why"):
         fields["why"] = None  # your verdict settles why it was stuck (#1053)
     if it.get("run"):
-        fields["verdict_run"] = it.get("latest_run") or it["run"]
+        fields.update(verdict_binding(it, it.get("latest_run") or it["run"]))
     if it["status"] == "unverified" and ok:
         fields["verified_run"] = it.get("run")
     return fields
@@ -941,7 +955,9 @@ def accepted(it: dict, gate: bool = False, q: dict | None = None) -> bool:
     them when every part does: its parts' work may sit in worktrees too."""
     if it.get("status") != "done" or it.get("rejected") or awaiting_merge(it):
         return False
-    judged_run = it.get("verdict_run") or it.get("run")
+    if it.get("worktree") and repair_to_judge(it):
+        return False
+    judged_run = settled_run(it)
     if it.get("verdict") is False and judged_run and it.get("latest_run") in (None, judged_run):
         return False
     kids = children(q, it["id"]) if q else []
@@ -952,12 +968,22 @@ def accepted(it: dict, gate: bool = False, q: dict | None = None) -> bool:
 
 def repair_to_judge(it: dict) -> str | None:
     """The repair still needing a verdict, or confirmation of its hand merge after the original landed."""
+    if it.get("status") != "done" or it.get("rejected"):
+        return None
+    # Older queues can still say yes to the original when only a resume's record has the no.
+    new = it.get("latest_run")
+    if new and new != settled_run(it) and (it.get("verdict") is False or it.get("worktree")):
+        return new
     if it.get("merged") and it.get("verdict") is True and awaiting_merge(it):
         return it["verdict_run"]
-    if it.get("status") == "done" and it.get("verdict") is False and not it.get("rejected"):
-        new = it.get("latest_run")
-        return new if new != it.get("verdict_run") else None
     return None
+
+
+def merged_repair_hint(it: dict, run: str, *, by_run: bool = False) -> tuple[str, dict]:
+    """The CLI and page give the same manual steps for a piece ccx already merged once."""
+    branch = f" {it['branch']}" if it.get("branch") else ""
+    confirm = f"ccx verify {run} --ok 1" if by_run else f"ccx q done {it['id']} --ok 1"
+    return "hint_queue_repair_merged", {"run": run, "confirm": confirm, "branch": branch}
 
 
 def repair_next(it: dict, run: str | None = None, *, by_run: bool = False) -> str:
@@ -967,9 +993,8 @@ def repair_next(it: dict, run: str | None = None, *, by_run: bool = False) -> st
     from .lang import say
     run = run or repair_to_judge(it)
     if it.get("merged"):
-        branch = f" {it['branch']}" if it.get("branch") else ""
-        confirm = f"ccx verify {run} --ok 1" if by_run else f"ccx q done {it['id']} --ok 1"
-        return say("hint_queue_repair_merged", run=run, confirm=confirm, branch=branch)
+        key, words = merged_repair_hint(it, run, by_run=by_run)
+        return say(key, **words)
     return say("hint_queue_repair", run=run, id=it["id"]) + (
         say("hint_queue_repair_land", id=it["id"]) if it.get("worktree") else "")
 
@@ -1336,9 +1361,9 @@ def waits_for(q: dict, it: dict) -> list[str]:
 
 
 def _pending_repairs(q: dict) -> list[str]:
-    """#2303: the verdict names the repair even when reapproving the old run erased its rejection."""
-    return [i for i, it in q["items"].items() if it.get("verdict") is True
-            and it.get("verdict_run") not in (None, it.get("run")) and awaiting_merge(it)]
+    """#2303: indirect readers wait for the same repair as direct ones, even after a no via q done."""
+    return [i for i, it in q["items"].items() if it.get("worktree")
+            and (it.get("latest_run") or it.get("verdict_run")) not in (None, it.get("run")) and not accepted(it)]
 
 
 def _dispatch_deps(q: dict, it: dict, repairs: list[str]) -> list[str]:
