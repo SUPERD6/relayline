@@ -13,7 +13,8 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from ccx import adopt, apidoes, apijobs, apistart, events, filemoves, handoff_store, joblimits, keptgit, ledger, mcp_jobs, notin, onlyperson, owed, queue, runners, stop, ui, whochanged
+from ccx import (adopt, apidoes, apijobs, apistart, decisions, events, filemoves, handoff_store, joblimits, keptgit, ledger,
+                 mcp_jobs, notin, onlyperson, owed, queue, queuecopy, runners, stop, ui, whochanged)
 from ccx.api import Api
 from ccx.apistart import Starts
 from test_api_starts import LINE, ME, Caller, Calls
@@ -1865,6 +1866,836 @@ class TestNoGit(Calls):
         self.assertIn("bring_back", done["job"]["can"])
         self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b")
         self.assertEqual((self.work / "a.py").read_text(), "x = 1")
+
+
+class TestQueueAnswer(Calls):
+    def hold(self, brief):
+        # Even the full timestamps of the pieces and their questions can coincide.
+        with mock.patch.object(time, "time", return_value=1700000000.25):
+            queue.add(self.work, "Chart", brief)
+            asked = decisions.hold(self.work, "q1", "Colour?", "blue,red")
+        self.assertEqual(asked, {"id": "q1.1", "question": "Colour?", "options": ["blue", "red"]})
+
+    def start_over(self, saved="old.jsonl"):
+        queuecopy.in_project(self.work).rename(self.work / saved)
+        code = queue.confirm(self.work, ["deleted"])["code"]
+        self.assertTrue(queue.confirm(self.work, ["deleted"], code=code)["confirmed"])
+
+    def import_question(self, rows):
+        mirror = queuecopy.in_project(self.work)
+        mirror.parent.mkdir(parents=True, exist_ok=True)
+        with mirror.open("ab") as f:
+            f.write(rows)
+        self.confirm_question()
+
+    def confirm_question(self):
+        code = queue.confirm(self.work, ["q1"])["code"]
+        self.assertTrue(queue.confirm(self.work, ["q1"], code=code)["confirmed"])
+
+    def rebuild(self, rows, saved="old.jsonl"):
+        with mock.patch.object(time, "time", return_value=1700000000.25):
+            self.start_over(saved)
+            self.import_question(rows)
+
+    def look_while_replacing(self, replace):
+        journal = queue.journal(self.work).resolve()
+        rd = self.api.free[-1].reads.rd
+        read = rd.records
+        replacements = []
+
+        def after_read(f, *args, **kwargs):
+            found = read(f, *args, **kwargs)
+            if f.resolve() == journal:  # a short Windows temp path can name the same journal
+                replace()
+                replacements.append(f)
+            return found
+
+        with mock.patch.object(rd, "records", after_read):
+            shown = self.ask("look")
+        self.assertEqual(len(replacements), 1)
+        return shown
+
+    def check_replaced(self, before):
+        old, = before["needs"]
+        journal, mirror = queue.journal(self.work), queuecopy.in_project(self.work)
+        untouched = journal.read_bytes(), mirror.read_bytes()
+        with mock.patch.object(self, "api", type(self.api)(self.p)):   # no intervening look by the new client
+            self.no("changed", "answer", need=old["id"], option="blue", request_id="old")
+            self.assertIn("needs", self.ask("changes", since=before["upto"])["again"])
+        self.assertEqual((journal.read_bytes(), mirror.read_bytes()), untouched)
+        self.assertIn("needs", self.ask("changes", since=before["upto"])["again"])
+        current, = self.ask("look")["needs"]
+        self.assertNotEqual(current["id"], old["id"])
+        self.ask("answer", need=current["id"], option="red", request_id="new")
+        self.assertEqual(queue.load(self.work)["items"]["q1"]["questions"][0]["answer"], "red")
+
+    def test_importing_the_same_question_in_another_project_at_this_path(self):
+        self.hold("Plot rainfall")
+        before = self.ask("look")
+        mirror = queuecopy.in_project(self.work).read_bytes()
+        moved = self.work.rename(self.work.with_name("moved"))
+        queue.add(moved, "Key", "Draw a key")       # the original copy follows its project
+        original = queue.journal(moved).read_bytes()
+        self.work.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)
+        self.import_question(mirror)
+        self.check_replaced(before)
+        self.assertEqual(queue.journal(moved).read_bytes(), original)
+
+    def test_a_question_of_a_folder_that_is_away_is_still_listed(self):
+        self.hold("Plot rainfall")
+        before, = self.ask("look")["needs"]
+        away = self.work.rename(self.work.with_name("away"))
+        for api in (self.api, type(self.api)(self.p)):       # one that has read it before, and a new one
+            with mock.patch.object(self, "api", api):
+                shown = self.ask("look")
+                need, = shown["needs"]
+                self.assertEqual((need["ask"], shown.get("unread")), (before["ask"], None))
+                self.no("cannot", "answer", need=need["id"], option="blue", request_id="away")
+                self.assertFalse(self.work.exists())         # nor made anew for the lock
+        away.rename(self.work)
+        current, = self.ask("look")["needs"]
+        self.assertEqual(current["id"], before["id"])
+        self.ask("answer", need=current["id"], option="red", request_id="back")
+        self.assertEqual(queue.load(self.work)["items"]["q1"]["questions"][0]["answer"], "red")
+
+    def test_an_answer_to_a_queue_whose_first_line_is_damaged(self):
+        self.hold("Plot rainfall")
+        journal = queue.journal(self.work)
+        journal.write_bytes(b"{damaged\n" + journal.read_bytes().partition(b"\n")[2])
+        need, = self.ask("look")["needs"]
+        self.ask("answer", need=need["id"], option="red", request_id="new")
+        self.assertEqual(queue.load(self.work)["items"]["q1"]["questions"][0]["answer"], "red")
+        self.assertEqual(json.loads(journal.read_bytes().partition(b"\n")[0])["ev"], "queue")
+
+    def test_an_answer_that_is_saved_is_not_called_changed_for_a_line_behind_it(self):
+        self.hold("Plot rainfall")
+        need, = self.ask("look")["needs"]
+        journal, put = queue.journal(self.work), queuecopy._put
+
+        def and_more(fh, data):
+            put(fh, data)
+            if b'"answer": "red"' in data and queuecopy._there(journal, fh):
+                with journal.open("ab") as f:
+                    f.write(b'{"ev": "budget", "usd": 5, "ts": 1700000001}\n')
+
+        with mock.patch.object(queuecopy, "_put", and_more):
+            self.ask("answer", need=need["id"], option="red", request_id="new")
+        self.assertEqual(queue.load(self.work)["items"]["q1"]["questions"][0]["answer"], "red")
+
+    def test_an_answer_in_a_moved_project_can_be_its_first_write_there(self):
+        self.hold("Plot rainfall")
+        moved = self.work.rename(self.work.with_name("moved"))
+        need, = self.ask("look", project=self.known(moved))["needs"]
+        self.ask("answer", need=need["id"], option="red", request_id="new")
+        self.assertEqual(queue.load(moved)["items"]["q1"]["questions"][0]["answer"], "red")
+
+    def test_reimport_after_declining_the_moved_queue_requires_a_new_answer(self):
+        self.hold("Plot rainfall")
+        rows = queuecopy.in_project(self.work).read_bytes()
+        queue.add(self.work, "Key", "Draw a key")
+        self.work = self.work.rename(self.work.with_name("moved"))
+        before = self.ask("look", project=self.known(self.work))
+        # Lose only the unrelated piece. Decline the old copy, then accept q1 unchanged.
+        queuecopy.in_project(self.work).write_bytes(rows)
+        code = queue.confirm(self.work, ["moved"], ok=False)["code"]
+        self.assertTrue(queue.confirm(self.work, ["moved"], ok=False, code=code)["set_aside"])
+        with mock.patch.object(time, "time", return_value=1700000000.25):
+            self.confirm_question()
+        self.check_replaced(before)
+
+    def test_unrelated_write_after_moving_a_rebuilt_queue_keeps_the_question(self):
+        self.hold("Plot rainfall")
+        self.start_over()
+        self.hold("Plot wind")
+        moved = self.work.rename(self.work.with_name("moved"))
+        need, = self.ask("look", project=self.known(moved))["needs"]
+        queue.add(moved, "Key", "Draw a key")
+        self.ask("answer", need=need["id"], option="red", request_id="new")
+        self.assertEqual(queue.load(moved)["items"]["q1"]["questions"][0]["answer"], "red")
+
+    def check_rebuilt_copy(self):
+        old, = self.ask("look", project=self.pid)["needs"]
+        journal, mirror = queue.journal(self.work), queuecopy.in_project(self.work)
+        rows, shadow = journal.read_bytes(), mirror.read_bytes()
+        saved = journal.rename(journal.with_suffix(".old"))
+        journal.write_bytes(rows)  # even the origin was copied
+        self.assertFalse(saved.samefile(journal))
+        with mock.patch.object(self, "api", type(self.api)(self.p)):
+            self.no("changed", "answer", need=old["id"], say="blue", request_id="late")
+            self.assertEqual((journal.read_bytes(), mirror.read_bytes()), (rows, shadow))
+            current, = self.ask("look", project=self.pid)["needs"]
+            self.assertNotEqual(current["id"], old["id"])
+            self.ask("answer", need=current["id"], say="red", request_id="new")
+        self.assertEqual(saved.read_bytes(), rows)
+        self.assertEqual(queue.load(self.work)["items"]["q1"]["questions"][0]["answer"], "red")
+
+    def test_identical_copy_rebuilt_after_takeover_needs_a_new_answer(self):
+        self.older_question()
+        queuecopy.begin(self.p, self.work)
+        self.check_rebuilt_copy()
+
+    def test_identical_copy_rebuilt_after_migration_needs_a_new_answer(self):
+        self.hold("Plot rainfall")
+        self.work = self.work.rename(self.work.with_name("moved"))
+        self.pid = self.known(self.work)
+        queue.add(self.work, "Key", "Draw a key")
+        self.check_rebuilt_copy()
+
+    def test_rebuild_after_read_cannot_give_old_rows_the_new_question_id(self):
+        self.hold("Plot rainfall")
+        rows = queuecopy.in_project(self.work).read_bytes()
+        self.rebuild(rows)
+        old, = self.ask("look")["needs"]
+
+        def replace():
+            self.rebuild(rows, "again.jsonl")
+            queue.update(self.work, "q1", title="Wind chart", brief="Plot wind")
+
+        before = self.look_while_replacing(replace)
+        self.assertEqual(before["needs"][0]["why"], "Chart")
+        self.assertEqual(queue.load(self.work)["items"]["q1"]["title"], "Wind chart")
+        self.check_replaced(before)
+        self.assertEqual(before["needs"][0]["id"], old["id"])
+
+    def test_rebuilt_queues_with_a_reused_file_number_are_distinct(self):
+        self.hold("Plot rainfall")
+        rows = queuecopy.in_project(self.work).read_bytes()
+        # Simulate a filesystem without birth times reusing an earlier file number.
+        with mock.patch.object(queuecopy, "_file_id", return_value=[1, 2, None]) as file_id:
+            self.rebuild(rows)
+            before = self.ask("look")
+            file_id.return_value = [1, 3, None]  # the replacement frees number 2
+            self.rebuild(rows, "middle.jsonl")
+            file_id.return_value = [1, 2, None]
+            self.rebuild(rows, "again.jsonl")
+            self.check_replaced(before)
+
+    def test_rebuild_between_cache_check_and_open_reads_the_whole_new_queue(self):
+        self.hold("Plot rainfall")
+        rows = queuecopy.in_project(self.work).read_bytes()
+        self.rebuild(rows)
+        journal = queue.journal(self.work)
+
+        def replace_before_open(f, *args, **kwargs):
+            if f == journal:
+                self.rebuild(rows, "again.jsonl")
+                queue.update(self.work, "q1", title="Wind chart")
+            return open(f, *args, **kwargs)
+
+        with mock.patch("ccx.viewreader.open", replace_before_open, create=True):
+            need, = self.ask("look")["needs"]
+        self.assertEqual(need["why"], "Wind chart")
+        self.assertEqual(self.ask("look")["needs"], [need])
+        self.ask("answer", need=need["id"], option="red", request_id="new")
+
+    def test_an_unread_replacement_keeps_the_cached_id_until_the_locked_check(self):
+        self.hold("Plot rainfall")
+        rows = queuecopy.in_project(self.work).read_bytes()
+        self.rebuild(rows)
+        before = self.ask("look")
+        old, = before["needs"]
+        journal = queue.journal(self.work)
+        self.rebuild(rows, "again.jsonl")
+        rd = self.api.free[-1].reads.rd
+        read = rd.lines
+
+        def busy(f, *args, **kwargs):
+            if f == journal:
+                raise PermissionError("held")
+            return read(f, *args, **kwargs)
+
+        with mock.patch.object(rd, "lines", busy):
+            cached = self.ask("look")
+            self.assertIn("needs", cached["unread"])
+            self.assertEqual(cached["needs"], [old])
+            self.no("changed", "answer", need=old["id"], option="blue", request_id="held")
+        self.check_replaced(before)
+
+    def test_rebuilding_notifies_and_refuses_an_old_answer(self):
+        self.hold("Plot rainfall")
+        before = self.ask("look")
+        old, = before["needs"]
+        self.start_over()
+        self.hold("Plot wind")
+        journal = queue.journal(self.work)
+        untouched = journal.read_bytes()
+        again = self.ask("changes", since=before["upto"])["again"]
+        current, = self.ask("look")["needs"]
+        self.no("changed", "answer", need=old["id"], option="blue", request_id="old")
+        self.assertEqual(journal.read_bytes(), untouched)
+        self.assertIn("needs", again)
+        self.assertNotEqual(current["id"], old["id"])
+        self.assertEqual(self.ask("look", lang="zh")["needs"][0]["id"], current["id"])
+        self.ask("answer", need=current["id"], option="red", request_id="new")
+        self.assertEqual(queue.load(self.work)["items"]["q1"]["questions"][0]["answer"], "red")
+
+    def test_identical_queue_rebuilt_just_before_the_answer_gets_the_lock(self):
+        self.hold("Plot rainfall")
+        old, = self.ask("look")["needs"]
+        lock = queue._lock
+
+        def after_rebuild(root):
+            # Another writer won the lock after the API found the question.
+            with mock.patch.object(queue, "_lock", lock):
+                self.start_over()
+                self.hold("Plot rainfall")
+            return lock(root)
+
+        with mock.patch.object(queue, "_lock", after_rebuild):
+            self.no("changed", "answer", need=old["id"], option="blue", request_id="late")
+        current, = self.ask("look")["needs"]
+        self.assertNotEqual(current["id"], old["id"])
+        self.assertNotIn("answer", queue.load(self.work)["items"]["q1"]["questions"][0])
+
+    def test_only_the_question_text_changes_before_the_answer_gets_the_lock(self):
+        self.hold("Plot rainfall")
+        before = self.ask("look")
+        old, = before["needs"]
+        lock = queue._lock
+
+        def reword(root):
+            question, = queue.load(root)["items"]["q1"]["questions"]
+            with mock.patch.object(queue, "_lock", lock), mock.patch.object(time, "time", return_value=1700000000.25):
+                queue.update(root, "q1", questions=[{**question, "question": "Background colour?"}])
+            return lock(root)
+
+        with mock.patch.object(queue, "_lock", reword):
+            self.no("changed", "answer", need=old["id"], option="blue", request_id="late")
+        self.assertNotIn("answer", queue.load(self.work)["items"]["q1"]["questions"][0])
+        self.check_replaced(before)
+
+    def replace_project_with_mirror(self):
+        moved = self.work.rename(self.work.with_name("moved"))
+        self.work.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)
+        mirror = queuecopy.in_project(self.work)
+        mirror.parent.mkdir(parents=True)
+        mirror.write_bytes(queuecopy.in_project(moved).read_bytes())
+
+    def test_identical_mirror_in_another_folder_at_the_preview_path(self):
+        self.hold("Plot rainfall")
+        before = self.ask("look")
+        self.replace_project_with_mirror()
+        self.check_replaced(before)
+
+    def test_a_copy_read_before_the_project_changes_keeps_its_owner(self):
+        self.hold("Plot rainfall")
+        old, = self.ask("look")["needs"]
+
+        def replace():
+            self.replace_project_with_mirror()
+            queue.update(self.work, "q1", title="Wind chart")
+
+        shown = self.look_while_replacing(replace)
+        self.assertEqual(shown["needs"][0]["why"], "Chart")
+        self.assertEqual(queue.load(self.work)["items"]["q1"]["title"], "Wind chart")
+        self.check_replaced(shown)
+        self.assertEqual(shown["needs"][0]["id"], old["id"])
+
+    def test_another_project_moves_in_after_the_locked_question_check(self):
+        self.hold("Plot rainfall")
+        need, = self.ask("look")["needs"]
+        other, moved = self.work.with_name("other"), self.work.with_name("moved")
+        other.mkdir()
+        queue.add(other, "Wind", "Plot wind")
+        decisions.hold(other, "q1", "Colour?", "blue,red")
+        decisions.decide(other, "q1.1", "red")
+        originals = [queuecopy.in_project(r).read_bytes() for r in (self.work, other)]
+        copies = {f: f.read_bytes() for f in queuecopy.folder(self.p).glob("*.jsonl")}
+        append = queuecopy.append
+        if os.name == "nt":
+            # Windows keeps the folder of an open lock in place. Its junction can still change.
+            import _winapi
+            self.work.rename(moved)
+            _winapi.CreateJunction(str(moved), str(self.work))
+
+        def swap(*args, **kwargs):
+            if os.name == "nt":
+                self.work.rmdir()
+            else:
+                self.work.rename(moved)
+            other.rename(self.work)
+            return append(*args, **kwargs)
+
+        with mock.patch.object(queuecopy, "append", swap):
+            result = self.api.call("answer", {"need": need["id"], "option": "blue", "request_id": "late"}, ME)
+        self.assertFalse(other.exists(), result)
+        self.assertEqual([queuecopy.in_project(r).read_bytes() for r in (moved, self.work)], originals)
+        self.assertEqual({f: f.read_bytes() for f in queuecopy.folder(self.p).glob("*.jsonl")}, copies)
+        self.assertEqual(result["error"]["code"], "changed")
+
+    def check_changed_at_open(self, change, *, moved=False):
+        self.hold("Plot rainfall")
+        if moved:
+            self.work = self.work.rename(self.work.with_name("moved"))
+            self.pid = self.known(self.work)
+            queue.add(self.work, "Key", "Draw a key")  # the copy now carries the old journal's origin
+        need, = self.ask("look", project=self.pid)["needs"]
+        journal, mirror = queue.journal(self.work), queuecopy.in_project(self.work)
+        before = []
+
+        def on_open(f, mode, *args, **kwargs):
+            if mode == "r+b" and Path(f).resolve() == journal.resolve():
+                change(journal, mirror)
+                before.append((journal.read_bytes(), mirror.read_bytes()))
+            return open(f, mode, *args, **kwargs)
+
+        with mock.patch.object(queuecopy, "open", on_open, create=True):
+            self.no("changed", "answer", need=need["id"], option="blue", request_id="late")
+        self.assertEqual([(journal.read_bytes(), mirror.read_bytes())], before)
+
+    def test_answer_rechecks_the_lock_when_the_copy_opens(self):
+        def taken(journal, mirror):
+            (mirror.parent / "queue.lock").write_bytes(b"another writer")
+        self.check_changed_at_open(taken)
+
+    def test_answer_rechecks_the_open_copy_before_appending(self):
+        def replaced(journal, mirror):
+            saved = journal.rename(journal.with_suffix(".old"))
+            journal.write_bytes(saved.read_bytes())
+        self.check_changed_at_open(replaced)
+
+    def test_answer_does_not_follow_an_open_handle_to_a_displaced_copy(self):
+        self.hold("Plot rainfall")
+        need, = self.ask("look")["needs"]
+        journal, mirror = queue.journal(self.work), queuecopy.in_project(self.work)
+        rows, shadow = journal.read_bytes(), mirror.read_bytes()
+        saved = journal.with_suffix(".old")
+
+        def swap(f, mode, *args, **kwargs):
+            if mode != "r+b" or Path(f).resolve() != journal.resolve():
+                return open(f, mode, *args, **kwargs)
+            if os.name == "nt":
+                # Windows prevents renaming an open file. Return the same displaced handle as on POSIX.
+                journal.rename(saved)
+                fh = open(saved, mode, *args, **kwargs)
+            else:
+                fh = open(f, mode, *args, **kwargs)
+                journal.rename(saved)
+            journal.write_bytes(rows)
+            return fh
+
+        with mock.patch.object(queuecopy, "open", swap, create=True):
+            self.no("changed", "answer", need=need["id"], option="blue", request_id="late")
+        self.assertFalse(journal.samefile(saved))
+        self.no("changed", "answer", need=need["id"], option="blue", request_id="late")
+        self.assertEqual((journal.read_bytes(), saved.read_bytes(), mirror.read_bytes()), (rows, rows, shadow))
+
+    def test_question_reworded_in_place_before_the_copy_opens(self):
+        def reword(journal, mirror):
+            journal.write_bytes(journal.read_bytes().replace(b"Colour?", b"Background colour?"))
+        self.check_changed_at_open(reword)
+
+    def sync_edit(self, path, old, new):
+        # A local sync can preserve both the file and the source's modification time.
+        before = path.stat()
+        data = path.read_bytes()
+        self.assertIn(old, data)
+        path.write_bytes(data.replace(old, new))
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        after = path.stat()
+        self.assertEqual((after.st_ino, after.st_size, after.st_mtime_ns),
+                         (before.st_ino, before.st_size, before.st_mtime_ns))
+
+    def test_same_question_from_a_new_hold_synced_just_before_append(self):
+        def sync(journal, mirror):
+            hold = queue.load(self.work)["items"]["q1"]["hold_id"].encode()
+            self.sync_edit(journal, hold, b"0" * len(hold))
+        self.check_changed_at_open(sync, moved=True)
+
+    def test_an_old_reader_can_answer_the_new_question_shown_by_another(self):
+        self.hold("rain " * 1000)
+        queue.add(self.work, "Key", "wind " * 1000)
+        old, = self.ask("look")["needs"]
+        hold = queue.load(self.work)["items"]["q1"]["hold_id"].encode()
+        paths = queue.journal(self.work), queuecopy.in_project(self.work)
+        for path in paths:
+            self.assertIn(hold, path.read_bytes()[4096:-4096])
+            self.sync_edit(path, hold, b"0" * len(hold))
+        queue.update(self.work, "q2", title="Legend")
+        with self.api._desk() as first:
+            current, = self.ask("look")["needs"]
+        self.assertNotEqual(current["id"], old["id"])
+        self.assertIs(self.api.free[-1], first)
+        for _ in range(2):
+            self.ask("answer", need=current["id"], option="blue", request_id="new")
+        for path in paths:
+            self.assertEqual(path.read_bytes().count(b'"answer": "blue"'), 1)
+        self.assertEqual(queue.load(self.work)["items"]["q2"]["title"], "Legend")
+
+    def test_refresh_after_conflict_reads_a_synced_hold_in_the_middle(self):
+        self.hold("rain " * 1000)
+        queue.add(self.work, "Key", "wind " * 1000)
+        before = self.ask("look")
+        old, = before["needs"]
+        with self.api._desk():  # a second reader on this same connection also saw the old question
+            self.assertEqual(self.ask("look")["needs"], [old])
+        hold = queue.load(self.work)["items"]["q1"]["hold_id"].encode()
+        paths = queue.journal(self.work), queuecopy.in_project(self.work)
+        for path in paths:
+            self.sync_edit(path, hold, b"0" * len(hold))
+        queue.update(self.work, "q2", title="Legend")  # looks like an append at both ends of the old read
+        untouched = [p.read_bytes() for p in paths]
+        self.no("changed", "answer", need=old["id"], option="blue", request_id="late")
+        self.assertEqual([p.read_bytes() for p in paths], untouched)
+        self.assertIn("needs", self.ask("changes", since=before["upto"])["again"])
+        current, = self.ask("look")["needs"]
+        self.assertNotEqual(current["id"], old["id"])
+        with self.api._desk():
+            self.assertEqual(self.ask("look")["needs"], [current])
+        self.ask("answer", need=current["id"], option="red", request_id="new")
+        self.assertEqual(queue.load(self.work)["items"]["q1"]["questions"][0]["answer"], "red")
+
+    def test_normal_refresh_only_parses_the_new_queue_rows(self):
+        self.hold("Plot rainfall")
+        with mock.patch.object(queue, "read_event", wraps=queue.read_event) as read:
+            need, = self.ask("look")["needs"]
+            self.assertGreater(read.call_count, 1)
+            read.reset_mock()
+            self.assertEqual(self.ask("look")["needs"], [need])
+            self.assertEqual(read.call_count, 0)
+            queue.add(self.work, "Key", "Draw a key")
+            self.assertEqual(self.ask("look")["needs"], [need])
+            self.assertEqual(read.call_count, 1)
+
+    def test_changed_legacy_question_stops_the_answer_before_migration(self):
+        self.older_question()
+        queuecopy.begin(self.p, self.work)
+        journal = queue.journal(self.work)
+        moved = self.work.rename(self.work.with_name("moved"))
+        need, = self.ask("look", project=self.known(moved))["needs"]
+        mirror = queuecopy.in_project(moved)
+        append = queuecopy.append
+
+        def sync(*args, **kwargs):
+            for path in (journal, mirror):
+                self.sync_edit(path, b"Colour?", b"Format?")
+            return append(*args, **kwargs)
+
+        with mock.patch.object(queuecopy, "append", sync):
+            self.no("changed", "answer", need=need["id"], say="blue", request_id="late")
+        self.assertFalse(queuecopy.file_for(self.p, moved).exists())
+        for path in (journal, mirror):
+            self.assertIn(b"Format?", path.read_bytes())
+            self.assertNotIn(b'"answer"', path.read_bytes())
+
+    def test_inherited_origin_does_not_authorize_a_late_replacement(self):
+        def replace(journal, mirror):
+            saved = journal.rename(journal.with_suffix(".old"))
+            journal.write_bytes(saved.read_bytes().replace(b"Colour?", b"Background colour?"))
+        self.check_changed_at_open(replace, moved=True)
+
+    def test_an_answer_synced_during_migration_survives_the_header_rewrite(self):
+        self.check_migration_sync(after_read=False)
+
+    def test_an_answer_synced_after_reading_the_moved_copy_survives(self):
+        self.check_migration_sync(after_read=True)
+
+    def check_migration_sync(self, *, after_read):
+        self.hold("Plot rainfall")
+        question, = queue.load(self.work)["items"]["q1"]["questions"]
+        update = {"ev": "update", "ts": 2, "id": "q1", "questions": [{**question, "answer": "red"}]}
+        original = queue.journal(self.work)
+        synced = []
+        moved = self.work.rename(self.work.with_name("moved"))
+        need, = self.ask("look", project=self.known(moved))["needs"]
+        journal, replace = queuecopy.file_for(self.p, moved), queuecopy.replace
+        mirror = queuecopy.in_project(moved)
+        before = mirror.read_bytes()
+
+        def sync():
+            with journal.open("ab") as f:
+                f.write(json.dumps(update).encode() + b"\n")
+            synced.append(journal.read_bytes())
+
+        def after_move(src, dst, **kwargs):
+            replace(src, dst, **kwargs)
+            if src.name == original.name and dst.resolve() == journal.resolve():
+                sync()
+
+        read = queuecopy._read
+
+        def after_snapshot(f, *args, **kwargs):
+            data = read(f, *args, **kwargs)
+            if data and f.resolve() == journal.resolve() and not synced:
+                sync()
+            return data
+
+        hook = ("_read", after_snapshot) if after_read else ("replace", after_move)
+        with mock.patch.object(queuecopy, *hook):
+            result = self.api.call("answer", {"need": need["id"], "option": "blue", "request_id": "late"}, ME)
+        self.assertEqual(queue.load(moved)["items"]["q1"]["questions"][0]["answer"], "red")
+        self.assertEqual(synced, [journal.read_bytes()])
+        self.assertEqual(mirror.read_bytes(), before)
+        self.assertEqual(result["error"]["code"], "changed")
+
+    def test_a_sync_preserving_size_and_time_stops_a_header_repair(self):
+        with mock.patch.object(queuecopy, "_node", return_value=0):
+            self.hold("Plot rainfall")  # a copy begun when folders had no number
+        need, = self.ask("look")["needs"]
+        journal, mirror = queue.journal(self.work), queuecopy.in_project(self.work)
+        put, before = queuecopy._put, mirror.read_bytes()
+        synced = []
+
+        def sync(out, data):
+            put(out, data)
+            header, _, body = data.partition(b"\n")
+            if body == before and json.loads(header).get("ev") == "queue":
+                self.sync_edit(journal, b"Colour?", b"Format?")
+                synced.append(journal.read_bytes())
+
+        with mock.patch.object(queuecopy, "_put", sync):
+            self.no("changed", "answer", need=need["id"], option="blue", request_id="late")
+        self.assertEqual(synced, [journal.read_bytes()])
+        self.assertIn(b"Format?", journal.read_bytes())
+        self.assertNotIn(b'"answer"', journal.read_bytes())
+        self.assertEqual(mirror.read_bytes(), before)
+
+    def check_busy_migration(self, sync):
+        self.hold("Plot rainfall")
+        question, = queue.load(self.work)["items"]["q1"]["questions"]
+        original = queue.journal(self.work)
+        moved = self.work.rename(self.work.with_name("moved"))
+        need, = self.ask("look", project=self.known(moved))["needs"]
+        journal, mirror = queuecopy.file_for(self.p, moved), queuecopy.in_project(moved)
+        before, attempts, synced = mirror.read_bytes(), [], []
+
+        def busy_once(src, dst):
+            if dst.resolve() == journal.resolve() and src.name != original.name:
+                attempts.append(src)
+                if len(attempts) == 1:
+                    if os.name == "nt":
+                        with journal.open("rb"):
+                            return os.replace(src, dst)  # real sharing violation
+                    raise PermissionError("busy")
+            return os.replace(src, dst)
+
+        def during_wait(delay):
+            if sync:
+                update = {"ev": "update", "ts": 2, "id": "q1", "questions": [{**question, "answer": "red"}]}
+                with journal.open("ab", buffering=0) as f:
+                    f.write(json.dumps(update).encode() + b"\n")
+                    os.fsync(f.fileno())
+                synced.append(journal.read_bytes())
+
+        with mock.patch("ccx.logfile.os", wraps=os) as system, mock.patch("ccx.logfile.time") as clock:
+            system.replace.side_effect = busy_once
+            clock.sleep.side_effect = during_wait
+            result = self.api.call("answer", {"need": need["id"], "option": "blue", "request_id": "same"}, ME)
+        clock.sleep.assert_called_once()
+        self.assertEqual(len(attempts), 1 if sync else 2)
+        if sync:
+            self.assertEqual(synced, [journal.read_bytes()])
+            self.assertEqual(mirror.read_bytes(), before)
+            self.assertEqual(result["error"]["code"], "changed")
+            self.no("changed", "answer", need=need["id"], option="blue", request_id="same")
+            self.assertEqual((journal.read_bytes(), mirror.read_bytes()), (synced[0], before))
+            self.assertEqual(queue.load(moved)["items"]["q1"]["questions"][0]["answer"], "red")
+        else:
+            self.assertTrue(result["ok"], result)
+            self.ask("answer", need=need["id"], option="blue", request_id="same")
+            for path in (journal, mirror):
+                self.assertEqual(path.read_bytes().count(b'"answer": "blue"'), 1)
+
+    def test_an_answer_synced_while_retrying_a_header_rewrite_survives(self):
+        self.check_busy_migration(sync=True)
+
+    def test_retrying_a_busy_header_without_a_sync_saves_once(self):
+        self.check_busy_migration(sync=False)
+
+    def test_replacement_immediately_after_the_answer_moves_the_copy(self):
+        self.hold("Plot rainfall")
+        moved = self.work.rename(self.work.with_name("moved"))
+        need, = self.ask("look", project=self.known(moved))["needs"]
+        journal, replace = queuecopy.file_for(self.p, moved), queuecopy.replace
+        before = queuecopy.in_project(moved).read_bytes()
+
+        def replaced(src, dst, **kwargs):
+            replace(src, dst, **kwargs)
+            if src.suffix == ".tmp" and dst.resolve() == journal.resolve():
+                saved = journal.rename(journal.with_suffix(".old"))
+                journal.write_bytes(saved.read_bytes().replace(b"Colour?", b"Background colour?"))
+
+        with mock.patch.object(queuecopy, "replace", replaced):
+            self.no("changed", "answer", need=need["id"], option="blue", request_id="late")
+        self.assertIn(b"Background colour?", journal.read_bytes())
+        self.assertNotIn(b'"answer"', journal.read_bytes())
+        self.assertEqual(queuecopy.in_project(moved).read_bytes(), before)
+
+    def test_repeated_hold_on_the_same_piece_is_a_different_question(self):
+        self.hold("Plot rainfall")
+        old, = self.ask("look")["needs"]
+        queue.update(self.work, "q1", questions=[])
+        with mock.patch.object(time, "time", return_value=1700000000.25):
+            decisions.hold(self.work, "q1", "Colour?", "blue,red")
+        self.no("changed", "answer", need=old["id"], option="blue", request_id="old")
+
+    def test_confirming_the_same_legacy_question_again_needs_a_new_answer(self):
+        queue.add(self.work, "Chart", "Plot rainfall")
+        update = {"ev": "update", "id": "q1", "ts": 1}
+        asked = {"id": "q1.1", "question": "Colour?", "options": ["blue", "red"]}
+        ask = json.dumps({**update, "questions": [asked]}).encode() + b"\n"
+        clear = json.dumps({**update, "questions": []}).encode() + b"\n"
+        self.import_question(ask)
+        old, = self.ask("look")["needs"]
+        queue.update(self.work, "q1", title="Chart with key", questions=[asked])
+        before = self.ask("look")
+        self.assertEqual(before["needs"][0]["id"], old["id"])
+        self.import_question(clear + ask)  # even the timestamp and the bytes of the two asks match
+        self.check_replaced(before)
+
+    def test_a_legacy_reask_does_not_inherit_a_prior_manual_hold(self):
+        self.hold("Plot rainfall")
+        before = self.ask("look")
+        asked = queue.load(self.work)["items"]["q1"]["questions"]
+        queue.update(self.work, "q1", questions=[])
+        queue.update(self.work, "q1", questions=asked)
+        self.check_replaced(before)
+
+    def older_question(self):
+        # Before ccx kept its own copy. The first write takes over this journal.
+        mirror = queuecopy.in_project(self.work)
+        mirror.parent.mkdir(parents=True, exist_ok=True)
+        old = {"ev": "add", "id": "q1", "ts": 1, "title": "Chart", "brief": "Plot rainfall", "deps": [], "depth": 0,
+               "questions": [{"id": "q1.1", "question": "Colour?", "options": []}]}
+        mirror.write_text(json.dumps(old) + "\n", encoding="utf-8", newline="")
+
+    def test_first_copy_preserves_an_answer_synced_after_the_legacy_read(self):
+        self.older_question()
+        need, = self.ask("look")["needs"]
+        mirror = queuecopy.in_project(self.work)
+        read = queuecopy._read
+        synced = []
+
+        def after_read(file, wait=3.0, sources=None):
+            data = read(file, wait, sources)
+            if sources is not None and file.resolve() == mirror.resolve() and not synced:
+                item = json.loads(data)
+                item["questions"][0]["answer"] = "red"
+                mirror.write_bytes(json.dumps(item).encode() + b"\n")
+                synced.append(mirror.read_bytes())
+            return data
+
+        with mock.patch.object(queuecopy, "_read", after_read):
+            self.no("changed", "answer", need=need["id"], say="blue", request_id="late")
+        self.assertEqual(synced, [mirror.read_bytes()])
+        self.assertEqual(queue.load(self.work)["items"]["q1"]["questions"][0]["answer"], "red")
+
+    def test_equal_size_sync_after_read_stops_a_header_repair(self):
+        with mock.patch.object(queuecopy, "_node", return_value=0):
+            self.hold("Plot rainfall")
+        need, = self.ask("look")["needs"]
+        journal, mirror = queue.journal(self.work), queuecopy.in_project(self.work)
+        before, read = mirror.read_bytes(), queuecopy._read
+        synced = []
+
+        def after_read(file, wait=3.0, sources=None):
+            data = read(file, wait, sources)
+            if file == journal and sources is not None and wait == 0 and not synced:
+                self.sync_edit(journal, b"Colour?", b"Format?")
+                synced.append(journal.read_bytes())
+            return data
+
+        with mock.patch.object(queuecopy, "_read", after_read):
+            self.no("changed", "answer", need=need["id"], option="blue", request_id="late")
+        self.assertEqual(synced, [journal.read_bytes()])
+        self.assertIn(b"Format?", journal.read_bytes())
+        self.assertNotIn(b'"answer"', journal.read_bytes())
+        self.assertEqual(mirror.read_bytes(), before)
+
+    def test_same_folder_number_on_another_device_needs_a_new_answer(self):
+        self.hold("Plot rainfall")
+        need, = self.ask("look")["needs"]
+        journal = queue.journal(self.work)
+        before, stat = journal.read_bytes(), Path.stat
+        names = self.work, self.work.resolve()  # a short Windows temp path can name the same folder
+
+        def switched(folder, *args, **kwargs):
+            result = stat(folder, *args, **kwargs)
+            if folder in names:
+                fields = list(result)
+                fields[2] = result.st_dev + 1
+                return os.stat_result(fields)
+            return result
+
+        with mock.patch.object(Path, "stat", switched):
+            self.no("changed", "answer", need=need["id"], option="blue", request_id="old")
+            fresh, = self.ask("look")["needs"]
+            self.assertNotEqual(fresh["id"], need["id"])
+        self.assertEqual(journal.read_bytes(), before)
+
+    def test_older_question_survives_refresh_and_unrelated_work(self):
+        self.older_question()
+        need, = self.ask("look")["needs"]
+        queue.add(self.work, "Key", "Draw a key")
+        self.assertEqual(self.ask("look")["needs"][0]["id"], need["id"])
+        self.ask("answer", need=need["id"], say="red", request_id="old-format")
+        self.assertEqual(queue.load(self.work)["items"]["q1"]["questions"][0]["answer"], "red")
+
+    def test_same_old_question_in_a_replacement_file_before_takeover(self):
+        self.older_question()
+        old, = self.ask("look")["needs"]
+        mirror = queuecopy.in_project(self.work)
+        rows = mirror.read_bytes()
+        lock = queue._lock
+
+        def replace_before_takeover(root):
+            mirror.rename(self.work / "old.jsonl")
+            mirror.write_bytes(rows)
+            return lock(root)
+
+        with mock.patch.object(queue, "_lock", replace_before_takeover):
+            self.no("changed", "answer", need=old["id"], say="blue", request_id="late")
+        self.assertEqual(mirror.read_bytes(), rows)
+        self.assertNotIn("answer", queue.load(self.work)["items"]["q1"]["questions"][0])
+        current, = self.ask("look")["needs"]
+        self.assertNotEqual(current["id"], old["id"])
+        self.ask("answer", need=current["id"], say="red", request_id="current")
+
+    def test_after_takeover_replacing_only_the_mirror_keeps_the_question(self):
+        self.older_question()
+        need, = self.ask("look")["needs"]
+        mirror = queuecopy.in_project(self.work)
+        rows = mirror.read_bytes()
+        queuecopy.begin(self.p, self.work)
+        self.assertEqual(mirror.read_bytes(), rows)
+        mirror.rename(self.work / "old.jsonl")
+        mirror.write_bytes(rows)
+        with mock.patch.object(self, "api", type(self.api)(self.p)):
+            self.assertEqual(self.ask("look")["needs"][0]["id"], need["id"])
+        for name in ("moved", "again"):
+            self.work = self.work.rename(self.work.with_name(name))
+            need, = self.ask("look", project=self.known(self.work))["needs"]
+            queue.add(self.work, "Key", "Draw a key")
+            self.assertEqual(self.ask("look")["needs"][0]["id"], need["id"])
+        self.ask("answer", need=need["id"], say="red", request_id="current")
+
+    def test_a_pre_copy_question_belongs_to_the_folder_that_was_read(self):
+        self.older_question()
+        old, = self.ask("look")["needs"]
+
+        def replace():
+            self.work.rename(self.work.with_name("moved"))
+            self.work.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)
+            self.older_question()
+
+        shown, = self.look_while_replacing(replace)["needs"]
+        self.no("changed", "answer", need=shown["id"], say="blue", request_id="old")
+        self.assertEqual(shown["id"], old["id"])
+        current, = self.ask("look")["needs"]
+        self.ask("answer", need=current["id"], say="red", request_id="current")
+
+    def test_same_old_records_accepted_into_a_new_queue_need_a_new_answer(self):
+        queue.add(self.work, "Chart", "Plot rainfall")
+        queue.update(self.work, "q1", questions=[{"id": "q1.1", "question": "Colour?", "options": []}])
+        old, = self.ask("look")["needs"]
+        self.start_over()
+        self.import_question((self.work / "old.jsonl").read_bytes())
+        self.no("changed", "answer", need=old["id"], say="red", request_id="late")
+        current, = self.ask("look")["needs"]
+        self.assertNotEqual(current["id"], old["id"])
 
 
 class TestAnswer(Writes):
