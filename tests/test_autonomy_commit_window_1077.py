@@ -456,6 +456,8 @@ def test_a_yes_after_the_merge_says_that_the_work_is_in_already(tmp_path, capsys
         changed_record(first, verdict=None)
     if turned_down:
         assert verdicts.dismiss(p, first)[turned_down]
+        no = record_of(first)[turned_down]           # the clock of Windows may not have moved on by the yes, which has to be later
+        changed_record(first, **{turned_down: {**no, "ts": no["ts"] - 1}})
         verdicts.verify(p, last, True, "include the earlier work after all")
     out = automerge.merge(p, last, L2, apply=True)
     assert out["merged"] and "warning" not in out and notin.merged(p.runs / first)
