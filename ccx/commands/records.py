@@ -254,7 +254,7 @@ def cmd_show(a) -> int:
         # running: the ids as asked, so the next call still reports the chain (asked -> fix round) and the lead
         # can match them up
         running = [asked for asked, _ in running]
-        cfg = load_config(p)
+        cfg = load_config(p) if done else None  # only a finished result has a summary to render
         out = {"finished": [_result(rec, asked, rid, True) if a.full else leadview.with_headline(
                             leadview.render(masked(_result(rec, asked, rid, False, cfg)), cfg)[0]) for asked, rec, rid in done],
                "running": running,

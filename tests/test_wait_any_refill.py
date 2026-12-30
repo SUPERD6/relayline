@@ -9,7 +9,6 @@ import tempfile
 import threading
 import time
 import unittest
-import warnings
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -107,19 +106,20 @@ class TestShowAny(Env):
         (self.hub / "ccx" / "runs" / a / "beat").write_text(str(time.time()), encoding="utf-8")
         for lookup_s in (0, 1.2):
             with self.subTest(lookup_s=lookup_s):
-                out, polls, sleeps = self._observe_show(a, "--any", lookup_s=lookup_s)
+                with mock.patch.object(records, "load_config", wraps=records.load_config) as config:
+                    out, polls, sleeps = self._observe_show(a, "--any", lookup_s=lookup_s)
+                config.assert_not_called()
                 self.assertEqual((polls, sleeps), ([a], []))
                 self.assertEqual((out["finished"], out["running"]), ([], [a]))
                 self.assertEqual(out["waited_s"], lookup_s)
 
-        # Keep the real subprocess measurement. It includes the dead-run sweep and config read.
+        # Keep the end-to-end bound as well as the direct poll and sleep checks.
         r = self.ccx("show", a, "--any")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         out = json.loads(r.stdout)
         self.assertEqual((out["finished"], out["running"]), ([], [a]))
         self.assertEqual(out["next"], f"ccx show {a} --any --wait")
-        if out["waited_s"] >= 1:
-            warnings.warn(f"Slow ccx show --any without --wait: waited_s={out['waited_s']} (#2321)")
+        self.assertLess(out["waited_s"], 1)
 
     def test_any_repolls_only_with_wait(self):
         a, b = "20991231-170100-aaaa", "20991231-170101-bbbb"
