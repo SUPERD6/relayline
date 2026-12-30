@@ -3,7 +3,7 @@ import os
 import uuid
 from pathlib import Path
 
-from . import queue
+from . import queue, queuecopy
 
 
 def _line(text: str) -> str:
@@ -44,19 +44,12 @@ def question_key(item: dict, question: dict, journal_id: tuple | None) -> str:
 
 
 def question_queue(root: Path, source: os.stat_result | None, events: list[dict], node: int | None = None) -> dict:
-    """The copy names its project by folder number. A pre-copy queue keeps that number on first takeover.
-    A reset can reuse both the folder and every event, so also bind it to the file the events came from."""
+    """Use the same journal identity for the displayed rows and the answer under the lock."""
     q = queue.from_events(root, events)
-    if not q["items"]:
-        return q
-    if node is None and events[0].get("ev") == "queue":
-        node = events[0].get("node")
-    q["journal_id"] = (node,)
-    first = next((e for e in events if e.get("ev") != "queue"), {})
-    said = first.get("confirmed")
-    reset = isinstance(said, dict) and said.get("ok") and said.get("ids") == ["deleted"]
-    if source and (reset or not node):
-        q["journal_id"] = node, source.st_dev, source.st_ino, getattr(source, "st_birthtime_ns", None), first.get("ts")
+    if q["items"]:
+        # Before takeover the folder and file we opened count, never a header in the project's own file.
+        head = events[0] if node is None and events[0].get("ev") == "queue" else {"node": node}
+        q["journal_id"] = queuecopy.journal_id(source, head)
     return q
 
 

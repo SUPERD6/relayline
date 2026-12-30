@@ -1616,6 +1616,9 @@ class TestQueueAnswer(Calls):
         mirror.parent.mkdir(parents=True, exist_ok=True)
         with mirror.open("ab") as f:
             f.write(rows)
+        self.confirm_question()
+
+    def confirm_question(self):
         code = queue.confirm(self.work, ["q1"])["code"]
         self.assertTrue(queue.confirm(self.work, ["q1"], code=code)["confirmed"])
 
@@ -1673,6 +1676,30 @@ class TestQueueAnswer(Calls):
         self.hold("Plot rainfall")
         moved = self.work.rename(self.work.with_name("moved"))
         need, = self.ask("look", project=self.known(moved))["needs"]
+        self.ask("answer", need=need["id"], option="red", request_id="new")
+        self.assertEqual(queue.load(moved)["items"]["q1"]["questions"][0]["answer"], "red")
+
+    def test_reimport_after_declining_the_moved_queue_requires_a_new_answer(self):
+        self.hold("Plot rainfall")
+        rows = queuecopy.in_project(self.work).read_bytes()
+        queue.add(self.work, "Key", "Draw a key")
+        self.work = self.work.rename(self.work.with_name("moved"))
+        before = self.ask("look", project=self.known(self.work))
+        # Lose only the unrelated piece. Decline the old copy, then accept q1 unchanged.
+        queuecopy.in_project(self.work).write_bytes(rows)
+        code = queue.confirm(self.work, ["moved"], ok=False)["code"]
+        self.assertTrue(queue.confirm(self.work, ["moved"], ok=False, code=code)["set_aside"])
+        with mock.patch.object(time, "time", return_value=1700000000.25):
+            self.confirm_question()
+        self.check_replaced(before)
+
+    def test_unrelated_write_after_moving_a_rebuilt_queue_keeps_the_question(self):
+        self.hold("Plot rainfall")
+        self.start_over()
+        self.hold("Plot wind")
+        moved = self.work.rename(self.work.with_name("moved"))
+        need, = self.ask("look", project=self.known(moved))["needs"]
+        queue.add(moved, "Key", "Draw a key")
         self.ask("answer", need=need["id"], option="red", request_id="new")
         self.assertEqual(queue.load(moved)["items"]["q1"]["questions"][0]["answer"], "red")
 
@@ -1792,6 +1819,44 @@ class TestQueueAnswer(Calls):
         self.assertEqual(self.ask("look")["needs"][0]["id"], need["id"])
         self.ask("answer", need=need["id"], say="red", request_id="old-format")
         self.assertEqual(queue.load(self.work)["items"]["q1"]["questions"][0]["answer"], "red")
+
+    def test_same_old_question_in_a_replacement_file_before_takeover(self):
+        self.older_question()
+        old, = self.ask("look")["needs"]
+        mirror = queuecopy.in_project(self.work)
+        rows = mirror.read_bytes()
+        lock = queue._lock
+
+        def replace_before_takeover(root):
+            mirror.rename(self.work / "old.jsonl")
+            mirror.write_bytes(rows)
+            return lock(root)
+
+        with mock.patch.object(queue, "_lock", replace_before_takeover):
+            self.no("changed", "answer", need=old["id"], say="blue", request_id="late")
+        self.assertEqual(mirror.read_bytes(), rows)
+        self.assertNotIn("answer", queue.load(self.work)["items"]["q1"]["questions"][0])
+        current, = self.ask("look")["needs"]
+        self.assertNotEqual(current["id"], old["id"])
+        self.ask("answer", need=current["id"], say="red", request_id="current")
+
+    def test_after_takeover_replacing_only_the_mirror_keeps_the_question(self):
+        self.older_question()
+        need, = self.ask("look")["needs"]
+        mirror = queuecopy.in_project(self.work)
+        rows = mirror.read_bytes()
+        queuecopy.begin(self.p, self.work)
+        self.assertEqual(mirror.read_bytes(), rows)
+        mirror.rename(self.work / "old.jsonl")
+        mirror.write_bytes(rows)
+        with mock.patch.object(self, "api", type(self.api)(self.p)):
+            self.assertEqual(self.ask("look")["needs"][0]["id"], need["id"])
+        for name in ("moved", "again"):
+            self.work = self.work.rename(self.work.with_name(name))
+            need, = self.ask("look", project=self.known(self.work))["needs"]
+            queue.add(self.work, "Key", "Draw a key")
+            self.assertEqual(self.ask("look")["needs"][0]["id"], need["id"])
+        self.ask("answer", need=need["id"], say="red", request_id="current")
 
     def test_a_pre_copy_question_belongs_to_the_folder_that_was_read(self):
         self.older_question()
