@@ -157,11 +157,10 @@ def _lines_holding(data: bytes, marks: tuple):
     `read_text().splitlines()` cuts them, without decoding the rest (#844). A newline byte is never part of a longer
     UTF-8 character, so a piece decoded alone reads as it did in the whole file; a piece splitlines cuts further (a
     raw U+2028) may give back lines without a mark."""
+    hit = codex_log.byte_matcher(marks)
     for raw in data.split(b"\n"):
-        for mark in marks:
-            if mark in raw:
-                yield from raw.decode("utf-8", errors="replace").splitlines()
-                break
+        if hit(raw):
+            yield from raw.decode("utf-8", errors="replace").splitlines()
 
 
 def _claude_entries(data: bytes):
