@@ -504,9 +504,10 @@ class Reads:
         for f in good.values():
             rec, rid = f.rec, f.rec["run_id"]
             # the request to change files, also when what the person allowed was refused before its AI began
-            wants = f.real if (f.real or {}).get("kind") == "needs_write" and (f.real is rec or rec.get("kind") in NOTHING_RAN) else None
+            its_last = (f.real or {}).get("run_id") == rid                 # by its number: `rec` can be a copy that says more
+            wants = f.real if (f.real or {}).get("kind") == "needs_write" and (its_last or rec.get("kind") in NOTHING_RAN) else None
             waits = f.asks() or wants
-            if f.running or f.settled or f.undone or wants and wants is not rec and said(wants) is not None or not recent(rec, NEED_DAYS) and (f.no_folder or not waits):
+            if f.running or f.settled or f.undone or wants and not its_last and said(wants) is not None or not recent(rec, NEED_DAYS) and (f.no_folder or not waits):
                 continue
             of = {"project": f.job.project, "job": f.job.id, "since": f.ended_at() or when(rec.get("ts"))}
             cap = rec.get("max_usd") or rec.get("kind") in ("over_budget", "max_usd")
@@ -518,7 +519,7 @@ class Reads:
                     rid, result = wants["run_id"], wants.get("result")
                     summary = line(result.get("summary"), 400) if isinstance(result, dict) else ""
                     summary = re.sub(r"^NEEDS_WRITE\b[\s:：]*", "", summary, flags=re.I)
-                    if wants is not rec:
+                    if not its_last:
                         summary = " ".join(filter(None, (summary, say("api_let_but", self.p, lang=lang, why=" ".join(dict.fromkeys(filter(None, (f.told(rec.get("error")), f.told(waits_for_the_person(rec))))))))))
                     extra = raised_cap(wants)
                     cmd = " ".join([f"ccx run --after {rid} --mode write --brief-file FILE", *extra])

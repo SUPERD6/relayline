@@ -349,6 +349,21 @@ class TestReads(AdapterEnv):
                         self.no("cannot", "go_on", {"job": ids[0], "seen": row["rev"], "request_id": f"{refused} {name} {n}", **more})
                         self.assertEqual((start.call_args.args[0]["mode"], start.call_args.args[0]["after"]), (mode, ids[-2]))
 
+    def test_a_request_to_write_is_shown_while_a_review_before_it_is_open(self):
+        for option in ("write", "no"):
+            with self.subTest(option), mock.patch("ccx.apistart.Starts.run", return_value={"state": "not started"}) as start:
+                work = self.record(mode="write", ok=False, kind="review_issues", review={"verdict": "issues", "issues": ["x is wrong"]})
+                asked = self.record(mode="read", ok=False, kind="needs_write", result={"status": "blocked", "summary": "NEEDS_WRITE: edit x"},
+                                    resumed_from=work, resume_chain=1)
+                need, = [n for n in self.ask("look")["needs"] if n.get("job") == work]
+                self.assertEqual((need["kind"], [o["key"] for o in need["options"]], need["why"]), ("only_you", ["write", "no"], "edit x"))
+                if option == "no":
+                    self.assertTrue(self.ask("answer", {"need": need["id"], "option": "no", "request_id": option})["done"]["did"])
+                    self.assertIs(ledger.load_run(self.p, asked)["verdict"]["ok"], False)
+                else:
+                    self.no("cannot", "answer", {"need": need["id"], "option": "write", "request_id": option})
+                    self.assertEqual((start.call_args.args[0]["mode"], start.call_args.args[0]["after"]), ("write", asked))
+
     def test_a_write_that_was_refused_is_no_write_of_the_job(self):
         first = self.record(mode="read")
         no = self.record(mode="write", ok=False, kind="refused", state="failed", result=None, resumed_from=first, resume_chain=1)
