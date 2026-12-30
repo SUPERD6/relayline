@@ -49,10 +49,11 @@ class TestBesideAList(JobsEnv):
         self.assertEqual((self.runs(), self.worked()), before, "something was started")
 
     def goes_on(self, run, **more):
-        """Over MCP, as with any other job."""
+        """Over MCP, as with any other job. -> its run"""
         before, c = self.worked(), self.client("write")
         out = self.done(c, c.call("run", task="go on", after=run, **more)["id"])
         self.assertEqual(len(self.worked()), len(before) + 1, out)
+        return out["id"]
 
     def once(self, *yes, **more):
         run = self.limited(*yes)
@@ -138,6 +139,23 @@ class TestBesideAList(JobsEnv):
             with self.subTest(fields):
                 wq.update(self.repo, "q1", **fields)
                 self.goes_on(run)
+
+    def test_one_that_stopped_because_files_have_to_change_goes_on_here_and_the_list_does_not_do_it_again(self):
+        """The list waits for somebody to let a run change files, and never does that by itself, under a yes neither."""
+        for i, yes in ("q1", False), ("q2", True):
+            with self.subTest(yes=yes):
+                self.q("add", f"look at {i}", "--mode", "read", "--to", "codex")
+                if yes:
+                    self.q("nod")
+                self.q("run", "--from", "claude", FAKE_STATUS="blocked", FAKE_SUMMARY=f"NEEDS_WRITE: edit {i}.py")
+                run = self.item(i)["run"]
+                self.assertEqual(self.item(i)["status"], "needs_write")
+                went_on = self.goes_on(run, mode="write")
+                began = len(self.worked())
+                self.q("run", "--from", "claude")
+                self.ccx("verify", went_on, "--ok", "1", "--note", "looked")
+                self.q("run", "--from", "claude")
+                self.assertEqual((len(self.worked()), self.item(i)["status"]), (began, "done"))
 
     def test_a_piece_of_another_list_with_the_same_number_is_another_one(self):
         other = self.top / "other"
