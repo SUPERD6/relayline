@@ -68,10 +68,13 @@ class ListEnv(NodEnv):
         intervals = {}
         for i, n in zip((one, two), calls, strict=True):
             item = self.item(i)
+            if not item.get("run"):
+                return False
+            run, _ = ledger.look_record(paths().runs / item["run"] / "run.json")
+            attempts = (run or {}).get("attempts")
             try:
-                attempts = ledger.load_run(paths(), item["run"]).get("attempts")
                 row = json.loads(Path(f"{self.plan_file}.{item['title']}.interval").read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            except (OSError, ValueError, RecursionError):
                 return False
             if not isinstance(attempts, list) or not attempts or not isinstance(attempts[-1], dict):
                 return False
@@ -127,7 +130,7 @@ class TestAnswerOverlap(ListEnv):
 
     def test_a_broken_attempt_cannot_prove_overlap(self):
         self.record("two", 1, (7, 15))
-        for record in ({}, {"attempts": []}, {"attempts": [None]}, {"attempts": [{"dispatch_id": []}]}):
+        for record in (None, [], {}, {"attempts": []}, {"attempts": [None]}, {"attempts": [{"dispatch_id": []}]}):
             with self.subTest(record=record):
                 (paths().runs / "two" / "run.json").write_text(json.dumps(record), encoding="utf-8")
                 self.assertFalse(self.together(*self.ids))
