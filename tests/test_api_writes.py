@@ -1747,6 +1747,19 @@ class TestQueueAnswer(Calls):
         self.check_replaced(before)
         self.assertEqual(before["needs"][0]["id"], old["id"])
 
+    def test_rebuilt_queues_with_a_reused_file_number_are_distinct(self):
+        self.hold("Plot rainfall")
+        rows = queuecopy.in_project(self.work).read_bytes()
+        # Simulate a filesystem without birth times reusing an earlier file number.
+        with mock.patch.object(queuecopy, "_file_id", return_value=[1, 2, None]) as file_id:
+            self.rebuild(rows)
+            before = self.ask("look")
+            file_id.return_value = [1, 3, None]  # the replacement frees number 2
+            self.rebuild(rows, "middle.jsonl")
+            file_id.return_value = [1, 2, None]
+            self.rebuild(rows, "again.jsonl")
+            self.check_replaced(before)
+
     def test_rebuild_between_cache_check_and_open_reads_the_whole_new_queue(self):
         self.hold("Plot rainfall")
         rows = queuecopy.in_project(self.work).read_bytes()
@@ -1841,16 +1854,33 @@ class TestQueueAnswer(Calls):
         self.assertNotIn("answer", queue.load(self.work)["items"]["q1"]["questions"][0])
         self.check_replaced(before)
 
-    def test_identical_mirror_in_another_folder_at_the_preview_path(self):
-        self.hold("Plot rainfall")
-        before = self.ask("look")
+    def replace_project_with_mirror(self):
         moved = self.work.rename(self.work.with_name("moved"))
         self.work.mkdir()
         subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)
         mirror = queuecopy.in_project(self.work)
         mirror.parent.mkdir(parents=True)
         mirror.write_bytes(queuecopy.in_project(moved).read_bytes())
+
+    def test_identical_mirror_in_another_folder_at_the_preview_path(self):
+        self.hold("Plot rainfall")
+        before = self.ask("look")
+        self.replace_project_with_mirror()
         self.check_replaced(before)
+
+    def test_a_copy_read_before_the_project_changes_keeps_its_owner(self):
+        self.hold("Plot rainfall")
+        old, = self.ask("look")["needs"]
+
+        def replace():
+            self.replace_project_with_mirror()
+            queue.update(self.work, "q1", title="Wind chart")
+
+        shown = self.look_while_replacing(replace)
+        self.assertEqual(shown["needs"][0]["why"], "Chart")
+        self.assertEqual(queue.load(self.work)["items"]["q1"]["title"], "Wind chart")
+        self.check_replaced(shown)
+        self.assertEqual(shown["needs"][0]["id"], old["id"])
 
     def test_another_project_moves_in_after_the_locked_question_check(self):
         self.hold("Plot rainfall")
@@ -2046,6 +2076,12 @@ class TestQueueAnswer(Calls):
         self.check_changed_at_open(replace, moved=True)
 
     def test_an_answer_synced_during_migration_survives_the_header_rewrite(self):
+        self.check_migration_sync(after_read=False)
+
+    def test_an_answer_synced_after_reading_the_moved_copy_survives(self):
+        self.check_migration_sync(after_read=True)
+
+    def check_migration_sync(self, *, after_read):
         self.hold("Plot rainfall")
         question, = queue.load(self.work)["items"]["q1"]["questions"]
         update = {"ev": "update", "ts": 2, "id": "q1", "questions": [{**question, "answer": "red"}]}
@@ -2057,19 +2093,31 @@ class TestQueueAnswer(Calls):
         mirror = queuecopy.in_project(moved)
         before = mirror.read_bytes()
 
-        def sync(src, dst, **kwargs):
+        def sync():
+            with journal.open("ab") as f:
+                f.write(json.dumps(update).encode() + b"\n")
+            synced.append(journal.read_bytes())
+
+        def after_move(src, dst, **kwargs):
             replace(src, dst, **kwargs)
             if src.name == original.name and dst.resolve() == journal.resolve():
-                with journal.open("ab") as f:
-                    f.write(json.dumps(update).encode() + b"\n")
-                synced.append(journal.read_bytes())
+                sync()
 
-        with mock.patch.object(queuecopy, "replace", sync):
+        read = queuecopy._read
+
+        def after_snapshot(f, *args, **kwargs):
+            data = read(f, *args, **kwargs)
+            if data and f.resolve() == journal.resolve() and not synced:
+                sync()
+            return data
+
+        hook = ("_read", after_snapshot) if after_read else ("replace", after_move)
+        with mock.patch.object(queuecopy, *hook):
             result = self.api.call("answer", {"need": need["id"], "option": "blue", "request_id": "late"}, ME)
+        self.assertEqual(queue.load(moved)["items"]["q1"]["questions"][0]["answer"], "red")
         self.assertEqual(synced, [journal.read_bytes()])
         self.assertEqual(mirror.read_bytes(), before)
         self.assertEqual(result["error"]["code"], "changed")
-        self.assertEqual(queue.load(moved)["items"]["q1"]["questions"][0]["answer"], "red")
 
     def test_a_sync_preserving_size_and_time_stops_a_header_repair(self):
         with mock.patch.object(queuecopy, "_node", return_value=0):

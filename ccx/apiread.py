@@ -288,10 +288,10 @@ class Reads:
         out = {}
         for root in {*self.catalog(), *(j.root for j in jobs.values() if j.root)}:
             try:
-                journal, owner = queue.journal_source(root, self.p)
-                info = RecordInfo(owner=owner, refresh=self.shared.queue_refresh.get(root))
+                journal, legacy_owner = queue.journal_source(root, self.p)
+                info = RecordInfo(owner=root, refresh=self.shared.queue_refresh.get(root))
                 events = self.rd.records(journal, queue.read_event, info=info)
-                q = question_queue(root, info.stat, events, info.node)
+                q = question_queue(root, info.stat, events, info.node, before_takeover=legacy_owner is not None)
                 if info.skipped:
                     self.unread.add("needs")
             except DAMAGED:

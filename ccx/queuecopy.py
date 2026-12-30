@@ -425,10 +425,15 @@ def _put(fh, data: bytes) -> None:
         raise
 
 
+def same_version(before: os.stat_result, now: os.stat_result) -> bool:
+    """A sync can replace a copy or append to the very same file while it is being checked."""
+    return (os.path.samestat(before, now) and before.st_size == now.st_size
+            and before.st_mtime_ns == now.st_mtime_ns)
+
+
 def _check_path(f: Path, opened: os.stat_result) -> None:
-    """A handle can stay valid after a sync replaces the file at its name."""
     try:
-        if os.path.samestat(opened, f.stat()):
+        if same_version(opened, f.stat()):
             return
     except (FileNotFoundError, NotADirectoryError):
         pass
@@ -516,7 +521,7 @@ def _add(f: Path, data: bytes, check_source=None) -> None:
                 os.ftruncate(fh.fileno(), cut)
         _put(fh, data)
         if check_source:
-            _check_path(f, opened)
+            _check_path(f, os.fstat(fh.fileno()))
 
 
 def begin(p, root: Path | None = None, cwd: Path | str | None = None) -> None:
@@ -753,6 +758,8 @@ def begin_anew(p, root: Path, note: bytes, check) -> None:
     """The person's word on a queue file that was deleted: the queue is empty from now on, the old copy is kept."""
     mine = copy_of(p, root)
     head = _head(root, _first(mine, 3.0)[0].get("no"))
+    # A later reset can reuse both the file number and the timestamp. Carry a fresh origin as on a move.
+    head["origin"] = (head["node"], uuid.uuid4().hex)
     check()
     _replace(folder(p) / "old" / _old(mine), _read(mine) or b"")
     _replace(mine, _joined([note]), head=head)

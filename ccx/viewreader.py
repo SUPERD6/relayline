@@ -39,8 +39,7 @@ class DisplayConfig:
 
 @dataclass
 class RecordInfo:
-    """The file the returned records came from, even on a cache hit. For a journal without a header,
-    pass its owning folder to keep that folder's number with the rows too."""
+    """The file and owning folder the returned records came from, even on a cache hit."""
     owner: Path | None = None
     node: int | None = None
     stat: os.stat_result | None = None
@@ -189,7 +188,7 @@ class Reader:
         key = (f, _fold_record.__name__)                # one state per file: it has one owner
         last = self._tail.get(key)
         if info and last and (last.get("refresh") is not info.refresh or last["stat"] is None
-                              or info.owner is not None and last["node"] is None):
+                              or info.owner is not None and last["node"] != info.owner.stat().st_ino):
             self._tail.pop(key)                        # don't use stale or unidentified rows even as a fallback
             last = None
         self.shut.discard(f)

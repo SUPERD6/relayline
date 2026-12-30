@@ -50,15 +50,16 @@ def _journal(owner: int, source: os.stat_result | None, head: dict) -> tuple:
     return origin if origin and origin[0] == owner else (owner, origin)
 
 
-def question_queue(root: Path, source: os.stat_result | None, events: list[dict], node: int | None = None) -> dict:
+def question_queue(root: Path, source: os.stat_result | None, events: list[dict], node: int | None,
+                   *, before_takeover: bool = False) -> dict:
     """Use the same journal identity for the displayed rows and the answer under the lock."""
     question_events = {}
     q = queue.from_events(root, events, question_events=question_events)
     if q["items"]:
         q["question_events"] = question_events
         # Before takeover the folder and file we opened count, never a header in the project's own file.
-        head = events[0] if node is None and events[0].get("ev") == "queue" else {"node": node}
-        q["journal_id"] = _journal(root.stat().st_ino if node is None else node, source, head)
+        head = events[0] if not before_takeover and events[0].get("ev") == "queue" else {"node": node}
+        q["journal_id"] = _journal(node, source, head)
     return q
 
 
@@ -66,7 +67,7 @@ def decide(root: Path, question_id: str, answer: str, *, expected: str | None = 
     with queue._lock(root) as held:
         owner = root.stat()
         source, events, original_lines = queue.journal_events(root)
-        q = question_queue(root, source, events)
+        q = question_queue(root, source, events, owner.st_ino)
         items = q["items"]
         piece, sep, number = question_id.strip().partition(".")
         i = queue.norm_id(piece, items)
@@ -105,8 +106,7 @@ def decide(root: Path, question_id: str, answer: str, *, expected: str | None = 
             # Every attempt to replace the header must still see the original. Only the append uses the new file.
             before = source if rewritten is not None else target
             # A sync can preserve size and mtime. Keep the lines behind the checked question even across a move.
-            if (before is None or opened is None or not os.path.samestat(before, opened)
-                    or before.st_size != opened.st_size or before.st_mtime_ns != opened.st_mtime_ns
+            if (before is None or opened is None or not queuecopy.same_version(before, opened)
                     or _journal(owner.st_ino, opened, head) != q["journal_id"] or lines != original_lines):
                 raise ValueError("answer_conflict")
             if rewritten is not None:
