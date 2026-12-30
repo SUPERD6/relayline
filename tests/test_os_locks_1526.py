@@ -386,6 +386,8 @@ class TestHooksSkipABusyLock(Env):
         self.assertIn(say("hint_project_busy", p), r.stdout)
         self.assertNotIn("hub note one", r.stdout)
         self.assertIn("shared memory notes skipped this time", r.stderr)
+        self.assertEqual(r.stderr.count("skipped this time"), 2, r.stderr)
+        self.assertEqual(r.stderr.count("for 0.5s"), 2, r.stderr)       # what each lock was waited for, however slow the host is
         self.assertFalse(hooktimeout.log_file(p).exists())   # inside the budget: no os._exit
         rows = [json.loads(x) for x in hooktimeout.error_log(p).read_text(encoding="utf-8").splitlines()]
         self.assertIn("shared memory notes", {x["step"] for x in rows})
