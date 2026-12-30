@@ -13,10 +13,11 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from ccx import adopt, apidoes, apijobs, events, filemoves, handoff_store, joblimits, keptgit, ledger, mcp_jobs, notin, onlyperson, owed, queue, stop, ui, whochanged
+from ccx import adopt, apidoes, apijobs, events, filemoves, handoff_store, joblimits, keptgit, ledger, mcp_jobs, notin, onlyperson, owed, queue, runners, stop, ui, whochanged
 from ccx.api import Api
 from ccx.apistart import Starts
 from test_api_starts import LINE, ME, Caller, Calls
+from test_stop import wait_for
 
 
 HANGS = {"FAKE_STATUS": "hang", "FAKE_HANG_S": "60"}
@@ -215,6 +216,11 @@ class TestGoOn(Writes):
     def test_a_record_that_cannot_be_read_hides_none_of_it(self):
         self.told_first(not_these=["claude"])
         first = self.rounds()[0]
+        # #2289: --bg still writes wake files after the job ends. Once run.json is broken, teardown loses its pid.
+        rec = ledger.load_run(self.p, first)
+        self.assertTrue(rec.get("ccx_pid"), f"{first} has no background process id")
+        self.assertTrue(wait_for(lambda: not runners.ccx_alive(rec) or runners.unreaped(rec["ccx_pid"])),
+                        f"the background process for {first} did not exit")
         later = {"run_id": "later", "resumed_from": first}
         (self.p.runs / first / "run.json").write_text("{", encoding="utf-8", newline="")
         self.assertEqual(joblimits.of(self.p, later)["not_these"], ["claude"])
