@@ -1067,7 +1067,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         usd, unknown = _usd(rec), _unknown_n(_attempts(rec))
         rs["costs"][str(rid)] = [round(usd, 6), unknown]
         rs["runs"][name] = rid
-        if name.startswith("build") and rec.get("check"):
+        if ran and name.startswith("build") and rec.get("check"):
             rs.pop("unsure", None)              # #2314: its own headline says what this check, the newest now, was
         left = full_tree(cwd)
         rs["tree"] = left or rs.get("tree")     # as this stage left it: what `ccx resume` compares with
