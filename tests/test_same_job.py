@@ -11,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import board, delegate, jobcost, ledger, needsyou, receipt, ui  # noqa: E402
+from ccx import board, delegate, jobcost, ledger, needsyou, receipt, ui, unattended  # noqa: E402
 from ccx.commands import after, workqueue  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.mcp_jobs import Jobs  # noqa: E402
@@ -161,6 +161,22 @@ class TestNextLeg(Job):
         said = self.go("ask", "--to", "codex", "is x right?")["run_id"]
         self.assertEqual(self.rec(said)["held_to"], {"escalate": 0})
         self.assertIsNone(self.rec(self.after(said)["run_id"]).get("held_to"))
+
+    def test_what_was_only_taken_over_does_not_outweigh_what_was_said(self):
+        one = self.first("--review", "off", "--subagents", "3")
+        two = self.after(one, "--no-subagents", "--context", "on")["run_id"]          # said together with another
+        ban = {"allow_subagents": False, "subagents": "off"}
+        f = self.p.runs / two / "run.json"
+        whole = f.read_bytes()
+        f.write_bytes(b"{")
+        three = self.rec(self.after(one)["run_id"])                                   # goes on past the ban
+        self.assertEqual((three["held_to"], three["limits_kept"]), ({"subagents": "3"}, ["subagents"]))
+        f.write_bytes(whole)
+        self.assertEqual(self.rec(self.after(three["run_id"])["run_id"])["held_to"], ban)
+        self.assertEqual(self.rec(self.after(two)["run_id"])["held_to"], ban)
+        fix = Request(to="codex", brief="fix it", review_round=1, subagents="3")      # a review's fix round says nothing new either
+        unattended.keep_limits(self.p, fix, self.rec(one))
+        self.assertEqual(unattended.limits(fix)["limits_kept"], ["subagents"])
 
     def test_context_on_lifts_it_for_the_job(self):
         one = self.first("--review", "off", "--context", "off")
