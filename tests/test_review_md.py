@@ -251,7 +251,7 @@ class TestReview(AdapterEnv):
         self.work.mkdir(parents=True, exist_ok=True)
         self.j("q", "add", "all of it", "--minutes", "5", "--to", "codex")
         up = next(iter(wq.load(self.work)["items"]))
-        self.j("q", "add", "a part", "--minutes", "5", "--to", "codex")
+        self.j("q", "add", "a part", "--minutes", "5", "--to", "codex", "--parent", up)
         part = [x for x in wq.load(self.work)["items"] if x != up][0]
         asked = []
 

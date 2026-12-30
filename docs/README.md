@@ -31,6 +31,7 @@ Most of these switches are off by default; the [advanced](advanced.md) page says
 | [capacity](capacity.md) | How a "model is at capacity" failure is told apart from quota, auth and transport errors |
 | [check-baseline](check-baseline.md) | `check.baseline` / `check.sensitivity`: rerun a failed `--check` on the clean tree to see if it was already failing |
 | [walk](walk.md) | `ccx walk`: go through a changed page's steps in a browser before the review, with pictures (experimental) |
+| [check-counts](check-counts.md) | When a `--check` command counts as passed: its tests ran, did not, or nobody can tell |
 | [check-shell](check-shell.md) | Which shell runs a `--check` command on Windows, and `check.no_cwd_exe` for untrusted repos |
 | [dispatch](dispatch.md) | `dispatch.cheap_first`: start a write task on a cheaper rung when an independent `--check` exists |
 | [git-pending](git-pending.md) | The `git_pending` field every run records: conflicts, unstaged resolutions, merge or rebase left open |

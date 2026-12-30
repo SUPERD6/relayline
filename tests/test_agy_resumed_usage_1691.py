@@ -1,7 +1,10 @@
 """#1691: the `result` of a resumed Antigravity conversation counts its tokens from the start. An attempt that goes
 on in one is recorded with what its own process used: the sum of its steps. Fakes only; the first numbers are real."""
 import json
+import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -48,6 +51,22 @@ class TestParse(unittest.TestCase):
         for own in (step(3, 2, 1), step(3, 2, 1) + "\n" + result(0, 0, 0)):
             out = antigravity.parse_antigravity(own, "", 1)
             self.assertEqual((of(out.usage), of(out.own_usage)), ((3, 2, 1), (3, 2, 1)))
+
+
+class TestFake(unittest.TestCase):
+    def test_a_new_conversation_is_not_taken_for_an_old_one_whose_process_had_the_same_id(self):
+        go = ("import os, runpy, sys; os.getpid = lambda: 7; sys.argv = sys.argv[1:]; sys.path.insert(0, os.path.dirname(sys.argv[0])); "
+              "runpy.run_path(sys.argv[0], run_name='__main__')")
+        with tempfile.TemporaryDirectory() as d:
+            env = {**os.environ, "FAKE_LOG": str(Path(d) / "log")}
+            (schema := Path(d) / "schema.json").write_text('{"type": "object"}', encoding="utf-8")
+            said = json.dumps({"event": "user", "message": {"content": "do it"}}) + "\n"
+            for _ in range(2):
+                r = subprocess.run([sys.executable, "-c", go, str(FAKES / "fake_antigravity.py"), "--input-format", "stream-json",
+                                    "--output-format", "stream-json", "--json-schema", str(schema)], cwd=d, env=env, input=said,
+                                   capture_output=True, text=True, encoding="utf-8", timeout=60)
+                out = antigravity.parse_antigravity(r.stdout, r.stderr, r.returncode)
+                self.assertEqual(of(out.usage), ONE, r.stdout + r.stderr)
 
 
 class TestRuns(AgyEnv):

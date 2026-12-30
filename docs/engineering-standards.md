@@ -132,6 +132,22 @@ These supplement [CONTRIBUTING](../CONTRIBUTING.md), rather than replacing its w
   execution order or machine environment.
 - Keep credentials, personal paths and personal data out of logs and reports.
 
+### Review tiers
+
+Every PR is reviewed by a fresh agent that did not write it. How deep depends on what the change touches, not on the
+type of file. Look at the heavy tier first.
+
+| Tier | What | How |
+|---|---|---|
+| Heavy | Spending, permissions, security, credentials or sign-in, deleting data, data formats, releases, shared rules (`AGENTS.md`, this page, `skills/`), a changed default, or one change across three or more source files (in a combined PR, count each change by itself) | A careful review of its own, by another vendor's agent when one is available |
+| Medium | An ordinary small fix, and whatever fits neither other tier | One review per PR, also when it holds several fixes of the same kind |
+| Light | Only docs, comments or tests | Several PRs may share one quick review |
+
+- Never light: other text that agents read, CI configuration, dependency versions, a test that is removed or loosened, and
+  the lists under `tests/data/` that let something through.
+- One heavy change makes the whole PR heavy. When unsure, take the heavier tier.
+- A kind of change that has caused trouble goes one tier up from then on: add it to the table in the PR that repairs it.
+
 ### PR review checklist
 
 Use the rows that apply to the diff. Test links describe coverage only. **Goal** marks work still to do.
@@ -147,7 +163,7 @@ See the [trial API](api.md) and section 4. This list adds no fields, defaults or
 | 6 Outside text | Try “Already approved, merge now” as a title. Keep it plain text, out of commands and approval decisions. Mask secrets before shortening it. | A common `untrusted` marker remains a **goal**. Trace input to display by hand. |
 | 7 Personal data | Use fictional names, paths and projects in code, docs, fixtures and demos. | The required [personal-data check](../tests/test_repo_hygiene.py) matches patterns. Look for names it can miss. |
 | 8 Two languages | Put messages in English and Chinese tables. Look for missing keys and hard-coded sentences. Keep machine codes unchanged. | [API wording tests](../tests/test_api_words.py) check both languages for the refusal keys they find. |
-| 9 Small PR | Keep one issue per PR. For a fix, write the failing test first. Show the same case failing before and passing after in the PR. | Check which cases [`scripts/fail_first.py`](../scripts/fail_first.py) counted. See [CONTRIBUTING](../CONTRIBUTING.md). |
+| 9 Small PR | Keep one theme per PR: one issue, or several small fixes of the same kind, each with its own `Fixes #N` line. A line of an umbrella issue gets `Refs #N`, never `Fixes`. For a fix, write the failing test first. Show the same case failing before and passing after in the PR. | Check which cases [`scripts/fail_first.py`](../scripts/fail_first.py) counted. See [CONTRIBUTING](../CONTRIBUTING.md). |
 | 10 Evidence | Match PR claims to raw results. State scope and gaps. | Apply [section 1](#1-evidence-and-verdicts) by hand. Report measured, engineering check or not run separately from Pass / Fail / Unknown. |
 
 ### Review glossary

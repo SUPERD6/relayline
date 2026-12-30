@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from . import gitconfig, holds, lead, ledger, own_files, remotemain
-from .assessment import task_program
+from .assessment import not_seen_to_run, task_program
 from .config import Paths
 from .jsonfile import atomic_json, read_json
 from .pipeline import (DOC_PATHS, STOP_FILE, _drive, _finish, _kind_of, _record, _save, _seat_doc, _seat_of,
@@ -639,6 +639,9 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
             said = ("stopped" if chk.get("stopped") else "passed" if chk.get("passed") else
                     "broken" if chk.get("broken") else "failed")
             entry["check"] = said
+            rs["unsure"] = not_seen_to_run(chk) if said == "passed" else ""
+            if rs["unsure"]:
+                entry["check"] = "unconfirmed"
             if task_program(chk):
                 entry["check_note"] = task_program(chk)
             own_files.note(entry, chk)

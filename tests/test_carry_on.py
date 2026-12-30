@@ -1658,11 +1658,11 @@ class TestTheReceiptOfOneThatDied(Case):
         self.edit()
         write, refused = delegate._write_record, []
 
-        def once(run_dir, record):
+        def once(run_dir, record, *a):
             if "files_before" in record and not refused:
                 refused.append(1)
                 raise PermissionError(13, "refused")
-            return write(run_dir, record)
+            return write(run_dir, record, *a)
         env = {**self.env, "FAKE_WRITE": "a.py=1", "FAKE_FILES_CHANGED": "a.py"}
         with mock.patch.dict(os.environ, env, clear=True), contextlib.chdir(self.work), \
                 mock.patch.object(delegate, "_write_record", once), mock.patch("sys.stdout", io.StringIO()) as out:

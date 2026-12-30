@@ -108,6 +108,11 @@ def worker(rung) -> dict | None:
     return kept({"agent": agent, "model": model if model not in ("None", "default") else None, "effort": effort}) if agent else None
 
 
+def _reviewer_of(review: dict) -> dict | None:
+    """A test pin refused before any call is a requested name, not a reviewer or a review step."""
+    return None if review.get("reviewer_calls") == [] else worker(review.get("by"))
+
+
 def _dict(x) -> dict:
     return x if isinstance(x, dict) else {}
 
@@ -498,7 +503,7 @@ class Facts:
     def reviewer(self) -> dict | None:
         if live := self.job.reviewer:
             return worker(_dict(live.get("current")).get("rung") or live.get("first_rung"))
-        return worker(review_of(self.of).get("by")) or (worker(self.of.get("reviewer")) if self.review == "not_yet" else None)
+        return _reviewer_of(review_of(self.of)) or (worker(self.of.get("reviewer")) if self.review == "not_yet" else None)
 
     def moves(self) -> list[dict]:
         """Every change to another AI, oldest first."""
@@ -696,7 +701,7 @@ class Facts:
                 add("checked", "ccx", self.say("ev_check_" + ("passed" if got in ("passed", "self_checked", "weak") else "failed" if got == "failed" else "unclear")),
                     ok=True if got == "passed" else False if got == "failed" else None)
             review, got = _dict(rec.get("review")), review_word(rec, own_review)          # what that reviewer said
-            if (who := worker(review.get("by"))) and got not in ("missing", "skipped", "not_run", "not_yet"):
+            if (who := _reviewer_of(review)) and got not in ("missing", "skipped", "not_run", "not_yet"):
                 add("reviewed", "ai", self.say("ev_review_" + {"passed": "passed", "issues": "issues"}.get(got, "unclear"), who=who["agent"]),
                     at=when(review.get("ended_at")), by=who, ok=True if got == "passed" else False if got == "issues" else None)
             if rec.get("state") != "running" and rec.get("kind") in ("user_stopped", "interrupted") or rec.get("max_usd"):

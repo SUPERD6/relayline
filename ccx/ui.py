@@ -90,7 +90,7 @@ from urllib.parse import parse_qs, parse_qsl, urlsplit
 from . import agents, board, console, grants, keptgit, lead, leadview, ledger, notin, personcheck, printed, quotaview
 from . import sessions, ui_grants, uiactions, wholejob
 from . import queue as wq
-from .assessment import late_problems, receipt_ok, review_of, review_shown
+from .assessment import late_problems, not_seen_to_run, receipt_ok, review_of, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, hub_away, load_config
 from .jsonfile import atomic_json
 from .metering import is_finite_num, cost_unknown, of_reviews, own_usd
@@ -464,6 +464,11 @@ def _earlier(rd: Reader) -> wholejob.Earlier:
     return wholejob.Earlier(rd.p, load=rd.json_file)
 
 
+def _reviewer(rv: dict) -> str | None:
+    """Who reviewed. None: nobody, also when the test reviewer that the settings name was turned down before it was asked."""
+    return None if rv.get("verdict") in (None, "not-run", "skipped") or rv.get("reviewer_calls") == [] else _who_rung(rv.get("by"))
+
+
 def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title: str, earlier=None) -> dict:
     atts = rec.get("attempts") or []
     last = atts[-1] if atts else {}
@@ -507,7 +512,7 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
         **({"usage_unread": unread} if unread and not running else {}),
         "live": running, "beat": lv["beat"], "ts": rec.get("ts"),
         **({"no_live_tokens": lv["unsupported"]} if lv.get("unsupported") else {}),     # said, not left blank (#1568)
-        "reviewer": _who_rung(rv.get("by")) if rv.get("verdict") not in (None, "not-run", "skipped") else None,
+        "reviewer": _reviewer(rv),
         "summary": res.get("summary") or rec.get("error") or "", "files": res.get("files_changed") or [],
         "verification": _clip(res.get("verification"), JUDGE_TEXT_MAX),     # U1: what the agent says it checked
         "check": check_view(rec.get("check")),                              # ... and what ccx ran (cmd, exit, tail)
@@ -880,10 +885,15 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
         elif rec and late_problems(rec, verdicts.get(rec["run_id"])):
             pass                                          # accepted before its review: the run's own words stand
         elif wq.awaiting_merge(it) and it.get("verdict") is True:
-            go = accept_btn(it["id"], root)
-            pc.update(status="review", step=STEP["verdict"],
-                      act=(not_in(rec, rd.p.runs, go) if rec and it.get("adopted") else None) or
-                      {"kind": "review", "what": "a_review", "why": None, "buttons": [go]})
+            if it.get("merged"):
+                run = it["verdict_run"]
+                act = {"kind": "review", "what": "a_review", "why": list(wq.merged_repair_hint(it, run)),
+                       "buttons": [_btn("b_see", ["ccx", "show", run, "--full"])]}
+            else:
+                go = accept_btn(it["id"], root)
+                act = (not_in(rec, rd.p.runs, go) if rec and it.get("adopted") else None) or {
+                    "kind": "review", "what": "a_review", "why": None, "buttons": [go]}
+            pc.update(status="review", step=STEP["verdict"], act=act)
         elif st == "done" and it.get("verdict") is not None:
             pc.update(status="done" if it["verdict"] else "fail", step=STEP["done"], act=None)
             if it["verdict"] is True and _unmerged(it):
@@ -1024,6 +1034,8 @@ def receipt_row(rd: Reader, p: Paths, rec: dict, verdict: dict | None, piece_run
                  "cmd": _clip(c.get("cmd"), CONV_FIELD)}
         if c.get("stopped"):
             check["stopped"] = True
+        if c.get("passed") and not_seen_to_run(c):
+            check["unconfirmed"] = True
         if cov.get("unknown"):
             check["unknown"] = True
         elif cov:
@@ -1043,7 +1055,7 @@ def receipt_row(rd: Reader, p: Paths, rec: dict, verdict: dict | None, piece_run
             "check": check,
             # "skipped" (#427) is shown as such (map_rv_skipped), like the detail panel; only not-run means none
             "review": None if (seen := review_shown(rv)) in ("none", "not-run") else seen,
-            "reviewer": _who_rung(rv.get("by")) if rv.get("verdict") not in (None, "not-run", "skipped") else None,
+            "reviewer": _reviewer(rv),
             "verdict": v.get("ok") if v else None, "outcome": _outcome(rec, verdict),
             "notes": brief_notes(rd, p.runs / rec["run_id"])}
 

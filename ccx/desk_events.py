@@ -105,7 +105,7 @@ def _state(p, entry, now):
         return _decision(entry, "这次运行期间仓库的 git 配置变了，等你看一眼")
     if (status not in ("unverified", "review", "accepted") or facts["delivery"] != "done" or rec.get("ok") is not True
             or rec.get("kind") not in (None, "ok", "ok_self_checked")
-            or facts["check"] not in ("passed", "self_checked", "weak", "missing")
+            or facts["check"] not in ("passed", "self_checked", "weak", "unconfirmed", "missing")
             or facts["review"] not in ("passed", "missing", "skipped", "not-independent", "part")):
         return _unknown()
     if rec.get("kind") != "ok_self_checked":
