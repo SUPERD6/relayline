@@ -1014,7 +1014,7 @@ def accepted(it: dict, gate: bool = False, q: dict | None = None) -> bool:
     judged_run, latest = settled_run(it), it.get("latest_run")
     if it.get("verdict") is False and judged_run and latest in (None, judged_run):
         return False
-    if gate and it.get("verdict") is True and latest not in (None, judged_run):
+    if gate and (it.get("newer_run") or it.get("verdict") is True and latest not in (None, judged_run)):
         return False                             # that yes was to an older run than the one the piece is now
     kids = children(q, it["id"]) if q else []
     if kids:
@@ -1035,11 +1035,41 @@ def repair_to_judge(it: dict) -> str | None:
     return None
 
 
+def run_that_counts(it: dict) -> str | None:
+    """The run whose evidence speaks for a piece: after a rejection the newer one, and where nobody said yes or no yet, the
+    one in which its work went on last."""
+    return it.get("latest_run") or it.get("verdict") is None and it.get("newer_run") or it.get("run")
+
+
+def yes_is_older(it: dict) -> str | None:
+    """The run in which the work went on after the one that has the yes (#2322); None when there is no such run."""
+    return it.get("newer_run") if it.get("verdict") is True and not it.get("rejected") else None
+
+
+def look_again(it: dict) -> str:
+    """What to do about a piece that went on in a run nobody looked at (`newer_run`, see judged). Its yes stays with the run that
+    it was given to (#2296, #2322)."""
+    from .lang import say
+    return say("hint_queue_newer_run" + ("_yes" if it.get("verdict") is True else ""), run=settled_run(it), new=it["newer_run"]) + (
+        say("hint_queue_repair_land", id=it["id"]) if it.get("worktree") else "")
+
+
 def merged_repair_hint(it: dict, run: str, *, by_run: bool = False) -> tuple[str, dict]:
-    """The CLI and page give the same manual steps for a piece ccx already merged once."""
+    """The CLI and page give the same steps for a piece ccx already merged once. A repair that has its yes lands with
+    `ccx q accept`, while its worktree is there (#1649)."""
     branch = f" {it['branch']}" if it.get("branch") else ""
     confirm = f"ccx verify {run} --ok 1" if by_run else f"ccx q done {it['id']} --ok 1"
-    return "hint_queue_repair_merged", {"run": run, "confirm": confirm, "branch": branch}
+    words = {"run": run, "confirm": confirm, "branch": branch}
+    if awaiting_merge(it) and it["verdict_run"] == run and Path(it["worktree"]).exists():
+        return "hint_queue_repair_accept", {**words, "id": it["id"], "confirm": f"ccx q done {it['id']} --ok 1"}
+    return "hint_queue_repair_merged", words
+
+
+def repair_by_hand(it: dict, run: str) -> str:
+    """The steps for a repair of a merged piece that `ccx q accept` cannot land."""
+    from .lang import say
+    _, words = merged_repair_hint({**it, "verified_run": None}, run)
+    return say("hint_queue_repair_merged", **words)
 
 
 def repair_next(it: dict, run: str | None = None, *, by_run: bool = False) -> str:
@@ -1120,6 +1150,7 @@ class DecisionRuns:
     verdict: dict | None
     error: str | None
     aside: dict | None = None           # `ccx verify --dismiss`, of the `run` named in it: an accept goes over one from before it, not one given meanwhile
+    last: str | None = None             # the run in which the work went on last, after the one that the verdict is about
 
 
 def judge_runs(p, q: dict, ids, *, dry_run=False) -> dict[str, DecisionRuns]:
@@ -1176,16 +1207,19 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
     ccx's own soft verdicts never count.
     `latest_run`: the newer run whose verdict counts after a rejection. An explicit queue decision on a
     resume stays with it even when approving it cleared the only rejection.
+    `newer_run`: the work went on (`ccx resume`) after the run that the verdict is about, and nobody said that this last run
+    is right, also while it is still at work: that yes was not to what the piece is now (#2296, #2322).
     `unverified_redos`: holds on downstream work, with a short reason safe for a batch notice. An outstanding
     worktree can still supply its own evidence at merge time. Returns q.
 
-    Normally reads the ledger and each done item's run record, looking for redos only after a rejection.
+    Normally reads the ledger and each done item's run record, looking for redos only after a rejection, or when the
+    ledger or a link that a resume left (note_resume) names one.
     Explicit decisions (also) include unfinished pieces and look for rejections in the run records
     even if the ledger append failed. Ordinary accept, q done and its preview must agree on the latest run.
     For a decision, report the runs we could confirm per piece, even before a rejection. This lets the
     caller detect a lost resume on a later read and lock just the runs involved in each decision. Check their
     records too: a verdict can be saved before its ledger entry (#1414)."""
-    from . import notin
+    from . import ledger, notin
     from .assessment import MUTUAL, assess, check_not_counted, unverified_write, why_stop
     from .wholejob import only_an_answer, said as said_of, whole
 
@@ -1196,7 +1230,8 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
     deciding = bool(also) or decision_runs is not None
     rec = _records(p, confirm=deciding)
     locations = {} if deciding else None
-    said, labels = _ledger_says(p, locations)
+    resumed: set[str] = set()
+    said, labels = _ledger_says(p, locations, resumed)
 
     def parent_run(r):
         """The run this one redoes: not one it only shares a session with for a new piece (`continued`)."""
@@ -1246,6 +1281,21 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
         ups = {parent_run(rec(r)) for _, r in found}       # same time: the run nothing else redid is the later one
         return max(found, key=lambda x: (x[0], x[1] not in ups, x[1]))[1]
 
+    def at(run_id):
+        ts = (rec(run_id) or {}).get("ts")
+        return float(ts) if isinstance(ts, (int, float)) else 0.0
+
+    def last_after(judged_run, first, did, ids):
+        """The last run that went on with the work after the judged one. Not one that ended before its AI was asked anything,
+        or that changed nothing and was put aside; one whose record is there and cannot be read may be such a run."""
+        later = [(ts, r) for ts, r in did if r != judged_run and not redoes(judged_run, r)
+                 and (redoes(r, judged_run) or _not_older(r, judged_run) and ts > at(judged_run))
+                 and (rec(r).get("state") == "running" or not ledger.never_sent(rec(r)))
+                 and not (notin.aside(rec(r)) and not notin.stands(p.runs / r, rec(r)))]
+        lost = next((c for r in sorted(ids) for c in _resumes(p, r) if c not in ids and _not_older(c, judged_run) and not rec(c)
+                     and ledger.look_record(p.runs / c / "run.json")[1] != ledger.MISSING), None)
+        return lost or (latest(first, later) if later else None)
+
     def lost_resume(first, ids):
         """Links can stop a decision, never supply a verdict or establish a target on their own."""
         from .printed import _is_run_id
@@ -1274,7 +1324,11 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
         # A yes on an older run can be recorded without lifting the queue's rejection (not_updated).
         rejected = (it.get("verdict") is False or assess(rec(first))["decision"] == "rejected"
                     or any(redoes(r, first) for r in _later_said_no(said, labels, item_id, first)))
-        if not rejected and bound == first and decision_runs is None and item_id not in also:
+        judged_run = bound if isinstance(bound, str) else first
+        known = {first, judged_run}
+        went_on = (any(r not in known and labels[r] == f"q:{item_id}" and _not_older(r, first) for r in resumed)
+                   or any(c not in known for r in known for c in _resumes(p, r)))
+        if not rejected and not went_on and bound == first and decision_runs is None and item_id not in also:
             continue
         found, missing = redos(item_id, first)
         did = [x for x in found if not only_an_answer(rec(x[1]), rec(first))]
@@ -1284,6 +1338,10 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
             missing = bound or first
             bound = first
         new = latest(first, did) if rejected else bound
+        last_run = last_after(judged_run, first, did, ids)
+        if (last_run and deciding and it["status"] == "doing" and it.get("verdict") is None
+                and (rec(last_run) or {}).get("state", "running") != "running"):
+            new = last_run                       # it was cut off, so the only result there is to look at is of the run that went on
         if decision_runs is not None or item_id in also:
             if not rec(first):
                 missing = first
@@ -1297,11 +1355,13 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
                 mine = [x for _, r in sorted(did, reverse=True) if (x := rec(r)) and (said_of(x) or notin.stands(p.runs / r, x))]
                 out = notin.put_aside(x for x in (*mine, rec(first)) if x)         # not a leftover that changed nothing
                 aside = {**notin.aside(out), "run": out.get("run_id")} if out else None
-                decision_runs[item_id] = DecisionRuns(ids, new, (rec(new) or {}).get("verdict"), error, aside)
+                decision_runs[item_id] = DecisionRuns(ids, new, (rec(new) or {}).get("verdict"), error, aside, last_run)
             elif error:  # q done preview
                 raise ValueError(error)
         if new != first:
             it["latest_run"] = new
+        if last_run and last_run != new and it.get("verdict") is not False and said_of(rec(last_run) or {}) is not True:
+            it["newer_run"] = last_run
         if not rejected or it["status"] != "done":
             continue
         last = whole(p, rec(new))
@@ -1341,8 +1401,18 @@ def _records(p, *, confirm=False):
     return rec
 
 
-def _ledger_says(p, locations=None) -> tuple[dict, dict]:
-    """Last explicit verdicts and run labels by ID. For decisions, collect working directories in the same read."""
+def _resumes(p, run_id: str) -> list[str]:
+    """The runs that went on with this one, as the links beside it say (note_resume). Reads one folder, no record."""
+    from .printed import is_run_id
+    try:
+        return [c for f in (p.runs / run_id).glob("q-resume.*") if is_run_id(c := f.name.removeprefix("q-resume."))]
+    except (OSError, ValueError):
+        return []
+
+
+def _ledger_says(p, locations=None, resumed=None) -> tuple[dict, dict]:
+    """Last explicit verdicts and run labels by ID. For decisions, collect working directories in the same read.
+    `resumed`: a set that gets the runs of pieces that went on with an earlier run."""
     from . import ledger
     said: dict = {}
     labels: dict = {}
@@ -1354,6 +1424,8 @@ def _ledger_says(p, locations=None) -> tuple[dict, dict]:
             said[run_id] = row.get("ok")
         elif not row.get("type"):
             labels[run_id] = str(row.get("label") or "")
+            if resumed is not None and row.get("resume_chain") and labels[run_id].startswith("q:"):
+                resumed.add(run_id)
             if locations is not None and labels[run_id].startswith("q:"):
                 locations[run_id] = row.get("cwd")
     return said, labels
