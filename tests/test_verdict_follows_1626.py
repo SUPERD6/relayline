@@ -78,8 +78,8 @@ class TestVerdictFollows(GrantEnv):
                 self.assertEqual(self.ccx("q", "accept", other, "--cwd", str(self.work)).returncode, 0)
                 self.assertNotIn(i, [x["id"] for x in wq.unmerged(wq.judged(self.p, wq.load(self.work)))])
                 new = self.redone_after_the_merge(run)
-                say = (f"check the repair {new}, merge what is new on its branch {self.item(i)['branch']} and confirm "
-                       f"it with `ccx q done {i} --ok 1`")
+                say = (f"check the repair {new}, merge what is new on its branch {self.item(i)['branch']} and "
+                       f"verify the project files contain the repair. Only then confirm it with `ccx q done {i} --ok 1`")
                 self.assertNotIn("(unmerged", next(ln for ln in self.ccx("q", "tree", "--cwd", str(self.work)
                                                                          ).stdout.splitlines() if ln.startswith(i)))
                 for piece in (i, wait):
@@ -407,7 +407,8 @@ class TestVerdictFollows(GrantEnv):
         self.verify(run, "0")
         new = self.redone_after_the_merge(run)
         out = json.loads(self.ccx("q", "run", "--cwd", str(self.work)).stdout)
-        self.assertIn(f"{i}: check the repair {new}, merge what is new on", out["next"])
+        self.assertIn(f"{i}: First inspect the worktree and commit any uncommitted fixes. "
+                      f"Then check the repair {new}, merge what is new on", out["next"])
         self.assertNotIn("they wait for your verdict", out["next"])
 
     def test_a_repair_that_was_never_merged_is_landed_before_what_waits_goes_on(self):

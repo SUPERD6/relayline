@@ -954,36 +954,41 @@ def repair_to_judge(it: dict) -> str | None:
     return None
 
 
-def repair_next(it: dict, run: str | None = None) -> str:
+def repair_next(it: dict, run: str | None = None, *, by_run: bool = False) -> str:
     """What to do about it. ccx merges a piece once: what the repair changed after that merge is for the lead to merge.
-    One still in its worktree is landed after the yes; what waits on it waits for that."""
-    branch = ", merge what is new on its branch" if it.get("merged") else ""
-    if branch and it.get("branch"):
-        branch += f" {it['branch']}"
-    return (f"check the repair {run or repair_to_judge(it)}{branch} and confirm it with `ccx q done {it['id']} --ok 1` "
-            "if it is right" + (f", then land it with `ccx q accept {it['id']}`"
-                                     if it.get("worktree") and not it.get("merged") else ""))
+    Keep a verify receipt's confirmation tied to the named repair. One still in its worktree is landed after
+    the yes; what waits on it waits for that."""
+    from .lang import say
+    run = run or repair_to_judge(it)
+    if it.get("merged"):
+        branch = f" {it['branch']}" if it.get("branch") else ""
+        confirm = f"ccx verify {run} --ok 1" if by_run else f"ccx q done {it['id']} --ok 1"
+        return say("hint_queue_repair_merged", run=run, confirm=confirm, branch=branch)
+    return say("hint_queue_repair", run=run, id=it["id"]) + (
+        say("hint_queue_repair_land", id=it["id"]) if it.get("worktree") else "")
 
 
 def _hold_redo(q: dict, it: dict, run: str, detail: str) -> None:
     """#2303: hold all downstream work, even through an already accepted piece. Only a pending branch
     can still supply evidence via q accept --check, so leave that piece itself open to the joint check."""
+    from .lang import current, say
+    lang = current()
     pending = it.get("worktree") and not it.get("merged") and not accepted(it)
     if pending:
-        action = f"review the repair and give `ccx q accept {it['id']}` a joint --check"
+        action = say("hint_queue_redo_joint", lang=lang, id=it["id"])
     elif it.get("merged"):
         action = repair_next(it, run)
     else:
-        action = f"once you checked the work, `ccx verify {run} --ok 1`"
-    reason = detail or "no valid check, review or approval for this write"
-    explanation = f"the newer run {run} has not passed (not verified: {reason}): {action}"
+        action = say("hint_queue_redo_verify", lang=lang, run=run)
+    reason = detail or say("hint_queue_redo_missing", lang=lang)
+    explanation = say("hint_queue_redo_hold", lang=lang, run=run, action=action, reason=reason)
     if not pending:
         it["rejected"] = explanation
     # Only the details view may name a program from the task directory or quote a check's output.
     notice = explanation
     if detail:
-        merge = "merge the repair before confirming it; " if it.get("merged") else ""
-        notice = f"the repair's check passed but is not counted; {merge}see the queue for details"
+        notice = (say("hint_queue_redo_weak_merged", lang=lang) if it.get("merged")
+                  else say("hint_queue_redo_weak", lang=lang))
     q.setdefault("unverified_redos", {})[it["id"]] = {"why": explanation, "notice": notice}
 
 
@@ -1179,7 +1184,8 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
     for item_id, it in items.items():
         first = it["run"]
         bound = it.get("verdict_run", first)
-        rejected = (assess(rec(first))["decision"] == "rejected"
+        # A yes on an older run can be recorded without lifting the queue's rejection (not_updated).
+        rejected = (it.get("verdict") is False or assess(rec(first))["decision"] == "rejected"
                     or any(redoes(r, first) for r in _later_said_no(said, labels, item_id, first)))
         if not rejected and bound == first and decision_runs is None and item_id not in also:
             continue
@@ -1279,12 +1285,13 @@ def _later_said_no(said: dict, labels: dict, item_id: str, first: str) -> list[s
 
 
 def _maybe_rejected(p, q: dict) -> bool:
-    """Could judged() mark anything? From the ledger alone (`ccx verify` writes there too): no run record is read."""
+    """Could judged() mark anything? Check the queue and ledger without reading run records."""
     items = [(i, it["run"]) for i, it in q["items"].items() if it.get("run") and it.get("status") == "done"]
     if not items:
         return False
     said, labels = _ledger_says(p)
-    return any(said.get(run) is False or _later_said_no(said, labels, i, run) for i, run in items)
+    return any(q["items"][i].get("verdict") is False or said.get(run) is False or _later_said_no(said, labels, i, run)
+               for i, run in items)
 
 
 def _run_ok(record: dict) -> bool:

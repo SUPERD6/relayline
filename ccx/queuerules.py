@@ -390,10 +390,10 @@ def _redone(p, record: dict, it: dict) -> tuple[bool, str | None]:
     return (True, None) if redo or it.get("run") and _redo_of(p, record, it["run"])[0] else (False, unknown)
 
 
-def _not_the_last(p, root: Path, item_id: str, record: dict) -> dict | None:
+def _not_the_last(p, root: Path, it: dict, record: dict) -> dict | None:
     """#1652: why a yes to this run does not approve a rejected piece: a newer one of the piece speaks for it, or a
     record cannot be read. None when this run is the last one."""
-    rid = record["run_id"]
+    item_id, rid = it["id"], record["run_id"]
     found = wq.judge_runs(p, wq.load(root), [item_id], dry_run=True).get(item_id) if p else None
     if not found:
         return None
@@ -417,6 +417,10 @@ def _not_the_last(p, root: Path, item_id: str, record: dict) -> dict | None:
         return {"why": f"{why}; you judged it wrong",
                 "next": f"the verdict on {rid} is written; {item_id} stays rejected. To go on from {rid}: "
                         f'ccx resume {rid} --brief-file FILE (what is still to do), then judge that run'}
+    if it.get("merged"):
+        from .lang import say
+        return {"why": why, "next": say("hint_queue_old_approval", run=rid, id=item_id,
+                                       action=wq.repair_next(it, new, by_run=True))}
     return {"why": why,
             "next": f"the verdict on {rid} is written; {item_id} stays rejected until you look at {new}: "
                     f"ccx verify {new} --ok 1 if it is right"}
@@ -466,7 +470,7 @@ def _on_its_piece(record: dict, *, granted: bool = False, p=None) -> dict | None
             if not verified and not (done and it.get("verdict") is not None and (settled == rid or redo)):
                 return None
             if (record["verdict"]["ok"] and it.get("verdict") is False
-                    and (last := _not_the_last(p, root, item_id, record))):
+                    and (last := _not_the_last(p, root, it, record))):
                 return {"not_updated": last}
             event = {"ev": "update", "id": item_id, "status": "done", "verdict_run": rid, "verdict": record["verdict"]["ok"],
                      **({"verified_run": rid} if verified else {})}
