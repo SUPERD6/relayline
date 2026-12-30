@@ -292,10 +292,10 @@ class Reads:
         self._queue_read = dict.fromkeys({*self.catalog(), *(j.root for j in jobs.values() if j.root)}, False)
         for root in self._queue_read:
             try:
-                journal, checked, legacy_owner = queue.journal_source(root, self.p)
+                journal, checked, before_takeover = queue.journal_source(root, self.p)
                 info = RecordInfo(owner=root, refresh=self.shared.queue_refresh.get(root))
                 events = self.rd.records(journal, queue.read_event, info=info)
-                q = question_queue(root, info.stat, events, info.owner_stat, before_takeover=legacy_owner is not None)
+                q = question_queue(root, info.stat, events, info.owner_stat, before_takeover=before_takeover)
                 if not checked or info.skipped:
                     self.unread.add("needs")
                 else:

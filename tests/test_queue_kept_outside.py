@@ -192,26 +192,38 @@ def test_what_is_written_after_that_does_not_come_in_with_it(root, tmp_path):
     assert len(waits(root)) == 3
 
 
-def test_a_sync_in_another_project_does_not_stop_the_first_write(root, tmp_path):
+@pytest.mark.parametrize("where, times", [("away", 1), ("away", 99), ("here", 1), ("here", 99)])
+def test_a_sync_during_the_first_write(root, tmp_path, where, times):
     away = (tmp_path / "away").resolve()
     old_queue(away)
+    if where == "here":
+        old_queue(root)
+    synced = away if where == "away" else root
     read = queuecopy._read
     seen = []
 
     def sync(f, *args):
         data = read(f, *args)
-        if f == there(away) and not seen:
-            f.write_bytes(data.replace(b"Old", b"New"))
-            seen.append(f.read_bytes())
+        if f == there(synced) and len(seen) < times and not queuecopy.begun(paths()):
+            seen.append(data.replace(b"Old", b"New") if not seen else data + b"\n")
+            f.write_bytes(seen[-1])
         return data
 
-    with mock.patch.object(queuecopy, "_known", return_value={away}), mock.patch.object(queuecopy, "_read", sync):
+    with mock.patch.object(queuecopy, "_known", return_value={away}), mock.patch.object(queuecopy, "_read", sync), \
+            mock.patch.object(queuecopy.time, "sleep"):
+        if (where, times) == ("here", 99):
+            with pytest.raises(OSError, match="another program keeps writing"):
+                wq.add(root, "One", "b")
+            assert there(root).read_bytes() == seen[-1] and queuecopy.copy_of(paths(), root) is None
+            return
         wq.add(root, "One", "b")
-    assert titles(root) == ["One"]
-    assert seen == [there(away).read_bytes()] and b"New" in seen[0]
-    assert queuecopy.copy_of(paths(), away) is None
+    assert titles(root) == (["One"] if where == "away" else ["New", "One"])
     done = json.loads((queuecopy.folder(paths()) / "begun.json").read_text(encoding="utf-8"))
-    assert done["not_read"] == [str(away)]
+    if times == 1:
+        assert titles(away) == ["New" if where == "away" else "Old"] and "not_read" not in done
+    else:
+        assert done["not_read"] == [str(away)] and queuecopy.copy_of(paths(), away) is None
+        assert there(away).read_bytes() == seen[-1]
 
 
 def test_a_queue_that_cannot_be_read_then_is_left_to_the_person(root, tmp_path):

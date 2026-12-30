@@ -51,6 +51,18 @@ def _stamp(st):
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 
+def _folder(owner: Path | None) -> os.stat_result | None:
+    """None too for one that is not there (renamed, or on a disk that is not connected): ccx's own copy is still read."""
+    try:
+        return owner.stat() if owner is not None else None
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def _same_folder(before: os.stat_result | None, now: os.stat_result | None) -> bool:
+    return before is now if before is None or now is None else os.path.samestat(before, now)
+
+
 class Reader:
     """Keeps what it read between polls: a file is parsed again only when its mtime or size changed, and the
     ledger and live session files are read from where the last read stopped."""
@@ -147,7 +159,7 @@ class Reader:
                     reset = (hashlib.sha256(head).digest(), hashlib.sha256(tail).digest()) != t["edges"]
                 if reset:
                     owner = info.owner if info else None
-                    owner_stat = owner.stat() if owner is not None else None
+                    owner_stat = _folder(owner)
                     if owner is not None and not os.path.samestat(st, f.stat()):
                         raise OSError("journal moved while opening it")
                     self._line_generation += 1
@@ -188,8 +200,7 @@ class Reader:
         key = (f, _fold_record.__name__)                # one state per file: it has one owner
         last = self._tail.get(key)
         if info and last and (last.get("refresh") is not info.refresh or last["stat"] is None
-                              or info.owner is not None and (last["owner_stat"] is None
-                                  or not os.path.samestat(last["owner_stat"], info.owner.stat()))):
+                              or not _same_folder(last["owner_stat"], _folder(info.owner))):
             self._tail.pop(key)                        # don't use stale or unidentified rows even as a fallback
             last = None
         self.shut.discard(f)

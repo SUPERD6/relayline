@@ -44,9 +44,11 @@ def question_key(q: dict, item: dict, question: dict) -> str:
                                  q["question_events"][item["id"]], question])
 
 
-def _journal(owner: os.stat_result, source: os.stat_result | None, head: dict) -> tuple:
-    # Folder numbers may be reused across devices even when the shared copy has not moved.
-    return owner.st_ino, owner.st_dev, queuecopy.journal_id(source, head)
+def _journal(owner: os.stat_result | None, source: os.stat_result | None, head: dict) -> tuple:
+    # Folder numbers may be reused across devices even when the shared copy has not moved. No folder: the questions are
+    # still shown, and no answer can match them until it is back.
+    node, dev = (owner.st_ino, owner.st_dev) if owner else (None, None)
+    return node, dev, queuecopy.journal_id(source, head if head.get("ev") == "queue" else {"node": node})
 
 
 def question_queue(root: Path, source: os.stat_result | None, events: list[dict], owner: os.stat_result | None,
@@ -57,14 +59,13 @@ def question_queue(root: Path, source: os.stat_result | None, events: list[dict]
     if q["items"]:
         q["question_events"] = question_events
         # Before takeover the folder and file we opened count, never a header in the project's own file.
-        if owner is None:
-            raise ValueError("answer_conflict")
-        head = events[0] if not before_takeover and events[0].get("ev") == "queue" else {"node": owner.st_ino}
-        q["journal_id"] = _journal(owner, source, head)
+        q["journal_id"] = _journal(owner, source, {} if before_takeover else events[0])
     return q
 
 
 def decide(root: Path, question_id: str, answer: str, *, expected: str | None = None) -> dict:
+    if not root.is_dir():                        # the lock would make an empty folder there
+        raise ValueError(f"the folder {root} is not there now")
     with queue._lock(root) as held:
         owner = root.stat()
         source, events, original_lines = queue.journal_events(root)

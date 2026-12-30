@@ -57,12 +57,12 @@ def journal(root: Path, p=None) -> Path:
     return queuecopy.read_from(p or paths(), root)
 
 
-def journal_source(root: Path, p) -> tuple[Path, bool, Path | None]:
-    """The readable journal, whether the source could be checked and, only before takeover, the folder whose number is not yet
-    in a header."""
+def journal_source(root: Path, p) -> tuple[Path, bool, bool]:
+    """The readable journal, whether the source could be checked and whether it is still the project's own file (before
+    takeover, so no header gives the folder's number)."""
     from . import queuecopy
     f, checked = queuecopy.journal_status(p, root)
-    return f, checked, root if f == _file(root) else None
+    return f, checked, f == _file(root)
 
 
 _WINDOWS = os.name == "nt"

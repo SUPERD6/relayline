@@ -1755,6 +1755,47 @@ class TestQueueAnswer(Calls):
         self.check_replaced(before)
         self.assertEqual(queue.journal(moved).read_bytes(), original)
 
+    def test_a_question_of_a_folder_that_is_away_is_still_listed(self):
+        self.hold("Plot rainfall")
+        before, = self.ask("look")["needs"]
+        away = self.work.rename(self.work.with_name("away"))
+        for api in (self.api, type(self.api)(self.p)):       # one that has read it before, and a new one
+            with mock.patch.object(self, "api", api):
+                shown = self.ask("look")
+                need, = shown["needs"]
+                self.assertEqual((need["ask"], shown.get("unread")), (before["ask"], None))
+                self.no("cannot", "answer", need=need["id"], option="blue", request_id="away")
+                self.assertFalse(self.work.exists())         # nor made anew for the lock
+        away.rename(self.work)
+        current, = self.ask("look")["needs"]
+        self.assertEqual(current["id"], before["id"])
+        self.ask("answer", need=current["id"], option="red", request_id="back")
+        self.assertEqual(queue.load(self.work)["items"]["q1"]["questions"][0]["answer"], "red")
+
+    def test_an_answer_to_a_queue_whose_first_line_is_damaged(self):
+        self.hold("Plot rainfall")
+        journal = queue.journal(self.work)
+        journal.write_bytes(b"{damaged\n" + journal.read_bytes().partition(b"\n")[2])
+        need, = self.ask("look")["needs"]
+        self.ask("answer", need=need["id"], option="red", request_id="new")
+        self.assertEqual(queue.load(self.work)["items"]["q1"]["questions"][0]["answer"], "red")
+        self.assertEqual(json.loads(journal.read_bytes().partition(b"\n")[0])["ev"], "queue")
+
+    def test_an_answer_that_is_saved_is_not_called_changed_for_a_line_behind_it(self):
+        self.hold("Plot rainfall")
+        need, = self.ask("look")["needs"]
+        journal, put = queue.journal(self.work), queuecopy._put
+
+        def and_more(fh, data):
+            put(fh, data)
+            if b'"answer": "red"' in data and queuecopy._there(journal, fh):
+                with journal.open("ab") as f:
+                    f.write(b'{"ev": "budget", "usd": 5, "ts": 1700000001}\n')
+
+        with mock.patch.object(queuecopy, "_put", and_more):
+            self.ask("answer", need=need["id"], option="red", request_id="new")
+        self.assertEqual(queue.load(self.work)["items"]["q1"]["questions"][0]["answer"], "red")
+
     def test_an_answer_in_a_moved_project_can_be_its_first_write_there(self):
         self.hold("Plot rainfall")
         moved = self.work.rename(self.work.with_name("moved"))

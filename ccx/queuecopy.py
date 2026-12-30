@@ -444,6 +444,13 @@ class _SourceChanged(ValueError):
         super().__init__("answer_conflict")
 
 
+def _there(f: Path, fh) -> bool:
+    try:
+        return os.path.samestat(os.fstat(fh.fileno()), f.stat())
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
 def _check_path(f: Path, opened: os.stat_result) -> None:
     try:
         if same_version(opened, f.stat()):
@@ -552,8 +559,8 @@ def _add(f: Path, data: bytes, check_source=None) -> None:
             else:
                 os.ftruncate(fh.fileno(), cut)
         _put(fh, data)
-        if check_source:
-            _check_path(f, os.fstat(fh.fileno()))
+        if check_source and not _there(f, fh):      # just the file: more lines behind this one are fine
+            raise _SourceChanged()
 
 
 def begin(p, root: Path | None = None, cwd: Path | str | None = None) -> None:
@@ -569,18 +576,27 @@ def begin(p, root: Path | None = None, cwd: Path | str | None = None) -> None:
         left = []
         for r in {*([here] if here else []), *_known(p, cwd)}:
             try:
-                there = in_project(r)
-                sources = {}
-                if copy_of(p, r) is None and _is_file(there) and (data := _read(there, 3.0, sources)) is not None:
-                    origin = journal_id(sources[there], {"node": _node(r)})
-                    _replace(_room(p, r), _joined(_from_before(_lines(data))), head=_head(r, origin=origin),
-                             takeover=(there, sources[there], data))
-            except (_SourceChanged, OSError) as e:
-                if r == here or isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EROFS):
+                _take_over(p, r)
+            except OSError as e:
+                if r == here or e.errno in (errno.ENOSPC, errno.EROFS):
                     raise
                 left.append(str(r))
         jsonfile.atomic_json(folder(p) / "begun.json", {"fmt": FMT, "ccx": __version__, "ts": time.time(),
                                                         **({"not_read": left} if left else {})})
+
+
+def _take_over(p, root: Path) -> None:
+    there = in_project(root)
+    for _ in range(20):                                 # again when somebody wrote to it in between
+        sources = {}
+        if copy_of(p, root) is not None or not _is_file(there) or (data := _read(there, 3.0, sources)) is None:
+            return
+        try:
+            return _replace(_room(p, root), _joined(_from_before(_lines(data))), takeover=(there, sources[there], data),
+                            head=_head(root, origin=journal_id(sources[there], {"node": _node(root)})))
+        except _SourceChanged:
+            time.sleep(0.05)
+    raise OSError(errno.EBUSY, "another program keeps writing to this queue, try again in a moment", str(there))
 
 
 def with_a_queue(p):
@@ -676,7 +692,7 @@ def _for_write(p, root: Path, check_source=None) -> Seen:
     if check_source:
         check_source(sources.get(seen.source), seen.head, seen.lines)
     if source in sources:
-        head["origin"] = journal_id(sources[source], head)
+        head["origin"] = journal_id(sources[source], head if head.get("ev") == "queue" else {"node": _node(root)})
     return seen
 
 
