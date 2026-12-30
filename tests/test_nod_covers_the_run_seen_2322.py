@@ -456,7 +456,22 @@ class TestWhatLands(LandEnv):
         self.assertFalse(self.accept(a, "--dry-run").get("refused"))          # it began after that: what it knew of is in its own record
         self.record(first, review={"verdict": "issues", "late": True, "issues": ["wrong"], "at": 9e9})
         for flags in (("--dry-run",), ()):
-            self.assertIn(f"the review of run {first} ended after", self.accept(a, *flags, code=2)["refused"][0]["why"])
+            self.assertIn(f"its first run's review found issues, and its work went on in {new}", self.accept(a, *flags, code=2)["refused"][0]["why"])
+        self.assertIsNone(self.text())
+        self.verdict(new, True)
+        self.accept(a)
+        self.assertEqual(self.text(), "two\n")
+
+    def test_a_last_run_that_broke_off_proves_nothing(self):
+        """Also with a joint check: the work was left half done, and one that waits for a look lands on that check."""
+        self.repo()
+        good, _ = self.joint()
+        a = self.piece("writer", {"a.txt": "one\n"})
+        new = self.writes(self.items()[a]["run"], "20990101-000000-more", "two\n",
+                          result={"status": "blocked", "summary": "half of it"}, check={"cmd": "x", "passed": True})
+        queue.update(self.work, a, status="unverified")
+        for flags in (("--dry-run",), (), ("--check", good)):
+            self.assertIn(f"went on in {new}, which did not end well", self.accept(a, *flags, code=2)["refused"][0]["why"])
         self.assertIsNone(self.text())
         self.verdict(new, True)
         self.accept(a)

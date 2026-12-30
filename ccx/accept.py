@@ -96,10 +96,18 @@ def problems_open(rec: dict, said: dict) -> bool:
     return said["review"] == "issues" or said["review"] == "owed" and bool(open_issues(rec))
 
 
-def _found_since(p, it: dict, rec: dict, said: dict) -> str | None:
-    """The first run of a piece, when its review ended with problems after `rec`, its last one, had begun: that one knew of none."""
-    first = _rec(p, it.get("run")) if rec["run_id"] != it.get("run") and said["decision"] != "accepted" else None
-    return it["run"] if first and late_problems(first) and first["review"].get("at", 0) > (rec.get("ts") or 0) else None
+def _last_run_is_no_proof(p, it: dict, rec: dict, said: dict) -> str | None:
+    """`rec`: the last run of a piece, when nobody said yes to it. Why it says nothing for what is there now: it did not end
+    well, or the review of the first run ended with problems after it had begun, so it knew of none."""
+    from .verdicts import how_it_ended
+    if rec["run_id"] == it.get("run") or said["decision"] == "accepted" or rec.get("state") == "running":
+        return None
+    first, (status, why) = _rec(p, it.get("run")), how_it_ended(rec)
+    broke_off = f"which did not end well ({why or status})" if status not in ("done", "unverified") else ""
+    if first and (problems_open(first, assess(first)) if broke_off else
+                  late_problems(first) and first["review"].get("at", 0) > (rec.get("ts") or 0)):
+        return f"its first run's review found issues, and its work went on in {rec['run_id']}, {broke_off or 'which had begun before that'}"
+    return f"its work went on in {rec['run_id']}, {broke_off}" if broke_off else None
 
 
 def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool = False, *,
@@ -179,9 +187,9 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
                 f"the review of run {left.get('run')}, which it goes on from, found issues and none has seen that work since"
                 if (left := open_issues(now)) else "its run's review found issues") + (f": fix it (`ccx resume {now['run_id']}`), or verify it ok "
                                                     f"first (`ccx verify {now['run_id']} --ok 1`)")
-    if old := _found_since(p, it, now, said):
-        return (f"the review of run {old} ended after its work went on in {now['run_id']}, and found issues: fix them (`ccx resume "
-                f"{now['run_id']}`), or say that it is right now (`ccx verify {now['run_id']} --ok 1`)")
+    if no := _last_run_is_no_proof(p, it, now, said):
+        return (f"{no}: look at it, and go on with it (`ccx resume {now['run_id']}`), or say that it is right now "
+                f"(`ccx verify {now['run_id']} --ok 1`)")
     if not it.get("worktree"):
         return None  # explicitly named unverified piece, already in the project
     if not Path(it["worktree"]).exists() or autonomy._git(Path(it["worktree"]), "rev-parse", "HEAD")[0] != 0:
@@ -1413,8 +1421,8 @@ def _decision_error(p, it, q, deps, known) -> tuple[str | None, bool]:
     said = assess(rec)
     if late_problems(rec) or problems_open(rec, said) and said["decision"] != "accepted":
         return f"a review of run {run} that ended during acceptance found issues", False
-    if old := _found_since(p, it, rec, said):
-        return f"a review of run {old} that ended during acceptance found issues", False
+    if no := _last_run_is_no_proof(p, it, rec, said):
+        return f"changed during acceptance: {no}", False
     if why := _dependency_error(q, deps, known):
         return why, True
     held = sorted(d for d in deps if d not in items or not wq.accepted(items[d], q=q))
