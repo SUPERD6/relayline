@@ -87,7 +87,8 @@ def _row(p, root: Path, top: Path, q: dict, run: str) -> tuple[str | None, dict 
             return piece["id"], None, None                 # else the row goes back to this one
     piece = piece or next((it for i in chain for it in items.values() if it.get("adopted") and it.get("run") == i
                            and not it.get("worktree")), None)                        # left out before (queuerules.leave_out)
-    if piece and piece.get("worktree") and (piece["run"] == run or not piece.get("adopted") and not piece.get("merged")):
+    if piece and piece.get("worktree") and (piece["run"] == run or not piece.get("adopted") and (
+            not piece.get("merged") or piece.get("verdict_run") == run)):          # a repair of it, under another label
         return piece["id"], None, None
     said = rec.get("verdict") or {}
     yes = said.get("ok") is True and not said.get("soft")

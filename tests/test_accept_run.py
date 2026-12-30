@@ -70,6 +70,18 @@ def proj(tmp_path):
     e.tearDown()
 
 
+def test_a_run_that_goes_on_after_it_landed_has_a_row_of_its_own(proj):
+    """#2322: what is asked for is the run that went on; the row of the first one stays done."""
+    from ccx import ui
+    first = proj.give("open('a.txt','w').write('two\\n')", "change a")["run_id"]
+    row = proj.accept(first)["accepted"][0]["id"]
+    new = proj.give("open('a.txt','w').write('three\\n')", "more", after=first)["run_id"]
+    assert "newer_run" not in wq.judged(Paths(proj.hub), wq.load(proj.work))["items"][row]
+    tasks = [t for pr in ui.collect(Paths(proj.hub), quota_wait=False)["projects"] for t in pr["tasks"]]
+    assert [pc["status"] for t in tasks for pc in t["pieces"] if pc.get("qid") == row] == ["done"]
+    assert proj.accept(new)["accepted"] and (proj.work / "a.txt").read_text(encoding="utf-8") == "three\n"
+
+
 def test_a_run_nobody_queued_lands(proj):
     run = proj.give("open('a.txt','w').write('two\\n'); open('new.txt','w').write('n')", "change a")["run_id"]
     before = proj.state()

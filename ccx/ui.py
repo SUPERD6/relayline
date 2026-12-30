@@ -851,7 +851,7 @@ def _run_of(it: dict, recs: dict) -> str | None:
 
 def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, now: float) -> list[dict]:
     items, earlier = q["items"], _earlier(rd)
-    newer = wq.newer_runs(rd.p, q)
+    newer = wq.newer_runs(rd.p, q, rd.ledger_rows(), recs)
 
     def one(it: dict) -> dict:
         rid = _run_of(it, recs)

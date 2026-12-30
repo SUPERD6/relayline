@@ -2,8 +2,10 @@
 piece starts (#2296, #2322) or before it lands in the project, and a repair that has its yes lands with `ccx q accept`
 (#1649)."""
 import json
+import os
 import subprocess
 from pathlib import Path
+from unittest import mock
 
 from test_queue_accept import git
 from test_queue_rejected_1224 import RejectEnv
@@ -212,15 +214,31 @@ class TestWaysOnThatAreEasyToMiss(NodEnv):
         self.say_yes("done", a, first)
         said = self.go_on(first, "20990101-000000-said", resume_chain=0)
         self.assertEqual(self.gated(), [b])
-        self.looked_at(a, b, self.go_on(said, "20990102-000000-more", later=2, state="running", resume_chain=1))
+        self.looked_at(a, b, self.go_on(said, "20990102-000000-more", later=2, resume_chain=1))
 
     def test_behind_a_record_that_is_gone(self):
+        for more in ({}, {"label": "other"}):
+            with self.subTest(more):
+                self.tearDown()
+                self.setUp()
+                a, b, first = self.pair()
+                self.say_yes("done", a, first)
+                gone = self.go_on(first, "20990101-000000-gone")
+                new = self.go_on(gone, "20990102-000000-more", later=2, **more)
+                (self.hub / "ccx" / "runs" / gone / "run.json").unlink()
+                self.nothing_starts(a, b, new)
+
+    def test_a_real_question_leaves_a_link(self):
         a, b, first = self.pair()
         self.say_yes("done", a, first)
-        gone = self.go_on(first, "20990101-000000-gone")
-        new = self.go_on(gone, "20990102-000000-more", later=2)
-        (self.hub / "ccx" / "runs" / gone / "run.json").unlink()
-        self.nothing_starts(a, b, new)
+        from ccx import delegate
+        req = delegate.Request(to="codex", brief="a board message", resume_run=first, caller="claude", escalate=False, cwd=self.work,
+                               side_message=True, review="off")
+        with mock.patch.dict(os.environ, {**self.env, "CCX_HUB": str(self.hub)}):
+            said = delegate.run(req, Paths(self.hub))["run_id"]
+        self.assertTrue((self.hub / "ccx" / "runs" / first / f"q-resume.{said}").exists())
+        self.assertEqual(self.gated(), [b])
+        self.looked_at(a, b, self.go_on(said, "20990102-000000-more", later=2, resume_chain=1))
 
     def test_another_piece_that_goes_on_in_the_same_conversation(self):
         a, b, first = self.pair()
@@ -360,9 +378,40 @@ class TestWhatLands(LandEnv):
                     self.assertIn(new, json.dumps(self.accept(*(["--all-ready"] if grant else [a]), code=2)["refused"]))
                     self.assertIsNone(self.text())
 
-    def test_its_last_run_is_looked_at_again_after_the_joint_check(self):
-        from unittest import mock
+    def test_a_repair_under_another_label_waits_for_its_merge(self):
+        """The yes to it is one to the piece: what waits for that one starts once the repair is in the project."""
+        for by_run in (False, True):
+            with self.subTest(by_run=by_run):
+                self.tearDown()
+                self.setUp()
+                self.repo()
+                a = self.piece("writer", {"a.txt": "one\n"})
+                b = queue.add(self.work, "reader", "read a.txt", deps=[a], mode="read")["id"]
+                first = self.items()[a]["run"]
+                self.verdict(first, True)
+                self.accept(a)
+                new = self.writes(first, "20990101-000000-more", "two\n", label="other")
+                self.assertEqual(self.gated(), [])
+                said = self.verdict(new, True)
+                self.assertIn(f"ccx q accept {a}", said["not_merged"]["next"])
+                self.assertNotIn("not_in_project", said)
+                self.assertEqual((self.ready(), self.gated(), self.items()[a]["verdict_run"]), ([], [], new))
+                self.accept(new if by_run else a)
+                self.assertEqual((self.text(), self.ready(), self.gated(), len(self.items())), ("two\n", [b], [b], 2))
 
+    def test_a_piece_that_was_not_verified_is_judged_by_its_last_run(self):
+        self.repo()
+        a = self.piece("writer", {"a.txt": "one\n"})
+        first = self.items()[a]["run"]
+        queue.update(self.work, a, status="unverified")
+        self.record(first, fix_round_not_started="x", review={"verdict": "issues", "late": True, "issues": ["wrong"], "at": 1.0})
+        new = self.writes(first, "20990101-000000-more", "two\n")
+        self.verdict(new, True)
+        self.assertEqual((self.items()[a]["status"], self.items()[a]["verdict_run"]), ("done", new))
+        self.assertEqual([x["id"] for x in self.accept(a)["accepted"]], [a])
+        self.assertEqual(self.text(), "two\n")
+
+    def test_its_last_run_is_looked_at_again_after_the_joint_check(self):
         from ccx import accept
         from ccx.config import load_config
         self.repo()
@@ -447,7 +496,8 @@ class TestARepairLands(LandEnv):
         self.accept(a)
         self.assertEqual(self.j("undo", new, "--apply")["applied"], True)
         self.assertEqual((self.text(), self.ready()), ("one\n", []))
-        self.ccx("q", "accept", a)                              # whatever it says now, the first merge keeps its own record
+        git(self.work, "revert", "--no-edit", "HEAD")           # the person wants it after all
+        self.assertEqual([x["run"] for x in self.accept(a)["accepted"]], [new])
         self.assertEqual((runs / first / "merge.json").read_text(encoding="utf-8"), old)
 
     def test_a_joint_check_that_fails_takes_only_the_repair_back(self):

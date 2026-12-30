@@ -1101,7 +1101,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                     got["stop"] = stop
                 raise wq.StartRefused(stop["stopped"])
             if gone := ((wq.waits_for(q, current) if gate else wq.not_accepted(q, current))        # taken out since the round began,
-                        and wq.not_accepted(wq.judged(p, q), current, gate)):                      # or, with --gate, gone on with
+                        and wq.not_accepted(wq.judged(p, q, only=wq.prerequisites(q, current["id"])), current, gate)):                      # or, with --gate, gone on with
                 raise wq.StartRefused(f"it waits for {', '.join(gone)} again")
             if batch and not batch.allows(current):
                 return False

@@ -1072,12 +1072,13 @@ def look_again(it: dict) -> str:
         say("hint_queue_repair_land", id=it["id"]) if it.get("worktree") else "")
 
 
-def newer_runs(p, q: dict) -> dict[str, str]:
-    """Piece -> the run in which its work went on after the yes, by the same rule as `ccx q ls`. For a page: `q` is not marked."""
+def newer_runs(p, q: dict, rows=None, recs=None) -> dict[str, str]:
+    """Piece -> the run in which its work went on after the yes, by the same rule as `ccx q ls`. For a page: `q` is not marked.
+    `rows`, `recs`: the ledger and the run records that it has read already."""
     yes = {i: dict(it) for i, it in q["items"].items() if it.get("verdict") is True and it.get("status") == "done"}
     try:
-        return {i: run for i, it in judged(p, {"items": yes})["items"].items() if (run := yes_is_older(it))} if yes else {}
-    except (OSError, ValueError):
+        return {i: run for i, it in judged(p, {"items": yes}, rows=rows, recs=recs)["items"].items() if (run := yes_is_older(it))} if yes else {}
+    except (OSError, ValueError, RecursionError):
         return {}
 
 
@@ -1237,7 +1238,8 @@ def decision_lock(p, root: Path, runs):
         yield check
 
 
-def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None = None, dry_run=False) -> dict:
+def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None = None, dry_run=False,
+           only=None, rows=None, recs=None) -> dict:
     """#1224: read what was said about each done item's run and mark q (from load(); in memory only, never written).
 
     `rejected` (a done item): why nothing may build on it, with what to do. The newest run of the piece (the item's
@@ -1257,20 +1259,21 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
     even if the ledger append failed. Ordinary accept, q done and its preview must agree on the latest run.
     For a decision, report the runs we could confirm per piece, even before a rejection. This lets the
     caller detect a lost resume on a later read and lock just the runs involved in each decision. Check their
-    records too: a verdict can be saved before its ledger entry (#1414)."""
+    records too: a verdict can be saved before its ledger entry (#1414).
+    `only`: mark no other pieces. `rows`, `recs`: the ledger and the records by run, where the caller has them already."""
     from . import ledger, notin
     from .assessment import MUTUAL, assess, check_not_counted, unverified_write, why_stop
     from .wholejob import only_an_answer, said as said_of, whole
 
     also = set(also)
-    items = {i: it for i, it in q["items"].items() if it.get("run") and (it.get("status") == "done" or i in also)}
+    items = {i: it for i, it in q["items"].items() if it.get("run") and (only is None or i in only) and (it.get("status") == "done" or i in also)}
     if not items:
         return q
     deciding = bool(also) or decision_runs is not None
-    rec = _records(p, confirm=deciding)
+    rec = _records(p, confirm=deciding, known=recs)
     locations = {} if deciding else None
     resumed: dict[str | None, list[str]] = {}
-    said, labels = _ledger_says(p, locations, resumed)
+    said, labels = _ledger_says(p, locations, resumed, rows)
 
     def parent_run(r):
         """The run this one redoes: not one it only shares a session with for a new piece (`continued`)."""
@@ -1317,7 +1320,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
                 found.append((float(ts) if isinstance(ts, (int, float)) else 0.0, r))
             elif gap and same:
                 missing |= gap
-            if gap and its == label and record.get("cwd") == cwd:
+            if gap and (its == label or r in linked or r in resumed.get(cwd, ())) and record.get("cwd") == cwd:
                 cut_off.append(r)
         return found, min(missing, default=None), cut_off
 
@@ -1412,7 +1415,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
                 raise ValueError(error)
         if new != first:
             it["latest_run"] = new
-        if last_run and last_run != new and it.get("verdict") is not False and said_of(rec(last_run) or {}) is not True:
+        if last_run and last_run != new and not (it.get("adopted") and it.get("merged")) and it.get("verdict") is not False and said_of(rec(last_run) or {}) is not True:
             it["newer_run"] = last_run
         if not rejected or it["status"] != "done":
             continue
@@ -1435,10 +1438,10 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
     return q
 
 
-def _records(p, *, confirm=False):
-    """run id -> its record (None when missing or unreadable), each read once."""
+def _records(p, *, confirm=False, known=None):
+    """run id -> its record (None when missing or unreadable), each read once. `known`: those the caller has read already."""
     from . import ledger
-    cache: dict = {}
+    cache: dict = dict(known or {})
 
     def rec(run_id):
         if run_id not in cache:
@@ -1468,13 +1471,13 @@ def _resumes(p, runs) -> set[str]:
     return out
 
 
-def _ledger_says(p, locations=None, resumed=None) -> tuple[dict, dict]:
+def _ledger_says(p, locations=None, resumed=None, rows=None) -> tuple[dict, dict]:
     """Last explicit verdicts and run labels by ID. For decisions, collect working directories in the same read.
     `resumed`: gets the runs that went on with an earlier one, by the folder they worked in."""
     from . import ledger
     said: dict = {}
     labels: dict = {}
-    for row in ledger.rows(p):
+    for row in ledger.rows(p) if rows is None else rows:
         run_id = row.get("run_id")
         if not isinstance(run_id, str):
             continue

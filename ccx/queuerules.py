@@ -287,7 +287,7 @@ def _keys_left(root: Path, ids: list[str]) -> dict:
 
 def check_run_verdict(record: dict, p=None) -> None:
     """Call before a verdict is written: raises when `record_run_verdict` could not read the queue it has to update."""
-    for root, item_id in _verdict_queues(record):
+    for root, item_id in _judged_pieces(p, record):
         it = wq.items_or(root, "so the verdict was not written").get(item_id, {})
         if record.get("run_id") in (it.get("run"), wq.settled_run(it)) or _redone(p, record, it)[0]:
             wq.writable(root)
@@ -310,6 +310,17 @@ def _verdict_queues(record: dict) -> list[tuple[Path, str]]:
         return [(repo, i) for i, it in items.items() if it.get("adopted") and rid in (it.get("run"), it.get("verdict_run"))]
     roots = dict.fromkeys((Path(asked) if asked else None, repo, Path(cwd), Path.cwd() if repo else None))
     return [(root, label[2:]) for root in roots if root is not None and wq.journal(root).is_file()]
+
+
+def _judged_pieces(p, record: dict) -> list[tuple[Path, str]]:
+    """_verdict_queues, and for a run that went on with the work of a piece under another label the piece (#2322)."""
+    out, up, seen = _verdict_queues(record), record, set()
+    while p and up and not out and not up.get("continued") and isinstance(parent := up.get("resumed_from"), str) and parent not in seen:
+        seen.add(parent)
+        up = ledger.look_record(p.runs / parent / "run.json")[0]
+        if up and str(up.get("label") or "").startswith("q:"):
+            return _verdict_queues(up)
+    return out
 
 
 def lists_of(record: dict) -> list[Path]:
@@ -407,7 +418,7 @@ def _redo_of(p, record: dict, first: str | None) -> tuple[bool, str | None]:
 def _redone(p, record: dict, it: dict) -> tuple[bool, str | None]:
     """A possible repair of a rejected run, or one that went on with the work, including when the first no is on a resume of
     approved work: whether this run is the one to judge there is for the caller to ask (queue.judge_runs)."""
-    if p and (it.get("verdict") is True or it.get("verdict") is None and it.get("status") == "done"):
+    if p and (it.get("verdict") is True or it.get("verdict") is None and it.get("status") in ("done", "unverified")):
         return _redo_of(p, record, it.get("run"))[0], None
     if it.get("verdict") is not False:
         return False, None
@@ -530,7 +541,7 @@ def _on_its_piece(record: dict, *, granted: bool = False, p=None) -> dict | None
     None, or what the receipt adds: `not_merged`, what to do when a merge was left out because another one is running;
     `not_updated`, see settle; also when a yes may belong to a repair, but a run between cannot be read."""
     rid, unsure = record.get("run_id"), None
-    for root, item_id in _verdict_queues(record):
+    for root, item_id in _judged_pieces(p, record):
         from .accept import landed_head
         if granted:
             before = wq.load(root)["items"].get(item_id, {})
@@ -564,7 +575,8 @@ def _on_its_piece(record: dict, *, granted: bool = False, p=None) -> dict | None
             done = it["status"] == "done"
             verified = it.get("run") == rid and (it["status"] == "unverified" or done and it.get("verdict_run", rid) == rid
                                                  and (it.get("verified_run") == rid or it.get("verdict") is None))
-            if not verified and not (done and (redo or it.get("verdict") is not None and settled == rid)):
+            if not verified and not (redo and it["status"] == "unverified" or done and (
+                    redo or it.get("verdict") is not None and settled == rid)):
                 return None
             if (record["verdict"]["ok"] and it.get("verdict") is False
                     and (last := _not_the_last(p, root, it, record))):

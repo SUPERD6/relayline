@@ -1390,21 +1390,18 @@ def _decision_error(p, it, q, deps, known) -> tuple[str | None, bool]:
         return f"the queue item or verdict for {i} changed during acceptance", False
     if wq.yes_is_older(it):
         return wq.look_again(it), False
-    rid = it.get("latest_run") or it["run"]
-    rec = _rec(p, rid)
-    if not rec or rec.get("run_id") != rid:
-        return f"cannot recheck run {rid}", False
+    run = wq.run_that_counts(it)
+    rec = _rec(p, run)
+    if not rec or rec.get("run_id") != run:
+        return f"cannot recheck run {run}", False
     # judged() selects the latest run but only marks done pieces as rejected.
-    for run in dict.fromkeys((rid, wq.run_that_counts(it))):
-        rec = wholejob.whole(p, _rec(p, run))            # why_not looked at it before the check, which takes its time
-        if not rec:
-            return f"cannot recheck run {run}", False
-        verdict = rec.get("verdict") or {}
-        if verdict.get("ok") is False and not verdict.get("soft"):
-            return f"you rejected run {run} during acceptance", False
-        said = assess(rec)
-        if late_problems(rec) or problems_open(rec, said) and said["decision"] != "accepted":
-            return f"a review of run {run} that ended during acceptance found issues", False
+    rec = wholejob.whole(p, rec)             # why_not looked at it before the check, which takes its time
+    verdict = rec.get("verdict") or {}
+    if verdict.get("ok") is False and not verdict.get("soft"):
+        return f"you rejected run {run} during acceptance", False
+    said = assess(rec)
+    if late_problems(rec) or problems_open(rec, said) and said["decision"] != "accepted":
+        return f"a review of run {run} that ended during acceptance found issues", False
     if why := _dependency_error(q, deps, known):
         return why, True
     held = sorted(d for d in deps if d not in items or not wq.accepted(items[d], q=q))
