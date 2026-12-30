@@ -249,17 +249,38 @@ class GoesOn(Alarmed):
         self.assertIn("your own sub-agents are fine when this task asks for them", last["prompt"])
         self.assertNotIn("do not start sub-agents of your own", last["prompt"])
 
-    def test_resuming_the_original_run_restates_its_limits_to_the_same_session(self):
+    def test_a_limit_named_last_holds_for_the_whole_job(self):
         rid = self.ccx("run", "--from", "claude", "--to", "codex", "--mode", "write", "--tier", "T2", "--review", "off",
                        "--subagents", "2", "write b.py")[1]["run_id"]
         other = self.ccx("resume", rid, "--no-subagents", "test the change")[1]["run_id"]
         self.assertIn("do not start sub-agents of your own", self.calls()[-1]["prompt"])
-        again = self.ccx("resume", rid, "finish b.py")[1]["run_id"]
+        again = self.ccx("resume", rid, "finish b.py")[1]["run_id"]          # whichever of its runs is named
         self.assertEqual(self.rec(again)["session_id"], self.rec(other)["session_id"])
+        self.assertIn("do not start sub-agents of your own", self.calls()[-1]["prompt"])
+        self.assertEqual(self.rec(again)["held_to"], {"allow_subagents": False, "subagents": "off"})
+        self.ccx("resume", other, "--subagents", "2", "finish b.py")
+        self.ccx("resume", rid, "go on")
         last = self.calls()[-1]
         self.assertIn("agents.max_concurrent_threads_per_session=2", last["argv"])
         self.assertIn("your own sub-agents are fine when this task asks for them", last["prompt"])
         self.assertNotIn("do not start sub-agents of your own", last["prompt"])
+
+    def test_a_limit_added_later_is_lifted_only_by_name(self):
+        rid, _ = self.stopped(status="done")
+        self.assertEqual(self.rec(rid).get("held_to"), None)
+        held = lambda *say: self.rec(self.ccx("resume", rid, *say, "go on")[1]["run_id"]).get("held_to")      # noqa: E731
+        want = {"escalate": False, "share_context": "off"}
+        self.assertEqual([held("--no-escalate", "--context", "off"), held()], [want] * 2)
+        self.assertEqual([held("--auto-escalate"), held()], [{"share_context": "off"}] * 2)
+        self.assertEqual([held("--context", "auto"), held()], [None] * 2)
+
+    def test_the_count_of_the_queue_is_no_word_of_a_person(self):
+        rid, _ = self.stopped(status="done")
+        f = Path(self.p.runs / rid / "run.json")
+        for left in (0, 1):
+            f.write_text(json.dumps({**self.rec(rid), "held_to": {"escalate": left}}), encoding="utf-8")
+            new = self.ccx("resume", rid, "go on")[1]["run_id"]
+            self.assertIsNone(self.rec(new).get("held_to"))
 
     def test_manual_resume_does_not_climb_after_a_failure(self):
         rid, _ = self.stopped("--no-escalate", status="done")

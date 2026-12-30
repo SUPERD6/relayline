@@ -369,7 +369,7 @@ class TestUndoAskTask(AdapterEnv):
 
     def test_task_resume_restarts_a_run_killed_before_its_session(self):
         # the record as ccx writes it now: a check typed with --check says so (check_origin "flag", ccx/plan_check.py)
-        tid = self.killed_early(check_cmd="python -c pass", check_origin="flag")
+        tid = self.killed_early(check_cmd="python -c pass", check_origin="flag", held_to={"escalate": False})
         out = self.j("task", "resume", tid)
         self.assertEqual(out["restarted"], "20261024-000000-early")
         call = self.calls()[-1]
@@ -378,6 +378,7 @@ class TestUndoAskTask(AdapterEnv):
         self.assertIn("change x to 2 in a.py", call["prompt"])                   # the person's own brief
         self.assertIn("python -c pass", call["prompt"])                          # and its acceptance command
         self.assertNotIn("check_not_run", out)
+        self.assertEqual(self.record(out["run_id"])["held_to"], {"escalate": False})
 
     def test_task_resume_does_not_take_a_command_from_a_record_without_its_origin(self):
         # a record from before #1341 does not say whether its command was typed or came from a plan: the restarted
