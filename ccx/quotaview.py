@@ -122,6 +122,9 @@ def quota_view(rd: Reader, wait: bool = True, *, sources: dict | None = None) ->
                 and not (isinstance(probes, dict) and probes.get(row["agent"]))
                 and not rd.every(f"{row['agent']}-bin", 60, lambda a=row["agent"]: _lead_ready(a))):
             continue                          # not installed, never read or probed: no row asking to probe it
+        # A window can reset between session scans. Only change this response's copy.
+        if expired := quota.expired_window(row["resets_at"], now):
+            row.update(expired)
         stamp = row.get("read_at")
         age = max(0, (now - stamp) / 60) if stamp is not None else None
         probe = probes.get(row["agent"]) if isinstance(probes, dict) else None
