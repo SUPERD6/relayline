@@ -480,7 +480,7 @@ def _add(f: Path, data: bytes, check_source=None) -> None:
     with fh:
         whole = fh.read()
         if check_source:
-            check_source(os.fstat(fh.fileno()), _event(whole[:whole.find(b"\n") + 1]))
+            check_source(os.fstat(fh.fileno()), _event(whole[:whole.find(b"\n") + 1]), _body(whole))
         if not whole.endswith(b"\n"):
             cut = whole.rfind(b"\n") + 1
             if _event(whole[cut:]):
@@ -607,7 +607,7 @@ def _for_write(p, root: Path, check_source=None) -> Seen:
     seen = look(p, root, sources=sources)
     head, source = (seen.was.head, seen.was.file) if seen.was else (seen.head, seen.source)
     if check_source:
-        check_source(sources.get(seen.source), seen.head)
+        check_source(sources.get(seen.source), seen.head, seen.lines)
     if source in sources:
         head["origin"] = journal_id(sources[source], head)
     return seen

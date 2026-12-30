@@ -1892,6 +1892,44 @@ class TestQueueAnswer(Calls):
             journal.write_bytes(journal.read_bytes().replace(b"Colour?", b"Background colour?"))
         self.check_changed_at_open(reword)
 
+    def sync_edit(self, path, old, new):
+        # A local sync can preserve both the file and the source's modification time.
+        before = path.stat()
+        data = path.read_bytes()
+        self.assertIn(old, data)
+        path.write_bytes(data.replace(old, new))
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        after = path.stat()
+        self.assertEqual((after.st_ino, after.st_size, after.st_mtime_ns),
+                         (before.st_ino, before.st_size, before.st_mtime_ns))
+
+    def test_same_question_from_a_new_hold_synced_just_before_append(self):
+        def sync(journal, mirror):
+            hold = queue.load(self.work)["items"]["q1"]["hold_id"].encode()
+            self.sync_edit(journal, hold, b"0" * len(hold))
+        self.check_changed_at_open(sync, moved=True)
+
+    def test_changed_legacy_question_stops_the_answer_before_migration(self):
+        self.older_question()
+        queuecopy.begin(self.p, self.work)
+        journal = queue.journal(self.work)
+        moved = self.work.rename(self.work.with_name("moved"))
+        need, = self.ask("look", project=self.known(moved))["needs"]
+        mirror = queuecopy.in_project(moved)
+        append = queuecopy.append
+
+        def sync(*args, **kwargs):
+            for path in (journal, mirror):
+                self.sync_edit(path, b"Colour?", b"Format?")
+            return append(*args, **kwargs)
+
+        with mock.patch.object(queuecopy, "append", sync):
+            self.no("changed", "answer", need=need["id"], say="blue", request_id="late")
+        self.assertFalse(queuecopy.file_for(self.p, moved).exists())
+        for path in (journal, mirror):
+            self.assertIn(b"Format?", path.read_bytes())
+            self.assertNotIn(b'"answer"', path.read_bytes())
+
     def test_inherited_origin_does_not_authorize_a_late_replacement(self):
         def replace(journal, mirror):
             saved = journal.rename(journal.with_suffix(".old"))

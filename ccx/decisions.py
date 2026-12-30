@@ -62,7 +62,7 @@ def question_queue(root: Path, source: os.stat_result | None, events: list[dict]
 def decide(root: Path, question_id: str, answer: str, *, expected: str | None = None) -> dict:
     with queue._lock(root) as held:
         owner = root.stat()
-        source, events = queue.journal_events(root)
+        source, events, original_lines = queue.journal_events(root)
         q = question_queue(root, source, events)
         items = q["items"]
         piece, sep, number = question_id.strip().partition(".")
@@ -94,15 +94,16 @@ def decide(root: Path, question_id: str, answer: str, *, expected: str | None = 
             if not held() or not os.path.samestat(owner, root.stat()):
                 raise ValueError("answer_conflict")
 
-        def check_source(opened, head, *, rewritten=False):
+        def check_source(opened, head, lines=None, *, rewritten=False):
             nonlocal source
             check()
             if rewritten:
                 source = opened
                 return
+            # A sync can preserve size and mtime. Keep the lines behind the checked question even across a move.
             if (source is None or opened is None or not os.path.samestat(source, opened)
                     or source.st_size != opened.st_size or source.st_mtime_ns != opened.st_mtime_ns
-                    or _journal(owner.st_ino, opened, head) != q["journal_id"]):
+                    or _journal(owner.st_ino, opened, head) != q["journal_id"] or lines != original_lines):
                 raise ValueError("answer_conflict")
 
         queue._append_many(root, [{"ev": "update", "id": i, "questions": questions}], check, check_source=check_source)

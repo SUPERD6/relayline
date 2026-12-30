@@ -359,14 +359,14 @@ def _that_count(seen, *, skip_damaged=True):
                    file=seen.source)
 
 
-def journal_events(root: Path) -> tuple[os.stat_result | None, list[dict]]:
-    """For a locked answer, keep the identity of the open copy with the events that count for writes."""
+def journal_events(root: Path) -> tuple[os.stat_result | None, list[dict], list[bytes]]:
+    """For a locked answer, keep the open file's identity and the lines that yielded the events."""
     sources = {}
     seen = _seen(root, sources=sources)
     events = list(_that_count(seen))
     if seen.head.get("ev") == "queue":
         events.insert(0, seen.head)
-    return sources.get(seen.source), events
+    return sources.get(seen.source), events, seen.lines
 
 
 def load(root: Path, wait: float = 3.0) -> dict:
