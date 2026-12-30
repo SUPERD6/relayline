@@ -274,4 +274,7 @@ def test_headless_map_late_preview_after_round_trip(map_page):
     b.evaluate("chip('docs-site').click()")
     b.wait_for("chip('docs-site').matches('.cur')")
     b.evaluate("held[2](500); new Promise(resolve => setTimeout(resolve, 0))")
-    assert not b.evaluate("!!document.querySelector('.ui-chat [role=status], .ui-chat .cmd')")
+    # A preview left behind is dropped. What was confirmed is answered for, under the name of its own project.
+    said = b.evaluate("document.querySelector('.ui-chat [role=status]').textContent")
+    assert "old error" in said and "shop-api" in said and fresh.strip().splitlines()[0] in said
+    assert not b.evaluate("!!document.querySelector('.ui-chat .cmd')")

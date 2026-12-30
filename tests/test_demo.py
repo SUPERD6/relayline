@@ -825,7 +825,7 @@ def test_overview_distinguishes_overrides_from_verified_work(server, tmp_path):
         b.wait_for("!!document.querySelector('#nav a')")
         b.evaluate("document.documentElement.lang.startsWith('en') || document.querySelector('[data-do=lang]').click()")
         for title, rid, action, label in (("Apply a discount", "demo-r-review", "a3", "Accept anyway"),
-                                          ("List the words", "demo-wb-terms", "a0", "Accept anyway"),
+                                          ("List the words", "demo-wb-terms", "a0", "✓ Looks right"),
                                           ("Check every link", "demo-wb-links", "a0", "✓ Looks right")):
             b.evaluate("location.hash='#/all'")
             link = f"[...document.querySelectorAll('.todo a')].find(a=>a.innerText.includes('{title}'))"
@@ -836,10 +836,7 @@ def test_overview_distinguishes_overrides_from_verified_work(server, tmp_path):
             assert b.evaluate(button + ".innerText") == label
             if label == "Accept anyway":
                 assert not b.evaluate(button + ".matches('.primary,.good')")
-                if action == "a0":
-                    assert b.evaluate("document.querySelector('#drawer [data-btn^=a]').dataset.btn") == "a2"
-                assert b.evaluate("document.querySelector('#drawer .primary[data-btn]').dataset.btn") == (
-                    "a1" if rid == "demo-r-review" else "a2")
+                assert b.evaluate("document.querySelector('#drawer .primary[data-btn]').dataset.btn") == "a1"
                 b.evaluate(button + ".click()")
                 b.wait_for("!!document.querySelector('[data-do=act-run]')")
                 assert b.evaluate("document.querySelector('[data-do=act-run]').innerText") == label
@@ -853,7 +850,8 @@ def test_overview_distinguishes_overrides_from_verified_work(server, tmp_path):
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 def test_same_write_evidence_in_all_three_pages(built, tmp_path, monkeypatch):
-    """The page API normally calls both an implicit and an explicit skip 'skipped'."""
+    """The page API calls both an implicit and an explicit skip 'skipped'. Under `auto` a small change whose own check
+    passed gets no review and no record of one: an ordinary result. Where a review was asked for, that is a gap."""
     from ccx import apijobs
     from ccx.commands.ui import _chat
     from test_ui_runs import HeadlessBrowser
@@ -874,7 +872,8 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path, monkeypatch):
         return data
 
     monkeypatch.setattr(apijobs.Facts, "detail", older_response)
-    cases = [("implicit", passed, None), ("explicit", passed, skipped), ("legacy", passed, skipped),
+    cases = [("implicit", passed, None), ("asked", passed, None),
+             ("weak", {**passed, "unchanged_tree": True}, None), ("explicit", passed, skipped), ("legacy", passed, skipped),
              ("uncovered", unknown, skipped), ("independent", unknown, review),
              ("edited", {**passed, "covers": {"files": ["tests/test_other.py"], "n_files": 1}}, review),
              ("verified", passed, review), ("unstarted", {**passed, "started": False}, review),
@@ -882,7 +881,7 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path, monkeypatch):
              ("unseen", {**passed, "unconfirmed": "nothing shows that a test ran"}, review)]      # #2314
     for i, (name, check, rv) in enumerate(cases):
         demo._run(p, "demo-" + name, root, "Delivery " + name, time.time() - 300 - i, check=check,
-                  review_mode="auto", **({"review": rv} if rv else {}),
+                  review_mode="on" if name == "asked" else "auto", **({"review": rv} if rv else {}),
                   **({"edited_tests": ["tests/test_old.py"]} if name == "edited" else {}))
 
     for page in ("chat", "workbench", "overview"):
@@ -897,7 +896,7 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path, monkeypatch):
             b.call("Page.navigate", {"url": srv.url})
             language = {"chat": "#lang", "workbench": "#language", "overview": "[data-do=lang]"}[page]
             for name, _, _ in cases:
-                ready = name in ("verified", "explicit", "independent") or (name == "legacy" and not chat)
+                ready = name in ("verified", "implicit", "explicit", "independent") or (name == "legacy" and not chat)
                 if chat:
                     selector, title = "#jobs .item", "#jobTop h2"
                 elif page == "workbench":
@@ -929,18 +928,23 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path, monkeypatch):
                         primary = b.evaluate("document.querySelector('#jobTop .acts .primary')?.dataset.f")
                         assert primary == ("accept" if ready else "more"), (name, lang, primary)
                         accept = b.evaluate("document.querySelector('#jobTop [data-f=accept]').innerText")
-                        assert (accept == override) == (not ready), (name, lang, accept)
+                        if name == "asked":                     # the page has its own words for this one
+                            assert accept == ("Accept without a review" if lang == "en" else "没审也收下")
+                        else:
+                            assert (accept == override) == (not ready), (name, lang, accept)
                         if name == "legacy":
                             uncertain = "cannot confirm" if lang == "en" else "无法确认"
                             assert uncertain in b.evaluate("document.querySelector('#jobTop').innerText")
-                        if name in ("implicit", "explicit"):
-                            missing = "No review or policy skip" if lang == "en" else "没有复核或按规则跳过"
-                            assert (missing in b.evaluate("document.querySelector('#jobTop').innerText")) == (name == "implicit")
+                        if name in ("implicit", "weak", "explicit"):
+                            missing, small = (("No review or policy skip", "A small change: no separate review") if lang == "en" else
+                                              ("没有复核或按规则跳过", "改动小，没另请人审"))
+                            said = b.evaluate("document.querySelector('#jobTop').innerText")
+                            assert (missing in said, small in said) == (name == "weak", name != "weak"), (name, lang)
                     elif page == "workbench":
                         primary = b.evaluate("document.querySelector('#decision .primary')?.dataset.verb")
                         assert primary == ("accept" if ready else "reject"), (name, lang, primary)
                         assert b.evaluate("!!document.querySelector('[data-verb=accept]')") == (name not in ("unstarted", "nonzero"))
-                        if name == "implicit":
+                        if name == "asked":
                             reason = "no review or policy skip" if lang == "en" else "没有复核或按规则跳过"
                             assert reason in b.evaluate("document.querySelector('#decision').innerText")
                     else:

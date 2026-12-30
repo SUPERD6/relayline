@@ -509,8 +509,8 @@
   const heed = d => d.heed && h("div.proof.warm", d.heed.split("\n").map(x => h("div", x)));
   function result(d) {
     const j = d.job, tone = j.proof === "reviewed" ? "good" : j.proof === "failed" ? "bad" : "warm", found = d.findings || [], looked = ["passed", "issues", "not_independent", "part"].includes(j.review);
-    const review = j.mode === "write" && j.review === "skipped" && d.review_gap != null
-      ? t(d.review_gap ? "review_unrecorded" : "review_policy_skip")
+    const review = j.mode === "write" && j.review === "skipped" && d.review_gap && [null, undefined, "small"].includes(d.why_review)      // no reason is known
+      ? t("review_unrecorded")
       : d.reviewer_said ? (j.reviewer ? name(j.reviewer.agent) + colon() : "") + d.reviewer_said : looked ? word("review_", j.review) : d.why_review && j.proof !== "not_reviewed" ? word("no_rev_", d.why_review) + (["small", "if_big"].includes(d.why_review) && j.check !== "unconfirmed" ? (zh() ? "" : " ") + t(j.check === "missing" ? "not_tested" : "only_tested") : "") : "";
     return [(ODD.includes(j.state) || d.problem) && h("div.proof.bad", ODD.includes(j.state) && h("b", word("state_", j.state)), d.problem), proof(j) !== "read_only" && h("div.proof", {class: tone}, h("b", word("proof_", j.proof)), j.proof_why), heed(d),
       d.said && h("div", h("h3", t("said", {who: name(j.by?.agent)})), h("p", d.said)),

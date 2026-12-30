@@ -509,7 +509,7 @@
       $("tasks").replaceChildren(...left,...list);
       // Tab can be on a different task from the one shown in the detail pane.
       const key = focused?.dataset?.key;
-      if (key) focusTask(list.find(b=>b.dataset.key===key));
+      if (key) focusTask(list.find(b=>b.dataset.key===key), {preventScroll:true});
     }
     if (!existing && selected) {
       const showing = body.classList.contains("showItem");
@@ -572,8 +572,8 @@
     }
   }
 
-  function focusTask(task = $("tasks").querySelector(".task[aria-current=true]")) {
-    (task?.offsetWidth && !task.disabled ? task : $("query")).focus();
+  function focusTask(task = $("tasks").querySelector(".task[aria-current=true]"), how) {
+    (task?.offsetWidth && !task.disabled ? task : $("query")).focus(how);
   }
   function returnToTasks() {
     body.classList.remove("showItem");

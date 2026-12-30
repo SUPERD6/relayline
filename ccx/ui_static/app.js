@@ -655,7 +655,8 @@
     const text = a.unconfirmed ? t("act_unconfirmed")
       : r.delegated === false ? t("chat_not_delegated") + (reason ? " · " + esc(reason) : "")
       : reason ? t("act_failed", {e: String(reason).slice(-300)})
-      : r.pending ? t("act_checking") : link ? "" : t("act_unconfirmed");
+      : r.pending ? t(link ? "act_is_on" : "act_checking")
+      : r.ok === false ? t("act_not_ok") : link ? "" : t("act_unconfirmed");
     return `<div class="banner" role="status">${cmd} ${text} ${link}</div>`;
   }
   async function refreshButtonResults() {
@@ -1268,7 +1269,9 @@
   }
   // A late diff or a refreshed record can change the decision while its preview is open.
   function staleAcceptance(p, label) {
-    return ["b_ok", "b_q_merge"].includes(label) && (!p?.act || !verified(p));
+    if (!["b_ok", "b_q_merge"].includes(label)) return false;
+    const offered = [...(p?.act?.buttons || []), ...(p?.ctl || [])].some(b => b.label === label);      /* the merge of a piece already judged is in ctl */
+    return !offered || !verified(p);
   }
   // Remove the old decision without replacing the input being composed. Either response can arrive first.
   function retireStaleAcceptance() {
@@ -1698,12 +1701,11 @@
       return;
     }
     if (!CHATPREP) return;
-    const visit = CHATVISIT, {nonce, cmd} = CHATPREP, of = {cmd, project: findProject(CHATPROJECT)?.name || ""};
+    const {nonce, cmd} = CHATPREP, of = {cmd, project: findProject(CHATPROJECT)?.name || ""};
     CHATPREP = null;
     let result;
     try { result = await post("/api/chat/run", {nonce}); } catch (err) { result = {error: err.message}; }
-    if (visit !== CHATVISIT) return;
-    CHATRESULT = {...result, of};      /* a preview made meanwhile stays */
+    CHATRESULT = {...result, of};      /* a preview made meanwhile stays; `of` says which project it is about, if another is chosen by now */
     repaintChat();
   });
 

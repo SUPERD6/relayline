@@ -22,6 +22,26 @@ PASSED = {"run_id": "r1", "agent": "codex", "tier": "T1", "model": "m/low", "ok"
           "recap": "ccx run r1: status=done ok=true check=passed review=pass cost=~$0.01; next: ccx show r1"}
 
 
+class TestAcceptanceHint(unittest.TestCase):
+    """What the pages offer first. Never what they allow."""
+    def test_no_review_is_a_gap_only_where_one_was_due(self):
+        ok, weak = {"cmd": "pytest -q", "passed": True, "exit": 0}, {"cmd": "true", "passed": True, "exit": 0, "unchanged_tree": True}
+        base = {"run_id": "r1", "kind": "ok", "state": "finished", "ok": True, "result": {"status": "done"}}
+        for want, rec in (("ready", {"mode": "write", "check": ok, "review_mode": "auto"}),
+                          ("ready", {"mode": "write", "check": ok, "review_mode": "off"}),
+                          ("verify", {"mode": "write", "check": ok, "review_mode": "on"}),
+                          ("verify", {"mode": "write", "check": weak, "review_mode": "auto"}),
+                          ("verify", {"mode": "write", "review_mode": "auto"}),
+                          ("verify", {"mode": "write", "check": ok, "review_mode": "auto", "review": {"verdict": "not-run", "error": "x"}}),
+                          ("coverage", {"mode": "write", "check": {**ok, "covers": {"unknown": "not python"}}, "review_mode": "auto"}),
+                          ("edited_tests", {"mode": "write", "check": ok, "review_mode": "auto", "edited_tests": ["t.py"]}),
+                          ("ready", {"mode": "read"}),                        # an answer: no files, so nothing to check
+                          ("verify", {"mode": "read", "check": {**ok, "passed": False, "exit": 1}}),
+                          ("verify", {"mode": "read", "result": {"status": "partial"}})):
+            with self.subTest(want=want, rec=rec):
+                self.assertEqual(leadview.acceptance_hint({**base, **rec}), want)
+
+
 class TestClean(unittest.TestCase):
     def test_a_passed_run_is_one_line_with_what_was_done(self):
         with mock.patch.dict(os.environ, {}, clear=False):

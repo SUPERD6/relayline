@@ -228,7 +228,7 @@ you get:
 | `heed` | `text`, may be missing | What else to know: it may have cost real money past a plan, an AI nobody has tried with a real account, a limit that did not hold, the remote's main branch that moved meanwhile or that nobody looked at, the note of an accept that is damaged or gone, files that an older ccx left out when it brought the rest in |
 | `why_review` | `word:why_review`, may be missing | Why it was reviewed, or why not |
 | `acceptance_hint` | `word:acceptance_hint`, may be missing | Suggested next step for the recorded work. Allowed actions still come from job.can. |
-| `review_gap` | `flag`, may be missing | Whether the review needs attention before acceptance. A write needs a passing review or a recorded policy skip. This hint leaves allowed actions unchanged. |
+| `review_gap` | `flag`, may be missing | Whether the review needs attention before acceptance. A write needs a passing review, a recorded skip, or a passed check when the rules asked for no review. This hint leaves allowed actions unchanged. |
 | `files` | `list:file`, may be missing | At most 200, `job.files` has the number; missing: not known, not none |
 | `files_from` | `word:files_from`, may be missing | Where that list comes from |
 | `check_ran` | `text`, may be missing | The check that ran |
