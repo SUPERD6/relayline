@@ -17,6 +17,7 @@ from pathlib import Path
 
 from . import check_reach, filemoves, handdown, keptgit, ledger, notin, projects, recover, remotemain, viewdata, workbench
 from .assessment import asks, check_status, files_before, open_issues, own_review, review_of, review_status
+from .fixrounds import NOTHING_RAN
 from .folders import in_git
 from .gitpaths import _group, worktree_repo
 from .jsonfile import read_json
@@ -217,7 +218,7 @@ class Facts:
         self.rd, self.p, self.job, self.lang = rd, rd.p, job, lang
         self.listed: str | None = None                     # the command with which its list (`ccx q`) does this piece (again)
         self.came = came or {}                             # {call: [(when, page | line | ai)]} of what was asked for this job here
-        wrote = [r for r in job.runs if r.get("mode") == "write"]
+        wrote = [r for r in job.runs if r.get("mode") == "write" and r.get("kind") not in NOTHING_RAN]
         self.work = wrote[-1] if wrote else job.runs[-1]   # the files are this round's, also when a later one only read
         self.parts = last_of_each_chain(self.p, [*job.asides, *job.runs])
         self.apart = bool(self.work.get("cwd") and worktree_repo(self.work["cwd"]))          # it worked in a copy of its own
@@ -270,6 +271,11 @@ class Facts:
     @property
     def began(self) -> bool:
         return bool(self.beside) or self.state not in NOT_BEGUN
+
+    @property
+    def goes_on(self) -> bool:
+        """Is there a round to go on from? The last one may have been refused before its AI began."""
+        return self.began or any(r.get("kind") not in NOTHING_RAN for r in self.job.runs)
 
     @property
     def settled(self) -> bool:
@@ -577,8 +583,9 @@ class Facts:
             if self.waits or self.of.get("mode") == "write" and not self.verdict and not self.taken_out:
                 if self.work_state not in ("interrupted", "stopped") and self.taken != "no" and not self.unread:
                     out.append("accept")
-            if not self.no_folder and not self.listed:     # both would do the work twice
-                out.append("go_on")
+        if self.goes_on and not self.no_folder and not self.listed:        # a listed one: both would do the work twice
+            out.append("go_on")
+        if self.began:
             if self.can_undo and not self.undo and not self.unread:
                 out.append("undo")
             elif self.can_back:

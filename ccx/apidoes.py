@@ -103,7 +103,7 @@ class Does:
             raise Refused("cannot", self._say("never_began", a))
 
     @staticmethod
-    def _last_that_began(f: Facts) -> dict:
+    def _last_real(f: Facts) -> dict:
         """The round to go on from: nothing can go on from one whose AI was never started."""
         return next((r for r in reversed(f.job.runs) if r.get("kind") not in NOTHING_RAN), f.job.last)
 
@@ -182,7 +182,7 @@ class Does:
             raise Refused("cannot", self._say("its_list", a), self._say("do_go_on", a, cmd=f.listed))
         jobs, wish = self.plans.jobs(f.job.root, caller), None
         if not args:
-            began = self._last_that_began(f)
+            began = self._last_real(f)
             rec, said_in = f.rec if began is f.job.last else began, lang or current(self.p)
             # what broke off, or waits for an answer, is taken up as it was, a question too. After its answer, or with words for one that
             # broke off, it is the work that goes on. A round that only read and stopped because files have to change, or that the
@@ -190,7 +190,8 @@ class Does:
             # words are about the one before it; without words it is tried again as it was
             last = began if a.get("say") else f.job.last
             held_back = last.get("kind") == "needs_write" or last.get("kind") == "user_stopped" and left_open(last)
-            as_was = last if not only_looked(last) and (f.asks() or asks(last) or held_back or not a.get("say")) else f.work
+            work = began if f.work.get("kind") in NOTHING_RAN else f.work
+            as_was = last if not only_looked(last) and (f.asks() or asks(last) or held_back or not a.get("say")) else work
             args = {"task": a.get("say") or GO_ON.get(said_in, GO_ON["en"]), "after": began["run_id"], "mode": a.get("mode") or as_was.get("mode") or "read"}
             if a.get("to"):
                 args["to"] = named(a["to"])
@@ -209,11 +210,12 @@ class Does:
         def first():
             if gone or row["rev"] != a.get("seen", row["rev"]):
                 raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
-            if self._last_that_began(f)["run_id"] != args["after"]:           # sent again after somebody else's word went on with it
+            if self._last_real(f)["run_id"] != args["after"]:           # sent again after somebody else's word went on with it
                 raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
             if f.running:
                 raise Refused("cannot", self._say("not_heard", a))
-            self._over(f, a)
+            if not f.goes_on:
+                raise Refused("cannot", self._say("never_began", a))
             self._whole(f, a)
             if wish is not None:                           # else an earlier try of this request did
                 self.plans.hold(caller, request(a), wish)
