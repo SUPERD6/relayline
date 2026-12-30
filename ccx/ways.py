@@ -96,10 +96,9 @@ def _records(p: Paths, since: float, unread: list[str] | None = None) -> list[di
     return out
 
 
-def _verdicts(p: Paths) -> dict[str, dict]:
-    from . import ledger
+def _verdicts(rows: list[dict]) -> dict[str, dict]:
     v: dict[str, dict] = {}
-    for r in ledger.rows(p):
+    for r in rows:
         if r.get("type") == "verify" and r.get("run_id"):
             if r.get("soft") and v.get(r["run_id"]) and not v[r["run_id"]].get("soft"):
                 continue                      # the person's verdict wins over a probable one
@@ -162,7 +161,7 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list
     its model), by_first (what was judged right is the head run's own work). A run that is `continued` is a piece of its
     own: another task in the same session. Evaluation runs (ledger.is_eval) only with include_evals."""
     from .guardrails import _is_answer
-    from .ledger import is_eval
+    from .ledger import is_eval, rows
     from .learn import task_kind
     # #917: a `ccx way --preset` stage is left out: its model was pinned, so it would steer who builds without --preset
     recs = [r for r in _records(p, time.time() - days * 86400, unread)
@@ -171,7 +170,8 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list
                                                     "dismissed": r.get("dismissed")}))]
     by_id = {r["run_id"]: r for r in recs}
     # a run another agent's conversation was carried on with goes on from that one, if ccx ran it (as jobcost counts it)
-    carried = {r["run_id"]: up for r in recs if (up := jobcost.carried_from(p, r)) in by_id}
+    book = rows(p)
+    carried = {rid: up for rid, up in jobcost.carried_sources(book, recs) if up in by_id}
     went_on = lambda r: (None if r.get("continued") else r.get("resumed_from")) or carried.get(r["run_id"])  # noqa: E731
     # (continued: another task)
     chains: dict[str, list[dict]] = {}           # the head run of a piece -> its follow-ups, oldest first
@@ -182,7 +182,7 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list
             at = up
         if at != r["run_id"] and not _is_answer(r):         # an answer to a message is no work
             chains.setdefault(at, []).append(r)
-    verdicts = _verdicts(p)
+    verdicts = _verdicts(book)
     out = []
     for r in recs:
         if r.get("review_of") or went_on(r):

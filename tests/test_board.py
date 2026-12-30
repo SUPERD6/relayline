@@ -87,6 +87,29 @@ class TestBoard(AdapterEnv):
         board.post(root, "codex", "claude", "ok", thread="fn")
         self.assertEqual(board.thread(root, "fn")[0]["id"], e["id"])
 
+    def test_only_a_persons_hook_prompt_allows_the_seventh_message(self):
+        def post():
+            return board.post(self.work, "codex:x1", "claude:c1", "update", thread="fn")
+
+        for _ in range(6):
+            post()
+        self.assertRaises(board.LoopLimit, post)
+        humans = self.work / ".ccx" / "board.humans.json"
+        hook = {"cwd": str(self.work), "session_id": "c1", "hook_event_name": "UserPromptSubmit"}
+        for extra in ({"prompt": " \n<task-notification id='1'>done</task-notification>"},
+                      {}, {"prompt": None}, {"prompt": {"id": 42}}, {"prompt": " \n\t"},
+                      {"prompt": "  [ccx boardwalk]"},
+                      {"prompt": "[SYSTEM NOTIFICATION - NOT USER INPUT] done"},
+                      {"prompt": '<cross-session-message from="other">hi</cross-session-message>'},
+                      {"prompt": "Another Claude session sent a message: hello"}):
+            self.turn("claude", {**hook, **extra})
+            with self.assertRaises(board.LoopLimit, msg=extra):
+                post()
+            self.assertFalse(humans.exists(), extra)
+        self.turn("claude", {**hook, "prompt": "请继续。"})
+        self.assertEqual(json.loads(humans.read_bytes()), {"claude": 6})
+        self.assertEqual(post()["id"], 7)
+
     def test_sessions_of_one_vendor(self):
         self.say(CODEX, "--to", "claude", "first")
         self.assertIn("first", self.read({**CLAUDE, "CLAUDE_CODE_SESSION_ID": "a"}))

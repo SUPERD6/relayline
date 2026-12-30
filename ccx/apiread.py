@@ -17,7 +17,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from . import agents, apispec, available, holds, jobcost, joblimits, ledger, livecap, nod, projects, queue, review_tests, viewdata, waiting
+from . import agents, apispec, available, holds, jobcost, joblimits, ledger, livecap, nod, project, projects, queue, review_tests, viewdata, waiting
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, told, unreadable, when
 from .config import hub_away
 from .decisions import describe, shown
@@ -180,7 +180,8 @@ class Caller:
         if kind not in ("person", "line", "ai") or kind == "ai" and not (name and project):
             raise ValueError("no such caller")
         self.kind, self.name, self.opened_by = kind, name, opened_by
-        self.project = viewdata.project_key(viewdata.shown_root(str(project)) or viewdata.shown_project(project)) if project else None
+        self.root = (viewdata.shown_root(str(project)) or viewdata.shown_project(project)) if project else None
+        self.project = viewdata.project_key(self.root) if self.root else None
 
     def scope(self, asked: str | None, lang: str | None = None) -> str | None:
         """The one project an answer is about; None: all."""
@@ -211,6 +212,8 @@ class Reads:
         self.listed: dict[str, str] = {}                   # the projects every caller has, by the name they have for all
         self.guessed: set[str] = set()                     # projects known only because a sentence named a folder without any mark of one
         self.queues, self.about = {}, {}                   # about: {id of a need: what an answer to it goes to}
+        self._queue_read: dict[Path, bool] = {}          # every project checked, even if empty, and whether its queue was read in full
+        self._piece_owners: dict[str, Path] = {}           # displayed project folder by queue cap need id
         self.does = set(does)                              # does: the calls whose buttons are named
 
     # ---- everything as it is now ----
@@ -285,11 +288,15 @@ class Reads:
 
     def _queues(self, jobs) -> dict[Path, dict]:
         out = {}
-        for root in {*self.catalog(), *(j.root for j in jobs.values() if j.root)}:
+        self._queue_read = dict.fromkeys({*self.catalog(), *(j.root for j in jobs.values() if j.root)}, False)
+        for root in self._queue_read:
             try:
-                q = queue.from_events(root, self.rd.records(queue.journal(root, self.p), queue.read_event))
-                if any(n and f == queue.journal(root, self.p) for f, n in self.rd.skipped.items()):
+                journal, checked = queue.journal_status(root, self.p)
+                q = queue.from_events(root, self.rd.records(journal, queue.read_event))
+                if not checked or self.rd.skipped.get(journal):
                     self.unread.add("needs")
+                else:
+                    self._queue_read[root] = True
             except DAMAGED:
                 self.unread.add("needs")
                 continue
@@ -468,6 +475,7 @@ class Reads:
         out = []
 
         self.about = {}
+        self._piece_owners.clear()
 
         def need(kind, about, key, to=None, now=True, **more):         # now: an answer would be taken as things stand
             asks = [key if more.get("said") else "", *(o["key"] for o in more.get("options", []))]        # other words: another need
@@ -476,6 +484,7 @@ class Reads:
             out.append(kept({"id": nid, "kind": kind,
                              "ask": key if more.pop("said", False) else say("api_need_" + key, self.p, lang=lang, **more.pop("words", {})),
                              "options": [], "in_words": True if to and now and not more.get("options") else None, **more}))
+            return nid
         for r in (self.shared.agents or {}).get("rows", {}).get(lang, []):
             at = when(r["login"]["at"]) if r["login"]["source"] == "last_run" else None
             if "log_in" in r and (r["login"]["state"] == "no" or recent({"ts": at}, NEED_DAYS)):
@@ -500,13 +509,35 @@ class Reads:
             elif rec.get("kind") == "quota":
                 need("out_of_quota", rid, "quota", **of, yourself=self._to_type(f, lang, "go_on"))
         of_run = {rid: f.job.id for f in good.values() for rid in f.job.ids}
+        owners = None
         for root, q in self.queues.items():
+            stopped = []
             for it in q["items"].values():
                 if held := queue.open_question(it):
                     need("question", f"{root} {held['id']}", clean(held.get("question")) or describe(held), said=True, to=("queue", root, held["id"]),
                          options=[{"key": o, "say": clean(o)} for o in shown(held)["options"]], project=viewdata.project_key(viewdata.shown_project(root)),
                          job=of_run.get(it.get("run")), since=when(it.get("updated")), why=line(it.get("title"), 200),
                          yourself=say("api_do_answer", self.p, lang=lang, cmd=f'ccx q{in_folder(root)} decide {held["id"]} --answer "..."'))
+                elif amount := self._piece_cap(it):
+                    stopped.append((it, amount))
+            if not stopped or not self._queue_read[root]:   # cached or incomplete rows cannot justify a retry
+                continue
+            if owners is None:
+                owners = self._piece_projects()
+            owner = viewdata.shown_project(root)
+            pid = viewdata.project_key(owner)
+            if "projects" in self.unread or owners.get(pid) != owner or not self._try("needs", owner.is_dir, False):
+                self.unread.add("needs")
+                continue
+            # If only a linked worktree is inaccessible, keep the reminder under its known project without a command.
+            reachable = root == owner or self._try("needs", root.is_dir, False)
+            where = self._piece_folder(root) if reachable else ""
+            for it, amount in stopped:
+                # Refresh the hint if the command would select a different queue, even without a new event.
+                nid = need("cap", [str(root), it["id"], amount, bool(where)], "piece_cap", project=pid,
+                           since=when(it.get("updated")) or when(it.get("added")), why=line(it.get("title"), 200),
+                           yourself=self._piece_retry(it["id"], amount, where, lang))
+                self._piece_owners[nid] = owner
         # what is no run and no piece: `ccx now` and the workbench list the same
         asks, lost = waiting.asks(self.p, scratch=viewdata.scratch_roots(self.p))
         for x in asks:
@@ -518,6 +549,50 @@ class Reads:
         if lost:
             self.unread.add("needs")
         return sorted(out, key=lambda n: n.get("since", 0))
+
+    def _piece_projects(self) -> dict[str, Path | None]:
+        """One project per display id, including projects without a queue. Linked worktrees count as one project."""
+        owners = {}
+        for folder in (*self._queue_read, self.shared.here, *(path for path, _ in self.shared.found.values())):
+            if folder:
+                owner = viewdata.shown_project(folder)
+                pid = viewdata.project_key(owner)
+                if owners.setdefault(pid, owner) != owner:
+                    owners[pid] = None
+        return owners
+
+    @staticmethod
+    def _piece_cap(it: dict) -> float | None:
+        """A cap can block a start with no current run, even when an earlier attempt cost money."""
+        if not queue.is_stopped(it) or it.get("run") or it.get("live"):
+            return None
+        hit = it.get("cap_hit")
+        if not isinstance(hit, dict) or hit.get("day") or not queue.PIECE.fullmatch(it["id"]):
+            return None
+        n = hit.get("usd")                         # q run takes no token cap; zero would remove the cap
+        return n if ledger.is_finite_num(n) and n > 0 else None
+
+    @staticmethod
+    def _piece_folder(root: Path) -> str:
+        """Only print a command if the folder can be named and still selects this exact queue."""
+        where = in_folder(root)
+        # The chat page collapses repeated spaces in inline code, even between quotes.
+        if where == " --cwd FOLDER" or "  " in where or clean(root) != str(root):
+            return ""
+        try:
+            # Same choice as queuerules.root_of, but keep a failed Git lookup distinct from a non-repository.
+            dirs = project.git_dirs(root)
+            selected = project.find_root(root, git=dirs) or root
+            return where if not dirs.error and selected.resolve(strict=True) == root else ""
+        except (OSError, ValueError, RuntimeError):
+            return ""
+
+    def _piece_retry(self, piece: str, n: float, where: str, lang) -> str:
+        cap = say("api_piece_cap_amount", self.p, lang=lang, n=n)
+        if not where:
+            return say("api_do_piece_manually", self.p, lang=lang, piece=piece, cap=cap)
+        cmd = f"ccx q{where} run --retry {piece} --max-usd {n}"
+        return say("api_do_piece_cap", self.p, lang=lang, cap=cap, cmd=cmd)
 
     def _to_type(self, f: Facts, lang, what: str) -> str:
         """What the person types to go on with a job that stopped, as the "needs you" list of `ccx ui` has it, and what to fill in."""
@@ -595,6 +670,12 @@ class Reads:
             out["spend"] = everything["spend"]
         if "needs" in only:
             out["needs"] = [n for n in everything["needs"] if scope is None or n.get("project") == scope]
+            if caller.kind == "ai":                       # the caller's project itself may be absent from the catalog
+                safe = [n for n in out["needs"] if self._piece_owners.get(n["id"], caller.root) == caller.root]
+                if len(safe) != len(out["needs"]):
+                    out["needs"] = safe
+                    if "needs" not in bad:
+                        out.setdefault("unread", []).append("needs")
         if "jobs" in only:
             rows = self._shown(caller, everything, scope)
             out["counts"] = {lane: sum(r["lane"] == lane for r in rows) for lane in LANES}

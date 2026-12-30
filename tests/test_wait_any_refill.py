@@ -1,6 +1,7 @@
 """Pipelining: `ccx show ID... --any [--wait]` hands back every finished run among several; `ccx q run` refills a
 slot as soon as a run finishes (not wave by wave), stops starting new work when a run hit quota/rate/auth, and runs
 detached with --bg. Fake CLIs or an in-process stand-in for one item's run; never a real CLI."""
+import io
 import json
 import os
 import sys
@@ -8,8 +9,10 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_adapters  # noqa: E402
@@ -17,8 +20,8 @@ from test_ccx import Env  # noqa: E402
 from test_queue_pipeline import checked_output  # noqa: E402
 from test_show_wait import _rec  # noqa: E402
 
-from ccx import queue as wq  # noqa: E402
-from ccx.commands import workqueue  # noqa: E402
+from ccx import cli, queue as wq  # noqa: E402
+from ccx.commands import records, workqueue  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 
 
@@ -68,13 +71,101 @@ class TestShowAny(Env):
         self.assertEqual(out["running"], [a])
         self.assertGreater(out["waited_s"], 0.5)
 
+    def _observe_show(self, *args, lookup_s=0, finish_on_sleep=None, clock_step=0):
+        """Run the CLI with real lookups. Advance only the show command's clock (#2321)."""
+        polls, sleeps = [], []
+        real_poll = records.RunWaiter.poll
+        now = time.time()
+
+        def poll(waiter):
+            nonlocal now
+            # A loop that skips sleep would never advance the clock for a fast lookup.
+            self.assertLessEqual(polls.count(waiter.run_id), len(sleeps), "polled again without sleeping")
+            polls.append(waiter.run_id)
+            result = real_poll(waiter)
+            now += lookup_s
+            return result
+
+        def sleep(seconds):
+            nonlocal now
+            self.assertTrue(finish_on_sleep and not sleeps, f"unexpected sleep({seconds})")
+            sleeps.append(seconds)
+            now += seconds
+            self.put(_rec(finish_on_sleep))
+
+        clock = SimpleNamespace(time=lambda: now + len(polls) * clock_step, monotonic=lambda: now, sleep=sleep)
+        with (mock.patch.dict(os.environ, self.env, clear=True),
+              mock.patch.object(records, "time", clock),
+              mock.patch.object(records.RunWaiter, "poll", poll),
+              redirect_stdout(io.StringIO()) as stdout):
+            self.assertEqual(cli.main(["show", *args]), 0, stdout.getvalue())
+        return json.loads(stdout.getvalue()), polls, sleeps
+
     def test_any_without_wait_does_not_block(self):
         a = "20991231-170000-aaaa"
         self.put(_rec(a, state="running", result=None, kind=None, ok=False, pid=None))
         (self.hub / "ccx" / "runs" / a / "beat").write_text(str(time.time()), encoding="utf-8")
-        out = json.loads(self.ccx("show", a, "--any").stdout)
+        # Time the real process before any in-process lookup of this record.
+        r = self.ccx("show", a, "--any")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
         self.assertEqual((out["finished"], out["running"]), ([], [a]))
-        self.assertLess(out["waited_s"], 1)                             # one look, no polling
+        self.assertEqual(out["next"], f"ccx show {a} --any --wait")
+        self.assertLess(out["waited_s"], 1)
+
+    def test_any_without_wait_polls_once_even_if_the_lookup_is_slow(self):
+        a = "20991231-173100-aaaa"
+        self.put(_rec(a, state="running", result=None, kind=None, ok=False, pid=None))
+        (self.hub / "ccx" / "runs" / a / "beat").write_text(str(time.time()), encoding="utf-8")
+        for lookup_s in (0, 1.2):
+            with self.subTest(lookup_s=lookup_s):
+                out, polls, sleeps = self._observe_show(a, "--any", lookup_s=lookup_s)
+                self.assertEqual((polls, sleeps), ([a], []))
+                self.assertEqual((out["finished"], out["running"]), ([], [a]))
+                self.assertEqual(out["waited_s"], lookup_s)
+
+    def test_no_wait_when_the_wall_clock_moves_back(self):
+        a = "20991231-173200-aaaa"
+        self.put(_rec(a, state="running", result=None, kind=None, ok=False, pid=None))
+        (self.hub / "ccx" / "runs" / a / "beat").write_text(str(time.time()), encoding="utf-8")
+        out, polls, sleeps = self._observe_show(a, "--any", lookup_s=0.2, clock_step=-5)
+        self.assertEqual((polls, sleeps, out["waited_s"]), ([a], [], 0.2))
+
+    def test_any_still_reports_invalid_settings_while_running(self):
+        a = "20991231-173300-aaaa"
+        self.put(_rec(a, state="running", result=None, kind=None, ok=False, pid=None))
+        (self.hub / "ccx" / "runs" / a / "beat").write_text(str(time.time()), encoding="utf-8")
+        (self.hub / "ccx" / "settings.toml").write_text("invalid = [", encoding="utf-8")
+        r = self.ccx("show", a, "--any")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        self.assertFalse(out["ok"])
+        self.assertTrue(out["error"])
+
+    def test_any_repolls_only_with_wait(self):
+        a, b = "20991231-170100-aaaa", "20991231-170101-bbbb"
+        for rid in (a, b):
+            self.put(_rec(rid, state="running", result=None, kind=None, ok=False, pid=None))
+            (self.hub / "ccx" / "runs" / rid / "beat").write_text(str(time.time()), encoding="utf-8")
+
+        out, polls, sleeps = self._observe_show(a, b, "--any")
+        self.assertEqual((polls, sleeps), ([a, b], []))
+        self.assertEqual((out["finished"], out["running"]), ([], [a, b]))
+
+        out, polls, sleeps = self._observe_show(a, b, "--any", "--wait", "20", finish_on_sleep=b)
+        self.assertEqual(polls, [a, b, a, b])
+        self.assertEqual(len(sleeps), 1)
+        self.assertGreater(sleeps[0], 0)
+        self.assertEqual(out["waited_s"], round(sleeps[0], 1))
+        self.assertEqual([x["run_id"] for x in out["finished"]], [b])
+        self.assertEqual(out["running"], [a])
+
+        for ids, running in (([b], []), ([a, b], [a])):
+            with self.subTest(ids=ids):
+                out, polls, sleeps = self._observe_show(*ids, "--any")
+                self.assertEqual((polls, sleeps), (ids, []))
+                self.assertEqual([x["run_id"] for x in out["finished"]], [b])
+                self.assertEqual(out["running"], running)
 
     def test_running_lists_the_asked_id_while_its_fix_round_runs(self):
         first, fix = "20991231-171000-aaaa", "20991231-171500-bbbb"

@@ -270,6 +270,58 @@ def test_daily_quota_endpoint_fresh_stale_unknown_reset_and_probe_errors_are_rea
     assert before == {str(f): f.read_bytes() for f in p.hub.rglob("*") if f.is_file()}
 
 
+@pytest.mark.parametrize("path", ["/api/quota", "/api/data"])
+def test_daily_quota_expiry_between_scans(server, monkeypatch, path):
+    from ccx import quota
+    srv, _, _ = server
+    start = 1_700_000_000
+    clock = mock.Mock(return_value=start)
+    monkeypatch.setattr(time, "time", clock)
+    monkeypatch.setattr(ui, "leads", lambda *a: [])
+    monkeypatch.setattr(ui, "month_view", lambda *a: None)
+    samples = [
+        {"ts": start - 60, "window": "primary", "used": 0.25, "resets_at": start + 10, "window_minutes": 300},
+        {"ts": start - 60, "window": "secondary", "used": 0.5, "resets_at": start + 7200, "window_minutes": 10080},
+        {"ts": start - 60, "window": "other", "used": 0.4},
+    ]
+    scan = mock.Mock(return_value=samples)
+    monkeypatch.setattr(quotaview, "_codex_rates", scan)
+
+    def read(seconds):
+        clock.return_value = start + seconds
+        code, data = request(srv, path)
+        assert code == 200
+        return {r["window"]: r for r in data["quota"] if r["agent"] == "codex"}
+
+    ui.quota_view(srv.reader)  # fill the scan cache synchronously
+    before, at, after = read(9), read(10), read(11)
+    scan.assert_called_once()
+    assert [rows["primary"]["used"] for rows in (before, at, after)] == [0.25, None, None]
+    for seconds, rows in ((9, before), (10, at), (11, after)):
+        fresh = quota.pace(samples, now=start + seconds)
+        for window, expected in fresh.items():
+            row = rows[window]
+            for key in ("used", "projected", "projected_at_reset", "resets_at", "hours_left", "note",
+                        "reading_age_min", "freshness"):
+                assert row[key] == expected[key]
+            assert row["unknown"] is (expected["used"] is None)
+            assert row["reader"] and not row["stale"] and not row["loading"] and not row["read_error"]
+        assert rows["secondary"]["used"] == 0.5 and rows["other"]["used"] == 0.4
+    expired = after["primary"]
+    assert (expired["read_at"], expired["minutes"], expired["resets_at"]) == (start - 60, 300, start + 10)
+    assert expired["projected"] == 0.0 and expired["projected_at_reset"] is None
+    assert expired["refresh_command"] == "ccx quota --refresh"
+
+    scan.return_value = samples + [dict(samples[0], ts=start + 12, used=0.03, resets_at=start + 18010)]
+    assert read(59)["primary"]["unknown"]
+    scan.assert_called_once()
+    clock.return_value = start + 60
+    ui.quota_view(srv.reader)
+    new = read(60)["primary"]
+    assert scan.call_count == 2
+    assert (new["used"], new["projected_at_reset"], new["read_at"], new["unknown"]) == (0.03, 0.03, start + 12, False)
+
+
 def test_daily_quota_first_read_and_scan_failure_keep_vendor_rows(server, monkeypatch):
     from ccx import quota
     srv, _, _ = server
