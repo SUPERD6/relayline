@@ -224,7 +224,7 @@ class LandEnv(NodEnv):
 class TestWhatLands(LandEnv):
     def test_accept_takes_in_nothing_that_was_not_looked_at(self):
         """No --gate anywhere."""
-        for n, order in enumerate(("before", "after", "no word yet")):
+        for n, order in enumerate(("before", "after")):
             with self.subTest(order):
                 self.tearDown()
                 self.setUp()
@@ -245,6 +245,26 @@ class TestWhatLands(LandEnv):
                 self.verdict(new, True)
                 self.assertEqual([x["id"] for x in self.accept(a)["accepted"]], [a])
                 self.assertEqual(self.text(), "two\n")
+
+    def test_one_that_nobody_judged_comes_in_by_what_its_last_run_shows(self):
+        """Without a yes a piece lands by its evidence, and that of an earlier run says nothing about what is there now."""
+        for check, why in ((None, "not verified"), ({"cmd": "x", "passed": False}, "check failed"), ({"cmd": "x", "passed": True}, "")):
+            with self.subTest(check=check):
+                self.tearDown()
+                self.setUp()
+                self.repo()
+                a = self.piece("writer", {"a.txt": "one\n"})
+                new = self.writes(self.items()[a]["run"], "20990101-000000-more", "two\n", check=check)
+                if why:
+                    said = self.accept(a, code=2)["refused"][0]["why"]
+                    self.assertIn(why, said)
+                    self.assertIn(f"ccx verify {new} --ok 1", said)
+                    self.assertIn(new, self.row(a))
+                    self.assertIsNone(self.text())
+                else:
+                    self.accept(a)
+                    self.assertEqual((self.text(), self.items()[a]["verdict_run"]), ("two\n", new))
+                    self.assertNotIn(new, self.row(a))
 
     def test_work_that_went_on_after_the_merge(self):
         self.repo()
@@ -317,6 +337,24 @@ class TestARepairLands(LandEnv):
         self.assertEqual(self.items()[a]["merged"], merged)
         self.accept(a)
         self.assertEqual((self.text(), self.ready()), ("two\n", [b]))
+
+    def test_an_accept_cut_off_before_its_check_is_settled_first(self):
+        """The first merge of the piece is no word about the merge of its repair."""
+        from ccx import plan_check, unfinished
+        a, b, _, new = self.repaired()
+        self.verdict(new, True)
+        fail, _ = self.joint(fail_if="a.txt")
+        tree, p, head = Path(self.items()[a]["worktree"]), Paths(self.hub), git(self.work, "rev-parse", "HEAD")
+        sha, into = git(tree, "rev-parse", "HEAD"), git(self.work, "rev-parse", "--symbolic-full-name", "HEAD")
+        note = unfinished.begin(p, self.work.resolve(), {
+            "id": a, "run": new, "branch": self.items()[a]["branch"], "into": into.removeprefix("refs/heads/"), "ref": into, "prev": head,
+            "sha": sha, "check": fail, "check_origin": plan_check.FLAG, "what": f"ccx q accept {a}", "root": str(self.work.resolve())})
+        git(self.work, "merge", "-q", "--no-ff", "--no-edit", sha)
+        unfinished.merged(note, git(self.work, "rev-parse", "HEAD"))
+        self.q("done", a, "--ok", "1")                                      # git shows it, and nothing checked it yet
+        self.assertEqual(self.ready(), [])
+        self.assertEqual([x["id"] for x in self.accept(a, code=2)["rolled_back"]], [a])
+        self.assertEqual((git(self.work, "rev-parse", "HEAD"), self.text(), self.ready()), (head, "one\n", []))
 
     def test_one_merged_by_hand_is_only_written_down(self):
         a, b, _, new = self.repaired()
