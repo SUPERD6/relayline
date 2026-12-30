@@ -1815,6 +1815,21 @@ class TestAllow(Writes):
     def row_of(self, jid):
         return self.ask("job", id=jid)["job"]
 
+    def test_after_a_round_that_never_began_it_still_only_reads(self):
+        """#2334, with rounds that really run: words, then the person's choice."""
+        row, _ = self.asked(True)
+        asked = ledger.load_run(self.p, self.rounds()[-1])
+        rid = ledger.new_run_id(self.p)
+        ledger.write_record(self.p.runs / rid, {**{k: asked[k] for k in ("cwd", "agent", "to", "tier", "label", "caller")}, "run_id": rid, "mode": "read", "kind": "refused",
+                                                "state": "finished", "ok": False, "error": "not now", "attempts": [], "resumed_from": asked["run_id"], "resume_chain": 9, "ts": time.time()})
+        for n, (mode, there) in enumerate((("read", False), ("write", True))):
+            row = self.row_of(row["id"])
+            with writes("b.py=y = 2") if mode == "write" else contextlib.nullcontext():
+                self.ask("go_on", job=row["id"], seen=row["rev"], say="and b.py?", request_id=f"g{n}", **({"mode": mode} if mode == "write" else {}))
+                self.ended(row["id"])
+            rec = ledger.load_run(self.p, self.rounds()[-1])
+            self.assertEqual((rec["mode"], (self.work / "b.py").exists()), (mode, there))
+
     def test_an_ai_is_not_offered_it(self):
         row, need = self.asked(True)
         ai = Caller("ai", "claude", self.work)

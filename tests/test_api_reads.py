@@ -311,6 +311,23 @@ class TestReads(AdapterEnv):
                 self.no("cannot", "go_on", {**more, "mode": "write", "request_id": name + ", write"})
                 self.assertEqual(start.call_args.args[0]["mode"], "write")   # the person chose it
 
+    def test_a_round_that_never_began_does_not_let_the_next_one_write(self):
+        """#2334: it did no work, so words after it are words after the round before it."""
+        blocked = {"status": "blocked", "summary": "x"}
+        ends = {"asked to write": ("needs_write", [], "read"), "only asked": (None, ["Which zone?"], "read"),
+                "stopped at its question": ("user_stopped", ["Which zone?"], "read"), "broke off": ("user_stopped", [], "write")}
+        for refused in ("refused", "never_began"):
+            for name, (kind, questions, mode) in ends.items():
+                with self.subTest(name, refused=refused), mock.patch("ccx.apistart.Starts.run", return_value={"state": "not started"}) as start:
+                    work = self.record(mode="write")
+                    asked = self.record(mode="read", ok=False, kind=kind, resumed_from=work, resume_chain=1, result={**blocked, "open_questions": questions})
+                    self.record(mode="read", ok=False, kind=refused, state="failed", resumed_from=asked, resume_chain=2, result=None, error="not now")
+                    more = {"job": work, "seen": self.row(work)["rev"], "say": "change x"}
+                    self.no("cannot", "go_on", {**more, "request_id": f"{refused} {name}"})
+                    self.assertEqual(start.call_args.args[0]["mode"], mode)
+                    self.no("cannot", "go_on", {**more, "mode": "write", "request_id": f"{refused} {name}, write"})
+                    self.assertEqual(start.call_args.args[0]["mode"], "write")   # the person chose it
+
     def test_a_request_to_write_waits_as_long_as_a_question_does(self):
         old = time.time() - 30 * 86400
         ask = {"status": "blocked", "summary": "NEEDS_WRITE: edit x", "open_questions": ["Which zone?"]}

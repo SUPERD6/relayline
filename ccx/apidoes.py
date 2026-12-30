@@ -21,8 +21,9 @@ from . import (accept, agents, decisions, filemoves, handoff_store, landed, ledg
 from .apijobs import Facts, clean, line, told
 from .apiread import Caller, Reads, Refused
 from .apistart import Plans, named, place, request, source
-from .assessment import left_open
+from .assessment import asks, left_open
 from .commands import list_on
+from .fixrounds import NOTHING_RAN
 from .lang import current, say
 from .runroot import in_folder
 from .swap import few
@@ -101,6 +102,11 @@ class Does:
         if not f.began:
             raise Refused("cannot", self._say("never_began", a))
 
+    @staticmethod
+    def _last_that_began(f: Facts) -> dict:
+        """The round to go on from: nothing can go on from one whose AI was never started."""
+        return next((r for r in reversed(f.job.runs) if r.get("kind") not in NOTHING_RAN), f.job.last)
+
     def _whole(self, f: Facts, a: dict) -> None:
         """Only `accept` and `undo` go on where ccx was killed while files came in: anything else would build on half of them."""
         if f.cut_off:
@@ -176,17 +182,19 @@ class Does:
             raise Refused("cannot", self._say("its_list", a), self._say("do_go_on", a, cmd=f.listed))
         jobs, wish = self.plans.jobs(f.job.root, caller), None
         if not args:
-            rec, said_in = f.rec, lang or current(self.p)
+            began = self._last_that_began(f)
+            rec, said_in = f.rec if began is f.job.last else began, lang or current(self.p)
             # what broke off, or waits for an answer, is taken up as it was, a question too. After its answer, or with words for one that
             # broke off, it is the work that goes on. A round that only read and stopped because files have to change, or that the
-            # person stopped at its question, stays one that reads: words alone let nobody write
-            last = f.job.last
+            # person stopped at its question, stays one that reads: words alone let nobody write. A round that never began did nothing:
+            # words are about the one before it; without words it is tried again as it was
+            last = began if a.get("say") else f.job.last
             held_back = last.get("kind") == "needs_write" or last.get("kind") == "user_stopped" and left_open(last)
-            as_was = last if not only_looked(last) and (f.asks() or held_back or not a.get("say")) else f.work
-            args = {"task": a.get("say") or GO_ON.get(said_in, GO_ON["en"]), "after": rec["run_id"], "mode": a.get("mode") or as_was.get("mode") or "read"}
+            as_was = last if not only_looked(last) and (f.asks() or asks(last) or held_back or not a.get("say")) else f.work
+            args = {"task": a.get("say") or GO_ON.get(said_in, GO_ON["en"]), "after": began["run_id"], "mode": a.get("mode") or as_was.get("mode") or "read"}
             if a.get("to"):
                 args["to"] = named(a["to"])
-            elif args["mode"] != f.job.last.get("mode"):   # another mode is a new session; the same one goes on in it
+            elif args["mode"] != began.get("mode"):        # another mode is a new session; the same one goes on in it
                 args["to"] = named({"agent": rec.get("agent") or rec.get("to")})
             args |= {k: v for k, v in (("reviewer", named(a["reviewer"]) if a.get("reviewer") else None), ("check", a.get("check"))) if v}
             held = self.plans.held(f.job.runs)
@@ -201,7 +209,7 @@ class Does:
         def first():
             if gone or row["rev"] != a.get("seen", row["rev"]):
                 raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
-            if f.rec["run_id"] != args["after"]:           # sent again after somebody else's word went on with it
+            if self._last_that_began(f)["run_id"] != args["after"]:           # sent again after somebody else's word went on with it
                 raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
             if f.running:
                 raise Refused("cannot", self._say("not_heard", a))

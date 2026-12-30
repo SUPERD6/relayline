@@ -2,3 +2,5 @@
   call `answer`): "Let it change the files" or "Not needed", also when the job had changed files before. Words alone still let
   nobody change files, and an AI is offered neither. In `ccx ui`, "Let it edit" goes on with the same job, so the request leaves
   the list (#2336).
+- Going on with a job whose last round was refused before its AI began works, and is treated like going on after the round before:
+  words alone do not let a job write that had stopped to ask (#2334).
