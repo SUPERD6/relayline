@@ -897,7 +897,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         if branch and not held:
             step = {"id": i, "run": items[i].get("run"), "branch": branch,
                     **planned_check(p, cfg, root, items[i], cut, check), **_assessment(p, items[i])}
-            if items[i]["status"] == "unverified" and not check:        # --all-ready never gets here with one
+            if items[i]["status"] == "unverified" and not check and not step.get("check_from"):      # --all-ready never gets here with
+                # one; `check_from`: the check of an accept that was cut off, which may have been a --check
                 step["named"] = True
             if after := own_end(p, root, items[i])[1]:
                 step["not_with_it"] = after

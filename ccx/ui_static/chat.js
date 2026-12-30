@@ -356,7 +356,7 @@
   function row(j) {
     const g = lane(j), need = data.needs.find(n => n.id === j.need);
     const sub = g === "needs" ? need?.ask : j.stopping ? stopSay(j) : g === "doing" ? j.step : g === "reviewing" && j.state === "running" ? [inReview(j) && t("rev_by", {who: name(j.reviewer.agent)}), j.step].filter(Boolean).join(colon())
-      : [j.state === "stopped" ? h("span.tag", t("stopped")) : j.undone || j.taken ? h("span", closed(j)) : ODD.includes(j.state) ? h("span.tag.warm", word("state_", j.state)) : h("span.tag", {class: j.proof === "reviewed" ? "good" : sure(j) ? "" : j.proof === "failed" ? "bad" : "warm"}, word("proof_", proof(j)) + (j.proof === "reviewed" && ["missing", "broken"].includes(j.check) ? t("no_tests_short") : "")), j.moved && h("span", moved(j)), copied(j) && h("span", t("in_copy_short"))];
+      : [j.state === "stopped" ? h("span.tag", t("stopped")) : j.undone || j.taken ? h("span", closed(j)) : ODD.includes(j.state) ? h("span.tag.warm", word("state_", j.state)) : h("span.tag", {class: j.proof === "reviewed" ? "good" : sure(j) ? "" : j.proof === "failed" ? "bad" : "warm"}, word("proof_", proof(j)) + (j.proof === "reviewed" && ["missing", "broken"].includes(j.check) ? t("no_tests_short") : j.proof === "reviewed" && j.check === "unconfirmed" ? t("tests_unsure_short") : "")), j.moved && h("span", moved(j)), copied(j) && h("span", t("in_copy_short"))];
     return h("li", h("button.item", {class: j.taken || j.undone ? "closed" : "", "data-f": j.id, "aria-current": String(j.id === jobId), onclick: () => show(j.id)}, dot(j), h("b", j.title),
       h("span.side", [j.by && name(j.by.agent), place(j.project), age(j)].filter(Boolean).join(" · ")), h("span.sub", sub)));
   }

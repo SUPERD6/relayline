@@ -29,13 +29,18 @@ _RUNNERS = {"pytest", "py.test", "unittest", "nose2", "nosetests", "tox", "nox",
 # these run tests when one of their targets is called so: `make test`, `./gradlew clean test`
 _TARGETS = {"make", "gmake", "just", "task", "rake", "mvn", "mvnw", "gradle", "gradlew", "sbt", "bazel", "nx", "turbo", "lein", "xcodebuild"}
 _CHECK_IS_TEST = {"make", "gmake", "gradle", "gradlew"}            # where the target `check` runs the tests
-# and these when what they are told to do is called so: `cargo test`, `npm run test:unit`, not `npm run lint tests`
+# and these when a word after them is, unless one that is something else comes first: `cargo test`, not `npm run lint tests`
 _TOLD = {"npm", "pnpm", "yarn", "bun", "deno", "cargo", "go", "dotnet", "rails", "swift", "flutter", "dart", "mix", "composer", "ng",
          "react-scripts", "zig", "hatch", "manage.py", "artisan", "django-admin", "django", "pdm", "pixi", "poe", "uv", "poetry", "stack",
          "cabal", "moon", "lerna"}
-_GO_AND = {"run", "run-script", "task", "build", "workspace"}      # `npm run test`, `zig build test`, `yarn workspace web test`
-_WORD = re.compile(r"(?:[\w-]*[:_-])?tests?(?:[:_-](?!prepare)[\w:-]*)?", re.I)
-_VALUE_NEXT = {"-C", "--prefix", "--cwd", "--dir", "-f", "--file", "-p", "--project", "-w", "--workspace", "--filter", "-F", "--bin"}
+_ELSE = re.compile(r"(?:lint|format|fmt|analyze|type-?check|clippy|vet)(?:[:_-].*)?|ruff|flake8|pylint|mypy|pyright|black|isort|eslint|prettier|tsc", re.I)
+_WORD = re.compile(r"(?:[\w.-]*[:_-])*tests?(?:[:_-](?!prepare)[\w:-]*)?", re.I)
+_TASK = re.compile(r"(?!\S*(?:assemble|compile|process|package|lint)[A-Z])(?:\S*:)?(?:test[A-Z]\w*|\w+Tests?|connected\w*Check)")  # Gradle: `:app:testDebugUnitTest`
+_VALUE_NEXT = {"-C", "--prefix", "--cwd", "--dir", "-f", "--file", "-p", "--project", "-w", "--workspace", "--filter", "-F", "--bin",
+               "--group", "--with", "--extra", "--python", "--loglevel", "--package"}
+# they only start the command that comes after them (and `uv run`); the first one is told a time before that
+_STARTS = {"timeout", "gtimeout", "nice", "nohup", "stdbuf", "sudo", "xvfb-run", "npx", "bunx", "pnpx", "uvx"}
+_RUN_IT = {"uv", "poetry", "pdm", "pipenv", "hatch", "pixi", "rye", "bundle"}
 _SCRIPTS = {"python", "python3", "py", "node", "bash", "sh", "zsh", "dash", "ruby", "perl", "php", "pwsh", "powershell", "tsx", "ts-node"}
 _SHELLS = {"bash", "sh", "zsh", "dash", "cmd", "pwsh", "powershell"}
 _NO_FILE = {"-m", "-c", "-e", "--check", "--eval"}                # what comes after one of these is not a script that is run
@@ -44,7 +49,8 @@ _NAMED = re.compile(r"(?:^|[_.-])tests?(?=[_.-]|$)", re.I)
 _NO_RUN = {"pip", "pip3", "grep", "rg", "findstr", "echo", "printf", "cat", "type", "ls", "dir", "which", "where", "command", "git", "sed",
            "awk", "rm", "del", "cp", "mv", "mkdir", "touch", "test", "[", "[[", "export", "set", "cd", "pushd", "head", "tail",
            "tee", "apt", "apt-get", "brew", "source", "."}
-_GETS = {"install", "add", "remove", "uninstall", "ci"}
+_GETS = {"install", "add", "remove", "uninstall", "ci"}             # said to one of these, right after its name
+_GETTERS = {"npm", "pnpm", "yarn", "bun", "pip", "pip3", "uv", "poetry", "pdm", "pixi", "conda", "gem", "cargo", "composer", "dotnet"}
 _BEFORE = {"(", "{", "!", "if", "then", "do", "else", "elif", "while", "until", "time", "call", "exec", "nice", "env"}
 
 
@@ -63,6 +69,19 @@ def _words(toks: list[str]) -> list[str]:
     return [t for before, t in zip(["", *toks], toks) if not t.startswith("-") and before not in _VALUE_NEXT]
 
 
+def _started(toks: list[str]) -> list[str]:
+    """The command that `timeout 60`, `uv run` and the like start, [] when there is none of them."""
+    name, rest = _name(toks[0]), toks[1:]
+    if name in _RUN_IT:
+        if not (rest := rest[next((i + 1 for i, t in enumerate(rest) if t in ("run", "exec")), len(rest)):]):
+            return []
+    elif name not in _STARTS:
+        return []
+    while rest and rest[0].startswith("-"):
+        rest = rest[2 if rest[0] in _VALUE_NEXT or name == "timeout" and rest[0] in ("-k", "-s") else 1:]
+    return rest[1:] if name.endswith("timeout") else rest
+
+
 def _runs_tests(toks: list[str]) -> bool:
     toks = [x for t in drop_redirects(toks) if (x := t.strip("()"))]
     while toks and (toks[0] in _BEFORE or re.match(r"\w+=", toks[0])):
@@ -71,26 +90,24 @@ def _runs_tests(toks: list[str]) -> bool:
         return False
     if _name(toks[0]) == "find":
         return any(_runs_tests(toks[i + 1:]) for i, t in enumerate(toks) if t in ("-exec", "-execdir"))
-    if _name(toks[0]) in _SHELLS and (at := next((i for i, t in enumerate(toks) if re.fullmatch(r"-\w*c|/c|-Command", t, re.I)), 0)):
+    if (sh := next((i for i, t in enumerate(toks) if _name(t) in _SHELLS), None)) is not None and (         # `docker exec x sh -c "..."` too
+            at := next((i for i, t in enumerate(toks) if i > sh and re.fullmatch(r"-\w*c|/c|-Command", t, re.I)), 0)):
         return named(" ".join(toks[at + 1:]))
-    if _script(toks[0]):
+    if _script(toks[0]) or (then := _started(toks)) and _runs_tests(then):
         return True
     words = _words(toks)
-    for w in words:                             # `npm install jest`, not `cargo test add`: what comes first says what it does
-        if w.lower() in _GETS:
-            return False
-        if _WORD.fullmatch(w) or _name(w) in _RUNNERS:
-            break
+    if any(a in _GETTERS and w in _GETS for a, w in zip(map(_name, words), words[1:])):          # `npm install jest`, not `cargo test add`
+        return False
     for i, t in enumerate(toks):
         name, rest = _name(t), toks[i + 1:]
         if name in _RUNNERS or name == "node" and "--test" in rest:
             return True
-        if name in _TARGETS and any(_WORD.fullmatch(w) or w == "check" and name in _CHECK_IS_TEST for w in _words(rest)):
+        if name in _TARGETS and any(_WORD.fullmatch(w) or w == "check" and name in _CHECK_IS_TEST
+                                    or name in ("gradle", "gradlew") and (w.endswith(":check") or _TASK.fullmatch(w)) for w in _words(rest)):
             return True
         if name in _TOLD:
-            told = [w for w in _words(rest) if not w.startswith("+")]                       # `cargo +nightly test`
-            told = told[(2 if told[0] == "workspace" else 1) if told and told[0] in _GO_AND else 0:]
-            if told and (_WORD.fullmatch(told[0]) or told[0] == "t" and name in ("npm", "pnpm")):
+            says = next((w for w in _words(rest) if _WORD.fullmatch(w) or _ELSE.fullmatch(w)), "")
+            if says and not _ELSE.fullmatch(says) or name in ("npm", "pnpm") and _words(rest)[:1] == ["t"]:
                 return True
         if name in _SCRIPTS or re.fullmatch(r"python\d[\d.]*", name):
             first = next((x for before, x in zip([t, *rest], rest) if before not in ("-X", "-W")
@@ -109,13 +126,13 @@ def named(cmd: str) -> bool:
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _LONG = 1000                                                    # no line of a report is longer; a longer one is not looked at
 # the last line of a pytest run: "=== 3 passed, 1 skipped in 0.12s ===", bare with -q
-_PYTEST = re.compile(r"^(?:=+ )?(?:no tests (?:ran|collected)|\d+(?:/\d+)? tests? collected|\d+ (?:passed|failed|skipped|deselected|"
-                     r"xfailed|xpassed|errors?|warnings?|rerun))(?:, [^\n]*?| \([^\n]*?)? in \d[\d.]*s\b[^\n]*$", re.M)
+_BY = r"^(?:[^\s:]{1,80}(?:[: ][\w:-]{1,80})?: ?|\S{1,80} +\| ?)?"         # `web:test: `, `app-1  | `: whose line it is, when several run at once
+_PYTEST = re.compile(_BY + r"(?:=+ )?(?:no tests (?:ran|collected)|\d+(?:/\d+)? tests? collected|[1-9]\d* (?:passed|failed|skipped|deselected|"
+                     r"xfailed|xpassed|errors?))(?:, [^\n]*?| \([^\n]*?)? in \d[\d.]*s\b[^\n]*$", re.M)
 _PYTEST_RAN = re.compile(r"\b[1-9]\d* (?:passed|failed|xfailed|xpassed|errors?)\b")
 # its line of marks, one a test, which is all that -qq leaves. Not there with -s, so what a test prints cannot look like it
 _MARKS = re.compile(r"^(?:\S+ )?s*[.xXFE][.sxXFE]* +\[ *(?:\d+%|\d+/\d+)\]$|^[^\s:]+::[^\n]* (?:PASSED|FAILED|XFAIL|XPASS)\b[^\n]*\[ *\d+%\]$", re.M)
-_UNITTEST = re.compile(r"^Ran (\d+) tests? in [^\n]*\n\s*(?:OK|FAILED|NO TESTS RAN)\b(?:[^\n]*\bskipped=(\d+))?", re.M)
-_BY = r"^(?:[^\s:]{1,80}(?:[: ][\w:-]{1,80})?: ?|\S{1,80} +\| ?)?"         # `web:test: `, `app-1  | `: whose line it is, when several run at once
+_UNITTEST = re.compile(_BY + r"Ran (\d+) tests? in [^\n]*\n(?:[^\n]*\n)?" + _BY[1:] + r"(?:OK|FAILED|NO TESTS RAN)\b(?:[^\n]*\bskipped=(\d+))?", re.M)
 # how other runners end their report: the number that ran, and after it the number of those that were skipped, where it is part of the first
 _REPORTS = [re.compile(_BY + x, re.M) for x in (
     r" *Tests:? +(?:\d+ [a-z]+(?:, | \| ))*([1-9]\d*) (?:passed|failed)\b",                      # jest, vitest, pest
@@ -135,7 +152,13 @@ _REPORTS = [re.compile(_BY + x, re.M) for x in (
     r"\t? *Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?",                          # swift
     r"\d\d:\d\d \+([1-9]\d*)(?: ~\d+)?(?: -\d+)?: ",                                             # dart, flutter
     r"\[  PASSED  \] ([1-9]\d*) tests?",                                                         # googletest
-    r"(\d+) tests?, \d+ failures?(?:, (\d+) (?:skipped|excluded))?",                            # mix, bats
+    r"(?:\d+ (?:doctests?|propert(?:y|ies)), )*(\d+) tests?, \d+ failures?(?:, (\d+) (?:skipped|excluded))?",                            # mix, bats
+    r"(?:[1-9]\d* properties, )?([1-9]\d*) doctests?, ",                                         # mix
+    r"Ran ([1-9]\d*) tests containing \d+ assertions",                                          # lein
+    r"\d+ of \d+ test suites? \(([1-9]\d*) of \d+ test cases?\) passed",                         # cabal
+    r"DONE (\d+) tests?(?:, (\d+) skipped)?[^\n]* in \d",                                       # gotestsum
+    r"All tests passed \([^\n]* in ([1-9]\d*) test cases?\)", r"\[doctest\] test cases: +\d+ \| +([1-9]\d*) passed",    # Catch2, doctest
+    r"([1-9]\d*) passed; \d+ skipped; \d+ failed\.",                                            # zig
     r" +Passed: ([1-9]\d*)$",                                                                    # dotnet
     r"[^\w\n]*Test run with ([1-9]\d*) tests? (?:in \d+ suites? )?passed",   # swift
     r"All ([1-9]\d*) tests passed",                                                              # zig

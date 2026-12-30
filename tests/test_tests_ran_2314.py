@@ -76,7 +76,11 @@ def test_what_a_skipped_test_prints_is_not_the_report(tmp_path, stream):
     "pytest", "uv run pytest", "timeout 60 pytest", "coverage run -m pytest", "py -3.12 -m unittest", "bash -lc 'cd x && pytest -q'",
     "npm test", "npm --prefix web test", "npm run test:unit", "CI=1 npm test", "(cd web && npm test)", "npx vitest run", "node --test",
     "cargo test", "cargo nextest run", "go test ./...", "./gradlew clean test", "mvn -q test", "make test", "make check",
-    "npm t", "yarn workspace web test", "pdm run test", "uv run poe test", "python -m django test", "zig build test", "cargo +nightly test",
+    "npm t", "yarn workspace web test", "yarn workspace web run test", "yarn workspaces foreach -A run test", "pnpm recursive run test",
+    "cargo miri test", "npm --loglevel error test", "./gradlew :app:test", "./gradlew :app:core:check", "gradle testDebugUnitTest", "gradle :app:integrationTest",
+    "gradle connectedDebugAndroidTest", "uv run --group ci pytest -qq -s", "docker compose run --rm ci npm test", "timeout 60 ./run-tests.sh",
+    "timeout -k 5 60 bash -c 'npm test > log'", "uv run test_it.py", "uv run --with x python tests/run.py", "docker compose exec app sh -c 'pytest -qq -s'",
+    "pdm run test", "uv run poe test", "python -m django test", "zig build test", "cargo +nightly test",
     "./gradlew check", "docker compose run web npm test", "npx nx run-many -t test", "find tests -name 'test_*.py' -exec pytest -qq -s {} +",
     "cargo test add", "go test ./... -run add", "pytest -q -k add > log.txt", "python test_a.py", "python -X utf8 tests/run.py", "./run-tests.sh", "python manage.py test", "docker compose exec app pytest"])
 def test_a_test_command_that_prints_nothing_is_not_known(cmd):
@@ -84,7 +88,9 @@ def test_a_test_command_that_prints_nothing_is_not_known(cmd):
 
 
 @pytest.mark.parametrize("cmd", [
-    "python check.py", "true", "exit 0", "make", "make -C test all", "npm run build", "npm install jest", "npm ci", "yarn workspace web add jest",
+    "python check.py", "true", "exit 0", "make", "make -C test all", "npm run build", "npm install jest", "npm ci",
+    "uv add pytest", "poetry add pytest", "python -m pip install pytest", "gradle assembleAndroidTest", "gradle compileTestJava",
+    "timeout 60 ./build.sh", "uv run", "uv run check.py", "timeout 60", "npm run lint:test", "cargo clippy test", "docker compose exec app sh -c 'make build'",
     "npm run lint tests", "dart analyze test", "uv run ruff check tests", "poetry run pylint tests", "rails db:test:prepare", "find tests -name x", "cargo build --tests",
     "cargo check", "mvn package -DskipTests", "git diff --check", "ruff check tests/test_a.py", "python -m py_compile test_a.py",
     "node --check a.test.js", "eslint a.test.js", "tsc -p jest.config.json", "pip install pytest", "python -m pip install pytest",
@@ -94,7 +100,7 @@ def test_a_command_that_does_not_say_so_is_taken_at_its_exit_code(cmd):
 
 
 def test_a_line_that_only_looks_like_a_report_is_none():
-    for said in ("3 files checked in 0.2s\n", "10 records loaded in 0.5s\n", "2 skipped rows in 0.1s\n"):
+    for said in ("3 files checked in 0.2s\n", "10 records loaded in 0.5s\n", "2 skipped rows in 0.1s\n", "0 errors in 0.4s\n", "12 warnings in 3.4s\n"):
         assert testsran.answer("python check.py", said) == ("", ""), said
         assert testsran.answer("python -m unittest", said, "Ran 3 tests in 0.6s\n\nOK\n").ran == "yes", said
         assert testsran.answer("pytest", said + "3 passed in 0.6s\n").ran == "yes", said
@@ -154,6 +160,14 @@ REPORTS = [
     ("swift test", "\t Executed 1 test, with 1 test skipped and 0 failures (0 unexpected) in 0.002 seconds\n", False),
     ("mix test", "3 tests, 0 failures, 1 skipped\n", True), ("mix test", "2 tests, 0 failures, 2 excluded\n", False),
     ("gradle test", "BUILD SUCCESSFUL in 1s\n3 actionable tasks: 3 executed\n", False), ("gradle test", "ATest > a() PASSED\n", True),
+    ("lein test", "Ran 3 tests containing 5 assertions.\n0 failures, 0 errors.\n", True), ("lein test", "Ran 0 tests containing 0 assertions.\n", False),
+    ("cabal test", "1 of 1 test suites (1 of 1 test cases) passed.\n", True),
+    ("gotestsum", "DONE 3 tests in 0.5s\n", True), ("gotestsum", "DONE 2 tests, 2 skipped in 0.5s\n", False), ("gotestsum", "DONE 0 tests in 0.5s\n", False),
+    ("mix test", "1 doctest, 1 test, 0 failures\n", True), ("mix test", "2 tests, 0 failures, 2 skipped\n", False), ("mix test", "3 doctests, 0 failures\n", True),
+    ("./build/tests", "All tests passed (5 assertions in 3 test cases)\n", True), ("./build/tests", "[doctest] test cases: 3 | 3 passed | 0 failed | 0 skipped\n", True),
+    ("zig build test", "2 passed; 1 skipped; 0 failed.\n", True), ("zig build test", "0 passed; 3 skipped; 0 failed.\n", False),
+    ("npx turbo run test", "api:test: 3 passed in 0.10s\n", True), ("npx turbo run test", "api:test: === 1 skipped in 0.10s ===\n", False),
+    ("pnpm -r test", "packages/a test: Ran 3 tests in 0.1s\npackages/a test: \npackages/a test: OK\n", True),
     ("go test -json ./a", '{"Time":"x","Action":"pass","Package":"ex/a","Test":"TestA","Elapsed":0}\n', True),
     ("go test -json ./a", '{"Time":"x","Action":"skip","Package":"ex/a","Test":"TestA"}\n{"Action":"pass","Package":"ex/a","Elapsed":0.1}\n', False),
     ("npx ng test", "Chrome 120.0 (Linux): Executed 3 of 3 SUCCESS (0.01 secs / 0.005 secs)\n", True),

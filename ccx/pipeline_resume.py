@@ -639,8 +639,9 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
             said = ("stopped" if chk.get("stopped") else "passed" if chk.get("passed") else
                     "broken" if chk.get("broken") else "failed")
             entry["check"] = said
-            if said == "passed" and (unsure := not_seen_to_run(chk)):
-                entry.update(check="unconfirmed", check_unconfirmed=unsure)
+            rs["unsure"] = not_seen_to_run(chk) if said == "passed" else ""
+            if rs["unsure"]:
+                entry["check"] = "unconfirmed"
             if task_program(chk):
                 entry["check_note"] = task_program(chk)
             own_files.note(entry, chk)

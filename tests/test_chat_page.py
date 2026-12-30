@@ -375,7 +375,7 @@ def test_both_languages_have_every_word_the_page_asks_for():
                                   ("rev_", "why_review", {"small", "told_not_to", "read", "none_free", "no_git"}),        # nobody reviews
                                   ("rev_none_", "why_review", {"named", "big", "if_big", "always", "no_check"}),            # somebody does
                                   ("no_rev_", "why_review", set()), ("why_", "why", set()), ("taken_", "taken", set()),
-                                  ("proof_", "proof", set()), ("step_", "step", set()), ("pace_", "pace", set()), ("by_", "who", set()),
+                                  ("proof_", "proof", set()), ("step_", "step", set()), ("check_", "check", set()), ("pace_", "pace", set()), ("by_", "who", set()),
                                   ("raw_", "text_of", set()), ("c_", "confirm_state", {"yours"}),
                                   ("state_", "state", {"running", "done", "stopped"}),      # shown by its place
                                   ("review_", "review", {"not_yet", "skipped", "not_run", "missing", "unknown"})):

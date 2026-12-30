@@ -1067,6 +1067,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         usd, unknown = _usd(rec), _unknown_n(_attempts(rec))
         rs["costs"][str(rid)] = [round(usd, 6), unknown]
         rs["runs"][name] = rid
+        if name.startswith("build") and rec.get("check"):
+            rs.pop("unsure", None)              # #2314: its own headline says what this check, the newest now, was
         left = full_tree(cwd)
         rs["tree"] = left or rs.get("tree")     # as this stage left it: what `ccx resume` compares with
         rs["head"] = head_of(cwd) or rs.get("head")
@@ -1414,9 +1416,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         _note_in(p, rec, "check", "kind", "kind_before_check")
         row = row_of("docs")
         row["check"] = said
-        row.pop("check_unconfirmed", None)
-        if said == "unconfirmed":
-            row["check_unconfirmed"] = not_seen_to_run(chk)
+        rs["unsure"] = not_seen_to_run(chk) if said == "unconfirmed" else ""
         gitconfig.note(row, chk.get("git_config_changed"), chk.get("git_held"))
         own_files.note(row, chk)
         if said in ("broken", "failed"):
@@ -1528,10 +1528,7 @@ def _finish(p: Paths, out: dict, rs: dict, folder: Path, max_usd: float | None, 
                             "part")
     check = out["check"]
     last_build = next((s for s in reversed(out["stages"]) if s["stage"].startswith("build")), None)
-    # #2314: the check after the docs stage, or, where none came after it, the one `ccx resume` ran before it went on
-    after_docs = next((s for s in reversed(out["stages"]) if s["stage"] == "docs" and s.get("check")), None)
-    last = after_docs or next((r for r in out.get("resumes", [])[-1:] if r["from"] != "build"), {})
-    unsure = last.get("check_unconfirmed")
+    unsure = rs.get("unsure")                 # #2314: why the newest check, one of ccx's own after a build, does not count
     if out["state"] == "done":
         out["headline"] = "DONE" if check and not unsure and last_build and last_build["headline"] == "DONE" else "UNVERIFIED"
     else:
@@ -1546,7 +1543,7 @@ def _finish(p: Paths, out: dict, rs: dict, folder: Path, max_usd: float | None, 
     if not check:
         out["unverified"] = "no executed check: nothing ran to verify the work"
     elif unsure:
-        out["unverified"] = f"the check {'after the docs stage' if after_docs else 'run by ccx resume'} does not count: {unsure}"
+        out["unverified"] = f"the last check does not count: {unsure}"
     changed = [s for s in out["stages"] if s.get("files_changed")]
     out["changes"] = ({"where": out["cwd"], "by_runs": {s["run_id"]: s["files_changed"] for s in changed}}
                       if changed else {"where": out["cwd"], "by_runs": {}, "note": "no stage changed a file"})
