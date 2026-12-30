@@ -464,6 +464,11 @@ def _earlier(rd: Reader) -> wholejob.Earlier:
     return wholejob.Earlier(rd.p, load=rd.json_file)
 
 
+def _reviewer(rv: dict) -> str | None:
+    """Who reviewed. None: nobody, also when the test reviewer that the settings name was turned down before it was asked."""
+    return None if rv.get("verdict") in (None, "not-run", "skipped") or rv.get("reviewer_calls") == [] else _who_rung(rv.get("by"))
+
+
 def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title: str, earlier=None) -> dict:
     atts = rec.get("attempts") or []
     last = atts[-1] if atts else {}
@@ -507,7 +512,7 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
         **({"usage_unread": unread} if unread and not running else {}),
         "live": running, "beat": lv["beat"], "ts": rec.get("ts"),
         **({"no_live_tokens": lv["unsupported"]} if lv.get("unsupported") else {}),     # said, not left blank (#1568)
-        "reviewer": _who_rung(rv.get("by")) if rv.get("verdict") not in (None, "not-run", "skipped") else None,
+        "reviewer": _reviewer(rv),
         "summary": res.get("summary") or rec.get("error") or "", "files": res.get("files_changed") or [],
         "verification": _clip(res.get("verification"), JUDGE_TEXT_MAX),     # U1: what the agent says it checked
         "check": check_view(rec.get("check")),                              # ... and what ccx ran (cmd, exit, tail)
@@ -1035,7 +1040,7 @@ def receipt_row(rd: Reader, p: Paths, rec: dict, verdict: dict | None, piece_run
             "check": check,
             # "skipped" (#427) is shown as such (map_rv_skipped), like the detail panel; only not-run means none
             "review": None if (seen := review_shown(rv)) in ("none", "not-run") else seen,
-            "reviewer": _who_rung(rv.get("by")) if rv.get("verdict") not in (None, "not-run", "skipped") else None,
+            "reviewer": _reviewer(rv),
             "verdict": v.get("ok") if v else None, "outcome": _outcome(rec, verdict),
             "notes": brief_notes(rd, p.runs / rec["run_id"])}
 
