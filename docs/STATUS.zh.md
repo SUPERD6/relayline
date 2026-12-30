@@ -27,7 +27,7 @@
 
 1. 在工作台上从选项目走到开工和复核。核对实际目标、启动中的任务、仍需修正时的提示（[#2174](https://github.com/SUPERD6/relayline/issues/2174)、[#2167](https://github.com/SUPERD6/relayline/issues/2167)、[#2175](https://github.com/SUPERD6/relayline/issues/2175)）。
 2. 验证从指定分支开始（[#2176](https://github.com/SUPERD6/relayline/issues/2176)），以及任务忙时只排一次后续请求（[#2179](https://github.com/SUPERD6/relayline/issues/2179)）。重启后检查有无遗漏或重复。
-3. 做完 [#1499](https://github.com/SUPERD6/relayline/issues/1499)。主线上经 MCP 的交接已经有回执，收到回复和确认接受也分开记（[MCP 交接](mcp-handoff.zh.md)）。还差自动唤醒另一端和受阻原因。锁定被测版本和验收条件，再比较结果。
+3. 做完 [#1499](https://github.com/SUPERD6/relayline/issues/1499)。主线上 `ccx handoff --ack` 能记下交接已读、已接受或受阻及原因；`--wake`（默认关）给另一端的下一轮留一条提示，不会叫醒闲着的窗口。经 MCP 收到的回复从不算已接受（[MCP 交接](mcp-handoff.zh.md)）。还差两个真实客户端之间跑一次，目前只有自动化测试。锁定被测版本和验收条件，再比较结果。
 
 ## 验收清单
 
@@ -65,11 +65,11 @@
 
 - **真跑过（Windows，已登录的 CLI），在主线上、0.8.2 之后：** Claude Code 和 Antigravity 在突然断掉后互相接手，人为切断，每个方向三件小活；
   另有一次 Antigravity 真的用完额度，Claude Code 接着做完（12 月 23 日，`a43cb6ab`；[决定记录](../changes/crash-fallback-on.decision.md)）。
-  Antigravity 做过只读审查和几件可写的小活（[功能说明](features.zh.md)「Antigravity CLI」）。更早的真实运行和版本见[归档](STATUS-archive.zh.md#2026-12-11-的-statuszhmd2026-12-30-移到这里)。
+  Antigravity 做过只读审查和几件可写的小活（[功能说明](features.zh.md)「Antigravity CLI」）。更早的真实运行（部分写了版本）见[归档](STATUS-archive.zh.md#2026-12-11-的-statuszhmd2026-12-30-移到这里)。
 - **只有假 CLI、测试和 CI：** 上面「主线」里点名的几项（#2170、#2173、#2181），和它们之前的两大轮修复
   （#2147、#2161，PR 正文写明没有对着真实 CLI 跑过）。测试通过不说明真实 AI 干活的质量。
 - **未验证，以最近一次写下的为准**（12 月 23、24 日）：写到一半额度用完；Claude Code 额度用完换 Antigravity；接手之后的返修和续跑；
-  Codex 突然断掉。12 月 11 日起就记着的：在 Linux 或 macOS 上用真账号跑 Claude Code 和 Codex。便宜先行和底线对照：**Unknown**。
+  Codex 突然断掉。12 月 11 日起就记着的：在 Linux 或 macOS 上用真账号跑 Claude Code 和 Codex。主导自己的对话在自己真的用完额度时换手：记录到 0 次。便宜先行和底线对照：**Unknown**。
 - **这一页没有逐个看过** 12 月 11 日到 27 日合入的 PR。这里没点名的，不等于验证过。
 
 已知问题见[未关闭的 issue](https://github.com/SUPERD6/relayline/issues)。
@@ -81,6 +81,6 @@
 - （11-18）选 2 到 3 个项目开始真实使用 ccx。
 - （12-05）从 PyPI 做新手走查（#555）。验证帖（#554），要不要给 0.8.2 做 GitHub Release，下一次上传的日期。
 - （12-05）桌面版里真的用完额度时，接力钩子会不会触发。在 Linux 或 macOS 上用真实 Claude Code 验证只读模式。
-- （12-05）肥上下文诊断的预算，要不要跑底线对照。`PYTHONUTF8=1`（#335）。Codex 登录文件保护的真实检查（#289、#352）。
+- （12-05）肥上下文诊断的预算，要不要跑底线对照。`PYTHONUTF8=1`（#335）。用你自己的 `~/.codex` 做 Codex 登录文件保护的真实检查（#289、#352；会在那里加持久 ACL）。
 - （12-09）试一次 `/codex:rescue`（#930）。逐条看 #952 的六条代价。
 - （12-11）决定 #976（`config set` 的范围检查），以及 CI 要不要加 Python 3.14。

@@ -32,8 +32,9 @@ changes: [CHANGELOG](../CHANGELOG.md) + [per-PR notes](../changes/README.md); pl
    the next action when findings remain ([#2174](https://github.com/SUPERD6/relayline/issues/2174), [#2167](https://github.com/SUPERD6/relayline/issues/2167), [#2175](https://github.com/SUPERD6/relayline/issues/2175)).
 2. Check a named starting branch ([#2176](https://github.com/SUPERD6/relayline/issues/2176)) and a single follow-up while the job is busy ([#2179](https://github.com/SUPERD6/relayline/issues/2179)).
    Check for omissions and duplicates after restart.
-3. Finish [#1499](https://github.com/SUPERD6/relayline/issues/1499). On main a handoff over MCP already has a receipt, and a reply stays apart from its
-   acceptance ([MCP handoff](mcp-handoff.md)). Waking the other side by itself and the reason for a blocked handoff are still to do.
+3. Finish [#1499](https://github.com/SUPERD6/relayline/issues/1499). On main `ccx handoff --ack` records that a handoff was read, accepted or blocked,
+   with the reason, and `--wake` (off by default) leaves a notice for the other side's next turn; it does not wake an idle window. A reply over
+   MCP never counts as accepted ([MCP handoff](mcp-handoff.md)). Still to do: a run between two real clients; so far only automated tests.
    Pin the versions and acceptance criteria before comparing outcomes.
 
 ## Acceptance checklist
@@ -73,12 +74,12 @@ A feature counts as done when each of these is reported on its own:
 - **Run for real (Windows, signed-in CLIs), on main after 0.8.2:** Claude Code and Antigravity took over from each other after a
   sudden stop, three small jobs each way, cut off on purpose, and Claude Code finished one job after Antigravity met its real quota
   limit (Dec 23, `a43cb6ab`; [decision](../changes/crash-fallback-on.decision.md)). Antigravity did read-only reviews and a few small
-  write tasks ([features](features.md), "Antigravity CLI"). Older real runs, with versions: [archive](STATUS-archive.md#statusmd-as-of-2026-12-11-moved-here-on-2026-12-30).
+  write tasks ([features](features.md), "Antigravity CLI"). Older real runs, some with versions: [archive](STATUS-archive.md#statusmd-as-of-2026-12-11-moved-here-on-2026-12-30).
 - **Fake CLIs, tests and CI only:** what is named under "On main" above (#2170, #2173, #2181), and the two large rounds of fixes before it
   (#2147, #2161; their PR bodies say "not run against a real CLI"). Passing tests say nothing about how good the work of a real agent is.
 - **Not verified, as last written down** (Dec 23 and 24): a quota limit in the middle of writing; Claude Code's limit handed to Antigravity;
-  a fix round or a resume after a takeover; Codex after a sudden stop. Since Dec 11: Claude Code and Codex with an account on Linux or
-  macOS. Cheap-first and the floor: **Unknown**.
+  a fix round or a resume after a takeover; Codex after a sudden stop. Already listed on Dec 11: Claude Code and Codex with an account on
+  Linux or macOS. The leading conversation itself was never handed over at its own real quota limit (recorded: 0 times). Cheap-first and the floor: **Unknown**.
 - **Not looked through for this page:** every PR merged between Dec 11 and Dec 27. One that is not named here is not thereby verified.
 
 Known issues: [open issues](https://github.com/SUPERD6/relayline/issues).
@@ -91,6 +92,6 @@ Of that list #888, #924 and #954 are closed (Dec 30).
 - (11-18) Pick 2 to 3 projects for real use of ccx.
 - (12-05) Newcomer walkthrough from PyPI (#555). Validation post (#554), a GitHub Release for 0.8.2, the date of the next upload.
 - (12-05) Whether a real limit in the desktop app fires the relay hook. Real Claude Code on Linux or macOS in read mode.
-- (12-05) Budget of the fat-context diagnostic, and whether to run the floor comparison. `PYTHONUTF8=1` (#335). The live Codex login-file check (#289, #352).
+- (12-05) Budget of the fat-context diagnostic, and whether to run the floor comparison. `PYTHONUTF8=1` (#335). The live Codex login-file check with your own `~/.codex` (#289, #352; it adds lasting ACLs there).
 - (12-09) Try `/codex:rescue` once (#930). Go through the six costs of #952.
 - (12-11) Decide #976 (range checks in `config set`), and whether CI gets Python 3.14.
