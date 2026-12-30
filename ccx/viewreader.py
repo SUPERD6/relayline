@@ -48,7 +48,8 @@ class RecordInfo:
 
 
 def _stamp(st):
-    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+    # Windows, from Python 3.12: st_ctime is when it was made for a path, but when it last changed for an open file
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, getattr(st, "st_birthtime_ns", st.st_ctime_ns)
 
 
 def _folder(owner: Path | None) -> os.stat_result | None:
