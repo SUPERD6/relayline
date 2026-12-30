@@ -157,6 +157,17 @@ class TestNextLeg(Job):
             self.assertEqual([held(two), held(self.after(two, to="claude")["run_id"])], [(want, False)] * 2)
         self.assertEqual(held(self.after(self.first("--review", "off", "--no-fallback"))["run_id"]), (None, True))
 
+    def test_what_ccx_chose_itself_holds_for_that_run_only(self):
+        said = self.go("ask", "--to", "codex", "is x right?")["run_id"]
+        self.assertEqual(self.rec(said)["held_to"], {"escalate": 0})
+        self.assertIsNone(self.rec(self.after(said)["run_id"]).get("held_to"))
+
+    def test_context_on_lifts_it_for_the_job(self):
+        one = self.first("--review", "off", "--context", "off")
+        two = self.after(one, "--context", "on")["run_id"]
+        self.assertIsNone(self.rec(two).get("held_to"))
+        self.assertIsNone(self.rec(self.go("resume", two, "go on")["run_id"]).get("held_to"))
+
     def test_no_escalate_is_lifted_only_by_name(self):
         one = self.first("--review", "off", "--no-escalate")
         two = self.after(one)["run_id"]
@@ -435,6 +446,8 @@ class TestCap(Job):
         self.assertEqual((rec["resumed_from"], rec["to"], rec["max_usd_cap"]), (one, "claude", 5))
         held = {"allow_subagents": False, "subagents": "off", "escalate": False, "share_context": "off"}
         self.assertEqual(rec["held_to"], held)
+        out = self.go("task", "resume", task)                 # the same session again
+        self.assertIn("do not start sub-agents of your own", self.calls()[-1]["prompt"])
         f = self.p.runs / one / "run.json"                                         # where it was named
         f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "max_usd_cap": 0.0000001}), encoding="utf-8")
         self.go("task", "resume", task, code=(1, 3))

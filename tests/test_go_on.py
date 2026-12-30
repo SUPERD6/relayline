@@ -274,6 +274,16 @@ class GoesOn(Alarmed):
         self.assertEqual([held("--auto-escalate"), held()], [{"share_context": "off"}] * 2)
         self.assertEqual([held("--context", "auto"), held()], [None] * 2)
 
+    def test_a_record_that_cannot_be_read_frees_no_session_from_its_ban(self):
+        rid = self.ccx("run", "--from", "claude", "--to", "codex", "--mode", "write", "--tier", "T2", "--review", "off",
+                       "write b.py")[1]["run_id"]
+        banned = self.ccx("resume", rid, "--no-subagents", "test the change")[1]["run_id"]
+        (self.p.runs / banned / "run.json").write_text("{", encoding="utf-8")
+        self.ccx("resume", rid, "go on")
+        last = self.calls()[-1]["prompt"]
+        self.assertIn("do not hand this task on to another agent CLI", last)
+        self.assertNotIn("your own sub-agents are fine", last)
+
     def test_the_count_of_the_queue_is_no_word_of_a_person(self):
         rid, _ = self.stopped(status="done")
         f = Path(self.p.runs / rid / "run.json")
