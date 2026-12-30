@@ -457,7 +457,7 @@ class Jobs:
         """Turned down when a list (`ccx q`) goes on with this job by itself: both would do the work twice (#2315). A piece is
         known by its run, as every list numbers its own. rounds: the records of the job."""
         from . import nod, queue
-        from .runroot import project_root, queue_piece
+        from .runroot import in_folder, project_root, queue_piece
         # of a run in a copy only "asked_in" says whose list it is: the copy is one of the whole repository
         own = {self.project, *filter(None, (project_root(r.get(at)) for r in rounds for at in ("asked_in", "cwd")))}
         for root in dict.fromkeys((*own, *(Path(e["path"]) for e in self._catalog().values()))):
@@ -468,10 +468,15 @@ class Jobs:
                     raise Rejected(f"{job} is a piece of a list (`ccx q`), and whether that goes on with it is not known: {exc}") from None
                 continue
             if it := next((takes[r["run_id"]] for r in rounds if r["run_id"] in takes), None):
-                cmd = nod.command(root, nod.standing(q), it)
-                how = "is at work on it now" if it["status"] == "doing" and nod.runner(root) else f"goes on with `{cmd}`" + (
-                    ", once the person agrees to that" if cmd.endswith(" nod") else
-                    f" once {', '.join(it.get('blocked_by') or ['the piece before it'])} is put right" if it["status"] == "dep_blocked" else "")
+                cmd, asks = nod.command(root, nod.standing(q), it), queue.open_question(it)
+                if it["status"] == "doing" and nod.runner(root):
+                    how = "is at work now"
+                elif asks:
+                    how = f"waits for the answer to its question: `ccx q{in_folder(root)} decide {asks['id']} --answer \"...\"`"
+                else:
+                    how = f"goes on with `{cmd}`" + ", once the person agrees to that" * cmd.endswith(" nod")
+                if it["status"] == "dep_blocked":
+                    how += f", once {', '.join(it.get('blocked_by') or ['the piece before it'])} is put right"
                 raise Rejected(f"{job} is a piece of a list (`ccx q`), which goes on with it; going on with it here too would do the work "
                                f"twice. The list {how}", "its_list")
 

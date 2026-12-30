@@ -119,7 +119,7 @@ class TestBesideAList(JobsEnv):
         self.assertEqual((self.item("q2")["status"], self.item("q2").get("resume")), ("todo", "limit"))
         self.q("done", "q1", "--ok", "0")
         self.assertEqual(self.item("q2")["status"], "dep_blocked")
-        self.refused(run, does=" run` once q1 is put right")
+        self.refused(run, does=" run`, once q1 is put right")
 
     def test_a_correction_after_the_review_belongs_to_it(self):
         """The list knows the run by its first id, MCP by its last."""

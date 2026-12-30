@@ -255,7 +255,8 @@ class Reads:
         review_on = self._try("jobs", lambda: review_tests.trigger(cfg.get("review") or {}) != "off", True)
         self.queues = self._queues(jobs)
         landed = {it.get("run") for q in self.queues.values() for it in q["items"].values() if it.get("merged")}
-        listed = {rid: nod.command(root, nod.standing(q), it) for root, q in self.queues.items() for rid, it in nod.takes_up(q).items()}
+        listed = {rid: nod.command(root, yes, it) for root, q in self.queues.items() for yes in (nod.standing(q),)
+                  for rid, it in nod.takes_up(q).items()}
         came = self._try("jobs", self.seen.came, {})
         good, bad, tips = {}, {}, {}
         for job in jobs.values():
