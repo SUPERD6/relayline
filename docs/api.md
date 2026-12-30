@@ -17,9 +17,35 @@ breaks or gets old is replaced; the interface stays.
 
 | From | How it is called |
 |---|---|
-| Command line | `ccx api v1 look '{"lane": "doing"}' --trial`; `-` for the arguments reads them from standard input; exit 0 when it was answered or done, 4 when it still waits for a yes (`done.did` is false), 1 when it was not. 2 and 3 mean that the command itself was wrong: then there is no JSON |
-| Web page | `POST /api/v1/look` with the same JSON as its body and the page's key in `X-CCX-Token`. HTTP 200 whenever ccx answered; `ok` says whether it was done |
+| Command line | `ccx api v1 look '{"lane": "doing"}' --trial`. `-` reads arguments from standard input. Exit 0 for success, 4 for a pending decision (`done.did` is false), 1 for failure. Exits 2 and 3 are command errors outside the v1 format |
+| Web page | `POST /api/v1/look` with JSON including `"trial": true` and the page's key in `X-CCX-Token`. Send JSON from the same origin. For HTTP 200 check `ok` |
 | MCP | Not connected yet. The four tools stay as they are ([mcp-jobs](mcp-jobs.md)) and will be on top of the same calls: `ccx_run` is `plan` with `start`, or `go_on` when it follows a job; `ccx_show` is `look`, `job` and `changes`; `ccx_decide` is `stop` and `accept`; `ccx_note` is not part of it |
+
+## Compatibility of existing reads
+
+Compare the same caller, project and time range. The [v1 reads](../ccx/apiread.py) share code between CLI and page.
+The older [commands](../ccx/commands/ui.py), [page responses](../ccx/ui.py) and [MCP tools](mcp-jobs.md) keep their own formats.
+Use `ccx ui --workbench` for `GET /api/workbench`. The workbench serves neither panels nor v1.
+
+| Read | Existing CLI and page | MCP today | Comparison with v1 |
+|---|---|---|---|
+| Projects | [`ccx projects`](../ccx/commands/projects.py) lists the local catalog, hiding closed projects by default. `GET /api/data` groups work under `projects` and samples quiet projects in `others`. | No project list. | `look` with `only: ["projects"]` also finds projects from jobs. Match folders where available. Workbench project `key` and v1 `id` differ. |
+| Status | `ccx now --json` lists current project `items`, including checkpoints, sessions and pull requests. The overview and workbench both list `asks`. | `ccx_show` lists open jobs in the bound project and notes for the caller. The separate [handoff tool](mcp-handoff.md) `ccx_progress` counts only open checkpoints. | Compare individual `look` rows (`jobs`, `needs`). Totals cover different work. `ccx_show` with `id` can say `done` without independent review. In v1 `job`, `done` requires `proof: reviewed`. |
+| Changes | `ccx ui --changes` pages through new rows and changes to decisions, checks and files. It shares this machine's last look with [workbench](workbench.md) `tasks[].changed`. `--reader NAME` uses separate receipts. | `ccx_show` with `since` gives observed job state changes and new notes for the caller. | [`changes`](#changes) gives current job rows and parts to reread (`again`). MCP and v1 each take their own `upto` as `since`. Neither moves the workbench position. |
+| Read a panel | No panel command. [`ccx quota`](../ccx/commands/delegation.py) reports `windows`. `GET /api/quota` and the overview share `quota` rows. Only `GET /api/panel/quota` gives the [panel](panels.md) format. | No panel. `ccx_show` with `part: "agents"` reports availability. | No panel call. For the same vendor and window, `used` is the fraction used. `look` gives percent left in `agents[].quota[].left_pct` when known. |
+
+In v1 an AI sees project and job rows only for its own project. For a person, `look.project` filters jobs and needs, leaving projects,
+quota and spending unfiltered. For changes since a v1 read, pass the `upto` from `look` to `ccx api v1 changes '{"since":"<upto>"}' --trial`
+or `POST /api/v1/changes` with `"trial": true`. Keep the same project filter. The workbench and `--changes` use `--project` and `--days` instead.
+
+| Case | What to check |
+|---|---|
+| Normal | A successful read exits 0 on the CLI. Separate v1 `ok` from delivery (`state`), checks (`check`), independent review (`review`) and your decision (`taken`). |
+| Empty | No catalog gives `projects: []` and `next`. No news gives v1 `jobs: []`, `again: []`, `more: false`. MCP can return just `upto`. With all sources `empty`, the panel returns `ok: true`, `state: unknown`. |
+| Partial | Keep usable rows. Check `incomplete` in `now` and workbench, `unreadable_lines` in the overview, `unread` in `look` and `partial` or `unreadable` in panel `data.sources`. A missing checkpoint count (`counts: null`) means unavailable. |
+| Stale | An obsolete v1 cursor triggers a reread via `again`. A stale event ID with `--reader NAME --ack EVENT_ID` gives `mark_error: UnknownEvent`, exit 1. After a quota reset the old reading gives `used: null`. In `/api/quota`, `stale` flags age. Panel `stale` means reuse with the original `as_of`. |
+| Refused | Bad CLI syntax exits 2. A v1 refusal gives `ok: false` and `error.code` (CLI 1, HTTP 200). A wrong page token gets 403, an unknown panel 404. Rejected `ccx_show` calls set `isError` with `error` in the JSON text. |
+| Damaged | For a truncated catalog `ccx projects` [exits 3](../ccx/cli.py) with `error`. `look` can list `projects` in `unread` and still show jobs. With `baseline: unreadable`, `--changes` lists by time without marking rows new. The panel can return HTTP 200 even on failure. Check `state` (`loading` or `read_error`) and `why_code` (`timeout`, `read_error`, `bad_shape`, `config`). No v1 mapping exists. |
 
 ## Rules for who writes against it
 
