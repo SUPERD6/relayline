@@ -309,8 +309,7 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
         if (root / ".ccx").is_dir():                             # never creates .ccx in a project without one
             sid = data.get("session_id")
             reader = f"{agent}:{sid}" if sid else agent
-            if (root / ".ccx" / "board.jsonl").exists() and not str(data.get("prompt") or "").lstrip() \
-                    .startswith(board.MARK):
+            if (root / ".ccx" / "board.jsonl").exists() and context.is_human_turn(data):
                 try:
                     board.human_turn(root, reader)               # a person typed this turn
                 except (board.Busy, OSError) as e:  # #1526: the count of machine messages starts again next time
