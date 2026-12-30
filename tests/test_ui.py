@@ -650,7 +650,7 @@ class TestRealRuns(Env):
         went = json.loads(self.ccx(*allow["argv"][1:], env={"FAKE_WRITE": "x.py=x = 3"}).stdout)
         after = {p["run_id"]: p for p in pieces(ui.collect(Paths(self.hub)))}
         rec = json.loads((Paths(self.hub).runs / went["run_id"] / "run.json").read_text(encoding="utf-8"))
-        self.assertEqual((rec["resumed_from"], rec["mode"], rec["cwd"]), (nw["run_id"], "write", str(self.work)))
+        self.assertEqual((rec["resumed_from"], rec["mode"], Path(rec["cwd"]).resolve()), (nw["run_id"], "write", self.work.resolve()))
         self.assertNotEqual(((after.get(nw["run_id"]) or {}).get("act") or {}).get("what"), "a_needs_write")
         snap = self.ccx("ui", "--export", str(self.work / "s.html"))
         self.assertEqual(snap.returncode, 0, snap.stderr)

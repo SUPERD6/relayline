@@ -2038,6 +2038,7 @@ def button_argv(srv, root, command):
                                     {"run": "one", "resume": True}))
         return argv, folder
     if command in ("let_it_edit", "after"):            # with the folder as the button has it, and typed without
+        (srv.p.runs / "one" / "brief.md").write_text("inspect alpha", encoding="utf-8")   # what the yes is bound to
         argv = needsyou._act({**ledger.load_run(srv.p, "one"), "kind": "needs_write", "ok": False}, None, time.time(), None)["buttons"][1]["argv"]
         return argv if command == "let_it_edit" else ["ccx", "run", "--after", "one", "--mode", "write", "go on"], folder
     return ["ccx", "resume", "one", "go on"], folder
