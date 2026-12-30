@@ -39,6 +39,14 @@ def limits(req) -> dict:
             **({"limits_kept": kept} if kept else {})}
 
 
+def _how_many(held: dict) -> float:
+    """How many sub-agents this leaves room for, to compare two of them: none for a ban, no end where nothing was said."""
+    spec = held.get("subagents")
+    if held.get("allow_subagents") is False or spec == "off":
+        return 0
+    return int(spec) if isinstance(spec, str) and spec.isdecimal() else float("inf")
+
+
 def last_named(p, prev: dict) -> dict:
     """What the job of `prev` is held to: of each limit what was said last, whichever of its runs is named now."""
     from . import jobcost
@@ -53,8 +61,8 @@ def last_named(p, prev: dict) -> dict:
         for name, fields in NAMED.items():
             if name not in named and out.get("escalate") is False and type(held.get(name)) is int:
                 continue                    # ccx's own number (below) lifts no --no-escalate
-            if name in kept and type(held.get(name)) is not int and out.keys() & {*fields}:
-                continue                    # not said there: taken over, maybe while the record of a later word could not be read
+            if name == "subagents" and name in kept and _how_many(held) > _how_many(out):
+                continue                    # only taken over there, maybe while the record of a ban could not be read: it lifts none
             if name in named or held.keys() & {*fields}:
                 out = {k: v for k, v in out.items() if k not in fields} | {k: held[k] for k in fields if k in held}
     return out
