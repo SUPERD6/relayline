@@ -1766,7 +1766,7 @@ def fix_request(req: Request, record: dict, git_config: dict | None = None, walk
                                      or []),
                    merge_of=req.merge_of or (record["run_id"] if req.finish_note else None),
                    finish_note=req.finish_note, max_usd=req.max_usd, caps_given=req.caps_given, usual_cap=req.usual_cap,
-                   chain_usd=req.chain_usd + _spent(record),
+                   legacy_max_usd=req.legacy_max_usd, chain_usd=req.chain_usd + _spent(record),
                    max_tokens=req.max_tokens, chain_tokens=req.chain_tokens + _tokens(record)["tokens"],
                    chain_cache_reads=req.chain_cache_reads + _tokens(record)["cache_reads"],
                    chain_unknown=req.chain_unknown + _unknown(record),

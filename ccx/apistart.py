@@ -36,7 +36,6 @@ ASKED = 5                    # projects to choose from
 SAME = 86400                 # seconds in which the same words again may be a slip, and are not taken for a new wish without a word
 PAST = 50                    # earlier runs that say what the next one may cost
 NOTHING = ("failed", "stopped", "interrupted", "not_started")              # a job in this state came to nothing
-PLACES = ("page", "line")    # where a call of the person's comes from, as the records name who asked
 SAY_FIRST = {"en": "Say what you mean to do and how, and what you are unsure about. Change nothing yet.",
              "zh": "先说说你打算怎么做、哪里拿不准。现在什么都不要改。"}
 
@@ -60,11 +59,11 @@ def request(a: dict) -> str:
     return "r-" + hashlib.sha256(a["request_id"].encode()).hexdigest()[:32]
 
 
-def in_folder(p, root: Path, checks: dict, cap: float) -> dict:
+def in_folder(p, root: Path, checks: dict, cap: float | None = None) -> dict:
     """{place: Starts} for one project. Its room is made when it is first needed."""
     state, room = p.state / joblimits.ROOMS, viewdata.project_key(root)
-    handoff_store.init(state, room, root, PLACES)
-    return {x: Starts(state, room, x, "write", checks=checks, max_usd=cap, rules_ok=True) for x in PLACES}
+    handoff_store.init(state, room, root, joblimits.PLACES)
+    return {x: Starts(state, room, x, "write", checks=checks, max_usd=cap, rules_ok=True) for x in joblimits.PLACES}
 
 
 class Starts(Jobs):
@@ -136,12 +135,10 @@ class Plans:
     def jobs(self, root: Path, caller: Caller) -> Starts:
         if caller.kind == "ai":                            # an AI's jobs come from its own connection (ccx/mcp_jobs.py)
             raise Refused("not_built", say("api_not_built", self.p))
-        cap = (self.reads.rd.cfg().get("run") or {}).get("max_usd")
-        cap = float(cap) if isinstance(cap, (int, float)) and 0 < cap < float("inf") else 2.0
-        key = root, cap
-        if key not in self.starts:
-            self.starts[key] = in_folder(self.p, root, self.checks, cap)
-        return self.starts[key][place(caller)]
+        # Pages and the API have no connection-specific amount. Jobs reads the setting when it starts.
+        if root not in self.starts:
+            self.starts[root] = in_folder(self.p, root, self.checks)
+        return self.starts[root][place(caller)]
 
     # ---- plan ----
 

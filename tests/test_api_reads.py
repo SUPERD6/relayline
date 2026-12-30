@@ -209,6 +209,118 @@ class TestReads(AdapterEnv):
         self.assertIn("+y = 1", text)
         self.assertTrue(text.startswith("("), text[:200])
 
+    def test_read_only_work_that_needs_write_is_not_resumed_with_an_answer(self):
+        result = {"status": "blocked", "summary": "NEEDS_WRITE: edit x", "open_questions": ["Which zone?"]}
+        rid = self.record(mode="read", kind="needs_write", ok=False, result=result)
+        settled = self.record(mode="read", kind="needs_write", ok=False, result=result, verdict={"ok": True})
+        soft = self.record(mode="read", kind="needs_write", ok=False, result=result, verdict={"ok": True, "soft": True})
+        failed = self.record(kind="check_failed", ok=False, result={**result, "summary": "missing zone"})
+        look = self.ask("look", lang="en")
+        rows = {j["id"]: j for j in look["jobs"]}
+        need, = [n for n in look["needs"] if n.get("job") == rid]
+        self.assertEqual((need["kind"], rows[rid]["need"]), ("only_you", need["id"]))
+        self.assertIn("read-only", need["ask"])
+        self.assertNotIn("in_words", need)
+        self.assertNotIn("ccx resume", need["yourself"])
+        self.assertNotIn("answer", rows[rid]["can"])
+        self.assertNotIn("need", rows[settled])
+        self.assertIn("need", rows[soft])                     # ccx's guess is no permission from the person
+        self.assertIn("answer", rows[failed]["can"])           # an unfinished job can fail its check and still need an answer
+        self.assertEqual(self.ask("look", lang="zh")["upto"], look["upto"])
+        self.no("cannot", "answer", {"need": need["id"], "say": "yes", "request_id": "1"})
+
+    def test_a_write_decision_requests_a_higher_cap_only_when_needed(self):
+        # The last response of a read-only run can use up one or both caps.
+        cases = [(0.2, 89, ""), (0.7, 89, " --max-usd 2.2"),
+                 (0.2, 90, " --max-tokens 200"), (0.7, 90, " --max-usd 2.2 --max-tokens 200")]
+        jobs = {self.record(mode="read", kind="needs_write", ok=False, max_usd_cap=1.0, max_tokens_cap=100,
+                            cap_chain={"usd": 0.5, "tokens": tokens},
+                            attempts=[{"agent": "codex", "ae_usd": usd, "usage": {"input_tokens": 7, "output_tokens": 3}}],
+                            result={"status": "blocked", "summary": "NEEDS_WRITE: update zone.py"}): flags
+                for usd, tokens, flags in cases}
+        for lang, warning in (("en", "higher"), ("zh", "提高")):
+            needs = {n.get("job"): n for n in self.ask("look", lang=lang)["needs"]}
+            for rid, flags in jobs.items():
+                with self.subTest(lang=lang, flags=flags):
+                    need = needs[rid]
+                    self.assertEqual(need["kind"], "only_you")
+                    self.assertNotIn("in_words", need)
+                    self.assertIn(f"`ccx run --after {rid} --mode write --brief-file FILE{flags}`", need["yourself"])
+                    self.assertEqual(warning in need["yourself"], bool(flags))
+
+    def test_write_decision_says_what_would_change_and_where_to_allow_it(self):
+        rid = self.record(mode="read", kind="needs_write", ok=False, result={
+            "status": "blocked", "summary": "NEEDS_WRITE: edit zone.py to use the new clock. token=hunter102"})
+        for lang in ("en", "zh"):
+            need, = self.ask("look", lang=lang)["needs"]
+            self.assertIn("edit zone.py", need.get("why", ""))
+            self.assertNotIn("hunter102", json.dumps(need))
+            self.assertIn(f"--after {rid}", need["yourself"])
+            self.assertIn("--mode write", need["yourself"])
+            self.assertNotIn("in_words", need)
+
+    def test_an_answer_stays_with_the_same_question_in_the_same_round(self):
+        reads = self.api.free[0].reads
+        one = reads._one
+        for change in ("needs_write", "round", "words"):
+            with self.subTest(change=change):
+                work = self.record(mode="write")
+                result = {"status": "blocked", "summary": "x", "open_questions": ["Which zone?"]}
+                asked = self.record(mode="read", ok=False, resumed_from=work, resume_chain=1, result=result)
+                need = next(n for n in self.ask("look")["needs"] if n.get("job") == work)
+
+                def moved(*args):
+                    if change == "words":
+                        ledger.write_record(self.p.runs / asked, {**self.rec(asked), "result": {**result, "open_questions": ["Which year?"]}})
+                    else:
+                        self.record(mode="read", ok=False, resumed_from=asked, resume_chain=2, result=result,
+                                    kind="needs_write" if change == "needs_write" else None)
+                    return one(*args)
+
+                with mock.patch.object(reads, "_one", side_effect=moved), mock.patch(
+                        "ccx.apistart.Starts.run", return_value={"state": "not started"}) as start:
+                    out = self.api.call("answer", {"need": need["id"], "say": "UTC", "request_id": change}, ME)
+                self.assertEqual((out["error"]["code"], start.call_args), ("changed", None))
+
+    def test_retrying_an_answer_is_not_a_new_instruction_for_the_work(self):
+        work = self.record(mode="write")
+        asked = self.record(mode="read", ok=False, resumed_from=work, resume_chain=1,
+                            result={"status": "blocked", "summary": "x", "open_questions": ["Which zone?"]})
+        answer = {"need": self.row(work)["need"], "say": "UTC", "request_id": "retry"}
+        with mock.patch("ccx.apistart.Starts.run", return_value={"state": "not started"}) as start:
+            self.no("cannot", "answer", answer)
+            self.assertEqual(start.call_args.args[0]["mode"], "read")
+            ledger.write_record(self.p.runs / asked, {**self.rec(asked), "kind": "needs_write"})
+            self.no("changed", "answer", answer)
+            self.assertEqual(start.call_count, 1)
+            self.no("cannot", "go_on", {"job": work, "seen": self.row(work)["rev"], "say": "change x", "request_id": "more"})
+            self.assertEqual(start.call_args.args[0]["mode"], "read")    # nor does a follow-up let it write, unless that says so
+
+    def test_words_alone_do_not_let_a_round_that_only_read_write(self):
+        ends = {"asked": ("needs_write", ["Which zone?"], "read"), "only told": ("needs_write", [], "read"),
+                "stopped at its question": ("user_stopped", ["Which zone?"], "read"),
+                "broke off": ("user_stopped", [], "write")}                 # it is the work that goes on, as before
+        for name, (kind, questions, mode) in ends.items():
+            with self.subTest(name), mock.patch("ccx.apistart.Starts.run", return_value={"state": "not started"}) as start:
+                work = self.record(mode="write")
+                self.record(mode="read", ok=False, kind=kind, resumed_from=work, resume_chain=1,
+                            result={"status": "blocked", "summary": "NEEDS_WRITE: edit x", "open_questions": questions})
+                more = {"job": work, "seen": self.row(work)["rev"], "say": "change x"}
+                self.no("cannot", "go_on", {**more, "request_id": name})
+                self.assertEqual(start.call_args.args[0]["mode"], mode)
+                self.no("cannot", "go_on", {**more, "mode": "write", "request_id": name + ", write"})
+                self.assertEqual(start.call_args.args[0]["mode"], "write")   # the person chose it
+
+    def test_a_request_to_write_waits_as_long_as_a_question_does(self):
+        old = time.time() - 30 * 86400
+        ask = {"status": "blocked", "summary": "NEEDS_WRITE: edit x", "open_questions": ["Which zone?"]}
+        kept = {self.record(mode="read", kind="needs_write", ok=False, ts=old, result=ask),
+                self.record(mode="read", kind="needs_write", ok=False, ts=old, result={**ask, "open_questions": []}),
+                self.record(ok=False, ts=old, result=ask)}
+        self.record(mode="read", kind="needs_write", ok=False, ts=old, result=ask, cwd=str(self.work / "gone"))
+        self.record(kind="quota", ok=False, ts=old, result=None)
+        self.assertEqual({n.get("job") for n in self.ask("look", only=["needs"])["needs"] if n.get("job")}, kept)
+
     def test_a_question_of_a_job_at_its_cap_is_answered_with_a_higher_one(self):
         rid = self.record(ok=False, result={"status": "blocked", "summary": "x", "open_questions": ["Which zone?"]},
                           max_usd_cap=1.0, attempts=[{"agent": "codex", "ae_usd": 1.2, "started_at": time.time() - 60}])
