@@ -878,7 +878,8 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path, monkeypatch):
              ("uncovered", unknown, skipped), ("independent", unknown, review),
              ("edited", {**passed, "covers": {"files": ["tests/test_other.py"], "n_files": 1}}, review),
              ("verified", passed, review), ("unstarted", {**passed, "started": False}, review),
-             ("nonzero", {**passed, "exit": 1}, review)]
+             ("nonzero", {**passed, "exit": 1}, review),
+             ("unseen", {**passed, "unconfirmed": "nothing shows that a test ran"}, review)]      # #2314
     for i, (name, check, rv) in enumerate(cases):
         demo._run(p, "demo-" + name, root, "Delivery " + name, time.time() - 300 - i, check=check,
                   review_mode="auto", **({"review": rv} if rv else {}),
@@ -919,6 +920,11 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path, monkeypatch):
                         area = {"chat": "#jobTop", "workbench": "#decision", "overview": "#drawer"}[page]
                         message = messages[name][lang == "zh"]
                         assert message in b.evaluate(f"document.querySelector('{area}').innerText"), (name, page, lang)
+                    if name == "unseen":            # it ended well, and that is all that is known: never "passed"
+                        area, words = {"chat": ("#jobTop [data-f=tests]", ("No test was seen to run", "没看到有测试跑过")),
+                                       "workbench": ("#detail", ("no test was seen to run", "没看到有测试跑过")),
+                                       "overview": ("#drawer .judge", ("not confirmed", "没核实"))}[page]
+                        assert words[lang == "zh"] in b.evaluate(f"document.querySelector('{area}').innerText"), (page, lang)
                     if chat:
                         primary = b.evaluate("document.querySelector('#jobTop .acts .primary')?.dataset.f")
                         assert primary == ("accept" if ready else "more"), (name, lang, primary)
@@ -941,8 +947,8 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path, monkeypatch):
                         assert b.evaluate("document.querySelector('#drawer [data-btn=a0]').matches('.good')") == ready, (name, lang)
                         if not ready:
                             assert b.evaluate("document.querySelector('#drawer [data-btn=a0]').innerText") == override
-                        if name in ("unstarted", "nonzero"):
-                            wanted = "cost" if name == "unstarted" else "fail"
+                        if name in ("unstarted", "nonzero", "unseen"):
+                            wanted = "fail" if name == "nonzero" else "cost"
                             assert b.evaluate("document.querySelector('#drawer .judge .jcol:last-child .says span').className") == wanted
                             assert not b.evaluate("!!document.querySelector('#drawer .dl .pass + .mono')")
         finally:
