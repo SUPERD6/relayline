@@ -342,11 +342,11 @@ class TestFullDisk(Env):
         os.environ.update(FAKE_REVIEW="issues,pass", FAKE_WRITE="b.py=y = 1\n")
         real, seen = delegate._write_record, []
 
-        def write(run_dir, record):
+        def write(run_dir, record, *a):
             if record.get("first_review"):
                 seen.append(record["run_id"])
                 raise OSError(errno.ENOSPC, "full")
-            return real(run_dir, record)
+            return real(run_dir, record, *a)
         with mock.patch.object(delegate, "_write_record", write):
             out = self.ccx_here("run", "--from", "user", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low", "--mode",
                                 "write", "--review", "on", "write b.py")[1]
