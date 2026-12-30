@@ -636,8 +636,8 @@ def confirm(root: Path, ids, ok: bool = True, code: str | None = None, by: str =
 def from_events(root: Path, events) -> dict:
     """Replay the queue: the events of `load`, or those `read_event` took."""
     items, order, meta = {}, [], {}
-    judged_ok, taken_back = {}, {}               # {id: at which event}, see _pending_repairs and _behind
-    for n, ev in enumerate(events):
+    judged_ok, taken_back, n = {}, {}, 0         # {id: at which update} as it stands now, see _pending_repairs and _behind
+    for ev in events:
         if ev.get("ev") == "add":
             it = {k: v for k, v in ev.items() if k not in ("ev", "ts")}
             it.setdefault("status", "todo")
@@ -649,11 +649,14 @@ def from_events(root: Path, events) -> dict:
             it = items[ev["id"]]
             if "verdict" in ev or ("run" in ev and ev["run"] != it.get("run")):
                 it.pop("verdict_run", None)  # a retry or an older writer must not inherit a prior binding
+                judged_ok.pop(ev["id"], None)
             was_done = it.get("status") == "done"
             it.update({k: v for k, v in ev.items() if k not in ("ev", "ts", "id")})
             it["updated"] = ev["ts"]
+            n += 1
             if ev.get("verdict") is True:
                 judged_ok[ev["id"]] = n
+                taken_back.pop(ev["id"], None)
             elif ev.get("verdict") is False and was_done and it.get("status") == "failed":
                 taken_back[ev["id"]] = n
         elif ev.get("ev") == "meta":

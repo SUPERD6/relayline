@@ -187,6 +187,37 @@ class TestLostRepair(RejectEnv):
         self.q("done", b, "--ok", "1")
         self.assertEqual(self.q("ls", "--long", "--gate")["ready"], [c])
 
+    def test_that_yes_taken_back_holds_again(self):
+        a, b, _ = self.first_done_second_waiting()
+        self.q("run", "--once")
+        self.q("done", b, "--ok", "1")
+        self.q("add", "c", "--brief", "do c", "--dep", b)
+        self.q("done", a, "--ok", "0")
+        self.q("done", b, "--ok", "1")
+        run = self.items()[b]["run"]
+        self.verdict(run, False)
+        self.redo(run, "20990101-000000-redo", check=CHECKED)
+        self.assertEqual(self.ready(), [])
+
+    def test_a_yes_from_before_a_later_repair_does_not_let_it_by(self):
+        self.repo()
+        a = self.piece("writer", {"a.txt": "old\n"})
+        self.accept(a)
+        first = self.items()[a]
+        b = queue.add(self.work, "middle", "read a.txt", deps=[a], mode="read")["id"]
+        self.q("done", b, "--ok", "1")
+        c = queue.add(self.work, "follow up", "read indirectly", deps=[b], mode="read")["id"]
+        self.q("done", a, "--ok", "0")
+        self.q("done", b, "--ok", "1")
+        self.q("done", a, "--ok", "1")
+        self.assertEqual(self.ready(), [c])
+        self.verdict(first["run"], False)
+        (Path(first["worktree"]) / "a.txt").write_text("repair\n", encoding="utf-8")
+        new = self.redo(first["run"], "20990101-000000-redo", check=CHECKED)
+        self.assertEqual(self.ready(), [])
+        self.verdict(new, True)
+        self.assertEqual(self.ready(), [])                   # right, but not in the project yet
+
     def test_who_waits_behind_a_split_piece_is_named(self):
         a, b, _ = self.first_done_second_waiting()
         part = self.q("add", "part", "--brief", "part of a", "--parent", a)["id"]

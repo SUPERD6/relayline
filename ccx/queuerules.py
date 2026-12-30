@@ -477,8 +477,8 @@ def _on_its_piece(record: dict, *, granted: bool = False, p=None) -> dict | None
                 if choice and choice.error and record["verdict"]["ok"]:
                     unsure = unsure or {"not_updated": {
                         "why": f"{choice.error}, so ccx cannot tell whether {rid} is the last run of {item_id} in {root}",
-                        "next": f"the verdict on {rid} is written, but {item_id} goes on waiting. Once that record can be "
-                                f"read, give the verdict again: ccx verify {rid} --ok 1"}}
+                        "next": f"the verdict on {rid} is written; in the queue {item_id} stays as it was. Once that record "
+                                f"can be read, give the verdict again: ccx verify {rid} --ok 1"}}
                 if not choice or choice.error or choice.target != rid:
                     continue
             if rid not in (it.get("run"), settled) and not redo:
