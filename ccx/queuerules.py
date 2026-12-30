@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import decisions, holds, ledger, notin, project, queue as wq, staging, wholejob
 from .config import paths
+from .fixrounds import NOTHING_RAN
 from .gitpaths import canonical
 from .queueruns import asked_to_stop, item_runs, runner
 from .osproc import pid_alive
@@ -258,7 +259,7 @@ def check_run_verdict(record: dict, p=None) -> None:
     """Call before a verdict is written: raises when `record_run_verdict` could not read the queue it has to update."""
     for root, item_id in _verdict_queues(record):
         it = wq.items_or(root, "so the verdict was not written").get(item_id, {})
-        if record.get("run_id") in (it.get("run"), _settled(it)) or _redone(p, record, it)[0] or _let_write(p, record, it):
+        if record.get("run_id") in (it.get("run"), _settled(it)) or _redone(p, record, it)[0] or _let_write(p, record, it)[0]:
             wq.writable(root)
             return
 
@@ -390,10 +391,28 @@ def _redone(p, record: dict, it: dict) -> tuple[bool, str | None]:
     return (True, None) if redo or it.get("run") and _redo_of(p, record, it["run"])[0] else (False, unknown)
 
 
-def _let_write(p, record: dict, it: dict) -> bool:
-    """#2335: the piece stopped because files have to change. Is this the run that was let do that, or one after it?"""
-    return bool(it.get("status") == "needs_write" and record.get("mode") == "write" and it.get("run")
-                and _redo_of(p, record, it["run"])[0])
+def _let_write(p, record: dict, it: dict) -> tuple[bool, str | None]:
+    """#2335: the piece stopped because files have to change. (Is this the run that was let do that, or one after it?, why
+    that cannot be told)"""
+    if it.get("status") != "needs_write" or record.get("mode") != "write" or not it.get("run"):
+        return False, None
+    return _redo_of(p, record, it["run"])
+
+
+def that_wrote(it: dict, runs: dict) -> dict | None:
+    """The newest run that was let do what this piece had stopped to ask for, and was not judged wrong. `runs`: {id: record}."""
+    def of_it(rec: dict) -> bool:
+        seen = set()
+        while rec and not rec.get("continued") and rec.get("run_id") not in seen:
+            seen.add(rec.get("run_id"))
+            if rec.get("resumed_from") == it["run"]:
+                return True
+            rec = runs.get(rec.get("resumed_from"))
+        return False
+    if it.get("status") != "needs_write" or not it.get("run"):
+        return None
+    return max((r for r in runs.values() if r.get("mode") == "write" and r.get("label") == f"q:{it['id']}" and r.get("kind") not in NOTHING_RAN
+                and (r.get("verdict") or {}).get("ok") is not False and of_it(r)), key=lambda r: (r["ts"] if ledger.is_finite_num(r.get("ts")) else 0, r["run_id"]), default=None)
 
 
 def _not_the_last(p, root: Path, item_id: str, record: dict, state: str = "rejected") -> dict | None:
@@ -459,8 +478,13 @@ def _on_its_piece(record: dict, *, granted: bool = False, p=None) -> dict | None
         with wq._lock(root):
             it = wq.load(root)["items"].get(item_id, {})
             settled, (redo, unknown) = _settled(it), _redone(p, record, it)
-            did_it = record["verdict"]["ok"] and _let_write(p, record, it)
+            did_it, lost = _let_write(p, record, it) if record["verdict"]["ok"] else (False, None)
             if rid not in (it.get("run"), settled) and not redo and not did_it:
+                if lost:
+                    unsure = unsure or {"not_updated": {
+                        "why": f"{lost}, so ccx cannot tell whether {rid} did what {item_id} in {root} had stopped for",
+                        "next": f"the verdict on the run is written; {item_id} stays needs_write. If {rid} is what it was waiting "
+                                f"for: ccx q done {item_id} --ok 1 --cwd {folder(root)}"}}
                 if unknown and it["status"] == "done" and record["verdict"]["ok"]:
                     unsure = unsure or {"not_updated": {       # `ccx q done` cannot confirm the piece either
                         "why": f"{unknown}, so ccx cannot tell whether {rid} repairs {item_id} in {root}",

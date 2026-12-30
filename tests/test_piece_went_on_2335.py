@@ -69,6 +69,37 @@ class TestWentOn(Writes):
         self.verify(new)
         self.follows(new)
 
+    def test_when_a_run_between_cannot_be_read_it_says_so(self):
+        old = self.goes_on()
+        new = self.goes_on(after=old)
+        (self.p.runs / old / "run.json").unlink()
+        said = self.verify(new)["not_updated"]
+        self.assertIn(old, said["why"])
+        self.assertIn("ccx q done q1 --ok 1", said["next"])
+        self.still_waits()
+
+    def test_every_place_names_the_run_that_went_on(self):
+        """Also when a question was asked of the first run after that, and when the list never heard of the yes."""
+        act = lambda: next(p for p in pieces(ui.collect(self.p)) if p["id"] == "q1")["act"]
+        rid = self.goes_on()
+        self.ccx("run", "--after", self.first, "--mode", "read", "and why?")
+        f = self.p.runs / rid / "run.json"
+        for verdict in (None, {"ok": True}):
+            with self.subTest(verdict=verdict):
+                f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "verdict": verdict}), encoding="utf-8")
+                row = self.ccx("q", "ls").stdout.splitlines()[0]
+                self.assertIn(f"ccx verify {rid} --ok 1 finishes q1", row)
+                self.assertNotIn("--after", row)
+                self.assertIn(f"ccx verify {rid} --ok 1", [b["cmd"] for b in act()["buttons"]])
+        self.verify(rid)
+        self.follows(rid)
+
+    def test_a_used_up_cap_is_raised_in_every_line(self):
+        f = self.p.runs / self.first / "run.json"
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "max_usd_cap": 1.0, "cap_chain": {"usd": 1.0}}), encoding="utf-8")
+        self.assertRegex(self.ccx("q", "ls").stdout.splitlines()[0], r"--brief-file FILE --max-usd \d")
+        self.assertIn("with --max-usd N when that is used up", self.ccx("show", self.first).stdout)
+
     def test_the_answer_on_the_page_and_then_accept(self):
         need, = self.ask("look")["needs"]
         with writes("b.py=y = 2"):

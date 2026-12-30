@@ -372,8 +372,10 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["hint"] = record["model_refusal"]
         if record["kind"] == "needs_write":
             piece = str(record.get("label") or "").removeprefix("q:") if str(record.get("label")).startswith("q:") else ""
+            capped = [flag for flag, cap in (("--max-usd N", "max_usd_cap"), ("--max-tokens N", "max_tokens_cap")) if record.get(cap)]
             out["hint"] = ("read-only run: the sub-agent says it needs to edit files (see summary). If you agree: "
                            f"`ccx run --after {record['run_id']} --mode write --brief-file FILE`"
+                           + (f" (its cap holds for the whole job: with {' or '.join(capped)} when that is used up)" if capped else "")
                            + (f"; once that run is right, `ccx verify RUN --ok 1` finishes {piece} of the list" if piece else ""))
         if record["kind"] == "env":
             out["hint"] = env_hint(record)
