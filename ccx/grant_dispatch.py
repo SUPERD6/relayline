@@ -101,13 +101,17 @@ def target(p, op, *, live=False, prev=None, files=None, preview=None):
             rec = _before(p, args["after"])
             if prev is not None and prev != rec:
                 return {"changed_during_resume": True}
-            task = task_so_far(p, rec) or ""
-            if files is not None and task:
+            task = task_so_far(p, rec)
+            if not task:                         # as below: nobody can be shown what would be sent
+                if live:
+                    return {"missing_task": True}
+                raise ValueError("original brief unavailable, send the task again with ccx run")
+            if files is not None:
                 files["restart_task"] = task
             out.update(after=rec["run_id"], cwd=rec.get("cwd"), hash=grants.content_hash({}, rec),
                        brief_sha256=hashlib.sha256(task.encode("utf-8")).hexdigest())
             if "review" not in args:
-                out["review"] = rec.get("review_mode") or "auto"
+                out["review"] = "on" if args.get("reviewer") else rec.get("review_mode") or "auto"
         return out
     if cmd == "resume":
         if not live:     # as `ccx resume` does first: a run whose ccx was killed is closed, which changes its record

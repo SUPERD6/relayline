@@ -15,7 +15,7 @@ from unittest import mock
 
 from ccx import cli, decisions, grant_actions, grant_dispatch, grants, ledger, needsyou, ui_grants
 from ccx import queue as wq
-from ccx.commands import workqueue
+from ccx.commands import delegation, workqueue
 from ccx.config import Paths
 from test_queue_pipeline import QEnv
 
@@ -797,6 +797,15 @@ class TestRunAndResume(DispatchEnv):
                 self.refused(self.run_it(argv, gid), gid, "changed")
                 self.assertEqual(len(self.calls()), n)
 
+    def test_let_it_edit_needs_the_task_to_be_there(self):
+        rid, argv = self.wants_to_write()
+        gid, brief, n = self.issue(argv), self.p.runs / rid / "brief.md", len(self.calls())
+        brief.unlink()
+        self.refused(self.run_it(argv, gid), gid, "changed")
+        with self.assertRaisesRegex(ValueError, "original brief unavailable"):
+            self.issue(argv)
+        self.assertEqual(len(self.calls()), n)
+
     def test_let_it_edit_sends_the_checked_task(self):
         rid, argv = self.wants_to_write()
         gid, brief = self.issue(argv), self.p.runs / rid / "brief.md"
@@ -826,6 +835,20 @@ class TestRunAndResume(DispatchEnv):
         self.refused(self.run_it([*argv[:-1], "--review", "auto", argv[-1]], gid), gid, "mismatch")
         self.assertIsNot(self.run_it(argv, gid).get("delegated"), False)
         self.assertEqual(self.newest()["review_mode"], "off")
+
+    def test_a_reviewer_named_now_is_said_to_review(self):
+        _, argv = self.wants_to_write()
+        gid = self.issue([*argv[:-1], "--reviewer", "claude", argv[-1]])
+        said = self.row(gid)["summary"]
+        self.assertIn("--review on", said)
+        self.assertNotIn("as before", said)
+
+    def test_a_refused_start_names_the_agent_that_was_asked_for(self):
+        rid, argv = self.wants_to_write()
+        for to, named in ((["--to", "claude"], "claude"), ([], "codex")):
+            with self.subTest(to=to):
+                a = cli.parse([*argv[:-1], *to, argv[-1]])
+                self.assertEqual(delegation._resumed(self.p, a)["to"], named)
 
     def test_a_recorded_yes_does_not_go_on_from_a_run(self):
         _, argv = self.wants_to_write()

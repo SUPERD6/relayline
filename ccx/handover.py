@@ -32,7 +32,7 @@ def texts(p, prev: dict, cwd: Path, words: str, asked: str, agreed: str | None =
     first, words = (relaypack.task_text(p, prev) or ""), words.strip()
     task = (("" if first and first in words else first) + asked).strip()
     if agreed:
-        task = agreed.strip()
+        task = "" if agreed.strip() in words else agreed.strip()
     elif not first:
         task = f"{LOST}\n\n{task}".strip()
     pack = relaypack.render(relaypack.build(p, prev, cwd, task=agreed or first), with_task=False)

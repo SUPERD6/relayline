@@ -641,7 +641,8 @@ def _resumed(p, a) -> dict:
     rid = getattr(a, "run_id", None) if getattr(a, "cmd", None) == "resume" else getattr(a, "after", None)
     if rid and Path(rid).name == rid and rid != "..":
         with suppress(ValueError, OSError):      # a refusal is still left if the previous record disappeared
-            return ledger.load_run(p, rid)
+            rec, named = ledger.load_run(p, rid), getattr(a, "to", None)
+            return {**rec, "to": named} if named not in (None, "auto") else rec
     return {}
 
 
