@@ -408,3 +408,51 @@ def test_mixed_split_checks_the_shared_amount_before_dividing_it(root, monkeypat
     assert sent == expected
     assert items["q1"].get("cap_of") is None and items[b]["status"] == "todo"
     assert items[a].get("cap_now") == (3 if expected else None)
+
+
+@pytest.mark.parametrize("named, expected", [(None, []), (10, [8])])
+def test_a_list_cap_kept_by_the_same_line_is_no_reason_to_go_above_a_lower_default(root, monkeypatch, named, expected):
+    """The amount was kept for both parts before the first began. It lowered the default then; for the second one it would raise it.
+    A cap that somebody had named before counts as ever."""
+    settings.set_setting(paths(), "run.max_usd", "10")
+    parent = queue.add(root, "whole", "whole", to="codex", mode="read")
+    a, b = queue.add_split(root, parent, [{"title": x, "brief": x, "deps": []} for x in "ab"])
+    if named:
+        queue.update(root, "q1", cap_of=named, cap_of_at=time.time())
+    sent, run = [], workqueue.run
+
+    def lower(req, p):
+        sent.append(req.label)
+        settings.set_setting(p, "run.max_usd", "5")
+        return run(req, p)
+
+    monkeypatch.setattr(workqueue, "run", lower)
+    cli.main(["q", "run", "--max", "1", "--max-usd", "8"])
+    items = queue.load(root)["items"]
+    assert items["q1"]["cap_of"] == 8 and items[a]["status"] == "done"
+    if named:
+        assert sent == [f"q:{a}", f"q:{b}"] and items[b]["cap_now"] == pytest.approx(8 - items[a]["cost_usd"])
+        return
+    assert sent == [f"q:{a}"] and items[b]["status"] == "todo" and not items[b].get("cap_now")
+    # typed anew, it is a cap that a person names: 8 is what the parts have
+    cli.main(["q", "run", "--max-usd", "8"])
+    assert sent == [f"q:{a}", f"q:{b}"]
+
+
+def test_a_second_try_in_the_same_line_is_held_to_the_lower_default(root, monkeypatch):
+    settings.set_setting(paths(), "run.max_usd", "10")
+    queue.add(root, "one", "one", to="codex", mode="read")
+    said = dict(max_usd=8, no_lift=True)
+    first = workqueue._one(queue.load(root)["items"]["q1"], root, "claude", paths(), load_config(paths()), got={"queue_run": "q-1"}, **said)
+    assert first["status"] == "done" and queue.load(root)["items"]["q1"]["max_usd"] == 8
+    settings.set_setting(paths(), "run.max_usd", "5")
+    queue.update(root, "q1", status="todo", verdict=None)
+    for run, since, starts in (("q-1", None, False), ("q-2", 1.0, False), ("q-2", None, True)):     # itself, said again by the alarm, typed anew
+        n = calls(root)
+        row = workqueue._one(queue.load(root)["items"]["q1"], root, "claude", paths(), load_config(paths()), got={"queue_run": run},
+                             cap_since=since, **said)
+        assert (calls(root) > n) is starts and ("its spending cap is lower now" in row.get("skipped", "")) is not starts
+
+
+def test_waiting_for_the_settings_ends_before_the_queue_lock_is_stale():
+    assert queue.CAP_WAIT_S < 9 / 2

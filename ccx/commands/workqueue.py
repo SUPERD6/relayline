@@ -945,7 +945,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
     from ..transcript import cut
     rec, live = None, None
     published = finished = False
-    batch = (got or {}).get("batch")
+    batch, this_run = (got or {}).get("batch"), (got or {}).get("queue_run") or "?"
     standing = batch if isinstance(batch, nod.Nod) else None               # nobody is at hand: what goes on without them
     earlier = {k: it[k] for k in ("run", "verdict_run") if it.get(k)}     # put back when nothing was started,
     if wq.preserve_branch(it):                                            # with where that run's work is (#1219)
@@ -971,7 +971,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                 raise wq.StartRefused("piece status changed, check ccx q ls")
             latest, default = _cap_config()
             restricted = no_lift or max_usd is not None and standing and not standing.raises(current)
-            if typed is not None and restricted and onlyperson.lifts(q, [current], typed, latest, cap_since, alone=retry):
+            was, piece = wq.before_typed(q, current, this_run, cap_since)
+            if typed is not None and restricted and onlyperson.lifts(was, [piece], typed, latest, cap_since, alone=retry):
                 raise wq.StartRefused("its spending cap is lower now than when this was typed, and stays: look at `ccx q ls`, then type it again")
             if part and not retry and typed is not None:
                 # A sibling may have prevented the whole list cap from being saved. Check the effective
@@ -1075,8 +1076,11 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             fields = {"cap_now": cap or 0} if part else {}
             if max_usd is not None:
                 fields["max_usd"] = named
+                new = current.get("max_usd") is None or wq.before_typed(q, current, this_run, cap_since)[1] is not current
                 if part:
                     fields["cap_own"] = True
+                elif new or current.get("cap_run"):
+                    fields["cap_run"] = this_run if new else None
                 if cap_since is None:
                     fields["cap_at"] = time.time()
             return fields or True
@@ -2162,9 +2166,13 @@ def _keep_typed(a, root: Path, cfg: dict, batch) -> None:
             if latest is None:                  # typed_for_list holds both locks across all the split pieces
                 latest, _ = _cap_config()
             return all(not no_lift and (not isinstance(batch, nod.Nod) or batch.raises(it))
-                       or not onlyperson.lifts(q, [it], typed, latest, since) for it in parts)
+                       or not onlyperson.lifts(*_one_before(q, it), typed, latest, since) for it in parts)
 
-        wq.typed_for_list(root, jobcost.usd(typed) or 0, since, may)
+        def _one_before(q, it):
+            was, piece = wq.before_typed(q, it, None, since)
+            return was, [piece]
+
+        wq.typed_for_list(root, jobcost.usd(typed) or 0, since, may, getattr(a, "queue_run", None) or "?")
 
 
 def _locked_run(a, root: Path) -> tuple[dict, int]:
