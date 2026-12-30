@@ -243,7 +243,7 @@ def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
             say.append(f"What waits on {', '.join(free)} no longer waits for it, and goes on without that work unless "
                        "you merged it yourself")
         out["not_merged"] = {"ids": loose, "next": ". ".join(say)}
-    out.update(_not_looked_at(root, ids))
+    out.update(wq.yes_to_older_runs(paths(), root, ids))
     out.update(wq.settle(root))
     _in_by_hand(root, ids)
     if keys := _keys_left(root, ids):
@@ -251,18 +251,6 @@ def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
     from .ability import after_verdict
     after_verdict(paths())
     return out
-
-
-def _not_looked_at(root: Path, ids: list[str]) -> dict:
-    """What the answer to a yes adds when the work had gone on already in a run that nobody looked at (#2296). {} where that
-    cannot be read now: the yes is written, and the list says it."""
-    try:
-        items = [it for i, it in wq.judged(paths(), wq.load(root))["items"].items() if i in ids and it.get("verdict") is True and it.get("newer_run")]
-    except (OSError, ValueError):
-        return {}
-    return {"not_looked_at": {"ids": [it["id"] for it in items], "why": "; ".join(
-        f"the yes to {it['id']} is written down for run {wq.settled_run(it)}; its work went on in {it['newer_run']}" for it in items),
-        "next": ". ".join(wq.look_again(it) for it in items)}} if items else {}
 
 
 def _in_by_hand(root: Path, ids: list[str]) -> None:
@@ -563,7 +551,7 @@ def _on_its_piece(record: dict, *, granted: bool = False, p=None) -> dict | None
                         "next": f"the verdict on {rid} is written; in the queue {item_id} stays as it was. Once that record "
                                 f"can be read, give the verdict again: ccx verify {rid} --ok 1"}}
                 if not choice or choice.error or rid not in (choice.target, choice.last):
-                    unsure = unsure or record["verdict"]["ok"] and _not_looked_at(root, [item_id]) or None
+                    unsure = unsure or record["verdict"]["ok"] and wq.yes_to_older_runs(paths(), root, [item_id]) or None
                     continue
             if rid not in (it.get("run"), settled) and not redo:
                 if unknown and it["status"] == "done" and record["verdict"]["ok"]:
@@ -594,7 +582,7 @@ def _on_its_piece(record: dict, *, granted: bool = False, p=None) -> dict | None
                 event.update(yes_to_run(root, it, event))
             wq._append(root, event)
         late = wq.settle(root).get("not_updated")
-        out = {**({"not_updated": late} if late else {}), **_not_looked_at(root, [item_id])}
+        out = {**({"not_updated": late} if late else {}), **wq.yes_to_older_runs(paths(), root, [item_id])}
         if unmerged and not event.get("merged"):
             from .accept import merge_not_recorded
             if say := merge_not_recorded(root, [item_id])[0]:

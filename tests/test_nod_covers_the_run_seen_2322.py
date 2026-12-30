@@ -254,6 +254,7 @@ class TestWhatLands(LandEnv):
                 self.setUp()
                 self.repo()
                 a = self.piece("writer", {"a.txt": "one\n"})
+                b = queue.add(self.work, "reader", "read a.txt", deps=[a], mode="read")["id"]
                 new = self.writes(self.items()[a]["run"], "20990101-000000-more", "two\n", check=check)
                 if why:
                     said = self.accept(a, code=2)["refused"][0]["why"]
@@ -262,9 +263,10 @@ class TestWhatLands(LandEnv):
                     self.assertIn(new, self.row(a))
                     self.assertIsNone(self.text())
                 else:
-                    self.accept(a)
-                    self.assertEqual((self.text(), self.items()[a]["verdict_run"]), ("two\n", new))
-                    self.assertNotIn(new, self.row(a))
+                    self.assertIn(new, self.accept(a)["not_looked_at"]["why"])
+                    self.assertEqual((self.text(), self.ready(), self.gated()), ("two\n", [b], []))
+                    self.assertNotIn("not_merged", self.verdict(new, True))          # it is in the project already
+                    self.assertEqual((self.ready(), self.gated()), ([b], [b]))
 
     def test_work_that_went_on_after_the_merge(self):
         self.repo()

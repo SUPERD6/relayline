@@ -1072,6 +1072,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         out.update({k: v for k, v in wq.settle(root).items() if k in ("unblocked", "not_updated")})
         if "not_updated" not in out and wq.ready(wq.judged(p, wq.load(root))):
             out["next"] = "ccx q run: pieces that waited on these can start now"
+        out.update(wq.yes_to_older_runs(p, root, [x["id"] for x in out["accepted"]]))
     if out.get("conflict"):
         out["conflict_next"] = ("the other pieces were not touched; for each conflict, merge the project's branch "
                                 "into the piece's worktree and resolve it there yourself (or redo the piece on top "
@@ -1389,7 +1390,7 @@ def _decision_error(p, it, q, deps, known) -> tuple[str | None, bool]:
         return f"the queue item or verdict for {i} changed during acceptance", False
     if wq.yes_is_older(it):
         return wq.look_again(it), False
-    rid = wq.run_that_counts(it)
+    rid = it.get("latest_run") or it["run"]
     rec = _rec(p, rid)
     if not rec or rec.get("run_id") != rid:
         return f"cannot recheck run {rid}", False
@@ -1438,7 +1439,7 @@ def _record_accept(p, root, it, pin, known, note, skipped: list | None = None, *
     """Serialize the last recheck with the verdict write, never with the joint check. `skipped`: gets the verdict's
     learn_skipped (#1526: the routing state was busy, the verdict is written and its learning pending)."""
     from . import oslock, verdicts
-    rid = wq.run_that_counts(it)
+    rid = it.get("latest_run") or it["run"]
     if pin is not None:
         from .grantcheck import merge_change
         try:

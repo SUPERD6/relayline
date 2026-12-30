@@ -1054,6 +1054,18 @@ def look_again(it: dict) -> str:
         say("hint_queue_repair_land", id=it["id"]) if it.get("worktree") else "")
 
 
+def yes_to_older_runs(p, root: Path, ids) -> dict:
+    """What the answer to a yes adds when the work had gone on already in a run that nobody looked at (#2296). {} where that
+    cannot be read now: the yes is written, and the list says it."""
+    try:
+        items = [it for i, it in judged(p, load(root))["items"].items() if i in ids and yes_is_older(it)]
+    except (OSError, ValueError):
+        return {}
+    return {"not_looked_at": {"ids": [it["id"] for it in items], "why": "; ".join(
+        f"the yes to {it['id']} is written down for run {settled_run(it)}; its work went on in {it['newer_run']}" for it in items),
+        "next": ". ".join(look_again(it) for it in items)}} if items else {}
+
+
 def merged_repair_hint(it: dict, run: str, *, by_run: bool = False) -> tuple[str, dict]:
     """The CLI and page give the same steps for a piece ccx already merged once. A repair that has its yes lands with
     `ccx q accept`, while its worktree is there (#1649)."""
