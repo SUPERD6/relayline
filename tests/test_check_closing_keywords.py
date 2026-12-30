@@ -1,13 +1,16 @@
-"""A PR body that says "Refs #N" must not meet a title or commit message that closes #N when merged (#903).
+"""A PR must not close an issue that stays open: one its body calls "Refs #N" (#903), or an umbrella issue.
 
-Only made-up strings and a throwaway local git repo: nothing here calls GitHub.
+Only made-up strings, a throwaway local git repo and a made-up GitHub on this machine: nothing here calls GitHub.
 """
 from __future__ import annotations
 
+import http.server
 import importlib.util
+import json
 import re
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -99,6 +102,96 @@ def test_every_place_and_number_is_named():
     assert found[0].text == "Fixes #12"
 
 
+LABELS = {12: ["P2", "umbrella 总单"], 13: ["bug"], 14: []}
+
+
+def umbrellas(title="chore: x", body="", commits=(), asked=None):
+    def labels_of(number):
+        if asked is not None:
+            asked.append(number)
+        return LABELS[number]
+    return places(ck.find_umbrellas(title, body, list(commits), REPO, labels_of))
+
+
+def test_an_umbrella_issue_is_never_closed_wherever_the_word_stands():
+    assert umbrellas(title="fix: a (Fixes #12)", body="Closes: owner/project#12",
+                     commits=[("aaaaaaa", "fix: a\n\nresolves #12")]) == [
+        ("PR title", 12), ("PR body", 12), ("commit aaaaaaa", 12)]
+
+
+def test_other_issues_may_be_closed_and_each_is_looked_up_once():
+    asked = []
+    assert umbrellas(title="fix: a (Fixes #13)", body="Fixes #13\nFixes #14\nRefs #12, the third line",
+                     commits=[("aaaaaaa", "fix: a (Fixes #13)")], asked=asked) == []
+    assert sorted(asked) == [13, 14]
+
+
+@pytest.mark.parametrize("body", [
+    None, "", "Refs #12", "Fixes other/project#12",
+    "Refs #12 <!-- never write Fixes #12 here -->", "<!-- several\nlines: Fixes #12\n--> done", "<!-- not closed Fixes #12",
+    "Refs #12, not `Fixes #12`", "```\nFixes #12\n```\nRefs #12",
+])
+def test_a_body_that_does_not_close_the_umbrella_issue(body):
+    asked = []
+    assert umbrellas(body=body, asked=asked) == [] and asked == []
+
+
+def test_a_comment_or_code_does_not_hide_the_words_after_it():
+    assert umbrellas(body="<!-- hint --> Fixes #12") == [("PR body", 12)]
+    assert umbrellas(body="`ccx run` is quiet again.\n\nFixes #12, see `ccx show`") == [("PR body", 12)]
+
+
+@pytest.mark.parametrize("label,umbrella", [
+    ("umbrella 总单", True), ("umbrella", True), ("Umbrella: queue", False), ("no umbrella", False), ("", False),
+])
+def test_which_label_makes_an_umbrella_issue(label, umbrella):
+    assert bool(ck.find_umbrellas("Fixes #12", "", [], REPO, lambda n: [label])) is umbrella
+
+
+def test_the_templates_own_words_pass():
+    template = (ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
+    assert "Fixes # <!--" in template and "Review tier:" in template
+    assert umbrellas(body=template, asked=[]) == []
+    assert umbrellas(body=template.replace("Fixes # ", "Fixes #12 ")) == [("PR body", 12)]
+    assert conflicts(title="Fixes #12", body=template) == []
+
+
+def test_the_label_the_issue_forms_set_is_spelled_the_same_in_both():
+    for name in ("bug.yml", "feature.yml"):
+        text = (ROOT / ".github" / "ISSUE_TEMPLATE" / name).read_text(encoding="utf-8")
+        assert '"needs-triage 待分类"]' in text and "umbrella 总单" in text, name
+
+
+@pytest.fixture
+def github(monkeypatch):
+    """A GitHub on this machine that knows LABELS; answers[number] replaces the answer for one issue."""
+    asked, answers = [], {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append((self.path, self.headers.get("Authorization")))
+            number = int(self.path.rsplit("/", 1)[1])
+            code, body = answers.get(number) or (
+                (200, json.dumps({"labels": [{"name": x} for x in LABELS[number]]})) if number in LABELS else (404, "{}"))
+            self.send_response(code)
+            self.end_headers()
+            self.wfile.write(body.encode("utf-8"))
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setenv("GITHUB_API_URL", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setenv("GITHUB_TOKEN", "made-up")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    yield asked, answers
+    server.shutdown()
+    server.server_close()
+    thread.join(10)
+
+
 def _git(cwd, *args):
     return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
                            *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", check=True).stdout
@@ -125,7 +218,7 @@ def branch(tmp_path, monkeypatch):
     return commit
 
 
-def test_main_fails_and_names_the_commit(branch, monkeypatch, capsys):
+def test_main_fails_and_names_the_commit(branch, github, monkeypatch, capsys):
     sha = branch("feat: part one\n\n部分完成。\nFixes #12")
     branch("docs: more")
     monkeypatch.setenv("PR_TITLE", "feat: part one")
@@ -156,6 +249,50 @@ def test_main_needs_its_variables(monkeypatch):
     for name in ("BASE_REF", "HEAD_SHA", "GITHUB_REPOSITORY"):
         monkeypatch.delenv(name, raising=False)
     assert ck.main() == 2
+
+
+def _pr(monkeypatch, title, body):
+    monkeypatch.setenv("PR_TITLE", title)
+    monkeypatch.setenv("PR_BODY", body)
+
+
+def test_main_fails_when_the_body_would_close_an_umbrella_issue(branch, github, monkeypatch, capsys):
+    branch("fix: one line")
+    _pr(monkeypatch, "fix: one line", "一条小毛病\n\nFixes #12\nFixes #13")
+    assert ck.main() == 1
+    out = capsys.readouterr().out
+    assert 'PR body: "Fixes #12" would close #12, an umbrella issue' in out and "#13" not in out
+    assert "小毛病" not in out and "made-up" not in out
+    assert sorted(github[0]) == [(f"/repos/{REPO}/issues/{n}", "Bearer made-up") for n in (12, 13)]
+
+
+def test_main_passes_and_asks_nothing_without_a_closing_keyword(branch, github, monkeypatch):
+    branch("fix: one line (Refs #12)")
+    _pr(monkeypatch, "fix: one line", "Refs #12, the third line")
+    assert ck.main() == 0 and github[0] == []
+
+
+def test_main_passes_for_an_issue_that_does_not_exist(branch, github, monkeypatch):
+    branch("fix: x")
+    _pr(monkeypatch, "fix: x", "Fixes #99")
+    assert ck.main() == 0
+
+
+@pytest.mark.parametrize("answer", [(500, "{}"), (403, "{}"), (200, "not json"), (200, "[]"), (200, "{}")])
+def test_main_does_not_pass_when_github_cannot_say(branch, github, monkeypatch, capsys, answer):
+    branch("fix: x")
+    github[1][13] = answer
+    _pr(monkeypatch, "fix: x", "Fixes #13")
+    assert ck.main() == 2
+    assert "cannot check for umbrella issues" in capsys.readouterr().out
+
+
+def test_main_still_reports_the_contradiction_when_github_cannot_say(branch, github, monkeypatch, capsys):
+    branch("fix: x")
+    github[1][12] = (500, "{}")
+    _pr(monkeypatch, "fix: x (Fixes #12)", "Refs #12")
+    assert ck.main() == 1
+    assert "but the PR body says Refs #12" in capsys.readouterr().out
 
 
 def _workflow() -> str:
@@ -224,5 +361,7 @@ def test_the_check_has_its_own_job_apart_from_the_required_one():
     assert "check_closing_keywords" not in jobs["personal-data"] and "fetch-depth" not in jobs["personal-data"]
     assert "if: github.event_name == 'pull_request'" in jobs["closing-keywords"]
     assert "fetch-depth: 0" in jobs["closing-keywords"]
+    assert "      contents: read\n      issues: read" in jobs["closing-keywords"] and "write" not in jobs["closing-keywords"]
+    assert "GITHUB_TOKEN" not in jobs["personal-data"]
     assert "run: python scripts/check_closing_keywords.py" in jobs["closing-keywords"]
     assert "needs:" not in _workflow()

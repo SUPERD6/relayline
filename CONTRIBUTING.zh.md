@@ -92,7 +92,7 @@ gh workflow run tests --ref check-<短提交号>
 git push origin --delete check-<短提交号>      # 跑完再删
 ```
 
-`closing-keywords` 检查（在 `hygiene` workflow 里）会在这种情况下报红：PR 正文写 `Refs #N`，标题或某条提交说明却会在合并时关掉 #N。红了先看标题和提交说明里的关闭词（close、fix、resolve 及其各种形式），日志会点名是哪一处。
+`closing-keywords` 检查（在 `hygiene` workflow 里）会在这种情况下报红：PR 正文写 `Refs #N`，标题或某条提交说明却会在合并时关掉 #N。会关掉总单（标签 `umbrella 总单`）的 PR 也报红，不管关闭词写在标题、正文还是提交说明里：改写成 `Refs #N` 并点名是哪一条。红了先找关闭词（close、fix、resolve 及其各种形式），日志会点名是哪一处。
 
 main 上的 `website` 运行失败时，新开一个运行（push，或 `gh workflow run website`），不要用 Re-run failed jobs：同一个运行里会有两份 `github-pages` 产物，`deploy-pages` 会报 "Multiple artifacts named"。
 

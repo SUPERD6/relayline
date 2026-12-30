@@ -181,8 +181,9 @@ git push origin --delete check-<short commit>      # after the run has ended
 ```
 
 The `closing-keywords` check (in the `hygiene` workflow) fails a PR whose body says `Refs #N` while its title or a commit
-message would close #N on merge. When it is red, look for a closing keyword (close, fix, resolve and their forms) in the
-title and the commit messages first; its log names the place.
+message would close #N on merge. It also fails a PR that would close an umbrella issue (label `umbrella 总单`), whether
+the word is in the title, the body or a commit message: write `Refs #N` and name the line. When it is red, look for a
+closing keyword (close, fix, resolve and their forms) first; its log names the place.
 
 If the `website` run on main fails, start a new run (push, or `gh workflow run website`) instead of using Re-run failed
 jobs: the same run then holds two `github-pages` artifacts and `deploy-pages` stops with "Multiple artifacts named".
