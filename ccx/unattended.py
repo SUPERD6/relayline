@@ -21,26 +21,53 @@ def came() -> dict:
 LIMITS = {"allow_subagents": True, "subagents": "auto", "budget_usd": None, "escalate": None}
 
 
+# the option a person names -> the fields of `held_to` it decides. --budget is a cap: jobcost.take_over
+NAMED = {"subagents": ("allow_subagents", "subagents"), "escalate": ("escalate",), "share_context": ("share_context",)}
+
+
 def limits(req) -> dict:
-    """For its record: what whoever gave the work held it to (--no-subagents, --subagents N, --budget, --no-escalate,
-    --context off), for both manual and unattended resumes."""
+    """For its record: what the job is held to (--no-subagents, --subagents N, --budget, --no-escalate, --context off), and
+    for a `ccx resume` which of these were named on it: a limit it lifted leaves nothing else behind."""
     got = {k: v for k, usual in LIMITS.items() if (v := getattr(req, k)) != usual}
     got |= {"share_context": "off"} if req.share_context == "off" else {}
-    return {"held_to": got} if got else {}
+    named = {} if req.resume_overrides is None else {"limits_named": [*req.resume_overrides]}
+    return {**({"held_to": got} if got else {}), **named}
 
 
-def keep_limits(req, prev: dict) -> None:
-    """Only `ccx resume` (including the alarm's). jobcost.take_over handles --budget and checks raises."""
-    if req.resume_overrides is None or not isinstance(held := prev.get("held_to"), dict):
+def last_named(p, prev: dict) -> dict:
+    """What the job of `prev` is held to: of each limit what was said last, whichever of its runs is named now."""
+    from . import jobcost
+    try:
+        found = sorted((r for r in jobcost.runs(p, prev)[0].values() if r), key=jobcost.when)
+    except Exception:  # noqa: BLE001 — jobcost.take_over meets it again, and says so
+        found = [prev]
+    out: dict = {}
+    for rec in found:
+        held = rec.get("held_to") if isinstance(rec.get("held_to"), dict) else {}
+        named = rec.get("limits_named") if isinstance(rec.get("limits_named"), list) else ()
+        for name, fields in NAMED.items():
+            if name not in named and out.get("escalate") is False and type(held.get(name)) is int:
+                continue                    # the queue's count of starts (below) lifts no --no-escalate
+            if name in named or held.keys() & {*fields}:
+                out = {k: v for k, v in out.items() if k not in fields} | {k: held[k] for k in fields if k in held}
+    return out
+
+
+def keep_limits(p, req, prev: dict) -> None:
+    """For a run that goes on with the job of `prev`: what was said of it before and is not named now."""
+    if req.review_round:                    # made from the request it belongs to
         return
-    if "subagents" not in req.resume_overrides:
+    held, named = last_named(p, prev), req.resume_overrides or ()
+    if "subagents" not in named and req.subagents == "auto":
         if isinstance(spec := held.get("subagents"), str):
             from .subagents import parse_spec
             req.subagents = parse_spec(spec)
         if req.subagents == "off" or held.get("allow_subagents") is False:
             req.allow_subagents = False
-    if req.escalate is None and "auto_escalate" not in req.resume_overrides:
-        if isinstance(limit := held.get("escalate"), int) and limit >= 0:
-            req.escalate = limit
+    if "escalate" not in named:
+        # a number is the queue's own count of the starts it has left, no word of a person: only the alarm goes by it
+        left = held.get("escalate")
+        if left is False or req.escalate is None and type(left) is int and left >= 0 and os.environ.get(WENT_ON):
+            req.escalate = left
     if req.share_context is None and held.get("share_context") == "off":
         req.share_context = "off"

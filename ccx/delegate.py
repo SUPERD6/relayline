@@ -419,15 +419,12 @@ def depth_guard(cfg: dict, p: Paths) -> None:
             "Do the work yourself or report it in open_questions.")
 
 
-def _levels(cfg: dict, req: Request, resumed: dict | None) -> int | None:
+def _levels(cfg: dict, req: Request) -> int | None:
     """How many more times this job may be handed on (nested.levels_below). A read run could otherwise start one that writes;
-    --no-subagents means nobody else, also when that job is resumed."""
+    --no-subagents means nobody else, also when that job is resumed (hold_limits)."""
     from .nested import levels_below
-    left, held = levels_below(cfg), (resumed or {}).get("held_to")
-    # For ccx resume, keep_limits has already applied the ban or an explicit change to it.
-    alone = (req.mode != "write" or not req.allow_subagents
-             or req.resume_overrides is None and isinstance(held, dict) and held.get("allow_subagents") is False)
-    return 0 if left and alone else left
+    left = levels_below(cfg)
+    return 0 if left and (req.mode != "write" or not req.allow_subagents) else left
 
 
 def _namecheck(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path) -> dict | None:
@@ -1833,6 +1830,7 @@ def hold_limits(p: Paths, req: Request, prev: dict, cfg: dict) -> dict:
     """What was said of the whole job of `prev`, put into the request that goes on with it; the settings that go with it."""
     from .review import named_reviewer
     joblimits.go_on(p, req, prev, lambda agent: named_reviewer(cfg, agent, agents.find_bin)[1])
+    unattended.keep_limits(p, req, prev)
     return joblimits.within(cfg, req.job_limits)
 
 
@@ -2162,7 +2160,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if shared:
             (run_dir / "shared-context.md").write_text(shared, encoding="utf-8")
             brief += "\n\n" + shared
-    below = _levels(cfg, req, None if cont else prev)
+    below = _levels(cfg, req)
     # "you are the implementer" only where it is true and the block it refers to is there: a write run with the
     # lead's shared context attached; never ccx's read-only reviewer or a read task
     lead_note = (LEAD_NOTE + (HAND_ON_LEAD if below else "")) if shared and req.mode == "write" and not reviewer else ""

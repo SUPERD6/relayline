@@ -17,7 +17,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 from .. import (allowlist, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson, remotemain,
-               personcheck, plan_check, printed, quota, quotaprobe, router, usage, wholejob)
+               personcheck, plan_check, printed, quota, quotaprobe, router, unattended, usage, wholejob)
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of, require_hub
 from ..tiermodels import tier_spec_safe
@@ -1461,6 +1461,7 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str, begin) -
     # the earlier run's check: a typed one as it was, a plan's resolved again (ccx/plan_check.py::from_record)
     plan_check.take_from_record(req, last, load_config(p))
     inherit(req, last)
+    unattended.keep_limits(p, req, last)
     rec = _run_step(req, p, last, begin)
     _out(compact(rec) | {"restarted": last["run_id"], "why": "the earlier run was cut off before its session "
                          "started, so there was nothing to resume"})
@@ -1648,6 +1649,7 @@ def _cmd_task(a, held) -> int:
                 text += "\n\n# Where the cut-off session stood\n" + got[1]
         req = Request(to=to, brief=text, tier="T2", caller=_caller(a.caller), **_same_job(p, last), cwd=root, task=a.task, step=nxt["n"], label=last.get("label") or f"{a.task}#{nxt['n']}",
                       **asked)
+        unattended.keep_limits(p, req, last)            # here too: where the folder is gone it is no next leg of that run
         rec = _run_step(req, p, last, begin)
         out = compact(rec) | {"handoff": f"{last['to']} -> {to} (quota)"} | _weaker(p, last, rec, nxt["n"])
     else:
@@ -1927,7 +1929,9 @@ def _cmd_resume(a, admission=None) -> int:
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, piped=piped)
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
-                  resume_overrides=tuple(k for k in ("subagents", "auto_escalate") if hasattr(a, k)),
+                  resume_overrides=tuple(k for k, said in (
+                      ("subagents", hasattr(a, "subagents")), ("escalate", a.no_escalate or hasattr(a, "auto_escalate")),
+                      ("share_context", hasattr(a, "context"))) if said),
                   subagents=getattr(a, "subagents", "auto"), share_context=getattr(a, "context", None),
                   not_agent=tuple(getattr(a, "not_agent", None) or ()),
                   user_task=_user_task(a), before_start=admission.start if admission else None, caps_agreed=bool(admission),

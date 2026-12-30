@@ -37,8 +37,6 @@ def begin(p, a) -> dict | None:
     if getattr(a, "to", None) == "auto" and not getattr(a, "provider", None):
         a.to = joblimits.stays_with(p, prev, getattr(a, "model", None)) or a.to
     a.no_fallback = bool(getattr(a, "no_fallback", False) or prev.get("no_fallback"))         # as `ccx resume` keeps it
-    held = prev.get("held_to")          # False: --no-escalate; 0: a queue piece with no stronger start left
-    a.no_escalate = bool(getattr(a, "no_escalate", False) or isinstance(held, dict) and held.get("escalate") == 0)
     if "--review" not in getattr(a, "_explicit", ()):
         a.review = None                 # as the job has it
     return prev
