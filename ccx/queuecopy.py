@@ -470,6 +470,10 @@ def _replace(f: Path, data: bytes, check_source=None, *, head=None, takeover=Non
             _put(out, data)
             rewritten = os.fstat(out.fileno()) if check_source else None
 
+        if check_source is None and takeover is None:
+            replace(tmp, f)
+            return
+
         def check():
             if takeover is not None:
                 return _check_snapshot(*takeover)
@@ -480,7 +484,7 @@ def _replace(f: Path, data: bytes, check_source=None, *, head=None, takeover=Non
             check_source(opened, _event(current.partition(b"\n")[0]), _body(current), rewritten=rewritten)
             _check_snapshot(f, opened, current)
 
-        replace(tmp, f, check=check if check_source or takeover is not None else None)
+        replace(tmp, f, check=check)
     finally:
         tmp.unlink(missing_ok=True)
 
