@@ -92,6 +92,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 `left_running`（Linux、macOS）点名 AI 起的、停它的时候还在跑的程序，或因额度、满载换了别家接手时还在跑的（这种 Windows 上也有）；ccx 不会去结束它们。
 `before_it` 点名前面几段改了、这一段的审查却没看到的文件：中间有人在这个文件夹里提交或改过东西时才会有。这时审查通过会写成 `pass (only what this run changed: …)`，按整件没审过算。
 带 `after`、没写 `mode` 时，会改文件的活接着还是能改文件，哪怕上一句只是问了个问题。
+单子（`ccx q`）自己会接着做的那一件，这里不再接，会告诉你用哪条命令让单子去做：两边都接，就做了两遍。
 
 想一次跟住所有的活，就问「有什么新变化」：不给编号的 `ccx_show` 回答里有 `upto`，下次把它当 `since` 发回来，只会得到这之后状态变了的活
 （`jobs`，先发生的在前，只限这个项目；用 `ccx run` 开的也算，可能晚 20 秒才出现）和留给你的新的话（`notes`）。带 `wait` 就一直等到有变化才返回。没有变化时只有很短的一句回答。
