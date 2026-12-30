@@ -129,7 +129,7 @@
 | `job`、运行 | 每次运行各有 `run_id`。试用版 [`job`](api.zh.md#job) 接受同一件活任一轮的运行编号（含 [`go_on`](api.zh.md#go_on) 续做），返回的 `job.id` 是首轮编号。`ccx show RUN` 会跟到审查后的自动补修。手动 `ccx resume` 续做后，要用新的 `run_id` 调 `ccx show`。 |
 | 队列条目（queue piece） | 项目里 `ccx q` 清单上的一项。它在开跑前就有自己的编号（如 `q1`），重试也沿用这个条目编号。同一条目别一处叫 `task`、一处叫 `block`。 |
 | 信封 | 包在回答外面的字段。试用版 v1 用 `ok` 配 `data` 或 `error`（`error.code`、`error.say`）。面板用 `state` 和 `stale` 说明读取情况，失败时带 `why_code`。 |
-| 交付、审查、验收 | 结果看 `job.state` 和 `proof`，检查结果看 `check`，独立审查看 `review`，本人收没收看 `taken`。读到数据不能证明其中任何一项通过。 |
+| 交付、审查、验收 | 结果看 `job.state` 和 `proof`，检查结果看 `check`，独立审查看 `review`，已记录的验收决定看 `taken`。本人和总控 AI 都能做这个决定，单看 `taken` 无法判断是谁做的。读到数据不能证明其中任何一项通过。 |
 | 效果点、授权条 | 效果点指实际改动状态或花钱的地方。授权条把一次执行机会绑定到指定动作和目标。 |
 
 ## 6. 交付规则
