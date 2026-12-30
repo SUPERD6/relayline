@@ -29,8 +29,11 @@
 |---|---|---|---|
 | 项目列表 | [`ccx projects`](../ccx/commands/projects.py) 列本机项目目录，默认隐藏已收起的项目。`GET /api/data` 在 `projects` 里按项目列出任务，另在 `others` 里列出部分近期没活的项目。 | 没有项目列表。 | `look` 传 `only: ["projects"]` 还能从任务记录找到项目。有文件夹路径时按路径核对。工作台项目的 `key` 和 v1 的 `id` 不通用。 |
 | 状态 | `ccx now --json` 的 `items` 列出当前项目的工作，包括断点、会话和拉取请求。总览和工作台都有 `asks`。 | `ccx_show` 列绑定项目中尚未结束的任务和给调用者的留言。另一套[交接工具](mcp-handoff.zh.md)里的 `ccx_progress` 只统计未完成的断点任务。 | 可逐条核对 `look` 的任务和待答问题（`jobs`、`needs`）。统计范围不同。带 `id` 的 `ccx_show` 在没有独立审查时也可能回 `done`，v1 的 `job` 要有 `proof: reviewed` 才算 `done`。 |
-| 变化 | `ccx ui --changes` 分页列出新增项和决定、检查、文件的变化。它和[工作台](workbench.zh.md)的 `tasks[].changed` 共用本机上次看到的位置。`--reader NAME` 使用单独的已读记录。 | `ccx_show` 传 `since`，返回观察到的任务状态变化和给调用者的新留言。 | [`changes`](#changes) 返回变化后任务的当前记录和要重读的部分（`again`）。MCP 和 v1 各用自己的 `upto` 作为 `since`，都不推进工作台的已读位置。 |
+| 变化 | `ccx ui --changes` 分页列出新增项和决定、检查、文件的变化。它和[工作台](workbench.zh.md)的 `tasks[].changed` 共用本机上次看到的位置。`--reader NAME` 使用单独的已读记录。 | 给 `ccx_show` 传 `since` 时，若任务状态有变化，就返回最近观察到的状态。还会列出给调用者的新留言。 | [`changes`](#changes) 返回任务的当前记录和要重读的部分（`again`）。两种调用都提供变化提醒，不保证列出完整的事件记录。同一任务连续变化多次，可能只返回一条。 |
 | 读面板 | 没有读面板的命令。[`ccx quota`](../ccx/commands/delegation.py) 返回 `windows`。`GET /api/quota` 和总览共用 `quota` 行格式。只有 `GET /api/panel/quota` 返回[面板](panels.zh.md)格式。 | 没有面板。给 `ccx_show` 传 `part: "agents"` 看哪家能接活。 | 没有读面板的调用。对同一家的同一额度窗口，`used` 是已用比例，`look` 在已知时用 `agents[].quota[].left_pct` 给出剩余百分比。 |
+
+查询单个任务时，[`job`](#job) 的 `data.steps` 只列出已记录的步骤。返回结果里可能没有这个字段。
+MCP 和 v1 的游标不能混用。各自把上次返回的 `upto` 作为下次的 `since`，都不推进工作台的已读位置。
 
 在 v1 里，AI 查项目和任务时只能看到自己的项目。本人调用时，`look.project` 筛选任务和待答问题，项目列表、额度和花费仍看全部。
 接着查变化时，把 `look` 的 `upto` 传给 `ccx api v1 changes '{"since":"<upto>"}' --trial` 或带 `"trial": true` 的 `POST /api/v1/changes`，沿用同一项目筛选条件。工作台和 `--changes` 则用 `--project` 和 `--days` 限定范围。
@@ -40,7 +43,7 @@
 | 正常 | 命令行读取成功退出 0。v1 的 `ok` 表示调用成功。任务交付看 `state`，检查结果看 `check`，独立审查看 `review`，本人是否收下看 `taken`。 |
 | 空 | 还没建项目目录时返回 `projects: []` 和 `next`。没有变化时 v1 返回 `jobs: []`、`again: []`、`more: false`，MCP 可以只回 `upto`。额度来源全是 `empty` 时面板回 `ok: true`、`state: unknown`。 |
 | 部分 | 保留可用记录。`now` 和工作台看 `incomplete`，总览看 `unreadable_lines`，`look` 看 `unread`，面板看 `data.sources` 里的 `partial` 或 `unreadable`。断点计数为 `counts: null` 表示无法读取。 |
-| 过期 | v1 的读取位置失效时，按 `again` 重读。用 `--reader NAME --ack EVENT_ID` 确认过期事件时返回 `mark_error: UnknownEvent`，退出 1。额度窗口重置后旧读数变成 `used: null`。`/api/quota` 的 `stale` 表示读数太旧，面板的 `stale` 表示沿用旧快照并保留原 `as_of`。 |
+| 过期 | v1 的读取位置失效时，按 `again` 重读。用 `--reader NAME --ack EVENT_ID` 确认过期事件时返回 `mark_error: UnknownEvent`，退出 1。额度重置后，用上一窗口的读数重新计算会得到 `used: null`。`/api/quota` 和 `/api/data` 的 `stale` 只看读数有多旧。即使 `stale: false`，缓存也可能仍显示旧值。有 `resets_at` 时，从该时刻起就把这条读数的 `used` 当作未知。面板的 `stale` 表示沿用旧快照并保留原 `as_of`。 |
 | 拒绝 | 命令行语法错误退出 2。v1 拒绝调用时返回 `ok: false` 和 `error.code`（命令行退出 1，网页 HTTP 200）。页面令牌不对返回 403，面板名未登记返回 404。`ccx_show` 拒绝调用时设置 `isError`，JSON 文本中有 `error`。 |
 | 损坏 | 项目目录文件被截断时，`ccx projects` [退出 3](../ccx/cli.py) 并返回 `error`。`look` 可以在 `unread` 里列出 `projects`，同时保留任务。`baseline: unreadable` 时，`--changes` 按时间列出记录，不标为新变化。面板读取失败也可能回 HTTP 200，看 `state`（`loading` 或 `read_error`）和 `why_code`（`timeout`、`read_error`、`bad_shape`、`config`）。目前没有把这些原因转成 v1 错误码的规则。 |
 

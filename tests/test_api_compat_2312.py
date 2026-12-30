@@ -4,10 +4,13 @@ MCP has no project list and ccx_progress counts only checkpoints. The panel is w
 Only the workbench and ui --changes share a last look.
 """
 import json
+import os
+import time
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
-from ccx import apispec, projects, ui
+from ccx import apispec, ledger, projects, ui
 from ccx.commands.ui import _interface
 from ccx.config import paths
 from test_adapters import AdapterEnv
@@ -75,6 +78,29 @@ class TestJobReads(JobsEnv):
         with page(self.repo) as srv:
             assert read(srv, "job", id=rid, ok=False)["code"] == "not_found"
 
+    def test_two_changes_to_one_job_give_its_current_state(self):
+        p, rid = paths(), "20260101-120000-aaaa"
+        running = _run(p, self.repo, rid, tier="T2", mode="write", state="running",
+                       ccx_pid=os.getpid(), ok=False, result=None)
+        client = self.client("look")
+        mcp = client.call("show")["upto"]
+        with page(self.repo) as srv:
+            first = read(srv, "look", only=["jobs"])
+            assert [(j["id"], j["state"]) for j in first["jobs"]] == [(rid, "running")]
+            done = {**running, "state": "finished", "ok": True, "result": {"status": "done"},
+                    "check": {"cmd": "python -m unittest", "passed": True, "exit": 0}}
+            # Both readers see the pending review. A slower reader still has the original cursors.
+            ledger.write_record(p.runs / rid, {**done, "review": {"verdict": "not-run", "owed": True}})
+            heard, = client.call("show", since=mcp)["jobs"]
+            row, = read(srv, "changes", since=first["upto"])["jobs"]
+            assert (heard["id"], heard["state"]) == (rid, "not reviewed yet")
+            assert (row["id"], row["state"], row["review"]) == (rid, "said_done", "not_yet")
+            ledger.write_record(p.runs / rid, {**done, "review": {"verdict": "pass", "by": "claude", "late": True}})
+            for news in (client.call("show", since=mcp), read(srv, "changes", since=first["upto"])):
+                assert [(j["id"], j["state"]) for j in news["jobs"]] == [(rid, "done")]
+                assert not news.get("more")
+            assert [s["what"] for s in read(srv, "job", id=rid)["steps"]] == ["checked", "reviewed"]
+
     def test_reading_news_does_not_mark_the_workbench_seen(self):
         _run(paths(), self.repo, "20260101-120000-aaaa", tier="T2")
         changes = ("ui", "--changes", "--project", str(self.repo))
@@ -137,6 +163,22 @@ class TestExistingLists(AdapterEnv):
             desk = fetch(srv, "/api/workbench")
             assert desk["incomplete"] == 1
             assert [(t["run_id"], t["question"]) for t in desk["tasks"]] == [("zone", "Which zone?")]
+
+    def test_quota_reset_during_a_cached_read(self):
+        now = int(time.time())
+        with page(self.work) as srv, patch("time.time", return_value=now) as clock:
+            claude_quota(.25, resets_in_h=10 / 3600)
+            before = next(r for r in quota_result(srv)["quota"] if r["agent"] == "claude")
+            assert (before["used"], before["resets_at"]) == (.25, now + 10)
+            clock.return_value = now + 11
+            # Clients can detect expiry whether or not the page has refreshed its cached value.
+            for path in ("/api/quota", "/api/data"):
+                row = next(r for r in fetch(srv, path)["quota"] if r["agent"] == "claude")
+                assert row["resets_at"] == before["resets_at"] < clock.return_value
+            panel = fetch(srv, "/api/panel/quota")
+            assert panel["ok"] and not panel["stale"]
+            fresh = next(r for r in panel["data"]["rows"] if r["vendor"] == "claude")
+            assert (fresh["used"], fresh["resets_at"]) == (None, now + 10)
 
     def test_old_reading_and_reset_window_are_different(self):
         claude_quota(.25, age_min=120)
