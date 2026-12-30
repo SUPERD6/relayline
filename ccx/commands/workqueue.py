@@ -30,7 +30,7 @@ from ..metering import of_reviews, own_usd
 from ..plan import DayUsedUp, NoRungLeft
 from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, no_record, refuse_at_work, root_of, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
-from ..receipt import alone, compact, stop_note
+from ..receipt import alone, compact, more_tokens, queue_token_hint, stop_note
 from ..runners import proc_start, still_at_work
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
 from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches, to_be_seen
@@ -593,7 +593,7 @@ def _cap_hit(hit: dict) -> dict:
     if hit.get("day"):
         return {"said": livecap.said(hit), "day": True, "on": livecap.go_on(hit)}
     return {"said": f"its spending cap is used up ({livecap.amount(hit, 'spent', '.4f')} of {livecap.amount(hit)})", "day": False,
-            **({} if hit.get("unit") else {"usd": jobcost.more(hit["spent"], hit["cap"])})}
+            **({"tokens": more_tokens(hit)} if hit.get("unit") == "tokens" else {"usd": jobcost.more(hit["spent"], hit["cap"])})}
 
 
 def _still_open(rec: dict) -> dict:
@@ -684,6 +684,8 @@ def _go_on(it: dict) -> str:
     if it.get("why") != wq.STOPPED:
         return _partial_next(it["id"], it.get("run") or "<run>", it.get("worktree"))
     if hit := it.get("cap_hit"):
+        if wq.token_stop(hit):
+            return f"{hit['said']}. " + queue_token_hint(it.get("run"), it["id"], hit.get("tokens"))
         return (f"{hit['said']}: it does not start again by itself. `ccx q run --retry {it['id']}"
                 + (f"` {hit.get('on') or livecap.GO_ON}" if hit.get("day") else
                    f" --max-usd {hit.get('usd') or 'N'}` goes on with it; the amount counts the whole piece, what is spent included "

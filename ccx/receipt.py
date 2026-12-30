@@ -85,6 +85,27 @@ def clock(at) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(at)) if ledger.is_finite_num(at) else "a time not kept"
 
 
+def more_tokens(hit: dict) -> int | None:
+    """Allow as many again on top of the whole job's spend."""
+    cap, spent = hit.get("cap"), hit.get("spent")
+    return max(cap, spent) + cap if type(cap) is int and cap > 0 and type(spent) is int else None
+
+
+def queue_token_resume(rid: str | None, more: int | None, env_ok: str = "") -> str:
+    """A command to copy, separate from the steps the person takes in the queue."""
+    run = rid if printed._is_run_id(rid) else "RUN"
+    limit = more if type(more) is int and more > 0 else "N"
+    return f"ccx resume {run}{env_ok} --max-tokens {limit} --brief-file FILE"
+
+
+def queue_token_hint(rid: str | None, piece: str, more: int | None, env_ok: str = "") -> str:
+    name = printed.shown(piece)
+    return (f"`{queue_token_resume(rid, more, env_ok)}` (use your follow-up file and a higher token cap including "
+            f"what the whole job has spent). This resumes only the run. Queue piece {name} stays stopped. "
+            f"Check the work yourself in the original project. Only when complete, mark it with ccx q done {name} --ok 1. "
+            f"Use ccx q accept {name} if its worktree branch still needs merging.")
+
+
 def _tokens(record: dict) -> dict:
     """The same in tokens (livecap.tokens); the review's are kept only when a cap was set."""
     mine = livecap.tokens([a.get("usage") for a in ledger.attempts_of(record)])
@@ -519,14 +540,19 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["max_usd"] = {**m, "note": "budget cap reached"}
         out["needs_lead"] = (f"max_usd: budget cap reached, the {m['stopped_before']} did not run"
                              + (f"; {out['needs_lead']}" if out.get("needs_lead") else ""))
-        queue = capped_piece(record)                                          # its queue goes on with it, not a run beside it
+        queue = capped_piece(record)
         on = queue or f"ccx resume {record['run_id']}{env_ok} --brief-file FILE"
-        out["hint"] = ((f"{livecap.said(m)}: the {m['stopped_before']} did not run; `{on}` {livecap.go_on(m)}" if m.get("day") else
-                        f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
-                        "run; check the work yourself, or go on with "
-                        f"`{on} {livecap.flag(m)} "
-                        f"<a higher cap in {'tokens' if m.get('unit') else 'USD'}: it counts the whole job, what is spent included>`")
-                       + (f"; {out['hint']}" if out.get("hint") and not queue else ""))
+        if m.get("day"):
+            hint = f"{livecap.said(m)}: the {m['stopped_before']} did not run; `{on}` {livecap.go_on(m)}"
+        else:
+            if queue and m.get("unit") == "tokens":
+                next_step = queue_token_hint(record["run_id"], record["label"][2:], more_tokens(m), env_ok)
+            else:
+                next_step = (f"`{on} {livecap.flag(m)} <a higher cap in {'tokens' if m.get('unit') else 'USD'}: "
+                             "it counts the whole job, what is spent included>`")
+            hint = (f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): "
+                    f"the {m['stopped_before']} did not run; check the work yourself, or go on with {next_step}")
+        out["hint"] = hint + (f"; {out['hint']}" if out.get("hint") and not queue else "")
     if isinstance(before := record.get("cap_chain"), dict):       # #1616: in both units, whichever cap was set
         out["cap_used"] = {k: round((before.get(k) or 0) + v, 4) for k, v in
                            # a stage of `ccx way` is told the dollars of the stages before it, not their tokens
