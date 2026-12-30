@@ -781,6 +781,6 @@ class Does:
                 raise Refused("cannot", self._told(got.get("error") or got.get("why") or got["refused"], a))
             self._note(a, caller, job=f.job.id)
         out = self._done(f.job.id, caller, a, "write_not_needed")
-        if got.get("not_updated"):
-            out["done"]["say"] += self._say("queue_not_updated", a)
+        if at := self.reads.piece_that_asked(f):
+            out["done"]["say"] += self._say("piece_not_needed", a, id=at[1], cmd=f"ccx q{in_folder(at[0])} done {at[1]} --ok 0")
         return out

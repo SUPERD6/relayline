@@ -4,3 +4,7 @@
   the list (#2336).
 - Going on with a job whose last round was refused before its AI began works, and is treated like going on after the round before:
   words alone do not let a job write that had stopped to ask (#2334).
+- A piece of a list (`ccx q`) that stopped with `needs_write` is finished by your yes (`ccx verify RUN --ok 1`, or Accept on the page) to
+  the run that was then let change files, and what waits for it goes on. `ccx q ls`, `ccx show` and the page say so. Until then, or when
+  that run failed or was judged wrong, the piece waits as before. `ccx ui` shows that run in place of a second "Let it edit" (#2335).
+- What a killed ccx left half written among the older copies of a list (`state/queues/old` and `set-aside`) is cleared too (#2337).

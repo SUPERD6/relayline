@@ -510,6 +510,10 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             row += f" its worktree is gone: ccx q accept {i} says how to go on"
         elif unm:
             row += f" next: ccx q accept {i}"
+        elif st == "needs_write" and it.get("run"):
+            more = "".join(f" {x}" for x in jobcost.raised_for_answer(rec or {}))
+            row += (f" may it change files? ccx run --after {it['run']} --mode write --brief-file FILE{more}; once that run is right, "
+                    f"ccx verify RUN --ok 1 finishes {i}")
         elif st == "dep_blocked" and it.get("blocked_by"):
             row += f" fix {','.join(it['blocked_by'])} first"
         elif st == "blocked" and it.get("why") in (PARTIAL, wq.STOPPED):

@@ -281,6 +281,11 @@ class Reads:
                 out |= dict.fromkeys(runs, self.list_goes_on(root, yes, it))
         return out
 
+    def piece_that_asked(self, f: Facts) -> tuple[Path, str] | None:
+        """(its folder, its number) of the piece of a list that stopped in this job because files have to change, while it waits for that."""
+        return next(((root, i) for root, q in self.queues.items() for i, it in q["items"].items()
+                     if it["status"] == "needs_write" and it.get("run") in f.job.ids), None)
+
     @staticmethod
     def list_goes_on(root: Path, yes, it: dict) -> str:
         """The command with which that list (`ccx q`) goes on with this piece: under a yes that does not cover it, a new one first."""
@@ -511,8 +516,9 @@ class Reads:
                     extra = raised_cap(rec)
                     cmd = " ".join([f"ccx run --after {rid} --mode write --brief-file FILE", *extra])
                     key = "api_do_write_higher" if extra else "api_do_write"
+                    piece = "" if f.no_folder or not (at := self.piece_that_asked(f)) else say("api_do_write_piece", self.p, lang=lang, id=at[1])
                     need("only_you", rid, "write", **of, why=re.sub(r"^NEEDS_WRITE\b[\s:：]*", "", summary, flags=re.I),
-                         yourself=say("api_no_folder" if f.no_folder else key, self.p, lang=lang, rid=rid, cmd=cmd), to=("write", f.job.id),
+                         yourself=say("api_no_folder" if f.no_folder else key, self.p, lang=lang, rid=rid, cmd=cmd) + piece, to=("write", f.job.id),
                          options=[{"key": k, "say": say("api_" + s, self.p, lang=lang)} for k, s in (("write", "let_write"), ("no", "not_needed")) if k == "no" or goes_on(f, rec)])
             elif f.listed and f.asks():
                 continue                                   # its list has that question, or the answer
