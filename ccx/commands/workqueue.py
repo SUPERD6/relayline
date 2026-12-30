@@ -1931,7 +1931,10 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         repairs = {x: wq.repair_next(q["items"][x]) for w in waits for x in w["on"]
                    if x not in no and wq.repair_to_judge(q["items"][x])}
         steps += [f"{x}: {say}" for x, say in repairs.items()]
-        if any(x not in w.get("partial", []) and x not in no and x not in pending and x not in repairs
+        failed = list(dict.fromkeys(x for w in waits for x in w["on"] if q["items"][x]["status"] == "failed"))
+        if failed:                                     # judged wrong after what waits here was built on it
+            steps.append(f"resolve {', '.join(failed)} manually, then `ccx q done <id> --ok 1`")
+        if any(x not in w.get("partial", []) and x not in no and x not in pending and x not in repairs and x not in failed
                for w in waits for x in w["on"]):
             steps.append("they wait for your verdict on what they depend on: a piece on a worktree branch lands with "
                          "`ccx q accept <id>` (merge + joint check), one in the project folder with "

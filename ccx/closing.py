@@ -189,7 +189,8 @@ def _pieces(root: Path, p: Paths) -> tuple[list[_Piece], list[Path], set[str]]:
             out.append(_Piece(i, "decision", f"asks: {ask.get('text') or title}"))
         elif it.get("status") != "done" and it.get("verdict") is not False:         # (False there: given up)
             out.append(_Piece(i, "queue", f"{title or i}: is {it.get('status')}"))
-        elif it.get("status") == "done" and (it.get("rejected") or it.get("verdict") is False or i in unmerged):
+        elif it.get("status") == "done" and (it.get("rejected") or it.get("verdict") is False or i in unmerged
+                                             or queue.awaiting_merge(it)):
             # Keep the piece in the retention set, but name the run to inspect.
             repair = queue.repair_to_judge(it) if it.get("verdict") is False and not it.get("merged") else None
             if repair:
@@ -198,6 +199,8 @@ def _pieces(root: Path, p: Paths) -> tuple[list[_Piece], list[Path], set[str]]:
                 state = "was rejected"
             elif it.get("verdict") is False:
                 state = "was judged wrong and not put right"
+            elif it.get("merged"):
+                state = "was repaired after it was merged, and the repair is not merged"
             else:
                 state = "is done and not merged"
             out.append(_Piece(i, "queue", f"{title or i}: {state}", repair))

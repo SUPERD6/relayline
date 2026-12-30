@@ -963,9 +963,11 @@ def accepted(it: dict, gate: bool = False, q: dict | None = None) -> bool:
         return False
     if it.get("worktree") and repair_to_judge(it):
         return False
-    judged_run = settled_run(it)
-    if it.get("verdict") is False and judged_run and it.get("latest_run") in (None, judged_run):
+    judged_run, latest = settled_run(it), it.get("latest_run")
+    if it.get("verdict") is False and judged_run and latest in (None, judged_run):
         return False
+    if gate and it.get("verdict") is True and latest not in (None, judged_run):
+        return False                             # that yes was to an older run than the one the piece is now
     kids = children(q, it["id"]) if q else []
     if kids:
         return all(accepted(k, gate, q) for k in kids)
@@ -978,7 +980,7 @@ def repair_to_judge(it: dict) -> str | None:
         return None
     # Older queues can still say yes to the original when only a resume's record has the no.
     new = it.get("latest_run")
-    if new and new != settled_run(it) and (it.get("verdict") is False or it.get("worktree")):
+    if new and new != settled_run(it) and (it.get("verdict") is not None or it.get("worktree")):
         return new
     if it.get("merged") and it.get("verdict") is True and awaiting_merge(it):
         return it["verdict_run"]
@@ -1481,8 +1483,9 @@ def waiting(q: dict, gate: bool = False) -> list[dict]:
         it = items[i]
         if it["status"] != "todo":
             continue
-        deps = [items.get(d, {}) for d in _dispatch_deps(q, it, repairs)]
-        if not all(d.get("status") in ("done", "unverified") for d in deps):
+        deps, own = [items.get(d, {}) for d in _dispatch_deps(q, it, repairs)], waits_for(q, it)
+        if not all(d.get("status") in ("done", "unverified") or d.get("status") == "failed" and d["id"] not in own
+                   for d in deps):               # one it names that failed: it is dep_blocked, which says so
             continue
         on = [x for d in deps for x in _unaccepted(d, gate, q)]
         on += [items[j] for j in held_by(q, it, gate) if items[j]["status"] in ("done", "blocked", "unverified")]

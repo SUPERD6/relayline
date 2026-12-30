@@ -390,8 +390,9 @@ def _redo_of(p, record: dict, first: str | None) -> tuple[bool, str | None]:
 
 
 def _redone(p, record: dict, it: dict) -> tuple[bool, str | None]:
-    """A possible repair of a rejected run, including when the first no is on a resume of approved work."""
-    if p and it.get("verdict") is True and (it.get("worktree") or (record.get("verdict") or {}).get("ok") is False):
+    """A possible repair of a rejected run, including when the first no is on a resume of approved work: whether this
+    run is the one to judge there is for the caller to ask (queue.judge_runs)."""
+    if p and it.get("verdict") is True:
         return _redo_of(p, record, it.get("run"))[0], None
     if it.get("verdict") is not False:
         return False, None

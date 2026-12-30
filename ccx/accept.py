@@ -525,7 +525,7 @@ def worktree_clean(it: dict) -> bool:
 
 def repair_landed(root: Path, it: dict) -> bool:
     """Use the repair's current checkout. The old path may now point to a different clean tree.
-    Without a checkout, only commits beyond a recorded merge can prove a later delivery."""
+    The branch was merged before, so only a commit made since the repair began can prove its delivery."""
     branch = it.get("branch")
     if not branch or branch == "HEAD":
         return False
@@ -534,13 +534,25 @@ def repair_landed(root: Path, it: dict) -> bool:
     name, _, path = out.partition("\0")
     if rc or name != ref or not path.endswith("\0") or path.count("\0") != 1:
         return False
+    since = _repair_start(it)
     if path == "\0":
-        return bool(it.get("merged") and branch_landed(root, it, since=it["merged"]))
+        return bool(it.get("merged") and branch_landed(root, it, since=since or it["merged"]))
     checkout = Path(path[:-1])
     if not (checkout / ".git").is_file():
         return False
     current = {**it, "worktree": str(checkout)}
-    return branch_landed(root, current) and worktree_clean(current)
+    return branch_landed(root, current, since=since) and worktree_clean(current)
+
+
+def _repair_start(it: dict) -> str | None:
+    """The commit from which the last run that changed anything after the piece's own run went on. None when no later run
+    changed anything (there is nothing more to land), or when it was not written down."""
+    p, run = paths(), wq.settled_run(it)
+    chain = autonomy.run_chain(p, _rec(p, run) or {}, run)
+    for rid in chain[:chain.index(it["run"])] if it.get("run") in chain else ():
+        if notin.stands(p.runs / rid, _rec(p, rid) or {"mode": "write"}):
+            return notin.snapshot(p.runs / rid).get("head")
+    return None
 
 
 def landed_head(root: Path, it: dict) -> str | None:
