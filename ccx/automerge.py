@@ -164,7 +164,7 @@ def _turned_down(p: Paths, repo: Path, run_id: str, rec: dict, locked: list[str]
         if any(ledger.load_run(p, r["run_id"]) != r for r in previous):
             return ["cannot confirm the earlier runs in this copy"], {}, []
     except (OSError, ValueError, TypeError, KeyError, RecursionError) as e:
-        return [f"its record cannot be read any more ({type(e).__name__})"], {}, []
+        return [f"the runs in this copy cannot be read any more ({type(e).__name__}: {e})"], {}, []
     against, told = _of_the_run(p, run_id, now, decisions)
     assessment = assess(now)
     said = [*against, *autonomy.assessed(assessment, told)]
@@ -192,7 +192,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     try:
         decisions = _decisions(p, run_id, rec)
     except (OSError, ValueError, TypeError, KeyError, RecursionError) as e:
-        no.append(f"cannot confirm the runs in this copy ({type(e).__name__})")
+        no.append(f"cannot confirm the runs in this copy ({type(e).__name__}: {e})")
         decisions = [{**rec, "run_id": run_id}]
     against, told = _of_the_run(p, run_id, rec, decisions)
     no.extend(against)

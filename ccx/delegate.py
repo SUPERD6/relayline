@@ -1999,7 +1999,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         try:
             publishing.enter_context(landing.copy_lock(p, req.cwd))
         except landing.NoLock:
-            pass                     # no automatic merge can run here either: go on, as without the session's lock (#1216)
+            pass                     # go on, as without the session's lock (#1216): a merge needs this lock itself, and looks again
         except landing.Busy as e:
             raise SessionBusy(str(e)) from e
     _use_yes(req, p, cfg, prev, not_held, on_from)

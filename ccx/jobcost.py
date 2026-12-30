@@ -208,8 +208,11 @@ def runs(p, prev: dict, *, for_merge: bool = False) -> tuple[dict[str, dict], di
             if start.get("new_task"):
                 continue
             if not row and not start:
-                if (p.runs / name / "run.json").is_file():       # it may hold a decision on this very work: nothing else tells
+                there, rec = (p.runs / name / "run.json").is_file(), _load(p, name) or {}    # again: written meanwhile?
+                if there and not rec:                            # it may hold a decision on this very work: nothing else tells
                     raise ValueError(ledger.cannot_read(name))
+                if _on_the_job(rec):
+                    others[name], up[name] = rec, _from(p, name, rec)
                 continue                                         # not written yet, or never: copy_lock keeps those out
             parent = start.get("after") or row.get("resumed_from") or last_id(p, row.get("carried_on"), row)
             if isinstance(parent, str):

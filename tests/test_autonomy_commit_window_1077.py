@@ -11,7 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autonomy import L2, _git_identity, git, record_of, repo_with_run, resume_of  # noqa: E402,F401
 
-from ccx import automerge, autonomy, events, landing, ledger, notin, oslock, verdicts  # noqa: E402
+from ccx import automerge, autonomy, events, jobcost, landing, ledger, notin, oslock, verdicts  # noqa: E402
 from ccx.config import paths  # noqa: E402
 from ccx.workspace import full_tree, undo_snapshot  # noqa: E402
 
@@ -347,7 +347,25 @@ def test_a_damaged_run_that_nothing_else_tells_of_stops_the_merge(tmp_path):
     (bare / "run.json").write_text("{", encoding="utf-8")
     dry, out = automerge.merge(p, last, L2), automerge.merge(p, last, L2, apply=True)
     assert not dry["can_merge"] and not out["merged"] and git(repo, "rev-parse", "HEAD") == head
-    assert "cannot confirm the runs in this copy" in str(dry["why_not"]), dry
+    assert "cannot confirm the runs in this copy" in str(dry["why_not"]) and bare.name in str(dry["why_not"]), dry
+
+
+def test_a_run_whose_record_is_written_while_the_merge_looks_is_not_taken_for_a_damaged_one(tmp_path, monkeypatch):
+    _, _, last = continued_work(tmp_path)
+    p, real, looked = paths(), jobcost._load, []
+    new = p.runs / "20261025-000030-new"
+    new.mkdir()
+
+    def load(p, name):
+        found = real(p, name)
+        if name == new.name and not looked:
+            looked.append(found)
+            (new / "run.json").write_text(json.dumps({"run_id": name, "state": "running", "mode": "write", "cwd": "/elsewhere"}),
+                                          encoding="utf-8")
+        return found
+    monkeypatch.setattr(jobcost, "_load", load)
+    assert automerge.merge(p, last, L2)["can_merge"]
+    assert looked == [None]
 
 
 @pytest.mark.parametrize("when", ["before", "during", "new fork"])
@@ -425,14 +443,19 @@ def test_a_dismissal_of_the_original_before_the_last_check_stops_the_resume(tmp_
     assert f"already merged with run {last}" in again["note"] and "q accept" not in again["note"]
 
 
-def test_a_yes_after_the_merge_says_that_the_work_is_in_already(tmp_path, capsys):
-    """The link was saved this time: the answer is the same as without it, also once the merge was taken back."""
+@pytest.mark.parametrize("turned_down", [False, True])
+def test_a_yes_after_the_merge_says_that_the_work_is_in_already(tmp_path, capsys, turned_down):
+    """The link was saved this time: the answer is the same as without it, also once the merge was taken back. Also for one that was
+    dismissed first, before a yes to the later run took it along."""
     from ccx import cli
     from ccx.commands import delegation
 
     repo, first, last = continued_work(tmp_path)
     changed_record(first, verdict=None)
     p = paths()
+    if turned_down:
+        assert verdicts.dismiss(p, first)["dismissed"]
+        verdicts.verify(p, last, True, "include the earlier work after all")
     out = automerge.merge(p, last, L2, apply=True)
     assert out["merged"] and "warning" not in out and notin.merged(p.runs / first)
 

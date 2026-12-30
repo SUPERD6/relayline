@@ -30,13 +30,14 @@ def came_along(run_dir: Path, rec: dict) -> Path | None:
     """The project that this run, judged right only now, is in already: the automatic merge of a later run took it along."""
     row, _ = read_json(run_dir / "merge.json")
     along = isinstance(row, dict) and row.get("type") == "auto_merge" and row.get("with")
-    return _right_in_its_copy(run_dir, rec) if along else None
+    return _right_in_its_copy(run_dir, rec, turned_down=True) if along else None
 
 
-def _right_in_its_copy(run_dir: Path, rec: dict, verdict: dict | None = None) -> Path | None:
+def _right_in_its_copy(run_dir: Path, rec: dict, verdict: dict | None = None, turned_down: bool = False) -> Path | None:
+    """`turned_down`: also one that was dismissed before it was judged right."""
     said = verdict if verdict is not None else rec.get("verdict") or {}
     if (said.get("ok") is not True or said.get("soft") or rec.get("state") == "running" or rec.get("kind") == "no_changes"
-            or aside(rec) or str(rec.get("label") or "").startswith("q:")):
+            or aside(rec) and not turned_down or str(rec.get("label") or "").startswith("q:")):
         return None
     project = project_of(rec)
     if not project or not Path(rec["cwd"]).is_dir() or not (run_dir / events.NAME).is_file():
