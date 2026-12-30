@@ -1,0 +1,1 @@
+- Run the two-assistant MCP job tests with the same simulated tools even when other assistants are on PATH.

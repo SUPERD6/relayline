@@ -151,9 +151,11 @@ def _above(a) -> bool:
 
 def _usual(a) -> bool:
     """Does `ccx config set` lift a cap that every job here has? Pieces of a queue, and jobs that never had one named, go on with it."""
-    from .config import load_config, paths
+    from .config import load_config, paid_total, paths
     try:
-        have = (load_config(paths()).get("run") or {}).get(a.key[4:])
+        cfg = load_config(paths())
+        # An invalid total blocks paid work. Restoring it needs the same agreement as raising a cap.
+        have = paid_total(cfg) if a.key == "run.paid_daily_usd" else (cfg.get("run") or {}).get(a.key[4:])
         return bool(have) and not 0 < float(a.value) <= have
     except (OSError, ValueError, TypeError, AttributeError):
         return True                                         # as above

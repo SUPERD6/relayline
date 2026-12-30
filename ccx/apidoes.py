@@ -21,6 +21,7 @@ from . import (accept, agents, decisions, filemoves, handoff_store, landed, ledg
 from .apijobs import Facts, clean, line, told
 from .apiread import Caller, Reads, Refused
 from .apistart import Plans, named, place, request, source
+from .assessment import left_open
 from .commands import list_on
 from .lang import current, say
 from .runroot import in_folder
@@ -162,6 +163,11 @@ class Does:
         lang = a.get("lang")
         self.plans.no_secret((a.get("say"),), a, caller, lang)
         f, row = self.reads._one(a["job"], caller, lang)
+        # _one refreshed the needs. Their ids include both the run and its question. Never turn a stale
+        # answer into an ordinary follow-up, which could take the mode of earlier work that changed files.
+        gone = "need" in a and self.reads.about.get(a["need"]) != ("job", f.job.id)
+        if gone and not args:                            # a repeated request may already have started (Plans.begin)
+            raise Refused("changed", self._say("need_gone", a), self._say("look_again", a))
         if f.no_folder:
             raise Refused("cannot", self._say("no_folder", a))
         if f.listed and not args:
@@ -170,9 +176,11 @@ class Does:
         if not args:
             rec, said_in = f.rec, lang or current(self.p)
             # what broke off, or waits for an answer, is taken up as it was, a question too. After its answer, or with words for one that
-            # broke off, it is the work that goes on
+            # broke off, it is the work that goes on. A round that only read and stopped because files have to change, or that the
+            # person stopped at its question, stays one that reads: words alone let nobody write
             last = f.job.last
-            as_was = last if not only_looked(last) and (f.asks() or not a.get("say")) else f.work
+            held_back = last.get("kind") == "needs_write" or last.get("kind") == "user_stopped" and left_open(last)
+            as_was = last if not only_looked(last) and (f.asks() or held_back or not a.get("say")) else f.work
             args = {"task": a.get("say") or GO_ON.get(said_in, GO_ON["en"]), "after": rec["run_id"], "mode": a.get("mode") or as_was.get("mode") or "read"}
             if a.get("to"):
                 args["to"] = named(a["to"])
@@ -189,7 +197,7 @@ class Does:
             wish = self.plans.goes_on(args, a, held, who, wrote - {""}, f.job.root, was_off)
 
         def first():
-            if row["rev"] != a.get("seen", row["rev"]):
+            if gone or row["rev"] != a.get("seen", row["rev"]):
                 raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
             if f.rec["run_id"] != args["after"]:           # sent again after somebody else's word went on with it
                 raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
@@ -429,17 +437,22 @@ class Does:
         self.plans.no_secret((a.get("say"),), {}, caller, a.get("lang"))
         if caller.kind == "ai":
             return self._view(self._before("accept", a, caller)[0], a, caller)
-        with self._alone(self.reads._one(a["job"], caller, a.get("lang"))[0].job.id, a):      # of two at the same moment the second hears `changed`
+        f, _ = self.reads._one(a["job"], caller, a.get("lang"))
+        with self._alone(f.job.id, a):                    # of two at the same moment the second hears `changed`
             known, begun = self._before("accept", a, caller)
             if known:
-                return self._done(known, caller, a, "taken_before" if ok else "turned_down")
-            f, key, words = self._decide(a, caller, begun)
-        out = self._done(f.job.id, caller, a, key, **words)
-        if ok and f.unseen:
+                key, words = ("taken_before" if ok else "turned_down"), {}
+                late = (begun or {}).get("not_updated")
+            else:
+                f, key, words, late = self._decide(a, caller, begun)
+        out = self._done(known or f.job.id, caller, a, key, **words)
+        if not known and ok and f.unseen:
             out["done"]["say"] += self._say("taken_part" if f.review == "part" else "taken_unreviewed", a)
+        if late:
+            out["done"]["say"] += self._say("queue_not_updated", a)
         return out
 
-    def _decide(self, a: dict, caller: Caller, begun: dict | None) -> tuple[Facts, str, dict]:
+    def _decide(self, a: dict, caller: Caller, begun: dict | None) -> tuple[Facts, str, dict, bool]:
         """begun: what an earlier try of the same request that did not come to its end was about."""
         ok = a["ok"]
         f, row = self.reads._one(a["job"], caller, a.get("lang"))
@@ -476,8 +489,10 @@ class Does:
             raise Refused("unsure", self._say("in_not_noted", a, why=str(exc))) from None
         if key in ("taken_in", "taken_merged") and (still := got.get("not_in_project")):
             raise Refused("cannot", self._say("not_taken", a, why=self._told(still.get("why"), a)))
-        self._note(a, caller, job=f.job.id)
-        return f, key, words
+        # The verdict is on record even when the queue could not follow it. Keep the warning for a lost reply.
+        late = bool(got.get("not_updated"))
+        self._note(a, caller, job=f.job.id, kept={"not_updated": True} if late else None)
+        return f, key, words, late
 
     def _view(self, known: str | None, a: dict, caller: Caller) -> dict:
         """An AI's word on a result is written down for the person and changes nothing."""

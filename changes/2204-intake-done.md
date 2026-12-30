@@ -1,0 +1,1 @@
+- Keep a completed intake task out of the waiting list when an earlier question finishes posting late (#2204).

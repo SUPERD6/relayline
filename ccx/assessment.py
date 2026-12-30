@@ -255,8 +255,17 @@ def asks(record: object) -> list[str]:
     """What the AI at work asks: it stopped, and goes on when somebody answers. [] when it did not stop for a question. The
     one rule for every list of what waits for the person. A stop for git settings (`git_held`) comes first in each, and is
     `env` too, but the question is there when that is settled."""
-    ends = isinstance(record, dict) and (record.get("kind") not in NO_ANSWER_HELPS or record.get("git_held"))
-    result = record.get("result") if ends else None
+    if not isinstance(record, dict) or record.get("kind") in ("needs_write", "user_stopped"):
+        return []                                  # replying cannot authorize a write or undo a person's stop
+    kind = record.get("kind")
+    if kind in NO_ANSWER_HELPS and not (kind == "env" and record.get("git_held")):
+        return []
+    return left_open(record)
+
+
+def left_open(record: dict) -> list[str]:
+    """The questions a blocked run ended with, also when no answer to them would let it go on."""
+    result = record.get("result")
     asked = result.get("open_questions") if isinstance(result, dict) and result.get("status") == "blocked" else None
     return [str(q) for q in asked if str(q or "").strip()] if isinstance(asked, list) else []
 

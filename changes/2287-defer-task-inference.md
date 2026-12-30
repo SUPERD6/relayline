@@ -1,0 +1,1 @@
+- Defer loading task classification when importing the queue. Alarm checks and queue execution now use the same rule for the original task text (#2287).

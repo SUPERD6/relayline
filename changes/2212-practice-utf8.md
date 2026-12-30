@@ -1,0 +1,1 @@
+- Write captured MCP server diagnostics in UTF-8 so a rejected practice folder's name remains readable on Windows.

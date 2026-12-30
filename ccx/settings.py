@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import modules, overflow
 from .agents import NAMES, acp
-from .config import (WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, Paths, check_names, day_usd, keep_hub_words, load_config,
+from .config import (WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, LimitWrong, Paths, check_names, day_usd, keep_hub_words, load_config,
                      modules_agreed, modules_on, read_modules, worktree_fetch_timeout)
 from .jsonfile import atomic_json
 from .rungs import parse_list
@@ -548,6 +548,8 @@ def write_value(path: Path, key: str | tuple[str, ...], val) -> None:
     "section.name", or its parts where it lies deeper."""
     cur = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     *at, name = key.split(".", 1) if isinstance(key, str) else key
+    if at and at[0] == "run" and not isinstance(cur.get("run", {}), dict):
+        raise LimitWrong(f"Nothing was written. Repair [run] in {path.name} with the intended paid_daily_usd")
     into = cur
     for part in at:
         into = into.setdefault(part, {})

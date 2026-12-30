@@ -29,8 +29,11 @@ def records(n: int, seed: int = 1) -> list[dict]:
 
 
 def judged(p, recs, verdicts):
-    with mock.patch.object(ways, "_records", return_value=recs), mock.patch.object(ways, "_verdicts", return_value=verdicts):
-        return {x["run_id"]: x for x in ways.pieces(p)}
+    rows = [{"type": "verify", "run_id": rid, **vote} for rid, vote in verdicts.items()]
+    with mock.patch.object(ways, "_records", return_value=recs), mock.patch.object(ledger, "rows", return_value=rows) as read:
+        pieces = {x["run_id"]: x for x in ways.pieces(p)}
+        read.assert_called_once_with(p)
+        return pieces
 
 
 class TestWhoIsGoodAtWhat(unittest.TestCase):

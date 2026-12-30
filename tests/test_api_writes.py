@@ -522,15 +522,92 @@ class TestAccept(Writes):
         row = self.made()
         self.no("changed", "accept", job=row["id"], seen="r-old", ok=True, request_id="1")
         self.no("bad_request", "accept", job=row["id"], seen=row["rev"], ok=False, request_id="2")
+        with mock.patch.object(self.api.free[0].does, "_ccx", return_value={"refused": "verdict not written"}):
+            said = self.no("cannot", "accept", job=row["id"], seen=row["rev"], ok=True, request_id="3")
+            self.assertIn("verdict not written", said)
         for _ in range(2):
             got = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="3")["done"]
             self.assertTrue(got["did"])
+            self.assertNotIn("queue", got["say"])
         self.assertEqual((got["job"]["taken"], got["job"]["in_folder"], "accept" in got["job"]["can"]), ("yes", "yes", False))
         self.assertIn(("taken", "page"), self.steps(row["id"]))
         other = self.made("c.py=z = 1", caller=LINE)
         got = self.ask("accept", LINE, job=other["id"], seen=other["rev"], ok=False, say="wrong file", request_id="4")["done"]
         self.assertEqual((got["job"]["taken"], (self.work / "c.py").exists()), ("no", True))
         self.assertIn(("turned_down", "line"), self.steps(other["id"]))
+
+    def check_queue_warning(self, done, lang="en"):
+        words = ("写入运行记录", "队列可能尚未完全更新") if lang == "zh" else (
+            "recorded for this run", "queue may not be fully up to date")
+        for phrase in (*words, "ccx q ls"):
+            self.assertIn(phrase, done["say"])
+
+    def test_a_verdict_on_the_run_did_not_update_the_queue(self):
+        """#2308: verify cannot tell whether a later repair supersedes this run. The same request only reads the result."""
+        self.ccx("q", "add", "--to", "codex", "--mode", "read", "look at a.py")
+        self.ccx("q", "run", "--from", "claude")
+        rid = queue.load(self.work)["items"]["q1"]["run"]
+        row = self.ask("job", id=rid)["job"]
+        rejected = self.ask("accept", job=rid, seen=row["rev"], ok=False, say="wrong file", request_id="no")["done"]
+        self.assertNotIn("queue", rejected["say"])
+        queue.note_resume(self.p, rid, "20990101-000000-0000")       # the repair's record is missing
+        args = dict(job=rid, seen=rejected["job"]["rev"], ok=True, request_id="yes")
+        first = self.ask("accept", lang="en", **args)["done"]
+        again = self.ask("accept", lang="zh", **args)["done"]
+        self.assertIs(queue.load(self.work)["items"]["q1"]["verdict"], False)
+        self.assertEqual([r["ok"] for r in ledger.rows(self.p) if r.get("type") == "verify" and r["run_id"] == rid], [False, True])
+        for done in (first, again):
+            self.assertEqual((done["did"], done["job"]["taken"]), (True, "yes"))
+        self.check_queue_warning(first)
+        self.check_queue_warning(again, "zh")
+
+    def test_only_the_parent_is_out_of_date_after_accept(self):
+        """#2308: the same warning also covers a saved queue verdict with a parent still open."""
+        from test_api_reads import TestReads
+
+        parent = queue.add(self.work, "whole", "parent")["id"]
+        queue.update(self.work, parent, status="split")
+        child = queue.add(self.work, "part", "child", parent=parent)["id"]
+        rid = TestReads.record(self, mode="read", attempts=[{"kind": "ok"}], label="q:" + child)
+        queue.update(self.work, child, status="unverified", run=rid)
+        args = dict(job=rid, seen=self.ask("job", id=rid)["job"]["rev"], ok=True, request_id="yes")
+
+        # verify runs in a child process. Fail only the follow-up after it writes the child's verdict.
+        code = (f"import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})\n"
+                "from unittest.mock import patch\nfrom ccx import cli, queue\n"
+                "with patch.object(queue, 'close_parents', side_effect=OSError('queue busy')):\n"
+                "    raise SystemExit(cli.main())")
+        with mock.patch("ccx.config.ccx_argv", return_value=[sys.executable, "-c", code]):
+            first = self.ask("accept", lang="zh", **args)["done"]
+        again = self.ask("accept", lang="en", **args)["done"]
+        items = queue.load(self.work)["items"]
+        self.assertEqual((items[child]["status"], items[child]["verdict"], items[parent]["status"]), ("done", True, "split"))
+        self.assertEqual([r["ok"] for r in ledger.rows(self.p) if r.get("type") == "verify" and r["run_id"] == rid], [True])
+        self.assertEqual(queue.settle(self.work)["closed_parents"], [parent])
+        self.check_queue_warning(first, "zh")
+        self.check_queue_warning(again)
+
+    def test_a_late_queue_update_keeps_the_decision_and_file_result(self):
+        row = self.copied()
+        does = self.api.free[0].does
+        run = does._ccx
+
+        def busy(*args):
+            return {**run(*args), "not_updated": {"why": "queue lock still busy", "next": "the next ccx q run does it"}}
+
+        with mock.patch.object(does, "_ccx", side_effect=busy) as verify:
+            no = self.ask("accept", job=row["id"], seen=row["rev"], ok=False, say="wrong", request_id="no")["done"]
+            args = dict(job=row["id"], seen=no["job"]["rev"], ok=True, request_id="yes")
+            yes = self.ask("accept", **args)["done"]
+            again = self.ask("accept", **args)["done"]
+        self.assertEqual(verify.call_count, 2)
+        self.assertEqual((no["job"]["taken"], no["job"]["in_folder"]), ("no", "no"))
+        self.assertIn("turned down", no["say"])
+        self.assertIn("Files put into", yes["say"])
+        self.assertEqual((yes["job"]["in_folder"], (self.work / "b.py").read_text()), ("yes", "y = 2"))
+        for done in (no, yes, again):
+            self.assertTrue(done["did"])
+            self.check_queue_warning(done)
 
     def test_a_request_to_merge_it_does_not_wait_after_that(self):
         row = self.copied()

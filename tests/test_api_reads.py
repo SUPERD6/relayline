@@ -209,6 +209,118 @@ class TestReads(AdapterEnv):
         self.assertIn("+y = 1", text)
         self.assertTrue(text.startswith("("), text[:200])
 
+    def test_read_only_work_that_needs_write_is_not_resumed_with_an_answer(self):
+        result = {"status": "blocked", "summary": "NEEDS_WRITE: edit x", "open_questions": ["Which zone?"]}
+        rid = self.record(mode="read", kind="needs_write", ok=False, result=result)
+        settled = self.record(mode="read", kind="needs_write", ok=False, result=result, verdict={"ok": True})
+        soft = self.record(mode="read", kind="needs_write", ok=False, result=result, verdict={"ok": True, "soft": True})
+        failed = self.record(kind="check_failed", ok=False, result={**result, "summary": "missing zone"})
+        look = self.ask("look", lang="en")
+        rows = {j["id"]: j for j in look["jobs"]}
+        need, = [n for n in look["needs"] if n.get("job") == rid]
+        self.assertEqual((need["kind"], rows[rid]["need"]), ("only_you", need["id"]))
+        self.assertIn("read-only", need["ask"])
+        self.assertNotIn("in_words", need)
+        self.assertNotIn("ccx resume", need["yourself"])
+        self.assertNotIn("answer", rows[rid]["can"])
+        self.assertNotIn("need", rows[settled])
+        self.assertIn("need", rows[soft])                     # ccx's guess is no permission from the person
+        self.assertIn("answer", rows[failed]["can"])           # an unfinished job can fail its check and still need an answer
+        self.assertEqual(self.ask("look", lang="zh")["upto"], look["upto"])
+        self.no("cannot", "answer", {"need": need["id"], "say": "yes", "request_id": "1"})
+
+    def test_a_write_decision_requests_a_higher_cap_only_when_needed(self):
+        # The last response of a read-only run can use up one or both caps.
+        cases = [(0.2, 89, ""), (0.7, 89, " --max-usd 2.2"),
+                 (0.2, 90, " --max-tokens 200"), (0.7, 90, " --max-usd 2.2 --max-tokens 200")]
+        jobs = {self.record(mode="read", kind="needs_write", ok=False, max_usd_cap=1.0, max_tokens_cap=100,
+                            cap_chain={"usd": 0.5, "tokens": tokens},
+                            attempts=[{"agent": "codex", "ae_usd": usd, "usage": {"input_tokens": 7, "output_tokens": 3}}],
+                            result={"status": "blocked", "summary": "NEEDS_WRITE: update zone.py"}): flags
+                for usd, tokens, flags in cases}
+        for lang, warning in (("en", "higher"), ("zh", "提高")):
+            needs = {n.get("job"): n for n in self.ask("look", lang=lang)["needs"]}
+            for rid, flags in jobs.items():
+                with self.subTest(lang=lang, flags=flags):
+                    need = needs[rid]
+                    self.assertEqual(need["kind"], "only_you")
+                    self.assertNotIn("in_words", need)
+                    self.assertIn(f"`ccx run --after {rid} --mode write --brief-file FILE{flags}`", need["yourself"])
+                    self.assertEqual(warning in need["yourself"], bool(flags))
+
+    def test_write_decision_says_what_would_change_and_where_to_allow_it(self):
+        rid = self.record(mode="read", kind="needs_write", ok=False, result={
+            "status": "blocked", "summary": "NEEDS_WRITE: edit zone.py to use the new clock. token=hunter102"})
+        for lang in ("en", "zh"):
+            need, = self.ask("look", lang=lang)["needs"]
+            self.assertIn("edit zone.py", need.get("why", ""))
+            self.assertNotIn("hunter102", json.dumps(need))
+            self.assertIn(f"--after {rid}", need["yourself"])
+            self.assertIn("--mode write", need["yourself"])
+            self.assertNotIn("in_words", need)
+
+    def test_an_answer_stays_with_the_same_question_in_the_same_round(self):
+        reads = self.api.free[0].reads
+        one = reads._one
+        for change in ("needs_write", "round", "words"):
+            with self.subTest(change=change):
+                work = self.record(mode="write")
+                result = {"status": "blocked", "summary": "x", "open_questions": ["Which zone?"]}
+                asked = self.record(mode="read", ok=False, resumed_from=work, resume_chain=1, result=result)
+                need = next(n for n in self.ask("look")["needs"] if n.get("job") == work)
+
+                def moved(*args):
+                    if change == "words":
+                        ledger.write_record(self.p.runs / asked, {**self.rec(asked), "result": {**result, "open_questions": ["Which year?"]}})
+                    else:
+                        self.record(mode="read", ok=False, resumed_from=asked, resume_chain=2, result=result,
+                                    kind="needs_write" if change == "needs_write" else None)
+                    return one(*args)
+
+                with mock.patch.object(reads, "_one", side_effect=moved), mock.patch(
+                        "ccx.apistart.Starts.run", return_value={"state": "not started"}) as start:
+                    out = self.api.call("answer", {"need": need["id"], "say": "UTC", "request_id": change}, ME)
+                self.assertEqual((out["error"]["code"], start.call_args), ("changed", None))
+
+    def test_retrying_an_answer_is_not_a_new_instruction_for_the_work(self):
+        work = self.record(mode="write")
+        asked = self.record(mode="read", ok=False, resumed_from=work, resume_chain=1,
+                            result={"status": "blocked", "summary": "x", "open_questions": ["Which zone?"]})
+        answer = {"need": self.row(work)["need"], "say": "UTC", "request_id": "retry"}
+        with mock.patch("ccx.apistart.Starts.run", return_value={"state": "not started"}) as start:
+            self.no("cannot", "answer", answer)
+            self.assertEqual(start.call_args.args[0]["mode"], "read")
+            ledger.write_record(self.p.runs / asked, {**self.rec(asked), "kind": "needs_write"})
+            self.no("changed", "answer", answer)
+            self.assertEqual(start.call_count, 1)
+            self.no("cannot", "go_on", {"job": work, "seen": self.row(work)["rev"], "say": "change x", "request_id": "more"})
+            self.assertEqual(start.call_args.args[0]["mode"], "read")    # nor does a follow-up let it write, unless that says so
+
+    def test_words_alone_do_not_let_a_round_that_only_read_write(self):
+        ends = {"asked": ("needs_write", ["Which zone?"], "read"), "only told": ("needs_write", [], "read"),
+                "stopped at its question": ("user_stopped", ["Which zone?"], "read"),
+                "broke off": ("user_stopped", [], "write")}                 # it is the work that goes on, as before
+        for name, (kind, questions, mode) in ends.items():
+            with self.subTest(name), mock.patch("ccx.apistart.Starts.run", return_value={"state": "not started"}) as start:
+                work = self.record(mode="write")
+                self.record(mode="read", ok=False, kind=kind, resumed_from=work, resume_chain=1,
+                            result={"status": "blocked", "summary": "NEEDS_WRITE: edit x", "open_questions": questions})
+                more = {"job": work, "seen": self.row(work)["rev"], "say": "change x"}
+                self.no("cannot", "go_on", {**more, "request_id": name})
+                self.assertEqual(start.call_args.args[0]["mode"], mode)
+                self.no("cannot", "go_on", {**more, "mode": "write", "request_id": name + ", write"})
+                self.assertEqual(start.call_args.args[0]["mode"], "write")   # the person chose it
+
+    def test_a_request_to_write_waits_as_long_as_a_question_does(self):
+        old = time.time() - 30 * 86400
+        ask = {"status": "blocked", "summary": "NEEDS_WRITE: edit x", "open_questions": ["Which zone?"]}
+        kept = {self.record(mode="read", kind="needs_write", ok=False, ts=old, result=ask),
+                self.record(mode="read", kind="needs_write", ok=False, ts=old, result={**ask, "open_questions": []}),
+                self.record(ok=False, ts=old, result=ask)}
+        self.record(mode="read", kind="needs_write", ok=False, ts=old, result=ask, cwd=str(self.work / "gone"))
+        self.record(kind="quota", ok=False, ts=old, result=None)
+        self.assertEqual({n.get("job") for n in self.ask("look", only=["needs"])["needs"] if n.get("job")}, kept)
+
     def test_a_question_of_a_job_at_its_cap_is_answered_with_a_higher_one(self):
         rid = self.record(ok=False, result={"status": "blocked", "summary": "x", "open_questions": ["Which zone?"]},
                           max_usd_cap=1.0, attempts=[{"agent": "codex", "ae_usd": 1.2, "started_at": time.time() - 60}])
@@ -465,6 +577,239 @@ class TestReads(AdapterEnv):
         self.assertIn(f"`ccx q{there} run --retry k1 --max-usd 2.2`", said(max_usd=usd, **spent, **piece)[1])
         self.assertIn(f"`ccx q{there} run --retry k1`", said(max_usd=day, attempts=[{"agent": "codex"}], **piece)[1])
         self.assertIn("`ccx resume RID --max-tokens N`", said(max_usd=tokens, **piece)[1])                 # `ccx q run` has no such cap
+
+    def test_a_split_piece_at_its_cap_before_its_first_run(self):
+        import shlex
+        from ccx import cli
+
+        other = self.work.parent / "other project"
+        other.mkdir()
+        roots = [self.work.resolve(), other.resolve()]
+        projects.save(self.p, {"projects": [{"path": str(root)} for root in roots]})
+        for root in roots:
+            parent = queue.add(root, "whole", "big")
+            piece, = queue.add_split(root, parent, [{"title": "check docs", "brief": "small", "deps": []}])
+            queue.update(root, piece, status="blocked", why=queue.STOPPED,
+                         cap_hit={"said": "the parent used up its spending cap", "day": False, "usd": 0.5})
+        look = self.ask("look", lang="en")
+        self.assertEqual(look["jobs"], [])
+        self.assertEqual(len({n["id"] for n in look["needs"]}), 2)       # same piece number, different queues
+        for root in roots:
+            pid = viewdata.project_key(root)
+            need, = self.ask("look", lang="en", project=pid)["needs"]
+            self.assertEqual((need["kind"], need["project"], need["why"]), ("cap", pid, "check docs"))
+            self.assertEqual((need.get("job"), need.get("in_words"), need["options"]), (None, None, []))
+            self.assertEqual(need["since"], round(queue.load(root)["items"][piece]["updated"]))
+            cmd = need["yourself"].split("`")[1]
+            self.assertEqual(cmd, f"ccx q{runroot.in_folder(root)} run --retry {piece} --max-usd 0.5")
+            args = cli.parse(shlex.split(cmd)[1:])
+            self.assertEqual((args.q_cmd, args.cwd, args.retry, args.max_usd), ("run", str(root), piece, 0.5))
+            self.assertIn("0.5 USD applies only to this piece", need["yourself"])
+            self.assertIn("parent and other pieces", need["yourself"])
+            self.assertNotIn("whole job", need["yourself"])
+            zh, = self.ask("look", caller=Caller("ai", "claude", root), lang="zh")["needs"]
+            self.assertEqual(zh["id"], need["id"])
+            self.assertIn("花费上限", zh["ask"])
+            self.assertIn(f"`{cmd}`", zh["yourself"])
+            self.assertIn("0.5 美元，只适用于这个子任务", zh["yourself"])
+            self.assertIn("父任务和其他子任务的花费不计入", zh["yourself"])
+            self.assertNotIn("整件活", zh["yourself"])
+        self.no("cannot", "answer", {"need": need["id"], "say": "yes", "request_id": "1"})
+        queue.update(other, piece, status="done")
+        self.assertIn("needs", self.ask("changes", since=look["upto"])["again"])
+        self.assertEqual(self.ask("look", project=viewdata.project_key(other))["needs"], [])
+
+    def test_a_piece_cap_counts_earlier_spending_without_a_current_run(self):
+        root = self.work.resolve()
+        projects.save(self.p, {"projects": [{"path": str(root)}]})
+        piece = queue.add(root, "check docs", "work")["id"]
+        # Starting afresh can clear the run of a failed attempt without clearing its cost.
+        queue.update(root, piece, failures=1, cost_usd=0.75, run=None, live=None, status="blocked", why=queue.STOPPED,
+                     cap_hit={"said": "used up", "usd": 1.25})
+        for lang, attempt, spent in (("en", "this attempt", "includes its previous spending"),
+                                     ("zh", "这次", "包含它之前的花费")):
+            with self.subTest(lang=lang):
+                need, = self.ask("look", lang=lang)["needs"]
+                self.assertIn(attempt, need["ask"])
+                self.assertIn(spent, need["yourself"])
+                self.assertIn(f"run --retry {piece} --max-usd 1.25", need["yourself"])
+
+    def test_a_piece_retry_requires_a_readable_queue(self):
+        from ccx import viewreader
+
+        root, other = self.work.resolve(), self.work.parent / "other"
+        other.mkdir()
+        projects.save(self.p, {"projects": [{"path": str(r)} for r in (root, other)]})
+        for r in (root, other):
+            piece = queue.add(r, r.name, "work")["id"]
+            queue.update(r, piece, status="blocked", why=queue.STOPPED, cap_hit={"said": "used up", "usd": 1.25})
+        first = self.ask("look", only=["needs"])
+        by = {n["why"]: n for n in first["needs"]}
+        self.assertIn("run --retry q1", by[root.name]["yourself"])
+        self.assertIn("run --retry q1", by["other"]["yourself"])
+        journal = queue.journal(root, self.p)
+
+        def locked(denied, read=open):
+            def read_other(path, *args, **kwargs):
+                if path == denied:
+                    raise PermissionError
+                return read(path, *args, **kwargs)
+            return read_other
+
+        # An unchanged copy can be served from cache. A fresh reader can open it while the project file is locked.
+        for denied, api in ((journal, self.api), (queuecopy.in_project(root), Api(self.p))):
+            with self.subTest(denied=denied.name), mock.patch.object(apiread.waiting, "asks", return_value=([], 0)):
+                with (mock.patch.object(Path, "read_bytes", locked(denied, Path.read_bytes)),
+                      mock.patch.object(viewreader, "open", locked(denied), create=True)):
+                    partial = self.ask("look", only=["needs"], api=api)
+                self.assertEqual(partial["needs"], [by["other"]])
+                self.assertEqual(partial.get("unread"), ["needs"])
+                self.assertCountEqual(self.ask("look", only=["needs"], api=api)["needs"], first["needs"])
+
+        # The same reader can return its cached rows when it cannot open the changed journal.
+        queue.update(root, "q1", status="done")
+        with self.subTest("locked"), mock.patch.object(viewreader, "open", locked(journal), create=True):
+            partial = self.ask("look", only=["needs"])
+            self.assertEqual(partial.get("unread"), ["needs"])
+            self.assertEqual(partial["needs"], [by["other"]])
+        recovered = self.ask("look", only=["needs"])
+        self.assertNotIn("unread", recovered)
+        self.assertEqual(recovered["needs"], [by["other"]])
+
+        # A skipped update could also have changed the cap or settled the piece.
+        with queue.journal(other, self.p).open("ab") as f:
+            f.write(b'{"ev":"update","id":"q1","status":\n')
+        damaged = self.ask("look", only=["needs"])
+        self.assertEqual(damaged.get("unread"), ["needs"])
+        self.assertEqual(damaged["needs"], [])
+
+    def test_an_unquotable_queue_folder_is_not_a_literal_retry_target(self):
+        # An older catalog can list linked worktrees separately. They share a displayed project, but each has a q1.
+        key = "sk-" + "a1b2" * 8
+        # The chat page displays both "A  B" and "A B" as "A B" in inline code.
+        roots = {"main": self.work.resolve(), "side": self.work.parent / "A B", "double": self.work.parent / "A  B",
+                 "special": self.work.parent / "docs & tests", "private": self.work.parent / key}
+        for name, root in roots.items():
+            if name != "main":
+                subprocess.run(["git", "worktree", "add", "-q", "--detach", str(root)], cwd=self.work, check=True, capture_output=True)
+            piece = queue.add(root, name, "work")["id"]
+            self.assertEqual(piece, "q1")
+            queue.update(root, piece, status="blocked", why=queue.STOPPED, cap_hit={"said": "used up", "usd": 1.25})
+        projects.save(self.p, {"projects": [{"path": str(root)} for root in roots.values()]})
+        for lang, guidance in (("en", "original queue"), ("zh", "原队列")):
+            look = self.ask("look", project=viewdata.project_key(self.work), lang=lang)
+            by = {n["why"]: n["yourself"] for n in look["needs"]}
+            self.assertEqual(set(by), set(roots))
+            for name in ("main", "side"):
+                self.assertIn(f"`ccx q{runroot.in_folder(roots[name].resolve())} run --retry q1 --max-usd 1.25`", by[name])
+            for name in ("double", "special", "private"):
+                with self.subTest(lang=lang, queue=name):
+                    self.assertNotIn("ccx q", by[name])
+                    self.assertNotIn(key, by[name])
+                    self.assertIn(guidance, by[name])
+                    self.assertIn("q1", by[name])
+                    self.assertIn("1.25", by[name])
+
+    def test_an_inaccessible_piece_folder_does_not_hide_other_needs(self):
+        main = self.work.resolve()
+        side, other = main.parent / "side", main.parent / "other"
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(side)], cwd=main, check=True, capture_output=True)
+        other.mkdir()
+        projects.save(self.p, {"projects": [{"path": str(root)} for root in (side, other)]})
+        for root in (side, other):
+            piece = queue.add(root, root.name, "work")["id"]
+            queue.update(root, piece, status="blocked", why=queue.STOPPED, cap_hit={"said": "used up", "usd": 1.25})
+        rid = self.record(cwd=str(other), ok=False, kind="max_usd", max_usd={"cap": 1, "spent": 1.2})
+        is_dir = Path.is_dir
+
+        def check(path):
+            if path == denied:
+                raise PermissionError
+            return is_dir(path)
+
+        # Check the piece reader's own unread flag, independent of the scan for unrelated approvals.
+        for denied in (main, side):
+            with (self.subTest(denied=denied), mock.patch.object(Path, "is_dir", check),
+                  mock.patch.object(apiread.waiting, "asks", return_value=([], 0))):
+                look = self.ask("look", only=["needs"], lang="en")
+                self.assertEqual(look.get("unread"), ["needs"])
+                self.assertIn(rid, [n.get("job") for n in look["needs"]])
+                by = {n["why"]: n["yourself"] for n in look["needs"] if not n.get("job")}
+                self.assertIn("run --retry q1", by["other"])
+                if denied == main:
+                    self.assertNotIn("side", by)
+                else:
+                    self.assertNotIn("ccx q", by["side"])
+                    self.assertIn("Do not retry", by["side"])
+
+    def test_a_piece_retry_tracks_the_queue_selected_by_the_cli(self):
+        import shlex
+        from ccx import cli, queuerules
+
+        main, side = self.work.resolve(), self.work.resolve().parent / "side"
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(side)], cwd=main, check=True, capture_output=True)
+        for root in (main, side):
+            parent = queue.add(root, "whole", "big")
+            piece, = queue.add_split(root, parent, [{"title": root.name, "brief": "small", "deps": []}])
+            self.assertEqual(piece, "q2")
+            queue.update(root, piece, status="blocked", why=queue.STOPPED, cap_hit={"said": "used up", "usd": 1.25})
+        projects.save(self.p, {"projects": [{"path": str(main)}, {"path": str(side)}]})
+
+        def target(hint):
+            args = cli.parse(shlex.split(hint.split("`")[1])[1:])
+            return queuerules.root_of(args)
+
+        before = self.ask("look")
+        hint = next(n["yourself"] for n in before["needs"] if n["why"] == "side")
+        self.assertEqual(target(hint), side)
+        (main / ".ccx" / "context.md").write_text("main", encoding="utf-8")
+        self.assertEqual(target(hint), main)
+        for lang, warning in (("en", "Do not retry"), ("zh", "不要重试")):
+            by = {n["why"]: n["yourself"] for n in self.ask("look", lang=lang)["needs"]}
+            self.assertEqual(target(by[main.name]), main)
+            self.assertNotIn("ccx q", by["side"])
+            self.assertIn(warning, by["side"])
+            self.assertIn("q2", by["side"])
+        self.assertIn("needs", self.ask("changes", since=before["upto"])["again"])
+        (side / ".ccx" / "context.md").write_text("side", encoding="utf-8")
+        restored = self.ask("look")
+        self.assertEqual(target(next(n["yourself"] for n in restored["needs"] if n["why"] == "side")), side)
+
+    def test_a_piece_needs_one_matching_project(self):
+        other = self.work.parent / "other"
+        other.mkdir()
+        piece = queue.add(self.work, "check docs", "brief")["id"]
+        queue.update(self.work, piece, status="blocked", why=queue.STOPPED, cap_hit={"said": "used up", "usd": 1.25})
+        with mock.patch.object(viewdata, "project_key", return_value="p0000000001"):
+            projects.save(self.p, {"projects": [{"path": str(self.work)}, {"path": str(other)}]})
+            for caller in (ME, Caller("ai", "claude", self.work), Caller("ai", "claude", other)):
+                with self.subTest(caller=caller.kind):
+                    look = self.ask("look", only=["needs"], caller=caller)
+                    self.assertEqual(look["needs"], [])
+                    self.assertEqual(look["unread"], ["needs"])
+            projects.save(self.p, {"projects": [{"path": str(self.work)}]})
+            mine = self.ask("look", only=["needs"], caller=Caller("ai", "claude", self.work))
+            self.assertEqual([n["why"] for n in mine["needs"]], ["check docs"])
+            self.assertNotIn("unread", mine)
+            elsewhere = self.ask("look", only=["needs"], caller=Caller("ai", "claude", other))
+            self.assertEqual(elsewhere["needs"], [])
+            self.assertEqual(elsewhere["unread"], ["needs"])
+            rid = self.record(cwd=str(other), ok=False, kind="max_usd", max_usd={"cap": 1, "spent": 1.2})
+            with_job = self.ask("look", only=["needs"])
+            self.assertEqual([n.get("job") for n in with_job["needs"]], [rid])
+            self.assertEqual(with_job["unread"], ["needs"])
+
+    def test_only_a_spending_stop_without_a_run_needs_a_queue_cap_reminder(self):
+        root = self.work.resolve()
+        rid = self.record(ok=False, kind="max_usd", max_usd={"cap": 1, "spent": 1.2}, label="q:q1", parent_run="q-1")
+        hit = {"said": "used up", "day": False, "usd": 2.2}
+        for fields in ({"run": rid, "cap_hit": hit}, {}, {"why": "partial", "cap_hit": hit}, {"status": "failed", "cap_hit": hit},
+                       {"cap_hit": {"said": "daily limit", "day": True}}, {"cap_hit": {"said": "token limit", "day": False}},
+                       {"cap_hit": {"said": "damaged", "usd": "bad"}}, {"cap_hit": {"said": "damaged", "usd": 0}}):
+            item = queue.add(root, "piece", "work")
+            queue.update(root, item["id"], **{"status": "blocked", "why": queue.STOPPED, **fields})
+        need, = self.ask("look")["needs"]
+        self.assertEqual((need["kind"], need["job"]), ("cap", rid))
 
     def test_a_job_whose_folder_is_gone_does_not_go_on(self):
         rid = self.record(cwd=str(self.work / "gone"), result={"status": "blocked", "summary": "x", "open_questions": ["Which?"]})

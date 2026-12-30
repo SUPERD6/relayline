@@ -112,6 +112,21 @@ def test_why_it_cannot_be_asked_now(cfg, monkeypatch):
     assert "DEEPSEEK_API_KEY" in why()
 
 
+@pytest.mark.parametrize("total", [False, "", [], {}, True, "2"])
+def test_invalid_total_is_reported_even_without_a_reviewers_own_limit(total):
+    cfg = {"run": {"paid_daily_usd": total}, "providers": {"own": {"agent": "claude"}}}
+    why = paidreview.not_payable(cfg, "own", "m", None)
+    assert "[run] paid_daily_usd" in why and "is not a limit for a day" in why
+    assert "no daily_usd is set" not in why
+    assert paidreview.not_payable(cfg, "claude", "m", None) == ""
+
+
+@pytest.mark.parametrize("total", [0, 0.0])
+def test_zero_total_does_not_authorize_paid_reviews(total):
+    cfg = {"run": {"paid_daily_usd": total}, "providers": {"own": {"agent": "claude"}}}
+    assert "no daily_usd is set" in paidreview.not_payable(cfg, "own", "m", None)
+
+
 def test_a_model_without_a_price_is_not_asked(cfg):
     cfg["review"] = {"by": {"claude": "deepseek:deepseek-v9:high"}}
     assert "no price for model 'deepseek-v9'" in asked(cfg)[1]["deepseek:deepseek-v9:high"]
@@ -339,6 +354,13 @@ class TestAReadRun(DeepSeekEnv):
 class TestAWholeReview(Base):
     reviewed = _Receipt.reviewed
 
+    def spent_today(self, usd):
+        # All three checks below assume one budget day, even if the host crosses midnight
+        # while the fake is working. POSIX TZ offsets count hours west of UTC. Put the CLI
+        # near local noon without changing the ledger timestamp or the test process's clock.
+        self.env["TZ"] = f"UTC{time.gmtime().tm_hour - 12:+d}"
+        spent(usd, self.hub)
+
     def of(self, text, *who, code=0, **env):
         (self.hub / "ccx").mkdir(exist_ok=True)
         with open(self.hub / "ccx" / "tiers.toml", "a", encoding="utf-8") as f:
@@ -361,14 +383,14 @@ class TestAWholeReview(Base):
         self.assertIn("off by one", json.dumps(rv))
 
     def test_it_may_cost_what_is_left_of_the_day(self):
-        spent(0.5, self.hub)                                    # of $1, a quarter of which is kept
+        self.spent_today(0.5)                                   # of $1, a quarter of which is kept
         self.of(f'by = {{ claude = "{FLASH}" }}')
         [rec] = [r for r in (json.loads(f.read_text(encoding="utf-8")) for f in (self.hub / "ccx" / "runs").glob("*/run.json"))
                  if r["to"] == "deepseek"]
         self.assertAlmostEqual(rec["max_usd_cap"], 0.25, places=3)
 
     def test_a_review_over_it_is_stopped_while_it_works_and_the_next_one_reviews(self):
-        spent(0.7499, self.hub)
+        self.spent_today(0.7499)
         rv = self.of(f'by = {{ codex = "{FLASH}" }}', "--to", "codex", "--tier", "T2", FAKE_STATUS_CLAUDE="hang",
                      FAKE_HANG_S="8", FAKE_TRANSCRIPT_OUT="900")             # left alone it would end well after that
         self.assertEqual((rv["verdict"], rv["by"].split(":")[0]), ("pass", "claude"))
@@ -384,7 +406,7 @@ class TestAWholeReview(Base):
 
     def test_the_second_model_is_not_started_on_an_empty_budget_and_what_the_first_cost_stays(self):
         """Both of the one company: the first review uses the day up while it works (#1791 review)."""
-        spent(0.7499, self.hub)
+        self.spent_today(0.7499)
         for name in ("CCX_GEMINI_BIN", "CCX_CODEX_BIN"):
             self.env.pop(name, None)
         rv = self.of(f'by = {{ claude = "{FLASH}" }}\nalso = ["deepseek:deepseek-v4-pro:high"]', code=None,

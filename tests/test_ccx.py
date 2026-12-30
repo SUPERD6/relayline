@@ -3,6 +3,7 @@ import contextlib
 import errno
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,12 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 FAKES = ROOT / "tests" / "fakes"
+# Standalone unittest and pytest's importlib mode don't share a module search path.
+isolate_temp = runpy.run_path(str(Path(__file__).with_name("_test_temp.py")))["isolate_temp"]
 sys.path.insert(0, str(ROOT))
+
+# The tests folder is not on the import path under pytest --import-mode=importlib.
+restore_env = runpy.run_path(str(Path(__file__).with_name("_restore_env.py")))["restore_env"]
 
 from ccx import memory, router  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
@@ -57,6 +63,7 @@ class Env(unittest.TestCase):
     ccx_entrypoint = FAKES / "ccx_wait.py"
 
     def setUp(self):
+        isolate_temp()  # also when run by unittest without conftest.py
         self.tmp = tempfile.TemporaryDirectory()
         t = Path(self.tmp.name)
         self.hub, self.home_codex, self.home_claude = t / "hub", t / "codex", t / "claude"
@@ -84,8 +91,7 @@ class Env(unittest.TestCase):
         os.environ.update({k: v for k, v in self.env.items() if k.startswith(("CCX_", "CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG", "DSH_HOME"))})
 
     def tearDown(self):
-        os.environ.clear()
-        os.environ.update(self._old)
+        restore_env(self._old)
         import time
         end = time.monotonic() + 20
         while (left := self._still_closing()) and time.monotonic() < end:

@@ -143,6 +143,42 @@ def carried_from(p, rec: dict) -> str | None:
     return last_id(p, _carried(rec), rec)
 
 
+def carried_sources(rows: list[dict], records: list[dict]) -> list[tuple[str, str]]:
+    """Bulk carried_from for statistics. Look up the last run in the entire ledger before filtering by the report's
+    date range: a newer run outside the report must not make an older one look like the one carried on."""
+    queries = [(r, sid) for r in records if (sid := _carried(r))]
+    if not queries:
+        return []
+    talks: dict[str, list[tuple]] = {sid: [] for _, sid in queries if isinstance(sid, str)}
+    # A damaged session id can be a list or dict. Match it by equality as last_id does, without hashing it.
+    odd = [(sid, []) for _, sid in queries if not isinstance(sid, str)]
+
+    def history(sid):
+        if isinstance(sid, str):
+            return talks.get(sid)
+        return next((dates for key, dates in odd if key is sid or key == sid), None) if sid and odd else None
+
+    for row in rows:
+        if row.get("type") or not row.get("run_id"):
+            continue
+        for sid in _talked_in(row):
+            if (dates := history(sid)) is not None:
+                dates.append(when(row))
+    for dates in talks.values():
+        dates.sort()
+    for _, dates in odd:
+        dates.sort()
+    found = []
+    for rec, sid in queries:
+        dates = history(sid)
+        if not dates:
+            continue
+        at = bisect.bisect_left(dates, when(rec))
+        if at:
+            found.append((rec["run_id"], dates[at - 1][-1]))
+    return found
+
+
 def _before(p, rec: dict) -> tuple[str | None, dict | None]:
     """(the run this one is said to go on from, its record when there is one)."""
     up = _up(rec) or last_id(p, _carried(rec), rec)
@@ -439,3 +475,16 @@ def raised(rec: dict) -> list[str]:
         if cap and spent >= cap:
             out += [flag, str(more(spent, cap) if flag == "--max-usd" else spent + cap)]
     return out
+
+
+def raised_for_answer(rec: dict) -> list[str]:
+    """Only suggest a higher cap when it can be calculated from the record."""
+    try:
+        return raised(rec)
+    except (TypeError, ValueError, AttributeError, OverflowError):
+        return []
+
+
+def answer_line(rec: dict) -> str:
+    """The resume command shared by the project, command line and page."""
+    return " ".join([f'ccx resume {rec["run_id"]} --brief-file FILE', *raised_for_answer(rec)])

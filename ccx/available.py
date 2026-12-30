@@ -540,6 +540,13 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         row["usable"] = usable
         row["why"] = _quota_line({**w, "group": name[0], "window": name[1], "old": name in old}, words)[:WHY_MAX]
         return row
+    if pv is not None or (ad and ad.pay_per_token):
+        from . import daymoney
+        try:
+            daymoney.limits(cfg, agent)
+        except ValueError as e:
+            row.update(usable="no", why=str(e)[:WHY_MAX])
+            return row
     if row["login"]["state"] == "no":
         row.update(usable="no", why=row["log_in"][:WHY_MAX])
         return row
