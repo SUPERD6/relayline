@@ -45,12 +45,12 @@ task: whatever you read is re-read on every later turn. Keep STATUS one page (EN
   said yes to the list it is on (`tests/data/cli_may_go.toml`; the four steps: CONTRIBUTING, "Keep the core"). Until
   then it works as before. A PR that changes a command says in a line what it kept and how that was checked. Paths not
   run for real are called experimental where they are described.
-- Problems go to GitHub issues first; search before opening one. An important problem gets its own issue, a small one
-  is added as a line to its area's umbrella issue. Small fixes of the same kind may share one PR, with one `Fixes #N`
-  line per issue in its body (`Refs #N` for an issue it does not fully fix, and for a line of an umbrella issue, naming
-  the line). A change of the heavy tier below, or a large one, gets a PR of its own. A new problem found while
-  fixing, reviewing, in CI or in an evaluation goes to an issue the same way instead of growing the current PR (unless
-  the current change caused it). Cutting something back means a switch, a default-off option or a "not recommended"
+- Problems go to GitHub issues first; search before opening one. An important one gets its own issue, a small one is a
+  line in its area's umbrella issue (label `umbrella 总单`). Small fixes of the same kind may share one PR, with one
+  `Fixes #N` line each (`Refs #N` if it does not fully fix the issue). For a line of an umbrella issue write `Refs #N` and
+  name the line, never `Fixes`; tick the line off once the PR is merged. A new problem found while fixing, reviewing, in CI
+  or in an evaluation goes to an issue the same way instead of growing the current PR (unless the current change caused
+  it). Cutting something back means a switch, a default-off option or a "not recommended"
   note in the docs; deleting the feature takes the four steps of "Keep the core" above; a default changes only
   after a measured result clears its bar
   (the one exception: security fixes, [docs/engineering-standards.md](docs/engineering-standards.md) section 4).
@@ -61,15 +61,8 @@ task: whatever you read is re-read on every later turn. Keep STATUS one page (EN
   PR; when a result changes the plan, a PR updates `docs/ROADMAP*.md` and adds the reason to its adjustment log; the lead
   checks the roadmap once at the end of each phase.
 - Every PR made by an agent gets an independent read-only review by a fresh agent that did not write the change;
-  the author answers each finding before merging. How deep it goes depends on the change (maintainer, 2026-12-30):
-  - Light: only docs, comments or tests. Several PRs may share one quick review. Rules that agents read, CI
-    configuration and dependency versions are never light.
-  - Medium: an ordinary small fix. One review per PR, also when it holds several fixes of the same kind.
-  - Heavy: spending, permissions, security, credentials or sign-in, deleting data, data formats, releases, shared
-    rules, a changed default, or one change across three or more source files (in a combined PR, count each change by
-    itself). A careful review of its own, by another vendor's agent when one is available.
-  - One heavy change makes the whole PR heavy. When unsure, take the heavier tier. A kind of change that has caused
-    trouble goes one tier up from then on.
+  the author answers each finding before merging. It is light, medium or heavy by what the change touches:
+  [docs/engineering-standards.md](docs/engineering-standards.md#review-tiers), "Review tiers".
 - The maintainer decided on 2026-12-05: agents may push feature branches, open PRs and post plans and replies on
   issues/PRs without asking each time. Merging
   keeps the existing rules (independent review and the required checks pass). Pushing to main, pushing tags, releasing

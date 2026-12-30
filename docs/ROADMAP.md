@@ -1,6 +1,6 @@
 # Roadmap
 
-English · [中文](ROADMAP.zh.md) · updated 2026-12-27 · tracker [#528](https://github.com/SUPERD6/relayline/issues/528)
+English · [中文](ROADMAP.zh.md) · updated 2026-12-30 · tracker [#528](https://github.com/SUPERD6/relayline/issues/528)
 
 **This is a living document.** It records where relayline is going, what is proven and what is not. When a
 result changes the plan, a PR updates this file (and [ROADMAP.zh.md](ROADMAP.zh.md)) and adds a line to the
@@ -142,9 +142,9 @@ the plan. Every evaluation measures its unit price (smoke or dev tasks) before t
 ## Phases
 
 Order of work: the lead only coordinates; each task is its own sub-session; small fixes of the same kind may share a
-PR; every PR gets an independent read-only review, in three tiers (see [AGENTS](../AGENTS.md), "Rules"). Models:
-implementation and docs on the mid tier; high-risk review (over 300 lines, over 3 source files, or touching
-`ccx/delegate.py` or the relay start path) and paid evaluations on the strongest tier;
+PR; every PR gets an independent read-only review (light, medium or heavy: [review tiers](engineering-standards.md#review-tiers)).
+Models: implementation and docs on the mid tier; heavy reviews, reviews of more than 300 lines or of `ccx/delegate.py` or
+the relay start path, and paid evaluations on the strongest tier;
 read-only sweeps on the cheap tier. While an evaluation window is open the evaluation machine runs no pytest, so
 implementation sessions work in the day and evaluations run at night. Each task's issue states its model, acceptance and
 dependencies.
@@ -294,3 +294,4 @@ real limit and another vendor finished it, but no file had been written yet and 
 | 2026-12-24 | Commands and options may be removed, in four steps (it was "nothing is removed"); none is removed yet | The number of commands only grew; the maintainer agreed on 2026-12-24 | [CONTRIBUTING](../CONTRIBUTING.md), "Keep the core" |
 | 2026-12-24 | "First real quota event" now says what counts: a limit met in the middle of writing, another vendor finishing, an independent review. It stays open | The only time ccx itself moved a job at a real limit (2026-12-23), no file had been written yet and the review was not independent; ticking it off would read as if the whole path had been tried. The validation post, planned for 12-22, has no date now: it is looked at again once a limit in the middle of writing has been verified too and a new version is released | [#526](https://github.com/SUPERD6/relayline/issues/526) [#1891](https://github.com/SUPERD6/relayline/pull/1891) |
 | 2026-12-27 | Check the workbench and follow-ups together before comparing on fresh cases. [#528](https://github.com/SUPERD6/relayline/issues/528) takes over [#540](https://github.com/SUPERD6/relayline/issues/540) and [#541](https://github.com/SUPERD6/relayline/issues/541) takes over [#526](https://github.com/SUPERD6/relayline/issues/526) | A job ID may arrive before the task appears. A reply alone cannot establish a takeover | [#2167](https://github.com/SUPERD6/relayline/issues/2167), [#1499](https://github.com/SUPERD6/relayline/issues/1499), [status](STATUS.md) |
+| 2026-12-30 | Small fixes of the same kind may share a PR, small problems are lines of an umbrella issue, and the independent review has three tiers (it was one issue per PR, all reviewed alike) | Too many small issues and PRs were open at once; the maintainer agreed on 2026-12-30 | [AGENTS](../AGENTS.md), "Rules"; [review tiers](engineering-standards.md#review-tiers) |
