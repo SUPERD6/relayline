@@ -205,6 +205,7 @@ def carried(rec: dict, work: dict) -> dict:
     did = did if isinstance(did, dict) else {}
     if did.get("status") != "done":
         out["result"] = {**result, "status": did.get("status") or "failed", "open_questions": did.get("open_questions") or []}
+        out["plain_reply"] = bool(work.get("plain_reply"))         # says how to read that status
     had, own, was = check_status(work), rec.get("check"), work.get("check")
     same = isinstance(own, dict) and isinstance(was, dict) and own.get("cmd") == was.get("cmd")
     if work.get("kind") in CHECK_KINDS and own and (had == "missing" or same and had in ("failed", "broken", "unknown")):

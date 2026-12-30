@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import glob
 import json
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +33,7 @@ class Spec:
     usage_log: dict | None = None    # where the CLI writes down what it used, when it does not say it (acp_client.UsageLog)
     settings: dict = field(default_factory=dict)     # session settings that must stand so before the task is sent
     error_marks: tuple = ()          # how a last message starts that is the CLI's own error and not an answer
+    module: bool = False             # only declared modules may supply a plain answer on a clean exit
 
 
 def checked(names) -> list[str]:
@@ -56,6 +58,8 @@ def invocation(agent: str, spec: Spec, *, model: str, effort: str, perm: list[st
     mode, rest = split_mode(perm)
     rest = [w.replace(PROJECT, glob.escape(Path(cwd).resolve().as_posix())) for w in rest]
     argv = [sys.executable, "-I", str(CLIENT)]
+    if spec.module:
+        argv += ["--module", agent]
     if resume_id:
         argv += ["--session", resume_id]
     if model and model != ACCOUNT_MODEL:
@@ -97,6 +101,27 @@ def model_of(stdout: str) -> str | None:
     return found[-1] if found else None
 
 
+def _module_report(result: dict) -> bool:
+    """A status and an answer, and nothing of a wrong type. What is missing or added does not make the answer useless."""
+    strings = ("summary", "verification", "next_step")
+    lists = ("files_changed", "commands_run", "open_questions")
+    return (result.get("status") in ("done", "partial", "blocked", "failed")
+            and "summary" in result and all(isinstance(result.get(k, ""), str) for k in strings)
+            and all(isinstance(v := result.get(k, []), list) and all(isinstance(x, str) for x in v) for k in lists))
+
+
+def _plain_answer(answer: str) -> bool:
+    """Leave damaged structured reports and possible CLI diagnostics on the error path."""
+    s = answer.strip()
+    # A merged summary starts with the requested [id] line. Other leading brackets may be a JSON array.
+    if s.startswith("[") and not re.match(
+            r"\[(?! *\])[\w.#/ :-]{1,80}\][ \t]+(?:done|partial|failed)(?::[ \t]*\S|[ \t]*\r?$)", s, re.M):
+        return False
+    return bool(s and not s.startswith(('"', "```")) and "{" not in s and "}" not in s
+                and s not in ("null", "true", "false") and classify(s) == "error" and not login_refused(s)
+                and not re.search(r"(?im)^(?:[\w.]*(?:error|exception)|fatal|panic|traceback|failed|timeout|timed out)\b", s))
+
+
 def parse(spec: Spec, stdout: str, stderr: str, rc: int) -> Outcome:
     out, end, text, usage, asked, worked = Outcome(ok=False), None, [], {}, False, False
     refused: list[dict] = []
@@ -135,6 +160,19 @@ def parse(spec: Spec, stdout: str, stderr: str, rc: int) -> Outcome:
     failed = answer.lstrip().startswith(spec.error_marks) if spec.error_marks else False
     if not error and not failed:
         out.result = _json_from_text(answer)
+        if spec.module and rc == 0 and stop == "end_turn":
+            if out.result is not None:           # null says what a missing field says
+                out.result = {k: v for k, v in out.result.items() if v is not None}
+            if out.result is not None and not _module_report(out.result):
+                out.result, out.kind, out.error = None, "error", "the last message is a JSON object without a usable status and summary, or with a field of the wrong type"
+                return out
+            if (out.result is None and not refused and not end.get("denied") and not end.get("kind")
+                    and _plain_answer(answer)):
+                # partial lets the normal check and retry path run, but cannot certify a REVIEW: pass.
+                out.plain_reply = True
+                out.result = {"status": "partial", "summary": answer, "files_changed": [], "commands_run": [],
+                              "verification": "not-run (unverified plain reply: expected a JSON result object)",
+                              "open_questions": [], "next_step": ""}
     out.ok = rc == 0 and stop == "end_turn" and out.result is not None
     if out.ok:
         return out

@@ -2,13 +2,13 @@
 itself and an agent CLI that speaks it (`agy acp`, ...). Standard library only; nothing here is about one vendor.
 
     python -I acp_client.py [--session ID] [--model M] [--effort E] [--mode A [--mode B]] [--quota NAME]
-                            [--usage-log JSON] [--setting NAME=VALUE ...]
+                            [--module NAME] [--usage-log JSON] [--setting NAME=VALUE ...]
                             [--repo-top DIR --repo-file NAME ... --repo-own FILE ...]
                             -- <agent argv...>
 
 stdin: the task as text, then end of file. stdout: one JSON object per line, for ccx/agents/acp.py to read:
 {"type": "acp.start"|"acp.session"|"acp.text"|"acp.tool"|"acp.denied"|"acp.usage"|"acp.alive"|"acp.result", ...}.
-The last one is acp.result; a stream without it means this program or the agent died, and is never a finished run.
+The last one is acp.result (of two the later one counts); a stream without it means this program or the agent died, and is never a finished run.
 
 Why a process of its own and not a loop inside runners.execute: ccx writes a sub-agent's stdin once, reads its lines and
 kills its process tree on a timeout, a spend cap or `ccx stop`. ACP needs a conversation in between. As a child it gets
@@ -329,15 +329,16 @@ class Agent:
         except (OSError, subprocess.SubprocessError):
             pass
 
-    def close(self, grace: float | None = None) -> None:
-        """End it: closed stdin is ACP's normal goodbye; then the process we started, by its own pid."""
+    def close(self, grace: float | None = None) -> bool:
+        """End it: closed stdin is ACP's normal goodbye; then the process we started, by its own pid. True when it left by
+        itself, so that its exit code is its own."""
         try:
             self.proc.stdin.close()
         except (OSError, ValueError):
             pass
         try:
             self.proc.wait(EXIT_GRACE_S if grace is None else grace)
-            return
+            return True
         except subprocess.TimeoutExpired:
             pass
         if os.name == "nt":              # what it started too
@@ -346,9 +347,10 @@ class Agent:
             try:
                 end()
                 self.proc.wait(2)
-                return
+                return False
             except (OSError, subprocess.TimeoutExpired):
                 continue
+        return False
 
 
 def counts(t: dict) -> dict:
@@ -842,15 +844,23 @@ class Client:
                 break
             text = FOLLOW_UP.format(what="; ".join(dict.fromkeys(f"{r['tool']} ({r['title']})" for r in new))[:800])
         self.busy = False
-        if self.log:
-            self.agent.close()               # its last line is written on the way out
-        emit("result", session_id=self.session, stop_reason=reason, text=answer, usage=self.used(), turns=turns,
-             denied=len(self.refused), model=self.model_name())
+        module = self.opts.get("module")
+        done = dict(session_id=self.session, stop_reason=reason, text=answer, turns=turns)
+        if not self.log:                     # now: a stop while the program is on its way out must not lose the answer
+            emit("result", **done, usage=self.used(), denied=len(self.refused), model=self.model_name())
+        left = self.agent.close() if self.log or module else False       # the log's last line is written on the way out
+        # The ACP client can exit zero even when the program died after sending its last words.
+        if module and left and self.agent.proc.returncode != 0:
+            emit("result", session_id=self.session, stop_reason=None, text="", usage=self.used(),
+                 error=f"{module} did not exit cleanly (exit code {self.agent.proc.returncode})", kind="error",
+                 denied=len(self.refused), model=self.model_name())
+        elif self.log:
+            emit("result", **done, usage=self.used(), denied=len(self.refused), model=self.model_name())
 
 
 def parse_args(argv: list[str]) -> tuple[dict, list[str]]:
     opts: dict = {"session": None, "model": None, "effort": None, "quota": None, "usage-log": None, "mode": [], "setting": [],
-                  "repo-top": None, "repo-file": [], "repo-own": []}
+                  "module": None, "repo-top": None, "repo-file": [], "repo-own": []}
     i = 0
     while i < len(argv) and argv[i] != "--":
         key = argv[i][2:] if argv[i].startswith("--") else ""

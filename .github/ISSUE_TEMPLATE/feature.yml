@@ -1,7 +1,16 @@
 name: Idea or feature
 description: Something ccx should do, or do differently
-labels: [enhancement]
+labels: [enhancement, "needs-triage 待分类"]
 body:
+  - type: checkboxes
+    id: before
+    attributes:
+      label: Before opening
+      options:
+        - label: I searched open and closed issues for the same problem.
+          required: true
+        - label: This is not a small leftover of an area that already has an umbrella issue (label "umbrella 总单"). Those go there as a line.
+          required: true
   - type: textarea
     id: problem
     attributes:

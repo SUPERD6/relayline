@@ -431,6 +431,33 @@ def test_a_review_turning_down_the_whole_diff_holds_for_every_piece(monkeypatch)
     assert fake.started == [] and out["merged"]["held"] == "review_issues"
 
 
+def test_late_stop_file_prevents_spinning_off_a_partial_piece(monkeypatch, tmp_path):
+    p = Paths(tmp_path)
+    writer = rec("M", "ok", "[a] partial: missing A\n[b] done: B")
+    writer.update(plain_reply=True, session_id=None, review={"verdict": "not-run"})
+    (p.runs / "M").mkdir(parents=True)
+    (p.runs / "M" / "stop.request").touch()  # after the writer's final record
+    fake = _Fake(monkeypatch, [], [(None, "[a] done: A")])
+    out = merge.finish(writer, [req("a"), req("b")], [{}, {}], p, CFG)
+    assert not fake.started
+    assert out["merged"]["stopped"] == "user_stopped" and out["merged"]["stopped_run"] == "M"
+
+
+def test_stop_in_the_shared_retry_prevents_a_separate_run(monkeypatch, tmp_path):
+    import ccx.delegate as delegate
+    writer = rec("M", "ok", "[a] partial: missing A\n[b] done: B")
+    writer["plain_reply"] = True
+    fake = _Fake(monkeypatch, [], [("ok", "[a] partial: still missing A"), ("ok", "[a] done: A")])
+
+    def stopped(req, p):
+        return dict(fake._run(req, p), plain_reply=True, stop_requested=True, review={"verdict": "not-run"})
+
+    monkeypatch.setattr(delegate, "run", stopped)
+    out = merge.finish(writer, [req("a"), req("b")], [{}, {}], Paths(tmp_path), CFG)
+    assert [r.resume_run for _, r in fake.started] == ["M"]
+    assert out["merged"]["stopped"] == "user_stopped" and out["merged"]["stopped_run"] == "R1"
+
+
 def test_a_follow_up_that_stops_reports_its_own_kind_and_run(monkeypatch):
     out, fake = _finish(monkeypatch, rec("M", None, "[a] done: x"), [req("a", check="c"), req("b", check="c")],
                         checks=[True, False, False, True], runs=[("quota", "")])

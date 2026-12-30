@@ -4,7 +4,7 @@ import json
 from test_adapters import AdapterEnv
 from test_ccx import FAKES
 
-from ccx import queue, workbench
+from ccx import queue, queuecopy, workbench
 from ccx.commands import workqueue
 from ccx.config import Paths, load_config
 
@@ -48,6 +48,29 @@ class TestQueueDecisions(AdapterEnv):
         self.assertNotIn("held", run)
         self.assertEqual(run["results"][0]["id"], self.piece)
         self.assertIn(f"Question: {self.question}\nAnswer: Keep it until August", self.worker_prompt())
+
+    def test_manual_hold_keeps_its_internal_id_out_of_cli_items(self):
+        question_id = self.hold()
+        listed, = self.j("q", "ls", "--long")["items"]
+        again = self.j("q", "add", "Update parser")
+        self.assertEqual(listed["questions"], [{"id": question_id, "question": self.question, "options": []}])
+        self.assertEqual(again["questions"], listed["questions"])
+        for item in (listed, again):
+            self.assertNotIn("hold_id", item)
+
+    def test_imported_hold_keeps_its_internal_id_out_of_confirmations(self):
+        self.hold()
+        other = self.work.with_name("copy")
+        mirror = queuecopy.in_project(other)
+        mirror.parent.mkdir(parents=True)
+        mirror.write_bytes(queuecopy.in_project(self.work).read_bytes())
+        cmd = ("q", "--cwd", str(other))
+        preview = self.j(*cmd, "confirm")
+        listing = self.j(*cmd, "ls", "--long")
+        confirmed = self.j(*cmd, "confirm", "--all", "--code", preview["next"].split()[-1])
+        for rows in (preview["to_confirm"], listing["to_confirm"]["items"], confirmed["confirmed"]):
+            self.assertEqual(rows[0]["says"]["questions"][0]["question"], self.question)
+            self.assertNotIn("hold_id", rows[0]["says"])
 
     def test_a_piece_that_waits_for_a_person_says_so(self):
         (self.work / ".agents").mkdir()

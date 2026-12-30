@@ -202,6 +202,18 @@ class TestLaterStepNotStarted(unittest.TestCase):
                          ("failed", None, "not started: no money", ["A", "B"]))
         self.assertIn("compare the worktrees", out["next"])
 
+    def test_a_plain_answer_of_the_judge_picks_nothing(self):          # #2177
+        def runner(**kw):
+            judge = kw["label"].endswith(":pick")
+            return {"run_id": kw["to"], "to": kw["to"], "ok": True, "attempts": [], "kind": "ok", **({"plain_reply": True} if judge else {}),
+                    "result": {"status": "partial" if judge else "done", "summary": "PICK: A because it is short", "open_questions": []}}
+        with tempfile.TemporaryDirectory() as t:
+            out = ways.run(Paths(Path(t) / "hub"), "task", {"way": "two_versions", "roles": {
+                "builder": "codex", "second": "claude", "judge": "demo"}}, cwd=Path(t), runner=runner, yes=True)
+        self.assertIsNone(out["pick"]["slot"])
+        self.assertIn("PICK: A because", out["pick"]["why"])
+        self.assertIn("compare the worktrees", out["next"])
+
     def test_the_first_one_is_refused_as_before(self):
         from ccx.plan import NoRungLeft
         with self.assertRaises(NoRungLeft):

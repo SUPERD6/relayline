@@ -36,6 +36,31 @@ ccx config set modules.on ""              # 全关
 - 角色和 `security.allowed_models` 里可以留着关掉的那家的名字，用到它时才会拒绝。
 - 坏掉的文件会被跳过并说一行，别家照常。已经在跑的程序（`ccx ui`、MCP 服务）要重启才看得到变化。
 
+## 程序最后要回什么
+
+ACP 最后一条消息应当是一个 [JSON 结果对象](../config/result.schema.json)。`status` 填 `done`、`partial`、
+`blocked` 或 `failed`。把答案写在 `summary`，用文字写 `verification`（没检查填 `not-run`）和 `next_step`。
+`files_changed`、`commands_run` 和 `open_questions` 都是字符串列表。要求回传 `task_id` 和 `dispatch_id` 时，原样返回。`status` 和 `summary` 必须有，填 `null` 等于没填。有字段类型不对，整个对象就用不了。
+
+仅对这些试用模块，如果程序正常结束一轮（`end_turn`）、退出码为零，最后只回了普通文字，ccx 会把原话留在
+`summary`，并提醒缺少 JSON 格式。没有核实依据时，回执标题为 `UNVERIFIED`，交付状态保留为 `partial`。
+检查、重试和审批沿用原规则：检查过了就算完成，不看原话怎么说，所以没做完要按 JSON 格式报 `partial`。
+`ccx way` 的裁判只回普通文字时，两版都不选。没有核实依据的只读和写入任务都会在队列里
+标成 `unverified`，依赖它们的任务继续等。`ccx q accept --all-ready` 会跳过它们。看过答案、核实工作后再点名收下。
+
+用 `ccx batch --merge` 合并执行时，可以直接用分片名开头，包括 `[api v2] done: A`、`[ui:nav] done: B`。
+普通文字仍要逐件核实。只检查其中一件，结果只算这一件。收到回复后，如果审查期间任务被叫停，或者磁盘写满，
+尚未核实的分片会保留格式提醒和停止原因。即使审查没有给出结论，叫停后也不会自动续做标为 `partial` 的分片。
+
+审查者只回普通文字“REVIEW: pass”时，审查仍未完成。ccx 会尝试下一位合格的审查者。开启补审后，如果没人审完，
+这次审查会留待补做。只差审查的普通写入回复，在独立补审通过后可以算完成。按格式明确报告的 `partial` 仍算没做完。
+
+输入关闭后程序要自己退出。五秒后还在的，由 ccx 结束，答案照样算数。自己退出但退出码非零的，算失败。
+程序已经退出时才来的叫停，答案保留；在那五秒里叫停，只有 JSON 格式的答案会留在记录里，设了 `usage_log` 的模块则都不留。
+
+空回复、结构有误的结果对象、请求被拒后只回普通文字、提前停止、超时、退出码非零仍算失败。像登录、额度或模型
+报错的文字也按错误处理。用 `error_marks` 标明程序自己的报错前缀。答案容易被误认成报错或损坏的 JSON 时，请按格式返回。
+
 ## 文件怎么写
 
 放在 `<hub>/modules/demo/plugin.json`，用公开的 [Agent Plugins](https://agent-plugins.org) 格式。ccx 只读 `extensions` 里自己那一段，

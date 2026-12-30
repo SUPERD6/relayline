@@ -1,11 +1,20 @@
 name: Bug report
 description: Something in ccx does not work as described
-labels: [bug]
+labels: [bug, "needs-triage 待分类"]
 body:
   - type: markdown
     attributes:
       value: |
         Thanks! Please don't paste tokens, keys or private paths. Security problems: use "Report a vulnerability" instead.
+  - type: checkboxes
+    id: before
+    attributes:
+      label: Before opening
+      options:
+        - label: I searched open and closed issues for the same problem.
+          required: true
+        - label: This is not a small leftover of an area that already has an umbrella issue (label "umbrella 总单"). Those go there as a line.
+          required: true
   - type: textarea
     id: what
     attributes:

@@ -20,13 +20,13 @@ from pathlib import Path
 from . import agents, apispec, available, holds, jobcost, joblimits, ledger, livecap, nod, project, projects, queue, review_tests, viewdata, waiting
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, told, unreadable, when
 from .config import hub_away
-from .decisions import describe, shown
+from .decisions import describe, question_key, question_queue, shown
 from .lang import say
 from .leadview import waits_for_the_person
 from .metering import cost_unknown
 from .jobcost import answer_line, raised_for_answer as raised_cap
 from .runroot import capped_piece, in_folder
-from .viewreader import Reader
+from .viewreader import Reader, RecordInfo
 
 PARTS = ("projects", "agents", "spend", "jobs", "needs")
 KINDS = {"job": "only_you", "big": "only_you", "held": "look", "queue": "look", "issue": "question"}        # what waiting.asks lists
@@ -201,6 +201,7 @@ class Shared:
         self.agents: dict = {"at": -1e9, "ended": None, "rows": {}}        # rows: {language: what `available` said}, all of the same moment
         self.here: Path | None = here                      # the project the page was opened in
         self.found: dict[str, tuple[Path, bool]] = {}      # folders a sentence named that no scan has seen, and whether each looks like a project
+        self.queue_refresh: dict[Path, object] = {}        # a conflict invalidates this queue for every reader on the connection
 
 
 class Reads:
@@ -291,9 +292,11 @@ class Reads:
         self._queue_read = dict.fromkeys({*self.catalog(), *(j.root for j in jobs.values() if j.root)}, False)
         for root in self._queue_read:
             try:
-                journal, checked = queue.journal_status(root, self.p)
-                q = queue.from_events(root, self.rd.records(journal, queue.read_event))
-                if not checked or self.rd.skipped.get(journal):
+                journal, checked, before_takeover = queue.journal_source(root, self.p)
+                info = RecordInfo(owner=root, refresh=self.shared.queue_refresh.get(root))
+                events = self.rd.records(journal, queue.read_event, info=info)
+                q = question_queue(root, info.stat, events, info.owner_stat, before_takeover=before_takeover)
+                if not checked or info.skipped:
                     self.unread.add("needs")
                 else:
                     self._queue_read[root] = True
@@ -524,7 +527,9 @@ class Reads:
             stopped = []
             for it in q["items"].values():
                 if held := queue.open_question(it):
-                    need("question", f"{root} {held['id']}", clean(held.get("question")) or describe(held), said=True, to=("queue", root, held["id"]),
+                    key = question_key(q, it, held)
+                    need("question", [str(root), key], clean(held.get("question")) or describe(held), said=True,
+                         to=("queue", root, held["id"], key),
                          options=[{"key": o, "say": clean(o)} for o in shown(held)["options"]], project=viewdata.project_key(viewdata.shown_project(root)),
                          job=of_run.get(it.get("run")), since=when(it.get("updated")), why=line(it.get("title"), 200),
                          yourself=say("api_do_answer", self.p, lang=lang, cmd=f'ccx q{in_folder(root)} decide {held["id"]} --answer "..."'))
