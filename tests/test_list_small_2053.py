@@ -37,7 +37,8 @@ class TestWhereAPieceGoesOn(ListEnv):
         return ids
 
     def test_after_an_answer_that_was_not_for_it(self):
-        ids = self.two(one=[wrote(write={}), wrote(write={"one.py": "1\n"}, hang=5)], two=[wrote(write={}), wrote(write={"two.py": "1\n"}, hang=5)])
+        ids = self.two(one=[wrote(write={}), wrote(write={"one.py": "1\n"}, beside=["two", 2])],
+                       two=[wrote(write={}), wrote(write={"two.py": "1\n"}, beside=["one", 2])])
         self.env["FAKE_RECEIPT"] = json.dumps({"task_id": ids[0], "dispatch_id": "an older one"})
         out = self.run_list()
         self.assertEqual([r.get("why") for r in out["results"]], ["stale_receipt"] * 2)
@@ -48,11 +49,11 @@ class TestWhereAPieceGoesOn(ListEnv):
         self.run_list()
         self.assertEqual(self.state(*ids), ["done"] * 2)
         self.assertEqual([ledger.load_run(paths(), self.item(i)["run"])["cwd"] for i in ids], copies)
-        self.assertTrue(self.together(*ids))
+        self.assertTrue(self.together(*ids, calls=(2, 2)))
 
     def copy_deleted(self, *args):
         one, two = self.two(one=[wrote(hang=120), wrote(write={"one.py": "1\n"})], two=[wrote(hang=120), wrote(write={"two.py": "1\n"})])
-        recs = self.killed(one, two)
+        recs = self.killed(one, two, first_calls=("one", "two"))
         for rec in recs:
             end_own(rec["pid"], rec.get("pid_start"))
         shutil.rmtree(recs[0]["cwd"])
