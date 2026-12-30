@@ -516,15 +516,62 @@ class TestAccept(Writes):
         row = self.made()
         self.no("changed", "accept", job=row["id"], seen="r-old", ok=True, request_id="1")
         self.no("bad_request", "accept", job=row["id"], seen=row["rev"], ok=False, request_id="2")
+        with mock.patch.object(self.api.free[0].does, "_ccx", return_value={"refused": "verdict not written"}):
+            said = self.no("cannot", "accept", job=row["id"], seen=row["rev"], ok=True, request_id="3")
+            self.assertIn("verdict not written", said)
         for _ in range(2):
             got = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="3")["done"]
             self.assertTrue(got["did"])
+            self.assertNotIn("queue", got["say"])
         self.assertEqual((got["job"]["taken"], got["job"]["in_folder"], "accept" in got["job"]["can"]), ("yes", "yes", False))
         self.assertIn(("taken", "page"), self.steps(row["id"]))
         other = self.made("c.py=z = 1", caller=LINE)
         got = self.ask("accept", LINE, job=other["id"], seen=other["rev"], ok=False, say="wrong file", request_id="4")["done"]
         self.assertEqual((got["job"]["taken"], (self.work / "c.py").exists()), ("no", True))
         self.assertIn(("turned_down", "line"), self.steps(other["id"]))
+
+    def test_a_verdict_on_the_run_did_not_update_the_queue(self):
+        """#2308: verify cannot tell whether a later repair supersedes this run. The same request only reads the result."""
+        self.ccx("q", "add", "--to", "codex", "--mode", "read", "look at a.py")
+        self.ccx("q", "run", "--from", "claude")
+        rid = queue.load(self.work)["items"]["q1"]["run"]
+        row = self.ask("job", id=rid)["job"]
+        rejected = self.ask("accept", job=rid, seen=row["rev"], ok=False, say="wrong file", request_id="no")["done"]
+        self.assertNotIn("queue", rejected["say"])
+        queue.note_resume(self.p, rid, "20990101-000000-0000")       # the repair's record is missing
+        args = dict(job=rid, seen=rejected["job"]["rev"], ok=True, request_id="yes")
+        first = self.ask("accept", lang="en", **args)["done"]
+        again = self.ask("accept", lang="zh", **args)["done"]
+        self.assertIs(queue.load(self.work)["items"]["q1"]["verdict"], False)
+        self.assertEqual([r["ok"] for r in ledger.rows(self.p) if r.get("type") == "verify" and r["run_id"] == rid], [False, True])
+        for done in (first, again):
+            self.assertEqual((done["did"], done["job"]["taken"]), (True, "yes"))
+        self.assertIn("run", first["say"])
+        self.assertIn("queue was not updated", first["say"])
+        self.assertIn("运行记录", again["say"])
+        self.assertIn("队列未更新", again["say"])
+
+    def test_a_late_queue_update_keeps_the_decision_and_file_result(self):
+        row = self.copied()
+        does = self.api.free[0].does
+        run = does._ccx
+
+        def busy(*args):
+            return {**run(*args), "not_updated": {"why": "queue lock still busy", "next": "the next ccx q run does it"}}
+
+        with mock.patch.object(does, "_ccx", side_effect=busy) as verify:
+            no = self.ask("accept", job=row["id"], seen=row["rev"], ok=False, say="wrong", request_id="no")["done"]
+            args = dict(job=row["id"], seen=no["job"]["rev"], ok=True, request_id="yes")
+            yes = self.ask("accept", **args)["done"]
+            again = self.ask("accept", **args)["done"]
+        self.assertEqual(verify.call_count, 2)
+        self.assertEqual((no["job"]["taken"], no["job"]["in_folder"]), ("no", "no"))
+        self.assertIn("turned down", no["say"])
+        self.assertIn("Files put into", yes["say"])
+        self.assertEqual((yes["job"]["in_folder"], (self.work / "b.py").read_text()), ("yes", "y = 2"))
+        for done in (no, yes, again):
+            self.assertTrue(done["did"])
+            self.assertIn("queue was not updated", done["say"])
 
     def test_a_request_to_merge_it_does_not_wait_after_that(self):
         row = self.copied()
