@@ -189,10 +189,11 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
         no.append("this project does not allow merging: `ccx autonomy set L2 --project NAME --auto-merge on`")
     if rules:
         no.append("the project has approval rules: the person merges")
+    unsure = []
     try:
         decisions = _decisions(p, run_id, rec)
     except (OSError, ValueError, TypeError, KeyError, RecursionError) as e:
-        no.append(f"cannot confirm the runs in this copy ({type(e).__name__}: {e})")
+        unsure.append(f"cannot confirm the runs in this copy ({type(e).__name__}: {e})")
         decisions = [{**rec, "run_id": run_id}]
     against, told = _of_the_run(p, run_id, rec, decisions)
     no.extend(against)
@@ -200,6 +201,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     repo = autonomy.repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
     if not repo:
         own = worktree_repo(wt) if wt.exists() else None
+        no.extend(unsure)
         no.append("not a --worktree run (nothing separate to merge)" if own is None else
                   f"cannot tell which working tree this run was given from ({own} is not one of its repository now): "
                   "the person merges it")
@@ -251,9 +253,12 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     out["assessment"] = seen["assessment"]
     no.extend(autonomy.assessed(seen["assessment"], told))
     if found and not why:    # `why`: the target lacks where the run started, which says what to do first
-        no.extend(autonomy._not_straight(p, rec, run_id, start, repo, f"refs/heads/{branch}", branch, wt))
+        crooked = autonomy._not_straight(p, rec, run_id, start, repo, f"refs/heads/{branch}", branch, wt)
+        no.extend(crooked)
+        unsure = [] if crooked else unsure      # one broken record gives both, and the person merges a crooked branch anyway
         if head0 and (keys := autonomy.key_commits(repo, head0, f"refs/heads/{branch}", branch, wt)):
             no.append(". ".join(keys))
+    no.extend(unsure)
     lines, files = 0, []
     if rc == 0:
         try:        # #1078: its throwaway index can fail like full_tree's (no space, unwritable temp folder)
