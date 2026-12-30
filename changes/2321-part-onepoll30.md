@@ -1,0 +1,1 @@
+- Skip reading summary settings when `ccx show --any` has no finished job to display (#2321).
