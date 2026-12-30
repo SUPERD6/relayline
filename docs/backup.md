@@ -92,7 +92,7 @@ It shows first what in the pack can start programs here: the skills, the MCP ser
    The rest comes back, and the list names what you should look at: a provider this computer did not have, a price or a
    daily limit that was not set here, what a new role allows, `[presets]`, `[subagents]`. Nothing is put
    back where a permission, a provider or a role is a table and should be a value, or the other way round, in the pack or on
-   this computer: it says which one.
+   this computer: it says which one. Nor while `[run] paid_daily_usd` on this computer is not valid: repair it first.
 7. It ends with a list for you: which files were not in the pack and have to be filled in by you, whom to log in to
    again, which of your project folders are not on this computer, and which of your own files that the settings name are
    missing (it reads the paths it can see in a command: it may name one that the command only makes, and misses what is

@@ -1658,6 +1658,13 @@ a quota fallback or as a reviewer on their own; automatic routing leaves them ou
 as shipped, and with `ccx config set routing.auto_paid true` takes only DeepSeek through Claude Code (it has calibration
 and prices); the others need `--provider` / `--to` until they are calibrated.
 
+If the shared daily cap is invalid, `ccx config get run.paid_daily_usd` reports the error. `ccx config list` keeps
+the other settings visible and adds `error` to the affected entries. `ccx agents --now` marks affected tools
+unavailable. If `[run]` is malformed in `settings.toml`, repair the table there with the intended daily cap first.
+`ccx config set` leaves the file untouched when you try to change a run setting. If only `tiers.toml` has a malformed
+`[run]`, repair it there or explicitly set `run.paid_daily_usd`. Changing another run setting does not lift the restriction.
+Restoring paid work requires the same approval as raising a cap. `ccx setup --restore` refuses while the total here is invalid.
+
 **Antigravity CLI (`agy`, experimental).** Sub-agent only. Tested with stand-ins, and run on Linux with the real `agy`
 1.6.2 against a stand-in for the model. With an account, on Windows, it did read-only reviews on its own flags (#613) and
 a few small write tasks, given to it or taken over; nothing over ACP has been run with an account. It can also be driven over ACP, off

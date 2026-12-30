@@ -16,7 +16,7 @@ import pytest
 
 from ccx import cli, hooktimeout, jobcost, nested, now, onlyperson, personcheck, queue, setup, waitcount, waiting
 from ccx.agents import all_adapters
-from ccx.config import load_config, paths
+from ccx.config import LimitWrong, load_config, paid_total, paths
 from ccx.request import Request
 from ccx.settings import SETTINGS
 
@@ -291,7 +291,8 @@ def test_a_higher_cap_for_a_pipeline_is_one_and_a_lower_or_a_first_one_is_not(re
 
 @pytest.mark.parametrize("key, have, values", [
     ("run.max_usd", "2", {"1": 0, "2": 0, "9": 2, "0": 2}), ("run.max_tokens", "100", {"50": 0, "200": 2, "0": 2}),
-    ("run.paid_daily_usd", "2", {"1": 0, "9": 2, "0": 2}), ("run.max_usd", "0", {"9": 0}), ("quota.avoid_above", "0.8", {"0.95": 0})])
+    ("run.paid_daily_usd", "2", {"1": 0, "2": 0, "9": 2, "0": 2}), ("run.paid_daily_usd", "0", {"1": 0, "0": 0}),
+    ("run.max_usd", "0", {"9": 0}), ("quota.avoid_above", "0.8", {"0.95": 0})])
 def test_a_higher_usual_cap_is_the_persons_too(repo, person, monkeypatch, capsys, key, have, values):
     """A piece without a cap of its own goes on with it."""
     for value, code in values.items():
@@ -301,6 +302,125 @@ def test_a_higher_usual_cap_is_the_persons_too(repo, person, monkeypatch, capsys
         assert ask(capsys, "config", "set", key, value)[0] == code, value
         section, name = key.split(".")
         assert float(load_config(paths())[section][name]) == float(have if code else value)
+
+
+@pytest.mark.parametrize("old", ['false', '""', 'true', '[]', 'inf'])
+def test_restoring_paid_work_needs_the_person(repo, person, monkeypatch, capsys, old):
+    p = paths()
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text(f"[run]\npaid_daily_usd = {old}\n", encoding="utf-8")
+    monkeypatch.setattr(personcheck, "check", lambda *args: ("off", ""))
+    monkeypatch.setenv("CLAUDECODE", "1")
+    for amount in ("0.5", "0"):
+        code, out = ask(capsys, "config", "set", "run.paid_daily_usd", amount)
+        assert code == 2 and "only the person" in out
+        assert not p.settings.exists()
+    person()
+    assert ask(capsys, "config", "set", "run.paid_daily_usd", "0.5")[0] == 0
+    assert load_config(p)["run"]["paid_daily_usd"] == 0.5
+
+
+@pytest.mark.parametrize("old", ["false", '""', "true"])
+def test_another_run_setting_cannot_clear_a_broken_table(repo, person, monkeypatch, capsys, old):
+    p = paths()
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text(f"run = {old}\n", encoding="utf-8")
+    monkeypatch.setattr(personcheck, "check", lambda *args: ("off", ""))
+    with pytest.raises(LimitWrong):
+        paid_total(load_config(p))
+    assert ask(capsys, "config", "set", "ui.lang", "en")[0] == 0
+    before = p.settings.read_bytes()
+    monkeypatch.setenv("CLAUDECODE", "1")
+    assert ask(capsys, "config", "set", "run.paid_daily_usd", "0")[0] == 2
+    assert p.settings.read_bytes() == before
+    person()
+    for key, value in (("run.stall_minutes", "2"), ("run.max_usd", "1"), ("run.go_on", "false")):     # stricter ones too
+        assert ask(capsys, "config", "set", key, value)[0] == 0
+        with pytest.raises(LimitWrong):
+            paid_total(load_config(p))
+    assert ask(capsys, "config", "set", "run.paid_daily_usd", "1.5")[0] == 0
+    assert paid_total(load_config(p)) == 1.5
+    assert load_config(p)["ui"]["lang"] == "en"
+    assert p.user_tiers.read_text(encoding="utf-8") == f"run = {old}\n"
+
+
+@pytest.mark.parametrize("old", ["false", '""', "true", '"bad"', "[]", "0"])
+def test_a_later_run_table_does_not_hide_a_broken_one(repo, person, monkeypatch, capsys, old):
+    """settings.toml has a [run] as soon as any of its settings was ever set."""
+    p = paths()
+    p.settings.parent.mkdir(parents=True, exist_ok=True)
+    p.settings.write_text("[run]\nstall_minutes = 2\nmax_usd = 3\n", encoding="utf-8")
+    p.user_tiers.write_text(f"run = {old}\n", encoding="utf-8")
+    cfg, before = load_config(p), p.settings.read_bytes()
+    assert (cfg["run"]["stall_minutes"], jobcost.from_settings(cfg), cfg["run"]["offline_stop"]) == (2, 3.0, True)
+    with pytest.raises(LimitWrong, match=r"\[run\] in tiers.toml must be a table"):
+        paid_total(cfg)
+    code, out = ask(capsys, "config", "list")
+    assert code == 0 and "[run] in tiers.toml must be a table" in out
+    monkeypatch.setattr(personcheck, "check", lambda *args: ("off", ""))
+    monkeypatch.setenv("CLAUDECODE", "1")
+    assert ask(capsys, "config", "set", "run.paid_daily_usd", "9")[0] == 2
+    person()
+    assert p.settings.read_bytes() == before
+    assert ask(capsys, "config", "set", "run.paid_daily_usd", "9")[0] == 0 and paid_total(load_config(p)) == 9
+
+
+def test_two_broken_run_tables_are_repaired_in_their_files(repo):
+    p = paths()
+    p.settings.parent.mkdir(parents=True, exist_ok=True)
+    for f in (p.settings, p.user_tiers):
+        f.write_text("run = true\n", encoding="utf-8")
+    with pytest.raises(LimitWrong, match="settings.toml"):
+        paid_total(load_config(p))
+    p.settings.write_text("", encoding="utf-8")
+    with pytest.raises(LimitWrong, match="tiers.toml"):
+        paid_total(load_config(p))
+
+
+@pytest.mark.parametrize("old", ["true", '"bad"', "false"])
+def test_a_broken_run_table_is_named_by_run_and_by_doctor(repo, monkeypatch, capsys, old):
+    """Neither ends with a traceback: the other [run] settings are read as if the file had none."""
+    from ccx import doctor, standby
+    p = paths()
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text(f"run = {old}\n", encoding="utf-8")
+    monkeypatch.setattr(standby, "may", lambda p: True)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "fake")
+    monkeypatch.setenv("CCX_CLAUDE_BIN", str(Path(__file__).parent / "fakes" / "fake_claude.py"))
+    assert standby.on(p, load_config(p)) is False
+    assert doctor.day_money_row(p)[0] == "WARN" and "[run] in tiers.toml" in doctor.day_money_row(p)[1]
+    code, out = ask(capsys, "run", "look at x", "--to", "deepseek", "--mode", "read")
+    assert code != 0 and "[run] in tiers.toml must be a table" in out
+
+
+@pytest.mark.parametrize("old", ["false", '"bad"', "[]"])
+def test_malformed_run_in_settings_must_be_repaired_in_place(repo, person, monkeypatch, capsys, old):
+    p = paths()
+    p.settings.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text("[run]\npaid_daily_usd = 2\n", encoding="utf-8")
+    p.settings.write_text(f'run = {old}\n# keep me\n[ui]\nlang = "en"\n', encoding="utf-8")
+    before = p.settings.read_bytes()
+    monkeypatch.setattr(personcheck, "check", lambda *args: ("off", ""))
+    code, out = ask(capsys, "config", "get", "run.paid_daily_usd")
+    assert code == 3 and "[run] in settings.toml" in out and "tiers.toml" not in out
+    monkeypatch.setenv("CLAUDECODE", "1")
+    for amount in ("0", "1.5"):
+        code, out = ask(capsys, "config", "set", "run.paid_daily_usd", amount)
+        assert code == 2 and "only the person" in out
+        assert p.settings.read_bytes() == before
+    person()
+    for key, value in (("run.paid_daily_usd", "1.5"), ("run.paid_daily_usd", "0"), ("run.stall_minutes", "2")):
+        assert cli.main(["config", "set", key, value]) == 3
+        result = capsys.readouterr()
+        error = json.loads(result.out)["error"]
+        assert "settings.toml" in error and "[run]" in error and "paid_daily_usd" in error
+        if key == "run.paid_daily_usd":
+            assert "tiers.toml" not in error
+        assert "Traceback" not in result.err + result.out
+        assert p.settings.read_bytes() == before
+        with pytest.raises(LimitWrong):
+            paid_total(load_config(p))
+    assert p.user_tiers.read_text(encoding="utf-8") == "[run]\npaid_daily_usd = 2\n"
 
 
 def test_what_an_ai_asks_for_through_a_connection_is_no_persons(repo, person, monkeypatch):

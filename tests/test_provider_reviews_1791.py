@@ -112,6 +112,21 @@ def test_why_it_cannot_be_asked_now(cfg, monkeypatch):
     assert "DEEPSEEK_API_KEY" in why()
 
 
+@pytest.mark.parametrize("total", [False, "", [], {}, True, "2"])
+def test_invalid_total_is_reported_even_without_a_reviewers_own_limit(total):
+    cfg = {"run": {"paid_daily_usd": total}, "providers": {"own": {"agent": "claude"}}}
+    why = paidreview.not_payable(cfg, "own", "m", None)
+    assert "[run] paid_daily_usd" in why and "is not a limit for a day" in why
+    assert "no daily_usd is set" not in why
+    assert paidreview.not_payable(cfg, "claude", "m", None) == ""
+
+
+@pytest.mark.parametrize("total", [0, 0.0])
+def test_zero_total_does_not_authorize_paid_reviews(total):
+    cfg = {"run": {"paid_daily_usd": total}, "providers": {"own": {"agent": "claude"}}}
+    assert "no daily_usd is set" in paidreview.not_payable(cfg, "own", "m", None)
+
+
 def test_a_model_without_a_price_is_not_asked(cfg):
     cfg["review"] = {"by": {"claude": "deepseek:deepseek-v9:high"}}
     assert "no price for model 'deepseek-v9'" in asked(cfg)[1]["deepseek:deepseek-v9:high"]

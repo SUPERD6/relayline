@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from . import daymoney, quota, quotaprobe
-from .config import daily_cap_written, provider_env, provider_of
+from .config import daily_cap_written, paid_total, provider_env, provider_of
 from .receipt import _spent
 
 if TYPE_CHECKING:
@@ -36,7 +36,7 @@ def _here(cfg: dict, agent: str, model: str) -> bool:
 def _limit_written(cfg: dict, agent: str) -> bool:
     """Did the person say what it may cost a day (no question for a subscription)? The usual cap that holds without is for work
     they named it for."""
-    return not per_token(cfg, agent) or daily_cap_written(cfg, agent) or bool((cfg.get("run") or {}).get("paid_daily_usd"))
+    return not per_token(cfg, agent) or daily_cap_written(cfg, agent) or paid_total(cfg) > 0
 
 
 def not_payable(cfg: dict, agent: str, model: str, p: Paths | None) -> str:
