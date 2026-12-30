@@ -407,6 +407,20 @@ def _deep_merge(base: dict, over: dict) -> dict:
     return out
 
 
+class NoTable(str):
+    """In place of the daily total where a file's [run] is no table: what is wrong, and in which file. It is no number, so
+    nothing billed per token starts by it, and a [run] of a later file does not hide it unless that one names a total."""
+
+
+def _run_checked(over: dict, f: Path) -> dict:
+    """One settings file as read. Its other [run] settings, if it is no table, stay as the files before it have them."""
+    if isinstance(over.get("run", {}), dict):
+        return over
+    way = "" if f.name == "settings.toml" else ", or name the total with `ccx config set run.paid_daily_usd N`"
+    return {**over, "run": {"paid_daily_usd": NoTable(
+        f"[run] in {f.name} must be a table. Repair it there with the paid_daily_usd you want{way}")}}
+
+
 _DISPLAY = ContextVar("display_config", default=None)
 
 
@@ -461,7 +475,7 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None, unread
                 continue
             if documents is not None:
                 documents[f] = over
-            cfg = _deep_merge(cfg, over)
+            cfg = _deep_merge(cfg, _run_checked(over, f))
     return modelswaps.apply(cfg, models_in_use(p))      # `ccx models use`
 
 
@@ -643,20 +657,13 @@ def daily_cap(cfg: dict, agent: str) -> float | None:
     return day_usd(f"{agent}: daily_usd", own.get("daily_usd", DAILY_USD))
 
 
-def run_table(cfg: dict, *, source: Path | None = None) -> dict:
-    """A missing [run] has no shared cap. A malformed one must not be replaced by an unrelated setting."""
-    run = cfg.get("run", {})
-    if not isinstance(run, dict):
-        if source is not None:
-            raise LimitWrong(f"Nothing was written. Repair [run] in {source.name} with the intended paid_daily_usd")
-        raise LimitWrong("[run] must be a table to read paid_daily_usd. If broken in settings.toml, repair it there "
-                         "with the intended cap. If broken only in tiers.toml, fix it there or set run.paid_daily_usd explicitly")
-    return run
-
-
 def paid_total(cfg: dict) -> float:
     """`[run] paid_daily_usd`: what all agents billed per token may cost together a day; 0 = no total."""
-    return day_usd("[run] paid_daily_usd", run_table(cfg).get("paid_daily_usd", 0.0), number_only=True)
+    run = cfg.get("run", {})
+    total = run.get("paid_daily_usd", 0.0) if isinstance(run, dict) else NoTable("[run] must be a table to read paid_daily_usd")
+    if isinstance(total, NoTable):
+        raise LimitWrong(str(total))
+    return day_usd("[run] paid_daily_usd", total, number_only=True)
 
 
 def day_usd(name: str, value, *, number_only: bool = False) -> float:

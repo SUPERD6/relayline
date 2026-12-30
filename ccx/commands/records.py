@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .. import (daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, publish, recover, report, snapshots, whochanged,
                 wholejob, workspace)
-from ..config import LimitWrong, daily_cap, load_config, paid_total, paths, run_table
+from ..config import LimitWrong, daily_cap, load_config, paid_total, paths
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
 from ..landed import undo
@@ -72,8 +72,6 @@ def cmd_config(a) -> int:
         sec, name = key.split(".", 1)
         if key == daymoney.TOTAL:
             paid_total(cfg)      # validate, then show the written number with its original type
-        if sec == "run":
-            return run_table(cfg).get(name)
         return (cfg.get(sec) or {}).get(name)
     if a.config_cmd == "get":
         _out({a.key: get(a.key)})

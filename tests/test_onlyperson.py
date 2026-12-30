@@ -348,6 +348,55 @@ def test_another_run_setting_cannot_clear_a_broken_table(repo, person, monkeypat
     assert p.user_tiers.read_text(encoding="utf-8") == f"run = {old}\n"
 
 
+@pytest.mark.parametrize("old", ["false", '""', "true", '"bad"', "[]", "0"])
+def test_a_later_run_table_does_not_hide_a_broken_one(repo, person, monkeypatch, capsys, old):
+    """settings.toml has a [run] as soon as any of its settings was ever set."""
+    p = paths()
+    p.settings.parent.mkdir(parents=True, exist_ok=True)
+    p.settings.write_text("[run]\nstall_minutes = 2\nmax_usd = 3\n", encoding="utf-8")
+    p.user_tiers.write_text(f"run = {old}\n", encoding="utf-8")
+    cfg, before = load_config(p), p.settings.read_bytes()
+    assert (cfg["run"]["stall_minutes"], jobcost.from_settings(cfg), cfg["run"]["offline_stop"]) == (2, 3.0, True)
+    with pytest.raises(LimitWrong, match=r"\[run\] in tiers.toml must be a table"):
+        paid_total(cfg)
+    code, out = ask(capsys, "config", "list")
+    assert code == 0 and "[run] in tiers.toml must be a table" in out
+    monkeypatch.setattr(personcheck, "check", lambda *args: ("off", ""))
+    monkeypatch.setenv("CLAUDECODE", "1")
+    assert ask(capsys, "config", "set", "run.paid_daily_usd", "9")[0] == 2
+    person()
+    assert ask(capsys, "config", "set", "run.stall_minutes", "5")[0] == 3 and p.settings.read_bytes() == before
+    assert ask(capsys, "config", "set", "run.paid_daily_usd", "9")[0] == 0 and paid_total(load_config(p)) == 9
+
+
+def test_two_broken_run_tables_are_repaired_in_their_files(repo):
+    p = paths()
+    p.settings.parent.mkdir(parents=True, exist_ok=True)
+    for f in (p.settings, p.user_tiers):
+        f.write_text("run = true\n", encoding="utf-8")
+    with pytest.raises(LimitWrong, match="settings.toml"):
+        paid_total(load_config(p))
+    p.settings.write_text("", encoding="utf-8")
+    with pytest.raises(LimitWrong, match="tiers.toml"):
+        paid_total(load_config(p))
+
+
+@pytest.mark.parametrize("old", ["true", '"bad"', "false"])
+def test_a_broken_run_table_is_named_by_run_and_by_doctor(repo, monkeypatch, capsys, old):
+    """Neither ends with a traceback: the other [run] settings are read as if the file had none."""
+    from ccx import doctor, standby
+    p = paths()
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text(f"run = {old}\n", encoding="utf-8")
+    monkeypatch.setattr(standby, "may", lambda p: True)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "fake")
+    monkeypatch.setenv("CCX_CLAUDE_BIN", str(Path(__file__).parent / "fakes" / "fake_claude.py"))
+    assert standby.on(p, load_config(p)) is False
+    assert doctor.day_money_row(p)[0] == "WARN" and "[run] in tiers.toml" in doctor.day_money_row(p)[1]
+    code, out = ask(capsys, "run", "look at x", "--to", "deepseek", "--mode", "read")
+    assert code != 0 and "[run] in tiers.toml must be a table" in out
+
+
 @pytest.mark.parametrize("old", ["false", '"bad"', "[]"])
 def test_malformed_run_in_settings_must_be_repaired_in_place(repo, person, monkeypatch, capsys, old):
     p = paths()
@@ -357,7 +406,7 @@ def test_malformed_run_in_settings_must_be_repaired_in_place(repo, person, monke
     before = p.settings.read_bytes()
     monkeypatch.setattr(personcheck, "check", lambda *args: ("off", ""))
     code, out = ask(capsys, "config", "get", "run.paid_daily_usd")
-    assert code == 3 and "settings.toml" in out and "tiers.toml" in out
+    assert code == 3 and "[run] in settings.toml" in out and "tiers.toml" not in out
     monkeypatch.setenv("CLAUDECODE", "1")
     for amount in ("0", "1.5"):
         code, out = ask(capsys, "config", "set", "run.paid_daily_usd", amount)

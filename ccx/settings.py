@@ -13,8 +13,8 @@ from pathlib import Path
 
 from . import modules, overflow
 from .agents import NAMES, acp
-from .config import (WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, Paths, check_names, day_usd, keep_hub_words, load_config,
-                     modules_agreed, modules_on, read_modules, run_table, worktree_fetch_timeout)
+from .config import (WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, LimitWrong, NoTable, Paths, check_names, day_usd, keep_hub_words, load_config,
+                     modules_agreed, modules_on, read_modules, worktree_fetch_timeout)
 from .jsonfile import atomic_json
 from .rungs import parse_list
 
@@ -539,8 +539,9 @@ def set_setting(p: Paths, key: str, raw: str) -> dict:
     # put this change back. Busy after the wait: nothing written.
     with oslock.hold(p.state / "settings.lock", LOCK_WAIT_S, "ccx's settings"):
         if key.startswith("run.") and key != "run.paid_daily_usd":
-            # Creating [run] in settings.toml would replace a non-table in tiers.toml and unblock paid work.
-            run_table(load_config(p))
+            total = (load_config(p).get("run") or {}).get("paid_daily_usd")
+            if isinstance(total, NoTable):
+                raise LimitWrong(f"Nothing was written. {total}")       # first the [run] that is broken, then the rest of it
         before = list(modules_on(p)) if key == "modules.on" else []
         write_value(p.settings, key, val)
         return {key: val, **(_turn_on_modules(p, val, before) if key == "modules.on" else {})}
@@ -551,9 +552,8 @@ def write_value(path: Path, key: str | tuple[str, ...], val) -> None:
     "section.name", or its parts where it lies deeper."""
     cur = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     *at, name = key.split(".", 1) if isinstance(key, str) else key
-    if at and at[0] == "run":
-        # An explicit total may override a malformed [run] in tiers.toml, never overwrite one in this file.
-        run_table(cur, source=path)
+    if at and at[0] == "run" and not isinstance(cur.get("run", {}), dict):
+        raise LimitWrong(f"Nothing was written. Repair [run] in {path.name} with the intended paid_daily_usd")
     into = cur
     for part in at:
         into = into.setdefault(part, {})
