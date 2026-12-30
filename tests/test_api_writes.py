@@ -309,6 +309,16 @@ class TestGoOn(Writes):
         self.assertEqual((after["review"], rec["review"]["reviewer_calls"]), ("unknown", []))
         self.assertIn("claude is to take no part", rec["review"]["unknown_reasons"][0])
 
+    def test_a_reviewer_named_at_a_terminal_still_reviews_when_the_page_goes_on(self):
+        self.set_test_model("claude:opus:high")
+        first = self.terminal("run", "--to", "codex", "--mode", "write", "--force", "--reviewer", "claude:sonnet:high", "add x to a.py")
+        row = self.ask("job", id=first["run_id"])["job"]
+        with writes("a.py=x = 2"):
+            self.ask("go_on", job=row["id"], seen=row["rev"], say="change x to 2", mode="write", request_id="g")
+        self.ended(row["id"])
+        rec = ledger.load_run(self.p, self.rounds()[-1])
+        self.assertEqual((len(self.rounds()), rec["reviewer"], rec["review"]["by"]), (2, "claude:sonnet:high", "claude:sonnet:high"))
+
     def test_a_test_review_pin_cannot_bring_back_an_excluded_agent(self):
         self.set_test_model("claude:opus:high")
         self.told_first(not_these=["claude"])

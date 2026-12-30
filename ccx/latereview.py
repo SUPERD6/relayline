@@ -794,7 +794,7 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
         except (folderhold.InUse, OSError, ValueError) as e:
             why = str(e)
         if not why:
-            req = Request(to=rec["to"], brief="", cwd=Path(note["cwd"]), mode="write", reviewer=rec.get("reviewer"),
+            req = Request(to=rec["to"], brief="", cwd=Path(note["cwd"]), mode="write", reviewer=joblimits.reviewer_of(cfg, rec),
                           risk=rec.get("risk"), task=rec.get("task"), label=rec.get("label") or "",
                           check_origin=rec.get("check_origin") or "flag", namecheck=rec.get("namecheck_mode"),
                           whole_task=delegate.asked_here(p, rec, run_snapshot(p, rec)),

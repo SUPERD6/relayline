@@ -107,11 +107,28 @@ def test_a_late_review_does_not_take_the_page_s_own_pick_for_a_name(monkeypatch,
     rec = {"run_id": "change", "to": "codex", "attempts": [{"agent": "codex"}], "reviewer": "claude:haiku:low", "job_limits": limits}
     tests, read = settings(mode="tests", tests_model="claude:opus:high"), settings()
     assert joblimits.reviewer_of(tests, rec) == ("claude:haiku:low" if named else None)
-    assert joblimits.reviewer_of(read, rec) == joblimits.reviewer_of(tests, {**rec, "job_limits": None}) == "claude:haiku:low"
+    assert joblimits.reviewer_of(read, rec) == "claude:haiku:low"
+    for nobody_out in (None, {}, {"check": "npm test"}):              # then the page picks none: it was named at a terminal
+        assert joblimits.reviewer_of(tests, {**rec, "job_limits": nobody_out}) == "claude:haiku:low"
+    # the one named there may not judge its own work, so the page picked another
+    assert joblimits.reviewer_of(tests, {**rec, "job_limits": {**limits, "reviewer": {"agent": "codex"}}}) is None
     looked = []
     monkeypatch.setattr(review, "named_reviewer", lambda cfg, spec, installed: looked.append(spec) or CLAUDE)
     assert latereview._plan(paths(), tests, rec) == (None, [], "")
     assert looked == (["claude:haiku:low"] if named else [])
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_the_fix_after_a_late_review_does_not_take_it_for_a_name_either(tmp_path, monkeypatch, named):
+    limits = {"not_these": ["gemini"], **({"reviewer": {"agent": "claude"}} if named else {})}
+    rec = {"run_id": "change", "to": "codex", "cwd": str(tmp_path), "reviewer": "claude:haiku:low", "job_limits": limits}
+    asked = []
+    monkeypatch.setattr(latereview, "_why_no_fix", lambda *a: "")
+    monkeypatch.setattr(latereview, "_change", lambda *a, **kw: None)
+    monkeypatch.setattr(latereview, "_capped", lambda *a: asked.append(a[0].reviewer) or True)
+    monkeypatch.setattr(latereview.jobcost, "later", lambda *a: None)
+    latereview._fix(paths(), settings(mode="tests", tests_model="claude:opus:high"), {**rec, "max_usd": {"cap": 1}}, {"cwd": str(tmp_path), "again": {}})
+    assert asked == (["claude:haiku:low"] if named else [None])
 
 
 def test_the_page_s_own_pick_does_not_become_a_name_when_the_job_goes_on(tmp_path):
@@ -205,7 +222,7 @@ def test_explicit_test_model_without_an_automatic_tier(tmp_path, monkeypatch, st
     if stop == "read-only":
         monkeypatch.setattr(agents, "unsafe_to_read", lambda p, cfg, agent: "read-only check failed" if agent == "antigravity" else "")
     if stop == "budget":
-        monkeypatch.setattr(review, "not_payable", lambda cfg, agent, model, p: "budget spent" if model == "custom" else "")
+        monkeypatch.setattr(paidreview, "not_payable", lambda cfg, agent, model, p: "budget spent" if model == "custom" else "")
     # What is left of its plan is no matter here: without this, ccx asks the program that find_bin only pretends to have.
     monkeypatch.setattr(availability, "why_not_paid", lambda *a, **kw: "")
     rec = {"run_id": "change", "attempts": [{"agent": "codex"}]}
@@ -229,7 +246,7 @@ def test_explicit_test_model_without_an_automatic_tier(tmp_path, monkeypatch, st
 def test_test_model_does_not_opt_in_a_new_paid_reviewer(tmp_path, monkeypatch, candidates):
     monkeypatch.setattr(agents, "find_bin", lambda a: a in ("claude", "dsh"))
     monkeypatch.setattr(agents, "unsafe_to_read", lambda *a: "")
-    monkeypatch.setattr(review, "not_payable", lambda *a: "")
+    monkeypatch.setattr(paidreview, "not_payable", lambda *a: "")
     cfg = settings(mode="tests", tests_model="dsh:deepseek-flash:high")
     rec = {"run_id": "change", "attempts": [{"agent": "codex"}]}
     review_tests.run_review(Request(to="codex", brief="change x"), paths(), cfg, rec, tmp_path, tmp_path,

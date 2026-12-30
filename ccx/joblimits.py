@@ -137,13 +137,14 @@ def _spec(by: dict, model_of) -> str:
     return ":".join(x for x in (by["agent"], *((model, by.get("effort")) if model else ())) if x)
 
 
-def reviewer_of(cfg: dict, rec: dict) -> str | None:
+def reviewer_of(cfg: dict, rec: dict, limits: dict | None = None) -> str | None:
     """The reviewer that this run was given by name. In test review not the one that the page only picked to keep others out
-    (`_reviewer` in ccx/apistart.py): a name overrides review.tests_model, and nobody had said one."""
-    from .review_tests import mode
-    held = rec.get("job_limits")
-    picked = isinstance(held, dict) and not held.get("reviewer")
-    return None if picked and mode(cfg.get("review") or {}) == "tests" else rec.get("reviewer")
+    (`_reviewer` in ccx/apistart.py): a name overrides review.tests_model, and nobody had said one. `limits`: what holds for
+    the job, where the record is of an older ccx and does not say."""
+    name, held = rec.get("reviewer"), rec.get("job_limits") if isinstance(rec.get("job_limits"), dict) else limits or {}
+    # Only to keep somebody out does the page pick one, and whoever is named, there or later at a terminal, is on record.
+    picked = name and held.get("not_these") and split_spec(name)[0] != (held.get("reviewer") or {}).get("agent")
+    return None if picked and (cfg.get("review") or {}).get("mode") == "tests" else name
 
 
 def within(cfg: dict, limits: dict | None) -> dict:

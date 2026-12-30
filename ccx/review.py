@@ -25,7 +25,7 @@ from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_fil
 from .config import provider_of
 from .fixrounds import fix_rounds
 from .gitpaths import worktree_repo
-from .paidreview import NotPayable, limits, not_payable, not_today, per_token
+from .paidreview import NotPayable, cannot_review, limits, not_here, not_payable, not_today, per_token
 from .printed import file_name
 from .receipt import _capped
 from .request import Request
@@ -521,32 +521,6 @@ def _routed(p: Paths, agent: str, allow) -> list[str]:
 NOT_LISTED = "its model is not in security.allowed_models"
 
 
-def _cannot_review(cfg: dict, rung, installed, p: Paths | None = None) -> str:
-    """Why a reviewer written in [review] by or also cannot be asked as it stands, in words; "" when it can."""
-    from .rungs import split_rung
-    try:
-        agent, model, _ = split_rung(rung)
-    except ValueError:
-        return "not written as agent:model:effort"
-    from .agents import unsafe_to_read
-    return (_not_here(cfg, agent, installed) or not_payable(cfg, agent, model, p)
-            or p is not None and unsafe_to_read(p, cfg, agent) or "")
-
-
-def _not_here(cfg: dict, agent: str, installed) -> str:
-    """Why nobody of that name can review here; "" when there is one. A provider runs on another agent's program."""
-    from . import review_tests
-    from .agents import NAMES
-    pv = provider_of(cfg, agent)
-    cli = pv.get("agent", "claude") if pv else agent
-    if cli not in NAMES:
-        names = ", ".join((*NAMES, *(cfg.get("providers") or {})))
-        return f"ccx knows no tool named {cli!r} that can review; these can: {names}"
-    if pv and review_tests.mode(cfg.get("review") or {}) == "tests":
-        return "a provider reviews by reading only, and [review] mode = \"tests\" has the reviewer write tests"
-    return "" if installed(cli) else f"{cli} is not installed here"
-
-
 def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool = False,
               unlisted: list | None = None, coauthors: tuple[str | Writer, ...] = (),
               unusable: dict | None = None) -> list[tuple[str, str, str]]:
@@ -592,7 +566,7 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     for rung in filter(None, rungs + also):
         if str(rung).split(":")[0] in (rc.get("takes_no_part") or ()):          # as the person said of this job (joblimits.py)
             continue
-        if why := _cannot_review(cfg, rung, installed, p):
+        if why := cannot_review(cfg, rung, installed, p):
             told[rung] = why
             agent, _, rest = str(rung).partition(":")
             if (agent in NAMES and installed(agent) and not per_token(cfg, agent)
@@ -697,7 +671,7 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
     if agent not in NAMES and not pv:
         names = ", ".join((*NAMES, *(cfg.get("providers") or {})))
         raise ValueError(f"{say}no such tool; one of {names}, optionally AGENT:MODEL[:EFFORT]")
-    if why := _not_here(cfg, agent, installed) or unsafe_to_read(paths(), cfg, agent):
+    if why := not_here(cfg, agent, installed) or unsafe_to_read(paths(), cfg, agent):
         raise ValueError(f"{say}{why}")
     t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
     written = [x for x in (rc.get("by") or {}).values() if str(x).count(":") > 1]        # a wrong one stops nothing

@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 from .fixrounds import fix_rounds
 from .keyfiles import is_key
-from .paidreview import limits
+from .paidreview import cannot_review, limits, per_token
 from .printed import file_name
 from .request import Request
 from .review_task import inputs, normalized_quote, task_quote
@@ -270,7 +270,7 @@ def select_reviewer(p: Paths, cfg: dict, candidates: list, writers: tuple[Writer
                     incomplete: bool = False, *, no_candidate: str = ""
                     ) -> tuple[tuple[str, str, str] | None, list[str]]:
     """The requested test reviewer and any reasons it cannot start, for the page and the run alike."""
-    from . import agents, allowlist, review
+    from . import agents, allowlist
     from .review_contract import reviewer
     rc = cfg.get("review") or {}
     excluded = rc.get("takes_no_part") or ()
@@ -301,9 +301,9 @@ def select_reviewer(p: Paths, cfg: dict, candidates: list, writers: tuple[Writer
         if not choice["allowed"]:
             reasons.append(choice["why"])
         # A subscription named with a model needs no T1. A metered agent must already qualify via "by" or "also".
-        elif review.per_token(cfg, agent) and not any(a == agent for a, _, _ in candidates):
+        elif per_token(cfg, agent) and not any(a == agent for a, _, _ in candidates):
             reasons.append(f"{agent} is billed per token and is not an eligible test reviewer for this job")
-        elif why := review._cannot_review(cfg, ":".join(selected), agents.find_bin, p):
+        elif why := cannot_review(cfg, ":".join(selected), agents.find_bin, p):
             reasons.append(f"{agent} is not an eligible test reviewer: {why}")
     return selected, reasons
 

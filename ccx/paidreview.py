@@ -1,5 +1,6 @@
 """A reviewer billed per token ([providers.*], dsh): whether it can be asked now and what one review may cost. ccx
-never picks one by itself; it reviews where the person wrote it in [review] or named it (ccx/review.py)."""
+never picks one by itself; it reviews where the person wrote it in [review] or named it (ccx/review.py). Also why any
+reviewer that the person wrote there cannot be asked (`cannot_review`)."""
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -55,6 +56,31 @@ def not_payable(cfg: dict, agent: str, model: str, p: Paths | None) -> str:
     except (TypeError, ValueError) as e:
         return f"{agent}: {e}" if agent not in str(e) else str(e)
     return ""
+
+
+def cannot_review(cfg: dict, rung, installed, p: Paths | None = None) -> str:
+    """Why a reviewer written in [review] by or also cannot be asked as it stands, in words; "" when it can."""
+    from .rungs import split_rung
+    try:
+        agent, model, _ = split_rung(rung)
+    except ValueError:
+        return "not written as agent:model:effort"
+    from .agents import unsafe_to_read
+    return (not_here(cfg, agent, installed) or not_payable(cfg, agent, model, p)
+            or p is not None and unsafe_to_read(p, cfg, agent) or "")
+
+
+def not_here(cfg: dict, agent: str, installed) -> str:
+    """Why nobody of that name can review here; "" when there is one. A provider runs on another agent's program."""
+    from .agents import NAMES
+    pv = provider_of(cfg, agent)
+    cli = pv.get("agent", "claude") if pv else agent
+    if cli not in NAMES:
+        names = ", ".join((*NAMES, *(cfg.get("providers") or {})))
+        return f"ccx knows no tool named {cli!r} that can review; these can: {names}"
+    if pv and (cfg.get("review") or {}).get("mode") == "tests":
+        return "a provider reviews by reading only, and [review] mode = \"tests\" has the reviewer write tests"
+    return "" if installed(cli) else f"{cli} is not installed here"
 
 
 def done_for_today(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple) -> list[dict]:
