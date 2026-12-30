@@ -10,7 +10,8 @@ whole line), and that copy is what counts:
 
 The project's file stays complete, so an older ccx still works with it. The first line of a copy says whose it is:
 {"ev": "queue", "fmt": 1, "ccx": version, "root": folder, "node": the folder's number on its disk, "ts": when it was begun,
-"no": [number, path] of folders of which the person said that this is not their queue, "twin": see `_twins`}.
+"no": [number, path] of folders of which the person said that this is not their queue, "twin": see `_twins`,
+"origin": the earlier journal's identity, "origin_file": the file ccx carried it into}.
 
 The queues that were there before this version are copied as they are, once, for every project ccx knows (`begin`),
 before anything is written or an agent is started; queues/begun.json says that this was done. A queue ccx meets later
@@ -73,13 +74,17 @@ def begun(p) -> bool:
 
 # ---- reading
 
-def _read(f: Path, wait: float = 3.0) -> bytes | None:
+def _read(f: Path, wait: float = 3.0, sources=None) -> bytes | None:
     """None when there is no such file. One that is refused (Windows: another program has it open) is asked for again
     for `wait` seconds, then it is an error: nothing is concluded from a file that was not read."""
     left = round(wait / 0.05)
     while True:
         try:
-            return f.read_bytes()
+            if sources is None:
+                return f.read_bytes()
+            with f.open("rb") as fh:
+                sources[f] = os.fstat(fh.fileno())
+                return fh.read()
         except (FileNotFoundError, NotADirectoryError):
             return None
         except PermissionError:
@@ -159,6 +164,21 @@ def _is_file(f: Path) -> bool:
 
 
 _heads_of: dict[Path, tuple] = {}
+
+
+def _file_id(source: os.stat_result) -> list:
+    return [source.st_dev, source.st_ino, getattr(source, "st_birthtime_ns", None)]
+
+
+def journal_id(source: os.stat_result | None, head: dict) -> tuple:
+    """A fresh copy (including one without an origin) belongs to the file we read. Carry that identity across
+    takeover and header rewrites only. A replacement can have the same folder, time and every event."""
+    if source is None:
+        return head.get("node"), head.get("ts")
+    current = _file_id(source)
+    if head.get("origin_file") == current and isinstance(origin := head.get("origin"), list):
+        return tuple(origin)
+    return head.get("node"), head.get("ts"), *current
 
 
 def _first(f: Path, wait: float) -> tuple[dict, bytes]:
@@ -249,10 +269,11 @@ class Was:
     missing: int                        # lines ccx wrote that are not in the project's file here
     others: int = 0                     # copies that it could be as well
     sure: bool = False                  # taken without a question
+    head: dict = field(default_factory=dict, compare=False)
 
 
-def look(p, root: Path, wait: float = 3.0) -> Seen:
-    """Reads only. OSError when a file is there and cannot be read."""
+def look(p, root: Path, wait: float = 3.0, *, sources: dict[Path, os.stat_result] | None = None) -> Seen:
+    """Reads only. OSError when a file is there and cannot be read. For an answer, keep the open copies' identities."""
     there = in_project(root)
     data = None                                         # first: a line is written to the copy before it is here
     if _is_file(there):
@@ -260,7 +281,7 @@ def look(p, root: Path, wait: float = 3.0) -> Seen:
     taken_over = begun(p)                               # before the copy: `begin` can end in between
     for _ in range(2):                                  # again when it got another name in between
         mine = copy_of(p, root, wait)
-        copy = mine and _read(mine, wait)
+        copy = mine and _read(mine, wait, sources)
         if not mine or copy is not None:
             break
     data = data if data is None else data.replace(b"\r\n", b"\n")               # an older ccx on Windows
@@ -268,8 +289,8 @@ def look(p, root: Path, wait: float = 3.0) -> Seen:
         shown = _lines(data or b"")
         if not taken_over:                                                      # as an older ccx read it
             return Seen(_from_before(shown), source=there if data is not None else None)
-        old = _moved(p, root, shown, wait)
-        return (_compare(old.lines, shown, old.file, there) if old and old.sure else
+        old = _moved(p, root, shown, wait, sources)
+        return (_compare(old.lines, shown, old.file, there, old.head) if old and old.sure else
                 Seen([], shown, was=old, even=not _is_link(there)))
     lines, head = _body(copy), _event(copy.partition(b"\n")[0])
     if data is None:
@@ -308,7 +329,7 @@ def _compare(lines: list[bytes], shown: list[bytes], source: Path, there: Path, 
     return Seen(lines, strays, source, even=not any(left.values()) and not _is_link(there), head=head or {})
 
 
-def _moved(p, root: Path, shown: list[bytes], wait: float) -> Was | None:
+def _moved(p, root: Path, shown: list[bytes], wait: float, sources=None) -> Was | None:
     """The copy that may be of the folder `root` although `copy_of` found none. It is known by the folder's number when
     that folder is not where it was, by the path when another folder is there now, or by the first line of the queue
     file when there is nothing where it was.
@@ -327,13 +348,16 @@ def _moved(p, root: Path, shown: list[bytes], wait: float) -> Was | None:
             by = "lines"
         else:
             continue
-        lines = _body(_read(f, wait) or b"")
+        copy = _read(f, wait, sources) or b""
+        lines = _body(copy)
         if not _worth_asking(lines, bool(shown)):
             continue
         its = by == "number" and not head.get("twin")
         own, rest, no = own + its, rest + (not its), _said_no(head, root)
         if no != "here":
             old = Was(f, head["root"], lines, by, sum((Counter(lines) - have).values()))
+            if sources is not None:              # the cached header may predate the copy we just read
+                old.head = _event(copy.partition(b"\n")[0])
             found.append(((not its, f != file_for(p, root), old.missing, -len(lines), f.name), old,
                           by != "lines" and not old.missing and not no, its))
     if not found:
@@ -377,10 +401,10 @@ def hold(lock: Path, wait: float, busy):
             oslock.let_go(f)
 
 
-def _head(root: Path, no=None) -> bytes:
-    return (json.dumps({"ev": "queue", "fmt": FMT, "ccx": __version__, "root": str(Path(root).resolve()),
-                        "node": _node(root), "ts": time.time(), **({"no": no} if no else {})}, ensure_ascii=False)
-            + "\n").encode("utf-8", "surrogatepass")
+def _head(root: Path, no=None, *, origin=None) -> dict:
+    return {"ev": "queue", "fmt": FMT, "ccx": __version__, "root": str(Path(root).resolve()),
+            "node": _node(root), "ts": time.time(), **({"no": no} if no else {}),
+            **({"origin": origin} if origin else {})}
 
 
 def _name(root: str) -> str:
@@ -407,15 +431,75 @@ def _put(fh, data: bytes) -> None:
         raise
 
 
-def _replace(f: Path, data: bytes) -> None:
+def same_version(before: os.stat_result, now: os.stat_result) -> bool:
+    """A sync can replace a copy or append to the very same file while it is being checked."""
+    return (os.path.samestat(before, now) and before.st_size == now.st_size
+            and before.st_mtime_ns == now.st_mtime_ns)
+
+
+class _SourceChanged(ValueError):
+    """A sync changed the bytes or file we were about to accept."""
+
+    def __init__(self):
+        super().__init__("answer_conflict")
+
+
+def _there(f: Path, fh) -> bool:
+    try:
+        return os.path.samestat(os.fstat(fh.fileno()), f.stat())
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def _check_path(f: Path, opened: os.stat_result) -> None:
+    try:
+        if same_version(opened, f.stat()):
+            return
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    raise _SourceChanged()
+
+
+def _check_snapshot(f: Path, opened: os.stat_result, expected: bytes) -> None:
+    """Recheck the bytes as well as identity. A sync can preserve both size and mtime."""
+    try:
+        with f.open("rb") as current:
+            if not same_version(opened, os.fstat(current.fileno())) or current.read() != expected:
+                raise _SourceChanged()
+    except (FileNotFoundError, NotADirectoryError):
+        raise _SourceChanged() from None
+    _check_path(f, opened)
+
+
+def _replace(f: Path, data: bytes, check_source=None, *, head=None, takeover=None) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
     # The 64-character queue key already takes much of a Windows path budget.
     tmp = f.with_name(f"{uuid.uuid4().hex}.tmp")
     out = open(tmp, "xb", buffering=0)
     try:
         with out:
+            if head is not None:
+                if "origin" in head:  # only this file may carry the previous journal's identity
+                    head = {**head, "origin_file": _file_id(os.fstat(out.fileno()))}
+                data = (json.dumps(head, ensure_ascii=False) + "\n").encode("utf-8", "surrogatepass") + data
             _put(out, data)
-        replace(tmp, f)                      # a link is replaced, not followed. Windows: waits for a reader of the file
+            rewritten = os.fstat(out.fileno()) if check_source else None
+
+        if check_source is None and takeover is None:
+            replace(tmp, f)
+            return
+
+        def check():
+            if takeover is not None:
+                return _check_snapshot(*takeover)
+            # Share the replacement's retry limit even when a reader holds the file.
+            sources = {}
+            current = _read(f, 0, sources) or b""
+            opened = sources.get(f)
+            check_source(opened, _event(current.partition(b"\n")[0]), _body(current), rewritten=rewritten)
+            _check_snapshot(f, opened, current)
+
+        replace(tmp, f, check=check)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -452,7 +536,7 @@ def _own_file(name: str, flags: int) -> int:
     return fd
 
 
-def _add(f: Path, data: bytes) -> None:
+def _add(f: Path, data: bytes, check_source=None) -> None:
     """Add to a copy. What a cut-off write left at its end goes first."""
     for left in range(60, -1, -1):
         try:
@@ -464,6 +548,10 @@ def _add(f: Path, data: bytes) -> None:
             time.sleep(0.05)
     with fh:
         whole = fh.read()
+        if check_source:
+            opened = os.fstat(fh.fileno())
+            check_source(opened, _event(whole[:whole.find(b"\n") + 1]), _body(whole))
+            _check_snapshot(f, opened, whole)
         if not whole.endswith(b"\n"):
             cut = whole.rfind(b"\n") + 1
             if _event(whole[cut:]):
@@ -471,6 +559,8 @@ def _add(f: Path, data: bytes) -> None:
             else:
                 os.ftruncate(fh.fileno(), cut)
         _put(fh, data)
+        if check_source and not _there(f, fh):      # just the file: more lines behind this one are fine
+            raise _SourceChanged()
 
 
 def begin(p, root: Path | None = None, cwd: Path | str | None = None) -> None:
@@ -486,15 +576,27 @@ def begin(p, root: Path | None = None, cwd: Path | str | None = None) -> None:
         left = []
         for r in {*([here] if here else []), *_known(p, cwd)}:
             try:
-                there = in_project(r)
-                if copy_of(p, r) is None and _is_file(there) and (data := _read(there)) is not None:
-                    _replace(_room(p, r), _head(r) + _joined(_from_before(_lines(data))))
-            except OSError as e:
-                if r == here or e.errno in (errno.ENOSPC, errno.EROFS):
+                _take_over(p, r)
+            except (OSError, Blocked) as e:
+                if r == here or getattr(e, "errno", None) in (errno.ENOSPC, errno.EROFS):
                     raise
                 left.append(str(r))
         jsonfile.atomic_json(folder(p) / "begun.json", {"fmt": FMT, "ccx": __version__, "ts": time.time(),
                                                         **({"not_read": left} if left else {})})
+
+
+def _take_over(p, root: Path) -> None:
+    there = in_project(root)
+    for _ in range(20):                                 # again when somebody wrote to it in between
+        sources = {}
+        if copy_of(p, root) is not None or not _is_file(there) or (data := _read(there, 3.0, sources)) is None:
+            return
+        try:
+            return _replace(_room(p, root), _joined(_from_before(_lines(data))), takeover=(there, sources[there], data),
+                            head=_head(root, origin=journal_id(sources[there], {"node": _node(root)})))
+        except _SourceChanged:
+            time.sleep(0.05)
+    raise Blocked(f"another program keeps writing to {there}. Nothing was written: try again in a moment")
 
 
 def with_a_queue(p):
@@ -551,14 +653,15 @@ def _known(p, cwd=None) -> set[Path]:
     return out
 
 
-def append(p, root: Path, rows: list[bytes], check=None, *, may_wait: bool = False) -> bool:
+def append(p, root: Path, rows: list[bytes], check=None, *, may_wait: bool = False, check_source=None) -> bool:
     """Write `rows` to the copy and to the project's file; the caller holds the queue lock. True when they count from
     now on. Where ccx's folder cannot be written (a sandbox), rows that `may_wait` go to the project's file alone, as
-    strays (False), and others are an error with nothing written."""
+    strays (False), and others are an error with nothing written. For an answer, check the open source before
+    moving a copy, replacing its header and appending to it."""
     there, data = in_project(root), _joined(rows)
     try:
         begin(p, root)
-        mine = _settle(p, root, check)
+        mine = _settle(p, root, check, check_source)
     except OSError as e:
         if not may_wait or isinstance(e, TimeoutError) or not _walled(folder(p)):
             raise
@@ -568,7 +671,7 @@ def append(p, root: Path, rows: list[bytes], check=None, *, may_wait: bool = Fal
             check()
         if mine:
             try:
-                _add(mine, data)
+                _add(mine, data, check_source)
             except OSError:
                 if not may_wait or not _walled(folder(p)):
                     raise
@@ -581,12 +684,27 @@ def append(p, root: Path, rows: list[bytes], check=None, *, may_wait: bool = Fal
     return mine is not None
 
 
-def _settle(p, root: Path, check=None) -> Path:
+def _for_write(p, root: Path, check_source=None) -> Seen:
+    """If this write moves a queue, carry the identity of the file that supplied its lines."""
+    sources = {}
+    seen = look(p, root, sources=sources)
+    head, source = (seen.was.head, seen.was.file) if seen.was else (seen.head, seen.source)
+    if check_source:
+        check_source(sources.get(seen.source), seen.head, seen.lines)
+    if source in sources:
+        head["origin"] = journal_id(sources[source], head if head.get("ev") == "queue" else {"node": _node(root)})
+    return seen
+
+
+def _settle(p, root: Path, check=None, check_source=None) -> Path:
     """The copy for `root`, made or brought up to date, and the project's file with every line that counts."""
     own_folder(root)
     with nullcontext() if copy_of(p, root) else _naming(p):
-        mine = _copy_for(p, root, seen := look(p, root), check)
+        seen = _for_write(p, root, check_source)
+        mine = _copy_for(p, root, seen, check, check_source)
     if not seen.even:
+        if check_source and check:
+            check()
         _mirror(root, [*seen.lines, *seen.strays])
     return mine
 
@@ -596,7 +714,7 @@ def _naming(p):
     return oslock.hold(p.state / "queues.lock", 30, "the record of the work queues")
 
 
-def _copy_for(p, root: Path, seen: Seen, check) -> Path:
+def _copy_for(p, root: Path, seen: Seen, check, check_source=None) -> Path:
     mine, node = copy_of(p, root), _node(root)
     if seen.was:
         raise ValueError(f"this may be the folder {_name(seen.was.root)}, which had a queue. Nothing was written: "
@@ -605,13 +723,13 @@ def _copy_for(p, root: Path, seen: Seen, check) -> Path:
         check()                                  # still the only writer? before anything is replaced
     if mine:
         if node and seen.head.get("node") != node:       # begun where folders had no number
-            _replace(mine, _head(root, seen.head.get("no")) + _joined(seen.lines))
+            _replace(mine, _joined(seen.lines), check_source, head=_head(root, seen.head.get("no"), origin=seen.head["origin"]))
     elif seen.source and seen.source != in_project(root):
-        mine = _rename(p, root, seen.source, seen.lines)
+        mine = _rename(p, root, seen.source, seen.lines, seen.head, check_source)
     else:
         _twins(p, root)
         mine = _room(p, root)
-        _replace(mine, _head(root) + _joined(seen.lines))
+        _replace(mine, _joined(seen.lines), head=_head(root))
     return mine
 
 
@@ -625,10 +743,15 @@ def _twins(p, root: Path, but: Path | None = None) -> None:
 
 
 def _mark(f: Path, **what) -> None:
-    head, _, rest = (_read(f) or b"").partition(b"\n")
+    sources = {}
+    data = _read(f, 3.0, sources)
+    if data is None:
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), f)
+    head, _, rest = data.partition(b"\n")
     new = {**(old := _event(head)), **what}
     if new != old:
-        _replace(f, json.dumps(new, ensure_ascii=False).encode("utf-8", "surrogatepass") + b"\n" + rest)
+        new["origin"] = journal_id(sources[f], old)
+        _replace(f, rest, head=new)
 
 
 def _room(p, root: Path) -> Path:
@@ -640,14 +763,14 @@ def _room(p, root: Path) -> Path:
     return f
 
 
-def _rename(p, root: Path, old: Path, lines: list[bytes]) -> Path:
+def _rename(p, root: Path, old: Path, lines: list[bytes], head: dict, check_source=None) -> Path:
     """The copy of a folder that has a new name: in one step, so there is never one under each name."""
     _twins(p, root, old)
-    f, (head, _) = file_for(p, root), _first(old, 3.0)
+    f = file_for(p, root)
     no = [x for x in head.get("no") or () if x[0] != _node(root)]               # the person has said yes since
     if old != f:
         replace(old, _room(p, root))
-    _replace(f, _head(root, no) + _joined(lines))
+    _replace(f, _joined(lines), check_source, head=_head(root, no, origin=head["origin"]))
     return f
 
 
@@ -683,10 +806,12 @@ def settle_strays(p, root: Path, lines: list[bytes], ok: bool, note: bytes, chec
 def begin_anew(p, root: Path, note: bytes, check) -> None:
     """The person's word on a queue file that was deleted: the queue is empty from now on, the old copy is kept."""
     mine = copy_of(p, root)
-    data = _head(root, _first(mine, 3.0)[0].get("no")) + _joined([note])
+    head = _head(root, _first(mine, 3.0)[0].get("no"))
+    # A later reset can reuse both the file number and the timestamp. Carry a fresh origin as on a move.
+    head["origin"] = (head["node"], uuid.uuid4().hex)
     check()
     _replace(folder(p) / "old" / _old(mine), _read(mine) or b"")
-    _replace(mine, data)
+    _replace(mine, _joined([note]), head=head)
     _mirror(root, [note])
 
 
@@ -695,11 +820,11 @@ def settle_moved(p, root: Path, was: Was, ok: bool, note: bytes, check) -> None:
     this folder, whatever its name is then."""
     own_folder(root)
     with _naming(p):
-        if look(p, root).was != was:
+        if (now := _for_write(p, root).was) != was:
             raise ValueError("the folder or its queue changed in the meantime. Nothing was written: look again")
         check()
         if ok:
-            _rename(p, root, was.file, [*was.lines, note])
+            _rename(p, root, was.file, [*was.lines, note], now.head)
         else:
             _mark(was.file, no=[*(_first(was.file, 3.0)[0].get("no") or ()), [_node(root), str(Path(root).resolve())]])
     if ok:

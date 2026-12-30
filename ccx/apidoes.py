@@ -732,9 +732,20 @@ class Does:
         self.plans.no_secret((a.get("say"),), a, caller, lang)
         if args:                                           # the job it answers has begun, maybe: the same go_on once more
             return self._go_on({"job": args["after"], **a}, caller, args)
-        need = next((n for n in self.reads._now(lang)["needs"] if n["id"] == a["need"]), None)
-        if not need:                                       # answered, over, or it asks something else by now
-            raise Refused("changed" if re.fullmatch(r"n-[0-9a-f]{10}", a["need"]) else "not_found", self._say("need_gone", a), self._say("look_again", a))
+
+        def find_need():
+            return next((n for n in self.reads._now(lang)["needs"] if n["id"] == a["need"]), None)
+
+        need = find_need()
+        if not need:
+            valid = re.fullmatch(r"n-[0-9a-f]{10}", a["need"])
+            if valid and self.reads.queues:
+                # Another reader may have shown a newer question after a sync that looked like an append.
+                # The id alone doesn't identify the queue. Refresh once before declaring the question gone.
+                self.reads.shared.queue_refresh.update(dict.fromkeys(self.reads.queues, object()))
+                need = find_need()
+            if not need:
+                raise Refused("changed" if valid else "not_found", self._say("need_gone", a), self._say("look_again", a))
         to, option, own = self.reads.about.get(need["id"]), a.get("option"), str(a.get("say") or "").strip()
         if option and option not in [o["key"] for o in need["options"]]:
             raise Refused("bad_request", "option: not one of them")
@@ -754,9 +765,10 @@ class Does:
         if option and own:
             raise Refused("bad_request", self._say("one_of_two", a))
         try:
-            decisions.decide(to[1], to[2], option or " ".join(own.split()))
+            decisions.decide(to[1], to[2], option or " ".join(own.split()), expected=to[3])
         except ValueError as exc:
-            if str(exc) == "answer_conflict":              # somebody else answered it just now
+            if str(exc) == "answer_conflict":              # answered or replaced since the look
+                self.reads.shared.queue_refresh[to[1]] = object()
                 raise Refused("changed", self._say("need_gone", a), self._say("look_again", a)) from None
             raise Refused("cannot", self._told(exc, a), need.get("yourself")) from None
         self._note(a, caller, job=need.get("job") or "-")
