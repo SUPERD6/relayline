@@ -577,8 +577,8 @@ def begin(p, root: Path | None = None, cwd: Path | str | None = None) -> None:
         for r in {*([here] if here else []), *_known(p, cwd)}:
             try:
                 _take_over(p, r)
-            except OSError as e:
-                if r == here or e.errno in (errno.ENOSPC, errno.EROFS):
+            except (OSError, Blocked) as e:
+                if r == here or getattr(e, "errno", None) in (errno.ENOSPC, errno.EROFS):
                     raise
                 left.append(str(r))
         jsonfile.atomic_json(folder(p) / "begun.json", {"fmt": FMT, "ccx": __version__, "ts": time.time(),
@@ -596,7 +596,7 @@ def _take_over(p, root: Path) -> None:
                             head=_head(root, origin=journal_id(sources[there], {"node": _node(root)})))
         except _SourceChanged:
             time.sleep(0.05)
-    raise OSError(errno.EBUSY, "another program keeps writing to this queue, try again in a moment", str(there))
+    raise Blocked(f"another program keeps writing to {there}. Nothing was written: try again in a moment")
 
 
 def with_a_queue(p):

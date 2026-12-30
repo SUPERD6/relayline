@@ -193,7 +193,7 @@ def test_what_is_written_after_that_does_not_come_in_with_it(root, tmp_path):
 
 
 @pytest.mark.parametrize("where, times", [("away", 1), ("away", 99), ("here", 1), ("here", 99)])
-def test_a_sync_during_the_first_write(root, tmp_path, where, times):
+def test_a_sync_during_the_first_write(root, tmp_path, capsys, where, times):
     away = (tmp_path / "away").resolve()
     old_queue(away)
     if where == "here":
@@ -212,8 +212,8 @@ def test_a_sync_during_the_first_write(root, tmp_path, where, times):
     with mock.patch.object(queuecopy, "_known", return_value={away}), mock.patch.object(queuecopy, "_read", sync), \
             mock.patch.object(queuecopy.time, "sleep"):
         if (where, times) == ("here", 99):
-            with pytest.raises(OSError, match="another program keeps writing"):
-                wq.add(root, "One", "b")
+            assert cli.main(["q", "add", "One", "--brief", "b", "--cwd", str(root)]) == 3
+            assert "another program keeps writing" in json.loads(capsys.readouterr().out)["error"]
             assert there(root).read_bytes() == seen[-1] and queuecopy.copy_of(paths(), root) is None
             return
         wq.add(root, "One", "b")
