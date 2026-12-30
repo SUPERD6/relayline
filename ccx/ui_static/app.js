@@ -1613,7 +1613,8 @@
     const old = CHATRESULT, generation = CHATGEN;
     const result = await api(old.result_url);
     if (CHATGEN !== generation || CHATRESULT !== old) return false;
-    CHATRESULT = Object.assign({}, old, result); return true;
+    CHATRESULT = Object.assign({}, old, result);
+    return !result.pending || result.href !== old.href;      /* nothing new to show: no redraw under the person's hands */
   }
   function roleDraft(text) {
     const wrapped = /^ccx run --role ([A-Za-z][A-Za-z0-9_-]*) -- ([\s\S]*)$/.exec(text);

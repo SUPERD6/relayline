@@ -491,7 +491,8 @@
   function needsCheck(d) {
     const j = d.job;
     const incomplete = unknownSkip(d) || (d.acceptance_hint != null && d.acceptance_hint !== "ready");
-    // The two other pages go by these two alone. Its button then still says that nobody reviewed it.
+    // The two other pages go by these two alone. Its button then still says that nobody reviewed it. This page also
+    // lists what earlier rounds were found to have, so one of those that nobody looked at again counts here too.
     const enough = d.acceptance_hint === "ready" && d.review_gap === false;
     return takes(j) && (incomplete || d.review_gap || j.check !== "passed" || !["reviewed", "own_word", enough && "not_reviewed"].includes(j.proof) ||
       !["passed", "skipped", enough && "missing"].includes(j.review) || ODD.includes(j.state) || (d.findings || []).some(f => f.fixed !== "yes"));

@@ -131,8 +131,9 @@ the findings with the actual changes. Fix the problems or fill in the missing ch
 permissions. A human override does not turn a failed check into a pass.
 For a write, a missing review is a gap when one was asked for, when one was due and nobody could do it, or when the
 check did not pass. Where ccx started none and the check passed, accepting is ordinary; so is a recorded skip, and so
-is a read-only answer that changed no files. Once the day's reviews of weak evidence are used up (`[review]
-weak_daily`), ccx starts no more of them and leaves no mark, so such a piece looks like one that needed none.
+is a read-only answer that changed no files. A review by the same company that wrote the change does not count as one.
+Tests that ran and passed but name nothing of what was changed get a review only while the day's allowance lasts
+(`[review] weak_daily`). After that ccx leaves no mark, and such a piece looks like one that needed none.
 If the check never started, run it again. A nonzero exit code means it failed.
 If coverage is unknown and the review was skipped, confirm which changes the tests cover.
 When existing tests changed, inspect their diff even if the other tests passed.
