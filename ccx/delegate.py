@@ -1877,6 +1877,21 @@ def _what_changed(p: Paths, record: dict, prev: dict | None, cwd: Path) -> dict 
     return snap
 
 
+def _until_published(p: Paths, req: Request, beat: _Beat, goes_on: bool) -> contextlib.ExitStack:
+    """An automatic merge must see this continuation, or finish before it starts. Acquire before spending a one-time approval
+    and release (`close`) after publication; on every early exit beat.after does."""
+    held = beat.after.enter_context(contextlib.ExitStack())
+    if goes_on and req.mode == "write" and worktree_repo(req.cwd) is not None:
+        from . import landing
+        try:
+            held.enter_context(landing.copy_lock(p, req.cwd))
+        except landing.NoLock:
+            pass                     # go on, as without the session's lock (#1216): a merge needs this lock itself, and looks again
+        except landing.Busy as e:
+            raise SessionBusy(str(e)) from e
+    return held
+
+
 def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_from: str | None) -> None:
     """A one-time yes that this run came with is used up here, and not for a run that would not start for want of a copy."""
     if req.before_start:
@@ -2006,6 +2021,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     firstchange.free(req.cwd, req.mode, req.own_folder)    # held until a person has looked (#1656), or agreed that AIs change this project
     require_space(cfg, p, req.cwd)
     on_from = req.resume_run if prev and not cont and not req.side_message else None
+    publishing = _until_published(p, req, beat, bool(on_from or carried))
     _use_yes(req, p, cfg, prev, not_held, on_from)
 
     # ledger.new_run_id makes the folder: two runs started in the same second never share one
@@ -2266,6 +2282,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         note_resume(p, req.resume_run, run_id, publish=publish)
     else:
         publish()
+    publishing.close()
     beat.record = record
     unknown_hub = None
     # A stop may have scanned the hub during preparation, before this record became visible.

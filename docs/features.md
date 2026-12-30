@@ -2457,7 +2457,18 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   file: its answer has `not_in_project` with the accept to type, and `ccx now` and the page keep it under what waits for you
   until it is in, with what stood in the way of the last try. Merged it yourself: the verdict notices (its commits are in
   the branch), or accept it once more. Not wanted after all: `ccx verify <run id> --dismiss` takes it off the list, the
-  verdict stays, and neither `ccx autonomy merge` nor `ccx q accept --all-ready` puts it in. A yes to the answer of a question about the work is none to the work:
+  verdict stays, and neither `ccx autonomy merge` nor `ccx q accept --all-ready` puts it in.
+  Before an automatic merge, ccx rechecks decisions on the same job in this worktree. That includes other runs
+  resumed from the same starting point, even if they changed nothing. A dismissal stops the merge unless you
+  explicitly approved a later run after that dismissal. An automatic merge waits for you to retry if a write
+  continuation is still running or ccx cannot check the decisions. A write continuation cannot start in that
+  copy while the merge is in progress. Retry it once the merge has finished.
+  The merge record lists the runs whose changes came in together. If ccx cannot save a link in an earlier run,
+  it warns you that the merge already succeeded. Dismissing that run cannot undo the merge.
+  Verifying it again reports the merge even when the worktree has newer edits. If the link is missing,
+  ccx checks the recorded branch. It reports a reversal as `not_in_project` and an inconclusive check as
+  `project_status_unknown`, for example when the branch has been renamed.
+  A yes to the answer of a question about the work is none to the work:
   it goes on waiting for yours. A later run takes its place in the lists only when it went on with that work and still counts; another
   version of the task, in a copy of its own, does not. Runs of an older ccx are not brought up. Each time `ccx q accept` gets as far
   as merging is a line `accept` in the run's `events.jsonl` (a look, or a refusal before that, leaves none): by whom (`page`, `line`, `ai`, `ccx` for an automatic merge, `unknown`), into which branch, from which commit, or what stood in the way.

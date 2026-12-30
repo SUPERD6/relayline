@@ -212,9 +212,10 @@ def root(p, rec: dict) -> str | None:
     return min(seen.values(), key=when)["run_id"] if seen else None
 
 
-def runs(p, prev: dict) -> tuple[dict[str, dict], dict[str, str | None]]:
+def runs(p, prev: dict, *, for_merge: bool = False) -> tuple[dict[str, dict], dict[str, str | None]]:
     """({run id: record} of the job `prev` belongs to, {those with no record before them: the run they went on from, if any,
-    whose record is gone}). A message answered in a session (resume_chain 0) is not work on the job."""
+    whose record is gone}). A message answered in a session (resume_chain 0) is not work on the job.
+    For an automatic merge, a failed scan or a lost decision in this copy cannot count as an empty history."""
     rows = {r["run_id"]: r for r in ledger.rows(p) if not r.get("type") and r.get("run_id")}
     found, first_ones, todo = {}, {}, [prev]
     while todo:                                                # back to where it began
@@ -231,15 +232,40 @@ def runs(p, prev: dict) -> tuple[dict[str, dict], dict[str, str | None]]:
     try:
         names = [d.name for d in p.runs.iterdir() if d.name[:15] >= first and d.name not in found]
     except OSError:
+        if for_merge:
+            raise
         names = []
+    damaged = set()
     for name in names:                    # what else went on from one of them: a run that has ended says so in its row
         if name in rows and not rows[name].get("resume_chain") and not rows[name].get("carried_on"):
             continue
         rec = _load(p, name) or {}
         if _on_the_job(rec):
             others[name], up[name] = rec, _from(p, name, rec)
+        elif for_merge and not rec.get("mode") and not is_side(rec):
+            # The slim ledger keeps the copy and mode, the start event keeps the parent. Follow that link
+            # even through a read run, but never use a partial record to decide what the person wanted.
+            row, start = rows.get(name, {}), happened.began(p.runs / name)
+            if start.get("new_task"):
+                continue
+            if not row and not start:
+                there, rec = (p.runs / name / "run.json").is_file(), _load(p, name) or {}    # again: written meanwhile?
+                if there and not rec:                            # it may hold a decision on this very work: nothing else tells
+                    raise ValueError(ledger.cannot_read(name))
+                if _on_the_job(rec):
+                    others[name], up[name] = rec, _from(p, name, rec)
+                continue                                         # not written yet, or never: copy_lock keeps those out
+            parent = start.get("after") or row.get("resumed_from") or last_id(p, row.get("carried_on"), row)
+            if isinstance(parent, str):
+                others[name], up[name] = {"run_id": name}, parent
+            if (row.get("mode") or start.get("mode")) != "read" and row.get("cwd", prev.get("cwd")) == prev.get("cwd"):
+                if not parent and row.get("resume_chain") and row.get("cwd") == prev.get("cwd"):
+                    raise ValueError(ledger.cannot_read(name))
+                damaged.add(name)
     while more := {n: r for n, r in others.items() if n not in found and up[n] in found}:
         found.update(more)
+    if lost := damaged.intersection(found):
+        raise ValueError(ledger.cannot_read(min(lost)))
     return found, first_ones
 
 

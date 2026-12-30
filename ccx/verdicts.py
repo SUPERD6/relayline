@@ -386,10 +386,12 @@ def verify_locked(p: Paths, run_id: str, ok: bool, note: str, reason: str, *, st
         archive.after_run(p, record)
     except Exception:  # noqa: BLE001
         pass
+    included = notin.included_in(p, run_id, record) if ok and record.get("left_out") else None
     return {"run_id": run_id, "verdict": ok, "learned": learned, **({"reason": reason} if reason else {}),
             **({"learn_skipped": learn_skipped} if learn_skipped else {}),
             **({"note": "work accepted; the sub-agent reported partial, so this run is not counted as done right"}
                if partial and ok else
+               {"note": f"already merged with run {included}"} if included else
                {"note": f"it stays out of the project, as was said with --dismiss: `ccx q accept {run_id}` puts it in after all"}
                if ok and record.get("left_out") else {})}
 
@@ -405,6 +407,9 @@ def dismiss(p: Paths, run_id: str, note: str = "") -> dict:
 
 def _dismiss_locked(p: Paths, run_id: str, note: str) -> dict:
     record = ledger.load_run(p, run_id)
+    # An automatic merge of a continuation can include a run nobody judged. Its lock, too, was held until this note.
+    if included := notin.included_in(p, run_id, record):
+        raise ValueError(f"run {run_id} was already merged with run {included}; --dismiss cannot take it back")
     if record.get("state") != "running" and notin.waits(p.runs / run_id, record):       # the yes stays, and what it taught
         record["left_out"] = {"note": note, "ts": time.time(), **lead.behind()}
         _write_record(p.runs / run_id, record)
