@@ -1,0 +1,1 @@
+- Tighten the adapter test inventory after two vendor-specific comparisons disappeared from the code (#2290).
