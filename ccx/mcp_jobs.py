@@ -462,15 +462,18 @@ class Jobs:
         own = {self.project, *filter(None, (project_root(r.get(at)) for r in rounds for at in ("asked_in", "cwd")))}
         for root in dict.fromkeys((*own, *(Path(e["path"]) for e in self._catalog().values()))):
             try:
-                takes = nod.takes_up(root, queue.load(root))
+                takes = nod.takes_up(q := queue.load(root), queue.runs_named(root))
             except DAMAGED as exc:                         # of another project's list it is not known that it has this job
                 if root in own and any(map(queue_piece, rounds)):
                     raise Rejected(f"{job} is a piece of a list (`ccx q`), and whether that goes on with it is not known: {exc}") from None
                 continue
-            if cmd := next((takes[r["run_id"]] for r in rounds if r["run_id"] in takes), None):
+            if it := next((takes[r["run_id"]] for r in rounds if r["run_id"] in takes), None):
+                cmd = nod.command(root, nod.standing(q), it)
+                how = "is at work on it now" if it["status"] == "doing" and nod.runner(root) else f"goes on with `{cmd}`" + (
+                    ", once the person agrees to that" if cmd.endswith(" nod") else
+                    f" once {', '.join(it.get('blocked_by') or ['the piece before it'])} is put right" if it["status"] == "dep_blocked" else "")
                 raise Rejected(f"{job} is a piece of a list (`ccx q`), which goes on with it; going on with it here too would do the work "
-                               f"twice. The list goes on with `{cmd}`" + (", once the person agrees to that" if cmd.endswith(" nod") else ""),
-                               "its_list")
+                               f"twice. The list {how}", "its_list")
 
     def _begin(self, a: dict, cancel, seq: int, rid: str, folder: str, mode: str, why: str, last: dict | None) -> dict:
         try:

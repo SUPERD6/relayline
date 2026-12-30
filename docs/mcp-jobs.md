@@ -113,7 +113,7 @@ where the cap is the default, it does not start.
 committed or edited in the folder in between. A pass of that review then reads `pass (only what this run changed: …)` and
 counts as no review of the whole job.
 With `after` and no `mode`, a job that changes files goes on changing files, also when the last thing asked of it was only a question.
-A piece that its list (`ccx q`) goes on with is turned down here, with the command that does it: both would do the work twice.
+A piece that its list (`ccx q`) goes on with is turned down here: both would do the work twice. The answer says how the list goes on with it, or what it waits for.
 
 To follow all jobs at once, ask for what is new. An answer of `ccx_show` without an id has an `upto`; send it back as
 `since` and you get only the jobs of this project whose state changed after that (`jobs`, oldest first; also those

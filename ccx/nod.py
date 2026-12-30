@@ -485,15 +485,14 @@ def command(root: Path, nod: Nod | None, it: dict) -> str:
     return f"ccx q{in_folder(root)} {'resume' if not nod and it['status'] == 'doing' else 'run' if not nod or nod.allows(it) else 'nod'}"
 
 
-def takes_up(root: Path, q: dict) -> dict[str, str]:
-    """{run: the command with which that list goes on with it}, for every round of the pieces that are still to be done: once
-    more, after the piece they wait for is put right, or because they were cut off.
-    Whoever goes on with a job asks this first, the page and MCP alike: both would do the work twice (#2315)."""
-    nod, out = standing(q), {}
-    for it in q["items"].values():
-        if it["status"] in OPEN:
-            runs = it.get("run"), it.get("live"), *(t.get("run") for t in it.get("tries") or ())
-            out |= dict.fromkeys(filter(None, runs), command(root, nod, it))
+def takes_up(q: dict, named=()) -> dict[str, dict]:
+    """{run: its piece} for the pieces a list goes on with: once more, after the piece they wait for is put right, or because
+    they were cut off. Whoever goes on with a job asks this first, the page and MCP alike: both would do the work twice (#2315).
+    named: `queue.runs_named`, for who does not know which runs are one job: a round that met a limit is no try of its piece."""
+    going = {i: it for i, it in q["items"].items() if it["status"] in OPEN}
+    out = {run: going[i] for i, run in named if i in going}
+    for it in going.values():
+        out |= dict.fromkeys(filter(None, (it.get("run"), it.get("live"), *(t.get("run") for t in it.get("tries") or ()))), it)
     return out
 
 
