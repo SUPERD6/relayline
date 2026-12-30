@@ -143,6 +143,8 @@ python -I -S -B ccx/mcp_handoff.py practice --folder ../ccx-practice --actor hom
 Give it to your program as the MCP server's command. Everything but the two AIs is the real ccx: ids, states, checks, reviews,
 stops, news. It works in the folder you name (new or empty, or the one of an earlier practice) on a small project of its own,
 uses no login, key or network, and touches neither your own ccx nor your git settings; the other AI tools count as not installed. Delete the folder when you are done.
+If the folder already contains unrelated files, practice leaves them alone and exits with an error. Read captured stderr as UTF-8, including on Windows.
+
 Give a task of at least a few words, as the real ccx answers a smaller one with "do it yourself", and add to it what
 should happen, for example `{"task": "Add a file. practice: issues", "to": "codex", "mode": "write"}`:
 

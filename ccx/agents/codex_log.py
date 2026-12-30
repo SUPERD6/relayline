@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import re
 import sys
+from typing import Callable, Iterable, Sequence
 
 from ..config import loads_deep_safe
 
@@ -33,6 +34,34 @@ COUNT_MARK, REQUEST_MARK, TURN_MARK, LIMITS_MARK = ('"token_count"', '"token_usa
 SESSION_MARKS = ('"session_meta"', TURN_MARK, COUNT_MARK, REQUEST_MARK)       # all that a session's usage needs
 TURN_DONE, TURN_FAILED = "turn.completed", "turn.failed"        # how a `codex exec --json` turn ends
 UNKNOWN_FORM = "usage in a form this ccx does not know"         # what a reader says of {}
+
+
+def _escaped_mark(mark: str) -> str:
+    """A quoted ASCII event name, each letter literal or Unicode-escaped. Only hex digits ignore case."""
+    def either(c: str) -> str:
+        code = "".join(f"[{d}{d.upper()}]" if d.isalpha() else d for d in f"{ord(c):04x}")
+        return rf"(?:{re.escape(c)}|\\u{code})"
+    return '"' + "".join(either(c) for c in mark[1:-1]) + '"'
+
+
+_ESCAPED = {m: _escaped_mark(m) for m in SESSION_MARKS}
+
+
+def escaped_marks(marks: Iterable[str]) -> str:
+    """Same fallback pattern for Python and Node (#2305). Other needles stay literal."""
+    return "|".join(_ESCAPED[m] for m in marks if m in _ESCAPED)
+
+
+def byte_matcher(marks: Sequence[bytes]) -> Callable[[bytes], bool]:
+    """Filter plain and decompressed lines before decoding. Only ASCII escapes can spell a session mark."""
+    escaped = escaped_marks(m.decode("utf-8") for m in marks).encode("ascii")
+
+    def hit(data: bytes) -> bool:
+        for mark in marks:
+            if mark in data:
+                return True
+        return bool(escaped and b"\\u00" in data and re.search(escaped, data))
+    return hit
 
 
 def _whole(n: object) -> bool:

@@ -148,7 +148,17 @@ def unquoted(name: str) -> str:
     and the characters survive (a lone surrogate, which has no UTF-8 form, stays a `\\udcXX` literal as before)."""
     if len(name) >= 2 and name[0] == name[-1] == '"':
         import codecs
-        return codecs.escape_decode(name[1:-1].encode("utf-8", "backslashreplace"))[0].decode("utf-8")
+        inner = name[1:-1]
+        try:
+            raw = inner.encode("utf-8")
+        except UnicodeEncodeError:
+            import re
+            # Keep backslash pairs intact. A single preceding backslash already escapes
+            # the one in the surrogate's literal spelling for escape_decode (#2291).
+            inner = re.sub(r"\\\\|\\?([\ud800-\udfff])",
+                           lambda m: rf"\\u{ord(m[1]):04x}" if m[1] else m[0], inner)
+            raw = inner.encode("utf-8")
+        return codecs.escape_decode(raw)[0].decode("utf-8")
     return name
 
 

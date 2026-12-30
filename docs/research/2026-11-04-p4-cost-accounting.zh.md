@@ -54,15 +54,15 @@ python /path/to/repo/scripts/eval/p4_long_session.py --recompute /path/to/p4dev-
 已公开的 22 行（`p4dev` 6、`p4final` 16）都存了 `session_match: true`，没有变化。
 
 附注（2026-12-02，#775）：臂摘要里可以出现 `side_cost_status = Pass` 同时 `cost_unknown > 0`。这是可接受的，不是 bug。
-`scripts/eval/p5_costs.py` 的 `costs()` 要求 `lead_usd` 和 `ccx_usd` 已知、账本归属一致（`:37`、`:40`、`:59`），它不读行的
+`scripts/eval/p5_costs.py` 的 `costs()` 要求 `lead_usd` 和 `ccx_usd` 已知、账本归属一致，它不读行的
 `cost_complete`。`cost_complete` 是在 `costs()` 之后才设置的，可能因为 `costs()` 看不到的原因变成 false（例如 `session_match`
-检查，`p4_long_session.py:1007-1008`；只凭行重放时沿用原行的值，`:1268`），所以 Pass 和 `cost_unknown` 可以并存。`aggregate`
-再把各行的 Pass 汇总（`p5_costs.py:62-66`）。Pass 不能替代 `cost_unknown`。每条判决路径各自按行挡住未知行：P4 总结的 `complete`
-要求 `cost_unknown == 0`（`p4_long_session.py:1174`，统计在 `:1090`）；预登记正文把 `cost_unknown > 0` 判 Unknown
-（`docs/research/prereg/2026-11-07-unified.md:70`、`:85`）；`unified_summary.py:532-533` 的 `unknown_cost_units` 统计未知行并传给
+检查，见 `p4_long_session.py` 的 `Episode.step`；只凭行重放时 `recompute_rows` 沿用原行的值），所以 Pass 和 `cost_unknown` 可以并存。`aggregate`
+再把各行的 Pass 汇总（`p5_costs.py`）。Pass 不能替代 `cost_unknown`。每条判决路径各自按行挡住未知行：P4 总结的 `complete`
+要求 `cost_unknown == 0`（`p4_long_session.py` 的 `summary`，由 `arm_summary` 统计）；预登记正文把 `cost_unknown > 0` 判 Unknown
+（[G3](https://github.com/SUPERD6/relayline/blob/33ab84a39da04c358e47f97744eff0ec70ae4713/docs/research/prereg/2026-11-07-unified.md?plain=1#L70)、[G4](https://github.com/SUPERD6/relayline/blob/33ab84a39da04c358e47f97744eff0ec70ae4713/docs/research/prereg/2026-11-07-unified.md?plain=1#L85)）；`unified_summary.py` 的 `baseline_block` 中，`unknown_cost_units` 统计未知行并传给
 `BS.baseline_verdict`；P5 门要求每行 `cost_complete is True` 且 `usd` 已知，另外还要求 `side_cost_status == "Pass"`
-（`p5_costs.py:97-99`）；配对分析要求 `valid()`，它要求 `usd` 已知（`unified_summary.py:137-143`），「全部行」分析把未知行按预留计。
-有些路径还额外要求 Pass（`p5_costs.py:99`、`:104`，`unified_summary.py:282`，`handover_overhead.py:170`）。`cost_known_usd`
+（`p5_costs.py` 的 `gates`）；配对分析要求 `valid()`，它要求 `usd` 已知（`unified_summary.py`），「全部行」分析把未知行按预留计。
+有些路径还额外要求 Pass（`p5_costs.py` 的 `gates`、`unified_summary.py` 的 `claude_usd`、`handover_overhead.py` 的 `unit`）。`cost_known_usd`
 名字上就是已知部分。所以要把 `cost_unknown` 和 `side_cost_status` 一起读。不改代码、字段和规则。已公开的 22 行（`p4dev` 6、
 `p4final` 16）`cost_complete` 全是 true（对本机留存、未提交的 `.ccx/eval/p4dev-results.jsonl` 和 `p4final-results.jsonl` 逐行数过），没有影响。
 
@@ -70,7 +70,7 @@ python /path/to/repo/scripts/eval/p4_long_session.py --recompute /path/to/p4dev-
 `p4_long_session.py` 的 `telemetry` 调用），而流式消息的 `output_tokens` 多是占位值，所以系统性偏低。下面的数字是对本机留存、
 未提交的 `.ccx/eval/p4final-results.jsonl`（16 行）逐字段数出来的：`lead_usage.output_tokens` 是 23 到 718；同一行本轮自己的
 `lead_result_usage.output_tokens`（本轮 `result.usage`）是 472 到 12142。`lead_model_usage` 是整个会话到目前为止的 `modelUsage`
-累计值（`p4_long_session.py:94-104`，`LeadCost.observe` 的 `:225`），所以只有第 1 轮能直接对比，第 2 轮及以后它包含了前面各轮。
+累计值（`p4_long_session.py` 的 `lead_result` 和 `LeadCost.observe`），所以只有第 1 轮能直接对比，第 2 轮及以后它包含了前面各轮。
 四条第 1 轮的行，`lead_usage` 对 `lead_model_usage`（第 1 轮时等于 `lead_result_usage`）：642/4815、23/713、26/591、574/4337。
 准确的数在哪：`p4final` 的 16 行看 `lead_result_usage`（本轮）；`p4dev` 的 6 行根本没存 result 用量字段，对不了；已发布的 22 行都没有
 `lead_summed_usage`（只有规则 v2 之后写的新行才有）。谁在读 `lead_usage`：p4 里没有任何读取方；`r5.lead_mix`（读 r5 结果文件）用它估算
@@ -80,9 +80,9 @@ token 构成，给 `--dry-run` 估别的 lead 模型的价格比，没数据时�
 r5 从 `result.usage` / `modelUsage` 取数，并把旧文件的 `lead_usage` 只当占位）。
 
 附注（2026-12-02，#776）：用了原生子 agent 的单元，在「`usage` 四个计数必须等于 `modelUsage` 计数」的规则下会判 `cost_unknown`
-（`LeadCost`，`p4_long_session.py:174` 起）：按代码，`LeadCost.observe` 里 `totals` 与 `expected` 只要有任何差值（`:194-196`），检查就失败，
+（`p4_long_session.py` 的 `LeadCost`）：按代码，`LeadCost.observe` 里 `totals` 与 `expected` 只要有任何差值，检查就失败，
 加上错误「modelUsage counters missing/invalid or differ from summed result.usage」，`lead_usd` 为 None，花费按预留记。这是按设计偏安全，
-不是数据损坏。只有 fat-context 诊断里的 `fatnative` 臂会碰到：默认臂没有 `Agent` 工具（`r3.py:271` 只给 `builtin` 加；`fat_arms.py` 的
+不是数据损坏。只有 fat-context 诊断里的 `fatnative` 臂会碰到：默认臂没有 `Agent` 工具（`r3.py` 的 `lead_argv` 只给 `builtin` 加；`fat_arms.py` 的
 `with_native_tools` 给 `fatnative` 加）。已发布的 22 行（本机留存、未提交的 `.ccx/eval/p4dev-results.jsonl` 和 `p4final-results.jsonl`）
 里都没有 `parent_tool_use_id`，所以没有用过子 agent；本机 `.ccx/eval/*-artifacts` 里的原始 lead 流这次没有重扫。发布前不改：没有真实带子 agent
 的流可以拿来验证规则（流里子 agent 消息的输出计数大概率同样是占位值，如 #771；这是推测，没在真实流里验证），不新增未验证的规则。

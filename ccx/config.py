@@ -14,6 +14,7 @@ import json
 import os
 import re
 import sys
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -435,6 +436,33 @@ def models_in_use(p) -> dict:
         return {}
 
 
+def _read_override(path: Path) -> dict | None:
+    # During replacement Windows may deny even the lookup. lexists alone would call that missing.
+    windows_settings = os.name == "nt" and path.name == "settings.toml"
+    if not windows_settings and not os.path.lexists(path):
+        return None
+    retries = 3 if windows_settings else 0
+    may_be_missing = windows_settings
+    while True:
+        try:
+            fh = open(path, "rb")
+        except FileNotFoundError:
+            if not may_be_missing:
+                raise
+            if not os.path.lexists(path):
+                return None
+            # The first save may have landed since open. Reopen once, immediately, even for a dangling link.
+        except PermissionError:
+            if not retries:
+                raise
+            retries -= 1
+            time.sleep(0.01)
+        else:
+            with fh:
+                return tomllib.load(fh)
+        may_be_missing = False  # after any failed open, disappearance is an error
+
+
 def load_config(p: Paths | None = None, *, documents: dict | None = None, unread: list | None = None) -> dict:
     """`unread`: a file that cannot be read is put into it and left out, where it is an error otherwise."""
     p = p or paths()
@@ -450,15 +478,14 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None, unread
     if documents is not None:
         documents[DEFAULT_TIERS] = cfg
     for f in (p.user_tiers, p.settings):          # hand-edited overrides, then `ccx config set`
-        if os.path.lexists(f):
-            try:
-                with open(f, "rb") as fh:
-                    over = tomllib.load(fh)
-            except (OSError, ValueError):
-                if unread is None:
-                    raise
-                unread.append(f)
-                continue
+        try:
+            over = _read_override(f)
+        except (OSError, ValueError):
+            if unread is None:
+                raise
+            unread.append(f)
+            continue
+        if over is not None:
             if documents is not None:
                 documents[f] = over
             cfg = _deep_merge(cfg, over)

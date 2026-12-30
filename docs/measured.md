@@ -461,6 +461,11 @@ CLIs work on your machine.** Run `ccx selftest` there; the acceptance list is in
   - the first event carries session_id;
   - the final result event carries `structured_output`, `usage`, `total_cost_usd`;
   - `--resume` reports per-call usage;
+    **Clarification (2026-12-02, Claude Code 2.1.309 and 2.1.316, [#817](https://github.com/SUPERD6/relayline/issues/817)).**
+    “Per-call” refers only to `result.usage` for the main conversation. If one call spans multiple turns,
+    the last `result.usage` covers only the last turn. On resume, `modelUsage` (tokens by model) and
+    `total_cost_usd` (cost) include the entire session up to that point. To count just this attempt, ccx
+    subtracts the pre-resume `cost-state` from those totals when the figures pass its checks.
   - a headless start with default flags is ~46k tokens, written to the 1-hour cache; with ccx's slim flags ~20k, and a repeat start (any project, within the hour) writes only ~0.65–2k.
 - **OpenAI GPT-6 docs:** `gpt-6-astra` / `gpt-6.1-sol` / `gpt-6-luna`; 6.1-sol efforts low/medium/high/xhigh/max.
 - **Codex hooks docs:** `[[hooks.SessionStart]]`; stdout is injected as developer context; new hooks must be trusted
