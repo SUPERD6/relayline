@@ -326,7 +326,8 @@ class Reads:
                       "spend": self._try("spend", lambda: self._spend(good), {"day": datetime.now().strftime("%Y-%m-%d"), "spent": {"unpriced": 1}}),
                       "projects": self._try("projects", lambda: self._projects(good, rows), [])}
         said = ("why", "fix", "ask", "title", "yourself")              # sentences in the caller's language are no news
-        parts = {part: (None, [part in self.unread, value if part == "spend" else [unsaid({k: v for k, v in x.items() if k not in said}) for x in value]])
+        plain = lambda x: {k: [o["key"] for o in v] if k == "options" else v for k, v in x.items() if k not in said}
+        parts = {part: (None, [part in self.unread, value if part == "spend" else [unsaid(plain(x)) for x in value]])
                  for part, value in {**everything, "projects": self._same_for_all(everything["projects"])}.items() if part in PARTS}
         everything["upto"], everything["news"] = "0.0", None           # when nothing can be kept: `changes` then says "all of it again"
         try:
@@ -485,6 +486,10 @@ class Reads:
                              "ask": key if more.pop("said", False) else say("api_need_" + key, self.p, lang=lang, **more.pop("words", {})),
                              "options": [], "in_words": True if to and now and not more.get("options") else None, **more}))
             return nid
+
+        def goes_on(f, rec) -> bool:
+            return ("go_on" in f.can() and not f.no_folder and not raised_cap(rec)                 # a higher cap is typed
+                    and not any(holds.held(x, "git") for x in f.folders))
         for r in (self.shared.agents or {}).get("rows", {}).get(lang, []):
             at = when(r["login"]["at"]) if r["login"]["source"] == "last_run" else None
             if "log_in" in r and (r["login"]["state"] == "no" or recent({"ts": at}, NEED_DAYS)):
@@ -500,20 +505,19 @@ class Reads:
             if f.state == "needs_the_person":
                 need("look", rid, "look", **of, why=f.told(rec.get("error")), yourself=f.told(waits_for_the_person(rec) or rec.get("error")))
             elif rec.get("kind") == "needs_write":
-                if not f.listed:                           # a decision for the person, never an answer to the read-only run
+                if not f.listed:                           # a decision for the person: words are no answer to the read-only run
                     result = rec.get("result")
                     summary = line(result.get("summary"), 400) if isinstance(result, dict) else ""
                     extra = raised_cap(rec)
                     cmd = " ".join([f"ccx run --after {rid} --mode write --brief-file FILE", *extra])
                     key = "api_do_write_higher" if extra else "api_do_write"
                     need("only_you", rid, "write", **of, why=re.sub(r"^NEEDS_WRITE\b[\s:：]*", "", summary, flags=re.I),
-                         yourself=say("api_no_folder" if f.no_folder else key, self.p, lang=lang, rid=rid, cmd=cmd))
+                         yourself=say("api_no_folder" if f.no_folder else key, self.p, lang=lang, rid=rid, cmd=cmd), to=("write", f.job.id),
+                         options=[{"key": k, "say": say("api_" + s, self.p, lang=lang)} for k, s in (("write", "let_write"), ("no", "not_needed")) if k == "no" or goes_on(f, rec)])
             elif f.listed and f.asks():
                 continue                                   # its list has that question, or the answer
             elif asked := f.asks():
-                goes_on = ("go_on" in f.can() and not f.no_folder and not raised_cap(rec)              # a higher cap is typed
-                           and not any(holds.held(x, "git") for x in f.folders))
-                need("question", rid, " ".join(asked), said=True, to=("job", f.job.id), now=goes_on, **of, yourself=self._to_type(f, lang, "answer"))
+                need("question", rid, " ".join(asked), said=True, to=("job", f.job.id), now=goes_on(f, rec), **of, yourself=self._to_type(f, lang, "answer"))
             elif cap:
                 need("cap", rid, "day" if day else "cap", **of, yourself=self._to_type(f, lang, "cap"))
             elif rec.get("kind") == "quota":
@@ -686,6 +690,8 @@ class Reads:
                     out["needs"] = safe
                     if "needs" not in bad:
                         out.setdefault("unread", []).append("needs")
+                # whether a job may change files is the person's to say: an AI is told of it, and offered nothing
+                out["needs"] = [{**n, "options": []} if (self.about.get(n["id"]) or ("",))[0] == "write" else n for n in out["needs"]]
         if "jobs" in only:
             rows = self._shown(caller, everything, scope)
             out["counts"] = {lane: sum(r["lane"] == lane for r in rows) for lane in LANES}

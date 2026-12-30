@@ -76,7 +76,7 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None,
                     b["usd"] = more[1]                   # what the form starts with
                 else:
                     act["buttons"][i] = _btn(b["label"], [*argv, *more], b["style"])
-            elif argv[:3] == ["ccx", "resume", rec["run_id"]] and not {"--max-usd", "--max-tokens"} & {*argv}:
+            elif argv[:3] in (["ccx", "resume", rec["run_id"]], ["ccx", "run", "--after"]) and not {"--max-usd", "--max-tokens"} & {*argv}:
                 act["buttons"][i] = _btn(b["label"], [*argv, *more], b["style"])
     return act
 
@@ -165,7 +165,7 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
     if kind == "needs_write":
         return {"kind": "decide", "what": "a_needs_write", "why": ["w_needs_write", {}],
                 "buttons": [show, _btn("b_allow_write",
-                                       ["ccx", "run", "--mode", "write", "--cwd", rec.get("cwd") or ".",
+                                       ["ccx", "run", "--after", rid, "--mode", "write",      # the same job, in its own folder
                                         f"Make the changes run {rid} listed as needed (see ccx show {rid})"],
                                        "primary"),
                             _btn("b_not_needed", ["ccx", "verify", rid, "--ok", "0", "--reason", "other", "--note",

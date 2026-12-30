@@ -29,6 +29,8 @@ from .swap import few
 from .wholejob import only_looked
 
 GO_ON = {"en": "Go on where you stopped, and finish the task.", "zh": "从断的地方接着做，把这件活做完。"}
+ALLOWED = {"en": "The person allows the changes to files that you asked for. Make those and nothing beyond them, and finish the task.",
+           "zh": "你要改文件的请求，主人同意了。只改你说要改的，不多改，把这件活做完。"}
 YES_FOR = 600                # seconds a yes can be given after it was asked for
 STOP_WAIT = 3                # seconds a stop waits for each job to end
 CHECKS = re.compile(r"(^|/)(conftest\.py|pytest\.ini|tox\.ini|setup\.cfg|pyproject\.toml|package\.json|makefile|\.gitlab-ci\.yml|"
@@ -165,7 +167,7 @@ class Does:
         f, row = self.reads._one(a["job"], caller, lang)
         # _one refreshed the needs. Their ids include both the run and its question. Never turn a stale
         # answer into an ordinary follow-up, which could take the mode of earlier work that changed files.
-        gone = "need" in a and self.reads.about.get(a["need"]) != ("job", f.job.id)
+        gone = "need" in a and self.reads.about.get(a["need"]) not in (("job", f.job.id), ("write", f.job.id))
         if gone and not args:                            # a repeated request may already have started (Plans.begin)
             raise Refused("changed", self._say("need_gone", a), self._say("look_again", a))
         if f.no_folder:
@@ -734,6 +736,13 @@ class Does:
             raise Refused("bad_request", "option: not one of them")
         if not to:
             raise Refused("cannot", self._say("do_it_yourself", a), need.get("yourself"))
+        if to[0] == "write":
+            if not option:                                 # words alone let nobody change files, whatever they say
+                raise Refused("cannot", self._say("pick_one", a), need.get("yourself"))
+            if option == "no":
+                return self._not_needed(to[1], own, a, caller)
+            said_in = lang or current(self.p)
+            return self._go_on({**a, "job": to[1], "mode": "write", "say": "\n".join(filter(None, (ALLOWED.get(said_in, ALLOWED["en"]), own)))}, caller, None)
         if not option and not own:
             raise Refused("bad_request", "give option or say")
         if to[0] == "job":
@@ -752,3 +761,18 @@ class Does:
             return self._done(need.get("job"), caller, a, "answer_goes_on")
         it = next(q["items"][i] for i, asked in decisions.held(q).items() if asked["id"] == to[2])
         return self._done(need.get("job"), caller, a, "answer_kept" if not (moved := list_on.held_up(to[1])) else "answer_waits" if moved["itself"] else "answer_branch", cmd=self.reads.list_goes_on(to[1], nod.standing(q), it))
+
+    def _not_needed(self, job: str, why: str, a: dict, caller: Caller) -> dict:
+        """The files a round that only read wanted to change stay as they are. Said of that round: what the job did before is not judged."""
+        with self._alone(job, a):
+            f, _ = self.reads._one(job, caller, a.get("lang"))
+            if self.reads.about.get(a["need"]) != ("write", f.job.id):             # answered meanwhile
+                raise Refused("changed", self._say("need_gone", a), self._say("look_again", a))
+            got = self._ccx(f, caller, "verify", f.rec["run_id"], "--ok", "0", "--reason", "other", f"--note={why or 'not needed'}")
+            if got.get("error") or got.get("refused"):
+                raise Refused("cannot", self._told(got.get("error") or got.get("why") or got["refused"], a))
+            self._note(a, caller, job=f.job.id)
+        out = self._done(f.job.id, caller, a, "write_not_needed")
+        if got.get("not_updated"):
+            out["done"]["say"] += self._say("queue_not_updated", a)
+        return out

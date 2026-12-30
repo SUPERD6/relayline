@@ -365,6 +365,15 @@ def test_the_line_that_answers_raises_a_cap_that_is_used_up(project):
     assert desk_events._decision(SimpleNamespace(row=row, parent=None), "x")["answer_command"] == f"ccx resume poor <text> {flag} {usd}"
 
 
+def test_letting_it_change_files_raises_a_cap_that_is_used_up(project):
+    p = paths()
+    rec = _run(p, project, "poor", ok=False, mode="read", kind="needs_write", result={"status": "blocked", "summary": "NEEDS_WRITE: edit x"},
+               max_usd_cap=1.0, attempts=[{"agent": "codex", "ae_usd": 1.2, "started_at": time.time() - 60}])
+    allow = needsyou._act(rec, None, time.time(), None)["buttons"][1]
+    assert allow["argv"][:6] == ["ccx", "run", "--after", "poor", "--mode", "write"] and allow["argv"][-2:] == jobcost.raised(rec)
+    assert (allow["spends"], allow["person"]) == (True, "write_mode")
+
+
 def test_linked_checkout_sees_main_project_board_and_tasks(project):
     tree = _linked(project, "feature")
     (tree / "src").mkdir()

@@ -644,7 +644,14 @@ class TestRealRuns(Env):
         self.assertEqual(by[ok["run_id"]]["act"]["kind"], "review")
         self.assertEqual(by[ok["run_id"]]["title"], "first")
         self.assertEqual(by[nw["run_id"]]["act"]["what"], "a_needs_write")
-        self.assertIn("--mode write", by[nw["run_id"]]["act"]["buttons"][1]["cmd"])
+        allow = by[nw["run_id"]]["act"]["buttons"][1]
+        self.assertIn("--mode write", allow["cmd"])
+        # #2336: it is the same job that goes on, so the request leaves the list
+        went = json.loads(self.ccx(*allow["argv"][1:], env={"FAKE_WRITE": "x.py=x = 3"}).stdout)
+        after = {p["run_id"]: p for p in pieces(ui.collect(Paths(self.hub)))}
+        rec = json.loads((Paths(self.hub).runs / went["run_id"] / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual((rec["resumed_from"], rec["mode"], rec["cwd"]), (nw["run_id"], "write", str(self.work)))
+        self.assertNotEqual(((after.get(nw["run_id"]) or {}).get("act") or {}).get("what"), "a_needs_write")
         snap = self.ccx("ui", "--export", str(self.work / "s.html"))
         self.assertEqual(snap.returncode, 0, snap.stderr)
         self.assertTrue((self.work / "s.html").exists())

@@ -222,7 +222,7 @@ class TestReads(AdapterEnv):
         self.assertIn("read-only", need["ask"])
         self.assertNotIn("in_words", need)
         self.assertNotIn("ccx resume", need["yourself"])
-        self.assertNotIn("answer", rows[rid]["can"])
+        self.assertEqual(([o["key"] for o in need["options"]], "answer" in rows[rid]["can"]), (["write", "no"], True))      # #2336: no words, a choice
         self.assertNotIn("need", rows[settled])
         self.assertIn("need", rows[soft])                     # ccx's guess is no permission from the person
         self.assertIn("answer", rows[failed]["can"])           # an unfinished job can fail its check and still need an answer
