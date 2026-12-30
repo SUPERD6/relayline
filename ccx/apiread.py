@@ -26,7 +26,7 @@ from .leadview import waits_for_the_person
 from .metering import cost_unknown
 from .needsyou import answer_line, raised_cap
 from .runroot import capped_piece, in_folder
-from .viewreader import Reader
+from .viewreader import Reader, RecordInfo
 
 PARTS = ("projects", "agents", "spend", "jobs", "needs")
 KINDS = {"job": "only_you", "big": "only_you", "held": "look", "queue": "look", "issue": "question"}        # what waiting.asks lists
@@ -287,9 +287,11 @@ class Reads:
         out = {}
         for root in {*self.catalog(), *(j.root for j in jobs.values() if j.root)}:
             try:
-                journal = queue.journal(root, self.p)
-                q = question_queue(root, journal, self.rd.records(journal, queue.read_event))
-                if self.rd.skipped.get(journal):
+                journal, owner = queue.journal_source(root, self.p)
+                info = RecordInfo(owner=owner)
+                events = self.rd.records(journal, queue.read_event, info=info)
+                q = question_queue(root, info.stat, events, info.node)
+                if info.skipped:
                     self.unread.add("needs")
             except DAMAGED:
                 self.unread.add("needs")

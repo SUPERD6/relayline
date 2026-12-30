@@ -73,13 +73,17 @@ def begun(p) -> bool:
 
 # ---- reading
 
-def _read(f: Path, wait: float = 3.0) -> bytes | None:
+def _read(f: Path, wait: float = 3.0, sources=None) -> bytes | None:
     """None when there is no such file. One that is refused (Windows: another program has it open) is asked for again
     for `wait` seconds, then it is an error: nothing is concluded from a file that was not read."""
     left = round(wait / 0.05)
     while True:
         try:
-            return f.read_bytes()
+            if sources is None:
+                return f.read_bytes()
+            with f.open("rb") as fh:
+                sources[f] = os.fstat(fh.fileno())
+                return fh.read()
         except (FileNotFoundError, NotADirectoryError):
             return None
         except PermissionError:
@@ -249,10 +253,11 @@ class Was:
     missing: int                        # lines ccx wrote that are not in the project's file here
     others: int = 0                     # copies that it could be as well
     sure: bool = False                  # taken without a question
+    head: dict = field(default_factory=dict, compare=False)
 
 
-def look(p, root: Path, wait: float = 3.0) -> Seen:
-    """Reads only. OSError when a file is there and cannot be read."""
+def look(p, root: Path, wait: float = 3.0, *, sources: dict[Path, os.stat_result] | None = None) -> Seen:
+    """Reads only. OSError when a file is there and cannot be read. For an answer, keep the open copies' identities."""
     there = in_project(root)
     data = None                                         # first: a line is written to the copy before it is here
     if _is_file(there):
@@ -260,7 +265,7 @@ def look(p, root: Path, wait: float = 3.0) -> Seen:
     taken_over = begun(p)                               # before the copy: `begin` can end in between
     for _ in range(2):                                  # again when it got another name in between
         mine = copy_of(p, root, wait)
-        copy = mine and _read(mine, wait)
+        copy = mine and _read(mine, wait, sources)
         if not mine or copy is not None:
             break
     data = data if data is None else data.replace(b"\r\n", b"\n")               # an older ccx on Windows
@@ -268,8 +273,8 @@ def look(p, root: Path, wait: float = 3.0) -> Seen:
         shown = _lines(data or b"")
         if not taken_over:                                                      # as an older ccx read it
             return Seen(_from_before(shown), source=there if data is not None else None)
-        old = _moved(p, root, shown, wait)
-        return (_compare(old.lines, shown, old.file, there) if old and old.sure else
+        old = _moved(p, root, shown, wait, sources)
+        return (_compare(old.lines, shown, old.file, there, old.head) if old and old.sure else
                 Seen([], shown, was=old, even=not _is_link(there)))
     lines, head = _body(copy), _event(copy.partition(b"\n")[0])
     if data is None:
@@ -302,7 +307,7 @@ def _compare(lines: list[bytes], shown: list[bytes], source: Path, there: Path, 
     return Seen(lines, strays, source, even=not any(left.values()) and not _is_link(there), head=head or {})
 
 
-def _moved(p, root: Path, shown: list[bytes], wait: float) -> Was | None:
+def _moved(p, root: Path, shown: list[bytes], wait: float, sources=None) -> Was | None:
     """The copy that may be of the folder `root` although `copy_of` found none. It is known by the folder's number when
     that folder is not where it was, by the path when another folder is there now, or by the first line of the queue
     file when there is nothing where it was.
@@ -321,13 +326,16 @@ def _moved(p, root: Path, shown: list[bytes], wait: float) -> Was | None:
             by = "lines"
         else:
             continue
-        lines = _body(_read(f, wait) or b"")
+        copy = _read(f, wait, sources) or b""
+        lines = _body(copy)
         if not _worth_asking(lines, bool(shown)):
             continue
         its = by == "number" and not head.get("twin")
         own, rest, no = own + its, rest + (not its), _said_no(head, root)
         if no != "here":
             old = Was(f, head["root"], lines, by, sum((Counter(lines) - have).values()))
+            if sources is not None:              # the cached header may predate the copy we just read
+                old.head = _event(copy.partition(b"\n")[0])
             found.append(((not its, f != file_for(p, root), old.missing, -len(lines), f.name), old,
                           by != "lines" and not old.missing and not no, its))
     if not found:

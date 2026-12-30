@@ -6,9 +6,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import board, config, ledger
@@ -33,6 +35,20 @@ class DisplayConfig:
             return documents[config.DEFAULT_TIERS], True
         self.last = cfg
         return cfg, False
+
+
+@dataclass
+class RecordInfo:
+    """The file the returned records came from, even on a cache hit. For a journal without a header,
+    pass its owning folder to keep that folder's number with the rows too."""
+    owner: Path | None = None
+    node: int | None = None
+    stat: os.stat_result | None = None
+    skipped: int = 0
+
+
+def _stamp(st):
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 
 class Reader:
@@ -102,34 +118,41 @@ class Reader:
         """Not to be read again until it changes: what `json_file` gave is what it holds, or it is damaged, not locked, and there is no old copy."""
         return self.current(f) or f not in self._json and f not in self._locked
 
-    def lines(self, f: Path, fold, start, *, strict=False):
+    def lines(self, f: Path, fold, start, *, strict=False, info: RecordInfo | None = None):
         """Fold each new complete line into a running state (fold(state, line) -> state); returns the state."""
         try:
             st = f.stat()
-            size = st.st_size
         except OSError:
             if strict:
                 raise
             return start
         key = (f, fold.__name__)                     # one file can be read for different things
         t = self._tail.get(key)
-        stamp = (st.st_dev, st.st_ino, size, st.st_mtime_ns, st.st_ctime_ns)
+        stamp = _stamp(st)
         if t is not None and t["stamp"] == stamp:
             return t["state"]
-        # A growing file is an append only if the bytes at both ends of the previous read still match.
-        # Same-length writes, replacement files and changed prefixes start a new cursor generation.
-        reset = t is None or size <= t["pos"] or stamp[:2] != t["stamp"][:2]
         try:
             with open(f, "rb") as fh:
+                # A replacement between the quick cache check and open belongs to a different cursor.
+                if info is not None:
+                    st = os.fstat(fh.fileno())
+                    stamp = _stamp(st)
+                size = st.st_size
+                # A growing file is an append only if the bytes at both ends of the previous read still match.
+                reset = t is None or size <= t["pos"] or stamp[:2] != t["stamp"][:2]
                 if not reset:
                     head = fh.read(min(t["pos"], 4096))
                     fh.seek(max(0, t["pos"] - 4096))
                     tail = fh.read(min(t["pos"], 4096))
                     reset = (hashlib.sha256(head).digest(), hashlib.sha256(tail).digest()) != t["edges"]
                 if reset:
+                    owner = info.owner if info else None
+                    node = owner.stat().st_ino if owner is not None else None
+                    if owner is not None and not os.path.samestat(st, f.stat()):
+                        raise OSError("journal moved while opening it")
                     self._line_generation += 1
                     identity = json.dumps([str(f), stamp, self._line_generation]).encode()
-                    t = self._tail[key] = {"pos": 0, "state": start, "rest": b"",
+                    t = self._tail[key] = {"pos": 0, "state": start, "rest": b"", "node": node,
                                            "source": hashlib.sha256(identity).hexdigest()[:20]}
                 fh.seek(t["pos"])
                 chunk = fh.read(size - t["pos"])
@@ -139,6 +162,7 @@ class Reader:
                 tail = fh.read(min(size, 4096))
                 t["edges"] = (hashlib.sha256(head).digest(), hashlib.sha256(tail).digest())
                 t["stamp"] = stamp
+                t["stat"] = st if info else None
         except OSError:
             if strict:
                 self._tail.pop(key, None)
@@ -154,19 +178,22 @@ class Reader:
                     t["state"] = fold(t["state"], line)
         return t["state"]
 
-    def records(self, f: Path, read_line, *, partial: bool = False) -> list[dict]:
+    def records(self, f: Path, read_line, *, partial: bool = False, info: RecordInfo | None = None) -> list[dict]:
         """Every record of a ledger, board or queue file, reading only what was added since the last call. The file's
         owner says what a line is: `read_line(line)` -> a record, or None when it cannot be read. Those lines are
         counted in `skipped`, and so is a file that cannot be opened (named in `shut`; meanwhile it gives what was read
         before). A last line without its newline is a record once it is whole, as in the owner's own
         reading; half of one is still being written: no record, not counted. `partial`: the caller could not get rows that
-        belong with these, so a file that is there counts as not opened."""
+        belong with these, so a file that is there counts as not opened. Supply a fresh `info` for the source and count."""
         key = (f, _fold_record.__name__)                # one state per file: it has one owner
         last = self._tail.get(key)
+        if info and last and (last["stat"] is None or info.owner is not None and last["node"] is None):
+            self._tail.pop(key)                        # no source for those rows, even as a fallback
+            last = None
         self.shut.discard(f)
         while True:
             try:
-                self.lines(f, _fold_record, {"read": read_line, "rows": [], "bad": 0}, strict=True)
+                self.lines(f, _fold_record, {"read": read_line, "rows": [], "bad": 0}, strict=True, info=info)
                 break
             except (FileNotFoundError, NotADirectoryError):
                 self.skipped[f] = 0
@@ -181,12 +208,16 @@ class Reader:
                 self.shut.add(f)
                 if not last:
                     self.skipped[f] = 1
+                    if info is not None:
+                        info.skipped = 1
                     return []
                 break
         t = self._tail[key]
         if partial:
             self.shut.add(f)
         self.skipped[f] = t["state"]["bad"] + (f in self.shut)
+        if info is not None:
+            info.stat, info.node, info.skipped = t["stat"], t["node"], self.skipped[f]
         rest = t["rest"].decode("utf-8", errors="surrogateescape")
         if rest.strip() and (row := read_line(rest)) is not None:
             return [*t["state"]["rows"], row]

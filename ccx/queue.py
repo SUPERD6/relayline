@@ -57,6 +57,12 @@ def journal(root: Path, p=None) -> Path:
     return queuecopy.read_from(p or paths(), root)
 
 
+def journal_source(root: Path, p) -> tuple[Path, Path | None]:
+    """The readable journal and, only before takeover, the folder whose number is not yet in a header."""
+    f = journal(root, p)
+    return f, root if f == _file(root) else None
+
+
 _WINDOWS = os.name == "nt"
 
 
@@ -335,13 +341,13 @@ def writable(root: Path) -> None:
         raise QueueUnreadable(str(exc)) from exc
 
 
-def _seen(root: Path, wait: float = 3.0):
+def _seen(root: Path, wait: float = 3.0, *, sources=None):
     """queuecopy.look. A file that is refused (Windows, another program has it open) is asked for again for `wait`
     seconds; still refused, it is an error: taken for empty, the next piece got an id already in use."""
     from . import queuecopy
     from .config import paths
     try:
-        return queuecopy.look(paths(), root, wait)
+        return queuecopy.look(paths(), root, wait, sources=sources)
     except OSError as exc:
         raise _unreadable(root, exc) from exc
 
@@ -352,10 +358,14 @@ def _that_count(seen, *, skip_damaged=True):
                    file=seen.source)
 
 
-def journal_events(root: Path) -> tuple[Path | None, list[dict]]:
-    """The source file and the events that count for writes, both from the same queue read."""
-    seen = _seen(root)
-    return seen.source, list(_that_count(seen))
+def journal_events(root: Path) -> tuple[os.stat_result | None, list[dict]]:
+    """For a locked answer, keep the identity of the open copy with the events that count for writes."""
+    sources = {}
+    seen = _seen(root, sources=sources)
+    events = list(_that_count(seen))
+    if seen.head.get("ev") == "queue":
+        events.insert(0, seen.head)
+    return sources.get(seen.source), events
 
 
 def load(root: Path, wait: float = 3.0) -> dict:

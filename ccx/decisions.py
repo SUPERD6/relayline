@@ -1,4 +1,5 @@
 """Queue questions. An unanswered question on the piece is itself the hold."""
+import os
 import uuid
 from pathlib import Path
 
@@ -42,15 +43,20 @@ def question_key(item: dict, question: dict, journal_id: tuple | None) -> str:
     return queue.request_digest([journal_id, item["id"], item.get("added"), item.get("hold_id"), item.get("run"), question])
 
 
-def question_queue(root: Path, journal: Path | None, events: list[dict]) -> dict:
-    """A reset starts the journal with a confirmation. Even a verbatim import of old questions then belongs to
-    the new copy. The initial takeover of an older queue keeps its questions unchanged."""
+def question_queue(root: Path, source: os.stat_result | None, events: list[dict], node: int | None = None) -> dict:
+    """The copy names its project by folder number. A pre-copy queue keeps that number on first takeover.
+    A reset can reuse both the folder and every event, so also bind it to the file the events came from."""
     q = queue.from_events(root, events)
+    if not q["items"]:
+        return q
+    if node is None and events[0].get("ev") == "queue":
+        node = events[0].get("node")
+    q["journal_id"] = (node,)
     first = next((e for e in events if e.get("ev") != "queue"), {})
     said = first.get("confirmed")
-    if journal and isinstance(said, dict) and said.get("ok") and said.get("ids") == ["deleted"]:
-        st = journal.stat()
-        q["journal_id"] = st.st_dev, st.st_ino, getattr(st, "st_birthtime_ns", None), first.get("ts")
+    reset = isinstance(said, dict) and said.get("ok") and said.get("ids") == ["deleted"]
+    if source and (reset or not node):
+        q["journal_id"] = node, source.st_dev, source.st_ino, getattr(source, "st_birthtime_ns", None), first.get("ts")
     return q
 
 
@@ -59,8 +65,8 @@ def decide(root: Path, question_id: str, answer: str, *, expected: str | None = 
         if expected is None:
             q = queue.load(root)
         else:
-            journal, events = queue.journal_events(root)
-            q = question_queue(root, journal, events)
+            source, events = queue.journal_events(root)
+            q = question_queue(root, source, events)
         items = q["items"]
         piece, sep, number = question_id.strip().partition(".")
         i = queue.norm_id(piece, items)
