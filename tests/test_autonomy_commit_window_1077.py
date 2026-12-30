@@ -443,7 +443,7 @@ def test_a_dismissal_of_the_original_before_the_last_check_stops_the_resume(tmp_
     assert f"already merged with run {last}" in again["note"] and "q accept" not in again["note"]
 
 
-@pytest.mark.parametrize("turned_down", [False, True])
+@pytest.mark.parametrize("turned_down", [None, "dismissed", "left_out"])
 def test_a_yes_after_the_merge_says_that_the_work_is_in_already(tmp_path, capsys, turned_down):
     """The link was saved this time: the answer is the same as without it, also once the merge was taken back. Also for one that was
     dismissed first, before a yes to the later run took it along."""
@@ -451,10 +451,11 @@ def test_a_yes_after_the_merge_says_that_the_work_is_in_already(tmp_path, capsys
     from ccx.commands import delegation
 
     repo, first, last = continued_work(tmp_path)
-    changed_record(first, verdict=None)
     p = paths()
+    if turned_down != "left_out":            # that is said of one that had been judged right
+        changed_record(first, verdict=None)
     if turned_down:
-        assert verdicts.dismiss(p, first)["dismissed"]
+        assert verdicts.dismiss(p, first)[turned_down]
         verdicts.verify(p, last, True, "include the earlier work after all")
     out = automerge.merge(p, last, L2, apply=True)
     assert out["merged"] and "warning" not in out and notin.merged(p.runs / first)
