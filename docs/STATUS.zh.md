@@ -1,9 +1,14 @@
 # 进度
 
-[English](STATUS.md) · 中文 · 更新于 2026-12-27 · 核对到 [60c4b8a1e](https://github.com/SUPERD6/relayline/commit/60c4b8a1ebff479230857eec0c557a50f6150323)
+[English](STATUS.md) · 中文 · 更新于 2026-12-30 · 核对到 [60c4b8a1e](https://github.com/SUPERD6/relayline/commit/60c4b8a1ebff479230857eec0c557a50f6150323)
 
-**12 月 27 日，Windows 实测。** 在 `b4081ee64` 上，ccx 把只读任务交给 Antigravity，收到了回复。
+**已发布的仍是 0.8.2**（PyPI，tag `v0.8.2`；没有对应的 GitHub Release）。到 `60c4b8a1e` 为止，main 比这个 tag 多 2490 个提交
+（[对比](https://github.com/SUPERD6/relayline/compare/v0.8.2...60c4b8a1e)），**都没有发布**。
+
+**最近一次报告的真实运行：12 月 27 日，Windows。** 在 `b4081ee64` 上，ccx 把只读任务交给 Antigravity，收到了回复。
 回执为 `UNVERIFIED`。这次没有验证另一端能否自动唤醒、接手写文件或通过独立检查。
+当时的 Antigravity 版本和运行记录都查不到（12 月 30 日查了 `docs/`、`changes/`，以及提到 Antigravity 或这个提交的 issue 和 PR；没读那台电脑的账本）。
+唯一来源是写这一页的人（[#2207](https://github.com/SUPERD6/relayline/pull/2207)），所以记下版本重跑一次之前，别拿它当依据。
 
 供接手时读的一页，由统筹维护。历史见[归档](STATUS-archive.zh.md)；
 改动见 [CHANGELOG](../CHANGELOG.md) 和[各 PR 记录](../changes/README.zh.md)；计划见 [ROADMAP](ROADMAP.zh.md)（追踪 issue [#528](https://github.com/SUPERD6/relayline/issues/528)）。
@@ -22,7 +27,7 @@
 
 1. 在工作台上从选项目走到开工和复核。核对实际目标、启动中的任务、仍需修正时的提示（[#2174](https://github.com/SUPERD6/relayline/issues/2174)、[#2167](https://github.com/SUPERD6/relayline/issues/2167)、[#2175](https://github.com/SUPERD6/relayline/issues/2175)）。
 2. 验证从指定分支开始（[#2176](https://github.com/SUPERD6/relayline/issues/2176)），以及任务忙时只排一次后续请求（[#2179](https://github.com/SUPERD6/relayline/issues/2179)）。重启后检查有无遗漏或重复。
-3. 分开核对交接的投递、读取和明确接手，记录受阻原因（[#1499](https://github.com/SUPERD6/relayline/issues/1499)）。锁定被测版本和验收条件，再比较结果。
+3. 做完 [#1499](https://github.com/SUPERD6/relayline/issues/1499)。主线上经 MCP 的交接已经有回执，收到回复和确认接受也分开记（[MCP 交接](mcp-handoff.zh.md)）。还差自动唤醒另一端和受阻原因。锁定被测版本和验收条件，再比较结果。
 
 ## 验收清单
 
@@ -56,68 +61,26 @@
 - **花费分级线——超了先问维护者：** 每组超 $15 且每份预登记超 $50（两条同时超），或累计超 $450。出处：维护者批准的三层方案（2026-11-25），统筹转述。$450 是硬上限，到 $380 时统筹停下汇报（[ROADMAP](ROADMAP.zh.md)「预算」：截至 11-30 约花 $119）。
 - 推送、合并、发版的授权，同机跑测试，改默认值，安全问题怎么报：见 [AGENTS](../AGENTS.md)。
 
-<details><summary>历史快照，包含 12 月 11 日记录及后续更正</summary>
+## 把握有多大
 
-[English](STATUS.md) · 中文 · 更新于 2026-12-11 · main 在 `4eb433c4`；**0.8.2 已上 PyPI**（tag `v0.8.2`；12-11 `pip index versions relayline` 列出 0.8.2 和 0.6.0）；该 tag 之后 main 又合入 151 个提交（`git rev-list --count v0.8.2..4eb433c4`），**未发布**；GitHub Release 页仍停在 0.7.0（12-11 `gh release list`）
+- **真跑过（Windows，已登录的 CLI），在主线上、0.8.2 之后：** Claude Code 和 Antigravity 在突然断掉后互相接手，人为切断，每个方向三件小活；
+  另有一次 Antigravity 真的用完额度，Claude Code 接着做完（12 月 23 日，`a43cb6ab`；[决定记录](../changes/crash-fallback-on.decision.md)）。
+  Antigravity 做过只读审查和几件可写的小活（[功能说明](features.zh.md)「Antigravity CLI」）。更早的真实运行和版本见[归档](STATUS-archive.zh.md#2026-12-11-的-statuszhmd2026-12-30-移到这里)。
+- **只有假 CLI、测试和 CI：** 上面「主线」里点名的几项（#2170、#2173、#2181），和它们之前的两大轮修复
+  （#2147、#2161，PR 正文写明没有对着真实 CLI 跑过）。测试通过不说明真实 AI 干活的质量。
+- **未验证，以最近一次写下的为准**（12 月 23、24 日）：写到一半额度用完；Claude Code 额度用完换 Antigravity；接手之后的返修和续跑；
+  Codex 突然断掉。12 月 11 日起就记着的：在 Linux 或 macOS 上用真账号跑 Claude Code 和 Codex。便宜先行和底线对照：**Unknown**。
+- **这一页没有逐个看过** 12 月 11 日到 27 日合入的 PR。这里没点名的，不等于验证过。
 
-**仓库里查到的最近一次真实运行（真实 CLI 和模型，不是假 CLI）：2026-12-01**，Claude Code 2.1.316（haiku，Windows）的 read 模式实测；其中 `ccx run --mode read --mcp` 没有启动仓库 `.mcp.json` 里的服务器（[威胁模型](threat-model.zh.md)）。**端到端走得最远：2026-11-29**，手动触发的接力，双向都走到回执，`ccx` 自己跑的检查通过（[演示](relay-demo.zh.md)）。12-11 又查了一次（`docs/`、`changes/`、12-10 以来已合并 PR 的正文；issue 评论没有逐条查，本机账本没读）：没有更新的带模型的 `ccx` 运行。新增一次只读的、只跑一条命令的实测：PR #1028 的正文记着 `ccx stats --summary` 在一台机器真实的 Codex 会话目录上跑了一次（320 个压缩会话全部读到，40.0 秒，第二次读缓存 14.8 秒，第二个数是 #1031 合入之前量的，之后在真实文件上没有重量）；它不是带模型的 `ccx` 运行，上面的日期不变。12-02 的实测（#792）是真 Claude Code 接假 API，不算。[#930](https://github.com/SUPERD6/relayline/issues/930) 的评论记着 OpenAI 官方插件（不是 `ccx`）12-09 跑过一次审查，不算在内。本页写到 12-11 为止；只有 2026-12-23 真撞上额度那次，和跟着它等的事项，是后来加的。
-
-**今天能做什么（PyPI 上的 0.8.2）：** 让 Claude Code、Codex 或 DeepSeek 把任务交给另一个，由 `ccx` 自己运行你选的检查，给回执、记账，共享上下文和记忆，运行可续跑。跨厂商手动接力（默认关、实验性）：手动保存的交接包带目标和明确的 `--check`；新主导手动启动（#625）。它**不是**自然的额度事件。**至今记录到的：真的撞上额度上限时 ccx 把活换给另一家，1 次；主导自己的对话，0 次。** 那一次（2026-12-23，Windows，主线，不在 0.8.2 里）：Antigravity 的周额度用完，ccx 把活换给 Claude Code，由它做完。当时还没写任何文件，审查是 Claude Code 审自己，不算独立审查。写到一半真撞上额度，还没验证过。安装在 CI 里的 Linux 和 macOS 上走过，只用 fake CLI（#624）。
-
-**上次更新之后合入**（UTC 12-11，`git log ee868d7d..4eb433c4`，35 个提交；不在 0.8.2；**除上面那一次只读实测外，都没有在真实 Claude / Codex 上跑过**）；默认变化见「决定」一节：
-
-- **压缩的 Codex 会话（#904，实验性）：** `ccx report`、`ccx stats --summary`、`ccx lead` 列表和 `ccx trial report` 现在会读它们，并带缓存，前提是机器上有能解 zstd 的解码器（Python 3.14+ 或 Node 22.15+）（#995 解码层，#1028 接进命令）；`trial report` 说出有几个文件没读全（#1036）；dsh 的压缩会话按 zstd 帧读，坏帧只计数（#1013，对应 #994）；`ccx doctor`（和 `ccx setup` 的健康检查）现在不带会话文件试起一次 Node，最多等 8 秒，说出它能不能读 zstd（#1042）；Node 在后一批自检失败时，本进程已读到的用量照常使用，`report` / `trial report` 结尾的提示改写成「没读全」而不是「没读」（#1041）；路由技能文件每次调用只查一次，九万条请求从约 15 秒降到约 2 秒（#1031）。
-- **损坏或特殊的日志、会话行不再让命令出错：** 只按 `\n` 分行，U+2028 之类不再把一条记录拆开（#1009、#1025、#1014、#1027）；末行被截断或含非 UTF-8 字节时只有那一行算坏记录（#1001、#1014、#1027），新记录不再粘在它后面（#996）；嵌套极深的一行（#1035）；board 或记忆里有坏记录时 `say`、`mem add` 等不再出错（#989）；有坏记录时 hook 不再丢掉同一批的其余记录（#981）；`mem compact` 的 seq 和分类名（#1032、#1022）；待处理的唤醒通知改成原子写（#998）；`lead --hint` 按 UTF-8 读钩子输入（#999）；项目概览读长 journal 的末尾（#1012）。
-- **撤销和文件名：** 文件名用 `-z` / 按字节读，开头空格、U+2028、回车符、非 ASCII 的名字按原样记录和比较（#1004、#1015、#1020）；`undo` 不再把名字多解一次引号，也不再读错旧的 `quotepath=false` 记录（#1029、#1038、#1040）；用不了的未跟踪列表在动任何文件前就拒绝（#985）；复制还原失败、运行里 `git add` 过的新文件，`ccx ui` 显示「部分撤销」（#988）。
-- **验收、hook、配置、CI：** 验收输出由 ccx 自己的线程读，放弃等待时保住已收到的部分（#984）；Linux 上验收超时或停止后，报告它起的、还在跑的进程，不结束它们（#1024）；hook 吞掉的错误会计数，`ccx doctor` 能看到（#990）；`delegate.user_words`、`review.contract_diag` 设成 false 不再存成 true（#986）；每个可改键只在一处声明（#983，不改行为）；CI 的 `test` 作业时限从 90 分钟改成 120 分钟（#1008）。
-
-**12-05 到 12-10 合入、同样不在 0.8.2：** 子 agent 不再带别家的登录（默认开，#918、#914、#915），`way` 和 `stop` 的修复，帮助瘦身，`doctor` 里指向 codex-plugin-cc 的一行；12-09、12-10 的撤销和页面修复、Windows 验收清理、文档目录（[12-09/10 清单](STATUS-archive.zh.md#2026-12-10-的-statuszhmd2026-12-11-移到这里)；[12-05 到 12-08 和更早的](STATUS-archive.zh.md#2026-12-08-的-statuszhmd2026-12-10-移到这里)）。
-
-**结果**（都是更早的）：共享上下文和记忆 Pass；便宜先行 **Unknown**，底线没测。数字、默认值和证据表见[归档](STATUS-archive.zh.md#2026-12-04-的-statuszhmd同日移到这里)；地图见 [map](map.zh.md)。
-
-</details>
-
-<details><summary>当时的待办、测试和问题清单</summary>
-
-1. **流水线（[#917](https://github.com/SUPERD6/relayline/issues/917)）：** 6 个 PR，A 到 F，不早于 12-13；和发布工作冲突时让路。
-2. **#904（压缩的 Codex 会话）剩下的：** 交接用的 `find_session` 读压缩会话要另写方案；`codex_parent` 的形状假设和 [#1026](https://github.com/SUPERD6/relayline/issues/1026) 一起看；其他读压缩文件的地方（`skillstats`、`recover`、`reqstats`）。[#919](https://github.com/SUPERD6/relayline/issues/919) 仍开着：#983 做了「每个可改键只在一处声明」；它的其他条目这里没有记录到开工许可。
-3. **等维护者先定的：** #888（终端里的 `ccx undo --apply` 不拒绝撤销正在运行的运行）、#924（`way` 的 solo 总花费漏掉第一轮）、#954（没有 `env` 表的自定义 provider：`--bare`、Codex 的 apps 和 plugins）、#976（`config set` 数字键的范围检查）。
-
-[ROADMAP](ROADMAP.zh.md) 里带日期的事项，除验证帖的日期外不变：第一次真实额度事件（#526、#541；12-20 前没有达成，验证帖往后等）、新手走查（#555）、验证帖（#554，原定 12-22；现在不定日期，等写到一半撞额度也验证过、发新版本时再说）、信号闸门 01-09、公开发布 2027-01-19。额度事件还没完成：2026-12-23 发生过一次，换另一家做完了，但当时还没开始写文件，审查也不独立。要写到一半撞上额度、另一家做完、审查独立，才算达成。
-
-## 把握有多大（简版）
-
-- **real（Windows，已登录 CLI）：** 双向派活、检查/审查、停止/续跑/记账、归档、DeepSeek 主导、讨论、看板、共享上下文 A/B 与第二轮、hc1/pg3b/hc2、批量/worktree/撤销、非 ASCII 路径/隐藏控制台、Codex 钩子、临时 Claude marketplace 安装、手动触发的双向接力。Claude Code 2.1.316（11-30/12-01）：read 模式的改动 #715、#730、#767；#768 只用真 git 2.54 实测，没有走真实 Claude Code。12-01 以来改过的撤销、停止、验收、续用记账行为没有带模型重新跑过。
-- **只有 fake CLI / 工程检查**（部分用了真 git 和本机真实进程）：12-05 以来合入的全部，包括 12-10 状态页之后的 35 个提交，它们只在假 CLI 和自动测试里跑过；一个只读的例外：#1028 的 `ccx stats --summary` 在一台机器真实的 Codex 会话上跑过（320 个压缩文件，Node v26.14.0，Windows 11；PR #1028 正文）。另有额度排序与接力、席位、角色、仪表盘、回执显示、卡住检测、worktree 基点、路由理由、评测脚本、Linux/macOS 安装走查（#624）、`no_cwd_exe`（#760）、#727 的 PATH 查找（只在 Windows、Python 3.11.9）。Codex 侧凭据保护是部分真实的（`codex-cli 0.164.0` 加假的密钥文件）。
-- **未验证：** 12-05 到 12-11 合入的任何改动在真实 Claude / Codex 运行上；#1041、#1042 在真实 Node 上（只用假 Node 测过；两个 PR 正文）；#1028 的 `report`、`lead`、`trial report` 在真实文件上、90 天窗口、真实的损坏、截断、超限或超时文件；#1024 在真实的 Linux 机器上（只有 CI；容器、WSL、老内核没跑）；#966 在其他 Windows 版本或高负载上；真实宿主里能不能看到提示出错的那行 stderr（#968）；codex-plugin-cc 除一次 `/codex:review` 之外（rescue、transfer、cancel 没跑）；真实 Codex / Claude 的并发写（#854、#882）；12-03 的默认变化和 #899；#853 的放行规则在真实 Claude 上；#805（`--fork`、Linux/macOS、更新版本）；带 MCP 服务器（#778）或放行 PowerShell（#777）的真实运行；主导自己的对话真的撞上额度；Linux/macOS 真机运行（#706、#650）；比 2.1.316 旧的 Claude Code 的 read 模式；Gemini CLI；Codex 桌面版 `say --now`；GitHub 上的 Codex 插件安装；2026-12-23 那一次之外的真实额度停止改派，以及写到一半时的；macOS 钥匙串就绪检查；共享上下文和记忆之外每个开关的收益、便宜先行（B 组）、底线（[#705](https://github.com/SUPERD6/relayline/issues/705)）：**Unknown**；肥上下文格（只有冒烟，$2.347，诊断性）。
-- **main 的测试**（`gh run list --branch main --workflow tests --limit 30`，12-11 20:41Z）：最新 30 次运行里，跑完的 28 次都通过，从 `b3c743cc`（12-11 04:10Z）到 `3c5f0a94`；`e1365780`（#1042）的那次还在跑，`4eb433c4`（#1041）的在排队；30 次里没有失败或取消的。偶发测试 #916、#944、#950、#893 的 issue 都已关闭，这 28 次里也没有失败；PR 运行没查。
-- **已知问题（开着 94 个，`gh issue list --state open --limit 500`，12-11 20:41Z）：**
-  - undo 和页面：#888、#891、#892、#874、#896、#897、#898、#901、#982。
-  - 会话、路由、hook：#878、#879、#886（续用竞态，未复现）、#885、#887、#842。
-  - 运行、验收、状态：#800、#801、#824、#825、#826、#827、#829、#832、#835、#837、#840、#843、#852、#941；配置：#976；`way`：#924；用量：#904、#961；读日志和会话：#1023、#1026、#1037；评测：#1006。
-  - 安全：#650、#706、#751、#765、#774、#777、#778、#805、#845、#954。
-  - 成本和评测：#771、#776、#789、#791、#807、#811、#814、#818、#819、#823、#844；文档：#808；介绍页外观：#973（建议，不排期）。
-  - 追踪：#528、#540（本页）、#541、#544、#526；其余是路线图任务和功能项。限制：评测任务集偏 Windows，不是所有 Python 项目的样本。
-
-</details>
+已知问题见[未关闭的 issue](https://github.com/SUPERD6/relayline/issues)。
 
 ### 待本人验证
 
-<details><summary>此前请维护者验证的条目，状态以各项最新记录为准</summary>
+11 月 18 日到 12 月 11 日提出，这里没查到答复。原文见[归档](STATUS-archive.zh.md#2026-12-11-的-statuszhmd2026-12-30-移到这里)。其中 #888、#924、#954 已关闭（12 月 30 日查）。
 
-- （2026-12-05）从 PyPI 用 pipx、插件和 `ccx setup` 做新手走查（#555；目前只有编码 agent 走过，约 1 分 08 秒，是下限）。
-- （2026-12-05）读并发布验证帖（#554，目标 12-22）；决定要不要给 0.8.2 做 GitHub Release，以及下一个版本何时传 PyPI（发布前传一次）。
-- （2026-12-05）额度接力：StopFailure 钩子对模拟事件有效（2026-11-10），手动触发的一次（2026-11-29）双向都到了回执；桌面版里真实额度用完是否触发，在真有一次之前是 Unknown（[docs/relay.zh.md](relay.zh.md)）。
-- （2026-12-05）在 Linux 或 macOS 上用真实 Claude Code（含 zsh）验证 read 模式（#706、#650）：需要你自己有的机器。已合入的 #761 在测试里用 Linux/macOS 的 bash 和 zsh 真跑过检查放行的输入，但没有跑真实 Claude Code。
-- （2026-12-05）决定肥上下文正式诊断的预算（$15–25，发布后），以及发布后要不要跑底线对照。
-- （2026-12-05）决定要不要设 `PYTHONUTF8=1`（Windows，#335），以及要不要用你自己的 `~/.codex` 做 Codex 侧凭据保护的真实验证（#289/#352；会在那里加持久 ACL）。
-- （2026-11-18）选 2–3 个项目开始真实使用 ccx（阶段 2）。
-- （2026-12-09，不急）codex-plugin-cc 已装好，`/codex:review` 跑过一次（[#930](https://github.com/SUPERD6/relayline/issues/930) 评论）；再试一次 `/codex:rescue`：这是「给插件派出去的活补验收」的前提（点名 rescue 的是那里 12-09 的第二条评论；[ROADMAP](ROADMAP.zh.md) 只写「等维护者真机试过」）。
-- （2026-12-09）逐条看一遍 #952 的六条代价（`changes/952.decision.md` 第二行）；两条路径的行为变化 12-10 已同意（统筹转述）。
-- （2026-12-10）决定 #954：没有 `env` 表的自定义 provider 要不要也加 `--bare`、关掉 Codex 的 apps 和 plugins。
-- （2026-12-11）决定 #924：`ccx way` 的总花费要不要包含它起的审查和修复轮，或另加字段给出整条链路的花费；现有 `usd` 的含义要不要改，需要先定（issue 正文）。
-- （2026-12-11）决定 #976：`config set` 收紧校验（数字键范围、统一类型报错）会让原来能存的值被拒绝，属于行为改变，要逐键决定（issue 正文）。
-- （2026-12-11）决定 #888：终端里的 `ccx undo --apply` 遇到还在运行的运行，是直接拒绝，还是只打一条醒目的提示。
-- （2026-12-11）决定 CI 要不要加一格 Python 3.14（#904 下的评论记着「维护者未定」）；现在压缩会话解码器的 Python 3.14 路线没有 CI。
-
-</details>
+- （11-18）选 2 到 3 个项目开始真实使用 ccx。
+- （12-05）从 PyPI 做新手走查（#555）。验证帖（#554），要不要给 0.8.2 做 GitHub Release，下一次上传的日期。
+- （12-05）桌面版里真的用完额度时，接力钩子会不会触发。在 Linux 或 macOS 上用真实 Claude Code 验证只读模式。
+- （12-05）肥上下文诊断的预算，要不要跑底线对照。`PYTHONUTF8=1`（#335）。Codex 登录文件保护的真实检查（#289、#352）。
+- （12-09）试一次 `/codex:rescue`（#930）。逐条看 #952 的六条代价。
+- （12-11）决定 #976（`config set` 的范围检查），以及 CI 要不要加 Python 3.14。
