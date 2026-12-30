@@ -27,6 +27,7 @@ from .printed import one_line
 from .prompts import still_asked
 from .queuerules import mode_of
 from .queueruns import asked_to_stop, runner
+from .runroot import in_folder
 from .transcript import redact_all
 from .verdicts import PARTIAL
 
@@ -478,6 +479,23 @@ def given_up(q: dict) -> dict[str, dict]:
 
 
 # ---------------------------------------------------------------- when the list goes on
+def command(root: Path, nod: Nod | None, it: dict) -> str:
+    """The command with which that list (`ccx q`) goes on with this piece: under a yes that does not cover it, a new one first."""
+    return f"ccx q{in_folder(root)} {'nod' if nod and not nod.allows(it) else 'run'}"
+
+
+def takes_up(root: Path, q: dict) -> dict[str, str]:
+    """{run: the command with which that list goes on with it}, for the runs it takes up again by itself: of the pieces to be
+    done (once more) and of those cut off under a yes. The earlier rounds of a piece it is at work on are not gone on with either.
+    Whoever goes on with a job asks this first, the page and MCP alike: both would do the work twice (#2315)."""
+    nod, out = standing(q), {}
+    for it in q["items"].values():
+        if it["status"] in ("todo", "doing"):
+            runs = (it.get("run"), it.get("live") if nod and it["status"] == "doing" else None, *(t.get("run") for t in it.get("tries") or ()))
+            out |= dict.fromkeys(filter(None, runs), command(root, nod, it))
+    return out
+
+
 def due(p, root: Path, cfg: dict, left_alone=lambda: False, *, mine: bool = False) -> dict:
     """When a list with a standing yes can go on, for whoever would wake the computer or start `ccx q run`.
     {"next": "now" | "at" (with "at", seconds, and "named": the end of its limit that a tool said, if it did) | "no",

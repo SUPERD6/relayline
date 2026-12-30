@@ -255,7 +255,7 @@ class Reads:
         review_on = self._try("jobs", lambda: review_tests.trigger(cfg.get("review") or {}) != "off", True)
         self.queues = self._queues(jobs)
         landed = {it.get("run") for q in self.queues.values() for it in q["items"].values() if it.get("merged")}
-        listed = {rid: cmd for root in self.queues for rid, cmd in self._held(root).items()}
+        listed = {rid: cmd for root in self.queues for rid, cmd in nod.takes_up(root, self.queues[root]).items()}
         came = self._try("jobs", self.seen.came, {})
         good, bad, tips = {}, {}, {}
         for job in jobs.values():
@@ -269,22 +269,7 @@ class Reads:
                 bad[job.id] = job
         return good, bad
 
-    def _held(self, root: Path) -> dict[str, str]:
-        """{run: the command with which that list goes on with it}, for the runs it takes up again by itself: of the pieces to be
-        done (once more) and of those cut off under a yes. The earlier tries of a piece it is at work on are not gone on with either."""
-        q, out = self.queues[root], {}
-        yes = nod.standing(q)
-        for it in q["items"].values():
-            if it["status"] in ("todo", "doing"):
-                last = it.get("run") if it["status"] == "todo" else it.get("live") if yes else None
-                runs = [rid for rid in (last, *(t.get("run") for t in it.get("tries") or ())) if rid]
-                out |= dict.fromkeys(runs, self.list_goes_on(root, yes, it))
-        return out
-
-    @staticmethod
-    def list_goes_on(root: Path, yes, it: dict) -> str:
-        """The command with which that list (`ccx q`) goes on with this piece: under a yes that does not cover it, a new one first."""
-        return f"ccx q{in_folder(root)} {'nod' if yes and not yes.allows(it) else 'run'}"
+    list_goes_on = staticmethod(nod.command)
 
     def _queues(self, jobs) -> dict[Path, dict]:
         out = {}
