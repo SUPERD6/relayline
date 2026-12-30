@@ -17,6 +17,7 @@ from .rungs import split_spec
 from .tiermodels import whose
 
 WISHES = ("not_these", "reviewer", "no_review", "check", "check_cmd")
+PLACES = ("page", "line")                    # where a call of the person's comes from, as the records name who asked
 ROOMS, SEEN = "api-jobs", "api.db"           # in the state folder: the jobs begun at the page, and what was wished of them
 
 

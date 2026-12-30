@@ -232,9 +232,6 @@ def _cap(d: dict) -> str | None:
         "it leaves out what has no known price" if free else ""))) or None
 
 
-USD = 2.0          # of a job, where neither the entry nor `[run] max_usd` says
-
-
 class Jobs:
     def __init__(self, state: Path, room: str, actor: str, level: str = "look", *, checks: dict | None = None,
                  max_usd: float | None = None, wait_limit: int = SHORT_WAIT, rules_ok: bool = False):
@@ -413,10 +410,12 @@ class Jobs:
         if last:
             from . import jobcost
             try:
-                jobcost.look(self.p, last, {"max_usd": self._cap_for(last), "caps_given": ("max_usd",)})
+                jobcost.look(self.p, last, {"max_usd": self._cap_for(last), "usual_cap": True,
+                                             "caps_given": ("max_usd",) if self._max_usd is not None else ()})
             except jobcost.JobSpent as exc:
+                job, _, _, legacy = jobcost.caps_now(self.p, last)
                 how = ("--max-usd of this connection" if exc.flag == "--max-usd" and self._cap_for(last) == self.max_usd
-                       else f"`ccx resume {last['run_id']} {exc.flag} N` in a terminal")
+                       and jobcost.of_connection(job, legacy) else f"`ccx resume {last['run_id']} {exc.flag} N` in a terminal")
                 raise Rejected(f"{exc.used} Only the person can raise it ({how}): tell them what is done and what is "
                                "left") from None
         refusal = self._consent(mode, last)
@@ -891,22 +890,31 @@ class Jobs:
                 pass
         brief = folder / f"{uuid.uuid4().hex}.md"
         brief.write_text(task, encoding="utf-8", newline="")
-        cap = self._cap_for(last)
-        return [*argv, "--from", "user" if self.program else self.actor, "--max-usd", str(cap),
-                *(["--usual-cap"] if cap == self.max_usd else []), "--brief-file", str(brief)]
+        # A default is looked up at the other end, including after --bg. Passing its value would name a cap for the job.
+        if self._max_usd is None:
+            other = self._outside_cap(last)
+            limits = ["--max-usd", str(other)] if other and other < self.max_usd else ["--usual-cap"]
+        else:
+            cap = self._cap_for(last)
+            limits = ["--max-usd", str(cap), *(["--usual-cap"] if cap == self.max_usd else [])]
+        return [*argv, "--from", "user" if self.program else self.actor, *limits, "--brief-file", str(brief)]
 
     @property
     def max_usd(self) -> float:
         """The cap of a job: the entry's own, else the one every way of giving work has. An AI's jobs always have one."""
         from . import jobcost
-        return self._max_usd if self._max_usd is not None else jobcost.from_settings(config.load_config(self.p)) or USD
+        return self._max_usd if self._max_usd is not None else jobcost.from_settings(config.load_config(self.p), connection=True)
 
     def _cap_for(self, last: dict | None) -> float:
         """The cap of the whole job: this connection's, or the lower one last given to it outside of here."""
+        own = self.max_usd
+        return min(own, self._outside_cap(last) or own)
+
+    def _outside_cap(self, last: dict | None) -> float | None:
         from . import jobcost
         found = jobcost.runs(self.p, last)[0] if last else {}
         theirs = jobcost.named_last({rid: r for rid, r in found.items() if not self._started_here(rid)}, "max_usd") or {}
-        return min(self.max_usd, theirs.get("max_usd_cap") or self.max_usd)
+        return theirs.get("max_usd_cap")
 
     def _place(self) -> list[str]:
         """The bound project: by its catalog entry when it has one, so that the job is told about it."""
