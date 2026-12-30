@@ -522,24 +522,23 @@ def worktree_clean(it: dict) -> bool:
 
 
 def repair_landed(root: Path, it: dict) -> bool:
-    """Check the repair's checkout even after git worktree move. With the checkout removed,
-    the old branch tip alone is no evidence of a delivery after the recorded merge."""
-    if not (Path(it["worktree"]) / ".git").exists():
-        branch = it.get("branch")
-        if not branch or branch == "HEAD":
-            return False
-        ref = f"refs/heads/{branch}"
-        rc, out = autonomy._git(root, "for-each-ref", "--format=%(refname)%00%(worktreepath)%00", ref)
-        name, _, path = out.partition("\0")
-        if rc or name != ref or not path.endswith("\0") or path.count("\0") != 1:
-            return False
-        if path == "\0":
-            return branch_landed(root, it, since=it["merged"])
-        moved = Path(path[:-1])
-        if not (moved / ".git").is_file():
-            return False
-        it = {**it, "worktree": str(moved)}
-    return branch_landed(root, it) and worktree_clean(it)
+    """Use the repair's current checkout. The old path may now point to a different clean tree.
+    Without a checkout, only commits beyond a recorded merge can prove a later delivery."""
+    branch = it.get("branch")
+    if not branch or branch == "HEAD":
+        return False
+    ref = f"refs/heads/{branch}"
+    rc, out = autonomy._git(root, "for-each-ref", "--format=%(refname)%00%(worktreepath)%00", ref)
+    name, _, path = out.partition("\0")
+    if rc or name != ref or not path.endswith("\0") or path.count("\0") != 1:
+        return False
+    if path == "\0":
+        return bool(it.get("merged") and branch_landed(root, it, since=it["merged"]))
+    checkout = Path(path[:-1])
+    if not (checkout / ".git").is_file():
+        return False
+    current = {**it, "worktree": str(checkout)}
+    return branch_landed(root, current) and worktree_clean(current)
 
 
 def landed_head(root: Path, it: dict) -> str | None:

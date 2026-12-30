@@ -75,7 +75,8 @@ def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:
         return settled
     from .accept import landed_head
     now = {**it, **settled}
-    if not it.get("merged") and wq.awaiting_merge(now) and (head := landed_head(root, it)):
+    if (not it.get("merged") and wq.settled_run(now) == now.get("run")
+            and wq.awaiting_merge(now) and (head := landed_head(root, it))):
         return {**settled, "merged": head}
     again = it.get("verdict") is True and wq.settled_run(it) == settled.get("verdict_run")
     held = held_for_merge(root, now, again=again)
@@ -128,7 +129,7 @@ def held_for_merge(root: Path, now: dict, *, again: bool = False, by_run: bool =
         return {} if again else hold
     if unfinished.of_piece(p, root, top, now) or taken_out(p, root, own_runs(now), some=not again):
         return hold
-    if now.get("merged"):
+    if now.get("merged") or wq.settled_run(now) != now.get("run"):
         if (again and not by_run) or repair_landed(root, now):
             return {"verified_run": None}
         return hold
@@ -390,7 +391,7 @@ def _redo_of(p, record: dict, first: str | None) -> tuple[bool, str | None]:
 
 def _redone(p, record: dict, it: dict) -> tuple[bool, str | None]:
     """A possible repair of a rejected run, including when the first no is on a resume of approved work."""
-    if p and it.get("verdict") is True and it.get("worktree"):
+    if p and it.get("verdict") is True and (it.get("worktree") or (record.get("verdict") or {}).get("ok") is False):
         return _redo_of(p, record, it.get("run"))[0], None
     if it.get("verdict") is not False:
         return False, None

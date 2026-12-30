@@ -149,6 +149,60 @@ class TestRedoEvidence(RejectEnv):
         new = self.redo(rejected, "20990101-000000-redo", check=None)
         return first, readers, new
 
+    def test_rejecting_the_original_via_done_holds_indirect_readers(self):
+        self.repo()
+        a = self.piece("writer", {"a.txt": "old\n"})
+        self.accept(a)
+        first = self.items()[a]
+        b = queue.add(self.work, "middle", "read a.txt", deps=[a], mode="read")["id"]
+        self.q("done", b, "--ok", "1")
+        c = queue.add(self.work, "follow up", "read indirectly", deps=[b], mode="read")["id"]
+        self.assertEqual(self.ready(), [c])
+        self.q("done", a, "--ok", "0")
+        self.redo(first["run"], "20990101-000000-redo", check=None)
+        self.assertEqual(self.ready(), [])
+        self.assertEqual(self.q("ls", "--long", "--gate")["ready"], [])
+        calls = len(self.calls())
+        self.assertEqual(self.q("run", "--once")["results"], [])
+        self.assertEqual(len(self.calls()), calls)
+
+    def test_repair_in_a_moved_tree_after_a_manual_merge_is_still_pending(self):
+        first, c, d, new, _ = self.repair_after_reader("merged by hand", reapprove_old=False)
+        moved = self.work.parent / "moved tree"
+        git(self.work, "worktree", "move", first["worktree"], str(moved))
+        self.assertEqual(git(self.work, "show", "HEAD:a.txt"), "old")
+        self.verdict(new, True)
+        self.assertEqual(self.ready(), [])
+        git(moved, "commit", "-qm", "repair", "--", "a.txt")
+        git(self.work, "merge", "--no-edit", first["branch"])
+        self.verdict(new, True)
+        self.assertEqual(self.ready(), [c, d])
+
+    def test_an_unrelated_clean_tree_at_the_old_path_is_not_the_repair(self):
+        first, readers, new = self.unmerged_repair(indirect=True)
+        moved = self.work.parent / "moved tree"
+        git(self.work, "worktree", "move", first["worktree"], str(moved))
+        git(self.work, "worktree", "add", "--detach", first["worktree"], "HEAD")
+        self.verdict(new, True)
+        self.assertEqual(self.ready(), [])
+        git(moved, "commit", "-qm", "repair", "--", "a.txt")
+        git(self.work, "merge", "--no-edit", first["branch"])
+        self.verdict(new, True)
+        self.assertEqual(self.ready(), readers)
+
+    def test_a_rejected_resume_in_place_needs_approval_of_the_newest_write(self):
+        a, b, original = self.first_done_second_waiting()
+        self.verdict(original, True)
+        prior = self.redo(original, "20980101-000000-more", check=None)
+        self.verdict(prior, False)
+        new = self.redo(prior, "20990101-000000-redo", check=None)
+        self.verdict(prior, True)
+        self.assertEqual(self.ready(), [])
+        self.assertEqual(self.q("ls", "--long", "--gate")["ready"], [])
+        self.verdict(new, True)
+        self.assertEqual(self.items()[a]["verdict_run"], new)
+        self.assertEqual(self.q("ls", "--long", "--gate")["ready"], [b])
+
     def test_the_first_no_can_be_on_a_resume_after_the_merge(self):
         first, readers, new = self.unmerged_repair(reject_resume=True, indirect=True)
         self.assertEqual(self.ready(), [])

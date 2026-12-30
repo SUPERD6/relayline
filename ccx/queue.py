@@ -1362,8 +1362,14 @@ def waits_for(q: dict, it: dict) -> list[str]:
 
 def _pending_repairs(q: dict) -> list[str]:
     """#2303: indirect readers wait for the same repair as direct ones, even after a no via q done."""
-    return [i for i, it in q["items"].items() if it.get("worktree")
-            and (it.get("latest_run") or it.get("verdict_run")) not in (None, it.get("run")) and not accepted(it)]
+    def pending(it):
+        # q done --ok 0 leaves a failed piece, outside judged()'s scan of completed work.
+        if it.get("status") == "failed" and it.get("verdict") is False and it.get("run"):
+            return True
+        latest = it.get("latest_run") or it.get("verdict_run")
+        return it.get("worktree") and latest not in (None, it.get("run")) and not accepted(it)
+
+    return [i for i, it in q["items"].items() if pending(it)]
 
 
 def _dispatch_deps(q: dict, it: dict, repairs: list[str]) -> list[str]:
