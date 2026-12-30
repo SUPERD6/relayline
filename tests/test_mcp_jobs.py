@@ -91,7 +91,8 @@ class JobsEnv(AdapterEnv):
 
     def setUp(self):
         super().setUp()
-        self.env.pop("CCX_GEMINI_BIN")
+        # Only the two fakes unless a case adds another. CCX_NO_LOCATE still allows PATH.
+        self.env.update(CCX_GEMINI_BIN="none", CCX_ANTIGRAVITY_BIN="none", CCX_DSH_BIN="none")
         self.top = Path(tempfile.mkdtemp()).resolve()
         self.repo, self.state = self.top / "project 空格", self.top / "state"
         self.repo.mkdir()
