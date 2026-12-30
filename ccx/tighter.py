@@ -145,7 +145,7 @@ def _roles(now: dict, then: dict) -> dict:
 
 def _strictest(key: str, a, b):
     order = ROLE_STRICTNESS[key]
-    return max(a, b, key=order.index) if a in order and b in order else a
+    return max(a, b, key=order.index) if all(any(same(x, one) for one in order) for x in (a, b)) else a
 
 
 def _defaults(now: dict, then: dict) -> dict:

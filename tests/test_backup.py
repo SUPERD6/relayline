@@ -982,7 +982,7 @@ def test_a_yes_counts_only_when_both_sides_say_it_the_same_way(hub, key, here, p
     assert (key in dict(got["yes_not_taken"])) is not after
 
 
-@pytest.mark.parametrize("here,pack_says", [("0", "false"), ("1", "true"), ("true", "1")])
+@pytest.mark.parametrize("here,pack_says", [("0", "false"), ("0", "true"), ("1", "true"), ("true", "1"), ("false", "1")])
 def test_the_worktree_of_a_role_stays_as_it_was_written_here(hub, here, pack_says):
     hub.user_tiers.write_text(f"[roles.defaults.builder]\nworktree = {pack_says}\n", encoding="utf-8")
     pack = Path(backup.make(hub, "test")["pack"])
@@ -992,6 +992,13 @@ def test_the_worktree_of_a_role_stays_as_it_was_written_here(hub, here, pack_say
     now = load_config(hub)["roles"]["defaults"]["builder"]["worktree"]
     assert (type(now), now) == (type(was), was)
     assert "roles.defaults.builder.worktree" in dict(got["yes_not_taken"])
+
+
+def test_the_preview_of_a_restore_names_a_setting_that_differs_only_in_its_kind(hub):
+    hub.user_tiers.write_text("[run]\ngo_on = true\n[review]\nlate = true\n", encoding="utf-8")
+    pack = Path(backup.make(hub, "test")["pack"])
+    hub.user_tiers.write_text("[run]\ngo_on = 1\n[review]\nlate = true\n", encoding="utf-8")
+    assert backup.brings(hub, pack)["settings"] == ["run.go_on"]
 
 
 def test_settings_are_the_same_only_with_the_same_kind_of_value():
