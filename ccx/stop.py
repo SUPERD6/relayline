@@ -450,11 +450,13 @@ def _unknown(run_id: str, rec: dict, why: str = "", left=None) -> dict:
 def record_guard(run_dir, *, required=False):
     """Serialize abandonment with the live owner's intermediate run.json writes."""
     try:
-        lock = oslock.take(run_dir / "record.lock", 5, lambda: oslock.Unlockable("run record is busy"))
-    except oslock.Unlockable as e:
+        lock = oslock.take(run_dir / "record.lock", 5, lambda: oslock.Busy("run record is busy"))
+    except (oslock.Unlockable, oslock.Busy) as e:
         if required:
             raise RuntimeError(f"Cannot abandon without locking the run record: {e}") from e
-        yield False              # the owner can still save ordinary progress, but cannot safely register a PID
+        # Busy (False): the owner can still save ordinary progress, but cannot safely register a PID. No lock can be had
+        # there (None): --abandon is refused as well, so the PID is written as ever and `ccx stop` finds the agent.
+        yield None if isinstance(e, oslock.Unlockable) else False
         return
     try:
         yield True
@@ -464,7 +466,7 @@ def record_guard(run_dir, *, required=False):
 
 def _abandon(p: Paths, run_id: str) -> dict:
     why = ("Abandoned. A registered agent may still be running. If it was still starting without a recorded "
-           "PID, its ccx process cancels the launch.")
+           "PID, its ccx process cancels the launch or ends the agent.")
     rec = ledger.load_run(p, run_id)
     if rec.get("state") == "running":
         asked, behind = time.time(), lead.behind()
@@ -859,7 +861,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
             if preparing and not rec.get("pid"):    # #1046: the request is in; the run sees it before the sub-agent
                 out.update(requested=True, why=(
                     "stop requested. The run is still preparing (no sub-agent PID recorded). Its ccx process "
-                    "cancels the launch before sending the task and ends the run as user_stopped. If it is "
+                    "cancels the launch, or ends the agent if its PID could not be written down, and ends the run as user_stopped. If it is "
                     "still running after a while (its ccx process may already be gone), run `ccx stop "
                     f"{run_id}` again once nothing has changed in it for 10 minutes: that closes it (or the sweep behind "
                     f"`ccx show` has closed it as interrupted by then). See `ccx show {run_id}`."))

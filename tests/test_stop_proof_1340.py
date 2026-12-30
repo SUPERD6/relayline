@@ -276,6 +276,31 @@ class TestStopRace(StopEnv):
             delegate._write_record(folder, {**rec, "session_id": "late"})
             self.assertEqual(self.record(self.rid)["session_id"], "first")
 
+    def test_a_hub_that_takes_no_locks_still_has_the_pid(self):
+        """Nothing can abandon a run there, so nothing is to be waited for: without the PID `ccx stop` would not find the agent."""
+        from ccx.stop import stop
+        folder, known = self.put(pid=None), threading.Event()
+        with mock.patch.object(oslock, "take", side_effect=oslock.Unlockable("no locks here")):
+            rec = {**self.record(self.rid), "pid": 4321, "ccx_pid": 1234, "session_id": "s"}
+            self.assertIs(delegate._write_record(folder, rec, known), True)
+            self.assertTrue(known.is_set())
+            with self.assertRaisesRegex(RuntimeError, "Cannot abandon"):
+                stop(Paths(self.hub), self.rid, abandon=True)
+        now = self.record(self.rid)
+        self.assertEqual((now["pid"], now["ccx_pid"], now["session_id"], now["state"]), (4321, 1234, "s", "running"))
+
+    def test_a_run_closed_while_this_ccx_had_no_lock_is_not_registered(self):
+        folder, known, write = self.put(pid=None), threading.Event(), ledger.write_record
+
+        def closed_meanwhile(run_dir, record):
+            write(run_dir, record)
+            self.assertTrue(ledger.claim_final(run_dir, "ccx abandon"))
+
+        with mock.patch.object(oslock, "take", side_effect=oslock.Unlockable("no locks here")), \
+                mock.patch.object(ledger, "write_record", closed_meanwhile):
+            self.assertIs(delegate._write_record(folder, {**self.record(self.rid), "pid": 4321}, known), False)
+        self.assertFalse(known.is_set())
+
     def test_abandon_releases_record_lock_before_accounting(self):
         from ccx.stop import stop
         folder = self.put(current={"agent": "codex", "model": "fake", "rung": "fake", "t0": time.time()})
@@ -335,7 +360,7 @@ class TestStopRace(StopEnv):
 
         def execute(*a, on_start, on_session, stop_file, **kw):
             def started(pid):
-                with mock.patch.object(oslock, "take", side_effect=oslock.Unlockable("busy")):
+                with mock.patch.object(oslock, "take", side_effect=oslock.Busy("busy")):
                     known = on_start(pid)
                 began.append((stop_file.parent.name, pid, known))
                 return known
@@ -398,7 +423,7 @@ class TestStopRace(StopEnv):
                     with mock.patch.object(delegate, "_write_record", close_after_write):
                         return on_start(pid)
                 if busy:                    # the owner could not serialize its write with the closer
-                    with mock.patch.object(oslock, "take", side_effect=oslock.Unlockable("busy")):
+                    with mock.patch.object(oslock, "take", side_effect=oslock.Busy("busy")):
                         known = on_start(pid)
                     replies.append(stop(p, rid, abandon=True))
                     return known

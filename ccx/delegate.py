@@ -1721,9 +1721,11 @@ def _write_record(run_dir: Path, record: dict, registered: threading.Event | Non
         with stop.record_guard(run_dir) as locked:
             if (run_dir / "final.lock").exists():
                 return False
-            if not locked and record.get("pid"):
+            if locked is False and record.get("pid"):
                 return None      # never race --abandon to publish a PID without the lock
             ledger.write_record(run_dir, record)
+            if locked is None and (run_dir / "final.lock").exists():
+                return False     # no lock for this ccx, but one for whoever closed the run meanwhile
             if registered is not None and record.get("pid"):
                 registered.set()  # publish before --abandon can claim final.lock, even if the checkpoint fails
     else:

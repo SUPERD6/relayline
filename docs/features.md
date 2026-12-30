@@ -699,7 +699,9 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
 
      During preparation, both `ccx stop <run_id>` and `ccx stop <run_id> --abandon` cancel the pending launch.
      If ccx has already created the child process but has not recorded its process ID (PID), ccx ends that
-     process without sending the task. A plain stop also cancels a task still waiting to be sent after registration.
+     process without sending the task. If another process held the run record for 5 seconds just then, the agent
+     begins without a recorded PID until its session is known. A stop in that time, with `--abandon` too, ends it.
+     A plain stop also cancels a task still waiting to be sent after registration.
 
      `--abandon` (experimental, run IDs only) marks the run `abandoned`. Once the PID is recorded, this leaves the
      agent running without checking for exit. Its own ccx still enforces timeout and cost limits. Use plain
