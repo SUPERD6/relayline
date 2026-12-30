@@ -9,6 +9,9 @@
 `defaults.auto_escalate`、`subagent.clean`、`subagent.codex_lean_tools`、`review.fix_rereview`、`review.context`。
 它们写在 `<hub>/ccx/tiers.toml` 里，只写要改的键。
 
+在 Windows 上，另一条命令保存 `<hub>/ccx/settings.toml` 时，读取可能短暂受阻。打开文件被拒绝时，
+ccx 每隔 10 毫秒重试一次，最多重试 3 次。若仍被拒绝，或 TOML 格式有误，正常加载配置时仍会报错。
+
 ## 日常用的
 
 | 设置 | 干什么 | 默认 | 什么时候改 |

@@ -4,12 +4,28 @@ real ~/.ccx hub, ~/.codex, ~/.claude or ~/.dsh of the machine it runs on, and te
 other. No test finds a real agent CLI on its own either (e.g. a desktop app's bundled dsh from the registry):
 CCX_NO_LOCATE is set before any test, so the ccx processes the tests start inherit it (CCX_NO_START_SUMMARY too).
 Nor does a test write into the checkout's own .ccx/ (tests/_ccx_repo_outputs.py, issue #506)."""
+import importlib.util
 import os
+import runpy
 import shutil
 import sys
 import tempfile
+from pathlib import Path
 
 import pytest
+
+# pytest --import-mode=importlib need not put tests/ on sys.path. Load only our sibling
+# and let any failure inside it stop collection. Old eval checkouts get this file alone.
+_guard = Path(__file__).with_name("_test_temp.py")
+try:
+    _guard.lstat()
+except FileNotFoundError:
+    _test_temp = None
+else:
+    _spec = importlib.util.spec_from_file_location("_test_temp", _guard)
+    _test_temp = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_test_temp)
+    _test_temp.isolate_temp()  # before imports create folders, and before pytest chooses its tmp_path base
 
 os.environ["CCX_NO_LOCATE"] = "1"
 # #1689: no session start in a test leaves the start summary's detached process behind; the upkeep runs in the hook,
@@ -44,6 +60,17 @@ try:    # the eval scripts copy this file alone into a task's repo (scripts/eval
 except ModuleNotFoundError as e:
     if e.name != "_ccx_repo_outputs":     # a broken helper must not switch the guard off unseen
         raise
+
+_restore_file = os.path.join(os.path.dirname(__file__), "_restore_env.py")
+try:
+    os.lstat(_restore_file)
+except FileNotFoundError:
+    def restore_env(env):   # old eval checkouts get this conftest alone, without the test helpers
+        for var in os.environ.keys() - env.keys():
+            os.environ.pop(var, None)
+        os.environ.update({k: v for k, v in env.items() if os.environ.get(k) != v})
+else:
+    restore_env = runpy.run_path(_restore_file)["restore_env"]
 
 
 # The temp folders of tests that passed go when the run ends. Before, a full run left hundreds from
@@ -106,7 +133,15 @@ def _a_failed_test_keeps_its_folders(request, tmp_path):
         del _made[before:]
 
 
+@pytest.hookimpl(tryfirst=True)
 def pytest_configure(config):
+    # TempPathFactory clears abspath(--basetemp). With link/.. that can be a different
+    # folder from resolving the original path. PYTEST_DEBUG_TEMPROOT uses resolve alone.
+    base = config.option.basetemp
+    candidates = (os.path.abspath(base), base) if base is not None else (os.environ.get("PYTEST_DEBUG_TEMPROOT"),)
+    for folder in candidates:
+        if _test_temp and folder and _test_temp.in_project(folder):
+            raise pytest.UsageError(f"Choose a pytest temp folder outside any checkout or ccx project: {folder}")
     config.addinivalue_line("markers", "CCX_UI_BROWSER(reason): needs a headless Chromium executable")
     config.addinivalue_line("markers", "serial: holds the code to a few seconds of real time, so it runs with no other "
                                        "test beside it (scripts/test_part.py --workers)")
@@ -137,9 +172,7 @@ def _env_put_back():
     run. First by name, so it is set up before (and undone after) every fixture that uses monkeypatch."""
     env = dict(os.environ)
     yield
-    for var in os.environ.keys() - env.keys():
-        os.environ.pop(var, None)
-    os.environ.update({k: v for k, v in env.items() if os.environ.get(k) != v})
+    restore_env(env)
 
 
 @pytest.fixture(autouse=True)

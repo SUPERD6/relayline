@@ -56,6 +56,8 @@ and macOS with Rust 1.100.1. Linux also runs `cargo deny check`. The Python pack
   - Concurrent code: mock the slow call, and fix the order of events in the test, as
     `test_the_race_with_another_process_is_tried_again` in `tests/test_worktree_race.py` does. A sleep may only sit
     inside a mock to widen a race window. Never sleep or raise a timeout to wait for a result or hide a race.
+    For a background command, see `test_refused_child_does_not_report_background_success` in
+    `tests/test_grants_page_1358.py`. It waits for the child to exit before reading the ledger the child can lock.
   - Assert on what happened, not on how long it took. A test may not assume nothing else runs on the machine,
     and it stops any background process it started before it ends.
 - **Compare paths through `workspace.canonical()`** (`gitpaths.canonical()`, the same function, in a module of an earlier layer). In this repo, canonicalize paths before comparing, printing

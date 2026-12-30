@@ -317,6 +317,47 @@ def test_a_word_for_a_list_that_goes_on_by_itself_is_no_yes_of_its_own(project, 
         assert not [*(paths().state / "only-person").glob("*.passed")]
 
 
+@pytest.mark.parametrize("operation", ["run", "resume"])
+@pytest.mark.parametrize("flags", [["--b"], ["--bg"], ["--b", "--bg", "--b"]])
+def test_a_background_queue_launches_one_foreground_child(project, ps, monkeypatch, capsys, operation, flags):
+    from unittest.mock import patch
+    from ccx.commands import common
+    queue.add(project, "one", "one")
+    queue.update(project, "q1", max_usd=2)
+    switch()
+    child = ["q", "--cwd", str(project), operation, "--max-usd", "50", "--onc"]
+    line = [*child, *flags]
+    # Capture the real detach arguments, never start the background process.
+    detach, seen = common.detach, []
+    def capture(*args, **kwargs):
+        with patch("ccx.config.ccx_argv", return_value=["ccx"]), patch("subprocess.Popen") as launch:
+            detach(*args, **kwargs)
+        launch.assert_called_once()
+        seen.append((launch.call_args.args[0][1:], launch.call_args.kwargs["env"]["CCX_QUEUE_BG"]))
+    monkeypatch.setattr(common, "detach", capture)
+    monkeypatch.setattr(sys, "argv", ["ccx", *line])
+    assert typed(capsys, *line)[1]["state"] == "started"
+    (args, word), = seen
+    assert not cli.parse(args).bg and args == child
+    monkeypatch.setenv("CCX_QUEUE_BG", word)
+    assert personcheck.handed_on(paths(), args, str(project))
+    assert not personcheck.handed_on(paths(), args, str(project))
+    assert len(ps()) == 1
+
+
+@pytest.mark.parametrize("cmd", ["run", "resume"])
+@pytest.mark.parametrize("prefix", [["--", "q"], ["q", "--"]])
+def test_a_separator_before_the_command_cannot_hide_a_background_flag(cmd, prefix, capsys):
+    # Older argparse versions reject this syntax. Any accepted line must still
+    # give detach the full option, not another background command.
+    try:
+        args = cli.parse([*prefix, cmd, "--b"])
+    except SystemExit as exc:
+        assert exc.code == 2 and "usage:" in capsys.readouterr().err
+    else:
+        assert args.bg and args._queue_line == [*prefix, cmd, "--bg"]
+
+
 def test_the_detached_half_of_a_batch_asks_no_second_time(project, ps, monkeypatch, capsys):
     queue.add(project, "one", "one")
     queue.update(project, "q1", max_usd=2)

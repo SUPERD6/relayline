@@ -9,9 +9,11 @@ import json
 import sys
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pytest  # noqa: E402
+from test_ccx import read_fake_calls  # noqa: E402
 from test_projects import run_ccx, run_env  # noqa: E402
 
 from ccx import cli, grants, queue as wq  # noqa: E402
@@ -31,8 +33,16 @@ class Verifier:
 
 
 def calls(tmp_path):
-    f = tmp_path / "calls.jsonl"
-    return f.read_text(encoding="utf-8").splitlines() if f.exists() else []
+    return read_fake_calls(tmp_path / "calls.jsonl")
+
+
+def test_calls_retries_a_busy_log_but_reports_a_persistent_lock(tmp_path):
+    (tmp_path / "calls.jsonl").touch()
+    with patch.object(Path, "read_text", side_effect=[PermissionError, '{}\n']):
+        assert calls(tmp_path) == [{}]
+    with patch.object(Path, "read_text", side_effect=PermissionError), patch.object(time, "sleep"):
+        with pytest.raises(PermissionError):
+            calls(tmp_path)
 
 
 def work(tmp_path):

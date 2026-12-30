@@ -286,9 +286,12 @@ def test_a_look_takes_nothing_away(proj, rules):  # noqa: F811
 
 def test_what_nobody_else_has_is_not_taken_away(proj):  # noqa: F811
     was = (proj.work / "a.txt").read_bytes()
+    # Git can keep LF or CRLF for the same file on disk. Compare raw bytes in each place.
+    stored = subprocess.check_output(["git", "show", "HEAD:a.txt"], cwd=proj.work)
+    assert stored in (b"one\n", b"one\r\n")
     run = write(proj, "open('a.txt','w').write('two\\n')")
     (at := swap.aside(proj.work / "a.txt")).write_bytes(MINE)
-    assert not (undoback._has(proj.work, MINE)) and undoback._has(proj.work, b"one\n")
+    assert not undoback._has(proj.work, MINE) and undoback._has(proj.work, stored)
     code, out = undo(proj, run, "--apply")
     assert at.read_bytes() == MINE and (proj.work / "a.txt").read_bytes() in (was, b"two\n", b"two\r\n"), out
 

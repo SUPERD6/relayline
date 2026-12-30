@@ -45,14 +45,27 @@ def test_round_trip(name):
 
 
 def test_broken_input_still_raises_value_error_and_is_not_readable():
-    for bad in ('"\\377"', '"' + ZH + '\\377"', '"\\"', '"\\x4"'):
+    for bad in ('"\\377"', '"' + ZH + '\\377"', '"\\"', '"\\x4"', '"\udce4\\377"', '"\udce4\\x4"'):
         with pytest.raises(ValueError):
             unquoted(bad)
         assert not _readable(bad)
 
 
+@pytest.mark.filterwarnings("error")
 def test_lone_surrogate_stays_an_escape_literal_as_before():
     # a lone surrogate (from surrogateescape) has no UTF-8 form: it stays the text \udce4, like before the fix
     name = '"a\udce4\\"b"'
     assert unquoted(name) == "a" + BS + 'udce4"b'
     assert _readable(name) is True
+
+
+@pytest.mark.filterwarnings("error")
+@pytest.mark.parametrize("slashes, expected", [(0, 1), (1, 1), (2, 2), (3, 2)])
+def test_surrogates_next_to_backslashes_and_other_escapes(slashes, expected):
+    name = '"' + ZH + BS * slashes + '\udce4\ud800\\303\\244\\t"'
+    assert unquoted(name) == ZH + BS * expected + r"udce4\ud800" + "ä\t"
+
+
+def test_invalid_escape_in_the_input_still_warns():
+    with pytest.warns((DeprecationWarning, SyntaxWarning), match=r"\\u"):
+        assert unquoted(r'"\udce4' + '\ud800"') == r"\udce4\ud800"

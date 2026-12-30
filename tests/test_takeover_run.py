@@ -20,7 +20,7 @@ from ccx import doctor, ledger, queue, receipt, relaypack, takeover_run
 from ccx.config import Paths, load_config
 from ccx.assessment import review_status
 from ccx.cliparts import Outcome
-from ccx.runners import pid_alive, proc_start, unreaped
+from ccx.runners import pid_alive, proc_start, same_process, unreaped
 from _own_procs import end_own, noted
 from test_adapters import AdapterEnv
 from test_ccx import FAKES
@@ -61,6 +61,20 @@ sys.path.insert(0, {fakes!r})
 sys.argv[0] = str(Path({fakes!r}) / {fake!r})
 runpy.run_path(sys.argv[0], run_name="__main__")
 '''
+
+
+def _live_workers(started):
+    # The OS can recycle the PID before the next attempt. An unknown start is still a possible overlap.
+    return [pid for pid, stamp in started if pid_alive(pid) and same_process(pid, stamp)]
+
+
+@pytest.mark.parametrize("stamp, now, expected", [
+    ("nt:400", "nt:400", [42]), ("nt:400", "nt:500", []),
+    ("nt:400", None, [42]), (None, "nt:500", [42]),
+])
+def test_worker_overlap_requires_the_original_process(stamp, now, expected):
+    with mock.patch(__name__ + ".pid_alive", return_value=True), mock.patch("ccx.runners.proc_start", return_value=now):
+        assert _live_workers([(42, stamp)]) == expected
 
 
 class TestRun(AdapterEnv):
@@ -351,21 +365,30 @@ class TestRun(AdapterEnv):
                                                 caller="user", review=review), Paths(self.hub))
         return rec, self.calls_of("claude")
 
-    def test_nobody_starts_before_the_agent_itself_is_over(self):
+    def test_nobody_starts_before_the_agent_itself_is_over_on_quota(self):
+        self._assert_no_overlap("quota")
+
+    def test_nobody_starts_before_the_agent_itself_is_over_on_capacity(self):
+        self._assert_no_overlap("capacity")
+
+    def _assert_no_overlap(self, limit):
         """What it started may run on beside the next one (above); the agent may not, also one that has said its last word."""
-        pids, alive = [], []
+        started, alive = [], []
 
         def one_at_a_time(real):
             def wrapped(*a, on_start, **kw):
-                alive.extend(pid for pid in pids if pid_alive(pid))
-                return real(*a, on_start=lambda pid: (pids.append(pid), on_start(pid)), **kw)
+                alive.extend(_live_workers(started))
+
+                def remember(pid):
+                    started.append((pid, proc_start(pid)))
+                    on_start(pid)
+
+                return real(*a, on_start=remember, **kw)
             return wrapped
-        for limit in ("quota", "capacity"):
-            with self.subTest(limit=limit), mock.patch.dict(self.env, CRASH_LINGER="1"):
-                pids.clear()
-                rec, claude = self.run_here(limit, **{"delegate.execute": one_at_a_time})
-                self.assertEqual((claude, alive, [a["agent"] for a in rec["attempts"]][-1]), (1, [], "claude"), rec)
-                (Path(self.env["CRASH_LOG"]) / "claude").unlink()
+
+        with mock.patch.dict(self.env, CRASH_LINGER="1"):
+            rec, claude = self.run_here(limit, **{"delegate.execute": one_at_a_time})
+        self.assertEqual((claude, alive, [a["agent"] for a in rec["attempts"]][-1]), (1, [], "claude"), rec)
 
     def test_nobody_goes_on_while_the_agent_s_own_program_runs_on(self):
         """Codex from npm is a small program that starts the real one: the first can be over and the second not."""

@@ -1,0 +1,1 @@
+- The worker takeover test distinguishes a reused process number from an overlapping worker. It still fails if the old worker may be running and its identity cannot be checked (#2277).

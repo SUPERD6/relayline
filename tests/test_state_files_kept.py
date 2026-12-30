@@ -55,7 +55,7 @@ def _hints(p):
     talk = transcript(p.hub / "t.jsonl", 40, 400_000)
 
     def use():
-        assert context.hint(p, "claude", {"session_id": "s1", "transcript_path": str(talk)})
+        assert context.hint(p, "claude", {"session_id": "s1", "transcript_path": str(talk), "prompt": "hi"})
     return p.state / "context-hints.json", use, tailread
 
 

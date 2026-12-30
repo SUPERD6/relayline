@@ -65,17 +65,17 @@ all store `session_match: true`, so none changes.
 
 Note (2026-12-02, #775): an arm summary can show `side_cost_status = Pass` together with `cost_unknown > 0`. This is
 accepted, not a bug. `costs()` in `scripts/eval/p5_costs.py` requires `lead_usd` and `ccx_usd` to be known and the ledger
-attribution to be consistent (`:37`, `:40`, `:59`); it does not read the row's `cost_complete`. `cost_complete` is set after
-`costs()` runs and can be false for reasons `costs()` does not see (for example the `session_match` check,
-`p4_long_session.py:1007-1008`; a replay from the row alone keeps the original row's value, `:1268`), so Pass and
-`cost_unknown` can coexist. `aggregate` then rolls the rows' Pass up (`p5_costs.py:62-66`). Pass cannot stand in for
+attribution to be consistent; it does not read the row's `cost_complete`. `cost_complete` is set after
+`costs()` runs and can be false for reasons `costs()` does not see (for example the `session_match` check in
+`Episode.step` in `p4_long_session.py`; a replay from the row alone keeps the original row's value in `recompute_rows`), so Pass and
+`cost_unknown` can coexist. `aggregate` then rolls the rows' Pass up in `p5_costs.py`. Pass cannot stand in for
 `cost_unknown`. Each verdict path blocks unknown rows row by row on its own: the P4 summary's `complete` needs
-`cost_unknown == 0` (`p4_long_session.py:1174`, counted at `:1090`); the preregistration marks `cost_unknown > 0` Unknown
-(`docs/research/prereg/2026-11-07-unified.md:70`, `:85`); `unknown_cost_units` in `unified_summary.py:532-533` counts
+`cost_unknown == 0` (`summary` in `p4_long_session.py`, counted by `arm_summary`); the preregistration marks `cost_unknown > 0` Unknown
+([G3](https://github.com/SUPERD6/relayline/blob/33ab84a39da04c358e47f97744eff0ec70ae4713/docs/research/prereg/2026-11-07-unified.md?plain=1#L70), [G4](https://github.com/SUPERD6/relayline/blob/33ab84a39da04c358e47f97744eff0ec70ae4713/docs/research/prereg/2026-11-07-unified.md?plain=1#L85)); `unknown_cost_units` in `unified_summary.py` (`baseline_block`) counts
 unknown rows and goes to `BS.baseline_verdict`; the P5 gate needs `cost_complete is True` and a known `usd` on every row
-and, in addition, `side_cost_status == "Pass"` (`p5_costs.py:97-99`); the paired analysis needs `valid()`, which needs a
-known `usd` (`unified_summary.py:137-143`), with unknown rows counted at the reserve in the all-rows analysis. Some
-paths also require Pass on top (`p5_costs.py:99` and `:104`, `unified_summary.py:282`, `handover_overhead.py:170`).
+and, in addition, `side_cost_status == "Pass"` (`gates` in `p5_costs.py`); the paired analysis needs `valid()`, which needs a
+known `usd` (`unified_summary.py`), with unknown rows counted at the reserve in the all-rows analysis. Some
+paths also require Pass on top (`gates` in `p5_costs.py`, `claude_usd` in `unified_summary.py`, `unit` in `handover_overhead.py`).
 `cost_known_usd` is the known part by name. So read `cost_unknown` next to `side_cost_status`. No code, field or rule
 changes. Of the 22 published rows (`p4dev` 6, `p4final` 16), all have `cost_complete: true` (counted from the local,
 uncommitted `.ccx/eval/p4dev-results.jsonl` and `p4final-results.jsonl`), so none is affected.
@@ -85,7 +85,7 @@ Note (2026-12-02, #771): a row's `lead_usage.output_tokens` is the sum of per-me
 is mostly a placeholder, so it is systematically low. Numbers below were counted from the local, uncommitted
 `.ccx/eval/p4final-results.jsonl` (16 rows), field by field: `lead_usage.output_tokens` is 23 to 718; the same row's
 `lead_result_usage.output_tokens` (this turn's own `result.usage`) is 472 to 12142. `lead_model_usage` is the
-`modelUsage` counter of the whole session so far (`p4_long_session.py:94-104`, `LeadCost.observe` `:225`), so it can only
+`modelUsage` counter of the whole session so far (`lead_result` and `LeadCost.observe` in `p4_long_session.py`), so it can only
 be compared directly on turn 1; on turn 2 and later it includes the earlier turns. The four turn-1 rows, `lead_usage`
 against `lead_model_usage` (equal to `lead_result_usage` on turn 1): 642/4815, 23/713, 26/591, 574/4337. Which field
 holds exact numbers: for the 16 `p4final` rows, `lead_result_usage` (this turn); the 6 `p4dev` rows store no result
@@ -99,11 +99,11 @@ comments are added in the code. The next preregistration decides the fix (new p4
 takes its numbers from `result.usage` / `modelUsage` and treats old files' `lead_usage` as a placeholder).
 
 Note (2026-12-02, #776): a unit that used a native sub-agent is judged `cost_unknown` under the rule that the four
-`usage` counters must equal the `modelUsage` counters (`LeadCost`, `p4_long_session.py:174` on): by the code, in
-`LeadCost.observe` any difference between `totals` and `expected` (`:194-196`) makes the check fail, adds the error
+`usage` counters must equal the `modelUsage` counters (`LeadCost` in `p4_long_session.py`): by the code, in
+`LeadCost.observe` any difference between `totals` and `expected` makes the check fail, adds the error
 "modelUsage counters missing/invalid or differ from summed result.usage", and leaves `lead_usd` as None, so the cost is
 booked at the reserve. This is safe by design, not damaged data. Only the `fatnative` arm of the fat-context diagnostic
-can meet it: the default arms get no `Agent` tool (`r3.py:271` adds it for `builtin` only; `fat_arms.py`
+can meet it: the default arms get no `Agent` tool (`lead_argv` in `r3.py` adds it for `builtin` only; `fat_arms.py`
 `with_native_tools` adds it for `fatnative`). None of the 22 published rows (the local, uncommitted
 `.ccx/eval/p4dev-results.jsonl` and `p4final-results.jsonl`) mentions a `parent_tool_use_id`, so none used a sub-agent;
 the raw lead streams in the local `.ccx/eval/*-artifacts` directories were not rescanned for this note. Not changed

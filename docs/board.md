@@ -73,7 +73,9 @@ DeepSeek runs `ccx board --as deepseek` at the start of every turn; all three tr
 ## Answering now
 
 - Codex desktop: `ccx say --to codex --now` also pushes the message into the project's live Codex thread with the
-  same `codex queue` call, typing guard included.
+  same `codex queue` call, typing guard included. Automatic targeting and `ccx send --to codex --list` skip headless
+  runs, desktop sub-agents and internal review sessions. If no matching personal conversation is found, ccx does
+  not pick a sub-agent instead. An explicit thread ID still selects that thread.
 - A headless sub-session: `ccx say --to … --resume <run_id>` continues that run (`ccx resume`) with the message
   and posts its answer back on the board.
 - Claude Code desktop has no way in from outside: it sees the message on its next turn.
