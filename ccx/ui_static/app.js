@@ -15,7 +15,8 @@
   let RUNFILTER = {project: "", status: "", date: "", until: ""};
   let RUNPAGE_NO = 0;
   let CHATDRAFT = "", CHATPROJECT = "", CHATPREP = null, CHATRESULT = null;
-  let CHATGEN = 0;
+  const CHATDRAFTS = new Map();       /* this tab only; never save a preview or its nonce */
+  let CHATGEN = 0, CHATVISIT = 0;
   let CHATROLES = [], CHATROLEPROJECT = "", CHATROLE = "", CHATMODE = "";
   /* DeepSeek's own agent is shown with its command name (ccx handoff --to dsh, or deepseek); `deepseek` alone is
      the deepseek provider (Claude Code on DeepSeek's API) in run records, the DeepSeek session on the board */
@@ -430,12 +431,22 @@
   let MAPPID = null;
   function renderMap(pid) {
     const ms = maps();
-    if (!ms.length) return renderOverview();          /* nothing worked on yet: the overview's first steps */
-    const m = ms.find(x => x.id === pid) || ms.find(x => x.id === MAPPID) || busiest(ms), pr = findProject(m.id);
-    MAPPID = m.id;                                    /* the next poll keeps this project, it never jumps */
-    let h = banner() + `<h1>${t("map_title", {p: m.name})}</h1>` + todayHTML() + unreadHTML() + `<p class="lead">${t("map_intro")}</p>`;
-    if (ms.length > 1) h += `<nav class="mapproj" aria-label="${esc(t("projects"))}">` + ms.map(x =>
-      `<a class="chip${x.id === m.id ? " cur" : ""}" href="${mapHref(x.id)}"${x.id === m.id ? ` aria-current="page"` : ""}>${esc(x.name)}</a>`).join("") + `</nav>`;
+    // A project can still accept tasks when its map failed to load. Never substitute another project's map.
+    const pr = findProject(pid || history.state?.mapProject) || findProject(MAPPID)
+      || (ms.length ? findProject(busiest(ms).id) : D.projects[0]);
+    if (!pr) return renderOverview();                 /* nothing worked on yet: the overview's first steps */
+    const m = ms.find(x => x.id === pr.id);
+    MAPPID = pr.id;                                   /* the next poll keeps this project, it never jumps */
+    if (!SNAP) {
+      // Back to #/ must restore the map that was there before the first project switch.
+      if (!pid && history.state?.mapProject !== pr.id) history.replaceState({...history.state, mapProject: pr.id}, "");
+      selectChatProject(pr.id);
+    }
+    let h = banner() + `<h1 data-map-project="${esc(pr.id)}">${t("map_title", {p: pr.name})}</h1>` + todayHTML() + unreadHTML();
+    if (m) h += `<p class="lead">${t("map_intro")}</p>`;
+    if (D.projects.length > 1) h += `<nav class="mapproj" aria-label="${esc(t("projects"))}">` + D.projects.map(x =>
+      `<a class="chip${x.id === pr.id ? " cur" : ""}" href="${mapHref(x.id)}"${x.id === pr.id ? ` aria-current="page"` : ""}>${esc(x.name)}</a>`).join("") + `</nav>`;
+    if (!m) return h + `<p class="lead" role="note">${t("map_unavailable")}</p>`;
     return h + mapWaitHTML() + `<div class="map"><section class="m-top">${mapSpendHTML(m)}</section>`
       + `<section class="m-mid">${mapTalkHTML(m, pr)}</section><section class="m-left">${mapMemHTML(m)}</section>`
       + `<section class="m-right">${mapRcptHTML(m)}</section><section class="m-bottom">${mapSkillHTML()}</section></div>`;
@@ -1440,13 +1451,26 @@
     }
     return "/#/all";
   }
-  function selectChatProject(pid) {
-    if (pid !== CHATPROJECT) { CHATPROJECT = pid; CHATGEN++; CHATPREP = null; CHATRESULT = null; CHATROLES = []; CHATROLEPROJECT = ""; CHATROLE = ""; CHATMODE = ""; }
+  function selectChatProject(pid, retarget = false) {
+    if (pid !== CHATPROJECT) {
+      if (CHATPROJECT) CHATDRAFTS.set(CHATPROJECT, {text: CHATDRAFT, mode: CHATMODE});
+      const saved = CHATDRAFTS.get(pid);
+      if (retarget && !saved?.text) {
+        // A read restriction follows the task. An explicit write selection belongs to its project.
+        if (CHATMODE === "write") CHATMODE = "";
+      } else {
+        CHATDRAFT = saved?.text || "";
+        CHATMODE = saved?.mode || "";
+      }
+      CHATPROJECT = pid; CHATVISIT++; CHATGEN++; CHATPREP = null; CHATRESULT = null;
+      CHATROLES = []; CHATROLEPROJECT = ""; CHATROLE = "";
+    }
     if (pid && pid !== CHATROLEPROJECT && !SNAP) {
+      const visit = CHATVISIT;
       CHATROLEPROJECT = pid;
       api("/api/roles?project=" + encodeURIComponent(pid)).then(r => {
-        if (CHATPROJECT === pid) { CHATROLES = r.roles || []; repaintChat(); }
-      }).catch(() => { if (CHATPROJECT === pid) { CHATROLES = []; repaintChat(); } });
+        if (visit === CHATVISIT) { CHATROLES = r.roles || []; repaintChat(); }
+      }).catch(() => { if (visit === CHATVISIT) { CHATROLES = []; repaintChat(); } });
     }
   }
   function chatOutcome() {
@@ -1475,16 +1499,25 @@
   }
   async function previewChat() {
     CHATRESULT = null;
-    const project = CHATPROJECT, text = CHATDRAFT, generation = CHATGEN;
+    const project = CHATPROJECT, text = CHATDRAFT, generation = ++CHATGEN;
     const wrapped = roleDraft(text);
     const body = wrapped ? {project, ...wrapped, ...(CHATMODE ? {mode: CHATMODE} : {})} : {project, text};
-    const prep = await post("/api/chat/prepare", body);
-    CHATPREP = generation === CHATGEN && project === CHATPROJECT && text === CHATDRAFT ? prep : null;
+    try {
+      const prep = await post("/api/chat/prepare", body);
+      if (generation !== CHATGEN) return;
+      CHATPREP = prep;
+    } catch (err) {
+      if (generation !== CHATGEN) return;
+      CHATPREP = null; CHATRESULT = {error: err.message};
+    }
+    repaintChat();
   }
   function chatModeHTML() {
     if (!CHATPREP || !CHATPREP.role || !CHATPREP.mode_hint) return "";
-    const hint = CHATPREP.mode_hint;
-    return `<label for="chat-mode">${t("chat_mode")}</label><select id="chat-mode">${["read", "write"].map(m => `<option value="${m}"${hint.mode === m ? " selected" : ""}>${t("chat_mode_" + m)}</option>`).join("")}</select><p role="note">${t("chat_mode_" + hint.source, {evidence: hint.evidence})}</p>`;
+    const hint = CHATPREP.mode_hint, saved = CHATDRAFTS.get(CHATPROJECT);
+    const restoredWrite = hint.mode === "write" && saved?.text === CHATDRAFT && saved.mode === CHATMODE;
+    return (restoredWrite ? `<p role="note"><strong>${t("chat_restored_write")}</strong></p>` : "")
+      + `<label for="chat-mode">${t("chat_mode")}</label><select id="chat-mode">${["read", "write"].map(m => `<option value="${m}"${hint.mode === m ? " selected" : ""}>${t("chat_mode_" + m)}</option>`).join("")}</select><p role="note">${t("chat_mode_" + hint.source, {evidence: hint.evidence})}</p>`;
   }
   function chatPanel() {
     if (SNAP) return "";
@@ -1492,7 +1525,7 @@
     if (!CHATPROJECT && projects.length) selectChatProject(projects[0].id);
     const roleButtons = CHATROLES.length ? `<div class="chat-roles" role="group" aria-label="${t("chat_roles")}"><span>${t("chat_roles")}</span> ${CHATROLES.map(r => `<button class="btn" data-chat-role="${esc(r.name)}" title="${esc(r.spec)}">${esc(r.name)}</button>`).join(" ")}</div>` : "";
     return `<section class="card ui-chat"><h2>${t("chat_title")}</h2><p>${t("chat_rule")}</p><label for="chat-project">${t("runs_project")}</label><select id="chat-project">${projects.map(p => `<option value="${esc(p.id)}"${p.id === CHATPROJECT ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select>${roleButtons}<label for="chat-input">${t("chat_input")}</label><textarea id="chat-input" maxlength="4000" rows="4">${esc(CHATDRAFT)}</textarea><button class="btn" data-chat="preview">${t("chat_preview")}</button>`
-      + (CHATPREP ? `<div class="cmd"><p>${t("chat_will")}</p><pre>${esc(CHATPREP.cmd)}</pre>${CHATPREP.main_repo ? `<p role="note">${t("chat_in_main", {name: CHATPREP.main_repo})}</p>` : ""}${CHATPREP.role ? `<p>${esc(CHATPREP.role.spec)}</p><pre>${esc(JSON.stringify(CHATPREP.role.effective_defaults))}</pre>${CHATPREP.role.notice ? `<p role="note">${esc(CHATPREP.role.notice)}</p>` : ""}<pre>${esc(CHATPREP.brief)}</pre>${chatModeHTML()}` : ""}<p>${t("chat_estimate")}: ${CHATPREP.estimate === "unknown" ? t("runs_unknown") : usd(CHATPREP.estimate)} · ${t("chat_ttl")}</p><button class="btn primary" data-chat="confirm">${t("chat_confirm")}</button></div>` : "")
+      + (CHATPREP ? `<div class="cmd"><p>${t("chat_will")}</p><pre>${esc(CHATPREP.cmd)}</pre>${CHATPREP.main_repo ? `<p role="note">${t("chat_in_main", {name: CHATPREP.main_repo})}</p>` : ""}${CHATPREP.role ? `<p>${esc(CHATPREP.role.spec)}</p><pre>${esc(JSON.stringify(CHATPREP.role.effective_defaults))}</pre>${CHATPREP.role.notice ? `<p role="note">${esc(CHATPREP.role.notice)}</p>` : ""}<pre>${esc(CHATPREP.brief)}</pre>${chatModeHTML()}` : ""}<p>${t("chat_estimate")}: ${CHATPREP.estimate === "unknown" ? t("runs_unknown") : usd(CHATPREP.estimate)} · ${t("chat_ttl")}</p><button class="btn primary" data-chat="confirm">${t("chat_confirm")} · <bdi>${esc(findProject(CHATPROJECT)?.name || CHATPROJECT)}</bdi></button></div>` : "")
       + chatOutcome() + `</section>`;
   }
   function repaintChat() {
@@ -1502,13 +1535,19 @@
   }
   document.addEventListener("input", e => { if (e.target.id === "chat-input") { CHATDRAFT = e.target.value; CHATGEN++; CHATPREP = null; CHATROLE = ""; CHATMODE = ""; const cmd = document.querySelector(".ui-chat .cmd"); if (cmd) cmd.remove(); } });
   document.addEventListener("change", async e => {
-    if (e.target.id === "chat-project") { selectChatProject(e.target.value); repaintChat(); }
+    if (e.target.id === "chat-project") {
+      const pid = e.target.value;
+      selectChatProject(pid, true);
+      if (document.querySelector("#main [data-map-project]")) {
+        location.hash = mapHref(pid);
+        render();
+      } else repaintChat();
+    }
     if (e.target.id === "chat-mode" && CHATPREP) {
       // A mode change always gets another server-generated argv and nonce before it can run.
       CHATROLE = CHATPREP.role.name; CHATDRAFT = `ccx run --role ${CHATROLE} -- ${JSON.stringify(CHATPREP.argv[CHATPREP.argv.length - 1])}`;
       CHATMODE = e.target.value; CHATGEN++; CHATPREP = null; repaintChat();
-      try { await previewChat(); } catch (err) { CHATRESULT = {error: err.message}; }
-      repaintChat();
+      await previewChat();
     }
     if (e.target.dataset.runfilter) { RUNFILTER[e.target.dataset.runfilter] = e.target.value; RUNPAGE_NO = 0; RUNLIST = null; RUNERR = ""; loadRuns(null, true).then(render); }
   });
@@ -1529,14 +1568,18 @@
     if (diff) { try { RUNDIFF = await api("/api/judge/" + encodeURIComponent(diff.dataset.runDiff)); render(); } catch (err) { RUNERR = err.message; render(); } return; }
     const btn = e.target.closest("[data-chat]"); if (!btn || btn.disabled) return;
     btn.disabled = true;
-    try {
-      if (btn.dataset.chat === "preview") { await previewChat(); }
-      else if (CHATPREP) {
-        const {nonce, cmd} = CHATPREP, of = {cmd, project: ((D.projects || []).find(p => p.id === CHATPROJECT) || {}).name || ""};
-        CHATPREP = null;
-        try { CHATRESULT = {...await post("/api/chat/run", {nonce}), of}; } catch (err) { CHATRESULT = {error: err.message, of}; }      /* a preview made meanwhile stays */
-      }
-    } catch (err) { CHATRESULT = {error: err.message}; CHATPREP = null; }
+    if (btn.dataset.chat === "preview") {
+      await previewChat();
+      btn.disabled = false;
+      return;
+    }
+    if (!CHATPREP) return;
+    const visit = CHATVISIT, {nonce, cmd} = CHATPREP, of = {cmd, project: findProject(CHATPROJECT)?.name || ""};
+    CHATPREP = null;
+    let result;
+    try { result = await post("/api/chat/run", {nonce}); } catch (err) { result = {error: err.message}; }
+    if (visit !== CHATVISIT) return;
+    CHATRESULT = {...result, of};      /* a preview made meanwhile stays */
     repaintChat();
   });
 
@@ -1557,6 +1600,10 @@
     const {r, s} = route();
     const key = r.join("/") + (r[0] === "tokens" ? location.hash.split("?")[1] || "" : "");
     const sameRoute = key === lastRoute;
+    // Back from a conversation can keep the same project, but the preview belongs to the page just left.
+    if (!sameRoute && (!r.length || r[0] === "map" || document.querySelector("#main [data-map-project]"))) {
+      CHATGEN++; CHATPREP = null;
+    }
     if (key !== lastRoute) { if (r[0] === "conv" && r[1]) selectChatProject(r[1]); lastRoute = key; filt = "all"; sel = s || null; RUNERR = ""; RUNSTAMP = 0; }
     else if (s && pending !== s) { sel = s; }
     pending = s;
