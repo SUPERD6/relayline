@@ -163,17 +163,25 @@ def test_a_ccx_among_them_is_left_out_with_all_that_is_its(work):
     """Its background work ends by itself, and a delegation that it began has a run of its own: it is stopped as that."""
     (work / "ccx.py").write_text("import subprocess, sys\nsubprocess.run([sys.executable, 'late.py'], start_new_session=True)\n",
                                  encoding="utf-8", newline="")
-    env = {**os.environ, "CCX_PARENT_RUN": RUN}
+    # A helper from an earlier stop test can still be exiting during this snapshot.
+    run = "2037-nested-" + secrets.token_hex(6)
+    env = {**os.environ, "CCX_PARENT_RUN": run}
     shell = subprocess.Popen(["/bin/sh", "-c", f"'{sys.executable}' ccx.py | cat; true"], cwd=work, env=env, start_new_session=True)
     other = None
     try:
         assert wait_for((work / "late.pid").exists)
         below, = recorded(work / "late.pid")                 # what its ccx started, as a check of a delegation
-        assert runners.still_at_work(RUN) == ([], True)
+        assert runners.still_at_work(run) == ([], True), (shell.pid, below)
         assert below not in runners.under(os.getpid()) and shell.pid in runners.under(os.getpid())
-        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], env=env, start_new_session=True)
-        assert [n for n, _, _ in runners.still_at_work(RUN)[0]] == [other.pid]
-        assert runners.still_at_work(RUN[:-1]) == ([], True) == runners.still_at_work(None)
+        # Wait for this interpreter to start, not for the process scan to give the desired answer (#2206).
+        separate = work / "other"
+        separate.mkdir()
+        other = subprocess.Popen([sys.executable, "-c", LATE], cwd=separate, env=env, start_new_session=True)
+        ready = separate / "late.pid"
+        assert wait_for(lambda: ready.exists() or other.poll() is not None)
+        assert recorded(ready) == [other.pid] and other.poll() is None
+        assert [n for n, _, _ in runners.still_at_work(run)[0]] == [other.pid]
+        assert runners.still_at_work(run[:-1]) == ([], True) == runners.still_at_work(None)
         # a number that another program has now is not the one that was seen
         assert runners.still_at_work(None, {other.pid: ("another start",)}, [(other.pid, "x", "1999-01-01T00:00:00Z")]) == ([], True)
     finally:
