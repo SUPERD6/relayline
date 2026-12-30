@@ -1,5 +1,5 @@
-"""When and why ccx's alarm started a run (ccx/commands/go_on.py, ccx/standby.py), and the limits kept by both
-the alarm and a manual `ccx resume`."""
+"""When and why ccx's alarm started a run (ccx/commands/go_on.py, ccx/standby.py), and the limits that every
+run keeps which goes on with a job (delegate.hold_limits)."""
 from __future__ import annotations
 
 import json
@@ -27,15 +27,18 @@ NAMED = {"subagents": ("allow_subagents", "subagents"), "escalate": ("escalate",
 
 def limits(req) -> dict:
     """For its record: what the job is held to (--no-subagents, --subagents N, --budget, --no-escalate, --context off), and
-    for a `ccx resume` which of these were named on it: a limit it lifted leaves nothing else behind."""
+    which of these were named on a `ccx resume`, or with --context on: a limit that was lifted leaves nothing else behind."""
     got = {k: v for k, usual in LIMITS.items() if (v := getattr(req, k)) != usual}
     got |= {"share_context": "off"} if req.share_context == "off" else {}
-    named = {} if req.resume_overrides is None else {"limits_named": [*req.resume_overrides]}
-    return {**({"held_to": got} if got else {}), **named}
+    named = [*(req.resume_overrides or ())]
+    if req.share_context not in (None, "off") and "share_context" not in named:
+        named.append("share_context")
+    return {**({"held_to": got} if got else {}), **({"limits_named": named} if named or req.resume_overrides is not None else {})}
 
 
 def last_named(p, prev: dict) -> dict:
-    """What the job of `prev` is held to: of each limit what was said last, whichever of its runs is named now."""
+    """What the job of `prev` is held to: of each limit what was said last, whichever of its runs is named now. With
+    `allow_subagents` True only where a person said so."""
     from . import jobcost
     try:
         found = sorted((r for r in jobcost.runs(p, prev)[0].values() if r), key=jobcost.when)
@@ -47,9 +50,11 @@ def last_named(p, prev: dict) -> dict:
         named = rec.get("limits_named") if isinstance(rec.get("limits_named"), list) else ()
         for name, fields in NAMED.items():
             if name not in named and out.get("escalate") is False and type(held.get(name)) is int:
-                continue                    # the queue's count of starts (below) lifts no --no-escalate
+                continue                    # ccx's own number (below) lifts no --no-escalate
             if name in named or held.keys() & {*fields}:
                 out = {k: v for k, v in out.items() if k not in fields} | {k: held[k] for k in fields if k in held}
+                if name == "subagents":
+                    out.setdefault("allow_subagents", True)
     return out
 
 
@@ -64,8 +69,11 @@ def keep_limits(p, req, prev: dict) -> None:
             req.subagents = parse_spec(spec)
         if req.subagents == "off" or held.get("allow_subagents") is False:
             req.allow_subagents = False
+        elif held and held.get("allow_subagents") and req.resume_overrides is not None:
+            req.resume_overrides = (*req.resume_overrides, "subagents")         # so that the session is told again
     if "escalate" not in named:
-        # a number is the queue's own count of the starts it has left, no word of a person: only the alarm goes by it
+        # a number is ccx's own (the starts the queue has left; 0: `ccx ask`, an answer on the board), no word of a person:
+        # only the alarm goes by it
         left = held.get("escalate")
         if left is False or req.escalate is None and type(left) is int and left >= 0 and os.environ.get(WENT_ON):
             req.escalate = left

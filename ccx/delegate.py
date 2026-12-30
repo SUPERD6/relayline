@@ -1482,8 +1482,13 @@ def _followup_prompt(req: Request, p: Paths, prev: dict, run_id: str, below: int
     more = ("" if req.side_message else _unsent(p, prev, req.brief)) + req.brief
     if req.resume_overrides is not None:
         # The same session may have heard another run's rules, or missed a change on a stopped run.
-        own = "your own sub-agents are fine when this task asks for them" if req.allow_subagents else _NO_SUBAGENTS
-        more += f"\nThese replace ccx's earlier delegation rules: {hand_on(NO_HAND_ON, below)}; {own}."
+        # That its own are fine only where a person said so: a record that cannot be read may have held a ban.
+        own = "" if req.allow_subagents else "; " + _NO_SUBAGENTS
+        if req.allow_subagents and "subagents" in req.resume_overrides:
+            own = "; your own sub-agents are fine when this task asks for them"
+        more += f"\nThese replace ccx's earlier delegation rules: {hand_on(NO_HAND_ON, below)}{own}."
+    elif not (req.allow_subagents or req.review_round or req.side_message):
+        more += f"\nAlso: {_NO_SUBAGENTS}."
     return FOLLOWUP.format(run_id=run_id, brief=more)
 
 

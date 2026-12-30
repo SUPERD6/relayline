@@ -17,7 +17,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 from .. import (allowlist, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson, remotemain,
-               personcheck, plan_check, printed, quota, quotaprobe, router, unattended, usage, wholejob)
+               personcheck, plan_check, printed, quota, quotaprobe, router, usage, wholejob)
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of, require_hub
 from ..tiermodels import tier_spec_safe
@@ -1382,7 +1382,7 @@ def cmd_ask(a) -> int:
         # takes no effort setting: said by its tier table (#1199); the account's own model keeps the account's effort
         effort = default_effort(cfg, to, "low") if row else spec["effort"]
     req = Request(to=to, brief=_brief(a), mode="read", cwd=Path(a.cwd or os.getcwd()), caller=caller,
-                  escalate=False, label="ask", model=model, effort=effort, ephemeral=True,
+                  escalate=0, label="ask", model=model, effort=effort, ephemeral=True,
                   # #1329: pinned = one rung as named, no model swap, no other vendor (the same switch `way` stages use)
                   **({"pinned": True, "fallback": False} if a.no_fallback else {}),
                   # #1324: the refusal then names `--model`, as `run` does, not "a model the caller or a role fixed"
@@ -1461,7 +1461,6 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str, begin) -
     # the earlier run's check: a typed one as it was, a plan's resolved again (ccx/plan_check.py::from_record)
     plan_check.take_from_record(req, last, load_config(p))
     inherit(req, last)
-    unattended.keep_limits(p, req, last)
     rec = _run_step(req, p, last, begin)
     _out(compact(rec) | {"restarted": last["run_id"], "why": "the earlier run was cut off before its session "
                          "started, so there was nothing to resume"})
@@ -1649,7 +1648,6 @@ def _cmd_task(a, held) -> int:
                 text += "\n\n# Where the cut-off session stood\n" + got[1]
         req = Request(to=to, brief=text, tier="T2", caller=_caller(a.caller), **_same_job(p, last), cwd=root, task=a.task, step=nxt["n"], label=last.get("label") or f"{a.task}#{nxt['n']}",
                       **asked)
-        unattended.keep_limits(p, req, last)            # here too: where the folder is gone it is no next leg of that run
         rec = _run_step(req, p, last, begin)
         out = compact(rec) | {"handoff": f"{last['to']} -> {to} (quota)"} | _weaker(p, last, rec, nxt["n"])
     else:
