@@ -409,9 +409,11 @@ def _put(fh, data: bytes) -> None:
 
 def _replace(f: Path, data: bytes) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_name(f"{f.name}.{uuid.uuid4().hex}.tmp")
+    # The 64-character queue key already takes much of a Windows path budget.
+    tmp = f.with_name(f"{uuid.uuid4().hex}.tmp")
+    out = open(tmp, "xb", buffering=0)
     try:
-        with open(tmp, "xb", buffering=0) as out:
+        with out:
             _put(out, data)
         replace(tmp, f)                      # a link is replaced, not followed. Windows: waits for a reader of the file
     finally:

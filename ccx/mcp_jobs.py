@@ -144,6 +144,9 @@ def _kept(d: dict) -> dict:
 def _late_stop_message(out: dict, fix: dict | None) -> str:
     """The fix's record says how it ended. The stop receipt says what was requested and what was left running."""
     followed = out.get("followed_from")
+    # A remote acknowledgement can carry the fix's state before its record is visible here.
+    if not fix and followed and out.get("state"):
+        fix = out
     what = "the fix after its late review" if fix or followed or out.get("fix_run") else "its late review"
     # A closed record also sets stopped when the agent was refused before it could start.
     if (fix or followed) and (fix or out).get("kind") in NOTHING_RAN:
@@ -1568,17 +1571,23 @@ class Jobs:
         fix, _ = self._record(first)
         return first if fix.get("run_id") == work and fix.get("state") == "running" else None
 
-    def _stop_late_review(self, rid: str, work: str) -> dict:
+    def _late_stop_reply(self, rid: str, work: str, out: dict | None = None) -> dict:
+        """Read the outcome even when the fix ended before a stop was sent (out is None)."""
         from .receipt import left_behind
-        out = self._ccx("stop", work, "--wait", "10")
         answer, running = self._record(rid)
         named, fix = answer.get("work_run"), None
         if named == work:
+            if out is None:
+                return self._short(rid, answer, running)
             # last_that_ran skips an unstarted fix. Stop can still name it even before its final record arrives.
             named = out.get("run_id") if out.get("followed_from") == work else out.get("fix_run")
         # A fix can start or finish while stop waits. Check the answer against the original
         # job's own chain, even when stop found nothing running.
-        if answer.get("work_run") and self._started_here(work, self.actor):
+        if rid == work and answer["run_id"] != work:
+            # The original job follows its own fix directly. A remote stop also sets
+            # stopped when that fix finished normally while the caller was waiting.
+            fix = answer
+        elif answer.get("work_run") and self._started_here(work, self.actor):
             latest, _ = self._record(work)
             # If the fix was refused before stop reached the original job, neither the answer
             # nor the stop receipt names it. Only that job's own chain can identify it.
@@ -1587,24 +1596,28 @@ class Jobs:
             if named and named != work and latest.get("run_id") == named:
                 fix = latest
         if not fix:
-            return self._short(rid, answer, running) | {"stop": _late_stop_message(out, None)}
-
-        # The job can still be waiting for the fix to be tagged after its record closed.
-        if fix.get("state") == "running":
-            reply = self._short(rid, fix, True)
+            reply = self._short(rid, answer, running)
+        elif rid == work or fix.get("state") == "running":
+            # The job can still be waiting for the fix to be tagged after its record closed.
+            reply = self._short(rid, fix, fix.get("state") == "running")
         else:
             # As in ccx_show, the answer carries the outcome but keeps its own author, summary and cost.
             answer, running = self._record(rid)
             reply = self._short(rid, answer, running)
-        # Until the fix closes, its record may still lack processes left by the original job.
+        # Until the fix is tagged, its record may still lack processes left by the original job.
         # List them too, without treating them as evidence that the fix itself was stopped.
-        rounds = self._rounds(fix)
-        if rounds[0].get("run_id") != work:
+        # The host can already list processes before the fix record is visible here.
+        rounds = self._rounds(fix) if fix else []
+        if rounds and rounds[0].get("run_id") != work:
             rounds = [fix]
-        if names := left_behind(answer, *rounds, others=(out.get("left_running") or {}).get("others")):
+        left = (out or {}).get("left_running") or {}
+        if names := left_behind(answer, *rounds, others=left.get("others")):
             reply["left_running"] = names
-        followed = out.get("followed_from") == work and out.get("run_id") == named
-        return reply | {"stop": _late_stop_message(out if followed else {}, fix)}
+        if out is None:
+            return reply
+        if fix and (out.get("followed_from") != work or out.get("run_id") != fix["run_id"]):
+            out = {}
+        return reply | {"stop": _late_stop_message(out, fix)}
 
     def decide(self, a: dict, cancel) -> dict:
         self._sweep()
@@ -1628,13 +1641,15 @@ class Jobs:
         if a["decision"] == "stop":
             if not self._started_here(a["id"], self.actor):
                 raise Rejected("only a job you started can be stopped here; the person can stop others")
-            if not running and (work := self._late_review_to_stop(rec)):
-                return self._stop_late_review(a["id"], work)
+            # _follow also says running while a finished job waits for its fix's first record.
+            # Its late review can still be active, so use the same stop receipt as before the findings.
+            if not running or (rec["run_id"] == a["id"] and rec.get("state") == "finished"):
+                if work := self._late_review_to_stop(rec):
+                    return self._late_stop_reply(a["id"], work, self._ccx("stop", work, "--wait", "10"))
             if not running:
-                # A fix can finish between reading the answer and checking the original job. Refresh the
-                # answer's view of the work even when there is no longer anything to stop.
-                if rec.get("work_run"):
-                    rec, running = self._record(a["id"])
+                # The fix may have finished between reading the answer and checking the work.
+                if named := rec.get("work_run"):
+                    return self._late_stop_reply(a["id"], self._first(named))
                 return self._short(a["id"], rec, running)
             out = self._ccx("stop", rec["run_id"], "--wait", "10")
             unsure = out.get("status") == "stop_unknown"            # also when only a job it had started is unclear

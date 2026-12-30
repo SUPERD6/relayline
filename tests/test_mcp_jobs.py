@@ -2158,13 +2158,76 @@ class TestJobs(JobsEnv):
         self.assertEqual(self._stop_by_an_answer(outcome="user_stopped", record_left=True, probe_exit=True),
                          ("stopped", "the fix after its late review is not known to have stopped"))
 
+    def test_a_fix_starts_while_stopping_the_late_review_by_the_original_job(self):
+        self._stop_by_original_job(fix_due=False)
+
+    def test_stopping_the_original_job_after_late_findings_before_the_fix_has_a_record(self):
+        self._stop_by_original_job(fix_due=True)
+
+    def test_a_fix_due_after_an_ordinary_review_can_still_be_too_early_to_stop(self):
+        from ccx import stop
+
+        jobs = self._jobs()
+        work = self._record_of(state="finished", ok=False, kind="review_issues", session_id="s",
+                               review={"verdict": "issues", "issues": ["x"]})
+        self._job_row(jobs, work)
+        with mock.patch.object(jobs, "_sweep"), mock.patch.object(jobs, "_may_start"), \
+                mock.patch.object(stop, "ccx_alive", return_value=True), \
+                mock.patch.object(jobs, "_ccx", side_effect=lambda cmd, rid, *args: stop.stop_for_cli(jobs.p, rid, wait=0)):
+            out = jobs.call("ccx_decide", {"id": work, "decision": "stop"})
+        self.assertEqual((out["state"], out["stop"], out["next"]), ("running", "not stopped yet", "stop it again in a moment"))
+
+    def _stop_by_original_job(self, *, fix_due):
+        from ccx import owed, stop
+
+        jobs = self._jobs()
+        before = [{"left_running": [{"pid": 2121, "name": "watch", "started": "2026-12-25 23:00:00"}]}]
+        issues = {"ok": False, "kind": "review_issues", "review": {"verdict": "issues", "late": True, "issues": ["x"]}}
+        initial = issues if fix_due else {"ok": True, "kind": "ok", "review": owed.mark("on", "later", [])}
+
+        def finish(p, rid, deadline):
+            rec = ledger.load_run(p, rid)
+            rec.update(state="finished" if kind == "ok" else "stopped", kind=kind, ok=kind == "ok")
+            ledger.write_record(p.runs / rid, rec)       # not yet tagged with review_of or work_left
+            return rec
+
+        def ask(command, rid, *args):
+            self.assertEqual((command, rid), ("stop", work))
+            if not fix_due:
+                ledger.write_record(jobs.p.runs / work, {**ledger.load_run(jobs.p, work), **issues})
+            fix = self._record_of(state="running", review_round=1, resumed_from=work, host="elsewhere", pid=123456 if kind else None)
+            out = stop.stop_for_cli(jobs.p, work, wait=0)
+            self.assertEqual((out["followed_from"], out["run_id"], out["requested"]), (work, fix, True))
+            if kind:
+                self.assertEqual((out["stopped"], out["kind"]), (True, kind))
+            self.assertTrue((jobs.p.runs / fix / "stop.request").exists())
+            self.assertFalse((jobs.p.runs / work / "stop.request").exists())
+            return out
+
+        for kind, state, what in (("ok", "done", "had already ended"),
+                                  ("user_stopped", "stopped", "was stopped; files may be half changed"),
+                                  (None, "running", "was told to stop")):
+            work = self._record_of(state="finished", session_id="s", host="elsewhere", attempts=before, **initial)
+            self._job_row(jobs, work, request=work)
+            with self.subTest(kind=kind), mock.patch.object(jobs, "_sweep"), mock.patch.object(jobs, "_may_start"), \
+                    mock.patch.object(jobs, "_ccx", side_effect=ask), mock.patch.object(runners, "ccx_alive", return_value=True), \
+                    mock.patch.object(stop, "socket") as host, mock.patch.object(stop, "_wait_record", side_effect=finish), \
+                    owed.making(jobs.p, work, {"ccx_pid": 42}, {}):
+                host.gethostname.return_value = "here"
+                self.assertEqual(jobs.call("ccx_show", {"id": work})["state"], "running" if fix_due else "not reviewed yet")
+                out = jobs.call("ccx_decide", {"id": work, "decision": "stop"})
+                self.assertEqual((out["id"], out["state"], out["stop"]), (work, state, f"the fix after its late review {what}"))
+                self.assertEqual(out.get("left_running"), ["2121 (watch)"])
+
     def test_the_fix_finishes_between_reading_the_answer_and_checking_the_work(self):
         from ccx import owed
 
         jobs = self._jobs()
         work = self._record_of(state="finished", ok=False, kind="review_issues", session_id="s",
-                               review={"verdict": "issues", "late": True, "issues": ["x"]})
-        question = self._record_of(state="finished", ok=True, kind="ok", mode="read", resumed_from=work, review_round=0)
+                               review={"verdict": "issues", "late": True, "issues": ["x"]},
+                               attempts=[{"left_running": [{"pid": 2121, "name": "watch", "started": "2026-12-25 23:00:00"}]}])
+        question = self._record_of(state="finished", ok=True, kind="ok", mode="read", resumed_from=work, review_round=0,
+                                   attempts=[{"left_running": [{"pid": 3131, "name": "worker", "started": "2026-12-26 00:00:00"}]}])
         self._job_row(jobs, question, request=question)
         self._job_row(jobs, work, request=work)
         fix = self._record_of(state="running", ok=False, result=None, review_round=1, resumed_from=work, host="elsewhere")
@@ -2186,6 +2249,7 @@ class TestJobs(JobsEnv):
             sent.assert_not_called()
             self.assertNotIn("stop", out)
             self.assertEqual((out["id"], out["state"]), (question, "done"))
+            self.assertCountEqual(out.get("left_running", []), ["2121 (watch)", "3131 (worker)"])
 
     def test_the_fix_and_the_answer_keep_processes_of_the_original_job(self):
         for starts in (True, False):
@@ -2228,6 +2292,19 @@ class TestJobs(JobsEnv):
             out = jobs.call("ccx_decide", {"id": question, "decision": "stop"})
         self.assertEqual((out["state"], out.get("stop")), ("stopped", "the question had already ended"), out)
 
+    def test_a_remote_stop_lists_the_fix_processes_before_its_record_arrives(self):
+        jobs = self._jobs()
+        watch = {"pid": 2121, "name": "watch", "started": "2026-12-25 23:00:00"}
+        server = {"pid": 4242, "name": "server", "started": "2026-12-25 23:02:00"}
+        original = {"run_id": "r", "attempts": [{"left_running": [watch]}]}
+        stop = {"followed_from": "r", "run_id": "f", "state": "finished", "kind": "ok", "stopped": True,
+                "left_running": {"others": [server, watch]}}
+        with mock.patch.object(jobs, "_record", return_value=(original, False)), \
+                mock.patch.object(jobs, "_short", return_value={"id": "r", "left_running": ["2121 (watch)"]}):
+            reply = jobs._late_stop_reply("r", "r", stop)
+        self.assertEqual(reply["stop"], "the fix after its late review has ended, but not all it started")
+        self.assertCountEqual(reply["left_running"], ["2121 (watch)", "4242 (server)"])
+
     def test_what_a_stop_says_is_passed_on_as_it_is(self):
         jobs = self._jobs()
         nothing, soon = "not running: nothing to stop", "not running: nothing to stop yet. Its review fix round may start"
@@ -2252,6 +2329,10 @@ class TestJobs(JobsEnv):
         review, fix = "its late review", "the fix after its late review"
         for said, state in (({"stopped": True}, f"{review} was stopped"), ({"requested": True}, f"{review} was told to stop"),
                             ({"stopped": True, "followed_from": "r"}, f"{fix} was stopped; files may be half changed"),
+                            ({"stopped": True, "followed_from": "r", "run_id": "f", "state": "finished", "kind": "ok"},
+                             f"{fix} had already ended"),
+                            ({"stopped": True, "followed_from": "r", "run_id": "f", "state": "running", "process_exited": True},
+                             f"{fix} was told to stop"),
                             ({"stopped": False, "fix_run": "f"}, f"{fix} had already ended"),
                             ({"stopped": True, "had_ended": True}, f"{review} had already ended"),
                             ({"requested": True, "had_ended": True}, f"{review} was told to stop"),
