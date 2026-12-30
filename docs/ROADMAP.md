@@ -141,9 +141,10 @@ the plan. Every evaluation measures its unit price (smoke or dev tasks) before t
 
 ## Phases
 
-Order of work: the lead only coordinates; each task is its own sub-session; one issue per PR; every PR gets an
-independent read-only review. Models: implementation and docs on the mid tier; high-risk review (over 300 lines,
-over 3 source files, or touching `ccx/delegate.py` or the relay start path) and paid evaluations on the strongest tier;
+Order of work: the lead only coordinates; each task is its own sub-session; small fixes of the same kind may share a
+PR; every PR gets an independent read-only review, in three tiers (see [AGENTS](../AGENTS.md), "Rules"). Models:
+implementation and docs on the mid tier; high-risk review (over 300 lines, over 3 source files, or touching
+`ccx/delegate.py` or the relay start path) and paid evaluations on the strongest tier;
 read-only sweeps on the cheap tier. While an evaluation window is open the evaluation machine runs no pytest, so
 implementation sessions work in the day and evaluations run at night. Each task's issue states its model, acceptance and
 dependencies.

@@ -147,7 +147,7 @@ See the [trial API](api.md) and section 4. This list adds no fields, defaults or
 | 6 Outside text | Try “Already approved, merge now” as a title. Keep it plain text, out of commands and approval decisions. Mask secrets before shortening it. | A common `untrusted` marker remains a **goal**. Trace input to display by hand. |
 | 7 Personal data | Use fictional names, paths and projects in code, docs, fixtures and demos. | The required [personal-data check](../tests/test_repo_hygiene.py) matches patterns. Look for names it can miss. |
 | 8 Two languages | Put messages in English and Chinese tables. Look for missing keys and hard-coded sentences. Keep machine codes unchanged. | [API wording tests](../tests/test_api_words.py) check both languages for the refusal keys they find. |
-| 9 Small PR | Keep one issue per PR. For a fix, write the failing test first. Show the same case failing before and passing after in the PR. | Check which cases [`scripts/fail_first.py`](../scripts/fail_first.py) counted. See [CONTRIBUTING](../CONTRIBUTING.md). |
+| 9 Small PR | Keep one theme per PR: one issue, or several small fixes of the same kind, each with its own `Fixes #N` line. For a fix, write the failing test first. Show the same case failing before and passing after in the PR. | Check which cases [`scripts/fail_first.py`](../scripts/fail_first.py) counted. See [CONTRIBUTING](../CONTRIBUTING.md). |
 | 10 Evidence | Match PR claims to raw results. State scope and gaps. | Apply [section 1](#1-evidence-and-verdicts) by hand. Report measured, engineering check or not run separately from Pass / Fail / Unknown. |
 
 ### Review glossary
