@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import events, hookbudget
-from .assessment import in_words, review_shown
+from .assessment import in_words, not_seen_to_run, review_shown
 from .jsonfile import read_json
 from .printed import one_line
 
@@ -51,7 +51,7 @@ def _by(src: dict) -> tuple[str, dict]:
 
 
 def _check(chk: dict, **more) -> tuple[str, str, dict]:
-    return "check", "ccx", _data(**more, **{k: chk.get(k) for k in ("passed", "broken", "stopped", "seconds")})
+    return "check", "ccx", _data(**more, unconfirmed=bool(not_seen_to_run(chk)) or None, **{k: chk.get(k) for k in ("passed", "broken", "stopped", "seconds")})
 
 
 def facts(run_dir: Path, rec: dict) -> list[tuple[str, str, dict]]:
@@ -208,7 +208,7 @@ def _words(kind: str, who, d: dict) -> str:
         name = " ".join(str(d[k]) for k in ("agent", "model", "effort") if d.get(k))
         return f"attempt {d.get('n')} by {name}: {d.get('kind') or ('ok' if d.get('ok') else 'not ok')}{took}"
     if kind == "check":
-        said = "stopped" if d.get("stopped") else "does not count" if d.get("broken") else "passed" if d.get("passed") else "failed"
+        said = "stopped" if d.get("stopped") else "does not count" if d.get("broken") else "not confirmed, no test was seen to run" if d.get("unconfirmed") and d.get("passed") else "passed" if d.get("passed") else "failed"
         return f"check{'' if d.get('counts') else ' ' + str(d.get('n'))}: {said}{took}" + (" (the one that counts)" if d.get("counts") else "")
     if kind == "review" and d.get("verdict") in ("not-run", "skipped"):
         return ("not reviewed yet" if d.get("shown") == "owed" else "not reviewed" if d["verdict"] == "not-run"

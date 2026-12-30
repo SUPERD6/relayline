@@ -19,7 +19,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import decisions, learn, queue as wq
-from .assessment import NO_ANSWER_HELPS
+from .assessment import NO_ANSWER_HELPS, not_seen_to_run
 from .config import paths
 from .fence import block
 from .ledger import midnight
@@ -415,7 +415,8 @@ def _ended(it: dict, rec: dict, fixed: dict | None) -> list[dict]:
         done.pop()
     if not done or done[-1] is not not_looked_at(rec):
         return [_round(it, rec, x) for x in done]
-    passed = " and its check passed" if (rec.get("check") or {}).get("passed") else ""
+    chk = rec.get("check") or {}
+    passed = " and its check passed" if chk.get("passed") and not not_seen_to_run(chk) else ""
     gone = "it was stopped" if rec.get("kind") == "user_stopped" else "ccx was gone"
     return [*(_round(it, rec, x) for x in done[:-1]),
             _round(it, rec, done[-1], f"it had ended{passed}, but {gone} before that was looked at") | {"same": None}]

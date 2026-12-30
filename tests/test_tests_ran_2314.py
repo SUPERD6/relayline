@@ -1,0 +1,142 @@
+"""#2314: a check that passed without a test, or whose output does not show that one ran, is no passed check."""
+
+import sys
+
+import pytest
+
+from ccx import testsran
+from ccx.assessment import check_status
+from ccx.verdicts import evidence
+from ccx.workspace import run_check
+
+PY = sys.executable.replace("\\", "/")
+PYTEST = f'"{PY}" -B -m pytest -p no:cacheprovider'
+UNITTEST = f'"{PY}" -B -m unittest'
+REAL = "def test_real():\n    assert 1 + 1 == 2\n"
+SKIP = "import pytest\n\n\n@pytest.mark.skip\ndef test_skipped():\n    assert False\n"
+CASE = "import unittest\n\n\nclass A(unittest.TestCase):\n    def test_a(self):\n        pass\n"
+CASE_SKIPPED = CASE.replace("    def", "    @unittest.skip('offline')\n    def")
+
+
+def ran(folder, cmd):
+    """(what the check says of its tests, the record of a run that had it)"""
+    check = run_check(cmd, folder)
+    assert check["exit"] == 0 and check["passed"], check
+    state = "no" if check.get("none_ran") else "unknown" if check.get("unconfirmed") else "yes"
+    rec = {"ok": True, "mode": "write", "kind": "ok", "result": {"status": "done"}, "check": check}
+    assert (check_status(rec), evidence(rec) is None) == (("passed", False) if state == "yes" else ("unconfirmed", True))
+    assert bool(check.get("note")) == (state != "yes")
+    return state
+
+
+# ---- the three commands of the issue, with a settings file that only lists -------------------------------------------
+@pytest.mark.parametrize("cmd", ["{0} --co -qq && {0}", "{0} --co -qq && {0} -qq", "{0} -qq && {0} --co"])
+@pytest.mark.parametrize("lists", [True, False])
+def test_two_runs_in_one_command(tmp_path, monkeypatch, cmd, lists):
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    (tmp_path / "test_x.py").write_text(REAL, encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n" + "addopts = --collect-only\n" * lists, encoding="utf-8")
+    state = ran(tmp_path, cmd.format(PYTEST))
+    assert state in ("no", "unknown") if lists else state == "yes"
+
+
+@pytest.mark.parametrize("cmd, state", [
+    (f"{PYTEST} test_real.py", "yes"), (f"{PYTEST} -q test_real.py", "yes"), (f"{PYTEST} -qq test_real.py", "yes"),
+    (f"{PYTEST} -v test_real.py", "yes"), (f"{PYTEST} -q test_real.py test_skip.py", "yes"),
+    (f"{PYTEST} -qq test_real.py test_skip.py", "yes"), (f"{PYTEST} -qq -o console_output_style=count test_real.py", "yes"),
+    (f"{PYTEST} --color=yes -qq test_real.py", "yes"), (f"{PYTEST} --color=yes test_real.py", "yes"),
+    (f"{PYTEST} -q test_skip.py", "no"), (f"{PYTEST} -q test_skip.py && {PYTEST} -q test_skip.py", "no"),
+    (f"{PYTEST} -qq test_skip.py", "unknown"), (f"{PYTEST} -q --collect-only", "no"),
+    (f"{PYTEST} -q test_skip.py && {PYTEST} -q test_real.py", "yes"),
+    (f"{PYTEST} -q test_real.py > out.txt", "unknown"), (f"{PYTEST} -qq -o console_output_style=classic test_real.py", "unknown"),
+    (f"{UNITTEST} case_a", "yes"), (f"{UNITTEST} -v case_a", "yes"), (f"{UNITTEST} case_a case_skipped", "yes"),
+    (f"{UNITTEST} case_skipped", "unknown"), (f"{UNITTEST} case_a 2> out.txt", "unknown"),
+    (f'"{PY}" test_real.py', "unknown"),                 # defines a test and calls none
+    (f'"{PY}" check.py', "yes"), (f'"{PY}" check.py && {PYTEST} -q --collect-only', "unknown"),
+    (f'"{PY}" check.py && {PYTEST} -q test_real.py', "yes")])
+def test_what_real_runs_say(tmp_path, monkeypatch, cmd, state):
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    for name, text in (("test_real.py", REAL), ("test_skip.py", SKIP), ("case_a.py", CASE), ("case_skipped.py", CASE_SKIPPED),
+                       ("check.py", "print('fine')\n"), ("pytest.ini", "[pytest]\n")):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    assert ran(tmp_path, cmd) == state
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_what_a_skipped_test_prints_is_not_the_report(tmp_path, stream):
+    (tmp_path / "test_loud.py").write_text(
+        "import sys\nimport pytest\n\n\ndef test_a():\n    "
+        f"print('\\n1 passed in 0.01s', file=sys.{stream})\n    pytest.skip('offline')\n", encoding="utf-8")
+    assert ran(tmp_path, f"{PYTEST} -s -q test_loud.py") == "no"
+
+
+# ---- which commands say that they run tests --------------------------------------------------------------------------
+@pytest.mark.parametrize("cmd", [
+    "pytest", "uv run pytest", "timeout 60 pytest", "coverage run -m pytest", "py -3.12 -m unittest", "bash -lc 'cd x && pytest -q'",
+    "npm test", "npm --prefix web test", "npm run test:unit", "CI=1 npm test", "(cd web && npm test)", "npx vitest run", "node --test",
+    "cargo test", "cargo nextest run", "go test ./...", "./gradlew clean test", "mvn -q test", "make test", "make check",
+    "python test_a.py", "python -X utf8 tests/run.py", "./run-tests.sh", "python manage.py test", "docker compose exec app pytest"])
+def test_a_test_command_that_prints_nothing_is_not_known(cmd):
+    assert testsran.answer(cmd) == ("unknown", testsran.NOT_SEEN)
+
+
+@pytest.mark.parametrize("cmd", [
+    "python check.py", "true", "exit 0", "make", "make -C test all", "npm run build", "npm install jest", "npm ci", "cargo build --tests",
+    "cargo check", "mvn package -DskipTests", "git diff --check", "ruff check tests/test_a.py", "python -m py_compile test_a.py",
+    "node --check a.test.js", "eslint a.test.js", "tsc -p jest.config.json", "pip install pytest", "python -m pip install pytest",
+    "grep -q pytest setup.cfg", "test -f x", "[ -f test_a.py ]", "python -c 'import test'", "echo pytest"])
+def test_a_command_that_does_not_say_so_is_taken_at_its_exit_code(cmd):
+    assert testsran.answer(cmd, "fine\n") == ("", "")
+
+
+def test_but_not_when_all_it_prints_is_a_report_of_no_test():
+    assert testsran.answer("python check.py", "no tests ran in 0.01s\n").ran == "unknown"
+    assert testsran.answer("python check.py", "no tests ran in 0.01s\n1 passed in 0.01s\n").ran == "yes"
+
+
+# ---- the reports of other runners, as they print them. Those marked * were copied from a real run on 2026-12-30 ------
+REPORTS = [
+    ("npx jest", "Tests:       1 skipped, 1 passed, 2 total\n", True), ("npx jest", "Tests:       1 skipped, 1 total\n", False),               # *
+    ("npx jest", "No tests found, exiting with code 0\n", False),                                                                          # *
+    ("npx vitest run", " Test Files  1 passed (1)\n      Tests  1 passed | 1 skipped (2)\n", True),                                        # *
+    ("npx vitest run", " Test Files  1 skipped (1)\n      Tests  1 skipped (1)\n", False),                                                 # *
+    ("npx turbo run test", "web:test:       Tests  3 passed (3)\n", True),
+    ("npx mocha", "  1 passing (2ms)\n  1 pending\n", True), ("npx mocha", "  0 passing (1ms)\n  1 pending\n", False),                      # *
+    ("npx jasmine", "2 specs, 0 failures, 1 pending spec\n", True), ("npx jasmine", "1 spec, 0 failures, 1 pending spec\n", False),        # *
+    ("npx ava", "  1 test passed\n", True), ("npx ava", "  1 test skipped\n", False),                                                      # *
+    ("npx playwright test", "  1 passed (1.2s)\n", True), ("npx playwright test", "  1 skipped\n", False),
+    ("node --test", "# Subtest: x\nok 1 - x\n# tests 1\n# pass 1\n# fail 0\n", True),                                                      # *
+    ("node --test", "ok 1 - x # SKIP\n# tests 1\n# pass 0\n# skipped 1\n", False),                                                         # *
+    ("node --test", "# Subtest: empty.test.js\nok 1 - empty.test.js\n# tests 1\n# pass 1\n", False),        # * a file with no test in it
+    ("node --test", "1..0\n# tests 0\n# pass 0\n", False),                                                                                 # *
+    ("node a.test.js", "TAP version 13\n# x\nok 1 should be truthy\n\n1..1\n# tests 1\n# pass  1\n", True),                                # *
+    ("bun test", "\n 1 pass\n 0 fail\nRan 1 test across 1 file. [131.00ms]\n", True),                                                      # *
+    ("bun test", "\n 0 pass\n 1 skip\n 0 fail\nRan 1 test across 1 file. [3.00ms]\n", False),                                              # *
+    ("cargo test", "test result: ok. 1 passed; 0 failed; 0 ignored\ntest result: ok. 0 passed; 0 failed; 0 ignored\n", True),              # *
+    ("cargo test", "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out\n", False),              # *
+    ("go test ./...", "ok  \tex/a\t(cached)\n?   \tex/b\t[no test files]\n", True),                                                        # *
+    ("go test ./b", "?   \tex/b\t[no test files]\n", False), ("go test ./a", "ok  \tex/a\t0.002s [no tests to run]\n", False),             # *
+    ("go test -v ./c", "=== RUN   TestC\n--- SKIP: TestC (0.00s)\nPASS\nok  \tex/c\t0.002s\n", False),                                     # *
+    ("mvn test", "[WARNING] Tests run: 2, Failures: 0, Errors: 0, Skipped: 1\n", True),                                                    # *
+    ("mvn test", "[WARNING] Tests run: 1, Failures: 0, Errors: 0, Skipped: 1\n", False),
+    ("ruby test_a.rb", "1 runs, 1 assertions, 0 failures, 0 errors, 0 skips\n", True),                                                     # *
+    ("ruby test_a.rb", "1 tests, 1 assertions, 0 failures, 0 errors, 0 pendings, 0 omissions, 0 notifications\n", True),                   # *
+    ("ruby test_a.rb", "1 runs, 0 assertions, 0 failures, 0 errors, 1 skips\n", False),
+    ("prove a.t", "Files=1, Tests=1,  0 wallclock secs\n", True), ("prove a.t", "Files=1, Tests=0,  0 wallclock secs\n", False),           # *
+    ("ctest", "1/2 Test #1: foo ..............................   Passed    0.00 sec\n", True),                                            # *
+    ("ctest", "1/1 Test #2: sk ...............................***Skipped   0.00 sec\n\n100% tests passed, 0 tests failed out of 1\n", False),  # *
+    ("rspec", "3 examples, 0 failures, 1 pending\n", True), ("rspec", "1 example, 0 failures, 1 pending\n", False),
+    ("phpunit", "OK (3 tests, 5 assertions)\n", True), ("phpunit", "Tests: 1, Assertions: 0, Skipped: 1.\n", False),
+    ("dotnet test", "Passed!  - Failed:     0, Passed:     3, Skipped:     0, Total:     3, Duration: 5 ms\n", True),
+    ("dotnet test", "Skipped! - Failed:     0, Passed:     0, Skipped:     3, Total:     3, Duration: 5 ms\n", False),
+    ("swift test", "\t Executed 2 tests, with 0 failures (0 unexpected) in 0.002 seconds\n", True),
+    ("swift test", "\t Executed 1 test, with 1 test skipped and 0 failures (0 unexpected) in 0.002 seconds\n", False),
+    ("mix test", "3 tests, 0 failures, 1 skipped\n", True), ("mix test", "2 tests, 0 failures, 2 excluded\n", False),
+    ("gradle test", "BUILD SUCCESSFUL in 1s\n3 actionable tasks: 3 executed\n", False), ("gradle test", "ATest > a() PASSED\n", True),
+    ("make test", "== 4 passed in 0.10s ==\n", True), ("make test", "nothing to do\n", False)]
+
+
+@pytest.mark.parametrize("cmd, said, passed", REPORTS)
+def test_the_report_of_another_runner(cmd, said, passed):
+    assert testsran.answer(cmd, said).ran == ("yes" if passed else "unknown")
+    assert testsran.answer(cmd, "", said).ran == ("yes" if passed else "unknown")

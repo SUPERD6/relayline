@@ -1,0 +1,187 @@
+"""Did the tests of an acceptance command that passed really run (#2314)? Three answers: they ran, they did not, or nothing shows
+it. Only the first is a passed check; the other two wait for somebody to look (assessment.check_status: "unconfirmed").
+
+It goes by what the command printed. What a shell makes of `&&`, `|` or a redirect is not worked out here: a report that is not in
+the output is not known, and not known is never a pass. A command that does not say it runs tests (a build, a linter, `python
+check.py`) is taken at its exit code, unless all it printed is a report of no test."""
+from __future__ import annotations
+
+import re
+from typing import NamedTuple
+
+from .coverage import ONLY_LISTS, _drop_redirects, _parts, asked, only_tests
+from .testrules import is_test_file
+
+NOTE = "its pass says nothing about the work: give the check a command that runs the tests"
+NOTE_UNKNOWN = ("nobody can tell from it whether the tests ran: look at the work and say so, or give the check a command that "
+                "prints its result (no -qq, no redirect to a file)")
+NOT_SEEN = "the output of the acceptance command does not show that any test ran"
+
+
+class Answer(NamedTuple):
+    ran: str                          # "yes", "no", "unknown"; "" when the command does not say it runs tests
+    why: str = ""                     # for "no" and "unknown"
+
+
+# ---- does it say it runs tests? -----------------------------------------------------------------------------------
+_RUNNERS = {"pytest", "py.test", "unittest", "nose2", "nosetests", "tox", "nox", "jest", "vitest", "mocha", "jasmine", "karma", "ava",
+            "playwright", "cypress", "rspec", "phpunit", "pest", "ctest", "bats", "prove", "gotestsum", "nextest"}
+# these run tests when one of their words says so: `npm run test:unit`, `cargo test`, `./gradlew clean test`
+_WITH_A_WORD = {"npm", "pnpm", "yarn", "bun", "deno", "cargo", "go", "dotnet", "mvn", "mvnw", "gradle", "gradlew", "make", "gmake",
+                "just", "task", "rake", "rails", "swift", "flutter", "dart", "mix", "sbt", "composer", "bazel", "nx", "turbo", "ng",
+                "react-scripts", "xcodebuild", "zig", "hatch", "manage.py", "artisan"}
+_WORD = re.compile(r"(?:[\w-]*[:_-])?tests?(?:[:_-][\w:-]*)?", re.I)
+_VALUE_NEXT = {"-C", "--prefix", "--cwd", "--dir", "-f", "--file", "-p", "--project", "-w", "--workspace", "--filter", "-F", "--bin"}
+_SCRIPTS = {"python", "python3", "py", "node", "bash", "sh", "zsh", "dash", "ruby", "perl", "php", "pwsh", "powershell", "tsx", "ts-node"}
+_SHELLS = {"bash", "sh", "zsh", "dash", "cmd", "pwsh", "powershell"}
+_NO_FILE = {"-m", "-c", "-e", "--check", "--eval"}                # what comes after one of these is not a script that is run
+_NAMED = re.compile(r"(?:^|[_.-])tests?(?=[_.-]|$)", re.I)
+# what these are told is no test run, whatever it is called
+_NO_RUN = {"pip", "pip3", "grep", "rg", "findstr", "echo", "printf", "cat", "type", "ls", "dir", "which", "where", "command", "git", "sed",
+           "awk", "find", "rm", "del", "cp", "mv", "mkdir", "touch", "test", "[", "[[", "export", "set", "cd", "pushd", "head", "tail",
+           "tee", "apt", "apt-get", "brew", "source", "."}
+_GETS = {"install", "add", "remove", "uninstall", "ci"}
+_BEFORE = {"(", "{", "!", "if", "then", "do", "else", "elif", "while", "until", "time", "call", "exec", "nice", "env"}
+
+
+def _name(tok: str) -> str:
+    return re.sub(r"\.(?:exe|cmd|bat|ps1)$", "", tok.strip("()").rsplit("/", 1)[-1].lower())
+
+
+def _script(tok: str) -> bool:
+    """A program or script called like a test: test_x.py, ./run-tests, tests/run.sh."""
+    base = tok.rsplit("/", 1)[-1]
+    return ("/" in tok or "." in base) and bool(_NAMED.search(base) or is_test_file(tok))
+
+
+def _runs_tests(toks: list[str]) -> bool:
+    toks = [x for t in _drop_redirects(toks) if (x := t.strip("()"))]
+    while toks and (toks[0] in _BEFORE or re.match(r"\w+=", toks[0])):
+        toks = toks[1:]
+    if not toks or _name(toks[0]) in _NO_RUN:
+        return False
+    if _name(toks[0]) in _SHELLS and (at := next((i for i, t in enumerate(toks) if re.fullmatch(r"-\w*c|/c|-Command", t, re.I)), 0)):
+        return named(" ".join(toks[at + 1:]))
+    if _script(toks[0]):
+        return True
+    words = [t for before, t in zip(["", *toks], toks) if not t.startswith("-") and before not in _VALUE_NEXT]
+    if _GETS & {w.lower() for w in words[1:4]}:
+        return False
+    for i, t in enumerate(toks):
+        name, rest = _name(t), toks[i + 1:]
+        if name in _RUNNERS or name == "node" and "--test" in rest:
+            return True
+        if name in _WITH_A_WORD and any(_WORD.fullmatch(w) for w in words[1:]) or name in ("make", "gmake") and "check" in words:
+            return True
+        if name in _SCRIPTS or re.fullmatch(r"python\d[\d.]*", name):
+            first = next((x for before, x in zip([t, *rest], rest) if before not in ("-X", "-W")
+                          and (not x.startswith("-") or x in _NO_FILE)), "-")
+            if not first.startswith("-") and _script(first):
+                return True
+    return False
+
+
+def named(cmd: str) -> bool:
+    """Does one of its simple commands say that it runs tests?"""
+    return any(_runs_tests(toks) for toks in _parts(cmd))
+
+
+# ---- what does its output say? ------------------------------------------------------------------------------------
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+# the last line of a pytest run: "=== 3 passed, 1 skipped in 0.12s ===", bare with -q
+_PYTEST = re.compile(r"^(?:=+ )?(?:no tests (?:ran|collected)|\d+(?:/\d+)? tests? collected|\d+ [a-z]+)\b[^\n]* in \d[\d.]*s\b[^\n]*$", re.M)
+_PYTEST_RAN = re.compile(r"\b[1-9]\d* (?:passed|failed|xfailed|xpassed|errors?)\b")
+# its line of marks, one a test, which is all that -qq leaves. Not there with -s, so what a test prints cannot look like it
+_MARKS = re.compile(r"^(?:\S+ )?[.sxXFE]*[.xXFE][.sxXFE]* +\[ *(?:\d+%|\d+/\d+)\]$|^\S+::[^\n]* (?:PASSED|FAILED|XFAIL|XPASS)\b[^\n]*\[ *\d+%\]$", re.M)
+_UNITTEST = re.compile(r"^Ran (\d+) tests? in [^\n]*\n\s*(?:OK|FAILED|NO TESTS RAN)\b(?:[^\n]*\bskipped=(\d+))?", re.M)
+_BY = r"^(?:[^\s:]+(?:[: ][\w:-]+)?: ?|\S+ +\| ?)?"         # `web:test: `, `app-1  | `: whose line it is, when several run at once
+# how other runners end their report: the number that ran, and after it the number of those that were skipped, where it is part of the first
+_REPORTS = [re.compile(_BY + x, re.M) for x in (
+    r" *Tests:? +(?:\d+ [a-z]+(?:, | \| ))*([1-9]\d*) (?:passed|failed)\b",                      # jest, vitest, pest
+    r" *([1-9]\d*) (?:passing|failing)\b",                                                       # mocha, cypress
+    r" *([1-9]\d*) (?:passed|flaky) \(",                                                         # playwright
+    r" *([1-9]\d*) tests? passed$",                                                              # ava
+    r" *([1-9]\d*) pass$",                                                                       # bun
+    r"ok \| ([1-9]\d*) passed",                                                                  # deno
+    r"test result: \w+\. (?:0 passed; )?([1-9]\d*) (?:passed|failed)",                           # cargo test
+    r" *Summary \[[^\n]*\] +\d+(?:/\d+)? tests? run: ([1-9]\d*) passed",                         # cargo nextest
+    r"[^\n]*Tests run: (\d+), Failures: \d+, Errors: \d+, Skipped: (\d+)",                       # maven
+    r"[^\n]* > [^\n]+ (?:PASSED|FAILED)()$",                                                     # gradle, when told to say so
+    r"(\d+) examples?, \d+ failures?(?:, (\d+) pending)?",                                       # rspec
+    r"(\d+) specs?, \d+ failures?(?:, (\d+) pending)?",                                          # jasmine
+    r"(\d+) (?:runs|tests), \d+ assertions, \d+ failures, \d+ errors(?:, \d+ pendings, \d+ omissions)?(?:, (\d+) skips)?",   # ruby
+    r"OK \(([1-9]\d*) tests?, ", r"Tests: (\d+), Assertions: \d+(?:[^\n]*Skipped: (\d+))?",      # phpunit
+    r" *\d+/\d+ Test +#\d+: [^\n]* Passed +()[\d.]+ sec",                                        # ctest
+    r"Files=\d+, Tests=([1-9]\d*)",                                                              # prove
+    r"\t? *Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?",                          # swift
+    r"\d\d:\d\d \+([1-9]\d*)(?: ~\d+)?(?: -\d+)?: ",                                             # dart, flutter
+    r"\[  PASSED  \] ([1-9]\d*) tests?",                                                         # googletest
+    r"(\d+) tests?, \d+ failures?(?:, (\d+) (?:skipped|excluded))?",                            # mix, bats
+    r"[^\n]*Failed: +\d+, Passed: +([1-9]\d*), ", r" +Passed: ([1-9]\d*)$",                      # dotnet
+)]
+_TAP = re.compile(_BY + r"ok \d+\b(?![^\n]*# *(?:skip|todo))(?: -)? *([^\n]*)$", re.M | re.I)
+_TAP_PASS = re.compile(_BY + r"(?:#|ℹ) pass +([1-9]\d*)$", re.M)                                 # node, tape
+_A_FILE = re.compile(r"\S+\.[cm]?[jt]sx?")                      # node counts a file that has no test in it as one that passed
+_NODE_FILE = re.compile(_BY + r"(?:ok \d+ - |✔ )\S+\.[cm]?[jt]sx?(?: \([^\n]*\))?$", re.M)
+_GO = re.compile(_BY + r"ok\s+\S+\s+(?:\(cached\)|[\d.]+s)(?![^\n]*no tests to run)", re.M)
+_GO_LOUD, _GO_RAN = re.compile(r"^=== RUN ", re.M), re.compile(r"^ *--- (?:PASS|FAIL): ", re.M)
+
+
+def _more(m: re.Match) -> bool:
+    ran, skipped = (*m.groups(), None)[:2]
+    return not ran or int(ran) > int(skipped or 0)
+
+
+def _one_ran(text: str) -> bool:
+    """Does a report in it say that at least one test ran?"""
+    if any(_PYTEST_RAN.search(x) for x in _PYTEST.findall(text)) or _MARKS.search(text) or any(map(_more, _UNITTEST.finditer(text))):
+        return True
+    if any(_more(m) for x in _REPORTS for m in x.finditer(text)):
+        return True
+    if passed := _TAP_PASS.findall(text):
+        return sum(map(int, passed)) > len(_NODE_FILE.findall(text))
+    if any(not _A_FILE.fullmatch(what) for what in _TAP.findall(text)):
+        return True
+    return bool(_GO.search(text) and (_GO_RAN.search(text) or not _GO_LOUD.search(text)))
+
+
+def _none(text: str) -> list[str]:
+    """The reports of pytest and unittest in it that say no test ran."""
+    return [*(x.strip("= ")[:80] for x in _PYTEST.findall(text) if not _PYTEST_RAN.search(x)),
+            *("0 tests" for m in _UNITTEST.finditer(text) if m[1] == "0")]
+
+
+def _last_only(cmd: str, out: str, err: str) -> str:
+    """For one plain run of pytest or unittest: its own report, without what the tests printed before it or beside it."""
+    kind = _PYTEST if _PYTEST.search(out) else _UNITTEST if _UNITTEST.search(err) else None
+    if kind is None:
+        return f"{out}\n{err}"
+    return [m[0] for m in kind.finditer(out if kind is _PYTEST else err)][-1]
+
+
+def answer(cmd: str, out: str = "", err: str = "") -> Answer:
+    """See the module docstring. `out`, `err`: all that the command, which passed, printed."""
+    out, err = _ANSI.sub("", out), _ANSI.sub("", err)
+    tests, a = only_tests(cmd), asked(cmd)
+    if a.lists and not a.runs:
+        if tests:
+            return Answer("no", ONLY_LISTS)
+        return Answer("yes") if _one_ran(f"{out}\n{err}") else Answer("unknown", "the tests that the acceptance command names are only listed")
+    text = _last_only(cmd, out, err) if tests and (a.runs, a.lists) == (1, 0) else f"{out}\n{err}"
+    if _one_ran(text):
+        return Answer("yes")
+    none = _none(text)
+    if tests and none and len(none) >= a.runs + a.lists:
+        return Answer("no", f"the acceptance command ran no test ({none[-1]})")
+    if none or named(cmd):
+        return Answer("unknown", NOT_SEEN + (f" ({none[-1]})" if none else ""))
+    return Answer("")
+
+
+def looked_at(cmd: str, out: str, err: str) -> dict:
+    """What the record of a check that passed keeps of the answer: {} when tests ran or it does not say it runs any. `none_ran` or
+    `unconfirmed` is why (assessment.not_seen_to_run reads them), `weak` the same for whoever only looks at that."""
+    said = answer(cmd, out, err)
+    if said.ran not in ("no", "unknown"):
+        return {}
+    return {"none_ran" if said.ran == "no" else "unconfirmed": said.why, "weak": said.why, "note": NOTE if said.ran == "no" else NOTE_UNKNOWN}

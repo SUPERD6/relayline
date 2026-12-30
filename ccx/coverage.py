@@ -322,33 +322,6 @@ def parse(cmd: str) -> tuple[list[str], list[str]] | None:
     return (a.paths, a.filters) if a.runs else None
 
 
-# the last line of a pytest run: "=== 3 passed, 1 skipped in 0.12s ===", bare with -q
-_SUMMARY = re.compile(r"^(?:=+ )?(?:no tests (?:ran|collected)|\d+(?:/\d+)? tests? collected|\d+ [a-z]+)\b[^\n]* in \d[\d.]*s\b[^\n]*$", re.M)
-_RAN = re.compile(r"\b\d+ (?:passed|failed|xfailed|xpassed|errors?)\b")
-_UNITTEST_RAN = re.compile(r"^Ran (\d+) tests? in ", re.M)
-_UNITTEST_SKIPPED = re.compile(r"^OK \(.*?\bskipped=(\d+)", re.M)
-NONE_RAN_NOTE = "its pass says nothing about the work: give the check a command that runs the tests"
-
-
-def none_ran(cmd: str, said: str = "") -> str:
-    """Why this command, which passed, ran no test at all, "" when it may have run one. By what it was told, else by the
-    end of its output (`said`), when that is the output of one test run and nothing else."""
-    if not only_tests(cmd):
-        return ""
-    a = asked(cmd)
-    if a.lists and not a.runs:
-        return "the acceptance command only lists tests, it runs none"
-    if a.runs != 1:
-        return ""
-    ends = _SUMMARY.findall(said)
-    if ends and not any(_RAN.search(x) for x in ends):
-        return f"the acceptance command ran no test ({ends[-1].strip('= ')[:80]})"
-    ran, skipped = _UNITTEST_RAN.findall(said), _UNITTEST_SKIPPED.findall(said)
-    if len(ran) == 1 and (ran == ["0"] or ran == skipped):
-        return "the acceptance command ran no test " + ("(0 tests)" if ran == ["0"] else "(all of them were skipped)")
-    return ""
-
-
 def targets(cmd: str) -> list[str] | None:
     """parse()'s paths alone."""
     r = parse(cmd)
@@ -581,25 +554,28 @@ def _key(f: str) -> str:
     return f.replace("\\", "/").lstrip("./").lower()
 
 
+ONLY_LISTS = "the acceptance command only lists tests, it runs none"
 NOT_PYTHON = "not a pytest / unittest command: which tests it ran is not known"
 
 
 def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[str],
               added: list[str] | None = None, rewritten: list[str] | None = None,
-              named: list[str] | None = None, nothing: str = "") -> dict:
+              named: list[str] | None = None, check: dict | None = None) -> dict:
     """The record's check["covers"]: {"files" (at most SHOWN), "n_files", "dirs"?, "partial"?, "filtered"?, "left_out"?, "may_leave_out"?,
     "edited"?, "basis_changed"?, "added_to"?, "written"?, "own_tests_only"?, "self_authored"?}, or {"unknown": why,
-    "touched"?} when the command is not pytest / unittest or runs no test (`nothing`: what none_ran said) ("touched": what the run wrote or changed of the files the
+    "touched"?} when the command is not pytest / unittest, or `check`, what came of it, ran no test or does not show that one ran (#2314) ("touched": what the run wrote or changed of the files the
     command names, `named` (named_in), and of the tests). `rewritten` (rewritten_tests; default: all of `edited`): the
     edited files that count as the sub-agent's own yardstick for self_authored."""
     r = asked(cmd, lambda base, words, conf: addopts(_common(cwd / base, words), repo, cwd / base / conf if conf else None))
-    if nothing := nothing or none_ran(cmd):
+    check = check or {}
+    if nothing := check.get("none_ran") or (ONLY_LISTS if r.lists and not r.runs and only_tests(cmd) else ""):
         return {"unknown": nothing, "none_ran": True}
-    if not r.runs or r.unsure:
+    unseen = check.get("unconfirmed")
+    if unseen or not r.runs or r.unsure:
         only_lists = "its test command only lists tests" if r.lists and not r.runs else ""
         touched = list(dict.fromkeys([*(named or []), *edited, *(added or []), *written]))
-        return {"unknown": only_lists or (f"{r.unsure}: which tests it ran is not known" if r.unsure else NOT_PYTHON),
-                **({"touched": touched[:SHOWN]} if touched else {})}
+        return {"unknown": unseen or only_lists or (f"{r.unsure}: which tests it ran is not known" if r.unsure else NOT_PYTHON),
+                **({"unconfirmed": True} if unseen else {}), **({"touched": touched[:SHOWN]} if touched else {})}
     tgts, filters = r.paths, r.filters
     pattern = next((x[8:] for x in filters if x.startswith("pattern ")), None)
     filters = [x for x in filters if not x.startswith("pattern ")]
@@ -664,8 +640,7 @@ def of_run(record: dict, cwd: Path, snap: dict, edited: list[str], diff: str) ->
     chk = record["check"]
     try:
         chk["covers"] = summarize(chk["cmd"], cwd, Path(snap.get("repo") or cwd), edited, new_tests(diff),
-                                  added_to_tests(diff), rewritten_tests(diff), named_in(chk["cmd"], diff),
-                                  chk.get("none_ran") or "")
+                                  added_to_tests(diff), rewritten_tests(diff), named_in(chk["cmd"], diff), chk)
     except Exception:  # noqa: BLE001 — display only; the run's result stands without it
         pass
     if (self_checked(chk.get("covers")) and chk.get("passed") and not chk.get("unchanged_tree")

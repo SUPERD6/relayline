@@ -30,7 +30,7 @@ from contextvars import copy_context
 from pathlib import Path
 
 from . import happened, lead, ledger, nod, oslock, owed, recover, runners, snapshots
-from .assessment import review_of, review_word, task_program
+from .assessment import not_seen_to_run, review_of, review_word, task_program
 from .cliparts import left_of
 from .config import NO_HUB, Paths, no_hub
 from .jsonfile import atomic_json
@@ -955,6 +955,8 @@ def stop_check_state(record: dict) -> str:
         return "no result"                    # the check did not finish with a verdict
     if not passed:
         return f"failed (exit {chk.get('exit')})"
+    if why := not_seen_to_run(chk):
+        return f"not confirmed: {why}"
     # a pass is called plain "passed" only when the headline would too (leadview.record_headline's reading of the check)
     if chk.get("unchanged_tree"):
         return "passed, but on a tree the run left unchanged (no evidence of the work)"

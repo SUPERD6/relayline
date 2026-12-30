@@ -21,7 +21,7 @@ from pathlib import Path
 from statistics import median
 
 from . import agents, allowlist, gitconfig, holds, learn, ledger, livecap, own_files, remotemain, roles
-from .assessment import review_word
+from .assessment import not_seen_to_run, review_word
 from .check_shell import refuse_unless_every_line_runs
 from .config import Paths, provider_env, provider_of
 from .metering import cost_words
@@ -1405,7 +1405,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         rs["checking"] = None
         rec["check"] = {**chk, "by": "the pipeline, after the docs stage"}
         said = ("stopped" if chk.get("stopped") else "broken" if chk.get("broken") else
-                "passed" if chk.get("passed") else "failed")
+                "unconfirmed" if chk.get("passed") and not_seen_to_run(chk) else "passed" if chk.get("passed") else "failed")
         if "kind_before_check" in rec:          # this check failed before: now this result counts, not that one (#1305)
             rec["kind"] = rec.pop("kind_before_check")
         if said in ("broken", "failed") and rec.get("kind") in (None, "ok", "no_changes"):

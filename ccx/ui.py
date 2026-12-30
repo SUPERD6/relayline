@@ -90,7 +90,7 @@ from urllib.parse import parse_qs, parse_qsl, urlsplit
 from . import agents, board, console, grants, keptgit, lead, leadview, ledger, notin, personcheck, printed, quotaview
 from . import sessions, ui_grants, uiactions, wholejob
 from . import queue as wq
-from .assessment import late_problems, receipt_ok, review_of, review_shown
+from .assessment import late_problems, not_seen_to_run, receipt_ok, review_of, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, hub_away, load_config
 from .jsonfile import atomic_json
 from .metering import is_finite_num, cost_unknown, of_reviews, own_usd
@@ -1012,6 +1012,8 @@ def receipt_row(rd: Reader, p: Paths, rec: dict, verdict: dict | None, piece_run
                  "cmd": _clip(c.get("cmd"), CONV_FIELD)}
         if c.get("stopped"):
             check["stopped"] = True
+        if c.get("passed") and not_seen_to_run(c):
+            check["unconfirmed"] = True
         if cov.get("unknown"):
             check["unknown"] = True
         elif cov:

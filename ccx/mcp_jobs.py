@@ -1351,7 +1351,9 @@ class Jobs:
             "main_branch": None if state == "blocked" and rec.get("kind") == remotemain.MOVED else             # `problem` says it
                 _cut(remotemain.said(rec), 700) if remotemain.from_here(rec) else res.get("remote_main") or res.get("remote_main_not_checked"),
             "own_copy": self._apart(rec),
-            "check": {True: "passed", False: "failed"}.get(check.get("passed"), "none" if not check else "unclear"),
+            "check": "unconfirmed" if check.get("status") == "unconfirmed" else
+                     {True: "passed", False: "failed"}.get(check.get("passed"), "none" if not check else "unclear"),
+            "check_unconfirmed": _cut(check.get("weak"), 200) if check.get("status") == "unconfirmed" else None,
             "check_reached": reached[0] if (reached := check_reach.of(check)) else None,
             "review": review_word(seen := review_of(rec)), "reviewed_by": seen.get("by"),
             **({k: rec["review"].get(k) for k in ("since", "waiting_for", "until")} |
@@ -1421,7 +1423,7 @@ class Jobs:
         return not first.get("review_round") and first.get("max_usd_chain") or [0, 0]
 
     def _part(self, rid: str, rec: dict, part: str):
-        from .assessment import review_of, review_word
+        from .assessment import not_seen_to_run, review_of, review_word
         if part == "review":
             text = "\n".join(f"{r['run_id']}: {review_word(v)} by {v.get('by')}\n" + "\n".join(
                 f"- {x}" for x in v.get("issues_full") or v.get("issues") or [v.get("summary") or v.get("error") or ""])
@@ -1447,6 +1449,7 @@ class Jobs:
         elif part == "check":
             check = rec.get("check") or {}
             text = f"command: {check.get('cmd')}\nexit: {check.get('exit')}\npassed: {check.get('passed')}\n" if check else ""
+            text += f"unconfirmed: {why}\n" if (why := not_seen_to_run(check)) else ""
             text += "tested the change: %s, %s\n" % reached if (reached := check_reach.of(check)) else ""
             text += check.get("tail") or ""
             text += f"\n{check['login_hint']}" if check.get("login_hint") else ""
