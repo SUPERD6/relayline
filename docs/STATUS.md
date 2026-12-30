@@ -33,7 +33,7 @@ changes: [CHANGELOG](../CHANGELOG.md) + [per-PR notes](../changes/README.md); pl
 2. Check a named starting branch ([#2176](https://github.com/SUPERD6/relayline/issues/2176)) and a single follow-up while the job is busy ([#2179](https://github.com/SUPERD6/relayline/issues/2179)).
    Check for omissions and duplicates after restart.
 3. Finish [#1499](https://github.com/SUPERD6/relayline/issues/1499). On main `ccx handoff --ack` records that a handoff was read, accepted or blocked,
-   with the reason, and `--wake` (off by default) leaves a notice for the other side's next turn; it does not wake an idle window. A reply over
+   with the reason, and `--wake` (off by default) leaves a notice for the next turn of a Claude Code or Codex session; it does not wake an idle window. A reply over
    MCP never counts as accepted ([MCP handoff](mcp-handoff.md)). Still to do: a run between two real clients; so far only automated tests.
    Pin the versions and acceptance criteria before comparing outcomes.
 

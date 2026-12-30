@@ -27,7 +27,7 @@
 
 1. 在工作台上从选项目走到开工和复核。核对实际目标、启动中的任务、仍需修正时的提示（[#2174](https://github.com/SUPERD6/relayline/issues/2174)、[#2167](https://github.com/SUPERD6/relayline/issues/2167)、[#2175](https://github.com/SUPERD6/relayline/issues/2175)）。
 2. 验证从指定分支开始（[#2176](https://github.com/SUPERD6/relayline/issues/2176)），以及任务忙时只排一次后续请求（[#2179](https://github.com/SUPERD6/relayline/issues/2179)）。重启后检查有无遗漏或重复。
-3. 做完 [#1499](https://github.com/SUPERD6/relayline/issues/1499)。主线上 `ccx handoff --ack` 能记下交接已读、已接受或受阻及原因；`--wake`（默认关）给另一端的下一轮留一条提示，不会叫醒闲着的窗口。经 MCP 收到的回复从不算已接受（[MCP 交接](mcp-handoff.zh.md)）。还差两个真实客户端之间跑一次，目前只有自动化测试。锁定被测版本和验收条件，再比较结果。
+3. 做完 [#1499](https://github.com/SUPERD6/relayline/issues/1499)。主线上 `ccx handoff --ack` 能记下交接已读、已接受或受阻及原因；`--wake`（默认关）给 Claude Code 或 Codex 会话的下一轮留一条提示，不会叫醒闲着的窗口。经 MCP 收到的回复从不算已接受（[MCP 交接](mcp-handoff.zh.md)）。还差两个真实客户端之间跑一次，目前只有自动化测试。锁定被测版本和验收条件，再比较结果。
 
 ## 验收清单
 
