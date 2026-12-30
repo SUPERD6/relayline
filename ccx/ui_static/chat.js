@@ -491,8 +491,10 @@
   function needsCheck(d) {
     const j = d.job;
     const incomplete = unknownSkip(d) || (d.acceptance_hint != null && d.acceptance_hint !== "ready");
-    return takes(j) && (incomplete || d.review_gap || j.check !== "passed" || !["reviewed", "own_word"].includes(j.proof) ||
-      !["passed", "skipped"].includes(j.review) || ODD.includes(j.state) || (d.findings || []).some(f => f.fixed !== "yes"));
+    // The two other pages go by these two alone. Its button then still says that nobody reviewed it.
+    const enough = d.acceptance_hint === "ready" && d.review_gap === false;
+    return takes(j) && (incomplete || d.review_gap || j.check !== "passed" || !["reviewed", "own_word", enough && "not_reviewed"].includes(j.proof) ||
+      !["passed", "skipped", enough && "missing"].includes(j.review) || ODD.includes(j.state) || (d.findings || []).some(f => f.fixed !== "yes"));
   }
   function buttons(j, exception) {
     const id = j.id, can = a => j.can.includes(a), b = (f, label, click, cls = "") => h("button" + cls, {"data-f": f, "data-busy": "", onclick: click}, t(label));

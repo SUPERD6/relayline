@@ -278,3 +278,22 @@ def test_headless_map_late_preview_after_round_trip(map_page):
     said = b.evaluate("document.querySelector('.ui-chat [role=status]').textContent")
     assert "old error" in said and "shop-api" in said and fresh.strip().splitlines()[0] in said
     assert not b.evaluate("!!document.querySelector('.ui-chat .cmd')")
+
+
+def test_a_refusal_that_comes_after_another_project_was_chosen_is_still_said(map_page):
+    """The command starts at once, and why it was refused comes with a later read of its receipt."""
+    b, _, _ = map_page
+    b.evaluate("""const originalFetch = window.fetch, reply = d => Promise.resolve(new Response(JSON.stringify(d), {status: 200}));
+        window.refused = false;
+        window.fetch = (url, opts) => url === '/api/chat/run' ? reply({ok:true, started:true, pending:true, result_url:'/api/chat/result/one'})
+          : url === '/api/chat/result/one' ? reply(refused ? {ok:false, pending:false, delegated:false, decision:'self', reason:'busy elsewhere'} : {ok:true, pending:true})
+          : originalFetch(url, opts);
+        draft('first');""")
+    b.wait_for("!!document.querySelector('[data-chat=confirm]')")
+    b.evaluate("document.querySelector('[data-chat=confirm]').click()")
+    b.wait_for("!!document.querySelector('.ui-chat [role=status]')")
+    b.evaluate("chip('docs-site').click()")
+    b.wait_for("chip('docs-site').matches('.cur')")
+    b.evaluate("refused = true")
+    b.wait_for("document.querySelector('.ui-chat [role=status]')?.textContent.includes('busy elsewhere')")
+    assert "shop-api" in b.evaluate("document.querySelector('.ui-chat [role=status]').textContent")

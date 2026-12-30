@@ -238,12 +238,13 @@ def review_status(record: object) -> str:
 
 
 def review_gap(record: dict) -> bool:
-    """Advice at a human decision, never permission. No review on record is a gap only where one was due: a read-only
-    answer needs none, and under `auto` a check that passed and is not weak is enough, for which ccx starts no review and
-    writes nothing down. A failed or incomplete review always matters."""
+    """Advice at a human decision, never permission. A read-only answer needs no review. For a write, nothing at all on
+    record means that ccx started none: that is enough when its check passed, unless a review was asked for. A review on
+    record that nobody could do, that failed or that is incomplete is always a gap."""
     review = review_status(record)
     if review == "missing":
-        return record.get("mode") != "read" and (record.get("review_mode") == "on" or check_status(record) != "passed")
+        return record.get("mode") != "read" and bool(record.get("review") or record.get("review_mode") == "on"
+                                                     or check_status(record) != "passed")
     return review not in ("passed", "skipped")
 
 

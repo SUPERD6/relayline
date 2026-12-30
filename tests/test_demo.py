@@ -853,6 +853,7 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path, monkeypatch):
     """The page API calls both an implicit and an explicit skip 'skipped'. Under `auto` a small change whose own check
     passed gets no review and no record of one: an ordinary result. Where a review was asked for, that is a gap."""
     from ccx import apijobs
+    from ccx.assessment import NO_REVIEWER
     from ccx.commands.ui import _chat
     from test_ui_runs import HeadlessBrowser
 
@@ -872,7 +873,9 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path, monkeypatch):
         return data
 
     monkeypatch.setattr(apijobs.Facts, "detail", older_response)
-    cases = [("implicit", passed, None), ("asked", passed, None),
+    cases = [("implicit", passed, None), ("asked", passed, None), ("off", passed, None),
+             ("nobody", passed, {"verdict": "not-run", "reason": "100 lines", "error": NO_REVIEWER}),
+             ("answer", None, None),
              ("weak", {**passed, "unchanged_tree": True}, None), ("explicit", passed, skipped), ("legacy", passed, skipped),
              ("uncovered", unknown, skipped), ("independent", unknown, review),
              ("edited", {**passed, "covers": {"files": ["tests/test_other.py"], "n_files": 1}}, review),
@@ -881,7 +884,7 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path, monkeypatch):
              ("unseen", {**passed, "unconfirmed": "nothing shows that a test ran"}, review)]      # #2314
     for i, (name, check, rv) in enumerate(cases):
         demo._run(p, "demo-" + name, root, "Delivery " + name, time.time() - 300 - i, check=check,
-                  review_mode="on" if name == "asked" else "auto", **({"review": rv} if rv else {}),
+                  review_mode={"asked": "on", "off": "off"}.get(name, "auto"), mode="read" if name == "answer" else "write", **({"review": rv} if rv else {}),
                   **({"edited_tests": ["tests/test_old.py"]} if name == "edited" else {}))
 
     for page in ("chat", "workbench", "overview"):
@@ -896,7 +899,7 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path, monkeypatch):
             b.call("Page.navigate", {"url": srv.url})
             language = {"chat": "#lang", "workbench": "#language", "overview": "[data-do=lang]"}[page]
             for name, _, _ in cases:
-                ready = name in ("verified", "implicit", "explicit", "independent") or (name == "legacy" and not chat)
+                ready = name in ("verified", "implicit", "off", "answer", "explicit", "independent") or (name == "legacy" and not chat)
                 if chat:
                     selector, title = "#jobs .item", "#jobTop h2"
                 elif page == "workbench":
@@ -924,11 +927,14 @@ def test_same_write_evidence_in_all_three_pages(built, tmp_path, monkeypatch):
                                        "workbench": ("#detail", ("no test was seen to run", "没看到有测试跑过")),
                                        "overview": ("#drawer .judge", ("not confirmed", "没核实"))}[page]
                         assert words[lang == "zh"] in b.evaluate(f"document.querySelector('{area}').innerText"), (page, lang)
-                    if chat:
+                    if chat and name == "answer":              # nothing to take: no advice to go back, no exception
+                        said = b.evaluate("document.querySelector('#jobTop').innerText")
+                        assert override not in said and not b.evaluate("!!document.querySelector('#jobTop .acts .primary[data-f=more]')")
+                    elif chat:
                         primary = b.evaluate("document.querySelector('#jobTop .acts .primary')?.dataset.f")
                         assert primary == ("accept" if ready else "more"), (name, lang, primary)
                         accept = b.evaluate("document.querySelector('#jobTop [data-f=accept]').innerText")
-                        if name == "asked":                     # the page has its own words for this one
+                        if name in ("asked", "nobody", "off"):          # the page has its own words for this one
                             assert accept == ("Accept without a review" if lang == "en" else "没审也收下")
                         else:
                             assert (accept == override) == (not ready), (name, lang, accept)

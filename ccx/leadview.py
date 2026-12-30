@@ -374,7 +374,8 @@ def record_headline(record: dict) -> str:
 def acceptance_hint(record: dict, *, headline: str | None = None) -> str:
     """Which action to highlight on the three decision pages. Never used to allow or deny an action."""
     check = check_status(record)
-    answer = check == "missing" and record.get("mode") == "read"          # words, no files: there is nothing to check
+    answer = (check == "missing" and record.get("mode") == "read"          # words, no files: there is nothing to check
+              and not (record.get("result") or {}).get("files_changed"))
     if check != "passed" and not answer or review_gap(record):
         return "verify"
     if record.get("edited_tests") or edited_before(record):

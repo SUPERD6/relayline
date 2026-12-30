@@ -12,7 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_ccx import ROOT, Env  # noqa: E402
 
-from ccx import leadview  # noqa: E402
+from ccx import assessment, leadview  # noqa: E402
 
 PASSED = {"run_id": "r1", "agent": "codex", "tier": "T1", "model": "m/low", "ok": True, "status": "done",
           "summary": "added x", "files_changed": ["a.py"], "verification": "pytest ok", "open_questions": [],
@@ -36,6 +36,10 @@ class TestAcceptanceHint(unittest.TestCase):
                           ("coverage", {"mode": "write", "check": {**ok, "covers": {"unknown": "not python"}}, "review_mode": "auto"}),
                           ("edited_tests", {"mode": "write", "check": ok, "review_mode": "auto", "edited_tests": ["t.py"]}),
                           ("ready", {"mode": "read"}),                        # an answer: no files, so nothing to check
+                          ("verify", {"mode": "read", "result": {"status": "done", "files_changed": ["a.py"]}}),
+                          ("ready", {"mode": "write", "check": ok}),          # an older record: taken for `auto`, as elsewhere
+                          ("verify", {"mode": "write", "check": ok, "review_mode": "auto",
+                                      "review": {"verdict": "not-run", "error": assessment.NO_REVIEWER}}),
                           ("verify", {"mode": "read", "check": {**ok, "passed": False, "exit": 1}}),
                           ("verify", {"mode": "read", "result": {"status": "partial"}})):
             with self.subTest(want=want, rec=rec):

@@ -91,10 +91,10 @@ def _page(records, steps, prepare=(), confirm=()):
 
 def test_review_buttons_follow_the_evidence_without_adding_permissions(tmp_path, desk, clerk):
     root = tmp_path / "work"
-    for rid, check in (("passed", {"passed": True}), ("missing", None), ("failed", {"passed": False}),
-                       ("unknown", {"stopped": True})):
-        _run(desk.p, root, rid, check=check)
-    rows = [_find(desk, run_id=rid) for rid in ("passed", "failed", "unknown", "missing")]
+    for rid, check, mode in (("passed", {"passed": True}, "read"), ("missing", None, "write"), ("failed", {"passed": False}, "read"),
+                             ("unknown", {"stopped": True}, "read"), ("answer", None, "read")):
+        _run(desk.p, root, rid, check=check, mode=mode)
+    rows = [_find(desk, run_id=rid) for rid in ("passed", "failed", "unknown", "answer", "missing")]
     out = _page(_records(desk), f"""
         const buttons = [];
         for (const key of {json.dumps([r["key"] for r in rows])}) {{
@@ -105,7 +105,8 @@ def test_review_buttons_follow_the_evidence_without_adding_permissions(tmp_path,
         return [buttons, $("commit").textContent];""", prepare=[[200, clerk.prepare(_job(rows[-1], text="Inspected the result"))]])
     yes = ["accept", "primary", "预览验收"]
     back = ["reject", "primary", "预览退回"]
-    assert out == [[[yes, ["reject", "reject", "预览退回"]], [back], [back],
+    no = ["reject", "reject", "预览退回"]
+    assert out == [[[yes, no], [back], [back], [yes, no],          # an answer changed no files: accepting it is no exception
                     [back, ["accept", "", "预览例外验收"]]], "确认例外验收"]
 
 

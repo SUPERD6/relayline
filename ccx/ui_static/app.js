@@ -1589,7 +1589,8 @@
         CHATDRAFT = saved?.text || "";
         CHATMODE = saved?.mode || "";
       }
-      CHATPROJECT = pid; CHATVISIT++; CHATGEN++; CHATPREP = null; CHATRESULT = null;
+      CHATPROJECT = pid; CHATVISIT++; CHATGEN++; CHATPREP = null;
+      if (!CHATRESULT?.of) CHATRESULT = null;      /* what was confirmed is followed to its end: it says which project it is about */
       CHATROLES = []; CHATROLEPROJECT = ""; CHATROLE = "";
     }
     if (pid && pid !== CHATROLEPROJECT && !SNAP) {

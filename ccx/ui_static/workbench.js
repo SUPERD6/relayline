@@ -176,6 +176,7 @@
                      "Cannot confirm whether this was written. Check the records first (refresh, or ccx show / ccx board): do not just press it again."]
   };
   const noteWhy = {
+    answer:["没有跑检查。请写一句你看过什么。","No check ran. Write what you looked at."],
     unverified:["验证不完整。例外验收前请写下你核对了什么。","Verification is incomplete. Write what you checked before accepting anyway."],
     version_changed:["现在的文件和检查时那一版不一样。验收前请写下你看过哪些改动。","The files now differ from the checked version. Write which changes you looked at."],
     version_unknown:["没法核对现在的文件是不是检查过的那一版。验收前请写下你核对了什么。","Cannot tell whether the files now are the checked version. Write what you checked."]
@@ -611,6 +612,7 @@
   }
   const guidance = {
     review:["请查看检查范围、改动和复核意见，再判断是否收下。","Inspect the checks, changes and review before deciding."],
+    answer:["这是只读的回答：没改文件，也没跑检查。看过回答再决定。","A read-only answer: it changed no files and no check ran. Read it, then decide."],
     unverified:["验证不完整。请先补齐检查或复核，必要时退回。","Verification is incomplete. Get the missing checks or review first, or return the work."],
     partial:["助手只完成了一部分。核对剩余工作，再从原任务接手。","Only part was delivered. Check the remaining work before resuming."],
     rework:["检查或复核有问题，或证据不全。请先核对复核意见和文件差异，修好或补查后再验收。","Checks or review failed or are incomplete. Inspect the findings and file changes, then fix or verify the work first."],
@@ -641,7 +643,7 @@
       ? t("验证不完整。检查已通过，但没有复核或按规则跳过的记录。请先补复核。",
           "Verification is incomplete. Checks passed, but no review or policy skip was recorded. Get a review first.")
       : t(...guidance.unverified);
-    if (!r.to_land) return r.status==="unverified" || r.status==="review" && !readyToAccept(r) ? incomplete : t(...guidance[r.status]);
+    if (!r.to_land) return readyToAccept(r) ? t(...guidance[r.status==="unverified" ? "answer" : "review"]) : ["review","unverified"].includes(r.status) ? incomplete : t(...guidance[r.status]);
     if (r.facts.decision!=="accepted" && (r.status==="unverified" || r.acceptance_hint!=="ready"))
       return incomplete+t("没有合并记录，所以不能在这里验收。核对后要合并，请在命令行运行：",
         " There is no record of a merge, so this piece cannot be accepted here. After checking, merge it in a terminal with ")+r.to_land;
@@ -658,7 +660,8 @@
   }
   // What waits for the person: write a reply, or accept / return, after a preview. Nothing is written here.
   const waits = r => r.status==="asks" || r.status==="stuck";
-  const readyToAccept = r => r.status==="review" && r.acceptance_hint==="ready";
+  // "unverified" and ready: an answer that changed no files, so there was nothing to check.
+  const readyToAccept = r => ["review","unverified"].includes(r.status) && r.acceptance_hint==="ready";
   function decision(r) {
     // Only a question (asks) or a stopped thread (stuck) waits for the person; any other message may be answered.
     const msg = r.source==="message", waiting = msg && waits(r), box=dom("div","panel"+(waiting?" question":""));
@@ -675,6 +678,7 @@
       t("写进本项目的留言板，回给 "+name(r.to)+"、回答 #"+r.message_id+"。对方下次读留言板时会看到；这里不知道对方读没读。",
         "Written to this project's board, to "+name(r.to)+", answering #"+r.message_id+". They see it when they next read the board; this page cannot tell whether they did.") :
       !r.actions.includes("accept") ? t("工作台这里只能退回。请写明要改什么，退回后需另行安排返工。","Here the workbench only allows a return. Write what to change, then arrange the rework separately.") :
+      readyToAccept(r) && r.status==="unverified" ? t("验收请写一句你看过什么。退回时写明要改什么。","To accept, say what you looked at. For a return, describe what to change.") :
       r.status==="unverified" ? t("退回请写明要改什么。例外验收必须写明你核对了什么。","For a return, describe what to change. To accept anyway, explain what you verified.") :
       t("验收时可写下你核对了什么，版本有变化或无法核对时必填。退回时必须写明要改什么。",
         "A note is required if the version changed or cannot be checked. For a return, describe what to change."));
@@ -991,7 +995,8 @@
   }
   function showPreview(p) {
     const reply = p.action==="reply", accept = p.action==="accept";
-    const exception = accept && (!!p.note_why || !readyToAccept(job.row));
+    const answer = readyToAccept(job.row) && p.note_why==="unverified";       // needs a note like the others, but is no exception
+    const exception = accept && !answer && (!!p.note_why || !readyToAccept(job.row));
     $("confirmTitle").textContent = exception ? t("确认例外验收","Confirm accepting anyway") : reply ? t("确认回复","Confirm reply") : accept ? t("确认验收","Confirm accept") : t("确认退回","Confirm return");
     const box = $("preview"); box.replaceChildren();
     box.append(line(t("项目","Project"),p.project), line(t("任务","Item"),reply ? p.thread+" · #"+p.message_id : p.title));
@@ -1006,7 +1011,7 @@
       same:t("现在的文件就是检查过的那一版","The files now are the checked version"),
       changed:t("现在的文件和检查时不一样","The files now differ from the checked version"),
       unknown:t("没法核对现在的文件","Cannot compare the files now")})[p.version]));
-    if (accept && Object.hasOwn(noteWhy,p.note_why)) box.append(line(t("为什么要写说明","Why a note is needed"),t(...noteWhy[p.note_why])));
+    if (accept && Object.hasOwn(noteWhy,p.note_why)) box.append(line(t("为什么要写说明","Why a note is needed"),t(...noteWhy[answer ? "answer" : p.note_why])));
     const effects = dom("ul"), ok = accept;
     const said2 = {
       board:waits(p) ? t("在项目留言板加一条你的回复。这个问题不再显示为等你答复。","Adds your reply to the project board. The question stops waiting for you.") :
