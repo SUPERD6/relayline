@@ -665,6 +665,17 @@ class TestCheckThatShowsNoTest(Unit):
         self.assertIn("build (fix)", [s["stage"] for s in out["stages"]])
         self.assertEqual((out["state"], out["headline"]), ("done", "DONE"), out.get("why"))
 
+    def test_a_build_that_ended_before_the_hand_edit_does_not_make_it_count(self):
+        """Its ccx was cut off before it noted the build's end: `ccx resume` reads that record after its own, newer, check."""
+        build = self.act["build"]
+        self.act["build"] = lambda n, rec, req: build(n, rec, req) or KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.go(check=self.check)
+        wid = next(self.folder("x").parent.iterdir()).name
+        (self.cwd / "a.py").write_text("x = 3\n", encoding="utf-8")
+        out = self.resume(wid, yes=True)
+        self.assertEqual((out["state"], self.n["build"], out["resumes"][0]["check"], out["headline"]), ("done", 1, "unconfirmed", "UNVERIFIED"))
+
     def test_without_the_hand_edit_it_is_done(self):
         wid = self.stopped_at_review(check=self.check)
         self.assertEqual(self.resume(wid)["headline"], "DONE")

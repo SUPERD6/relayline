@@ -77,7 +77,8 @@ def test_what_a_skipped_test_prints_is_not_the_report(tmp_path, stream):
     "npm test", "npm --prefix web test", "npm run test:unit", "CI=1 npm test", "(cd web && npm test)", "npx vitest run", "node --test",
     "cargo test", "cargo nextest run", "go test ./...", "./gradlew clean test", "mvn -q test", "make test", "make check",
     "npm t", "yarn workspace web test", "yarn workspace web run test", "yarn workspaces foreach -A run test", "pnpm recursive run test",
-    "cargo miri test", "npm --loglevel error test", "./gradlew :app:test", "./gradlew :app:core:check", "gradle testDebugUnitTest", "gradle :app:integrationTest",
+    "npm run lint-and-test", "pnpm typecheck-and-test", "npm run --silent test", "cargo --locked test", "yarn workspaces foreach --include web run test",
+    "dotnet watch test", "cargo miri test", "npm --loglevel error test", "./gradlew :app:test", "./gradlew :app:core:check", "gradle testDebugUnitTest", "gradle :app:integrationTest",
     "gradle connectedDebugAndroidTest", "uv run --group ci pytest -qq -s", "docker compose run --rm ci npm test", "timeout 60 ./run-tests.sh",
     "timeout -k 5 60 bash -c 'npm test > log'", "uv run test_it.py", "uv run --with x python tests/run.py", "docker compose exec app sh -c 'pytest -qq -s'",
     "pdm run test", "uv run poe test", "python -m django test", "zig build test", "cargo +nightly test",
@@ -89,7 +90,9 @@ def test_a_test_command_that_prints_nothing_is_not_known(cmd):
 
 @pytest.mark.parametrize("cmd", [
     "python check.py", "true", "exit 0", "make", "make -C test all", "npm run build", "npm install jest", "npm ci",
-    "uv add pytest", "poetry add pytest", "python -m pip install pytest", "gradle assembleAndroidTest", "gradle compileTestJava",
+    "uv add pytest", "poetry add pytest", "yarn workspace web add jest", "uv tool install pytest", "npm run build -- --mode test",
+    "ng build --configuration test", "python manage.py makemigrations --check --settings config.settings_test", "uv run bandit -r src tests",
+    "uv run python scripts/seed.py test", "gradle testClasses", "python -m pip install pytest", "gradle assembleAndroidTest", "gradle compileTestJava",
     "timeout 60 ./build.sh", "uv run", "uv run check.py", "timeout 60", "npm run lint:test", "cargo clippy test", "docker compose exec app sh -c 'make build'",
     "npm run lint tests", "dart analyze test", "uv run ruff check tests", "poetry run pylint tests", "rails db:test:prepare", "find tests -name x", "cargo build --tests",
     "cargo check", "mvn package -DskipTests", "git diff --check", "ruff check tests/test_a.py", "python -m py_compile test_a.py",
@@ -114,6 +117,14 @@ def test_a_long_output_is_read_in_no_time(line):
     began = time.monotonic()
     assert testsran.answer("make test", text, text).ran == "unknown"
     assert time.monotonic() - began < 20                                    # a second here; hours if it went by the square
+
+
+@pytest.mark.parametrize("word", ["a_" * 5000, "a:" * 5000, "a-" * 5000 + "!", "a." * 5000, "assembleA" * 1000])
+def test_a_long_word_in_the_command_is_read_in_no_time(word):
+    began = time.monotonic()
+    assert testsran.answer(f"cargo nextest run {word}").ran == "unknown"
+    assert testsran.answer(f"cargo {word}").ran == testsran.answer(f"gradle {word}").ran == ""
+    assert time.monotonic() - began < 20
 
 
 def test_but_not_when_all_it_prints_is_a_report_of_no_test():
@@ -164,6 +175,7 @@ REPORTS = [
     ("cabal test", "1 of 1 test suites (1 of 1 test cases) passed.\n", True),
     ("gotestsum", "DONE 3 tests in 0.5s\n", True), ("gotestsum", "DONE 2 tests, 2 skipped in 0.5s\n", False), ("gotestsum", "DONE 0 tests in 0.5s\n", False),
     ("mix test", "1 doctest, 1 test, 0 failures\n", True), ("mix test", "2 tests, 0 failures, 2 skipped\n", False), ("mix test", "3 doctests, 0 failures\n", True),
+    ("mix test", "5 tests, 0 failures, 3 excluded, 2 skipped\n", False), ("mix test", "5 tests, 0 failures, 3 excluded, 1 skipped\n", True),
     ("./build/tests", "All tests passed (5 assertions in 3 test cases)\n", True), ("./build/tests", "[doctest] test cases: 3 | 3 passed | 0 failed | 0 skipped\n", True),
     ("zig build test", "2 passed; 1 skipped; 0 failed.\n", True), ("zig build test", "0 passed; 3 skipped; 0 failed.\n", False),
     ("npx turbo run test", "api:test: 3 passed in 0.10s\n", True), ("npx turbo run test", "api:test: === 1 skipped in 0.10s ===\n", False),

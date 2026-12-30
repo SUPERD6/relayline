@@ -29,15 +29,17 @@ _RUNNERS = {"pytest", "py.test", "unittest", "nose2", "nosetests", "tox", "nox",
 # these run tests when one of their targets is called so: `make test`, `./gradlew clean test`
 _TARGETS = {"make", "gmake", "just", "task", "rake", "mvn", "mvnw", "gradle", "gradlew", "sbt", "bazel", "nx", "turbo", "lein", "xcodebuild"}
 _CHECK_IS_TEST = {"make", "gmake", "gradle", "gradlew"}            # where the target `check` runs the tests
-# and these when a word after them is, unless one that is something else comes first: `cargo test`, not `npm run lint tests`
+# and these when what they are told to do is: the first word after them that is not one of _BETWEEN. `cargo test`, `npm run test:unit`,
+# not `npm run lint tests` or `ng build --configuration test`. Behind the name of a workspace it may be any word
 _TOLD = {"npm", "pnpm", "yarn", "bun", "deno", "cargo", "go", "dotnet", "rails", "swift", "flutter", "dart", "mix", "composer", "ng",
          "react-scripts", "zig", "hatch", "manage.py", "artisan", "django-admin", "django", "pdm", "pixi", "poe", "uv", "poetry", "stack",
          "cabal", "moon", "lerna"}
-_ELSE = re.compile(r"(?:lint|format|fmt|analyze|type-?check|clippy|vet)(?:[:_-].*)?|ruff|flake8|pylint|mypy|pyright|black|isort|eslint|prettier|tsc", re.I)
-_WORD = re.compile(r"(?:[\w.-]*[:_-])*tests?(?:[:_-](?!prepare)[\w:-]*)?", re.I)
-_TASK = re.compile(r"(?!\S*(?:assemble|compile|process|package|lint)[A-Z])(?:\S*:)?(?:test[A-Z]\w*|\w+Tests?|connected\w*Check)")  # Gradle: `:app:testDebugUnitTest`
+_BETWEEN = {"run", "run-script", "task", "exec", "watch", "miri", "llvm-cov", "hack", "env"}
+_SPACES = {"workspace", "workspaces", "foreach", "recursive"}
+_WORD = re.compile(r"(?!(?:lint|format|fmt|type-?check):)(?:[\w.:-]*[:_-])?tests?(?:[:_-](?!prepare)[\w:-]*)?", re.I)
+_TASK = re.compile(r"(?!\S*(?:assemble|compile|process|package|lint)[A-Z])(?:\S*:)?(?:test(?!Classes)[A-Z]\w*|\w+Tests?|connected\w*Check)")  # Gradle: `:app:testDebugUnitTest`
 _VALUE_NEXT = {"-C", "--prefix", "--cwd", "--dir", "-f", "--file", "-p", "--project", "-w", "--workspace", "--filter", "-F", "--bin",
-               "--group", "--with", "--extra", "--python", "--loglevel", "--package"}
+               "--group", "--with", "--extra", "--python", "--loglevel", "--package", "--resolver", "--environment"}
 # they only start the command that comes after them (and `uv run`); the first one is told a time before that
 _STARTS = {"timeout", "gtimeout", "nice", "nohup", "stdbuf", "sudo", "xvfb-run", "npx", "bunx", "pnpx", "uvx"}
 _RUN_IT = {"uv", "poetry", "pdm", "pipenv", "hatch", "pixi", "rye", "bundle"}
@@ -50,7 +52,7 @@ _NO_RUN = {"pip", "pip3", "grep", "rg", "findstr", "echo", "printf", "cat", "typ
            "awk", "rm", "del", "cp", "mv", "mkdir", "touch", "test", "[", "[[", "export", "set", "cd", "pushd", "head", "tail",
            "tee", "apt", "apt-get", "brew", "source", "."}
 _GETS = {"install", "add", "remove", "uninstall", "ci"}             # said to one of these, right after its name
-_GETTERS = {"npm", "pnpm", "yarn", "bun", "pip", "pip3", "uv", "poetry", "pdm", "pixi", "conda", "gem", "cargo", "composer", "dotnet"}
+_GETTERS = {"npm", "pnpm", "yarn", "bun", "pip", "pip3", "uv", "poetry", "pdm", "pixi", "conda", "gem", "cargo", "composer", "dotnet", "tool"}
 _BEFORE = {"(", "{", "!", "if", "then", "do", "else", "elif", "while", "until", "time", "call", "exec", "nice", "env"}
 
 
@@ -96,7 +98,8 @@ def _runs_tests(toks: list[str]) -> bool:
     if _script(toks[0]) or (then := _started(toks)) and _runs_tests(then):
         return True
     words = _words(toks)
-    if any(a in _GETTERS and w in _GETS for a, w in zip(map(_name, words), words[1:])):          # `npm install jest`, not `cargo test add`
+    if any(w in _GETS and (_name(words[i]) in _GETTERS or words[i - 1:i] == ["workspace"]) for i, w in enumerate(words[1:])):
+        # `npm install jest`, `yarn workspace web add jest`, not `cargo test add`
         return False
     for i, t in enumerate(toks):
         name, rest = _name(t), toks[i + 1:]
@@ -106,8 +109,8 @@ def _runs_tests(toks: list[str]) -> bool:
                                     or name in ("gradle", "gradlew") and (w.endswith(":check") or _TASK.fullmatch(w)) for w in _words(rest)):
             return True
         if name in _TOLD:
-            says = next((w for w in _words(rest) if _WORD.fullmatch(w) or _ELSE.fullmatch(w)), "")
-            if says and not _ELSE.fullmatch(says) or name in ("npm", "pnpm") and _words(rest)[:1] == ["t"]:
+            told = [w for w in _words(rest) if not w.startswith("+") and w not in _BETWEEN and not (name == "zig" and w == "build")]
+            if any(_WORD.fullmatch(w) for w in (told if _SPACES & set(told[:1]) else told[:1])) or name in ("npm", "pnpm") and told[:1] == ["t"]:
                 return True
         if name in _SCRIPTS or re.fullmatch(r"python\d[\d.]*", name):
             first = next((x for before, x in zip([t, *rest], rest) if before not in ("-X", "-W")
@@ -152,7 +155,7 @@ _REPORTS = [re.compile(_BY + x, re.M) for x in (
     r"\t? *Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?",                          # swift
     r"\d\d:\d\d \+([1-9]\d*)(?: ~\d+)?(?: -\d+)?: ",                                             # dart, flutter
     r"\[  PASSED  \] ([1-9]\d*) tests?",                                                         # googletest
-    r"(?:\d+ (?:doctests?|propert(?:y|ies)), )*(\d+) tests?, \d+ failures?(?:, (\d+) (?:skipped|excluded))?",                            # mix, bats
+    r"(?:\d+ (?:doctests?|propert(?:y|ies)), )*(\d+) tests?, \d+ failures?(?:, (\d+) (?:skipped|excluded))?(?:, (\d+) skipped)?",                            # mix, bats
     r"(?:[1-9]\d* properties, )?([1-9]\d*) doctests?, ",                                         # mix
     r"Ran ([1-9]\d*) tests containing \d+ assertions",                                          # lein
     r"\d+ of \d+ test suites? \(([1-9]\d*) of \d+ test cases?\) passed",                         # cabal
@@ -180,8 +183,8 @@ _GO_LOUD, _GO_RAN = re.compile(r"^=== RUN ", re.M), re.compile(r"^ *--- (?:PASS|
 
 
 def _more(m: re.Match) -> bool:
-    ran, skipped = (*m.groups(), None)[:2]
-    return not ran or int(ran) > int(skipped or 0)
+    ran, *skipped = m.groups()
+    return not ran or int(ran) > sum(int(x or 0) for x in skipped)
 
 
 def _one_ran(text: str) -> bool:
