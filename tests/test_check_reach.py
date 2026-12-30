@@ -13,7 +13,8 @@ from test_check_baseline import git
 PY = f'"{sys.executable}"'
 CALC = "def add(a, b):\n    return a - b\n"
 FIXED = "def add(a, b):\n    return a + b\n"
-TEST = "import calc\nassert calc.add(2, {}) == {}\n"
+SAYS = "print('1 test passed')\n"          # a test script that prints nothing is not known to have tested anything (#2314)
+TEST = "import calc\nassert calc.add(2, {}) == {}\n" + SAYS
 
 
 @pytest.fixture
@@ -60,11 +61,11 @@ NEW_TEST = {"tests/test_new.py": TEST.format(3, 5)}
 @pytest.mark.parametrize("files,reached,why", [
     ({"calc.py": FIXED, **NEW_TEST}, "yes", "it does not pass with 1 changed file as before the run"),
     ({"calc.py": FIXED, "more.py": "B = 2\n", **NEW_TEST}, "yes", "2 changed files"),
-    ({"calc.py": None, "sums.py": FIXED, "tests/test_new.py": "import sums\n"}, "yes", "2 changed files as before the run (1 of them new, so not there)"),
-    ({"other.py": "A = 2\n", "tests/test_new.py": "import calc\n"}, "no", "it passes with 1 changed file as before the run too"),
-    ({"more.py": "B = 2\n", "tests/test_new.py": "import calc\n"}, "no", "1 changed file as before the run (1 of them new, so not there) too"),
-    ({"tests/test_new.py": "import calc\n"}, "unknown", "nothing but tests, or files the command names, was changed"),
-    ({"README.md": "words\n", "tests/test_new.py": "import calc\n"}, "unknown", "nothing but documents and tests"),
+    ({"calc.py": None, "sums.py": FIXED, "tests/test_new.py": "import sums\n" + SAYS}, "yes", "2 changed files as before the run (1 of them new, so not there)"),
+    ({"other.py": "A = 2\n", "tests/test_new.py": "import calc\n" + SAYS}, "no", "it passes with 1 changed file as before the run too"),
+    ({"more.py": "B = 2\n", "tests/test_new.py": "import calc\n" + SAYS}, "no", "1 changed file as before the run (1 of them new, so not there) too"),
+    ({"tests/test_new.py": "import calc\n" + SAYS}, "unknown", "nothing but tests, or files the command names, was changed"),
+    ({"README.md": "words\n", "tests/test_new.py": "import calc\n" + SAYS}, "unknown", "nothing but documents and tests"),
 ])
 def test_the_change_is_taken_out_and_the_same_command_runs_again(repo, files, reached, why):
     check, checks = looked(repo, files)
@@ -151,7 +152,7 @@ def test_a_command_that_could_test_nothing_there_is_no_answer(repo):
                                   FIXED + "# [Fact]\n", FIXED + "#[cfg(test)]\n"])
 def test_tests_in_the_file_they_test_leave_it_open(repo, text):
     """Taken out with the code, they cannot fail."""
-    check, _ = looked(repo, {"calc.py": text, "tests/test_new.py": "import calc\n"})
+    check, _ = looked(repo, {"calc.py": text, "tests/test_new.py": "import calc\n" + SAYS})
     assert check["reached"] == "unknown" and "same changed file" in check["reached_why"] and not check.get("weak")
 
 
@@ -214,7 +215,7 @@ def test_a_check_that_failed_is_not_asked(repo):
 
 def test_what_a_copy_does_not_have_leaves_it_open(repo):
     """An ignored folder of installed libraries, say."""
-    check, _ = looked(repo, {"calc.py": FIXED, "tests/test_new.py": "import calc, sys\nsys.path.insert(0, 'lib')\nimport dep\n"},
+    check, _ = looked(repo, {"calc.py": FIXED, "tests/test_new.py": "import calc, sys\nsys.path.insert(0, 'lib')\nimport dep\n" + SAYS},
                       before={"lib/dep.py": ""})
     assert check["reached"] == "unknown" and "not pass with the change either" in check["reached_why"]
     assert not check.get("weak")
