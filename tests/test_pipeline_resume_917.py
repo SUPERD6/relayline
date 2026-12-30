@@ -197,6 +197,22 @@ class TestWhatChangedMeanwhile(StopResume):
         self.assertEqual(out["state"], "done")
         self.assertEqual(out["resumes"][0]["accepted_changes"], ["a.py"])
 
+    def test_a_check_that_shows_no_test_after_a_hand_edit_leaves_it_unverified(self):                        # #2314
+        (self.work / "test_it.py").write_text("print('' if 'x = 3' in open('a.py').read() else '1 passed in 0.1s')\n", encoding="utf-8")
+        g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*g, "add", "test_it.py"], cwd=self.work, check=True)
+        subprocess.run([*g, "commit", "-qm", "more"], cwd=self.work, check=True)
+        self.conf(preset(review="HANGONCE[r]").replace(', { kind = "docs"', ' ] # { kind = "docs"'))         # no check comes after that one
+        proc = self.start("--check", f'"{sys.executable}" test_it.py')
+        self.hanging("r")
+        wid = self.wid()
+        self.cli("stop", wid)
+        self.ended(proc)
+        (self.work / "a.py").write_text("x = 3\n", encoding="utf-8")
+        out = self.cli("resume", wid, "--yes")
+        self.assertEqual((out["state"], out["resumes"][0]["check"], out["headline"]), ("done", "unconfirmed", "UNVERIFIED"))
+        self.assertIn("does not count", out["unverified"])
+
     def test_the_reviewer_gets_their_names_on_one_line(self):
         wid = self.stop_at("review", "r")
         (self.work / "c`.py").write_text("x = 3\n", encoding="utf-8")

@@ -1,6 +1,7 @@
 """#2314: a check that passed without a test, or whose output does not show that one ran, is no passed check."""
 
 import sys
+import time
 
 import pytest
 
@@ -29,7 +30,7 @@ def ran(folder, cmd):
     return state
 
 
-# ---- the three commands of the issue, with a settings file that only lists -------------------------------------------
+# ---- two pytest runs in one command (the issue has these and more), with a settings file that only lists -------------------------------------------
 @pytest.mark.parametrize("cmd", ["{0} --co -qq && {0}", "{0} --co -qq && {0} -qq", "{0} -qq && {0} --co"])
 @pytest.mark.parametrize("lists", [True, False])
 def test_two_runs_in_one_command(tmp_path, monkeypatch, cmd, lists):
@@ -75,18 +76,38 @@ def test_what_a_skipped_test_prints_is_not_the_report(tmp_path, stream):
     "pytest", "uv run pytest", "timeout 60 pytest", "coverage run -m pytest", "py -3.12 -m unittest", "bash -lc 'cd x && pytest -q'",
     "npm test", "npm --prefix web test", "npm run test:unit", "CI=1 npm test", "(cd web && npm test)", "npx vitest run", "node --test",
     "cargo test", "cargo nextest run", "go test ./...", "./gradlew clean test", "mvn -q test", "make test", "make check",
-    "python test_a.py", "python -X utf8 tests/run.py", "./run-tests.sh", "python manage.py test", "docker compose exec app pytest"])
+    "npm t", "yarn workspace web test", "pdm run test", "uv run poe test", "python -m django test", "zig build test", "cargo +nightly test",
+    "./gradlew check", "docker compose run web npm test", "npx nx run-many -t test", "find tests -name 'test_*.py' -exec pytest -qq -s {} +",
+    "cargo test add", "go test ./... -run add", "pytest -q -k add > log.txt", "python test_a.py", "python -X utf8 tests/run.py", "./run-tests.sh", "python manage.py test", "docker compose exec app pytest"])
 def test_a_test_command_that_prints_nothing_is_not_known(cmd):
     assert testsran.answer(cmd) == ("unknown", testsran.NOT_SEEN)
 
 
 @pytest.mark.parametrize("cmd", [
-    "python check.py", "true", "exit 0", "make", "make -C test all", "npm run build", "npm install jest", "npm ci", "cargo build --tests",
+    "python check.py", "true", "exit 0", "make", "make -C test all", "npm run build", "npm install jest", "npm ci", "yarn workspace web add jest",
+    "npm run lint tests", "dart analyze test", "uv run ruff check tests", "poetry run pylint tests", "rails db:test:prepare", "find tests -name x", "cargo build --tests",
     "cargo check", "mvn package -DskipTests", "git diff --check", "ruff check tests/test_a.py", "python -m py_compile test_a.py",
     "node --check a.test.js", "eslint a.test.js", "tsc -p jest.config.json", "pip install pytest", "python -m pip install pytest",
     "grep -q pytest setup.cfg", "test -f x", "[ -f test_a.py ]", "python -c 'import test'", "echo pytest"])
 def test_a_command_that_does_not_say_so_is_taken_at_its_exit_code(cmd):
     assert testsran.answer(cmd, "fine\n") == ("", "")
+
+
+def test_a_line_that_only_looks_like_a_report_is_none():
+    for said in ("3 files checked in 0.2s\n", "10 records loaded in 0.5s\n", "2 skipped rows in 0.1s\n"):
+        assert testsran.answer("python check.py", said) == ("", ""), said
+        assert testsran.answer("python -m unittest", said, "Ran 3 tests in 0.6s\n\nOK\n").ran == "yes", said
+        assert testsran.answer("pytest", said + "3 passed in 0.6s\n").ran == "yes", said
+        assert testsran.answer("pytest", "3 passed in 0.6s\n", said).ran == "yes", said
+    assert testsran.answer("python -m unittest", "1 passed in 0.1s\n", "Ran 0 tests in 0.0s\n\nOK\n").ran == "no"
+
+
+@pytest.mark.parametrize("line", ["." * 100_000, "." * 900, "a:" * 450, "a > " * 220, "x::" + "a PASSED " * 100, "3 passed, " * 90, '{"Action":"pass"' * 50])
+def test_a_long_output_is_read_in_no_time(line):
+    text = (line + "\n") * (1_000_000 // len(line))
+    began = time.monotonic()
+    assert testsran.answer("make test", text, text).ran == "unknown"
+    assert time.monotonic() - began < 20                                    # a second here; hours if it went by the square
 
 
 def test_but_not_when_all_it_prints_is_a_report_of_no_test():
@@ -133,6 +154,13 @@ REPORTS = [
     ("swift test", "\t Executed 1 test, with 1 test skipped and 0 failures (0 unexpected) in 0.002 seconds\n", False),
     ("mix test", "3 tests, 0 failures, 1 skipped\n", True), ("mix test", "2 tests, 0 failures, 2 excluded\n", False),
     ("gradle test", "BUILD SUCCESSFUL in 1s\n3 actionable tasks: 3 executed\n", False), ("gradle test", "ATest > a() PASSED\n", True),
+    ("go test -json ./a", '{"Time":"x","Action":"pass","Package":"ex/a","Test":"TestA","Elapsed":0}\n', True),
+    ("go test -json ./a", '{"Time":"x","Action":"skip","Package":"ex/a","Test":"TestA"}\n{"Action":"pass","Package":"ex/a","Elapsed":0.1}\n', False),
+    ("npx ng test", "Chrome 120.0 (Linux): Executed 3 of 3 SUCCESS (0.01 secs / 0.005 secs)\n", True),
+    ("npx ng test", "Chrome 120.0 (Linux): Executed 0 of 3 (skipped 3) SUCCESS (0.01 secs / 0 secs)\n", False),
+    ("zig build test", "All 3 tests passed.\n", True), ("swift test", "✔ Test run with 3 tests passed after 0.001 seconds.\n", True),
+    ("sbt test", "[info] Tests: succeeded 2, failed 0, canceled 0, ignored 0, pending 0\n", True),
+    ("bazel test //...", "//a:b_test                    PASSED in 0.3s\n\nExecuted 1 out of 1 test: 1 test passes.\n", True),
     ("make test", "== 4 passed in 0.10s ==\n", True), ("make test", "nothing to do\n", False)]
 
 

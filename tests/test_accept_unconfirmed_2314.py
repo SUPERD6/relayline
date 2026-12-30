@@ -6,7 +6,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from ccx import queue as wq
+from ccx import plan_check, queue as wq
 from ccx.config import Paths
 from test_queue_accept import git
 from test_queue_rejected_1224 import RejectEnv
@@ -43,6 +43,11 @@ class Env(RejectEnv):
 
     def item(self, i):
         return wq.load(self.work)["items"][i]
+
+    def typed(self, i, cmd):
+        """The piece has a check of its own, as `ccx q add --check` notes it."""
+        wq.update(self.work, i, check=cmd, check_from=plan_check.FLAG)
+        plan_check.mark_typed(Paths(self.hub), self.work, i, cmd)
 
     def can_start(self, gate=False):
         return [x["id"] for x in wq.ready(wq.judged(Paths(self.hub), wq.load(self.work)), gate)]
@@ -145,11 +150,44 @@ class TestAllReady(Env):
 
     def test_its_own_check_that_shows_nothing_lands_nothing(self):
         """No --check given: the piece's own one runs on the merged tree."""
-        one = self.piece("first", {"shared.txt": "updated\n"}, check=None)
-        wq.update(self.work, one, check=UNKNOWN)
+        one = self.piece("first", {"shared.txt": "updated\n"})
+        self.typed(one, UNKNOWN)
         before = self.head()
-        self.accept(one, code=2)
+        for which in (one, "--all-ready"):
+            row, = self.accept(which, code=2)["rolled_back"]
+            self.assertIn("does not count", row["why"])
+            self.assertEqual(self.head(), before)
+
+
+class TestNamingAnUnverifiedPiece(Env):
+    """`ccx q accept <id>` is itself the word of somebody who looked: one step, whatever the piece's own check shows."""
+
+    def setUp(self):
+        super().setUp()
+        self.one = self.piece("first", {"shared.txt": "updated\n"}, check=None, status="unverified")
+
+    def test_its_own_check_that_shows_nothing_does_not_stand_in_the_way(self):
+        for cmd in (EMPTY, UNKNOWN):
+            with self.subTest(cmd):
+                one = self.piece(f"named {cmd == EMPTY}", {f"{cmd == EMPTY}.txt": "x\n"}, check=None, status="unverified")
+                self.typed(one, cmd)
+                row, = self.accept(one)["accepted"]
+                self.assertTrue(row["check"].get("none_ran") or row["check"].get("unconfirmed"))
+                said = self.rec(self.item(one)["run"])["verdict"]
+                self.assertTrue(said["ok"])
+                self.assertIn("does not count", json.dumps(said))
+
+    def test_one_that_fails_does(self):
+        self.typed(self.one, FAILS)
+        before = self.head()
+        self.assertIn("failed", self.accept(self.one, code=2)["rolled_back"][0]["why"])
         self.assertEqual(self.head(), before)
+
+    def test_all_ready_names_nothing(self):
+        self.typed(self.one, UNKNOWN)
+        before = self.head()
+        out = self.accept("--all-ready")
+        self.assertEqual((out["accepted"], [x["id"] for x in out["left_unverified"]], self.head()), ([], [self.one], before))
 
 
 class TestInTheProjectFolder(Env):
@@ -159,6 +197,7 @@ class TestInTheProjectFolder(Env):
         for cmd in (EMPTY, UNKNOWN):
             row, = self.accept(one, "--check", cmd, code=2)["failed"]
             self.assertIn("does not count", row["why"])
+            self.assertNotIn("then `ccx q accept", row["why"])                       # nothing to merge: the verdict is all it takes
             self.assertEqual(self.item(one)["status"], "unverified")
             self.assertNotIn("verdict", self.rec(self.item(one)["run"]))
         self.assertEqual([r["id"] for r in self.accept(one)["accepted"]], [one])        # said by hand, as before

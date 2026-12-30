@@ -1414,6 +1414,9 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         _note_in(p, rec, "check", "kind", "kind_before_check")
         row = row_of("docs")
         row["check"] = said
+        row.pop("check_unconfirmed", None)
+        if said == "unconfirmed":
+            row["check_unconfirmed"] = not_seen_to_run(chk)
         gitconfig.note(row, chk.get("git_config_changed"), chk.get("git_held"))
         own_files.note(row, chk)
         if said in ("broken", "failed"):
@@ -1525,8 +1528,12 @@ def _finish(p: Paths, out: dict, rs: dict, folder: Path, max_usd: float | None, 
                             "part")
     check = out["check"]
     last_build = next((s for s in reversed(out["stages"]) if s["stage"].startswith("build")), None)
+    # #2314: the check after the docs stage, or, where none came after it, the one `ccx resume` ran before it went on
+    after_docs = next((s for s in reversed(out["stages"]) if s["stage"] == "docs" and s.get("check")), None)
+    last = after_docs or next((r for r in out.get("resumes", [])[-1:] if r["from"] != "build"), {})
+    unsure = last.get("check_unconfirmed")
     if out["state"] == "done":
-        out["headline"] = "DONE" if check and last_build and last_build["headline"] == "DONE" else "UNVERIFIED"
+        out["headline"] = "DONE" if check and not unsure and last_build and last_build["headline"] == "DONE" else "UNVERIFIED"
     else:
         out["headline"] = "STOPPED" if out["state"] == "stopped" else (
             "REVIEW_ISSUES" if out["stages"] and out["stages"][-1].get("verdict") == "issues" else "FAILED")
@@ -1538,6 +1545,8 @@ def _finish(p: Paths, out: dict, rs: dict, folder: Path, max_usd: float | None, 
         out["review_rules"] = said
     if not check:
         out["unverified"] = "no executed check: nothing ran to verify the work"
+    elif unsure:
+        out["unverified"] = f"the check {'after the docs stage' if after_docs else 'run by ccx resume'} does not count: {unsure}"
     changed = [s for s in out["stages"] if s.get("files_changed")]
     out["changes"] = ({"where": out["cwd"], "by_runs": {s["run_id"]: s["files_changed"] for s in changed}}
                       if changed else {"where": out["cwd"], "by_runs": {}, "note": "no stage changed a file"})

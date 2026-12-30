@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ccx import happened, receipt, relay, stop, verdicts, viewdata, ways  # noqa: E402
+from ccx import daily, happened, ledger, nod, receipt, relay, relaypack, review, stop, verdicts, viewdata, ways  # noqa: E402
 from ccx.assessment import assess, check_status, not_seen_to_run, why_stop  # noqa: E402
 from ccx.config import paths  # noqa: E402
 from ccx.commands import relay as relay_command  # noqa: E402
@@ -39,6 +39,39 @@ def test_nothing_that_reads_a_record_calls_it_passed(check):
     assert stop.stop_check_state(rec) == f"not confirmed: {WHY}"
     assert ways._check_words(check) == f"check not confirmed: {WHY}"
     assert "not confirmed" in happened._words("check", "ccx", {"passed": True, "unconfirmed": True})
+
+
+@pytest.mark.parametrize("check", CHECKS.values(), ids=CHECKS)
+def test_nor_does_the_brief_of_the_reviewer_or_the_ledger(check):
+    said = review.brief("r1", "a task", "did it", "+x", 1000, check)
+    assert WHY in said and "after the change: passed" not in said
+    row = ledger._slim(record(check))
+    assert row["check"]["unconfirmed"] is True and "unconfirmed" not in ledger._slim(record({"cmd": "pytest", "passed": True}))["check"]
+    wrong = {"type": "verify", "run_id": "r1", "ok": False}
+    assert ledger.check_trust([row, wrong]) == {}                            # it passed nothing, so it misjudged nothing
+
+
+@pytest.mark.parametrize("check", CHECKS.values(), ids=CHECKS)
+def test_nor_does_what_the_next_ai_is_told(check):
+    told = relaypack.render({"task": "a task", "check": {"cmd": "gradle test", "passed": True, **{k: True for k in check if k in CHECKS}}})
+    assert "Last check (passed, but " in told
+    rec = record(check, state="failed", kind="crashed")
+    rec["attempts"][0]["kind"] = "ok"
+    tries = nod._ended({"id": "q1"}, rec, None)
+    assert tries and "its check passed" not in json.dumps(tries)
+    assert "its check passed" in json.dumps(nod._ended({"id": "q1"}, {**rec, "check": {"cmd": "pytest", "passed": True}}, None))
+
+
+def test_the_page_of_a_day_names_it():
+    day = {"type": "relay_check", "ts": 1.0, "verification": "unconfirmed"}
+    assert daily._real_use([day], [], {}, daily._day_of(1.0, None), None)["receipts"]["unconfirmed"] == 1
+
+
+def test_every_word_for_a_check_has_its_sentence_on_the_page():
+    words = json.loads((Path(ledger.__file__).parent / "ui_static" / "strings.json").read_text(encoding="utf-8"))
+    for lang, table in words.items():
+        for word in ("passed", "failed", "self_checked", "weak", "broken", "missing", "not_yet", "unconfirmed"):
+            assert table.get(f"api_why_check_{word}"), (lang, word)
 
 
 def test_a_check_that_counts_reads_as_before():

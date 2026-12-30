@@ -2,7 +2,7 @@
 it. Only the first is a passed check; the other two wait for somebody to look (assessment.check_status: "unconfirmed").
 
 It goes by what the command printed. What a shell makes of `&&`, `|` or a redirect is not worked out here: a report that is not in
-the output is not known, and not known is never a pass. A command that does not say it runs tests (a build, a linter, `python
+the output is not known, and not known is never a pass. (What the tested code prints can look like a report: docs/check-counts.md.) A command that does not say it runs tests (a build, a linter, `python
 check.py`) is taken at its exit code, unless all it printed is a report of no test."""
 from __future__ import annotations
 
@@ -26,11 +26,15 @@ class Answer(NamedTuple):
 # ---- does it say it runs tests? -----------------------------------------------------------------------------------
 _RUNNERS = {"pytest", "py.test", "unittest", "nose2", "nosetests", "tox", "nox", "jest", "vitest", "mocha", "jasmine", "karma", "ava",
             "playwright", "cypress", "rspec", "phpunit", "pest", "ctest", "bats", "prove", "gotestsum", "nextest"}
-# these run tests when one of their words says so: `npm run test:unit`, `cargo test`, `./gradlew clean test`
-_WITH_A_WORD = {"npm", "pnpm", "yarn", "bun", "deno", "cargo", "go", "dotnet", "mvn", "mvnw", "gradle", "gradlew", "make", "gmake",
-                "just", "task", "rake", "rails", "swift", "flutter", "dart", "mix", "sbt", "composer", "bazel", "nx", "turbo", "ng",
-                "react-scripts", "xcodebuild", "zig", "hatch", "manage.py", "artisan"}
-_WORD = re.compile(r"(?:[\w-]*[:_-])?tests?(?:[:_-][\w:-]*)?", re.I)
+# these run tests when one of their targets is called so: `make test`, `./gradlew clean test`
+_TARGETS = {"make", "gmake", "just", "task", "rake", "mvn", "mvnw", "gradle", "gradlew", "sbt", "bazel", "nx", "turbo", "lein", "xcodebuild"}
+_CHECK_IS_TEST = {"make", "gmake", "gradle", "gradlew"}            # where the target `check` runs the tests
+# and these when what they are told to do is called so: `cargo test`, `npm run test:unit`, not `npm run lint tests`
+_TOLD = {"npm", "pnpm", "yarn", "bun", "deno", "cargo", "go", "dotnet", "rails", "swift", "flutter", "dart", "mix", "composer", "ng",
+         "react-scripts", "zig", "hatch", "manage.py", "artisan", "django-admin", "django", "pdm", "pixi", "poe", "uv", "poetry", "stack",
+         "cabal", "moon", "lerna"}
+_GO_AND = {"run", "run-script", "task", "build", "workspace"}      # `npm run test`, `zig build test`, `yarn workspace web test`
+_WORD = re.compile(r"(?:[\w-]*[:_-])?tests?(?:[:_-](?!prepare)[\w:-]*)?", re.I)
 _VALUE_NEXT = {"-C", "--prefix", "--cwd", "--dir", "-f", "--file", "-p", "--project", "-w", "--workspace", "--filter", "-F", "--bin"}
 _SCRIPTS = {"python", "python3", "py", "node", "bash", "sh", "zsh", "dash", "ruby", "perl", "php", "pwsh", "powershell", "tsx", "ts-node"}
 _SHELLS = {"bash", "sh", "zsh", "dash", "cmd", "pwsh", "powershell"}
@@ -38,7 +42,7 @@ _NO_FILE = {"-m", "-c", "-e", "--check", "--eval"}                # what comes a
 _NAMED = re.compile(r"(?:^|[_.-])tests?(?=[_.-]|$)", re.I)
 # what these are told is no test run, whatever it is called
 _NO_RUN = {"pip", "pip3", "grep", "rg", "findstr", "echo", "printf", "cat", "type", "ls", "dir", "which", "where", "command", "git", "sed",
-           "awk", "find", "rm", "del", "cp", "mv", "mkdir", "touch", "test", "[", "[[", "export", "set", "cd", "pushd", "head", "tail",
+           "awk", "rm", "del", "cp", "mv", "mkdir", "touch", "test", "[", "[[", "export", "set", "cd", "pushd", "head", "tail",
            "tee", "apt", "apt-get", "brew", "source", "."}
 _GETS = {"install", "add", "remove", "uninstall", "ci"}
 _BEFORE = {"(", "{", "!", "if", "then", "do", "else", "elif", "while", "until", "time", "call", "exec", "nice", "env"}
@@ -54,25 +58,40 @@ def _script(tok: str) -> bool:
     return ("/" in tok or "." in base) and bool(_NAMED.search(base) or is_test_file(tok))
 
 
+def _words(toks: list[str]) -> list[str]:
+    """Without the options, and without what belongs to one of them."""
+    return [t for before, t in zip(["", *toks], toks) if not t.startswith("-") and before not in _VALUE_NEXT]
+
+
 def _runs_tests(toks: list[str]) -> bool:
     toks = [x for t in drop_redirects(toks) if (x := t.strip("()"))]
     while toks and (toks[0] in _BEFORE or re.match(r"\w+=", toks[0])):
         toks = toks[1:]
     if not toks or _name(toks[0]) in _NO_RUN:
         return False
+    if _name(toks[0]) == "find":
+        return any(_runs_tests(toks[i + 1:]) for i, t in enumerate(toks) if t in ("-exec", "-execdir"))
     if _name(toks[0]) in _SHELLS and (at := next((i for i, t in enumerate(toks) if re.fullmatch(r"-\w*c|/c|-Command", t, re.I)), 0)):
         return named(" ".join(toks[at + 1:]))
     if _script(toks[0]):
         return True
-    words = [t for before, t in zip(["", *toks], toks) if not t.startswith("-") and before not in _VALUE_NEXT]
-    if _GETS & {w.lower() for w in words[1:4]}:
-        return False
+    words = _words(toks)
+    for w in words:                             # `npm install jest`, not `cargo test add`: what comes first says what it does
+        if w.lower() in _GETS:
+            return False
+        if _WORD.fullmatch(w) or _name(w) in _RUNNERS:
+            break
     for i, t in enumerate(toks):
         name, rest = _name(t), toks[i + 1:]
         if name in _RUNNERS or name == "node" and "--test" in rest:
             return True
-        if name in _WITH_A_WORD and any(_WORD.fullmatch(w) for w in words[1:]) or name in ("make", "gmake") and "check" in words:
+        if name in _TARGETS and any(_WORD.fullmatch(w) or w == "check" and name in _CHECK_IS_TEST for w in _words(rest)):
             return True
+        if name in _TOLD:
+            told = [w for w in _words(rest) if not w.startswith("+")]                       # `cargo +nightly test`
+            told = told[(2 if told[0] == "workspace" else 1) if told and told[0] in _GO_AND else 0:]
+            if told and (_WORD.fullmatch(told[0]) or told[0] == "t" and name in ("npm", "pnpm")):
+                return True
         if name in _SCRIPTS or re.fullmatch(r"python\d[\d.]*", name):
             first = next((x for before, x in zip([t, *rest], rest) if before not in ("-X", "-W")
                           and (not x.startswith("-") or x in _NO_FILE)), "-")
@@ -88,13 +107,15 @@ def named(cmd: str) -> bool:
 
 # ---- what does its output say? ------------------------------------------------------------------------------------
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_LONG = 1000                                                    # no line of a report is longer; a longer one is not looked at
 # the last line of a pytest run: "=== 3 passed, 1 skipped in 0.12s ===", bare with -q
-_PYTEST = re.compile(r"^(?:=+ )?(?:no tests (?:ran|collected)|\d+(?:/\d+)? tests? collected|\d+ [a-z]+)\b[^\n]* in \d[\d.]*s\b[^\n]*$", re.M)
+_PYTEST = re.compile(r"^(?:=+ )?(?:no tests (?:ran|collected)|\d+(?:/\d+)? tests? collected|\d+ (?:passed|failed|skipped|deselected|"
+                     r"xfailed|xpassed|errors?|warnings?|rerun))(?:, [^\n]*?| \([^\n]*?)? in \d[\d.]*s\b[^\n]*$", re.M)
 _PYTEST_RAN = re.compile(r"\b[1-9]\d* (?:passed|failed|xfailed|xpassed|errors?)\b")
 # its line of marks, one a test, which is all that -qq leaves. Not there with -s, so what a test prints cannot look like it
-_MARKS = re.compile(r"^(?:\S+ )?[.sxXFE]*[.xXFE][.sxXFE]* +\[ *(?:\d+%|\d+/\d+)\]$|^\S+::[^\n]* (?:PASSED|FAILED|XFAIL|XPASS)\b[^\n]*\[ *\d+%\]$", re.M)
+_MARKS = re.compile(r"^(?:\S+ )?s*[.xXFE][.sxXFE]* +\[ *(?:\d+%|\d+/\d+)\]$|^[^\s:]+::[^\n]* (?:PASSED|FAILED|XFAIL|XPASS)\b[^\n]*\[ *\d+%\]$", re.M)
 _UNITTEST = re.compile(r"^Ran (\d+) tests? in [^\n]*\n\s*(?:OK|FAILED|NO TESTS RAN)\b(?:[^\n]*\bskipped=(\d+))?", re.M)
-_BY = r"^(?:[^\s:]+(?:[: ][\w:-]+)?: ?|\S+ +\| ?)?"         # `web:test: `, `app-1  | `: whose line it is, when several run at once
+_BY = r"^(?:[^\s:]{1,80}(?:[: ][\w:-]{1,80})?: ?|\S{1,80} +\| ?)?"         # `web:test: `, `app-1  | `: whose line it is, when several run at once
 # how other runners end their report: the number that ran, and after it the number of those that were skipped, where it is part of the first
 _REPORTS = [re.compile(_BY + x, re.M) for x in (
     r" *Tests:? +(?:\d+ [a-z]+(?:, | \| ))*([1-9]\d*) (?:passed|failed)\b",                      # jest, vitest, pest
@@ -105,8 +126,6 @@ _REPORTS = [re.compile(_BY + x, re.M) for x in (
     r"ok \| ([1-9]\d*) passed",                                                                  # deno
     r"test result: \w+\. (?:0 passed; )?([1-9]\d*) (?:passed|failed)",                           # cargo test
     r" *Summary \[[^\n]*\] +\d+(?:/\d+)? tests? run: ([1-9]\d*) passed",                         # cargo nextest
-    r"[^\n]*Tests run: (\d+), Failures: \d+, Errors: \d+, Skipped: (\d+)",                       # maven
-    r"[^\n]* > [^\n]+ (?:PASSED|FAILED)()$",                                                     # gradle, when told to say so
     r"(\d+) examples?, \d+ failures?(?:, (\d+) pending)?",                                       # rspec
     r"(\d+) specs?, \d+ failures?(?:, (\d+) pending)?",                                          # jasmine
     r"(\d+) (?:runs|tests), \d+ assertions, \d+ failures, \d+ errors(?:, \d+ pendings, \d+ omissions)?(?:, (\d+) skips)?",   # ruby
@@ -117,7 +136,17 @@ _REPORTS = [re.compile(_BY + x, re.M) for x in (
     r"\d\d:\d\d \+([1-9]\d*)(?: ~\d+)?(?: -\d+)?: ",                                             # dart, flutter
     r"\[  PASSED  \] ([1-9]\d*) tests?",                                                         # googletest
     r"(\d+) tests?, \d+ failures?(?:, (\d+) (?:skipped|excluded))?",                            # mix, bats
-    r"[^\n]*Failed: +\d+, Passed: +([1-9]\d*), ", r" +Passed: ([1-9]\d*)$",                      # dotnet
+    r" +Passed: ([1-9]\d*)$",                                                                    # dotnet
+    r"[^\w\n]*Test run with ([1-9]\d*) tests? (?:in \d+ suites? )?passed",   # swift
+    r"All ([1-9]\d*) tests passed",                                                              # zig
+    r"\[info\] Tests: succeeded ([1-9]\d*)", r"\[info\] Passed: Total (\d+), Failed \d+, Errors \d+, Passed \d+(?:, Skipped (\d+))?",     # sbt
+    r"Executed ([1-9]\d*) out of \d+ tests?: ", r"//\S+ +(?:\(cached\) )?PASSED()\b",            # bazel
+)] + [re.compile(x, re.M) for x in (
+    r"Tests run: (\d+), Failures: \d+, Errors: \d+, Skipped: (\d+)",                             # maven
+    r" > [^\n>]+ (?:PASSED|FAILED)()$",                                                          # gradle, when told to say so
+    r"\bFailed: +\d+, Passed: +([1-9]\d*), ",                                                    # dotnet
+    r"Executed ([1-9]\d*) of \d+\b[^\n]*(?:SUCCESS|\bsecs)",                                     # karma
+    r'^\{[^\n]*"Action":"(?:pass|fail)"[^\n]*"Test":()"',                                        # go test -json
 )]
 _TAP = re.compile(_BY + r"ok \d+\b(?![^\n]*# *(?:skip|todo))(?: -)? *([^\n]*)$", re.M | re.I)
 _TAP_PASS = re.compile(_BY + r"(?:#|ℹ) pass +([1-9]\d*)$", re.M)                                 # node, tape
@@ -153,15 +182,21 @@ def _none(text: str) -> list[str]:
 
 def _last_only(cmd: str, out: str, err: str) -> str:
     """For one plain run of pytest or unittest: its own report, without what the tests printed before it or beside it."""
-    kind = _PYTEST if _PYTEST.search(out) else _UNITTEST if _UNITTEST.search(err) else None
-    if kind is None:
-        return f"{out}\n{err}"
-    return [m[0] for m in kind.finditer(out if kind is _PYTEST else err)][-1]
+    own = any(_name(t) == "unittest" for toks in parts_of(cmd) for t in toks)
+    for stream in (err, out) if own else (out, err):                    # where it writes its report comes first
+        if found := [m[0] for m in (_UNITTEST if own else _PYTEST).finditer(stream)]:
+            return found[-1]
+    return f"{out}\n{err}"
+
+
+def _seen(text: str) -> str:
+    """Without colours, and without a line too long to be one of a report."""
+    return "\n".join(x for x in _ANSI.sub("", text).splitlines() if len(x) <= _LONG)
 
 
 def answer(cmd: str, out: str = "", err: str = "") -> Answer:
     """See the module docstring. `out`, `err`: all that the command, which passed, printed."""
-    out, err = _ANSI.sub("", out), _ANSI.sub("", err)
+    out, err = _seen(out), _seen(err)
     tests, a = only_tests(cmd), asked(cmd)
     if a.lists and not a.runs:
         if tests:

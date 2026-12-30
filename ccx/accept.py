@@ -4,7 +4,8 @@ For each piece: merge its branch (ccx/<run>) into the branch the project has che
 commit what the worktree still has, `git merge --no-ff`, abort on a conflict), then run the joint check on the
 merged tree (the --check given here, else the piece's own check) and take that one merge back (_take_back) when it
 fails, or when somebody switched the project or committed meanwhile (#1112). A check that shows no test run gives no
-answer (#2314): then only a verdict or an independent review of the piece lands it. A merged piece is accepted as `ccx q
+answer (#2314): then only a verdict or an independent review of the piece lands it, or that somebody named an
+unverified piece here and gave no --check. A merged piece is accepted as `ccx q
 done <id> --ok 1` would (its run gets the lead's verdict, what waited on it is released) and the merge goes into the
 ledger (`q_accept` rows, runs/<run>/merge.json).
 
@@ -896,6 +897,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         if branch and not held:
             step = {"id": i, "run": items[i].get("run"), "branch": branch,
                     **planned_check(p, cfg, root, items[i], cut, check), **_assessment(p, items[i])}
+            if items[i]["status"] == "unverified" and not check:        # --all-ready never gets here with one
+                step["named"] = True
             if after := own_end(p, root, items[i])[1]:
                 step["not_with_it"] = after
             elif keys := staging.said(staging.left_out(Path(items[i]["worktree"]))):
@@ -922,7 +925,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     if dry_run:
         out.pop("accepted")
         name = {pieces[r]: r for r in lines} if runs else {}         # no row is written yet: only the run's id says which
-        out["plan"] = [{k: v for k, v in s.items() if k not in ("check_origin", "check_spec")} for s in plan]
+        out["plan"] = [{k: v for k, v in s.items() if k not in ("check_origin", "check_spec", "named")} for s in plan]
         for x in (*out["plan"], *out["refused"]):
             x["id"] = name.get(x["id"], x["id"])
         if order:
@@ -1026,17 +1029,19 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     return _tidy(out), (2 if bad else 0)
 
 
-def _no_answer(p, it: dict, chk: dict | None) -> str | None:
+def _no_answer(p, it: dict, chk: dict | None, named: bool = False) -> str | None:
     """#2314: why a check that passed cannot let this piece in: it ran no test, or nothing shows that one ran, and
-    nobody has said the work is right (no verdict, no independent review). None when it can, or when it failed."""
+    nobody has said the work is right (no verdict, no independent review; `named`: they do so now, by naming an
+    unverified piece). None when it can, or when it failed."""
     if not chk or not chk["passed"] or not (why := not_seen_to_run(chk)):
         return None
     run_id = it.get("latest_run") or it.get("run")
     rec = _rec(p, run_id)
-    if rec and evidence({**wholejob.whole(p, rec), "check": chk}):
+    if named or rec and evidence({**wholejob.whole(p, rec), "check": chk}):
         return None
+    again = f", then `ccx q accept {it['id']}` again" if it.get("worktree") else ""
     return (f"the check does not count: {why} (once you have looked at the work and it is right: `ccx verify {run_id} "
-            f"--ok 1`, then `ccx q accept {it['id']}` again; or give --check a command that shows its tests)")
+            f"--ok 1`{again}; or give --check a command that shows its tests)")
 
 
 def planned_check(p, cfg, root, item, cut, given):
@@ -1598,7 +1603,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
                     else " (看过放行后再验收一次：会重新检查)")}
     if chk:
         moved = _moved(root, target, ref, at)
-    why = _no_answer(p, it, chk) if not chk or chk["passed"] else (
+    why = _no_answer(p, it, chk, bool(step.get("named"))) if not chk or chk["passed"] else (
         f"the joint check does not count: {chk['broken']}" if chk.get("own_files_changed") else
         "the joint check failed on the merged tree")
     if not moved and not why:

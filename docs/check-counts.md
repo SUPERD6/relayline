@@ -10,17 +10,23 @@ A `--check` command that ends with exit code 0 has one of three results:
 | Its output reports that no test ran (none found, all skipped, only listed) | `unconfirmed` | not counted: somebody looks at the work |
 | It says that it runs tests, and its output shows neither | `unconfirmed` | not counted: somebody looks at the work |
 
-A command that does not say it runs tests (a build, a linter, `python check.py`) is still taken at its exit code.
+A command that does not say it runs tests (a build, a linter, `python check.py`) is still taken at its exit code;
+only a report of `pytest` or `unittest` that no test ran is seen there too.
 A command says so by its words: a known runner (`pytest`, `jest`, `go test`, `npm run test:unit`, `make test`, `make check`,
 ...), or a script that is named like a test or lies in a folder of tests.
 
 `unconfirmed` is not a failure. The exit code of the check stays 0, the work is kept, and it is not done again. It is the same
 everywhere: `ccx run`, a queue, `ccx q accept` (the joint check on the merged tree), an automatic merge, the pages and MCP.
+Two things stay as they were. An automatic merge still wants a check that counts; a verdict does not stand in for one. And with
+`dispatch.cheap_first` (off by default) a cheap attempt whose check does not count is followed by one of a stronger model.
 
 ## What to do
 
-- Look at the work. When it is right, `ccx verify <run> --ok 1` says so, and it goes on like any accepted work. For a piece on a
-  branch, `ccx q accept <id>` after that. Or an independent review that passed the whole change is enough.
+- Look at the work. When it is right, `ccx verify <run> --ok 1` says so, and it goes on like any accepted work. Or an
+  independent review that passed the whole change is enough.
+- A piece of a queue that is `unverified`, on a branch: `ccx q accept <id>` alone is enough, as naming it says that you looked. This
+  holds without `--check`; a check that you give there has to count, and so has the check of a piece that was done before, and
+  of all that `--all-ready` lands.
 - Or let the check show its tests. These usually help:
 
 | Command | Why it is not seen | What shows it |
@@ -35,5 +41,7 @@ everywhere: `ccx run`, a queue, `ccx q accept` (the joint check on the merged tr
 ## Limits
 
 - ccx goes by the output. It does not work out what a shell makes of `&&`, `|` or a redirect.
+- What the tested program prints can look like a report of tests, and is then taken for one.
+- A test command that ccx does not know as one is taken at its exit code, as before.
 - `go test` without `-v` prints `ok` for a package whose tests were all skipped. That still passes.
 - When several test commands run in one check, one of them that ran a test is enough.
