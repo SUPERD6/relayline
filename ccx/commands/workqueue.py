@@ -1861,7 +1861,8 @@ def _background(a, root: Path) -> int:
         _out(_busy(held))
         return 2
     log = wq.qdir(root) / f"run-bg-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.log"
-    detach(sys.argv[1:], log, {BG: personcheck.hand_on(paths(), sys.argv[1:])})
+    args = a._queue_line
+    detach(args, log, {BG: personcheck.hand_on(paths(), args)})
     _out({"state": "started", "log": str(log),
           "next": "when the batch ends, ccx sends you one line saying what is done and what waits for you; until then "
                   "ccx q ls: an item being run shows its run id as `live`; `ccx show <live ids> --any --wait` hands "
