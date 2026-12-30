@@ -205,7 +205,7 @@ def _real_use(all_rows: list[dict], runs: list[dict], hard: dict[str, dict], day
     or the other way), counted by every verdict on record. `comparable`: real-use runs up to the end of that day
     (not evaluation, review or internal, not still running), and how many of those carry a hard verdict."""
     checks = [r for r in all_rows if r.get("type") == "relay_check" and _valid_ts(r.get("ts")) and _day_of(r["ts"], tz) == day]
-    receipts = {k: sum(r.get("verification") == k for r in checks) for k in ("pass", "fail", "broken")}
+    receipts = {k: sum(r.get("verification") == k for r in checks) for k in ("pass", "fail", "broken", "unconfirmed")}
     receipts["other"] = len(checks) - sum(receipts.values())
     receipts["total"] = len(checks)
     seq: dict[str, list[bool]] = {}
@@ -281,7 +281,7 @@ def render(d: dict) -> str:
         ru, rc, n = d["real_use"], d["real_use"]["receipts"], d["total"]["runs"]
         L += ["## 真实使用补充（--real-use）", "",
               f"- 接力回执（接力结束后 ccx 自己跑的 --check，按回执当天算）：共 {rc['total']} 次；通过 {rc['pass']}、失败 {rc['fail']}、"
-              f"没法测 {rc['broken']}" + (f"、其他 {rc['other']}" if rc["other"] else "") + "。接上没有的逐条判定见 `--quota-events`",
+              f"没法测 {rc['broken']}" + (f"、没核实 {rc['unconfirmed']}" if rc["unconfirmed"] else "") + (f"、其他 {rc['other']}" if rc["other"] else "") + "。接上没有的逐条判定见 `--quota-events`",
               f"- 改判：当天的 {n} 次派活里，判定来回改过的 {ru['rejudged_runs']} 次（共改 {ru['rejudged_flips']} 回；只算人或组长的判定）",
               f"- 累计可比的真实派活（截至当天，已排除评测、审查、内部运行和还在跑的）：{ru['comparable']}/{ru['target']}"
               f"，其中带人判定的 {ru['comparable_judged']}。验收按这个数，不按天数", ""]

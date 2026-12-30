@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import time
+import uuid
 from pathlib import Path
 
 from fake_log import locked_append  # noqa: E402  (several fakes may append at once)
@@ -90,7 +91,7 @@ asked = opt("--conversation")
 if asked and not asked.startswith("agy-"):
     print(f'conversation "{asked}" not found', file=sys.stderr)
     sys.exit(1)
-cid = asked or f"agy-{os.getpid()}"
+cid = asked or f"agy-{uuid.uuid4()}"         # not the process id: Windows soon gives it to another process
 ZERO = {"input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0, "cache_read_tokens": 0, "total_tokens": 0}
 # input_tokens excludes the cache read; output_tokens includes the thinking
 USAGE = {"input_tokens": 3000, "output_tokens": 300, "thinking_tokens": 200, "cache_read_tokens": 6000,

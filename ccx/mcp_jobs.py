@@ -141,6 +141,18 @@ def _kept(d: dict) -> dict:
     return {k: v for k, v in d.items() if v not in (None, "", [], {})}
 
 
+NOT_KNOWN = " is not known to have stopped"
+
+
+def _agent_ended(out: dict, fix: dict) -> bool:
+    """Has a fix ended whose record the sweep or --abandon closed? The record does not say so, and neither does a stop that finds
+    no sub-agent: the fix's own ccx may be at a check or a review. So only here, where that ccx is seen to be gone."""
+    if fix.get("host") != socket.gethostname() or runners.ccx_alive(fix):
+        return False
+    return bool(out.get("stopped") or (out.get("left_running") or {}).get("sub_agent_ended")
+                or re.search(r"not running: nothing to stop(?! yet)", str(out.get("why") or "")))
+
+
 def _late_stop_message(out: dict, fix: dict | None) -> str:
     """The fix's record says how it ended. The stop receipt says what was requested and what was left running."""
     followed = out.get("followed_from")
@@ -152,8 +164,10 @@ def _late_stop_message(out: dict, fix: dict | None) -> str:
     if (fix or followed) and (fix or out).get("kind") in NOTHING_RAN:
         return what + " did not start"
     if fix:
-        stopped = followed and fix.get("kind") == "user_stopped"
-        ended = fix.get("state") in ("finished", "stopped") and not stopped
+        # Closed by the sweep or by --abandon: whether its agent ended too is in the receipt of the stop that went to it.
+        gone = followed and fix.get("state") in ("interrupted", "abandoned")
+        stopped = followed and fix.get("kind") == "user_stopped" or gone and out.get("killed") and out.get("stopped")
+        ended = not stopped and (fix.get("state") in ("finished", "stopped") or gone and _agent_ended(out, fix))
     else:
         stopped = out.get("stopped")
         ended = out.get("fix_run") or stopped and out.get("had_ended")
@@ -167,14 +181,14 @@ def _late_stop_message(out: dict, fix: dict | None) -> str:
             return what + " has ended, but not all it started"
         return what + " was stopped, but not all it had started; files may be half changed"
     if out.get("status") == "stop_unknown":
-        return what + " is not known to have stopped"
+        return what + NOT_KNOWN
     if ended:
         return what + " had already ended"
     if stopped:
         return what + (" was stopped; files may be half changed" if followed else " was stopped")
     if (not fix or followed) and (out.get("requested") or out.get("process_exited")):
         return what + " was told to stop"
-    return what + " is not known to have stopped"
+    return what + NOT_KNOWN
 
 
 def _alone(a: dict, last: dict | None) -> bool | None:
@@ -1395,7 +1409,9 @@ class Jobs:
             "main_branch": None if state == "blocked" and rec.get("kind") == remotemain.MOVED else             # `problem` says it
                 _cut(remotemain.said(rec), 700) if remotemain.from_here(rec) else res.get("remote_main") or res.get("remote_main_not_checked"),
             "own_copy": self._apart(rec),
-            "check": {True: "passed", False: "failed"}.get(check.get("passed"), "none" if not check else "unclear"),
+            "check": "unconfirmed" if check.get("status") == "unconfirmed" else
+                     {True: "passed", False: "failed"}.get(check.get("passed"), "none" if not check else "unclear"),
+            "check_unconfirmed": _cut(check.get("weak"), 200) if check.get("status") == "unconfirmed" else None,
             "check_reached": reached[0] if (reached := check_reach.of(check)) else None,
             "review": review_word(seen := review_of(rec)), "reviewed_by": seen.get("by"),
             **({k: rec["review"].get(k) for k in ("since", "waiting_for", "until")} |
@@ -1465,7 +1481,7 @@ class Jobs:
         return not first.get("review_round") and first.get("max_usd_chain") or [0, 0]
 
     def _part(self, rid: str, rec: dict, part: str):
-        from .assessment import review_of, review_word
+        from .assessment import not_seen_to_run, review_of, review_word
         if part == "review":
             text = "\n".join(f"{r['run_id']}: {review_word(v)} by {v.get('by')}\n" + "\n".join(
                 f"- {x}" for x in v.get("issues_full") or v.get("issues") or [v.get("summary") or v.get("error") or ""])
@@ -1491,6 +1507,7 @@ class Jobs:
         elif part == "check":
             check = rec.get("check") or {}
             text = f"command: {check.get('cmd')}\nexit: {check.get('exit')}\npassed: {check.get('passed')}\n" if check else ""
+            text += f"unconfirmed: {why}\n" if (why := not_seen_to_run(check)) else ""
             text += "tested the change: %s, %s\n" % reached if (reached := check_reach.of(check)) else ""
             text += check.get("tail") or ""
             text += f"\n{check['login_hint']}" if check.get("login_hint") else ""
@@ -1656,7 +1673,20 @@ class Jobs:
                 if named := rec.get("work_run"):
                     return self._late_stop_reply(a["id"], self._first(named))
                 return self._short(a["id"], rec, running)
+            # When stop targets a fix directly, its original job owns the late
+            # review record. Its reviewer may be on a different machine.
+            original = self._rounds(rec)[0] if rec["run_id"] != a["id"] else {}
+            late_fix = original.get("run_id") == a["id"] and (original.get("review") or {}).get("late")
             out = self._ccx("stop", rec["run_id"], "--wait", "10")
+            if late_fix and out.get("run_id") == rec["run_id"]:
+                reply = self._late_stop_reply(a["id"], a["id"], {**out, "followed_from": a["id"]})
+                if out.get("note"):
+                    reply["note"] = out["note"]
+                if reply["state"] == "running" or out.get("status") == "stop_unknown":
+                    reply.update(_kept({"why": _cut(out.get("why") or out.get("hint"), 200), "next": "ccx_show"}))
+                elif reply["stop"].endswith(NOT_KNOWN):
+                    reply.update(why="its record was closed before it was seen to end; it may still be at work", next="ccx_show")
+                return reply
             unsure = out.get("status") == "stop_unknown"            # also when only a job it had started is unclear
             nothing = re.search(r"not running: nothing to stop(?! yet)", str(out.get("why") or ""))
             if not unsure and (out.get("stopped") or nothing):

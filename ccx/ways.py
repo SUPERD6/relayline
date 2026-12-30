@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import diskroom, gitconfig, jobcost, own_files, remotemain
+from .assessment import not_seen_to_run
 from .jsonfile import atomic_json
 from .ledger import OWN_LABELS
 from .plan import NoRungLeft
@@ -650,7 +651,7 @@ def _check_words(c: dict | None) -> str:
     if not c:
         return "no check command"
     if c.get("passed"):
-        return "check passed"
+        return f"check not confirmed: {why}" if (why := not_seen_to_run(c)) else "check passed"
     return "check stopped (no result)" if c.get("stopped") else f"check FAILED (exit {c.get('exit')})"
 
 

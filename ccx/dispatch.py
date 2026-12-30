@@ -9,7 +9,7 @@ from .tiermodels import tier_spec
 
 def baseline_capable(cmd: str) -> bool:
     """Recognize direct pytest/unittest invocations; opaque scripts keep the ordinary route."""
-    from .coverage import _parts
+    from .coverage import parts_of
     try:
         lexer = shlex.shlex(cmd.replace("\\", "/"), posix=True, punctuation_chars="&|;<>")
         lexer.whitespace_split = True
@@ -18,7 +18,7 @@ def baseline_capable(cmd: str) -> bool:
     except ValueError:
         return False
     found = False
-    for tokens in _parts(cmd):
+    for tokens in parts_of(cmd):
         if tokens[0] == "cd" and len(tokens) == 2 and not found:
             continue
         executable = tokens[0].rsplit("/", 1)[-1].lower().removesuffix(".exe")

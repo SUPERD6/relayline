@@ -474,7 +474,7 @@ def brings(p: Paths, path: Path) -> dict:
         except (OSError, ValueError, AttributeError):
             fmt = None
         return {"made": made, "skills": sorted(d.name for d in skills.iterdir()) if skills.is_dir() else [], "servers": servers,
-                "settings": sorted(k for k in {*now, *then} if now.get(k) != then.get(k)),
+                "settings": sorted(k for k in {*now, *then} if not tighter.same(now.get(k), then.get(k))),
                 "command": lay.layout["external_sync"] if lay.layout["external_sync"] != p.layout["external_sync"] else "", "format": fmt}
 
 
@@ -796,11 +796,11 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> dict:
         out = []
         for key in YES:
             a, b = now.get(key), then.get(key)
-            both = (b if a == b else overflow.both(now, then) if key == overflow.KEY
+            both = (b if tighter.same(a, b) else overflow.both(now, then) if key == overflow.KEY
                     else min(a, b) if key == "autonomy.level" and {a, b} <= {"L0", "L1", "L2"}
                     else [x for x in b if x in a] if isinstance(a, list) and isinstance(b, list)
                     else {"autonomy.level": "L0", "policy.picked": "", "check.plan_commands": []}.get(key, False))
-            if both != b:
+            if not tighter.same(both, b):
                 settings.write_value(its.settings, key, both)
                 out.append((key, b))
         here = {k: v for k, v in tighter.parts(is_here).items() if k[0] in tighter.BY_HAND and ".".join(k) not in settings.SETTINGS}
@@ -810,7 +810,7 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> dict:
         for parts, v in here.items():
             if len(parts) < 2 or parts[0] == "providers" and parts[1] not in (comes_with.get("providers") or {}):
                 continue                    # says nothing there; a provider the pack does not have goes with its file
-            if (key := ".".join(parts)) not in YES and a_yes(key) and v != then.get(key):
+            if (key := ".".join(parts)) not in YES and a_yes(key) and not tighter.same(v, then.get(key)):
                 settings.write_value(its.settings, parts, v)
                 out.append((key, then.get(key)))
         for name in {*comes_with["permissions"], *MODULES}:

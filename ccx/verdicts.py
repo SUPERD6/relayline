@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from . import lead, learn, ledger, notin, oslock, waitlist, wholejob
-from .assessment import assess, check_status, open_issues, review_status, task_program
+from .assessment import assess, check_status, not_seen_to_run, open_issues, review_status, task_program
 from .coverage import reviewed_ok, text
 from .config import Paths
 from .ledger import write_record as _write_record
@@ -21,8 +21,9 @@ REASONS = ("unfinished", "wrong", "overreach", "other")
 
 def shows_nothing(check: dict) -> str:
     """Why a check that passed is no evidence for the work, "" when it is: a self-written, edited or otherwise weak one stays
-    evidence for an ordinary run; one that may have run a program the run brought in (#774), or that ran no test, is none."""
-    return task_program(check) if check.get("program_from_task_dir") else str(check.get("none_ran") or "")
+    evidence for an ordinary run; one that may have run a program the run brought in (#774), or that ran no test as far as anybody
+    can tell (#2314), is none."""
+    return task_program(check) if check.get("program_from_task_dir") else not_seen_to_run(check)
 
 
 def evidence(record: dict) -> str | None:
@@ -91,7 +92,7 @@ NOT_COUNTED = "its check passed but is not counted: "
 def check_not_counted(record: dict | None) -> str:
     """Why a check that passed was no evidence for this work, "" when that is not what it lacks. For the lead: without
     it, the piece looks stuck although its check passed."""
-    if not record or evidence(record) is not None or check_status(record) != "weak":
+    if not record or evidence(record) is not None or check_status(record) not in ("weak", "unconfirmed"):
         return ""
     why = shows_nothing(record["check"])
     return f"{NOT_COUNTED}{why}" if why else ""
@@ -386,10 +387,12 @@ def verify_locked(p: Paths, run_id: str, ok: bool, note: str, reason: str, *, st
         archive.after_run(p, record)
     except Exception:  # noqa: BLE001
         pass
+    included = notin.included_in(p, run_id, record) if ok and record.get("left_out") else None
     return {"run_id": run_id, "verdict": ok, "learned": learned, **({"reason": reason} if reason else {}),
             **({"learn_skipped": learn_skipped} if learn_skipped else {}),
             **({"note": "work accepted; the sub-agent reported partial, so this run is not counted as done right"}
                if partial and ok else
+               {"note": f"already merged with run {included}"} if included else
                {"note": f"it stays out of the project, as was said with --dismiss: `ccx q accept {run_id}` puts it in after all"}
                if ok and record.get("left_out") else {})}
 
@@ -405,6 +408,9 @@ def dismiss(p: Paths, run_id: str, note: str = "") -> dict:
 
 def _dismiss_locked(p: Paths, run_id: str, note: str) -> dict:
     record = ledger.load_run(p, run_id)
+    # An automatic merge of a continuation can include a run nobody judged. Its lock, too, was held until this note.
+    if included := notin.included_in(p, run_id, record):
+        raise ValueError(f"run {run_id} was already merged with run {included}; --dismiss cannot take it back")
     if record.get("state") != "running" and notin.waits(p.runs / run_id, record):       # the yes stays, and what it taught
         record["left_out"] = {"note": note, "ts": time.time(), **lead.behind()}
         _write_record(p.runs / run_id, record)

@@ -79,6 +79,20 @@ class TestR2Review(Env):
         self.assertEqual(rv["verdict"], "pass", rv)
         self.assertTrue(rv["independent"])
 
+    def test_an_unavailable_configured_model_can_change_within_the_same_agent(self):
+        tiers = Paths(self.hub).user_tiers
+        tiers.parent.mkdir(parents=True, exist_ok=True)
+        tiers.write_text('[review]\nmode = "tests"\ntests_model = "codex:gpt-6.1-sol:medium"\n'
+                         '[security]\nallowed_models = ["codex:gpt-6.1-sol", "codex:gpt-6-luna"]\n', encoding="utf-8")
+        r = self.ccx("run", "--to", "claude", "--model", "haiku", "--effort", "low", "--mode", "write",
+                     "--review", "on", "--no-fallback", "--no-escalate", "change x to 2 in a.py",
+                     env={"FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n", "FAKE_UNSUPPORTED": "gpt-6.1-sol"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rv = json.loads(r.stdout)["review"]
+        self.assertEqual(rv["requested_by"], "codex:gpt-6.1-sol:medium", rv)
+        self.assertEqual(rv["by"].split(":")[:2], ["codex", "gpt-6-luna"])
+        self.assertEqual(rv["verdict"], "pass", rv)
+
     def test_unicode_original_interface_and_context_limit(self):
         name = "接口.py"
         (self.work / name).write_text('def count() -> int:\n    """Original units."""\n    pass\n', encoding="utf-8")

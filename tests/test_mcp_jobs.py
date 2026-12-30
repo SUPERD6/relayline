@@ -2177,7 +2177,10 @@ class TestJobs(JobsEnv):
             out = jobs.call("ccx_decide", {"id": work, "decision": "stop"})
         self.assertEqual((out["state"], out["stop"], out["next"]), ("running", "not stopped yet", "stop it again in a moment"))
 
-    def _stop_by_original_job(self, *, fix_due):
+    def test_the_fix_is_already_active_when_stopping_the_original_job(self):
+        self._stop_by_original_job(fix_due=True, active=True)
+
+    def _stop_by_original_job(self, *, fix_due, active=False):
         from ccx import owed, stop
 
         jobs = self._jobs()
@@ -2187,37 +2190,100 @@ class TestJobs(JobsEnv):
 
         def finish(p, rid, deadline):
             rec = ledger.load_run(p, rid)
+            if kind == "unknown":
+                return rec
             rec.update(state="finished" if kind == "ok" else "stopped", kind=kind, ok=kind == "ok")
             ledger.write_record(p.runs / rid, rec)       # not yet tagged with review_of or work_left
             return rec
 
         def ask(command, rid, *args):
-            self.assertEqual((command, rid), ("stop", work))
+            self.assertEqual((command, rid), ("stop", started if active else work))
             if not fix_due:
                 ledger.write_record(jobs.p.runs / work, {**ledger.load_run(jobs.p, work), **issues})
-            fix = self._record_of(state="running", review_round=1, resumed_from=work, host="elsewhere", pid=123456 if kind else None)
-            out = stop.stop_for_cli(jobs.p, work, wait=0)
-            self.assertEqual((out["followed_from"], out["run_id"], out["requested"]), (work, fix, True))
-            if kind:
+            fix = started or begin()
+            out = stop.stop_for_cli(jobs.p, rid, wait=0)
+            self.assertEqual((out.get("followed_from"), out["run_id"], out["requested"]), (None if active else work, fix, True))
+            if kind == "unknown":
+                self.assertEqual(out["status"], "stop_unknown")
+            elif kind:
                 self.assertEqual((out["stopped"], out["kind"]), (True, kind))
             self.assertTrue((jobs.p.runs / fix / "stop.request").exists())
             self.assertFalse((jobs.p.runs / work / "stop.request").exists())
             return out
 
+        def begin():
+            return self._record_of(state="running", review_round=1, resumed_from=work, host="elsewhere", pid=123456 if kind else None)
+
         for kind, state, what in (("ok", "done", "had already ended"),
                                   ("user_stopped", "stopped", "was stopped; files may be half changed"),
+                                  ("unknown", "running", "is not known to have stopped"),
                                   (None, "running", "was told to stop")):
             work = self._record_of(state="finished", session_id="s", host="elsewhere", attempts=before, **initial)
             self._job_row(jobs, work, request=work)
+            started = begin() if active else None
             with self.subTest(kind=kind), mock.patch.object(jobs, "_sweep"), mock.patch.object(jobs, "_may_start"), \
-                    mock.patch.object(jobs, "_ccx", side_effect=ask), mock.patch.object(runners, "ccx_alive", return_value=True), \
+                    mock.patch.object(jobs, "_ccx", side_effect=ask) as sent, \
+                    mock.patch.object(runners, "ccx_alive", return_value=not active), \
                     mock.patch.object(stop, "socket") as host, mock.patch.object(stop, "_wait_record", side_effect=finish), \
-                    owed.making(jobs.p, work, {"ccx_pid": 42}, {}):
+                    owed.making(jobs.p, work, {"ccx_pid": 42, "host": "elsewhere"}, {}):
                 host.gethostname.return_value = "here"
                 self.assertEqual(jobs.call("ccx_show", {"id": work})["state"], "running" if fix_due else "not reviewed yet")
                 out = jobs.call("ccx_decide", {"id": work, "decision": "stop"})
+                sent.assert_called_once()
                 self.assertEqual((out["id"], out["state"], out["stop"]), (work, state, f"the fix after its late review {what}"))
                 self.assertEqual(out.get("left_running"), ["2121 (watch)"])
+                if active and state == "running":
+                    self.assertEqual(out["next"], "ccx_show")
+                    self.assertIn("another machine", out["why"])
+
+    def test_a_fix_whose_ccx_was_gone_when_the_original_job_is_stopped(self):
+        """Closed by the sweep or by --abandon, before the stop or during it: the record does not say whether its agent ended."""
+        from ccx import stop
+
+        jobs = self._jobs()
+        here = socket.gethostname()
+        exited = {"stopped": True, "killed": True, "note": "said once", "why": "its sub-agent (process 4242) was still running and has now exited"}
+        unsure = {"stopped": False, "status": "stop_unknown", "why": "process 4242 may be its sub-agent"}
+        others = {**unsure, "left_running": {"sub_agent_ended": True, "others": [{"pid": 4343, "name": "server"}]}}
+        gone, me = 999_999_999, os.getpid()
+        unknown = "is not known to have stopped"
+        closed_early = "its record was closed before it was seen to end; it may still be at work"
+        cases = ((None, here, None, gone, "had already ended", None), (None, here, None, me, unknown, closed_early),
+                 (None, "elsewhere", 4242, 1, unknown, closed_early), (None, "elsewhere", None, 1, unknown, closed_early),
+                 (exited, here, None, gone, "was stopped; files may be half changed", None), (unsure, here, None, gone, unknown, unsure["why"]),
+                 (others, here, None, gone, "has ended, but not all it started", others["why"]),
+                 (others, here, None, me, "is not yet confirmed to have ended; its agent exited but other processes are still running",
+                  others["why"]))
+        for closed, state in (("interrupted", "interrupted"), ("abandoned", "failed")):
+            for during in (False, True):
+                for said, host, pid, ccx_pid, what, why in cases:
+                    work = self._record_of(state="finished", ok=False, kind="review_issues", session_id="s",
+                                           review={"verdict": "issues", "late": True, "issues": ["x"]})
+                    self._job_row(jobs, work, request=work)
+                    fix = self._record_of(state="running" if during else closed, ok=False, kind=None if during else closed,
+                                          review_round=1, resumed_from=work, host=host, pid=pid, ccx_pid=ccx_pid)
+
+                    def close(*_):
+                        rec = {**ledger.load_run(jobs.p, fix), "state": closed, "kind": closed}
+                        ledger.write_record(jobs.p.runs / fix, rec)
+                        return rec
+
+                    def ask(command, rid, *args):
+                        self.assertEqual((command, rid), ("stop", fix))
+                        if during and not said and ccx_pid == me:          # closed while the stop waits for the fix's own ccx
+                            with mock.patch.object(stop, "_wait_record", close):
+                                return stop.stop_for_cli(jobs.p, fix, wait=0)
+                        close()
+                        return {"run_id": fix, "state": closed, "kind": closed, **said} if said else stop.stop_for_cli(jobs.p, fix, wait=0)
+
+                    with self.subTest(closed=closed, during=during, said=said, host=host, ccx_pid=ccx_pid), \
+                            mock.patch.object(jobs, "_sweep"), mock.patch.object(jobs, "_may_start"), \
+                            mock.patch.object(jobs, "_ccx", side_effect=ask) as sent:
+                        out = jobs.call("ccx_decide", {"id": work, "decision": "stop"})
+                        sent.assert_called_once()
+                        self.assertEqual((out["state"], out["stop"]), (state, f"the fix after its late review {what}"), out)
+                        self.assertEqual(out.get("note"), said and said.get("note"))
+                        self.assertEqual((out.get("why"), out.get("next")), (why, why and "ccx_show"))
 
     def test_the_fix_finishes_between_reading_the_answer_and_checking_the_work(self):
         from ccx import owed

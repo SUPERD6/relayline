@@ -45,6 +45,7 @@
     undo_partial:["部分撤销","Partly undone","warm","back"], undo_unknown:["撤销待核对","Check undo","bad","warning"],
     undone:["已撤销","Undone","","back"], history:["历史记录","History","","clock"]
   };
+  const checked = v => v==="unconfirmed" ? t("没核实：没看到有测试跑过","Not confirmed: no test was seen to run") : label(v);
   const facts = {
     finished:["运行结束","Finished"], running:["执行中","Running"], unknown:["未知","Unknown"],
     done:["报告完成","Reported done"], partial:["部分完成","Partial"], failed:["未通过","Failed"],
@@ -732,8 +733,8 @@
   function evidence(r) {
     const b=block(t("验收证据","Evidence"));
     const f=r.facts;
-    for (const [k,v] of [[t("执行","Execution"),f.execution],[t("交付","Delivery"),f.delivery],
-      [t("独立检查","Check"),f.check],[t("复核","Review"),f.review],[t("验收决定","Decision"),f.decision]]) b.append(line(k,label(v)));
+    for (const [k,v,say] of [[t("执行","Execution"),f.execution],[t("交付","Delivery"),f.delivery],
+      [t("独立检查","Check"),f.check,checked],[t("复核","Review"),f.review],[t("验收决定","Decision"),f.decision]]) b.append(line(k,(say||label)(v)));
     if (r.check) {
       if (r.check.cmd) b.append(line(t("检查命令","Command"),r.check.cmd,true));
       if (r.check.exit!=null) b.append(line(t("退出码","Exit code"),r.check.exit));
@@ -835,7 +836,7 @@
       const cmd="ccx show "+r.run_id+" --full";
       const packet=[t("请先核对以下记录与原进程，勿重复开工。","Check the original process and these records before starting."),
         r.title,r.cwd,cmd,t("状态 ","Status ")+t(...statuses[r.status]),r.summary,r.next,
-        t("检查 ","Check ")+label(r.facts.check)+" · "+t("复核 ","Review ")+label(r.facts.review),
+        t("检查 ","Check ")+checked(r.facts.check)+" · "+t("复核 ","Review ")+label(r.facts.review),
         t("决定 ","Decision ")+label(r.facts.decision),r.note].filter(Boolean).join("\n");
       b.append(actionRow(copyButton(t("复制查看命令","Copy view command"),cmd),copyButton(t("复制交接摘要","Copy handoff"),packet)),
         reveal(t("预览交接摘要","Preview handoff"),packet));
