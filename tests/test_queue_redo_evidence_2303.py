@@ -62,7 +62,7 @@ class TestRedoEvidence(RejectEnv):
         self.assertIs(self.rec(new)["verdict"]["ok"], True)
         self.assertEqual(self.q("ls", "--long", "--gate")["ready"], [c, direct])
 
-    def test_reapproving_the_merged_run_does_not_approve_the_repair(self):
+    def repair_after_reader(self, original):
         self.repo()
         a, pad = [self.q("add", name, "--brief", f"write {name}.txt WRITE[{name}.txt=old]",
                          "--mode", "write", "--to", "codex")["id"] for name in ("a", "pad")]
@@ -70,7 +70,13 @@ class TestRedoEvidence(RejectEnv):
         batch = {r["id"]: r for r in self.q("run", "--once", "--max", "2")["results"]}
         first, tree = batch[a]["run"], Path(batch[a]["worktree"])
         self.accept(pad)
-        self.accept(a)
+        if original == "accepted":
+            self.accept(a)
+        else:
+            for _ in range(2):  # confirm the original by hand before B runs
+                self.q("done", a, "--ok", "1")
+            if original == "merged by hand":
+                git(self.work, "merge", "--no-edit", batch[a]["branch"])
         self.assertEqual([r["id"] for r in self.q("run", "--once", "--gate")["results"]], [b])
         self.q("done", b, "--ok", "1")
         c = queue.add(self.work, "indirect", "follow up", deps=[b], mode="read")["id"]
@@ -81,16 +87,21 @@ class TestRedoEvidence(RejectEnv):
         self.assertEqual((tree / "a.txt").read_text(encoding="utf-8"), "repair")
         self.assertEqual(self.ready(), [])
         hint = self.assert_old_approval_holds(a, first, new, c, d)
+        return batch[a], c, d, new, hint
+
+    def test_reapproving_the_merged_run_does_not_approve_the_repair(self):
+        writer, c, d, new, hint = self.repair_after_reader("accepted")
+        a, tree = writer["id"], Path(writer["worktree"])
         self.assertIn("uncommitted", hint)
         self.assertIn("verify the project files", hint)
         self.assertIn(f"ccx verify {new} --ok 1", hint)
         self.assertLess(hint.index("verify the project files"), hint.index("ccx verify"))
 
         # A merge alone misses uncommitted work in the old checkout.
-        git(self.work, "merge", "--no-edit", batch[a]["branch"])
+        git(self.work, "merge", "--no-edit", writer["branch"])
         self.assertEqual((self.work / "a.txt").read_text(encoding="utf-8"), "old")
         git(tree, "commit", "-qm", "repair", "--", "a.txt")
-        git(self.work, "merge", "--no-edit", batch[a]["branch"])
+        git(self.work, "merge", "--no-edit", writer["branch"])
         self.assertEqual((self.work / "a.txt").read_text(encoding="utf-8"), "repair")
         self.assertEqual(self.ready(), [])
         self.q("done", a, "--ok", "1")
@@ -98,6 +109,57 @@ class TestRedoEvidence(RejectEnv):
         self.assertIs(self.rec(new)["verdict"]["ok"], True)
         self.assertEqual(self.q("ls", "--long", "--gate")["ready"], [c, d])
         self.assertCountEqual([r["id"] for r in self.q("run", "--once", "--gate", "--max", "2")["results"]], [c, d])
+
+    def assert_readers_wait_for_repair(self, original, *flags):
+        writer, c, d, new, _ = self.repair_after_reader(original)
+        a, tree = writer["id"], Path(writer["worktree"])
+        self.verdict(new, True)
+        self.assertEqual(self.items()[a]["verdict_run"], new)
+        self.assertIs(self.rec(new)["verdict"]["ok"], True)
+        self.assertEqual(git(tree, "show", "HEAD:a.txt"), "old")
+        self.assertEqual((tree / "a.txt").read_text(encoding="utf-8"), "repair")
+        path = self.work / "a.txt"
+        if original == "missing":
+            self.assertFalse(path.exists())
+            self.assertEqual(git(self.work, "ls-files", "--", "a.txt"), "")
+        else:
+            self.assertEqual(path.read_text(encoding="utf-8"), "old")
+            self.assertEqual(git(self.work, "show", "HEAD:a.txt"), "old")
+
+        calls = len(self.calls())
+        out = self.q("run", "--once", "--max", "2", *flags)
+        self.assertEqual(([r["id"] for r in out["results"]], len(self.calls()) - calls), ([], 0))
+        self.assertEqual({w["id"]: w["on"] for w in out["waiting"]}, {c: [a], d: [a]})
+        self.assertNotIn("rejected", out)
+        self.assertEqual(self.ready(), [])
+        self.assertEqual(self.q("ls", "--long", "--gate")["ready"], [])
+        self.assertIn(say("hint_queue", n=2, r=0), queue.unfinished_line(self.work))
+
+        check = "python -c \"from pathlib import Path; assert Path('a.txt').read_text() == 'repair'\""
+        self.assertEqual([r["id"] for r in self.accept(a, "--check", check)["accepted"]], [a])
+        self.assertEqual(path.read_text(encoding="utf-8"), "repair")
+        self.assertEqual(git(self.work, "show", "HEAD:a.txt"), "repair")
+        out = self.q("run", "--once", "--max", "2", *flags)
+        self.assertCountEqual([r["id"] for r in out["results"]], [c, d])
+        self.assertEqual(len(self.calls()) - calls, 2)
+
+    def test_approved_repair_holds_readers_while_the_file_is_missing(self):
+        self.assert_readers_wait_for_repair("missing")
+
+    def test_approved_repair_holds_readers_while_the_old_file_is_in_the_project(self):
+        self.assert_readers_wait_for_repair("merged by hand", "--gate")
+
+    def test_an_original_approval_still_only_holds_direct_readers_for_the_merge(self):
+        self.repo()
+        a = self.piece("writer", {"a.txt": "old"})
+        self.verdict(self.items()[a]["run"], True)
+        b = queue.add(self.work, "middle", "read a.txt", deps=[a], mode="read")["id"]
+        self.q("done", b, "--ok", "1")
+        c = queue.add(self.work, "indirect", "follow up", deps=[b], mode="read")["id"]
+        d = queue.add(self.work, "direct", "read a.txt again", deps=[a], mode="read")["id"]
+        self.assertEqual(self.q("ls", "--long", "--gate")["ready"], [c])
+        self.q("done", a, "--ok", "1")
+        self.assertEqual(self.ready(), [c, d])
 
     def test_an_unverified_repair_after_merge_says_to_merge_the_new_work_first(self):
         self.repo()

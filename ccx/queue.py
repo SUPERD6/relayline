@@ -1329,9 +1329,25 @@ def waits_for(q: dict, it: dict) -> list[str]:
     return [d for d in dict.fromkeys(out) if d != it.get("id")]                 # `q add --parent` takes any id
 
 
-def not_accepted(q: dict, it: dict, gate: bool = False) -> list[str]:
+def _pending_repairs(q: dict) -> list[str]:
+    """#2303: the verdict names the repair even when reapproving the old run erased its rejection."""
+    return [i for i, it in q["items"].items() if it.get("verdict") is True
+            and it.get("verdict_run") not in (None, it.get("run")) and awaiting_merge(it)]
+
+
+def _dispatch_deps(q: dict, it: dict, repairs: list[str]) -> list[str]:
+    """A finished middle piece can predate a repair. Wait for its files too, without extending --gate."""
+    deps = waits_for(q, it)
+    if deps and repairs:
+        behind = prerequisites(q, it["id"])
+        deps.extend(i for i in repairs if i in behind and i not in deps)
+    return deps
+
+
+def not_accepted(q: dict, it: dict, gate: bool = False, *, repairs: list[str] | None = None) -> list[str]:
     """What this piece still waits for."""
-    return [d for d in waits_for(q, it) if not accepted(q["items"].get(d, {}), gate, q)]
+    deps = _dispatch_deps(q, it, _pending_repairs(q) if repairs is None else repairs)
+    return [d for d in deps if not accepted(q["items"].get(d, {}), gate, q)]
 
 
 def prerequisites(q: dict, item_id: str) -> set[str]:
@@ -1398,9 +1414,10 @@ def is_stopped(it: dict | None) -> bool:
 
 def ready(q: dict, gate: bool = False) -> list[dict]:
     items = q["items"]
+    repairs = _pending_repairs(q)
     return [items[i] for i in q["order"] if items[i]["status"] == "todo"
             and not open_question(items[i])
-            and not not_accepted(q, items[i], gate)
+            and not not_accepted(q, items[i], gate, repairs=repairs)
             and not held_by(q, items[i], gate) and not rejected_behind(q, i)]
 
 
@@ -1409,11 +1426,14 @@ def waiting(q: dict, gate: bool = False) -> list[dict]:
     finished piece not yet accepted or a partial one (see held_by): they wait on the lead. `partial` names, among
     `on`, the pieces that are only part done (settle one with `ccx q done <id> --ok 1`, or run it again)."""
     items = q["items"]
+    repairs = _pending_repairs(q)
     out = []
     for i in q["order"]:
         it = items[i]
-        deps = [items.get(d, {}) for d in waits_for(q, it)]
-        if it["status"] != "todo" or not all(d.get("status") in ("done", "unverified") for d in deps):
+        if it["status"] != "todo":
+            continue
+        deps = [items.get(d, {}) for d in _dispatch_deps(q, it, repairs)]
+        if not all(d.get("status") in ("done", "unverified") for d in deps):
             continue
         on = [x for d in deps for x in _unaccepted(d, gate, q)]
         on += [items[j] for j in held_by(q, it, gate) if items[j]["status"] in ("done", "blocked", "unverified")]
