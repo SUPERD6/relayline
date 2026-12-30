@@ -447,20 +447,43 @@ class TestWhatLands(LandEnv):
         self.accept(a)
         self.assertIsNone(notin.waits(folder, self.rec(new)))
 
-    def test_a_review_of_the_first_run_that_ends_after_the_work_went_on(self):
+    def test_what_is_open_from_the_first_run_is_not_forgotten(self):
+        """The last run has a passed check, and says nothing of what was found in the first."""
+        late = {"fix_round_not_started": "x", "review": {"verdict": "issues", "late": True, "issues": ["wrong"], "at": time.time() + 60}}
+        for found, why in ((late, "its first run's review found issues"),
+                           ({"check": {"cmd": "x", "passed": False}}, "its first run's check failed"), ({}, "still running")):
+            with self.subTest(why):
+                self.tearDown()
+                self.setUp()
+                self.repo()
+                a = self.piece("writer", {"a.txt": "one\n"})
+                first = self.items()[a]["run"]
+                new = self.writes(first, "20990101-000000-more", "two\n", check={"cmd": "x", "passed": True}, open_before=None)
+                self.record(first, **found)
+                if not found:
+                    self.redo(first, "20990102-000000-review", label=f"review:{first}", resumed_from=None, state="running", mode="read")
+                for flags in (("--dry-run",), ()):
+                    self.assertIn(why, self.accept(a, *flags, code=2)["refused"][0]["why"])
+                self.assertIsNone(self.text())
+                if not found:
+                    continue
+                self.verdict(new, True)
+                if found is late:                               # it ended after that yes: said again
+                    self.assertIn(why, self.accept(a, code=2)["refused"][0]["why"])
+                    self.record(first, review={**late["review"], "at": 1.0})
+                self.accept(a)
+                self.assertEqual(self.text(), "two\n")
+
+    def test_a_question_that_changed_no_file(self):
         self.repo()
         a = self.piece("writer", {"a.txt": "one\n"})
         first = self.items()[a]["run"]
-        new = self.writes(first, "20990101-000000-more", "two\n", check={"cmd": "x", "passed": True}, open_before=None)
-        self.record(first, fix_round_not_started="x", review={"verdict": "issues", "late": True, "issues": ["wrong"], "at": 1.0})
-        self.assertFalse(self.accept(a, "--dry-run").get("refused"))          # it began after that: what it knew of is in its own record
-        self.record(first, review={"verdict": "issues", "late": True, "issues": ["wrong"], "at": 9e9})
-        for flags in (("--dry-run",), ()):
-            self.assertIn(f"its first run's review found issues, and its work went on in {new}", self.accept(a, *flags, code=2)["refused"][0]["why"])
-        self.assertIsNone(self.text())
-        self.verdict(new, True)
+        self.verdict(first, True)
+        new = self.go_on(first, "20990101-000000-asked", kind="no_changes", no_changes=True)
+        (self.hub / "ccx" / "runs" / new / "undo.json").write_text(json.dumps({"began": "x y", "ended": "x y"}), encoding="utf-8")
+        self.assertNotIn("newer_run", self.items()[a])
         self.accept(a)
-        self.assertEqual(self.text(), "two\n")
+        self.assertEqual(self.text(), "one\n")
 
     def test_a_last_run_that_broke_off_proves_nothing(self):
         """Also with a joint check: the work was left half done, and one that waits for a look lands on that check."""

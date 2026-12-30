@@ -97,17 +97,29 @@ def problems_open(rec: dict, said: dict) -> bool:
 
 
 def _last_run_is_no_proof(p, it: dict, rec: dict, said: dict) -> str | None:
-    """`rec`: the last run of a piece, when nobody said yes to it. Why it says nothing for what is there now: it did not end
-    well, or the review of the first run ended with problems after it had begun, so it knew of none."""
+    """`rec`: the last run of a piece that nobody judged wrong. Why it does not speak for what is there: something is open
+    from the first run, about which nobody has said anything since, or this one did not end well."""
     from .verdicts import how_it_ended
-    if rec["run_id"] == it.get("run") or said["decision"] == "accepted" or rec.get("state") == "running":
+    first = _rec(p, it.get("run"))
+    if rec["run_id"] == it.get("run") or it.get("verdict") is False or not first or rec.get("state") == "running":
         return None
-    first, (status, why) = _rec(p, it.get("run")), how_it_ended(rec)
-    broke_off = f"which did not end well ({why or status})" if status not in ("done", "unverified") else ""
-    if first and (problems_open(first, assess(first)) if broke_off else
-                  late_problems(first) and first["review"].get("at", 0) > (rec.get("ts") or 0)):
-        return f"its first run's review found issues, and its work went on in {rec['run_id']}, {broke_off or 'which had begun before that'}"
-    return f"its work went on in {rec['run_id']}, {broke_off}" if broke_off else None
+    first = wholejob.whole(p, first)
+    was, new, yes = assess(first), rec["run_id"], said["decision"] == "accepted"
+    if was["decision"] == "rejected":                                   # the repair of it speaks for itself (#2303)
+        return None
+    if review_running(p, first.get("work_run") or first["run_id"]):
+        return "the review of its first run is still running: wait for it"
+    if late_problems(first, rec.get("verdict") if yes else None) or not yes and problems_open(first, was):
+        what = "found issues"
+    elif not yes and was["check"] in ("failed", "broken"):
+        what = f"check {was['check']}"
+    else:
+        status, why = ("done", None) if yes else how_it_ended(rec)
+        return None if status in ("done", "unverified") else (
+            f"its work went on in {new}, which did not end well ({why or status}): look at it, and go on with it (`ccx resume {new}`), "
+            f"or say that it is right now (`ccx verify {new} --ok 1`)")
+    return (f"its first run's {'check' if what[0] == 'c' else 'review'} {what.removeprefix('check ')}, and its work went on in {new}: when that "
+            f"is put right there, say so (`ccx verify {new} --ok 1`), else go on with it (`ccx resume {new}`)")
 
 
 def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool = False, *,
@@ -188,8 +200,7 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
                 if (left := open_issues(now)) else "its run's review found issues") + (f": fix it (`ccx resume {now['run_id']}`), or verify it ok "
                                                     f"first (`ccx verify {now['run_id']} --ok 1`)")
     if no := _last_run_is_no_proof(p, it, now, said):
-        return (f"{no}: look at it, and go on with it (`ccx resume {now['run_id']}`), or say that it is right now "
-                f"(`ccx verify {now['run_id']} --ok 1`)")
+        return no
     if not it.get("worktree"):
         return None  # explicitly named unverified piece, already in the project
     if not Path(it["worktree"]).exists() or autonomy._git(Path(it["worktree"]), "rev-parse", "HEAD")[0] != 0:
