@@ -2100,7 +2100,10 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
     p.state.mkdir(parents=True, exist_ok=True)
     row = {"ts": time.time(), "argv": argv[1:], "background": background}
     env = {**os.environ, lead.BEHIND: "page"}
-    if background:
+    if background and argv[1:2] == ["run"]:
+        # A process is not a delegation. Follow this exact run through the same receipt as the chat (#1661).
+        out = execute_chat(p, argv, p.state)
+    elif background:
         out_f = p.state / "ui-actions" / f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}.log"
         out_f.parent.mkdir(parents=True, exist_ok=True)
         with open(out_f, "wb") as fh:
@@ -2339,7 +2342,7 @@ def chat_result(rd: Reader, ident: str) -> dict:
                         "reason": rec.get("error") or route.get("advice") or (rec.get("result") or {}).get("summary")}
             out["href"] = f"/runs/{rid}"
         elif done and isinstance(_no_record(f), RunUnreadable):
-            out.update(ok=False, error=ledger.cannot_read(rid), href=f"/runs/{rid}")
+            out.update(ok=False, error=ledger.cannot_read(rid), href=f"/runs/{rid}", retryable=True)
         elif done:
             # Foreground CLI output is also understood for older/refusing entry points without a record.
             text = _run_text(rd.p.runs / rid, "bg.log")["text"]

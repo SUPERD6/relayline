@@ -17,6 +17,7 @@
   let CHATDRAFT = "", CHATPROJECT = "", CHATPREP = null, CHATRESULT = null;
   const CHATDRAFTS = new Map();       /* this tab only; never save a preview or its nonce */
   let CHATGEN = 0, CHATVISIT = 0;
+  const buttonRuns = new Map();   /* one receipt per confirmed run, independent of selection and chat */
   let CHATROLES = [], CHATROLEPROJECT = "", CHATROLE = "", CHATMODE = "";
   /* DeepSeek's own agent is shown with its command name (ccx handoff --to dsh, or deepseek); `deepseek` alone is
      the deepseek provider (Claude Code on DeepSeek's API) in run records, the DeepSeek session on the board */
@@ -408,6 +409,7 @@
     if (SNAP) return demo + `<div class="banner snap">${t("snap_banner", {at: clock(D.generated)})}</div>`;
     if (FLASH && !FLASH.at) FLASH.at = Date.now();             /* its time runs from when it is on the page */
     return demo + (OFFLINE ? `<div class="banner">${t("offline_banner")}</div>` : "")
+      + Array.from(buttonRuns.values(), buttonNotice).join("")
       + (FLASH && Date.now() - FLASH.at < 20000 ? `<div class="banner ${FLASH.ok ? "ok" : ""}" role="status">${FLASH.html}</div>` : "");
   }
 
@@ -645,6 +647,44 @@
     } catch (e) { Object.assign(a, {stage: "err", msg: e.message}); }
     if (ACT === a) paintAct();
   }
+  function buttonNotice(a) {
+    const cmd = `<code class="mono">${esc(a.cmd)}</code>`, r = a.result;
+    if (!r.pending && !a.shown && !document.hidden) a.shown = Date.now();
+    const link = r.href && /^\/runs\/[A-Za-z0-9_-]+$/.test(r.href) ? `<a href="#${esc(r.href)}">${t("runs_open")}</a>` : "";
+    const reason = r.reason || r.error;
+    const text = a.unconfirmed ? t("act_unconfirmed")
+      : r.delegated === false ? t("chat_not_delegated") + (reason ? " · " + esc(reason) : "")
+      : reason ? t("act_failed", {e: String(reason).slice(-300)})
+      : r.pending ? t("act_checking") : link ? "" : t("act_unconfirmed");
+    return `<div class="banner" role="status">${cmd} ${text} ${link}</div>`;
+  }
+  async function refreshButtonResults() {
+    let changed = false;
+    await Promise.all(Array.from(buttonRuns, async ([url, a]) => {
+      if (!a.result.pending) {
+        if (!a.shown) changed = true;  /* render may have deferred the notice while the person was typing */
+        else if (Date.now() - a.shown >= 20000) { buttonRuns.delete(url); changed = true; }
+        return;
+      }
+      if (a.retryAt > Date.now()) return;
+      const result = await api(url).catch(() => null);
+      if (buttonRuns.get(url) !== a) return;
+      if (!result || result.retryable) {
+        /* A failed read says nothing about the task. Keep its link and poll the receipt again. */
+        if (!a.unconfirmed) changed = true;
+        a.unconfirmed = true;
+        a.delay = Math.min(30000, (a.delay || 500) * 2);
+        a.retryAt = Date.now() + a.delay;
+        return;
+      }
+      if (result.pending && !result.href && a.result.href) result.href = a.result.href;
+      if (a.unconfirmed || !result.pending || result.href !== a.result.href) changed = true;
+      a.unconfirmed = false;
+      a.delay = 0;
+      a.result = result;
+    }));
+    return changed;
+  }
   async function runAct() {
     if (!ACT || ACT.stage !== "confirm") return;
     const a = ACT; a.stage = "busy"; paintAct();
@@ -663,7 +703,11 @@
       : r.ok ? t("act_done", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`)}) + (r.left ? `<br>${esc(t("act_left"))} ${esc(r.left)}` : "")
       : t("act_exit", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`), e: String(r.exit), m: (r.err || r.out || "").slice(-300)});
     if (r.handoff) HANDOFF[where(a.key).project] = r.handoff;      /* U7: kept on the panel, not only flashed */
-    FLASH = {ok: !!r.ok, html: r.handoff ? t("sw_done", {f: r.handoff.file}) : html}; if (ACT === a) ACT = null;
+    if (r.ok && r.started && /^\/api\/chat\/result\/[A-Za-z0-9_-]{1,64}$/.test(r.result_url || "")) {
+      buttonRuns.set(r.result_url, {cmd: r.cmd, result: r});
+    } else if (!r.ok && (r.reason || r.error)) FLASH = {ok: false, html: t("act_failed", {e: String(r.reason || r.error)})};
+    else FLASH = {ok: !!r.ok, html: r.handoff ? t("sw_done", {f: r.handoff.file}) : html};
+    if (ACT === a) ACT = null;
     try { await refresh(); } catch (e) { /* it ran all the same; the next poll shows it */ }
     if (r.ok && !a.spends) moveOn(where(a.key).piece);
     await composed();
@@ -1432,9 +1476,9 @@
   function runPageHTML(rid) {
     if ((!RUNPAGE || RUNPAGE.run_id !== rid) && !RUNBUSY && !RUNERR && !SNAP) loadRuns(rid, true).then(render);
     if (SNAP) return `<h1>${t("runs_nav")}</h1><p>${t("conv_snap")}</p>`;
-    if (RUNERR) return `<p role="alert">${esc(RUNERR)}</p>`;
+    if (RUNERR) return banner() + `<p role="alert">${esc(RUNERR)}</p>`;
     const r = RUNPAGE && RUNPAGE.run_id === rid ? RUNPAGE : null;
-    if (!r) return `<p>${t("conv_loading")}</p>`;
+    if (!r) return banner() + `<p>${t("conv_loading")}</p>`;
     const c = r.checks || {}, rv = r.review || {}, receipt = r.receipt || {};
     let h = banner() + `<p><a href="/runs">${t("runs_nav")}</a> › ${esc(rid)}</p><h1>${esc(r.task || rid)}</h1><p>${esc(r.from)} → ${esc(r.rung || r.to)} · ${runStatus(r)}</p>`;
     h += `<section class="card run-section" id="run-dispatch"><h2>${t("runs_dispatch")}</h2>${runText(r.dispatch.brief)}<h3>${t("runs_context")}</h3>${runText(r.dispatch.context)}<details><summary>${t("runs_prompt")}</summary>${runText(r.dispatch.prompt)}</details></section>`;
@@ -1826,6 +1870,7 @@
   async function poll() {
     try {
       let changed = await refresh();
+      changed = (await refreshButtonResults()) || changed;
       changed = (await refreshChatResult()) || changed;
       const rt = route().r;
       if (rt[0] === "runs") changed = (await loadRuns(rt[1], true)) || changed;

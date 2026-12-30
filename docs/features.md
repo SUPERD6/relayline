@@ -388,6 +388,11 @@ Evaluations and tests (eval-* labels, `--no-ab`, ccx's probes, runs in the tempo
 folder) stay hidden until you press "show evaluations and tests"; `ccx verify RUN --dismiss --note why` clears a
 leftover from "waits for you" without counting it right or wrong, and routing never learns from it afterwards (what it taught routing when the run ended stays).
 
+After you confirm **Let it edit**, the page checks the dispatch receipt. If the command is refused, the page
+shows the reason. When a run record is available, use its link to check progress. If the page cannot confirm
+the outcome, it retries the lookup and keeps any existing run link. Check **Runs** before trying again.
+A status check never resends the task.
+
 Screenshots: `ccx demo`'s data, taken by `python scripts/make_shots.py`.
 
 <img alt="ccx ui overview: what waits for you across projects (questions, your calls, results to check), what is running (demo data)" src="assets/ui/overview-en.png" width="100%">
