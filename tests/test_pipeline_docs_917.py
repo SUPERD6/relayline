@@ -201,6 +201,15 @@ class TestDocsStage(Base):
         out = self.go("--check", f'"{sys.executable}" -c 0', "change x to 2", preset="d")
         self.assertEqual((out["state"], out["headline"], self.docs(out)["check"]), ("done", "DONE", "passed"))
 
+    def test_a_check_that_shows_no_test_leaves_it_unverified(self):
+        """#2314: after the build its tests are seen; after the docs stage they are not."""
+        (self.work / "test_it.py").write_text("import os\nprint('' if os.path.exists('QUIET.md') else '1 passed in 0.1s')\n", encoding="utf-8")
+        self.commit("test_it.py")
+        self.conf(preset('note = "WRITE[QUIET.md=x]"'))
+        out = self.go("--check", f'"{sys.executable}" test_it.py', "change x to 2", preset="d")
+        self.assertEqual((out["state"], out["headline"], self.docs(out)["check"]), ("done", "UNVERIFIED", "unconfirmed"))
+        self.assertIn("does not count", out["unverified"])
+
     def test_the_preview_says_who_writes_the_docs_and_which_files_it_may_change(self):
         out = self.way("--preset", "full", "--dry-run", "change x to 2")
         docs = out["stages"][-1]

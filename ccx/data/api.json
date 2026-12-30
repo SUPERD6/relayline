@@ -133,6 +133,7 @@
     "not_yet": {"en": "there is one and it has not run yet", "zh": "有，还没跑"},
     "passed": {"en": "passed", "zh": "过了"},
     "self_checked": {"en": "passed, on tests the AI wrote itself", "zh": "过了，但测试是它自己写的"},
+    "unconfirmed": {"en": "it ended well, but it ran no test or nothing shows that one ran: somebody looks before it counts", "zh": "没核实：没跑测试，或看不出跑没跑，要有人看过才算"},
     "weak": {"en": "passed, but it proves little", "zh": "过了，但说明不了什么"},
     "failed": {"en": "failed", "zh": "没过"},
     "broken": {"en": "the command tested nothing", "zh": "命令没测到东西"},

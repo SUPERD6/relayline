@@ -21,7 +21,7 @@ from pathlib import Path
 from statistics import median
 
 from . import agents, allowlist, gitconfig, holds, learn, ledger, livecap, own_files, remotemain, roles
-from .assessment import review_word
+from .assessment import not_seen_to_run, review_word
 from .check_shell import refuse_unless_every_line_runs
 from .config import Paths, provider_env, provider_of
 from .metering import cost_words
@@ -1067,6 +1067,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         usd, unknown = _usd(rec), _unknown_n(_attempts(rec))
         rs["costs"][str(rid)] = [round(usd, 6), unknown]
         rs["runs"][name] = rid
+        if ran and name.startswith("build") and rec.get("check"):
+            rs.pop("unsure", None)              # #2314: its own headline says what this check, the newest now, was
         left = full_tree(cwd)
         rs["tree"] = left or rs.get("tree")     # as this stage left it: what `ccx resume` compares with
         rs["head"] = head_of(cwd) or rs.get("head")
@@ -1405,7 +1407,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         rs["checking"] = None
         rec["check"] = {**chk, "by": "the pipeline, after the docs stage"}
         said = ("stopped" if chk.get("stopped") else "broken" if chk.get("broken") else
-                "passed" if chk.get("passed") else "failed")
+                "unconfirmed" if chk.get("passed") and not_seen_to_run(chk) else "passed" if chk.get("passed") else "failed")
         if "kind_before_check" in rec:          # this check failed before: now this result counts, not that one (#1305)
             rec["kind"] = rec.pop("kind_before_check")
         if said in ("broken", "failed") and rec.get("kind") in (None, "ok", "no_changes"):
@@ -1414,6 +1416,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         _note_in(p, rec, "check", "kind", "kind_before_check")
         row = row_of("docs")
         row["check"] = said
+        rs["unsure"] = not_seen_to_run(chk) if said == "unconfirmed" else ""
         gitconfig.note(row, chk.get("git_config_changed"), chk.get("git_held"))
         own_files.note(row, chk)
         if said in ("broken", "failed"):
@@ -1525,8 +1528,9 @@ def _finish(p: Paths, out: dict, rs: dict, folder: Path, max_usd: float | None, 
                             "part")
     check = out["check"]
     last_build = next((s for s in reversed(out["stages"]) if s["stage"].startswith("build")), None)
+    unsure = rs.get("unsure")                 # #2314: why the newest check, one of ccx's own after a build, does not count
     if out["state"] == "done":
-        out["headline"] = "DONE" if check and last_build and last_build["headline"] == "DONE" else "UNVERIFIED"
+        out["headline"] = "DONE" if check and not unsure and last_build and last_build["headline"] == "DONE" else "UNVERIFIED"
     else:
         out["headline"] = "STOPPED" if out["state"] == "stopped" else (
             "REVIEW_ISSUES" if out["stages"] and out["stages"][-1].get("verdict") == "issues" else "FAILED")
@@ -1538,6 +1542,8 @@ def _finish(p: Paths, out: dict, rs: dict, folder: Path, max_usd: float | None, 
         out["review_rules"] = said
     if not check:
         out["unverified"] = "no executed check: nothing ran to verify the work"
+    elif unsure:
+        out["unverified"] = f"the last check does not count: {unsure}"
     changed = [s for s in out["stages"] if s.get("files_changed")]
     out["changes"] = ({"where": out["cwd"], "by_runs": {s["run_id"]: s["files_changed"] for s in changed}}
                       if changed else {"where": out["cwd"], "by_runs": {}, "note": "no stage changed a file"})

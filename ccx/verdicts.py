@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from . import lead, learn, ledger, notin, oslock, waitlist, wholejob
-from .assessment import assess, check_status, open_issues, review_status, task_program
+from .assessment import assess, check_status, not_seen_to_run, open_issues, review_status, task_program
 from .coverage import reviewed_ok, text
 from .config import Paths
 from .ledger import write_record as _write_record
@@ -21,8 +21,9 @@ REASONS = ("unfinished", "wrong", "overreach", "other")
 
 def shows_nothing(check: dict) -> str:
     """Why a check that passed is no evidence for the work, "" when it is: a self-written, edited or otherwise weak one stays
-    evidence for an ordinary run; one that may have run a program the run brought in (#774), or that ran no test, is none."""
-    return task_program(check) if check.get("program_from_task_dir") else str(check.get("none_ran") or "")
+    evidence for an ordinary run; one that may have run a program the run brought in (#774), or that ran no test as far as anybody
+    can tell (#2314), is none."""
+    return task_program(check) if check.get("program_from_task_dir") else not_seen_to_run(check)
 
 
 def evidence(record: dict) -> str | None:
@@ -91,7 +92,7 @@ NOT_COUNTED = "its check passed but is not counted: "
 def check_not_counted(record: dict | None) -> str:
     """Why a check that passed was no evidence for this work, "" when that is not what it lacks. For the lead: without
     it, the piece looks stuck although its check passed."""
-    if not record or evidence(record) is not None or check_status(record) != "weak":
+    if not record or evidence(record) is not None or check_status(record) not in ("weak", "unconfirmed"):
         return ""
     why = shows_nothing(record["check"])
     return f"{NOT_COUNTED}{why}" if why else ""

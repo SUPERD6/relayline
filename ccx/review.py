@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from . import allowlist, fence, learn, ledger, owed, review_seen
-from .assessment import KEPT_OUT, files_before, task_program
+from .assessment import KEPT_OUT, files_before, not_seen_to_run, task_program
 from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, beside, changes, cut_note, noted_lines,  # noqa: F401
                       diff_base, is_test_file)                                    # (moved there, #1589)
 from .config import provider_of
@@ -448,7 +448,7 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
     elif before:
         why = "tests changed before this run took over: " + ", ".join(before[:3])
     elif check.get("weak"):
-        why = "weak check: " + (check["weak"] if check.get("reached") == "no" or check.get("none_ran") else
+        why = "weak check: " + (check["weak"] if check.get("reached") == "no" or not_seen_to_run(check) else
                                 "this acceptance command let wrong work through before")
     elif task_program(check):
         why = "weak check: " + task_program(check)
@@ -794,7 +794,7 @@ def _covers_line(covers: dict | None) -> str:
         return ""
     if covers.get("unknown"):
         touched = covers.get("touched") or []
-        if covers.get("none_ran"):
+        if covers.get("none_ran") or covers.get("unconfirmed"):
             return f"\nIt is no evidence for the change: {covers['unknown']}."
         if "pytest" not in covers["unknown"]:
             return f"\nWhich tests that command runs is not known: {covers['unknown'].split(':')[0]}."
@@ -830,8 +830,7 @@ def _covers(check: dict | None, cwd: Path, snap: dict | None, edited: list[str],
         from . import coverage
         return coverage.summarize(check["cmd"], cwd, Path((snap or {}).get("repo") or cwd), edited,
                                   coverage.new_tests(diff), coverage.added_to_tests(diff),
-                                  coverage.rewritten_tests(diff), coverage.named_in(check["cmd"], diff),
-                                  check.get("none_ran") or "")
+                                  coverage.rewritten_tests(diff), coverage.named_in(check["cmd"], diff), check)
     except Exception:  # noqa: BLE001 — weak evidence; never stops the review
         return None
 
@@ -1043,11 +1042,12 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
     cut = f"; cut to {max_chars} characters, open the files for the rest" if len(diff) > max_chars else ""
     from .transcript import COMMAND_SECRETS, redact, redact_words, without_keys       # what the command says and prints is for this machine
     cmd = redact(str((check or {}).get("cmd") or ""), *COMMAND_SECRETS)
+    unsure = not_seen_to_run(check or {})
     stopped = bool(check and check.get("stopped"))      # #828: `ccx stop` ended it, so nothing stands in for a run
     ran = (f"The acceptance command `{cmd}` was stopped (`ccx stop`) before it gave a result."
            if stopped else
            f"ccx ran the acceptance command `{cmd}` after the change: "
-           f"{'passed' if check.get('passed') else 'FAILED (exit %s)' % check.get('exit')}." if check
+           f"{(f'it ended with exit code 0, but {unsure}' if unsure else 'passed') if check.get('passed') else 'FAILED (exit %s)' % check.get('exit')}." if check
            else "No acceptance command was given; nobody ran the tests for you.")
     if check and check.get("passed") and repro:
         ran += REPRO_NOTE

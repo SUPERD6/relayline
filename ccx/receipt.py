@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, printed, remotemain, staging, wholejob
-from .assessment import assess, files_before, open_issues, receipt_ok, review_of, review_word
+from .assessment import assess, files_before, not_seen_to_run, open_issues, receipt_ok, review_of, review_word
 from .check_baseline import BASELINE_FAILED
 from .cliparts import left_of
 from .config import load_config
@@ -183,7 +183,7 @@ def evidence(record: dict) -> dict:
     covers = check.get("covers") or {}
     review = record.get("review") or {}
     level, scope = "unverified", []
-    if check.get("passed") is True and not check.get("unchanged_tree") and not check.get("none_ran"):
+    if check.get("passed") is True and not check.get("unchanged_tree") and not not_seen_to_run(check):
         if covers.get("self_authored"):
             level, scope = "self_checked", covers.get("files") or []
         elif (covers.get("files") and not any(covers.get(k) for k in
@@ -490,6 +490,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["check"].update(passed=None, status=NO_CHANGES_NOTE)
         elif c.get("unchanged_tree"):
             out["check"]["note"] = NO_CHANGES_NOTE
+        elif c.get("passed") and not_seen_to_run(c):        # #2314: it ended well, and that is all that is known
+            out["check"]["status"] = "unconfirmed"
     if (record.get("namecheck") or {}).get("hits"):     # weak evidence for the lead; mode fail: also the check
         from .namecheck import line
         out["namecheck"] = [line(h) for h in record["namecheck"]["hits"][:5]]
@@ -684,6 +686,7 @@ def recap(record: dict, res: dict) -> str:
     from .leadview import receipt_notes, receipt_outcome, receipt_status
     c = res.get("check")
     check = "none" if not c else (NO_CHANGES_NOTE.replace(" ", "-") if c.get("status") == NO_CHANGES_NOTE else
+                                  f"unconfirmed ({c.get('weak')})" if c.get("status") == "unconfirmed" else
                                   "passed" if c.get("passed") else
                                   # #828: ended by `ccx stop`, or never started because of it: not a failure
                                   ("not-run (stopped)" if c.get("started") is False else "interrupted (no result)")

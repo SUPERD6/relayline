@@ -102,8 +102,8 @@ def command(a) -> int:
                                 a.old_stopped, a.launch, a.force_unconfirmed, a.git_timeout_seconds,
                                 a.check, a.check_timeout_seconds, a.use_packet_check)
     _out(out)
-    if out.get("verification") in ("fail", "broken"):
-        return 2        # the user's own check did not pass (only when --check was given)
+    if out.get("verification") in ("fail", "broken", "unconfirmed"):
+        return 2        # the user's own check did not pass, or nothing shows that a test ran (only when --check was given)
     return 0 if out["state"] == "prepared" or (out["state"] == "exited" and out["exit_code"] == 0) else 2
 
 
