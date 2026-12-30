@@ -384,6 +384,43 @@ def assess(record: object, *, current_tree: str | None = None) -> dict:
             "revision": revision}
 
 
+def shows_nothing(check: dict) -> str:
+    """Why a check that passed is no evidence for the work, "" when it is: a self-written, edited or otherwise weak one stays
+    evidence for an ordinary run; one that may have run a program the run brought in (#774), or that ran no test as far as anybody
+    can tell (#2314), is none."""
+    return task_program(check) if check.get("program_from_task_dir") else not_seen_to_run(check)
+
+
+def evidence_source(record: dict) -> str | None:
+    """What verifies a queue piece, including a redo (#2303). The caller formats any check coverage."""
+    said = assess(record)
+    if said["decision"] == "accepted":
+        return "verdict"
+    if record.get("max_usd"):           # P0-15: --max-usd stopped a step (its review, say): only your verdict counts
+        return None
+    if said["check"] in ("passed", "self_checked", "weak") and not shows_nothing(record["check"]):
+        return "check"
+    if said["review"] == "passed":      # an independent one: the writer's own vendor is no evidence (#1796)
+        return "review"
+    return None
+
+
+def unverified_write(record: dict) -> bool:
+    """A write that ended with no evidence: the queue keeps it, and what depends on it, for the lead's acceptance."""
+    return record.get("mode") == "write" and evidence_source(record) is None
+
+
+CHECK_NOT_COUNTED = "its check passed but is not counted: "
+
+
+def check_not_counted(record: dict | None) -> str:
+    """Why a check that passed was no evidence for this work, "" when that is not what it lacks. For the lead: without
+    it, the piece looks stuck although its check passed."""
+    if not record or evidence_source(record) is not None or check_status(record) not in ("weak", "unconfirmed"):
+        return ""
+    why = shows_nothing(record["check"])
+    return f"{CHECK_NOT_COUNTED}{why}" if why else ""
+
 
 _CHECK_GOES = ("passed", "self_checked", "weak", "unconfirmed", "missing")
 _REVIEW_GOES = ("passed", "missing", "skipped", "not-independent", "mutual", "part")   # #1315: same-vendor review

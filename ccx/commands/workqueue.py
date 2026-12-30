@@ -483,8 +483,8 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
                f"${float(it.get('cost_usd') or 0):.3f}" + (" (some cost unknown)" if it.get("cost_unknown") else ""))
         if st == "doing" and it.get("live"):
             row += f" live {it['live']}"
-        elif it.get("rejected"):
-            row += f" blocks what builds on it: {it['rejected']}"
+        elif why := wq.rejection(q, i):
+            row += f" blocks what builds on it: {why}"
             there = already_in(root, q, it)
             if there:
                 row += f"; {there}"
@@ -1920,7 +1920,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
                          "`ccx q done <id> --ok 1` and `ccx q run` again")
         if steps:
             out["settle"] = "; ".join(steps)
-    no = {i: q["items"][i]["rejected"] for i in q["order"] if q["items"][i].get("rejected")}
+    no = {i: why for i in q["order"] if (why := wq.rejection(q, i, notice=True))}
     if no:
         out["rejected"] = no             # #1224: judged wrong; nothing built on them starts
     waits = wq.waiting(q, gate)
@@ -1928,7 +1928,8 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         out["waiting"] = waits
         part = list(dict.fromkeys(x for w in waits for x in w.get("partial", [])))
         steps = []
-        repairs = {x: wq.repair_next(q["items"][x]) for w in waits for x in w["on"] if wq.repair_to_judge(q["items"][x])}
+        repairs = {x: wq.repair_next(q["items"][x]) for w in waits for x in w["on"]
+                   if x not in no and wq.repair_to_judge(q["items"][x])}
         steps += [f"{x}: {say}" for x, say in repairs.items()]
         if any(x not in w.get("partial", []) and x not in no and x not in pending and x not in repairs
                for w in waits for x in w["on"]):

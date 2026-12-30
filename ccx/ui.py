@@ -876,10 +876,15 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
         elif rec and late_problems(rec, verdicts.get(rec["run_id"])):
             pass                                          # accepted before its review: the run's own words stand
         elif wq.awaiting_merge(it) and it.get("verdict") is True:
-            go = accept_btn(it["id"], root)
-            pc.update(status="review", step=STEP["verdict"],
-                      act=(not_in(rec, rd.p.runs, go) if rec and it.get("adopted") else None) or
-                      {"kind": "review", "what": "a_review", "why": None, "buttons": [go]})
+            if it.get("merged"):
+                run = it["verdict_run"]
+                act = {"kind": "review", "what": "a_review", "why": list(wq.merged_repair_hint(it, run)),
+                       "buttons": [_btn("b_see", ["ccx", "show", run, "--full"])]}
+            else:
+                go = accept_btn(it["id"], root)
+                act = (not_in(rec, rd.p.runs, go) if rec and it.get("adopted") else None) or {
+                    "kind": "review", "what": "a_review", "why": None, "buttons": [go]}
+            pc.update(status="review", step=STEP["verdict"], act=act)
         elif st == "done" and it.get("verdict") is not None:
             pc.update(status="done" if it["verdict"] else "fail", step=STEP["done"], act=None)
             if it["verdict"] is True and _unmerged(it):
