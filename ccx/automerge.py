@@ -9,7 +9,7 @@ from pathlib import Path
 from . import autonomy, jobcost, landing, ledger, notin, oslock, owed, staging
 from .assessment import assess, task_program
 from .config import Paths, load_config
-from .printed import _is_run_id, folder, shown
+from .printed import folder, is_run_id, shown
 from .stillthere import not_wanted_back
 from .wholejob import is_work, works_of
 
@@ -334,7 +334,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     # merged, and the commit stays on the run's branch. A verdict given from here on waits for the merge.
     stays = f"the commit {sha[:12]} stays on {branch}"
     ids = [r.get("run_id") for r in decisions]
-    if not all(_is_run_id(i) for i in ids) or len(set(ids)) != len(ids):
+    if not all(is_run_id(i) for i in ids) or len(set(ids)) != len(ids):
         return {**out, "can_merge": False, "why_not": [f"cannot identify the runs in this copy; {stays}"]}
     # As in queue.decision_lock, lock in a fixed order, then read again. Never add another lock out of order.
     with ExitStack() as locks:

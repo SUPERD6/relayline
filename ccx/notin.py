@@ -10,7 +10,7 @@ from . import events, ledger
 from .gitpaths import worktree_repo
 from .happened import UNDO_LISTS
 from .jsonfile import atomic_json, read_json
-from .printed import _is_run_id
+from .printed import is_run_id
 
 
 def project_of(rec: dict) -> Path | None:
@@ -78,11 +78,11 @@ def merged_with(runs: Path, rid: str, of: str) -> None:
 def including_merge(p, run_id: str, record: dict) -> dict | None:
     """An earlier run's link (also older merges), or the merge's own row if the link could not be saved."""
     merged, _ = read_json(p.runs / run_id / "merge.json")
-    if merged and merged.get("type") == "auto_merge" and _is_run_id(merged.get("with")) and merged["with"] == merged.get("run_id"):
+    if merged and merged.get("type") == "auto_merge" and is_run_id(merged.get("with")) and merged["with"] == merged.get("run_id"):
         return merged
     if repo := project_of(record):
         for row in reversed(ledger.rows(p)):
-            if (row.get("type") == "auto_merge" and _is_run_id(row.get("run_id")) and row["run_id"] != run_id
+            if (row.get("type") == "auto_merge" and is_run_id(row.get("run_id")) and row["run_id"] != run_id
                     and row.get("repo") == str(repo)
                     and isinstance(row.get("included_runs"), list) and run_id in row["included_runs"]):
                 return row
