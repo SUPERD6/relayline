@@ -1417,7 +1417,11 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
                 raise ValueError(error)
         if new != first:
             it["latest_run"] = new
-        if last_run and last_run != new and it.get("verdict") is not False and said_of(rec(last_run) or {}) is not True:
+        # A repair of a merged piece lands by the yes to the piece: one that is only in the run's own record would lose it.
+        seen = last_run and said_of(rec(last_run) or {}) is True and (
+            not it.get("merged") or last_run in cut_off or not Path(it.get("worktree") or "?").exists()
+            or notin.merged(p.runs / last_run))
+        if last_run and last_run != new and it.get("verdict") is not False and not seen:
             it["newer_run"] = last_run
         if not rejected or it["status"] != "done":
             continue

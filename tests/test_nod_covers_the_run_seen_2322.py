@@ -391,13 +391,47 @@ class TestWhatLands(LandEnv):
                 self.verdict(first, True)
                 self.accept(a)
                 new = self.writes(first, "20990101-000000-more", "two\n", label="other")
+                (self.hub / "ccx" / "runs" / new / "events.jsonl").write_text("", encoding="utf-8")
                 self.assertEqual(self.gated(), [])
+                self.assertIn(f"ccx verify {new} --ok 1", self.accept(new, code=2)["refused"][0]["why"])      # and makes no row
+                self.record(new, verdict={"ok": True, "ts": 1.0})                   # a yes that the queue knows nothing of
+                self.assertEqual(self.gated(), [])
+                self.assertIn(f"ccx verify {new} --ok 1", self.accept(a, code=2)["refused"][0]["why"])
                 said = self.verdict(new, True)
                 self.assertIn(f"ccx q accept {a}", said["not_merged"]["next"])
                 self.assertNotIn("not_in_project", said)
                 self.assertEqual((self.ready(), self.gated(), self.items()[a]["verdict_run"]), ([], [], new))
                 self.accept(new if by_run else a)
                 self.assertEqual((self.text(), self.ready(), self.gated(), len(self.items())), ("two\n", [b], [b], 2))
+
+    def test_another_label_asks_for_nothing_once_it_is_in(self):
+        from ccx import notin
+        self.repo()
+        a = self.piece("writer", {"a.txt": "one\n"})
+        first = self.items()[a]["run"]
+        self.verdict(first, True)
+        new = self.writes(first, "20990101-000000-more", "two\n", label="other")
+        folder = self.hub / "ccx" / "runs" / new
+        (folder / "events.jsonl").write_text("", encoding="utf-8")
+        self.verdict(new, True)
+        self.assertIsNotNone(notin.waits(folder, self.rec(new)))
+        self.accept(a)
+        self.assertIsNone(notin.waits(folder, self.rec(new)))
+
+    def test_a_review_of_the_first_run_that_ends_after_the_work_went_on(self):
+        self.repo()
+        a = self.piece("writer", {"a.txt": "one\n"})
+        first = self.items()[a]["run"]
+        new = self.writes(first, "20990101-000000-more", "two\n", check={"cmd": "x", "passed": True}, open_before=None)
+        self.record(first, fix_round_not_started="x", review={"verdict": "issues", "late": True, "issues": ["wrong"], "at": 1.0})
+        self.assertFalse(self.accept(a, "--dry-run").get("refused"))          # it began after that: what it knew of is in its own record
+        self.record(first, review={"verdict": "issues", "late": True, "issues": ["wrong"], "at": 9e9})
+        for flags in (("--dry-run",), ()):
+            self.assertIn(f"the review of run {first} ended after", self.accept(a, *flags, code=2)["refused"][0]["why"])
+        self.assertIsNone(self.text())
+        self.verdict(new, True)
+        self.accept(a)
+        self.assertEqual(self.text(), "two\n")
 
     def test_a_piece_that_was_not_verified_is_judged_by_its_last_run(self):
         self.repo()

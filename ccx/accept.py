@@ -96,6 +96,12 @@ def problems_open(rec: dict, said: dict) -> bool:
     return said["review"] == "issues" or said["review"] == "owed" and bool(open_issues(rec))
 
 
+def _found_since(p, it: dict, rec: dict, said: dict) -> str | None:
+    """The first run of a piece, when its review ended with problems after `rec`, its last one, had begun: that one knew of none."""
+    first = _rec(p, it.get("run")) if rec["run_id"] != it.get("run") and said["decision"] != "accepted" else None
+    return it["run"] if first and late_problems(first) and first["review"].get("at", 0) > (rec.get("ts") or 0) else None
+
+
 def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool = False, *,
             tree: str | None = None) -> str | None:
     """Why this piece cannot be accepted now, or None. joint: a --check is given here (it counts as evidence).
@@ -171,6 +177,9 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
                 f"the review of run {left.get('run')}, which it goes on from, found issues and none has seen that work since"
                 if (left := open_issues(now)) else "its run's review found issues") + (f": fix it (`ccx resume {now['run_id']}`), or verify it ok "
                                                     f"first (`ccx verify {now['run_id']} --ok 1`)")
+    if old := _found_since(p, it, now, said):
+        return (f"the review of run {old} ended after its work went on in {now['run_id']}, and found issues: fix them (`ccx resume "
+                f"{now['run_id']}`), or say that it is right now (`ccx verify {now['run_id']} --ok 1`)")
     if not it.get("worktree"):
         return None  # explicitly named unverified piece, already in the project
     if not Path(it["worktree"]).exists() or autonomy._git(Path(it["worktree"]), "rev-parse", "HEAD")[0] != 0:
@@ -1402,6 +1411,8 @@ def _decision_error(p, it, q, deps, known) -> tuple[str | None, bool]:
     said = assess(rec)
     if late_problems(rec) or problems_open(rec, said) and said["decision"] != "accepted":
         return f"a review of run {run} that ended during acceptance found issues", False
+    if old := _found_since(p, it, rec, said):
+        return f"a review of run {old} that ended during acceptance found issues", False
     if why := _dependency_error(q, deps, known):
         return why, True
     held = sorted(d for d in deps if d not in items or not wq.accepted(items[d], q=q))
@@ -1750,6 +1761,9 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     if run_id:
         try:
             autonomy.keep_merge(p, run_id, rowl)
+            last = wq.run_that_counts(it) if it.get("verdict") is None else wq.settled_run(it)
+            if last != run_id and not str((_rec(p, last) or {}).get("label") or "").startswith("q:"):
+                notin.merged_with(p.runs, last, run_id)     # it has a card of its own, that would go on asking for its merge
         except OSError:
             pass
     return {**row, "merged": True, "head": head, "check": brief}

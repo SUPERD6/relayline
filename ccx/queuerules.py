@@ -515,7 +515,7 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
     """_on_its_piece, and for a run in a copy of its own that nobody queued: a yes puts nothing into the project, so the
     answer says so and which command does (`not_in_project`)."""
     out = _on_its_piece(record, granted=granted, p=p) or {}
-    if p and (root := notin.waits(p.runs / record["run_id"], record) or notin.came_along(p.runs / record["run_id"], record)):
+    if p and "not_merged" not in out and (root := notin.waits(p.runs / record["run_id"], record) or notin.came_along(p.runs / record["run_id"], record)):
         from .accept import merged_by_hand
         rid = record["run_id"]
         if row := notin.including_merge(p, rid, record):
