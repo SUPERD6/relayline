@@ -28,7 +28,7 @@
 | 读什么 | 原有命令行和网页 | 现有 MCP | 与 v1 能比什么 |
 |---|---|---|---|
 | 项目列表 | [`ccx projects`](../ccx/commands/projects.py) 列本机项目目录，默认隐藏已收起的项目。`GET /api/data` 在 `projects` 里按项目列出任务，另在 `others` 里列出部分近期没活的项目。 | 没有项目列表。 | `look` 传 `only: ["projects"]` 还能从任务记录找到项目。有文件夹路径时按路径核对。工作台项目的 `key` 和 v1 的 `id` 不通用。 |
-| 状态 | `ccx now --json` 的 `items` 列出当前项目的工作，包括断点、会话和拉取请求。总览和工作台都有 `asks`。 | `ccx_show` 列绑定项目中尚未结束的任务和给调用者的留言。另一套[交接工具](mcp-handoff.zh.md)里的 `ccx_progress` 只统计未完成的断点任务。 | 可逐条核对 `look` 的任务和待答问题（`jobs`、`needs`）。统计范围不同。带 `id` 的 `ccx_show` 在没有独立审查时也可能回 `done`，v1 的 `job` 要有 `proof: reviewed` 才算 `done`。 |
+| 状态 | `ccx now --json` 的 `items` 列出当前项目的工作，包括断点、会话和拉取请求。总览和工作台都有 `asks`。 | `ccx_show` 列出绑定项目中仍需关注的任务和给调用者的留言。部分已停止或失败的任务也会列出。另一套[交接工具](mcp-handoff.zh.md)里的 `ccx_progress` 只统计未完成的断点任务。 | 可逐条核对 `look` 的任务和待答问题（`jobs`、`needs`）。统计范围不同。带 `id` 的 `ccx_show` 在没有独立审查时也可能回 `done`，v1 的 `job` 要有 `proof: reviewed` 才算 `done`。 |
 | 变化 | `ccx ui --changes` 分页列出新增项和决定、检查、文件的变化。它和[工作台](workbench.zh.md)的 `tasks[].changed` 共用本机上次看到的位置。`--reader NAME` 使用单独的已读记录。 | 给 `ccx_show` 传 `since` 时，若任务状态有变化，就返回最近观察到的状态。还会列出给调用者的新留言。 | [`changes`](#changes) 返回任务的当前记录和要重读的部分（`again`）。两种调用都提供变化提醒，不保证列出完整的事件记录。同一任务连续变化多次，可能只返回一条。 |
 | 读面板 | 没有读面板的命令。[`ccx quota`](../ccx/commands/delegation.py) 返回 `windows`。`GET /api/quota` 和总览共用 `quota` 行格式。只有 `GET /api/panel/quota` 返回[面板](panels.zh.md)格式。 | 没有面板。给 `ccx_show` 传 `part: "agents"` 看哪家能接活。 | 没有读面板的调用。对同一家的同一额度窗口，`used` 是已用比例，`look` 在已知时用 `agents[].quota[].left_pct` 给出剩余百分比。 |
 
