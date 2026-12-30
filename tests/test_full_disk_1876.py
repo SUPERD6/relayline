@@ -18,7 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from test_ccx import FAKES, Env  # noqa: E402
+from test_ccx import FAKES, Env, restore_env  # noqa: E402
 
 from ccx import cli, delegate, diskroom, ledger, metering, recover  # noqa: E402
 from ccx.config import paths  # noqa: E402
@@ -80,9 +80,7 @@ class Disk:
 class TestFullDisk(Env):
     def setUp(self):
         super().setUp()
-        for k in [k for k in os.environ if k not in self.env]:
-            del os.environ[k]
-        os.environ.update(self.env, FAKE_SUMMARY=ANSWER, FAKE_WRITE="b.py=y = 1\n")
+        restore_env(dict(self.env, FAKE_SUMMARY=ANSWER, FAKE_WRITE="b.py=y = 1\n"))
         g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
         (self.work / "a.py").write_text("x = 1\n", encoding="utf-8")
         for args in (["init", "-q"], ["add", "a.py"], ["commit", "-qm", "init"]):
@@ -342,11 +340,11 @@ class TestFullDisk(Env):
         os.environ.update(FAKE_REVIEW="issues,pass", FAKE_WRITE="b.py=y = 1\n")
         real, seen = delegate._write_record, []
 
-        def write(run_dir, record):
+        def write(run_dir, record, *a):
             if record.get("first_review"):
                 seen.append(record["run_id"])
                 raise OSError(errno.ENOSPC, "full")
-            return real(run_dir, record)
+            return real(run_dir, record, *a)
         with mock.patch.object(delegate, "_write_record", write):
             out = self.ccx_here("run", "--from", "user", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low", "--mode",
                                 "write", "--review", "on", "write b.py")[1]

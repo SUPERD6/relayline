@@ -73,7 +73,7 @@ def _split(cmd: str) -> list[tuple[list[str], str]]:
     return out
 
 
-def _parts(cmd: str) -> list[list[str]]:
+def parts_of(cmd: str) -> list[list[str]]:
     """The simple commands of a check (_split)."""
     return [toks for toks, _ in _split(cmd)]
 
@@ -96,7 +96,7 @@ _SHOW_ONLY = {"tail", "head", "tee", "cat", "echo", "true", "set", "export", "wa
 def only_tests(cmd: str) -> bool:
     """Every simple command in `cmd` is a pytest / unittest run, a `cd`, or only shows output: nothing else (a
     script, a build, another checker) adds evidence of its own."""
-    for toks in _parts(cmd):
+    for toks in parts_of(cmd):
         if not toks or _runner(toks) is not None or (toks[0] == "cd" and len(toks) == 2):
             continue
         if toks[0].rsplit("/", 1)[-1].lower().removesuffix(".exe") in _SHOW_ONLY:
@@ -105,8 +105,8 @@ def only_tests(cmd: str) -> bool:
     return True
 
 
-def _drop_redirects(args: list[str]) -> list[str]:
-    """Without shell redirections: _parts() splits `2>&1` into '2', '>&', '1' and `> out.txt` into '>', 'out.txt'."""
+def drop_redirects(args: list[str]) -> list[str]:
+    """Without shell redirections: parts_of() splits `2>&1` into '2', '>&', '1' and `> out.txt` into '>', 'out.txt'."""
     out, skip = [], False
     for t in args:
         if skip:
@@ -263,7 +263,7 @@ def asked(cmd: str, settings: Callable[[str, list[str], str], list[str]] | None 
         if r is None:
             continue
         kind, args = r
-        given, words = _options(kind, [*(always if kind == "pytest" else []), *_drop_redirects(args)])
+        given, words = _options(kind, [*(always if kind == "pytest" else []), *drop_redirects(args)])
         its = settings(base, words, next((v for o, v in given if o in ("-c", "--config-file") and v), "")) if settings and kind == "pytest" else []
         for opt, val in given[:]:             # what the settings file adds, given here instead
             if kind == "pytest" and opt in ("-o", "--override-ini") and (val or "").startswith("addopts="):
@@ -320,33 +320,6 @@ def parse(cmd: str) -> tuple[list[str], list[str]] | None:
     tell what it ran."""
     a = asked(cmd)
     return (a.paths, a.filters) if a.runs else None
-
-
-# the last line of a pytest run: "=== 3 passed, 1 skipped in 0.12s ===", bare with -q
-_SUMMARY = re.compile(r"^(?:=+ )?(?:no tests (?:ran|collected)|\d+(?:/\d+)? tests? collected|\d+ [a-z]+)\b[^\n]* in \d[\d.]*s\b[^\n]*$", re.M)
-_RAN = re.compile(r"\b\d+ (?:passed|failed|xfailed|xpassed|errors?)\b")
-_UNITTEST_RAN = re.compile(r"^Ran (\d+) tests? in ", re.M)
-_UNITTEST_SKIPPED = re.compile(r"^OK \(.*?\bskipped=(\d+)", re.M)
-NONE_RAN_NOTE = "its pass says nothing about the work: give the check a command that runs the tests"
-
-
-def none_ran(cmd: str, said: str = "") -> str:
-    """Why this command, which passed, ran no test at all, "" when it may have run one. By what it was told, else by the
-    end of its output (`said`), when that is the output of one test run and nothing else."""
-    if not only_tests(cmd):
-        return ""
-    a = asked(cmd)
-    if a.lists and not a.runs:
-        return "the acceptance command only lists tests, it runs none"
-    if a.runs != 1:
-        return ""
-    ends = _SUMMARY.findall(said)
-    if ends and not any(_RAN.search(x) for x in ends):
-        return f"the acceptance command ran no test ({ends[-1].strip('= ')[:80]})"
-    ran, skipped = _UNITTEST_RAN.findall(said), _UNITTEST_SKIPPED.findall(said)
-    if len(ran) == 1 and (ran == ["0"] or ran == skipped):
-        return "the acceptance command ran no test " + ("(0 tests)" if ran == ["0"] else "(all of them were skipped)")
-    return ""
 
 
 def targets(cmd: str) -> list[str] | None:
@@ -481,7 +454,7 @@ def _lost(old: str, new: str, cmd: str, cwd: Path, repo: Path) -> bool:
     by which files the settings of the test runner take for tests, or by what the command picks?"""
     was, now = (_rel(repo / f, cwd) or f for f in (old, new))
     if old.lower().endswith(JS_CODE):
-        return jstests.lost(old, new, cmd, _parts, cwd, repo, is_test_file(old))
+        return jstests.lost(old, new, cmd, parts_of, cwd, repo, is_test_file(old))
     if not old.lower().endswith(".py"):
         return False
     told = asked(cmd, lambda base, words, conf: addopts(_common(cwd / base, words), repo, cwd / base / conf if conf else None))
@@ -572,7 +545,7 @@ def named_in(cmd: str, diff: str) -> list[str]:
 
 def names_of(cmd: str, files: list[str]) -> list[str]:
     """`named_in`, for a list of files."""
-    words = {_key(t) for part in _parts(cmd) for t in part}
+    words = {_key(t) for part in parts_of(cmd) for t in part}
     words |= {_RECIPES[w] for w in words if w in _RECIPES}
     return [f for f in dict.fromkeys(files) if _key(f) in words or _key(f).rpartition("/")[2] in words]
 
@@ -581,25 +554,28 @@ def _key(f: str) -> str:
     return f.replace("\\", "/").lstrip("./").lower()
 
 
+ONLY_LISTS = "the acceptance command only lists tests, it runs none"
 NOT_PYTHON = "not a pytest / unittest command: which tests it ran is not known"
 
 
 def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[str],
               added: list[str] | None = None, rewritten: list[str] | None = None,
-              named: list[str] | None = None, nothing: str = "") -> dict:
+              named: list[str] | None = None, check: dict | None = None) -> dict:
     """The record's check["covers"]: {"files" (at most SHOWN), "n_files", "dirs"?, "partial"?, "filtered"?, "left_out"?, "may_leave_out"?,
     "edited"?, "basis_changed"?, "added_to"?, "written"?, "own_tests_only"?, "self_authored"?}, or {"unknown": why,
-    "touched"?} when the command is not pytest / unittest or runs no test (`nothing`: what none_ran said) ("touched": what the run wrote or changed of the files the
+    "touched"?} when the command is not pytest / unittest, or `check`, what came of it, ran no test or does not show that one ran (#2314) ("touched": what the run wrote or changed of the files the
     command names, `named` (named_in), and of the tests). `rewritten` (rewritten_tests; default: all of `edited`): the
     edited files that count as the sub-agent's own yardstick for self_authored."""
     r = asked(cmd, lambda base, words, conf: addopts(_common(cwd / base, words), repo, cwd / base / conf if conf else None))
-    if nothing := nothing or none_ran(cmd):
+    check = check or {}
+    if nothing := check.get("none_ran") or (ONLY_LISTS if r.lists and not r.runs and only_tests(cmd) else ""):
         return {"unknown": nothing, "none_ran": True}
-    if not r.runs or r.unsure:
+    unseen = check.get("unconfirmed")
+    if unseen or not r.runs or r.unsure:
         only_lists = "its test command only lists tests" if r.lists and not r.runs else ""
         touched = list(dict.fromkeys([*(named or []), *edited, *(added or []), *written]))
-        return {"unknown": only_lists or (f"{r.unsure}: which tests it ran is not known" if r.unsure else NOT_PYTHON),
-                **({"touched": touched[:SHOWN]} if touched else {})}
+        return {"unknown": unseen or only_lists or (f"{r.unsure}: which tests it ran is not known" if r.unsure else NOT_PYTHON),
+                **({"unconfirmed": True} if unseen else {}), **({"touched": touched[:SHOWN]} if touched else {})}
     tgts, filters = r.paths, r.filters
     pattern = next((x[8:] for x in filters if x.startswith("pattern ")), None)
     filters = [x for x in filters if not x.startswith("pattern ")]
@@ -664,8 +640,7 @@ def of_run(record: dict, cwd: Path, snap: dict, edited: list[str], diff: str) ->
     chk = record["check"]
     try:
         chk["covers"] = summarize(chk["cmd"], cwd, Path(snap.get("repo") or cwd), edited, new_tests(diff),
-                                  added_to_tests(diff), rewritten_tests(diff), named_in(chk["cmd"], diff),
-                                  chk.get("none_ran") or "")
+                                  added_to_tests(diff), rewritten_tests(diff), named_in(chk["cmd"], diff), chk)
     except Exception:  # noqa: BLE001 — display only; the run's result stands without it
         pass
     if (self_checked(chk.get("covers")) and chk.get("passed") and not chk.get("unchanged_tree")

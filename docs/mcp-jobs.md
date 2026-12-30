@@ -104,6 +104,10 @@ When another AI took over, `moved` says from whom to whom (after more than one m
 ccx asked for left no sign of having worked in this job ([threat-model.md](threat-model.md)); the job is not failed by it.
 For a job that goes on from another one, `usd` is this part and `usd_whole_job` all of it; the cap counts the whole job. Once that
 is used up, `after` starts nothing more: raising it is up to you (a higher `--max-usd` in the entry of the client, or a higher `[run] max_usd` when the entry has none).
+A higher `--max-usd` in the entry counts only for jobs that such a connection began, that nobody gave another cap since and that never
+went on from the page, the API, a queue or a pipeline. For any other, more than it may cost now takes `ccx resume ID --max-usd N` in
+your terminal. Until then a connection whose entry says more goes on with it only under a lower cap that somebody named for the job;
+where the cap is the default, it does not start.
 `left_running` (Linux, macOS) names programs that the AI had started and that still ran when it was stopped, or when another AI went on after a limit (that also on Windows); ccx does not end them.
 `before_it` names files the earlier parts left changed that this part's review did not see, because something was
 committed or edited in the folder in between. A pass of that review then reads `pass (only what this run changed: …)` and
@@ -143,6 +147,8 @@ python -I -S -B ccx/mcp_handoff.py practice --folder ../ccx-practice --actor hom
 Give it to your program as the MCP server's command. Everything but the two AIs is the real ccx: ids, states, checks, reviews,
 stops, news. It works in the folder you name (new or empty, or the one of an earlier practice) on a small project of its own,
 uses no login, key or network, and touches neither your own ccx nor your git settings; the other AI tools count as not installed. Delete the folder when you are done.
+If the folder already contains unrelated files, practice leaves them alone and exits with an error. Read captured stderr as UTF-8, including on Windows.
+
 Give a task of at least a few words, as the real ccx answers a smaller one with "do it yourself", and add to it what
 should happen, for example `{"task": "Add a file. practice: issues", "to": "codex", "mode": "write"}`:
 

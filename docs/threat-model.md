@@ -140,6 +140,17 @@ desktop.
   limit of a queue (`ccx q run`, `ccx q resume`, `ccx q budget`, and `ccx q confirm` when more could be spent after it), and a higher `run.max_usd`, `run.max_tokens` or
   `run.paid_daily_usd`; `--budget` of a job that goes on is such a cap, for that job's own sub-agents. Nothing of that is done or started, whether the person check is on or off, unless you agree in its window; with it off, and for `ccx q confirm`
   always, you type the line yourself. What waits is listed under "waiting for you" as above, but for a queue file that was deleted: `ccx q ls` and `ccx q confirm` say that. A lower or a first cap is not held back. On a page that this AI opened, the same.
+  On a resume or hand-over, ccx checks dollars and tokens separately. For each, the last cap named for the whole job
+  counts, including 0 for no limit. A cap inherited from `[run]` follows the current setting. If you lower the default
+  from $10 to $2, an AI needs your agreement to resume such a job at $9. If you raise it from $2 to $10, $9 fits.
+  Jobs started from the page, the API or an MCP connection without its own limit also follow the current default
+  when resumed in a terminal. If `[run] max_usd` is 0, these jobs keep the connection's $2 fallback. A limit set
+  in the MCP entry stays with the job even if it matched the default when the job began. If you raise that limit, jobs
+  that a connection began, that nobody gave another cap and that never went on from the page, the API, a queue or a
+  pipeline can go on with the new one. Other jobs still need your agreement. Older records that marked both kinds of
+  limit as set in the entry keep that meaning.
+  If an older record lacks the source of its dollar cap, ccx keeps that ceiling separately. Each continuation uses
+  the tighter of that ceiling and the current default until a dollar cap is explicitly set for the job.
   When it changes something else that may be spent (a cap above your `[run]` caps for a new job, too), what AIs may do or start, a setting
   for checks and reviews, for safety, for what goes to GitHub or for whether a start reports in full
   (`lead.slim_context`, `hooks.antigravity_start`, `hooks.timeout_s`), names another AI or model for the work or its review

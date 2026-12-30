@@ -305,6 +305,33 @@ class TestWhatMoved(Project):
             self.assertTrue(watch.settle("r", record))
         self.assertEqual(record["remote_main"], {"moved": [{"branch": "origin/main", "from": None, "to": self.tip(), "here": True}]})
 
+    def test_a_job_given_up_while_the_first_answer_is_waited_for_starts_no_ai(self):
+        from ccx import delegate
+        wait = remotemain._Asked.late
+
+        def stop_before_answer(asked, until):
+            # Run the stop CLI while the owner is waiting, before it can use the first answer.
+            self.assertIn("origin", asked.of)
+            live, = [d for d in paths().runs.iterdir() if (d / "run.json").is_file()
+                     and json.loads((d / "run.json").read_text(encoding="utf-8"))["state"] == "running"]
+            replies.append(self.ccx("stop", live.name, *more))
+            return wait(asked, until)
+
+        for more in (["--abandon"], ["--wait", "0"]):
+            replies = []
+            with self.subTest(more), mock.patch.dict(os.environ, self.env, DOES="git|status", FAKE_WRITE="new.py=x = 1"), \
+                    mock.patch.object(remotemain._Asked, "late", stop_before_answer):
+                out = delegate.run(delegate.Request(to="claude", caller="codex", mode="write", review="off",
+                                                    cwd=self.repo, brief="add new.py"), paths())
+                given_up, = replies
+                self.assertEqual(given_up.returncode, 0, given_up.stdout + given_up.stderr)
+                rid = json.loads(given_up.stdout)["run_id"]
+                self.assertEqual(out["run_id"], rid)
+                rec = json.loads((paths().runs / rid / "run.json").read_text(encoding="utf-8"))
+                self.assertFalse(self.did.exists(), given_up.stdout)
+                self.assertFalse((self.repo / "new.py").exists())
+                self.assertEqual((rec["state"], rec.get("pid")), ("abandoned" if more == ["--abandon"] else "stopped", None), out)
+
     def test_a_fix_round_keeps_what_was_seen_before_it(self):
         first = {"remote_main": {"moved": [{"branch": "origin/main", "from": "a", "to": "b", "here": False}], "not_checked": ["x"]}}
         for fix in ({}, {"remote_main": {"moved": [], "not_checked": ["x", "y"]}}):

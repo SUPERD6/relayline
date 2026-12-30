@@ -13,10 +13,12 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from ccx import adopt, apidoes, apijobs, events, filemoves, handoff_store, joblimits, keptgit, ledger, mcp_jobs, notin, onlyperson, owed, queue, stop, ui, whochanged
+from ccx import adopt, apidoes, apijobs, apistart, events, filemoves, handoff_store, joblimits, keptgit, ledger, mcp_jobs, notin, onlyperson, owed, queue, runners, stop, ui, whochanged
 from ccx.api import Api
 from ccx.apistart import Starts
 from test_api_starts import LINE, ME, Caller, Calls
+from test_ccx import FAKES
+from test_stop import wait_for
 
 
 HANGS = {"FAKE_STATUS": "hang", "FAKE_HANG_S": "60"}
@@ -145,6 +147,192 @@ class TestGoOn(Writes):
     def claude_ran(self):
         return [r for r in self.runs() if ledger.load_run(self.p, r).get("agent") == "claude"]
 
+    def set_test_model(self, name):
+        self.p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+        self.p.user_tiers.write_text(f'[review]\nmode = "tests"\ntests_model = "{name}"\n', encoding="utf-8")
+
+    def check_test_model_without_candidates(self, exclude_claude):
+        self.set_test_model("antigravity:custom:high")
+        wish = {"task": "change x to 2 in a.py", "to": {"agent": "codex"}, "mode": "write"}
+        bins = {"CCX_ANTIGRAVITY_BIN": str(FAKES / "fake_antigravity.py"), "CCX_GEMINI_BIN": "none"}
+        if exclude_claude:
+            wish["not_these"] = ["claude"]
+        else:
+            bins["CCX_CLAUDE_BIN"] = "none"
+        with mock.patch.dict(os.environ, bins), writes("a.py=x = 2"):
+            plan = self.ask("plan", wish=wish)["plan"]
+            row = self.ended(self.ask("start", plan=plan["id"], request_id="1")["done"]["job"]["id"])
+        rec = ledger.load_run(self.p, self.rounds()[-1])
+        expected = {"agent": "antigravity", "model": "custom", "effort": "high"}
+        self.assertEqual(plan.get("reviewer"), expected)
+        self.assertEqual(row.get("reviewer"), expected)
+        self.assertNotIn("reviewer", rec)
+        self.assertEqual(self.who_took_part(), {"codex", "antigravity"})
+        self.assertEqual(rec["review"]["reviewer_calls"][0]["by"], "antigravity:custom:high")
+        argv, = [c["argv"] for c in self.calls() if c.get("agent") == "antigravity"]
+        self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]), ("custom", "high"))
+
+    def test_the_page_can_use_a_test_model_when_no_automatic_reviewer_is_installed(self):
+        self.check_test_model_without_candidates(exclude_claude=False)
+
+    def test_the_page_can_use_a_test_model_when_the_only_automatic_reviewer_is_excluded(self):
+        self.check_test_model_without_candidates(exclude_claude=True)
+
+    def test_the_list_can_allow_the_test_model_but_no_automatic_model(self):
+        self.set_test_model("claude:custom:high")
+        with self.p.user_tiers.open("a", encoding="utf-8") as f:
+            f.write('[security]\nallowed_models = ["claude:custom"]\n')
+        with mock.patch.dict(os.environ, {"CCX_GEMINI_BIN": "none"}):
+            row = self.made("a.py=x = 2", task="change x to 2 in a.py")
+        rv = ledger.load_run(self.p, self.rounds()[-1])["review"]
+        self.assertEqual((row["review"], rv["verdict"], rv.get("by")), ("passed", "pass", "claude:custom:high"))
+        self.assertEqual(rv["unknown_reasons"], [])
+
+    def check_no_test_reviewer(self, row):
+        rec = ledger.load_run(self.p, self.rounds()[-1])
+        self.assertEqual((self.work / "a.py").read_text(encoding="utf-8"), "x = 2")
+        self.assertEqual(self.who_took_part(), {"codex"})
+        self.assertNotIn("reviewer", rec)
+        self.assertEqual(rec["job_limits"]["not_these"], ["claude"])
+        rv = rec["review"]
+        self.assertEqual((rv["verdict"], rv["independent"], rv["reviewer_calls"]), ("unknown", False, []))
+        self.assertIn("claude is to take no part", rv["unknown_reasons"][0])
+        self.assertEqual(row["review"], "unknown")
+        self.assertNotIn("reviewer", row)
+        self.assertNotIn("reviewed", [what for what, _ in self.steps(row["id"])])
+
+    def test_the_page_does_not_replace_an_excluded_test_reviewer(self):
+        self.set_test_model("claude:opus:high")
+        plan = self.ask("plan", wish={"task": "change x to 2 in a.py", "to": {"agent": "codex"},
+                                      "mode": "write", "not_these": ["claude"]})["plan"]
+        with writes("a.py=x = 2"):
+            row = self.ended(self.ask("start", plan=plan["id"], request_id="1")["done"]["job"]["id"])
+        self.check_no_test_reviewer(row)
+        self.assertEqual((plan.get("reviewer"), plan["why_review"]), (None, "none_free"))
+
+    def test_the_page_keeps_the_test_pin_when_it_goes_from_plan_to_write(self):
+        self.set_test_model("claude:opus:high")
+        plan = self.ask("plan", wish={"task": "change x to 2 in a.py", "to": {"agent": "codex"},
+                                      "tell_first": True, "not_these": ["claude"]})["plan"]
+        self.assertEqual((plan["mode"], plan["why_review"], plan.get("reviewer")), ("read", "read", None))
+        row = self.ended(self.ask("start", plan=plan["id"], request_id="1")["done"]["job"]["id"])
+        with writes("a.py=x = 2"):
+            self.ask("go_on", job=row["id"], seen=row["rev"], say="change x to 2", mode="write", request_id="g")
+        self.check_no_test_reviewer(self.ended(row["id"]))
+
+    def test_a_reviewer_named_before_the_plan_overrides_the_configured_test_model_on_write(self):
+        self.set_test_model("gemini:flash:high")
+        chosen = {"agent": "claude", "model": "sonnet", "effort": "high"}
+        row = self.told_first(reviewer=chosen, not_these=["gemini"])
+        with writes("a.py=x = 2"):
+            self.ask("go_on", job=row["id"], seen=row["rev"], say="change x to 2", mode="write", request_id="g")
+        after = self.ended(row["id"])
+        rec = ledger.load_run(self.p, self.rounds()[-1])
+        self.assertEqual((after["reviewer"], rec["job_limits"]["reviewer"]), (chosen, chosen))
+        self.assertEqual(rec["review"]["reviewer_calls"][0]["by"], "claude:sonnet:high")
+        self.assertTrue(ledger.load_run(self.p, self.claude_ran()[0])["pinned"])
+
+    def test_the_page_uses_the_configured_test_model_without_pinning_the_run(self):
+        self.set_test_model("claude:opus:high")
+        plan = self.ask("plan", wish={"task": "change x to 2 in a.py", "to": {"agent": "codex"},
+                                      "mode": "write", "not_these": ["gemini"]})["plan"]
+        self.assertEqual(plan["reviewer"], {"agent": "claude", "model": "opus", "effort": "high"})
+        with writes("a.py=x = 2"):
+            row = self.ended(self.ask("start", plan=plan["id"], request_id="1")["done"]["job"]["id"])
+        rec = ledger.load_run(self.p, self.rounds()[-1])
+        self.assertNotIn("reviewer", rec)
+        self.assertEqual((row["reviewer"], rec["review"]["verdict"]), (plan["reviewer"], "pass"))
+        self.assertEqual(rec["review"]["reviewer_calls"][0]["by"], "claude:opus:high")
+        self.assertFalse(ledger.load_run(self.p, self.claude_ran()[0]).get("pinned"))
+
+    def test_page_previews_the_configured_test_model_but_keeps_a_real_name(self):
+        self.set_test_model("claude:opus:high")
+        wish = {"task": "change x to 2 in a.py", "to": {"agent": "codex"}, "mode": "write", "not_these": ["gemini"]}
+        plan = self.ask("plan", wish=wish)["plan"]
+        self.assertEqual(plan["reviewer"], {"agent": "claude", "model": "opus", "effort": "high"})
+        self.set_test_model("gemini:flash:high")
+        self.no("changed", "start", plan=plan["id"], request_id="stale")
+        chosen = {"agent": "claude", "model": "sonnet", "effort": "high"}
+        plan = self.ask("plan", wish={**wish, "reviewer": chosen})["plan"]
+        self.assertEqual((plan["reviewer"], plan["why_review"]), (chosen, "named"))
+        with writes("a.py=x = 2"):
+            row = self.ended(self.ask("start", plan=plan["id"], request_id="1")["done"]["job"]["id"])
+        rec = ledger.load_run(self.p, self.rounds()[-1])
+        self.assertEqual((row["reviewer"], rec["reviewer"], rec["review"]["verdict"]), (chosen, "claude:sonnet:high", "pass"))
+        self.assertTrue(ledger.load_run(self.p, self.claude_ran()[0])["pinned"])
+
+    def test_a_preview_cannot_turn_into_a_pin_when_review_mode_changes(self):
+        plan = self.ask("plan", wish={"task": "change x to 2 in a.py", "to": {"agent": "codex"},
+                                      "mode": "write", "not_these": ["gemini"]})["plan"]
+        by = plan["reviewer"]
+        self.set_test_model(f"{by['agent']}:{by['model']}:{by['effort']}")
+        self.no("changed", "start", plan=plan["id"], request_id="stale")
+
+    def test_a_plan_shown_in_one_review_mode_does_not_start_in_another(self):
+        """Nobody could test it, for the one configured takes no part; in read mode nobody else is there. The page shows the same."""
+        wish = {"task": "change x to 2 in a.py", "to": {"agent": "codex"}, "mode": "write", "not_these": ["claude", "gemini"]}
+        self.set_test_model("claude:opus:high")
+        plan = self.ask("plan", wish=wish)["plan"]
+        self.assertNotIn("reviewer", plan)
+        self.p.user_tiers.write_text("", encoding="utf-8")
+        self.no("changed", "start", plan=plan["id"], request_id="to-read")
+        plan = self.ask("plan", wish=wish)["plan"]
+        self.set_test_model("claude:opus:high")
+        self.no("changed", "start", plan=plan["id"], request_id="to-tests")
+
+    def test_the_first_run_keeps_the_exclusions_when_the_review_mode_changes_after_the_start(self):
+        self.set_test_model("claude:opus:high")
+        plan = self.ask("plan", wish={"task": "change x to 2 in a.py", "to": {"agent": "codex"}, "mode": "write",
+                                      "not_these": ["claude", "gemini"]})["plan"]
+        real = apistart.Plans._reviewer
+
+        def then_read(*a, **kw):
+            out = real(*a, **kw)
+            self.p.user_tiers.write_text("", encoding="utf-8")       # after the last look, before the run reads its settings
+            return out
+
+        with mock.patch.object(apistart.Plans, "_reviewer", then_read), writes("a.py=x = 2"):
+            self.ended(self.ask("start", plan=plan["id"], request_id="1")["done"]["job"]["id"])
+        rec = ledger.load_run(self.p, self.rounds()[-1])
+        self.assertEqual(rec["job_limits"]["not_these"], ["claude", "gemini"])
+        self.assertEqual(self.who_took_part(), {"codex"})
+
+    def test_going_on_does_not_inherit_an_automatic_read_reviewer_as_a_test_pin(self):
+        row = self.made(not_these=["claude"])
+        self.assertEqual(row["reviewer"]["agent"], "gemini")
+        self.set_test_model("claude:opus:high")
+        with writes("a.py=x = 2"):
+            self.ask("go_on", job=row["id"], seen=row["rev"], say="change x to 2", mode="write", request_id="g")
+        after = self.ended(row["id"])
+        rec = ledger.load_run(self.p, self.rounds()[-1])
+        self.assertNotIn("reviewer", rec)
+        self.assertEqual((after["review"], rec["review"]["reviewer_calls"]), ("unknown", []))
+        self.assertIn("claude is to take no part", rec["review"]["unknown_reasons"][0])
+
+    def test_a_reviewer_named_at_a_terminal_still_reviews_when_the_page_goes_on(self):
+        self.set_test_model("claude:opus:high")
+        first = self.terminal("run", "--to", "codex", "--mode", "write", "--force", "--reviewer", "claude:sonnet:high", "add x to a.py")
+        row = self.ask("job", id=first["run_id"])["job"]
+        with writes("a.py=x = 2"):
+            self.ask("go_on", job=row["id"], seen=row["rev"], say="change x to 2", mode="write", request_id="g")
+        self.ended(row["id"])
+        rec = ledger.load_run(self.p, self.rounds()[-1])
+        self.assertEqual((len(self.rounds()), rec["reviewer"], rec["review"]["by"]), (2, "claude:sonnet:high", "claude:sonnet:high"))
+
+    def test_a_test_review_pin_cannot_bring_back_an_excluded_agent(self):
+        self.set_test_model("claude:opus:high")
+        self.told_first(not_these=["claude"])
+        self.terminal("run", "--after", self.rounds()[-1], "--to", "codex", "--mode", "write", "--review", "on",
+                      "--force", "do it, in both modules")
+        cli = ledger.load_run(self.p, self.rounds()[-1])
+        mcp = self.by_an_ai(task="and more", after=cli["run_id"], mode="write", to="codex")
+        self.assertEqual(self.who_took_part(), {"codex"})     # neither Claude nor a substitute (Gemini is here)
+        for rec in (cli, mcp):
+            self.assertEqual(rec["job_limits"]["not_these"], ["claude"])
+            rv = rec["review"]
+            self.assertEqual((rv["verdict"], rv["independent"], rv["reviewer_calls"]), ("unknown", False, []))
+            self.assertIn("claude is to take no part", rv["unknown_reasons"][0])
+
     def test_it_holds_too_when_the_job_goes_on_elsewhere(self):
         """From a terminal or an AI's tool: who takes no part, the reviewer and the check are those of the job."""
         row = self.told_first(not_these=["claude"], check="fine")
@@ -215,6 +403,11 @@ class TestGoOn(Writes):
     def test_a_record_that_cannot_be_read_hides_none_of_it(self):
         self.told_first(not_these=["claude"])
         first = self.rounds()[0]
+        # #2289: --bg still writes wake files after the job ends. Once run.json is broken, teardown loses its pid.
+        rec = ledger.load_run(self.p, first)
+        self.assertTrue(rec.get("ccx_pid"), f"{first} has no background process id")
+        self.assertTrue(wait_for(lambda: not runners.ccx_alive(rec) or runners.unreaped(rec["ccx_pid"])),
+                        f"the background process for {first} did not exit")
         later = {"run_id": "later", "resumed_from": first}
         (self.p.runs / first / "run.json").write_text("{", encoding="utf-8", newline="")
         self.assertEqual(joblimits.of(self.p, later)["not_these"], ["claude"])
@@ -516,15 +709,92 @@ class TestAccept(Writes):
         row = self.made()
         self.no("changed", "accept", job=row["id"], seen="r-old", ok=True, request_id="1")
         self.no("bad_request", "accept", job=row["id"], seen=row["rev"], ok=False, request_id="2")
+        with mock.patch.object(self.api.free[0].does, "_ccx", return_value={"refused": "verdict not written"}):
+            said = self.no("cannot", "accept", job=row["id"], seen=row["rev"], ok=True, request_id="3")
+            self.assertIn("verdict not written", said)
         for _ in range(2):
             got = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="3")["done"]
             self.assertTrue(got["did"])
+            self.assertNotIn("queue", got["say"])
         self.assertEqual((got["job"]["taken"], got["job"]["in_folder"], "accept" in got["job"]["can"]), ("yes", "yes", False))
         self.assertIn(("taken", "page"), self.steps(row["id"]))
         other = self.made("c.py=z = 1", caller=LINE)
         got = self.ask("accept", LINE, job=other["id"], seen=other["rev"], ok=False, say="wrong file", request_id="4")["done"]
         self.assertEqual((got["job"]["taken"], (self.work / "c.py").exists()), ("no", True))
         self.assertIn(("turned_down", "line"), self.steps(other["id"]))
+
+    def check_queue_warning(self, done, lang="en"):
+        words = ("写入运行记录", "队列可能尚未完全更新") if lang == "zh" else (
+            "recorded for this run", "queue may not be fully up to date")
+        for phrase in (*words, "ccx q ls"):
+            self.assertIn(phrase, done["say"])
+
+    def test_a_verdict_on_the_run_did_not_update_the_queue(self):
+        """#2308: verify cannot tell whether a later repair supersedes this run. The same request only reads the result."""
+        self.ccx("q", "add", "--to", "codex", "--mode", "read", "look at a.py")
+        self.ccx("q", "run", "--from", "claude")
+        rid = queue.load(self.work)["items"]["q1"]["run"]
+        row = self.ask("job", id=rid)["job"]
+        rejected = self.ask("accept", job=rid, seen=row["rev"], ok=False, say="wrong file", request_id="no")["done"]
+        self.assertNotIn("queue", rejected["say"])
+        queue.note_resume(self.p, rid, "20990101-000000-0000")       # the repair's record is missing
+        args = dict(job=rid, seen=rejected["job"]["rev"], ok=True, request_id="yes")
+        first = self.ask("accept", lang="en", **args)["done"]
+        again = self.ask("accept", lang="zh", **args)["done"]
+        self.assertIs(queue.load(self.work)["items"]["q1"]["verdict"], False)
+        self.assertEqual([r["ok"] for r in ledger.rows(self.p) if r.get("type") == "verify" and r["run_id"] == rid], [False, True])
+        for done in (first, again):
+            self.assertEqual((done["did"], done["job"]["taken"]), (True, "yes"))
+        self.check_queue_warning(first)
+        self.check_queue_warning(again, "zh")
+
+    def test_only_the_parent_is_out_of_date_after_accept(self):
+        """#2308: the same warning also covers a saved queue verdict with a parent still open."""
+        from test_api_reads import TestReads
+
+        parent = queue.add(self.work, "whole", "parent")["id"]
+        queue.update(self.work, parent, status="split")
+        child = queue.add(self.work, "part", "child", parent=parent)["id"]
+        rid = TestReads.record(self, mode="read", attempts=[{"kind": "ok"}], label="q:" + child)
+        queue.update(self.work, child, status="unverified", run=rid)
+        args = dict(job=rid, seen=self.ask("job", id=rid)["job"]["rev"], ok=True, request_id="yes")
+
+        # verify runs in a child process. Fail only the follow-up after it writes the child's verdict.
+        code = (f"import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})\n"
+                "from unittest.mock import patch\nfrom ccx import cli, queue\n"
+                "with patch.object(queue, 'close_parents', side_effect=OSError('queue busy')):\n"
+                "    raise SystemExit(cli.main())")
+        with mock.patch("ccx.config.ccx_argv", return_value=[sys.executable, "-c", code]):
+            first = self.ask("accept", lang="zh", **args)["done"]
+        again = self.ask("accept", lang="en", **args)["done"]
+        items = queue.load(self.work)["items"]
+        self.assertEqual((items[child]["status"], items[child]["verdict"], items[parent]["status"]), ("done", True, "split"))
+        self.assertEqual([r["ok"] for r in ledger.rows(self.p) if r.get("type") == "verify" and r["run_id"] == rid], [True])
+        self.assertEqual(queue.settle(self.work)["closed_parents"], [parent])
+        self.check_queue_warning(first, "zh")
+        self.check_queue_warning(again)
+
+    def test_a_late_queue_update_keeps_the_decision_and_file_result(self):
+        row = self.copied()
+        does = self.api.free[0].does
+        run = does._ccx
+
+        def busy(*args):
+            return {**run(*args), "not_updated": {"why": "queue lock still busy", "next": "the next ccx q run does it"}}
+
+        with mock.patch.object(does, "_ccx", side_effect=busy) as verify:
+            no = self.ask("accept", job=row["id"], seen=row["rev"], ok=False, say="wrong", request_id="no")["done"]
+            args = dict(job=row["id"], seen=no["job"]["rev"], ok=True, request_id="yes")
+            yes = self.ask("accept", **args)["done"]
+            again = self.ask("accept", **args)["done"]
+        self.assertEqual(verify.call_count, 2)
+        self.assertEqual((no["job"]["taken"], no["job"]["in_folder"]), ("no", "no"))
+        self.assertIn("turned down", no["say"])
+        self.assertIn("Files put into", yes["say"])
+        self.assertEqual((yes["job"]["in_folder"], (self.work / "b.py").read_text()), ("yes", "y = 2"))
+        for done in (no, yes, again):
+            self.assertTrue(done["did"])
+            self.check_queue_warning(done)
 
     def test_a_request_to_merge_it_does_not_wait_after_that(self):
         row = self.copied()

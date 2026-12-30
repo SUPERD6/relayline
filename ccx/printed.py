@@ -17,10 +17,13 @@ def plain_name(s: str) -> bool:
     return bool(s) and not s.startswith("-") and all((c.isascii() and c.isalnum()) or c in "._/-" for c in s)
 
 
-def _is_run_id(rid) -> bool:
+def is_run_id(rid) -> bool:
     """Could `rid` be a run's id: one plain name (`plain_name`), no path. Any other value in a record is not looked
     up and not taken for a branch."""
     return isinstance(rid, str) and plain_name(rid) and "/" not in rid and rid not in (".", "..")
+
+
+_is_run_id = is_run_id          # the name most modules still take it by
 
 
 def shown(name: str) -> str:

@@ -617,34 +617,59 @@ def left_others(pid: int | None, recorded: str | None) -> list[tuple[int, str, s
 END_GRACE_SEC = 3.0             # what a sub-agent's programs get to end by themselves before they are killed (not Windows)
 
 
+@contextlib.contextmanager
+def _finish_check(check):
+    """Retry an interrupted read before ending a group. Never retry the signal itself, and pass Ctrl-C on."""
+    try:
+        result = check()
+    except KeyboardInterrupt:
+        yield check()
+        raise
+    else:
+        yield result
+
+
 def end_tree(pid: int | None, reap=None) -> bool:
     """kill_tree, but asked first where a program can be asked (not Windows): SIGTERM to the process group, so that the
     agent's CLI can end the commands it put in sessions of their own, which no signal to its group reaches. What is
-    still in the group after END_GRACE_SEC is killed, at once when the wait is broken off (a second Ctrl-C). reap: the
-    Popen.poll of a child of this process, or its number would stay in the group until somebody waits for it."""
+    still in the group after END_GRACE_SEC is killed, at once when the wait is broken off (a second Ctrl-C).
+    For our own child pass its Popen so we can also see when another thread has reaped it. A plain reap callback
+    still works for callers that only need to keep zombies out of the group."""
     if os.name == "nt" or not pid:
         return kill_tree(pid)
     import signal
+    poll = getattr(reap, "poll", reap)
+
+    def still_ours():
+        try:
+            os.killpg(int(pid), 0)
+        except OSError:
+            return False
+        # A live number after wait means a new owner. The leader may have exited during SIGTERM itself.
+        return getattr(reap, "returncode", None) is None or not pid_alive(pid)
+
+    force = True
     try:
-        os.killpg(int(pid), signal.SIGTERM)
-    except OSError:
-        return False
-    try:
+        try:
+            os.killpg(int(pid), signal.SIGTERM)
+        except OSError:
+            force = False
+            return False
         late = time.monotonic() + END_GRACE_SEC
         while time.monotonic() < late:
             time.sleep(0.05)
-            if reap:
-                reap()
-            try:
-                os.killpg(int(pid), 0)
-            except OSError:
-                return True                       # nobody is in it any more: its number is not signalled again
+            if poll:
+                poll()
+            if not still_ours():
+                force = False
+                return True
             if (unreaped(pid) or not pid_alive(pid)) and not group_left(pid):
                 break                             # only ended ones that nobody waited for, or not readable here
     finally:
-        with contextlib.suppress(OSError):
-            os.killpg(int(pid), 0)
-            kill_tree(pid)
+        if force:                                  # including Ctrl-C during SIGTERM
+            with _finish_check(still_ours) as ours:
+                if ours:
+                    kill_tree(pid)
     return True
 
 
@@ -1205,22 +1230,35 @@ def bind_receipt(inv, ids: dict) -> None:
 
 def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=None, watch=None,
             watch_every: float = 20.0, on_start=None, stop_file: Path | None = None,
-            stall_sec: float = 0, on_line=None) -> tuple[Outcome, str, str]:
+            stall_sec: float = 0, on_line=None, registered=None) -> tuple[Outcome, str, str]:
     """Run the sub-agent, streaming stdout so the session id is persisted the moment it appears. `watch()` is
     asked every `watch_every` seconds while it runs; a reason it returns stops the run (e.g. a spending cap): a text,
     or (kind, text) for another kind than over_budget.
     `on_line(line)` gets each stdout line as it arrives.
-    `on_start(pid)` gets the child's pid at once; `stop_file` appearing (`ccx stop`) stops the run the same way.
+    `on_start(pid)` gets the child's pid at once. False refuses the launch, True confirms that the PID was
+    registered before any abandonment. A later PID write sets the shared `registered` event under the record
+    lock. A plain `ccx stop` also stops a registered process.
     Windows: the sub-agent and what it starts are held in a Job Object, so every way of stopping it also ends a program
     whose parent has already exited, which `taskkill /T` cannot find. One that ends by itself leaves what it started
     running. `Outcome.tree_job` says why a stop may have missed one: the job could not be made or joined (the kill is
     then the tree alone), or a process in it was not gone in time. Ctrl-C is passed on, without an outcome.
     `stall_sec` > 0 (experimental, run.stall_minutes): no stdout line for that long stops the tree too, as a
     timeout marked `stalled`; 0 leaves the run exactly as before. A `stop_file` that already exists starts no
-    process: the outcome is user_stopped at once (#1046)."""
+    process: the outcome is user_stopped at once (#1046). So does a final.lock beside it: the run was closed meanwhile (`--abandon`)."""
     import threading
     import time
-    if stop_file and stop_file.exists():
+    registered = registered or threading.Event()
+
+    def cancelled() -> bool:
+        if stop_file is None:
+            return False
+        if stop_file.exists():
+            return True
+        if registered.is_set() or not (stop_file.parent / "final.lock").exists():
+            return False
+        return not registered.is_set()  # the PID may have been published during exists()
+
+    if cancelled():
         # #1046: a `ccx stop` that landed while the run was getting ready: the sub-agent is not started at all
         return Outcome(ok=False, error="stopped by `ccx stop`", kind="user_stopped"), "", ""
     if inv.last_message_file:
@@ -1239,6 +1277,9 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         return Outcome(ok=False, error=f"could not start {agent} (ccx launch refused): {e}", kind="error"), "", ""
     job = _AgentJob()                    # before Popen: only the join is left between the start and the job
     try:
+        if cancelled():                  # receipt and command preparation may have taken a while
+            job.close()
+            return Outcome(ok=False, error="stopped by `ccx stop`", kind="user_stopped"), "", ""
         # bytes, decoded line by line with decode_output (#335): a text-mode pipe with errors="replace" turned any
         # non-UTF-8 byte into U+FFFD for good
         proc = subprocess.Popen(argv, cwd=str(inv.cwd), env=env, stdin=subprocess.PIPE,
@@ -1260,44 +1301,92 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     every: dict[int, tuple] = {}             # and with what a ccx had started there
     unseen: list[bool] = []                  # that look did not come to its end
     cut: list[bool] = []                     # it was asked to end while it ran: an exit code of 0 is then no success
+    group_ended = False                      # shared by the watcher and the wait below, under job.end's lock
 
-    def _stop():
-        def tree():
-            try:
+    def _ours():
+        if proc.poll() is not None:
+            # #1950: the POSIX group can outlive its leader. On Windows only the job is safe after wait.
+            return os.name != "nt" and not pid_alive(proc.pid)
+        if os.name != "nt":
+            cut.append(True)
+        return True
+
+    def _end_group():
+        nonlocal group_ended
+        if group_ended:
+            return
+        try:
+            if proc.poll() is None:
                 found, whole, more = look_under(proc.pid)
                 below.update(found)
                 every.update(more)
                 if not whole:
                     unseen.append(True)
-            finally:                                    # also on a second Ctrl-C meanwhile
-                if os.name != "nt" and proc.poll() is None:
-                    cut.append(True)
-                if not end_tree(proc.pid, proc.poll):       # the whole tree: a .cmd shim's child would otherwise run on
+        finally:                                    # also on a second Ctrl-C meanwhile
+            with _finish_check(_ours) as ours:
+                group_ended = True                  # end_tree itself finishes cleanup even on Ctrl-C
+                if ours and not end_tree(proc.pid, proc) and proc.poll() is None:
                     proc.kill()
-        job.end(tree)
+
+    def _stop():
+        job.end(_end_group)
+
+    def _stop_after_wait():
+        if os.name == "nt":
+            job.end()           # the job still holds its programs, even after the leader has exited
+        else:
+            _stop()
+        remaining, whole = still_at_work(env.get("CCX_PARENT_RUN"), below, group=proc.pid, wait=LEFT_GRACE_SEC)
+        job.why = job.why or ("" if whole and not unseen else "ccx could not look at all programs it may have left running")
+        return remaining
+
     try:                        # from here on Ctrl-C ends the sub-agent, also while it is still starting
         job.add(proc)
         started_at, t_launch = wall_now(), time.perf_counter()       # #392: launch moment
         first_event: list = []                                         # [(wall, monotonic)] of the first stdout line
+        accepted = None
         if on_start:
             try:
-                on_start(proc.pid)
-            except Exception:  # noqa: BLE001 — bookkeeping must never kill the run
+                accepted = on_start(proc.pid)
+                if accepted is True:
+                    registered.set()
+            except Exception:  # noqa: BLE001 — bookkeeping alone is optional, cancellation is still checked below
                 pass
+        refused = False
+
+        def refuse_start():
+            nonlocal refused
+            refused = True
+            stopped.append(("user_stopped", "stopped by `ccx stop`"))
+            try:
+                _stop()
+            except Exception as e:  # noqa: BLE001 — report the tree failure and still end the child we hold
+                job.why = f"{type(e).__name__}: {e}"
+            # Never send the brief, even if the tree could not be ended. We still own the child handle.
+            if proc.poll() is None:
+                proc.kill()
+            proc.stdin.close()
+
+        if accepted is False or cancelled():
+            refuse_start()
         t_err = threading.Thread(target=lambda: err_chunks.extend(decode_output(raw) for raw in proc.stderr),
                                  daemon=True)
         t_err.start()
-        # UTF-8 with the platform's line ending, as the former text-mode pipe wrote it
-        brief = inv.stdin.replace("\n", os.linesep).encode("utf-8")
 
         def _tell():
+            if cancelled():              # a stop while this thread was waiting to run
+                refuse_start()
+                return
             try:
                 proc.stdin.write(brief)
                 proc.stdin.close()
             except (BrokenPipeError, OSError):
                 pass
         # apart: a program that never reads a long brief must meet the time limit and `ccx stop` as well
-        threading.Thread(target=_tell, daemon=True).start()
+        if not refused:
+            # UTF-8 with the platform's line ending, as the former text-mode pipe wrote it
+            brief = inv.stdin.replace("\n", os.linesep).encode("utf-8")
+            threading.Thread(target=_tell, daemon=True).start()
 
         def _kill():
             fired.append(True)
@@ -1307,7 +1396,9 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
             import time
             nxt = time.monotonic() + watch_every
             while not done_ev.wait(min(1.0, watch_every) if stop_file else watch_every):
-                if stop_file and stop_file.exists():
+                if refused:
+                    return
+                if cancelled():
                     stopped.append(("user_stopped", "stopped by `ccx stop`"))
                     _stop()
                     return
@@ -1322,7 +1413,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
                     stopped.append(why if isinstance(why, tuple) else ("over_budget", why))
                     _stop()
                     return
-        if watch or stop_file:
+        if not refused and (watch or stop_file):
             threading.Thread(target=_watch, daemon=True).start()
         awake = Awake()                          # neither limit runs while the computer sleeps
         last_event = [0.0]                       # the last stdout line (each is one event of the CLI's JSON stream)
@@ -1357,14 +1448,13 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
                 if sid:
                     seen = sid
                     try:
-                        on_session(sid)
+                        if on_session(sid) is True:
+                            registered.set()
                     except Exception:  # noqa: BLE001 — bookkeeping must never kill the run
                         pass
         rc = proc.wait()
         if fired or stopped or stop_file and stop_file.exists():
-            job.end()           # `ccx stop` may have ended the tree itself, before the thread above saw its file
-            left, whole = still_at_work(env.get("CCX_PARENT_RUN"), below, group=proc.pid, wait=LEFT_GRACE_SEC)
-            job.why = job.why or ("" if whole and not unseen else "ccx could not look at all programs it may have left running")
+            left = _stop_after_wait()
     except BaseException:
         _stop()                 # Ctrl+C or a crash in ccx: its own process group no longer gets the signal
         raise
@@ -1374,11 +1464,17 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     timed_out = bool(fired)
     t_err.join(timeout=5)
     so, se = "".join(out_lines), "".join(err_chunks)
-    oc = read_back(PARSERS[agent], so, se, rc or (-15 if cut else 0), inv.last_message_file, seen or None)
+    # An answer printed before the child received the task cannot turn a refused launch into a success.
+    oc = (Outcome(ok=False) if refused else
+          read_back(PARSERS[agent], so, se, rc or (-15 if cut else 0), inv.last_message_file, seen or None))
     if inv.receipt and oc.result is not None:
         # Missing IDs stay missing. A receipt is never populated from the outgoing prompt.
         reported = oc.result if isinstance(oc.result, dict) else {}
         oc.receipt = {key: reported.get(key) for key in inv.receipt}
+    if not stopped and stop_file and stop_file.exists() and not oc.ok:
+        stopped.append(("user_stopped", "stopped by `ccx stop`"))
+        if os.name != "nt" and not group_ended:     # a request first seen while reading the result
+            left = _stop_after_wait()
     oc.started_at, oc.exit_code, oc.tree_job, oc.slept_s = started_at, rc, job.why, awake.slept()
     oc.left_running, oc.was_under = left, every
     if first_event:
@@ -1386,8 +1482,6 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         oc.startup_seconds = round(max(0.0, first_event[0][1] - t_launch), 3)
     if timed_out and not oc.ok:
         oc.error, oc.kind = f"timed out after {timeout}s", "timeout"
-    if not stopped and stop_file and stop_file.exists() and not oc.ok:
-        stopped.append(("user_stopped", "stopped by `ccx stop`"))   # `ccx stop` killed the tree itself
     if stopped and not (stopped[0][0] in ("user_stopped", "stalled", "max_usd") and oc.ok):
         # a stop that came as the sub-agent finished keeps its finished result: nothing done is thrown away
         oc.ok, oc.kind, oc.error = False, *stopped[0]

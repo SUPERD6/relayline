@@ -16,7 +16,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import __version__, gitpaths, holds, inplace, keyfiles, modules, oslock, overflow, tighter
-from .config import MODULES, Paths, load_config, module_roots
+from .config import MODULES, LimitWrong, Paths, load_config, module_roots, paid_total
 from .jsonfile import atomic_json
 from .logfile import loads_line
 
@@ -474,7 +474,7 @@ def brings(p: Paths, path: Path) -> dict:
         except (OSError, ValueError, AttributeError):
             fmt = None
         return {"made": made, "skills": sorted(d.name for d in skills.iterdir()) if skills.is_dir() else [], "servers": servers,
-                "settings": sorted(k for k in {*now, *then} if now.get(k) != then.get(k)),
+                "settings": sorted(k for k in {*now, *then} if not tighter.same(now.get(k), then.get(k))),
                 "command": lay.layout["external_sync"] if lay.layout["external_sync"] != p.layout["external_sync"] else "", "format": fmt}
 
 
@@ -528,7 +528,7 @@ def restore(p: Paths, path: Path, a_yes=lambda key: False) -> dict:
             rows = _join(p.hub / LEDGER, comes / LEDGER)
             try:
                 said = _no_yes_from_before(p, comes, a_yes)
-            except (TypeError, AttributeError) as e:
+            except (TypeError, AttributeError, LimitWrong) as e:
                 raise ValueError(f"the settings of this computer or of the backup have a value where a table belongs ({e}): "
                                  "put that right, or move the file away, first") from e
             names = sorted(Path(at, n).relative_to(comes).as_posix() for at, _, some in os.walk(comes) for n in some)
@@ -788,15 +788,19 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> dict:
         if bad := tighter.no_fit(is_here):
             raise ValueError(f"{bad} in the settings of this computer is not what belongs there: put it right, or move the "
                              "file away, first")
+        try:
+            paid_total(is_here)
+        except LimitWrong as e:
+            raise ValueError(f"{e}. Do that first: a backup does not lift what stops paid work here") from e
         now, then = _flat(is_here), _flat(comes_with := load_config(its))
         out = []
         for key in YES:
             a, b = now.get(key), then.get(key)
-            both = (b if a == b else overflow.both(now, then) if key == overflow.KEY
+            both = (b if tighter.same(a, b) else overflow.both(now, then) if key == overflow.KEY
                     else min(a, b) if key == "autonomy.level" and {a, b} <= {"L0", "L1", "L2"}
                     else [x for x in b if x in a] if isinstance(a, list) and isinstance(b, list)
                     else {"autonomy.level": "L0", "policy.picked": "", "check.plan_commands": []}.get(key, False))
-            if both != b:
+            if not tighter.same(both, b):
                 settings.write_value(its.settings, key, both)
                 out.append((key, b))
         here = {k: v for k, v in tighter.parts(is_here).items() if k[0] in tighter.BY_HAND and ".".join(k) not in settings.SETTINGS}
@@ -806,7 +810,7 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> dict:
         for parts, v in here.items():
             if len(parts) < 2 or parts[0] == "providers" and parts[1] not in (comes_with.get("providers") or {}):
                 continue                    # says nothing there; a provider the pack does not have goes with its file
-            if (key := ".".join(parts)) not in YES and a_yes(key) and v != then.get(key):
+            if (key := ".".join(parts)) not in YES and a_yes(key) and not tighter.same(v, then.get(key)):
                 settings.write_value(its.settings, parts, v)
                 out.append((key, then.get(key)))
         for name in {*comes_with["permissions"], *MODULES}:

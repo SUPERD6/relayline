@@ -1,11 +1,12 @@
 """A reviewer billed per token ([providers.*], dsh): whether it can be asked now and what one review may cost. ccx
-never picks one by itself; it reviews where the person wrote it in [review] or named it (ccx/review.py)."""
+never picks one by itself; it reviews where the person wrote it in [review] or named it (ccx/review.py). Also why any
+reviewer that the person wrote there cannot be asked (`cannot_review`)."""
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
 from . import daymoney, quota, quotaprobe
-from .config import daily_cap_written, provider_env, provider_of
+from .config import daily_cap_written, paid_total, provider_env, provider_of
 from .receipt import _spent
 
 if TYPE_CHECKING:
@@ -36,7 +37,7 @@ def _here(cfg: dict, agent: str, model: str) -> bool:
 def _limit_written(cfg: dict, agent: str) -> bool:
     """Did the person say what it may cost a day (no question for a subscription)? The usual cap that holds without is for work
     they named it for."""
-    return not per_token(cfg, agent) or daily_cap_written(cfg, agent) or bool((cfg.get("run") or {}).get("paid_daily_usd"))
+    return not per_token(cfg, agent) or daily_cap_written(cfg, agent) or paid_total(cfg) > 0
 
 
 def not_payable(cfg: dict, agent: str, model: str, p: Paths | None) -> str:
@@ -55,6 +56,31 @@ def not_payable(cfg: dict, agent: str, model: str, p: Paths | None) -> str:
     except (TypeError, ValueError) as e:
         return f"{agent}: {e}" if agent not in str(e) else str(e)
     return ""
+
+
+def cannot_review(cfg: dict, rung, installed, p: Paths | None = None) -> str:
+    """Why a reviewer written in [review] by or also cannot be asked as it stands, in words; "" when it can."""
+    from .rungs import split_rung
+    try:
+        agent, model, _ = split_rung(rung)
+    except ValueError:
+        return "not written as agent:model:effort"
+    from .agents import unsafe_to_read
+    return (not_here(cfg, agent, installed) or not_payable(cfg, agent, model, p)
+            or p is not None and unsafe_to_read(p, cfg, agent) or "")
+
+
+def not_here(cfg: dict, agent: str, installed) -> str:
+    """Why nobody of that name can review here; "" when there is one. A provider runs on another agent's program."""
+    from .agents import NAMES
+    pv = provider_of(cfg, agent)
+    cli = pv.get("agent", "claude") if pv else agent
+    if cli not in NAMES:
+        names = ", ".join((*NAMES, *(cfg.get("providers") or {})))
+        return f"ccx knows no tool named {cli!r} that can review; these can: {names}"
+    if pv and (cfg.get("review") or {}).get("mode") == "tests":
+        return "a provider reviews by reading only, and [review] mode = \"tests\" has the reviewer write tests"
+    return "" if installed(cli) else f"{cli} is not installed here"
 
 
 def done_for_today(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple) -> list[dict]:
@@ -97,10 +123,16 @@ def not_today(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple, nam
     """Agents of other companies than `writers` that review.reviewers leaves out, but only for now: [{who, why}]. Out of
     today's daily_usd, its plan would go on for money (`until` its reset), or its read-only limit did not hold when it was last
     looked at (ccx/selfcheck.py). `named`: only those of `unusable`, the person asked for nobody else."""
-    from .agents import find_bin, others, unsafe_to_read
+    from .agents import others, unsafe_to_read
     from .writers import writer_vendor
+    # A quota reset or a repaired CLI cannot lift the person's exclusion, even for a saved reviewer.
+    excluded = (cfg.get("review") or {}).get("takes_no_part") or ()
+    if excluded:
+        unusable = {r: why for r, why in unusable.items() if str(r).strip().partition(":")[0] not in excluded}
     out = {x["who"]: x for x in done_for_today(p, cfg, unusable, writers) + _past_plan(p, cfg, unusable, writers)}
     for agent in dict.fromkeys([*(str(rung).split(":")[0] for rung in unusable), *([] if named else others("", cfg, tier="T1"))]):
+        if agent in excluded:
+            continue
         if agent not in out and writer_vendor(agent, writers, cfg) is False and (why := unsafe_to_read(p, cfg, agent)):
             out[agent] = {"who": agent, "why": why}
     return list(out.values())
@@ -112,7 +144,9 @@ def may_come_back(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple)
     from .writers import writer_vendor
     for rung in unusable:
         try:
-            agent, model, _ = split_spec(rung)
+            agent, model, _ = split_spec(str(rung).strip())
+            if agent in ((cfg.get("review") or {}).get("takes_no_part") or ()):
+                continue
             if writer_vendor(agent, writers, cfg) is False and _here(cfg, agent, model) and not_payable(
                     cfg, agent, model, p if model else None):                      # no model has no price: no money is short
                 return True
