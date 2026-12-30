@@ -405,6 +405,16 @@ def test_a_line_queue_commands_skip_does_not_stop_a_verdict(tmp_path, desk, cler
     assert queue.load(work)["items"]["q1"]["verdict"] is True
 
 
+def test_nor_does_it_after_an_earlier_yes_in_that_queue(tmp_path, desk):  # noqa: F811
+    """The page and the commands count the lines they skip differently: what they make of the queue is the same."""
+    work = tmp_path / "work"
+    _piece(desk, work)
+    queue.update(work, queue.add(work, "Two", "b")["id"], status="done", verdict=True)
+    with queue.journal(work).open("ab") as f:
+        f.write(BAD["half a line"] + b"\n")
+    assert _find(desk, queue_id="q1")["actions"] == ["accept", "reject"]
+
+
 @pytest.mark.parametrize("line, said", [(b"null", ".jsonl line 4: expected"), (REFUSED["an item with no time"], "KeyError")])
 def test_ccx_verify_refuses_before_it_writes(tmp_path, desk, monkeypatch, capsys, line, said):  # noqa: F811
     """The page's `ccx verify` buttons: a queue's run whose piece the page could not read is listed on its own."""

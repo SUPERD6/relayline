@@ -124,7 +124,7 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
     if it.get("merged"):
         there = already_in(root, q, it) if it.get("rejected") else ""
         if wq.repair_to_judge(it):
-            return f"its first work is merged already, and you rejected that: {wq.repair_next(it)}"
+            return f"its first work is merged already, and a later run of it is what counts now: {wq.repair_next(it)}"
         return "already accepted (merged)" + (f", but {it['rejected']}; {there}" if there else "")
     if it.get("rejected"):
         there = already_in(root, q, it)
@@ -521,6 +521,44 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
 def worktree_clean(it: dict) -> bool:
     """Nothing uncommitted in it, besides the files ccx leaves out of its commits."""
     return staging.dirty(Path(it["worktree"])) is False
+
+
+def repair_landed(root: Path, it: dict) -> bool:
+    """Use the repair's current checkout. The old path may now point to a different clean tree.
+    The branch was merged before, so only a commit made since the repair began can prove its delivery."""
+    branch = it.get("branch")
+    if not branch or branch == "HEAD":
+        return False
+    ref = f"refs/heads/{branch}"
+    rc, out = autonomy._git(root, "for-each-ref", "--format=%(refname)%00%(worktreepath)%00", ref)
+    name, _, path = out.partition("\0")
+    if rc or name != ref or not path.endswith("\0") or path.count("\0") != 1:
+        return False
+    changed, since = _repair_start(it)
+    since = since or (it.get("merged") if changed else None)
+    if changed and not since:
+        return False
+    if path == "\0":
+        return bool(it.get("merged") and branch_landed(root, it, since=since))
+    checkout = Path(path[:-1])
+    if not (checkout / ".git").is_file():
+        return False
+    current = {**it, "worktree": str(checkout)}
+    return branch_landed(root, current, since=since) and worktree_clean(current)
+
+
+def _repair_start(it: dict) -> tuple[bool, str | None]:
+    """(did a run after the piece's own one change anything, the commit the last of those went on from). No commit when it
+    was not written down. When the records break off, something was changed as far as anybody can tell."""
+    p, run = paths(), wq.settled_run(it)
+    chain = autonomy.run_chain(p, _rec(p, run) or {}, run)
+    if it.get("run") not in chain:
+        return True, None
+    for rid in chain[:chain.index(it["run"])]:
+        if notin.stands(p.runs / rid, _rec(p, rid) or {"mode": "write"}):
+            snap = notin.snapshot(p.runs / rid)          # its `head` can be where the whole chain began, `began` never is
+            return True, str(snap.get("began") or "").partition(" ")[0] or None if snap.get("chain_from") else snap.get("head")
+    return False, None
 
 
 def landed_head(root: Path, it: dict) -> str | None:
