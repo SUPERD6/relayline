@@ -1,0 +1,1 @@
+- Stop showing usage and projections from the previous quota window when a cached reading crosses its reset (#2318).
