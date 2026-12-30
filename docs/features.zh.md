@@ -895,8 +895,8 @@ DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / m
 
 每天的总上限写错时，`ccx config get run.paid_daily_usd` 会报错。`ccx config list` 仍会列出其他设置，在受影响的条目里用 `error` 说明原因。
 `ccx agents --now` 会把受影响的工具标为不可用。如果 `settings.toml` 里的 `[run]` 写错了，先在原文件中修好这张表并写明需要的每天总上限。
-在此之前，用 `ccx config set` 改这一组的选项会被拒绝，原文件保持不变。如果只有 `tiers.toml` 里的 `[run]` 写错了，可以修好原表，也可以先明确设置 `run.paid_daily_usd`，再改同组的其他选项。
-恢复付费和提高上限一样，需要本人确认。
+在此之前，用 `ccx config set` 改这一组的选项会被拒绝，原文件保持不变。如果只有 `tiers.toml` 里的 `[run]` 写错了，可以修好原表，也可以明确设置 `run.paid_daily_usd`；只改同组的其他选项不会解除限制。
+恢复付费和提高上限一样，需要本人确认。本机的 `[run]` 没修好时，`ccx setup --restore` 会拒绝恢复备份。
 
 **Antigravity CLI（`agy`，实验性）。** 只能当子智能体。用替身测过，也在 Linux 上用真的 `agy` 1.6.2 对着假模型跑过。用真账号在 Windows 上跑过旧接法的只读审查（#613），和几件可写的小活（派给它的和它接手的）；ACP 接法还没用真账号跑过。
 也可以走 ACP 来接它，出厂是关的（[ACP 是什么、有什么不同、怎么打开](acp.zh.md)）。`agy` 由你自己安装和登录，然后

@@ -331,18 +331,14 @@ def test_another_run_setting_cannot_clear_a_broken_table(repo, person, monkeypat
     assert ask(capsys, "config", "set", "ui.lang", "en")[0] == 0
     before = p.settings.read_bytes()
     monkeypatch.setenv("CLAUDECODE", "1")
-    for key, value in (("run.stall_minutes", "2"), ("run.max_usd", "1")):
-        code, out = ask(capsys, "config", "set", key, value)
-        assert code != 0 and ("paid_daily_usd" in out or "only the person" in out)
-        assert p.settings.read_bytes() == before
+    assert ask(capsys, "config", "set", "run.paid_daily_usd", "0")[0] == 2
+    assert p.settings.read_bytes() == before
+    person()
+    for key, value in (("run.stall_minutes", "2"), ("run.max_usd", "1"), ("run.go_on", "false")):     # stricter ones too
+        assert ask(capsys, "config", "set", key, value)[0] == 0
         with pytest.raises(LimitWrong):
             paid_total(load_config(p))
-    assert ask(capsys, "config", "set", "run.paid_daily_usd", "0")[0] == 2
-    person()
-    assert ask(capsys, "config", "set", "run.stall_minutes", "2")[0] != 0
-    assert p.settings.read_bytes() == before
     assert ask(capsys, "config", "set", "run.paid_daily_usd", "1.5")[0] == 0
-    assert ask(capsys, "config", "set", "run.stall_minutes", "2")[0] == 0
     assert paid_total(load_config(p)) == 1.5
     assert load_config(p)["ui"]["lang"] == "en"
     assert p.user_tiers.read_text(encoding="utf-8") == f"run = {old}\n"
@@ -365,7 +361,7 @@ def test_a_later_run_table_does_not_hide_a_broken_one(repo, person, monkeypatch,
     monkeypatch.setenv("CLAUDECODE", "1")
     assert ask(capsys, "config", "set", "run.paid_daily_usd", "9")[0] == 2
     person()
-    assert ask(capsys, "config", "set", "run.stall_minutes", "5")[0] == 3 and p.settings.read_bytes() == before
+    assert p.settings.read_bytes() == before
     assert ask(capsys, "config", "set", "run.paid_daily_usd", "9")[0] == 0 and paid_total(load_config(p)) == 9
 
 

@@ -416,9 +416,8 @@ def _run_checked(over: dict, f: Path) -> dict:
     """One settings file as read. Its other [run] settings, if it is no table, stay as the files before it have them."""
     if isinstance(over.get("run", {}), dict):
         return over
-    way = "" if f.name == "settings.toml" else ", or name the total with `ccx config set run.paid_daily_usd N`"
-    return {**over, "run": {"paid_daily_usd": NoTable(
-        f"[run] in {f.name} must be a table. Repair it there with the paid_daily_usd you want{way}")}}
+    way = "" if f.name == "settings.toml" else ", or `ccx config set run.paid_daily_usd N`"
+    return {**over, "run": {"paid_daily_usd": NoTable(f"[run] in {f.name} must be a table. Repair it there{way}")}}
 
 
 _DISPLAY = ContextVar("display_config", default=None)

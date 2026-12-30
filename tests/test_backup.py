@@ -411,6 +411,30 @@ def test_a_restore_that_fails_half_way_leaves_everything_as_it_was(hub, packed, 
     assert not list(backup.folder(hub).glob("incoming-*"))
 
 
+@pytest.mark.parametrize("pack_says", ["", "[run]\npaid_daily_usd = 50\n"])
+def test_a_restore_does_not_lift_what_a_broken_run_table_stops(hub, pack_says):
+    hub.user_tiers.write_text(pack_says, encoding="utf-8")
+    pack = Path(backup.make(hub, "test")["pack"])
+    hub.user_tiers.write_text("run = false\n", encoding="utf-8")
+    was = data(hub)
+    with pytest.raises(ValueError, match=r"\[run\] in tiers.toml must be a table"):
+        backup.restore(hub, pack, onlyperson.a_yes)
+    assert data(hub) == was
+    hub.user_tiers.write_text("[run]\npaid_daily_usd = 3\n", encoding="utf-8")          # put right by hand: it is kept
+    backup.restore(hub, pack, onlyperson.a_yes)
+    assert load_config(hub)["run"]["paid_daily_usd"] == 3
+
+
+def test_a_broken_run_table_in_the_pack_is_not_said_to_be_in_the_file_here(hub):
+    hub.settings.write_text("run = false\n", encoding="utf-8")
+    pack = Path(backup.make(hub, "test")["pack"])
+    hub.settings.write_text("[run]\nmax_usd = 3\n", encoding="utf-8")
+    was = data(hub)
+    with pytest.raises(ValueError, match="of this computer or of the backup have a value where a table belongs"):
+        backup.restore(hub, pack, onlyperson.a_yes)
+    assert data(hub) == was
+
+
 def test_what_cannot_be_put_back_either_is_named(hub, packed, monkeypatch):
     in_use(monkeypatch, lambda n: n > 1)
     with pytest.raises(RuntimeError, match="could not be put back") as e:

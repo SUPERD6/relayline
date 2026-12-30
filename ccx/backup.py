@@ -16,7 +16,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import __version__, gitpaths, holds, inplace, keyfiles, modules, oslock, overflow, tighter
-from .config import MODULES, Paths, load_config, module_roots
+from .config import MODULES, LimitWrong, NoTable, Paths, load_config, module_roots
 from .jsonfile import atomic_json
 from .logfile import loads_line
 
@@ -528,7 +528,7 @@ def restore(p: Paths, path: Path, a_yes=lambda key: False) -> dict:
             rows = _join(p.hub / LEDGER, comes / LEDGER)
             try:
                 said = _no_yes_from_before(p, comes, a_yes)
-            except (TypeError, AttributeError) as e:
+            except (TypeError, AttributeError, LimitWrong) as e:
                 raise ValueError(f"the settings of this computer or of the backup have a value where a table belongs ({e}): "
                                  "put that right, or move the file away, first") from e
             names = sorted(Path(at, n).relative_to(comes).as_posix() for at, _, some in os.walk(comes) for n in some)
@@ -788,6 +788,8 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> dict:
         if bad := tighter.no_fit(is_here):
             raise ValueError(f"{bad} in the settings of this computer is not what belongs there: put it right, or move the "
                              "file away, first")
+        if isinstance(total := is_here["run"].get("paid_daily_usd"), NoTable):
+            raise ValueError(f"{total}. Do that first: a backup does not lift what stops paid work here")
         now, then = _flat(is_here), _flat(comes_with := load_config(its))
         out = []
         for key in YES:
