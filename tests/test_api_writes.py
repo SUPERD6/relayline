@@ -1625,18 +1625,22 @@ class TestQueueAnswer(Calls):
             self.import_question(rows)
 
     def look_while_replacing(self, replace):
-        journal = queue.journal(self.work)
+        journal = queue.journal(self.work).resolve()
         rd = self.api.free[-1].reads.rd
         read = rd.records
+        replacements = []
 
         def after_read(f, *args, **kwargs):
             found = read(f, *args, **kwargs)
-            if f == journal:
+            if f.resolve() == journal:  # a short Windows temp path can name the same journal
                 replace()
+                replacements.append(f)
             return found
 
         with mock.patch.object(rd, "records", after_read):
-            return self.ask("look")
+            shown = self.ask("look")
+        self.assertEqual(len(replacements), 1)
+        return shown
 
     def check_replaced(self, before):
         old, = before["needs"]
