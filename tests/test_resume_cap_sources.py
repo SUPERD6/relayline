@@ -160,7 +160,7 @@ def test_default_from_page_api_and_mcp_follows_settings_across_commands(hub, tmp
         start(hub, "r4", higher)
 
 
-def test_a_default_is_read_when_the_command_runs_and_cannot_be_raised_by_the_connection(hub, tmp_path, monkeypatch):
+def test_a_default_is_read_when_the_command_runs(hub, tmp_path, monkeypatch):
     setting(hub, 10)
     jobs = connection(hub, tmp_path, "mcp")
     argv = jobs._argv({"to": "codex", "task": "look"}, "read", None)
@@ -168,8 +168,60 @@ def test_a_default_is_read_when_the_command_runs_and_cannot_be_raised_by_the_con
     monkeypatch.setattr(lead, "_handed_on", jobs._behind())
     first = start(hub, "r1", argv)
     assert first["max_usd_cap"] == 2 and first["caps_given"] == []
+
+
+@pytest.mark.parametrize("before", [None, 2])
+def test_a_higher_cap_in_the_entry_counts_for_the_jobs_of_connections(hub, tmp_path, monkeypatch, before):
+    """What ccx says when such a job has used up its cap: raise --max-usd of the connection. The person has, and it goes on."""
+    setting(hub, 0)
+    jobs = connection(hub, tmp_path, "mcp", entry=before)
+    first = connected_start(jobs, monkeypatch, "r1")
+    ledger.write_record(hub.runs / "r1", {**first, "attempts": [{"ae_usd": 2.0}]})
+    first = ledger.load_run(hub, "r1")
+    jobs._max_usd = 10
+    monkeypatch.setattr(jobs, "_started_here", lambda rid: True)
+    argv = jobs._argv({"to": "codex", "task": "look"}, "read", first)
+    monkeypatch.setattr(lead, "_handed_on", jobs._behind())
+    assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 0
+    assert start(hub, "r2", argv)["max_usd_cap"] == 10
+
+
+@pytest.mark.parametrize("fields", [dict(caps_given=[], max_usd_cap=2), dict(max_usd_cap=2),
+                                    dict(caps_given=["max_usd"], caps_named=["max_usd"], max_usd_cap=2)])
+def test_a_higher_cap_in_the_entry_does_not_count_for_other_jobs(hub, tmp_path, monkeypatch, fields):
+    setting(hub, 2)
+    first = save(hub, "r1", **fields)
+    monkeypatch.setattr(lead, "_handed_on", connection(hub, tmp_path, "mcp")._behind())
     with pytest.raises(onlyperson.NoAnswer):
         start(hub, "blocked", ["resume", "r1", "--usual-cap", "--max-usd", "9", "look"])
+    assert not jobcost.of_connection(first, *[jobcost.caps_now(hub, first)[i] for i in (1, 3)])
+
+
+def test_the_way_on_that_a_refusal_names_is_one_that_works(hub, tmp_path, monkeypatch):
+    monkeypatch.setattr(mcp_jobs.nested, "inside_job", lambda *args, **kw: None)
+    setting(hub, 2)
+    jobs = connection(hub, tmp_path, "mcp", level="read")
+    spent = dict(cwd=str(jobs.project), max_usd_cap=2, attempts=[{"ae_usd": 2.0}])
+    for rid, said, fields in (("20260101-120000-aaaa", "--max-usd of this connection", dict(usual_cap=True, caps_given=[])),
+                              ("20260101-120000-bbbb", "ccx resume 20260101-120000-bbbb --max-usd N", dict(caps_given=[]))):
+        save(hub, rid, **spent, **fields)
+        with pytest.raises(handoff_store.Rejected, match=said):
+            jobs.call("ccx_run", {"after": rid, "task": "look", "mode": "read"})
+
+
+@pytest.mark.parametrize("usual, asks", [(True, False), (False, True)])
+def test_a_piece_goes_on_with_the_amount_agreed_for_its_queue(hub, usual, asks):
+    """`ccx q resume --max-usd 5` was looked at for the whole list. One piece named with --retry is asked about as before."""
+    setting(hub, 2)
+    prev = save(hub, "r1", label="q:q1", parent_run="q-1", usual_cap=True, caps_given=[], max_usd_cap=2)
+    req = Request(to="codex", brief="look", resume_run="r1", queue_run="q-2", usual_cap=usual, max_usd=5, caps_given=("max_usd",),
+                  caps_named=("max_usd",))
+    if asks:
+        with pytest.raises(onlyperson.NoAnswer):
+            jobcost.take_over(hub, req, prev)
+    else:
+        jobcost.take_over(hub, req, prev)
+        assert req.max_usd == 5
 
 
 def test_tightening_the_default_counts_the_cost_before_the_connection_stopped(hub, tmp_path, monkeypatch):
