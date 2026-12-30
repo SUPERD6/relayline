@@ -16,7 +16,7 @@ from contextlib import closing
 from contextvars import copy_context
 from pathlib import Path, PurePosixPath
 
-from . import (accept, agents, decisions, filemoves, handoff_store, landed, ledger, listwake, nod, notin, onlyperson, oslock, printed, runners, stillthere,
+from . import (accept, agents, decisions, filemoves, handoff_store, landed, ledger, listwake, notin, onlyperson, oslock, runners, stillthere,
                stop, viewdata, waitlist, workspace, without)
 from .apijobs import Facts, clean, line, told
 from .apiread import Caller, Reads, Refused
@@ -164,8 +164,16 @@ class Does:
         f, row = self.reads._one(a["job"], caller, lang)
         if f.no_folder:
             raise Refused("cannot", self._say("no_folder", a))
-        if f.listed and not args:
+
+        def check_list():
+            if not f.queue_root:
+                return
+            if not f.listed:
+                raise Refused("cannot", self._say("list_no_command", a))
             raise Refused("cannot", self._say("its_list", a), self._say("do_go_on", a, cmd=f.listed))
+
+        if not args:
+            check_list()
         jobs, wish = self.plans.jobs(f.job.root, caller), None
         if not args:
             rec, said_in = f.rec, lang or current(self.p)
@@ -189,6 +197,7 @@ class Does:
             wish = self.plans.goes_on(args, a, held, who, wrote - {""}, f.job.root, was_off)
 
         def first():
+            check_list()    # a retry may recover a known start, but cannot start afresh past the list
             if row["rev"] != a.get("seen", row["rev"]):
                 raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
             if f.rec["run_id"] != args["after"]:           # sent again after somebody else's word went on with it
@@ -503,12 +512,19 @@ class Does:
         except (handoff_store.Rejected, subprocess.TimeoutExpired) as exc:
             raise Refused("unsure" if isinstance(exc, subprocess.TimeoutExpired) else "cannot", f.told(exc)) from None
 
+    def _accept_hint(self, f: Facts, root: Path, row: dict) -> str | None:
+        if (where := self.reads.typed_folder(root)) and self.reads.can_accept(root, row, f):
+            return f'ccx q accept {f.work["run_id"]}{where}'
+        return None
+
     def _bring_in(self, f: Facts, a: dict, caller: Caller) -> int | None:
         """What was made in a copy, into the project folder: a queue's piece as `ccx q accept` merges it, any other job's as
         changes that are not committed; how many files. So is what came after a merge. None: git merged it."""
         rid, merged = f.work["run_id"], set()
         if not f.copy and notin.merged(self.p.runs / rid):                       # by an earlier try, and its yes was not noted
             return None
+        if f.adoptions is None:
+            raise Refused("cannot", self._say("accept_no_command", a))
         earlier = [r["run_id"] for r in f.job.runs[:f.job.runs.index(f.work)] if r.get("cwd") == f.work["cwd"]]
         if why := stillthere.not_wanted_back(self.p, notin.project_of(f.work), [rid], f"ccx verify {rid} --ok 0", earlier=earlier, some=True):
             raise Refused("cannot", self._told(why, a))            # only what came after it would come in, and it would say all of it did
@@ -517,21 +533,29 @@ class Does:
             row = next((it for it in rows if it["run"] == rid), None) or next((it for it in rows if not it.get("merged")), None)
             merged |= {it["run"] for it in rows if it.get("merged")}
             if row and not row.get("merged"):
-                name = row["id"] if row["run"] == rid else rid               # of an earlier round: git takes along what came since
+                # A local piece number such as q1 could refer to a different job if the checkout changes.
                 try:
                     accept.as_it_ended(self.p, root, row)
                 except (filemoves.Cannot, OSError) as exc:             # who put it right by hand says so in a terminal
-                    raise Refused("cannot", self._say("not_taken", a, why=f"{self._told(exc, a)} ({root})"), f'ccx q accept {name} --cwd {printed.folder(root)}') from None
-                got = self._ccx(f, caller, "q", "accept", name, "--cwd", str(root))
+                    cmd = self._accept_hint(f, root, row)
+                    raise Refused("cannot", self._say("not_taken", a, why=f"{self._told(exc, a)} ({clean(root)})"), cmd) from None
+                if not self.reads.can_accept(root, row, f):
+                    raise Refused("cannot", self._say("accept_no_command", a))
+                got = self._ccx(f, caller, "q", "accept", rid, "--cwd", str(root))
                 if not got.get("accepted"):
                     why = "; ".join(str(x.get("why")) for x in got.get("refused") or []) or got.get("error") or "not merged"
-                    allow = f'ccx q accept {name} --cwd {printed.folder(root)} --into-protected' if "--into-protected" in why else None
-                    raise Refused("cannot", self._told(why, a), allow)
+                    cmd = self._accept_hint(f, root, row) if "--into-protected" in why else None
+                    raise Refused("cannot", self._told(why, a), cmd and cmd + " --into-protected")
                 with contextlib.suppress(OSError):         # not noted: asked again, `take` finds nothing more
                     notin.merged_with(self.p.runs, rid, row["run"])
             if row:
                 onlyperson.settled(self.p, set(earlier))
                 return None
+        # An unreadable or reassigned piece is not permission to copy its files back as a standalone job.
+        if not merged and not f.merges and not f.copy and f.job.pieces:
+            raise Refused("cannot", self._say("accept_no_command", a))
+        if not self.reads.copy_queue_unchanged(f):
+            raise Refused("cannot", self._say("accept_no_command", a))
         with self._moving(a, "not_taken"):
             got = filemoves.take(self.p, f.job.runs[:f.job.runs.index(f.work) + 1], merged)
         onlyperson.settled(self.p, {rid, *earlier})
@@ -739,8 +763,14 @@ class Does:
                 raise Refused("changed", self._say("need_gone", a), self._say("look_again", a)) from None
             raise Refused("cannot", self._told(exc, a), need.get("yourself")) from None
         self._note(a, caller, job=need.get("job") or "-")
-        q = self.reads.queues[to[1]]
-        if list_on.news(to[1]):
+        _, root, _, piece = to
+        # Recheck after writing. Both the automatic start and the command below resolve --cwd again.
+        where = self.reads._piece_folder(root)
+        if not where:
+            return self._done(need.get("job"), caller, a, "answer_no_command")
+        if list_on.news(root):
             return self._done(need.get("job"), caller, a, "answer_goes_on")
-        it = next(q["items"][i] for i, asked in decisions.held(q).items() if asked["id"] == to[2])
-        return self._done(need.get("job"), caller, a, "answer_kept" if not (moved := list_on.held_up(to[1])) else "answer_waits" if moved["itself"] else "answer_branch", cmd=self.reads.list_goes_on(to[1], nod.standing(q), it))
+        q = self.reads.queues[root]
+        cmd = self.reads.list_goes_on(where, self.reads.standing[root], q["items"][piece])
+        moved = list_on.held_up(root)
+        return self._done(need.get("job"), caller, a, "answer_kept" if not moved else "answer_waits" if moved["itself"] else "answer_branch", cmd=cmd)

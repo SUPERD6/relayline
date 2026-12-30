@@ -15,10 +15,10 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import check_reach, filemoves, handdown, keptgit, ledger, notin, projects, recover, remotemain, viewdata, workbench
+from . import check_reach, filemoves, handdown, keptgit, ledger, notin, projects, queueruns, recover, remotemain, viewdata, workbench
 from .assessment import asks, check_status, files_before, open_issues, own_review, review_of, review_status
 from .folders import in_git
-from .gitpaths import _group, worktree_repo
+from .gitpaths import worktree_repo
 from .jsonfile import read_json
 from .lang import current, say
 from .mcp_jobs import Jobs, _moved
@@ -124,6 +124,9 @@ class Job:
     asides: list[dict] = field(default_factory=list)       # messages answered in its conversation
     reviewer: dict | None = None                           # the record of a review of it that is under way
     unreadable: bool = False
+    homes: dict[str, Path] = field(default_factory=dict)    # actual checkout per run, before grouping for display
+    queue_folders: dict[str, tuple[Path, ...]] = field(default_factory=dict)  # candidates independent of display
+    pieces: dict[str, str] = field(default_factory=dict)   # original queue piece per run, including terminal resumes
 
     @property
     def last(self) -> dict:
@@ -138,12 +141,14 @@ class Job:
         return viewdata.project_key(self.root) if self.root else None
 
 
-def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
+def collect(rd, went_on: dict | None = None, *, tops: dict | None = None) -> dict[str, Job]:
     """Every job by its id. Tests, probes, reviews and dismissed runs are none. A record that is there and cannot be read
     is a job of which only that is known. went_on: {run: the run it goes on from} where `go_on` gave the job to another AI
     or mode, which starts a run whose record names none."""
     scratch, demo, places, homes = viewdata.scratch_roots(rd.p), viewdata.is_demo(rd.p), {}, {}
-    seen, reviews, broken = {}, {}, []
+    records, evidence, seen, reviews, broken = {}, {}, {}, {}, []
+    if tops is None:
+        tops = {}
     for f in ledger.record_files(rd.p):
         rid = f.parent.name
         try:
@@ -155,14 +160,27 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
             of = str(rec.get("label") or "")
             if of.startswith("review:") and rec.get("state") == "running":
                 reviews[of[7:]] = rec
-            if found := workbench._read_run(rd, rid, scratch, demo, places, rec):
-                root = homes.get(found[0]) or homes.setdefault(found[0], _group(found[0]))
-                seen[rid] = root, found[1]
+            # Dismissing a round hides it, but its record still identifies the
+            # copy that later rounds continued. Keep all other filters in force.
+            dismissed = rec.get("dismissed")
+            check = {**rec, "dismissed": False} if dismissed else rec
+            if found := workbench._read_run(rd, rid, scratch, demo, places, check):
+                evidence[rid] = rec
+                if not dismissed:
+                    records[rid] = found
         except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+            broken.append(rid)
+    for rid, (checkout, rec) in records.items():
+        try:
+            aside = is_side(rec) and not rec.get("review_round")
+            piece = None if aside else queueruns.piece_origin(rec, evidence.__getitem__)
+            home = queueruns.piece_home(checkout, rec, tops, piece=piece)
+            seen[rid] = home, rec, queueruns.queue_folders(home, rec, tops, piece=piece), piece
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError):
             broken.append(rid)
     jobs: dict[str, Job] = {}
     depth: dict[str, int] = {}
-    for rid, (root, rec) in sorted(seen.items(), key=lambda x: (when(x[1][1].get("ts")) or 0, x[0])):
+    for rid, (home, rec, queues, piece) in sorted(seen.items(), key=lambda x: (when(x[1][1].get("ts")) or 0, x[0])):
         first, aside, path = rid, False, {rid}
         while True:
             r = seen[first][1]
@@ -172,7 +190,12 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
                 break
             path.add(before)
             first = before
-        job = jobs.setdefault(first, Job(first, seen[first][0]))
+        start = seen[first][0]
+        job = jobs.setdefault(first, Job(first, homes.get(start) or homes.setdefault(start, viewdata.shown_project(start))))
+        job.homes[rid] = home
+        job.queue_folders[rid] = queues
+        if piece:
+            job.pieces[rid] = piece
         (job.asides if aside and first != rid else job.runs).append(rec)
         depth[rid] = len(path)
         if rid in reviews:
@@ -215,6 +238,8 @@ class Facts:
 
     def __init__(self, rd, job: Job, verdicts: dict, landed: set, review_on: bool, lang: str | None, came: dict | None = None, tips: dict | None = None):
         self.rd, self.p, self.job, self.lang = rd, rd.p, job, lang
+        self.queue_root: Path | None = None                # the list owns this job even when there is no safe command for it
+        self.adoptions: list[tuple[str, tuple[str, str]]] | None = []  # []: no adoption, None: ownership uncertain
         self.listed: str | None = None                     # the command with which its list (`ccx q`) does this piece (again)
         self.came = came or {}                             # {call: [(when, page | line | ai)]} of what was asked for this job here
         wrote = [r for r in job.runs if r.get("mode") == "write"]
@@ -387,8 +412,10 @@ class Facts:
         return "reviewed" if self.review == "passed" else "own_word"
 
     def proof_why(self) -> str | None:
-        if not self.listed:
+        if not self.queue_root:
             return self._proof_why()
+        if not self.listed:
+            return self.say("list_no_command")
         why = None if self.proof == "unfinished" else self._proof_why()        # None also: it never began
         return self.say("why_listed", why=why or self.say("why_open"), cmd=self.listed)
 
@@ -480,6 +507,11 @@ class Facts:
         rec = self.rec
         what = [rec["run_id"], self.state, rec.get("diffstat"), self.check, self.review, self.taken, self.undo, self.landed, self.copy.get("to"),
                 self.undone, self.in_folder(), self.by_git]
+        if self.adoptions is None or self.adoptions:
+            what.append(self.adoptions)  # losing that association changes how the files would be brought in
+        if self.apart and self.job.pieces:
+            # An old copy can change owners without changing its local piece number.
+            what.append({rid: (piece, self.job.homes[rid]) for rid, piece in self.job.pieces.items()})
         return "r" + hashlib.sha256(json.dumps(what, sort_keys=True, default=str).encode()).hexdigest()[:12]
 
     def by(self) -> dict | None:
@@ -571,13 +603,16 @@ class Facts:
         if self.running:
             return ["stop"]
         if self.cut_off:
-            return [] if self.unread else ["accept"] if self.half_in else ["accept", "undo"]
+            if self.unread:
+                return []
+            return (["accept"] if self.adoptions is not None else []) + ([] if self.half_in else ["undo"])
         out = []
         if self.began:
             if self.waits or self.of.get("mode") == "write" and not self.verdict and not self.taken_out:
-                if self.work_state not in ("interrupted", "stopped") and self.taken != "no" and not self.unread:
+                if (self.work_state not in ("interrupted", "stopped") and self.taken != "no" and not self.unread
+                        and not (self.waits and self.adoptions is None)):
                     out.append("accept")
-            if not self.no_folder and not self.listed:     # both would do the work twice
+            if not self.no_folder and not self.queue_root:     # both would do the work twice
                 out.append("go_on")
             if self.can_undo and not self.undo and not self.unread:
                 out.append("undo")
@@ -616,7 +651,8 @@ class Facts:
     def title(self) -> str:
         first = self.job.runs[0]
         label = str(first.get("label") or "")
-        said = label if label and not label.startswith("q:") else projects.without_header(viewdata.brief_of(self.p.runs / first["run_id"], self.rd))
+        said = label if first["run_id"] not in self.job.pieces else ""
+        said = said or projects.without_header(viewdata.brief_of(self.p.runs / first["run_id"], self.rd))
         return line(next((x for x in said.splitlines() if x.strip()), ""), 80) or self.job.id
 
     # ---- one job in full ----

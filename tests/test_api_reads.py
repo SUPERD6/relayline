@@ -922,6 +922,1264 @@ class TestReads(AdapterEnv):
         with contextlib.closing(both[0]._db()) as db:
             self.assertEqual({x for x, in db.execute("SELECT form FROM noted")}, set("wxyz"))
 
+    def held_worktrees(self, *names):
+        from ccx import decisions
+
+        main = self.work.resolve()
+        linked = [main.parent / name for name in names]
+        for root in linked:
+            subprocess.run(["git", "worktree", "add", "-q", "--detach", str(root)], cwd=main, check=True, capture_output=True)
+        cat = projects.scan([str(main.parent)])
+        entry, = cat["projects"]
+        self.assertEqual(Path(entry["path"]), main)
+        self.assertCountEqual([Path(w["path"]) for w in entry["worktrees"]], linked)
+        projects.save(self.p, cat)
+        for root in linked:
+            piece = queue.add(root, root.name, "work")
+            self.assertEqual(decisions.hold(root, piece["id"], "Which colour?", "blue,red")["id"], "q1.1")
+        return cat, linked
+
+    def test_catalog_worktree_questions_stay_with_their_queues(self):
+        import shlex
+        from ccx import cli, decisions, queuerules
+
+        main = self.work.resolve()
+        cat, (left, right) = self.held_worktrees("left side", "right")
+        before = self.ask("look")
+        self.assertEqual(before["jobs"], [])
+        pid = viewdata.project_key(main)
+        self.assertEqual([(r["id"], r["folder"]) for r in before["projects"]], [(pid, str(main))])
+        self.assertEqual(len({n["id"] for n in before["needs"]}), 2)
+        by = {n["why"]: n for n in before["needs"]}
+        for root in (left, right):
+            need = by[root.name]
+            self.assertEqual((need["project"], need["kind"], need["ask"]), (pid, "question", "Which colour?"))
+            self.assertNotIn("job", need)
+            cmd = need["yourself"].split("`")[1]
+            args = cli.parse(shlex.split(cmd)[1:])
+            self.assertEqual((args.q_cmd, queuerules.root_of(args)), ("decide", root))
+            self.assertIn("decide q1.1 ", cmd)
+        self.assertCountEqual(self.ask("look", caller=Caller("ai", "claude", left))["needs"], before["needs"])
+        self.assertEqual(self.ask("look", caller=Caller("ai", "claude", self.hub))["needs"], [])
+
+        # An older catalog lists worktrees separately. A duplicate must not repeat a question.
+        entry, = cat["projects"]
+        for rows in ([{"path": str(d)} for d in (main, left, right)], [entry, {"path": str(left)}, {"path": str(main)}]):
+            projects.save(self.p, {"projects": rows})
+            self.assertCountEqual(self.ask("look", project=pid)["needs"], before["needs"])
+        projects.save(self.p, cat)
+        self.ask("answer", need=by[left.name]["id"], option="blue", request_id="answer-left")
+        self.assertEqual(queue.load(left)["items"]["q1"]["questions"][0]["answer"], "blue")
+        self.assertEqual(decisions.held(queue.load(right))["q1"]["id"], "q1.1")
+        self.assertIn("needs", self.ask("changes", since=before["upto"])["again"])
+        self.assertEqual(self.ask("look", project=pid)["needs"], [by[right.name]])
+
+    def test_only_current_questions_of_the_worktree_can_be_answered(self):
+        from ccx import viewreader
+
+        _, (left, right) = self.held_worktrees("left", "right")
+        with mock.patch.object(apiread.waiting, "asks", return_value=([], 0)):
+            before = self.ask("look", only=["needs"])
+            other, = [n for n in before["needs"] if n["why"] == "right"]
+            # A line the repository added is not a decision ccx asked for.
+            with queuecopy.in_project(left).open("a", encoding="utf-8", newline="") as f:
+                f.write(json.dumps({"ev": "update", "ts": time.time(), "id": "q1", "questions": []}) + "\n")
+            self.assertCountEqual(self.ask("look", only=["needs"])["needs"], before["needs"])
+            journal = queue.journal(left, self.p)
+
+            def denied(path, *args, **kwargs):
+                if path == journal:
+                    raise PermissionError
+                return open(path, *args, **kwargs)
+
+            # A reader can return a cached question after a write if the changed file cannot be opened.
+            queue.update(left, "q1", questions=[])
+            with mock.patch.object(viewreader, "open", denied, create=True):
+                partial = self.ask("look", only=["needs"])
+            self.assertEqual(partial.get("unread"), ["needs"])
+            self.assertEqual(partial["needs"], [other])
+            # A malformed question or one pointing at another piece must not hide a valid one, or become a command.
+            for bad in ([None], [{"id": "q2.1", "question": "Which?", "options": []}]):
+                queue.update(left, "q1", questions=bad)
+                partial = self.ask("look", only=["needs"])
+                self.assertEqual(partial.get("unread"), ["needs"])
+                self.assertEqual(partial["needs"], [other])
+
+    def test_bad_worktree_entries_do_not_hide_the_other_queues(self):
+        from ccx import decisions
+
+        main = self.work.resolve()
+        cat, (left, right) = self.held_worktrees("left", "right")
+        entry, = cat["projects"]
+        other = main.parent / "other"
+        other.mkdir()
+        decisions.hold(other, queue.add(other, "other", "work")["id"], "Not here?", None)
+        # No rescan of the neighbourhood, even a sibling added to Git after the scan.
+        extra = main.parent / "extra"
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(extra)], cwd=main, check=True, capture_output=True)
+        entry["also_at"] = [str(extra)]
+        entry["worktrees"] = [None, {}, {"path": []}, {"path": str(other)}, {"path": extra.name},
+                              {"path": str(main.parent / "gone")}, {"path": str(main) + "\0"},
+                              *entry["worktrees"], {"path": str(left)}]
+        projects.save(self.p, cat)
+        is_dir = Path.is_dir
+
+        def denied(path):
+            if path == right:
+                raise PermissionError
+            return is_dir(path)
+
+        # The unrelated scan for approvals can read every queue with a copy already. Check just the API's queue readers.
+        with (contextlib.chdir(main.parent), mock.patch.object(apiread.waiting, "asks", return_value=([], 0)),
+              mock.patch.object(queue, "from_events", wraps=queue.from_events) as read, mock.patch.object(Path, "is_dir", denied)):
+            partial = self.ask("look", only=["needs"])
+        self.assertEqual([n["why"] for n in partial["needs"]], ["left"])
+        self.assertEqual(partial.get("unread"), ["needs"])
+        self.assertCountEqual([call.args[0] for call in read.call_args_list], [main, left])
+        self.assertCountEqual([n["why"] for n in self.ask("look", only=["needs"])["needs"]], ["left", "right"])
+
+    def test_a_damaged_sibling_does_not_turn_a_saved_answer_into_an_error(self):
+        from ccx import decisions
+
+        _, (side,) = self.held_worktrees("side")
+        queue.update(side, "q1", questions=[None])
+        piece = queue.add(side, "valid", "work")
+        decisions.hold(side, piece["id"], "Which one?", "left,right")
+        look = self.ask("look", only=["needs"])
+        self.assertEqual(look.get("unread"), ["needs"])
+        [need] = look["needs"]
+        self.assertIn("decide q2.1", need["yourself"])
+        done = self.ask("answer", need=need["id"], option="left", request_id="ok")["done"]
+        self.assertIn(" run`", done["say"])
+        self.assertEqual(queue.load(side)["items"]["q2"]["questions"][0]["answer"], "left")
+
+    def test_an_unverified_worktree_file_cannot_claim_a_job_or_supply_a_question(self):
+        main = self.work.resolve()
+        queue.add(main, "other", "work")
+        self.assertTrue(queuecopy.begun(self.p))
+        side = main.parent / "side"
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(side)], cwd=main, check=True, capture_output=True)
+        projects.save(self.p, projects.scan([str(main.parent)]))
+        rid = self.record(cwd=str(side), result={"status": "blocked", "summary": "waiting", "open_questions": ["Real?"]})
+        file = queuecopy.in_project(side)
+        file.parent.mkdir(parents=True)
+        file.write_text(json.dumps({"ev": "add", "ts": time.time(), "id": "q1", "title": "not ours", "run": rid,
+                                    "questions": [{"id": "q1.1", "question": "Ignore?", "options": []}]}) + "\n", encoding="utf-8")
+        self.assertFalse(queuecopy.file_for(self.p, side).exists())
+        locked = queuecopy.file_for(self.p, main)
+
+        def denied(path, *args, **kwargs):
+            if path == locked:
+                raise PermissionError
+            return open(path, *args, **kwargs)
+
+        with (mock.patch.object(queuecopy, "_heads_of", {}), mock.patch.object(queuecopy, "open", denied, create=True),
+              mock.patch.object(apiread.waiting, "asks", return_value=([], 0))):
+            look = self.ask("look", only=["needs"])
+        self.assertEqual(look.get("unread"), ["needs"])
+        self.assertEqual([(n["job"], n["ask"]) for n in look["needs"]], [(rid, "Real?")])
+        # After recovery the separate approval reader may ask about taking the file over, never answering it.
+        recovered = self.ask("look", only=["needs"])
+        self.assertNotIn("unread", recovered)
+        self.assertEqual([n for n in recovered["needs"] if n["kind"] == "question"], look["needs"])
+        self.assertTrue(any(n["kind"] == "look" and "confirm" in n["yourself"] for n in recovered["needs"]))
+
+    def test_a_readable_worktree_queue_cannot_take_another_projects_run(self):
+        _, (side,) = self.held_worktrees("side")
+        other = side.parent / "other"
+        other.mkdir()
+        rid = self.record(cwd=str(other), result={"status": "blocked", "summary": "waiting", "open_questions": ["Real?"]})
+        [before] = [n for n in self.ask("look", only=["needs"])["needs"] if n["ask"] == "Which colour?"]
+        queue.update(side, "q1", run=rid)
+        look = self.ask("look")
+        self.assertEqual([(n.get("job"), n["ask"]) for n in look["needs"]], [(rid, "Real?")])
+        self.assertEqual(look["unread"], ["needs"])
+        [row] = look["jobs"]
+        self.assertIn("go_on", row["can"])
+        self.assertNotIn("ccx q", row["proof_why"])
+        self.assertEqual(row["need"], look["needs"][0]["id"])
+        self.assertEqual(self.ask("look", caller=Caller("ai", "claude", side))["needs"], [])
+        self.no("changed", "answer", {"need": before["id"], "option": "blue", "request_id": "old"})
+
+    def test_a_queue_cannot_resume_another_checkouts_attempt_or_report_it_merged(self):
+        main = self.work.resolve()
+        _, (side,) = self.held_worktrees("side")
+        copy = main / ".ccx" / "worktrees" / "one"
+        copy.mkdir(parents=True)
+        rid = self.record(cwd=str(copy), asked_in=str(main), label="q:q1", parent_run="q-1")
+        queue.update(side, "q1", tries=[{"run": rid, "why": "stopped"}])
+        self.assertIn("go_on", self.row(rid)["can"])
+        queue.update(side, "q1", run=rid, worktree=str(copy), status="done", merged="abc")
+        self.assertEqual(self.row(rid)["in_folder"], "no")
+        queue.add(main, "mine", "work")
+        queue.update(main, "q1", run=rid, worktree=str(copy), status="done", merged="abc")
+        self.assertEqual(self.row(rid)["in_folder"], "yes")
+
+    def test_only_the_owning_worktree_can_claim_a_shared_run_number(self):
+        _, (left, right) = self.held_worktrees("left", "right")
+        rid = self.record(cwd=str(right), label="q:q1", parent_run="q-1",
+                          result={"status": "blocked", "summary": "waiting", "open_questions": ["Which colour?"]})
+        for root in (left, right):
+            queue.update(root, "q1", run=rid)
+        look = self.ask("look")
+        [need], [row] = look["needs"], look["jobs"]
+        self.assertEqual(look["unread"], ["needs"])
+        self.assertEqual(need["job"], rid)
+        for text in (need["yourself"], row["proof_why"]):
+            self.assertIn(runroot.in_folder(right), text)
+        self.assertNotIn("go_on", row["can"])
+        queue.update(right, "q1", run=None)
+        self.assertIn("go_on", self.row(rid)["can"])
+
+    def test_two_pieces_claiming_a_run_without_a_piece_label_are_ambiguous(self):
+        from ccx import decisions
+
+        _, (side,) = self.held_worktrees("side")
+        rid = self.record(cwd=str(side), result={"status": "blocked", "summary": "waiting", "open_questions": ["Real?"]})
+        decisions.hold(side, queue.add(side, "another", "work")["id"], "Another?", None)
+        for i in ("q1", "q2"):
+            queue.update(side, i, run=rid)
+        look = self.ask("look")
+        self.assertEqual(look["unread"], ["needs"])
+        self.assertEqual([(n["job"], n["ask"]) for n in look["needs"]], [(rid, "Real?")])
+        self.assertIn("go_on", look["jobs"][0]["can"])
+
+    def test_a_run_in_a_private_copy_still_finds_its_linked_queue(self):
+        _, (side,) = self.held_worktrees("side")
+        projects.save(self.p, {"projects": []})
+        copy = side.parent / ".ccx-worktrees" / side.name / "attempt"
+        copy.mkdir(parents=True)
+        rid = self.record(cwd=str(copy), label="q:q1", asked_in=str(side), parent_run="q-1",
+                          result={"status": "blocked", "summary": "waiting", "open_questions": ["Which colour?"]})
+        queue.update(side, "q1", run=rid, worktree=str(copy))
+        look = self.ask("look")
+        [need], [row] = look["needs"], look["jobs"]
+        self.assertEqual((need["job"], need["project"]), (rid, viewdata.project_key(self.work.resolve())))
+        self.assertIn(f"ccx q{runroot.in_folder(side)} decide q1.1", need["yourself"])
+        self.assertNotIn("go_on", row["can"])
+        self.assertNotIn("unread", look)
+
+    def test_accept_rechecks_the_run_and_checkout_before_using_or_printing_a_command(self):
+        from ccx import queuerules
+
+        main = self.work.resolve()
+        _, (side,) = self.held_worktrees("side")
+        queue.add(main, "other piece", "work")
+        for root in (main, side):
+            copy = root.parent / ".ccx-worktrees" / root.name / "attempt"
+            copy.mkdir(parents=True)
+            rid = self.record(cwd=str(copy), asked_in=str(root), label="q:q1", parent_run="q-1")
+            queue.update(root, "q1", run=rid, worktree=str(copy), status="done", questions=[])
+        row = self.row(rid)
+
+        def take(request):
+            out = self.api.call("accept", {"job": rid, "seen": row["rev"], "ok": True, "request_id": request}, ME)
+            self.assertEqual(out["error"]["code"], "cannot", out)
+            return out["error"]
+
+        context = main / ".ccx" / "context.md"
+        with (mock.patch("ccx.accept.as_it_ended") as check, mock.patch("ccx.apidoes.Does._ccx", return_value={"error": "--into-protected"}) as launch):
+            context.write_text("main", encoding="utf-8")
+            self.assertEqual(queuerules.root_of(SimpleNamespace(cwd=str(side))), main)
+            self.assertNotIn("next", take("wrong"))
+            launch.assert_not_called()
+            context.unlink()
+            check.side_effect = lambda *args: context.write_text("main", encoding="utf-8")
+            self.assertNotIn("next", take("changed"))
+            launch.assert_not_called()
+            context.unlink()
+            check.side_effect = None
+            hint = take("right")["next"]
+            self.assertEqual(launch.call_args.args[2:], ("q", "accept", rid, "--cwd", str(side)))
+            self.assertIn(f"ccx q accept {rid}", hint)
+            self.assertIn(str(side), hint)
+            launch.reset_mock()
+            check.side_effect = lambda *args: queue.update(side, "q1", run=None)
+            self.assertNotIn("next", take("another"))
+            launch.assert_not_called()
+            # With the link already gone, this must not silently turn into a standalone copy-back.
+            with mock.patch("ccx.filemoves.take", return_value=1) as copy_back:
+                self.assertNotIn("next", take("lost"))
+                copy_back.assert_not_called()
+                launch.assert_not_called()
+
+    def test_accepting_an_adopted_run_requires_the_same_queue_association(self):
+        _, (side,) = self.held_worktrees("side")
+        copy = side.parent / ".ccx-worktrees" / side.name / "attempt"
+        copy.mkdir(parents=True)
+        rid = self.record(cwd=str(copy), asked_in=str(side), label="manual")
+        queue.update(side, "q1", run=rid, adopted=True, worktree=str(copy), status="done", questions=[])
+        before = self.row(rid)
+        queue.update(side, "q1", run=None)
+        with (mock.patch("ccx.filemoves.take", return_value=1) as take,
+              mock.patch("ccx.apidoes.Does._ccx", return_value={"accepted": True}) as merge):
+            out = self.api.call("accept", {"job": rid, "seen": before["rev"], "ok": True,
+                                           "request_id": "old-association"}, ME)
+            take.assert_not_called()
+            merge.assert_not_called()
+            self.assertEqual(out["error"]["code"], "changed", out)
+
+    def test_accept_retries_the_queue_check_for_a_copy_given_from_a_subfolder(self):
+        self.retry_adoption(in_subproject=False)
+
+    def test_accept_retries_the_subprojects_own_check_in_its_queue_folder(self):
+        self.retry_adoption(in_subproject=True)
+
+    def retry_adoption(self, *, in_subproject):
+        import sys
+
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        pkg.mkdir()
+        root = pkg if in_subproject else main
+        if in_subproject:
+            (pkg / ".ccx").mkdir()
+            (pkg / ".ccx" / "context.md").write_text("package", encoding="utf-8")
+            (pkg / "README.md").write_text("package", encoding="utf-8")
+            catalog = projects.scan([str(main), str(pkg)])
+            projects.save(self.p, catalog)
+            self.assertIn(pkg, {Path(e["path"]) for e in catalog["projects"]})
+        subprocess.run(["git", "switch", "-qc", "work"], cwd=main, check=True, capture_output=True)
+        check = f'"{sys.executable}" -c "import os,sys; sys.exit(os.path.exists(\'bad.txt\'))"'
+        rid = self.go("--cwd", str(pkg), "--worktree", "--check", check, "--review", "off", "add a file", FAKE_WRITE="a.py=x")
+        self.assertEqual(Path(self.rec(rid)["asked_in"]), pkg)
+        (root / "bad.txt").write_text("x", encoding="utf-8")
+        for args in (["add", "bad.txt"], ["commit", "-qm", "break the joint check"]):
+            subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+        self.assertTrue(self.j("q", "accept", rid, "--cwd", str(root), code=2)["rolled_back"])
+        [piece] = queue.load(root)["items"].values()
+        self.assertTrue(piece["adopted"] and piece["run"] == rid and not piece.get("merged"))
+        row = self.row(rid)
+        with mock.patch("ccx.filemoves.take", return_value=1) as take:
+            out = self.api.call("accept", {"job": rid, "seen": row["rev"], "ok": True, "request_id": "again"}, ME)
+            self.assertEqual(take.call_count, 0)
+        self.assertEqual(out["error"]["code"], "cannot", out)
+        self.assertFalse((main / "a.py").exists())
+        (root / "bad.txt").unlink()
+        subprocess.run(["git", "commit", "-qm", "restore the joint check", "--", "bad.txt"], cwd=root, check=True, capture_output=True)
+        self.ask("accept", job=rid, seen=self.row(rid)["rev"], ok=True, request_id="fixed")
+        self.assertTrue(queue.load(root)["items"][piece["id"]]["merged"])
+        self.assertEqual((main / "a.py").read_text(), "x")
+
+    def test_competing_and_unreadable_subproject_adoptions_block_both_paths(self):
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        pkg.mkdir()
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        rid = self.record(cwd=str(copy), asked_in=str(pkg), label="manual")
+        for root in (main, pkg):
+            queue.add(root, "adopted", "work")
+            queue.update(root, "q1", run=rid, adopted=True, worktree=str(copy), status="done")
+        for damage in ("both", "broken"):
+            if damage == "broken":
+                queue.update(main, "q1", run=None, worktree=None)
+                with queue.journal(pkg, self.p).open("ab") as journal:
+                    journal.write(b'{"ev":"update","id":"q1","status":\n')
+            with (self.subTest(damage=damage), mock.patch("ccx.accept.as_it_ended"),
+                  mock.patch("ccx.filemoves.take", return_value=1) as take,
+                  mock.patch("ccx.apidoes.Does._ccx", return_value={"error": "not accepted"}) as merge):
+                row = self.row(rid)
+                out = self.api.call("accept", {"job": rid, "seen": row["rev"], "ok": True, "request_id": damage}, ME)
+                self.assertEqual((take.call_count, merge.call_count), (0, 0))
+                self.assertEqual(out["error"]["code"], "cannot", out)
+                self.assertNotIn("accept", row["can"])
+
+    def test_a_second_queue_claim_during_accept_stops_the_subproject_merge(self):
+        from ccx import decisions
+
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        (pkg / ".ccx").mkdir(parents=True)
+        (pkg / ".ccx" / "context.md").write_text("package", encoding="utf-8")
+        child = pkg / "child"
+        child.mkdir()
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        rid = self.record(cwd=str(copy), asked_in=str(child), label="manual")
+
+        def adopt(root):
+            queue.add(root, "adopted", "work")
+            queue.update(root, "q1", run=rid, adopted=True, worktree=str(copy), status="done")
+
+        adopt(pkg)
+        other = queue.add(pkg, "not listed", "work")
+        decisions.hold(pkg, other["id"], "Another job?", "a,b")
+        self.assertEqual(self.ask("look", only=["needs"])["needs"], [])
+        row = self.row(rid)
+        self.assertEqual(row["project"], viewdata.project_key(main))
+        self.no("not_found", "job", {"id": rid}, Caller("ai", "claude", pkg))
+        with (mock.patch("ccx.accept.as_it_ended", side_effect=lambda *_: adopt(main)) as check,
+              mock.patch("ccx.filemoves.take", return_value=1) as take,
+              mock.patch("ccx.apidoes.Does._ccx", return_value={"error": "not accepted"}) as merge):
+            self.no("cannot", "accept", {"job": rid, "seen": row["rev"], "ok": True, "request_id": "racing"})
+            check.assert_called_once()
+            self.assertEqual(check.call_args.args[1], pkg)
+            take.assert_not_called()
+            merge.assert_not_called()
+
+    def test_another_listed_subproject_must_prove_the_same_checkout_to_accept(self):
+        main = self.work.resolve()
+        source, target, separate, late = (main / d for d in ("source", "receiving", "other", "late"))
+        for root in (source, target, separate, late):
+            root.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=separate, check=True)
+        projects.save(self.p, {"projects": [{"path": str(root)} for root in (main, target, separate, late)]})
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        rid = self.record(cwd=str(copy), asked_in=str(source), label="manual")
+
+        def adopt(root):
+            queue.add(root, "adopted", "work")
+            queue.update(root, "q1", run=rid, adopted=True, worktree=str(copy), status="done")
+
+        adopt(target)
+        adopt(separate)
+        with (mock.patch("ccx.accept.as_it_ended") as check, mock.patch("ccx.filemoves.take", return_value=1) as take,
+              mock.patch("ccx.apidoes.Does._ccx", return_value={"error": "refused"}) as merge):
+            out = self.api.call("accept", {"job": rid, "seen": self.row(rid)["rev"], "ok": True, "request_id": "listed"}, ME)
+            self.assertEqual(take.call_count, 0)
+            self.assertEqual(merge.call_args.args[2:], ("q", "accept", rid, "--cwd", str(target)))
+            self.assertEqual(out["error"]["code"], "cannot", out)
+            check.side_effect = lambda *_: adopt(late)
+            self.no("cannot", "accept", {"job": rid, "seen": self.row(rid)["rev"], "ok": True, "request_id": "late"})
+            self.assertEqual(check.call_count, 2)
+            self.assertEqual(merge.call_count, 1)
+            take.assert_not_called()
+
+    def test_accept_passes_unquotable_paths_as_arguments_but_never_as_hints(self):
+        _, roots = self.held_worktrees("docs & tests", "two  spaces")
+        for root in roots:
+            copy = root.parent / ".ccx-worktrees" / root.name / "attempt"
+            copy.mkdir(parents=True)
+            rid = self.record(cwd=str(copy), asked_in=str(root), label="q:q1", parent_run="q-1")
+            queue.update(root, "q1", run=rid, worktree=str(copy), status="done", questions=[])
+            row = self.row(rid)
+            with (self.subTest(root=root.name), mock.patch("ccx.accept.as_it_ended"),
+                  mock.patch("ccx.apidoes.Does._ccx", return_value={"error": "--into-protected"}) as merge):
+                out = self.api.call("accept", {"job": rid, "seen": row["rev"], "ok": True, "request_id": rid}, ME)
+                self.assertEqual(merge.call_count, 1)
+                self.assertEqual(merge.call_args.args[2:], ("q", "accept", rid, "--cwd", str(root)))
+                self.assertEqual(out["error"]["code"], "cannot", out)
+                self.assertNotIn("next", out["error"])
+
+    def test_adopted_copies_share_one_bounded_git_lookup_only_during_a_read(self):
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        pkg.mkdir()
+        for n in range(3):
+            copy = main.parent / ".ccx-worktrees" / main.name / str(n)
+            copy.mkdir(parents=True)
+            rid = self.record(cwd=str(copy), asked_in=str(pkg), label="manual")
+            i = queue.add(main, "adopted", "work")["id"]
+            queue.update(main, i, run=rid, adopted=True, worktree=str(copy), status="done", merged="abc")
+        processes = SimpleNamespace(run=mock.Mock(wraps=subprocess.run), DEVNULL=subprocess.DEVNULL, TimeoutExpired=subprocess.TimeoutExpired)
+        with mock.patch("ccx.queueruns.subprocess", processes):
+            for calls in (1, 2):
+                self.assertEqual([j["in_folder"] for j in self.ask("look")["jobs"]], ["yes"] * 3)
+                self.assertEqual(processes.run.call_count, calls)
+                self.assertGreater(processes.run.call_args.kwargs.get("timeout", 0), 0)
+            processes.run.side_effect = subprocess.TimeoutExpired("git", 20)
+            timed_out = self.ask("look")
+            self.assertEqual(processes.run.call_count, 3)
+            self.assertIn("needs", timed_out["unread"])
+            self.assertTrue(all("accept" not in j["can"] for j in timed_out["jobs"]))
+            processes.run.side_effect = None
+            self.assertEqual([j["in_folder"] for j in self.ask("look")["jobs"]], ["yes"] * 3)
+
+    def test_a_subproject_keeps_its_live_attempt_on_a_failed_git_lookup(self):
+        from ccx import queueruns
+
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        pkg.mkdir()
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        rid = self.record(cwd=str(copy), label="q:q1", asked_in=str(pkg), parent_run="q-1")
+        it = {"id": "q1", "live": rid, "updated": time.time()}
+        for why in (PermissionError("busy"), subprocess.TimeoutExpired("git", 20), None):
+            with self.subTest(why=why), mock.patch("ccx.queueruns.subprocess.run", side_effect=why,
+                                                   return_value=subprocess.CompletedProcess([], 128, "", "failed")):
+                unread = []
+                self.assertEqual(queueruns.item_runs(self.p, pkg, it, unread), [])
+                self.assertEqual(unread, [rid])
+        unread = []
+        [rec] = queueruns.item_runs(self.p, pkg, it, unread)
+        self.assertEqual((rec["run_id"], unread), (rid, []))
+
+    def test_a_subproject_can_retry_its_own_adoption_after_a_previous_merge_in_the_checkout(self):
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        pkg.mkdir()
+        (pkg / ".ccx").mkdir()
+        (pkg / ".ccx" / "context.md").write_text("package", encoding="utf-8")
+        (pkg / "README.md").write_text("test", encoding="utf-8")
+        projects.save(self.p, projects.scan([str(main), str(pkg)]))
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        first = self.record(cwd=str(copy), asked_in=str(main), label="manual")
+        second = self.record(cwd=str(copy), asked_in=str(main), label="manual", resumed_from=first)
+        for root, rid in ((main, first), (pkg, second)):
+            i = queue.add(root, "adopted", "work")["id"]
+            queue.update(root, i, run=rid, worktree=str(copy), adopted=True, status="done")
+        for case in ("both open", "same run", "retry"):
+            queue.update(main, "q1", merged=None if case == "both open" else "abc",
+                         run=second if case == "same run" else first)
+            with (self.subTest(case=case), mock.patch("ccx.filemoves.take") as take,
+                  mock.patch("ccx.accept.as_it_ended") as check,
+                  mock.patch("ccx.apidoes.Does._ccx", return_value={"error": "check failed"}) as merge):
+                row = self.row(first)
+                self.no("cannot", "accept", {"job": first, "seen": row["rev"], "ok": True, "request_id": case.replace(" ", "-")})
+                take.assert_not_called()
+                if case == "retry":
+                    self.assertIn("accept", row["can"])
+                    self.assertEqual(merge.call_args.args[2:], ("q", "accept", second, "--cwd", str(pkg)))
+                else:
+                    check.assert_not_called()
+                    merge.assert_not_called()
+
+    def test_a_later_adoption_retries_only_after_the_earlier_round_was_merged(self):
+        main = self.work.resolve()
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        first = self.record(cwd=str(copy), asked_in=str(main), label="manual")
+        second = self.record(cwd=str(copy), asked_in=str(main), label="manual", resumed_from=first)
+        for rid in (first, second):
+            i = queue.add(main, "adopted", "work")["id"]
+            queue.update(main, i, run=rid, worktree=str(copy), adopted=True, status="done")
+        for case in ("two open", "older still open", "same run", "retry"):
+            queue.update(main, "q1", merged="abc" if case in ("same run", "retry") else None,
+                         run=second if case == "same run" else first)
+            queue.update(main, "q2", merged="def" if case == "older still open" else None)
+            with (self.subTest(case=case), mock.patch("ccx.filemoves.take") as take,
+                  mock.patch("ccx.accept.as_it_ended") as check,
+                  mock.patch("ccx.apidoes.Does._ccx", return_value={"error": "check failed"}) as merge):
+                row = self.row(first)
+                self.no("cannot", "accept", {"job": first, "seen": row["rev"], "ok": True, "request_id": case.replace(" ", "-")})
+                take.assert_not_called()
+                if case == "retry":
+                    self.assertIn("accept", row["can"])
+                    self.assertEqual(check.call_args.args[2]["id"], "q2")
+                    self.assertEqual(merge.call_args.args[2:], ("q", "accept", second, "--cwd", str(main)))
+                else:
+                    check.assert_not_called()
+                    merge.assert_not_called()
+
+    def test_a_hand_labelled_copy_can_be_accepted_without_a_queue(self):
+        rid = self.go("--worktree", "--label", "q:abc", "--review", "off", "add x", FAKE_WRITE="a.py=x")
+        row = self.row(rid)
+        self.assertIn("accept", row["can"])
+        self.ask("accept", job=rid, seen=row["rev"], ok=True, request_id="standalone")
+        self.assertEqual((self.work / "a.py").read_text(), "x")
+
+    def test_a_hand_labelled_copy_stays_readable_after_a_retry(self):
+        rid = self.go("--worktree", "--label", "q:q1", "--review", "off", "add x",
+                      FAKE_STATUS="blocked_then_done", FAKE_WRITE="a.py=x")
+        rec = self.rec(rid)
+        self.assertEqual((rec["queue_dispatch_id"], rec["dispatch_id"]), (rid, rid + ".2"))
+        self.assertEqual([a["dispatch_id"] for a in rec["attempts"]], [rid, rid + ".2"])
+        row = self.row(rid)
+        self.assertIn("accept", row["can"])
+        self.ask("accept", job=rid, seen=row["rev"], ok=True, request_id="retry")
+        self.assertEqual((self.work / "a.py").read_text(), "x")
+
+    def test_only_a_matching_dispatch_can_continue_a_copy_in_a_subproject(self):
+        from ccx import apistart
+
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        pkg.mkdir()
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        common = dict(cwd=str(copy), asked_in=str(pkg), label="q:q1")
+        first = self.record(**common, parent_run="q-1")
+        middle = self.record(**common, resumed_from=first)
+        last = self.record(**common, resumed_from=middle)
+        local = apistart.in_folder(self.p, pkg, {}, 2.0)["line"]
+        self.assertTrue(local._ours(last))
+        original = self.rec(middle)
+        for change in (dict(run_id="different"), dict(label="q:q2"), dict(cwd=str(copy.with_name("other"))),
+                       dict(asked_in=str(main)), dict(continued=True), dict(resume_chain=0),
+                       dict(resumed_from=last), dict(resumed_from="../missing"), dict(resumed_from="missing")):
+            with self.subTest(change=change):
+                ledger.write_record(self.p.runs / middle, {**original, **change})
+                self.assertFalse(local._ours(last))
+        (self.p.runs / middle / "run.json").write_text("{", encoding="utf-8")
+        self.assertFalse(local._ours(last))
+        self.no("unreadable", "job", {"id": last})
+        self.assertEqual(next(row["can"] for row in self.ask("look")["jobs"] if row["id"] == last), [])
+
+    def queue_copy(self, name):
+        main = self.work.resolve()
+        folder = main / name
+        (folder / ".ccx").mkdir(parents=True)
+        (folder / ".ccx" / "context.md").write_text("package", encoding="utf-8")
+        copy = main.parent / ".ccx-worktrees" / main.name / name
+        copy.mkdir(parents=True)
+        self.assertEqual(queue.add(folder, "a piece", "work")["id"], "q1")
+        fields = dict(cwd=str(copy), asked_in=str(folder), label="q:q1", task_id="q1", parent_run=f"q-{name}")
+        rid = self.record(**fields)
+        ledger.write_record(self.p.runs / rid, {**self.rec(rid), "dispatch_id": rid, "queue_dispatch_id": rid})
+        return rid, fields
+
+    def test_a_new_queue_runner_can_resume_only_the_same_piece_in_the_same_copy(self):
+        from ccx import apistart
+
+        first, a = self.queue_copy("a")
+        other, b = self.queue_copy("b")
+        local = apistart.in_folder(self.p, Path(a["asked_in"]), {}, 2.0)["line"]
+        foreign = Caller("ai", "claude", Path(b["asked_in"]))
+        resumed = self.record(**{**a, "parent_run": "q-new"}, resumed_from=first, resume_chain=1, review_round=0)
+        good = {**self.rec(resumed), "dispatch_id": resumed, "queue_dispatch_id": resumed}
+        ledger.write_record(self.p.runs / resumed, good)
+        self.assertEqual(self.row(resumed)["id"], first)
+        self.assertTrue(local._ours(resumed))
+        for change in (dict(resumed_from=other), dict(resumed_from=None), dict(cwd=b["cwd"]),
+                       dict(asked_in=b["asked_in"]), dict(queue_dispatch_id=first)):
+            with self.subTest(change=change):
+                ledger.write_record(self.p.runs / resumed, {**good, **change})
+                self.no("not_found", "job", {"id": resumed}, foreign)
+                self.no("unreadable", "job", {"id": resumed})
+                self.assertFalse(local._ours(resumed))
+
+    def test_the_selected_fix_is_checked_before_a_subproject_can_resume_it(self):
+        from ccx import apistart
+
+        first, a = self.queue_copy("a")
+        other, b = self.queue_copy("b")
+        for rid in (first, other):
+            ledger.write_record(self.p.runs / rid, {**self.rec(rid), "session_id": "s", "kind": "review_issues"})
+        fix = self.record(**a, review_round=1, resumed_from=first, review_of=first, resume_chain=1, queue_dispatch_id=first)
+        good = {**self.rec(fix), "dispatch_id": fix}
+        ledger.write_record(self.p.runs / fix, good)
+        local = apistart.in_folder(self.p, Path(a["asked_in"]), {}, 2.0)["line"]
+        foreign = apistart.in_folder(self.p, Path(b["asked_in"]), {}, 2.0)["line"]
+        self.assertEqual(local._record(first)[0]["run_id"], fix)
+        for room, parent, change in ((foreign, other, dict(review_of=other)), (local, first, dict(cwd=b["cwd"])),
+                                     (local, first, dict(asked_in=b["asked_in"])), (local, first, dict(queue_dispatch_id=other)),
+                                     (local, first, dict(task_id="q2")), (local, first, dict(dispatch_id=first))):
+            with self.subTest(change=change):
+                ledger.write_record(self.p.runs / fix, {**good, **change})
+                with self.assertRaises(mcp_jobs.Rejected):
+                    room._record(parent)
+                self.no("unreadable", "job", {"id": fix})
+                self.assertFalse(local._ours(fix))
+
+    def test_a_queue_fix_must_belong_to_its_original_dispatch_and_copy(self):
+        from ccx import apistart
+
+        main = self.work.resolve()
+        first, a = self.queue_copy("a")
+        other, b = self.queue_copy("b")
+        fix = self.record(**a, review_round=1, resumed_from=first, resume_chain=1, queue_dispatch_id=first)
+        fixed = {**self.rec(fix), "dispatch_id": fix}
+        ledger.write_record(self.p.runs / fix, fixed)
+        last = self.record(**a, review_round=2, resumed_from=fix, resume_chain=2, queue_dispatch_id=first)
+        ledger.write_record(self.p.runs / last, {**self.rec(last), "dispatch_id": last})
+        local = apistart.in_folder(self.p, main / "a", {}, 2.0)["line"]
+        self.assertTrue(local._ours(last))
+        self.assertEqual(self.row(last)["id"], first)
+        foreign = Caller("ai", "claude", main / "b")
+        self.assertEqual(self.row(other, foreign)["id"], other)
+        standalone = self.record(cwd=a["cwd"], asked_in=a["asked_in"])
+        for change in (dict(resumed_from=other), dict(resumed_from=standalone), dict(queue_dispatch_id=other), dict(cwd=b["cwd"]),
+                       dict(resume_chain=0), dict(queue_dispatch_id=None),
+                       dict(asked_in=b["asked_in"]), dict(parent_run=b["parent_run"]), dict(resumed_from=None)):
+            with self.subTest(change=change):
+                ledger.write_record(self.p.runs / fix, {**fixed, **change})
+                self.no("not_found", "job", {"id": fix}, foreign)
+                self.no("unreadable", "job", {"id": last})
+                self.assertFalse(local._ours(last))
+
+    def test_a_subproject_checks_the_dispatch_of_each_attempt_and_handoff(self):
+        from ccx import apistart
+
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        pkg.mkdir()
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        common = dict(cwd=str(copy), asked_in=str(pkg), task_id="q1")
+        first = self.record(**common, label="q:q1", parent_run="q-1")
+        attempts = [{"dispatch_id": first + suffix} for suffix in ("", ".2", ".3")]
+        start = {**self.rec(first), "attempts": attempts, "dispatch_id": first + ".3", "queue_dispatch_id": first}
+        ledger.write_record(self.p.runs / first, start)
+        middle = self.record(**common, label="next", resumed_from=first, went_on_from={"run": first, "agent": "codex"})
+        last = self.record(**common, label="next", resumed_from=middle)
+        local = apistart.in_folder(self.p, pkg, {}, 2.0)["line"]
+        self.assertTrue(local._ours(first))
+        self.assertTrue(local._ours(last))
+        self.assertEqual(self.row(last)["id"], first)
+        for change in (dict(dispatch_id="foreign.3"), dict(dispatch_id=first + ".2"), dict(dispatch_id=first + ".4"),
+                       dict(queue_dispatch_id="another"), dict(attempts=[*attempts[:2], {"dispatch_id": "foreign.3"}])):
+            with self.subTest(change=change):
+                ledger.write_record(self.p.runs / first, {**start, **change})
+                self.assertFalse(local._ours(last))
+        ledger.write_record(self.p.runs / first, start)
+        handoff = self.rec(middle)
+        for change in (dict(went_on_from=None), dict(went_on_from={"run": last}), dict(asked_in=str(main)), dict(task_id="q2"),
+                       dict(cwd=str(copy.with_name("other"))), dict(dispatch_id="foreign.2")):
+            with self.subTest(change=change):
+                ledger.write_record(self.p.runs / middle, {**handoff, **change})
+                self.assertFalse(local._ours(last))
+        ledger.write_record(self.p.runs / middle, handoff)
+        ledger.write_record(self.p.runs / first, {**start, "state": "running", "attempts": attempts[:2], "current": {"n": 2}})
+        self.assertTrue(local._ours(last))
+
+    def test_a_hand_piece_number_does_not_grant_a_subproject_access_or_bypass_adoption(self):
+        from ccx import apistart
+
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        pkg.mkdir()
+        rid = self.go("--worktree", "--cwd", str(pkg), "--label", "q:q1", "--review", "off", "add x", FAKE_WRITE="a.py=x")
+        self.assertFalse(apistart.in_folder(self.p, pkg, {}, 2.0)["line"]._ours(rid))
+        self.assertEqual(self.row(rid)["project"], viewdata.project_key(main))
+        i = queue.add(main, "adopted", "work")["id"]
+        queue.update(main, i, run=rid, worktree=self.rec(rid)["cwd"], adopted=True, status="done")
+        with (mock.patch("ccx.filemoves.take") as take, mock.patch("ccx.accept.as_it_ended"),
+              mock.patch("ccx.apidoes.Does._ccx", return_value={"error": "not merged"}) as merge):
+            self.no("cannot", "accept", {"job": rid, "seen": self.row(rid)["rev"], "ok": True, "request_id": "adopted"})
+            take.assert_not_called()
+            self.assertEqual(merge.call_args.args[2:], ("q", "accept", rid, "--cwd", str(main)))
+
+    def test_an_older_copy_without_a_runner_still_requires_its_queue(self):
+        main = self.work.resolve()
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        rid = self.record(cwd=str(copy), label="q:q1")
+        i = queue.add(main, "older", "work")["id"]
+        queue.update(main, i, run=rid, worktree=str(copy), status="done", merged="abc")
+        self.assertEqual(self.row(rid)["in_folder"], "yes")
+        queue.update(main, i, run=None, merged=None)
+        self.assertNotIn("go_on", self.row(rid)["can"])
+        with mock.patch("ccx.filemoves.take") as take, mock.patch("ccx.apidoes.Does._ccx") as merge:
+            self.no("cannot", "accept", {"job": rid, "seen": self.row(rid)["rev"], "ok": True, "request_id": "lost"})
+            take.assert_not_called()
+            merge.assert_not_called()
+
+    def test_an_unreadable_or_ambiguous_adoption_never_means_standalone(self):
+        _, (side, other) = self.held_worktrees("side", "other")
+        copy = side.parent / ".ccx-worktrees" / side.name / "attempt"
+        copy.mkdir(parents=True)
+        rid = self.record(cwd=str(copy), asked_in=str(side), label="manual")
+        queue.update(side, "q1", run=rid, adopted=True, worktree=str(copy), status="done", questions=[])
+        queue.add(side, "duplicate", "work")
+        queue.update(side, "q2", run=rid, adopted=True, worktree=str(copy), status="done")
+        for damage in ("duplicate", "nested", "journal"):
+            if damage == "nested":
+                queue.update(side, "q2", run=None, worktree=None)
+                nested = side / "nested"
+                nested.mkdir()
+                subprocess.run(["git", "init", "-q"], cwd=nested, check=True)
+                ledger.write_record(self.p.runs / rid, {**self.rec(rid), "asked_in": str(nested)})
+            if damage == "journal":
+                ledger.write_record(self.p.runs / rid, {**self.rec(rid), "asked_in": str(side)})
+                with queue.journal(side, self.p).open("ab") as journal:
+                    journal.write(b'{"ev":"update","id":"q1","status":\n')
+            with (self.subTest(damage=damage), mock.patch("ccx.filemoves.take", return_value=1) as take,
+                  mock.patch("ccx.apidoes.Does._ccx", return_value={"accepted": True}) as merge):
+                row = self.row(rid)
+                out = self.api.call("accept", {"job": rid, "seen": row["rev"], "ok": True, "request_id": damage}, ME)
+                self.assertEqual(take.call_count, 0)
+                merge.assert_not_called()
+                self.assertEqual(out["error"]["code"], "cannot", out)
+        # Only a damaged queue of this copy can make its ownership uncertain.
+        free = copy.parent.parent / other.name / "free"
+        free.mkdir(parents=True)
+        run = self.record(cwd=str(free), asked_in=str(other), label="manual")
+        with (mock.patch("ccx.filemoves.take", return_value=1) as take,
+              mock.patch("ccx.apidoes.Does._ccx", return_value={})):
+            self.ask("accept", job=run, seen=self.row(run)["rev"], ok=True, request_id="elsewhere")
+            take.assert_called_once()
+
+    def test_the_adoption_and_checkout_are_rechecked_before_moving_files(self):
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        pkg.mkdir()
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        rid = self.record(cwd=str(copy), asked_in=str(pkg), label="manual")
+        before = self.row(rid)
+
+        def adopt(*args, **kwargs):
+            queue.add(main, "adopted", "work")
+            queue.update(main, "q1", run=rid, adopted=True, worktree=str(copy), status="done")
+
+        def separate(*args):
+            subprocess.run(["git", "init", "-q"], cwd=pkg, check=True)
+
+        with (mock.patch("ccx.filemoves.take", return_value=1) as take,
+              mock.patch("ccx.apidoes.Does._ccx", return_value={"accepted": True}) as merge):
+            with mock.patch("ccx.stillthere.not_wanted_back", side_effect=adopt):
+                self.no("cannot", "accept", {"job": rid, "seen": before["rev"], "ok": True, "request_id": "adopt"})
+            known = self.row(rid)
+            self.assertNotEqual(before["rev"], known["rev"])
+            with mock.patch("ccx.accept.as_it_ended", side_effect=separate):
+                self.no("cannot", "accept", {"job": rid, "seen": known["rev"], "ok": True, "request_id": "nested"})
+            take.assert_not_called()
+            merge.assert_not_called()
+        unclear = self.row(rid)
+        self.assertNotIn(unclear["rev"], (before["rev"], known["rev"]))
+        self.assertNotIn("accept", unclear["can"])
+
+    def test_a_numeric_run_id_may_already_name_a_different_piece(self):
+        _, (side,) = self.held_worktrees("side")
+        copy = side.parent / ".ccx-worktrees" / side.name / "attempt"
+        copy.mkdir(parents=True)
+        queue.add(side, "another piece", "work")
+        (self.p.runs / "1").mkdir(parents=True)
+        with mock.patch.object(ledger, "new_run_id", return_value="1"):
+            rid = self.record(cwd=str(copy), asked_in=str(side), label="q:q2", parent_run="q-2")
+        queue.update(side, "q2", run=rid, worktree=str(copy), status="done", questions=[])
+        row = self.row(rid)
+        with (mock.patch("ccx.accept.as_it_ended"),
+              mock.patch("ccx.apidoes.Does._ccx", return_value={"accepted": False}) as merge):
+            out = self.api.call("accept", {"job": rid, "seen": row["rev"], "ok": True,
+                                           "request_id": "ambiguous-number"}, ME)
+            merge.assert_not_called()
+            self.assertEqual(out["error"]["code"], "cannot", out)
+            self.assertNotIn("next", out["error"])
+
+    def test_a_single_queue_piece_cannot_claim_a_standalone_job_by_number(self):
+        _, (side,) = self.held_worktrees("side")
+        rid = self.record(cwd=str(side), label="standalone",
+                          result={"status": "blocked", "summary": "waiting", "open_questions": ["Real?"]})
+        queue.update(side, "q1", run=rid)
+        look = self.ask("look")
+        self.assertEqual([(n["job"], n["ask"]) for n in look["needs"]], [(rid, "Real?")])
+        self.assertEqual(look["unread"], ["needs"])
+        self.assertIn("go_on", look["jobs"][0]["can"])
+        copy = side.parent / ".ccx-worktrees" / side.name / "attempt"
+        copy.mkdir(parents=True)
+        manual = self.record(cwd=str(copy), label="standalone", asked_in=str(side))
+        queue.update(side, "q1", run=manual, worktree=str(copy), status="done", merged="abc")
+        self.assertEqual(self.row(manual)["in_folder"], "no")
+        queue.update(side, "q1", adopted=True)
+        self.assertEqual(self.row(manual)["in_folder"], "yes")
+
+    def listed_subproject_copy(self):
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        (pkg / ".ccx").mkdir(parents=True)
+        (pkg / ".ccx" / "context.md").write_text("package", encoding="utf-8")
+        (pkg / "README.md").write_text("package", encoding="utf-8")
+        projects.save(self.p, projects.scan([str(main)]))
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        return main, pkg, copy
+
+    def test_an_older_copy_matches_only_one_listed_subproject_before_an_answer(self):
+        self.older_copy_answer(parent_run="q-1")
+
+    def test_an_older_copy_without_parent_run_also_needs_one_matching_queue(self):
+        self.older_copy_answer()
+
+    def test_an_older_live_attempt_neither_belongs_to_the_checkout_nor_proves_its_queue(self):
+        main, pkg, copy = self.listed_subproject_copy()
+        rid = self.record(cwd=str(copy), label="q:q1")
+        for root in (main, pkg):
+            queue.add(root, "same number", "work")
+        for link in (dict(live=rid, tries=[]), dict(live=None, tries=[{"run": rid, "why": "stopped"}])):
+            with self.subTest(link=link):
+                # v0.8.2 wrote live first and only recorded run and worktree on completion.
+                queue.update(pkg, "q1", status="doing", run=None, **link)
+                for root in (main, pkg):
+                    self.no("not_found", "job", {"id": rid}, Caller("ai", "claude", root))
+                self.no("unreadable", "job", {"id": rid})
+                self.assertEqual(self.ask("look")["jobs"][0]["can"], [])
+        queue.update(pkg, "q1", status="done", run=rid, worktree=str(copy), tries=[])
+        before = self.row(rid)
+        self.assertEqual(before["project"], viewdata.project_key(pkg))
+        with (mock.patch("ccx.accept.as_it_ended", side_effect=lambda *_: queue.update(main, "q1", status="doing", live=rid)),
+              mock.patch("ccx.apidoes.Does._ccx", return_value={"accepted": True}) as merge):
+            self.no("cannot", "accept", {"job": rid, "seen": before["rev"], "ok": True, "request_id": "conflict"})
+            merge.assert_not_called()
+        self.no("unreadable", "job", {"id": rid})
+
+    def test_a_live_number_alone_cannot_hold_a_standalone_copy(self):
+        main, pkg, copy = self.listed_subproject_copy()
+        rid = self.record(cwd=str(copy), asked_in=str(main), label="manual")
+        queue.add(pkg, "other piece", "work")
+        queue.update(pkg, "q1", status="doing", live=rid)
+        with mock.patch("ccx.filemoves.take", return_value=1) as take:
+            self.ask("accept", job=rid, seen=self.row(rid)["rev"], ok=True, request_id="manual")
+            take.assert_called_once()
+
+    def test_a_queue_resume_of_an_older_copy_needs_one_matching_run_and_copy(self):
+        from ccx import decisions
+
+        main, pkg, copy = self.listed_subproject_copy()
+        first = self.record(cwd=str(copy), label="q:q1")
+        rid = self.record(cwd=str(copy), label="q:q1", parent_run="q-new", task_id="q1", review_round=0,
+                          resumed_from=first, resume_chain=1, result={"status": "blocked", "open_questions": ["Blue?"]})
+        good = {**self.rec(rid), "dispatch_id": rid, "queue_dispatch_id": rid}
+        ledger.write_record(self.p.runs / rid, good)
+        self.no("not_found", "job", {"id": first}, Caller("ai", "claude", main))
+        decisions.hold(pkg, queue.add(pkg, "piece", "work")["id"], "Blue?", "blue,red")
+        queue.update(pkg, "q1", run=rid, worktree=str(copy), tries=[{"run": first, "why": "stopped"}])
+        [need] = self.ask("look")["needs"]
+        self.assertEqual((need["job"], need["project"]), (first, viewdata.project_key(pkg)))
+        self.assertNotIn("go_on", self.row(rid)["can"])
+        self.no("not_found", "job", {"id": first}, Caller("ai", "claude", main))
+        for change in (dict(cwd=str(copy.with_name("wrong"))), dict(asked_in=str(pkg)), dict(task_id="q2"),
+                       dict(label="q:q2", task_id="q2"), dict(queue_dispatch_id=first), dict(dispatch_id=first),
+                       dict(review_of=first), dict(review_round=1, queue_dispatch_id=first),
+                       dict(went_on_from={"run": first})):
+            with self.subTest(change=change):
+                ledger.write_record(self.p.runs / rid, {**good, **change})
+                self.no("unreadable", "job", {"id": rid})
+                self.assertEqual(self.ask("look")["needs"], [])
+        # A message on the side has no job of its own. Neither id can stand for a queue resume.
+        ledger.write_record(self.p.runs / rid, {**good, "resume_chain": 0})
+        self.no("not_found", "job", {"id": rid})
+        self.no("unreadable", "job", {"id": first})
+        self.assertEqual(self.ask("look")["needs"], [])
+        queue.update(pkg, "q1", tries=[])
+        self.no("not_found", "job", {"id": first}, Caller("ai", "claude", main))
+        ledger.write_record(self.p.runs / rid, good)
+        queue.add(main, "same number", "work")
+        queue.update(main, "q1", run=first, worktree=str(copy))
+        self.no("unreadable", "job", {"id": first})
+        self.no("changed", "answer", {"need": need["id"], "option": "blue", "request_id": "two"})
+        queue.update(main, "q1", run=None)
+        self.assertTrue(self.ask("answer", need=need["id"], option="blue", request_id="one")["done"]["did"])
+
+    def older_copy_answer(self, **runner):
+        from ccx import decisions
+
+        main, pkg, copy = self.listed_subproject_copy()
+        rid = self.record(cwd=str(copy), label="q:q1", **runner,
+                          result={"status": "blocked", "summary": "waiting", "open_questions": ["Which colour?"]})
+        if not runner:  # A queue before parent_run was recorded already kept its dispatch.
+            ledger.write_record(self.p.runs / rid, {**self.rec(rid), "task_id": "q1", "dispatch_id": rid, "queue_dispatch_id": rid})
+        decisions.hold(pkg, queue.add(pkg, "pkg piece", "work")["id"], "Which colour?", "blue,red")
+        queue.update(pkg, "q1", run=rid, worktree=str(copy))
+        look = self.ask("look")
+        [row] = look["jobs"]
+        self.assertNotIn("go_on", row["can"])
+        [need] = look["needs"]
+        self.assertEqual((need["job"], need["project"], row["project"]), (rid, viewdata.project_key(pkg), viewdata.project_key(pkg)))
+        self.assertIn(f"ccx q{runroot.in_folder(pkg)} decide q1.1", need["yourself"])
+        self.assertNotIn("unread", look)
+        self.assertEqual(self.ask("look", caller=Caller("ai", "claude", main))["jobs"], [])
+
+        with mock.patch("ccx.queueruns._top", side_effect=PermissionError("busy")):
+            uncertain = self.ask("look")
+            self.assertEqual(uncertain["needs"], [])
+            self.assertNotIn("go_on", uncertain["jobs"][0]["can"])
+        with mock.patch("ccx.queueruns._top", return_value=str(pkg)):  # a separate nested checkout
+            self.no("not_found", "job", {"id": rid}, Caller("ai", "claude", pkg))
+            self.no("not_found", "job", {"id": rid}, Caller("ai", "claude", main))
+            self.assertEqual(self.ask("look")["needs"], [])
+        queue.update(pkg, "q1", worktree=str(copy.with_name("wrong")))
+        self.no("changed", "answer", {"need": need["id"], "option": "red", "request_id": "old"})
+        self.assertIsNotNone(queue.open_question(queue.load(pkg)["items"]["q1"]))
+        queue.update(pkg, "q1", worktree=str(copy))
+        queue.add(main, "same number", "work")
+        queue.update(main, "q1", run=rid, worktree=str(copy))
+        ambiguous = self.ask("look")
+        self.assertIn("needs", ambiguous["unread"])
+        self.assertNotIn("go_on", ambiguous["jobs"][0]["can"])
+        self.assertEqual(ambiguous["needs"], [])
+        self.no("unreadable", "go_on", {"job": rid, "seen": ambiguous["jobs"][0]["rev"], "request_id": "twice"})
+        queue.update(main, "q1", run=None)
+        self.assertTrue(self.ask("answer", need=need["id"], option="blue", request_id="pkg")["done"]["did"])
+        self.assertIsNone(queue.open_question(queue.load(pkg)["items"]["q1"]))
+
+    def test_continuing_an_older_copy_needs_its_current_queue_owner(self):
+        from ccx import apistart, mcp_jobs
+
+        main, pkg, copy = self.listed_subproject_copy()
+        rid = self.record(cwd=str(copy), label="q:q1")
+        for root in (main, pkg):
+            queue.add(root, "same number", "work")
+        line = apistart.in_folder(self.p, pkg, {}, 2.0)["line"]
+        self.assertFalse(line._ours(rid))       # a handwritten label
+        queue.update(pkg, "q1", run=rid, worktree=str(copy), status="done")
+        self.assertTrue(line._ours(rid))
+        self.assertFalse(mcp_jobs.Jobs._ours(line, rid))
+        queue.update(main, "q1", live=rid, status="doing")
+        self.assertFalse(line._ours(rid))
+        queue.update(main, "q1", live=None, status="todo")
+        queue.update(pkg, "q1", status="doing", live=rid)
+        self.assertFalse(line._ours(rid))       # only the queue can continue the piece
+        queue.update(pkg, "q1", live=None, status="done", worktree=str(copy.with_name("other")))
+        self.assertFalse(line._ours(rid))
+        queue.update(pkg, "q1", worktree=str(copy))
+        self.assertTrue(line._ours(rid))
+        queue.update(pkg, "q1", run=None)
+        queue.update(main, "q1", run=rid, worktree=str(copy), status="done")
+        self.assertFalse(line._ours(rid))
+
+    def test_an_older_handoff_must_descend_from_the_queues_current_run(self):
+        from ccx import apistart
+
+        main, pkg, copy = self.listed_subproject_copy()
+        first = self.record(cwd=str(copy), label="q:q1", task_id="q1")
+        common = dict(cwd=str(copy), label="next", task_id="q1")
+        handoff = self.record(**common, resumed_from=first, went_on_from={"run": first})
+        last = self.record(**common, resumed_from=handoff)
+        line = apistart.in_folder(self.p, pkg, {}, 2.0)["line"]
+        for root in (main, pkg):
+            queue.add(root, "same number", "work")
+        queue.update(pkg, "q1", run=first, worktree=str(copy), status="done")
+        self.assertTrue(line._ours(last))
+        self.assertFalse(mcp_jobs.Jobs._ours(line, last))
+        good = self.rec(handoff)
+        for change in (dict(resumed_from="missing"), dict(resumed_from=last), dict(resume_chain=0),
+                       dict(went_on_from=None), dict(went_on_from={"run": last}), dict(task_id="q2"),
+                       dict(cwd=str(copy.with_name("other"))), dict(dispatch_id=first)):
+            with self.subTest(change=change):
+                ledger.write_record(self.p.runs / handoff, {**good, **change})
+                self.assertFalse(line._ours(last))
+        ledger.write_record(self.p.runs / handoff, good)
+        queue.update(main, "q1", status="doing", live=last)
+        self.assertFalse(line._ours(last))
+        queue.update(main, "q1", status="todo", live=None)
+        queue.update(pkg, "q1", status="doing", live=first)
+        self.assertFalse(line._ours(last))
+        queue.update(pkg, "q1", status="done", live=None, worktree=str(copy.with_name("other")))
+        self.assertFalse(line._ours(last))
+        sibling = self.record(cwd=str(copy), label="q:q1", task_id="q1", resumed_from=first)
+        queue.update(pkg, "q1", run=sibling, worktree=str(copy))
+        self.assertTrue(line._ours(sibling))
+        self.assertFalse(line._ours(last))
+
+    def test_accept_checks_the_folder_that_identified_an_older_copy(self):
+        main, pkg, copy = self.listed_subproject_copy()
+        rid = self.record(cwd=str(copy), label="q:q1", parent_run="q-1")
+        for root in (main, pkg):
+            queue.add(root, "same number", "work")
+        queue.update(pkg, "q1", run=rid, worktree=str(copy), status="done")
+        before = self.row(rid)
+        with (mock.patch("ccx.accept.as_it_ended"), mock.patch("ccx.filemoves.take") as take,
+              mock.patch("ccx.apidoes.Does._ccx", return_value={"error": "not merged"}) as merge):
+            self.no("cannot", "accept", {"job": rid, "seen": before["rev"], "ok": True, "request_id": "in-pkg"})
+            self.assertEqual(merge.call_args.args[2:], ("q", "accept", rid, "--cwd", str(pkg)))
+            merge.reset_mock()
+            queue.update(pkg, "q1", run=None)
+            queue.update(main, "q1", run=rid, worktree=str(copy), status="done")
+            self.no("changed", "accept", {"job": rid, "seen": before["rev"], "ok": True, "request_id": "moved"})
+            merge.assert_not_called()
+            take.assert_not_called()
+
+    def test_a_subproject_queue_can_own_a_run_in_a_copy_of_the_whole_repository(self):
+        from ccx import decisions
+
+        main, pkg, copy = self.listed_subproject_copy()
+        rid = self.record(cwd=str(copy), label="q:q1", asked_in=str(pkg), parent_run="q-1",
+                          result={"status": "blocked", "summary": "waiting", "open_questions": ["Which colour?"]})
+        decisions.hold(pkg, queue.add(pkg, "pkg piece", "work")["id"], "Which colour?", "blue,red")
+        queue.update(pkg, "q1", run=rid, worktree=str(copy))
+        look = self.ask("look")
+        [need], [row] = look["needs"], look["jobs"]
+        self.assertEqual((need["project"], row["project"], need["job"]), (viewdata.project_key(pkg), viewdata.project_key(pkg), rid))
+        self.assertIn(f"ccx q{runroot.in_folder(pkg)} decide q1.1", need["yourself"])
+        self.assertNotIn("unread", look)
+        queue.add(main, "wrong queue", "work")
+        queue.update(main, "q1", run=rid, worktree=str(copy))
+        self.assertIn(runroot.in_folder(pkg), self.row(rid)["proof_why"])
+        self.assertEqual(self.ask("look", caller=Caller("ai", "claude", main))["needs"], [])
+
+    def test_refresh_checks_the_git_owner_again_after_failure_and_after_a_new_repository(self):
+        main = self.work.resolve()
+        pkg = main / "pkg"
+        pkg.mkdir()
+        copy = main.parent / ".ccx-worktrees" / main.name / "attempt"
+        copy.mkdir(parents=True)
+        rid = self.record(cwd=str(copy), label="q:q1", asked_in=str(pkg), parent_run="q-1")
+        queue.add(pkg, "pkg piece", "work")
+        queue.update(pkg, "q1", run=rid, worktree=str(copy), status="done", merged="abc")
+        with mock.patch("ccx.queueruns.subprocess") as processes:
+            processes.run.return_value = subprocess.CompletedProcess([], 128, "", "temporary failure")
+            self.assertEqual(self.ask("look", caller=Caller("ai", "claude", main))["jobs"], [])
+        row = self.row(rid)
+        self.assertEqual((row["project"], row["in_folder"]), (viewdata.project_key(pkg), "yes"))
+        subprocess.run(["git", "init", "-q"], cwd=pkg, check=True)
+        for root in (main, pkg):
+            self.assertEqual(self.ask("look", caller=Caller("ai", "claude", root))["jobs"], [])
+        [unknown] = self.ask("look")["jobs"]
+        self.assertEqual((unknown["id"], unknown["state"], unknown["can"]), (rid, "unreadable", []))
+
+    def test_a_bad_parent_in_a_list_with_a_yes_only_hides_its_piece(self):
+        from ccx import decisions, nod
+
+        _, (side, other) = self.held_worktrees("side", "other")
+        decisions.hold(side, queue.add(side, "good", "work")["id"], "Another?", None)
+        nod.give(side)
+        queue.update(side, "q1", part=True, parent=[])
+        look = self.ask("look")
+        self.assertEqual(look["unread"], ["needs"])
+        self.assertCountEqual([n["ask"] for n in look["needs"]], ["Which colour?", "Another?"])
+        [answer] = [n for n in look["needs"] if n["ask"] == "Another?"]
+        self.assertTrue(self.ask("answer", need=answer["id"], say="yes", request_id="good")["done"]["did"])
+
+    def test_one_bad_catalog_entry_leaves_verified_queue_questions_visible(self):
+        cat, (side,) = self.held_worktrees("side")
+        cat["projects"].append({})
+        projects.save(self.p, cat)
+        look = self.ask("look", only=["projects", "needs"])
+        [need] = look["needs"]
+        self.assertIn("projects", look["unread"])
+        self.assertIn(f"ccx q{runroot.in_folder(side)} decide q1.1", need["yourself"])
+        self.assertEqual([p["id"] for p in look["projects"]], [need["project"]])
+
+    def test_a_damaged_piece_does_not_release_its_attempt_or_hold_a_standalone_job(self):
+        _, (side,) = self.held_worktrees("side")
+        result = {"status": "blocked", "summary": "waiting", "open_questions": ["Which colour?"]}
+        rid = self.record(cwd=str(side), label="q:q1", parent_run="q-1", result=result)
+        other = self.record(cwd=str(side), label="manual", result=result)
+        for link in ("run", "live", "tries"):
+            with self.subTest(link=link):
+                queue.update(side, "q1", run=rid if link == "run" else None, live=rid if link == "live" else None,
+                             tries=[{"run": rid, "why": "stopped"}] if link == "tries" else [], questions=[None])
+                look = self.ask("look")
+                rows = {j["id"]: j for j in look["jobs"]}
+                self.assertIn("needs", look["unread"])
+                self.assertNotIn("go_on", rows[rid]["can"])
+                self.assertIn("go_on", rows[other]["can"])
+                self.assertEqual([n["job"] for n in look["needs"]], [other])
+
+    def test_a_bad_attempt_only_hides_its_piece(self):
+        from ccx import decisions
+
+        _, (side, other) = self.held_worktrees("side", "other")
+        decisions.hold(side, queue.add(side, "good", "work")["id"], "Another?", None)
+        for tries in ([None], [{"run": [], "why": "oops"}], 1):
+            with self.subTest(tries=tries):
+                queue.update(side, "q1", tries=tries)
+                look = self.ask("look")
+                self.assertEqual(look.get("unread"), ["needs"])
+                self.assertCountEqual([n["ask"] for n in look["needs"]], ["Which colour?", "Another?"])
+                self.assertIn(runroot.in_folder(other), next(n["yourself"] for n in look["needs"] if n["ask"] == "Which colour?"))
+
+    def test_matching_main_and_linked_titles_still_show_the_queue(self):
+        from ccx import decisions
+
+        main = self.work.resolve()
+        _, (side, namesake) = self.held_worktrees("topic", f"elsewhere/{main.name}")
+        decisions.hold(main, queue.add(main, side.name, "work")["id"], "Which colour?", "blue,red")
+        for title in (side.name, main.name):
+            for root in (main, side, namesake):
+                queue.update(root, "q1", title=title)
+            needs = self.ask("look", only=["needs"])["needs"]
+            self.assertEqual(len({n["why"] for n in needs}), 3)
+            for root in (main, side, namesake):
+                [need] = [n for n in needs if runroot.in_folder(root) in n["yourself"]]
+                self.assertIn(root.name, need["why"])
+                self.assertIn(title, need["why"])
+                if root != side:
+                    self.assertIn(root.parent.name, need["why"])
+
+    def test_identical_worktree_questions_name_the_folder_without_secrets(self):
+        secret = "sk-" + "a1b2" * 8
+        _, roots = self.held_worktrees("left/topic", "right/topic", secret)
+        for root in roots:
+            queue.update(root, "q1", title="same title")
+        needs = self.ask("look", only=["needs"])["needs"]
+        self.assertEqual(len({n["why"] for n in needs}), 3)
+        for name in ("left", "right"):
+            [n] = [n for n in needs if name in n["why"]]
+            self.assertIn("topic", n["why"])
+            self.assertIn("same title", n["why"])
+            self.assertIn(name, n["yourself"])
+        self.assertNotIn(secret, str(needs))
+
+    def test_identical_cap_reminders_name_their_queues_without_a_safe_command(self):
+        main = self.work.resolve()
+        secret = "sk-" + "a1b2" * 8
+        _, roots = self.held_worktrees("left/topic", "right/topic", secret)
+        (main / ".ccx").mkdir(exist_ok=True)
+        (main / ".ccx" / "context.md").write_text("main", encoding="utf-8")
+        for root in roots:
+            queue.update(root, "q1", title="same title", status="blocked", questions=[], why=queue.STOPPED,
+                         cap_hit={"said": "used up", "usd": 1.25})
+        needs = self.ask("look", only=["needs"])["needs"]
+        self.assertEqual([n["kind"] for n in needs], ["cap"] * 3)
+        self.assertNotIn("ccx q", str(needs))
+        self.assertNotIn(secret, str(needs))
+        visible = [n["why"] + " " + n["yourself"] for n in needs]
+        self.assertEqual(len(set(visible)), 3)
+        for name in ("left", "right"):
+            [text] = [s for s in visible if name in s]
+            self.assertIn("topic", text)
+            self.assertIn("same title", text)
+
+    def test_a_failed_git_lookup_does_not_turn_a_worktree_into_a_plain_folder(self):
+        from ccx import project
+
+        _, (side,) = self.held_worktrees("side")
+        piece = queue.add(side, "spent", "work")
+        queue.update(side, piece["id"], status="blocked", why=queue.STOPPED, cap_hit={"said": "used up", "usd": 1.25})
+        before = self.ask("look", only=["needs"])
+        self.assertEqual(len(before["needs"]), 2)
+        self.assertTrue(all("--cwd" in n["yourself"] for n in before["needs"]))
+        with mock.patch.object(project, "_rev_parse", return_value=subprocess.CompletedProcess([], 128, "", "git failed")):
+            now = self.ask("look", only=["needs"])
+            self.assertEqual({n["kind"] for n in now["needs"]}, {"question", "cap"})
+            self.assertNotIn("--cwd", str(now["needs"]))
+            self.assertIn("needs", self.ask("changes", since=before["upto"])["again"])
+
+    def test_an_answer_rechecks_the_folder_after_writing(self):
+        from ccx import decisions
+
+        main = self.work.resolve()
+        _, (side,) = self.held_worktrees("side")
+        [need] = self.ask("look", only=["needs"])["needs"]
+        self.assertIn("decide q1.1", need["yourself"])
+
+        def change(*args, decide=decisions.decide):
+            answered = decide(*args)
+            (main / ".ccx").mkdir(exist_ok=True)
+            (main / ".ccx" / "context.md").write_text("main", encoding="utf-8")
+            return answered
+
+        with mock.patch.object(decisions, "decide", change), mock.patch("ccx.commands.list_on.news") as start:
+            done = self.ask("answer", need=need["id"], option="blue", request_id="ok")["done"]
+        start.assert_not_called()
+        self.assertNotIn("--cwd", done["say"])
+        self.assertEqual(queue.load(side)["items"]["q1"]["questions"][0]["answer"], "blue")
+
+    def test_worktree_questions_require_the_callers_own_project(self):
+        self.held_worktrees("side")
+        other = self.work.parent / "other"
+        other.mkdir()
+        with mock.patch.object(viewdata, "project_key", return_value="p0000000001"):
+            mine = self.ask("look", only=["needs"], caller=Caller("ai", "claude", self.work))
+            self.assertEqual([n["ask"] for n in mine["needs"]], ["Which colour?"])
+            elsewhere = self.ask("look", only=["needs"], caller=Caller("ai", "claude", other))
+            self.assertEqual(elsewhere["needs"], [])
+            self.assertEqual(elsewhere["unread"], ["needs"])
+            self.record(cwd=str(other))
+            ambiguous = self.ask("look", only=["needs"])
+            self.assertEqual(ambiguous["needs"], [])
+            self.assertEqual(ambiguous["unread"], ["needs"])
+
+    def test_linked_question_commands_must_select_the_actual_queue(self):
+        from ccx import decisions, queuerules
+
+        main = self.work.resolve()
+        _, (left, right, special) = self.held_worktrees("left", "right", "docs & tests")
+        decisions.hold(main, queue.add(main, main.name, "work")["id"], "Which colour?", "blue,red")
+        before = self.ask("look")
+        (main / ".ccx" / "context.md").write_text("main", encoding="utf-8")
+        self.assertEqual(queuerules.root_of(SimpleNamespace(cwd=str(left))), main)
+        self.assertIn("needs", self.ask("changes", since=before["upto"])["again"])
+        (right / ".ccx" / "context.md").write_text("right", encoding="utf-8")
+        (special / ".ccx" / "context.md").write_text("special", encoding="utf-8")
+        for root, lang, said in ((left, "en", "original queue"), (special, "zh", "原队列")):
+            by = {n["why"]: n for n in self.ask("look", lang=lang)["needs"]}
+            for safe in (main, right):
+                self.assertIn(f"ccx q{runroot.in_folder(safe)} decide q1.1", by[safe.name]["yourself"])
+            need = by[root.name]
+            self.assertNotIn("yourself", need)
+            answer = self.ask("answer", need=need["id"], option="red", request_id=lang, lang=lang)
+            self.assertNotIn("ccx q", answer["done"]["say"])
+            self.assertIn(said, answer["done"]["say"])
+            self.assertEqual(queue.load(root)["items"]["q1"]["questions"][0]["answer"], "red")
+            self.assertIn("q1", decisions.held(queue.load(main)))
+
     def test_two_pages_opened_in_two_projects_do_not_wake_each_other(self):
         """Where a page was opened and what was named in it are its own; what is new for everybody still is."""
         beside = [Path(self.tmp.name) / n for n in ("one", "two", "three")]
@@ -1281,6 +2539,20 @@ class TestReads(AdapterEnv):
                 if not got["more"]:
                     break
         self.assertEqual(seen, ids)
+
+    def test_dismissing_the_first_round_of_a_private_copy_keeps_its_resume_visible(self):
+        first = self.go("--worktree", "--review", "off", "add x", FAKE_WRITE="a.py=x")
+        again = self.ccx("resume", first, "add y", env={"FAKE_WRITE": "b.py=y"})
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        last = json.loads(again.stdout)["run_id"]
+        self.assertEqual(self.row(last)["id"], first)
+        gone = self.ccx("verify", first, "--dismiss")
+        self.assertEqual(gone.returncode, 0, gone.stdout + gone.stderr)
+        self.assertTrue(self.rec(first)["dismissed"])
+        self.no("not_found", "job", {"id": first})
+        self.assertEqual(self.row(last)["id"], last)
+        self.assertIn("go_on", self.row(last)["can"])
+        self.assertEqual([row["id"] for row in self.ask("look")["jobs"]], [last])
 
     def test_a_job_that_is_gone_makes_the_list_new(self):
         rid = self.record()

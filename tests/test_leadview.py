@@ -447,7 +447,8 @@ class TestReceiptHonesty(Env):
         original = self.record(out)
         parent, child = ledger.new_run_id(p), ledger.new_run_id(p)
         ledger.write_record(p.runs / parent, {**original, "run_id": parent, "kind": "review_issues"})
-        ledger.write_record(p.runs / child, {**original, "run_id": child, "resumed_from": parent, "review_round": 1})
+        ledger.write_record(p.runs / child, {**original, "run_id": child, "resumed_from": parent,
+                                             "review_round": 1, "resume_chain": 1})
         shown = self.run_json("show", parent)
         self.assertEqual(shown["fix_round"], "finishing")
         self.assertFalse(shown["ok"])

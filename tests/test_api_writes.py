@@ -64,6 +64,157 @@ class Writes(Calls):
 
 
 class TestGoOn(Writes):
+    def test_the_subprojects_question_in_a_copy_can_be_answered_in_place(self):
+        self.answer_in_subproject(after_resume=False)
+
+    def test_the_subprojects_question_after_a_terminal_resume_stays_in_the_copy(self):
+        self.answer_in_subproject(after_resume=True)
+
+    def subproject_copy(self):
+        pkg = self.work.resolve() / "pkg"
+        pkg.mkdir()
+        (pkg / ".gitignore").write_text(".ccx/\n", encoding="utf-8")
+        subprocess.run(["git", "add", "--", ".gitignore"], cwd=pkg, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-qm", "pkg"], cwd=pkg, check=True, capture_output=True)
+        self.known(pkg)
+        for title in ("add y to b.py", "beside it"):
+            self.ccx("q", "add", "--cwd", str(pkg), "--to", "codex", "--mode", "write", title)
+        said = self.ccx("q", "run", "--cwd", str(pkg), "--max", "2", env={"FAKE_WRITE": "b.py=y = 2"})
+        it = queue.load(pkg)["items"]["q1"]
+        self.assertTrue(it.get("worktree"), said.stdout + said.stderr)
+        return pkg, it
+
+    def test_queue_can_resume_an_older_run_in_the_project_itself(self):
+        # A single reader runs in the project even if it has no worktree.
+        self.ccx("q", "add", "--cwd", str(self.work), "--to", "codex", "--mode", "read", "list the inputs")
+        self.ccx("q", "run", "--cwd", str(self.work))
+        first = queue.load(self.work)["items"]["q1"]["run"]
+        old = ledger.load_run(self.p, first)
+        self.assertEqual(Path(old["cwd"]), self.work)
+        self.assertNotIn("asked_in", old)
+        del old["parent_run"]
+        ledger.write_record(self.p.runs / first, old)
+        queue.update(self.work, "q1", status="todo", resume=True)
+        result = self.ccx("q", "run", "--cwd", str(self.work))
+        rid = queue.load(self.work)["items"]["q1"]["run"]
+        self.assertNotEqual(first, rid, result.stdout + result.stderr)
+        current = ledger.load_run(self.p, rid)
+        self.assertEqual((current["resumed_from"], current["cwd"]), (first, old["cwd"]))
+        self.assertTrue(current["parent_run"].startswith("q-"))
+        self.assertEqual(self.ask("job", Caller("ai", "claude", self.work), id=rid)["job"]["id"], first)
+
+    def older_subproject_copy(self):
+        pkg, it = self.subproject_copy()
+        first = it["run"]
+        old = ledger.load_run(self.p, first)
+        # Older queues kept task and dispatch ids, but neither of these two fields.
+        del old["parent_run"], old["asked_in"]
+        ledger.write_record(self.p.runs / first, old)
+        return pkg, it
+
+    def test_a_new_queue_run_continues_a_copy_from_before_parent_run(self):
+        self.continue_older_copy(after_resume=False)
+
+    def test_an_older_queue_copy_can_continue_after_a_terminal_resume(self):
+        self.continue_older_copy(after_resume=True)
+
+    def continue_older_copy(self, *, after_resume):
+        pkg, it = self.older_subproject_copy()
+        first = it["run"]
+        old = ledger.load_run(self.p, first)
+        queue.update(pkg, "q1", status="todo", resume=True)
+        result = self.ccx("q", "run", "--cwd", str(pkg), env={"FAKE_WRITE": "b.py=y = 3"})
+        item = queue.load(pkg)["items"]["q1"]
+        rid = item["run"]
+        self.assertNotEqual(rid, first, result.stdout + result.stderr)
+        new = ledger.load_run(self.p, rid)
+        self.assertEqual((new["resumed_from"], new["resume_chain"], new["review_round"]), (first, 1, 0))
+        self.assertTrue(new["parent_run"].startswith("q-"))
+        self.assertNotIn("asked_in", new)
+        self.assertEqual((new["task_id"], new["dispatch_id"], new["queue_dispatch_id"]), ("q1", rid, rid))
+        self.assertEqual((new["cwd"], item["worktree"]), (old["cwd"], old["cwd"]))
+        self.assertEqual((Path(old["cwd"]) / "b.py").read_text(), "y = 3")
+        self.assertFalse((self.work / "b.py").exists())
+        if after_resume:
+            rid = self.terminal("resume", rid, "one more", what="b.py=y = 4")["run_id"]
+            self.assertEqual(ledger.load_run(self.p, rid)["resumed_from"], item["run"])
+            self.assertEqual(queue.load(pkg)["items"]["q1"]["run"], item["run"])
+        self.assertEqual(self.ask("job", Caller("ai", "claude", pkg), id=rid)["job"]["id"], first)
+        self.no("not_found", "job", Caller("ai", "claude", self.work), id=first)
+        row = self.ask("job", id=rid)["job"]
+        with writes("c.py=z = 3"):
+            got = self.ask("go_on", job=first, seen=row["rev"], say="add c", request_id="continue-old")["done"]
+            self.assertEqual((got["did"], got["job"]["id"]), (True, first))
+            self.assertEqual(self.ended(first)["project"], row["project"])
+        self.assertEqual((Path(old["cwd"]) / "c.py").read_text(), "z = 3")
+        self.assertFalse((self.work / "c.py").exists())
+
+    def test_the_subproject_can_continue_after_a_relabelled_handoff_and_a_resume(self):
+        self.continue_after_handoff(older=False)
+
+    def test_an_older_queue_copy_can_continue_after_a_relabelled_handoff_and_a_resume(self):
+        self.continue_after_handoff(older=True)
+
+    def continue_after_handoff(self, *, older):
+        from ccx import apistart
+
+        pkg, it = self.older_subproject_copy() if older else self.subproject_copy()
+        first = it["run"]
+        next_id = self.terminal("run", "--after", first, "--to", "claude", "--label", "next",
+                                "--force", "one more", what="b.py=y = 3")["run_id"]
+        handoff = ledger.load_run(self.p, next_id)
+        self.assertEqual((handoff["went_on_from"]["run"], handoff["label"]), (first, "next"))
+        last = self.terminal("resume", next_id, "update it", what="b.py=y = 4")["run_id"]
+        rec = ledger.load_run(self.p, last)
+        self.assertEqual((rec["resumed_from"], rec["label"]), (next_id, "next"))
+        if older:
+            self.assertNotIn("asked_in", rec)
+        else:
+            self.assertEqual(Path(rec["asked_in"]), pkg)
+        row = self.ask("job", id=last)["job"]
+        self.assertEqual(row["id"], first)
+        with writes("c.py=z = 3"):
+            got = self.ask("go_on", job=first, seen=row["rev"], say="add c", request_id="again")["done"]
+            self.assertEqual((got["did"], got["job"]["id"]), (True, first))
+            self.assertEqual(self.ended(first)["project"], row["project"])
+        self.assertEqual((Path(it["worktree"]) / "c.py").read_text(), "z = 3")
+        self.assertFalse((self.work / "c.py").exists())
+        local = apistart.in_folder(self.p, pkg, {}, 2.0)["line"]
+        self.assertTrue(local._ours(next_id))
+        self.assertFalse(mcp_jobs.Jobs._ours(local, last))
+
+    def answer_in_subproject(self, *, after_resume):
+        from ccx import apistart
+
+        pkg, it = self.subproject_copy()
+        first = rid = it["run"]
+        if after_resume:
+            rid = self.terminal("resume", first, "one more", what="b.py=y = 3")["run_id"]
+        rec = ledger.load_run(self.p, rid)
+        if after_resume:
+            self.assertEqual(rec["resumed_from"], first)
+            self.assertNotIn("parent_run", rec)
+        self.assertEqual(Path(rec["asked_in"]), pkg)
+        sibling = pkg.with_name("other")
+        sibling.mkdir()
+        local = apistart.in_folder(self.p, pkg, {}, 2.0)["line"]
+        self.assertFalse(mcp_jobs.Jobs._ours(local, rid))
+        self.assertFalse(apistart.in_folder(self.p, sibling, {}, 2.0)["line"]._ours(rid))
+        with mock.patch("ccx.queueruns._top", side_effect=PermissionError("busy")):
+            self.assertFalse(local._ours(rid))
+        self.assertTrue(local._ours(rid))
+        ledger.write_record(self.p.runs / rid, {**rec, "ok": False, "result": {
+            "status": "blocked", "summary": "", "open_questions": ["Which zone?"]}})
+        [need] = [n for n in self.ask("look")["needs"] if n.get("job") == first]
+        self.assertIn("answer", self.ask("job", id=first)["job"]["can"])
+        with writes("c.py=z = 3"):
+            got = self.ask("answer", need=need["id"], say="shop", request_id="shop")["done"]
+            self.assertEqual((got["did"], got["job"]["id"]), (True, first))
+            after = self.ended(first)
+            self.assertEqual(after["project"], need["project"])
+        self.assertEqual((Path(it["worktree"]) / "c.py").read_text(), "z = 3")
+        self.assertFalse((self.work / "c.py").exists())
+
     def test_the_same_job_goes_on_once(self):
         row = self.made()
         self.no("changed", "go_on", job=row["id"], seen="r-old", say="and y", request_id="g0")
@@ -853,6 +1004,19 @@ class TestAccept(Writes):
     def test_two_rounds_undone_here_and_then_merged_by_git(self):
         self.undone_and_merged(2)
 
+    def test_a_third_round_can_come_in_after_two_queue_merges(self):
+        one = self.merged()
+        self.on(one, "c.py=z = 3", 1)
+        two = next(r for r in reversed(self.rounds()) if ledger.job_of(self.p.runs / r) == ledger.job_of(self.p.runs / one))
+        said = self.ccx("q", "accept", two, "--cwd", str(self.work))
+        self.assertTrue((self.work / "c.py").exists(), said.stdout + said.stderr)
+        rows = queue.load(self.work)["items"].values()
+        self.assertCountEqual([r["run"] for r in rows if r.get("adopted") and r.get("merged")], [one, two])
+        row = self.on(one, "d.py=w = 4", 2)
+        self.assertIn("accept", row["can"])
+        self.ask("accept", job=one, seen=row["rev"], ok=True, request_id="third")
+        self.assertEqual((self.work / "d.py").read_text(), "w = 4")
+
     def test_two_merges_of_one_job_go_out_one_by_one(self):
         """While one of them stays, the job is not undone, and the row changes with each. The branch may be gone by then."""
         one = self.merged()
@@ -1004,7 +1168,8 @@ class TestAccept(Writes):
         mine.write_bytes(b"y = 3")
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.work, capture_output=True, text=True).stdout
         got = self.api.call("accept", {"job": it["run"], "seen": row["rev"], "ok": True, "request_id": "a"}, ME)["error"]
-        self.assertTrue(got["code"] == "cannot" and "b.py" in got["say"] and got["next"].startswith("ccx q accept q1"), got)
+        self.assertTrue(got["code"] == "cannot" and "b.py" in got["say"] and got["next"].startswith(f"ccx q accept {it['run']} --cwd "), got)
+        self.assertIn(str(self.work.resolve()), got["next"])
         self.assertEqual((subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.work, capture_output=True, text=True).stdout, mine.read_bytes()), (head, b"y = 3"))
         look = json.loads(self.ccx("q", "accept", "q1", "--dry-run", "--cwd", str(self.work)).stdout)
         self.assertIn("b.py", look["plan"][0]["changed_after"])

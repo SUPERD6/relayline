@@ -17,15 +17,16 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from . import agents, apispec, available, holds, jobcost, joblimits, ledger, livecap, nod, project, projects, queue, review_tests, viewdata, waiting
+from . import agents, apispec, available, holds, jobcost, joblimits, ledger, livecap, nod, project, projects, queue, queueruns, review_tests, viewdata, waiting
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, told, unreadable, when
 from .config import hub_away
 from .decisions import describe, shown
+from .gitpaths import worktree_repo
 from .lang import say
 from .leadview import waits_for_the_person
 from .metering import cost_unknown
 from .needsyou import answer_line, raised_cap
-from .runroot import capped_piece, in_folder
+from .runroot import capped_piece, in_folder, project_root, queue_piece
 from .viewreader import Reader
 
 PARTS = ("projects", "agents", "spend", "jobs", "needs")
@@ -46,6 +47,18 @@ def signed_in(login: dict) -> str:
 def unsaid(row: dict) -> dict:
     """Without the sentence in a change of hands."""
     return {k: {n: x for n, x in v.items() if n != "why"} if k in ("moved", "handed_to") and isinstance(v, dict) else v for k, v in row.items()}
+
+
+def _piece_runs(it: dict, *, attempts: set[str] | None = None) -> set[str]:
+    """All references when checking a piece. When looking for owners, live and previous
+    attempts can put an old queue copy in doubt, but cannot claim an independent run."""
+    ids = [it.get("live")]
+    if isinstance(tries := it.get("tries"), list):
+        ids.extend(t.get("run") for t in tries if isinstance(t, dict))
+    refs = {rid for rid in ids if isinstance(rid, str) and rid and (attempts is None or rid in attempts)}
+    if isinstance(rid := it.get("run"), str) and rid:
+        refs.add(rid)
+    return refs
 
 
 class Refused(Exception):
@@ -212,8 +225,11 @@ class Reads:
         self.listed: dict[str, str] = {}                   # the projects every caller has, by the name they have for all
         self.guessed: set[str] = set()                     # projects known only because a sentence named a folder without any mark of one
         self.queues, self.about = {}, {}                   # about: {id of a need: what an answer to it goes to}
-        self._queue_read: dict[Path, bool] = {}          # every project checked, even if empty, and whether its queue was read in full
-        self._piece_owners: dict[str, Path] = {}           # displayed project folder by queue cap need id
+        self.standing = {}                                # the standing yes of each readable queue
+        self._queue_read: dict[Path, bool] = {}            # every project checked, even if empty, and whether its queue was read in full
+        self._uncertain: set[str] = set()                  # jobs with a conflicting or damaged claim in their own queue
+        self._piece_owners: dict[str, Path] = {}           # displayed project folder by queue need id
+        self._where: dict[Path, str] = {}                  # only for one look: a context file can redirect a command
         self.does = set(does)                              # does: the calls whose buttons are named
 
     # ---- everything as it is now ----
@@ -229,15 +245,20 @@ class Reads:
     def cfg(self) -> dict:
         return self._try("agents", self.rd.cfg, {})        # a mistake in tiers.toml: which AIs there are cannot be told
 
-    def catalog(self) -> dict[Path, dict]:
+    def _catalog(self) -> dict:
+        """Keep the original entries until the caller has chosen how to group them."""
         file = projects.store(self.p)
         got = self.rd.json_file(file)
-        if file.exists() and not (isinstance(got, dict) and isinstance(got.get("projects") or [], list)):
-            self.unread.add("projects")
+        if not (isinstance(got, dict) and isinstance(got.get("projects") or [], list)):
+            if file.exists():
+                self.unread.add("projects")
             return {}
-        if got and not all(isinstance(e, dict) and e.get("path") for e in got.get("projects") or []):
+        if not all(isinstance(e, dict) and e.get("path") for e in got.get("projects") or []):
             self.unread.add("projects")
-        return self._try("projects", lambda: viewdata.catalog_of(self.rd), {})
+        return got
+
+    def catalog(self) -> dict[Path, dict]:
+        return self._try("projects", lambda: viewdata.catalog_of(self.rd), {}) if self._catalog() else {}
 
     def _ledger(self) -> list[dict]:
         rows = self.rd.ledger_rows()
@@ -249,60 +270,273 @@ class Reads:
         """({id: Facts}, {id: Job that cannot be read})"""
         from . import snapshots
         self._try("jobs", lambda: self.rd.every("api-sweep", 10, lambda: snapshots.sweep(self.p) or True), None)          # a job whose ccx process died is closed
-        cfg, jobs = self.cfg(), collect(self.rd, self._try("jobs", self.seen.went_on, {}))
+        tops = {}
+        cfg, jobs = self.cfg(), collect(self.rd, self._try("jobs", self.seen.went_on, {}), tops=tops)
         self.booked = self._try("spend", self._ledger, [])
         verdicts = self._try("jobs", lambda: ledger.last_verdicts(self.booked), {})
         review_on = self._try("jobs", lambda: review_tests.trigger(cfg.get("review") or {}) != "off", True)
-        self.queues = self._queues(jobs)
+        self.queues, listed = self._queues(jobs, tops)
+        self._where.clear()
         landed = {it.get("run") for q in self.queues.values() for it in q["items"].values() if it.get("merged")}
-        listed = {rid: cmd for root in self.queues for rid, cmd in self._held(root).items()}
+        adopted = {it["run"]: (str(root), it["id"]) for root, q in self.queues.items()
+                   for it in q["items"].values() if it.get("adopted") is True and it.get("run") and it.get("worktree")}
+        listed.update((rid, (root, cmd)) for root in self.queues for rid, cmd in self._held(root).items())
         came = self._try("jobs", self.seen.came, {})
         good, bad, tips = {}, {}, {}
         for job in jobs.values():
             try:
                 if job.unreadable:
                     raise ValueError
-                good[job.id] = Facts(self.rd, job, verdicts, landed, review_on, lang, came.get(job.id), tips)
-                if not (f := good[job.id]).running:
-                    f.listed = next((cmd for rid in job.ids if (cmd := listed.get(rid)) and f.goes_on_by_itself(rid)), None)
+                f = good[job.id] = Facts(self.rd, job, verdicts, landed, review_on, lang, came.get(job.id), tips)
+                folders = (job.queue_folders[r["run_id"]] for r in job.runs if r["cwd"] == f.work["cwd"])
+                if f.apart and (job.id in self._uncertain or any(not roots or not all(self._queue_read.get(r) for r in roots) for roots in folders)):
+                    f.adoptions = None
+                    self.unread.add("needs")
+                elif adopted:
+                    f.adoptions = sorted((rid, adopted[rid]) for rid in job.ids if rid in adopted)
+                if not f.running:
+                    f.queue_root, f.listed = next((listed[rid] for rid in job.ids if rid in listed and f.goes_on_by_itself(rid)), (None, None))
             except DAMAGED:                                # a damaged one hides no other
                 bad[job.id] = job
         return good, bad
 
-    def _held(self, root: Path) -> dict[str, str]:
+    def _held(self, root: Path) -> dict[str, str | None]:
         """{run: the command with which that list goes on with it}, for the runs it takes up again by itself: of the pieces to be
         done (once more) and of those cut off under a yes. The earlier tries of a piece it is at work on are not gone on with either."""
         q, out = self.queues[root], {}
-        yes = nod.standing(q)
+        yes = self.standing[root]
         for it in q["items"].values():
             if it["status"] in ("todo", "doing"):
                 last = it.get("run") if it["status"] == "todo" else it.get("live") if yes else None
                 runs = [rid for rid in (last, *(t.get("run") for t in it.get("tries") or ())) if rid]
-                out |= dict.fromkeys(runs, self.list_goes_on(root, yes, it))
+                if runs:
+                    where = self._queue_folder(root)
+                    out |= dict.fromkeys(runs, self.list_goes_on(where, yes, it) if where else None)
         return out
 
     @staticmethod
-    def list_goes_on(root: Path, yes, it: dict) -> str:
+    def list_goes_on(where: str, yes, it: dict) -> str:
         """The command with which that list (`ccx q`) goes on with this piece: under a yes that does not cover it, a new one first."""
-        return f"ccx q{in_folder(root)} {'nod' if yes and not yes.allows(it) else 'run'}"
+        return f"ccx q{where} {'nod' if yes and not yes.allows(it) else 'run'}"
 
-    def _queues(self, jobs) -> dict[Path, dict]:
-        out = {}
-        self._queue_read = dict.fromkeys({*self.catalog(), *(j.root for j in jobs.values() if j.root)}, False)
-        for root in self._queue_read:
+    def _queue_roots(self, jobs) -> set[Path]:
+        """Queues belong to folders, including worktrees that a scan lists only under their repository. Never
+        follow a stale entry into another project, nor look beyond the scan and recorded checkouts."""
+        roots = {j.root for j in jobs.values() if j.root}
+        roots.update(home for j in jobs.values() for home in j.homes.values())
+        for entry in projects.by_folder(self._catalog()).values():
             try:
-                journal, checked = queue.journal_status(root, self.p)
-                q = queue.from_events(root, self.rd.records(journal, queue.read_event))
-                if not checked or self.rd.skipped.get(journal):
-                    self.unread.add("needs")
+                root = Path(entry["path"]).resolve()
+                if "worktree_of" in entry:
+                    main = Path(entry["worktree_of"])
+                    if (not main.is_absolute() or not main.is_dir() or not root.is_dir()
+                            or viewdata.shown_project(root) != main.resolve()):
+                        self.unread.add("needs")
+                        continue
+                roots.add(root)
+            except (OSError, ValueError, RuntimeError, TypeError):
+                self.unread.add("needs")
+        return roots
+
+    @staticmethod
+    def _piece_jobs(root, owner, it, records) -> set[str] | None:
+        """Jobs this piece can speak for. Sharing the project on screen does not mean sharing the queue."""
+        if not queue.readable_piece(it):
+            return None
+        jobs = set()
+        for rid in _piece_runs(it):
+            if rid not in records:
+                if rid == it.get("run"):
+                    return None
+                continue                                   # a live run need not have written its record yet
+            job, rec = records[rid]
+            piece = job.pieces.get(rid)
+            adopted = it.get("adopted") is True and rid == it.get("run") and not piece
+            home = job.homes[rid]
+            if (job.homes[job.id] != home or root not in job.queue_folders[rid]
+                    or rid == it.get("run") and it.get("worktree") and Path(it["worktree"]) != Path(rec["cwd"])):
+                return None
+            if root != home:
+                # A different folder may hold the merge record. It cannot start or answer for the job.
+                if not (adopted and it.get("worktree") and owner == root and it["status"] in ("done", "unverified")):
+                    return None
+            elif job.root != owner or not adopted and piece != it["id"]:
+                return None
+            if rec.get("asked_in") and Path(rec["asked_in"]) != root and not (adopted and it.get("worktree")):
+                return None
+            jobs.add(job.id)
+        return jobs
+
+    @staticmethod
+    def _adoption_rounds(rows, records) -> bool:
+        """A new adoption after a merge gets a new piece. Only its last round can still be pending."""
+        _, first = rows[0]
+        if not all(it.get("adopted") is True and it["status"] in ("done", "unverified")
+                   and it.get("worktree") and it["worktree"] == first["worktree"]
+                   and it.get("run") and not it.get("live") and not it.get("tries") for _, it in rows):
+            return False
+        # Each folder's journal has an order, but the order in which we
+        # discover the folders says nothing about which round came last.
+        claims = {it["run"]: it for _, it in rows}
+        job = records[first["run"]][0]
+        order = {r["run_id"]: i for i, r in enumerate(job.runs)
+                 if r["run_id"] in claims and r["run_id"] not in job.pieces}
+        if len(order) != len(rows):
+            return False                              # duplicate or missing run
+        previous = {}
+        for root, it in rows:
+            rank = order[it["run"]]
+            if rank <= previous.get(root, -1):
+                return False
+            previous[root] = rank
+        last = max(order, key=order.get)
+        return all(isinstance(it.get("merged"), str) and it["merged"] for rid, it in claims.items() if rid != last)
+
+    def _check_claims(self, queues, records):
+        """A checkout and one of its subprojects can both name a copy. Neither wins by being read first."""
+        claims, bad = {}, set()
+        for root, q in queues.items():
+            owner = viewdata.shown_project(root)
+            for i, it in q["items"].items():
+                jobs = self._try("needs", lambda: self._piece_jobs(root, owner, it, records), None)
+                if jobs is None:
+                    bad.add((root, i))
                 else:
-                    self._queue_read[root] = True
+                    for job in jobs:
+                        claims.setdefault(job, []).append((root, it))
+        for rows in claims.values():
+            if len(rows) > 1 and not self._adoption_rounds(rows, records):
+                bad.update((root, it["id"]) for root, it in rows)
+        for root, i in bad:
+            self.unread.add("needs")
+            rid = queues[root]["items"].pop(i).get("run")
+            if isinstance(rid, str) and rid in records and root in (job := records[rid][0]).queue_folders[rid]:
+                self._uncertain.add(job.id)
+        return bad
+
+    def _read_queue(self, root: Path) -> dict | None:
+        """A fallback file or a cached question from a partial read cannot speak for a run."""
+        journal, checked = queue.journal_status(root, self.p)
+        if not checked:
+            return None
+        q = queue.from_events(root, self.rd.records(journal, queue.read_event))
+        return None if self.rd.skipped.get(journal) else q
+
+    def _older_copy(self, job, records, named, queues, visible):
+        """Before asked_in, only a queue's own record of this exact run in this
+        copy can distinguish a subproject from the surrounding checkout."""
+        if job.id not in job.pieces:
+            return
+        first = records[job.id][1]
+        if first.get("asked_in") or not worktree_repo(first["cwd"]):
+            return
+        candidates = [job.queue_folders[rid] for rid in job.pieces]
+        claims = {root for rid in job.pieces for root in named.get(rid, ()) if root in job.queue_folders[rid]}
+        complete = all(roots and all(root in queues for root in roots) for roots in candidates)
+        if complete and len(claims) == 1 and claims <= visible:
+            root, = claims
+            it = queues[root]["items"].get(job.pieces[job.id], {})
+            rid = it.get("run")
+            if (isinstance(rid, str) and rid in job.pieces and root in job.queue_folders[rid]
+                    and it.get("worktree") == records[rid][1]["cwd"]):
+                job.root = viewdata.shown_project(root)
+                for rid in job.pieces:
+                    job.homes[rid] = root
+                return
+        # Even a run predating parent_run can have a queue dispatch. A label
+        # alone with no other evidence stays readable as before, but it cannot
+        # authorize a separate start or merge.
+        self.unread.add("needs")
+        job.unreadable = (not complete or any(rid in named for rid in job.pieces)
+                          or any(queue_piece(r) or r.get("queue_dispatch_id") for r in (*job.runs, *job.asides)))
+        for rid in job.pieces:
+            job.queue_folders[rid] = ()
+
+    def owns_older_copy(self, rec: dict, project: Path) -> bool:
+        """Rebuild the CLI queue's claim before continuing a legacy copy. A label,
+        a visible worktree or an old project selection alone cannot grant access."""
+        rid = rec["run_id"]
+        tops = {}
+        jobs = collect(self.rd, tops=tops)
+        job = next((j for j in jobs.values() if rid in j.pieces and rec in j.runs), None)
+        if not job:
+            return False
+        queues, held = self._queues(jobs, tops)
+        if ("projects" in self.unread or job.unreadable or job.id in self._uncertain
+                or rid in held or job.homes[rid] != project):
+            return False
+        piece = job.pieces[rid]
+        item = queues.get(project, {}).get("items", {}).get(piece, {})
+        claimed = item.get("run")
+        if (claimed not in job.pieces or project not in job.queue_folders[claimed]
+                or item.get("worktree") != rec["cwd"] or item.get("status") in ("todo", "doing")):
+            return False
+        # A terminal resume leaves the queue pointing to its last dispatch.
+        # Follow only links checked by piece_origin, never a sibling in the same copy.
+        parents = {r["run_id"]: r.get("resumed_from") for r in job.runs if not r.get("continued")}
+        while rid != claimed:
+            rid = parents.pop(rid, None)
+            if job.pieces.get(rid) != piece:
+                return False
+        return True
+
+    def _queues(self, jobs, tops) -> tuple[dict[Path, dict], dict]:
+        queues, out = {}, {}
+        self.standing.clear()
+        self._uncertain.clear()
+        records = {rec["run_id"]: (job, rec) for job in jobs.values() for rec in job.runs}
+        visible = self._queue_roots(jobs)
+        # An ancestor of asked_in can hold a merge record without being a listed project. Looking for that
+        # record must not make other pieces of its queue visible or answerable.
+        candidates = {root for j in jobs.values() for folders in j.queue_folders.values() for root in folders}
+        self._queue_read = dict.fromkeys(visible | candidates, False)
+        for root in self._queue_read:
+            q = self._try("needs", lambda: self._read_queue(root), None)
+            if q is None:
+                self.unread.add("needs")
+            else:
+                queues[root] = q
+        # q accept can run in another listed subproject of the same checkout. A shared project name
+        # is insufficient: require an explicit adoption and check its Git top, even for a known run.
+        older = {rid for rid, (job, rec) in records.items() if rid in job.pieces and not rec.get("asked_in")}
+        named = {}
+        for root, q in queues.items():
+            for it in q["items"].values():
+                for rid in _piece_runs(it, attempts=older):
+                    if rid in records:
+                        named.setdefault(rid, set()).add(root)
+        missing = self._queue_read.keys() - queues.keys()
+        for rid, (job, rec) in records.items():
+            home = job.homes[rid]
+            extra = {r for r in (*named.get(rid, ()), *missing) if home in r.parents and r not in job.queue_folders[rid]}
+            if extra:
+                piece = job.pieces.get(rid)
+                job.queue_folders[rid] = self._try("needs", lambda: queueruns.queue_folders(home, rec, tops, extra, piece=piece), ())
+        for job in jobs.values():
+            self._older_copy(job, records, named, queues, visible)
+        bad = self._check_claims(queues, records)
+        for root, q in queues.items():
+            try:
+                if root not in visible:
+                    q["items"] = {i: it for i, it in q["items"].items() if it.get("adopted") is True and it.get("run")}
+                q["order"] = [i for i in q["order"] if i in q["items"]]
+                self.standing[root] = nod.standing(q)
+                self._queue_read[root] = True
             except DAMAGED:
                 self.unread.add("needs")
                 continue
             if q["items"]:
                 out[root] = q
-        return out
+        # A partial read cannot authorize a second start. The run itself identifies its original queue
+        # and piece even if the queue's question, last attempt or standing permission is unreadable.
+        held = {rid: (job.homes[rid], None) for rid, (job, _) in records.items()
+                if rid in job.pieces and not job.queue_folders[rid]}
+        if bad or not all(self._queue_read.values()):
+            for rid, (job, _) in records.items():
+                root = job.homes[rid]
+                if (piece := job.pieces.get(rid)) and (not self._queue_read[root] or (root, piece) in bad):
+                    held[rid] = root, None
+        return out, held
 
     def _now(self, lang, *, since: str | None = None) -> dict:
         """All parts, the same for every caller: {part: value}, with `rows` {id: (project, row)} and `news`, what changed after
@@ -344,7 +578,7 @@ class Reads:
     def _neutral(f: Facts | None, row: dict) -> dict:
         """The row without its sentences, which two callers may read in two languages; with what they are made from."""
         rest = {k: v for k, v in row.items() if k not in ("proof_why", "step")}
-        return unsaid(rest) | ({"list": f.listed} if f and f.listed else {}) | ({"at": f.rec.get("current"), "doing": f.doing()} if f and f.running else {})
+        return unsaid(rest) | ({"list": f.listed} if f and f.queue_root else {}) | ({"at": f.rec.get("current"), "doing": f.doing()} if f and f.running else {})
 
     def _projects(self, good, rows) -> list[dict]:
         last, open_, roots = {}, {}, {}
@@ -498,7 +732,7 @@ class Reads:
             day = isinstance(cap, dict) and cap.get("day")
             if f.state == "needs_the_person":
                 need("look", rid, "look", **of, why=f.told(rec.get("error")), yourself=f.told(waits_for_the_person(rec) or rec.get("error")))
-            elif f.listed and f.asks():
+            elif f.queue_root and f.asks():
                 continue                                   # its list has that question, or the answer
             elif asked := f.asks():
                 goes_on = ("go_on" in f.can() and not f.no_folder and not raised_cap(rec)              # a higher cap is typed
@@ -510,33 +744,54 @@ class Reads:
                 need("out_of_quota", rid, "quota", **of, yourself=self._to_type(f, lang, "go_on"))
         of_run = {rid: f.job.id for f in good.values() for rid in f.job.ids}
         owners = None
+        labels = self._queue_labels()
         for root, q in self.queues.items():
-            stopped = []
+            if not self._queue_read[root]:                # a cached question may have been answered already
+                continue
+            asking, stopped = [], []
             for it in q["items"].values():
                 if held := queue.open_question(it):
-                    need("question", f"{root} {held['id']}", clean(held.get("question")) or describe(held), said=True, to=("queue", root, held["id"]),
-                         options=[{"key": o, "say": clean(o)} for o in shown(held)["options"]], project=viewdata.project_key(viewdata.shown_project(root)),
-                         job=of_run.get(it.get("run")), since=when(it.get("updated")), why=line(it.get("title"), 200),
-                         yourself=say("api_do_answer", self.p, lang=lang, cmd=f'ccx q{in_folder(root)} decide {held["id"]} --answer "..."'))
+                    asking.append((it, held))
                 elif amount := self._piece_cap(it):
                     stopped.append((it, amount))
-            if not stopped or not self._queue_read[root]:   # cached or incomplete rows cannot justify a retry
+            if not asking and not stopped:
                 continue
             if owners is None:
                 owners = self._piece_projects()
             owner = viewdata.shown_project(root)
             pid = viewdata.project_key(owner)
-            if "projects" in self.unread or owners.get(pid) != owner or not self._try("needs", owner.is_dir, False):
+            if owners.get(pid) != owner or not self._try("needs", owner.is_dir, False):
                 self.unread.add("needs")
                 continue
+            if stopped and "projects" in self.unread:       # do not suggest raising a cap from an incomplete catalog
+                self.unread.add("needs")
+                stopped.clear()
             # If only a linked worktree is inaccessible, keep the reminder under its known project without a command.
             reachable = root == owner or self._try("needs", root.is_dir, False)
-            where = self._piece_folder(root) if reachable else ""
+            where = self._queue_folder(root) if reachable else ""
+            if asking and not reachable:
+                self.unread.add("needs")
+                asking.clear()
+            for it, held in asking:
+                title = line(it.get("title"), 200)
+                # A card that accepts an answer hides the command, so the folder belongs in its visible text.
+                if root in labels and title != labels[root]:
+                    title = f"{labels[root]} · {title}" if title else labels[root]
+                nid = need("question", [str(root), held["id"], bool(where)], clean(held.get("question")) or describe(held),
+                           said=True, to=("queue", root, held["id"], it["id"]), project=pid,
+                           options=[{"key": o, "say": clean(o)} for o in shown(held)["options"]],
+                           job=of_run.get(it.get("run")), since=when(it.get("updated")), why=title,
+                           yourself=say("api_do_answer", self.p, lang=lang, cmd=f'ccx q{where} decide {held["id"]} --answer "..."') if where else None)
+                self._piece_owners[nid] = owner
             for it, amount in stopped:
                 # Refresh the hint if the command would select a different queue, even without a new event.
+                hint = self._piece_retry(it["id"], amount, where, lang)
+                if not where and root in labels:
+                    # In a manual hint the command cannot identify the folder. Keep names out of inline code.
+                    hint = labels[root].replace("`", "ˋ") + " · " + hint
                 nid = need("cap", [str(root), it["id"], amount, bool(where)], "piece_cap", project=pid,
                            since=when(it.get("updated")) or when(it.get("added")), why=line(it.get("title"), 200),
-                           yourself=self._piece_retry(it["id"], amount, where, lang))
+                           yourself=hint)
                 self._piece_owners[nid] = owner
         # what is no run and no piece: `ccx now` and the workbench list the same
         asks, lost = waiting.asks(self.p, scratch=viewdata.scratch_roots(self.p))
@@ -561,6 +816,16 @@ class Reads:
                     owners[pid] = None
         return owners
 
+    def _queue_labels(self) -> dict[Path, str]:
+        """Distinguish worktrees even when two folder names look alike after shortening or redaction."""
+        linked = {root: main for root in self.queues if (main := viewdata.shown_project(root)) != root}
+        names = {root: line(root.name, 80) for root in {*linked, *linked.values()} if root in self.queues}
+        for longer in (lambda r, name: f"{line(r.parent.name, 80)}/{name}",
+                       lambda r, name: f"{name} ({hashlib.sha256(str(r).encode('utf-8', 'surrogatepass')).hexdigest()[:8]})"):
+            often = Counter(name.casefold() for name in names.values())
+            names = {r: longer(r, name) if often[name.casefold()] > 1 else name for r, name in names.items()}
+        return names
+
     @staticmethod
     def _piece_cap(it: dict) -> float | None:
         """A cap can block a start with no current run, even when an earlier attempt cost money."""
@@ -572,20 +837,97 @@ class Reads:
         n = hit.get("usd")                         # q run takes no token cap; zero would remove the cap
         return n if ledger.is_finite_num(n) and n > 0 else None
 
+    def _queue_folder(self, root: Path) -> str:
+        if root not in self._where:
+            self._where[root] = self._piece_folder(root) if self._queue_read[root] else ""
+        return self._where[root]
+
+    def can_accept(self, root: Path, row: dict, f: Facts) -> bool:
+        """Recheck the actual queue just before using or printing an accept command. A previous round can
+        stand for the same copy, but the run id must not name a different piece in that queue."""
+        rid = f.work["run_id"]
+        try:
+            owners = self._piece_projects()
+            owner = viewdata.shown_project(root)
+            if (root not in f.job.queue_folders[row["run"]] or viewdata.shown_project(f.job.homes[rid]) != f.job.root
+                    or owners.get(f.job.project) != f.job.root or owners.get(viewdata.project_key(owner)) != owner
+                    or Path(f.work["cwd"]) != Path(row["worktree"])):
+                return False
+            return self.copy_queue_unchanged(f, accepting=root) and self._selects_queue(root)
+        except DAMAGED:
+            return False
+
+    def copy_queue_unchanged(self, f: Facts, *, accepting: Path | None = None) -> bool:
+        """Recheck every queue that could own this copy, including one that was empty at the last look."""
+        ids = f.job.ids
+        older = {r["run_id"] for r in f.job.runs if r["run_id"] in f.job.pieces and not r.get("asked_in")}
+
+        def claims(q):
+            return {i: it for i, it in q.get("items", {}).items() if not ids.isdisjoint(_piece_runs(it, attempts=older))}
+
+        try:
+            checkout = project_root(f.work["cwd"])
+            roots, tops = set(), {}
+            # A previously empty listed subproject may have adopted the copy during the check. Only
+            # compare queues that already belonged to this read, never search for other folders.
+            checked, named, missing = {}, {}, set()
+            runs = [r for r in f.job.runs if Path(r["cwd"]) == Path(f.work["cwd"])]
+            if older or any(r["run_id"] not in f.job.pieces for r in runs):
+                for root in self._queue_read:
+                    if checkout not in root.parents:
+                        continue
+                    q = checked[root] = self._read_queue(root) if root.resolve() == root else None
+                    if q is None:
+                        missing.add(root)
+                    else:
+                        for it in q["items"].values():
+                            for rid in ids & _piece_runs(it, attempts=older):
+                                named.setdefault(rid, set()).add(root)
+            for rec in runs:
+                rid = rec["run_id"]
+                if ledger.load_run(self.p, rid) != rec:
+                    return False
+                piece = f.job.pieces.get(rid)
+                home = queueruns.piece_home(checkout, rec, tops, piece=piece)
+                possible = missing.union(named.get(rid, ()), f.job.queue_folders[rid])
+                folders = queueruns.queue_folders(home, rec, tops, possible, piece=piece)
+                if not folders or folders != f.job.queue_folders[rid]:
+                    return False
+                roots.update(folders)
+            for root in roots:
+                q = checked[root] if root in checked else self._read_queue(root)
+                if q is None or claims(q) != claims(self.queues.get(root, {})):
+                    return False
+                if root == accepting and queue.norm_id(f.work["run_id"], q["items"]) in q["items"]:
+                    return False
+            return accepting is None or accepting in roots
+        except (*DAMAGED, RuntimeError):
+            return False
+
     @staticmethod
-    def _piece_folder(root: Path) -> str:
-        """Only print a command if the folder can be named and still selects this exact queue."""
+    def typed_folder(root: Path) -> str:
+        """Only for displaying a command. A literal argv element need not be safe to type in a shell."""
         where = in_folder(root)
         # The chat page collapses repeated spaces in inline code, even between quotes.
         if where == " --cwd FOLDER" or "  " in where or clean(root) != str(root):
             return ""
+        return where
+
+    @staticmethod
+    def _selects_queue(root: Path) -> bool:
         try:
             # Same choice as queuerules.root_of, but keep a failed Git lookup distinct from a non-repository.
             dirs = project.git_dirs(root)
+            if dirs.error or (root / ".git").exists() and (not dirs.top or dirs.top.resolve(strict=True) != root):
+                return False
             selected = project.find_root(root, git=dirs) or root
-            return where if not dirs.error and selected.resolve(strict=True) == root else ""
+            return selected.resolve(strict=True) == root
         except (OSError, ValueError, RuntimeError):
-            return ""
+            return False
+
+    def _piece_folder(self, root: Path) -> str:
+        where = self.typed_folder(root)
+        return where if where and self._selects_queue(root) else ""
 
     def _piece_retry(self, piece: str, n: float, where: str, lang) -> str:
         cap = say("api_piece_cap_amount", self.p, lang=lang, n=n)
@@ -598,6 +940,8 @@ class Reads:
         """What the person types to go on with a job that stopped, as the "needs you" list of `ccx ui` has it, and what to fill in."""
         if f.no_folder:
             return say("api_no_folder", self.p, lang=lang)
+        if f.queue_root and not f.listed:
+            return say("api_list_no_command", self.p, lang=lang)
         rec, cmd, n = f.rec, f"ccx resume {f.rec['run_id']}", "N"
         if what == "answer":
             return say("api_do_answer_file", self.p, lang=lang, cmd=answer_line(rec))

@@ -673,14 +673,20 @@ def by_folder(cat: dict) -> dict[str, dict]:
     counts. `also_at` is left out: those are other names of the same folder, and one that points elsewhere by now would
     name the wrong project. So is a path that is not absolute (an old scan of `--root .`): it says nothing here."""
     out, listed = {}, cat.get("projects") or []
-    for of in (lambda e: [e], lambda e: [_in_worktree(e, w) for w in e.get("worktrees") or []]):    # its own first
+    for linked in (False, True):                # an entry in its own right comes first
         for e in listed:
-            try:
-                for x in of(e):
+            if not isinstance(e, dict):
+                continue
+            rows = e.get("worktrees") if linked else [e]
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                try:                           # one damaged worktree must not hide its neighbours
+                    x = _in_worktree(e, row) if linked else row
                     if Path(x["path"]).is_absolute():       # not os.path.isabs: before 3.13 it takes a path without a drive
                         out.setdefault(_real(x["path"]), x)
-            except (KeyError, OSError, TypeError, ValueError, AttributeError, RuntimeError):
-                continue
+                except (KeyError, OSError, TypeError, ValueError, AttributeError, RuntimeError):
+                    continue
     return out
 
 

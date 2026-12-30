@@ -72,6 +72,19 @@ class Starts(Jobs):
     its own rules ask for (`--approved` puts it on record). A repository whose git settings wait for a look still waits, and
     so does one that no AI has changed yet, unless the plan said so and the person started it (`Plans.start`)."""
 
+    def _ours(self, rid: str) -> bool:
+        """The API can also continue a CLI queue run in its verified subproject.
+        The MCP room's rules for jobs outside its own folder are unchanged."""
+        if super()._ours(rid):
+            return True
+        from . import queueruns
+
+        try:
+            return queueruns.subproject_run(
+                self.p, rid, self.project, older=lambda rec, root: Reads(self.p).owns_older_copy(rec, root))
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+            return False
+
     def _consent(self, mode, last):
         for folder in dict.fromkeys((self.project, *([Path(last["cwd"]).resolve()] if last else []))):
             if hold := holds.held(folder, "git"):
