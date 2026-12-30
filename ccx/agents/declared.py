@@ -10,7 +10,7 @@ from .modelargs import finder
 
 def adapter(agent: dict) -> Adapter:
     name = agent["name"]
-    spec = acp.Spec(args=tuple(agent["args"]), login=agent["login"], usage_log=agent["usage_log"],
+    spec = acp.Spec(module=True, args=tuple(agent["args"]), login=agent["login"], usage_log=agent["usage_log"],
                     error_marks=tuple(agent["error_marks"]), settings=agent["settings"])
 
     def build(*, model, effort, perm, cwd, prompt, run_dir, resume_id=None, lean=False):

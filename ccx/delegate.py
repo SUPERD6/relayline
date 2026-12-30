@@ -66,8 +66,8 @@ from .relaypack import task_text
 from .request import Request
 from .review import cost_of, review_run as _review
 from .review_task import ASKED_THEN, rules_from
-from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
-                       verify_builtin)
+from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, settle_plain_reply,  # noqa: F401
+                       soft_verdicts, verify, verify_builtin)
 from .writers import BASE_CONTENT_CHECK, HANDOFF_CONTENT_CHECK, implementation_writers, inherit_writers
 from .workspace import (HANDOFF_TIMEOUT, _git, bash_form, chain_snapshot, commit_state, diffstat,  # noqa: F401
                         handoff_content_matches, handoff_visible, handover_border, keep_start, make_worktree, mark_run_end,
@@ -1212,6 +1212,13 @@ class _Beat(threading.Event):
         self.unlisted = self.decided = self.closing = self.done = False
 
 
+def _keep_result(record: dict, oc: Outcome) -> None:
+    """Keep the answer and its origin together, even when a later step fails or is stopped."""
+    record["result"] = oc.result
+    if oc.plain_reply and oc.result is not None:
+        record["plain_reply"] = True
+
+
 def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
     """#1876: the hub's disk is full. No check, review, retry or other agent: they would meet it too, and what they find
     could not be written down. The answer stays; one that stopped for a reason of its own (quota, a timeout) keeps it."""
@@ -1363,8 +1370,8 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
         readmcp.not_gone_on(record)
         daymoney.give(record)
         oc = _disk_stop(oc or Outcome(ok=False, kind="error"), record, why)
-        record.update(state="stopped" if oc.kind == "user_stopped" else "finished", ok=False, kind=oc.kind, error=oc.error,
-                      result=oc.result)
+        _keep_result(record, oc)
+        record.update(state="stopped" if oc.kind == "user_stopped" else "finished", ok=False, kind=oc.kind, error=oc.error)
         if (moved := record.get("quota_fallback")) and [a["agent"] for a in record["attempts"][-1:]] == [moved["from"]]:
             _nobody_went_on(record, why)
     try:
@@ -3400,7 +3407,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     status = (oc.result or {}).get("status")
     if record.get("parallel_fork_turns") and any(a.get("agent") != "codex" for a in record["attempts"]):
         record["parallel_fork_turns_moved"] = True    # it went on another agent: no spawn_agent there (M3 drops it)
-    record.update(result=oc.result, ok=oc.ok, error=None if oc.ok else oc.error,
+    _keep_result(record, oc)
+    record.update(ok=oc.ok, error=None if oc.ok else oc.error,
                   auth_problem=oc.auth_problem, kind=oc.kind,
                   state="stopped" if oc.kind == "user_stopped" else "finished")
     if oc.kind == "timeout" and record["attempts"]:
@@ -3489,14 +3497,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         oc = _main_stop(oc, record)        # no fix round before the person looked either; what failed says so itself
     room.give()                    # nothing more is started: from here on ccx writes how it ended
     beat.outcome = oc
-    res_now = oc.result or {}
-    if (req.mode == "read" and oc.ok and status in ("done", "partial") and record.get("kind") in (None, "ok")
-            and not str(req.label or "").startswith("discuss") and no_answer(res_now, req.user_task)):
-        # 2026-10-31 install walkthrough: the README's first example (a read run on T1) came back 4/4 with an empty
-        # answer and the receipt said ok. A read run's answer is its summary: none is not a success
-        record["kind"] = "no_answer"
     if no_change:
         _nothing_changed(record)
+    status = _answer_status(req, record, oc, status)
     if (run_dir / "final.lock").exists():     # a review can outlive abandonment too
         return _closed_by_another(p, run_id, run_dir)
     if req.task and req.step and oc.kind != "stale_receipt":
@@ -3691,6 +3694,17 @@ def _asked_for(word: str, task: str) -> bool:
     if re.search(_ASKED_FOR + w + r"(?![\w])", t):
         return True
     return bool(re.search(_ASKED_FOR_ZH + w, t))
+
+
+def _answer_status(req: Request, record: dict, oc: Outcome, status: str | None) -> str | None:
+    if (req.mode == "read" and oc.ok and status in ("done", "partial") and record.get("kind") in (None, "ok")
+            and not str(req.label or "").startswith("discuss") and no_answer(oc.result or {}, req.user_task)):
+        # A read run's answer is its summary: none is not a success.
+        record["kind"] = "no_answer"
+    if record.get("plain_reply") and oc.ok:
+        settle_plain_reply(record)
+        status = record["result"]["status"]
+    return status
 
 
 def no_answer(res: dict, task: str | None = None) -> bool:
