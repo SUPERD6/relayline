@@ -31,7 +31,7 @@ def came(now: dict, then: dict, a_yes, settable) -> dict[tuple[str, ...], tuple[
     out = {("providers", name): (v, None) for name, v in _of(then, "providers").items() if name not in _of(now, "providers")}
     was = parts(now)
     for k, v in {**{k: {} for k in was if ".".join(k) in settable}, **parts(then)}.items():      # {}: an empty table instead of it
-        if k[:2] in out or k[2:3] == ("models",) or k in was and was[k] == v:
+        if k[:2] in out or k[2:3] == ("models",) or k in was and same(was[k], v):
             continue
         if (key := ".".join(k)) in settable:
             look = a_yes(key)
@@ -65,6 +65,15 @@ def _allows(key: str, v) -> bool:
     return bool(v) if key == "check" else key in ROLE_STRICTNESS and _strictest(key, v, ROLE_UNSET[key]) != v
 
 
+def same(a, b) -> bool:
+    """Do two settings say the same? For Python `true` is 1 and `false` is 0; most settings take only the one or the other."""
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(same, a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same(v, b[k]) for k, v in a.items())
+    return a == b and isinstance(a, bool) == isinstance(b, bool)
+
+
 def _of(x, *at: str) -> dict:
     for part in at:
         x = x.get(part) if isinstance(x, dict) else None
@@ -78,7 +87,7 @@ def parts(x: dict, at: tuple = ()) -> dict:
 def _permissions(now: dict, then: dict) -> dict:
     """Arguments of another program: ccx cannot tell which of two lines lets it do less, so this computer's stays."""
     mine, its = parts(_of(now, "permissions")), parts(_of(then, "permissions"))
-    return {("permissions", *k): (v, its.get(k)) for k, v in mine.items() if its.get(k) != v}
+    return {("permissions", *k): (v, its.get(k)) for k, v in mine.items() if not same(its.get(k), v)}
 
 
 def _paid(now: dict, then: dict) -> dict:
@@ -101,7 +110,7 @@ def _paid(now: dict, then: dict) -> dict:
                     own = max(float(x.get(("daily_usd",), 0)) for x in (a, b))
                 elif k[-1].endswith("_usd") or k[0] == "models":
                     continue
-                if own is not None and b.get(k, nothing) != own:
+                if own is not None and not same(b.get(k, nothing), own):
                     out[(group, name, *k)] = (own, b.get(k))
     return out
 
@@ -129,14 +138,14 @@ def _roles(now: dict, then: dict) -> dict:
             unset = ROLE_UNSET.get(k, "")
             a, b = mine.get(k, unset), its.get(k, unset)
             want = a if k == "check" else _strictest(k, a, b)
-            if want != b or k == "mode" and mine.get(k) == unset and k not in its:      # no mode: the words of the task decide
+            if not same(want, b) or k == "mode" and mine.get(k) == unset and k not in its:      # no mode: the words of the task decide
                 out["roles", "defaults", role, k] = (want, its.get(k))
     return out
 
 
 def _strictest(key: str, a, b):
     order = ROLE_STRICTNESS[key]
-    return max(a, b, key=order.index) if a in order and b in order else a
+    return max(a, b, key=order.index) if all(any(same(x, one) for one in order) for x in (a, b)) else a
 
 
 def _defaults(now: dict, then: dict) -> dict:
@@ -145,4 +154,4 @@ def _defaults(now: dict, then: dict) -> dict:
     look, had = mine.get("namecheck", "warn"), its.get("namecheck", "warn")
     want = {"max_depth": (min(deep, was) if type(deep) is type(was) is int else deep, was),
             "namecheck": (max(look, had, key=NAMECHECK.index) if look in NAMECHECK and had in NAMECHECK else look, had)}
-    return {("defaults", k): (v, b) for k, (v, b) in want.items() if v != b}
+    return {("defaults", k): (v, b) for k, (v, b) in want.items() if not same(v, b)}
