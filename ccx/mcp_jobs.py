@@ -141,12 +141,16 @@ def _kept(d: dict) -> dict:
     return {k: v for k, v in d.items() if v not in (None, "", [], {})}
 
 
+NOT_KNOWN = " is not known to have stopped"
+
+
 def _agent_ended(out: dict, fix: dict) -> bool:
-    """Did this stop find that nothing of a fix runs any more whose record somebody else had closed? From here a process on
-    another machine cannot be looked for: "not running" says nothing about it."""
-    here = not fix.get("pid") or fix.get("host") == socket.gethostname()
+    """Has a fix ended whose record the sweep or --abandon closed? The record does not say so, and neither does a stop that finds
+    no sub-agent: the fix's own ccx may be at a check or a review. So only here, where that ccx is seen to be gone."""
+    if fix.get("host") != socket.gethostname() or runners.ccx_alive(fix):
+        return False
     return bool(out.get("stopped") or (out.get("left_running") or {}).get("sub_agent_ended")
-                or here and re.search(r"not running: nothing to stop(?! yet)", str(out.get("why") or "")))
+                or re.search(r"not running: nothing to stop(?! yet)", str(out.get("why") or "")))
 
 
 def _late_stop_message(out: dict, fix: dict | None) -> str:
@@ -177,14 +181,14 @@ def _late_stop_message(out: dict, fix: dict | None) -> str:
             return what + " has ended, but not all it started"
         return what + " was stopped, but not all it had started; files may be half changed"
     if out.get("status") == "stop_unknown":
-        return what + " is not known to have stopped"
+        return what + NOT_KNOWN
     if ended:
         return what + " had already ended"
     if stopped:
         return what + (" was stopped; files may be half changed" if followed else " was stopped")
     if (not fix or followed) and (out.get("requested") or out.get("process_exited")):
         return what + " was told to stop"
-    return what + " is not known to have stopped"
+    return what + NOT_KNOWN
 
 
 def _alone(a: dict, last: dict | None) -> bool | None:
@@ -1669,6 +1673,8 @@ class Jobs:
                     reply["note"] = out["note"]
                 if reply["state"] == "running" or out.get("status") == "stop_unknown":
                     reply.update(_kept({"why": _cut(out.get("why") or out.get("hint"), 200), "next": "ccx_show"}))
+                elif reply["stop"].endswith(NOT_KNOWN):
+                    reply.update(why="its record was closed before it was seen to end; it may still be at work", next="ccx_show")
                 return reply
             unsure = out.get("status") == "stop_unknown"            # also when only a job it had started is unclear
             nothing = re.search(r"not running: nothing to stop(?! yet)", str(out.get("why") or ""))
