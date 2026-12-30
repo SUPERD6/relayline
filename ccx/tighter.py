@@ -66,9 +66,11 @@ def _allows(key: str, v) -> bool:
 
 
 def same(a, b) -> bool:
-    """Do two settings say the same? For Python `true` is 1 and `false` is 0; a setting that takes the one does not take the other."""
+    """Do two settings say the same? For Python `true` is 1 and `false` is 0; most settings take only the one or the other."""
     if isinstance(a, list) and isinstance(b, list):
         return len(a) == len(b) and all(map(same, a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same(v, b[k]) for k, v in a.items())
     return a == b and isinstance(a, bool) == isinstance(b, bool)
 
 
@@ -85,7 +87,7 @@ def parts(x: dict, at: tuple = ()) -> dict:
 def _permissions(now: dict, then: dict) -> dict:
     """Arguments of another program: ccx cannot tell which of two lines lets it do less, so this computer's stays."""
     mine, its = parts(_of(now, "permissions")), parts(_of(then, "permissions"))
-    return {("permissions", *k): (v, its.get(k)) for k, v in mine.items() if its.get(k) != v}
+    return {("permissions", *k): (v, its.get(k)) for k, v in mine.items() if not same(its.get(k), v)}
 
 
 def _paid(now: dict, then: dict) -> dict:
@@ -136,7 +138,7 @@ def _roles(now: dict, then: dict) -> dict:
             unset = ROLE_UNSET.get(k, "")
             a, b = mine.get(k, unset), its.get(k, unset)
             want = a if k == "check" else _strictest(k, a, b)
-            if want != b or k == "mode" and mine.get(k) == unset and k not in its:      # no mode: the words of the task decide
+            if not same(want, b) or k == "mode" and mine.get(k) == unset and k not in its:      # no mode: the words of the task decide
                 out["roles", "defaults", role, k] = (want, its.get(k))
     return out
 
@@ -152,4 +154,4 @@ def _defaults(now: dict, then: dict) -> dict:
     look, had = mine.get("namecheck", "warn"), its.get("namecheck", "warn")
     want = {"max_depth": (min(deep, was) if type(deep) is type(was) is int else deep, was),
             "namecheck": (max(look, had, key=NAMECHECK.index) if look in NAMECHECK and had in NAMECHECK else look, had)}
-    return {("defaults", k): (v, b) for k, (v, b) in want.items() if v != b}
+    return {("defaults", k): (v, b) for k, (v, b) in want.items() if not same(v, b)}
