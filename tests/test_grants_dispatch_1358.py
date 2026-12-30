@@ -788,6 +788,45 @@ class TestRunAndResume(DispatchEnv):
         self.refused(self.run_it(argv, gid), gid, "changed")
         self.assertEqual(len([*self.p.runs.iterdir()]), runs)
 
+    def test_let_it_edit_is_bound_to_the_task_the_person_saw(self):
+        for name in ("brief.md", "follow-up.md"):
+            with self.subTest(name):
+                rid, argv = self.wants_to_write()
+                gid, n = self.issue(argv), len(self.calls())
+                (self.p.runs / rid / name).write_text("changed on disk", encoding="utf-8")
+                self.refused(self.run_it(argv, gid), gid, "changed")
+                self.assertEqual(len(self.calls()), n)
+
+    def test_let_it_edit_sends_the_checked_task(self):
+        rid, argv = self.wants_to_write()
+        gid, brief = self.issue(argv), self.p.runs / rid / "brief.md"
+        original, prepare, start = brief.read_bytes(), grant_dispatch.prepare, grant_dispatch.Admission.start
+
+        def prepared(*args, **kw):
+            admission = prepare(*args, **kw)
+            brief.write_text("changed on disk", encoding="utf-8")
+            return admission
+
+        def back_for_the_check(*args):
+            brief.write_bytes(original)
+            start(*args)
+            brief.write_text("changed on disk", encoding="utf-8")
+
+        with mock.patch.object(grant_dispatch, "prepare", prepared):
+            self.in_process(argv, gid, mock.patch.object(grant_dispatch.Admission, "start", back_for_the_check))
+        self.assertEqual(self.row(gid)["state"], "done")
+        prompt = self.calls()[-1]["prompt"]
+        self.assertIn("inspect alpha", prompt)
+        self.assertNotIn("changed on disk", prompt)
+
+    def test_let_it_edit_says_which_review_holds(self):
+        rid, argv = self.wants_to_write()                  # it was started with --review off
+        gid = self.issue(argv)
+        self.assertIn("--review off (as before)", self.row(gid)["summary"])
+        self.refused(self.run_it([*argv[:-1], "--review", "auto", argv[-1]], gid), gid, "mismatch")
+        self.assertIsNot(self.run_it(argv, gid).get("delegated"), False)
+        self.assertEqual(self.newest()["review_mode"], "off")
+
     def test_a_recorded_yes_does_not_go_on_from_a_run(self):
         _, argv = self.wants_to_write()
         g = grants.cli_guard(self.p)

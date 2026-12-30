@@ -25,13 +25,16 @@ def reviewer(req, prev: dict) -> str | None:
     return None if not name or str(name).split(":", 1)[0] == (req.provider or req.to) else name
 
 
-def texts(p, prev: dict, cwd: Path, words: str, asked: str) -> tuple[str, str]:
+def texts(p, prev: dict, cwd: Path, words: str, asked: str, agreed: str | None = None) -> tuple[str, str]:
     """(what the new agent is sent, the task as this run's brief.md keeps it for whoever comes after): the task as first
-    given with what was `asked` since, what is there now, and then the words of this leg."""
+    given with what was `asked` since, what is there now, and then the words of this leg. `agreed`: the task with what was asked since, as a person's yes to this
+    command was checked against (ccx/grant_dispatch.py); that is sent, whatever the files say by now."""
     first, words = (relaypack.task_text(p, prev) or ""), words.strip()
     task = (("" if first and first in words else first) + asked).strip()
-    if not first:
+    if agreed:
+        task = agreed.strip()
+    elif not first:
         task = f"{LOST}\n\n{task}".strip()
-    pack = relaypack.render(relaypack.build(p, prev, cwd, task=first), with_task=False)
+    pack = relaypack.render(relaypack.build(p, prev, cwd, task=agreed or first), with_task=False)
     sent = "\n\n".join(x for x in (task, pack) if x) + NOW + words
     return sent, f"{task}{ASKED_THEN}{words}" if task else words

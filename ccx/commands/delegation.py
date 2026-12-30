@@ -637,8 +637,8 @@ def _with_grant(a, command) -> int:
 
 
 def _resumed(p, a) -> dict:
-    """The record of the run that `ccx resume` goes on with, {} for another command or when it is gone."""
-    rid = getattr(a, "run_id", None) if getattr(a, "cmd", None) == "resume" else None
+    """The record of the run that `ccx resume` or `ccx run --after` goes on with, {} for another command or when it is gone."""
+    rid = getattr(a, "run_id", None) if getattr(a, "cmd", None) == "resume" else getattr(a, "after", None)
     if rid and Path(rid).name == rid and rid != "..":
         with suppress(ValueError, OSError):      # a refusal is still left if the previous record disappeared
             return ledger.load_run(p, rid)
@@ -1170,6 +1170,7 @@ def _run_task(a, admission, held) -> int:
                   **caps(a, cfg), parallel=True if a.parallel else None, share_context=a.context,
                   user_words_file=str(Path(a.user_words_file).resolve()) if a.user_words_file else None,
                   user_words_text=admission.files.get("user_words_file") if admission else None,
+                  restart_task=admission.files.get("restart_task") if admission else None,
                   before_start=admission.start if admission else None, caps_agreed=bool(admission),
                   progress=not os.environ.get("CCX_RUN_ID"), **asked)    # not the detached child of --bg
     if dry_run:
