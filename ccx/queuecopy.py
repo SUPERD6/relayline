@@ -431,16 +431,34 @@ def same_version(before: os.stat_result, now: os.stat_result) -> bool:
             and before.st_mtime_ns == now.st_mtime_ns)
 
 
+class _SourceChanged(ValueError):
+    """A sync changed the bytes or file we were about to accept."""
+
+    def __init__(self):
+        super().__init__("answer_conflict")
+
+
 def _check_path(f: Path, opened: os.stat_result) -> None:
     try:
         if same_version(opened, f.stat()):
             return
     except (FileNotFoundError, NotADirectoryError):
         pass
-    raise ValueError("answer_conflict")
+    raise _SourceChanged()
 
 
-def _replace(f: Path, data: bytes, check_source=None, *, head=None) -> None:
+def _check_snapshot(f: Path, opened: os.stat_result, expected: bytes) -> None:
+    """Recheck the bytes as well as identity. A sync can preserve both size and mtime."""
+    try:
+        with f.open("rb") as current:
+            if not same_version(opened, os.fstat(current.fileno())) or current.read() != expected:
+                raise _SourceChanged()
+    except (FileNotFoundError, NotADirectoryError):
+        raise _SourceChanged() from None
+    _check_path(f, opened)
+
+
+def _replace(f: Path, data: bytes, check_source=None, *, head=None, takeover=None) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_name(f"{f.name}.{uuid.uuid4().hex}.tmp")
     try:
@@ -453,14 +471,16 @@ def _replace(f: Path, data: bytes, check_source=None, *, head=None) -> None:
             rewritten = os.fstat(out.fileno()) if check_source else None
 
         def check():
+            if takeover is not None:
+                return _check_snapshot(*takeover)
             # Share the replacement's retry limit even when a reader holds the file.
             sources = {}
             current = _read(f, 0, sources) or b""
             opened = sources.get(f)
             check_source(opened, _event(current.partition(b"\n")[0]), _body(current), rewritten=rewritten)
-            _check_path(f, opened)
+            _check_snapshot(f, opened, current)
 
-        replace(tmp, f, check=check if check_source else None)
+        replace(tmp, f, check=check if check_source or takeover is not None else None)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -512,7 +532,7 @@ def _add(f: Path, data: bytes, check_source=None) -> None:
         if check_source:
             opened = os.fstat(fh.fileno())
             check_source(opened, _event(whole[:whole.find(b"\n") + 1]), _body(whole))
-            _check_path(f, opened)
+            _check_snapshot(f, opened, whole)
         if not whole.endswith(b"\n"):
             cut = whole.rfind(b"\n") + 1
             if _event(whole[cut:]):
@@ -541,9 +561,10 @@ def begin(p, root: Path | None = None, cwd: Path | str | None = None) -> None:
                 sources = {}
                 if copy_of(p, r) is None and _is_file(there) and (data := _read(there, 3.0, sources)) is not None:
                     origin = journal_id(sources[there], {"node": _node(r)})
-                    _replace(_room(p, r), _joined(_from_before(_lines(data))), head=_head(r, origin=origin))
-            except OSError as e:
-                if r == here or e.errno in (errno.ENOSPC, errno.EROFS):
+                    _replace(_room(p, r), _joined(_from_before(_lines(data))), head=_head(r, origin=origin),
+                             takeover=(there, sources[there], data))
+            except (_SourceChanged, OSError) as e:
+                if r == here or isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EROFS):
                     raise
                 left.append(str(r))
         jsonfile.atomic_json(folder(p) / "begun.json", {"fmt": FMT, "ccx": __version__, "ts": time.time(),

@@ -44,13 +44,12 @@ def question_key(q: dict, item: dict, question: dict) -> str:
                                  q["question_events"][item["id"]], question])
 
 
-def _journal(owner: int, source: os.stat_result | None, head: dict) -> tuple:
-    # A new folder can inherit the old journal by presenting its exact mirror at the old path.
-    origin = queuecopy.journal_id(source, head)
-    return origin if origin and origin[0] == owner else (owner, origin)
+def _journal(owner: os.stat_result, source: os.stat_result | None, head: dict) -> tuple:
+    # Folder numbers may be reused across devices even when the shared copy has not moved.
+    return owner.st_ino, owner.st_dev, queuecopy.journal_id(source, head)
 
 
-def question_queue(root: Path, source: os.stat_result | None, events: list[dict], node: int | None,
+def question_queue(root: Path, source: os.stat_result | None, events: list[dict], owner: os.stat_result | None,
                    *, before_takeover: bool = False) -> dict:
     """Use the same journal identity for the displayed rows and the answer under the lock."""
     question_events = {}
@@ -58,8 +57,10 @@ def question_queue(root: Path, source: os.stat_result | None, events: list[dict]
     if q["items"]:
         q["question_events"] = question_events
         # Before takeover the folder and file we opened count, never a header in the project's own file.
-        head = events[0] if not before_takeover and events[0].get("ev") == "queue" else {"node": node}
-        q["journal_id"] = _journal(node, source, head)
+        if owner is None:
+            raise ValueError("answer_conflict")
+        head = events[0] if not before_takeover and events[0].get("ev") == "queue" else {"node": owner.st_ino}
+        q["journal_id"] = _journal(owner, source, head)
     return q
 
 
@@ -67,7 +68,7 @@ def decide(root: Path, question_id: str, answer: str, *, expected: str | None = 
     with queue._lock(root) as held:
         owner = root.stat()
         source, events, original_lines = queue.journal_events(root)
-        q = question_queue(root, source, events, owner.st_ino)
+        q = question_queue(root, source, events, owner)
         items = q["items"]
         piece, sep, number = question_id.strip().partition(".")
         i = queue.norm_id(piece, items)
@@ -107,7 +108,7 @@ def decide(root: Path, question_id: str, answer: str, *, expected: str | None = 
             before = source if rewritten is not None else target
             # A sync can preserve size and mtime. Keep the lines behind the checked question even across a move.
             if (before is None or opened is None or not queuecopy.same_version(before, opened)
-                    or _journal(owner.st_ino, opened, head) != q["journal_id"] or lines != original_lines):
+                    or _journal(owner, opened, head) != q["journal_id"] or lines != original_lines):
                 raise ValueError("answer_conflict")
             if rewritten is not None:
                 target = rewritten

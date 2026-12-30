@@ -192,6 +192,28 @@ def test_what_is_written_after_that_does_not_come_in_with_it(root, tmp_path):
     assert len(waits(root)) == 3
 
 
+def test_a_sync_in_another_project_does_not_stop_the_first_write(root, tmp_path):
+    away = (tmp_path / "away").resolve()
+    old_queue(away)
+    read = queuecopy._read
+    seen = []
+
+    def sync(f, *args):
+        data = read(f, *args)
+        if f == there(away) and not seen:
+            f.write_bytes(data.replace(b"Old", b"New"))
+            seen.append(f.read_bytes())
+        return data
+
+    with mock.patch.object(queuecopy, "_known", return_value={away}), mock.patch.object(queuecopy, "_read", sync):
+        wq.add(root, "One", "b")
+    assert titles(root) == ["One"]
+    assert seen == [there(away).read_bytes()] and b"New" in seen[0]
+    assert queuecopy.copy_of(paths(), away) is None
+    done = json.loads((queuecopy.folder(paths()) / "begun.json").read_text(encoding="utf-8"))
+    assert done["not_read"] == [str(away)]
+
+
 def test_a_queue_that_cannot_be_read_then_is_left_to_the_person(root, tmp_path):
     away = tmp_path / "away"
     old_queue(away)

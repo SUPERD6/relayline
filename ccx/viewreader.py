@@ -41,7 +41,7 @@ class DisplayConfig:
 class RecordInfo:
     """The file and owning folder the returned records came from, even on a cache hit."""
     owner: Path | None = None
-    node: int | None = None
+    owner_stat: os.stat_result | None = None
     stat: os.stat_result | None = None
     skipped: int = 0
     refresh: object | None = None  # change to force a new read even if the file looks append-only
@@ -147,12 +147,12 @@ class Reader:
                     reset = (hashlib.sha256(head).digest(), hashlib.sha256(tail).digest()) != t["edges"]
                 if reset:
                     owner = info.owner if info else None
-                    node = owner.stat().st_ino if owner is not None else None
+                    owner_stat = owner.stat() if owner is not None else None
                     if owner is not None and not os.path.samestat(st, f.stat()):
                         raise OSError("journal moved while opening it")
                     self._line_generation += 1
                     identity = json.dumps([str(f), stamp, self._line_generation]).encode()
-                    t = self._tail[key] = {"pos": 0, "state": start, "rest": b"", "node": node,
+                    t = self._tail[key] = {"pos": 0, "state": start, "rest": b"", "owner_stat": owner_stat,
                                            "source": hashlib.sha256(identity).hexdigest()[:20]}
                 fh.seek(t["pos"])
                 chunk = fh.read(size - t["pos"])
@@ -188,7 +188,8 @@ class Reader:
         key = (f, _fold_record.__name__)                # one state per file: it has one owner
         last = self._tail.get(key)
         if info and last and (last.get("refresh") is not info.refresh or last["stat"] is None
-                              or info.owner is not None and last["node"] != info.owner.stat().st_ino):
+                              or info.owner is not None and (last["owner_stat"] is None
+                                  or not os.path.samestat(last["owner_stat"], info.owner.stat()))):
             self._tail.pop(key)                        # don't use stale or unidentified rows even as a fallback
             last = None
         self.shut.discard(f)
@@ -219,7 +220,7 @@ class Reader:
         self.skipped[f] = t["state"]["bad"] + (f in self.shut)
         if info is not None:
             t["refresh"] = info.refresh
-            info.stat, info.node, info.skipped = t["stat"], t["node"], self.skipped[f]
+            info.stat, info.owner_stat, info.skipped = t["stat"], t["owner_stat"], self.skipped[f]
         rest = t["rest"].decode("utf-8", errors="surrogateescape")
         if rest.strip() and (row := read_line(rest)) is not None:
             return [*t["state"]["rows"], row]

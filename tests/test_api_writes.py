@@ -2250,6 +2250,69 @@ class TestQueueAnswer(Calls):
                "questions": [{"id": "q1.1", "question": "Colour?", "options": []}]}
         mirror.write_text(json.dumps(old) + "\n", encoding="utf-8", newline="")
 
+    def test_first_copy_preserves_an_answer_synced_after_the_legacy_read(self):
+        self.older_question()
+        need, = self.ask("look")["needs"]
+        mirror = queuecopy.in_project(self.work)
+        read = queuecopy._read
+        synced = []
+
+        def after_read(file, wait=3.0, sources=None):
+            data = read(file, wait, sources)
+            if sources is not None and file == mirror and not synced:
+                item = json.loads(data)
+                item["questions"][0]["answer"] = "red"
+                mirror.write_bytes(json.dumps(item).encode() + b"\n")
+                synced.append(mirror.read_bytes())
+            return data
+
+        with mock.patch.object(queuecopy, "_read", after_read):
+            self.no("changed", "answer", need=need["id"], say="blue", request_id="late")
+        self.assertEqual(synced, [mirror.read_bytes()])
+        self.assertEqual(queue.load(self.work)["items"]["q1"]["questions"][0]["answer"], "red")
+
+    def test_equal_size_sync_after_read_stops_a_header_repair(self):
+        with mock.patch.object(queuecopy, "_node", return_value=0):
+            self.hold("Plot rainfall")
+        need, = self.ask("look")["needs"]
+        journal, mirror = queue.journal(self.work), queuecopy.in_project(self.work)
+        before, read = mirror.read_bytes(), queuecopy._read
+        synced = []
+
+        def after_read(file, wait=3.0, sources=None):
+            data = read(file, wait, sources)
+            if file == journal and sources is not None and wait == 0 and not synced:
+                self.sync_edit(journal, b"Colour?", b"Format?")
+                synced.append(journal.read_bytes())
+            return data
+
+        with mock.patch.object(queuecopy, "_read", after_read):
+            self.no("changed", "answer", need=need["id"], option="blue", request_id="late")
+        self.assertEqual(synced, [journal.read_bytes()])
+        self.assertIn(b"Format?", journal.read_bytes())
+        self.assertNotIn(b'"answer"', journal.read_bytes())
+        self.assertEqual(mirror.read_bytes(), before)
+
+    def test_same_folder_number_on_another_device_needs_a_new_answer(self):
+        self.hold("Plot rainfall")
+        need, = self.ask("look")["needs"]
+        journal = queue.journal(self.work)
+        before, stat = journal.read_bytes(), Path.stat
+
+        def switched(folder, *args, **kwargs):
+            result = stat(folder, *args, **kwargs)
+            if folder == self.work:
+                fields = list(result)
+                fields[2] = result.st_dev + 1
+                return os.stat_result(fields)
+            return result
+
+        with mock.patch.object(Path, "stat", switched):
+            self.no("changed", "answer", need=need["id"], option="blue", request_id="old")
+            fresh, = self.ask("look")["needs"]
+            self.assertNotEqual(fresh["id"], need["id"])
+        self.assertEqual(journal.read_bytes(), before)
+
     def test_older_question_survives_refresh_and_unrelated_work(self):
         self.older_question()
         need, = self.ask("look")["needs"]
