@@ -18,7 +18,7 @@ from ccx.cliparts import Invocation
 def at_exit(path):
     """The watcher misses the file, even on a slow machine. The thread running execute sees it as usual."""
     owner = threading.current_thread()
-    return SimpleNamespace(exists=lambda: threading.current_thread() is owner and path.exists())
+    return SimpleNamespace(exists=lambda: threading.current_thread() is owner and path.exists(), parent=path.parent)
 
 
 @pytest.mark.parametrize("platform, stop, reused, should_end", [
