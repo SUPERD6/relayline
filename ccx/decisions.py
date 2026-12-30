@@ -59,8 +59,8 @@ def decide(root: Path, question_id: str, answer: str, *, expected: str | None = 
         if expected is None:
             q = queue.load(root)
         else:
-            seen = queue._seen(root)
-            q = question_queue(root, seen.source, list(queue._that_count(seen)))
+            journal, events = queue.journal_events(root)
+            q = question_queue(root, journal, events)
         items = q["items"]
         piece, sep, number = question_id.strip().partition(".")
         i = queue.norm_id(piece, items)

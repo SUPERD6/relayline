@@ -352,6 +352,12 @@ def _that_count(seen, *, skip_damaged=True):
                    file=seen.source)
 
 
+def journal_events(root: Path) -> tuple[Path | None, list[dict]]:
+    """The source file and the events that count for writes, both from the same queue read."""
+    seen = _seen(root)
+    return seen.source, list(_that_count(seen))
+
+
 def load(root: Path, wait: float = 3.0) -> dict:
     """-> {"items": {id: item}, "order": [ids], "budget_usd": float|None, "meta": {...}, "taken": {id: its line} of pieces
     that wait for `ccx q confirm`}; QueueUnreadable when the file is there and cannot be read."""
