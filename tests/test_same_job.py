@@ -146,6 +146,20 @@ class TestNextLeg(Job):
         self.assertNotIn("resumed", out["rung_why"]["model"])
         self.assertTrue(self.rec(self.after(one)["run_id"])["no_fallback"])
 
+    def test_it_keeps_no_escalate_by_itself(self):
+        def held(rid):
+            rec = self.rec(rid)
+            return (rec.get("held_to") or {}).get("escalate"), rec["no_fallback"]
+        one = self.first("--review", "off", "--no-escalate")
+        two = self.after(one)["run_id"]
+        self.assertEqual([held(two), held(self.after(two, to="claude")["run_id"])], [(False, False)] * 2)
+        self.assertEqual(held(self.go("resume", two, "--auto-escalate", "go on")["run_id"]), (None, False))
+        self.assertEqual(held(self.after(self.first("--review", "off", "--no-fallback"))["run_id"]), (None, True))
+        f = self.p.runs / two / "run.json"          # a queue piece with no stronger start left has 0, one with some has more
+        for left, kept in ((0, False), (1, None)):
+            f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "held_to": {"escalate": left}}), encoding="utf-8")
+            self.assertEqual(held(self.after(two, to="claude")["run_id"])[0], kept, left)
+
     def test_not_beside_another_agent_on_the_same_job(self):
         one = self.first("--review", "off")
         two = self.after(one)["run_id"]
