@@ -1873,8 +1873,10 @@ def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_
 @quota.reading_scope()
 @_with_beat
 def run(req: Request, p: Paths, beat: threading.Event) -> dict:
+    from . import review_tests
     from .stop import DispatchStopped, HubUnknown, dispatch_guard
     cfg = load_config(p)
+    test_review = review_tests.mode(cfg.get("review") or {}) == "tests"
     parent = req.queue_run or os.environ.get("CCX_PARENT_RUN")
     _before_anything(p, cfg, parent, req.cwd)
     if req.subagents == "off":
@@ -1944,7 +1946,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if req.review != "off" and not req.side_message:
             if req.reviewer and req.review is None:
                 req.review = "on"         # named now: it wins over an `off` of the earlier run
-            if not req.reviewer and (named := handover.reviewer(req, prev) if next_leg else prev.get("reviewer")):
+            # Read review on the page may have set --reviewer just to enforce exclusions. Only a name
+            # the person actually gave in their job instructions overrides the test model on a later write.
+            automatic = test_review and req.job_limits is not None and not req.job_limits.get("reviewer")
+            if not req.reviewer and not automatic and (named := handover.reviewer(req, prev) if next_leg else prev.get("reviewer")):
                 req.reviewer, req.reviewer_kept = named, True
                 if req.review == "auto":
                     req.review = "on"     # as a name always does
@@ -1971,6 +1976,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             req.tier = prev.get("tier", "T2")
 
     carried, cfg = (None, cfg) if prev else carried_on(p, req, cfg)
+    if test_review and not prev and req.job_limits is None and req.mode == "write":
+        # On the first write from the page there is no earlier run to inherit from. The exclusions apply here too.
+        req.job_limits = joblimits.asked(p, req.run_id or os.environ.get("CCX_RUN_ID") or "")
+        cfg = joblimits.within(cfg, req.job_limits)
     if req.review is None:                 # nothing to inherit from (a fresh run, or a new task in an old session)
         req.review = "auto"
     if req.reviewer and not (req.reviewer_kept or req.review_round):    # refused before a run folder is made; work
@@ -2400,10 +2409,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     # whatever the check says (--review on, a fix round, risk visible / critical, [review] mode = "on") keeps it
     # beside the check
     from .review import skip_when_clean
-    from .review_tests import trigger
     rcfg = cfg.get("review") or {}
     could_skip = (skip_when_clean(rcfg) and checks.sensitivity != "off" and req.review == "auto"
-                  and not req.review_round and req.risk not in ("visible", "critical") and trigger(rcfg) == "auto")
+                  and not req.review_round and req.risk not in ("visible", "critical") and review_tests.trigger(rcfg) == "auto")
     defer_review = checks.defer_review or could_skip or bool(walking)       # the reviewer reads how the steps went
 
     def on_start(pid: int) -> None:

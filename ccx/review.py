@@ -690,13 +690,15 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
     from .rungs import EFFORT_NAMES, split_rung, split_spec
     say = f"reviewer {spec!r}: "
     agent, model, effort = split_spec(str(spec).strip())
+    rc = cfg.get("review") or {}
+    if agent in (rc.get("takes_no_part") or ()):  # also a saved name, when the review is made later
+        raise ValueError(f"{say}{agent} is to take no part in this job")
     pv = provider_of(cfg, agent)
     if agent not in NAMES and not pv:
         names = ", ".join((*NAMES, *(cfg.get("providers") or {})))
         raise ValueError(f"{say}no such tool; one of {names}, optionally AGENT:MODEL[:EFFORT]")
     if why := _not_here(cfg, agent, installed) or unsafe_to_read(paths(), cfg, agent):
         raise ValueError(f"{say}{why}")
-    rc = cfg.get("review") or {}
     t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
     written = [x for x in (rc.get("by") or {}).values() if str(x).count(":") > 1]        # a wrong one stops nothing
     known = [split_rung(x) for x in written if x.startswith(f"{agent}:")]
@@ -1536,13 +1538,13 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                 record["review"]["edited_tests"] = edited
             return
     if review_tests.mode(rc) == "tests":
-        review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel, run_agent=run_agent)
+        # The allowlist can rule out every automatic candidate while still allowing the configured model.
+        review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel, run_agent=run_agent,
+                                no_candidate=nobody if unlisted else "")
         _unseen(record["review"], not_shown, own_words(p, record)[2])
         name_rules_edit(record["review"], cwd, snap)
         if passed_over := not_asked():
             record["review"]["passed_over"] = passed_over
-        if not cands and unlisted:
-            record["review"]["unknown_reasons"][0] = nobody
         return
     if not cands:     # #1315: nobody from another vendor: a fresh session of the same one
         own: list[str] = []

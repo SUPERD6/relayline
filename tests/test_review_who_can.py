@@ -5,14 +5,17 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_allowlist_enforce_1059 import Base  # noqa: E402
 from test_available import claude_quota, codex_quota, logged_in  # noqa: E402
 from test_third_vendor import _path_with_only_python_and_git  # noqa: E402
 from vendor_combo import installed  # noqa: E402
 
-from ccx import agents, modeltable, review  # noqa: E402
+from ccx import agents, joblimits, latereview, modeltable, paidreview, review, review_tests  # noqa: E402
 from ccx.config import load_config, paths  # noqa: E402
+from ccx.request import Request  # noqa: E402
 
 ASTRA, LUNA = "gpt-6.3-astra", "gpt-6-luna"
 CODEX, GEMINI, CLAUDE = ("codex", LUNA, "low"), ("gemini", "flash-lite", "default"), ("claude", "haiku", "low")
@@ -84,6 +87,146 @@ def test_a_reviewer_named_without_a_model_or_effort_gets_the_same_ones():
     assert review.named_reviewer(cfg, f"codex:{ASTRA}:low", yes)[2] == "low"             # said for this run
     by = settings(f"codex:{ASTRA}", by={"claude": f"codex:{ASTRA}:medium"})
     assert review.named_reviewer(by, "codex", yes)[2] == "medium"                        # said in the settings
+
+
+def test_late_review_cannot_use_a_saved_name_that_the_job_excludes(monkeypatch):
+    monkeypatch.setattr(agents, "find_bin", lambda a: a in ("claude", "gemini"))
+    rec = {"run_id": "change", "attempts": [{"agent": "codex"}], "reviewer": "claude:opus:high",
+           "job_limits": {"not_these": ["claude"]}}
+    with pytest.raises(latereview.NotNow, match="claude is to take no part") as refused:
+        latereview._plan(paths(), settings(), rec)
+    assert not refused.value.waiting and refused.value.by_hand
+
+
+@pytest.mark.parametrize("left", [0, 1], ids=["spent", "no-authorization"])
+def test_excluded_reviewer_does_not_become_a_temporary_wait(tmp_path, monkeypatch, left):
+    monkeypatch.setattr(agents, "find_bin", lambda a: a == "claude")
+    monkeypatch.setattr(paidreview.daymoney, "left", lambda *a: (left, "daily limit"))
+    monkeypatch.setattr(paidreview, "not_payable", lambda *a: "missing authorization" if left else "daily limit")
+    cfg = settings(late=True)
+    cfg["providers"] = {"deepseek": {"agent": "claude", "daily_usd": 1}}
+    rec = {"run_id": "change", "attempts": [{"agent": "codex"}], "reviewer": "deepseek:deepseek-flash:high",
+           "job_limits": {"not_these": ["deepseek"]}}
+    with pytest.raises(latereview.NotNow, match="deepseek is to take no part") as refused:
+        latereview._plan(paths(), cfg, rec)
+    assert not refused.value.waiting and "look at the change yourself" in refused.value.by_hand
+    req = Request(to="codex", brief="change x", cwd=tmp_path, review="on", reviewer=rec["reviewer"])
+    review.review_run(req, paths(), joblimits.within(cfg, rec["job_limits"]), rec, tmp_path, tmp_path,
+                      saved=review.Saved({}, (["a.py"], "+x = 2")), run_agent=lambda req, p: pytest.fail(req.to))
+    assert rec["review"]["verdict"] == "not-run" and not rec["review"].get("owed")
+
+
+def test_rechecking_read_only_access_does_not_wait_for_excluded_agents(monkeypatch):
+    monkeypatch.setattr(agents, "others", lambda *a, **kw: ["claude", "gemini"])
+    monkeypatch.setattr(agents, "unsafe_to_read", lambda *a: "read-only check failed")
+    waiting = paidreview.not_today(paths(), settings(takes_no_part=["claude"]), {}, ())
+    assert [row["who"] for row in waiting] == ["gemini"]
+
+
+@pytest.mark.parametrize("provider,model", [("deepseek", "deepseek-flash"), ("custom", "other:tag")])
+def test_provider_pin_is_never_a_model_of_the_first_test_reviewer(tmp_path, provider, model):
+    cfg = settings(mode="tests", tests_model=f"{provider}:{model}:high")
+    cfg["providers"]["custom"] = {"agent": "claude"}
+    rec = {"run_id": "change", "attempts": [{"agent": "codex"}]}
+    review_tests.run_review(Request(to="codex", brief="change x"), paths(), cfg, rec, tmp_path, tmp_path,
+                            [CLAUDE], "asked", run_agent=lambda req, p: pytest.fail(f"asked {req.to} for {req.model}"))
+    rv = rec["review"]
+    assert rv["verdict"] == "unknown" and rv["independent"] is False and rv["reviewer_calls"] == []
+    assert provider in rv["unknown_reasons"][0] and not (tmp_path / "review-tests").exists()
+
+
+@pytest.mark.parametrize("pin,available,reason", [
+    ("claude:opus:high", ("claude", "gemini"), "claude is to take no part"),
+    ("claude:opus:high", ("claude",), "take no part in this job: claude"),
+    ("gemini:pro:high", ("claude", "gemini"), "security.allowed_models"),
+    ("antigravity:custom:high", ("claude", "gemini"), "not an eligible test reviewer"),
+])
+def test_saved_change_checks_the_final_test_reviewer_before_starting(tmp_path, monkeypatch, pin, available, reason):
+    monkeypatch.setattr(agents, "find_bin", lambda a: a in available)
+    rec = {"run_id": "change", "attempts": [{"agent": "codex"}], "job_limits": {"not_these": ["claude"]}}
+    cfg = joblimits.within(settings("gemini:flash-lite", mode="tests", tests_model=pin), rec["job_limits"])
+    req = Request(to="codex", brief="change x", cwd=tmp_path, review="on")
+    saved = review.Saved({}, (["a.py"], "+x = 2"))
+    review.review_run(req, paths(), cfg, rec, tmp_path, tmp_path, saved=saved,
+                      run_agent=lambda req, p: pytest.fail(f"asked {req.to}"))
+    rv = rec["review"]
+    assert rv["verdict"] == "unknown" and rv["independent"] is False and rv["reviewer_calls"] == []
+    assert any(reason in line for line in rv["unknown_reasons"])
+    assert not (tmp_path / "review-tests").exists()
+
+
+def test_pin_can_pick_another_eligible_agent_and_model(tmp_path, monkeypatch):
+    monkeypatch.setattr(agents, "find_bin", lambda a: a in ("claude", "gemini"))
+    cfg = settings("claude:opus", "claude:haiku", mode="tests", tests_model="claude:opus:high")
+    rec = {"run_id": "change", "attempts": [{"agent": "codex"}]}
+    asked = []
+
+    def answer(req, p):
+        asked.append((req.to, req.model, req.effort, req.fallback))
+        return {"ok": False, "agent": req.to, "error": "unavailable"}
+
+    review_tests.run_review(Request(to="codex", brief="change x"), paths(), cfg, rec, tmp_path, tmp_path,
+                            [GEMINI, CLAUDE], "asked", run_agent=answer)
+    assert asked == [("claude", "opus", "high", False)]
+    assert rec["review"]["verdict"] == "unknown"
+
+
+@pytest.mark.parametrize("available", [("claude", "antigravity"), ("antigravity",)])
+@pytest.mark.parametrize("stop", ["", "read-only", "budget", "unlisted"])
+def test_explicit_test_model_without_an_automatic_tier(tmp_path, monkeypatch, stop, available):
+    monkeypatch.setattr(agents, "find_bin", lambda a: a in available)
+    cfg = settings("antigravity:other" if stop == "unlisted" else "antigravity:custom",
+                   mode="tests", tests_model="antigravity:custom:high")
+    assert "antigravity" not in cfg["tiers"]["T1"]
+    if stop == "read-only":
+        monkeypatch.setattr(agents, "unsafe_to_read", lambda p, cfg, agent: "read-only check failed" if agent == "antigravity" else "")
+    if stop == "budget":
+        monkeypatch.setattr(review, "not_payable", lambda cfg, agent, model, p: "budget spent" if model == "custom" else "")
+    rec = {"run_id": "change", "attempts": [{"agent": "codex"}]}
+    asked = []
+
+    def answer(req, p):
+        asked.append((req.to, req.model, req.effort, req.pinned))
+        return {"ok": False, "agent": req.to, "error": "unavailable"}
+
+    req = Request(to="codex", brief="change x", cwd=tmp_path, review="on")
+    review.review_run(req, paths(), cfg, rec, tmp_path, tmp_path, saved=review.Saved({}, (["a.py"], "+x = 2")), run_agent=answer)
+    if stop:
+        assert not asked and rec["review"]["independent"] is False
+        reason = "security.allowed_models" if stop == "unlisted" else stop
+        assert reason in rec["review"]["unknown_reasons"][0]
+    else:
+        assert asked == [("antigravity", "custom", "high", False)]
+
+
+@pytest.mark.parametrize("candidates", [[CLAUDE], []])
+def test_test_model_does_not_opt_in_a_new_paid_reviewer(tmp_path, monkeypatch, candidates):
+    monkeypatch.setattr(agents, "find_bin", lambda a: a in ("claude", "dsh"))
+    monkeypatch.setattr(agents, "unsafe_to_read", lambda *a: "")
+    monkeypatch.setattr(review, "not_payable", lambda *a: "")
+    cfg = settings(mode="tests", tests_model="dsh:deepseek-flash:high")
+    rec = {"run_id": "change", "attempts": [{"agent": "codex"}]}
+    review_tests.run_review(Request(to="codex", brief="change x"), paths(), cfg, rec, tmp_path, tmp_path,
+                            candidates, "asked", run_agent=lambda req, p: pytest.fail(req.to))
+    assert rec["review"]["verdict"] == "unknown" and not rec["review"]["reviewer_calls"]
+    assert "billed per token" in rec["review"]["unknown_reasons"][0]
+
+
+@pytest.mark.parametrize("pin,prior,reason", [
+    ("llama3:8b", [], "no reviewer from another vendor installed"),
+    ("deepseek:deepseek-flash:high", [], "can only review by reading"),
+    ("codex:custom:high", [], "same vendor"),
+    ("antigravity:custom:high", ["gemini"], "same vendor"),
+    ("claude:custom:high", [], "not installed here"),
+])
+def test_an_empty_candidate_list_still_requires_a_qualified_test_reviewer(tmp_path, monkeypatch, pin, prior, reason):
+    monkeypatch.setattr(agents, "find_bin", lambda a: a in ("codex", "antigravity"))
+    rec = {"run_id": "change", "attempts": [{"agent": "codex"}], "prior_writers": prior}
+    review_tests.run_review(Request(to="codex", brief="change x"), paths(), settings(mode="tests", tests_model=pin),
+                            rec, tmp_path, tmp_path, [], "asked", run_agent=lambda req, p: pytest.fail(req.to))
+    rv = rec["review"]
+    assert rv["verdict"] == "unknown" and not rv["reviewer_calls"]
+    assert reason in rv["unknown_reasons"][0]
 
 
 def test_a_reviewer_short_of_quota_goes_behind_the_others(monkeypatch):

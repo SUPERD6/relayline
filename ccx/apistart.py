@@ -15,7 +15,7 @@ from pathlib import Path
 from statistics import quantiles
 
 from . import firstchange, handoff_store, holds, joblimits, lead, learn, personcheck, pipeline, projects, review_tests, viewdata
-from .agents import NAMES, find_bin
+from .agents import NAMES, find_bin, vendor
 from .apijobs import Facts, clean, kept, line, state_word, told, when, worker
 from .apiread import DAMAGED, Caller, Reads, Refused
 from .lang import current, say
@@ -29,6 +29,7 @@ from .plan import reasons_text
 from .review import NoModel, at_full_effort, named_reviewer, reviewers, same_vendor_reviewers, weak_left, with_room_first
 from .transcript import COMMAND_SECRETS, redact
 from .wholejob import said as judged
+from .writers import Writer
 
 VALID = 900                  # seconds a plan can be started
 KEPT = 86400                 # seconds it is known at all
@@ -423,11 +424,27 @@ class Plans:
             return None, "no_git"
         if a.get("reviewer"):
             return worker(out.get("reviewer")) or wish["reviewer"], "named"
-        when = review_tests.trigger(cfg.get("review") or {})
+        rc = cfg.get("review") or {}
+        when = review_tests.trigger(rc)
         if when == "off":
             return None, "told_not_to"
-        cands = with_room_first(self.p, cfg, at_full_effort(self.p, cfg, reviewers(cfg, out["to"], find_bin, self.p, coauthors=wrote)))[0]
-        others = [c for c in cands if c[0] not in barred]
+        tests = review_tests.mode(rc) == "tests"
+        if tests:
+            cfg = joblimits.within(cfg, {"not_these": barred})
+        cands = at_full_effort(self.p, cfg, reviewers(cfg, out["to"], find_bin, self.p, coauthors=wrote))
+        if not (tests and rc.get("tests_model")):
+            cands = with_room_first(self.p, cfg, cands)[0]
+        if tests:
+            # Keep the trigger without turning a preview into --reviewer, which overrides tests_model.
+            if barred:
+                a["flags"] += ["--review", "on"]
+            writers = tuple(Writer(agent, vendor(agent, cfg)) for agent in (out["to"], *wrote))
+            selected, reasons = review_tests.select_reviewer(self.p, cfg, cands, writers)
+            if reasons or not selected:
+                return None, "none_free"
+            others = [selected]
+        else:
+            others = [c for c in cands if c[0] not in barred]
         if not others:
             same = [] if cands else [c for c in same_vendor_reviewers(cfg, out["to"], find_bin, p=self.p) if c[0] not in barred]
             if barred and same:
@@ -436,12 +453,13 @@ class Plans:
                 a["flags"] += ["--review", "off"]
             return (worker(":".join(same[0])), "same_company") if same else (None, "none_free")
         who = worker(":".join(others[0]))
-        if barred:                                         # who is free, signed in or first is another when the work is done
+        if barred and not tests:                           # who is free, signed in or first is another when the work is done
             a["reviewer"] = ":".join(others[0])            # named, it reviews every change
             out["reviewer"] = a["reviewer"]
+        if barred or when == "on":
             return who, "always"
         # ccx/review.py: without a check that proves something, a small change is reviewed too, up to so many a day
-        return who, "always" if when == "on" else "no_check" if not a.get("check") and weak_left(self.p, cfg.get("review") or {}) else "if_big"
+        return who, "no_check" if not a.get("check") and weak_left(self.p, rc) else "if_big"
 
     # ---- start ----
 
@@ -462,7 +480,9 @@ class Plans:
                 raise Refused("changed", say("api_plan_changed", self.p, lang=lang, who=now["first_rung"]))
             bare, wish, barred = shown["asked"]
             self.reads.rd._timed.pop("cfg", None)          # as the settings are now, not as they were read a moment ago
-            if list(self._reviewer(bare, dict(now), wish, barred, self.reads.rd.cfg(), in_git(root))) != shown["review"]:       # switched off, or it is another now
+            review = self._reviewer(bare, dict(now), wish, barred, self.reads.rd.cfg(), in_git(root))
+            # Even with the same visible name, switching review modes can change whether it is pinned.
+            if list(review) != shown["review"] or bare.get("reviewer") != args.get("reviewer"):
                 raise Refused("changed", say("api_review_changed", self.p, lang=lang))
             if "same" in shown:                            # begun since: by another tab, or by this very plan when its answer was lost
                 project, told_of = shown["same"]

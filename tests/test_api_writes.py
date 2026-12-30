@@ -17,6 +17,7 @@ from ccx import adopt, apidoes, apijobs, events, filemoves, handoff_store, jobli
 from ccx.api import Api
 from ccx.apistart import Starts
 from test_api_starts import LINE, ME, Caller, Calls
+from test_ccx import FAKES
 from test_stop import wait_for
 
 
@@ -145,6 +146,153 @@ class TestGoOn(Writes):
 
     def claude_ran(self):
         return [r for r in self.runs() if ledger.load_run(self.p, r).get("agent") == "claude"]
+
+    def set_test_model(self, name):
+        self.p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+        self.p.user_tiers.write_text(f'[review]\nmode = "tests"\ntests_model = "{name}"\n', encoding="utf-8")
+
+    def check_test_model_without_candidates(self, exclude_claude):
+        self.set_test_model("antigravity:custom:high")
+        wish = {"task": "change x to 2 in a.py", "to": {"agent": "codex"}, "mode": "write"}
+        bins = {"CCX_ANTIGRAVITY_BIN": str(FAKES / "fake_antigravity.py"), "CCX_GEMINI_BIN": "none"}
+        if exclude_claude:
+            wish["not_these"] = ["claude"]
+        else:
+            bins["CCX_CLAUDE_BIN"] = "none"
+        with mock.patch.dict(os.environ, bins), writes("a.py=x = 2"):
+            plan = self.ask("plan", wish=wish)["plan"]
+            row = self.ended(self.ask("start", plan=plan["id"], request_id="1")["done"]["job"]["id"])
+        rec = ledger.load_run(self.p, self.rounds()[-1])
+        expected = {"agent": "antigravity", "model": "custom", "effort": "high"}
+        self.assertEqual(plan.get("reviewer"), expected)
+        self.assertEqual(row.get("reviewer"), expected)
+        self.assertNotIn("reviewer", rec)
+        self.assertEqual(self.who_took_part(), {"codex", "antigravity"})
+        self.assertEqual(rec["review"]["reviewer_calls"][0]["by"], "antigravity:custom:high")
+        argv, = [c["argv"] for c in self.calls() if c.get("agent") == "antigravity"]
+        self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]), ("custom", "high"))
+
+    def test_the_page_can_use_a_test_model_when_no_automatic_reviewer_is_installed(self):
+        self.check_test_model_without_candidates(exclude_claude=False)
+
+    def test_the_page_can_use_a_test_model_when_the_only_automatic_reviewer_is_excluded(self):
+        self.check_test_model_without_candidates(exclude_claude=True)
+
+    def test_the_list_can_allow_the_test_model_but_no_automatic_model(self):
+        self.set_test_model("claude:custom:high")
+        with self.p.user_tiers.open("a", encoding="utf-8") as f:
+            f.write('[security]\nallowed_models = ["claude:custom"]\n')
+        with mock.patch.dict(os.environ, {"CCX_GEMINI_BIN": "none"}):
+            row = self.made("a.py=x = 2", task="change x to 2 in a.py")
+        rv = ledger.load_run(self.p, self.rounds()[-1])["review"]
+        self.assertEqual((row["review"], rv["verdict"], rv.get("by")), ("passed", "pass", "claude:custom:high"))
+        self.assertEqual(rv["unknown_reasons"], [])
+
+    def check_no_test_reviewer(self, row):
+        rec = ledger.load_run(self.p, self.rounds()[-1])
+        self.assertEqual((self.work / "a.py").read_text(encoding="utf-8"), "x = 2")
+        self.assertEqual(self.who_took_part(), {"codex"})
+        self.assertNotIn("reviewer", rec)
+        self.assertEqual(rec["job_limits"]["not_these"], ["claude"])
+        rv = rec["review"]
+        self.assertEqual((rv["verdict"], rv["independent"], rv["reviewer_calls"]), ("unknown", False, []))
+        self.assertIn("claude is to take no part", rv["unknown_reasons"][0])
+        self.assertEqual(row["review"], "unknown")
+        self.assertNotIn("reviewer", row)
+        self.assertNotIn("reviewed", [what for what, _ in self.steps(row["id"])])
+
+    def test_the_page_does_not_replace_an_excluded_test_reviewer(self):
+        self.set_test_model("claude:opus:high")
+        plan = self.ask("plan", wish={"task": "change x to 2 in a.py", "to": {"agent": "codex"},
+                                      "mode": "write", "not_these": ["claude"]})["plan"]
+        with writes("a.py=x = 2"):
+            row = self.ended(self.ask("start", plan=plan["id"], request_id="1")["done"]["job"]["id"])
+        self.check_no_test_reviewer(row)
+        self.assertEqual((plan.get("reviewer"), plan["why_review"]), (None, "none_free"))
+
+    def test_the_page_keeps_the_test_pin_when_it_goes_from_plan_to_write(self):
+        self.set_test_model("claude:opus:high")
+        plan = self.ask("plan", wish={"task": "change x to 2 in a.py", "to": {"agent": "codex"},
+                                      "tell_first": True, "not_these": ["claude"]})["plan"]
+        self.assertEqual((plan["mode"], plan["why_review"], plan.get("reviewer")), ("read", "read", None))
+        row = self.ended(self.ask("start", plan=plan["id"], request_id="1")["done"]["job"]["id"])
+        with writes("a.py=x = 2"):
+            self.ask("go_on", job=row["id"], seen=row["rev"], say="change x to 2", mode="write", request_id="g")
+        self.check_no_test_reviewer(self.ended(row["id"]))
+
+    def test_a_reviewer_named_before_the_plan_overrides_the_configured_test_model_on_write(self):
+        self.set_test_model("gemini:flash:high")
+        chosen = {"agent": "claude", "model": "sonnet", "effort": "high"}
+        row = self.told_first(reviewer=chosen, not_these=["gemini"])
+        with writes("a.py=x = 2"):
+            self.ask("go_on", job=row["id"], seen=row["rev"], say="change x to 2", mode="write", request_id="g")
+        after = self.ended(row["id"])
+        rec = ledger.load_run(self.p, self.rounds()[-1])
+        self.assertEqual((after["reviewer"], rec["job_limits"]["reviewer"]), (chosen, chosen))
+        self.assertEqual(rec["review"]["reviewer_calls"][0]["by"], "claude:sonnet:high")
+        self.assertTrue(ledger.load_run(self.p, self.claude_ran()[0])["pinned"])
+
+    def test_the_page_uses_the_configured_test_model_without_pinning_the_run(self):
+        self.set_test_model("claude:opus:high")
+        plan = self.ask("plan", wish={"task": "change x to 2 in a.py", "to": {"agent": "codex"},
+                                      "mode": "write", "not_these": ["gemini"]})["plan"]
+        self.assertEqual(plan["reviewer"], {"agent": "claude", "model": "opus", "effort": "high"})
+        with writes("a.py=x = 2"):
+            row = self.ended(self.ask("start", plan=plan["id"], request_id="1")["done"]["job"]["id"])
+        rec = ledger.load_run(self.p, self.rounds()[-1])
+        self.assertNotIn("reviewer", rec)
+        self.assertEqual((row["reviewer"], rec["review"]["verdict"]), (plan["reviewer"], "pass"))
+        self.assertEqual(rec["review"]["reviewer_calls"][0]["by"], "claude:opus:high")
+        self.assertFalse(ledger.load_run(self.p, self.claude_ran()[0]).get("pinned"))
+
+    def test_page_previews_the_configured_test_model_but_keeps_a_real_name(self):
+        self.set_test_model("claude:opus:high")
+        wish = {"task": "change x to 2 in a.py", "to": {"agent": "codex"}, "mode": "write", "not_these": ["gemini"]}
+        plan = self.ask("plan", wish=wish)["plan"]
+        self.assertEqual(plan["reviewer"], {"agent": "claude", "model": "opus", "effort": "high"})
+        self.set_test_model("gemini:flash:high")
+        self.no("changed", "start", plan=plan["id"], request_id="stale")
+        chosen = {"agent": "claude", "model": "sonnet", "effort": "high"}
+        plan = self.ask("plan", wish={**wish, "reviewer": chosen})["plan"]
+        self.assertEqual((plan["reviewer"], plan["why_review"]), (chosen, "named"))
+        with writes("a.py=x = 2"):
+            row = self.ended(self.ask("start", plan=plan["id"], request_id="1")["done"]["job"]["id"])
+        rec = ledger.load_run(self.p, self.rounds()[-1])
+        self.assertEqual((row["reviewer"], rec["reviewer"], rec["review"]["verdict"]), (chosen, "claude:sonnet:high", "pass"))
+        self.assertTrue(ledger.load_run(self.p, self.claude_ran()[0])["pinned"])
+
+    def test_a_preview_cannot_turn_into_a_pin_when_review_mode_changes(self):
+        plan = self.ask("plan", wish={"task": "change x to 2 in a.py", "to": {"agent": "codex"},
+                                      "mode": "write", "not_these": ["gemini"]})["plan"]
+        by = plan["reviewer"]
+        self.set_test_model(f"{by['agent']}:{by['model']}:{by['effort']}")
+        self.no("changed", "start", plan=plan["id"], request_id="stale")
+
+    def test_going_on_does_not_inherit_an_automatic_read_reviewer_as_a_test_pin(self):
+        row = self.made(not_these=["claude"])
+        self.assertEqual(row["reviewer"]["agent"], "gemini")
+        self.set_test_model("claude:opus:high")
+        with writes("a.py=x = 2"):
+            self.ask("go_on", job=row["id"], seen=row["rev"], say="change x to 2", mode="write", request_id="g")
+        after = self.ended(row["id"])
+        rec = ledger.load_run(self.p, self.rounds()[-1])
+        self.assertNotIn("reviewer", rec)
+        self.assertEqual((after["review"], rec["review"]["reviewer_calls"]), ("unknown", []))
+        self.assertIn("claude is to take no part", rec["review"]["unknown_reasons"][0])
+
+    def test_a_test_review_pin_cannot_bring_back_an_excluded_agent(self):
+        self.set_test_model("claude:opus:high")
+        self.told_first(not_these=["claude"])
+        self.terminal("run", "--after", self.rounds()[-1], "--to", "codex", "--mode", "write", "--review", "on",
+                      "--force", "do it, in both modules")
+        cli = ledger.load_run(self.p, self.rounds()[-1])
+        mcp = self.by_an_ai(task="and more", after=cli["run_id"], mode="write", to="codex")
+        self.assertEqual(self.who_took_part(), {"codex"})     # neither Claude nor a substitute (Gemini is here)
+        for rec in (cli, mcp):
+            self.assertEqual(rec["job_limits"]["not_these"], ["claude"])
+            rv = rec["review"]
+            self.assertEqual((rv["verdict"], rv["independent"], rv["reviewer_calls"]), ("unknown", False, []))
+            self.assertIn("claude is to take no part", rv["unknown_reasons"][0])
 
     def test_it_holds_too_when_the_job_goes_on_elsewhere(self):
         """From a terminal or an AI's tool: who takes no part, the reviewer and the check are those of the job."""

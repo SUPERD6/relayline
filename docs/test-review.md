@@ -7,14 +7,35 @@ English · [中文](test-review.zh.md)
 `auto`, `on`, `off` remain accepted with their original meaning; `--review auto/on/off`
 still controls when review runs. No commands, options or existing exit codes are removed.
 
-The reviewer is selected by the existing cross-vendor selection logic. A same-vendor
-candidate is explicitly marked `independent=false` and Unknown, without running it.
-`review.tests_model` and `review.tests_effort` optionally override the selected candidate
-for test review only; both default to empty (keep the existing candidate). Use a model
-supported by that candidate's vendor. These keys do not enable test review or change read review.
-`tests_model` also accepts `vendor:model[:effort]`, for example `claude:sonnet:medium`
-or `codex:gpt-6.1-sol:medium`. A vendor pin still has to differ from the implementer's
-vendor; it cannot bypass independence. An explicit `tests_effort` takes precedence.
+By default ccx picks a reviewer from another vendor. `review.tests_model` and
+`review.tests_effort` default to empty and affect only test review. A model name
+alone requires an automatic candidate. Use `vendor:model[:effort]` to specify the
+agent too, for example `claude:sonnet:medium` or `codex:gpt-6.1-sol:medium`.
+A separate `tests_effort` overrides the effort in the model setting. If neither
+specifies an effort and there are no automatic candidates, ccx uses `default`.
+
+The selected agent must be installed, support read-only checks, be allowed on this
+job and come from a different vendor than every writer whose changes were kept.
+The final model must satisfy `security.allowed_models` and the applicable budget.
+A subscription agent named with its model needs no T1 entry and can review even
+when there are no automatic candidates. An agent billed per token must already
+qualify through `review.by` or `review.also`.
+If selection fails, ccx records Unknown with a reason and calls no other agent.
+For a vendor overlap it also records `independent=false`.
+
+If the account cannot use the configured model, ccx may try another allowed model
+of the **same agent** within budget. The receipt shows the requested and actual
+models when they differ. A per-run `--reviewer` overrides both settings and prevents
+this substitution. The page's automatic preview never counts as a per-run choice
+for test review, even when you exclude an agent or continue after seeing a plan.
+Job exclusions still apply to a named reviewer, including on a later review.
+If a saved reviewer is excluded, ccx asks for a manual review even if the reviewer's
+budget is exhausted or authorization is missing.
+
+Providers listed under `[providers.*]` can only review by reading. A test review pin
+such as `deepseek:deepseek-flash:high` therefore starts no reviewer. A colon in a legacy
+model name such as `llama3:8b` still works when its prefix names no known agent or provider.
+
 Test review supplies the saved `user-words.md` block first, if present, followed by
 the assigned `user_task` (or original brief fallback, including on a fix round).
 Each has a separate source label; equal content is retained twice, without merging

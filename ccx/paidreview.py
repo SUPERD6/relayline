@@ -97,10 +97,16 @@ def not_today(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple, nam
     """Agents of other companies than `writers` that review.reviewers leaves out, but only for now: [{who, why}]. Out of
     today's daily_usd, its plan would go on for money (`until` its reset), or its read-only limit did not hold when it was last
     looked at (ccx/selfcheck.py). `named`: only those of `unusable`, the person asked for nobody else."""
-    from .agents import find_bin, others, unsafe_to_read
+    from .agents import others, unsafe_to_read
     from .writers import writer_vendor
+    # A quota reset or a repaired CLI cannot lift the person's exclusion, even for a saved reviewer.
+    excluded = (cfg.get("review") or {}).get("takes_no_part") or ()
+    if excluded:
+        unusable = {r: why for r, why in unusable.items() if str(r).strip().partition(":")[0] not in excluded}
     out = {x["who"]: x for x in done_for_today(p, cfg, unusable, writers) + _past_plan(p, cfg, unusable, writers)}
     for agent in dict.fromkeys([*(str(rung).split(":")[0] for rung in unusable), *([] if named else others("", cfg, tier="T1"))]):
+        if agent in excluded:
+            continue
         if agent not in out and writer_vendor(agent, writers, cfg) is False and (why := unsafe_to_read(p, cfg, agent)):
             out[agent] = {"who": agent, "why": why}
     return list(out.values())
@@ -112,7 +118,9 @@ def may_come_back(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple)
     from .writers import writer_vendor
     for rung in unusable:
         try:
-            agent, model, _ = split_spec(rung)
+            agent, model, _ = split_spec(str(rung).strip())
+            if agent in ((cfg.get("review") or {}).get("takes_no_part") or ()):
+                continue
             if writer_vendor(agent, writers, cfg) is False and _here(cfg, agent, model) and not_payable(
                     cfg, agent, model, p if model else None):                      # no model has no price: no money is short
                 return True
