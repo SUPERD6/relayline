@@ -155,7 +155,8 @@ See the [trial API](api.md) and section 4. This list adds no fields, defaults or
 | Term | Meaning here |
 |---|---|
 | Capability, call | What ccx can do and the API entry that offers it, such as [`look`](api.md#look). |
-| `job`, run | One job keeps its ID across fix rounds and handovers. A run is one execution. Avoid alternating between `task` and `block` for the same job. |
+| `job`, run | Each run has its own `run_id`. In the trial API, [`job`](api.md#job) accepts any linked run ID, including one from [`go_on`](api.md#go_on), and returns the first as `job.id`. `ccx show RUN` follows automatic review fixes. After a manual `ccx resume`, use the new `run_id` with `ccx show`. |
+| Queue piece | One item in a project's `ccx q` list. Its ID (e.g. `q1`) exists before the first run and stays with the item across retries. Avoid alternating between `task` and `block` for the same item. |
 | Envelope | The fields around a reply. Trial v1 uses `ok` with `data` or `error` (`error.code`, `error.say`). Panels report read `state` and `stale`, with `why_code` on failure. |
 | Delivery, review, acceptance | Read `job.state` and `proof` for the result, `check` for the check ccx ran, `review` for independent review and `taken` for the person's decision. A successful read proves none of these. |
 | Effect, grant | An effect is a state change or an expense. A grant binds one attempt to a specific action and target. |
