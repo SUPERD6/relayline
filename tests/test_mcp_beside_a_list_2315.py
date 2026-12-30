@@ -74,9 +74,31 @@ class TestBesideAList(JobsEnv):
         wq.update(self.repo, "q1", brief="write half.py, and more")
         self.refused(run, does="nod")
 
-    def test_the_round_before_is_the_list_s_too_while_it_is_at_work_on_the_next(self):
+    def test_a_round_cut_off_with_its_list_is_the_list_s_as_is_the_one_before(self):
+        """Without a yes `ccx q run` leaves such a piece as it is: `ccx q resume` goes on with it, once."""
         run = self.limited()
-        wq.update(self.repo, "q1", status="doing", live="20990101-000000-0000")
+        self.q("run", "--from", "claude", "--once", FAKE_STATUS_CODEX="quota", CCX_CLAUDE_BIN="none")
+        live = self.item()["run"]
+        self.assertNotEqual(live, run)
+        wq.update(self.repo, "q1", status="doing", run=run, live=live)          # as the list stood while it was at work on `live`
+        for rid in run, live:
+            self.refused(rid, does="resume")
+        began = len(self.worked())
+        self.q("run", "--from", "claude", "--once")
+        self.assertEqual(len(self.worked()), began)
+        self.q("resume", "--from", "claude", "--once")
+        self.assertEqual((len(self.worked()), self.item()["status"] in ("todo", "doing")), (began + 1, False))
+
+    def test_one_that_waits_until_the_piece_before_it_is_put_right(self):
+        self.q("add", "write first.py", "--mode", "write", "--to", "codex")
+        self.q("add", "write half.py", "--mode", "write", "--to", "codex", "--dep", "q1")
+        self.q("run", "--from", "claude", "--once")
+        self.q("done", "q1", "--ok", "1")
+        self.q("run", "--from", "claude", "--once", FAKE_STATUS_CODEX="quota", CCX_CLAUDE_BIN="none")
+        run = self.item("q2").get("run")
+        self.assertEqual((self.item("q2")["status"], self.item("q2").get("resume")), ("todo", "limit"))
+        self.q("done", "q1", "--ok", "0")
+        self.assertEqual(self.item("q2")["status"], "dep_blocked")
         self.refused(run)
 
     def test_a_correction_after_the_review_belongs_to_it(self):
