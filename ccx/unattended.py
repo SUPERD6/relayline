@@ -37,8 +37,7 @@ def limits(req) -> dict:
 
 
 def last_named(p, prev: dict) -> dict:
-    """What the job of `prev` is held to: of each limit what was said last, whichever of its runs is named now. With
-    `allow_subagents` True only where a person said so."""
+    """What the job of `prev` is held to: of each limit what was said last, whichever of its runs is named now."""
     from . import jobcost
     try:
         found = sorted((r for r in jobcost.runs(p, prev)[0].values() if r), key=jobcost.when)
@@ -51,10 +50,10 @@ def last_named(p, prev: dict) -> dict:
         for name, fields in NAMED.items():
             if name not in named and out.get("escalate") is False and type(held.get(name)) is int:
                 continue                    # ccx's own number (below) lifts no --no-escalate
+            if name not in named and "limits_named" in rec and out.keys() & {*fields}:
+                continue                    # taken over, not said there: maybe while the record of a later word could not be read
             if name in named or held.keys() & {*fields}:
                 out = {k: v for k, v in out.items() if k not in fields} | {k: held[k] for k in fields if k in held}
-                if name == "subagents":
-                    out.setdefault("allow_subagents", True)
     return out
 
 
@@ -69,8 +68,6 @@ def keep_limits(p, req, prev: dict) -> None:
             req.subagents = parse_spec(spec)
         if req.subagents == "off" or held.get("allow_subagents") is False:
             req.allow_subagents = False
-        elif held and held.get("allow_subagents") and req.resume_overrides is not None:
-            req.resume_overrides = (*req.resume_overrides, "subagents")         # so that the session is told again
     if "escalate" not in named:
         # a number is ccx's own (the starts the queue has left; 0: `ccx ask`, an answer on the board), no word of a person:
         # only the alarm goes by it

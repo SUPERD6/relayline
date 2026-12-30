@@ -1481,12 +1481,13 @@ _NO_SUBAGENTS = "do not start sub-agents of your own (no spawn_agent / Agent too
 def _followup_prompt(req: Request, p: Paths, prev: dict, run_id: str, below: int | None) -> str:
     more = ("" if req.side_message else _unsent(p, prev, req.brief)) + req.brief
     if req.resume_overrides is not None:
-        # The same session may have heard another run's rules, or missed a change on a stopped run.
-        # That its own are fine only where a person said so: a record that cannot be read may have held a ban.
-        own = "" if req.allow_subagents else "; " + _NO_SUBAGENTS
-        if req.allow_subagents and "subagents" in req.resume_overrides:
-            own = "; your own sub-agents are fine when this task asks for them"
-        more += f"\nThese replace ccx's earlier delegation rules: {hand_on(NO_HAND_ON, below)}{own}."
+        # The same session may have heard another run's rules. That its own sub-agents are fine is said where it was named
+        # just now, or on a run that never reached it: a record that cannot be read may hold a later ban.
+        named = (*req.resume_overrides, *(ledger.never_sent(prev) and prev.get("limits_named") or ()))
+        own = (_NO_SUBAGENTS if not req.allow_subagents else
+               "your own sub-agents are fine when this task asks for them" if "subagents" in named else None)
+        more += (f"\nThese replace ccx's earlier delegation rules: {hand_on(NO_HAND_ON, below)}; {own}." if own else
+                 f"\nThis replaces ccx's earlier rule on handing work on: {hand_on(NO_HAND_ON, below)}.")
     elif not (req.allow_subagents or req.review_round or req.side_message):
         more += f"\nAlso: {_NO_SUBAGENTS}."
     return FOLLOWUP.format(run_id=run_id, brief=more)
