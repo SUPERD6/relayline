@@ -141,6 +141,14 @@ def _kept(d: dict) -> dict:
     return {k: v for k, v in d.items() if v not in (None, "", [], {})}
 
 
+def _agent_ended(out: dict, fix: dict) -> bool:
+    """Did this stop find that nothing of a fix runs any more whose record somebody else had closed? From here a process on
+    another machine cannot be looked for: "not running" says nothing about it."""
+    here = not fix.get("pid") or fix.get("host") == socket.gethostname()
+    return bool(out.get("stopped") or (out.get("left_running") or {}).get("sub_agent_ended")
+                or here and re.search(r"not running: nothing to stop(?! yet)", str(out.get("why") or "")))
+
+
 def _late_stop_message(out: dict, fix: dict | None) -> str:
     """The fix's record says how it ended. The stop receipt says what was requested and what was left running."""
     followed = out.get("followed_from")
@@ -152,8 +160,10 @@ def _late_stop_message(out: dict, fix: dict | None) -> str:
     if (fix or followed) and (fix or out).get("kind") in NOTHING_RAN:
         return what + " did not start"
     if fix:
-        stopped = followed and fix.get("kind") == "user_stopped"
-        ended = fix.get("state") in ("finished", "stopped") and not stopped
+        # Closed by the sweep or by --abandon: whether its agent ended too is in the receipt of the stop that went to it.
+        gone = followed and fix.get("state") in ("interrupted", "abandoned")
+        stopped = followed and fix.get("kind") == "user_stopped" or gone and out.get("killed") and out.get("stopped")
+        ended = not stopped and (fix.get("state") in ("finished", "stopped") or gone and _agent_ended(out, fix))
     else:
         stopped = out.get("stopped")
         ended = out.get("fix_run") or stopped and out.get("had_ended")
@@ -1657,7 +1667,7 @@ class Jobs:
                 reply = self._late_stop_reply(a["id"], a["id"], {**out, "followed_from": a["id"]})
                 if out.get("note"):
                     reply["note"] = out["note"]
-                if reply["state"] == "running":
+                if reply["state"] == "running" or out.get("status") == "stop_unknown":
                     reply.update(_kept({"why": _cut(out.get("why") or out.get("hint"), 200), "next": "ccx_show"}))
                 return reply
             unsure = out.get("status") == "stop_unknown"            # also when only a job it had started is unclear
