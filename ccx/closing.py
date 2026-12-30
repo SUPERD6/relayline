@@ -16,6 +16,9 @@ _NAMED_MAX = 20
 _SNAPSHOT = b"ccx-snapshot 1"                       # first words of the .keep file beside a snapshot ccx packed
 _WAITS = {"unseen": "nobody has read it", "receipts_unreadable": "whether it was received cannot be told",
           "unreadable": "it cannot be read", "unrecognized_header": "ccx cannot tell who it is for"}
+_BLOCKED = {"check_broken": "is blocked because its check is broken",
+            "check_baseline_failed": "is blocked because the check also fails on the baseline",
+            "blocked": "is blocked but gave no question"}
 _WORK_LEFT = {"dirty_working_tree": "changes that are not committed", "unmerged_commits": "commits that are not merged",
               "git_operation_in_progress": "a merge or rebase that is not finished",
               "ignored_files": "files git ignores, which exist only there", "locked": "it is locked",
@@ -133,12 +136,18 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
                         "or no to this run since", "next": f"ccx show {r['run_id']}; when that is put right (ccx resume "
                         f"{r['run_id']} --brief-file FILE) or need not be: ccx verify {r['run_id']} --ok 1; to give it up: --ok 0"})
         elif r["waits_for"] and r["run_id"] not in gone_on and r["cwd"].is_dir():
-            asks = r["waits_for"] == "answer"
-            out.append({"kind": "run", "id": r["run_id"], "text": "stopped and waits for an answer" if asks else
-                        "ended before it was done or checked, by nobody's wish, and nobody went on with it",
-                        "next": f"ccx show {r['run_id']} says what " + ("it asks" if asks else "ended it")
-                                + f"; then ccx resume {r['run_id']} " + {"answer": "--brief-file FILE (FILE: your answer)", "env": '--env-fixed "go on"'}.get(r["waits_for"], '"go on"')
-                                + f"; or, when it does not matter any more: ccx verify {r['run_id']} --dismiss"})
+            rid = r["run_id"]
+            if text := _BLOCKED.get(r["waits_for"]):
+                step = f"ccx show {rid} says what to fix before going on"
+            elif r["answer"]:
+                text = "stopped and waits for an answer"
+                step = f"ccx show {rid} says what it asks; then {r['answer']} (FILE: your answer)"
+            else:
+                text = "ended before it was done or checked, by nobody's wish, and nobody went on with it"
+                fixed = "--env-fixed " if r["waits_for"] == "env" else ""
+                step = f'ccx show {rid} says what ended it; then ccx resume {rid} {fixed}"go on"'
+            out.append({"kind": "run", "id": rid, "text": text,
+                        "next": f"{step}; or, when it does not matter any more: ccx verify {rid} --dismiss"})
         else:
             continue
         needs.append(r["cwd"])

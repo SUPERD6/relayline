@@ -21,6 +21,7 @@ from . import (accept, agents, decisions, filemoves, handoff_store, landed, ledg
 from .apijobs import Facts, clean, line, told
 from .apiread import Caller, Reads, Refused
 from .apistart import Plans, named, place, request, source
+from .assessment import left_open
 from .commands import list_on
 from .lang import current, say
 from .runroot import in_folder
@@ -162,6 +163,11 @@ class Does:
         lang = a.get("lang")
         self.plans.no_secret((a.get("say"),), a, caller, lang)
         f, row = self.reads._one(a["job"], caller, lang)
+        # _one refreshed the needs. Their ids include both the run and its question. Never turn a stale
+        # answer into an ordinary follow-up, which could take the mode of earlier work that changed files.
+        gone = "need" in a and self.reads.about.get(a["need"]) != ("job", f.job.id)
+        if gone and not args:                            # a repeated request may already have started (Plans.begin)
+            raise Refused("changed", self._say("need_gone", a), self._say("look_again", a))
         if f.no_folder:
             raise Refused("cannot", self._say("no_folder", a))
         if f.listed and not args:
@@ -170,9 +176,11 @@ class Does:
         if not args:
             rec, said_in = f.rec, lang or current(self.p)
             # what broke off, or waits for an answer, is taken up as it was, a question too. After its answer, or with words for one that
-            # broke off, it is the work that goes on
+            # broke off, it is the work that goes on. A round that only read and stopped because files have to change, or that the
+            # person stopped at its question, stays one that reads: words alone let nobody write
             last = f.job.last
-            as_was = last if not only_looked(last) and (f.asks() or not a.get("say")) else f.work
+            held_back = last.get("kind") == "needs_write" or last.get("kind") == "user_stopped" and left_open(last)
+            as_was = last if not only_looked(last) and (f.asks() or held_back or not a.get("say")) else f.work
             args = {"task": a.get("say") or GO_ON.get(said_in, GO_ON["en"]), "after": rec["run_id"], "mode": a.get("mode") or as_was.get("mode") or "read"}
             if a.get("to"):
                 args["to"] = named(a["to"])
@@ -189,7 +197,7 @@ class Does:
             wish = self.plans.goes_on(args, a, held, who, wrote - {""}, f.job.root, was_off)
 
         def first():
-            if row["rev"] != a.get("seen", row["rev"]):
+            if gone or row["rev"] != a.get("seen", row["rev"]):
                 raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
             if f.rec["run_id"] != args["after"]:           # sent again after somebody else's word went on with it
                 raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))

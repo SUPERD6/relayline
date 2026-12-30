@@ -24,7 +24,7 @@ from .decisions import describe, shown
 from .lang import say
 from .leadview import waits_for_the_person
 from .metering import cost_unknown
-from .needsyou import answer_line, raised_cap
+from .jobcost import answer_line, raised_for_answer as raised_cap
 from .runroot import capped_piece, in_folder
 from .viewreader import Reader
 
@@ -33,7 +33,7 @@ KINDS = {"job": "only_you", "big": "only_you", "held": "look", "queue": "look", 
 LIMIT, MOST, NEWS = 30, 200, 100
 TEXT = 20000
 DAMAGED = (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, sqlite3.Error)
-NEED_DAYS = 7                   # a job that stopped longer ago waits for nobody any more, unless it asks something
+NEED_DAYS = 7                   # a job that stopped longer ago waits for nobody any more, unless it asks something or wants to change files
 POLL = 1.5
 MINUTES = {name: n for n, name in available.WINDOWS.items()}
 
@@ -491,13 +491,23 @@ class Reads:
                 need("sign_in", r["agent"], "sign_in", words={"who": r["agent"]}, since=at, yourself=clean(r["log_in"]))
         for f in good.values():
             rec, rid = f.rec, f.rec["run_id"]
-            if f.running or f.settled or f.undone or not recent(rec, NEED_DAYS) and (f.no_folder or not f.asks()):
+            waits = f.asks() or rec.get("kind") == "needs_write"
+            if f.running or f.settled or f.undone or not recent(rec, NEED_DAYS) and (f.no_folder or not waits):
                 continue
             of = {"project": f.job.project, "job": f.job.id, "since": f.ended_at() or when(rec.get("ts"))}
             cap = rec.get("max_usd") or rec.get("kind") in ("over_budget", "max_usd")
             day = isinstance(cap, dict) and cap.get("day")
             if f.state == "needs_the_person":
                 need("look", rid, "look", **of, why=f.told(rec.get("error")), yourself=f.told(waits_for_the_person(rec) or rec.get("error")))
+            elif rec.get("kind") == "needs_write":
+                if not f.listed:                           # a decision for the person, never an answer to the read-only run
+                    result = rec.get("result")
+                    summary = line(result.get("summary"), 400) if isinstance(result, dict) else ""
+                    extra = raised_cap(rec)
+                    cmd = " ".join([f"ccx run --after {rid} --mode write --brief-file FILE", *extra])
+                    key = "api_do_write_higher" if extra else "api_do_write"
+                    need("only_you", rid, "write", **of, why=re.sub(r"^NEEDS_WRITE\b[\s:：]*", "", summary, flags=re.I),
+                         yourself=say("api_no_folder" if f.no_folder else key, self.p, lang=lang, rid=rid, cmd=cmd))
             elif f.listed and f.asks():
                 continue                                   # its list has that question, or the answer
             elif asked := f.asks():
