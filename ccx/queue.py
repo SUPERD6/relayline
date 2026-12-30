@@ -1336,11 +1336,12 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
 
     def last_after(judged_run, first, did, ids):
         """The last run that went on with the work after the judged one. Not one that ended before its AI was asked anything,
-        or that left no change where it could write (a question, or taken back whole), or was put aside; one whose record is there and cannot be read may be such a run."""
+        or that left no change and was put aside or did nothing else either (a question); one whose record is there and cannot be read may be such a run."""
         later = [(ts, r) for ts, r in did if r != judged_run and not redoes(judged_run, r)
                  and (redoes(r, judged_run) or _not_older(r, judged_run) and ts > at(judged_run))
                  and (rec(r).get("state") == "running" or not ledger.never_sent(rec(r)))
-                 and not ((notin.aside(rec(r)) or rec(r).get("mode") == "write") and not notin.stands(p.runs / r, rec(r)))]
+                 and not ((notin.aside(rec(r)) or rec(r).get("kind") == "no_changes" and it["status"] != "doing")
+                          and not notin.stands(p.runs / r, rec(r)))]
         lost = next((c for c in sorted(_resumes(p, ids)) if c not in ids and _not_older(c, judged_run) and not rec(c)
                      and ledger.look_record(p.runs / c / "run.json")[1] != ledger.MISSING), None)
         return lost or (latest(first, later) if later else None)

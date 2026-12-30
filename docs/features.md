@@ -2443,9 +2443,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   still at work), what waits with `--gate` does not start until you say yes to the last run as well
   (`ccx verify <that run> --ok 1`), and `ccx q accept` does not take that piece in, with or without `--gate`. `ccx q ls`, the
   answer to your yes (`not_looked_at`) and `ccx q run` name both runs. An answer to a question about a change, other work in
-  the same conversation, a run that never began and one that changed no file though it could are no later version of the work (#2296, #2303, #2322).
+  the same conversation, a run that never began and one in the piece's worktree that could write and changed nothing are no later version of the work (#2296, #2303, #2322).
   A piece that you said nothing about yet is taken in by what its last run shows (its check, its review), when that
-  run ended well and nothing found in the first run is still open; the yes of
+  run ended well and nothing was found in the first run (what was found there is settled by your yes to the last one); the yes of
   `ccx q accept` is written down for its first run, the answer names the run that nobody looked at, and with `--gate` what
   waits starts after your yes to that one. When the first run was cut off and gave no result, `ccx q done <id> --ok 1` is to the run
   that went on and ended.

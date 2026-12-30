@@ -482,6 +482,9 @@ class TestWhatLands(LandEnv):
         new = self.go_on(first, "20990101-000000-asked", kind="no_changes", no_changes=True)
         (self.hub / "ccx" / "runs" / new / "undo.json").write_text(json.dumps({"began": "x y", "ended": "x y"}), encoding="utf-8")
         self.assertNotIn("newer_run", self.items()[a])
+        self.record(new, kind="check_failed", check={"cmd": "x", "passed": False})          # what it found out counts
+        self.assertEqual(self.items()[a]["newer_run"], new)
+        self.record(new, kind="no_changes", check=None)
         self.accept(a)
         self.assertEqual(self.text(), "one\n")
 
