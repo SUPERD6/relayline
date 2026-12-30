@@ -1663,7 +1663,7 @@ the other settings visible and adds `error` to the affected entries. `ccx agents
 unavailable. If `[run]` is malformed in `settings.toml`, repair the table there with the intended daily cap first.
 `ccx config set` leaves the file untouched when you try to change a run setting. If only `tiers.toml` has a malformed
 `[run]`, repair it there or explicitly set `run.paid_daily_usd`. Changing another run setting does not lift the restriction.
-Restoring paid work requires the same approval as raising a cap. `ccx setup --restore` refuses while `[run]` is malformed here.
+Restoring paid work requires the same approval as raising a cap. `ccx setup --restore` refuses while the total here is invalid.
 
 **Antigravity CLI (`agy`, experimental).** Sub-agent only. Tested with stand-ins, and run on Linux with the real `agy`
 1.6.2 against a stand-in for the model. With an account, on Windows, it did read-only reviews on its own flags (#613) and

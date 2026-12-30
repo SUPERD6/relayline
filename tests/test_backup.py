@@ -411,13 +411,15 @@ def test_a_restore_that_fails_half_way_leaves_everything_as_it_was(hub, packed, 
     assert not list(backup.folder(hub).glob("incoming-*"))
 
 
-@pytest.mark.parametrize("pack_says", ["", "[run]\npaid_daily_usd = 50\n"])
-def test_a_restore_does_not_lift_what_a_broken_run_table_stops(hub, pack_says):
+@pytest.mark.parametrize("pack_says", ["", "[run]\npaid_daily_usd = 0\n", "[run]\npaid_daily_usd = 1\n", "[run]\npaid_daily_usd = 50\n"])
+@pytest.mark.parametrize("broken", ["run = false\n", *(f"[run]\npaid_daily_usd = {x}\n" for x in ("false", "true", '"5"', "-1")),
+                                    "[run.paid_daily_usd]\n"])
+def test_a_restore_does_not_lift_what_an_invalid_total_stops(hub, pack_says, broken):
     hub.user_tiers.write_text(pack_says, encoding="utf-8")
     pack = Path(backup.make(hub, "test")["pack"])
-    hub.user_tiers.write_text("run = false\n", encoding="utf-8")
+    hub.user_tiers.write_text(broken, encoding="utf-8")
     was = data(hub)
-    with pytest.raises(ValueError, match=r"\[run\] in tiers.toml must be a table"):
+    with pytest.raises(ValueError, match="a backup does not lift what stops paid work here"):
         backup.restore(hub, pack, onlyperson.a_yes)
     assert data(hub) == was
     hub.user_tiers.write_text("[run]\npaid_daily_usd = 3\n", encoding="utf-8")          # put right by hand: it is kept

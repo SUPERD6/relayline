@@ -16,7 +16,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import __version__, gitpaths, holds, inplace, keyfiles, modules, oslock, overflow, tighter
-from .config import MODULES, LimitWrong, NoTable, Paths, load_config, module_roots
+from .config import MODULES, LimitWrong, Paths, load_config, module_roots, paid_total
 from .jsonfile import atomic_json
 from .logfile import loads_line
 
@@ -788,8 +788,10 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> dict:
         if bad := tighter.no_fit(is_here):
             raise ValueError(f"{bad} in the settings of this computer is not what belongs there: put it right, or move the "
                              "file away, first")
-        if isinstance(total := is_here["run"].get("paid_daily_usd"), NoTable):
-            raise ValueError(f"{total}. Do that first: a backup does not lift what stops paid work here")
+        try:
+            paid_total(is_here)
+        except LimitWrong as e:
+            raise ValueError(f"{e}. Do that first: a backup does not lift what stops paid work here") from e
         now, then = _flat(is_here), _flat(comes_with := load_config(its))
         out = []
         for key in YES:
