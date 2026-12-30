@@ -333,10 +333,10 @@ def _connection_default(prev: dict) -> bool:
     return bool(prev.get("usual_cap") and not queue_piece(prev) and not prev.get("pipeline"))
 
 
-def of_connection(prev: dict, kept: dict, legacy: float | None) -> bool:
-    """Is a connection's cap all that this job had? Then a higher one, which only the person can write into the connection's
-    entry, counts for it as well."""
-    return bool(kept["max_usd"].get("usual_cap") if "max_usd" in kept else not legacy and _connection_default(prev))
+def of_connection(job: tuple | None, legacy: float | None) -> bool:
+    """Is a connection's cap all that this job ever had, in each of its runs? Then a higher one, which only the person can
+    write into the connection's entry, counts for it as well."""
+    return bool(job and not legacy and all(map(_connection_default, job[0].values())))
 
 
 def caps_now(p, prev: dict) -> tuple:
@@ -390,8 +390,7 @@ def take_over(p, req, prev: dict | None, *, ask: bool = False) -> None:
     job, kept, limits, legacy = caps_now(p, prev)
     req.legacy_max_usd = None if "max_usd" in req.caps_named else legacy
     # A connection can carry on with its own cap. Its flag alone cannot lift the limit of a job inherited from elsewhere.
-    # The amount of a queue was looked at when it was typed (`ccx q run`): no piece asks again.
-    usual = req.usual_cap and (bool(req.queue_run) or of_connection(prev, kept, legacy))
+    usual = req.usual_cap and of_connection(job, legacy)
     raised = []
     for k in CAPS:
         had, now = limits[k], getattr(req, k)
