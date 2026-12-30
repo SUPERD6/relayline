@@ -1056,7 +1056,8 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
 
     `rejected` (a done item): why nothing may build on it, with what to do. The newest run of the piece (the item's
     run, or a later `ccx resume` of it) is one the person or the lead said is wrong, or it redoes such a run and has
-    not passed (assessment.why_stop). ccx's own soft verdicts never count.
+    not passed (assessment.why_stop). A write must also have evidence of its own to release other pieces.
+    ccx's own soft verdicts never count.
     `latest_run`: the newer run whose verdict counts after a rejection. An explicit queue decision on a
     resume stays with it even when approving it cleared the only rejection. Returns q.
 
@@ -1068,6 +1069,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
     records too: a verdict can be saved before its ledger entry (#1414)."""
     from . import notin
     from .assessment import MUTUAL, assess, why_stop
+    from .verdicts import check_not_counted, unverified_write
     from .wholejob import only_an_answer, said as said_of, whole
 
     also = set(also)
@@ -1193,6 +1195,12 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
             why = why_stop(said_now, ok=_run_ok(last))
             if not why and said_now["review"] == "mutual" and said_now["decision"] != "accepted":
                 why = f"only {MUTUAL}"           # as for one never rejected (verdicts.how_it_ended): the person decides
+            if not why and unverified_write(last):
+                # A pending branch already holds its dependents. q accept checks the redo's evidence
+                # itself and can supply a joint --check when landing it.
+                if it.get("worktree") and not it.get("merged") and not accepted(it):
+                    continue
+                why = "not verified: " + (check_not_counted(last) or "no valid check, review or approval for this write")
             if why:
                 why = why.replace("the previous step's", "its").replace("the previous step", "it")
                 it["rejected"] = (f"an earlier run of it was rejected and the newer run {new} has not passed ({why}): "
