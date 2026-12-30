@@ -14,7 +14,7 @@ from pathlib import Path
 from . import modules, overflow
 from .agents import NAMES, acp
 from .config import (WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, Paths, check_names, day_usd, keep_hub_words, load_config,
-                     modules_agreed, modules_on, read_modules, worktree_fetch_timeout)
+                     modules_agreed, modules_on, read_modules, run_table, worktree_fetch_timeout)
 from .jsonfile import atomic_json
 from .rungs import parse_list
 
@@ -538,6 +538,9 @@ def set_setting(p: Paths, key: str, raw: str) -> dict:
     # #1401: the file is read, changed and written whole; a second `ccx config set` (or the web page) in between would
     # put this change back. Busy after the wait: nothing written.
     with oslock.hold(p.state / "settings.lock", LOCK_WAIT_S, "ccx's settings"):
+        if key.startswith("run.") and key != "run.paid_daily_usd":
+            # Creating [run] in settings.toml would replace a non-table in tiers.toml and unblock paid work.
+            run_table(load_config(p))
         before = list(modules_on(p)) if key == "modules.on" else []
         write_value(p.settings, key, val)
         return {key: val, **(_turn_on_modules(p, val, before) if key == "modules.on" else {})}
@@ -548,6 +551,9 @@ def write_value(path: Path, key: str | tuple[str, ...], val) -> None:
     "section.name", or its parts where it lies deeper."""
     cur = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     *at, name = key.split(".", 1) if isinstance(key, str) else key
+    if at and at[0] == "run":
+        # An explicit total may override a malformed [run] in tiers.toml, never overwrite one in this file.
+        run_table(cur, source=path)
     into = cur
     for part in at:
         into = into.setdefault(part, {})

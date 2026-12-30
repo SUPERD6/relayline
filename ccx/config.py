@@ -643,20 +643,31 @@ def daily_cap(cfg: dict, agent: str) -> float | None:
     return day_usd(f"{agent}: daily_usd", own.get("daily_usd", DAILY_USD))
 
 
+def run_table(cfg: dict, *, source: Path | None = None) -> dict:
+    """A missing [run] has no shared cap. A malformed one must not be replaced by an unrelated setting."""
+    run = cfg.get("run", {})
+    if not isinstance(run, dict):
+        if source is not None:
+            raise LimitWrong(f"Nothing was written. Repair [run] in {source.name} with the intended paid_daily_usd")
+        raise LimitWrong("[run] must be a table to read paid_daily_usd. If broken in settings.toml, repair it there "
+                         "with the intended cap. If broken only in tiers.toml, fix it there or set run.paid_daily_usd explicitly")
+    return run
+
+
 def paid_total(cfg: dict) -> float:
     """`[run] paid_daily_usd`: what all agents billed per token may cost together a day; 0 = no total."""
-    total = (cfg.get("run") or {}).get("paid_daily_usd")
-    return day_usd("[run] paid_daily_usd", total) if total else 0.0
+    return day_usd("[run] paid_daily_usd", run_table(cfg).get("paid_daily_usd", 0.0), number_only=True)
 
 
-def day_usd(name: str, value) -> float:
+def day_usd(name: str, value, *, number_only: bool = False) -> float:
     """A limit of real money a day, as it is written in the settings. One that would hold nothing (inf, nan) is an error."""
     try:
         usd = float("nan") if isinstance(value, bool) else float(value)
     except (TypeError, ValueError, OverflowError):
         usd = float("nan")
-    if not 0 <= usd <= MOST_DAILY_USD:
-        raise LimitWrong(f"{name} = {str(value)[:40]} is not a limit for a day: write a number of USD from 0 to {MOST_DAILY_USD:g}")
+    if not 0 <= usd <= MOST_DAILY_USD or (number_only and not isinstance(value, (int, float))):
+        shown = repr(value) if number_only else str(value)
+        raise LimitWrong(f"{name} = {shown[:40]} is not a limit for a day: write a number of USD from 0 to {MOST_DAILY_USD:g}")
     return usd
 
 
