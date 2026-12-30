@@ -40,7 +40,7 @@ MCP 和 v1 的游标不能混用。各自把上次返回的 `upto` 作为下次�
 
 | 情况 | 怎么判断 |
 |---|---|
-| 正常 | 命令行读取成功退出 0。v1 的 `ok` 表示调用成功。任务交付看 `state`，检查结果看 `check`，独立审查看 `review`，本人是否收下看 `taken`。 |
+| 正常 | 命令行读取成功退出 0。v1 的 `ok` 表示调用成功。任务交付看 `state`，检查结果看 `check`，独立审查看 `review`，已记录的验收决定看 `taken`。本人和总控 AI 都能做这个决定，单看 `taken` 无法判断是谁做的。 |
 | 空 | 还没建项目目录时返回 `projects: []` 和 `next`。没有变化时 v1 返回 `jobs: []`、`again: []`、`more: false`，MCP 可以只回 `upto`。额度来源全是 `empty` 时面板回 `ok: true`、`state: unknown`。 |
 | 部分 | 保留可用记录。`now` 和工作台看 `incomplete`，总览看 `unreadable_lines`，`look` 看 `unread`，面板看 `data.sources` 里的 `partial` 或 `unreadable`。断点计数为 `counts: null` 表示无法读取。 |
 | 过期 | v1 的读取位置失效时，按 `again` 重读。用 `--reader NAME --ack EVENT_ID` 确认过期事件时返回 `mark_error: UnknownEvent`，退出 1。额度重置后，用上一窗口的读数重新计算会得到 `used: null`。`/api/quota` 和 `/api/data` 的 `stale` 只看读数有多旧。即使 `stale: false`，缓存也可能仍显示旧值。有 `resets_at` 时，从该时刻起就把这条读数的 `used` 当作未知。面板的 `stale` 表示沿用旧快照并保留原 `as_of`。 |

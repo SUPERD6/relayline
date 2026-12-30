@@ -43,7 +43,7 @@ or `POST /api/v1/changes` with `"trial": true`. Keep the same project filter. Th
 
 | Case | What to check |
 |---|---|
-| Normal | A successful read exits 0 on the CLI. Separate v1 `ok` from delivery (`state`), checks (`check`), independent review (`review`) and your decision (`taken`). |
+| Normal | A successful read exits 0 on the CLI. Separate v1 `ok` from delivery (`state`), checks (`check`), independent review (`review`) and the recorded acceptance decision (`taken`). Both the person and the lead AI can make that decision. `taken` alone does not identify who made it. |
 | Empty | No catalog gives `projects: []` and `next`. No news gives v1 `jobs: []`, `again: []`, `more: false`. MCP can return just `upto`. With all sources `empty`, the panel returns `ok: true`, `state: unknown`. |
 | Partial | Keep usable rows. Check `incomplete` in `now` and workbench, `unreadable_lines` in the overview, `unread` in `look` and `partial` or `unreadable` in panel `data.sources`. A missing checkpoint count (`counts: null`) means unavailable. |
 | Stale | An obsolete v1 cursor triggers a reread via `again`. A stale event ID with `--reader NAME --ack EVENT_ID` gives `mark_error: UnknownEvent`, exit 1. After a quota reset, recalculating from the previous window's reading gives `used: null`. In `/api/quota` and `/api/data`, `stale` flags age only. Cached rows may still show the old value with `stale: false`. If `resets_at` is present, treat `used` as unknown at or after that time. Panel `stale` means reuse with the original `as_of`. |
