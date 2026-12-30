@@ -1,4 +1,4 @@
-"""Fail a pull request that would close an issue it should leave open: one its body calls "Refs #N", or an umbrella issue.
+"""Fail a pull request that would close an issue meant to stay open: one its body calls "Refs #N", or an umbrella issue.
 
 GitHub closes an issue for a closing keyword in a commit message once it lands on the default branch, whatever the
 PR body says; a squash merge here takes the PR title as the commit title and the commit messages as the body. So
@@ -6,14 +6,14 @@ PR body says; a squash merge here takes the PR title as the commit title and the
 
 An umbrella issue (label "umbrella ...") lists many small problems. One "Fixes #N" in the title, the body or a commit
 message closes the whole list, with every line nobody has fixed yet, so for an umbrella issue that word fails wherever it
-stands. In the body, HTML comments and code (between backticks) are not read. Nothing else is checked: a PR needs no
-closing keyword at all.
+stands. For this second check only, HTML comments and code in the body are not read. Nothing else is checked: a PR needs
+no closing keyword at all.
 
 Keywords and spellings follow GitHub's "linking a pull request to an issue" page (read 2026-12-05): close, closes,
 closed, fix, fixes, fixed, resolve, resolves, resolved, in any case, optionally with a colon, before #N or
 owner/repo#N on the same line; the body's number must be on the same line as "Refs" too. A number in another
-repository does not count (this repository's former name included). "GH-N" and full issue URLs are not on that page
-and are not checked.
+repository does not count (this repository's former name included). "GH-N" and full issue URLs are not on that page;
+they are read as well, because GitHub links them like a number.
 
 Run by .github/workflows/hygiene.yml on pull requests. Everything comes from environment variables, so PR text
 never reaches a shell command: PR_TITLE, PR_BODY, BASE_REF, HEAD_SHA, GITHUB_REPOSITORY. The commit messages are
@@ -23,16 +23,19 @@ GITHUB_TOKEN); without a closing keyword nothing is fetched. Exit 0: fine; 1: so
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from typing import Callable, NamedTuple
 
-REF = r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+(?![A-Za-z0-9_])"
+REF = (r"(?:(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|GH-|https?://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:issues|pull)/)"
+       r"[0-9]+(?![A-Za-z0-9_])")
 # Not preceded by a letter or digit ("prefix #1"), but Chinese text may touch the word.
 START = r"(?<![A-Za-z0-9_])"
 SPACE = r"[^\S\r\n]"      # white space, but not a line break: "a small fix" on one line, "#1 ..." on the next
@@ -43,9 +46,12 @@ SEPARATOR = r"(?:[ \t]*(?:,|，|、|/|;|；|&|and\b|和)[ \t]*|[ \t]+)"
 REFS = re.compile(START + r"refs?\.?" + SPACE + "*[:：]?" + SPACE + "*(" + REF + "(?:" + SEPARATOR + REF + ")*)",
                   re.IGNORECASE)
 
+PAUSE_S = 3               # before GitHub is asked a second time
 UMBRELLA = "umbrella"     # the label is "umbrella 总单"; its first word is enough
-# What GitHub does not read as text in a PR body: comments (the template's hints) and code.
-UNREAD = re.compile(r"<!--.*?(?:-->|\Z)|```.*?(?:```|\Z)|`[^`\n]*`", re.DOTALL)
+# What is not text in a PR body: comments (the template's hints), fenced code, code within a line. A comment or a fence
+# that is never closed runs to the end only when it opens its line, as in Markdown.
+UNREAD = re.compile(r"<!--.*?-->|^ {0,3}<!--.*|^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}(?P=fence)|\Z)"
+                    r"|(?<!`)(?P<ticks>`+)(?!`)[^\n]*?(?<!`)(?P=ticks)(?!`)", re.DOTALL | re.MULTILINE)
 
 
 class Conflict(NamedTuple):
@@ -55,13 +61,14 @@ class Conflict(NamedTuple):
 
 
 def _number(ref: str, repo: str) -> int | None:
-    """The issue number of "#N" or "owner/repo#N"; None when it points at another repository."""
-    other, number = ref.split("#")
+    """The issue number of "#N", "GH-N", "owner/repo#N" or an issue's address; None when it is another repository's."""
+    where, number = re.fullmatch(r"(.*?)([0-9]+)", ref, re.DOTALL).groups()
+    other = re.sub(r"(?i)^https?://github\.com/|/(?:issues|pull)/$|#$|^GH-$", "", where)
     return int(number) if not other or other.lower() == repo.lower() else None
 
 
 def refs_in(body: str, repo: str) -> set[int]:
-    numbers = {_number(ref, repo) for m in REFS.finditer(body) for ref in re.findall(REF, m.group(1))}
+    numbers = {_number(ref, repo) for m in REFS.finditer(body) for ref in re.findall(REF, m.group(1), re.IGNORECASE)}
     return numbers - {None}
 
 
@@ -98,13 +105,20 @@ def read_labels(number: int, repo: str) -> list[str]:
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "check-closing-keywords"}
     if token := os.environ.get("GITHUB_TOKEN"):
         headers["Authorization"] = f"Bearer {token}"
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=20) as answer:
-            issue = json.load(answer)
-    except urllib.error.HTTPError as e:
-        if e.code in (404, 410):      # never existed, or deleted: nothing there to close
-            return []
-        raise
+    for again in (True, False):       # one bad moment at GitHub is not worth a red check
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=20) as answer:
+                issue = json.load(answer)
+            break
+        except urllib.error.HTTPError as e:
+            if e.code in (404, 410):      # never existed, or deleted: nothing there to close
+                return []
+            if e.code < 500 or not again:
+                raise
+        except (OSError, http.client.HTTPException) as e:
+            if not again:
+                raise OSError(f"{type(e).__name__}: {e}") from e
+        time.sleep(PAUSE_S)
     if not isinstance(issue, dict) or not isinstance(issue.get("labels"), list):
         raise ValueError("no labels in the answer")
     return [str(label.get("name", "")) if isinstance(label, dict) else str(label) for label in issue["labels"]]

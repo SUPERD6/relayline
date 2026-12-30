@@ -129,6 +129,8 @@ def test_other_issues_may_be_closed_and_each_is_looked_up_once():
 @pytest.mark.parametrize("body", [
     None, "", "Refs #12", "Fixes other/project#12",
     "Refs #12 <!-- never write Fixes #12 here -->", "<!-- several\nlines: Fixes #12\n--> done", "<!-- not closed Fixes #12",
+    "Refs #12, not ``Fixes #12``", "~~~\nFixes #12\n~~~", "````\n```\nFixes #12\n```\n````", "```\nnever closed\nFixes #12",
+    "Fixes https://github.com/other/project/issues/12",
     "Refs #12, not `Fixes #12`", "```\nFixes #12\n```\nRefs #12",
 ])
 def test_a_body_that_does_not_close_the_umbrella_issue(body):
@@ -138,7 +140,19 @@ def test_a_body_that_does_not_close_the_umbrella_issue(body):
 
 def test_a_comment_or_code_does_not_hide_the_words_after_it():
     assert umbrellas(body="<!-- hint --> Fixes #12") == [("PR body", 12)]
+    assert umbrellas(body="it wraps the text in ``` fences\nFixes #12") == [("PR body", 12)]
+    assert umbrellas(body="a stray <!-- in the text\nFixes #12") == [("PR body", 12)]
+    assert umbrellas(body="```\ncode\n```\nFixes #12\n```\nmore\n```") == [("PR body", 12)]
     assert umbrellas(body="`ccx run` is quiet again.\n\nFixes #12, see `ccx show`") == [("PR body", 12)]
+
+
+@pytest.mark.parametrize("ref", [
+    "https://github.com/owner/project/issues/12", "https://github.com/Owner/Project/issues/12", "GH-12", "gh-12",
+])
+def test_an_address_or_gh_number_counts_like_a_number(ref):
+    assert umbrellas(body=f"Fixes {ref}") == [("PR body", 12)]
+    assert places(conflicts(title=f"Fixes {ref}", body="Refs #12")) == [("PR title", 12)]
+    assert places(conflicts(title="Fixes #12", body=f"Refs {ref}")) == [("PR title", 12)]
 
 
 @pytest.mark.parametrize("label,umbrella", [
@@ -166,14 +180,18 @@ def test_the_label_the_issue_forms_set_is_spelled_the_same_in_both():
 def github(monkeypatch):
     """A GitHub on this machine that knows LABELS; answers[number] replaces the answer for one issue."""
     asked, answers = [], {}
+    monkeypatch.setattr(ck, "PAUSE_S", 0)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             asked.append((self.path, self.headers.get("Authorization")))
             number = int(self.path.rsplit("/", 1)[1])
-            code, body = answers.get(number) or (
+            given = answers.get(number)
+            code, body = (given.pop(0) if isinstance(given, list) else given) or (
                 (200, json.dumps({"labels": [{"name": x} for x in LABELS[number]]})) if number in LABELS else (404, "{}"))
             self.send_response(code)
+            if body == "cut off":
+                self.send_header("Content-Length", "1000")
             self.end_headers()
             self.wfile.write(body.encode("utf-8"))
 
@@ -278,13 +296,22 @@ def test_main_passes_for_an_issue_that_does_not_exist(branch, github, monkeypatc
     assert ck.main() == 0
 
 
-@pytest.mark.parametrize("answer", [(500, "{}"), (403, "{}"), (200, "not json"), (200, "[]"), (200, "{}")])
+@pytest.mark.parametrize("answer", [(500, "{}"), (403, "{}"), (200, "not json"), (200, "[]"), (200, "{}"),
+                                    (200, "cut off")])
 def test_main_does_not_pass_when_github_cannot_say(branch, github, monkeypatch, capsys, answer):
     branch("fix: x")
     github[1][13] = answer
     _pr(monkeypatch, "fix: x", "Fixes #13")
     assert ck.main() == 2
     assert "cannot check for umbrella issues" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("first", [(502, "{}"), (200, "cut off")])
+def test_main_asks_once_more_after_a_bad_moment(branch, github, monkeypatch, first):
+    branch("fix: x")
+    github[1][13] = [first, (200, '{"labels": []}')]
+    _pr(monkeypatch, "fix: x", "Fixes #13")
+    assert ck.main() == 0 and len(github[0]) == 2
 
 
 def test_main_still_reports_the_contradiction_when_github_cannot_say(branch, github, monkeypatch, capsys):
