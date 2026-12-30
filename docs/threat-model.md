@@ -146,8 +146,9 @@ desktop.
   Jobs started from the page, the API or an MCP connection without its own limit also follow the current default
   when resumed in a terminal. If `[run] max_usd` is 0, these jobs keep the connection's $2 fallback. A limit set
   in the MCP entry stays with the job even if it matched the default when the job began. If you raise that limit, jobs
-  that a connection began and nobody gave another cap can go on with the new one. Other jobs still need your agreement. Older records that marked
-  both kinds of limit as set in the entry keep that meaning.
+  that a connection began, that nobody gave another cap and that never went on from the page, the API, a queue or a
+  pipeline can go on with the new one. Other jobs still need your agreement. Older records that marked both kinds of
+  limit as set in the entry keep that meaning.
   If an older record lacks the source of its dollar cap, ccx keeps that ceiling separately. Each continuation uses
   the tighter of that ceiling and the current default until a dollar cap is explicitly set for the job.
   When it changes something else that may be spent (a cap above your `[run]` caps for a new job, too), what AIs may do or start, a setting
