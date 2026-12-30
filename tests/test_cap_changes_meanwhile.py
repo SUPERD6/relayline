@@ -1,5 +1,6 @@
 """A spending cap that somebody lowers after a line with `--max-usd` was looked at, and before the piece starts, stays: that line was
 let through as one that raises nothing. Fake CLIs only."""
+import json
 import subprocess
 import time
 from types import SimpleNamespace
@@ -442,16 +443,69 @@ def test_a_list_cap_kept_by_the_same_line_is_no_reason_to_go_above_a_lower_defau
 def test_a_second_try_in_the_same_line_is_held_to_the_lower_default(root, monkeypatch):
     settings.set_setting(paths(), "run.max_usd", "10")
     queue.add(root, "one", "one", to="codex", mode="read")
-    said = dict(max_usd=8, no_lift=True)
+    said = dict(max_usd=8, no_lift=True, cap_line="1.0")
     first = workqueue._one(queue.load(root)["items"]["q1"], root, "claude", paths(), load_config(paths()), got={"queue_run": "q-1"}, **said)
     assert first["status"] == "done" and queue.load(root)["items"]["q1"]["max_usd"] == 8
     settings.set_setting(paths(), "run.max_usd", "5")
     queue.update(root, "q1", status="todo", verdict=None)
-    for run, since, starts in (("q-1", None, False), ("q-2", 1.0, False), ("q-2", None, True)):     # itself, said again by the alarm, typed anew
+    for line, since, starts in (("1.0", None, False), ("1.0", 1.0, False), ("2.0", None, True)):     # itself, said again by the alarm, typed anew
         n = calls(root)
-        row = workqueue._one(queue.load(root)["items"]["q1"], root, "claude", paths(), load_config(paths()), got={"queue_run": run},
-                             cap_since=since, **said)
+        row = workqueue._one(queue.load(root)["items"]["q1"], root, "claude", paths(), load_config(paths()), got={"queue_run": "q-2"},
+                             cap_since=since, **{**said, "cap_line": line})
         assert (calls(root) > n) is starts and ("its spending cap is lower now" in row.get("skipped", "")) is not starts
+
+
+def split_in_two(req):
+    parts = [{"title": x, "brief": x} for x in "ab"]
+    return {"run_id": req.run_id, "to": "codex", "tier": "T1", "cwd": str(req.cwd), "mode": "read", "ok": False, "kind": "blocked",
+            "result": {"status": "blocked", "summary": "SPLIT: too big", "next_step": json.dumps(parts)}, "attempts": [{"ae_usd": 0.5}]}
+
+
+@pytest.mark.parametrize("lower", [True, False])
+def test_the_parts_of_a_piece_that_splits_at_work_are_held_to_the_lower_default(root, monkeypatch, lower):
+    """The piece had begun with the 8 of this line, and split itself in the same line."""
+    settings.set_setting(paths(), "run.max_usd", "10")
+    queue.add(root, "whole", "whole", to="codex", mode="read")
+    sent, run = [], workqueue.run
+
+    def splits(req, p):
+        sent.append(req.label)
+        if len(sent) > 1:
+            return run(req, p)
+        if lower:
+            settings.set_setting(p, "run.max_usd", "5")
+        return split_in_two(req)
+
+    monkeypatch.setattr(workqueue, "run", splits)
+    cli.main(["q", "run", "--max", "1", "--max-usd", "8"])
+    parts = [it for it in queue.load(root)["items"].values() if it.get("part")]
+    assert len(parts) == 2 and queue.load(root)["items"]["q1"]["max_usd"] == 8
+    assert [it["status"] for it in parts] == (["todo"] * 2 if lower else ["done"] * 2) and len(sent) == (1 if lower else 3)
+
+
+def test_a_raise_that_was_agreed_to_counts_when_the_line_is_said_again(root):
+    """The alarm says it again, and it raises nothing then: the amount the person agreed to is on the piece."""
+    settings.set_setting(paths(), "run.max_usd", "1")
+    queue.add(root, "one", "one", to="codex", mode="read")
+
+    def one(**said):
+        return workqueue._one(queue.load(root)["items"]["q1"], root, "claude", paths(), load_config(paths()), cap_line="1.0", max_usd=2, **said)
+    assert one()["status"] == "done"
+    queue.update(root, "q1", status="todo", verdict=None)
+    assert one(no_lift=True, cap_since=1.0)["status"] == "done" and calls(root) == 2
+
+
+def test_what_another_command_gave_the_piece_is_not_taken_for_the_amount_of_the_line(root):
+    settings.set_setting(paths(), "run.max_usd", "10")
+    queue.add(root, "one", "one", to="codex", mode="read")
+
+    def one(**said):
+        return workqueue._one(queue.load(root)["items"]["q1"], root, "claude", paths(), load_config(paths()), **said)
+    assert one(max_usd=9, no_lift=True, cap_line="q-2")["status"] == "done"
+    settings.set_setting(paths(), "run.max_usd", "5")
+    queue.update(root, "q1", status="todo", verdict=None)
+    assert one(max_usd=8, no_lift=True, cap_line="1.0", cap_since=1.0)["status"] == "done"       # said before the 9, by the alarm now
+    assert queue.load(root)["items"]["q1"]["max_usd"] == 9
 
 
 def test_waiting_for_the_settings_ends_before_the_queue_lock_is_stale():

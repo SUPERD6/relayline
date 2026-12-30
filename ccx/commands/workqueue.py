@@ -254,10 +254,12 @@ def _with_nod(a, root: Path, yes: nod.Nod, came: dict | None) -> int:
            for x in (k, str(v))]
     a.lead_session = (came or {}).pop("session", None) or lead_session_id(lead)
     a.cap_since = (came or {}).pop("said", None)
+    said = a.cap_since or time.time()
+    a.cap_line = repr(said)                     # the same line when the alarm says it again
     # in the Windows Hello window: to this cap, for the pieces that are there now
     agreed = listwake.agreed(p, root, how) if came else {
         i: said for i, (said, _) in yes.covered.items()} if getattr(a, "person_agreed", False) else {}
-    again = {"args": how, "said": a.cap_since or time.time(), "cwd": os.getcwd(), "session": a.lead_session,
+    again = {"args": how, "said": said, "cwd": os.getcwd(), "session": a.lead_session,
              "agreed": agreed if came or getattr(a, "agreed_later", False) else {}, "no_lift": getattr(a, "no_lift", False)}
     yes.capped = agreed if personcheck.asks() else None
     a.watch = listwake.Watch(p, root, again, came, bool(a.once), left_alone(root))
@@ -936,7 +938,7 @@ def _one(*a, **k) -> dict:
 
 def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got: dict | None = None,
          worktree: bool = False, user_force: bool = False, max_usd: float | None = None,
-         cap_since: float | None = None, no_lift: bool = False) -> dict:
+         cap_since: float | None = None, no_lift: bool = False, cap_line: str | None = None) -> dict:
     """Route and run one queue item; write its outcome back. Never raises (a thread must report).
     warm: a lane's last run (ccx/lanes.py), whose session takes this item as a new task; got["rec"]: its record.
     worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`).
@@ -945,7 +947,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
     from ..transcript import cut
     rec, live = None, None
     published = finished = False
-    batch, this_run = (got or {}).get("batch"), (got or {}).get("queue_run") or "?"
+    batch, cap_line = (got or {}).get("batch"), cap_line or (got or {}).get("queue_run") or "?"
     standing = batch if isinstance(batch, nod.Nod) else None               # nobody is at hand: what goes on without them
     earlier = {k: it[k] for k in ("run", "verdict_run") if it.get(k)}     # put back when nothing was started,
     if wq.preserve_branch(it):                                            # with where that run's work is (#1219)
@@ -965,14 +967,21 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                 onlyperson.lifts(now, [it], max_usd, current_cfg, cap_since)):
             max_usd = None                                   # what was typed for the list is kept for all its parts; or it keeps its cap
 
+        def may_only_lower(current):
+            return no_lift or max_usd is not None and bool(standing) and not standing.raises(current)
+
+        def only_lowers(q, current):
+            """Then the amount is this line's own, not one named by a person who typed it over the caps that count now."""
+            was, piece = wq.before_typed(q, current)
+            return may_only_lower(current) and not onlyperson.lifts(was, [piece], typed, _cap_config()[0], cap_since)
+
         def check_money(q, current):
             nonlocal it
             if any(current.get(k) != it.get(k) for k in ("status", "run", "live", "part", "parent")):
                 raise wq.StartRefused("piece status changed, check ccx q ls")
             latest, default = _cap_config()
-            restricted = no_lift or max_usd is not None and standing and not standing.raises(current)
-            was, piece = wq.before_typed(q, current, this_run, cap_since)
-            if typed is not None and restricted and onlyperson.lifts(was, [piece], typed, latest, cap_since, alone=retry):
+            was, piece = wq.before_typed(q, current, cap_line)
+            if typed is not None and may_only_lower(current) and onlyperson.lifts(was, [piece], typed, latest, cap_since, alone=retry):
                 raise wq.StartRefused("its spending cap is lower now than when this was typed, and stays: look at `ccx q ls`, then type it again")
             if part and not retry and typed is not None:
                 # A sibling may have prevented the whole list cap from being saved. Check the effective
@@ -1076,11 +1085,12 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             fields = {"cap_now": cap or 0} if part else {}
             if max_usd is not None:
                 fields["max_usd"] = named
-                new = current.get("max_usd") is None or wq.before_typed(q, current, this_run, cap_since)[1] is not current
                 if part:
                     fields["cap_own"] = True
-                elif new or current.get("cap_run"):
-                    fields["cap_run"] = this_run if new else None
+                elif (current.get("max_usd") is None or current.get("cap_line")) and only_lowers(q, current):
+                    fields["cap_line"] = cap_line
+                elif current.get("cap_line"):
+                    fields["cap_line"] = None               # a person named it, or agreed to more than there was
                 if cap_since is None:
                     fields["cap_at"] = time.time()
             return fields or True
@@ -1624,7 +1634,7 @@ def _queue_stop(a) -> dict | None:
 def _of_command(a) -> dict:
     """What this `ccx q run` says about every piece it starts."""
     said = {"user_force": getattr(a, "_user_force", False) or None, "max_usd": getattr(a, "max_usd", None),
-            "cap_since": getattr(a, "cap_since", None), "no_lift": getattr(a, "grant", None) is None and getattr(a, "no_lift", False) or None}
+            "cap_since": getattr(a, "cap_since", None), "cap_line": getattr(a, "cap_line", None), "no_lift": getattr(a, "grant", None) is None and getattr(a, "no_lift", False) or None}
     return {k: v for k, v in said.items() if v is not None}
 
 
@@ -2159,20 +2169,20 @@ def _keep_typed(a, root: Path, cfg: dict, batch) -> None:
     """`--max-usd` without --retry: one cap for all the parts of each split piece (queue.typed_for_list), where it may be raised."""
     typed, since, no_lift = getattr(a, "max_usd", None), getattr(a, "cap_since", None), "no_lift" in _of_command(a)
     if typed is not None and getattr(a, "retry", None) is None:
-        latest = None
+        latest, line = None, getattr(a, "cap_line", None) or getattr(a, "queue_run", None) or "?"
 
-        def may(q, parts):
+        def raises(it):
+            return not no_lift and (not isinstance(batch, nod.Nod) or batch.raises(it))
+
+        def lowers(q, it, of=None):             # below what counted before that line, or any
             nonlocal latest
             if latest is None:                  # typed_for_list holds both locks across all the split pieces
                 latest, _ = _cap_config()
-            return all(not no_lift and (not isinstance(batch, nod.Nod) or batch.raises(it))
-                       or not onlyperson.lifts(*_one_before(q, it), typed, latest, since) for it in parts)
+            was, piece = wq.before_typed(q, it, of)
+            return not onlyperson.lifts(was, [piece], typed, latest, since)
 
-        def _one_before(q, it):
-            was, piece = wq.before_typed(q, it, None, since)
-            return was, [piece]
-
-        wq.typed_for_list(root, jobcost.usd(typed) or 0, since, may, getattr(a, "queue_run", None) or "?")
+        wq.typed_for_list(root, jobcost.usd(typed) or 0, since, lambda q, parts: all(raises(it) or lowers(q, it, line) for it in parts),
+                          lambda q, parts: line if not all(map(raises, parts)) and all(lowers(q, it) for it in parts) else None)
 
 
 def _locked_run(a, root: Path) -> tuple[dict, int]:

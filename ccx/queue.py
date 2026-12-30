@@ -438,7 +438,7 @@ ORDINARY = {"status": "todo", "failures": 0, "deps": [], "parent": None, "depth"
 MUST = {"title": str, "brief": str, "deps": [str], "status": str, "failures": int, "depth": int}
 MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "verified_run", "worktree", "branch",
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
-                        "request_digest", "cap_run", "cap_of_run"), str),
+                        "request_digest", "cap_line", "cap_of_line"), str),
        **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_of", "cap_of_at", "cap_at", "cap_now"), float), "verdict": bool, "cap_own": bool, "files": [str], "uses": [str],
        "cuts": int, "tries": [{"why": str}],
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
@@ -1638,18 +1638,19 @@ def payer(q: dict, it: dict, own: bool = True) -> dict:
     return it
 
 
-def before_typed(q: dict, it: dict, run: str | None, since: float | None = None) -> tuple[dict, dict]:
-    """The queue and this piece as they were before this very `ccx q run --max-usd` (`run`, or an earlier one that is said again:
-    `since`) wrote down its amount where no cap had been named. A line that may only lower a cap is held to what counts now
-    without it: its own amount, once kept, is no cap that somebody named."""
-    def mine(x: dict, key: str) -> bool:
-        return bool(x.get(key)) and (since is not None or x[key] == run)
-    items = dict(q["items"])
-    if mine(it, "cap_run"):
-        it = items[it["id"]] = {**it, "max_usd": None, "cap_at": None}
-    if it.get("part") and mine(first := payer(q, it, own=False), "cap_of_run"):
-        items[first["id"]] = {**first, "cap_of": None, "cap_of_at": None}
-    return {**q, "items": items}, it
+def before_typed(q: dict, it: dict, line: str | None = None) -> tuple[dict, dict]:
+    """The queue and this piece as they were before this very `ccx q run --max-usd` (`line`, the same when ccx says it again)
+    wrote down its amount where no cap had been named, also for the pieces this one was split from. A line that may only
+    lower a cap is held to what counts now without it: its own amount, once kept, is no cap that somebody named. Without
+    `line`: before any of those."""
+    items, at = {**q["items"], it["id"]: it}, it
+    while at:
+        kept = {k: None for key, both in (("cap_line", ("max_usd", "cap_at")), ("cap_of_line", ("cap_of", "cap_of_at")))
+                if at.get(key) and line in (None, at[key]) for k in both}
+        if kept:
+            items[at["id"]] = {**at, **kept}
+        at = items.get(at.get("parent") or "") if at.get("part") else None
+    return {**q, "items": items}, items[it["id"]]
 
 
 def shared_cap(q: dict, it: dict, usual: float | None, typed: float | None = None, since: float | None = None) -> float | None:
@@ -1710,9 +1711,10 @@ def is_capped(it: dict) -> bool:
     return it["status"] not in ("done", "split") if it.get("part") else it["status"] not in (*TERMINAL, "split")
 
 
-def typed_for_list(root: Path, typed: float, since: float | None, may, run: str | None = None) -> None:
+def typed_for_list(root: Path, typed: float, since: float | None, may, line=lambda q, parts: None) -> None:
     """`ccx q run --max-usd` begins: keep the amount (0: no limit) for the parts of each split piece that are not done, where
-    they all find it, unless one was typed after `since`. `may(q, parts)`: may it be kept for these? `run`: see `before_typed`."""
+    they all find it, unless one was typed after `since`. `may(q, parts)`: may it be kept for these? `line(q, parts)`: the
+    line that says it (`before_typed`), where it only lowers their cap."""
     with _lock(root) as held:
         q, left = load(root), {}
         for it in q["items"].values():
@@ -1726,9 +1728,9 @@ def typed_for_list(root: Path, typed: float, since: float | None, may, run: str 
                     if not held():
                         raise LockBusy("queue lock lost, run the batch again")
                     first = q["items"][i]
-                    new = first.get("cap_of") is None or since is not None and first.get("cap_of_run")
+                    unnamed = first.get("cap_of") is None or first.get("cap_of_line")
                     _append(root, {"ev": "update", "id": i, "cap_of": typed, "cap_of_at": time.time() if since is None else since,
-                                   "cap_of_run": run if new else None})
+                                   "cap_of_line": line(q, parts) if unnamed else None})
 
 
 def _share(amount, spent, n: int) -> float | None:
