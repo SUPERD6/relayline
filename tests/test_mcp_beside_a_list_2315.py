@@ -83,11 +83,16 @@ class TestBesideAList(JobsEnv):
         self.refused(run)
         self.refused(self.item()["run"])
 
-    def test_while_the_list_is_at_work_on_it_no_command_is_named(self):
+    def test_one_that_asks_gets_its_answer_from_the_list(self):
+        run = self.piece("nod", FAKE_STATUS="blocked", FAKE_QUESTION="Which currency?")
+        self.assertEqual(wq.open_question(self.item())["id"], "q1.1")
+        self.refused(run, does=' decide q1.1 --answer "..."`')
+
+    def test_while_the_list_is_at_work_no_command_is_named(self):
         run = self.limited()
         wq.update(self.repo, "q1", status="doing", live="20990101-000000-0000")
         (wq.qdir(self.repo) / queueruns.RUNNER).write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
-        self.refused(run, does="The list is at work on it now")
+        self.refused(run, does="The list is at work now")
 
     def test_a_round_cut_off_with_its_list_is_the_list_s_as_is_the_one_before(self):
         """Without a yes `ccx q run` leaves such a piece as it is: `ccx q resume` goes on with it, once."""
