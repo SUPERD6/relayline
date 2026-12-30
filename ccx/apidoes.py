@@ -102,11 +102,6 @@ class Does:
         if not f.began:
             raise Refused("cannot", self._say("never_began", a))
 
-    @staticmethod
-    def _last_real(f: Facts) -> dict:
-        """The round to go on from: nothing can go on from one whose AI was never started."""
-        return next((r for r in reversed(f.job.runs) if r.get("kind") not in NOTHING_RAN), f.job.last)
-
     def _whole(self, f: Facts, a: dict) -> None:
         """Only `accept` and `undo` go on where ccx was killed while files came in: anything else would build on half of them."""
         if f.cut_off:
@@ -182,16 +177,15 @@ class Does:
             raise Refused("cannot", self._say("its_list", a), self._say("do_go_on", a, cmd=f.listed))
         jobs, wish = self.plans.jobs(f.job.root, caller), None
         if not args:
-            began = self._last_real(f)
+            began = f.real or f.job.last                   # nothing can go on from a round whose AI was never started
             rec, said_in = f.rec if began is f.job.last else began, lang or current(self.p)
             # what broke off, or waits for an answer, is taken up as it was, a question too. After its answer, or with words for one that
             # broke off, it is the work that goes on. A round that only read and stopped because files have to change, or that the
-            # person stopped at its question, stays one that reads: words alone let nobody write. A round that never began did nothing:
-            # words are about the one before it; without words it is tried again as it was
-            last = began if a.get("say") else f.job.last
+            # person stopped at its question, stays one that reads: words alone let nobody write. A round that never began did nothing, so
+            # it is the one before it that is gone on from; its words are gone, and with them what they let: at most it stays one that reads
+            last = f.job.last if not a.get("say") and f.job.last.get("mode") == "read" else began
             held_back = last.get("kind") == "needs_write" or last.get("kind") == "user_stopped" and left_open(last)
-            work = began if f.work.get("kind") in NOTHING_RAN else f.work
-            as_was = last if not only_looked(last) and (f.asks() or asks(last) or held_back or not a.get("say")) else work
+            as_was = last if not only_looked(last) and (f.asks() or asks(last) or held_back or not a.get("say")) else f.work
             args = {"task": a.get("say") or GO_ON.get(said_in, GO_ON["en"]), "after": began["run_id"], "mode": a.get("mode") or as_was.get("mode") or "read"}
             if a.get("to"):
                 args["to"] = named(a["to"])
@@ -204,13 +198,13 @@ class Does:
                 args["flags"] = ["--review", "off"]        # the person said so of this job; an AI's own going on is looked at
             self.plans.fits(args, a)
             who = (a.get("to") or {}).get("agent") or str(rec.get("agent") or rec.get("to") or "")
-            wrote = {str(x.get("agent") or r.get("agent") or "") for r in f.job.runs if r.get("mode") == "write" for x in ledger.attempts_of(r) or [r]}
+            wrote = {str(x.get("agent") or r.get("agent") or "") for r in f.job.runs if r.get("mode") == "write" and r.get("kind") not in NOTHING_RAN for x in ledger.attempts_of(r) or [r]}
             wish = self.plans.goes_on(args, a, held, who, wrote - {""}, f.job.root, was_off)
 
         def first():
             if gone or row["rev"] != a.get("seen", row["rev"]):
                 raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
-            if self._last_real(f)["run_id"] != args["after"]:           # sent again after somebody else's word went on with it
+            if (f.real or f.job.last)["run_id"] != args["after"]:           # sent again after somebody else's word went on with it
                 raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
             if f.running:
                 raise Refused("cannot", self._say("not_heard", a))
@@ -778,7 +772,7 @@ class Does:
             f, _ = self.reads._one(job, caller, a.get("lang"))
             if self.reads.about.get(a["need"]) != ("write", f.job.id):             # answered meanwhile
                 raise Refused("changed", self._say("need_gone", a), self._say("look_again", a))
-            got = self._ccx(f, caller, "verify", f.rec["run_id"], "--ok", "0", "--reason", "other", f"--note={why or 'not needed'}")
+            got = self._ccx(f, caller, "verify", (f.real or f.rec)["run_id"], "--ok", "0", "--reason", "other", f"--note={why or 'not needed'}")
             if got.get("error") or got.get("refused"):
                 raise Refused("cannot", self._told(got.get("error") or got.get("why") or got["refused"], a))
             self._note(a, caller, job=f.job.id)

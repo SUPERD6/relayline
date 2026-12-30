@@ -1830,6 +1830,38 @@ class TestAllow(Writes):
             rec = ledger.load_run(self.p, self.rounds()[-1])
             self.assertEqual((rec["mode"], (self.work / "b.py").exists()), (mode, there))
 
+    def allowed_but_refused(self, option, look_first):
+        row, need = self.asked(False)
+        asked = ledger.load_run(self.p, self.rounds()[-1])
+        rid = ledger.new_run_id(self.p)
+        ledger.write_record(self.p.runs / rid, {**{k: asked[k] for k in ("cwd", "agent", "to", "tier", "label", "caller")}, "run_id": rid, "mode": "write",
+                                                "kind": "refused", "state": "finished", "ok": False, "error": "held: look at .mcp.json" if look_first else "not now",
+                                                "attempts": [], "resumed_from": asked["run_id"], "resume_chain": 1, "ts": time.time()})
+        again, = [n for n in self.ask("look", lang="en")["needs"] if n.get("job") == row["id"]]
+        self.assertEqual((again["kind"], [o["key"] for o in again["options"]]), ("only_you", ["write", "no"]))
+        self.assertIn("did not start", again["why"])
+        n = f"{option} {look_first}"
+        with writes("b.py=y = 2"):
+            self.assertTrue(self.ask("answer", need=again["id"], option=option, request_id=n)["done"]["did"])
+            self.ended(row["id"])
+        self.assertEqual([n for n in self.ask("look")["needs"] if n.get("job") == row["id"]], [])
+        if option == "no":
+            self.assertIs(ledger.load_run(self.p, asked["run_id"])["verdict"]["ok"], False)
+        else:
+            self.assertEqual(ledger.load_run(self.p, self.rounds()[-1])["mode"], "write")
+
+    def test_the_request_is_there_again_when_what_was_allowed_did_not_start(self):
+        self.allowed_but_refused("write", False)
+
+    def test_it_can_be_turned_down_then(self):
+        self.allowed_but_refused("no", False)
+
+    def test_it_is_there_again_when_the_person_had_to_look_first(self):
+        self.allowed_but_refused("write", True)
+
+    def test_and_can_be_turned_down_then_too(self):
+        self.allowed_but_refused("no", True)
+
     def test_an_ai_is_not_offered_it(self):
         row, need = self.asked(True)
         ai = Caller("ai", "claude", self.work)

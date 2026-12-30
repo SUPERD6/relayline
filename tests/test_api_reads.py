@@ -329,7 +329,7 @@ class TestReads(AdapterEnv):
                     self.assertEqual(start.call_args.args[0]["mode"], "write")   # the person chose it
 
     def test_going_on_after_a_round_that_never_began(self):
-        """#2334, whatever the job did before: words go on from the last round that began, and without words that round is tried again."""
+        """#2334, whatever the job did before: it is gone on from the last round that began, and only a choice lets it write."""
         ask = {"status": "blocked", "summary": "NEEDS_WRITE: edit x"}
         done = {"status": "done", "summary": "it is x"}
         before = {"never wrote, asked to write": [dict(mode="read", ok=False, kind="needs_write", result=ask)],
@@ -344,7 +344,8 @@ class TestReads(AdapterEnv):
                     row = self.row(ids[0])
                     self.assertIn("go_on", row["can"])
                     self.assertNotIn("accept", row["can"])  # there is nothing of that round
-                    for n, (more, mode) in enumerate((({"say": "and y"}, "read"), ({}, refused), ({"say": "and y", "mode": "write"}, "write"))):
+                    self.assertEqual(row["mode"], rounds[0]["mode"] if len(rounds) > 1 else "read")
+                    for n, (more, mode) in enumerate((({"say": "and y"}, "read"), ({}, "read"), ({"say": "and y", "mode": "write"}, "write"))):
                         self.no("cannot", "go_on", {"job": ids[0], "seen": row["rev"], "request_id": f"{refused} {name} {n}", **more})
                         self.assertEqual((start.call_args.args[0]["mode"], start.call_args.args[0]["after"]), (mode, ids[-2]))
 

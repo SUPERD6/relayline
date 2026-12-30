@@ -21,12 +21,14 @@ from . import agents, apispec, available, holds, jobcost, joblimits, ledger, liv
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, told, unreadable, when
 from .config import hub_away
 from .decisions import describe, shown
+from .fixrounds import NOTHING_RAN
 from .lang import say
 from .leadview import waits_for_the_person
 from .metering import cost_unknown
 from .jobcost import answer_line, raised_for_answer as raised_cap
 from .runroot import capped_piece, in_folder
 from .viewreader import Reader
+from .wholejob import said
 
 PARTS = ("projects", "agents", "spend", "jobs", "needs")
 KINDS = {"job": "only_you", "big": "only_you", "held": "look", "queue": "look", "issue": "question"}        # what waiting.asks lists
@@ -501,25 +503,30 @@ class Reads:
                 need("sign_in", r["agent"], "sign_in", words={"who": r["agent"]}, since=at, yourself=clean(r["log_in"]))
         for f in good.values():
             rec, rid = f.rec, f.rec["run_id"]
-            waits = f.asks() or rec.get("kind") == "needs_write"
-            if f.running or f.settled or f.undone or not recent(rec, NEED_DAYS) and (f.no_folder or not waits):
+            # the request to change files, also when what the person allowed was refused before its AI began
+            wants = f.real if (f.real or {}).get("kind") == "needs_write" and (f.real is rec or rec.get("kind") in NOTHING_RAN) else None
+            waits = f.asks() or wants
+            if f.running or f.settled or f.undone or wants and wants is not rec and said(wants) is not None or not recent(rec, NEED_DAYS) and (f.no_folder or not waits):
                 continue
             of = {"project": f.job.project, "job": f.job.id, "since": f.ended_at() or when(rec.get("ts"))}
             cap = rec.get("max_usd") or rec.get("kind") in ("over_budget", "max_usd")
             day = isinstance(cap, dict) and cap.get("day")
-            if f.state == "needs_the_person":
+            if f.state == "needs_the_person" and not (wants and not f.listed):
                 need("look", rid, "look", **of, why=f.told(rec.get("error")), yourself=f.told(waits_for_the_person(rec) or rec.get("error")))
-            elif rec.get("kind") == "needs_write":
+            elif wants:
                 if not f.listed:                           # a decision for the person: words are no answer to the read-only run
-                    result = rec.get("result")
+                    rid, result = wants["run_id"], wants.get("result")
                     summary = line(result.get("summary"), 400) if isinstance(result, dict) else ""
-                    extra = raised_cap(rec)
+                    summary = re.sub(r"^NEEDS_WRITE\b[\s:：]*", "", summary, flags=re.I)
+                    if wants is not rec:
+                        summary = " ".join(filter(None, (summary, say("api_let_but", self.p, lang=lang, why=" ".join(dict.fromkeys(filter(None, (f.told(rec.get("error")), f.told(waits_for_the_person(rec))))))))))
+                    extra = raised_cap(wants)
                     cmd = " ".join([f"ccx run --after {rid} --mode write --brief-file FILE", *extra])
                     key = "api_do_write_higher" if extra else "api_do_write"
                     piece = "" if f.no_folder or not (at := self.piece_that_asked(f)) else say("api_do_write_piece", self.p, lang=lang, id=at[1])
-                    need("only_you", rid, "write", **of, why=re.sub(r"^NEEDS_WRITE\b[\s:：]*", "", summary, flags=re.I),
+                    need("only_you", rid, "write", **of, why=summary,
                          yourself=say("api_no_folder" if f.no_folder else key, self.p, lang=lang, rid=rid, cmd=cmd) + piece, to=("write", f.job.id),
-                         options=[{"key": k, "say": say("api_" + s, self.p, lang=lang)} for k, s in (("write", "let_write"), ("no", "not_needed")) if k == "no" or goes_on(f, rec)])
+                         options=[{"key": k, "say": say("api_" + s, self.p, lang=lang)} for k, s in (("write", "let_write"), ("no", "not_needed")) if k == "no" or goes_on(f, wants)])
             elif f.listed and f.asks():
                 continue                                   # its list has that question, or the answer
             elif asked := f.asks():

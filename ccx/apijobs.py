@@ -189,7 +189,7 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
 def last_of_each_chain(p, runs: list[dict]) -> list[dict]:
     """Of the rounds that could change files, those whose record of files no later one goes on with. An undo takes a whole
     chain (workspace.py), also through a round that only read; what somebody committed or edited in between begins another."""
-    wrote = [r for r in runs if r.get("mode") == "write"]
+    wrote = [r for r in runs if r.get("mode") == "write" and r.get("kind") not in NOTHING_RAN]
     if len(wrote) < 2:
         return wrote
     by = {r["run_id"]: r for r in runs}
@@ -219,7 +219,9 @@ class Facts:
         self.listed: str | None = None                     # the command with which its list (`ccx q`) does this piece (again)
         self.came = came or {}                             # {call: [(when, page | line | ai)]} of what was asked for this job here
         wrote = [r for r in job.runs if r.get("mode") == "write" and r.get("kind") not in NOTHING_RAN]
-        self.work = wrote[-1] if wrote else job.runs[-1]   # the files are this round's, also when a later one only read
+        real = [r for r in job.runs if r.get("kind") not in NOTHING_RAN]
+        self.real = real[-1] if real else None             # the last round whose AI was started: what comes next goes on from it
+        self.work = (wrote or real or job.runs)[-1]        # the files are this round's, also when a later one only read
         self.parts = last_of_each_chain(self.p, [*job.asides, *job.runs])
         self.apart = bool(self.work.get("cwd") and worktree_repo(self.work["cwd"]))          # it worked in a copy of its own
         self.copy = filemoves.taken(self.p, self.work) if self.apart else {}
@@ -275,7 +277,7 @@ class Facts:
     @property
     def goes_on(self) -> bool:
         """Is there a round to go on from? The last one may have been refused before its AI began."""
-        return self.began or any(r.get("kind") not in NOTHING_RAN for r in self.job.runs)
+        return self.began or bool(self.real)
 
     @property
     def settled(self) -> bool:
@@ -613,7 +615,7 @@ class Facts:
         return kept({
             "id": self.job.id, "rev": self.rev(), "project": self.job.project, "title": self.title(), "state": self.state,
             "lane": self.lane(need), "proof": self.proof, "proof_why": self.proof_why(), "by": self.by(), "reviewer": self.reviewer(),
-            "asked_by": line(by, 60) if by else None, "mode": mode if (mode := self.of.get("mode")) in ("read", "write") else None,
+            "asked_by": line(by, 60) if by else None, "mode": mode if (mode := (self.work if self.of.get("kind") in NOTHING_RAN else self.of).get("mode")) in ("read", "write") else None,
             "check": self.check, "review": self.review, "spent": self.spent(), "cap": cap if ledger.is_finite_num(cap) and cap > 0 else None,
             "started_at": when(first.get("ts")), "ended_at": self.ended_at(), "step": self.step(),
             "stopping": True if self.running and (self.p.runs / rec["run_id"] / "stop.request").exists() else None,
