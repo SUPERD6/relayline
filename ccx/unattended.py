@@ -27,13 +27,16 @@ NAMED = {"subagents": ("allow_subagents", "subagents"), "escalate": ("escalate",
 
 def limits(req) -> dict:
     """For its record: what the job is held to (--no-subagents, --subagents N, --budget, --no-escalate, --context off), and
-    which of these were named on a `ccx resume`, or with --context on: a limit that was lifted leaves nothing else behind."""
+    which of these were named on a `ccx resume`, or with --context on: a limit that was lifted leaves nothing else behind.
+    `limits_kept`: which were only taken over from the job before (keep_limits)."""
     got = {k: v for k, usual in LIMITS.items() if (v := getattr(req, k)) != usual}
     got |= {"share_context": "off"} if req.share_context == "off" else {}
     named = [*(req.resume_overrides or ())]
     if req.share_context not in (None, "off") and "share_context" not in named:
         named.append("share_context")
-    return {**({"held_to": got} if got else {}), **({"limits_named": named} if named or req.resume_overrides is not None else {})}
+    kept = [name for name in req.limits_kept if got.keys() & {*NAMED[name]}]
+    return {**({"held_to": got} if got else {}), **({"limits_named": named} if named or req.resume_overrides is not None else {}),
+            **({"limits_kept": kept} if kept else {})}
 
 
 def last_named(p, prev: dict) -> dict:
@@ -46,12 +49,12 @@ def last_named(p, prev: dict) -> dict:
     out: dict = {}
     for rec in found:
         held = rec.get("held_to") if isinstance(rec.get("held_to"), dict) else {}
-        named = rec.get("limits_named") if isinstance(rec.get("limits_named"), list) else ()
+        named, kept = (rec.get(k) if isinstance(rec.get(k), list) else () for k in ("limits_named", "limits_kept"))
         for name, fields in NAMED.items():
             if name not in named and out.get("escalate") is False and type(held.get(name)) is int:
                 continue                    # ccx's own number (below) lifts no --no-escalate
-            if name not in named and "limits_named" in rec and out.keys() & {*fields}:
-                continue                    # taken over, not said there: maybe while the record of a later word could not be read
+            if name in kept and type(held.get(name)) is not int and out.keys() & {*fields}:
+                continue                    # not said there: taken over, maybe while the record of a later word could not be read
             if name in named or held.keys() & {*fields}:
                 out = {k: v for k, v in out.items() if k not in fields} | {k: held[k] for k in fields if k in held}
     return out
@@ -60,19 +63,25 @@ def last_named(p, prev: dict) -> dict:
 def keep_limits(p, req, prev: dict) -> None:
     """For a run that goes on with the job of `prev`: what was said of it before and is not named now."""
     if req.review_round:                    # made from the request it belongs to
+        req.limits_kept = tuple(NAMED)
         return
-    held, named = last_named(p, prev), req.resume_overrides or ()
+    held, named, kept = last_named(p, prev), req.resume_overrides or (), []
     if "subagents" not in named and req.subagents == "auto":
         if isinstance(spec := held.get("subagents"), str):
             from .subagents import parse_spec
             req.subagents = parse_spec(spec)
+            kept.append("subagents")
         if req.subagents == "off" or held.get("allow_subagents") is False:
             req.allow_subagents = False
+            kept.append("subagents")
     if "escalate" not in named:
         # a number is ccx's own (the starts the queue has left; 0: `ccx ask`, an answer on the board), no word of a person:
         # only the alarm goes by it
         left = held.get("escalate")
         if left is False or req.escalate is None and type(left) is int and left >= 0 and os.environ.get(WENT_ON):
+            kept += ["escalate"] if req.escalate is None else []
             req.escalate = left
     if req.share_context is None and held.get("share_context") == "off":
         req.share_context = "off"
+        kept.append("share_context")
+    req.limits_kept = tuple(dict.fromkeys(kept))

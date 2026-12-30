@@ -1483,7 +1483,8 @@ def _followup_prompt(req: Request, p: Paths, prev: dict, run_id: str, below: int
     if req.resume_overrides is not None:
         # The same session may have heard another run's rules. That its own sub-agents are fine is said where it was named
         # just now, or on a run that never reached it: a record that cannot be read may hold a later ban.
-        named = (*req.resume_overrides, *(ledger.never_sent(prev) and prev.get("limits_named") or ()))
+        unheard = prev.get("limits_named") if ledger.never_sent(prev) else None
+        named = (*req.resume_overrides, *(unheard if isinstance(unheard, list) else ()))
         own = (_NO_SUBAGENTS if not req.allow_subagents else
                "your own sub-agents are fine when this task asks for them" if "subagents" in named else None)
         more += (f"\nThese replace ccx's earlier delegation rules: {hand_on(NO_HAND_ON, below)}; {own}." if own else
