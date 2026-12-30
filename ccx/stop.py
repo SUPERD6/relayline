@@ -454,16 +454,17 @@ def record_guard(run_dir, *, required=False):
     except oslock.Unlockable as e:
         if required:
             raise RuntimeError(f"Cannot abandon without locking the run record: {e}") from e
-        yield                    # the owner still checks final.lock before writing, even on timeout
+        yield False              # the owner can still save ordinary progress, but cannot safely register a PID
         return
     try:
-        yield
+        yield True
     finally:
         oslock.let_go(lock)
 
 
 def _abandon(p: Paths, run_id: str) -> dict:
-    why = "Abandoned without stopping the process. It may still be running."
+    why = ("Abandoned. A registered agent may still be running. If it was still starting without a recorded "
+           "PID, its ccx process cancels the launch.")
     rec = ledger.load_run(p, run_id)
     if rec.get("state") == "running":
         asked, behind = time.time(), lead.behind()
@@ -857,8 +858,8 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
         if rec.get("state") == "running":
             if preparing and not rec.get("pid"):    # #1046: the request is in; the run sees it before the sub-agent
                 out.update(requested=True, why=(
-                    "stop requested. The run is still preparing (the sub-agent has not started): it stops once the "
-                    "preparing steps are done, before it starts the sub-agent, and ends as user_stopped. If it is "
+                    "stop requested. The run is still preparing (no sub-agent PID recorded). Its ccx process "
+                    "cancels the launch before sending the task and ends the run as user_stopped. If it is "
                     "still running after a while (its ccx process may already be gone), run `ccx stop "
                     f"{run_id}` again once nothing has changed in it for 10 minutes: that closes it (or the sweep behind "
                     f"`ccx show` has closed it as interrupted by then). See `ccx show {run_id}`."))

@@ -292,6 +292,138 @@ class TestStopRace(StopEnv):
         self.assertEqual(out["state"], "abandoned")
         self.assertNotIn("session_id", self.record(self.rid))
 
+    def test_abandon_before_registration_ends_the_unlisted_process(self):
+        self.during_registration(abandon=True)
+
+    def test_abandon_before_registration_needs_no_read_of_the_closed_record(self):
+        self.during_registration(abandon=True, unreadable=True)
+
+    def test_abandon_just_after_registration_leaves_that_agent_at_work(self):
+        self.during_registration(abandon=True, registered=True)
+
+    def test_plain_stop_between_launch_and_registration_sends_no_task(self):
+        self.during_registration(abandon=False)
+
+    def test_abandon_when_the_owner_could_not_lock_the_record(self):
+        self.during_registration(abandon=True, busy=True)
+
+    def test_abandon_during_session_checkpoint_leaves_registered_agent_running(self):
+        self.after_late_registration(fail=False)
+
+    def test_abandon_after_failed_session_checkpoint_leaves_registered_agent_running(self):
+        self.after_late_registration(fail=True)
+
+    def after_late_registration(self, *, fail):
+        """First PID write busy. The session write succeeds before a slow or broken checkpoint."""
+        from ccx.stop import stop
+        p, gate = Paths(self.hub), self.work.parent / "release"
+        ready, checked = threading.Event(), threading.Event()
+        began, saved, results = [], [], []
+
+        def checkpoint(_p, cwd, action, *args):
+            if action == "session":
+                if fail:
+                    raise PermissionError("checkpoint unavailable")
+                abandon()
+                saved.append(checked.wait(10))  # hold the checkpoint until the watcher has checked again
+
+        def abandon():
+            rid = began[0][0]
+            saved.append(self.record(rid)["pid"])
+            saved.append(stop(p, rid, abandon=True)["state"])
+            ready.set()
+
+        def execute(*a, on_start, on_session, stop_file, **kw):
+            def started(pid):
+                with mock.patch.object(oslock, "take", side_effect=oslock.Unlockable("busy")):
+                    known = on_start(pid)
+                began.append((stop_file.parent.name, pid, known))
+                return known
+
+            def session(sid):
+                try:
+                    return on_session(sid)
+                except PermissionError:
+                    abandon()
+                    raise
+
+            saw_close = False
+
+            def watch():
+                # Only the *next* iteration is sure to have checked cancellation after --abandon.
+                nonlocal saw_close
+                if saw_close and not checked.is_set():
+                    gate.touch()
+                    checked.set()
+                saw_close = ready.is_set()
+
+            kw.update(watch=watch, watch_every=0.02)
+            result = runners.execute(*a, on_start=started, on_session=session, stop_file=stop_file, **kw)
+            results.append(result[0])
+            return result
+
+        req = delegate.Request(to="claude", caller="codex", brief="[ccx review] check x", cwd=self.work,
+                               tier="T1", mode="read", review="off", fallback=False, escalate=False, task="demo", step=1)
+        with mock.patch.dict(os.environ, {**self.env, "FAKE_REVIEW_GATE": str(gate)}), \
+                mock.patch.object(delegate.learn, "checkpoint", checkpoint), mock.patch.object(delegate, "_Heartbeat"), \
+                mock.patch.object(delegate, "execute", execute):
+            rec = delegate.run(req, p)
+        (rid, pid, known), = began
+        self.assertIsNone(known)
+        self.assertEqual(saved[:2], [pid, "abandoned"])
+        self.assertEqual([(oc.ok, oc.exit_code) for oc in results], [(True, 0)])
+        self.assertTrue(checked.is_set() and gate.with_suffix(".started").exists())
+        if not fail:
+            self.assertTrue(saved[2], "watcher did not check while the checkpoint was pending")
+        self.assertEqual((rec["run_id"], rec["state"], rec["pid"]), (rid, "abandoned", pid))
+
+    def during_registration(self, *, abandon, registered=False, unreadable=False, busy=False):
+        """The child exists but is waiting for stdin. Interrupt on either side of the guarded PID write."""
+        from ccx.stop import stop
+        p, marker = Paths(self.hub), self.work / "worked"
+        run, write = delegate.execute, delegate._write_record
+        began, replies = [], []
+
+        def execute(*a, on_start, stop_file, **kw):
+            rid = stop_file.parent.name
+
+            def close_after_write(folder, record):
+                written = write(folder, record)
+                replies.append(stop(p, rid, abandon=True))
+                return written
+
+            def started(pid):
+                began.append(pid)
+                if registered:              # after the lock was released, before on_start returns
+                    with mock.patch.object(delegate, "_write_record", close_after_write):
+                        return on_start(pid)
+                if busy:                    # the owner could not serialize its write with the closer
+                    with mock.patch.object(oslock, "take", side_effect=oslock.Unlockable("busy")):
+                        known = on_start(pid)
+                    replies.append(stop(p, rid, abandon=True))
+                    return known
+                replies.append(stop(p, rid, wait=0, abandon=abandon))
+                if unreadable:              # the closer succeeded, but its record cannot be re-read at launch
+                    with mock.patch.object(ledger, "load_run", side_effect=PermissionError("busy")):
+                        return on_start(pid)
+                return on_start(pid)
+            return run(*a, on_start=started, stop_file=stop_file, **kw)
+
+        req = delegate.Request(to="codex", caller="claude", brief="change x", cwd=self.work,
+                               tier="T1", mode="write", review="off", fallback=False, escalate=False)
+        with mock.patch.dict(os.environ, {**self.env, "FAKE_WRITE": f"{marker}=done"}), \
+                mock.patch.object(delegate, "execute", execute):
+            rec = delegate.run(req, p)
+        pid, = began
+        reply, = replies
+        self.assertFalse(runners.pid_alive(pid))
+        self.assertEqual(marker.exists(), registered)
+        self.assertEqual(["change x" in c["prompt"] for c in self.calls()], [True] if registered else [])
+        self.assertEqual(reply["state"], "abandoned" if abandon else "running")
+        self.assertTrue(abandon or reply["requested"])
+        self.assertEqual((rec["state"], rec.get("pid")), ("abandoned" if abandon else "stopped", pid if registered else None))
+        self.assertEqual([r["kind"] for r in self.ledger_rows(rec["run_id"])], ["abandoned" if abandon else "user_stopped"])
+
     def test_abandon_during_final_checks_skips_learning_and_snapshot(self):
         def abandon(req, p, cfg, record, cwd):
             result = self.ccx("stop", record["run_id"], "--abandon")

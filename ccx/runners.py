@@ -1201,22 +1201,35 @@ def bind_receipt(inv, ids: dict) -> None:
 
 def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=None, watch=None,
             watch_every: float = 20.0, on_start=None, stop_file: Path | None = None,
-            stall_sec: float = 0, on_line=None) -> tuple[Outcome, str, str]:
+            stall_sec: float = 0, on_line=None, registered=None) -> tuple[Outcome, str, str]:
     """Run the sub-agent, streaming stdout so the session id is persisted the moment it appears. `watch()` is
     asked every `watch_every` seconds while it runs; a reason it returns stops the run (e.g. a spending cap): a text,
     or (kind, text) for another kind than over_budget.
     `on_line(line)` gets each stdout line as it arrives.
-    `on_start(pid)` gets the child's pid at once; `stop_file` appearing (`ccx stop`) stops the run the same way.
+    `on_start(pid)` gets the child's pid at once. False refuses the launch, True confirms that the PID was
+    registered before any abandonment. A later PID write sets the shared `registered` event under the record
+    lock. A plain `ccx stop` also stops a registered process.
     Windows: the sub-agent and what it starts are held in a Job Object, so every way of stopping it also ends a program
     whose parent has already exited, which `taskkill /T` cannot find. One that ends by itself leaves what it started
     running. `Outcome.tree_job` says why a stop may have missed one: the job could not be made or joined (the kill is
     then the tree alone), or a process in it was not gone in time. Ctrl-C is passed on, without an outcome.
     `stall_sec` > 0 (experimental, run.stall_minutes): no stdout line for that long stops the tree too, as a
     timeout marked `stalled`; 0 leaves the run exactly as before. A `stop_file` that already exists starts no
-    process: the outcome is user_stopped at once (#1046)."""
+    process: the outcome is user_stopped at once (#1046). So does a final.lock beside it: the run was closed meanwhile (`--abandon`)."""
     import threading
     import time
-    if stop_file and stop_file.exists():
+    registered = registered or threading.Event()
+
+    def cancelled() -> bool:
+        if stop_file is None:
+            return False
+        if stop_file.exists():
+            return True
+        if registered.is_set() or not (stop_file.parent / "final.lock").exists():
+            return False
+        return not registered.is_set()  # the PID may have been published during exists()
+
+    if cancelled():
         # #1046: a `ccx stop` that landed while the run was getting ready: the sub-agent is not started at all
         return Outcome(ok=False, error="stopped by `ccx stop`", kind="user_stopped"), "", ""
     if inv.last_message_file:
@@ -1235,6 +1248,9 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         return Outcome(ok=False, error=f"could not start {agent} (ccx launch refused): {e}", kind="error"), "", ""
     job = _AgentJob()                    # before Popen: only the join is left between the start and the job
     try:
+        if cancelled():                  # receipt and command preparation may have taken a while
+            job.close()
+            return Outcome(ok=False, error="stopped by `ccx stop`", kind="user_stopped"), "", ""
         # bytes, decoded line by line with decode_output (#335): a text-mode pipe with errors="replace" turned any
         # non-UTF-8 byte into U+FFFD for good
         proc = subprocess.Popen(argv, cwd=str(inv.cwd), env=env, stdin=subprocess.PIPE,
@@ -1275,25 +1291,49 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         job.add(proc)
         started_at, t_launch = wall_now(), time.perf_counter()       # #392: launch moment
         first_event: list = []                                         # [(wall, monotonic)] of the first stdout line
+        accepted = None
         if on_start:
             try:
-                on_start(proc.pid)
-            except Exception:  # noqa: BLE001 — bookkeeping must never kill the run
+                accepted = on_start(proc.pid)
+                if accepted is True:
+                    registered.set()
+            except Exception:  # noqa: BLE001 — bookkeeping alone is optional, cancellation is still checked below
                 pass
+        refused = False
+
+        def refuse_start():
+            nonlocal refused
+            refused = True
+            stopped.append(("user_stopped", "stopped by `ccx stop`"))
+            try:
+                _stop()
+            except Exception as e:  # noqa: BLE001 — report the tree failure and still end the child we hold
+                job.why = f"{type(e).__name__}: {e}"
+            # Never send the brief, even if the tree could not be ended. We still own the child handle.
+            if proc.poll() is None:
+                proc.kill()
+            proc.stdin.close()
+
+        if accepted is False or cancelled():
+            refuse_start()
         t_err = threading.Thread(target=lambda: err_chunks.extend(decode_output(raw) for raw in proc.stderr),
                                  daemon=True)
         t_err.start()
-        # UTF-8 with the platform's line ending, as the former text-mode pipe wrote it
-        brief = inv.stdin.replace("\n", os.linesep).encode("utf-8")
 
         def _tell():
+            if cancelled():              # a stop while this thread was waiting to run
+                refuse_start()
+                return
             try:
                 proc.stdin.write(brief)
                 proc.stdin.close()
             except (BrokenPipeError, OSError):
                 pass
         # apart: a program that never reads a long brief must meet the time limit and `ccx stop` as well
-        threading.Thread(target=_tell, daemon=True).start()
+        if not refused:
+            # UTF-8 with the platform's line ending, as the former text-mode pipe wrote it
+            brief = inv.stdin.replace("\n", os.linesep).encode("utf-8")
+            threading.Thread(target=_tell, daemon=True).start()
 
         def _kill():
             fired.append(True)
@@ -1303,7 +1343,9 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
             import time
             nxt = time.monotonic() + watch_every
             while not done_ev.wait(min(1.0, watch_every) if stop_file else watch_every):
-                if stop_file and stop_file.exists():
+                if refused:
+                    return
+                if cancelled():
                     stopped.append(("user_stopped", "stopped by `ccx stop`"))
                     _stop()
                     return
@@ -1318,7 +1360,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
                     stopped.append(why if isinstance(why, tuple) else ("over_budget", why))
                     _stop()
                     return
-        if watch or stop_file:
+        if not refused and (watch or stop_file):
             threading.Thread(target=_watch, daemon=True).start()
         awake = Awake()                          # neither limit runs while the computer sleeps
         last_event = [0.0]                       # the last stdout line (each is one event of the CLI's JSON stream)
@@ -1353,7 +1395,8 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
                 if sid:
                     seen = sid
                     try:
-                        on_session(sid)
+                        if on_session(sid) is True:
+                            registered.set()
                     except Exception:  # noqa: BLE001 — bookkeeping must never kill the run
                         pass
         rc = proc.wait()
@@ -1370,7 +1413,9 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     timed_out = bool(fired)
     t_err.join(timeout=5)
     so, se = "".join(out_lines), "".join(err_chunks)
-    oc = read_back(PARSERS[agent], so, se, rc or (-15 if cut else 0), inv.last_message_file, seen or None)
+    # An answer printed before the child received the task cannot turn a refused launch into a success.
+    oc = (Outcome(ok=False) if refused else
+          read_back(PARSERS[agent], so, se, rc or (-15 if cut else 0), inv.last_message_file, seen or None))
     if inv.receipt and oc.result is not None:
         # Missing IDs stay missing. A receipt is never populated from the outgoing prompt.
         reported = oc.result if isinstance(oc.result, dict) else {}

@@ -697,9 +697,13 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      or joined, or something in it is not gone after 5 seconds, `tree_job` in that attempt of the run record says why
      (not after Ctrl-C, which leaves no such note).
 
-     `ccx stop <run_id> --abandon` (experimental, run IDs only) records `abandoned` without asking the agent
-     to stop or checking for exit. Its own ccx can still enforce timeout and cost limits. You can later use
-     plain `ccx stop <run_id>` to end an identified surviving agent. The record stays `abandoned`.
+     During preparation, both `ccx stop <run_id>` and `ccx stop <run_id> --abandon` cancel the pending launch.
+     If ccx has already created the child process but has not recorded its process ID (PID), ccx ends that
+     process without sending the task. A plain stop also cancels a task still waiting to be sent after registration.
+
+     `--abandon` (experimental, run IDs only) marks the run `abandoned`. Once the PID is recorded, this leaves the
+     agent running without checking for exit. Its own ccx still enforces timeout and cost limits. Use plain
+     `ccx stop <run_id>` to end an identified surviving agent. The record stays `abandoned`.
 
      Once the sub-agent is done, how a stop ends the run depends on how far ccx got (#828):
      - A check was running or had run, or the review began: the run ends as `user_stopped` (`state` stopped, `ok`

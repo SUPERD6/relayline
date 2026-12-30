@@ -3093,7 +3093,8 @@ def register(sub) -> None:
     target.add_argument("--lift", action="store_true", help="allow new dispatch again (person only)")
     sp.add_argument("--yes", action="store_true", help="confirm --lift without a terminal prompt")
     sp.add_argument("--wait", type=float, default=15.0, help="seconds to wait for the run to record the stop (15)")
-    sp.add_argument("--abandon", action="store_true", help="mark a run abandoned without stopping its process")
+    sp.add_argument("--abandon", action="store_true", help="mark a run abandoned. Cancel a pending launch and end "
+                    "a child whose PID is not yet recorded. Leave a registered agent running.")
     sp.set_defaults(fn=cmd_stop)
     b = sub.add_parser("batch", help="run independent tasks in parallel from plan.json",
                        epilog="See also `ccx q add --plan` + `ccx q run` (experimental): a queue kept on disk that "
