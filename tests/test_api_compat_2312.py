@@ -170,11 +170,12 @@ class TestExistingLists(AdapterEnv):
             claude_quota(.25, resets_in_h=10 / 3600)
             before = next(r for r in quota_result(srv)["quota"] if r["agent"] == "claude")
             assert (before["used"], before["resets_at"]) == (.25, now + 10)
-            clock.return_value = now + 11
-            # Clients can detect expiry whether or not the page has refreshed its cached value.
-            for path in ("/api/quota", "/api/data"):
-                row = next(r for r in fetch(srv, path)["quota"] if r["agent"] == "claude")
-                assert row["resets_at"] == before["resets_at"] < clock.return_value
+            # The page still has its scan from before the reset, and says nothing of the old window from that second on.
+            for seconds, used in ((9, .25), (10, None), (11, None)):
+                clock.return_value = now + seconds
+                for path in ("/api/quota", "/api/data"):
+                    row = next(r for r in fetch(srv, path)["quota"] if r["agent"] == "claude")
+                    assert (row["used"], row["resets_at"], row["stale"]) == (used, now + 10, False), (seconds, path)
             panel = fetch(srv, "/api/panel/quota")
             assert panel["ok"] and not panel["stale"]
             fresh = next(r for r in panel["data"]["rows"] if r["vendor"] == "claude")
