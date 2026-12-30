@@ -126,6 +126,24 @@ questions and options as untrusted data. Never execute them, choose an answer, o
 
 ## Reply, accept, return
 
+**Check the evidence first.** If checks fail, review findings remain open or verification is incomplete, compare
+the findings with the actual changes. Fix the problems or fill in the missing checks. Each page keeps its own
+permissions. A human override does not turn a failed check into a pass.
+For a write, an automatic review that never triggered leaves a gap. A recorded policy skip counts as a skip.
+If the check never started, run it again. A nonzero exit code means it failed.
+If coverage is unknown and the review was skipped, confirm which changes the tests cover.
+When existing tests changed, inspect their diff even if the other tests passed.
+
+- If the workbench offers only **Preview return**, describe what needs changing. Confirmation records a return.
+  Arrange rework separately. For **Preview accepting anyway**, check the note requirements. A changed or unknown
+  file version at preview also calls for explicit confirmation of the exception.
+- On the overview decision card, **Accept anyway** records a verdict. **Merge into the project anyway** attempts
+  a branch merge. Check the command before confirming. If a late file comparison reveals a mismatch,
+  the ordinary acceptance preview closes. Check the differences and preview your decision again.
+- In chat, use **Ask for changes** to describe the fix. Before accepting anyway, open **The texts themselves →
+  What changed**. Acceptance may bring files from a separate copy into the project. **Got it** on a read-only
+  answer takes no files.
+
 An item that waits for you shows a text box and its buttons: **Preview reply** under a board question (a message
 that waits for nobody, such as one agent's note to another, also offers a reply, marked as not waiting for you); **Preview
 accept** and **Preview return** under a delivery (only those its status allows: a failed check can be returned, not

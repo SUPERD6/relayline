@@ -237,6 +237,13 @@ def review_status(record: object) -> str:
     return "part" if own == "passed" and (record.get("files_before_error") or files_before(record)) else own
 
 
+def review_gap(record: dict) -> bool:
+    """Advice at a human decision, never permission. Only a recorded policy skip counts for a write.
+    A read-only result needs no separate review. A failed or incomplete review still matters there."""
+    review = review_status(record)
+    return review not in ("passed", "skipped") and not (review == "missing" and record.get("mode") == "read")
+
+
 def open_issues(record: object, own: str = "") -> dict | None:
     """See the module docstring. `own`: what is known already of this run's own review."""
     left = record.get("open_before") if isinstance(record, dict) else None

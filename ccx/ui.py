@@ -90,7 +90,7 @@ from urllib.parse import parse_qs, parse_qsl, urlsplit
 from . import agents, board, console, grants, keptgit, lead, leadview, ledger, notin, personcheck, printed, quotaview
 from . import sessions, ui_grants, uiactions, wholejob
 from . import queue as wq
-from .assessment import late_problems, not_seen_to_run, receipt_ok, review_of, review_shown
+from .assessment import check_status, late_problems, not_seen_to_run, receipt_ok, review_gap, review_of, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, hub_away, load_config
 from .jsonfile import atomic_json
 from .metering import is_finite_num, cost_unknown, of_reviews, own_usd
@@ -502,9 +502,11 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
     secs = round(sum(a.get("seconds") or 0 for a in atts), 1)
     if running:
         secs = round(now - float(rec.get("ts") or now), 1)
+    headline = leadview.record_headline(rec)
     piece = {
         "id": _sid(rec["run_id"]), "run_id": rec["run_id"], "title": title, "worker": rec.get("to"),
-        "headline": leadview.record_headline(rec),
+        "headline": headline, "acceptance_hint": leadview.acceptance_hint(rec, headline=headline),
+        "check_status": check_status(rec), "review_gap": review_gap(rec),
         "model": model, "effort": last.get("effort"), "mode": rec.get("mode"), "status": status, "step": step,
         "skip": skip, "secs": secs, "usd": _usd(rec), **_usd_unknown([rec]), "quota_units": _quota_units(rec, rd.cfg()),
         # running: None = unknown, not the attempts before; ended: None when none of its usage could be read (#1564)

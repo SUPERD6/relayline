@@ -618,7 +618,7 @@
       + `<p class="${ACT.spends || (b && b.note) ? "warn" : "cost"}" style="margin:6px 0">${t(b && b.note ? b.note : ACT.spends ? "act_spends" : "act_records")}</p>`
       + (ACT.blank ? `<p class="warn" style="margin:6px 0">${t("sw_blank_pre")}</p>` : "")
       + undoLists(ACT.undo)
-      + `<div class="acts"><button class="btn ${ACT.spends ? "bad" : "primary"}" data-do="act-run">${t(ACT.spends ? "act_confirm_spend" : "act_confirm")}</button>${cancel}<button data-do="copy">${t("copy")}</button></div>`;
+      + `<div class="acts"><button class="btn ${ACT.spends ? "bad" : b?.exception ? "" : "primary"}" data-do="act-run">${t(ACT.spends ? "act_confirm_spend" : b?.exception ? b.label : "act_confirm")}</button>${cancel}<button data-do="copy">${t("copy")}</button></div>`;
     return "";
   }
   /* the undo confirm box: the files `ccx undo`'s dry run would put back and move aside, checked by the server */
@@ -686,6 +686,7 @@
     return changed;
   }
   async function runAct() {
+    retireStaleAcceptance();
     if (!ACT || ACT.stage !== "confirm") return;
     const a = ACT; a.stage = "busy"; paintAct();
     let r;
@@ -754,7 +755,7 @@
   }
   /* a button was pressed: runnable ones go through prepare; the rest (and every one in a snapshot) show the command */
   function pressBtn(key, holder, id) {
-    const b = (id[0] === "a" ? (holder.act || {}).buttons : holder.ctl || [])[+id.slice(1)];
+    const b = decisionButton(holder, (id[0] === "a" ? (holder.act || {}).buttons : holder.ctl || [])[+id.slice(1)]);
     if (!b) return;
     if (SNAP || !b.run) { if (id[0] === "a") showCmd(holder, +id.slice(1), false); else fillCmd(b.label, b.cmd, b.prose); return; }
     if (b.cmd.includes("{reason}") || b.cmd.includes("{note}")) { showCmd(holder, +id.slice(1), false); return; }
@@ -1229,10 +1230,10 @@
     if (!node && pr.lead_switch) h += `<p class="stat"><a href="${leadHref(pr)}">${t("sw_title")} ›</a></p>`;
     h += `</div><aside class="drawer card" id="drawer"></aside></div>`;
     if (!sel || !findPiece(list, sel)) sel = needs.length ? needs[0].id : null;
-    const old = $("drawer");
-    const busy = old && (old.contains(document.activeElement) || !!(old.querySelector("#reasons") || {}).innerHTML);
+    const old = $("drawer"), focused = document.activeElement;
+    const busy = old && (old.contains(focused) || !!(old.querySelector("#reasons") || {}).innerHTML);
     $("main").innerHTML = h;
-    renderDrawer(list, base, old, busy);
+    renderDrawer(list, base, old, busy, focused);
     paintAct();
   }
   /* the fields that change every poll while a run goes on: a panel someone is using keeps its old copy of them */
@@ -1246,12 +1247,53 @@
   }
 
   /* ---------- the side panel: details, and for a red/amber block the reason, evidence and buttons ---------- */
-  function renderDrawer(list, base, old, busy) {
+  // Presentation only. Keep the server's button numbers, commands and merge warning intact.
+  function verified(p) {
+    return p.acceptance_hint === "ready" && !JUDGE[judgeKey(p)]?.mismatch;
+  }
+  function decisionButton(p, b) {
+    if (!b || !["b_ok", "b_q_merge", "b_accept_anyway", "b_see_change"].includes(b.label)) return b;
+    if (b.label !== "b_accept_anyway" && verified(p)) return b;
+    if (b.label === "b_see_change") return {...b, style: "primary"};
+    const merge = b.label === "b_q_merge";
+    return {...b, label: merge ? "b_merge_anyway" : "b_accept_anyway", style: "", exception: true,
+      note: merge ? b.note : "j_override_note"};
+  }
+  function checkResult(p) {
+    if (p.check.stopped) return ["cost", "check_stopped"];
+    if (p.check_status === "passed") return ["pass", "passed"];
+    if (p.check_status === "unconfirmed") return ["cost", "check_unconfirmed"];
+    if (p.check_status === "failed") return ["fail", "failed"];
+    return ["cost", p.check_status === "unknown" ? "j_check_unknown" : "j_not_judged"];
+  }
+  // A late diff or a refreshed record can change the decision while its preview is open.
+  function staleAcceptance(p, label) {
+    return ["b_ok", "b_q_merge"].includes(label) && (!p?.act || !verified(p));
+  }
+  // Remove the old decision without replacing the input being composed. Either response can arrive first.
+  function retireStaleAcceptance() {
+    if (!ACT && !chosen) return;
+    const key = ACT?.key || $("drawer")?.querySelector("[data-actbox]")?.dataset.actbox;
+    if (!key) return;
+    const w = where(key), task = findTask(findProject(w.project), w.task);
+    const p = task && findPiece(task.pieces, w.piece)?.p;
+    if (ACT && staleAcceptance(p, ACT.label)) { ACT = null; paintAct(); }
+    if (chosen && staleAcceptance(p, chosen.label)) {
+      chosen = null;
+      const c = $("cmd");
+      if (c) { c.hidden = true; c.replaceChildren(); }
+    }
+  }
+  function renderDrawer(list, base, old, busy, focused = document.activeElement) {
     const d = $("drawer"); if (!d) return;
     const f = sel ? findPiece(list, sel) : null;
     const jd = f && JUDGE[judgeKey(f.p)] ? 1 : 0;
     const sig = JSON.stringify([LANG, sel, f && f.p, jd]), stable = JSON.stringify([LANG, sel, f && stableOf(f.p), jd]);
-    if (old && (sig === drawerSig || (busy && stable === drawerStable))) { d.replaceWith(old); return; }
+    if (old && d !== old && (sig === drawerSig || (busy && stable === drawerStable))) {
+      d.replaceWith(old);
+      if (old.contains(focused)) focused.focus({preventScroll: true});
+      return;
+    }
     drawerSig = sig; drawerStable = stable;
     if (!f) { d.innerHTML = `<p class="empty">${t("pick")}</p>`; return; }
     const p = f.p, a = p.act;
@@ -1268,31 +1310,61 @@
     if (p.secs) h += `<dt>${t("d_time")}</dt><dd>${dur(p.secs)}${p.rounds > 1 ? " · " + t("rounds", {n: p.rounds}) : ""}</dd>`;
     if (p.usd || p.tokens || p.usage_unread || p.usd_unknown) h += `<dt>${t("d_cost")}</dt><dd>${cost(p)}${p.tokens ? " · " + tok(p.tokens) + " tokens" : ""}${p.usage_unread ? ` <span class="warn">${t("tok_unread")}</span>` : ""}${p.live ? " · " + t("live") : ""}</dd>`;
     if (p.no_live_tokens) h += `<dt>tokens</dt><dd>${t("no_live_tokens", {tool: p.no_live_tokens})}</dd>`;
-    if (p.check) h += `<dt>${t("ev_check")}</dt><dd><span class="${p.check.unconfirmed ? "cost" : p.check.passed ? "pass" : p.check.stopped ? "cost" : "fail"}">${t(p.check.unconfirmed ? "check_unconfirmed" : p.check.passed ? "passed" : p.check.stopped ? "check_stopped" : "failed")}</span> <span class="mono" style="font-size:12px">${esc(p.check.cmd || "")}</span></dd>`;
+    if (p.check) {
+      const [cls, word] = checkResult(p);
+      h += `<dt>${t("ev_check")}</dt><dd><span class="${cls}">${t(word)}</span> <span class="mono" style="font-size:12px">${esc(p.check.cmd || "")}</span></dd>`;
+    }
     /* "skipped" (#427 [review] skip_when_clean): no review ran because the run was clean; neutral, with why */
     if (p.review && p.review.verdict && p.review.verdict !== "not-run") h += `<dt>${t("ev_review")}</dt><dd><span class="${p.review.verdict === "pass" ? "pass" : p.review.verdict === "skipped" ? "" : ["not-independent", "owed", "mutual", "part"].includes(p.review.verdict) ? "" : "fail"}">${t("rv_" + p.review.verdict)}</span>${p.review.verdict === "skipped" && p.review.skipped ? " · " + esc(p.review.skipped) : ""}${p.reviewer ? " · " + esc(p.reviewer) : ""}</dd>`;
+    else if (!p.live && p.review_gap && a) h += `<dt>${t("ev_review")}</dt><dd class="warn">${t("j_review_gap")}</dd>`;
     if (p.verdict) h += `<dt>${t("d_verdict")}</dt><dd>${t(p.verdict.ok ? "vd_ok" : "vd_bad")}${p.verdict.soft ? " (" + t("soft") + ")" : ""}</dd>`;
     if (p.children) h += `<dt>${t("d_inside")}</dt><dd>${t("in_split", {n: p.children.length, d: p.children.filter(x => x.status === "done").length, r: p.children.filter(x => x.status === "run").length, k: below(p)})}<br><a href="${href(base.concat([p.id]))}">${t("open_level")}</a></dd>`;
     if (p.run_id) h += `<dt>${t("d_run")}</dt><dd class="mono" style="font-size:12px">${esc(p.run_id)}</dd>`;
     h += `</dl>`;
     const ctl = p.ctl || [], key = base[0] + "|" + base[1] + "|" + p.id;
+    if (ACT?.key === key && staleAcceptance(p, ACT.label)) ACT = null;
+    if (chosen?.sel === p.id && staleAcceptance(p, chosen.label)) chosen = null;
+    let firstAction = 0;
     h += judgeHTML(p, key);
     if (p.review && p.review.issues && p.review.issues.length) h += `<h3>${t("issues")}</h3><ul class="files">${p.review.issues.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
     if (p.native && p.native.length) h += `<h3>${t("d_native", {w: agentName(p.worker)})}</h3><ul class="nlist">${p.native.map(x => `<li><span class="mono">${esc(x.id)}</span><div class="m">${tok(x.tokens)} tokens</div></li>`).join("")}</ul>`;
     if (a || ctl.length) {
+      const actions = (a?.buttons || []).map(b => decisionButton(p, b)), controls = ctl.map(b => decisionButton(p, b));
+      if ([...actions, ...controls].some(b => b.exception)) {
+        const hint = p.acceptance_hint;
+        h += `<p class="warn">${t(hint === "coverage" ? "j_coverage" : hint === "edited_tests" ? "j_edited_tests" : "j_check_first")}</p>`;
+      }
       const one = (b, id) => `<button class="btn ${esc(b.style || "")}" data-btn="${id}" data-key="${esc(key)}">${t(b.label)}${b.run && !SNAP ? (b.spends ? " ▸" : "") : ""}</button>`;
       /* undo sits beside the change (judgeHTML), the rest here */
-      h += `<div class="acts">${(a ? a.buttons : []).map((b, i) => one(b, "a" + i)).join("")}${ctl.map((b, i) => b.label === "b_undo" ? "" : one(b, "c" + i)).join("")}</div>`;
+      const order = actions.map((_, i) => i);
+      if (actions[0]?.exception) {
+        const inspect = actions.findIndex(b => b.label === "b_see_change");
+        if (inspect > 0) {
+          firstAction = inspect;
+          order.unshift(...order.splice(inspect, 1));
+        }
+      }
+      h += `<div class="acts">${order.map(i => one(actions[i], "a" + i)).join("")}${controls.map((b, i) => b.label === "b_undo" ? "" : one(b, "c" + i)).join("")}</div>`;
       if (a && a.then) h += `<p class="cost">${t("q_then_merge", {c: raw(`<code class="mono">${esc(a.then)}</code>`)})}</p>`;
       if (!a && p.status === "run") h += `<p class="cost">${t("ctl_running")}</p>`;
       h += `<div id="reasons"></div><div class="cmd" data-actbox="${esc(key)}" hidden></div><div class="cmd" id="cmd" hidden></div>`;
     }
+    // A poll may redraw this panel before the delayed diff callback. Keep a reason only
+    // for the same project, task, run attempt and return button.
+    const target = JSON.stringify([LANG, key, judgeKey(p), a?.buttons?.map(b => [b.label, b.cmd])]);
+    const reasons = a?.reasons && old?.dataset.reasonTarget === target && old.querySelector("#reasons");
+    d.dataset.reasonTarget = target;
     d.innerHTML = h;
     wantJudge(p);
     paintAct();
+    if (reasons?.childElementCount && d.querySelector("#reasons")) {
+      d.querySelector("#reasons").replaceWith(reasons);
+      if (reasons.contains(focused)) focused.focus({preventScroll: true});
+      return;
+    }
     if (ACT && ACT.key === key) return;
     if (a && chosen && chosen.sel === p.id) fillCmd(chosen.label, chosen.cmd, chosen.prose);
-    else if (a && (SNAP || !a.buttons[0].run)) showCmd(p, 0, true);
+    else if (a && (SNAP || !a.buttons[firstAction].run)) showCmd(p, firstAction, true);
   }
   /* ---------- U1: is it right? what the agent says beside what ccx ran, and the change from ccx's own snapshots ----------
      Every name, output and diff line is data written by others (a file may be called <img onerror=...>): esc() always. */
@@ -1304,10 +1376,18 @@
     JBUSY[k] = 1;
     api("/api/judge/" + encodeURIComponent(p.run_id))
       .then(j => { JUDGE[k] = j; }, e => { JUDGE[k] = {error: (e && e.message) || "?"}; })
-      .then(() => {
+      .then(async () => {
         delete JBUSY[k];
+        // Expire an ordinary confirmation immediately. Rebuilding the drawer can interrupt an IME.
+        const sameRun = cur => cur && sel === p.id && judgeKey(findPiece(cur.list, sel)?.p) === k;
+        retireStaleAcceptance();
+        await composed();
         const cur = currentList(), d = $("drawer");
-        if (cur && sel === p.id && d && !d.contains(document.activeElement)) { drawerSig = ""; renderDrawer(cur.list, cur.base, null, false); }
+        if (!sameRun(cur) || !d) return;
+        const focused = document.activeElement;
+        if (d.contains(focused) && !JUDGE[k].mismatch) return;
+        drawerSig = "";
+        renderDrawer(cur.list, cur.base, d, false, focused);
       });
   }
   function diffLines(s) {
@@ -1349,7 +1429,7 @@
     h += p.verification ? `<div class="k">${t("j_verified")}</div><p class="says">${esc(p.verification)}</p>` : `<p class="cost">${t("j_no_verif")}</p>`;
     h += `</div><div class="jcol"><h3>${t("j_ran")}</h3>`;
     if (c) {
-      const cls = c.unconfirmed ? "cost" : c.passed ? "pass" : c.passed === false ? "fail" : "cost", word = c.unconfirmed ? "check_unconfirmed" : c.passed ? "passed" : c.passed === false ? "failed" : c.stopped ? "check_stopped" : "j_not_judged";
+      const [cls, word] = checkResult(p);
       h += `<p class="says"><span class="${cls}">${t(word)}</span>${c.exit != null ? " · " + t("j_exit", {e: c.exit}) : ""}</p><code class="mono jcmd">${esc(c.cmd || "")}</code>`;
       if (c.broken) h += `<p class="warn">${esc(c.broken)}</p>`;
       if (c.unchanged_tree) h += `<p class="warn">${t("j_unchanged")}</p>`;
@@ -1393,7 +1473,7 @@
   function quoteArg(s) { s = String(s).replace(/"/g, "'"); return `"${s}"`; }
   function showCmd(p, i, quiet) {
     const a = p.act, c = $("cmd"), r = $("reasons"); if (!a || !c) return;
-    const b = a.buttons[i];
+    const b = decisionButton(p, a.buttons[i]);
     if (r) r.innerHTML = "";
     if (!quiet && ACT) { ACT = null; paintAct(); }
     if (a.reasons && b.style === "bad" && !quiet) {
@@ -1846,6 +1926,7 @@
     const got = await api("/api/data");
     const changed = stableSig(got) !== stableSig(ALL) || OFFLINE;
     ALL = got; D = view(got); OFFLINE = false; lastOk = Date.now();
+    retireStaleAcceptance();
     return changed;
   }
   /* U5: new to-dos are read out by screen readers through the one live region outside the redrawn page */

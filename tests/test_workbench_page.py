@@ -89,6 +89,49 @@ def _page(records, steps, prepare=(), confirm=()):
     return json.loads(out.stdout)
 
 
+def test_review_buttons_follow_the_evidence_without_adding_permissions(tmp_path, desk, clerk):
+    root = tmp_path / "work"
+    for rid, check in (("passed", {"passed": True}), ("missing", None), ("failed", {"passed": False}),
+                       ("unknown", {"stopped": True})):
+        _run(desk.p, root, rid, check=check)
+    rows = [_find(desk, run_id=rid) for rid in ("passed", "failed", "unknown", "missing")]
+    out = _page(_records(desk), f"""
+        const buttons = [];
+        for (const key of {json.dumps([r["key"] for r in rows])}) {{
+          await open(key);
+          buttons.push([...$("decision").all()].filter(b=>b.dataset.verb).map(b=>[b.dataset.verb,b.className || "",b.textContent]));
+        }}
+        type("Inspected the result"); await preview("accept");
+        return [buttons, $("commit").textContent];""", prepare=[[200, clerk.prepare(_job(rows[-1], text="Inspected the result"))]])
+    yes = ["accept", "primary", "预览验收"]
+    back = ["reject", "primary", "预览退回"]
+    assert out == [[[yes, ["reject", "reject", "预览退回"]], [back], [back],
+                    [back, ["accept", "", "预览例外验收"]]], "确认例外验收"]
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="the file comparison needs git")
+def test_changed_version_marks_the_accept_confirmation_as_an_exception(tmp_path, desk, clerk):
+    from test_workbench import _git
+    from ccx import workspace
+
+    root = tmp_path / "work"
+    root.mkdir()
+    _git(root, "init", "-q")
+    (root / "a.txt").write_text("checked", encoding="utf-8")
+    _git(root, "add", "--", "a.txt")
+    _git(root, "commit", "-qm", "checked")
+    _run(desk.p, root, mode="write", check={"passed": True}, review={"verdict": "pass"},
+         checked_tree=workspace.full_tree(root))
+    (root / "a.txt").write_text("changed", encoding="utf-8")
+    row = _find(desk, run_id="receipt")
+    preview = clerk.prepare(_job(row))
+    assert preview["version"] == "changed"
+    out = _page(_records(desk), f"""
+        await open("{row['key']}"); type("read the result"); await preview("accept");
+        return [$("confirmTitle").textContent, $("commit").textContent, $("commit").className];""", prepare=[[200, preview]])
+    assert out == ["确认例外验收", "确认例外验收", ""]
+
+
 def test_a_preview_without_words_names_the_box_to_fill(tmp_path, desk, clerk):
     root = tmp_path / "work"
     _run(desk.p, root, check={"passed": False})
@@ -206,7 +249,11 @@ def test_a_finished_piece_with_no_merge_on_record_says_so_and_how_to_land_it(tmp
     zh, en = said()
     land = f"ccx q accept q1 --cwd {ui._q(str(root))}"            # other projects on this page have a q1 too
     assert "所以不能在这里验收" in zh and land in zh and "cannot be accepted here" in en and land in en
-    queue.update(root, "q1", merged="abc123")
+    queue.update(root, "q1", status="unverified")
+    zh, en = said()
+    assert zh.index("验证不完整") < zh.index(land) and "做完了" not in zh
+    assert en.index("Verification is incomplete") < en.index(land) and "This piece is finished" not in en
+    queue.update(root, "q1", status="done", merged="abc123")
     assert not any("ccx q accept" in x for x in said())
     queue.update(root, "q1", merged=None, status="failed")         # `q accept` would refuse it
     assert not any("ccx q accept" in x for x in said())

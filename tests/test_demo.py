@@ -813,6 +813,251 @@ def test_merge_button_refusal_comes_back_when_prepared(server):
         ui.merge_preview(p, ["ccx", "q", "accept", "q2", "--cwd", docs["path"]])
 
 
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_overview_distinguishes_overrides_from_verified_work(server, tmp_path):
+    from test_ui_runs import HeadlessBrowser
+
+    srv, base, p = server
+    demo.seed_workbench(p)
+    b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "profile")
+    try:
+        b.call("Page.navigate", {"url": srv.url})
+        b.wait_for("!!document.querySelector('#nav a')")
+        b.evaluate("document.documentElement.lang.startsWith('en') || document.querySelector('[data-do=lang]').click()")
+        for title, rid, action, label in (("Apply a discount", "demo-r-review", "a3", "Accept anyway"),
+                                          ("List the words", "demo-wb-terms", "a0", "Accept anyway"),
+                                          ("Check every link", "demo-wb-links", "a0", "✓ Looks right")):
+            b.evaluate("location.hash='#/all'")
+            link = f"[...document.querySelectorAll('.todo a')].find(a=>a.innerText.includes('{title}'))"
+            b.wait_for(f"!!{link}")
+            b.evaluate(f"{link}.click()")
+            b.wait_for(f"document.querySelector('#drawer .what')?.innerText.includes('{title}')")
+            button = f"document.querySelector('#drawer [data-btn={action}]')"
+            assert b.evaluate(button + ".innerText") == label
+            if label == "Accept anyway":
+                assert not b.evaluate(button + ".matches('.primary,.good')")
+                if action == "a0":
+                    assert b.evaluate("document.querySelector('#drawer [data-btn^=a]').dataset.btn") == "a2"
+                assert b.evaluate("document.querySelector('#drawer .primary[data-btn]').dataset.btn") == (
+                    "a1" if rid == "demo-r-review" else "a2")
+                b.evaluate(button + ".click()")
+                b.wait_for("!!document.querySelector('[data-do=act-run]')")
+                assert b.evaluate("document.querySelector('[data-do=act-run]').innerText") == label
+                assert f"verify {rid} --ok 1" in b.evaluate("document.getElementById('cmdtext').innerText")
+                b.evaluate("document.querySelector('[data-do=act-cancel]').click()")
+            else:
+                assert b.evaluate(button + ".matches('.good')")
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_same_write_evidence_in_all_three_pages(built, tmp_path, monkeypatch):
+    """The page API normally calls both an implicit and an explicit skip 'skipped'."""
+    from ccx import apijobs
+    from ccx.commands.ui import _chat
+    from test_ui_runs import HeadlessBrowser
+
+    base, p, _ = built
+    root = base / "projects" / demo.SHOP
+    passed = {"cmd": "fixture", "passed": True, "exit": 0}
+    review = {"by": "claude:sonnet:medium", "verdict": "pass"}
+    skipped = {"verdict": "skipped", "skipped": "clean"}
+    unknown = {**passed, "covers": {"unknown": "not python"}}
+    detail = apijobs.Facts.detail
+
+    def older_response(facts):
+        data = detail(facts)
+        if facts.work.get("run_id") == "demo-legacy":
+            data.pop("review_gap", None)
+            data.pop("acceptance_hint", None)
+        return data
+
+    monkeypatch.setattr(apijobs.Facts, "detail", older_response)
+    cases = [("implicit", passed, None), ("explicit", passed, skipped), ("legacy", passed, skipped),
+             ("uncovered", unknown, skipped), ("independent", unknown, review),
+             ("edited", {**passed, "covers": {"files": ["tests/test_other.py"], "n_files": 1}}, review),
+             ("verified", passed, review), ("unstarted", {**passed, "started": False}, review),
+             ("nonzero", {**passed, "exit": 1}, review)]
+    for i, (name, check, rv) in enumerate(cases):
+        demo._run(p, "demo-" + name, root, "Delivery " + name, time.time() - 300 - i, check=check,
+                  review_mode="auto", **({"review": rv} if rv else {}),
+                  **({"edited_tests": ["tests/test_old.py"]} if name == "edited" else {}))
+
+    for page in ("chat", "workbench", "overview"):
+        chat = page == "chat"
+        srv = ui.UI(p, chat=chat, workbench=page == "workbench", idle_s=90,
+                    api=(lambda: _chat(p, False, None, root)) if chat else None)
+        thread = threading.Thread(target=srv.serve, daemon=True)
+        thread.start()
+        b = None
+        try:
+            b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / page)
+            b.call("Page.navigate", {"url": srv.url})
+            language = {"chat": "#lang", "workbench": "#language", "overview": "[data-do=lang]"}[page]
+            for name, _, _ in cases:
+                ready = name in ("verified", "explicit", "independent") or (name == "legacy" and not chat)
+                if chat:
+                    selector, title = "#jobs .item", "#jobTop h2"
+                elif page == "workbench":
+                    selector, title = "#tasks .task", "#detail h1"
+                else:
+                    b.wait_for("!!document.querySelector('#nav a')")
+                    b.evaluate("location.hash='#/all'")
+                    selector, title = ".todo a", "#drawer .what"
+                target = f"[...document.querySelectorAll('{selector}')].find(n=>n.innerText.includes('Delivery {name}'))"
+                b.wait_for(f"!!{target}")
+                b.evaluate(f"{target}.click()")
+                b.wait_for(f"document.querySelector('{title}')?.innerText.includes('Delivery {name}')")
+                for lang in ("en", "zh"):
+                    b.evaluate(f"document.documentElement.lang.startsWith('{lang}') || document.querySelector('{language}').click()")
+                    b.wait_for(f"document.documentElement.lang.startsWith('{lang}')")
+                    override = "Accept anyway" if lang == "en" else "仍要收下（例外）"
+                    if name in ("uncovered", "edited"):
+                        messages = {"uncovered": ("coverage is unknown", "覆盖范围未知"),
+                                    "edited": ("Existing tests changed", "已有测试被修改")}
+                        area = {"chat": "#jobTop", "workbench": "#decision", "overview": "#drawer"}[page]
+                        message = messages[name][lang == "zh"]
+                        assert message in b.evaluate(f"document.querySelector('{area}').innerText"), (name, page, lang)
+                    if chat:
+                        primary = b.evaluate("document.querySelector('#jobTop .acts .primary')?.dataset.f")
+                        assert primary == ("accept" if ready else "more"), (name, lang, primary)
+                        accept = b.evaluate("document.querySelector('#jobTop [data-f=accept]').innerText")
+                        assert (accept == override) == (not ready), (name, lang, accept)
+                        if name == "legacy":
+                            uncertain = "cannot confirm" if lang == "en" else "无法确认"
+                            assert uncertain in b.evaluate("document.querySelector('#jobTop').innerText")
+                        if name in ("implicit", "explicit"):
+                            missing = "No review or policy skip" if lang == "en" else "没有复核或按规则跳过"
+                            assert (missing in b.evaluate("document.querySelector('#jobTop').innerText")) == (name == "implicit")
+                    elif page == "workbench":
+                        primary = b.evaluate("document.querySelector('#decision .primary')?.dataset.verb")
+                        assert primary == ("accept" if ready else "reject"), (name, lang, primary)
+                        assert b.evaluate("!!document.querySelector('[data-verb=accept]')") == (name not in ("unstarted", "nonzero"))
+                        if name == "implicit":
+                            reason = "no review or policy skip" if lang == "en" else "没有复核或按规则跳过"
+                            assert reason in b.evaluate("document.querySelector('#decision').innerText")
+                    else:
+                        assert b.evaluate("document.querySelector('#drawer [data-btn=a0]').matches('.good')") == ready, (name, lang)
+                        if not ready:
+                            assert b.evaluate("document.querySelector('#drawer [data-btn=a0]').innerText") == override
+                        if name in ("unstarted", "nonzero"):
+                            wanted = "cost" if name == "unstarted" else "fail"
+                            assert b.evaluate("document.querySelector('#drawer .judge .jcol:last-child .says span').className") == wanted
+                            assert not b.evaluate("!!document.querySelector('#drawer .dl .pass + .mono')")
+        finally:
+            if b:
+                b.close()
+            srv.stop()
+            thread.join(5)
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.skipif(not HAS_GIT, reason="the file comparison needs git")
+@pytest.mark.parametrize("draft", [False, True, "ime", "ime-poll", "ime-refresh"])
+def test_late_mismatch_retires_an_open_accept_even_with_focus(server, tmp_path, monkeypatch, draft):
+    from ccx import ledger
+    from test_ui_runs import HeadlessBrowser
+
+    srv, _, p = server
+    rid = "demo-r-review"
+    rec = ledger.load_run(p, rid)
+    rec.update(kind="ok", check={"cmd": "fixture", "exit": 0, "passed": True},
+               review={"verdict": "pass", "by": "claude:sonnet:medium"})
+    ledger.write_record(p.runs / rid, rec)
+    real, release = srv.judge, threading.Event()
+
+    def delayed(run):
+        result = real(run)
+        if run == rid:
+            assert result["mismatch"]
+            release.wait(20)
+        return result
+
+    monkeypatch.setattr(srv, "judge", delayed)
+    b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "late")
+    try:
+        b.call("Page.navigate", {"url": srv.url})
+        b.wait_for("!!document.querySelector('#nav a')")
+        b.evaluate("location.hash='#/all'")
+        link = "[...document.querySelectorAll('.todo a')].find(n=>n.innerText.includes('Apply a discount'))"
+        b.wait_for(f"!!{link}")
+        b.evaluate(f"{link}.click()")
+        b.wait_for("!!document.querySelector('#drawer .good[data-btn=a0]')")
+        if draft:
+            b.evaluate("document.querySelector('#drawer [data-btn=a1]').click()")
+            b.wait_for("!!document.querySelector('#rnote')")
+            b.evaluate("document.querySelector('#rnote').value='check prices'; document.querySelector('#rnote').focus()")
+        else:
+            b.evaluate("document.querySelector('#drawer [data-btn=a0]').click()")
+            b.wait_for("!!document.querySelector('#drawer .primary[data-do=act-run]')")
+            b.evaluate("document.querySelector('#drawer [data-do=act-run]').focus()")
+        composing = isinstance(draft, str)
+        if composing:
+            # A preview may still be open when the person goes back to typing a return reason.
+            b.evaluate("document.querySelector('#drawer [data-btn=a0]').click()")
+            b.wait_for("!!document.querySelector('#drawer .primary[data-do=act-run]')")
+            b.evaluate("""(() => {
+                const note = document.querySelector('#rnote'), reasons = note.closest('#reasons');
+                note.value = '';
+                note.focus();
+                window.ime = {note, started:false, ended:false, detached:false};
+                note.addEventListener('compositionstart', () => ime.started = true);
+                note.addEventListener('compositionend', () => ime.ended = true);
+                new MutationObserver(changes => {
+                    if (changes.some(c => [...c.removedNodes].some(n => n === reasons || n.contains(note))))
+                        ime.detached = true;
+                }).observe(document.body, {childList:true, subtree:true});
+                const json = Response.prototype.json;
+                Response.prototype.json = async function() {
+                    const data = await json.call(this);
+                    if (data.mismatch) ime.received = true;
+                    if (ime.poll && data.projects) {
+                        const piece = data.projects.flatMap(p => p.tasks).flatMap(t => t.pieces)
+                            .find(p => p.run_id === "demo-r-review");
+                        if (piece) {
+                            if (ime.poll === "ime-poll") piece.acceptance_hint = "verify";
+                            else data.poll_s = 4.5;  // unrelated change that also schedules a redraw
+                            ime.updated = true;
+                        }
+                    }
+                    return data;
+                };
+            })()""")
+            b.call("Input.imeSetComposition", {"text": "hedui", "selectionStart": 5, "selectionEnd": 5})
+            b.wait_for("ime.started")
+            if draft != "ime":
+                b.evaluate(f"ime.poll = {json.dumps(draft)}")
+                b.wait_for("ime.updated")
+                # A refresh can invalidate the preview before the diff request comes back.
+                if draft == "ime-poll":
+                    assert not b.evaluate("!!document.querySelector('#drawer [data-do=act-run]')")
+                else:
+                    assert b.evaluate("!!document.querySelector('#drawer [data-do=act-run]')")
+                assert b.evaluate("!ime.detached && !ime.ended && document.activeElement === ime.note")
+        release.set()
+        if composing:
+            b.wait_for("ime.received && !document.querySelector('#drawer [data-do=act-run]')")
+            assert b.evaluate("!ime.detached && !ime.ended && ime.note.isConnected && document.activeElement === ime.note")
+            b.call("Input.insertText", {"text": "核对价格"})
+            b.wait_for("ime.ended")
+        b.wait_for("!!document.querySelector('#drawer .mismatch')")
+        assert not b.evaluate("!!document.querySelector('#drawer [data-do=act-run]')")
+        assert not b.evaluate("document.querySelector('#drawer [data-btn=a0]').matches('.good,.primary')")
+        if composing:
+            assert b.evaluate("document.activeElement === ime.note && ime.note.value === '核对价格'")
+            return
+        if draft:
+            assert b.evaluate("document.activeElement.id === 'rnote' && document.activeElement.value === 'check prices'")
+            return
+        b.evaluate("document.querySelector('#drawer [data-btn=a0]').click()")
+        b.wait_for("!!document.querySelector('#drawer [data-do=act-run]')")
+        assert not b.evaluate("!!document.querySelector('#drawer .primary[data-do=act-run]')")
+    finally:
+        release.set()
+        b.close()
+
+
 def test_review_is_wrong_accept_records_an_ok_verdict(server):
     srv, base, p = server
     shop, t, pc = _review_piece(json.loads(get(srv, "/api/data")[2]))
