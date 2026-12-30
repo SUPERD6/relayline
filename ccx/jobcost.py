@@ -35,9 +35,13 @@ def usual(req, cfg: dict) -> None:
         req.max_usd = from_settings(cfg)
 
 
-def from_settings(cfg: dict) -> float | None:
-    """`[run] max_usd`; None: no limit."""
-    return usd((cfg.get("run") or {}).get("max_usd"))
+def from_settings(cfg: dict, *, connection: bool = False) -> float | None:
+    """`[run] max_usd`; a connection still has a ceiling when the general setting means no limit."""
+    amount = usd((cfg.get("run") or {}).get("max_usd"))
+    if connection and not amount:
+        from .mcp_jobs import USD
+        return USD
+    return amount
 
 
 def usd(v) -> float | None:
@@ -60,6 +64,8 @@ def fields(req) -> dict:
         out["caps_named"] = list(req.caps_named)
     if req.usual_cap:
         out["usual_cap"] = True
+    if req.legacy_max_usd is not None:
+        out["legacy_max_usd"] = req.legacy_max_usd
     if req.budget_usd is not None:
         out["budget_usd"] = req.budget_usd
     if req.caps_given or usd or tokens:
@@ -316,6 +322,52 @@ def named_last(found: dict[str, dict], cap: str) -> dict | None:
     return max((r for r in found.values() if cap in (r.get("caps_named") or ())), key=when, default=None)
 
 
+def _legacy_usd(records) -> float | None:
+    """The old dollar ceiling, separate from any tighter default applied since. Older versions kept only the amount."""
+    amounts = (r.get("max_usd_cap") if r.get("caps_given") is None else r.get("legacy_max_usd") for r in records)
+    return min((v for v in amounts if ledger.is_finite_num(v) and v > 0), default=None)
+
+
+def _connection_default(prev: dict) -> bool:
+    """Queues and pipelines also mark a usual cap, but only a connection has a fallback when [run] says 0."""
+    return bool(prev.get("usual_cap") and not queue_piece(prev) and not prev.get("pipeline"))
+
+
+def caps_now(p, prev: dict) -> tuple:
+    """The job, the records that set its caps, the limits to compare against, and any old ceiling of unknown origin.
+    Only a named cap (including 0) takes precedence over today's settings."""
+    try:
+        job = runs(p, prev)
+    except Exception:  # noqa: BLE001 — `before` meets it again, and says so
+        job = None
+    given = prev.get("caps_given") or ()
+    kept, limits = {}, {}
+    cfg = legacy = None
+    for k in CAPS:
+        source = named_last(job[0], k) if job else None
+        if not source and k in (prev.get("caps_named") or ()):
+            source = prev
+        if k == "max_usd" and not source:
+            legacy = _legacy_usd(job[0].values() if job else [prev])
+        if source or (k in given and not (k == "max_usd" and legacy)):
+            kept[k] = source or prev
+            limits[k] = kept[k].get(k + "_cap")
+            continue
+        if cfg is None:
+            cfg = load_config(p)
+        if k == "max_usd":
+            limit = from_settings(cfg, connection=_connection_default(prev))
+            if legacy and (not limit or legacy < limit):
+                limit = legacy
+        else:
+            limit = (cfg.get("run") or {}).get(k)
+            if limit is not None and (type(limit) is not int or limit < 0):
+                raise ValueError("[run] max_tokens must be 0 (no limit) or a positive whole number")
+            limit = limit or None
+        limits[k] = limit
+    return job, kept, limits, legacy
+
+
 def look(p, prev: dict | None, caps: dict, *, ask: bool = False, after: bool = False) -> None:
     """Before `--bg` detaches: raise JobSpent as the run itself would. A pipeline's stage counts as one there too. `ask`: this is
     the last look before it starts, so the person is asked about a raised cap here, where they are. `after`: it is `ccx run --after`."""
@@ -329,24 +381,31 @@ def take_over(p, req, prev: dict | None, *, ask: bool = False) -> None:
         if (req.to or ask) and (over := over_usual(p, req)):
             _raise(p, req, "run", over)
         return
-    try:
-        job = runs(p, prev)
-    except Exception:  # noqa: BLE001 — `before` meets it again, and says so
-        job = None
-    given = prev.get("caps_given")
-    if given is None:                      # a record from before it said so: a cap it had is kept
-        given = [k for k in CAPS[:1] if prev.get("max_usd_cap") is not None]
-    raised, usual = [], req.usual_cap      # what an MCP connection gives every job is no choice made here
+    job, kept, limits, legacy = caps_now(p, prev)
+    req.legacy_max_usd = None if "max_usd" in req.caps_named else legacy
+    # A connection can carry on with its own cap. Its flag alone cannot lift the limit of a job inherited from elsewhere.
+    usual = req.usual_cap and kept.get("max_usd", {}).get("usual_cap")
+    raised = []
     for k in CAPS:
-        named = named_last(job[0], k) if job else None
-        had, now = (named or prev).get(k + "_cap"), getattr(req, k)
+        had, now = limits[k], getattr(req, k)
         if k in req.caps_named and had and (not now or now > had) and not (usual and k == "max_usd"):
             raised.append(f"--{k.replace('_', '-')} {now or 0}")
-        if (named or k in given) and k not in req.caps_given:
-            setattr(req, k, (named or prev).get(k + "_cap"))
+        if k in req.caps_given or k in req.caps_named:
+            continue
+        if k in kept:
+            # A connection using today's default also observes a lower cap the person named. Its own previous
+            # default does not bind it, and a higher job cap (including unlimited) cannot lift this connection's.
+            if k == "max_usd" and req.usual_cap and (usual or not had or now and now < had):
+                continue
+            setattr(req, k, had)
             req.caps_given = (*req.caps_given, k)
             if k == "max_usd":
-                req.usual_cap = bool((named or prev).get("usual_cap"))
+                req.usual_cap = bool(kept[k].get("usual_cap"))
+        else:
+            if k == "max_usd" and _connection_default(prev):
+                req.usual_cap = True
+            if had and (not now or now > had):   # the setting may have tightened since this request was made
+                setattr(req, k, had)
     budget = (job and named_last(job[0], "budget_usd") or prev).get("budget_usd")
     if "budget_usd" in req.caps_named and req.budget_usd > subagents.cap_usd(budget, load_config(p)):
         raised.append(f"--budget {req.budget_usd:g}")

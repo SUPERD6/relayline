@@ -455,15 +455,18 @@ def max_usd(a, cfg: dict) -> float | None:
     """P0-15: --max-usd, else [run] max_usd; 0 = no limit (None)."""
     if getattr(a, "budget", None) is not None and not 0 <= a.budget < math.inf:
         raise ValueError("--budget has to be an amount in dollars, 0 or more")
-    return jobcost.usd(a.max_usd) if getattr(a, "max_usd", None) is not None else jobcost.from_settings(cfg)
+    if getattr(a, "max_usd", None) is not None:
+        return jobcost.usd(a.max_usd)
+    return jobcost.from_settings(cfg, connection=getattr(a, "usual_cap", False) and lead.by_connection())
 
 
 def caps(a, cfg: dict) -> dict:
     """Those for a Request, and which of them this command names."""
     named = tuple(k for k in jobcost.CAPS if getattr(a, k, None) is not None)
     budget = getattr(a, "budget", None)                                              # of its own sub-agents
+    usual = getattr(a, "usual_cap", False) and lead.by_connection()
     return {"max_usd": max_usd(a, cfg), "max_tokens": max_tokens(a, cfg), "budget_usd": budget,
-            "caps_given": named, "caps_named": named + (("budget_usd",) if budget is not None else ()), "usual_cap": getattr(a, "usual_cap", False) and lead.by_connection()}
+            "caps_given": named, "caps_named": named + (("budget_usd",) if budget is not None else ()), "usual_cap": usual}
 
 
 def max_tokens(a, cfg: dict) -> int | None:

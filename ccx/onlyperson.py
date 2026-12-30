@@ -184,12 +184,16 @@ def _over(a) -> bool:
     typed = {k: v for k in ("max_usd", "max_tokens") if isinstance(v := getattr(a, k, None), (int, float))}
     if not typed or getattr(a, "dry_run", False):
         return False
-    from . import ledger
+    from . import jobcost, ledger
     from .config import load_config, paths
     try:
         on = getattr(a, "run_id", None) or getattr(a, "after", None)
-        have = ledger.load_run(paths(), on) if on else load_config(paths()).get("run") or {}
-        return any((cap := have.get(k + "_cap" if on else k)) and not 0 < v <= cap for k, v in typed.items())
+        p = paths()
+        if on:
+            _, _, have, _ = jobcost.caps_now(p, ledger.load_run(p, on))
+        else:
+            have = load_config(p).get("run") or {}
+        return any((cap := have.get(k)) and not 0 < v <= cap for k, v in typed.items())
     except (OSError, ValueError, TypeError, AttributeError):
         return False                                        # the command itself says what is wrong there
 
@@ -276,7 +280,8 @@ def raised_cap(p, line: str, amounts: str, goes_on: bool = False) -> None:
     asked; and told as the commands above are. A sub-agent never gets there, it can start no work."""
     from . import personcheck
     before = personcheck.handed_on(p, [CAP_BG], os.getcwd(), CAP_BG)
-    if not before or before.get("amounts") != amounts:
+    # A background --carry-on may only now know it continues a job. Letting an AI start a new one was no yes to a raise.
+    if not before or before.get("amounts") != amounts or (goes_on and not before["agreed"] and an_ai()):
         ask_cap(line, amounts, goes_on)
     if (who := who_types()) != "user":
         _note(p, {"what": "cap", "short": line}, who, True)

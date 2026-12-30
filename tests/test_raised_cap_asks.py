@@ -36,12 +36,16 @@ def window(monkeypatch):
     return seen, says
 
 
+def saved_run(rid="r1", **fields):
+    rec = {"run_id": rid, "state": "finished", "agent": "codex", "to": "codex", **fields}
+    folder = paths().runs / rid
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+    return rec
+
+
 def before():
-    prev = {"run_id": "r1", "state": "finished", "agent": "codex", "to": "codex", "caps_given": ["max_usd"], "caps_named": ["max_usd"],
-            "max_usd_cap": 2}
-    (paths().runs / "r1").mkdir(parents=True, exist_ok=True)
-    (paths().runs / "r1" / "run.json").write_text(json.dumps(prev), encoding="utf-8")
-    return prev
+    return saved_run(caps_given=["max_usd"], caps_named=["max_usd"], max_usd_cap=2)
 
 
 def begin(prev, usd, **more):
@@ -181,6 +185,101 @@ def test_what_is_no_raise_is_not_asked_about(root, window):
     prev = before()
     begin(prev, 1.5), begin(prev, 2), begin(None, 2), begin(None, 80, usual_cap=True)
     assert window[0] == []
+
+
+@pytest.mark.parametrize("command", [["resume", "r1"], ["run", "--after", "r1"]])
+@pytest.mark.parametrize("key, old, current, typed, held", [
+    ("max_usd", 10, 2, 9, True), ("max_usd", 2, 10, 9, False),
+    ("max_tokens", 10, 2, 9, True), ("max_tokens", 2, 10, 9, False),
+    ("max_usd", 0, 2, 0, True), ("max_tokens", 2, 0, 0, False),
+])
+def test_a_raise_for_an_inherited_cap_is_measured_against_settings_now(root, window, monkeypatch, command, key, old, current, typed, held):
+    prev = saved_run(caps_given=[], attempts=[{"ae_usd": 2.2}], **({key + "_cap": old} if old else {}))
+    paths().user_tiers.write_text(f"[run]\n{key} = {current}\n", encoding="utf-8")
+    window[1][0] = "off"
+    monkeypatch.setenv("CCX_ASKED_BY", "claude")
+    a = cli.parse([*command, "--" + key.replace("_", "-"), str(typed), "go on"])
+    options = caps(a, load_config(paths()))
+    req = Request(to="codex", brief="x", resume_run="r1", handover=a.cmd == "run", **options)
+    if held:
+        with pytest.raises(onlyperson.NoAnswer):
+            jobcost.take_over(paths(), req, prev)
+        with pytest.raises(onlyperson.NoAnswer):
+            jobcost.look(paths(), prev, options, ask=True, after=req.handover)
+    else:
+        jobcost.take_over(paths(), req, prev)
+        jobcost.look(paths(), prev, options, ask=True, after=req.handover)
+        assert window[0] == []
+    assert onlyperson.asked(a) == (("cap", False) if held else None)
+
+
+def test_an_older_run_uses_the_last_named_cap_for_each_unit(root, window):
+    prev = saved_run(caps_given=[], max_usd_cap=10, max_tokens_cap=2)
+    saved_run("r2", resumed_from="r1", resume_chain=1, caps_named=["max_usd"], caps_given=["max_usd"], max_usd_cap=3)
+    saved_run("r3", resumed_from="r2", resume_chain=2, caps_named=["max_tokens"], caps_given=["max_usd", "max_tokens"], max_usd_cap=3)
+    paths().user_tiers.write_text("[run]\nmax_usd = 1\nmax_tokens = 1\n", encoding="utf-8")
+    for flag, n, held in (("--max-usd", "3", False), ("--max-usd", "4", True), ("--max-tokens", "9", False)):
+        a = cli.parse(["resume", "r1", flag, n, "go on"])
+        assert onlyperson.asked(a) == (("cap", False) if held else None)
+    req = Request(to="codex", brief="x", resume_run="r1", **caps(cli.parse(["resume", "r1", "go on"]), load_config(paths())))
+    jobcost.take_over(paths(), req, prev)
+    assert (req.max_usd, req.max_tokens, req.caps_given) == (3, None, ("max_usd", "max_tokens"))
+
+
+def test_a_setting_tightened_after_parsing_holds_even_without_a_flag(root, window):
+    prev = saved_run(caps_given=[], max_usd_cap=10, max_tokens_cap=100)
+    req = Request(to="codex", brief="x", resume_run="r1", max_usd=10, max_tokens=100)
+    paths().user_tiers.write_text("[run]\nmax_usd = 2\nmax_tokens = 20\n", encoding="utf-8")
+    jobcost.take_over(paths(), req, prev)
+    assert (req.max_usd, req.max_tokens, req.caps_given, window[0]) == (2, 20, (), [])
+
+
+def test_a_connection_cannot_treat_a_jobs_inherited_limit_as_its_own(root, window, monkeypatch):
+    prev = saved_run(caps_given=[], max_usd_cap=10)
+    monkeypatch.setenv("CCX_ASKED_BY", "claude")
+    window[1][0] = "off"
+    a = cli.parse(["resume", "r1", "--max-usd", "9", "--usual-cap", "go on"])
+    req = Request(to="codex", brief="x", resume_run="r1", **caps(a, load_config(paths())))
+    with pytest.raises(onlyperson.NoAnswer):
+        jobcost.take_over(paths(), req, prev)
+
+
+@pytest.mark.parametrize("old, typed", [(10, 9), (1, 1.5)])
+def test_a_cap_of_unknown_origin_keeps_the_tighter_limit(root, window, monkeypatch, old, typed):
+    prev = saved_run(max_usd_cap=old)       # before records said which caps were named
+    monkeypatch.setenv("CCX_ASKED_BY", "claude")
+    window[1][0] = "off"
+    with pytest.raises(onlyperson.NoAnswer):
+        begin(prev, typed)
+
+
+def test_a_yes_can_lift_an_inherited_cap_but_cannot_erase_spending(root, window, monkeypatch):
+    prev = saved_run(caps_given=[], max_usd_cap=10, attempts=[{"ae_usd": 2.2}])
+    monkeypatch.setenv("CCX_ASKED_BY", "claude")
+    begin(prev, 9)                        # the person agrees in the window
+    assert window[0] == ["resume r1 --max-usd 9"]
+    window[1][0] = "off"
+    begin(prev, 9, caps_agreed=True)      # an exact grant
+    with pytest.raises(jobcost.JobSpent):
+        begin(prev, 2.1, caps_agreed=True)
+    assert len(window[0]) == 1
+
+
+@pytest.mark.parametrize("answer", ["ok", "off"])
+def test_a_background_carry_on_needs_a_yes_when_it_turns_out_to_continue_a_job(root, window, monkeypatch, answer):
+    prev = saved_run(caps_given=[], max_usd_cap=10)
+    monkeypatch.setenv("CCX_ASKED_BY", "claude")
+    window[1][0] = answer
+    options = {"max_usd": 9, "caps_given": ("max_usd",), "caps_named": ("max_usd",)}
+    jobcost.look(paths(), None, options, ask=True, after=True)  # the conversation's run is found in the detached half
+    monkeypatch.setenv(onlyperson.CAP_BG, personcheck.hand_on(paths(), [onlyperson.CAP_BG]))
+    req = Request(to="codex", brief="x", **options)
+    if answer == "off":
+        with pytest.raises(onlyperson.NoAnswer):
+            jobcost.take_over(paths(), req, prev)
+    else:
+        jobcost.take_over(paths(), req, prev)
+        assert len(window[0]) == 1
 
 
 @pytest.mark.parametrize("answer", ["no", "ok"])
