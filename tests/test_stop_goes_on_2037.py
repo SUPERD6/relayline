@@ -188,7 +188,7 @@ def test_a_ccx_among_them_is_left_out_with_all_that_is_its(work):
 def test_a_look_that_does_not_come_to_its_end_keeps_what_it_found_and_says_so(work, monkeypatch):
     words_of, programs, stuck = runners._words_of, runners._programs, threading.Event()
 
-    reading_last = threading.Event()
+    waiting_on_last = threading.Event()
     children = []
 
     def start(name, env):
@@ -203,8 +203,9 @@ def test_a_look_that_does_not_come_to_its_end_keeps_what_it_found_and_says_so(wo
 
     def words(pid):
         if pid == last.pid:
-            reading_last.set()
+            waiting_on_last.set()
             stuck.wait(30)
+            waiting_on_last.clear()
         return words_of(pid)
 
     # Wait for both interpreters to report their own PIDs before taking the one snapshot (#2306).
@@ -217,7 +218,7 @@ def test_a_look_that_does_not_come_to_its_end_keeps_what_it_found_and_says_so(wo
         monkeypatch.setattr(runners, "_programs", lambda: {n: listed[n] for n in (p.pid, last.pid)})
         monkeypatch.setattr(runners, "_words_of", words)
         left, whole = runners.still_at_work(RUN)
-        assert reading_last.is_set()
+        assert waiting_on_last.is_set()
         assert whole is False and [n for n, _, _ in left] == [p.pid]
         monkeypatch.setattr(runners, "_programs", mock.Mock(side_effect=OSError("not readable here")))
         assert runners.still_at_work(RUN) == ([], False)
