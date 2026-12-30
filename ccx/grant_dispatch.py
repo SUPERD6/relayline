@@ -5,7 +5,7 @@ import hashlib
 import math
 from pathlib import Path
 
-from . import grants, ledger, project, queue as wq, queuerules, snapshots, workspace
+from . import fixrounds, grants, ledger, project, queue as wq, queuerules, snapshots, workspace
 from .budget_hold import Holds
 from .config import load_config
 from .modes import resolve_mode
@@ -57,7 +57,7 @@ def operation(p, a, files=None) -> dict:
                 raise ValueError("the run has no project folder")
             root = workspace.worktree_repo(cwd) or project.find_root(Path(cwd)) or cwd
         else:
-            root = Path(a.cwd or ".")
+            root = Path(a.cwd or (_before(p, a.after).get("cwd") if getattr(a, "after", None) else None) or ".")
             if a.project:
                 from . import projects
                 if lost := projects.problem(p):
@@ -75,6 +75,13 @@ def operation(p, a, files=None) -> dict:
     return dict(kind=kind, project=str(workspace.canonical(root)), executor=cmd, payload=payload)
 
 
+def _before(p, rid):
+    """The run that `--after` goes on from, as it is now."""
+    if Path(rid).name != rid or rid == "..":
+        raise ValueError("invalid run ID")
+    return fixrounds.last_that_ran(p, {**ledger.load_run(p, rid), "run_id": rid})
+
+
 def fingerprint(item):
     return grants.content_hash({}, {k: v for k, v in item.items() if k not in _PROGRESS})
 
@@ -82,7 +89,13 @@ def fingerprint(item):
 def target(p, op, *, live=False, prev=None, files=None, preview=None):
     args, cmd = op["payload"], op["executor"]
     if cmd == "run":
-        return {"mode": args["effective_mode"]}
+        out = {"mode": args["effective_mode"]}
+        if args.get("after"):
+            if not live:
+                snapshots.sweep(p)
+            rec = _before(p, args["after"])
+            out.update(after=rec["run_id"], cwd=rec.get("cwd"), hash=grants.content_hash({}, rec))
+        return out
     if cmd == "resume":
         if not live:     # as `ccx resume` does first: a run whose ccx was killed is closed, which changes its record
             snapshots.sweep(p)
@@ -217,6 +230,8 @@ def prepare(p, a):
     if not row:
         raise grants.Refused("no_such_grant")
     if row["op"]["kind"] == "cli_dispatch" and a.cmd != "resume":
+        if getattr(a, "after", None):            # only a yes given at the page names the run it goes on from
+            raise ValueError("--after does not go with a recorded --grant")
         return None
     files = {}
     try:

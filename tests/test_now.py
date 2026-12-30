@@ -371,6 +371,7 @@ def test_letting_it_change_files_raises_a_cap_that_is_used_up(project):
                max_usd_cap=1.0, attempts=[{"agent": "codex", "ae_usd": 1.2, "started_at": time.time() - 60}])
     allow = needsyou._act(rec, None, time.time(), None)["buttons"][1]
     assert allow["argv"][:6] == ["ccx", "run", "--after", "poor", "--mode", "write"] and allow["argv"][-2:] == jobcost.raised(rec)
+    assert allow["argv"][6:8] == ["--cwd", str(project)]
     assert (allow["spends"], allow["person"]) == (True, "write_mode")
 
 

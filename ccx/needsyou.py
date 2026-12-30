@@ -166,6 +166,7 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
         return {"kind": "decide", "what": "a_needs_write", "why": ["w_needs_write", {}],
                 "buttons": [show, _btn("b_allow_write",
                                        ["ccx", "run", "--after", rid, "--mode", "write",      # the same job, in its own folder
+                                        *(["--cwd", str(rec["cwd"])] if rec.get("cwd") else []),
                                         f"Make the changes run {rid} listed as needed (see ccx show {rid})"],
                                        "primary"),
                             _btn("b_not_needed", ["ccx", "verify", rid, "--ok", "0", "--reason", "other", "--note",

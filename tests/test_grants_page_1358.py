@@ -12,7 +12,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import cli, config, grant_actions, grants, ledger, pagebuttons, personcheck, queue, settings, ui, ui_grants, workspace
+from ccx import cli, config, grant_actions, grants, ledger, needsyou, pagebuttons, personcheck, queue, settings, ui, ui_grants, workspace
 from test_ccx import FAKES
 from test_ui import put_run
 from test_ui_agent_mode_1356 import agent_words, server  # noqa: F401
@@ -2025,7 +2025,7 @@ def button_argv(srv, root, command):
         queue.set_budget(root, 8)
         return ["ccx", "q", "--cwd", str(root), "resume"], root
     cwd = folder = root
-    if command != "resume":                           # in a ccx worktree beside the repository
+    if command not in ("resume", "let_it_edit", "after"):          # in a ccx worktree beside the repository
         cwd = folder = root.parent / workspace.SIBLING_WORKTREE_DIR / root.name / "one"
         folder.mkdir(parents=True)
         if command == "resume_repository":            # the worktree stays, the repository behind it is replaced
@@ -2037,6 +2037,9 @@ def button_argv(srv, root, command):
         queue.update(root, "q1", **({"status": "doing", "live": run} if command == "queue_doing" else
                                     {"run": "one", "resume": True}))
         return argv, folder
+    if command in ("let_it_edit", "after"):            # with the folder as the button has it, and typed without
+        argv = needsyou._act({**ledger.load_run(srv.p, "one"), "kind": "needs_write", "ok": False}, None, time.time(), None)["buttons"][1]["argv"]
+        return argv if command == "let_it_edit" else ["ccx", "run", "--after", "one", "--mode", "write", "go on"], folder
     return ["ccx", "resume", "one", "go on"], folder
 
 
@@ -2061,7 +2064,7 @@ def replace_folder(folder, change="new_folder"):
 
 
 FOLDER_BUTTONS = ["run", "resume", "resume_worktree", "resume_repository", "queue", "queue_worktree",
-                  "queue_doing"]
+                  "queue_doing", "let_it_edit", "after"]
 
 
 @pytest.mark.parametrize("command", FOLDER_BUTTONS)

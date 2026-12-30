@@ -13,7 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
-from ccx import cli, decisions, grant_actions, grant_dispatch, grants, ledger, ui_grants
+from ccx import cli, decisions, grant_actions, grant_dispatch, grants, ledger, needsyou, ui_grants
 from ccx import queue as wq
 from ccx.commands import workqueue
 from ccx.config import Paths
@@ -756,6 +756,47 @@ class TestRunAndResume(DispatchEnv):
         self.ccx("verify", rid, "--ok", "0", "--note", "no")
         self.refused(self.run_it(argv, gid), gid, "changed")
         self.assertEqual((self.asked("beta"), self.asked("gamma")), (0, 0))
+
+    def wants_to_write(self):
+        """(the run that stopped because files have to change, the command of its "Let it edit" button)"""
+        rid = json.loads(self.ccx("run", *LEAD, "--to", "codex", "--tier", "T1", "--mode", "read", "--review", "off", *self.here,
+                                  "inspect alpha", env={"FAKE_STATUS": "blocked", "FAKE_SUMMARY": "NEEDS_WRITE: x.py"}).stdout)["run_id"]
+        allow = next(b for b in needsyou._act(self.rec(rid), None, time.time(), None)["buttons"] if b.get("person") == "write_mode")
+        return rid, allow["argv"][1:]
+
+    def test_let_it_edit_works_with_a_yes_given_at_the_page(self):
+        """#2336: the button goes on with the same job, also where the person is checked first."""
+        for extra in ([], ["--bg", "--wait", "60"]):
+            with self.subTest(extra=extra):
+                rid, argv = self.wants_to_write()
+                gid = self.issue(argv)
+                op = self.row(gid)["op"]
+                self.assertEqual((op["kind"], op["project"]), ("write_mode", str(grant_actions.canonical(self.work))))
+                out = self.run_it(["run", *extra, *argv[1:]], gid, env={"FAKE_WRITE": f"new{len(extra)}.py=x = 3"})
+                self.assertIsNot(out.get("delegated"), False, out)
+                rec = self.rec(out["run_id"])
+                self.assertEqual((rec["resumed_from"], rec["mode"], self.row(gid)["state"]), (rid, "write", "done"))
+                self.assertTrue((self.work / f"new{len(extra)}.py").exists())
+                self.refused(self.run_it(argv, gid), gid, "used")
+
+    def test_let_it_edit_is_bound_to_the_run_as_it_was(self):
+        rid, argv = self.wants_to_write()
+        other, _ = self.wants_to_write()
+        gid, runs = self.issue(argv), len([*self.p.runs.iterdir()])
+        self.refused(self.run_it([other if x == rid else x for x in argv], gid), gid, "mismatch")
+        self.ccx("verify", rid, "--ok", "0", "--note", "no")
+        self.refused(self.run_it(argv, gid), gid, "changed")
+        self.assertEqual(len([*self.p.runs.iterdir()]), runs)
+
+    def test_a_recorded_yes_does_not_go_on_from_a_run(self):
+        _, argv = self.wants_to_write()
+        g = grants.cli_guard(self.p)
+        gid = g.draft(**{**self.op(argv), "kind": "cli_dispatch"}, strength="recorded")["id"]
+        g.record(gid, "flag:--approved")
+        runs = len([*self.p.runs.iterdir()])
+        r = self.ccx("run", "--grant", gid, *argv[1:])
+        self.assertIn("does not go with a recorded --grant", r.stdout + r.stderr)
+        self.assertEqual((len([*self.p.runs.iterdir()]), self.row(gid)["state"]), (runs, "approved"))
 
     def test_resume_a_run_whose_ccx_was_killed(self):
         """What the Resume button is for. `ccx resume` closes that run first; the person saw it closed already."""
