@@ -228,6 +228,40 @@ def test_an_ordinary_resume_cannot_publish_after_the_last_look(tmp_path, monkeyp
         pass  # the aborted approval released the copy
 
 
+def test_a_hub_that_takes_no_locks_still_lets_work_go_on(tmp_path, monkeypatch):
+    """#1216: no automatic merge can run there, so nothing is to be waited for."""
+    from ccx import delegate
+    from ccx.request import Request
+
+    repo, first, last = continued_work(tmp_path)
+    changed_record(first, to="claude", session_id="fake")
+    p, head = paths(), git(repo, "rev-parse", "HEAD")
+
+    class AtApproval(Exception):
+        pass
+
+    def stop(*args):
+        raise AtApproval
+
+    for name in ("_before_anything", "_agent_is_there", "check_listed", "check_left", "require_space"):
+        monkeypatch.setattr(delegate, name, lambda *a, **kw: None)
+    monkeypatch.setattr(delegate, "take_session", lambda *a, **kw: lambda: None)
+    monkeypatch.setattr(delegate.firstchange, "free", lambda *a: None)
+    monkeypatch.setattr(delegate.folders, "before_a_yes", lambda *a: None)
+    real = oslock.take
+
+    def no_locks(path, wait, held):
+        if path.name.startswith("publish-"):
+            raise oslock.Unlockable("no locks here")
+        return real(path, wait, held)
+
+    monkeypatch.setattr(oslock, "take", no_locks)
+    with pytest.raises(AtApproval):
+        delegate.run(Request("claude", "more", cwd=repo, resume_run=first, before_start=stop), p)
+    out = automerge.merge(p, last, L2, apply=True)
+    assert not out["merged"] and "cannot lock this copy" in str(out["why_not"]) and git(repo, "rev-parse", "HEAD") == head
+
+
 def test_publication_in_the_same_copy_stops_a_merge_before_commit(tmp_path):
     repo, first, last = continued_work(tmp_path)
     wt, p = Path(record_of(first)["cwd"]), paths()
@@ -304,6 +338,18 @@ def test_a_damaged_fork_is_checked_against_its_ledger_and_start(tmp_path, case):
         assert not any(row.get("type") == "auto_merge" for row in ledger.rows(p))
 
 
+def test_a_damaged_run_that_nothing_else_tells_of_stops_the_merge(tmp_path):
+    repo, _, last = continued_work(tmp_path)
+    p, head = paths(), git(repo, "rev-parse", "HEAD")
+    bare = p.runs / "20261025-000030-bare"
+    bare.mkdir()                                     # a run that is only starting has no record yet: no reason to stop
+    assert automerge.merge(p, last, L2)["can_merge"]
+    (bare / "run.json").write_text("{", encoding="utf-8")
+    dry, out = automerge.merge(p, last, L2), automerge.merge(p, last, L2, apply=True)
+    assert not dry["can_merge"] and not out["merged"] and git(repo, "rev-parse", "HEAD") == head
+    assert "cannot confirm the runs in this copy" in str(dry["why_not"]), dry
+
+
 @pytest.mark.parametrize("when", ["before", "during", "new fork"])
 def test_a_dismissed_fork_that_changed_nothing_stops_the_merge(tmp_path, monkeypatch, when):
     repo, first, last = continued_work(tmp_path)
@@ -377,6 +423,30 @@ def test_a_dismissal_of_the_original_before_the_last_check_stops_the_resume(tmp_
     assert automerge.merge(p, last, L2, apply=True)["merged"]
     again = verdicts.verify(p, first, True, "still good")
     assert f"already merged with run {last}" in again["note"] and "q accept" not in again["note"]
+
+
+def test_a_yes_after_the_merge_says_that_the_work_is_in_already(tmp_path, capsys):
+    """The link was saved this time: the answer is the same as without it, also once the merge was taken back."""
+    from ccx import cli
+    from ccx.commands import delegation
+
+    repo, first, last = continued_work(tmp_path)
+    changed_record(first, verdict=None)
+    p = paths()
+    out = automerge.merge(p, last, L2, apply=True)
+    assert out["merged"] and "warning" not in out and notin.merged(p.runs / first)
+
+    def verify():
+        capsys.readouterr()
+        assert delegation._cmd_verify(cli.parse(["verify", first, "--ok", "1"])) == 0
+        return json.loads(capsys.readouterr().out)
+
+    said = verify()
+    assert last in said.get("in_project", "") and "q accept" not in str(said), said
+    assert notin.waits(p.runs / first, record_of(first)) is None     # and no list brings it up
+    git(repo, "revert", "--no-edit", "-m", "1", out["head"])
+    said = verify()
+    assert "in_project" not in said and last in said["not_in_project"]["why"] and "q accept" not in str(said), said
 
 
 @pytest.mark.parametrize("failure", ["read", "write"])
