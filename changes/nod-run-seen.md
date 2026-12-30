@@ -8,7 +8,7 @@
   changed nothing, do not touch your yes.
 - `ccx q accept` merges the repair of a piece that was merged before, once you said yes to the repair. It used to say
   "already accepted (merged)" and left the merge to you. `ccx undo` still finds the merge of each run.
-- The commands that ccx suggests for going on after a spending limit or a stop now name the run they are for 
+- The commands that ccx suggests for going on after a spending limit or a stop now name the run they are for
   (`ccx q run --retry q3 --if-run RUN`). Pasted later, or in another project, where that number is another run, they start
   nothing and change no limit. `--if-run` is optional; without it `--retry` works as before.
 - The page no longer suggests "raise the limit and try again" as a command when no queue, or more than one, has that
