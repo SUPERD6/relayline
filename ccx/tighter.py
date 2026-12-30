@@ -31,7 +31,7 @@ def came(now: dict, then: dict, a_yes, settable) -> dict[tuple[str, ...], tuple[
     out = {("providers", name): (v, None) for name, v in _of(then, "providers").items() if name not in _of(now, "providers")}
     was = parts(now)
     for k, v in {**{k: {} for k in was if ".".join(k) in settable}, **parts(then)}.items():      # {}: an empty table instead of it
-        if k[:2] in out or k[2:3] == ("models",) or k in was and was[k] == v:
+        if k[:2] in out or k[2:3] == ("models",) or k in was and same(was[k], v):
             continue
         if (key := ".".join(k)) in settable:
             look = a_yes(key)
@@ -63,6 +63,13 @@ def no_fit(x, shape: dict = None, at: tuple = ()) -> str | None:
 def _allows(key: str, v) -> bool:
     """Does this default of a role go further than none?"""
     return bool(v) if key == "check" else key in ROLE_STRICTNESS and _strictest(key, v, ROLE_UNSET[key]) != v
+
+
+def same(a, b) -> bool:
+    """Do two settings say the same? For Python `true` is 1 and `false` is 0; a setting that takes the one does not take the other."""
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(same, a, b))
+    return a == b and isinstance(a, bool) == isinstance(b, bool)
 
 
 def _of(x, *at: str) -> dict:
@@ -101,7 +108,7 @@ def _paid(now: dict, then: dict) -> dict:
                     own = max(float(x.get(("daily_usd",), 0)) for x in (a, b))
                 elif k[-1].endswith("_usd") or k[0] == "models":
                     continue
-                if own is not None and b.get(k, nothing) != own:
+                if own is not None and not same(b.get(k, nothing), own):
                     out[(group, name, *k)] = (own, b.get(k))
     return out
 

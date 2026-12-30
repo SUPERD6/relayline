@@ -806,7 +806,7 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> dict:
         for parts, v in here.items():
             if len(parts) < 2 or parts[0] == "providers" and parts[1] not in (comes_with.get("providers") or {}):
                 continue                    # says nothing there; a provider the pack does not have goes with its file
-            if (key := ".".join(parts)) not in YES and a_yes(key) and v != then.get(key):
+            if (key := ".".join(parts)) not in YES and a_yes(key) and not tighter.same(v, then.get(key)):
                 settings.write_value(its.settings, parts, v)
                 out.append((key, then.get(key)))
         for name in {*comes_with["permissions"], *MODULES}:

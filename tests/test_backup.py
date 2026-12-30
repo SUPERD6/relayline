@@ -953,6 +953,20 @@ def test_a_run_that_does_not_say_what_it_used_still_counts_as_the_day(hub):
     assert tighter.held(shared, {}) == {("pay_per_token", "demo", "account"): ("x", None)}
 
 
+@pytest.mark.parametrize("group,name", [("pay_per_token", "dsh"), ("providers", "mine")])
+@pytest.mark.parametrize("here,pack_says", [("true", "1"), ("true", "1.0"), ("true", ""), ("false", "0"), ("1", "true"), ("0", "false")])
+def test_a_restore_tells_true_and_false_from_numbers(hub, group, name, here, pack_says):
+    said = f"[{group}.{name}]\nagent = 'claude'\n"
+    hub.user_tiers.write_text(said + (f"daily_usd = {pack_says}\n" if pack_says else ""), encoding="utf-8")
+    pack = Path(backup.make(hub, "test")["pack"])
+    hub.user_tiers.write_text(said + f"daily_usd = {here}\n", encoding="utf-8")
+    was = load_config(hub)[group][name]["daily_usd"]
+    got = backup.restore(hub, pack, onlyperson.a_yes)
+    now = load_config(hub)[group][name]["daily_usd"]
+    assert (type(now), now) == (type(was), was)
+    assert f"{group}.{name}.daily_usd" in dict(got["yes_not_taken"])
+
+
 def test_what_was_written_here_and_is_another_now_is_said(hub, capsys):
     hub.user_tiers.write_text("[presets.code]\nstages = [{ kind = 'build' }]\n", encoding="utf-8")
     pack = backup.make(hub, "test")["pack"]
