@@ -1200,6 +1200,8 @@ def test_a_folder_that_leads_out_of_the_project_is_not_written_through(begun, tm
 @pytest.mark.parametrize("how", ["link", "folder"])
 def test_what_is_in_the_way_is_said_on_the_command_line_and_nothing_is_half_done(begun, tmp_path, capsys, how):
     from ccx import queuerules
+    wq.update(begun, "q1", run="r0", verdict_run="r1")
+    assert wq.settled_run(wq.load(begun)["items"]["q1"]) == "r1"
     if how == "link":
         os.rename(begun / ".ccx", tmp_path / "other")
         try:
@@ -1212,7 +1214,7 @@ def test_what_is_in_the_way_is_said_on_the_command_line_and_nothing_is_half_done
     code, out = ccx(capsys, "add", "Two")
     assert code == 3 and "Nothing was written" in out["error"] and "hint" not in out
     record = {"label": "q:q1", "cwd": str(begun), "run_id": "r1"}
-    with mock.patch.object(queuerules, "_settled", lambda it: "r1"), pytest.raises(ValueError, match="Nothing was written"):
+    with pytest.raises(ValueError, match="Nothing was written"):
         queuerules.check_run_verdict(record)                                   # before the verdict on the run is written
 
 
