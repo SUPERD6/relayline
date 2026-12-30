@@ -1383,7 +1383,7 @@ def _pending_repairs(q: dict) -> list[str]:
     def pending(it):
         # q done --ok 0 leaves a failed piece, outside judged()'s scan of completed work. One that never got done was
         # given up: nothing was built on it, and whoever did the next piece without it does not wait for it.
-        if it.get("status") == "failed" and it.get("verdict") is False and it.get("run"):
+        if it.get("status") == "failed" and it.get("verdict") is False:
             return it["id"] in q.get("taken_back", {})
         latest = it.get("latest_run") or it.get("verdict_run")
         return it.get("worktree") and latest not in (None, it.get("run")) and not accepted(it)
@@ -1401,9 +1401,11 @@ def _dispatch_deps(q: dict, it: dict, repairs: list[str]) -> list[str]:
 
 def _behind(q: dict, item_id: str, repair: str) -> set[str]:
     """prerequisites, but not past a piece that somebody judged right after `repair` was judged wrong with `q done`: that
-    yes was given knowing it."""
-    since, ok = q.get("taken_back", {}).get(repair), q.get("judged_ok", {})
-    return prerequisites(q, item_id, () if since is None else {i for i, n in ok.items() if n > since})
+    yes was given knowing it, to the run that the piece still is."""
+    since, items = q.get("taken_back", {}).get(repair), q["items"]
+    return prerequisites(q, item_id, () if since is None else {
+        i for i, n in q.get("judged_ok", {}).items()
+        if n > since and items[i].get("latest_run") in (None, settled_run(items[i]))})
 
 
 def not_accepted(q: dict, it: dict, gate: bool = False, *, repairs: list[str] | None = None) -> list[str]:

@@ -199,6 +199,29 @@ class TestLostRepair(RejectEnv):
         self.redo(run, "20990101-000000-redo", check=CHECKED)
         self.assertEqual(self.ready(), [])
 
+    def test_that_yes_was_not_to_a_later_run_of_the_piece(self):
+        a, b, _ = self.first_done_second_waiting()
+        self.q("run", "--once")
+        self.q("done", b, "--ok", "1")
+        c = self.q("add", "c", "--brief", "do c", "--dep", b)["id"]
+        self.q("done", a, "--ok", "0")
+        self.q("done", b, "--ok", "1")
+        self.assertEqual(self.ready(), [c])
+        prior = self.redo(self.items()[b]["run"], "20980101-000000-more")
+        new = self.redo(prior, "20990101-000000-redo", check=CHECKED)
+        self.verdict(prior, False)                           # the queue is not told: a newer run is what b is now
+        self.assertEqual(self.ready(), [])
+        self.verdict(new, True)
+        self.assertEqual(self.ready(), [c])
+
+    def test_a_piece_done_by_hand_and_taken_back_holds_too(self):
+        a, b, c = (self.q("add", x, "--brief", x, *dep)["id"] for x, dep in (("a", ()), ("b", ("--dep", "q1")), ("c", ("--dep", "q2"))))
+        self.q("done", a, "--ok", "1")
+        self.q("done", b, "--ok", "1")
+        self.assertEqual(self.ready(), [c])
+        self.q("done", a, "--ok", "0")
+        self.assertEqual(self.ready(), [])
+
     def test_a_yes_from_before_a_later_repair_does_not_let_it_by(self):
         self.repo()
         a = self.piece("writer", {"a.txt": "old\n"})

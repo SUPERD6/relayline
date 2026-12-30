@@ -2426,8 +2426,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   that it recorded is enough.) With `--gate`, a yes to an older run does not release what waits once a
   newer run of the piece is what counts: say yes to that one (#2303).
   After `ccx q done <id> --ok 0` for a piece that was done, everything built on it waits, also behind a piece in between
-  that is done. If that piece in between is right without it, say `ccx q done <that piece> --ok 1` again and what comes
-  after it can start. A piece that never got done and was given up holds nobody who did the next one without it. The answer of `ccx q done` (`not_merged`) says what still waits and what does not
+  that is done. If that piece in between is right without it, merge it by hand first when its work is still in a worktree, then
+  say `ccx q done <that piece> --ok 1` again, and what comes after it can start. A piece that never got done and was given up holds nobody who did the next one without it. The answer of `ccx q done` (`not_merged`) says what still waits and what does not
   (#1219).
   For the final write, ccx locks the verdicts for the piece and its prerequisites,
   including runs that resumed those tasks. It then rechecks the queue and run records.
