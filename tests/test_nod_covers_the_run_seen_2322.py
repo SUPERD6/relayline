@@ -4,6 +4,7 @@ piece starts (#2296, #2322) or before it lands in the project, and a repair that
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -394,7 +395,7 @@ class TestWhatLands(LandEnv):
                 (self.hub / "ccx" / "runs" / new / "events.jsonl").write_text("", encoding="utf-8")
                 self.assertEqual(self.gated(), [])
                 self.assertIn(f"ccx verify {new} --ok 1", self.accept(new, code=2)["refused"][0]["why"])      # and makes no row
-                self.record(new, verdict={"ok": True, "ts": 1.0})                   # a yes that the queue knows nothing of
+                self.record(new, ts=time.time(), verdict={"ok": True, "ts": 1.0})   # a yes that the queue knows nothing of
                 self.assertEqual(self.gated(), [])
                 self.assertIn(f"ccx verify {new} --ok 1", self.accept(a, code=2)["refused"][0]["why"])
                 said = self.verdict(new, True)
@@ -403,6 +404,34 @@ class TestWhatLands(LandEnv):
                 self.assertEqual((self.ready(), self.gated(), self.items()[a]["verdict_run"]), ([], [], new))
                 self.accept(new if by_run else a)
                 self.assertEqual((self.text(), self.ready(), self.gated(), len(self.items())), ("two\n", [b], [b], 2))
+
+    def test_what_an_older_ccx_merged_is_not_asked_for_again(self):
+        """It wrote the yes to the last run only into that run's record, and then merged both."""
+        self.repo()
+        a = self.piece("writer", {"a.txt": "one\n"})
+        first = self.items()[a]["run"]
+        self.accept(a)
+        merged = json.loads((self.hub / "ccx" / "runs" / first / "merge.json").read_text(encoding="utf-8"))["ts"]
+        new = self.go_on(first, "20990101-000000-more", verdict={"ok": True, "ts": merged - 1})
+        self.record(new, ts=merged + 9)
+        self.assertEqual(self.items()[a].get("newer_run"), new)
+        self.record(new, ts=merged - 9)
+        self.assertNotIn("newer_run", self.items()[a])
+        self.record(new, verdict=None)
+        self.assertEqual(self.items()[a].get("newer_run"), new)
+
+    def test_a_repair_under_another_label_of_a_piece_said_to_be_wrong(self):
+        self.repo()
+        a = self.piece("writer", {"a.txt": "one\n"})
+        first = self.items()[a]["run"]
+        self.accept(a)
+        self.q("done", a, "--ok", "0")
+        new = self.writes(first, "20990101-000000-more", "two\n", label="other")
+        self.verdict(new, True)
+        self.assertIn(f"ccx q done {a} --ok 1", self.accept(new, code=2)["refused"][0]["why"])
+        self.q("done", a, "--ok", "1")
+        self.accept(new)
+        self.assertEqual((self.text(), len(self.items())), ("two\n", 1))
 
     def test_another_label_asks_for_nothing_once_it_is_in(self):
         from ccx import notin

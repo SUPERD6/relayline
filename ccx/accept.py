@@ -122,6 +122,8 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
     said_run = said if (said := wq.run_that_counts(it)) != it.get("run") else None      # #1224, #2322: a newer run of it
     if st == "failed":
         kind = (rec or {}).get("kind")
+        if it.get("verdict") is False and it.get("merged"):       # a repair of it is judged with the piece
+            return f"you said that it is not right: once you looked and it is, `ccx q done {it['id']} --ok 1`, then this again"
         return FAILED_WHY.get(kind, f"it failed ({kind or 'failed'})")
     if st not in ("done", "unverified"):
         return f"it is {st}, not done"
@@ -1761,7 +1763,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     if run_id:
         try:
             autonomy.keep_merge(p, run_id, rowl)
-            last = wq.run_that_counts(it) if it.get("verdict") is None else wq.settled_run(it)
+            last = wq.settled_run(it) if it.get("verdict") is True else wq.run_that_counts(it)
             if last != run_id and not str((_rec(p, last) or {}).get("label") or "").startswith("q:"):
                 notin.merged_with(p.runs, last, run_id)     # it has a card of its own, that would go on asking for its merge
         except OSError:

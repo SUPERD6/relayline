@@ -1420,7 +1420,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
         # A repair of a merged piece lands by the yes to the piece: one that is only in the run's own record would lose it.
         seen = last_run and said_of(rec(last_run) or {}) is True and (
             not it.get("merged") or last_run in cut_off or not Path(it.get("worktree") or "?").exists()
-            or notin.merged(p.runs / last_run))
+            or notin.merged(p.runs / last_run) or at(last_run) < _merged_at(p, first))     # an older ccx: the merge had it
         if last_run and last_run != new and it.get("verdict") is not False and not seen:
             it["newer_run"] = last_run
         if not rejected or it["status"] != "done":
@@ -1501,6 +1501,14 @@ def _ledger_says(p, locations=None, resumed=None, rows=None) -> tuple[dict, dict
 def _not_older(run_id: str, than: str) -> bool:
     """Run ids start with the second they were made in (ledger.new_run_id): a redo is never from before its run."""
     return run_id[:15] >= than[:15]
+
+
+def _merged_at(p, run_id: str) -> float:
+    """When ccx merged the work of this run, 0 when it did not or that cannot be read."""
+    from .jsonfile import read_json
+    row, _ = read_json(p.runs / run_id / "merge.json")
+    ts = row.get("ts") if isinstance(row, dict) else None
+    return float(ts) if isinstance(ts, (int, float)) else 0.0
 
 
 def _later_said_no(said: dict, labels: dict, item_id: str, first: str) -> list[str]:
