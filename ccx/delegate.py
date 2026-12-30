@@ -2126,7 +2126,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     chome = clean_home(p, run_id) if switches["clean"] else None    # one empty HOME for the whole run's attempts
     asked = req.brief
     if next_leg:                  # from here on its task is the whole job's: its review and whoever comes after read that
-        restart_brief, req.brief = handover.texts(p, prev, cwd, asked, since_then(p, prev, report=False))
+        restart_brief, req.brief = handover.texts(p, prev, cwd, asked, since_then(p, prev, report=False), req.restart_task)
     brief = (restart_brief or req.brief).strip()
     fork_turns = None                  # [subagents] fork_turns this --parallel native Codex run went with (B3 M3)
     if req.allow_subagents and req.parallel:

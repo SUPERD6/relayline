@@ -110,12 +110,15 @@ def to_disk(f) -> None:
             raise
 
 
-def replace(tmp: Path, dst: Path) -> None:
+def replace(tmp: Path, dst: Path, *, check=None) -> None:
     """os.replace that waits up to 3 s for a reader. Windows refuses to replace a file another process has open for
     reading (`ccx stop` / `ccx show` / the ui polling it) for that moment. Lost there, a run's final state stayed
-    `running` (CI, PR #37) and a background discussion's state write failed (CI, PR #67)."""
+    `running` (CI, PR #37) and a background discussion's state write failed (CI, PR #67). When replacing a checked
+    snapshot, check it again before each attempt, including after waiting."""
     for i in range(60):
         try:
+            if check is not None:
+                check()
             os.replace(tmp, dst)
             return
         except PermissionError:

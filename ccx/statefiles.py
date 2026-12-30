@@ -53,12 +53,13 @@ def row(p) -> tuple[str, str]:
 
 def clear_left(p) -> None:
     """What a ccx that was killed while writing left, in `_folders`, the pipelines' lists of files and the newest runs:
-    `<name>.<32 hex>.tmp` (jsonfile), and in `queues` also `<32 hex>.tmp` (queuecopy). Never another program's, and never
-    one that may still be written. OSError when one cannot be removed."""
-    failed = None
-    for folder in [*_folders(p), *(p.state / "ways").glob("*/trees"), *_runs(p)]:
+    `<name>.<32 hex>.tmp` (jsonfile), and in `queues` and the two folders of older copies in it also `<32 hex>.tmp`
+    (queuecopy). Never another program's, and never one that may still be written. OSError when one cannot be removed."""
+    failed, queues = None, p.state / "queues"
+    older = [queues / "old", queues / "set-aside"]
+    for folder in [*_folders(p), *older, *(p.state / "ways").glob("*/trees"), *_runs(p)]:
         check()
-        name = r"(^|\.)[0-9a-f]{32}\.tmp$" if folder == p.state / "queues" else r"\.[0-9a-f]{32}\.tmp$"
+        name = r"(^|\.)[0-9a-f]{32}\.tmp$" if folder in (queues, *older) else r"\.[0-9a-f]{32}\.tmp$"
         for f in folder.glob("*.tmp"):
             if not re.search(name, f.name):
                 continue

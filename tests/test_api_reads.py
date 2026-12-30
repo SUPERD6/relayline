@@ -228,7 +228,7 @@ class TestReads(AdapterEnv):
         self.assertIn("read-only", need["ask"])
         self.assertNotIn("in_words", need)
         self.assertNotIn("ccx resume", need["yourself"])
-        self.assertNotIn("answer", rows[rid]["can"])
+        self.assertEqual(([o["key"] for o in need["options"]], "answer" in rows[rid]["can"]), (["write", "no"], True))      # #2336: no words, a choice
         self.assertNotIn("need", rows[settled])
         self.assertIn("need", rows[soft])                     # ccx's guess is no permission from the person
         self.assertIn("answer", rows[failed]["can"])           # an unfinished job can fail its check and still need an answer
@@ -316,6 +316,67 @@ class TestReads(AdapterEnv):
                 self.assertEqual(start.call_args.args[0]["mode"], mode)
                 self.no("cannot", "go_on", {**more, "mode": "write", "request_id": name + ", write"})
                 self.assertEqual(start.call_args.args[0]["mode"], "write")   # the person chose it
+
+    def test_a_round_that_never_began_does_not_let_the_next_one_write(self):
+        """#2334: it did no work, so words after it are words after the round before it."""
+        blocked = {"status": "blocked", "summary": "x"}
+        ends = {"asked to write": ("needs_write", [], "read"), "only asked": (None, ["Which zone?"], "read"),
+                "stopped at its question": ("user_stopped", ["Which zone?"], "read"), "broke off": ("user_stopped", [], "write")}
+        for refused in ("refused", "never_began"):
+            for name, (kind, questions, mode) in ends.items():
+                with self.subTest(name, refused=refused), mock.patch("ccx.apistart.Starts.run", return_value={"state": "not started"}) as start:
+                    work = self.record(mode="write")
+                    asked = self.record(mode="read", ok=False, kind=kind, resumed_from=work, resume_chain=1, result={**blocked, "open_questions": questions})
+                    self.record(mode="read", ok=False, kind=refused, state="failed", resumed_from=asked, resume_chain=2, result=None, error="not now")
+                    more = {"job": work, "seen": self.row(work)["rev"], "say": "change x"}
+                    self.no("cannot", "go_on", {**more, "request_id": f"{refused} {name}"})
+                    self.assertEqual(start.call_args.args[0]["mode"], mode)
+                    self.no("cannot", "go_on", {**more, "mode": "write", "request_id": f"{refused} {name}, write"})
+                    self.assertEqual(start.call_args.args[0]["mode"], "write")   # the person chose it
+
+    def test_going_on_after_a_round_that_never_began(self):
+        """#2334, whatever the job did before: it is gone on from the last round that began, and only a choice lets it write."""
+        ask = {"status": "blocked", "summary": "NEEDS_WRITE: edit x"}
+        done = {"status": "done", "summary": "it is x"}
+        before = {"never wrote, asked to write": [dict(mode="read", ok=False, kind="needs_write", result=ask)],
+                  "never wrote, answered": [dict(mode="read", result=done)],
+                  "wrote, accepted, asked": [dict(mode="write", verdict={"ok": True}), dict(mode="read", ok=False, result={**ask, "open_questions": ["Which?"]})]}
+        for refused in ("read", "write"):
+            for name, rounds in before.items():
+                with self.subTest(name, refused=refused), mock.patch("ccx.apistart.Starts.run", return_value={"state": "not started"}) as start:
+                    ids = []
+                    for r in [*rounds, dict(mode=refused, ok=False, kind="refused", state="failed", result=None, error="not now")]:
+                        ids.append(self.record(**r, **({"resumed_from": ids[-1], "resume_chain": len(ids)} if ids else {})))
+                    row = self.row(ids[0])
+                    self.assertIn("go_on", row["can"])
+                    self.assertNotIn("accept", row["can"])  # there is nothing of that round
+                    self.assertEqual(row["mode"], rounds[0]["mode"] if len(rounds) > 1 else "read")
+                    for n, (more, mode) in enumerate((({"say": "and y"}, "read"), ({}, "read"), ({"say": "and y", "mode": "write"}, "write"))):
+                        self.no("cannot", "go_on", {"job": ids[0], "seen": row["rev"], "request_id": f"{refused} {name} {n}", **more})
+                        self.assertEqual((start.call_args.args[0]["mode"], start.call_args.args[0]["after"]), (mode, ids[-2]))
+
+    def test_a_request_to_write_is_shown_while_a_review_before_it_is_open(self):
+        for option in ("write", "no"):
+            with self.subTest(option), mock.patch("ccx.apistart.Starts.run", return_value={"state": "not started"}) as start:
+                work = self.record(mode="write", ok=False, kind="review_issues", review={"verdict": "issues", "issues": ["x is wrong"]})
+                asked = self.record(mode="read", ok=False, kind="needs_write", result={"status": "blocked", "summary": "NEEDS_WRITE: edit x"},
+                                    resumed_from=work, resume_chain=1)
+                need, = [n for n in self.ask("look")["needs"] if n.get("job") == work]
+                self.assertEqual((need["kind"], [o["key"] for o in need["options"]], need["why"]), ("only_you", ["write", "no"], "edit x"))
+                if option == "no":
+                    self.assertTrue(self.ask("answer", {"need": need["id"], "option": "no", "request_id": option})["done"]["did"])
+                    self.assertIs(ledger.load_run(self.p, asked)["verdict"]["ok"], False)
+                else:
+                    self.no("cannot", "answer", {"need": need["id"], "option": "write", "request_id": option})
+                    self.assertEqual((start.call_args.args[0]["mode"], start.call_args.args[0]["after"]), ("write", asked))
+
+    def test_a_write_that_was_refused_is_no_write_of_the_job(self):
+        first = self.record(mode="read")
+        no = self.record(mode="write", ok=False, kind="refused", state="failed", result=None, resumed_from=first, resume_chain=1)
+        self.record(mode="read", resumed_from=no, resume_chain=2)
+        with mock.patch("ccx.apistart.Starts.run", return_value={"state": "not started"}) as start:
+            self.no("cannot", "go_on", {"job": first, "seen": self.row(first)["rev"], "say": "and y", "request_id": "1"})
+        self.assertEqual(start.call_args.args[0]["mode"], "read")
 
     def test_a_request_to_write_waits_as_long_as_a_question_does(self):
         old = time.time() - 30 * 86400
