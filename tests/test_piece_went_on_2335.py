@@ -54,6 +54,16 @@ class TestWentOn(Writes):
         self.verify(rid, "0")
         self.still_waits()
 
+    def test_a_run_that_never_began_or_only_answered_a_message_does_not(self):
+        for more in ({"kind": "refused", "ok": False}, {"resume_chain": 0}):
+            with self.subTest(more):
+                rid = self.goes_on()
+                f = self.p.runs / rid / "run.json"
+                f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), **more}), encoding="utf-8")
+                self.assertNotIn(rid, self.ccx("q", "ls").stdout.splitlines()[0])
+                self.verify(rid)
+                self.still_waits()
+
     def test_a_run_that_only_read_does_not(self):
         r = self.ccx("run", "--after", self.first, "--mode", "read", "say more")
         self.verify(json.loads(r.stdout)["run_id"])

@@ -391,10 +391,15 @@ def _redone(p, record: dict, it: dict) -> tuple[bool, str | None]:
     return (True, None) if redo or it.get("run") and _redo_of(p, record, it["run"])[0] else (False, unknown)
 
 
+def is_nothing(rec: dict) -> bool:
+    """No round of the work: its AI was never started, or it only answered a message."""
+    return rec.get("kind") in NOTHING_RAN or wholejob.is_side(rec)
+
+
 def _let_write(p, record: dict, it: dict) -> tuple[bool, str | None]:
     """#2335: the piece stopped because files have to change. (Is this the run that was let do that, or one after it?, why
     that cannot be told)"""
-    if it.get("status") != "needs_write" or record.get("mode") != "write" or not it.get("run"):
+    if it.get("status") != "needs_write" or record.get("mode") != "write" or not it.get("run") or is_nothing(record):
         return False, None
     return _redo_of(p, record, it["run"])
 
@@ -411,7 +416,7 @@ def that_wrote(it: dict, runs: dict) -> dict | None:
         return False
     if it.get("status") != "needs_write" or not it.get("run"):
         return None
-    return max((r for r in runs.values() if r.get("mode") == "write" and r.get("label") == f"q:{it['id']}" and r.get("kind") not in NOTHING_RAN
+    return max((r for r in runs.values() if r.get("mode") == "write" and r.get("label") == f"q:{it['id']}" and not is_nothing(r)
                 and (r.get("verdict") or {}).get("ok") is not False and of_it(r)), key=lambda r: (r["ts"] if ledger.is_finite_num(r.get("ts")) else 0, r["run_id"]), default=None)
 
 
