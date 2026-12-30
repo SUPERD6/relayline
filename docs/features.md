@@ -2183,7 +2183,7 @@ when, and at the end who can take work, with a reason. A share is always what is
 ### Real-use extras in the daily page (`ccx report --daily --real-use`, #541)
 
 Off by default; without the option the page and its JSON are unchanged. It adds a `real_use` object and a section, read
-from the ledger only: the relay-check receipts written that day (`relay_check` rows: pass / fail / broken), how many of
+from the ledger only: the relay-check receipts written that day (`relay_check` rows: pass / fail / broken / unconfirmed), how many of
 that day's delegations had their hard verdict (`ccx verify`) flipped, and the running count of comparable real
 delegations up to that day (not evaluation, review or internal runs, not still running; how many carry a person's
 verdict) against the bar of 20 from #541. Whether a relay was picked up is judged per event by `--quota-events`; the two
