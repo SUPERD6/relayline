@@ -295,6 +295,16 @@ class TestWinLeftRules(t13.Base):
         starts = {100: self.T0, 200: self.T0 + 10, 9000: self.T0}
         self.assertEqual(self.left(table, starts, alive=(200, 9000)), [200])
 
+    def test_our_ended_launcher_is_not_a_branch_of_runner_helpers(self):
+        table = {9000: (4, "ccx.exe"), 100: (9000, "agent.exe"), 200: (100, "child.exe"),
+                 300: (9000, "helper.exe"), 400: (200, "nested.exe"), 500: (100, "unreadable.exe")}
+        starts = {9000: self.T0 - 1, 100: self.T0, 200: self.T0 + 1, 300: self.T0 + 1, 400: self.T0 + 2}
+        self.assertEqual(self.left(table, starts, alive=(9000, 200, 300, 400, 500)), [200, 400])
+        self.assertEqual(self.left(table, starts), [])  # still running
+        # If the runner started a new program with the same number, its children are not reported.
+        starts[100] = self.T0 + 1
+        self.assertEqual(self.left(table, starts), [])
+
     def test_a_number_that_left_the_system_after_the_snapshot_has_its_children_found(self):
         """#1636: listed, then gone when its start is read, as if it had never been listed."""
         table = {100: (4, "agent.exe"), 200: (100, "a.exe"), 9000: (4, "ccx")}
