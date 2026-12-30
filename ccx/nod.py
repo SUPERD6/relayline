@@ -480,18 +480,19 @@ def given_up(q: dict) -> dict[str, dict]:
 
 # ---------------------------------------------------------------- when the list goes on
 def command(root: Path, nod: Nod | None, it: dict) -> str:
-    """The command with which that list (`ccx q`) goes on with this piece: under a yes that does not cover it, a new one first."""
-    return f"ccx q{in_folder(root)} {'nod' if nod and not nod.allows(it) else 'run'}"
+    """The command with which that list (`ccx q`) goes on with this piece: under a yes that does not cover it, a new one first. Without
+    a yes `ccx q run` leaves one that was cut off as it is."""
+    return f"ccx q{in_folder(root)} {'resume' if not nod and it['status'] == 'doing' else 'run' if not nod or nod.allows(it) else 'nod'}"
 
 
 def takes_up(root: Path, q: dict) -> dict[str, str]:
-    """{run: the command with which that list goes on with it}, for the runs it takes up again by itself: of the pieces to be
-    done (once more) and of those cut off under a yes. The earlier rounds of a piece it is at work on are not gone on with either.
+    """{run: the command with which that list goes on with it}, for every round of the pieces that are still to be done: once
+    more, after the piece they wait for is put right, or because they were cut off.
     Whoever goes on with a job asks this first, the page and MCP alike: both would do the work twice (#2315)."""
     nod, out = standing(q), {}
     for it in q["items"].values():
-        if it["status"] in ("todo", "doing"):
-            runs = (it.get("run"), it.get("live") if nod and it["status"] == "doing" else None, *(t.get("run") for t in it.get("tries") or ()))
+        if it["status"] in OPEN:
+            runs = it.get("run"), it.get("live"), *(t.get("run") for t in it.get("tries") or ())
             out |= dict.fromkeys(filter(None, runs), command(root, nod, it))
     return out
 
