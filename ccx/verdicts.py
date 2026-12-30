@@ -34,6 +34,13 @@ def evidence(record: dict) -> str | None:
     return None
 
 
+def settle_plain_reply(record: dict) -> None:
+    """A module's provisional status can change with the evidence, including a later review."""
+    if (record.get("plain_reply") and record.get("kind") == "ok"
+            and (record.get("result") or {}).get("status") == "partial" and evidence(record) is not None):
+        record["result"]["status"] = "done"
+
+
 PARTIAL = "partial"   # an item's `why`: blocked because its sub-agent reported that it did only part of it (#1053)
 
 
@@ -59,14 +66,14 @@ def how_it_ended(rec: dict) -> tuple[str, str | None]:
         return "failed", None
     if status == "blocked":
         return "blocked", None
-    if status == PARTIAL:
+    if status == PARTIAL and not rec.get("plain_reply"):
         return "blocked", PARTIAL       # not done: nothing that waits on it may start
     said = assess(rec)
     if said["check"] in ("failed", "broken") or said["review"] == "issues" and not open_issues(rec):
         return "failed", None
     if open_issues(rec):                # found in the work before it, no review since: a person looks, nothing does it again
         return "unverified", None
-    if unverified_write(rec) or said["review"] in ("owed", "mutual"):
+    if status == PARTIAL or unverified_write(rec) or said["review"] in ("owed", "mutual"):
         return "unverified", None
     return "done", None
 
