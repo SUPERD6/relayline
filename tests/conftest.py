@@ -6,6 +6,7 @@ CCX_NO_LOCATE is set before any test, so the ccx processes the tests start inher
 Nor does a test write into the checkout's own .ccx/ (tests/_ccx_repo_outputs.py, issue #506)."""
 import importlib.util
 import os
+import runpy
 import shutil
 import sys
 import tempfile
@@ -59,6 +60,17 @@ try:    # the eval scripts copy this file alone into a task's repo (scripts/eval
 except ModuleNotFoundError as e:
     if e.name != "_ccx_repo_outputs":     # a broken helper must not switch the guard off unseen
         raise
+
+_restore_file = os.path.join(os.path.dirname(__file__), "_restore_env.py")
+try:
+    os.lstat(_restore_file)
+except FileNotFoundError:
+    def restore_env(env):   # old eval checkouts get this conftest alone, without the test helpers
+        for var in os.environ.keys() - env.keys():
+            os.environ.pop(var, None)
+        os.environ.update({k: v for k, v in env.items() if os.environ.get(k) != v})
+else:
+    restore_env = runpy.run_path(_restore_file)["restore_env"]
 
 
 # The temp folders of tests that passed go when the run ends. Before, a full run left hundreds from
@@ -160,9 +172,7 @@ def _env_put_back():
     run. First by name, so it is set up before (and undone after) every fixture that uses monkeypatch."""
     env = dict(os.environ)
     yield
-    for var in os.environ.keys() - env.keys():
-        os.environ.pop(var, None)
-    os.environ.update({k: v for k, v in env.items() if os.environ.get(k) != v})
+    restore_env(env)
 
 
 @pytest.fixture(autouse=True)

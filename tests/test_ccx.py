@@ -19,6 +19,9 @@ FAKES = ROOT / "tests" / "fakes"
 isolate_temp = runpy.run_path(str(Path(__file__).with_name("_test_temp.py")))["isolate_temp"]
 sys.path.insert(0, str(ROOT))
 
+# The tests folder is not on the import path under pytest --import-mode=importlib.
+restore_env = runpy.run_path(str(Path(__file__).with_name("_restore_env.py")))["restore_env"]
+
 from ccx import memory, router  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
 from ccx.runners import pid_alive, same_process, unreaped  # noqa: E402
@@ -88,8 +91,7 @@ class Env(unittest.TestCase):
         os.environ.update({k: v for k, v in self.env.items() if k.startswith(("CCX_", "CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG", "DSH_HOME"))})
 
     def tearDown(self):
-        os.environ.clear()
-        os.environ.update(self._old)
+        restore_env(self._old)
         import time
         end = time.monotonic() + 20
         while (left := self._still_closing()) and time.monotonic() < end:
