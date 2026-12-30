@@ -102,6 +102,20 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `walk` | go through a changed page's steps in a browser before the review, a picture of each: `set --start CMD --url ADDRESS` (for a person in a terminal), `off`, `show RUN`; nothing: how it is set here. Needs Playwright next to ccx ([walk.md](walk.md)) | Experimental, off until set |
 | `demo` | `ccx ui` on made-up data, no account needed: `--no-open`, `--port`, `--export`, `--dir`, `--keep`, `--workbench` (experimental) | Shipped |
 
+`ccx q run` and `ccx q resume` check `[run] max_usd` again when marking each piece as running and when saving a
+shared cap for split work. For example, if you lower the default from $10 to $5 while the first piece runs, the
+next piece without its own cap gets $5. A command with `--max-usd 8` that was allowed only because it lowered
+the old default skips that piece. Run the command again to authorize the increase. If the piece had already begun
+with $8, it goes on with $8 then, also if you lower the default only after typing the command again. A piece already running
+keeps its cap. Changing the default leaves explicit caps in place. A lower cap you give the list also limits
+parts with their own cap, even if their old cap was 0 (unlimited). If another part prevents the list cap from
+being saved, ccx skips any part that would exceed it.
+
+The queue counts charges recorded during routing. A piece at its spending cap becomes `blocked` and can continue
+with `ccx q run --retry ID --max-usd N`. A part waiting for another part to release reserved money stays pending.
+Starting a piece requires a file lock on the hub's `settings.lock`, even without `--max-usd`. If the lock is
+unavailable, no attempt is charged. Retry once the hub is writable and its file system supports locking.
+
 `ccx q hold q1 --question "Keep the old parser?" --options yes,no` pauses that piece until answered.
 Omit `--options` for free text. `q ls`, `q run` and `ccx ui` show the question. Use its ID in
 `ccx q decide q1.1 --answer yes`. The first answer stays. A repeat succeeds and a change fails with
