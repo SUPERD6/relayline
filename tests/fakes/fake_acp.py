@@ -9,7 +9,7 @@ silent (FAKE_SILENT_S, then done) | silent_tool (the same with a tool running) |
 other_requests | only_allow | retries | busy_once (FAKE_CODE, FAKE_WORDS) | says_key | each_request | same_mode |
 ignores_setting | forgets_setting | drops_setting (with FAKE_OPTION, the name of a setting that starts as "on"; the second no longer names it once it is set, the third once it works) | writes_path (FAKE_PATH, told
 in the way FAKE_TELLS names: locations | content | raw | reads; FAKE_WAIT_S later it does it).
-FAKE_STOP_REASON: how the first turn ends (end_turn). FAKE_USAGE_LOG: a file for its own record of its requests. `done` / `partial` write their file unless the mode is plan.
+FAKE_STAYS_S: how long it stays after its input is closed. FAKE_STOP_REASON: how the first turn ends (end_turn). FAKE_USAGE_LOG: a file for its own record of its requests. `done` / `partial` write their file unless the mode is plan.
 """
 import json
 import os
@@ -46,6 +46,7 @@ def get():
         if os.environ.get("FAKE_USAGE_LOG") and sid:
             with open(os.environ["FAKE_USAGE_LOG"], "a", encoding="utf-8") as f:
                 f.write(json.dumps({"type": "request", "id": sid, "n": {"in": 100, "hit": 40, "out": 5, "all": 105}}) + "\n")
+        time.sleep(float(os.environ.get("FAKE_STAYS_S", 0)))
         sys.exit(0)
     return json.loads(line)
 

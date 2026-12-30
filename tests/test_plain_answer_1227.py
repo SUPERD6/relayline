@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import assessment, latereview, leadview, ledger, modules, owed, receipt, review, verdicts
+from ccx import assessment, latereview, leadview, ledger, modules, owed, receipt, review, verdicts, wholejob
 from ccx.agents import antigravity, declared
 from ccx.cliparts import read_back
 from ccx.config import Paths
@@ -66,8 +66,19 @@ def test_structured_reports_keep_their_own_status_and_receipt():
     oc = reply(json.dumps(report))
     assert oc.ok and oc.result == report and not oc.plain_reply
     assert verdicts.how_it_ended({"ok": True, "result": oc.result}) == ("blocked", "partial")
+    short = reply('{"status": "done", "summary": "All done", "model": "m1"}')        # what is missing or added is no reason to lose it
+    assert short.ok and short.result["summary"] == "All done" and not short.plain_reply
     for wrong in (dict(status="ok"), dict(summary=3), dict(files_changed="x"), dict(open_questions=[None])):
         assert not reply(json.dumps({**report, **wrong})).ok
+
+
+def test_a_question_after_it_keeps_apart_whose_answer_was_plain():
+    plain = {"ok": True, "kind": "ok", "mode": "read", "plain_reply": True, "result": {"status": "partial", "summary": "42"}}
+    asked = {**plain, "plain_reply": None, "result": {"status": "done", "summary": "yes"}}
+    for later, work, want in ((plain, {"status": "partial"}, ("blocked", "partial")), (plain, {"status": "done"}, ("unverified", None)),
+                              (asked, None, ("unverified", None))):
+        before = {**plain, "mode": "write"} if work is None else {"ok": True, "kind": "ok", "mode": "read", "result": work}
+        assert verdicts.how_it_ended(wholejob.carried(later, before)) == want
 
 
 class TestPlain(QEnv):
@@ -278,6 +289,31 @@ class TestPlain(QEnv):
         rec = self.rec(out["run_id"])
         assert not rec["ok"] and not rec.get("check") and not rec.get("plain_reply")
         assert "exit code 3" in rec["error"]
+
+    def test_a_module_that_stays_after_its_answer_is_no_failure(self):
+        self.env["FAKE_STAYS_S"] = "60"                  # ccx ends it: that exit code is not the module's own
+        for status, plain in (("plain", True), ("done", False)):
+            self.env["FAKE_STATUS_ANTIGRAVITY"] = status
+            out = self.j("run", "--from", "claude", "--to", "demo", "--force", "--mode", "read", "--review", "off",
+                         "--no-escalate", "--no-fallback", "calculate the answer")
+            rec = self.rec(out["run_id"])
+            assert rec["ok"] and bool(rec.get("plain_reply")) is plain, rec.get("error")
+            assert rec["result"]["status"] == ("partial" if plain else "done")
+
+    def test_a_stop_as_the_answer_arrives_keeps_it_and_blames_nobody(self):
+        self.ccx_entrypoint = FAKES / "ccx_after_reply.py"
+        out = self.j("late_stop", "run", "--from", "claude", "--to", "demo", "--force", "--mode", "read", "--review", "off",
+                     "--no-escalate", "--no-fallback", "calculate the answer")
+        rec = self.rec(out["run_id"])
+        assert rec["stop_requested"] and rec["plain_reply"] and rec["result"]["summary"].startswith("The answer is 42.")
+        assert leadview.record_headline(rec) == "UNVERIFIED" and not rec.get("learned")
+
+    def test_accepting_a_plain_answer_teaches_that_it_was_right(self):
+        out = self.j("run", "--from", "claude", "--to", "demo", "--force", "--mode", "read", "--review", "off",
+                     "--no-escalate", "--no-fallback", "calculate the answer")
+        said = self.j("verify", out["run_id"], "--ok", "1")
+        assert "note" not in said, said
+        assert "run_status" not in self.rec(out["run_id"])["verdict"]
 
     def test_failing_check_uses_the_next_configured_attempt(self):
         (self.hub / "ccx" / "tiers.toml").write_text(

@@ -1,4 +1,4 @@
-"""Run the CLI with a stop or a full disk just after the fake module answered."""
+"""Run the CLI with a stop or a full disk just after the fake module answered (`late_stop`: as it ended)."""
 import errno
 import runpy
 import sys
@@ -19,6 +19,18 @@ if __name__ == "__main__":
             return review(req, p, cfg, record, cwd, run_dir, **kwargs)
 
         delegate._review = stop_in_review
+    elif fault == "late_stop":
+        from ccx import runners
+        execute, read_back = delegate.execute, runners.read_back
+
+        def execute_and_stop(*args, stop_file, **kwargs):
+            def stop_first(*seen):
+                stop_file.touch()
+                return read_back(*seen)
+            runners.read_back = stop_first
+            return execute(*args, stop_file=stop_file, **kwargs)
+
+        delegate.execute = execute_and_stop
     elif fault == "no_room":
         take = diskroom.Room.take
 
