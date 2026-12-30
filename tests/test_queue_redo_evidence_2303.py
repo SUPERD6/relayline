@@ -62,7 +62,7 @@ class TestRedoEvidence(RejectEnv):
         self.assertIs(self.rec(new)["verdict"]["ok"], True)
         self.assertEqual(self.q("ls", "--long", "--gate")["ready"], [c, direct])
 
-    def repair_after_reader(self, original):
+    def repair_after_reader(self, original, *, reapprove_old=True):
         self.repo()
         a, pad = [self.q("add", name, "--brief", f"write {name}.txt WRITE[{name}.txt=old]",
                          "--mode", "write", "--to", "codex")["id"] for name in ("a", "pad")]
@@ -86,8 +86,76 @@ class TestRedoEvidence(RejectEnv):
         new = self.j("resume", first, "repair a.txt WRITE[a.txt=repair]", "--review", "off")["run_id"]
         self.assertEqual((tree / "a.txt").read_text(encoding="utf-8"), "repair")
         self.assertEqual(self.ready(), [])
-        hint = self.assert_old_approval_holds(a, first, new, c, d)
+        hint = self.assert_old_approval_holds(a, first, new, c, d) if reapprove_old else None
         return batch[a], c, d, new, hint
+
+    def assert_original_merge_does_not_cover_repair(self, committed, *flags):
+        writer, c, d, new, _ = self.repair_after_reader("accepted", reapprove_old=False)
+        a, tree = writer["id"], Path(writer["worktree"])
+        merged = self.items()[a]["merged"]
+        if committed:
+            git(tree, "commit", "-qm", "repair", "--", "a.txt")
+        self.assertEqual(git(tree, "show", "HEAD:a.txt"), "repair" if committed else "old")
+        self.verdict(new, True)
+        self.assertEqual(self.items()[a]["verdict_run"], new)
+        self.assertEqual((self.work / "a.txt").read_text(encoding="utf-8"), "old")
+        calls = len(self.calls())
+        out = self.q("run", "--once", "--max", "2", *flags)
+        self.assertEqual(([r["id"] for r in out["results"]], len(self.calls()) - calls), ([], 0))
+        self.assertEqual({w["id"]: w["on"] for w in out["waiting"]}, {c: [a], d: [a]})
+        self.assertIn(f"ccx q done {a} --ok 1", out["next"])
+        self.assertEqual(self.items()[a]["merged"], merged)
+        self.assertNotIn("rejected", out)
+        if not committed:
+            git(tree, "commit", "-qm", "repair", "--", "a.txt")
+        self.verdict(new, True)  # saying yes to the run again is no manual merge confirmation
+        self.assertEqual(self.ready(), [])
+        self.assertEqual(self.q("ls", "--long", "--gate")["ready"], [])
+        self.assertIn(say("hint_queue", n=2, r=0), queue.unfinished_line(self.work))
+
+        if committed:
+            git(self.work, "worktree", "remove", str(tree))  # the unmerged branch still exists
+            self.verdict(new, True)
+            self.assertEqual(self.ready(), [])
+        git(self.work, "merge", "--no-edit", writer["branch"])
+        self.assertEqual(git(self.work, "show", "HEAD:a.txt"), "repair")
+        if committed:
+            self.verdict(new, True)  # Git can now show this repair too
+        else:
+            self.q("done", a, "--ok", "1")
+        out = self.q("run", "--once", "--max", "2", *flags)
+        self.assertCountEqual([r["id"] for r in out["results"]], [c, d])
+        self.assertEqual(len(self.calls()) - calls, 2)
+
+    def test_original_merge_does_not_cover_an_uncommitted_repair(self):
+        self.assert_original_merge_does_not_cover_repair(False)
+
+    def test_original_merge_does_not_cover_a_committed_repair(self):
+        self.assert_original_merge_does_not_cover_repair(True, "--gate")
+
+    def test_hand_confirmation_of_a_repair_survives_a_verdict_change(self):
+        self.repo()
+        a = self.piece("writer", {"a.txt": "old\n"})
+        self.accept(a)
+        first = self.items()[a]
+        reader = queue.add(self.work, "reader", "read a.txt", deps=[a], mode="read")["id"]
+        self.verdict(first["run"], False)
+        (Path(first["worktree"]) / "a.txt").write_text("repair\n", encoding="utf-8")
+        new = self.redo(first["run"], "20990101-000000-redo", check=None)
+        self.verdict(new, False)
+        hint = self.q("done", a, "--ok", "1")["not_merged"]["next"]
+        self.assertIn(f"ccx q done {a} --ok 1", hint)
+        self.assertNotIn("ccx q accept", hint)  # ccx already merged the first delivery
+        self.assertEqual(self.ready(), [])
+        (self.work / "a.txt").write_text("edited repair\n", encoding="utf-8")
+        git(self.work, "commit", "-qm", "by hand", "--", "a.txt")
+        self.q("done", a, "--ok", "1")  # explicitly confirm despite leftovers in the worktree
+        self.assertEqual(self.ready(), [reader])
+        self.verdict(new, False)
+        self.assertEqual(self.ready(), [])
+        self.verdict(new, True)
+        self.assertEqual(self.ready(), [reader])
+        self.assertEqual(self.items()[a]["merged"], first["merged"])
 
     def test_reapproving_the_merged_run_does_not_approve_the_repair(self):
         writer, c, d, new, hint = self.repair_after_reader("accepted")

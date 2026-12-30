@@ -913,9 +913,13 @@ def spent_unknown(q: dict) -> dict:
 
 
 def awaiting_merge(it: dict) -> bool:
-    """A verdict on an unverified write confirms the run, not the presence of its files in the project."""
-    return bool(it.get("status") == "done" and it.get("worktree") and not it.get("merged") and it.get("verified_run")
-                and it["verified_run"] == it.get("run"))
+    """A verdict confirms the work. A prior merge can still leave a later repair in its worktree."""
+    verified = it.get("verified_run")
+    if it.get("status") != "done" or not it.get("worktree") or not verified:
+        return False
+    if it.get("merged"):
+        return verified != it.get("run") and verified == it.get("verdict_run")
+    return verified == it.get("run")
 
 
 def verdict_fields(it: dict, ok: bool) -> dict:
@@ -947,7 +951,9 @@ def accepted(it: dict, gate: bool = False, q: dict | None = None) -> bool:
 
 
 def repair_to_judge(it: dict) -> str | None:
-    """#1626: the newer run of a piece rejected after its accept, when that run passed and nobody said yes to it."""
+    """The repair still needing a verdict, or confirmation of its hand merge after the original landed."""
+    if it.get("merged") and it.get("verdict") is True and awaiting_merge(it):
+        return it["verdict_run"]
     if it.get("status") == "done" and it.get("verdict") is False and not it.get("rejected"):
         new = it.get("latest_run")
         return new if new != it.get("verdict_run") else None
