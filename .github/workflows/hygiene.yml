@@ -29,11 +29,15 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install pytest
       - run: python -m pytest -q tests/test_repo_hygiene.py
-  # A PR whose body says "Refs #N" while its title or a commit message would close #N fails here
-  # (scripts/check_closing_keywords.py, #903). Its own job: personal-data above is a required status check, this is not.
+  # A PR whose body says "Refs #N" while its title or a commit message would close #N fails here, and so does one that
+  # would close an umbrella issue (scripts/check_closing_keywords.py, #903). Its own job: personal-data above is a
+  # required status check, this is not.
   closing-keywords:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read     # the labels of the issues the PR would close
     env:
       PYTHONUTF8: "1"
     steps:
@@ -43,10 +47,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Closing keywords must not contradict "Refs"
+      - name: Closing keywords must not close an issue that stays open
         env:   # PR text goes through the environment, never into the command line
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
           BASE_REF: origin/${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: python scripts/check_closing_keywords.py
