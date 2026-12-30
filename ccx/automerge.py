@@ -254,8 +254,9 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     no.extend(autonomy.assessed(seen["assessment"], told))
     if found and not why:    # `why`: the target lacks where the run started, which says what to do first
         crooked = autonomy._not_straight(p, rec, run_id, start, repo, f"refs/heads/{branch}", branch, wt)
+        if crooked and unsure:                  # one broken record can give both: said as one reason
+            crooked[-1] += f". {unsure.pop()}"
         no.extend(crooked)
-        unsure = [] if crooked else unsure      # one broken record gives both, and the person merges a crooked branch anyway
         if head0 and (keys := autonomy.key_commits(repo, head0, f"refs/heads/{branch}", branch, wt)):
             no.append(". ".join(keys))
     no.extend(unsure)

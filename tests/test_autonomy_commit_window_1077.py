@@ -348,6 +348,13 @@ def test_a_damaged_run_that_nothing_else_tells_of_stops_the_merge(tmp_path):
     dry, out = automerge.merge(p, last, L2), automerge.merge(p, last, L2, apply=True)
     assert not dry["can_merge"] and not out["merged"] and git(repo, "rev-parse", "HEAD") == head
     assert "cannot confirm the runs in this copy" in str(dry["why_not"]) and bare.name in str(dry["why_not"]), dry
+    wt = record_of(last)["cwd"]                      # still said where the branch has a reason of its own
+    git(wt, "checkout", "-qb", "side")
+    git(wt, "commit", "-qm", "side", "--allow-empty")
+    git(wt, "checkout", "-q", "-")
+    git(wt, "merge", "-q", "--no-ff", "--no-edit", "side")
+    why = [x for x in automerge.merge(p, last, L2)["why_not"] if "merge commit" in x]
+    assert len(why) == 1 and bare.name in why[0], why
 
 
 def test_a_run_whose_record_is_written_while_the_merge_looks_is_not_taken_for_a_damaged_one(tmp_path, monkeypatch):
