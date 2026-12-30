@@ -51,7 +51,7 @@ UMBRELLA = "umbrella"     # the label is "umbrella 总单"; its first word is en
 # What is not text in a PR body: a comment (the template's hints), a fenced block, code within a line. Only what is plainly
 # opened and closed; in doubt it is text. A word flagged too many is reworded, one missed closes the list.
 UNREAD = re.compile(r"<!--(?:(?!\n[ \t\r]*\n).)*?-->"                    # no blank line inside
-                    r"|^[ \t]*(?P<fence>`{3,}|~{3,})[^`\n]*\n.*?^[ \t]*(?P=fence)[`~]*[ \t\r]*$"
+                    r"|^[ \t]*(?:(?:[-*+]|[0-9]+[.)])[ \t]+)*(?P<fence>`{3,}|~{3,})[^`\n]*\n.*?^[ \t]*(?P=fence)[`~]*[ \t\r]*$"
                     r"|(?<!`)(?P<ticks>`+)(?!`)[^\n]*?(?<!`)(?P=ticks)(?!`)", re.DOTALL | re.MULTILINE)
 
 

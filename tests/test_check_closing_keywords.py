@@ -142,14 +142,17 @@ def test_a_body_that_does_not_close_the_umbrella_issue(body):
 @pytest.mark.parametrize("before", [
     "- a\n <!-- hint -->\n", "- a\n  <!-- hint -->\n", "- a\n   <!-- hint -->\n", "  <!-- hint\n  more -->\n",
     "```ccx run``` is quiet\n", "```ccx run``` is quiet\n\n```\ncode\n```\n", "```\ncode\n```\n", "```sh\r\ncode\r\n```\r\n",
-    "a stray <!-- in the text\n\n", "<!-- never closed\n", "```\nnever closed\n", "a stray ` in the text\n",
+    "- ```sh\n  cmd\n  ```\n\n", "1. ```sh\n   cmd\n   ```\n\n", "- * ~~~\n    cmd\n    ~~~\n",
+    "a stray <!-- in the text\n\n", "<!-- never closed\n", "a stray ` in the text\n",
 ])
-@pytest.mark.parametrize("after", ["", "\n\n<!-- hint -->\n", "\r\n\r\n`code` <!-- hint -->"])
+@pytest.mark.parametrize("after", ["", "\n\n<!-- hint -->\n", "\r\n\r\n`code` <!-- hint -->",
+                                   "\n\n```\nlog\n```\n", "\n\n~~~\nlog\n~~~\n"])
 def test_what_stands_before_or_after_never_hides_a_closing_word(before, after):
     assert umbrellas(body=f"{before}Fixes #12{after}") == [("PR body", 12)]
 
 
 def test_a_comment_or_code_does_not_hide_the_words_after_it():
+    assert umbrellas(body="```\nnever closed\nFixes #12") == [("PR body", 12)]
     assert umbrellas(body="<!-- hint --> Fixes #12") == [("PR body", 12)]
     assert umbrellas(body="it wraps the text in ``` fences\nFixes #12") == [("PR body", 12)]
     assert umbrellas(body="a stray <!-- in the text\nFixes #12") == [("PR body", 12)]
