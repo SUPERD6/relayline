@@ -329,15 +329,16 @@ class Agent:
         except (OSError, subprocess.SubprocessError):
             pass
 
-    def close(self, grace: float | None = None) -> None:
-        """End it: closed stdin is ACP's normal goodbye; then the process we started, by its own pid."""
+    def close(self, grace: float | None = None) -> bool:
+        """End it: closed stdin is ACP's normal goodbye; then the process we started, by its own pid. True when it left by
+        itself, so that its exit code is its own."""
         try:
             self.proc.stdin.close()
         except (OSError, ValueError):
             pass
         try:
             self.proc.wait(EXIT_GRACE_S if grace is None else grace)
-            return
+            return True
         except subprocess.TimeoutExpired:
             pass
         if os.name == "nt":              # what it started too
@@ -346,9 +347,10 @@ class Agent:
             try:
                 end()
                 self.proc.wait(2)
-                return
+                return False
             except (OSError, subprocess.TimeoutExpired):
                 continue
+        return False
 
 
 def counts(t: dict) -> dict:
@@ -843,10 +845,10 @@ class Client:
             text = FOLLOW_UP.format(what="; ".join(dict.fromkeys(f"{r['tool']} ({r['title']})" for r in new))[:800])
         self.busy = False
         module = self.opts.get("module")
-        if self.log or module:
-            self.agent.close()               # its last line is written on the way out
+        # its last line is written on the way out
+        left = self.agent.close() if self.log or module else False
         # The ACP client can exit zero even when the program died after sending its last words.
-        if module and self.agent.proc.returncode != 0:
+        if module and left and self.agent.proc.returncode != 0:
             emit("result", session_id=self.session, stop_reason=None, text="", usage=self.used(),
                  error=f"{module} did not exit cleanly (exit code {self.agent.proc.returncode})", kind="error",
                  denied=len(self.refused), model=self.model_name())

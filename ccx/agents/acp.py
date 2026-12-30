@@ -102,13 +102,12 @@ def model_of(stdout: str) -> str | None:
 
 
 def _module_report(result: dict) -> bool:
-    """The result schema, with the two optional receipt echoes checked separately by delegate."""
+    """A status and an answer, and nothing of a wrong type. What is missing or added does not make the answer useless."""
     strings = ("summary", "verification", "next_step")
     lists = ("files_changed", "commands_run", "open_questions")
     return (result.get("status") in ("done", "partial", "blocked", "failed")
-            and all(isinstance(result.get(k), str) for k in strings)
-            and all(isinstance(result.get(k), list) and all(isinstance(x, str) for x in result[k]) for k in lists)
-            and not result.keys() - {*strings, *lists, "status", "task_id", "dispatch_id"})
+            and "summary" in result and all(isinstance(result.get(k, ""), str) for k in strings)
+            and all(isinstance(result.get(k, []), list) and all(isinstance(x, str) for x in result.get(k, [])) for k in lists))
 
 
 def _plain_answer(answer: str) -> bool:
@@ -163,7 +162,7 @@ def parse(spec: Spec, stdout: str, stderr: str, rc: int) -> Outcome:
         out.result = _json_from_text(answer)
         if spec.module and rc == 0 and stop == "end_turn":
             if out.result is not None and not _module_report(out.result):
-                out.result, out.kind, out.error = None, "error", "the last message does not match the JSON result schema"
+                out.result, out.kind, out.error = None, "error", "the last message is a JSON object without a usable status and summary, or with a field of the wrong type"
                 return out
             if (out.result is None and not refused and not end.get("denied") and not end.get("kind")
                     and _plain_answer(answer)):

@@ -304,7 +304,8 @@ def verify_locked(p: Paths, run_id: str, ok: bool, note: str, reason: str, *, st
         prev = pending["prev"]
     # #1069: the run itself said "partial" and the lead accepted the work (ok): the work counts as done (verdict.ok,
     # queue, checkpoint stay), but routing/splitting learn "this run did not get it right", like `--ok 0 --reason unfinished`
-    partial = (record.get("result") or {}).get("status") == "partial"
+    # A module's plain answer said nothing of the kind: that "partial" is ccx's own word for "not verified" (#2177).
+    partial = (record.get("result") or {}).get("status") == "partial" and not record.get("plain_reply")
     learn_ok = ok and not partial
     record["verdict"] = {"ok": ok, "note": note, "reason": reason, "ts": time.time(), **lead.behind(),
                          **({"run_status": "partial"} if partial else {}),

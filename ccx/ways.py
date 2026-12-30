@@ -610,6 +610,8 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             s = j["error"] if j.get("kind") == NOT_STARTED else ((j.get("result") or {}).get("summary") or "").strip()
             from .transcript import cut
             slot = "A" if s.upper().startswith("PICK: A") else "B" if s.upper().startswith("PICK: B") else None
+            if j.get("plain_reply"):        # #2177: a module's plain words decide nothing
+                slot, s = None, f"the judge did not answer in the JSON format, so nothing was picked. It said: {s}"
             if j.get("git_held") and stopped("pick", j):
                 slot, s = None, out["error"]
             out["pick"] = {"slot": slot, "why": cut(s, 400), "items": (j.get("result") or {}).get("open_questions") or []}
