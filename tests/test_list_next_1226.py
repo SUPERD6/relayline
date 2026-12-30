@@ -327,17 +327,32 @@ class TestWritersTakeTurns(ListEnv):
         self.assertFalse(self.at_once(one, one.parent))
 
     def at_once(self, one, two):
-        turns, came = folderhold.Turns(), threading.Event()
+        turns = folderhold.Turns()
+        ready, entered = threading.Event(), threading.Event()
+
+        # Root discovery may be slow. Only decide after the other writer either
+        # enters the folder or actually waits for the first writer to leave.
+        wait = turns.free.wait
+
+        def waiting(timeout=None):
+            ready.set()
+            return wait(timeout)
 
         def other():
             with turns.of(two):
-                came.set()
+                entered.set()
+                ready.set()
+
         t = threading.Thread(target=other)
-        with turns.of(one):
-            t.start()
-            both = came.wait(0.5)
-        t.join(20)
-        self.assertTrue(came.is_set())
+        with mock.patch.object(turns.free, "wait", waiting):
+            with turns.of(one):
+                t.start()
+                observed = ready.wait(20)
+                both = entered.is_set()
+            t.join(20)
+        self.assertTrue(observed, "other writer neither entered nor waited")
+        self.assertFalse(t.is_alive())
+        self.assertTrue(entered.is_set())
         return both
 
 
