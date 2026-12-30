@@ -16,7 +16,8 @@ a record still `running` whose ccx process is gone (#1233); while that process i
 number is ended as before. A kill request alone is never proof of exit (#1340). `killed` in an answer: this stop's
 signal reached the sub-agent, or it saw it end. Mostly false when the run's own ccx was first (`kind` still says it was
 stopped), and false where the end could not be confirmed.
---abandon claims the run's final record without sending a request or touching the process.
+--abandon claims the run's final record without sending a request or touching the process. The run's own ccx, when it is
+still there, then starts no agent any more and ends one whose PID it had not recorded yet.
 """
 from __future__ import annotations
 
@@ -455,7 +456,7 @@ def record_guard(run_dir, *, required=False):
         if required:
             raise RuntimeError(f"Cannot abandon without locking the run record: {e}") from e
         # Busy (False): the owner can still save ordinary progress, but cannot safely register a PID. No lock can be had
-        # there (None): --abandon is refused as well, so the PID is written as ever and `ccx stop` finds the agent.
+        # there (None): --abandon is usually refused as well, so the PID is written as ever and `ccx stop` finds the agent.
         yield None if isinstance(e, oslock.Unlockable) else False
         return
     try:
@@ -877,7 +878,8 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
                     f"Check `ccx show {run_id}`."))
             else:       # the request is in and will be honoured; the run is not stopped yet (exit 0, like another machine)
                 out.update(requested=True, why=(
-                    "stop requested. The run is past the sub-agent (it is running the check or the review): a running "
+                    "stop requested. The run is past the sub-agent (it is running the check or the review), or is ending one whose "
+                    "PID it could not write down: a running "
                     "check is ended within about a second, a review is not interrupted. It starts nothing more (no "
                     "review, no fix round) and ends as user_stopped, or, when nothing was left to run, finished with "
                     f"stop_requested set (no auto-merge). See `ccx show {run_id}`."))
