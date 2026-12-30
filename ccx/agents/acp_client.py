@@ -8,7 +8,7 @@ itself and an agent CLI that speaks it (`agy acp`, ...). Standard library only; 
 
 stdin: the task as text, then end of file. stdout: one JSON object per line, for ccx/agents/acp.py to read:
 {"type": "acp.start"|"acp.session"|"acp.text"|"acp.tool"|"acp.denied"|"acp.usage"|"acp.alive"|"acp.result", ...}.
-The last one is acp.result; a stream without it means this program or the agent died, and is never a finished run.
+The last one is acp.result (of two the later one counts); a stream without it means this program or the agent died, and is never a finished run.
 
 Why a process of its own and not a loop inside runners.execute: ccx writes a sub-agent's stdin once, reads its lines and
 kills its process tree on a timeout, a spend cap or `ccx stop`. ACP needs a conversation in between. As a child it gets
@@ -845,16 +845,17 @@ class Client:
             text = FOLLOW_UP.format(what="; ".join(dict.fromkeys(f"{r['tool']} ({r['title']})" for r in new))[:800])
         self.busy = False
         module = self.opts.get("module")
-        # its last line is written on the way out
-        left = self.agent.close() if self.log or module else False
+        done = dict(session_id=self.session, stop_reason=reason, text=answer, turns=turns)
+        if not self.log:                     # now: a stop while the program is on its way out must not lose the answer
+            emit("result", **done, usage=self.used(), denied=len(self.refused), model=self.model_name())
+        left = self.agent.close() if self.log or module else False       # the log's last line is written on the way out
         # The ACP client can exit zero even when the program died after sending its last words.
         if module and left and self.agent.proc.returncode != 0:
             emit("result", session_id=self.session, stop_reason=None, text="", usage=self.used(),
                  error=f"{module} did not exit cleanly (exit code {self.agent.proc.returncode})", kind="error",
                  denied=len(self.refused), model=self.model_name())
-            return
-        emit("result", session_id=self.session, stop_reason=reason, text=answer, usage=self.used(), turns=turns,
-             denied=len(self.refused), model=self.model_name())
+        elif self.log:
+            emit("result", **done, usage=self.used(), denied=len(self.refused), model=self.model_name())
 
 
 def parse_args(argv: list[str]) -> tuple[dict, list[str]]:

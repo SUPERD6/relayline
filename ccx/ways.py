@@ -203,7 +203,7 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list
             first_v = verdicts.get(r["run_id"])
             # a run that reported `partial` itself did not get it right in one go, even when the lead later
             # accepted the work (#1069); `ok` stays the verdict as given
-            partial = (r.get("result") or {}).get("status") == "partial"
+            partial = (r.get("result") or {}).get("status") == "partial" and not r.get("plain_reply")      # #2177
             row["first_right"] = bool(first_v and first_v.get("ok")) and not n_follow and not review_fix \
                 and not partial
             # did what routing picked get it done itself? Not when what was judged is what a later round made of it

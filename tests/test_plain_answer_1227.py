@@ -1,11 +1,13 @@
 """#2177: only a module's clean last turn may supply a plain, unverified answer."""
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from ccx import assessment, latereview, leadview, ledger, modules, owed, receipt, review, verdicts, wholejob
-from ccx.agents import antigravity, declared
+from ccx import assessment, latereview, leadview, ledger, modules, owed, receipt, review, verdicts, ways, wholejob
+from ccx.agents import acp, antigravity, declared
 from ccx.cliparts import read_back
 from ccx.config import Paths
 from test_ccx import FAKES
@@ -68,6 +70,8 @@ def test_structured_reports_keep_their_own_status_and_receipt():
     assert verdicts.how_it_ended({"ok": True, "result": oc.result}) == ("blocked", "partial")
     short = reply('{"status": "done", "summary": "All done", "model": "m1"}')        # what is missing or added is no reason to lose it
     assert short.ok and short.result["summary"] == "All done" and not short.plain_reply
+    null = reply(json.dumps({**report, "next_step": None, "commands_run": None}))
+    assert null.ok and "next_step" not in null.result
     for wrong in (dict(status="ok"), dict(summary=3), dict(files_changed="x"), dict(open_questions=[None])):
         assert not reply(json.dumps({**report, **wrong})).ok
 
@@ -314,6 +318,25 @@ class TestPlain(QEnv):
         said = self.j("verify", out["run_id"], "--ok", "1")
         assert "note" not in said, said
         assert "run_status" not in self.rec(out["run_id"])["verdict"]
+        p = Paths(self.hub)
+        row, = [x for x in ways.pieces(p) if x["run_id"] == out["run_id"]]
+        assert row["first_right"] and not row["rework"] and "partial" not in row
+        assert ledger.rows(p)[0]["plain_reply"]
+
+    def test_the_answer_is_out_before_the_program_has_left(self):
+        self.env.update(FAKE_STAYS_S="60", FAKE_STATUS_ANTIGRAVITY="done")
+        proc = subprocess.Popen([sys.executable, "-I", str(acp.CLIENT), "--module", "demo", "--", sys.executable, str(FAKES / "fake_acp.py"), "acp"],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=self.work, env=self.env)
+        try:
+            proc.stdin.write(b"calculate the answer")
+            proc.stdin.close()
+            seen = next(json.loads(x) for x in proc.stdout if b'"acp.result"' in x)
+            assert proc.poll() is None and "done" in seen["text"]           # so a stop now finds it
+            assert not [x for x in proc.stdout if b'"acp.result"' in x] and proc.wait(30) == 0
+        finally:
+            proc.kill()
+            proc.wait()
+            proc.stdout.close()
 
     def test_failing_check_uses_the_next_configured_attempt(self):
         (self.hub / "ccx" / "tiers.toml").write_text(

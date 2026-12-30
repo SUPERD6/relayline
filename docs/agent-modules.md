@@ -49,7 +49,7 @@ That list is for every sub-agent, so the others get the key too: signing in insi
 End the ACP turn with one [JSON result object](../config/result.schema.json). Use `done`, `partial`, `blocked` or
 `failed` for `status`. Include the answer in `summary`, strings for `verification` (`not-run` if unchecked) and
 `next_step`, and lists of strings for `files_changed`, `commands_run` and `open_questions`. Echo `task_id` and
-`dispatch_id` unchanged when requested. `status` and `summary` are needed; a field of the wrong type makes the object unusable.
+`dispatch_id` unchanged when requested. `status` and `summary` are needed, `null` counts as left out, and a field of the wrong type makes the object unusable.
 
 Only for these experimental modules, a plain final answer on a clean `end_turn` with exit code zero stays in
 `summary` with a JSON format warning. Without evidence, the headline is `UNVERIFIED` and the delivery stays
@@ -68,7 +68,9 @@ and, with late review enabled, keeps the review due if none succeeds. A later in
 write waiting only for review. A structured `partial` still means the writer has work left.
 
 Leave when your input is closed. A program that is still there five seconds later is ended by ccx, and its answer counts;
-one that leaves by itself with a nonzero exit code has failed. A stop that comes as the answer arrives keeps the answer.
+one that leaves by itself with a nonzero exit code has failed. A stop that comes when the program
+has already left keeps the answer. One that comes in those five seconds keeps only a JSON answer, and none from a
+module with a `usage_log`.
 
 Empty replies, malformed result objects, denied requests followed only by prose, early stops, timeouts and nonzero
 exits still fail. ccx also leaves suspected diagnostics (including login, quota and model errors) on the error path.

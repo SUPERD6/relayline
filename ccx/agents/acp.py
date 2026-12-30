@@ -107,7 +107,7 @@ def _module_report(result: dict) -> bool:
     lists = ("files_changed", "commands_run", "open_questions")
     return (result.get("status") in ("done", "partial", "blocked", "failed")
             and "summary" in result and all(isinstance(result.get(k, ""), str) for k in strings)
-            and all(isinstance(result.get(k, []), list) and all(isinstance(x, str) for x in result.get(k, [])) for k in lists))
+            and all(isinstance(v := result.get(k, []), list) and all(isinstance(x, str) for x in v) for k in lists))
 
 
 def _plain_answer(answer: str) -> bool:
@@ -161,6 +161,8 @@ def parse(spec: Spec, stdout: str, stderr: str, rc: int) -> Outcome:
     if not error and not failed:
         out.result = _json_from_text(answer)
         if spec.module and rc == 0 and stop == "end_turn":
+            if out.result is not None:           # null says what a missing field says
+                out.result = {k: v for k, v in out.result.items() if v is not None}
             if out.result is not None and not _module_report(out.result):
                 out.result, out.kind, out.error = None, "error", "the last message is a JSON object without a usable status and summary, or with a field of the wrong type"
                 return out
