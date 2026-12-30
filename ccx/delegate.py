@@ -1815,6 +1815,21 @@ def hold_limits(p: Paths, req: Request, prev: dict, cfg: dict) -> dict:
     return joblimits.within(cfg, req.job_limits)
 
 
+def begun_at_page(p: Paths, req: Request, carried: dict | None, cfg: dict) -> tuple[dict | None, dict]:
+    """`carried_on`, with what was said at the page of a job that this run begins: there is no earlier run to inherit it from. It
+    holds whatever the review mode is by now, which may have been changed since the plan was shown."""
+    if req.job_limits is None and req.mode == "write":
+        req.job_limits = joblimits.asked(p, req.run_id or os.environ.get("CCX_RUN_ID") or "")
+        cfg = joblimits.within(cfg, req.job_limits)
+    return carried, cfg
+
+
+def _named_before(req: Request, prev: dict, cfg: dict, next_leg: bool) -> str | None:
+    """The reviewer that the person gave the job by name (joblimits.reviewer_of)."""
+    named = joblimits.reviewer_of(cfg, prev, req.job_limits)
+    return handover.reviewer(req, {**prev, "reviewer": named}) if next_leg else named
+
+
 def carried_on(p: Paths, req: Request, cfg: dict) -> tuple[dict | None, dict]:
     """(ccx's own last run in the conversation that `--carry-on` goes on with: the same job. None: there is none, or its record
     cannot be read; the settings that go with what was said of it, which holds then too, as for work that is begun anew)."""
@@ -1944,7 +1959,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if req.review != "off" and not req.side_message:
             if req.reviewer and req.review is None:
                 req.review = "on"         # named now: it wins over an `off` of the earlier run
-            if not req.reviewer and (named := handover.reviewer(req, prev) if next_leg else prev.get("reviewer")):
+            if not req.reviewer and (named := _named_before(req, prev, cfg, next_leg)):
                 req.reviewer, req.reviewer_kept = named, True
                 if req.review == "auto":
                     req.review = "on"     # as a name always does
@@ -1970,7 +1985,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if req.tier == "auto":
             req.tier = prev.get("tier", "T2")
 
-    carried, cfg = (None, cfg) if prev else carried_on(p, req, cfg)
+    carried, cfg = (None, cfg) if prev else begun_at_page(p, req, *carried_on(p, req, cfg))
     if req.review is None:                 # nothing to inherit from (a fresh run, or a new task in an old session)
         req.review = "auto"
     if req.reviewer and not (req.reviewer_kept or req.review_round):    # refused before a run folder is made; work

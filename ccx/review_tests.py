@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 from .fixrounds import fix_rounds
 from .keyfiles import is_key
-from .paidreview import limits
+from .paidreview import cannot_review, limits, per_token
 from .printed import file_name
 from .request import Request
 from .review_task import inputs, normalized_quote, task_quote
@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from .config import Paths
+    from .writers import Writer
 
 
 def mode(rc: dict) -> str:
@@ -265,42 +266,71 @@ def execute(tree: Path, evidence: Path, task: str | tuple[str, ...], timeout: fl
     return out
 
 
-def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
-               candidates: list, why: str, cancel=None, *,
-               run_agent: Callable[[Request, Paths], dict]) -> None:
-    from . import learn
-    from .livecap import tokens
-    from .metering import attempts_of, usage_unread
-    from .rungs import split_rung
-    record["review_test_mode"] = "tests"
-    task_display, task = inputs(p, req, record, run_dir)
-    out = unknown("no reviewer from another vendor installed", independent=False, usd=0.0, native_usd=0.0,
-                  reviewer_calls=[], reason=why)
-    record["review"] = out
-    writers = implementation_writers(req, record, cfg)
-    if not candidates:
-        if len(writers) > 1:
-            out["unknown_reasons"] = ["no test reviewer available from a vendor independent of all writers"]
-        if record.get("writer_history_incomplete"):
-            out["unknown_reasons"].append(UNKNOWN_WRITERS_NOTE)
-        return
+def select_reviewer(p: Paths, cfg: dict, candidates: list, writers: tuple[Writer, ...],
+                    incomplete: bool = False, *, no_candidate: str = ""
+                    ) -> tuple[tuple[str, str, str] | None, list[str]]:
+    """The requested test reviewer and any reasons it cannot start, for the page and the run alike."""
+    from . import agents, allowlist
+    from .review_contract import reviewer
     rc = cfg.get("review") or {}
-    from .review_contract import before_change, reviewer
+    excluded = rc.get("takes_no_part") or ()
+    excluded_note = f"asked to take no part in this job: {', '.join(excluded)}" if excluded else ""
     try:
-        agent, model, effort = reviewer(candidates, rc)
+        selected = reviewer(candidates, rc, providers=cfg.get("providers") or ())
     except ValueError as exc:
-        out["unknown_reasons"] = [str(exc)]
-        return
+        return None, [str(exc)]
+    if selected is None:
+        reasons = [no_candidate or ("no test reviewer available from a vendor independent of all writers"
+                                    if len(writers) > 1 or excluded else "no reviewer from another vendor installed")]
+        if excluded_note:
+            reasons.append(excluded_note)
+        if incomplete:
+            reasons.append(UNKNOWN_WRITERS_NOTE)
+        return None, reasons
+    agent, model, _ = selected
     reasons = []
     if writer_vendor(agent, writers, cfg) is not False:
         reasons.append("same vendor: review does not count as independent")
-    if record.get("writer_history_incomplete"):
+    if incomplete:
         reasons.append(UNKNOWN_WRITERS_NOTE)
-    requested = f"{agent}:{model}:{effort}"
-    out.update(by=requested, independent=not reasons)
-    if reasons:
+    # tests_model can change both agent and model after the candidates were filtered.
+    if agent in excluded:
+        reasons.append(f"{agent} is to take no part in this job" if candidates else excluded_note)
+    if not reasons and rc.get("tests_model"):
+        choice = allowlist.verdict(cfg, agent, model)
+        if not choice["allowed"]:
+            reasons.append(choice["why"])
+        # A subscription named with a model needs no T1. A metered agent must already qualify via "by" or "also".
+        elif per_token(cfg, agent) and not any(a == agent for a, _, _ in candidates):
+            reasons.append(f"{agent} is billed per token and is not an eligible test reviewer for this job")
+        elif why := cannot_review(cfg, ":".join(selected), agents.find_bin, p):
+            reasons.append(f"{agent} is not an eligible test reviewer: {why}")
+    return selected, reasons
+
+
+def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
+               candidates: list, why: str, cancel=None, *,
+               run_agent: Callable[[Request, Paths], dict], no_candidate: str = "") -> None:
+    from . import learn
+    from .livecap import tokens
+    from .metering import attempts_of, usage_unread
+    from .review_contract import before_change
+    from .rungs import split_rung
+    record["review_test_mode"] = "tests"
+    task_display, task = inputs(p, req, record, run_dir)
+    writers = implementation_writers(req, record, cfg)
+    selected, reasons = select_reviewer(p, cfg, candidates, writers, bool(record.get("writer_history_incomplete")),
+                                        no_candidate=no_candidate)
+    out = unknown("test review not started", independent=not reasons, usd=0.0, native_usd=0.0,
+                  reviewer_calls=[], reason=why)
+    record["review"] = out
+    if selected:
+        out["by"] = ":".join(selected)
+    if reasons or not selected:
         out["unknown_reasons"] = reasons
         return
+    agent, model, effort = selected
+    requested = out["by"]
     if cancel is not None and cancel.is_set():
         out["unknown_reasons"] = ["review cancelled"]
         return
