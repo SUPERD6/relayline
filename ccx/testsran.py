@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
-from .coverage import ONLY_LISTS, _drop_redirects, _parts, asked, only_tests
+from .coverage import ONLY_LISTS, drop_redirects, parts_of, asked, only_tests
 from .testrules import is_test_file
 
 NOTE = "its pass says nothing about the work: give the check a command that runs the tests"
@@ -55,7 +55,7 @@ def _script(tok: str) -> bool:
 
 
 def _runs_tests(toks: list[str]) -> bool:
-    toks = [x for t in _drop_redirects(toks) if (x := t.strip("()"))]
+    toks = [x for t in drop_redirects(toks) if (x := t.strip("()"))]
     while toks and (toks[0] in _BEFORE or re.match(r"\w+=", toks[0])):
         toks = toks[1:]
     if not toks or _name(toks[0]) in _NO_RUN:
@@ -83,7 +83,7 @@ def _runs_tests(toks: list[str]) -> bool:
 
 def named(cmd: str) -> bool:
     """Does one of its simple commands say that it runs tests?"""
-    return any(_runs_tests(toks) for toks in _parts(cmd))
+    return any(_runs_tests(toks) for toks in parts_of(cmd))
 
 
 # ---- what does its output say? ------------------------------------------------------------------------------------

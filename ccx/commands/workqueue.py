@@ -17,7 +17,7 @@ from pathlib import Path
 from .. import cliparts, decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
     own_files, personcheck, plan_check, printed, queue as wq, remotemain, resources, same_task, takeover_run, unattended, verdicts, viewdata, waitcount, \
     waitlist, wholejob
-from ..assessment import assess, late_problems, open_issues, review_of, review_status
+from ..assessment import assess, late_problems, not_seen_to_run, open_issues, review_of, review_status
 from ..budget_hold import Holds, left_of
 from ..check_shell import refuse_unless_every_line_runs
 from ..config import LimitWrong, load_config, paths, require_hub
@@ -1999,7 +1999,11 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         actions.append("review the unverified work, then `ccx q accept " + " ".join(pending) + "`")
         # ccx's own words only: the notice at the end of a `--bg` batch carries this line, and a program's name is the
         # sub-agent's
-        if odd := [i for i, rec in records.items() if check_not_counted(rec)]:
+        uncounted = [i for i, rec in records.items() if check_not_counted(rec)]
+        if silent := [i for i in uncounted if not_seen_to_run(records[i]["check"])]:
+            actions.append(f"the check of {', '.join(silent)} ended well but does not show that any test ran, so it is not counted: "
+                           "look at the work before you accept it")
+        if odd := [i for i in uncounted if i not in silent]:
             actions.append(f"the check of {', '.join(odd)} passed but is not counted: it may have run a program from the "
                            "task directory that is new or changed since the run began, or nobody can tell since when; "
                            "`ccx q ls` names it, read it first")

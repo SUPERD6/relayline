@@ -13,6 +13,7 @@ from ccx.assessment import check_status  # noqa: E402
 from ccx.check_shell import only_commands  # noqa: E402
 from ccx.dispatch import baseline_capable  # noqa: E402
 from ccx.receipt import evidence  # noqa: E402
+from ccx.testsran import answer  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
 
@@ -49,10 +50,10 @@ class TestTargets(unittest.TestCase):
             for between in (" & ", "\n", " &\n"):
                 self.assertFalse(cv.only_tests(f"pytest tests{between}{more}"), between)
                 self.assertFalse(baseline_capable(f"pytest tests{between}{more}"), between)
-                self.assertEqual(cv.none_ran(f"pytest --co tests{between}{more}"), "")
+                self.assertEqual(answer(f"pytest --co tests{between}{more}").ran, "unknown")
         self.assertTrue(cv.only_tests("cd sub\npytest a &\npytest b | tail -1"))
         self.assertTrue(cv.only_tests("pytest a & pytest b & wait"))
-        self.assertIn("only lists", cv.none_ran("pytest --co tests & wait"))
+        self.assertIn("only lists", answer("pytest --co tests & wait").why)
         self.assertTrue(baseline_capable("pytest a\npytest b"))
         self.assertEqual(cv.names_of("bash tools/a.sh & bash tools/b.sh\nbash tools/c.sh", ["tools/a.sh", "tools/b.sh", "tools/c.sh"]),
                          ["tools/a.sh", "tools/b.sh", "tools/c.sh"])
@@ -71,23 +72,27 @@ class TestTargets(unittest.TestCase):
         for cmd in ("pytest --collect-only -q tests/test_x.py", "python -m pytest --co tests", "pytest -qV", "pytest --fixtures",
                     "PYTEST_ADDOPTS='--collect-only -q' pytest tests", "export PYTEST_ADDOPTS=--co; pytest tests",
                     "pytest -o addopts=--collect-only tests", "pytest --setup-plan tests | tail -3", "python -m unittest -h"):
-            self.assertIn("only lists", cv.none_ran(cmd), cmd)
+            self.assertEqual(answer(cmd).ran, "no", cmd)
+            self.assertIn("only lists", answer(cmd).why, cmd)
             self.assertIsNone(cv.parse(cmd), cmd)
-        # one part that runs them is enough; a value is no option; and what else a command does is not known
+        # one part that runs them is enough, once its output says so; a value is no option; and what else a command does is not known
         for cmd in ("pytest --co tests && pytest tests", "pytest -k --collect-only tests", "pytest tests", "ruff . && pytest --co tests"):
-            self.assertEqual(cv.none_ran(cmd), "", cmd)
+            self.assertEqual((answer(cmd).ran, answer(cmd, "3 passed in 0.01s").ran), ("unknown", "yes"), cmd)
         self.assertEqual(cv.parse("pytest --co tests/b && pytest tests/a"), (["tests/a"], []))
 
     def test_what_the_output_says_when_the_settings_file_lists_only(self):
         for said in ("13 tests collected in 0.02s", "===== 2/3 tests collected (1 deselected) in 0.01s =====", "no tests ran in 0.00s",
-                     "sss\n3 skipped in 0.01s", "== 3 skipped, 1 warning in 0.01s ==", "Ran 0 tests in 0.000s\n\nOK",
-                     "Ran 2 tests in 0.000s\n\nOK (skipped=2)"):
-            self.assertIn("ran no test", cv.none_ran("pytest tests", said), said)
-        for said in ("", "3 passed in 0.01s", "=== 1 passed, 3 skipped in 0.01s ===", "1 xfailed in 0.01s", "Ran 2 tests in 0.000s\n\nOK (skipped=1)",
-                     "3 skipped in 0.01s\n1 passed in 0.02s", "I waited 3 skipped steps"):
-            self.assertEqual(cv.none_ran("pytest tests", said), "", said)
-        self.assertEqual(cv.none_ran("pytest tests/a; pytest tests/b", "3 skipped in 0.01s"), "")      # only the end of it may be here
-        self.assertEqual(cv.none_ran("make test", "3 skipped in 0.01s"), "")
+                     "sss\n3 skipped in 0.01s", "== 3 skipped, 1 warning in 0.01s ==", "Ran 0 tests in 0.000s\n\nOK"):
+            self.assertEqual(answer("pytest tests", said).ran, "no", said)
+            self.assertIn("ran no test", answer("pytest tests", said).why, said)
+        for said in ("3 passed in 0.01s", "=== 1 passed, 3 skipped in 0.01s ===", "1 xfailed in 0.01s", "Ran 2 tests in 0.000s\n\nOK (skipped=1)",
+                     "3 skipped in 0.01s\n1 passed in 0.02s"):
+            self.assertEqual(answer("pytest tests", said), ("yes", ""), said)
+        # #2314: not known is an answer of its own, and never a pass
+        for cmd, said in (("pytest tests", ""), ("pytest tests", "I waited 3 skipped steps"), ("make test", "3 skipped in 0.01s"),
+                          ("pytest tests/a; pytest tests/b", "3 skipped in 0.01s"),                # one report of two
+                          ("python -m unittest", "Ran 2 tests in 0.000s\n\nOK (skipped=2)")):      # a skipped class counts as skipped only
+            self.assertEqual(answer(cmd, said).ran, "unknown", (cmd, said))
 
     def test_what_may_leave_tests_out(self):
         self.assertEqual(cv.parse("pytest --lf tests"), (["tests"], ["--lf"]))
@@ -319,7 +324,7 @@ class TestReceipt(Env):
             self.assertIn("test", out["check"]["weak"])
             self.assertIn("covers: nothing", out["check"]["covers"])
             rec = json.loads((self.hub / "ccx" / "runs" / out["run_id"] / "run.json").read_text(encoding="utf-8"))
-            self.assertEqual((check_status(rec), evidence(rec)["evidence_level"]), ("weak", "unverified"))
+            self.assertEqual((check_status(rec), evidence(rec)["evidence_level"]), ("unconfirmed", "unverified"))
 
 
 if __name__ == "__main__":

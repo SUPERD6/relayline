@@ -1199,6 +1199,8 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
             why = why_stop(said_now, ok=_run_ok(last))
             if not why and said_now["review"] == "mutual" and said_now["decision"] != "accepted":
                 why = f"only {MUTUAL}"           # as for one never rejected (verdicts.how_it_ended): the person decides
+            if not why and said_now["check"] == "unconfirmed" and "accepted" != said_now["decision"] and said_now["review"] != "passed":
+                why = "its check does not show that a test ran"         # #2314: no answer, so nothing speaks for it
             if why:
                 why = why.replace("the previous step's", "its").replace("the previous step", "it")
                 it["rejected"] = (f"an earlier run of it was rejected and the newer run {new} has not passed ({why}): "

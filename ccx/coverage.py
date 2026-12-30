@@ -73,7 +73,7 @@ def _split(cmd: str) -> list[tuple[list[str], str]]:
     return out
 
 
-def _parts(cmd: str) -> list[list[str]]:
+def parts_of(cmd: str) -> list[list[str]]:
     """The simple commands of a check (_split)."""
     return [toks for toks, _ in _split(cmd)]
 
@@ -96,7 +96,7 @@ _SHOW_ONLY = {"tail", "head", "tee", "cat", "echo", "true", "set", "export", "wa
 def only_tests(cmd: str) -> bool:
     """Every simple command in `cmd` is a pytest / unittest run, a `cd`, or only shows output: nothing else (a
     script, a build, another checker) adds evidence of its own."""
-    for toks in _parts(cmd):
+    for toks in parts_of(cmd):
         if not toks or _runner(toks) is not None or (toks[0] == "cd" and len(toks) == 2):
             continue
         if toks[0].rsplit("/", 1)[-1].lower().removesuffix(".exe") in _SHOW_ONLY:
@@ -105,8 +105,8 @@ def only_tests(cmd: str) -> bool:
     return True
 
 
-def _drop_redirects(args: list[str]) -> list[str]:
-    """Without shell redirections: _parts() splits `2>&1` into '2', '>&', '1' and `> out.txt` into '>', 'out.txt'."""
+def drop_redirects(args: list[str]) -> list[str]:
+    """Without shell redirections: parts_of() splits `2>&1` into '2', '>&', '1' and `> out.txt` into '>', 'out.txt'."""
     out, skip = [], False
     for t in args:
         if skip:
@@ -263,7 +263,7 @@ def asked(cmd: str, settings: Callable[[str, list[str], str], list[str]] | None 
         if r is None:
             continue
         kind, args = r
-        given, words = _options(kind, [*(always if kind == "pytest" else []), *_drop_redirects(args)])
+        given, words = _options(kind, [*(always if kind == "pytest" else []), *drop_redirects(args)])
         its = settings(base, words, next((v for o, v in given if o in ("-c", "--config-file") and v), "")) if settings and kind == "pytest" else []
         for opt, val in given[:]:             # what the settings file adds, given here instead
             if kind == "pytest" and opt in ("-o", "--override-ini") and (val or "").startswith("addopts="):
@@ -454,7 +454,7 @@ def _lost(old: str, new: str, cmd: str, cwd: Path, repo: Path) -> bool:
     by which files the settings of the test runner take for tests, or by what the command picks?"""
     was, now = (_rel(repo / f, cwd) or f for f in (old, new))
     if old.lower().endswith(JS_CODE):
-        return jstests.lost(old, new, cmd, _parts, cwd, repo, is_test_file(old))
+        return jstests.lost(old, new, cmd, parts_of, cwd, repo, is_test_file(old))
     if not old.lower().endswith(".py"):
         return False
     told = asked(cmd, lambda base, words, conf: addopts(_common(cwd / base, words), repo, cwd / base / conf if conf else None))
@@ -545,7 +545,7 @@ def named_in(cmd: str, diff: str) -> list[str]:
 
 def names_of(cmd: str, files: list[str]) -> list[str]:
     """`named_in`, for a list of files."""
-    words = {_key(t) for part in _parts(cmd) for t in part}
+    words = {_key(t) for part in parts_of(cmd) for t in part}
     words |= {_RECIPES[w] for w in words if w in _RECIPES}
     return [f for f in dict.fromkeys(files) if _key(f) in words or _key(f).rpartition("/")[2] in words]
 
