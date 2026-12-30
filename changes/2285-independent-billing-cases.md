@@ -1,0 +1,1 @@
+- Test unattended queue alarms with separate projects for a paid item and automatic paid routing. Neither check relies on how often the other item can retry (#2285).
