@@ -16,7 +16,8 @@ a record still `running` whose ccx process is gone (#1233); while that process i
 number is ended as before. A kill request alone is never proof of exit (#1340). `killed` in an answer: this stop's
 signal reached the sub-agent, or it saw it end. Mostly false when the run's own ccx was first (`kind` still says it was
 stopped), and false where the end could not be confirmed.
---abandon claims the run's final record without sending a request or touching the process.
+--abandon claims the run's final record without sending a request or touching the process. The run's own ccx, when it is
+still there, then starts no agent any more and ends one whose PID it had not recorded yet.
 """
 from __future__ import annotations
 
@@ -450,20 +451,23 @@ def _unknown(run_id: str, rec: dict, why: str = "", left=None) -> dict:
 def record_guard(run_dir, *, required=False):
     """Serialize abandonment with the live owner's intermediate run.json writes."""
     try:
-        lock = oslock.take(run_dir / "record.lock", 5, lambda: oslock.Unlockable("run record is busy"))
-    except oslock.Unlockable as e:
+        lock = oslock.take(run_dir / "record.lock", 5, lambda: oslock.Busy("run record is busy"))
+    except (oslock.Unlockable, oslock.Busy) as e:
         if required:
             raise RuntimeError(f"Cannot abandon without locking the run record: {e}") from e
-        yield                    # the owner still checks final.lock before writing, even on timeout
+        # Busy (False): the owner can still save ordinary progress, but cannot safely register a PID. No lock can be had
+        # there (None): --abandon is usually refused as well, so the PID is written as ever and `ccx stop` finds the agent.
+        yield None if isinstance(e, oslock.Unlockable) else False
         return
     try:
-        yield
+        yield True
     finally:
         oslock.let_go(lock)
 
 
 def _abandon(p: Paths, run_id: str) -> dict:
-    why = "Abandoned without stopping the process. It may still be running."
+    why = ("Abandoned. A registered agent may still be running. If it was still starting without a recorded "
+           "PID, its ccx process cancels the launch or ends the agent.")
     rec = ledger.load_run(p, run_id)
     if rec.get("state") == "running":
         asked, behind = time.time(), lead.behind()
@@ -857,8 +861,8 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
         if rec.get("state") == "running":
             if preparing and not rec.get("pid"):    # #1046: the request is in; the run sees it before the sub-agent
                 out.update(requested=True, why=(
-                    "stop requested. The run is still preparing (the sub-agent has not started): it stops once the "
-                    "preparing steps are done, before it starts the sub-agent, and ends as user_stopped. If it is "
+                    "stop requested. The run is still preparing (no sub-agent PID recorded). Its ccx process "
+                    "cancels the launch, or ends the agent if its PID could not be written down, and ends the run as user_stopped. If it is "
                     "still running after a while (its ccx process may already be gone), run `ccx stop "
                     f"{run_id}` again once nothing has changed in it for 10 minutes: that closes it (or the sweep behind "
                     f"`ccx show` has closed it as interrupted by then). See `ccx show {run_id}`."))
@@ -874,7 +878,8 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
                     f"Check `ccx show {run_id}`."))
             else:       # the request is in and will be honoured; the run is not stopped yet (exit 0, like another machine)
                 out.update(requested=True, why=(
-                    "stop requested. The run is past the sub-agent (it is running the check or the review): a running "
+                    "stop requested. The run is past the sub-agent (it is running the check or the review), or is ending one whose "
+                    "PID it could not write down: a running "
                     "check is ended within about a second, a review is not interrupted. It starts nothing more (no "
                     "review, no fix round) and ends as user_stopped, or, when nothing was left to run, finished with "
                     f"stop_requested set (no auto-merge). See `ccx show {run_id}`."))

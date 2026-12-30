@@ -1713,16 +1713,24 @@ def _asked(req: Request) -> dict:
     return {"who": "ccx"} if req.review_round or req.merge_of or req.caller in ("ccx-review", "ccx-test-review") else behind()
 
 
-def _write_record(run_dir: Path, record: dict) -> None:
-    """An abandoned agent can still report a session or exit. Keep its owner's
-    intermediate writes from replacing the final record made by --abandon."""
+def _write_record(run_dir: Path, record: dict, registered: threading.Event | None = None) -> bool | None:
+    """False if another writer closed the run first. Decide under the same lock as --abandon:
+    once the PID is written, closing the record leaves that agent running."""
     from . import stop
     if record.get("state") == "running":
-        with stop.record_guard(run_dir):
-            if not (run_dir / "final.lock").exists():
-                ledger.write_record(run_dir, record)
+        with stop.record_guard(run_dir) as locked:
+            if (run_dir / "final.lock").exists():
+                return False
+            if locked is False and record.get("pid"):
+                return None      # never race --abandon to publish a PID without the lock
+            ledger.write_record(run_dir, record)
+            if locked is None and (run_dir / "final.lock").exists():
+                return False     # no lock for this ccx, but one for whoever closed the run meanwhile
+            if registered is not None and record.get("pid"):
+                registered.set()  # publish before --abandon can claim final.lock, even if the checkpoint fails
     else:
         ledger.write_record(run_dir, record)
+    return True
 
 
 def _closed_by_another(p: Paths, run_id: str, run_dir: Path) -> dict:
@@ -2346,17 +2354,17 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         finally:
             look_at_git_config()
 
-    def write_on_the_way(write=lambda: _write_record(run_dir, record)) -> None:
+    def write_on_the_way(write=lambda: _write_record(run_dir, record)):
         """Something the run can do without: a full disk (#1876) does not end it. The next write has the record's news."""
         try:
-            write()
+            return write()
         except OSError as e:
             if not diskroom.is_full(e):
                 raise
 
     def on_session(sid: str) -> None:
-        record["session_id"] = sid
-        write_on_the_way()                   # crash from here on -> `ccx resume <run_id>` still works
+        record["session_id"] = sid           # once written, `ccx resume <run_id>` still works after a crash
+        write_on_the_way(lambda: _write_record(run_dir, record, registered))       # the first PID write may have been busy or failed
         if req.task and req.step:
             write_on_the_way(lambda: learn.checkpoint(p, cwd, "session", req.task, str(req.step), sid))
 
@@ -2438,7 +2446,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                   and not req.review_round and req.risk not in ("visible", "critical") and trigger(rcfg) == "auto")
     defer_review = checks.defer_review or could_skip or bool(walking)       # the reviewer reads how the steps went
 
-    def on_start(pid: int) -> None:
+    def on_start(pid: int) -> bool | None:
         # what `ccx stop` needs: the child's process tree, and whether this ccx process is still there to close it
         record.update(pid=pid, ccx_pid=os.getpid(), host=socket.gethostname(), child=Path(inv.argv[0]).name)
         # #1045: who those two numbers are now, so a later reader can tell a number another process took over
@@ -2448,7 +2456,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 record[key] = start
             else:
                 record.pop(key, None)
-        write_on_the_way()
+        return write_on_the_way()       # True: registered, False: already closed, None: busy or full (#1876)
 
     if req.progress and _progress_wanted():
         threading.Thread(target=_progress, args=(record, beat), daemon=True).start()
@@ -2808,8 +2816,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             _log.add(line)
             if _cap:
                 _cap.add(line)
+        registered = threading.Event()  # each attempt starts with a new child
         try:
-            oc, so, se = execute(cli, inv, timeout, child_env,
+            oc, so, se = execute(cli, inv, timeout, child_env, registered=registered,
                                  on_session=on_session, watch=watch, watch_every=watch_every,
                                  on_start=on_start, stop_file=stop_file, stall_sec=stall_sec, on_line=on_line)
         except BaseException as cut:
