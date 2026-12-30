@@ -188,24 +188,42 @@ def test_a_ccx_among_them_is_left_out_with_all_that_is_its(work):
 def test_a_look_that_does_not_come_to_its_end_keeps_what_it_found_and_says_so(work, monkeypatch):
     words_of, programs, stuck = runners._words_of, runners._programs, threading.Event()
 
+    reading_last = threading.Event()
+    children = []
+
+    def start(name, env):
+        folder = work / name
+        folder.mkdir()
+        child = subprocess.Popen([sys.executable, "-c", LATE], cwd=folder, env=env, start_new_session=True)
+        children.append(child)
+        ready = folder / "late.pid"
+        assert wait_for(lambda: ready.exists() or child.poll() is not None)
+        assert recorded(ready) == [child.pid] and child.poll() is None
+        return child
+
     def words(pid):
         if pid == last.pid:
+            reading_last.set()
             stuck.wait(30)
         return words_of(pid)
-    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], env={**os.environ, "CCX_PARENT_RUN": RUN},
-                         start_new_session=True)
-    last = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+
+    # Wait for both interpreters to report their own PIDs before taking the one snapshot (#2306).
+    env = dict(os.environ)
+    env.pop("CCX_PARENT_RUN", None)
     try:
+        p = start("first", {**env, "CCX_PARENT_RUN": RUN})
+        last = start("last", env)
         listed = programs()                    # before the time runs: on a slow machine this alone can take half a second (#2072)
         monkeypatch.setattr(runners, "_programs", lambda: {n: listed[n] for n in (p.pid, last.pid)})
         monkeypatch.setattr(runners, "_words_of", words)
         left, whole = runners.still_at_work(RUN)
+        assert reading_last.is_set()
         assert whole is False and [n for n, _, _ in left] == [p.pid]
         monkeypatch.setattr(runners, "_programs", mock.Mock(side_effect=OSError("not readable here")))
         assert runners.still_at_work(RUN) == ([], False)
     finally:
         stuck.set()
-        for x in (p, last):
+        for x in children:
             x.kill()
             x.wait(10)
     oc = go(work, "leaves")
