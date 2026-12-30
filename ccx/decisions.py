@@ -97,16 +97,20 @@ def decide(root: Path, question_id: str, answer: str, *, expected: str | None = 
             if not held() or not os.path.samestat(owner, root.stat()):
                 raise ValueError("answer_conflict")
 
+        target = source
+
         def check_source(opened, head, lines, *, rewritten=None):
-            nonlocal source
+            nonlocal target
             check()
+            # Every attempt to replace the header must still see the original. Only the append uses the new file.
+            before = source if rewritten is not None else target
             # A sync can preserve size and mtime. Keep the lines behind the checked question even across a move.
-            if (source is None or opened is None or not os.path.samestat(source, opened)
-                    or source.st_size != opened.st_size or source.st_mtime_ns != opened.st_mtime_ns
+            if (before is None or opened is None or not os.path.samestat(before, opened)
+                    or before.st_size != opened.st_size or before.st_mtime_ns != opened.st_mtime_ns
                     or _journal(owner.st_ino, opened, head) != q["journal_id"] or lines != original_lines):
                 raise ValueError("answer_conflict")
             if rewritten is not None:
-                source = rewritten  # only our own temporary file can continue this journal
+                target = rewritten
 
         queue._append_many(root, [{"ev": "update", "id": i, "questions": questions}], check, check_source=check_source)
         return question

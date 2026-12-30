@@ -11,7 +11,7 @@ whole line), and that copy is what counts:
 The project's file stays complete, so an older ccx still works with it. The first line of a copy says whose it is:
 {"ev": "queue", "fmt": 1, "ccx": version, "root": folder, "node": the folder's number on its disk, "ts": when it was begun,
 "no": [number, path] of folders of which the person said that this is not their queue, "twin": see `_twins`,
-"origin": the earlier journal's identity when this copy continues it in a different file}.
+"origin": the earlier journal's identity, "origin_file": the file ccx carried it into}.
 
 The queues that were there before this version are copied as they are, once, for every project ccx knows (`begin`),
 before anything is written or an agent is started; queues/begun.json says that this was done. A queue ccx meets later
@@ -166,14 +166,19 @@ def _is_file(f: Path) -> bool:
 _heads_of: dict[Path, tuple] = {}
 
 
+def _file_id(source: os.stat_result) -> list:
+    return [source.st_dev, source.st_ino, getattr(source, "st_birthtime_ns", None)]
+
+
 def journal_id(source: os.stat_result | None, head: dict) -> tuple:
     """A fresh copy (including one without an origin) belongs to the file we read. Carry that identity across
     takeover and header rewrites only. A replacement can have the same folder, time and every event."""
-    if isinstance(origin := head.get("origin"), list):
-        return tuple(origin)
     if source is None:
         return head.get("node"), head.get("ts")
-    return head.get("node"), head.get("ts"), source.st_dev, source.st_ino, getattr(source, "st_birthtime_ns", None)
+    current = _file_id(source)
+    if head.get("origin_file") == current and isinstance(origin := head.get("origin"), list):
+        return tuple(origin)
+    return head.get("node"), head.get("ts"), *current
 
 
 def _first(f: Path, wait: float) -> tuple[dict, bytes]:
@@ -390,11 +395,10 @@ def hold(lock: Path, wait: float, busy):
             oslock.let_go(f)
 
 
-def _head(root: Path, no=None, *, origin=None) -> bytes:
-    return (json.dumps({"ev": "queue", "fmt": FMT, "ccx": __version__, "root": str(Path(root).resolve()),
-                        "node": _node(root), "ts": time.time(), **({"no": no} if no else {}),
-                        **({"origin": origin} if origin else {})}, ensure_ascii=False)
-            + "\n").encode("utf-8", "surrogatepass")
+def _head(root: Path, no=None, *, origin=None) -> dict:
+    return {"ev": "queue", "fmt": FMT, "ccx": __version__, "root": str(Path(root).resolve()),
+            "node": _node(root), "ts": time.time(), **({"no": no} if no else {}),
+            **({"origin": origin} if origin else {})}
 
 
 def _name(root: str) -> str:
@@ -421,19 +425,37 @@ def _put(fh, data: bytes) -> None:
         raise
 
 
-def _replace(f: Path, data: bytes, check_source=None) -> None:
+def _check_path(f: Path, opened: os.stat_result) -> None:
+    """A handle can stay valid after a sync replaces the file at its name."""
+    try:
+        if os.path.samestat(opened, f.stat()):
+            return
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    raise ValueError("answer_conflict")
+
+
+def _replace(f: Path, data: bytes, check_source=None, *, head=None) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_name(f"{f.name}.{uuid.uuid4().hex}.tmp")
     try:
         with open(tmp, "xb", buffering=0) as out:
+            if head is not None:
+                if "origin" in head:  # only this file may carry the previous journal's identity
+                    head = {**head, "origin_file": _file_id(os.fstat(out.fileno()))}
+                data = (json.dumps(head, ensure_ascii=False) + "\n").encode("utf-8", "surrogatepass") + data
             _put(out, data)
             rewritten = os.fstat(out.fileno()) if check_source else None
-        if check_source:
-            # A sync may have updated the moved copy while we prepared its new header.
+
+        def check():
+            # Share the replacement's retry limit even when a reader holds the file.
             sources = {}
-            current = _read(f, sources=sources) or b""
-            check_source(sources.get(f), _event(current.partition(b"\n")[0]), _body(current), rewritten=rewritten)
-        replace(tmp, f)                      # a link is replaced, not followed. Windows: waits for a reader of the file
+            current = _read(f, 0, sources) or b""
+            opened = sources.get(f)
+            check_source(opened, _event(current.partition(b"\n")[0]), _body(current), rewritten=rewritten)
+            _check_path(f, opened)
+
+        replace(tmp, f, check=check if check_source else None)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -483,7 +505,9 @@ def _add(f: Path, data: bytes, check_source=None) -> None:
     with fh:
         whole = fh.read()
         if check_source:
-            check_source(os.fstat(fh.fileno()), _event(whole[:whole.find(b"\n") + 1]), _body(whole))
+            opened = os.fstat(fh.fileno())
+            check_source(opened, _event(whole[:whole.find(b"\n") + 1]), _body(whole))
+            _check_path(f, opened)
         if not whole.endswith(b"\n"):
             cut = whole.rfind(b"\n") + 1
             if _event(whole[cut:]):
@@ -491,6 +515,8 @@ def _add(f: Path, data: bytes, check_source=None) -> None:
             else:
                 os.ftruncate(fh.fileno(), cut)
         _put(fh, data)
+        if check_source:
+            _check_path(f, opened)
 
 
 def begin(p, root: Path | None = None, cwd: Path | str | None = None) -> None:
@@ -510,7 +536,7 @@ def begin(p, root: Path | None = None, cwd: Path | str | None = None) -> None:
                 sources = {}
                 if copy_of(p, r) is None and _is_file(there) and (data := _read(there, 3.0, sources)) is not None:
                     origin = journal_id(sources[there], {"node": _node(r)})
-                    _replace(_room(p, r), _head(r, origin=origin) + _joined(_from_before(_lines(data))))
+                    _replace(_room(p, r), _joined(_from_before(_lines(data))), head=_head(r, origin=origin))
             except OSError as e:
                 if r == here or e.errno in (errno.ENOSPC, errno.EROFS):
                     raise
@@ -643,13 +669,13 @@ def _copy_for(p, root: Path, seen: Seen, check, check_source=None) -> Path:
         check()                                  # still the only writer? before anything is replaced
     if mine:
         if node and seen.head.get("node") != node:       # begun where folders had no number
-            _replace(mine, _head(root, seen.head.get("no"), origin=seen.head["origin"]) + _joined(seen.lines), check_source)
+            _replace(mine, _joined(seen.lines), check_source, head=_head(root, seen.head.get("no"), origin=seen.head["origin"]))
     elif seen.source and seen.source != in_project(root):
         mine = _rename(p, root, seen.source, seen.lines, seen.head, check_source)
     else:
         _twins(p, root)
         mine = _room(p, root)
-        _replace(mine, _head(root) + _joined(seen.lines))
+        _replace(mine, _joined(seen.lines), head=_head(root))
     return mine
 
 
@@ -671,7 +697,7 @@ def _mark(f: Path, **what) -> None:
     new = {**(old := _event(head)), **what}
     if new != old:
         new["origin"] = journal_id(sources[f], old)
-        _replace(f, json.dumps(new, ensure_ascii=False).encode("utf-8", "surrogatepass") + b"\n" + rest)
+        _replace(f, rest, head=new)
 
 
 def _room(p, root: Path) -> Path:
@@ -690,7 +716,7 @@ def _rename(p, root: Path, old: Path, lines: list[bytes], head: dict, check_sour
     no = [x for x in head.get("no") or () if x[0] != _node(root)]               # the person has said yes since
     if old != f:
         replace(old, _room(p, root))
-    _replace(f, _head(root, no, origin=head["origin"]) + _joined(lines), check_source)
+    _replace(f, _joined(lines), check_source, head=_head(root, no, origin=head["origin"]))
     return f
 
 
@@ -726,10 +752,10 @@ def settle_strays(p, root: Path, lines: list[bytes], ok: bool, note: bytes, chec
 def begin_anew(p, root: Path, note: bytes, check) -> None:
     """The person's word on a queue file that was deleted: the queue is empty from now on, the old copy is kept."""
     mine = copy_of(p, root)
-    data = _head(root, _first(mine, 3.0)[0].get("no")) + _joined([note])
+    head = _head(root, _first(mine, 3.0)[0].get("no"))
     check()
     _replace(folder(p) / "old" / _old(mine), _read(mine) or b"")
-    _replace(mine, data)
+    _replace(mine, _joined([note]), head=head)
     _mirror(root, [note])
 
 
