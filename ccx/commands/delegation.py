@@ -2960,7 +2960,7 @@ def register(sub) -> None:
     adv.add_argument("--label")
     r.add_argument("--dry-run", action="store_true", help="show the rungs it would try, the first one and why "
                    "(vendor, model, effort); runs nothing")
-    r.set_defaults(fn=cmd_run)
+    r.set_defaults(fn=cmd_run, job_caps=jobcost.caps_now)
     ak = sub.add_parser("ask", help="quick read-only second opinion from the other agent (low effort)")
     ak.add_argument("brief", nargs="*"); ak.add_argument("--brief-file")
     ak.add_argument("--to", choices=["auto", *DELEGATE_AGENTS, *PROVIDER_AGENTS], default="auto")
@@ -3079,7 +3079,7 @@ def register(sub) -> None:
                     "cannot be compared), a stage still to come would now be done by another agent or model, its last "
                     "stage stopped on a machine problem (kind env), or a snapshot the docs check needs is gone; "
                     "without --yes it lists them and runs nothing")
-    rs.set_defaults(fn=cmd_resume)
+    rs.set_defaults(fn=cmd_resume, job_caps=jobcost.caps_now)
     nc = sub.add_parser("namecheck", help="static check for names no scope defines (NameError waiting to happen) "
                         "in changed Python functions; exit 1 on a hit")
     nc.add_argument("files", nargs="*", help="check these whole files instead of changed functions")

@@ -196,9 +196,6 @@ def _cap(d: dict) -> str | None:
         "it leaves out what has no known price" if free else ""))) or None
 
 
-USD = 2.0          # of a job, where neither the entry nor `[run] max_usd` says
-
-
 class Jobs:
     def __init__(self, state: Path, room: str, actor: str, level: str = "look", *, checks: dict | None = None,
                  max_usd: float | None = None, wait_limit: int = SHORT_WAIT, rules_ok: bool = False):

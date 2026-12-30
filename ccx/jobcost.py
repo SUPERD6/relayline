@@ -10,6 +10,7 @@ import time
 
 from . import daymoney, happened, ledger, livecap, onlyperson, readscope, subagents
 from .config import load_config
+from .joblimits import PLACES
 from .metering import of_reviews
 from .receipt import _spent, _tokens, _unknown, _unread
 from .request import Request
@@ -17,6 +18,7 @@ from .runroot import queue_piece
 from .wholejob import is_side
 
 CAPS = ("max_usd", "max_tokens")
+CONNECTION_USD = 2.0          # of a job that a connection starts, where neither its entry nor `[run] max_usd` says
 NEXT = "give a higher cap for the whole job, or do the rest yourself"
 
 
@@ -38,10 +40,7 @@ def usual(req, cfg: dict) -> None:
 def from_settings(cfg: dict, *, connection: bool = False) -> float | None:
     """`[run] max_usd`; a connection still has a ceiling when the general setting means no limit."""
     amount = usd((cfg.get("run") or {}).get("max_usd"))
-    if connection and not amount:
-        from .mcp_jobs import USD
-        return USD
-    return amount
+    return amount or (CONNECTION_USD if connection else None)
 
 
 def usd(v) -> float | None:
@@ -334,10 +333,9 @@ def _connection_default(prev: dict) -> bool:
 
 
 def of_connection(job: tuple | None, legacy: float | None) -> bool:
-    """Is an MCP connection's cap all that this job ever had, in each of its runs? Then a higher one, which only the person can
-    write into the connection's entry, counts for it as well. A run whose record is gone may have had another, and the page
-    and the API have no entry: what they give is `[run]`'s."""
-    from .apistart import PLACES
+    """Did an MCP connection begin this job, and is the connection's cap all it ever had, in each of its runs? Then a higher one,
+    which only the person can write into the connection's entry, counts for it as well. A first run whose record is gone may have
+    had another, and the page and the API have no entry: what they give is `[run]`'s."""
     if not job or legacy or any(job[1].values()):
         return False
     return all(_connection_default(r) and r.get("asked_by") not in PLACES for r in job[0].values())

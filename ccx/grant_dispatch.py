@@ -13,7 +13,7 @@ from .userfile import user_file
 
 COMMANDS = {"run", "resume", "q run", "q resume"}
 # Bind new options and new item fields unless explicitly exempted.
-_TRANSPORT = {"fn", "grant", "approved", "bg", "wait", "help_all", "_explicit"}
+_TRANSPORT = {"fn", "job_caps", "grant", "approved", "bg", "wait", "help_all", "_explicit"}
 _PROGRESS = {"updated", "status", "blocked_by"}
 
 

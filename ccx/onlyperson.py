@@ -184,15 +184,13 @@ def _over(a) -> bool:
     typed = {k: v for k in ("max_usd", "max_tokens") if isinstance(v := getattr(a, k, None), (int, float))}
     if not typed or getattr(a, "dry_run", False):
         return False
-    from . import jobcost, ledger
+    from . import ledger
     from .config import load_config, paths
+    on = getattr(a, "run_id", None) or getattr(a, "after", None)
+    job_caps = a.job_caps if on else None                   # jobcost.caps_now, from where the command's options are
     try:
-        on = getattr(a, "run_id", None) or getattr(a, "after", None)
         p = paths()
-        if on:
-            _, _, have, _ = jobcost.caps_now(p, ledger.load_run(p, on))
-        else:
-            have = load_config(p).get("run") or {}
+        have = job_caps(p, ledger.load_run(p, on))[2] if on else load_config(p).get("run") or {}
         return any((cap := have.get(k)) and not 0 < v <= cap for k, v in typed.items())
     except (OSError, ValueError, TypeError, AttributeError):
         return False                                        # the command itself says what is wrong there

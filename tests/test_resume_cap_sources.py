@@ -187,6 +187,21 @@ def test_a_higher_cap_in_the_entry_counts_for_the_jobs_of_connections(hub, tmp_p
     assert start(hub, "r2", argv)["max_usd_cap"] == 10
 
 
+@pytest.mark.parametrize("then", [["resume", "r1", "--usual-cap", "look"], ["resume", "r1", "look"]])
+def test_it_counts_too_when_the_job_had_more_than_one_run(hub, tmp_path, monkeypatch, then):
+    """The connection went on with it, or the person did in a terminal and named no cap."""
+    setting(hub, 2)
+    jobs = connection(hub, tmp_path, "mcp")
+    connected_start(jobs, monkeypatch, "r1")
+    if "--usual-cap" in then:
+        monkeypatch.setattr(lead, "_handed_on", jobs._behind())
+    assert start(hub, "r2", then)["max_usd_cap"] == 2
+    monkeypatch.setattr(lead, "_handed_on", jobs._behind())
+    jobs._max_usd = 10
+    argv = jobs._argv({"to": "codex", "task": "look"}, "read", ledger.load_run(hub, "r2"))
+    assert start(hub, "r3", argv)["max_usd_cap"] == 10
+
+
 @pytest.mark.parametrize("fields", [dict(caps_given=[], max_usd_cap=2), dict(max_usd_cap=2),
                                     dict(caps_given=["max_usd"], caps_named=["max_usd"], max_usd_cap=2),
                                     dict(caps_given=["max_usd"], usual_cap=True, max_usd_cap=2, pipeline={"id": "w", "stage": "build"}),
