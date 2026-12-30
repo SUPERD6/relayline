@@ -17,7 +17,7 @@ from .config import load_config
 from .gitpaths import canonical
 from .gitstate import git
 from .jsonfile import atomic_json
-from .modes import resolve_mode
+from .queuerules import mode_of
 from .queueruns import runner
 from .receipt import clock
 from .stop import dispatch_mark
@@ -341,7 +341,7 @@ def paid(root: Path, cfg: dict) -> str | None:
         it = q["items"][i]
         if it["status"] not in nod.OPEN or not yes.allows(it):
             continue
-        mode = resolve_mode(it.get("mode"), it.get("mode_from") or it.get("brief", ""))["mode"]     # as when it runs
+        mode = mode_of(it)["mode"]
         if who := standby.paid({"to": it.get("to"), "agent": it.get("agent"), "mode": mode}, cfg):
             return f"{i}: {who}"
     return None

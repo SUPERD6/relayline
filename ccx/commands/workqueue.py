@@ -30,7 +30,7 @@ from ..metering import of_reviews, own_usd
 from ..plan import DayUsedUp, NoRungLeft
 from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, no_record, refuse_at_work, root_of, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
-from ..receipt import alone, compact, stop_note
+from ..receipt import alone, compact, more_tokens, queue_token_hint, stop_note
 from ..runners import proc_start, still_at_work
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
 from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches, to_be_seen
@@ -605,7 +605,7 @@ def _cap_hit(hit: dict) -> dict:
     if hit.get("day"):
         return {"said": livecap.said(hit), "day": True, "on": livecap.go_on(hit)}
     return {"said": f"its spending cap is used up ({livecap.amount(hit, 'spent', '.4f')} of {livecap.amount(hit)})", "day": False,
-            **({} if hit.get("unit") else {"usd": jobcost.more(hit["spent"], hit["cap"])})}
+            **({"tokens": more_tokens(hit)} if hit.get("unit") == "tokens" else {"usd": jobcost.more(hit["spent"], hit["cap"])})}
 
 
 def _still_open(rec: dict) -> dict:
@@ -696,6 +696,8 @@ def _go_on(it: dict) -> str:
     if it.get("why") != wq.STOPPED:
         return _partial_next(it["id"], it.get("run") or "<run>", it.get("worktree"))
     if hit := it.get("cap_hit"):
+        if wq.token_stop(hit):
+            return f"{hit['said']}. " + queue_token_hint(it.get("run"), it["id"], hit.get("tokens"))
         return (f"{hit['said']}: it does not start again by itself. `ccx q run --retry {it['id']}"
                 + (f"` {hit.get('on') or livecap.GO_ON}" if hit.get("day") else
                    f" --max-usd {hit.get('usd') or 'N'}` goes on with it; the amount counts the whole piece, what is spent included "
@@ -986,7 +988,12 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             #                                       (as `ccx resume`), not one routing now picked, maybe for another vendor
             route.pop("not_considered", None)     # said about that pick (#1757)
         kw = nod.last_start(p, it, kw, cfg)
-        if warm and (resume or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
+        # A retry or split continues an earlier job. Reusing a different session
+        # here would skip the settings that delegate.carried_on reads from again_of.
+        again = it.get("run") or it.get("again_of")
+        if not again and it.get("parent"):
+            again = (wq.load(root)["items"].get(it["parent"]) or {}).get("run")
+        if warm and (again or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
                      or other_mode(last, spec["mode"], kw["to"]) or takeover_run.itself_since(last)):
             warm = None                    # its own session, another agent's (#1612), one that keeps the other mode, or still in use
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
@@ -1019,8 +1026,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             note.update(max_usd=named, **({"cap_own": True} if part else {}), **({"cap_at": time.time()} if cap_since is None else {}))
         if part:
             note["cap_now"] = cap or 0
-        again = it.get("run") or it.get("again_of")        # begun anew; else a part of a piece that ran before it was split
-        if again := again or (wq.load(root)["items"].get(it.get("parent")) or {}).get("run"):
+        if again:
             note["again_of"] = again
         if not resume and it.get("run"):
             note["run"] = None             # a verdict given before this one is written back must not go to that one (#1659)
@@ -1457,7 +1463,7 @@ def _left_by(rec: dict) -> list[tuple[int, str, str]]:
 
 
 def _note_left(st: dict, it: dict, rec: dict | None, row: dict) -> None:
-    if _writer(it) and row.get("status") != "done" and _may_go_on(rec):
+    if row.get("status") != "done" and _writer(it) and _may_go_on(rec):
         st["left"][it["id"]] = rec
 
 
@@ -1869,7 +1875,8 @@ def _background(a, root: Path) -> int:
         _out(_busy(held))
         return 2
     log = wq.qdir(root) / f"run-bg-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.log"
-    detach(sys.argv[1:], log, {BG: personcheck.hand_on(paths(), sys.argv[1:])})
+    args = a._queue_line
+    detach(args, log, {BG: personcheck.hand_on(paths(), args)})
     _out({"state": "started", "log": str(log),
           "next": "when the batch ends, ccx sends you one line saying what is done and what waits for you; until then "
                   "ccx q ls: an item being run shows its run id as `live`; `ccx show <live ids> --any --wait` hands "
@@ -2196,7 +2203,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                         done.append({"id": it["id"], "status": "failed", "run": run_id, "summary": progress["summary"],
                                      **_retry_hint(it["id"], progress, cfg)})
     q = wq.load(root)
-    left = {it["id"]: rec for it in q["items"].values() if _writer(it) and it["status"] != "done"       # see _left_inside
+    left = {it["id"]: rec for it in q["items"].values() if it["status"] != "done" and _writer(it)       # see _left_inside
             and (rec := _run_record(p, it.get("live") or it.get("run")))
             and (it["status"] == "doing" or _may_go_on(rec))}
     if getattr(a, "retry", None) is not None:

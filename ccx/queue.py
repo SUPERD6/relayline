@@ -57,10 +57,12 @@ def journal(root: Path, p=None) -> Path:
     return queuecopy.read_from(p or paths(), root)
 
 
-def journal_source(root: Path, p) -> tuple[Path, Path | None]:
-    """The readable journal and, only before takeover, the folder whose number is not yet in a header."""
-    f = journal(root, p)
-    return f, root if f == _file(root) else None
+def journal_source(root: Path, p) -> tuple[Path, bool, Path | None]:
+    """The readable journal, whether the source could be checked and, only before takeover, the folder whose number is not yet
+    in a header."""
+    from . import queuecopy
+    f, checked = queuecopy.journal_status(p, root)
+    return f, checked, root if f == _file(root) else None
 
 
 _WINDOWS = os.name == "nt"
@@ -460,7 +462,7 @@ MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "v
        "cuts": int, "tries": [{"why": str}],
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
-       "cap_hit": {"said": str, "day?": bool, "on?": str, "usd?": float},
+       "cap_hit": {"said": str, "day?": bool, "on?": str, "usd?": float, "tokens?": int},
        "left_branches": [{"id": str, "status": str, "worktree": str, "run?": str}]}
 STATUSES = ("todo", "doing", "blocked", "needs_write", "dep_blocked", "split", *TERMINAL)
 
@@ -1374,6 +1376,12 @@ def outcome(it: dict, status: str, cfg: dict) -> dict:
 def is_stopped(it: dict | None) -> bool:
     """Its run was ended with `ccx stop`: no `q run` or `q resume` starts it, only `ccx q run --retry ID`."""
     return bool(it) and it.get("status") == "blocked" and it.get("why") == STOPPED
+
+
+def token_stop(hit: dict) -> bool:
+    """Older queue entries kept only the formatted token amounts. Never infer a new limit from that text."""
+    return not hit.get("day") and "usd" not in hit and (
+        "tokens" in hit or str(hit.get("said")).endswith(" tokens)"))
 
 
 def ready(q: dict, gate: bool = False) -> list[dict]:

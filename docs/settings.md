@@ -10,6 +10,10 @@ Change one with `ccx config set <key> <value>` (`ccx config get <key>` shows it)
 `daily_usd` caps, `defaults.auto_escalate`, `subagent.clean`, `subagent.codex_lean_tools`, `review.fix_rereview` and
 `review.context`. Write them in `<hub>/ccx/tiers.toml`, only the keys you change.
 
+On Windows, another command saving `<hub>/ccx/settings.toml` can briefly block a reader. If access is denied,
+ccx tries to open the file up to three more times, waiting 10 ms each time. If access stays blocked or the TOML
+is invalid, normal configuration loading reports the error.
+
 ## The everyday ones
 
 | Setting | What it does | Default | Change it when |

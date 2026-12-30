@@ -108,8 +108,11 @@ class TestSummary(unittest.TestCase):
         self.assertEqual(s["per_task"]["c"], {"self": "0/2", "builtin": "0/2", "ccx": "2/2"})
 
     def test_scrub_drops_paths_and_ids(self):
-        o = r3.scrub({"bash": [f'python "{r3.ROOT.as_posix()}/ccx.py" run x'], "hub": {"a": 1}, "ok": True})
-        self.assertEqual(o, {"bash": ['python "<repo>/ccx.py" run x'], "ok": True})
+        # A short name on the test host might be part of "python" or the replacement text.
+        with mock.patch.object(Path, "home", return_value=Path("example-eval-user")):
+            o = r3.scrub({"bash": [f'python "{r3.ROOT.as_posix()}/ccx.py" run x'], "hub": {"a": 1},
+                          "by": "Example-Eval-User", "ok": True})
+        self.assertEqual(o, {"bash": ['python "<repo>/ccx.py" run x'], "by": "<user>", "ok": True})
 
 
 class TestL5(unittest.TestCase):

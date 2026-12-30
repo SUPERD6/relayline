@@ -135,8 +135,8 @@ class RunWaiter:
             tag_due = self.rid != self.run_id and not rec.get("review_of")   # its parent writes review_of right after
             if not (fix_due or tag_due):
                 return rec
-            self.ended_at = self.ended_at or time.time()
-            if time.time() - self.ended_at > (FIX_ROUND_GRACE if fix_due else 5 * POLL_SEC):
+            self.ended_at = self.ended_at or time.monotonic()
+            if time.monotonic() - self.ended_at > (FIX_ROUND_GRACE if fix_due else 5 * POLL_SEC):
                 return rec                           # nothing more came (a fix round that failed to start)
             return None
 
@@ -155,12 +155,12 @@ def wait_any(p, run_ids: list[str], seconds: float) -> tuple[list[tuple[str, dic
 
 
 def _wait_any(p, waiters: list, seconds: float) -> tuple[list[tuple[str, dict, str]], list[tuple[str, str]]]:
-    deadline = time.time() + max(0.0, seconds)
-    swept = 0.0
+    deadline = time.monotonic() + max(0.0, seconds)
+    swept = None
     while True:
-        if time.time() - swept >= 20:                # a run whose ccx process died: interrupted, not running forever
+        if swept is None or time.monotonic() - swept >= 20:  # also recover interrupted runs on the first poll
             snapshots.sweep(p)
-            swept = time.time()
+            swept = time.monotonic()
         done, running = [], []
         for w in waiters:
             rec = w.poll()
@@ -168,9 +168,9 @@ def _wait_any(p, waiters: list, seconds: float) -> tuple[list[tuple[str, dict, s
                 running.append((w.run_id, w.rid))
             else:
                 done.append((w.run_id, rec, w.rid))
-        if done or time.time() >= deadline:
+        if done or time.monotonic() >= deadline:
             return done, running
-        time.sleep(min(POLL_SEC, max(0.0, deadline - time.time())))
+        time.sleep(min(POLL_SEC, max(0.0, deadline - time.monotonic())))
 
 
 def wait_run(p, run_id: str, seconds: float) -> tuple[dict | None, str]:
@@ -249,7 +249,7 @@ def cmd_show(a) -> int:
     if a.any:
         # several runs in flight: hand back every one that has finished (blocking with --wait until one has)
         from ..transcript import masked
-        t0 = time.time()
+        t0 = time.monotonic()
         done, running = wait_any(p, ids, a.wait if a.wait is not None else 0.0)
         # running: the ids as asked, so the next call still reports the chain (asked -> fix round) and the lead
         # can match them up
@@ -258,7 +258,7 @@ def cmd_show(a) -> int:
         out = {"finished": [_result(rec, asked, rid, True) if a.full else leadview.with_headline(
                             leadview.render(masked(_result(rec, asked, rid, False, cfg)), cfg)[0]) for asked, rec, rid in done],
                "running": running,
-               "waited_s": round(time.time() - t0, 1)}
+               "waited_s": round(time.monotonic() - t0, 1)}
         if running:
             out["next"] = f"ccx show {' '.join(running)} --any --wait"
         (_out if a.full else answer_out)(out)
@@ -272,11 +272,11 @@ def cmd_show(a) -> int:
         _out(out)
         return 0 if out["jobs"] or os.path.lexists(os.path.expanduser(run_id)) else 1        # a name that is nothing here, and what may explain it
     if a.wait is not None:
-        t0 = time.time()
+        t0 = time.monotonic()
         rec, rid = wait_run(p, run_id, a.wait)
         if rec is None:
             _out({"run_id": rid, "status": "running", **_doing(p, ledger.look_record(p.runs / rid / "run.json")[0], rid),
-                  "waited_s": round(time.time() - t0, 1),
+                  "waited_s": round(time.monotonic() - t0, 1),
                   "next": f"ccx show {rid} --wait"})
             return 0
         if a.full:

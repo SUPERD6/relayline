@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Iterator, Sequence
 
+from .agents.codex_log import byte_matcher, escaped_marks
 from .osproc import which
 
 HEAD_BYTES = 4096            # an over-long line is only looked at through its first 4 KB
@@ -168,7 +169,7 @@ def doctor_line(timeout_s: float = PROBE_S) -> str:
 # skippable frames) and gives every frame to a fresh zlib stream, because the zlib stream of some Node versions stops
 # after the first frame and does not report a cut-off input (found on a CI runner, #904); a file that ends inside a
 # frame, or between a frame header and its last block, is `truncated` whatever the stream says.
-# Reads one JSON line from stdin: {files, needles, max_line, file_timeout_ms, out_limit}. Answers, per file i:
+# Reads one JSON line from stdin: {files, needles, escaped, max_line, file_timeout_ms, out_limit}. Answers, per file i:
 #   @@hello\n first line of every run          @@data i n\n + n bytes: lines that hold a needle, each ending in \n
 #   @@end i ok LINES HITS DROPPED\n            @@end i partial truncated|long_needle LINES HITS DROPPED\n
 #   @@end i fail corrupt|unreadable|file_timeout|out_limit\n          @@nozstd missing|selfcheck\n (this Node cannot be used)
@@ -270,7 +271,8 @@ async function one(r,i,f,nd){
   try{st=fs.statSync(f)}catch(e){return w('@@end '+i+' fail unreadable\n')}
   if(st.size===0)return w('@@end '+i+' ok 0 0 0\n');
   let why='',lines=0,hits=0,drop=0,outb=0,ob=[],obl=0,pp=[],pl=0,head=[],hl=0,over=false;
-  function hit(b){return nd.some(function(n){return b.includes(n)})}
+  const esc=r.escaped&&new RegExp(r.escaped);
+  function hit(b){return nd.some(function(n){return b.includes(n)})||esc&&b.includes('\\u00')&&esc.test(b.toString('latin1'))}
   function add(s){
     if(s.length===0)return;
     if(hl<4096){const h=s.subarray(0,4096-hl);head.push(h);hl+=h.length}
@@ -332,7 +334,8 @@ else{process.stdout.write('@@nozstd missing\n');process.exitCode=3}
 
 def _keep(lines: list[str], needles: Sequence[str]) -> list[str]:
     """Python-side filter, the same for every compressed source (Node's own filter is only there to send less)."""
-    return [x for x in lines if any(n in x for n in needles)]
+    escaped = escaped_marks(needles)
+    return [x for x in lines if any(n in x for n in needles) or (escaped and r"\u00" in x and re.search(escaped, x))]
 
 
 def _lines_of(body: bytes) -> list[str]:
@@ -501,7 +504,7 @@ class _Batch:
             self.state = "no_decoder"
             return
         argv, extra = node
-        req = json.dumps({"files": [str(p) for p in self.paths], "needles": self.needles,
+        req = json.dumps({"files": [str(p) for p in self.paths], "needles": self.needles, "escaped": escaped_marks(self.needles),
                           "max_line": self.limits.max_line, "file_timeout_ms": int(self.limits.file_s * 1000),
                           "out_limit": self.limits.out_bytes}).encode("ascii") + b"\n"
         if not self._start(argv, extra, req):
@@ -607,6 +610,7 @@ def _decode_py(zstd, path: Path, nb: list[bytes], limits: Limits, deadline: floa
         now = time.monotonic()
         return "total_timeout" if now >= deadline else "file_timeout" if now - t0 > limits.file_s else ""
 
+    hit = byte_matcher(nb)
     lines, total, dropped, out, why = [], 0, 0, 0, ""
     with f:
         try:
@@ -626,7 +630,7 @@ def _decode_py(zstd, path: Path, nb: list[bytes], limits: Limits, deadline: floa
                         if late():
                             return RolloutResult(path, "fail", late())
                     total += 1
-                    if any(n in seg[:HEAD_BYTES] for n in nb):
+                    if hit(seg[:HEAD_BYTES]):
                         why = why or "long_needle"
                     else:
                         dropped += 1
@@ -634,7 +638,7 @@ def _decode_py(zstd, path: Path, nb: list[bytes], limits: Limits, deadline: floa
                 else:
                     body = seg                                   # the last line has no newline
                 total += 1
-                if any(n in body for n in nb):
+                if hit(body):
                     out += len(body) + 1
                     if out > limits.out_bytes:
                         return RolloutResult(path, "fail", "out_limit")

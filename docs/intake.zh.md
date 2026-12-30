@@ -56,7 +56,7 @@ ccx config set intake.github you/ccx-tasks
 | `ccx intake` | 这台电脑取走了、还没回报完成的任务 | 不联网 |
 | `ccx intake list` | 你开的、带标签的未关闭 issue，以及你对 ccx 问题的回复；不取走 | 只读 |
 | `ccx intake pull` | 取走新 issue 和回复；取过的 issue 不会再派一次 | 只读 |
-| `ccx intake ask N "问题"` | 在 issue N 评论问题，标记为等待 | 一条评论 |
+| `ccx intake ask N "问题"` | 在问题单上提问并等待回复。若收到发帖回执前任务已完成，会提示问题已发出，并保留完成状态 | 一条评论 |
 | `ccx intake done N "结果" [--pr URL] [--branch B] [--cost "$0.42"] [--unverified "…"] [--close]` | 评论回报，标记完成 | 一条评论（和关闭） |
 
 `pull` 输出 JSON：每个新任务的编号、标题、正文、链接，有项目目录时还附 `ccx where` 猜的项目；`answered` 列出你已

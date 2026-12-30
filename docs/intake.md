@@ -60,7 +60,7 @@ ccx config set intake.github you/ccx-tasks
 | `ccx intake` | what this computer took and has not reported done | none |
 | `ccx intake list` | open labelled issues by you, and your replies to ccx's questions; takes nothing | reads |
 | `ccx intake pull` | takes the new issues and the replies; a taken issue is never handed out again | reads |
-| `ccx intake ask N "question"` | comments the question on issue N and marks it waiting | one comment |
+| `ccx intake ask N "question"` | posts a question and waits. If the task finishes while the comment is in flight, ccx reports that it posted the question and keeps the task done | one comment |
 | `ccx intake done N "result" [--pr URL] [--branch B] [--cost "$0.42"] [--unverified "…"] [--close]` | comments the report and marks it done | one comment (and close) |
 
 `pull` prints JSON: each new task with its number, title, text, link and, when the project catalog exists, the

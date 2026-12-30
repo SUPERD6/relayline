@@ -1257,7 +1257,15 @@ def test_a_folder_that_becomes_a_link_at_the_last_moment(begun, tmp_path, monkey
         calls.append(1)
         if len(calls) == 1:
             os.rename(begun / ".ccx", other)
-            os.symlink(other, begun / ".ccx", target_is_directory=True)
+            link = begun / ".ccx"
+            try:
+                os.symlink(other, link, target_is_directory=True)
+            except OSError as exc:
+                if os.name != "nt" or exc.winerror != 1314:
+                    raise
+                # Windows without the symbolic link privilege can still redirect a directory.
+                import _winapi
+                _winapi.CreateJunction(str(other), str(link))
     monkeypatch.setattr(queuecopy, "own_folder", swap)
     before = there(begun).read_bytes()
     try:
@@ -1265,6 +1273,7 @@ def test_a_folder_that_becomes_a_link_at_the_last_moment(begun, tmp_path, monkey
             wq.set_budget(begun, 2.0)
     except NotImplementedError:
         pytest.skip("no links here")
+    assert calls and (begun / ".ccx").samefile(other)
     assert there(begun).read_bytes() == before and wq.load(begun)["budget_usd"] == 1.0
 
 

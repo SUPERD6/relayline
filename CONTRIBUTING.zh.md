@@ -39,6 +39,7 @@ Linux 还会运行 `cargo deny check`。使用 Python 包无需安装 Rust。
   - 新写的读时间的代码接收一个 `now` 参数（像 `tokenflow.since_of(period, now)` 那样），测试传一个固定值。有个测试拿“现在 − 60 秒”当今天，零点后一分钟内就会失败（#193）。
   - 不写死要和时间窗口比的日期，用被测代码用的同一个 now 算出来。有个测试写死了 2026-10-24 的时间戳，过了 7 天窗口就失败（#190）。
   - 并发代码：mock 掉慢的调用，在测试里固定事件的先后，像 `tests/test_worktree_race.py` 里的 `test_the_race_with_another_process_is_tried_again` 那样。sleep 只能放在 mock 里用来拉大竞态窗口；不靠睡眠或加长等待来等结果、掩盖竞态。
+    后台命令的例子见 `tests/test_grants_page_1358.py` 里的 `test_refused_child_does_not_report_background_success`。子进程可能持有账本锁，测试等它退出后再读账本。
   - 断言发生了什么，不断言花了多久；测试不能假设机器上没有别的进程在跑，自己启动的后台进程在测试结束前收掉。
 - **路径比较统一经过 `workspace.canonical()`**（更底层的模块里写 `gitpaths.canonical()`，是同一个函数）。本仓库的代码在比较、打印或将路径存入运行记录前先用它处理；测试期望值也用它构造，不用裸 `tmp_path`。macOS 的 `/var` 是指向 `/private/var` 的符号链接；Windows 有 8.3 短名和 `\\?\` 前缀。CI 在 Linux、Windows 和 macOS 三个平台都跑，不能只依赖本机的路径写法。
 - **核心功能不丢。** 命令和选项不会悄悄删掉。要删，按顺序走四步：（1）一个 PR 让它的帮助（`-h`）和变更说明写上 `not recommended`（不推荐）和改用什么，这时照旧能用；（2）带着这句话发一个版本；（3）维护者对它所在的那份清单点头，连同日期记进 `tests/data/cli_may_go.toml`；（4）一个 PR 删掉它，变更说明里写改用什么。`tests/data/cli_surface.json` 里的命令或选项少了、又不在这个文件里，`tests/test_cli_surface.py` 就不过；每次发版手工把新的命令和选项补进 `cli_surface.json`。其余几步由审查者核对。改到某个命令的 PR 用一行写清保留了什么、怎么验证的。没真跑过的路径在说明处标“实验性”。
