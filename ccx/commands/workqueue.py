@@ -48,6 +48,15 @@ def cmd_q(a) -> int:
         listwake.tidy(paths(), lambda: root_of(a))
 
 
+def _cli_item(item: dict) -> dict:
+    """Manual holds have an internal identity, including on an add that returns an existing piece."""
+    return {k: v for k, v in item.items() if k != "hold_id"} if "hold_id" in item else item
+
+
+def _cli_changes(rows: list[dict]) -> list[dict]:
+    return [{**row, "says": _cli_item(row["says"])} for row in rows]
+
+
 def _cmd_q(a) -> int:
     if a.q_cmd in ("budget", "done", "accept") and a.grant is not None:
         from ..grant_actions import run_action
@@ -79,7 +88,7 @@ def _cmd_q(a) -> int:
                          "(a budget, minutes) is not taken over; `--again` has it done once more")
         elif a.check and not it.get("to_confirm"):
             plan_check.mark_typed(paths(), root, it["id"], a.check)
-        _out(it)
+        _out(_cli_item(it))
     elif a.q_cmd == "hold":
         _out(decisions.shown(decisions.hold(root, a.id, a.question, a.options)))
     elif a.q_cmd == "decide":
@@ -106,7 +115,7 @@ def _cmd_q(a) -> int:
             print("\n".join([compact_ls(root, q, bool(getattr(a, "gate", False))), *strange]))
         else:
             gate = bool(getattr(a, "gate", False))
-            out = {"items": [q["items"][i] for i in q["order"]], "ready": [x["id"] for x in wq.ready(q, gate)],
+            out = {"items": [_cli_item(q["items"][i]) for i in q["order"]], "ready": [x["id"] for x in wq.ready(q, gate)],
                    "spent_usd": wq.spent(q), **wq.spent_unknown(q), "budget_usd": q["budget_usd"]}
             if questions := decisions.held(q):
                 out["held"] = {i: decisions.shown(x) for i, x in questions.items()}
@@ -115,7 +124,7 @@ def _cmd_q(a) -> int:
             if on:
                 out["go_on"] = on
             if waits := wq.to_confirm(root):
-                out["to_confirm"] = {"items": waits, "next": "ccx q confirm"}
+                out["to_confirm"] = {"items": _cli_changes(waits), "next": "ccx q confirm"}
             held = runner(root)
             if held:
                 out["runner"] = held                 # a `q run` (--bg or not) is working on it now
@@ -380,6 +389,9 @@ def _confirm(a, root: Path) -> int:
         if was and _more(was, _money(root)) or moved and not _asks_whose(root):
             onlyperson.did(f"ccx q confirm --ok {int(a.ok)}", ok=False)
         raise
+    for key in ("to_confirm", "confirmed", "set_aside"):
+        if key in out:
+            out[key] = _cli_changes(out[key])
     if "to_confirm" not in out:
         rows = out.get("confirmed") or out.get("set_aside")
         if rows[0]["what"] == "moved" or _more(was, _money(root)):

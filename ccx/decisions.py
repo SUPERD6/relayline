@@ -43,23 +43,27 @@ def question_key(item: dict, question: dict, journal_id: tuple | None) -> str:
     return queue.request_digest([journal_id, item["id"], item.get("added"), item.get("hold_id"), item.get("run"), question])
 
 
+def _journal(owner: int, source: os.stat_result | None, head: dict) -> tuple:
+    # A new folder can inherit the old journal by presenting its exact mirror at the old path.
+    origin = queuecopy.journal_id(source, head)
+    return origin if origin and origin[0] == owner else (owner, origin)
+
+
 def question_queue(root: Path, source: os.stat_result | None, events: list[dict], node: int | None = None) -> dict:
     """Use the same journal identity for the displayed rows and the answer under the lock."""
     q = queue.from_events(root, events)
     if q["items"]:
         # Before takeover the folder and file we opened count, never a header in the project's own file.
         head = events[0] if node is None and events[0].get("ev") == "queue" else {"node": node}
-        q["journal_id"] = queuecopy.journal_id(source, head)
+        q["journal_id"] = _journal(root.stat().st_ino if node is None else node, source, head)
     return q
 
 
 def decide(root: Path, question_id: str, answer: str, *, expected: str | None = None) -> dict:
-    with queue._lock(root):
-        if expected is None:
-            q = queue.load(root)
-        else:
-            source, events = queue.journal_events(root)
-            q = question_queue(root, source, events)
+    with queue._lock(root) as held:
+        owner = root.stat()
+        source, events = queue.journal_events(root)
+        q = question_queue(root, source, events)
         items = q["items"]
         piece, sep, number = question_id.strip().partition(".")
         i = queue.norm_id(piece, items)
@@ -85,7 +89,23 @@ def decide(root: Path, question_id: str, answer: str, *, expected: str | None = 
             raise ValueError("answer must be one of: " + ", ".join(as_shown)
                              + (" (several are shown as that: give the whole text of the one)" if answer in as_shown else ""))
         question["answer"] = _line(answer)
-        queue._append(root, {"ev": "update", "id": i, "questions": questions})
+
+        def check():
+            if not held() or not os.path.samestat(owner, root.stat()):
+                raise ValueError("answer_conflict")
+
+        def check_source(opened, head, *, rewritten=False):
+            nonlocal source
+            check()
+            if rewritten:
+                source = opened
+                return
+            if (source is None or opened is None or not os.path.samestat(source, opened)
+                    or source.st_size != opened.st_size or source.st_mtime_ns != opened.st_mtime_ns
+                    or _journal(owner.st_ino, opened, head) != q["journal_id"]):
+                raise ValueError("answer_conflict")
+
+        queue._append_many(root, [{"ev": "update", "id": i, "questions": questions}], check, check_source=check_source)
         return question
 
 

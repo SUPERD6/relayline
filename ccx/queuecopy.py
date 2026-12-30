@@ -421,12 +421,15 @@ def _put(fh, data: bytes) -> None:
         raise
 
 
-def _replace(f: Path, data: bytes) -> None:
+def _replace(f: Path, data: bytes, check_source=None) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_name(f"{f.name}.{uuid.uuid4().hex}.tmp")
     try:
         with open(tmp, "xb", buffering=0) as out:
             _put(out, data)
+            if check_source:
+                # Bind to the file this writer created, never a later occupant of the destination.
+                check_source(os.fstat(out.fileno()), None, rewritten=True)
         replace(tmp, f)                      # a link is replaced, not followed. Windows: waits for a reader of the file
     finally:
         tmp.unlink(missing_ok=True)
@@ -464,7 +467,7 @@ def _own_file(name: str, flags: int) -> int:
     return fd
 
 
-def _add(f: Path, data: bytes) -> None:
+def _add(f: Path, data: bytes, check_source=None) -> None:
     """Add to a copy. What a cut-off write left at its end goes first."""
     for left in range(60, -1, -1):
         try:
@@ -476,6 +479,8 @@ def _add(f: Path, data: bytes) -> None:
             time.sleep(0.05)
     with fh:
         whole = fh.read()
+        if check_source:
+            check_source(os.fstat(fh.fileno()), _event(whole[:whole.find(b"\n") + 1]))
         if not whole.endswith(b"\n"):
             cut = whole.rfind(b"\n") + 1
             if _event(whole[cut:]):
@@ -565,14 +570,15 @@ def _known(p, cwd=None) -> set[Path]:
     return out
 
 
-def append(p, root: Path, rows: list[bytes], check=None, *, may_wait: bool = False) -> bool:
+def append(p, root: Path, rows: list[bytes], check=None, *, may_wait: bool = False, check_source=None) -> bool:
     """Write `rows` to the copy and to the project's file; the caller holds the queue lock. True when they count from
     now on. Where ccx's folder cannot be written (a sandbox), rows that `may_wait` go to the project's file alone, as
-    strays (False), and others are an error with nothing written."""
+    strays (False), and others are an error with nothing written. For an answer, check the open source both before
+    moving a copy and before appending to it, using the reads already needed for the write."""
     there, data = in_project(root), _joined(rows)
     try:
         begin(p, root)
-        mine = _settle(p, root, check)
+        mine = _settle(p, root, check, check_source)
     except OSError as e:
         if not may_wait or isinstance(e, TimeoutError) or not _walled(folder(p)):
             raise
@@ -582,7 +588,7 @@ def append(p, root: Path, rows: list[bytes], check=None, *, may_wait: bool = Fal
             check()
         if mine:
             try:
-                _add(mine, data)
+                _add(mine, data, check_source)
             except OSError:
                 if not may_wait or not _walled(folder(p)):
                     raise
@@ -595,22 +601,27 @@ def append(p, root: Path, rows: list[bytes], check=None, *, may_wait: bool = Fal
     return mine is not None
 
 
-def _for_write(p, root: Path) -> Seen:
+def _for_write(p, root: Path, check_source=None) -> Seen:
     """If this write moves a queue, carry the identity of the file that supplied its lines."""
     sources = {}
     seen = look(p, root, sources=sources)
     head, source = (seen.was.head, seen.was.file) if seen.was else (seen.head, seen.source)
+    if check_source:
+        check_source(sources.get(seen.source), seen.head)
     if source in sources:
         head["origin"] = journal_id(sources[source], head)
     return seen
 
 
-def _settle(p, root: Path, check=None) -> Path:
+def _settle(p, root: Path, check=None, check_source=None) -> Path:
     """The copy for `root`, made or brought up to date, and the project's file with every line that counts."""
     own_folder(root)
     with nullcontext() if copy_of(p, root) else _naming(p):
-        mine = _copy_for(p, root, seen := _for_write(p, root), check)
+        seen = _for_write(p, root, check_source)
+        mine = _copy_for(p, root, seen, check, check_source)
     if not seen.even:
+        if check_source and check:
+            check()
         _mirror(root, [*seen.lines, *seen.strays])
     return mine
 
@@ -620,7 +631,7 @@ def _naming(p):
     return oslock.hold(p.state / "queues.lock", 30, "the record of the work queues")
 
 
-def _copy_for(p, root: Path, seen: Seen, check) -> Path:
+def _copy_for(p, root: Path, seen: Seen, check, check_source=None) -> Path:
     mine, node = copy_of(p, root), _node(root)
     if seen.was:
         raise ValueError(f"this may be the folder {_name(seen.was.root)}, which had a queue. Nothing was written: "
@@ -629,9 +640,9 @@ def _copy_for(p, root: Path, seen: Seen, check) -> Path:
         check()                                  # still the only writer? before anything is replaced
     if mine:
         if node and seen.head.get("node") != node:       # begun where folders had no number
-            _replace(mine, _head(root, seen.head.get("no"), origin=seen.head["origin"]) + _joined(seen.lines))
+            _replace(mine, _head(root, seen.head.get("no"), origin=seen.head["origin"]) + _joined(seen.lines), check_source)
     elif seen.source and seen.source != in_project(root):
-        mine = _rename(p, root, seen.source, seen.lines, seen.head)
+        mine = _rename(p, root, seen.source, seen.lines, seen.head, check_source)
     else:
         _twins(p, root)
         mine = _room(p, root)
@@ -669,14 +680,14 @@ def _room(p, root: Path) -> Path:
     return f
 
 
-def _rename(p, root: Path, old: Path, lines: list[bytes], head: dict) -> Path:
+def _rename(p, root: Path, old: Path, lines: list[bytes], head: dict, check_source=None) -> Path:
     """The copy of a folder that has a new name: in one step, so there is never one under each name."""
     _twins(p, root, old)
     f = file_for(p, root)
     no = [x for x in head.get("no") or () if x[0] != _node(root)]               # the person has said yes since
     if old != f:
         replace(old, _room(p, root))
-    _replace(f, _head(root, no, origin=head["origin"]) + _joined(lines))
+    _replace(f, _head(root, no, origin=head["origin"]) + _joined(lines), check_source)
     return f
 
 

@@ -311,7 +311,7 @@ def update_of_run(root: Path, item_id: str, run_id: str, change) -> bool:
     return bool(fields)
 
 
-def _append_many(root: Path, events, check=None) -> bool:
+def _append_many(root: Path, events, check=None, *, check_source=None) -> bool:
     """One write and sync while the caller owns the queue lock, even for a batch of verdicts. The one place that writes
     to a queue. False when the pieces it adds wait for `ccx q confirm`: ccx's own folder cannot be written here."""
     # Local, as every relative import in this file: a worker launched by filename imports it as top-level "queue".
@@ -319,7 +319,8 @@ def _append_many(root: Path, events, check=None) -> bool:
     from .config import paths
     events = list(events)
     rows = [json.dumps({**ev, "ts": time.time()}, ensure_ascii=False).encode("utf-8") for ev in events]
-    return queuecopy.append(paths(), root, rows, check, may_wait=all(ev.get("ev") == "add" for ev in events))
+    return queuecopy.append(paths(), root, rows, check, may_wait=all(ev.get("ev") == "add" for ev in events),
+                            check_source=check_source)
 
 
 class QueueUnreadable(ValueError):
