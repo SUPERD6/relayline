@@ -68,13 +68,17 @@ class ListEnv(NodEnv):
         intervals = {}
         for i, n in zip((one, two), calls, strict=True):
             item = self.item(i)
-            attempts = ledger.load_run(paths(), item["run"])["attempts"]
-            dispatch = attempts[-1].get("dispatch_id") if attempts else None
             try:
+                attempts = ledger.load_run(paths(), item["run"]).get("attempts")
                 row = json.loads(Path(f"{self.plan_file}.{item['title']}.interval").read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 return False
-            if not dispatch or not isinstance(row, dict) or row.get("dispatch_id") != dispatch or row.get("call") != n:
+            if not isinstance(attempts, list) or not attempts or not isinstance(attempts[-1], dict):
+                return False
+            dispatch = attempts[-1].get("dispatch_id")
+            if not isinstance(dispatch, str) or not dispatch or not isinstance(row, dict):
+                return False
+            if row.get("dispatch_id") != dispatch or type(row.get("call")) is not int or row["call"] != n:
                 return False
             start, end = row.get("start_ns"), row.get("end_ns")
             if type(start) is not int or type(end) is not int:
@@ -116,9 +120,16 @@ class TestAnswerOverlap(ListEnv):
                 self.assertFalse(self.together(*self.ids))
 
     def test_another_dispatch_or_call_cannot_stand_in(self):
-        for other in ({"dispatch_id": "old"}, {"call": 2}):
+        for other in ({"dispatch_id": "old"}, {"call": 2}, {"call": True}, {"call": 1.0}):
             with self.subTest(other=other):
                 self.record("two", 1, (7, 15), **other)
+                self.assertFalse(self.together(*self.ids))
+
+    def test_a_broken_attempt_cannot_prove_overlap(self):
+        self.record("two", 1, (7, 15))
+        for record in ({}, {"attempts": []}, {"attempts": [None]}, {"attempts": [{"dispatch_id": []}]}):
+            with self.subTest(record=record):
+                (paths().runs / "two" / "run.json").write_text(json.dumps(record), encoding="utf-8")
                 self.assertFalse(self.together(*self.ids))
 
 
