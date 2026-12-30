@@ -1,1 +1,0 @@
-- The session-start tests check both lock waits against a two-second budget separately from the time taken by the full command on a busy runner. Hook defaults are unchanged (#2278).

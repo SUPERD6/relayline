@@ -1,1 +1,0 @@
-- Keep named-model quota tests independent of any additional assistant commands installed on the test host.
