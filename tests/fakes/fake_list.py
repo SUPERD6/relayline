@@ -21,6 +21,8 @@ def answer(prompt: str, sid: str, resuming: bool) -> dict | None:
         calls = Path(f"{plan}.{re.sub('[^A-Za-z0-9]', '', word)}")
         if word not in prompt and not (resuming and not any(w in prompt for w in every) and calls.exists() and sid in calls.read_text(encoding="utf-8")):
             continue
+        # Start before publishing the call. On Windows 3.11 monotonic_ns can miss an entire short answer.
+        start_ns = time.perf_counter_ns()
         with open(calls, "a", encoding="utf-8") as f:
             f.write(json.dumps({"sid": sid, "resuming": resuming, "prompt": prompt}) + "\n")
         n = len(Path(f.name).read_text(encoding="utf-8").splitlines()) - 1
@@ -37,8 +39,9 @@ def answer(prompt: str, sid: str, resuming: bool) -> dict | None:
                               " time.sleep(0.2)\npathlib.Path(sys.argv[2]).write_text('late = 1\\n')", go, path],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         time.sleep(got.pop("hang", 0))
-        if "beside" in got:
-            other, times = got.pop("beside")
+        beside = got.pop("beside", None)
+        if beside:
+            other, times = beside
             seen, end = Path(f"{plan}.{re.sub('[^A-Za-z0-9]', '', other)}"), time.monotonic() + 60
             while not seen.exists() or len(seen.read_text(encoding="utf-8").splitlines()) < times:
                 if time.monotonic() > end:
@@ -54,5 +57,10 @@ def answer(prompt: str, sid: str, resuming: bool) -> dict | None:
             print(json.dumps({"type": "result", "subtype": "error", "is_error": True, "session_id": sid, "result":
                               "Claude usage limit reached.", "usage": {"input_tokens": 5, "output_tokens": 0}, "total_cost_usd": 0.0}))
             sys.exit(1)
+        if beside:
+            end_ns = time.perf_counter_ns()
+            from fake_receipt import receipt
+            row = {"start_ns": start_ns, "end_ns": end_ns, "call": n + 1, "dispatch_id": receipt(prompt).get("dispatch_id")}
+            Path(f"{calls}.interval").write_text(json.dumps(row), encoding="utf-8")
         return got
     return None

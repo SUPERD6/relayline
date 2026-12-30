@@ -63,11 +63,63 @@ class ListEnv(NodEnv):
         items = wq.load(self.work)["items"]
         return [items[i]["status"] for i in ids]
 
-    def together(self, one, two):
-        """Did the last tries of these two pieces run at the same time?"""
-        (a, a_end), (b, b_end) = [(r["ts"], r["ts"] + r["attempts"][-1]["seconds"])
-                                  for r in (ledger.load_run(paths(), self.item(i)["run"]) for i in (one, two))]
-        return a < b_end and b < a_end
+    def together(self, one, two, *, calls=(1, 1)):
+        """Compare the fakes' answer intervals. Run timestamps include setup before the attempt (#2298)."""
+        intervals = {}
+        for i, n in zip((one, two), calls, strict=True):
+            item = self.item(i)
+            attempts = ledger.load_run(paths(), item["run"])["attempts"]
+            dispatch = attempts[-1].get("dispatch_id") if attempts else None
+            try:
+                row = json.loads(Path(f"{self.plan_file}.{item['title']}.interval").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return False
+            if not dispatch or not isinstance(row, dict) or row.get("dispatch_id") != dispatch or row.get("call") != n:
+                return False
+            start, end = row.get("start_ns"), row.get("end_ns")
+            if type(start) is not int or type(end) is not int:
+                return False
+            intervals[dispatch] = (start, end)
+        if len(intervals) != 2:
+            return False
+        (a, a_end), (b, b_end) = intervals.values()
+        return max(a, b) < min(a_end, b_end)
+
+
+class TestAnswerOverlap(ListEnv):
+    def setUp(self):
+        super().setUp()
+        self.ids = []
+        for word in ("one", "two"):
+            i = wq.add(self.work, word, word)["id"]
+            self.ids.append(i)
+            wq.update(self.work, i, run=word)
+            (paths().runs / word).mkdir(parents=True)
+        self.record("one", 0, (6, 14))
+
+    def record(self, word, ts, interval=None, **extra):
+        attempt = {"seconds": 8, "dispatch_id": word}
+        (paths().runs / word / "run.json").write_text(json.dumps({"ts": ts, "attempts": [attempt]}), encoding="utf-8")
+        if interval:
+            start, end = interval
+            row = {"call": 1, "dispatch_id": word, "start_ns": start * 10**9, "end_ns": end * 10**9, **extra}
+            Path(f"{self.plan_file}.{word}.interval").write_text(json.dumps(row), encoding="utf-8")
+
+    def test_setup_before_the_first_answer_does_not_hide_overlap(self):
+        self.record("two", 12, (12, 20))  # the first run began at 0, but its eight seconds of work began at 6
+        self.assertTrue(self.together(*self.ids))
+
+    def test_overlapping_runs_are_not_enough(self):
+        for interval in (None, (15, 23), (14, 22), (10, 10)):
+            with self.subTest(interval=interval):
+                self.record("two", 1, interval)
+                self.assertFalse(self.together(*self.ids))
+
+    def test_another_dispatch_or_call_cannot_stand_in(self):
+        for other in ({"dispatch_id": "old"}, {"call": 2}):
+            with self.subTest(other=other):
+                self.record("two", 1, (7, 15), **other)
+                self.assertFalse(self.together(*self.ids))
 
 
 class TestAQuestionIsForThePerson(ListEnv):
@@ -221,7 +273,7 @@ class TestOneFolder(ListEnv):
 
     def test_checks_do_not_wait_for_each_other(self):
         self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
-        self.answers(r0=[wrote("read", write={}, hang=6)], r1=[wrote("read", write={}, hang=6)])
+        self.answers(r0=[wrote("read", write={}, beside=["r1", 1])], r1=[wrote("read", write={}, beside=["r0", 1])])
         ids = [self.add(w, "--check", SUITE) for w in ("r0", "r1")]
         self.q("nod")
         self.run_list(0, "--lanes", "2")
@@ -351,8 +403,8 @@ class TestStillAtWork(ListEnv):
 
     def test_those_in_copies_of_their_own_are_in_nobodys_way(self):
         self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
-        self.answers(one=[wrote(hang=120), wrote(write={"one.py": "1\n"}, hang=8)], two=[wrote(hang=120)],
-                     new=[wrote(write={"new.py": "1\n"}, hang=8)])
+        self.answers(one=[wrote(hang=120), wrote(write={"one.py": "1\n"}, beside=["new", 1])], two=[wrote(hang=120)],
+                     new=[wrote(write={"new.py": "1\n"}, beside=["one", 2])])
         one, two = self.writes("one"), self.writes("two")
         self.q("nod")
         recs = self.killed(one, two, first_calls=("one", "two"))
@@ -362,7 +414,7 @@ class TestStillAtWork(ListEnv):
         self.q("nod")
         self.run_list()
         self.assertEqual(self.state(one, two, new), ["done", "doing", "done"])
-        self.assertTrue(self.together(one, new))
+        self.assertTrue(self.together(one, new, calls=(2, 1)))
 
     def test_a_start_that_does_not_take_it_up_names_it(self):
         """Without a yes too: two never write in one folder at once, so the other one waits and the answer says for whom."""
