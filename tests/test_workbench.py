@@ -348,6 +348,35 @@ def test_a_part_of_the_usage_is_not_shown_as_all_of_it(tmp_path, desk):
     assert usage(none_seen)[0] == {"tokens": 0, "ae_usd": 0, "seconds": 2, "count": 1, "at_least": True}
 
 
+def test_running_and_recovered_totals_over_http(tmp_path, desk):
+    """#2099: time can be missing even when usage is complete, and the current attempt is not in the record yet."""
+    root = tmp_path / "work"
+    read = {"agent": "codex", "seconds": 3, "ae_usd": .25, "usage": {"input_tokens": 20, "output_tokens": 5}}
+    lost = {**read, "recovered": True, "seconds": 0, "seconds_unknown": True}
+    _run(desk.p, root, "busy", state="running", attempts=[read])
+    _run(desk.p, root, "mixed", attempts=[read, lost])
+    _run(desk.p, root, "lost", attempts=[lost])
+    _run(desk.p, root, "new", state="running")
+    _run(desk.p, root, "unmetered", state="running", attempts=[{"ae_usd": .25, "seconds": 0, "seconds_unknown": False}])
+    srv = ui.UI(desk.p, workbench=True)
+    thread = _serve(srv)
+    try:
+        api = "/api/workbench"
+        rows = get(srv, api)[1]["tasks"]
+        details = {r["run_id"]: get(srv, api + "/" + r["key"])[1] for r in rows}
+        assert details["busy"]["usage"] == {"count": 1, "tokens": 25, "ae_usd": .25, "seconds": 3,
+                                             "at_least": True, "seconds_at_least": True}
+        assert details["mixed"]["usage"] == {"count": 2, "tokens": 50, "ae_usd": .5, "seconds": 3, "seconds_at_least": True}
+        assert details["mixed"]["attempts"][1]["seconds"] is None
+        assert details["lost"]["usage"]["seconds"] is None
+        assert all(details["new"]["usage"][k] is None for k in ("tokens", "ae_usd", "seconds"))
+        usage = details["unmetered"]["usage"]
+        assert usage["at_least"] and usage["ae_usd"] == .25 and usage["tokens"] is None and usage["seconds"] == 0
+    finally:
+        srv.stop()
+        thread.join(5)
+
+
 def test_invalid_meter_never_counts_as_zero_or_breaks_other_projects(tmp_path, desk):
     _run(desk.p, tmp_path / "work", "good")
     rec = _run(desk.p, tmp_path / "other", "unknown")

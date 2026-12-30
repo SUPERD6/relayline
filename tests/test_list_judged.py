@@ -63,11 +63,77 @@ class ListEnv(NodEnv):
         items = wq.load(self.work)["items"]
         return [items[i]["status"] for i in ids]
 
-    def together(self, one, two):
-        """Did the last tries of these two pieces run at the same time?"""
-        (a, a_end), (b, b_end) = [(r["ts"], r["ts"] + r["attempts"][-1]["seconds"])
-                                  for r in (ledger.load_run(paths(), self.item(i)["run"]) for i in (one, two))]
-        return a < b_end and b < a_end
+    def together(self, one, two, *, calls=(1, 1)):
+        """Compare the fakes' answer intervals. Run timestamps include setup before the attempt (#2298)."""
+        intervals = {}
+        for i, n in zip((one, two), calls, strict=True):
+            item = self.item(i)
+            if not item.get("run"):
+                return False
+            run, _ = ledger.look_record(paths().runs / item["run"] / "run.json")
+            attempts = (run or {}).get("attempts")
+            try:
+                row = json.loads(Path(f"{self.plan_file}.{item['title']}.interval").read_text(encoding="utf-8"))
+            except (OSError, ValueError, RecursionError):
+                return False
+            if not isinstance(attempts, list) or not attempts or not isinstance(attempts[-1], dict):
+                return False
+            dispatch = attempts[-1].get("dispatch_id")
+            if not isinstance(dispatch, str) or not dispatch or not isinstance(row, dict):
+                return False
+            if row.get("dispatch_id") != dispatch or type(row.get("call")) is not int or row["call"] != n:
+                return False
+            start, end = row.get("start_ns"), row.get("end_ns")
+            if type(start) is not int or type(end) is not int:
+                return False
+            intervals[dispatch] = (start, end)
+        if len(intervals) != 2:
+            return False
+        (a, a_end), (b, b_end) = intervals.values()
+        return max(a, b) < min(a_end, b_end)
+
+
+class TestAnswerOverlap(ListEnv):
+    def setUp(self):
+        super().setUp()
+        self.ids = []
+        for word in ("one", "two"):
+            i = wq.add(self.work, word, word)["id"]
+            self.ids.append(i)
+            wq.update(self.work, i, run=word)
+            (paths().runs / word).mkdir(parents=True)
+        self.record("one", 0, (6, 14))
+
+    def record(self, word, ts, interval=None, **extra):
+        attempt = {"seconds": 8, "dispatch_id": word}
+        (paths().runs / word / "run.json").write_text(json.dumps({"ts": ts, "attempts": [attempt]}), encoding="utf-8")
+        if interval:
+            start, end = interval
+            row = {"call": 1, "dispatch_id": word, "start_ns": start * 10**9, "end_ns": end * 10**9, **extra}
+            Path(f"{self.plan_file}.{word}.interval").write_text(json.dumps(row), encoding="utf-8")
+
+    def test_setup_before_the_first_answer_does_not_hide_overlap(self):
+        self.record("two", 12, (12, 20))  # the first run began at 0, but its eight seconds of work began at 6
+        self.assertTrue(self.together(*self.ids))
+
+    def test_overlapping_runs_are_not_enough(self):
+        for interval in (None, (15, 23), (14, 22), (10, 10)):
+            with self.subTest(interval=interval):
+                self.record("two", 1, interval)
+                self.assertFalse(self.together(*self.ids))
+
+    def test_another_dispatch_or_call_cannot_stand_in(self):
+        for other in ({"dispatch_id": "old"}, {"call": 2}, {"call": True}, {"call": 1.0}):
+            with self.subTest(other=other):
+                self.record("two", 1, (7, 15), **other)
+                self.assertFalse(self.together(*self.ids))
+
+    def test_a_broken_attempt_cannot_prove_overlap(self):
+        self.record("two", 1, (7, 15))
+        for record in (None, [], {}, {"attempts": []}, {"attempts": [None]}, {"attempts": [{"dispatch_id": []}]}):
+            with self.subTest(record=record):
+                (paths().runs / "two" / "run.json").write_text(json.dumps(record), encoding="utf-8")
+                self.assertFalse(self.together(*self.ids))
 
 
 class TestAQuestionIsForThePerson(ListEnv):
@@ -221,7 +287,7 @@ class TestOneFolder(ListEnv):
 
     def test_checks_do_not_wait_for_each_other(self):
         self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
-        self.answers(r0=[wrote("read", write={}, hang=6)], r1=[wrote("read", write={}, hang=6)])
+        self.answers(r0=[wrote("read", write={}, beside=["r1", 1])], r1=[wrote("read", write={}, beside=["r0", 1])])
         ids = [self.add(w, "--check", SUITE) for w in ("r0", "r1")]
         self.q("nod")
         self.run_list(0, "--lanes", "2")
@@ -250,17 +316,31 @@ class TestStillAtWork(ListEnv):
             self.q("nod")
         return slow, self.killed(slow, wrote="half.py")[0]
 
-    def killed(self, *ids, wrote=""):
+    def killed(self, *ids, wrote="", first_calls=()):
         """`ccx q run` ends once the AI of each of these pieces is at work; their records."""
         run = subprocess.Popen([sys.executable, str(ROOT / "ccx.py"), "q", "run", "--from", "claude"], cwd=self.work,
                                env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
 
         def begun():
             recs = [ledger.look_record(paths().runs / str(self.item(i).get("live")) / "run.json")[0] or {} for i in ids]
-            return (self.work / wrote).exists() and all(r.get("session_id") and r.get("pid") for r in recs) and recs
-        recs = wait_for(begun, 60)
-        run.kill()
-        run.wait(timeout=30)
+            if not (self.work / wrote).exists() or not all(r.get("session_id") and r.get("pid") for r in recs):
+                return None
+            # The session starts before the fake counts the first answer. A restart must take the next one (#2209).
+            if not first_calls:
+                return recs
+            for word, rec in zip(first_calls, recs, strict=True):
+                try:
+                    calls = self.asked(word)
+                except (OSError, json.JSONDecodeError):
+                    return None                            # still writing the call
+                if not calls or calls[0]["sid"] != rec["session_id"]:
+                    return None
+            return recs
+        try:
+            recs = wait_for(begun, 60)
+        finally:
+            run.kill()
+            run.wait(timeout=30)
         self.assertTrue(recs, "they never got to work")
         return recs
 
@@ -337,18 +417,18 @@ class TestStillAtWork(ListEnv):
 
     def test_those_in_copies_of_their_own_are_in_nobodys_way(self):
         self.project(**{"conftest.py": "", "test_x.py": "def test():\n    pass\n"})
-        self.answers(one=[wrote(hang=120), wrote(write={"one.py": "1\n"}, hang=8)], two=[wrote(hang=120)],
-                     new=[wrote(write={"new.py": "1\n"}, hang=8)])
+        self.answers(one=[wrote(hang=120), wrote(write={"one.py": "1\n"}, beside=["new", 1])], two=[wrote(hang=120)],
+                     new=[wrote(write={"new.py": "1\n"}, beside=["one", 2])])
         one, two = self.writes("one"), self.writes("two")
         self.q("nod")
-        recs = self.killed(one, two)
+        recs = self.killed(one, two, first_calls=("one", "two"))
         end_own(recs[0]["pid"], recs[0].get("pid_start"))
         (self.work / "mine.py").write_text("1\n", encoding="utf-8")         # no copy for a new one
         new = self.writes("new")
         self.q("nod")
         self.run_list()
         self.assertEqual(self.state(one, two, new), ["done", "doing", "done"])
-        self.assertTrue(self.together(one, new))
+        self.assertTrue(self.together(one, new, calls=(2, 1)))
 
     def test_a_start_that_does_not_take_it_up_names_it(self):
         """Without a yes too: two never write in one folder at once, so the other one waits and the answer says for whom."""

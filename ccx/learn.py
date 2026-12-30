@@ -492,8 +492,14 @@ def is_unavailable(p: Paths, agent: str, model: str, failed=None) -> bool:
         _say(e, failed)
         return False
     try:
-        cli = cli_version(agent)
         key = f"{agent}:{model}"
+        # Only the original check opts in. Wrappers may need the version, and
+        # missing checks or invalid state must still go through _off's diagnostics.
+        marks = st.get("unavailable", {}) if isinstance(st, dict) else None
+        check = getattr(tr, "_unavailable_from_marks", None)
+        skip_probe = (check is not None and check is getattr(tr, "unavailable", None)
+                      and isinstance(marks, dict) and key not in marks)
+        cli = "" if skip_probe else cli_version(agent)
         off = _off(p, tr, st, agent, model, failed, cli=cli)
         if key in (st.get("unavailable") or {}) and not off:
             with state_lock(tr.state_path()):

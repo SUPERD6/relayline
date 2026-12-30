@@ -15,7 +15,7 @@ import pytest
 
 from ccx import backup, cli, doctor, ledger, memory, onlyperson, packs, personcheck, restored, settings, tighter
 from ccx.commands import install
-from ccx.config import load_config, paths
+from ccx.config import LimitWrong, daily_cap, load_config, paths
 from ccx.sync import sync_all
 from ccx.transcript import redact
 
@@ -409,6 +409,32 @@ def test_a_restore_that_fails_half_way_leaves_everything_as_it_was(hub, packed, 
         back()
         assert data(hub) == was and not (backup.folder(hub) / backup.MARK).exists(), at
     assert not list(backup.folder(hub).glob("incoming-*"))
+
+
+@pytest.mark.parametrize("pack_says", ["", "[run]\npaid_daily_usd = 0\n", "[run]\npaid_daily_usd = 1\n", "[run]\npaid_daily_usd = 50\n"])
+@pytest.mark.parametrize("broken", ["run = false\n", *(f"[run]\npaid_daily_usd = {x}\n" for x in ("false", "true", '"5"', "-1")),
+                                    "[run.paid_daily_usd]\n"])
+def test_a_restore_does_not_lift_what_an_invalid_total_stops(hub, pack_says, broken):
+    hub.user_tiers.write_text(pack_says, encoding="utf-8")
+    pack = Path(backup.make(hub, "test")["pack"])
+    hub.user_tiers.write_text(broken, encoding="utf-8")
+    was = data(hub)
+    with pytest.raises(ValueError, match="a backup does not lift what stops paid work here"):
+        backup.restore(hub, pack, onlyperson.a_yes)
+    assert data(hub) == was
+    hub.user_tiers.write_text("[run]\npaid_daily_usd = 3\n", encoding="utf-8")          # put right by hand: it is kept
+    backup.restore(hub, pack, onlyperson.a_yes)
+    assert load_config(hub)["run"]["paid_daily_usd"] == 3
+
+
+def test_a_broken_run_table_in_the_pack_is_not_said_to_be_in_the_file_here(hub):
+    hub.settings.write_text("run = false\n", encoding="utf-8")
+    pack = Path(backup.make(hub, "test")["pack"])
+    hub.settings.write_text("[run]\nmax_usd = 3\n", encoding="utf-8")
+    was = data(hub)
+    with pytest.raises(ValueError, match="of this computer or of the backup have a value where a table belongs"):
+        backup.restore(hub, pack, onlyperson.a_yes)
+    assert data(hub) == was
 
 
 def test_what_cannot_be_put_back_either_is_named(hub, packed, monkeypatch):
@@ -951,6 +977,60 @@ def test_a_run_that_does_not_say_what_it_used_still_counts_as_the_day(hub):
         assert tighter.held(now, {"pay_per_token": {"demo": {"daily_usd": day, "unknown_run_usd": said}}}) == want
     shared = {"pay_per_token": {"demo": {"daily_usd": 1.0, "account": "x"}}}
     assert tighter.held(shared, {}) == {("pay_per_token", "demo", "account"): ("x", None)}
+
+
+@pytest.mark.parametrize("group,name", [("pay_per_token", "dsh"), ("providers", "mine")])
+@pytest.mark.parametrize("here,pack_says", [("true", "1"), ("true", "1.0"), ("true", ""), ("false", "0"), ("1", "true"), ("0", "false")])
+def test_a_restore_tells_true_and_false_from_numbers(hub, group, name, here, pack_says):
+    said = f"[{group}.{name}]\nagent = 'claude'\n"
+    hub.user_tiers.write_text(said + (f"daily_usd = {pack_says}\n" if pack_says else ""), encoding="utf-8")
+    pack = Path(backup.make(hub, "test")["pack"])
+    hub.user_tiers.write_text(said + f"daily_usd = {here}\n", encoding="utf-8")
+    was = load_config(hub)[group][name]["daily_usd"]
+    got = backup.restore(hub, pack, onlyperson.a_yes)
+    now = load_config(hub)[group][name]["daily_usd"]
+    assert (type(now), now) == (type(was), was)
+    assert f"{group}.{name}.daily_usd" in dict(got["yes_not_taken"])
+    if isinstance(was, bool):
+        with pytest.raises(LimitWrong):
+            daily_cap(load_config(hub), name)
+
+
+@pytest.mark.parametrize("here,pack_says,after", [("1", "true", False), ("true", "1", False), ("false", "1", False), ("true", "true", True)])
+@pytest.mark.parametrize("key", ["run.go_on", "review.late", "relay.enabled", "codex_subagent.mcp"])
+def test_a_yes_counts_only_when_both_sides_say_it_the_same_way(hub, key, here, pack_says, after):
+    group, name = key.split(".")
+    hub.user_tiers.write_text(f"[{group}]\n{name} = {pack_says}\n", encoding="utf-8")
+    pack = Path(backup.make(hub, "test")["pack"])
+    hub.user_tiers.write_text(f"[{group}]\n{name} = {here}\n", encoding="utf-8")
+    got = backup.restore(hub, pack, onlyperson.a_yes)
+    assert load_config(hub)[group][name] is after
+    assert (key in dict(got["yes_not_taken"])) is not after
+
+
+@pytest.mark.parametrize("here,pack_says", [("0", "false"), ("0", "true"), ("1", "true"), ("true", "1"), ("false", "1")])
+def test_the_worktree_of_a_role_stays_as_it_was_written_here(hub, here, pack_says):
+    hub.user_tiers.write_text(f"[roles.defaults.builder]\nworktree = {pack_says}\n", encoding="utf-8")
+    pack = Path(backup.make(hub, "test")["pack"])
+    hub.user_tiers.write_text(f"[roles.defaults.builder]\nworktree = {here}\n", encoding="utf-8")
+    was = load_config(hub)["roles"]["defaults"]["builder"]["worktree"]
+    got = backup.restore(hub, pack, onlyperson.a_yes)
+    now = load_config(hub)["roles"]["defaults"]["builder"]["worktree"]
+    assert (type(now), now) == (type(was), was)
+    assert "roles.defaults.builder.worktree" in dict(got["yes_not_taken"])
+
+
+def test_the_preview_of_a_restore_names_a_setting_that_differs_only_in_its_kind(hub):
+    hub.user_tiers.write_text("[run]\ngo_on = true\n[review]\nlate = true\n", encoding="utf-8")
+    pack = Path(backup.make(hub, "test")["pack"])
+    hub.user_tiers.write_text("[run]\ngo_on = 1\n[review]\nlate = true\n", encoding="utf-8")
+    assert backup.brings(hub, pack)["settings"] == ["run.go_on"]
+
+
+def test_settings_are_the_same_only_with_the_same_kind_of_value():
+    assert tighter.same(1, 1.0) and tighter.same([{"x": [1]}], [{"x": [1.0]}]) and tighter.same(None, None)
+    for a, b in ((True, 1), (False, 0.0), ([True], [1]), ([{"x": True}], [{"x": 1}]), ([1], [1, 2]), ({"x": 1}, {}), (None, False)):
+        assert not tighter.same(a, b) and not tighter.same(b, a), (a, b)
 
 
 def test_what_was_written_here_and_is_another_now_is_said(hub, capsys):

@@ -407,6 +407,9 @@ def main():
 
 if __name__ == "__main__":
     try:
+        # Isolated Python can still use a local code page for a redirected error stream.
+        if hasattr(sys.stderr, "reconfigure") and not sys.stderr.isatty():
+            sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
         main()
     except BrokenPipeError:
         pass

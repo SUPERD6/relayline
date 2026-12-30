@@ -488,18 +488,29 @@ class TheList(Alarmed):
             self.alarm()
         self.assertEqual((self.asked("one"), self.resumed), (1, []))
 
+    def _check_paid_change(self, change):
+        self.waiting("--max", "1", one=[LIMIT, DONE])
+        self.assertIn(self.key, self.lists())
+        change()
+        self.assertEqual(self.ccx("q", "nod")[0], 0)
+        self.change(at=time.time() - 60)
+        self.alarm()
+        self.assertEqual((self.resumed, self.lists(), self.windows.none()), ([], {}, True))
+
     def test_what_is_billed_per_token_is_not_started_with_nobody_there(self):
-        for name, change in (("a piece", lambda: self.add("three", to="deepseek")),
-                             ("any piece", lambda: self.ccx("config", "set", "routing.auto_paid", "true"))):
-            with self.subTest(name):
-                self.waiting("--max", "1", one=[LIMIT, DONE])      # one by one: which gets which answer
-                change()
-                self.ccx("q", "nod")
-                self.change(at=time.time() - 60)
-                self.alarm()
-                self.assertEqual((self.resumed, self.lists(), self.windows.none()), ([], {}, True))
+        self._check_paid_change(lambda: self.add("three", to="deepseek"))
+
+    def enable_paid_routing(self):
+        self.assertEqual(self.ccx("config", "set", "routing.auto_paid", "true")[0], 0)
+
+    def test_paid_routing_prevents_an_existing_alarm_from_starting_work(self):
+        self._check_paid_change(self.enable_paid_routing)
+
+    def test_paid_routing_prevents_a_new_alarm(self):
+        self.enable_paid_routing()
         _, got = self.waiting("--max", "1", one=[LIMIT, DONE])
         self.assertIn("not by itself: ccx may give a piece to a tool that is billed per token", got["go_on"])
+        self.assertEqual((self.lists(), self.windows.none()), ({}, True))
 
     def used(self, share, hours, paid=True):
         """What Claude Code last said of its weekly quota, for a plan that goes on for money."""

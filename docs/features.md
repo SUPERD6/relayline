@@ -274,6 +274,13 @@ token view with **all projects** selected, quota details and the waiting-work ov
 projects by the run's local start date, including its review; they exclude lead conversations, tests and
 evaluations and do not split a run across midnight.
 
+At 720 CSS pixels or less, **Overview** (`#/all`) puts waiting work before **Today**. **Quota** opens all
+vendor windows, including unavailable readings. Open **Menu** for projects, tasks, team conversations and
+display controls. Typing in search also opens it. Press Esc in the menu or search to close it. Esc in a reply
+keeps the cursor in the editor. Selecting **Overview** focuses the page heading even if you are already there.
+The next Tab reaches the first waiting link when there is one.
+When conversations, token usage or runs finish loading, focus stays on the heading if you left it there.
+
 When lines of the ledger, a board or a queue cannot be read (damaged, not UTF-8, or without the fields every line has), the home
 page and the overview say how many are left out (`unreadable_lines` in `/api/data`), and the workbench counts them in
 its notice. `ccx now` counts them in `incomplete`. A board message with an id but no thread, sender or addressee is
@@ -690,9 +697,16 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      or joined, or something in it is not gone after 5 seconds, `tree_job` in that attempt of the run record says why
      (not after Ctrl-C, which leaves no such note).
 
-     `ccx stop <run_id> --abandon` (experimental, run IDs only) records `abandoned` without asking the agent
-     to stop or checking for exit. Its own ccx can still enforce timeout and cost limits. You can later use
-     plain `ccx stop <run_id>` to end an identified surviving agent. The record stays `abandoned`.
+     During preparation, both `ccx stop <run_id>` and `ccx stop <run_id> --abandon` cancel the pending launch.
+     If ccx has already created the child process but has not recorded its process ID (PID), ccx ends that
+     process without sending the task. If the PID could not be written down just then (another process held the run
+     record for 5 seconds, or the disk was full), the agent begins without a recorded PID until its session is known.
+     A stop in that time, with `--abandon` too, ends it. A plain stop also cancels a task still waiting to be sent
+     after registration.
+
+     `--abandon` (experimental, run IDs only) marks the run `abandoned`. Once the PID is recorded, this leaves the
+     agent running without checking for exit. Its own ccx still enforces timeout and cost limits. Use plain
+     `ccx stop <run_id>` to end an identified surviving agent. The record stays `abandoned`.
 
      Once the sub-agent is done, how a stop ends the run depends on how far ccx got (#828):
      - A check was running or had run, or the review began: the run ends as `user_stopped` (`state` stopped, `ok`
@@ -1651,6 +1665,13 @@ a quota fallback or as a reviewer on their own; automatic routing leaves them ou
 as shipped, and with `ccx config set routing.auto_paid true` takes only DeepSeek through Claude Code (it has calibration
 and prices); the others need `--provider` / `--to` until they are calibrated.
 
+If the shared daily cap is invalid, `ccx config get run.paid_daily_usd` reports the error. `ccx config list` keeps
+the other settings visible and adds `error` to the affected entries. `ccx agents --now` marks affected tools
+unavailable. If `[run]` is malformed in `settings.toml`, repair the table there with the intended daily cap first.
+`ccx config set` leaves the file untouched when you try to change a run setting. If only `tiers.toml` has a malformed
+`[run]`, repair it there or explicitly set `run.paid_daily_usd`. Changing another run setting does not lift the restriction.
+Restoring paid work requires the same approval as raising a cap. `ccx setup --restore` refuses while the total here is invalid.
+
 **Antigravity CLI (`agy`, experimental).** Sub-agent only. Tested with stand-ins, and run on Linux with the real `agy`
 1.6.2 against a stand-in for the model. With an account, on Windows, it did read-only reviews on its own flags (#613) and
 a few small write tasks, given to it or taken over; nothing over ACP has been run with an account. It can also be driven over ACP, off
@@ -1821,7 +1842,8 @@ plan `files` stays the routing estimate) run as one run of up to `max_pieces` (5
 That run never escalates and starts no sub-agents of its own. Afterwards each piece is judged on its own: by its
 `check` when it has one (whatever the run's overall status), else by its own `[id] done|partial|failed` line in the
 summary; a piece with neither is `unconfirmed` (not done, not redone: look at the diff). A piece whose check
-passed but ran no test (`--collect-only`, say) is `unverified`: not done unless a review passed the whole diff, and not redone; what
+passed but ran no test (`--collect-only`, say), or does not show that one ran ([when a check counts](check-counts.md)), is
+`unverified`: not done unless a review passed the whole diff, and not redone; what
 its own line calls failed or partial stays that and is redone. (A piece that found no other to be merged with runs and is told of like any run.) Pieces not done get one
 follow-up in the same session; a piece whose check still fails, or that still reports failed or partial, becomes a
 run of its own on the usual ladder. If the run stopped for a reason a retry would meet again (quota, login, `ccx
@@ -2175,7 +2197,7 @@ when, and at the end who can take work, with a reason. A share is always what is
 ### Real-use extras in the daily page (`ccx report --daily --real-use`, #541)
 
 Off by default; without the option the page and its JSON are unchanged. It adds a `real_use` object and a section, read
-from the ledger only: the relay-check receipts written that day (`relay_check` rows: pass / fail / broken), how many of
+from the ledger only: the relay-check receipts written that day (`relay_check` rows: pass / fail / broken / unconfirmed), how many of
 that day's delegations had their hard verdict (`ccx verify`) flipped, and the running count of comparable real
 delegations up to that day (not evaluation, review or internal runs, not still running; how many carry a person's
 verdict) against the bar of 20 from #541. Whether a relay was picked up is judged per event by `--quota-events`; the two
@@ -2411,8 +2433,15 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   piece starts once that work is merged: by `ccx q accept`, or by hand before you say `ccx q done <id> --ok 1`. If you
   said yes first and merged by hand afterwards, or git cannot show the merge (a squash that you edited, work you did
   yourself, files in its worktree that are not committed), say `ccx q done <id> --ok 1` once more; when the piece's
-  worktree is gone, once is enough. After that second word what waits starts whether the work is in the project or not,
-  so do not say it before the merge. The answer of `ccx q done` (`not_merged`) says what still waits and what does not
+  worktree is gone, once is enough for its first delivery, not for a repair. After that second word what waits starts
+  whether the work is in the project or not, so do not say it before the merge. A repair of a piece that was merged
+  before is merged by hand, on its own: ccx counts it as merged when a commit made since the repair began is in the
+  project, or when the repair changed nothing. (Where ccx did not write down that beginning, a commit after the merge
+  that it recorded is enough.) With `--gate`, a yes to an older run does not release what waits once a
+  newer run of the piece is what counts: say yes to that one (#2303).
+  After `ccx q done <id> --ok 0` for a piece that was done, everything built on it waits, also behind a piece in between
+  that is done. If that piece in between is right without it, merge it by hand first when its work is still in a worktree, then
+  say `ccx q done <that piece> --ok 1` again, and what comes after it can start. A piece that never got done and was given up holds nobody who did the next one without it. The answer of `ccx q done` (`not_merged`) says what still waits and what does not
   (#1219).
   For the final write, ccx locks the verdicts for the piece and its prerequisites,
   including runs that resumed those tasks. It then rechecks the queue and run records.
@@ -2443,7 +2472,18 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   file: its answer has `not_in_project` with the accept to type, and `ccx now` and the page keep it under what waits for you
   until it is in, with what stood in the way of the last try. Merged it yourself: the verdict notices (its commits are in
   the branch), or accept it once more. Not wanted after all: `ccx verify <run id> --dismiss` takes it off the list, the
-  verdict stays, and neither `ccx autonomy merge` nor `ccx q accept --all-ready` puts it in. A yes to the answer of a question about the work is none to the work:
+  verdict stays, and neither `ccx autonomy merge` nor `ccx q accept --all-ready` puts it in.
+  Before an automatic merge, ccx rechecks decisions on the same job in this worktree. That includes other runs
+  resumed from the same starting point, even if they changed nothing. A dismissal stops the merge unless you
+  explicitly approved a later run after that dismissal. An automatic merge waits for you to retry if a write
+  continuation is still running or ccx cannot check the decisions. A write continuation cannot start in that
+  copy while the merge is in progress. Retry it once the merge has finished.
+  The merge record lists the runs whose changes came in together. If ccx cannot save a link in an earlier run,
+  it warns you that the merge already succeeded. Dismissing that run cannot undo the merge.
+  Verifying it again reports the merge even when the worktree has newer edits. If the link is missing,
+  ccx checks the recorded branch. It reports a reversal as `not_in_project` and an inconclusive check as
+  `project_status_unknown`, for example when the branch has been renamed.
+  A yes to the answer of a question about the work is none to the work:
   it goes on waiting for yours. A later run takes its place in the lists only when it went on with that work and still counts; another
   version of the task, in a copy of its own, does not. Runs of an older ccx are not brought up. Each time `ccx q accept` gets as far
   as merging is a line `accept` in the run's `events.jsonl` (a look, or a refusal before that, leaves none): by whom (`page`, `line`, `ai`, `ccx` for an automatic merge, `unknown`), into which branch, from which commit, or what stood in the way.

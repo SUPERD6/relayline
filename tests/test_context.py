@@ -29,7 +29,7 @@ class TestHint(Env):
     def test_quiet_when_short_then_the_gap_doubles(self):
         p = Paths(self.hub)
         f = transcript(self.work / "t.jsonl", 3, 20_000)
-        hook = {"session_id": "s1", "transcript_path": str(f)}
+        hook = {"session_id": "s1", "transcript_path": str(f), "prompt": "hi"}
         self.assertEqual(context.hint(p, "claude", hook), "")                 # 20.5k a turn: nothing
         transcript(f, 30, 400_000)
         text = context.hint(p, "claude", hook)
@@ -50,7 +50,7 @@ class TestHint(Env):
         from unittest import mock
         from ccx import usage
         p = Paths(self.hub)
-        hook = {"session_id": "s1", "transcript_path": str(self.work / "t.jsonl")}
+        hook = {"session_id": "s1", "transcript_path": str(self.work / "t.jsonl"), "prompt": "hi"}
         transcript(self.work / "t.jsonl", 30, 200_000, "claude-haiku-5-5")
         self.assertIn("≈ $0.010 a turn", context.hint(p, "claude", hook))            # 200k cached: not $0.002
         for old, new in (('"cache_creation_input_tokens": 500', '"cache_creation_input_tokens": 200000'),
@@ -80,11 +80,15 @@ class TestHint(Env):
         p = Paths(self.hub)
         f = transcript(self.work / "t.jsonl", 30, 400_000)
         hook = {"session_id": "s1", "transcript_path": str(f)}
-        notices = ["<task-notification>\n<task-id>b1</task-id>\n</task-notification>",
+        notices = [None, "", " \n\t", ["hi"], "<task-notification>\n<task-id>b1</task-id>\n</task-notification>",
+                   " \t<task-notification/>", '<cross-session-message from="other">hi</cross-session-message>',
+                   "Another Claude session sent a message: hello", "[SYSTEM NOTIFICATION - NOT USER INPUT] done",
+                   "[SYSTEM NOTIFICATION] complete", "Another Claude session sent a message\nhello",
                    f"  {MARK}: the background ccx run r1 you started has finished] ok"]
         state = p.state / "context-hints.json"
         for turns, before in ((30, None), (50, {"s1": 30, "#shown": {"s1": 1}})):   # before the first, and when due
             transcript(f, turns, 400_000)
+            self.assertEqual(context.hint(p, "claude", hook), "")      # missing prompt
             for prompt in notices:
                 self.assertEqual(context.hint(p, "claude", {**hook, "prompt": prompt}), "")
             self.assertEqual(json.loads(state.read_text(encoding="utf-8")) if state.exists() else None, before)
@@ -92,10 +96,19 @@ class TestHint(Env):
         transcript(f, 90, 400_000)                                            # a mention further in is a person's turn
         self.assertNotEqual(context.hint(p, "claude", {**hook, "prompt": "why <task-notification> here?"}), "")
 
+    def test_similar_prefixes_still_get_a_hint(self):
+        p = Paths(self.hub)
+        f = transcript(self.work / "t.jsonl", 30, 400_000)
+        for i, prompt in enumerate(("<task-notificationX> syntax?", "<cross-session-messagebook> example",
+                                    "[SYSTEM NOTIFICATIONS] explain", "[CCX BOARD #1]", "Another Claude session sent a messenger",
+                                    "Another Claude session sent a message yesterday. Why?")):
+            hook = {"session_id": f"s{i}", "transcript_path": str(f), "prompt": prompt}
+            self.assertNotEqual(context.hint(p, "claude", hook), "", prompt)
+
     def test_state_saved_before_the_back_off_counts_as_one_hint(self):
         p = Paths(self.hub)
         f = transcript(self.work / "t.jsonl", 49, 400_000)
-        hook = {"session_id": "s1", "transcript_path": str(f)}
+        hook = {"session_id": "s1", "transcript_path": str(f), "prompt": "hi"}
         state = p.state / "context-hints.json"
         state.parent.mkdir(parents=True, exist_ok=True)
         state.write_text('{"s1": 30, "other": 7}', encoding="utf-8")
@@ -115,7 +128,7 @@ class TestHint(Env):
                 if turns < 30:
                     continue
                 transcript(f, turns, 400_000)
-                if context.hint(p, "claude", {"session_id": sid, "transcript_path": str(f)}):
+                if context.hint(p, "claude", {"session_id": sid, "transcript_path": str(f), "prompt": "hi"}):
                     shown[sid].append(turns)
         self.assertEqual(shown, {"a": [30, 50, 90], "b": [30, 50, 90]})
         saved = json.loads((p.state / "context-hints.json").read_text(encoding="utf-8"))
@@ -128,7 +141,8 @@ class TestHint(Env):
         for sid in ("s1", "s2"):
             for n in (30, 50):
                 transcript(f, n, 400_000)
-                self.assertNotEqual(context.hint(p, "claude", {"session_id": sid, "transcript_path": str(f)}), "")
+                hook = {"session_id": sid, "transcript_path": str(f), "prompt": "hi"}
+                self.assertNotEqual(context.hint(p, "claude", hook), "")
         saved = json.loads(state.read_text(encoding="utf-8"))
         for sid in ("s1", "s2"):                                              # an older ccx does int(state[sid])
             self.assertIs(type(saved[sid]), int)
@@ -136,7 +150,7 @@ class TestHint(Env):
         saved["s1"] = 70                                                      # what it does: set its turn, write all back
         state.write_text(json.dumps(saved), encoding="utf-8")
         self.assertEqual(json.loads(state.read_text(encoding="utf-8"))["#shown"], {"s1": 2, "s2": 2})
-        hook = {"session_id": "s1", "transcript_path": str(f)}
+        hook = {"session_id": "s1", "transcript_path": str(f), "prompt": "hi"}
         transcript(f, 109, 400_000)                                           # upgraded again: 40 turns from there
         self.assertEqual(context.hint(p, "claude", hook), "")
         transcript(f, 110, 400_000)
@@ -145,7 +159,7 @@ class TestHint(Env):
     def test_a_damaged_state_never_fails_the_turn(self):
         p = Paths(self.hub)
         f = transcript(self.work / "t.jsonl", 40, 400_000)
-        hook = {"session_id": "s1", "transcript_path": str(f)}
+        hook = {"session_id": "s1", "transcript_path": str(f), "prompt": "hi"}
         state = p.state / "context-hints.json"
         state.parent.mkdir(parents=True, exist_ok=True)
         fresh = {"s1": 40, "#shown": {"s1": 1}}
@@ -166,7 +180,7 @@ class TestHint(Env):
     def test_a_sub_agent_gets_no_hint(self):
         from unittest import mock
         f = transcript(self.work / "t.jsonl", 30, 400_000)
-        hook = {"session_id": "sub", "transcript_path": str(f)}
+        hook = {"session_id": "sub", "transcript_path": str(f), "prompt": "hi"}
         with mock.patch.dict("os.environ", {"CCX_DEPTH": "1"}):
             self.assertEqual(context.hint(Paths(self.hub), "claude", hook), "")
         r = self.ccx("lead", "--hint", "--as", "claude", stdin=json.dumps(hook), env={"CCX_DEPTH": "1"})
@@ -177,7 +191,8 @@ class TestHint(Env):
 
     def test_cli_hint_reads_the_hook_json_and_never_fails(self):
         f = transcript(self.work / "t.jsonl", 5, 300_000)
-        r = self.ccx("lead", "--hint", "--as", "claude", stdin=json.dumps({"session_id": "x", "transcript_path": str(f)}))
+        hook = {"session_id": "x", "transcript_path": str(f), "prompt": "hi"}
+        r = self.ccx("lead", "--hint", "--as", "claude", stdin=json.dumps(hook))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("[ccx]", r.stdout)
         r = self.ccx("lead", "--hint", "--as", "claude", stdin="not json")

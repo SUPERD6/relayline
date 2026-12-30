@@ -343,7 +343,12 @@ class TestText(unittest.TestCase):
     def test_of_a_check_that_ran_no_test_it_says_so(self):
         self.piece("q1", {"mode": "write", "check": {"cmd": "pytest --co", "passed": True, "weak": "it only lists tests", "none_ran": "it only lists tests"}})
         self.piece("q2", deps=["q1"])
-        self.assertIn("the check passed, but ran no test", self.told("q2"))
+        self.assertIn("NOT CHECKED: the check ran no test", self.told("q2"))
+
+    def test_of_a_check_that_shows_no_test_it_says_so(self):
+        self.piece("q1", {"mode": "write", "check": {"cmd": "gradle test", "passed": True, "weak": "not seen", "unconfirmed": "not seen"}})
+        self.piece("q2", deps=["q1"])
+        self.assertIn("NOT CHECKED: nothing shows that the check ran a test", self.told("q2"))
 
     def test_nor_are_two_asked_by_runs_that_might_have_changed_files(self):
         self.piece("q1", {"mode": "write", "ts": 1.0, "result": {"status": "partial", "summary": "HALF OF IT"}})

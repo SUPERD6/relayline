@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 from fake_log import locked_append
@@ -307,7 +308,7 @@ while True:
             if status == "same_mode":        # it comes back in the mode it was left in
                 state["mode"] = "plan"
         else:
-            sid = f"agy-{os.getpid()}"
+            sid = f"agy-{uuid.uuid4()}"
         put({"result": {**({"sessionId": sid} if method == "session/new" else {}),
                         "modes": {"currentModeId": state["mode"], "availableModes": [{"id": x, "name": x} for x in modes]},
                         "configOptions": options()}, "id": rid})

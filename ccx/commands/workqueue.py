@@ -17,7 +17,7 @@ from pathlib import Path
 from .. import cliparts, decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
     own_files, personcheck, plan_check, printed, queue as wq, remotemain, resources, same_task, takeover_run, unattended, verdicts, viewdata, waitcount, \
     waitlist, wholejob
-from ..assessment import assess, late_problems, open_issues, review_of, review_status
+from ..assessment import assess, late_problems, not_seen_to_run, open_issues, review_of, review_status
 from ..budget_hold import Holds, left_of
 from ..check_shell import refuse_unless_every_line_runs
 from ..config import LimitWrong, load_config, paths, require_hub
@@ -30,7 +30,7 @@ from ..metering import of_reviews, own_usd
 from ..plan import DayUsedUp, NoRungLeft
 from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, no_record, refuse_at_work, root_of, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
-from ..receipt import alone, compact, stop_note
+from ..receipt import alone, compact, more_tokens, queue_token_hint, stop_note
 from ..runners import proc_start, still_at_work
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
 from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches, to_be_seen
@@ -254,10 +254,12 @@ def _with_nod(a, root: Path, yes: nod.Nod, came: dict | None) -> int:
            for x in (k, str(v))]
     a.lead_session = (came or {}).pop("session", None) or lead_session_id(lead)
     a.cap_since = (came or {}).pop("said", None)
+    said = a.cap_since or time.time()
+    a.cap_line = repr(said)                     # the same line when the alarm says it again
     # in the Windows Hello window: to this cap, for the pieces that are there now
     agreed = listwake.agreed(p, root, how) if came else {
         i: said for i, (said, _) in yes.covered.items()} if getattr(a, "person_agreed", False) else {}
-    again = {"args": how, "said": a.cap_since or time.time(), "cwd": os.getcwd(), "session": a.lead_session,
+    again = {"args": how, "said": said, "cwd": os.getcwd(), "session": a.lead_session,
              "agreed": agreed if came or getattr(a, "agreed_later", False) else {}, "no_lift": getattr(a, "no_lift", False)}
     yes.capped = agreed if personcheck.asks() else None
     a.watch = listwake.Watch(p, root, again, came, bool(a.once), left_alone(root))
@@ -483,8 +485,8 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
                f"${float(it.get('cost_usd') or 0):.3f}" + (" (some cost unknown)" if it.get("cost_unknown") else ""))
         if st == "doing" and it.get("live"):
             row += f" live {it['live']}"
-        elif it.get("rejected"):
-            row += f" blocks what builds on it: {it['rejected']}"
+        elif why := wq.rejection(q, i):
+            row += f" blocks what builds on it: {why}"
             there = already_in(root, q, it)
             if there:
                 row += f"; {there}"
@@ -593,7 +595,7 @@ def _cap_hit(hit: dict) -> dict:
     if hit.get("day"):
         return {"said": livecap.said(hit), "day": True, "on": livecap.go_on(hit)}
     return {"said": f"its spending cap is used up ({livecap.amount(hit, 'spent', '.4f')} of {livecap.amount(hit)})", "day": False,
-            **({} if hit.get("unit") else {"usd": jobcost.more(hit["spent"], hit["cap"])})}
+            **({"tokens": more_tokens(hit)} if hit.get("unit") == "tokens" else {"usd": jobcost.more(hit["spent"], hit["cap"])})}
 
 
 def _still_open(rec: dict) -> dict:
@@ -684,6 +686,8 @@ def _go_on(it: dict) -> str:
     if it.get("why") != wq.STOPPED:
         return _partial_next(it["id"], it.get("run") or "<run>", it.get("worktree"))
     if hit := it.get("cap_hit"):
+        if wq.token_stop(hit):
+            return f"{hit['said']}. " + queue_token_hint(it.get("run"), it["id"], hit.get("tokens"))
         return (f"{hit['said']}: it does not start again by itself. `ccx q run --retry {it['id']}"
                 + (f"` {hit.get('on') or livecap.GO_ON}" if hit.get("day") else
                    f" --max-usd {hit.get('usd') or 'N'}` goes on with it; the amount counts the whole piece, what is spent included "
@@ -900,6 +904,35 @@ def _first_run(p, it: dict) -> str | None:
         return None
 
 
+def _cap_config() -> tuple[dict, float | None]:
+    """The queue's hub now, even if a caller has a display snapshot. Never substitute the scheduler's old cap."""
+    try:
+        current = load_config(paths(), documents={})
+        return current, jobcost.from_settings(current)
+    except (OSError, ValueError, TypeError, AttributeError, OverflowError) as exc:
+        raise wq.QueueUnreadable(f"cannot check the current spending cap: {exc}") from exc
+
+
+def _piece_cap(q, piece, default, typed, since, retry):
+    """The named amount and the actual cap. A temporary reservation is not a spent cap."""
+    spent = float(piece.get("cost_usd") or 0)
+    if piece.get("budget_usd") is not None and spent >= float(piece["budget_usd"]):
+        raise wq.StartBlocked(summary="its budget is used up")
+    shared = piece.get("part") and typed is None
+    named = wq.may_cost(q, piece, default) if shared else wq.named_cap(piece, typed, since)
+    cap = default if named is None else jobcost.usd(named)
+    if cap and (spent >= cap or named == wq.LEAST_CAP):
+        if shared and (wq.may_cost(q, piece, default, held=False) or 0) > cap:
+            raise wq.StartRefused("what is left of the spending cap it shares is held by a part that is still at work: "
+                                  + ("type this again" if retry else "`ccx q run` starts it")
+                                  + " once that one has ended (`ccx q resume`, when the window that had started it is gone)")
+        hit = _cap_hit({"cap": cap, "spent": spent})
+        if named == wq.LEAST_CAP:
+            hit["said"] = f"the piece it was split from ({wq.payer(q, piece)['id']}) has used up its spending cap"
+        raise wq.StartBlocked(why=wq.STOPPED, cap_hit=hit)
+    return named, cap
+
+
 def _one(*a, **k) -> dict:
     with ExitStack() as held:                    # the task, until it has ended (ccx/same_task.py)
         return _one_held(held, *a, **k)
@@ -907,7 +940,7 @@ def _one(*a, **k) -> dict:
 
 def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got: dict | None = None,
          worktree: bool = False, user_force: bool = False, max_usd: float | None = None,
-         cap_since: float | None = None, no_lift: bool = False) -> dict:
+         cap_since: float | None = None, no_lift: bool = False, cap_line: str | None = None) -> dict:
     """Route and run one queue item; write its outcome back. Never raises (a thread must report).
     warm: a lane's last run (ccx/lanes.py), whose session takes this item as a new task; got["rec"]: its record.
     worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`).
@@ -916,7 +949,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
     from ..transcript import cut
     rec, live = None, None
     published = finished = False
-    batch = (got or {}).get("batch")
+    batch, cap_line = (got or {}).get("batch"), cap_line or (got or {}).get("queue_run") or "?"
     standing = batch if isinstance(batch, nod.Nod) else None               # nobody is at hand: what goes on without them
     earlier = {k: it[k] for k in ("run", "verdict_run") if it.get(k)}     # put back when nothing was started,
     if wq.preserve_branch(it):                                            # with where that run's work is (#1219)
@@ -929,25 +962,55 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         return {"id": it["id"], "status": "ignored", "why": "stale_receipt", **lanes.commit_said(rec or {})}
 
     try:
-        if it.get("budget_usd") is not None and float(it.get("cost_usd") or 0) >= float(it["budget_usd"]):
-            wq.update(root, it["id"], status="blocked", summary="its budget is used up")
-            return {"id": it["id"], "status": "blocked", "why": "budget"}
-        now, usual, part = wq.load(root), jobcost.from_settings(cfg), it.get("part")
-        if part and "_retry_reason" not in it or max_usd is not None and standing and not standing.raises(it) and (
-                onlyperson.lifts(now, [it], max_usd, cfg, cap_since)):
+        now, part, typed = wq.load(root), it.get("part"), max_usd
+        current_cfg, usual = _cap_config()
+        retry = "_retry_reason" in it
+        if part and not retry or max_usd is not None and standing and not standing.raises(it) and (
+                onlyperson.lifts(now, [it], max_usd, current_cfg, cap_since)):
             max_usd = None                                   # what was typed for the list is kept for all its parts; or it keeps its cap
-        named = wq.may_cost(now, it, usual) if part and max_usd is None else wq.named_cap(it, max_usd, cap_since)
-        cap, spent = usual if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
-        if part and max_usd is None and cap and (spent >= cap or named == wq.LEAST_CAP) and (wq.may_cost(now, it, usual, held=False) or 0) > cap:
-            return {"id": it["id"], "status": it.get("status", "todo"), "skipped": "what is left of the spending cap it shares "
-                    "is held by a part that is still at work: " + ("`ccx q run` starts it" if "_retry_reason" not in it else
-                    "type this again") + " once that one has ended (`ccx q resume`, when the window that had started it is gone)"}
-        if cap and (spent >= cap or named == wq.LEAST_CAP):      # every run of the piece counts, also those that failed
-            stop = {"status": "blocked", "why": wq.STOPPED, "cap_hit": _cap_hit({"cap": cap, "spent": spent})}
-            if named == wq.LEAST_CAP:
-                stop["cap_hit"]["said"] = f"the piece it was split from ({wq.payer(now, it)['id']}) has used up its spending cap"
-            wq.update(root, it["id"], **stop)
-            return {"id": it["id"], "status": "blocked", "why": wq.STOPPED, "next": _go_on({**it, **stop})}
+
+        def may_only_lower(current):
+            return no_lift or max_usd is not None and bool(standing) and not standing.raises(current)
+
+        def only_lowers(q, current):
+            """Then the amount is this line's own, not one named by a person who typed it over the caps that count now."""
+            was, piece = wq.before_typed(q, current)
+            return may_only_lower(current) and not onlyperson.lifts(was, [piece], typed, _cap_config()[0], cap_since)
+
+        def check_money(q, current):
+            nonlocal it
+            if any(current.get(k) != it.get(k) for k in ("status", "run", "live", "part", "parent")):
+                raise wq.StartRefused("piece status changed, check ccx q ls")
+            latest, default = _cap_config()
+            was, piece = wq.before_typed(q, current, cap_line)
+            lower = "its spending cap is lower now than when this was typed, and stays: look at `ccx q ls`, then type it again"
+            if typed is not None and may_only_lower(current) and onlyperson.lifts(was, [piece], typed, latest, cap_since, alone=retry):
+                raise wq.StartRefused(lower)
+            if part and not retry and typed is not None:
+                # A sibling may have prevented the whole list cap from being saved. Check the effective
+                # shared amount, before dividing it, even for a part with a cap of its own (including 0).
+                wanted = wq.shared_cap(q, current, default, typed, cap_since)
+                actual = wq.shared_cap(q, current, default)
+                if wanted and (not actual or actual > wanted):
+                    raise wq.StartRefused("the shared spending cap could not be applied, check `ccx q ls` and type it again")
+                without = wq.shared_cap(was, piece, default)       # the piece it was split from may have kept this line's amount
+                if without and (not actual or actual > without):
+                    raise wq.StartRefused(lower)
+            # A late review can charge this run during routing. Keep that cost for the request and every write-back.
+            it = {**it, **{k: current[k] for k in ("cost_usd", "cost_unknown", "budget_usd") if k in current}}
+            return _piece_cap(q, current, default, max_usd, cap_since, retry)
+
+        try:
+            _, cap = _piece_cap(now, it, usual, max_usd, cap_since, retry)
+        except wq.StartBlocked:
+            # Do not route a spent piece. Only record the stop if it still holds under both locks.
+            def confirm_stop(q, current):
+                check_money(q, current)
+                raise wq.StartRefused("the spending limit changed, check `ccx q ls` and try again")
+            wq.update(root, it["id"], starting=True, can_start=confirm_stop)
+            return {"id": it["id"], "status": it["status"], "skipped": "waiting for an answer"}
+        except wq.StartRefused as e:                          # still waiting on another part's reservation
+            return {"id": it["id"], "status": it.get("status", "todo"), "skipped": str(e)}
         m = mode_of(it)                                      # before SPLIT_HINT is added (see mode_of)
         spec = {"brief": it["brief"] + ("\n\n" + wq.SPLIT_HINT if it.get("depth", 0) < wq.MAX_DEPTH else ""),
                 "to": it.get("to"), "minutes": it.get("minutes"), "kind": it.get("kind"), "mode": m["mode"],
@@ -974,7 +1037,12 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             #                                       (as `ccx resume`), not one routing now picked, maybe for another vendor
             route.pop("not_considered", None)     # said about that pick (#1757)
         kw = nod.last_start(p, it, kw, cfg)
-        if warm and (resume or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
+        # A retry or split continues an earlier job. Reusing a different session
+        # here would skip the settings that delegate.carried_on reads from again_of.
+        again = it.get("run") or it.get("again_of")
+        if not again and it.get("parent"):
+            again = (wq.load(root)["items"].get(it["parent"]) or {}).get("run")
+        if warm and (again or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
                      or other_mode(last, spec["mode"], kw["to"]) or takeover_run.itself_since(last)):
             warm = None                    # its own session, another agent's (#1612), one that keeps the other mode, or still in use
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
@@ -1003,28 +1071,41 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             note.update(wq.preserve_branch(it))
         if it.get("why") in ("stale_receipt", wq.STOPPED):
             note.update(why=None, **({"cap_hit": None} if it.get("cap_hit") else {}))
-        if max_usd is not None:
-            note.update(max_usd=named, **({"cap_own": True} if part else {}), **({"cap_at": time.time()} if cap_since is None else {}))
-        if part:
-            note["cap_now"] = cap or 0
-        again = it.get("run") or it.get("again_of")        # begun anew; else a part of a piece that ran before it was split
-        if again := again or (wq.load(root)["items"].get(it.get("parent")) or {}).get("run"):
+        if again:
             note["again_of"] = again
         if not resume and it.get("run"):
             note["run"] = None             # a verdict given before this one is written back must not go to that one (#1659)
 
+        given = ()
+
         def can_start(q, current):
-            if batch and current["status"] != it["status"]:
-                raise wq.StartRefused("piece status changed, check ccx q ls")
-            if max_usd is not None and (no_lift or standing and not standing.raises(it)) and onlyperson.lifts(
-                    q, [current], max_usd, cfg, cap_since, alone="_retry_reason" in it):
-                raise wq.StartRefused("its spending cap is lower now than when this was typed, and stays: look at `ccx q ls`, then type it again")
-            if batch and (stop := _budget_stop(q, batch)):              # it also looks at a standing yes anew
-                got["stop"] = stop
+            nonlocal cap, given
+            named, cap = check_money(q, current)
+            if stop := _budget_stop(q, batch):                  # an earlier review can also have spent the list's last dollar
+                if got is not None:
+                    got["stop"] = stop
                 raise wq.StartRefused(stop["stopped"])
             if gone := wq.not_accepted(q, current) and wq.not_accepted(wq.judged(p, q), current):    # taken out since the round began
                 raise wq.StartRefused(f"it waits for {', '.join(gone)} again")
-            return not batch or batch.allows(current)
+            if batch and not batch.allows(current):
+                return False
+            # A share of an inherited cap is still inherited. An explicit zero is still named.
+            if named is not None and (not part or max_usd is not None or wq.shared_cap(q, current, None) is not None):
+                given = ("max_usd",)
+            fields = {"cap_now": cap or 0} if part else {}
+            if max_usd is not None:
+                fields["max_usd"] = named
+                if part:
+                    fields["cap_own"] = True
+                elif cap_since is not None and (current.get("cap_at") or 0) > cap_since:
+                    pass                                    # said again: the amount on the piece stays, and so does whose it is
+                elif (current.get("max_usd") is None or current.get("cap_line")) and only_lowers(q, current):
+                    fields["cap_line"] = cap_line
+                elif current.get("cap_line"):
+                    fields["cap_line"] = None               # a person named it, or agreed to more than there was
+                if cap_since is None:
+                    fields["cap_at"] = time.time()
+            return fields or True
 
         note["can_start"] = can_start
         questions = wq.update(root, it["id"], starting=True, status="doing", agent=kw["to"], live=live, **note)
@@ -1032,8 +1113,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             _dropped_empty_run(p, live)
             return {"id": it["id"], "status": it["status"], "skipped": "waiting for an answer"}
         published = True
-        left = (max(0.0, float(it["budget_usd"]) - float(it.get("cost_usd") or 0))   # F11: the cap is what it has left
-                if it.get("budget_usd") is not None else None)
+        left, spent = left_of(it), float(it.get("cost_usd") or 0)
         brief = ((nod.SESSION_NOTES.get(it["resume"], RESUME_NOTE) + (_open_issues(p, resume) if wq.is_stopped(it) else "")
                   if resume else "") + spec["brief"]
                  + ("" if resume else nod.tried({**it, **note})) + (nod.ASK_HINT if standing and not resume else "")
@@ -1055,9 +1135,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                           chain_unknown=int(bool(it.get("cost_unknown"))),
                           # one of several side by side, whoever named the amount: of a day's money it takes no more than
                           # half of what is left, unless the person started just this one
-                          usual_cap="_retry_reason" not in it,
-                          **({} if named is None or part and max_usd is None and wq.shared_cap(now, it, None) is None else {      # the settings
-                              "caps_given": ("max_usd",), "caps_named": ("max_usd",)}), **kw), p)
+                          usual_cap="_retry_reason" not in it, caps_given=given, caps_named=given, **kw), p)
         finished = True
         current = _until_in_reach(lambda: wq.load(root))["items"][it["id"]]
         if not _still_live(p, current, live):
@@ -1163,8 +1241,15 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         if resume:
             out["restored"] = restored(resume, rec)
         return out
+    except wq.StartBlocked as stop:
+        if live:
+            _dropped_empty_run(p, live)
+        if "cap_hit" not in stop.fields:
+            return {"id": it["id"], "status": "blocked", "why": "budget"}
+        return {"id": it["id"], "status": "blocked", "why": wq.STOPPED, "next": _go_on({**it, **stop.fields})}
     except wq.StartRefused as e:
-        _dropped_empty_run(p, live)
+        if live:
+            _dropped_empty_run(p, live)
         return {"id": it["id"], "skipped": str(e)}
     except DispatchStopped as e:
         # No attempt was made. Leave the piece available without consuming a retry.
@@ -1445,7 +1530,7 @@ def _left_by(rec: dict) -> list[tuple[int, str, str]]:
 
 
 def _note_left(st: dict, it: dict, rec: dict | None, row: dict) -> None:
-    if _writer(it) and row.get("status") != "done" and _may_go_on(rec):
+    if row.get("status") != "done" and _writer(it) and _may_go_on(rec):
         st["left"][it["id"]] = rec
 
 
@@ -1561,7 +1646,7 @@ def _queue_stop(a) -> dict | None:
 def _of_command(a) -> dict:
     """What this `ccx q run` says about every piece it starts."""
     said = {"user_force": getattr(a, "_user_force", False) or None, "max_usd": getattr(a, "max_usd", None),
-            "cap_since": getattr(a, "cap_since", None), "no_lift": getattr(a, "grant", None) is None and getattr(a, "no_lift", False) or None}
+            "cap_since": getattr(a, "cap_since", None), "cap_line": getattr(a, "cap_line", None), "no_lift": getattr(a, "grant", None) is None and getattr(a, "no_lift", False) or None}
     return {k: v for k, v in said.items() if v is not None}
 
 
@@ -1857,7 +1942,8 @@ def _background(a, root: Path) -> int:
         _out(_busy(held))
         return 2
     log = wq.qdir(root) / f"run-bg-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.log"
-    detach(sys.argv[1:], log, {BG: personcheck.hand_on(paths(), sys.argv[1:])})
+    args = a._queue_line
+    detach(args, log, {BG: personcheck.hand_on(paths(), args)})
     _out({"state": "started", "log": str(log),
           "next": "when the batch ends, ccx sends you one line saying what is done and what waits for you; until then "
                   "ccx q ls: an item being run shows its run id as `live`; `ccx show <live ids> --any --wait` hands "
@@ -1913,7 +1999,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
                          "`ccx q done <id> --ok 1` and `ccx q run` again")
         if steps:
             out["settle"] = "; ".join(steps)
-    no = {i: q["items"][i]["rejected"] for i in q["order"] if q["items"][i].get("rejected")}
+    no = {i: why for i in q["order"] if (why := wq.rejection(q, i, notice=True))}
     if no:
         out["rejected"] = no             # #1224: judged wrong; nothing built on them starts
     waits = wq.waiting(q, gate)
@@ -1921,9 +2007,16 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         out["waiting"] = waits
         part = list(dict.fromkeys(x for w in waits for x in w.get("partial", [])))
         steps = []
-        repairs = {x: wq.repair_next(q["items"][x]) for w in waits for x in w["on"] if wq.repair_to_judge(q["items"][x])}
+        repairs = {x: wq.repair_next(q["items"][x]) for w in waits for x in w["on"]
+                   if x not in no and wq.repair_to_judge(q["items"][x])}
         steps += [f"{x}: {say}" for x, say in repairs.items()]
-        if any(x not in w.get("partial", []) and x not in no and x not in pending and x not in repairs
+        failed = list(dict.fromkeys(x for w in waits for x in w["on"] if q["items"][x]["status"] == "failed"))
+        if failed:                                     # judged wrong after what waits here was built on it
+            steps.append(f"resolve {', '.join(failed)} manually, then `ccx q done <id> --ok 1`; or, if the piece built on it "
+                         "is right without it, merge that one by hand if its work is still in a worktree, then say "
+                         "`ccx q done <that piece> --ok 1` again (landing what comes after "
+                         f"it still asks for {', '.join(failed)})")
+        if any(x not in w.get("partial", []) and x not in no and x not in pending and x not in repairs and x not in failed
                for w in waits for x in w["on"]):
             steps.append("they wait for your verdict on what they depend on: a piece on a worktree branch lands with "
                          "`ccx q accept <id>` (merge + joint check), one in the project folder with "
@@ -1992,7 +2085,11 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         actions.append("review the unverified work, then `ccx q accept " + " ".join(pending) + "`")
         # ccx's own words only: the notice at the end of a `--bg` batch carries this line, and a program's name is the
         # sub-agent's
-        if odd := [i for i, rec in records.items() if check_not_counted(rec)]:
+        uncounted = [i for i, rec in records.items() if check_not_counted(rec)]
+        if silent := [i for i in uncounted if not_seen_to_run(records[i]["check"])]:
+            actions.append(f"the check of {', '.join(silent)} ended well but does not show that any test ran, so it is not counted: "
+                           "look at the work before you accept it")
+        if odd := [i for i in uncounted if i not in silent]:
             actions.append(f"the check of {', '.join(odd)} passed but is not counted: it may have run a program from the "
                            "task directory that is new or changed since the run began, or nobody can tell since when; "
                            "`ccx q ls` names it, read it first")
@@ -2096,9 +2193,20 @@ def _keep_typed(a, root: Path, cfg: dict, batch) -> None:
     """`--max-usd` without --retry: one cap for all the parts of each split piece (queue.typed_for_list), where it may be raised."""
     typed, since, no_lift = getattr(a, "max_usd", None), getattr(a, "cap_since", None), "no_lift" in _of_command(a)
     if typed is not None and getattr(a, "retry", None) is None:
-        wq.typed_for_list(root, jobcost.usd(typed) or 0, since, lambda q, parts: all(
-            not no_lift and (not isinstance(batch, nod.Nod) or batch.raises(it)) or not onlyperson.lifts(q, [it], typed, cfg, since)
-            for it in parts))
+        latest, line = None, getattr(a, "cap_line", None) or getattr(a, "queue_run", None) or "?"
+
+        def raises(it):
+            return not no_lift and (not isinstance(batch, nod.Nod) or batch.raises(it))
+
+        def lowers(q, it, of=None):             # below what counted before that line, or any
+            nonlocal latest
+            if latest is None:                  # typed_for_list holds both locks across all the split pieces
+                latest, _ = _cap_config()
+            was, piece = wq.before_typed(q, it, of)
+            return not onlyperson.lifts(was, [piece], typed, latest, since)
+
+        wq.typed_for_list(root, jobcost.usd(typed) or 0, since, lambda q, parts: all(raises(it) or lowers(q, it, line) for it in parts),
+                          lambda q, parts: line if not all(map(raises, parts)) and all(lowers(q, it) for it in parts) else None)
 
 
 def _locked_run(a, root: Path) -> tuple[dict, int]:
@@ -2184,7 +2292,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                         done.append({"id": it["id"], "status": "failed", "run": run_id, "summary": progress["summary"],
                                      **_retry_hint(it["id"], progress, cfg)})
     q = wq.load(root)
-    left = {it["id"]: rec for it in q["items"].values() if _writer(it) and it["status"] != "done"       # see _left_inside
+    left = {it["id"]: rec for it in q["items"].values() if it["status"] != "done" and _writer(it)       # see _left_inside
             and (rec := _run_record(p, it.get("live") or it.get("run")))
             and (it["status"] == "doing" or _may_go_on(rec))}
     if getattr(a, "retry", None) is not None:

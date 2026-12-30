@@ -587,6 +587,8 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
                          "passed": None if c.get("stopped") else bool(c.get("passed"))}
         if c.get("stopped"):                        # #828: ended by `ccx stop`: no verdict, not a failure
             slim["check"]["stopped"] = True
+        if c.get("none_ran") or c.get("unconfirmed"):       # #2314: it passed, and no test was seen to run
+            slim["check"]["unconfirmed"] = True
         if c.get("unchanged_tree"):                 # the run changed nothing: the check ran on the tree it found
             slim["check"]["unchanged_tree"] = True
         cov = c.get("covers") or {}
@@ -830,7 +832,8 @@ def _run_check(row: dict, p: Paths | None) -> dict | None:
     if not c:
         return None
     key, _, _ = check_key(c.get("cmd", ""), row.get("cwd"))
-    return {"key": key, "cmd": c.get("cmd", ""), "passed": bool(c.get("passed"))}
+    return {"key": key, "cmd": c.get("cmd", ""), "passed": bool(c.get("passed")),
+            **({"unconfirmed": True} if c.get("none_ran") or c.get("unconfirmed") else {})}
 
 
 def check_trust(rows_: list[dict], p: Paths | None = None) -> dict[str, dict]:
@@ -846,7 +849,7 @@ def check_trust(rows_: list[dict], p: Paths | None = None) -> dict[str, dict]:
         if r.get("type") or r.get("run_id") not in final:
             continue
         c = _run_check(r, p)
-        if not c or not c.get("passed"):
+        if not c or not c.get("passed") or c.get("unconfirmed"):
             continue
         key = c.get("key") or check_key(c.get("cmd", ""), r.get("cwd"))[0]
         _, cmd, place = check_key(c.get("cmd", ""), r.get("cwd"))

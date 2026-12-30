@@ -17,6 +17,7 @@ from .rungs import split_spec
 from .tiermodels import whose
 
 WISHES = ("not_these", "reviewer", "no_review", "check", "check_cmd")
+PLACES = ("page", "line")                    # where a call of the person's comes from, as the records name who asked
 ROOMS, SEEN = "api-jobs", "api.db"           # in the state folder: the jobs begun at the page, and what was wished of them
 
 
@@ -102,7 +103,7 @@ def go_on(p, req, prev: dict, model_of: Callable[[str], str] | None = None) -> N
     if req.review_round or req.side_message:              # ccx's own fix round has all that from the run it fixes
         return
     if begun_here is None:                                # else the page has worked it out already
-        if req.reviewer:
+        if req.reviewer and not req.reviewer_kept:        # one kept from the run before is in there already, if it was named
             agent, model, effort = split_spec(req.reviewer)
             now["reviewer"] = {k: v for k, v in (("agent", agent), ("model", model), ("effort", effort)) if v}
         if req.reviewer or req.review == "on":
@@ -135,6 +136,16 @@ def _spec(by: dict, model_of) -> str:
         except ValueError:                                # the review says it, when it comes to that
             pass
     return ":".join(x for x in (by["agent"], *((model, by.get("effort")) if model else ())) if x)
+
+
+def reviewer_of(cfg: dict, rec: dict, limits: dict | None = None) -> str | None:
+    """The reviewer that this run was given by name. In test review not the one that the page only picked to keep others out
+    (`_reviewer` in ccx/apistart.py): a name overrides review.tests_model, and nobody had said one. `limits`: what holds for
+    the job, where the record is of an older ccx and does not say."""
+    name, held = rec.get("reviewer"), rec.get("job_limits") if isinstance(rec.get("job_limits"), dict) else limits or {}
+    # Only to keep somebody out does the page pick one, and whoever is named, there or later at a terminal, is on record.
+    picked = name and held.get("not_these") and split_spec(name)[0] != (held.get("reviewer") or {}).get("agent")
+    return None if picked and (cfg.get("review") or {}).get("mode") == "tests" else name
 
 
 def within(cfg: dict, limits: dict | None) -> dict:

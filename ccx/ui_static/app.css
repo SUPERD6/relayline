@@ -246,10 +246,27 @@ details.hist summary{cursor:pointer;color:var(--muted);font-weight:650;font-size
 .cmd .acts .btn{margin-top:0;min-height:34px;padding:5px 11px;font-size:13.5px}
 .cmd .acts{margin-top:6px}
 .cmd .warn{color:var(--red);font-weight:650}
-/* a phone: the side bar goes on top and the nav scrolls on its own */
+/* Keep the overview and the full quota page one tap away, regardless of the project count. */
+.nav .nav-quota,#nav-menu{display:none}
 @media (max-width:720px){.app{grid-template-columns:minmax(0,1fr)}
-.side{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}
-.side .nav{max-height:38vh;overflow:auto}
+.side{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line);padding-bottom:8px}
+.search{min-height:44px;font-size:16px}
+.brand,.nav{flex-wrap:wrap}
+.side .nav{display:flex;align-items:center;gap:4px}
+.nav .nav-quota,#nav-menu{display:flex}
+.nav a,.tools button,#nav-menu{min-height:44px}
+.nav>a,#nav-menu{flex:auto;justify-content:center;gap:4px;padding:6px 4px}
+.nav>a .badge{margin-left:0}
+#nav-menu{align-items:center;border:0;background:transparent;color:var(--ink);font-size:14.5px;cursor:pointer;border-radius:8px}
+#nav-menu::after{content:"";width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:-3px 2px 0}
+#nav-menu[aria-expanded=true]::after{transform:rotate(225deg);margin-top:3px}
+#nav-menu:hover,#nav-menu[aria-expanded=true]{background:var(--soft)}
+#nav-more{flex-basis:100%;min-width:0;max-height:38vh;overflow:auto;padding:4px}
+.side:not(.expanded) #nav-more,.side:not(.expanded) .foot,.quota-details{display:none}
+.side .foot{padding-top:0;margin-top:8px}
+.qrow span,.todo,.today,.lead,.track{overflow-wrap:anywhere}
+.track th,.track td{padding:6px 4px}
+.pcard .top{flex-wrap:wrap}
 .app{grid-template-rows:none}.side{grid-row:auto}#panels,#panels + main{grid-column:1}#panels{padding:16px 16px 0}
 main{padding:16px !important}.grid{grid-template-columns:minmax(0,1fr) !important}}
 

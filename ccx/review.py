@@ -19,13 +19,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from . import allowlist, fence, learn, ledger, owed, review_seen
-from .assessment import KEPT_OUT, files_before, task_program
+from .assessment import KEPT_OUT, files_before, not_seen_to_run, task_program
 from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, beside, changes, cut_note, noted_lines,  # noqa: F401
                       diff_base, is_test_file)                                    # (moved there, #1589)
 from .config import provider_of
 from .fixrounds import fix_rounds
 from .gitpaths import worktree_repo
-from .paidreview import NotPayable, limits, not_payable, not_today, per_token
+from .paidreview import NotPayable, cannot_review, limits, not_here, not_payable, not_today, per_token
 from .printed import file_name
 from .receipt import _capped
 from .request import Request
@@ -448,7 +448,7 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
     elif before:
         why = "tests changed before this run took over: " + ", ".join(before[:3])
     elif check.get("weak"):
-        why = "weak check: " + (check["weak"] if check.get("reached") == "no" or check.get("none_ran") else
+        why = "weak check: " + (check["weak"] if check.get("reached") == "no" or not_seen_to_run(check) else
                                 "this acceptance command let wrong work through before")
     elif task_program(check):
         why = "weak check: " + task_program(check)
@@ -521,32 +521,6 @@ def _routed(p: Paths, agent: str, allow) -> list[str]:
 NOT_LISTED = "its model is not in security.allowed_models"
 
 
-def _cannot_review(cfg: dict, rung, installed, p: Paths | None = None) -> str:
-    """Why a reviewer written in [review] by or also cannot be asked as it stands, in words; "" when it can."""
-    from .rungs import split_rung
-    try:
-        agent, model, _ = split_rung(rung)
-    except ValueError:
-        return "not written as agent:model:effort"
-    from .agents import unsafe_to_read
-    return (_not_here(cfg, agent, installed) or not_payable(cfg, agent, model, p)
-            or p is not None and unsafe_to_read(p, cfg, agent) or "")
-
-
-def _not_here(cfg: dict, agent: str, installed) -> str:
-    """Why nobody of that name can review here; "" when there is one. A provider runs on another agent's program."""
-    from . import review_tests
-    from .agents import NAMES
-    pv = provider_of(cfg, agent)
-    cli = pv.get("agent", "claude") if pv else agent
-    if cli not in NAMES:
-        names = ", ".join((*NAMES, *(cfg.get("providers") or {})))
-        return f"ccx knows no tool named {cli!r} that can review; these can: {names}"
-    if pv and review_tests.mode(cfg.get("review") or {}) == "tests":
-        return "a provider reviews by reading only, and [review] mode = \"tests\" has the reviewer write tests"
-    return "" if installed(cli) else f"{cli} is not installed here"
-
-
 def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool = False,
               unlisted: list | None = None, coauthors: tuple[str | Writer, ...] = (),
               unusable: dict | None = None) -> list[tuple[str, str, str]]:
@@ -592,7 +566,7 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     for rung in filter(None, rungs + also):
         if str(rung).split(":")[0] in (rc.get("takes_no_part") or ()):          # as the person said of this job (joblimits.py)
             continue
-        if why := _cannot_review(cfg, rung, installed, p):
+        if why := cannot_review(cfg, rung, installed, p):
             told[rung] = why
             agent, _, rest = str(rung).partition(":")
             if (agent in NAMES and installed(agent) and not per_token(cfg, agent)
@@ -690,13 +664,15 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
     from .rungs import EFFORT_NAMES, split_rung, split_spec
     say = f"reviewer {spec!r}: "
     agent, model, effort = split_spec(str(spec).strip())
+    rc = cfg.get("review") or {}
+    if agent in (rc.get("takes_no_part") or ()):  # also a saved name, when the review is made later
+        raise ValueError(f"{say}{agent} is to take no part in this job")
     pv = provider_of(cfg, agent)
     if agent not in NAMES and not pv:
         names = ", ".join((*NAMES, *(cfg.get("providers") or {})))
         raise ValueError(f"{say}no such tool; one of {names}, optionally AGENT:MODEL[:EFFORT]")
-    if why := _not_here(cfg, agent, installed) or unsafe_to_read(paths(), cfg, agent):
+    if why := not_here(cfg, agent, installed) or unsafe_to_read(paths(), cfg, agent):
         raise ValueError(f"{say}{why}")
-    rc = cfg.get("review") or {}
     t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
     written = [x for x in (rc.get("by") or {}).values() if str(x).count(":") > 1]        # a wrong one stops nothing
     known = [split_rung(x) for x in written if x.startswith(f"{agent}:")]
@@ -818,7 +794,7 @@ def _covers_line(covers: dict | None) -> str:
         return ""
     if covers.get("unknown"):
         touched = covers.get("touched") or []
-        if covers.get("none_ran"):
+        if covers.get("none_ran") or covers.get("unconfirmed"):
             return f"\nIt is no evidence for the change: {covers['unknown']}."
         if "pytest" not in covers["unknown"]:
             return f"\nWhich tests that command runs is not known: {covers['unknown'].split(':')[0]}."
@@ -854,8 +830,7 @@ def _covers(check: dict | None, cwd: Path, snap: dict | None, edited: list[str],
         from . import coverage
         return coverage.summarize(check["cmd"], cwd, Path((snap or {}).get("repo") or cwd), edited,
                                   coverage.new_tests(diff), coverage.added_to_tests(diff),
-                                  coverage.rewritten_tests(diff), coverage.named_in(check["cmd"], diff),
-                                  check.get("none_ran") or "")
+                                  coverage.rewritten_tests(diff), coverage.named_in(check["cmd"], diff), check)
     except Exception:  # noqa: BLE001 — weak evidence; never stops the review
         return None
 
@@ -1067,11 +1042,12 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
     cut = f"; cut to {max_chars} characters, open the files for the rest" if len(diff) > max_chars else ""
     from .transcript import COMMAND_SECRETS, redact, redact_words, without_keys       # what the command says and prints is for this machine
     cmd = redact(str((check or {}).get("cmd") or ""), *COMMAND_SECRETS)
+    unsure = not_seen_to_run(check or {})
     stopped = bool(check and check.get("stopped"))      # #828: `ccx stop` ended it, so nothing stands in for a run
     ran = (f"The acceptance command `{cmd}` was stopped (`ccx stop`) before it gave a result."
            if stopped else
            f"ccx ran the acceptance command `{cmd}` after the change: "
-           f"{'passed' if check.get('passed') else 'FAILED (exit %s)' % check.get('exit')}." if check
+           f"{(f'it ended with exit code 0, but {unsure}' if unsure else 'passed') if check.get('passed') else 'FAILED (exit %s)' % check.get('exit')}." if check
            else "No acceptance command was given; nobody ran the tests for you.")
     if check and check.get("passed") and repro:
         ran += REPRO_NOTE
@@ -1550,13 +1526,13 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                 record["review"]["edited_tests"] = edited
             return
     if review_tests.mode(rc) == "tests":
-        review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel, run_agent=run_agent)
+        # The allowlist can rule out every automatic candidate while still allowing the configured model.
+        review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel, run_agent=run_agent,
+                                no_candidate=nobody if unlisted else "")
         _unseen(record["review"], not_shown, own_words(p, record)[2])
         name_rules_edit(record["review"], cwd, snap)
         if passed_over := not_asked():
             record["review"]["passed_over"] = passed_over
-        if not cands and unlisted:
-            record["review"]["unknown_reasons"][0] = nobody
         return
     if not cands:     # #1315: nobody from another vendor: a fresh session of the same one
         own: list[str] = []

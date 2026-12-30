@@ -253,7 +253,11 @@ def test_a_later_run_nobody_said_yes_to_keeps_the_folder(proj, way, said, ok):  
         run(b, a)
         verify(root, p, b, "0")
     run(c, b if said == "no to the one before" else a, ok)
-    assert [(u["kind"], u["id"]) for u in closing.preview(root, p)["unfinished"]] == [("run", c)]
+    left = closing.preview(root, p)["unfinished"]
+    assert [(u["kind"], u["id"]) for u in left] == [("run", c)]
+    if said == "no to the one before":
+        assert f"ccx verify {c} --ok 1" in left[0]["next"]
+        assert queue.load(root)["items"]["q1"]["verdict_run"] == b
     put_away(root, p, way)
     assert wt.exists()
     verify(root, p, c, "1")

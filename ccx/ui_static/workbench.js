@@ -45,6 +45,7 @@
     undo_partial:["部分撤销","Partly undone","warm","back"], undo_unknown:["撤销待核对","Check undo","bad","warning"],
     undone:["已撤销","Undone","","back"], history:["历史记录","History","","clock"]
   };
+  const checked = v => v==="unconfirmed" ? t("没核实：没看到有测试跑过","Not confirmed: no test was seen to run") : label(v);
   const facts = {
     finished:["运行结束","Finished"], running:["执行中","Running"], unknown:["未知","Unknown"],
     done:["报告完成","Reported done"], partial:["部分完成","Partial"], failed:["未通过","Failed"],
@@ -732,8 +733,8 @@
   function evidence(r) {
     const b=block(t("验收证据","Evidence"));
     const f=r.facts;
-    for (const [k,v] of [[t("执行","Execution"),f.execution],[t("交付","Delivery"),f.delivery],
-      [t("独立检查","Check"),f.check],[t("复核","Review"),f.review],[t("验收决定","Decision"),f.decision]]) b.append(line(k,label(v)));
+    for (const [k,v,say] of [[t("执行","Execution"),f.execution],[t("交付","Delivery"),f.delivery],
+      [t("独立检查","Check"),f.check,checked],[t("复核","Review"),f.review],[t("验收决定","Decision"),f.decision]]) b.append(line(k,(say||label)(v)));
     if (r.check) {
       if (r.check.cmd) b.append(line(t("检查命令","Command"),r.check.cmd,true));
       if (r.check.exit!=null) b.append(line(t("退出码","Exit code"),r.check.exit));
@@ -789,11 +790,15 @@
   function usage(r) {
     const u=r.usage, b=block(t("本次运行","This run"));
     const dollars = v => v==null ? null : "$"+Number(v).toLocaleString("en-US",{maximumFractionDigits:6});
-    const least = (part, v, f) => !part ? f(v) : v ? t("至少 ","at least ")+f(v) : null;       // only a part of it could be read back
-    b.append(line(t("尝试次数","Attempts"),u.count), line(t("执行耗时","Execution time"),u.seconds==null?null:u.seconds+" s"),
+    const prefix = t("至少 ","at least ");
+    // Unknown time arrives as null. A measured zero counts, even when other attempts are missing.
+    const seconds = (v, part=false) => v==null ? null : (part ? prefix : "")+v+" s";
+    const least = (part, v, f) => !part ? f(v) : v ? prefix+f(v) : null;
+    b.append(line(t("尝试次数","Attempts"),u.count), line(t("执行耗时","Execution time"),seconds(u.seconds,u.seconds_at_least)),
       line("Tokens",least(u.at_least,u.tokens,v=>v?.toLocaleString())),line(t("API 等价费用","API equivalent"),least(u.at_least,u.ae_usd,dollars)),
-      dom("p","small",t("只统计本次执行尝试，缺失数据保留未知。等价费用不代表订阅实际扣款。","Own attempts only. Missing readings stay unknown. API equivalents are not subscription charges.")));
-    for (const a of r.attempts) b.append(line(name(a.agent),[a.model,a.effort,a.seconds == null ? null : a.seconds+" s",least(a.usage_partial,a.ae_usd,dollars)].filter(Boolean).join(" · ")));
+      dom("p","small",t("只统计本次运行中已结束的尝试。缺失数据保留未知。等价费用不代表订阅实际扣款。","Only finished attempts of this run count. Missing readings stay unknown. API equivalents are not subscription charges.")));
+    for (const a of r.attempts) b.append(line(name(a.agent),[a.model,a.effort,seconds(a.seconds) ?? t("耗时未知","Time unknown"),
+      least(a.usage_partial,a.ae_usd,dollars)].filter(Boolean).join(" · ")));
     if (r.chain) {
       b.append(block(t("记录的返工链","Recorded repair chain"),
         line(t("关联运行","Linked runs"),r.chain.runs?.join("\n"),true),line(t("复核次数","Reviews"),r.chain.reviews),
@@ -831,7 +836,7 @@
       const cmd="ccx show "+r.run_id+" --full";
       const packet=[t("请先核对以下记录与原进程，勿重复开工。","Check the original process and these records before starting."),
         r.title,r.cwd,cmd,t("状态 ","Status ")+t(...statuses[r.status]),r.summary,r.next,
-        t("检查 ","Check ")+label(r.facts.check)+" · "+t("复核 ","Review ")+label(r.facts.review),
+        t("检查 ","Check ")+checked(r.facts.check)+" · "+t("复核 ","Review ")+label(r.facts.review),
         t("决定 ","Decision ")+label(r.facts.decision),r.note].filter(Boolean).join("\n");
       b.append(actionRow(copyButton(t("复制查看命令","Copy view command"),cmd),copyButton(t("复制交接摘要","Copy handoff"),packet)),
         reveal(t("预览交接摘要","Preview handoff"),packet));

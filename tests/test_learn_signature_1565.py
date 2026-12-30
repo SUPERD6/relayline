@@ -239,16 +239,64 @@ class TestModelNotAvailable(SkillCopy):
         for where in (rec["route"]["routing_error"], out["route"]["routing_error"], err):
             self.assertIn("boom in mark_unavailable", where)
 
+    def test_only_a_matching_mark_needs_the_cli_version(self):
+        self.install("")
+        tr = learn.module(self.p, "routing")
+        state = tr.load_state()
+        tr.mark_unavailable(state, "codex", LUNA, cli="codex 1.0")
+        tr.save_state(state)
+        key = f"codex:{LUNA}"
+        with mock.patch.object(learn, "cli_version", return_value="codex 1.0") as version:
+            self.assertFalse(learn.is_unavailable(self.p, "codex", "different-model"))
+            self.assertFalse(learn.is_unavailable(self.p, "different-agent", LUNA))
+            version.assert_not_called()
+            self.assertTrue(learn.is_unavailable(self.p, "codex", LUNA))
+            version.assert_called_once_with("codex")
+            version.return_value = ""
+            self.assertTrue(learn.is_unavailable(self.p, "codex", LUNA))
+            self.assertIn(key, tr.load_state()["unavailable"])
+            version.return_value = "codex 2.0"
+            self.assertFalse(learn.is_unavailable(self.p, "codex", LUNA))
+            self.assertNotIn(key, tr.load_state()["unavailable"])
+            version.reset_mock()
+            self.assertFalse(learn.is_unavailable(self.p, "codex", LUNA))
+            version.assert_not_called()
+
+    def test_a_wrapped_check_can_need_the_version_even_without_a_mark(self):
+        self.install("")
+        tr = learn.module(self.p, "routing")
+
+        @functools.wraps(tr.unavailable)
+        def check(state, agent, model, cli=None):
+            return cli == "codex 1.0"
+
+        with mock.patch.object(tr, "unavailable", check), mock.patch.object(learn, "cli_version", return_value="codex 1.0"):
+            self.assertTrue(learn.is_unavailable(self.p, "codex", LUNA))
+
+    def test_a_missing_check_and_invalid_marks_still_report_skill_errors(self):
+        self.install("")
+        tr = learn.module(self.p, "routing")
+        with mock.patch.object(learn, "cli_version", return_value="codex 1.0"):
+            errors = []
+            with mock.patch.object(tr, "load_state", return_value={"unavailable": 1}):
+                self.assertFalse(learn.is_unavailable(self.p, "codex", LUNA, errors.append))
+            self.assertEqual([type(e) for e in errors], [learn.SkillError])
+            del tr.unavailable
+            self.assertFalse(learn.is_unavailable(self.p, "codex", LUNA, errors.append))
+            self.assertEqual([type(e) for e in errors], [learn.SkillError, learn.SkillError])
+            self.assertIn("unavailable", str(errors[-1]))
+
     def test_a_model_with_no_mark_is_used_and_the_skill_asked_once(self):
         self.install(BROKEN)
         tr = learn.module(self.p, "routing")
         err = io.StringIO()
         told = mock.patch.object(learn, "cli_version", return_value="codex 1.0")    # cached: another test may have left ""
-        told.start()
+        version = told.start()
         self.addCleanup(told.stop)
         with redirect_stderr(err):
             self.assertFalse(learn.is_unavailable(self.p, "codex", LUNA))
         self.assertEqual(self.made("unavailable"), 1)
+        version.assert_called_once_with("codex")
         self.assertIn("boom in unavailable", err.getvalue())
         tr.save_state({**tr.load_state(), "unavailable": {f"codex:{LUNA}": {"ts": 0, "cli": ""}}})
         with redirect_stderr(err):

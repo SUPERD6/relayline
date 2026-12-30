@@ -259,7 +259,7 @@ class TestDaily(Env):
                  verify("old", True, day="2026-11-09"), chk("pass"), chk("fail"), chk("broken"), chk("pass", "2026-11-11"))
         self.assertNotIn("real_use", self.build())
         ru = self.build(real_use=True)["real_use"]
-        self.assertEqual(ru["receipts"], {"pass": 1, "fail": 1, "broken": 1, "other": 0, "total": 3})
+        self.assertEqual(ru["receipts"], {"pass": 1, "fail": 1, "broken": 1, "unconfirmed": 0, "other": 0, "total": 3})
         self.assertEqual((ru["rejudged_runs"], ru["rejudged_flips"]), (1, 1))
         self.assertEqual((ru["comparable"], ru["comparable_judged"], ru["target"]), (3, 3, 20))   # old, a, b; not c/e/r/z
         md = daily.render(self.build(real_use=True))

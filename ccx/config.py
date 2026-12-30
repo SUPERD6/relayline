@@ -14,6 +14,7 @@ import json
 import os
 import re
 import sys
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -407,6 +408,19 @@ def _deep_merge(base: dict, over: dict) -> dict:
     return out
 
 
+class NoTable(str):
+    """In place of the daily total where a file's [run] is no table: what is wrong, and in which file. It is no number, so
+    nothing billed per token starts by it, and a [run] of a later file does not hide it unless that one names a total."""
+
+
+def _run_checked(over: dict, f: Path) -> dict:
+    """One settings file as read. Its other [run] settings, if it is no table, stay as the files before it have them."""
+    if isinstance(over.get("run", {}), dict):
+        return over
+    way = "" if f.name == "settings.toml" else ", or `ccx config set run.paid_daily_usd N`"
+    return {**over, "run": {"paid_daily_usd": NoTable(f"[run] in {f.name} must be a table. Repair it there{way}")}}
+
+
 _DISPLAY = ContextVar("display_config", default=None)
 
 
@@ -435,6 +449,33 @@ def models_in_use(p) -> dict:
         return {}
 
 
+def _read_override(path: Path) -> dict | None:
+    # During replacement Windows may deny even the lookup. lexists alone would call that missing.
+    windows_settings = os.name == "nt" and path.name == "settings.toml"
+    if not windows_settings and not os.path.lexists(path):
+        return None
+    retries = 3 if windows_settings else 0
+    may_be_missing = windows_settings
+    while True:
+        try:
+            fh = open(path, "rb")
+        except FileNotFoundError:
+            if not may_be_missing:
+                raise
+            if not os.path.lexists(path):
+                return None
+            # The first save may have landed since open. Reopen once, immediately, even for a dangling link.
+        except PermissionError:
+            if not retries:
+                raise
+            retries -= 1
+            time.sleep(0.01)
+        else:
+            with fh:
+                return tomllib.load(fh)
+        may_be_missing = False  # after any failed open, disappearance is an error
+
+
 def load_config(p: Paths | None = None, *, documents: dict | None = None, unread: list | None = None) -> dict:
     """`unread`: a file that cannot be read is put into it and left out, where it is an error otherwise."""
     p = p or paths()
@@ -450,18 +491,17 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None, unread
     if documents is not None:
         documents[DEFAULT_TIERS] = cfg
     for f in (p.user_tiers, p.settings):          # hand-edited overrides, then `ccx config set`
-        if os.path.lexists(f):
-            try:
-                with open(f, "rb") as fh:
-                    over = tomllib.load(fh)
-            except (OSError, ValueError):
-                if unread is None:
-                    raise
-                unread.append(f)
-                continue
+        try:
+            over = _read_override(f)
+        except (OSError, ValueError):
+            if unread is None:
+                raise
+            unread.append(f)
+            continue
+        if over is not None:
             if documents is not None:
                 documents[f] = over
-            cfg = _deep_merge(cfg, over)
+            cfg = _deep_merge(cfg, _run_checked(over, f))
     return modelswaps.apply(cfg, models_in_use(p))      # `ccx models use`
 
 
@@ -645,18 +685,22 @@ def daily_cap(cfg: dict, agent: str) -> float | None:
 
 def paid_total(cfg: dict) -> float:
     """`[run] paid_daily_usd`: what all agents billed per token may cost together a day; 0 = no total."""
-    total = (cfg.get("run") or {}).get("paid_daily_usd")
-    return day_usd("[run] paid_daily_usd", total) if total else 0.0
+    run = cfg.get("run", {})
+    total = run.get("paid_daily_usd", 0.0) if isinstance(run, dict) else NoTable("[run] must be a table to read paid_daily_usd")
+    if isinstance(total, NoTable):
+        raise LimitWrong(str(total))
+    return day_usd("[run] paid_daily_usd", total, number_only=True)
 
 
-def day_usd(name: str, value) -> float:
+def day_usd(name: str, value, *, number_only: bool = False) -> float:
     """A limit of real money a day, as it is written in the settings. One that would hold nothing (inf, nan) is an error."""
     try:
         usd = float("nan") if isinstance(value, bool) else float(value)
     except (TypeError, ValueError, OverflowError):
         usd = float("nan")
-    if not 0 <= usd <= MOST_DAILY_USD:
-        raise LimitWrong(f"{name} = {str(value)[:40]} is not a limit for a day: write a number of USD from 0 to {MOST_DAILY_USD:g}")
+    if not 0 <= usd <= MOST_DAILY_USD or (number_only and not isinstance(value, (int, float))):
+        shown = repr(value) if number_only else str(value)
+        raise LimitWrong(f"{name} = {shown[:40]} is not a limit for a day: write a number of USD from 0 to {MOST_DAILY_USD:g}")
     return usd
 
 

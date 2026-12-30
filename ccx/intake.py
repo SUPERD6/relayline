@@ -199,6 +199,8 @@ def _note(p, repo: str, number: int, **fields) -> None:
     with wait_lock(p, name=LOCK):
         st = load(p)
         e = _entry(st, repo, number)
+        if fields.get("status") == "waiting" and e.get("status") == "done":
+            raise ValueError(f"question was posted, but issue #{number} finished meanwhile. ccx is no longer waiting")
         e.update(fields)
         for k in [k for k, v in fields.items() if v is None]:
             del e[k]

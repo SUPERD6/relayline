@@ -323,6 +323,57 @@ def test_a_run_that_waits_keeps_its_worktree(proj, how):
     assert held(root, p) == (["r-1"], ["unfinished"])
 
 
+def test_close_answers_a_question_with_the_caps_the_job_needs(proj):
+    root, p = proj
+    stopped(p, root, "spent", "asks", kind="check_failed", ok=False, max_usd_cap=1.0, max_tokens_cap=100,
+            cap_chain={"usd": 0.5, "tokens": 90}, attempts=[{"agent": "codex", "ae_usd": 0.7, "usage": {"input_tokens": 10}}])
+    stopped(p, root, "capped", "asks", kind="max_usd", ok=False, max_usd_cap=1.0, cap_chain={"usd": 1.0})
+    stopped(p, root, "left", "asks", max_usd_cap=1.0, attempts=[{"agent": "codex", "ae_usd": 0.7}])
+    lines = {r["id"]: r["next"] for r in closing.preview(root, p)["unfinished"]}
+    assert "ccx resume spent --brief-file FILE --max-usd 2.2 --max-tokens 200 (FILE: your answer)" in lines["spent"]
+    assert "ccx resume capped --brief-file FILE --max-usd 2.0" in lines["capped"]
+    assert "ccx resume left --brief-file FILE (FILE: your answer)" in lines["left"]
+
+
+def test_close_does_not_offer_an_answer_when_one_cannot_help(proj):
+    root, p = proj
+    for kind in ("needs_write", "user_stopped", "refused"):
+        stopped(p, root, kind, "asks", kind=kind, ok=False)
+    stopped(p, root, "settled", "asks", verdict={"ok": True})
+    assert closing.preview(root, p)["unfinished"] == []
+
+
+def test_a_blocked_run_without_a_question_still_needs_its_folder(proj):
+    root, p = proj
+    wt = worktree(root, "blank")
+    stopped(p, wt, "blank", "asks", result={"status": "blocked", "open_questions": [" ", None]})
+    assert held(root, p) == (["blank"], ["unfinished"])
+    row, = closing.preview(root, p)["unfinished"]
+    assert "answer" not in row["text"] and "ccx resume" not in row["next"]
+
+
+@pytest.mark.parametrize("command", ["prune", "close"])
+def test_a_blocked_run_that_needs_its_check_fixed_keeps_its_worktree(proj, command):
+    root, p = proj
+    trees = {kind: worktree(root, kind) for kind in ("check_broken", "check_baseline_failed")}
+    for kind, wt in trees.items():
+        stopped(p, wt, kind, "asks", kind=kind, ok=False)
+    if command == "prune":
+        guardrails.prune_project(root, p, apply=True, leave=closing.needed(root, p)[0])
+    else:
+        closing.close(root, p)
+    assert all(wt.is_dir() for wt in trees.values())
+    left = {r["id"]: r for r in closing.preview(root, p)["unfinished"]}
+    assert left.keys() == trees.keys()
+    for rid, row in left.items():
+        assert "check" in row["text"] and "answer" not in row["text"]
+        assert f"ccx show {rid}" in row["next"] and "ccx resume" not in row["next"]
+    assert closing.close(root, p, anyway=True)["worktrees_cleared"] == 0
+    for kind, wt in trees.items():
+        stopped(p, wt, kind, "asks", kind=kind, ok=False, dismissed={"note": "set aside"})
+    assert closing.close(root, p)["worktrees_cleared"] == 2
+
+
 def test_until_someone_goes_on_with_it_or_settles_it(proj):
     root, p = proj
     wt = worktree(root, "r-1")

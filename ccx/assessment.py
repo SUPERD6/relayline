@@ -16,6 +16,8 @@ check_status(record) -> str          the check ccx itself ran
     "missing"       no ccx check
     "passed"        it passed
     "self_checked"  it passed, but only on tests the sub-agent wrote or changed (kind ok_self_checked)
+    "unconfirmed"   the command ended well, but it ran no test or nothing shows that one ran (`none_ran`, `unconfirmed`,
+                    #2314: ccx/testsran.py). Never a pass: somebody looks at the work and says so
     "weak"          it passed, but the check is weak: a check that passed wrong work before (J7), an unchanged
                     tree, tests the sub-agent edited (basis_changed), or a program from the folder the sub-agent
                     worked in (`program_from_task_dir`, `programs_passed_over`, #774: ccx/check_programs.py)
@@ -74,7 +76,7 @@ why_stop(assessment, *, ok) -> str | None   "the previous step did not pass: doe
     `ok` is the previous step's receipt `ok`. None: the next step may run. Otherwise one line saying why not, in
     this order: not an assessment of version 1; execution not "finished"; decision "rejected"; decision "accepted"
     (the lead's verdict) lets it run whatever else says; `ok` not True; delivery not "done"; check not one of
-    "passed", "self_checked", "weak", "missing"; review not one of "passed", "missing", "skipped", "not-independent", "mutual",
+    "passed", "self_checked", "weak", "unconfirmed", "missing"; review not one of "passed", "missing", "skipped", "not-independent", "mutual",
     "part". An allow-list:
     a value added later, or a missing key, stops it. No check and no review, a weak or self-written check, a
     provisional decision and an unknown revision do not stop it: this answers "did it fail or stay unfinished",
@@ -178,12 +180,19 @@ def check_status(record: object) -> str:
         return "unknown"
     # covers.unknown is normal for every non-Python command. It describes test discovery,
     # not the exit status of the command the person explicitly requested.
+    if not_seen_to_run(check):
+        return "unconfirmed"
     if (check.get("weak") or check.get("unchanged_tree") or check.get("basis_changed")
             or covers.get("basis_changed") or task_program(check)):
         return "weak"
     if kind == "ok_self_checked" or check.get("basis") or covers.get("self_authored"):
         return "self_checked"
     return "passed"
+
+
+def not_seen_to_run(check: dict) -> str:
+    """Why a check that passed is no result (#2314): it ran no test, or nothing shows that one ran (ccx/testsran.py). "" otherwise."""
+    return str(check.get("none_ran") or check.get("unconfirmed") or "")
 
 
 def task_program(check: dict) -> str:
@@ -255,8 +264,17 @@ def asks(record: object) -> list[str]:
     """What the AI at work asks: it stopped, and goes on when somebody answers. [] when it did not stop for a question. The
     one rule for every list of what waits for the person. A stop for git settings (`git_held`) comes first in each, and is
     `env` too, but the question is there when that is settled."""
-    ends = isinstance(record, dict) and (record.get("kind") not in NO_ANSWER_HELPS or record.get("git_held"))
-    result = record.get("result") if ends else None
+    if not isinstance(record, dict) or record.get("kind") in ("needs_write", "user_stopped"):
+        return []                                  # replying cannot authorize a write or undo a person's stop
+    kind = record.get("kind")
+    if kind in NO_ANSWER_HELPS and not (kind == "env" and record.get("git_held")):
+        return []
+    return left_open(record)
+
+
+def left_open(record: dict) -> list[str]:
+    """The questions a blocked run ended with, also when no answer to them would let it go on."""
+    result = record.get("result")
     asked = result.get("open_questions") if isinstance(result, dict) and result.get("status") == "blocked" else None
     return [str(q) for q in asked if str(q or "").strip()] if isinstance(asked, list) else []
 
@@ -375,8 +393,45 @@ def assess(record: object, *, current_tree: str | None = None) -> dict:
             "revision": revision}
 
 
+def shows_nothing(check: dict) -> str:
+    """Why a check that passed is no evidence for the work, "" when it is: a self-written, edited or otherwise weak one stays
+    evidence for an ordinary run; one that may have run a program the run brought in (#774), or that ran no test as far as anybody
+    can tell (#2314), is none."""
+    return task_program(check) if check.get("program_from_task_dir") else not_seen_to_run(check)
 
-_CHECK_GOES = ("passed", "self_checked", "weak", "missing")
+
+def evidence_source(record: dict) -> str | None:
+    """What verifies a queue piece, including a redo (#2303). The caller formats any check coverage."""
+    said = assess(record)
+    if said["decision"] == "accepted":
+        return "verdict"
+    if record.get("max_usd"):           # P0-15: --max-usd stopped a step (its review, say): only your verdict counts
+        return None
+    if said["check"] in ("passed", "self_checked", "weak") and not shows_nothing(record["check"]):
+        return "check"
+    if said["review"] == "passed":      # an independent one: the writer's own vendor is no evidence (#1796)
+        return "review"
+    return None
+
+
+def unverified_write(record: dict) -> bool:
+    """A write that ended with no evidence: the queue keeps it, and what depends on it, for the lead's acceptance."""
+    return record.get("mode") == "write" and evidence_source(record) is None
+
+
+CHECK_NOT_COUNTED = "its check passed but is not counted: "
+
+
+def check_not_counted(record: dict | None) -> str:
+    """Why a check that passed was no evidence for this work, "" when that is not what it lacks. For the lead: without
+    it, the piece looks stuck although its check passed."""
+    if not record or evidence_source(record) is not None or check_status(record) not in ("weak", "unconfirmed"):
+        return ""
+    why = shows_nothing(record["check"])
+    return f"{CHECK_NOT_COUNTED}{why}" if why else ""
+
+
+_CHECK_GOES = ("passed", "self_checked", "weak", "unconfirmed", "missing")
 _REVIEW_GOES = ("passed", "missing", "skipped", "not-independent", "mutual", "part")   # #1315: same-vendor review
 
 
