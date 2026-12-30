@@ -1,1 +1,1 @@
-- Skip reading summary settings when `ccx show --any` has no finished job to display (#2321).
+- Keep `ccx show --any` to a single poll without `--wait`, even when the system clock moves back (#2321).

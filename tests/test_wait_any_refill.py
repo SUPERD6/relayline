@@ -71,7 +71,7 @@ class TestShowAny(Env):
         self.assertEqual(out["running"], [a])
         self.assertGreater(out["waited_s"], 0.5)
 
-    def _observe_show(self, *args, lookup_s=0, finish_on_sleep=None):
+    def _observe_show(self, *args, lookup_s=0, finish_on_sleep=None, clock_step=0):
         """Run the CLI with real lookups. Advance only the show command's clock (#2321)."""
         polls, sleeps = [], []
         real_poll = records.RunWaiter.poll
@@ -93,8 +93,9 @@ class TestShowAny(Env):
             now += seconds
             self.put(_rec(finish_on_sleep))
 
+        clock = SimpleNamespace(time=lambda: now + len(polls) * clock_step, monotonic=lambda: now, sleep=sleep)
         with (mock.patch.dict(os.environ, self.env, clear=True),
-              mock.patch.object(records, "time", SimpleNamespace(time=lambda: now, sleep=sleep)),
+              mock.patch.object(records, "time", clock),
               mock.patch.object(records.RunWaiter, "poll", poll),
               redirect_stdout(io.StringIO()) as stdout):
             self.assertEqual(cli.main(["show", *args]), 0, stdout.getvalue())
@@ -106,9 +107,7 @@ class TestShowAny(Env):
         (self.hub / "ccx" / "runs" / a / "beat").write_text(str(time.time()), encoding="utf-8")
         for lookup_s in (0, 1.2):
             with self.subTest(lookup_s=lookup_s):
-                with mock.patch.object(records, "load_config", wraps=records.load_config) as config:
-                    out, polls, sleeps = self._observe_show(a, "--any", lookup_s=lookup_s)
-                config.assert_not_called()
+                out, polls, sleeps = self._observe_show(a, "--any", lookup_s=lookup_s)
                 self.assertEqual((polls, sleeps), ([a], []))
                 self.assertEqual((out["finished"], out["running"]), ([], [a]))
                 self.assertEqual(out["waited_s"], lookup_s)
@@ -120,6 +119,24 @@ class TestShowAny(Env):
         self.assertEqual((out["finished"], out["running"]), ([], [a]))
         self.assertEqual(out["next"], f"ccx show {a} --any --wait")
         self.assertLess(out["waited_s"], 1)
+
+    def test_no_wait_when_the_wall_clock_moves_back(self):
+        a = "20991231-173200-aaaa"
+        self.put(_rec(a, state="running", result=None, kind=None, ok=False, pid=None))
+        (self.hub / "ccx" / "runs" / a / "beat").write_text(str(time.time()), encoding="utf-8")
+        out, polls, sleeps = self._observe_show(a, "--any", lookup_s=0.2, clock_step=-5)
+        self.assertEqual((polls, sleeps, out["waited_s"]), ([a], [], 0.2))
+
+    def test_any_still_reports_invalid_settings_while_running(self):
+        a = "20991231-173300-aaaa"
+        self.put(_rec(a, state="running", result=None, kind=None, ok=False, pid=None))
+        (self.hub / "ccx" / "runs" / a / "beat").write_text(str(time.time()), encoding="utf-8")
+        (self.hub / "ccx" / "settings.toml").write_text("invalid = [", encoding="utf-8")
+        r = self.ccx("show", a, "--any")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        self.assertFalse(out["ok"])
+        self.assertTrue(out["error"])
 
     def test_any_repolls_only_with_wait(self):
         a, b = "20991231-170100-aaaa", "20991231-170101-bbbb"
