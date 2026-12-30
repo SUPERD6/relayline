@@ -123,7 +123,7 @@ def a_process_beside_this_one():
     judged in test_reused_parent_number.py, with made-up trees."""
     made = []
     try:
-        while not made or made[-1].pid in nested.ancestors():
+        while not made or made[-1].pid in (nested.ancestors() or {}):         # None: the process list cannot be read
             assert len(made) < 20, "every new process has the number of one above this process"
             made.append(subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE))
         yield made[-1]
