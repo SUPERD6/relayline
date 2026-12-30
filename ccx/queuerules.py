@@ -422,6 +422,52 @@ def _not_the_last(p, root: Path, item_id: str, record: dict) -> dict | None:
                     f"ccx verify {new} --ok 1 if it is right"}
 
 
+def _still_in(root: Path, row: dict) -> bool | None:
+    """Does the recorded branch still have what this merge brought? None if it cannot be shown either way.
+    The copy can have newer work by now. Compare the merge's own files at a fixed tip, not the copy or HEAD."""
+    from . import stillthere
+    into, head, base = row.get("into"), row.get("head"), row.get("from")
+    if (row.get("repo") != str(root) or not isinstance(into, str) or not into
+            or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", head)):
+        return None
+
+    def tip_of_branch():
+        return stillthere.git(root, "show-ref", "--verify", "--hash", f"refs/heads/{into}")
+
+    def changed(a, b):
+        # Raw pairs keep leading whitespace in the first name, too (git() strips its output).
+        rc, diff = stillthere.git(root, "diff-tree", "-r", "--raw", "-z", "--no-renames", "--ignore-submodules=none", a, b)
+        return set(diff.split("\0")[1::2]) if not rc else None
+
+    try:
+        rc, tip = tip_of_branch()
+        if rc or not tip:
+            return None
+        rc, parents = stillthere.git(root, "rev-list", "--parents", "-n1", head)
+        if rc or len(parents.split()) != 3 or parents.split()[:2] != [head, base]:
+            return None
+        files = changed(base, head)
+        if not files:
+            return None
+        if tip == base:  # the branch is back at the first parent of this non-empty merge
+            present = False
+        elif stillthere.git(root, "merge-base", "--is-ancestor", head, tip)[0]:
+            return None
+        elif (later := changed(head, tip)) is None:
+            return None
+        elif not files & later:
+            # Even a recorded undo can have been undone in turn. Trust the files at the tip.
+            present = True
+        elif stillthere.git(root, "diff-tree", "--quiet", "--ignore-submodules=none", base, tip)[0] == 0:
+            # Require the entire pre-merge tree. The old paths alone can look restored after a move and edit.
+            present = False
+        else:
+            return None
+        return present if tip_of_branch() == (0, tip) else None
+    except (OSError, ValueError):
+        return None
+
+
 def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict | None:
     """_on_its_piece, and for a run in a copy of its own that nobody queued: a yes puts nothing into the project, so the
     answer says so and which command does (`not_in_project`)."""
@@ -429,6 +475,15 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
     if p and (root := notin.waits(p.runs / record["run_id"], record)):
         from .accept import merged_by_hand
         rid = record["run_id"]
+        if row := notin.including_merge(p, rid, record):
+            history = f"already merged with run {row['run_id']}"
+            present = _still_in(root, row)
+            if present:
+                return {**out, "in_project": history}
+            key, why = (("not_in_project", "the changes were taken out again (改动后来撤掉了)") if present is False else
+                        ("project_status_unknown", "cannot confirm the changes are still there (无法确认改动是否还在)"))
+            return {**out, key: {"why": f"{history}; {why}",
+                                 "next": f"check the project history: `git -C {folder(root)} log --oneline --graph --all -20`"}}
         if head := merged_by_hand(p, root, {"run": rid, "worktree": record["cwd"]}):
             return {**out, "in_project": f"its changes are in {root} already ({head[:12]})"}
         out["not_in_project"] = {"why": f"judged right; its changes are still only in its own copy, not in {root} "

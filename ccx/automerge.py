@@ -3,14 +3,15 @@ condition holds. What it asks of git, and the rules it goes by, are in ccx/auton
 from __future__ import annotations
 
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
-from . import autonomy, landing, ledger, notin, oslock, owed, staging
+from . import autonomy, jobcost, landing, ledger, notin, oslock, owed, staging
 from .assessment import assess, task_program
 from .config import Paths, load_config
-from .printed import folder, shown
+from .printed import _is_run_id, folder, shown
 from .stillthere import not_wanted_back
-from .wholejob import works_of
+from .wholejob import is_work, works_of
 
 
 def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: list | None = None,
@@ -46,7 +47,8 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
                                 "into": target if rc == 0 else "", "can_merge": False, "why_not": [cut["why"]],
                                 "unfinished": _shown_cut(cut), "assessment": assess(rec), **extra,
                                 **({"not_locked": not_locked} if not_locked else {})}
-                    out = {**_merge(p, run_id, info, cfg, rules, apply), **extra}
+                    with landing.copy_lock(p, wt):
+                        out = {**_merge(p, run_id, info, cfg, rules, apply), **extra}
                     return {**out, "not_locked": not_locked} if not_locked else out
             except landing.Busy as e:
                 rc, target = autonomy._git(repo, "symbolic-ref", "--short", "HEAD")    # the same keys as a refusal below
@@ -82,21 +84,30 @@ def _cut_off(p: Paths, repo: Path, clear: bool) -> tuple[dict | None, dict]:
     return cut, {k: v for k, v in (("unfinished_cleared", cleared), ("unfinished_elsewhere", elsewhere)) if v}
 
 
-def _put_aside(p: Paths, run_id: str, rec: dict) -> str | None:
-    """The run whose work the person did not want in the project: this one, or one before it whose changes are in the same folder.
-    A yes to this one, given after that, is one to all that is there."""
-    same = [r for r in works_of(p, rec, all_of_them=True)[0] if r.get("run_id") != run_id and r.get("cwd") == rec.get("cwd")]
-    out = notin.put_aside([{**rec, "run_id": run_id}, *same])
-    return str(out.get("run_id")) if out else None
+def _decisions(p: Paths, run_id: str, rec: dict) -> list[dict]:
+    """All the decisions that count, newest run first. Keep this order for put_aside, not for acquiring locks."""
+    same = [r for r in works_of(p, rec, all_of_them=True)[0] if r is not rec and r.get("cwd") == rec.get("cwd")]
+    current = {**rec, "run_id": run_id}
+    # Resuming an older run can fork the job without making another copy. runs() leaves separate messages
+    # and their replies out. Keep the direct chain too (older records and explicit carry-on links).
+    job, _ = jobcost.runs(p, current, for_merge=True)
+    known = {run_id, *(r.get("run_id") for r in same)}
+    forks = [r for rid, r in job.items() if rid not in known and is_work(r) and r.get("cwd") == rec.get("cwd")]
+    decisions = [current, *same, *forks]
+    return sorted(decisions, key=jobcost.when, reverse=True) if forks else decisions
 
 
-def _of_the_run(p: Paths, run_id: str, rec: dict) -> tuple[list[str], set[str]]:
+def _of_the_run(p: Paths, run_id: str, rec: dict, decisions: list[dict]) -> tuple[list[str], set[str]]:
     """(what the run's own record says against a merge, which parts of its assessment that has said already)."""
     no: list[str] = []
+    for other in decisions:
+        if other.get("state") == "running":
+            no.append(f"run {other['run_id']} is still working in this copy; retry when it has finished")
     if rec.get("stop_requested") or (p.runs / run_id / "stop.request").exists():
         # also the file itself: a stop can land after the record was written (#828)
         no.append("a stop was requested (`ccx stop`): the person decides")
-    if (put := _put_aside(p, run_id, rec)) is not None:
+    if aside := notin.put_aside(decisions):
+        put = aside.get("run_id")
         no.append(f"{'it' if put == run_id else f'run {put}, whose work it goes on with,'} was put aside (`ccx verify {put} --dismiss`): "
                   f"only `ccx q accept {run_id}` puts it in after all")
     if not rec.get("ok") or (rec.get("kind") not in (None, "ok")):
@@ -139,21 +150,29 @@ def _of_the_run(p: Paths, run_id: str, rec: dict) -> tuple[list[str], set[str]]:
     return no, told
 
 
-def _turned_down(p: Paths, repo: Path, run_id: str, rec: dict) -> tuple[list[str], dict]:
-    """(what has been said against the run since its record was read as `rec`, its assessment now for the answer). With its
-    verdict lock held no verdict is given until the merge is done."""
+def _turned_down(p: Paths, repo: Path, run_id: str, rec: dict, locked: list[str]) -> tuple[list[str], dict, list[dict]]:
+    """Reasons against merging, the current assessment and the earlier work covered by the locks."""
     try:
         now = ledger.load_run(p, run_id)
-    except (OSError, ValueError) as e:
-        return [f"its record cannot be read any more ({type(e).__name__})"], {}
-    against, told = _of_the_run(p, run_id, now)
+        if not isinstance(now, dict) or now.get("run_id", run_id) != run_id:
+            raise ValueError("not this run")
+        decisions = _decisions(p, run_id, now)
+        if now.get("cwd") != rec.get("cwd") or [r.get("run_id") for r in decisions] != locked:
+            return ["the runs in this copy changed during the merge, retry"], {}, []
+        # A record reached by a resume link must be the one in the folder we locked and would credit.
+        previous = [r for r in decisions if r["run_id"] != run_id]
+        if any(ledger.load_run(p, r["run_id"]) != r for r in previous):
+            return ["cannot confirm the earlier runs in this copy"], {}, []
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as e:
+        return [f"its record cannot be read any more ({type(e).__name__})"], {}, []
+    against, told = _of_the_run(p, run_id, now, decisions)
     assessment = assess(now)
     said = [*against, *autonomy.assessed(assessment, told)]
     if now.get("checked_tree") != rec.get("checked_tree"):
         said.append("it was checked again meanwhile, on other content")
     if gone := not_wanted_back(p, repo, [run_id], f"ccx verify {run_id} --ok 0"):
         said.append(gone)
-    return said, {"assessment": assessment}
+    return said, {"assessment": assessment}, previous
 
 
 def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | None, apply: bool) -> dict:
@@ -170,7 +189,12 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
         no.append("this project does not allow merging: `ccx autonomy set L2 --project NAME --auto-merge on`")
     if rules:
         no.append("the project has approval rules: the person merges")
-    against, told = _of_the_run(p, run_id, rec)
+    try:
+        decisions = _decisions(p, run_id, rec)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as e:
+        no.append(f"cannot confirm the runs in this copy ({type(e).__name__})")
+        decisions = [{**rec, "run_id": run_id}]
+    against, told = _of_the_run(p, run_id, rec, decisions)
     no.extend(against)
     out = {"run_id": run_id, "branch": branch, "merged": False}
     repo = autonomy.repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
@@ -309,33 +333,56 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     # (which can take a while: hooks). Looked at again now, right before `git merge`; a change in between means nothing is
     # merged, and the commit stays on the run's branch. A verdict given from here on waits for the merge.
     stays = f"the commit {sha[:12]} stays on {branch}"
-    try:
-        with ledger.verdict_lock(p, run_id, required=True):
-            said, as_it_is = _turned_down(p, repo, run_id, rec)
-            if said:
-                return {**out, "can_merge": False, **as_it_is,
-                        "why_not": [*said, f"nothing was merged; {stays}"]}
-            moved = autonomy.project_moved(repo, target, head0)
-            if moved:
-                return {**out, "can_merge": False,
-                        "why_not": [f"{moved}; {stays}: {autonomy._retry(run_id)}"]}
-            m = autonomy.merge_branch(repo, branch, f"Merge {branch} (ccx autonomy L2)", ref=sha)
-            # What is left of the window: after project_moved read the branch name, merge_branch's look at the files in the way
-            # and the start of `git merge` (after the tip was read, the name's read too). Where the merge landed is read from the
-            # merge commit itself, not from what is checked out now or from merge_branch's `prev` (read before `git merge`)
-            where = autonomy.landed(repo, sha, target, head0, st["protected"], m["head"], old) if m.get("merged") else None
-            if where:                      # written down before anybody can say no to it: then they are told that it is in
-                row = {"type": "auto_merge", "run_id": run_id, "repo": str(repo), "into": where["into"],
-                       "from": where["from"], "head": where["head"], "lines": lines, "files": len(files), "ts": time.time()}
-                if where["warning"]:
-                    row.update(confirmed_into=target, off_target=True)
-                ledger.append_event(p, row)
-                autonomy.keep_merge(p, run_id, row)
-    except oslock.Unlockable as e:
-        return {**out, "can_merge": False, "why_not": [
-            ("somebody is giving a verdict on this run" if str(e) == "busy" else f"the verdict of this run could not be locked ({e})")
-            + f", so nothing was merged; {stays}: "
-            + autonomy._retry(run_id, "once that is done", "等那边写完后重新合并这次运行就行")]}
+    ids = [r.get("run_id") for r in decisions]
+    if not all(_is_run_id(i) for i in ids) or len(set(ids)) != len(ids):
+        return {**out, "can_merge": False, "why_not": [f"cannot identify the runs in this copy; {stays}"]}
+    # As in queue.decision_lock, lock in a fixed order, then read again. Never add another lock out of order.
+    with ExitStack() as locks:
+        try:
+            for rid in sorted(ids):
+                locks.enter_context(ledger.verdict_lock(p, rid, required=True))
+        except oslock.Unlockable as e:
+            who = "this run" if rid == run_id else f"run {rid}"
+            return {**out, "can_merge": False, "why_not": [
+                (f"somebody is giving a verdict on {who}" if str(e) == "busy" else f"the verdict of {who} could not be locked ({e})")
+                + f", so nothing was merged; {stays}: "
+                + autonomy._retry(run_id, "once that is done", "等那边写完后重新合并这次运行就行")]}
+        said, as_it_is, previous = _turned_down(p, repo, run_id, rec, ids)
+        if said:
+            return {**out, "can_merge": False, **as_it_is,
+                    "why_not": [*said, f"nothing was merged; {stays}"]}
+        # Decisions include runs that changed nothing. Only credit changes still here, not an earlier merge.
+        included = [r["run_id"] for r in previous if r.get("kind") != "no_changes"
+                    and not notin.merged(p.runs / r["run_id"]) and notin.stands(p.runs / r["run_id"], r)
+                    and not notin.taken_back(p.runs, r, ids)]
+        moved = autonomy.project_moved(repo, target, head0)
+        if moved:
+            return {**out, "can_merge": False,
+                    "why_not": [f"{moved}; {stays}: {autonomy._retry(run_id)}"]}
+        m = autonomy.merge_branch(repo, branch, f"Merge {branch} (ccx autonomy L2)", ref=sha)
+        # What is left of the window: after project_moved read the branch name, merge_branch's look at the files in the way
+        # and the start of `git merge` (after the tip was read, the name's read too). Where the merge landed is read from the
+        # merge commit itself, not from what is checked out now or from merge_branch's `prev` (read before `git merge`)
+        where = autonomy.landed(repo, sha, target, head0, st["protected"], m["head"], old) if m.get("merged") else None
+        if where:                      # written down before anybody can say no to it: then they are told that it is in
+            row = {"type": "auto_merge", "run_id": run_id, "repo": str(repo), "into": where["into"],
+                   "from": where["from"], "head": where["head"], "lines": lines, "files": len(files), "ts": time.time()}
+            if where["warning"]:
+                row.update(confirmed_into=target, off_target=True)
+            if included:
+                row["included_runs"] = included
+            ledger.append_event(p, row)
+            autonomy.keep_merge(p, run_id, row)
+            # A missing link must not turn a completed merge into a failure or lose the other links.
+            missing = []
+            for rid in included:
+                try:
+                    notin.merged_with(p.runs, rid, run_id)
+                    if notin.merged(p.runs / rid):
+                        continue
+                except (OSError, ValueError, RecursionError):
+                    pass
+                missing.append(rid)
     if "in_way" in m:
         return {**out, "can_merge": False, "why_not": [f"{m['error']}; {stays}: {autonomy._retry(run_id)}"]}
     if not m["merged"]:
@@ -350,6 +397,9 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
             f"{branch}: `git -C {folder(repo)} log --graph -5 --oneline --all`"]}
     notin.tried(p.runs / run_id, "ccx", {"result": "merged", "into": where["into"], "was": where["from"], "head": where["head"]})
     note = {"note": "merged locally only: pushing and any PR into main still follow the project's rules"}
+    if missing:
+        warning = f"already merged with run {run_id}, but could not record the merge in: {', '.join(missing)}"
+        note["warning"] = f"{where['warning']}. {warning}" if where["warning"] else warning
     if not where["warning"]:     # into target on top of head0: `from` is head0, the merge's own first parent
         return {**out, "merged": True, "head": where["head"],
                 "undo": autonomy.undo_text(repo, where["into"], where["head"], where["from"]), **note}

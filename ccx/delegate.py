@@ -1991,6 +1991,15 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     firstchange.free(req.cwd, req.mode, req.own_folder)    # held until a person has looked (#1656), or agreed that AIs change this project
     require_space(cfg, p, req.cwd)
     on_from = req.resume_run if prev and not cont and not req.side_message else None
+    # An automatic merge must see this continuation, or finish before it starts. Acquire before spending
+    # a one-time approval and release after publication, including on every early exit via beat.after.
+    publishing = beat.after.enter_context(contextlib.ExitStack())
+    if (on_from or carried) and req.mode == "write" and worktree_repo(req.cwd) is not None:
+        from . import landing
+        try:
+            publishing.enter_context(landing.copy_lock(p, req.cwd))
+        except landing.Busy as e:
+            raise SessionBusy(str(e)) from e
     _use_yes(req, p, cfg, prev, not_held, on_from)
 
     # ledger.new_run_id makes the folder: two runs started in the same second never share one
@@ -2251,6 +2260,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         note_resume(p, req.resume_run, run_id, publish=publish)
     else:
         publish()
+    publishing.close()
     beat.record = record
     unknown_hub = None
     # A stop may have scanned the hub during preparation, before this record became visible.

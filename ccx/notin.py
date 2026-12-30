@@ -10,6 +10,7 @@ from . import events, ledger
 from .gitpaths import worktree_repo
 from .happened import UNDO_LISTS
 from .jsonfile import atomic_json, read_json
+from .printed import _is_run_id
 
 
 def project_of(rec: dict) -> Path | None:
@@ -59,6 +60,25 @@ def merged_with(runs: Path, rid: str, of: str) -> None:
     said, _ = read_json(runs / of / "merge.json")
     if of != rid and isinstance(said, dict) and not merged(runs / rid):
         atomic_json(runs / rid / "merge.json", {**said, "with": of})
+
+
+def including_merge(p, run_id: str, record: dict) -> dict | None:
+    """An earlier run's link (also older merges), or the merge's own row if the link could not be saved."""
+    merged, _ = read_json(p.runs / run_id / "merge.json")
+    if merged and merged.get("type") == "auto_merge" and _is_run_id(merged.get("with")) and merged["with"] == merged.get("run_id"):
+        return merged
+    if repo := project_of(record):
+        for row in reversed(ledger.rows(p)):
+            if (row.get("type") == "auto_merge" and _is_run_id(row.get("run_id")) and row["run_id"] != run_id
+                    and row.get("repo") == str(repo)
+                    and isinstance(row.get("included_runs"), list) and run_id in row["included_runs"]):
+                return row
+    return None
+
+
+def included_in(p, run_id: str, record: dict) -> str | None:
+    """A historical merge, even if it has since been reverted. Dismissing a run cannot undo it."""
+    return (including_merge(p, run_id, record) or {}).get("run_id")
 
 
 def noted_merge(run_dir: Path, read) -> dict:
