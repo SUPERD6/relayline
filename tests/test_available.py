@@ -659,6 +659,38 @@ def test_the_lines_that_set_a_model_work(monkeypatch):
     assert "set_model" not in r and r["models"]["list"] == ["m"] and cfg["providers"]["openrouter"]["prices"]["m"]["input"] == 1
 
 
+@pytest.mark.parametrize("invalid", ["run = false", "run = true", "[run]\npaid_daily_usd = false", '[run]\npaid_daily_usd = ""',
+                                     "[run]\npaid_daily_usd = inf", "[providers.deepseek]\ndaily_usd = false"])
+def test_agents_now_reports_bad_daily_limits_only_on_affected_tools(monkeypatch, capsys, invalid):
+    from ccx import cli
+    from ccx.commands import records
+    installed(monkeypatch, ("dsh", "claude"))
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "fake")
+    monkeypatch.setattr(available, "_should_ask", lambda *a: False)
+    monkeypatch.setattr(available, "_may_ask", lambda cfg: False)
+    p = paths()
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+
+    def now(text):
+        p.user_tiers.write_text(text, encoding="utf-8")
+        assert records.cmd_agents(cli.parse(["agents", "--now", "--json"])) == 0
+        return {r["agent"]: r for r in json.loads(capsys.readouterr().out)["agents"]}
+
+    good = now("[run]\npaid_daily_usd = 0")
+    assert all(good[a]["usable"] == "yes" for a in ("deepseek", "dsh"))
+    rows = now(invalid)
+    assert rows["claude"]["usable"] == good["claude"]["usable"]
+    own = invalid.startswith("[providers.")
+    for agent in ("deepseek", "dsh"):
+        r = rows[agent]
+        if own and agent == "dsh":
+            assert r["usable"] == "yes"
+        else:
+            assert r["usable"] == "no" and ("daily_usd" if own else "paid_daily_usd") in r["why"]
+    assert records.cmd_agents(cli.parse(["agents", "--now"])) == 0
+    assert ("daily_usd" if own else "paid_daily_usd") in capsys.readouterr().out
+
+
 def test_pick_only_takes_what_can_run_and_puts_tight_last(monkeypatch):
     installed(monkeypatch, ("codex", "claude", "gemini", "dsh"))
     monkeypatch.setenv("DEEPSEEK_API_KEY", "fake")

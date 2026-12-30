@@ -155,7 +155,7 @@ class TestNoLimitWritten(Day):
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn("is not a limit for a day: write a number of USD from 0 to 10000", r.stdout + r.stderr)
                 self.assertNotIn("Traceback", r.stderr)
-        for raw in ("inf", "nan", "1e300", "-1", "true"):
+        for raw in ("inf", "nan", "1e300", "-1", "true", "false"):
             with self.subTest(total=raw):
                 self.mine(f"{priced}daily_usd = 1\n[run]\npaid_daily_usd = {raw}\n")
                 for argv in (self.argv("claude", "--provider", "mine", "--model", "dear"), ["agents"]):
@@ -193,6 +193,17 @@ class TestNoLimitWritten(Day):
         it = queue.load(self.work)["items"]["q1"]
         self.assertEqual((it["status"], it["failures"]), ("todo", 0))
         self.assertIn("is not a limit for a day", it["summary"])
+
+    def test_only_an_absent_or_numeric_zero_total_means_no_total(self):
+        for cfg in ({}, {"run": {}}, {"run": {"paid_daily_usd": 0}}, {"run": {"paid_daily_usd": 0.0}}):
+            with self.subTest(cfg=cfg):
+                self.assertEqual(paid_total(cfg), 0.0)
+        for value in (False, True, None, "", [], {}, "0", "2.5"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(LimitWrong, r"\[run\] paid_daily_usd"):
+                    paid_total({"run": {"paid_daily_usd": value}})
+        with self.assertRaisesRegex(LimitWrong, "paid_daily_usd"):
+            paid_total({"run": False})
 
     def test_none_and_the_highest_are_limits(self):
         for raw, usd in (("0", 0), ("10000", 10000)):

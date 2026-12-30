@@ -4,6 +4,7 @@ nothing. Some rows record odd behaviour on purpose (some messages are Python's o
 tidy-up.
 
 Values are compared by repr, so True / 1 / 1.0 / "1" are four different results."""
+import json
 import sys
 import tomllib
 from pathlib import Path
@@ -13,7 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ccx.agents import NAMES  # noqa: E402
-from ccx.config import Paths  # noqa: E402
+from ccx.config import Paths, paths  # noqa: E402
 from ccx.settings import SETTINGS, set_setting  # noqa: E402
 
 INF, NAN = float("inf"), float("nan")
@@ -259,6 +260,37 @@ def test_rejected_values_get_the_same_message_and_write_nothing(key, tmp_path):
             set_setting(p, key, raw)
         assert str(e.value) == message, raw
         assert not p.settings.exists(), raw
+
+
+@pytest.mark.parametrize("text", ["run = false", "run = true", "[run]\npaid_daily_usd = false",
+                                  '[run]\npaid_daily_usd = ""', "[run]\npaid_daily_usd = nan"])
+def test_get_and_list_explain_a_broken_daily_total(tmp_path, monkeypatch, capsys, text):
+    from ccx import cli
+    monkeypatch.chdir(tmp_path)
+    p, key = paths(), "run.paid_daily_usd"
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text(text, encoding="utf-8")
+    assert cli.main(["config", "get", key]) == 3
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert "[run]" in error and "paid_daily_usd" in error
+    assert cli.main(["config", "list"]) == 0
+    got = json.loads(capsys.readouterr().out)
+    assert got[key] == {"value": None, "help": SETTINGS[key][1], "error": error}
+    assert "error" not in got["ui.lang"]
+
+
+@pytest.mark.parametrize("total", [0, 0.0, 2, 2.5])
+def test_get_and_list_keep_the_written_daily_amount(tmp_path, monkeypatch, capsys, total):
+    from ccx import cli
+    monkeypatch.chdir(tmp_path)
+    p, key = paths(), "run.paid_daily_usd"
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text(f"[run]\npaid_daily_usd = {total}", encoding="utf-8")
+    assert cli.main(["config", "get", key]) == 0
+    assert repr(json.loads(capsys.readouterr().out)) == repr({key: total})
+    assert cli.main(["config", "list"]) == 0
+    got = json.loads(capsys.readouterr().out)[key]
+    assert got == {"value": total, "help": SETTINGS[key][1]} and type(got["value"]) is type(total)
 
 
 def test_unknown_key_message_lists_every_key_in_order(tmp_path):
