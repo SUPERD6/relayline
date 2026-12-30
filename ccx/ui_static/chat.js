@@ -82,7 +82,7 @@
   let data = null, busy = false, acting = false;
   const TEXT_MAX = 8000, open = {quota: false, pick: false, talk: false, steps: false, raw: false};
   let answer = null, sent = null, pick = {}, own = false, seq = 0, cleared = null, limit = 30;     // what came back, what was sent for it, what was clicked before it, whether the project was picked by hand
-  let jobId = null, job = null, asked = 0, form = null, sending = null, maybe = {}, confirm = null, halted = null;        // halted: stopped to say something, asked as soon as it stands still
+  let jobId = null, job = null, opening = null, form = null, sending = null, maybe = {}, confirm = null, halted = null;        // halted: stopped to say something, asked as soon as it stands still
   const drafts = {}, keyed = new Set();                      // what is being written about a job; where a key was refused, until that went through or was emptied
 
   const name = a => a ? a[0].toUpperCase() + a.slice(1) : t("unsure");
@@ -281,6 +281,7 @@
     if (p.cost?.usd == null) return t(has("cost_" + p.why_cost) ? "cost_" + p.why_cost : "cost_unsure", {who: name(p.by?.agent)});
     return p.cost_low == null ? t("cost", {n: usd(p.cost.usd)}) : t("cost_earlier", {low: usd(p.cost_low), high: usd(p.cost_high), runs: p.cost_runs});
   }
+  function dismissPlan() { reset(); draw(); $("say").focus(); }
   function planCard({plan: p, wish: w}) {
     const who = (x, label, part) => h("button.link", {"data-f": label, "aria-label": t(label, {who: name(x.agent)}), onclick: () => openPick(true, part)}, name(x.agent) + (x.model ? " " + x.model : ""));
     const notes = n => p.notes.includes(n), sp = zh() ? "" : " ", reads = p.mode === "read", first = notes("says_first"), twice = p.same_as;
@@ -296,7 +297,7 @@
         h("button", {class: twice ? "" : "primary", "data-f": "start", "data-busy": "", onclick: () => busy || start(false)}, t(twice ? "once_more" : first ? "tell_first" : "start")),
         !w.tell_first && !reads && !twice && h("button", {"data-f": "first", "data-busy": "", onclick: () => busy || start(true)}, t("tell_first")),
         reads && !first && h("button", {"data-f": "write", "data-busy": "", onclick: () => busy || choose({mode: "write"})}, t("let_change")),
-        h("button.quiet", {"data-f": "never", onclick: () => { reset(); draw(); $("say").focus(); }}, t("never"))));
+        h("button.quiet", {"data-f": "never", onclick: dismissPlan}, t("never"))));
   }
   const option = (o, i, click) => h("div", h("button", {class: o.recommended ? "primary" : "", "data-f": "o" + i, "data-busy": "", onclick: () => busy || click(o)}, o.say + (o.recommended ? (zh() ? `（${t("suggested")}）` : ` (${t("suggested")})`) : "")));
   function askCard(q) {
@@ -363,7 +364,7 @@
   /* What can be answered here is, with one of its options or in words; for the rest `yourself` says what to do, a line to type in backticks. */
   const asks = (n, can = n.in_words || n.options?.length) => [h("p.line", n.ask), n.why && h("p.small", n.why), !can && n.yourself && h("p.small", n.yourself.split("`").map((x, i) => i % 2 ? h("code", x) : x))];
   const replies = (n, write) => h("div.opts", (n.options || []).map((o, i) => option(o, n.id + i, () => act("answer", {need: n.id, option: o.key}))), n.in_words && h("button.primary", {"data-f": "own" + n.id, onclick: write}, t("answer_own")));
-  const loose = n => h("li.card.ask", asks(n), replies(n, () => { asked++; jobId = job = null; form = {job: n.id, kind: "answer", need: n.id, loose: n}; draw(); $("words").focus(); }));
+  const loose = n => h("li.card.ask", asks(n), replies(n, () => { opening = jobId = job = null; form = {job: n.id, kind: "answer", need: n.id, loose: n}; draw(); $("words").focus(); }));
   function list() {
     const running = data.jobs.filter(j => j.state === "running"), places = [...new Set(running.map(j => j.project))], alone = data.needs.filter(n => !data.jobs.some(j => j.need === n.id));
     const odd = data.unread?.length > 0 && h("p.note", t("unread"));
@@ -384,18 +385,28 @@
 
   /* ---- one job. Every button is about the job that is shown, also while another one is being fetched. */
   async function show(id) {
-    const mine = ++asked;
-    jobId = id;
+    // Keep polling the displayed job until the new one arrives. Escape can discard just this request.
+    const mine = opening = {id};
     try {
-      const j = await call("job", {id});
-      if (mine !== asked) return;
+      let j;
+      do {
+        mine.changed = false;
+        j = await call("job", {id});
+        if (mine !== opening) return;
+      } while (mine.changed);   // a poll saw this job change while its detail was on the way
+      jobId = id;
       if (job?.job.id !== id || (j.job.changed_at || 0) >= (job.job.changed_at || 0)) job = j;       // the list may have brought a newer one meanwhile
       form = null;
-    } catch (e) { if (mine !== asked) return; oops(e); jobId = job = null; }
+    } catch (e) {
+      // A failed switch must not detach a draft from the job still on screen.
+      if (mine === opening) { opening = null; oops(e); }
+      return;
+    }
+    opening = null;
     draw();
     if (jobId) { $("job").scrollTop = 0; $("job").focus({preventScroll: true}); if (innerWidth <= 1000) scrollTo(0, 0); }
   }
-  function hide() { const was = jobId; asked++; jobId = job = form = null; draw(); [...$("jobs").querySelectorAll("[data-f]")].find(n => n.dataset.f === was)?.focus(); }
+  function hide() { const was = jobId; opening = jobId = job = form = null; draw(); [...$("jobs").querySelectorAll("[data-f]")].find(n => n.dataset.f === was)?.focus(); }
   /* What was sent from a box last, by its key; what was written in it since: what was added, or all of it where the sent words are not there.
      anew: the box was emptied since, or all that was sent was put over: what is in it now is new, however it begins. */
   const onItsWay = {};
@@ -572,8 +583,20 @@
     try {
       const [next, one] = await Promise.all([call("look", {limit}), id && call("job", {id}).catch(e => { if (e.code !== "not_found") throw e; return null; })]);
       if (mine !== loads) return;                            // a later one is on its way
+      const row = (index, target) => JSON.stringify(index?.jobs?.find(j => j.id === target));
+      const changed = target => row(data, target) !== row(next, target);
+      // A switch can finish before this poll (reload the newly displayed job) or after it (reread on arrival).
+      if (jobId && jobId !== id && changed(jobId)) return load();
+      if (opening && changed(opening.id)) opening.changed = true;
       data = {projects: [], agents: [], jobs: [], needs: [], ...next}; offline(null);
-      if (id && id === jobId && (job || one)) { if (one) job = one; else { hide(); toast(t("e_not_found")); } }
+      if (id && id === jobId && (job || one)) {
+        if (one) job = one;
+        else {
+          if (opening) jobId = job = form = null;     // losing the old job does not cancel the new one
+          else hide();
+          toast(t("e_not_found"));
+        }
+      }
       draw();
     } catch (e) { if (mine === loads) offline(e); }
   }
@@ -649,8 +672,16 @@
   $("lang").addEventListener("click", () => { lang = zh() ? "en" : "zh"; store(localStorage, "ccx-chat-lang", lang); draw(); load(); const same = () => { if (answer && !answer.secret) again(); }; if (busy) later.push(same); else same(); });
   $("theme").addEventListener("click", () => { root.dataset.theme = dark() ? "light" : "dark"; store(localStorage, "ccx-chat-theme", root.dataset.theme); draw(); });
   document.addEventListener("keydown", e => {
-    if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
-    if (open.pick) { openPick(false); $("who").focus(); } else if (form) closeForm(); else if (jobId) hide();
+    if (e.key !== "Escape" || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229 || composing?.isConnected) return;
+    if (opening) { opening = null; return; }
+    // The job can cover the composer on a small screen or sit beside it on a wide one.
+    if ((form || jobId) && !$("top").contains(e.target)) {
+      if (form) closeForm(); else hide();
+    } else if (open.pick) {
+      openPick(false); $("who").focus();
+    } else if (answer?.plan && document.activeElement.closest("#box, #reply > .card:not(.ask)")) {
+      dismissPlan();
+    }
   });
   root.dataset.theme = store(localStorage, "ccx-chat-theme") || (matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light");
 

@@ -43,6 +43,10 @@ there is written in that folder too. The server stops on its own after the page 
   attempts and split parent items are not counted. Queue entries and open questions can be older than the run window.
 - **Middle: tasks.** Search by title, agent, model, run ID, queue ID or project path. Two tasks with the same title
   stay separate. On a narrow screen, choose a project first, then a task. Reloading the tab keeps the selection.
+  Press **Esc** in the record, outside an input, to focus its task in the list. If a refresh removes the task,
+  focus moves to the next selected task or to search if the list is empty. In a preview, **Esc** closes only
+  the dialog and keeps the draft.
+  Automatic updates keep keyboard focus on the task you reached with **Tab**, even when the list changes order.
 - **Right: the record.** Evidence shows the check command, exit status, review and the recorded diff. Handoff shows
   the working directory, session, related runs and a command to inspect the run. Usage separates this run's attempts
   from a recorded repair chain. During a run, totals show “at least” because only finished attempts count.

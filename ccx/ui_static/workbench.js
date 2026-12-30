@@ -461,6 +461,7 @@
   }
   function renderList() {
     if (!data) return;
+    const focused = document.activeElement;
     const rows = data.tasks.filter(r => !project || r.project === project);
     seenBar(rows);
     renderHealthBar();
@@ -506,6 +507,16 @@
         list.push(blank);
       }
       $("tasks").replaceChildren(...left,...list);
+      // Tab can be on a different task from the one shown in the detail pane.
+      const key = focused?.dataset?.key;
+      if (key) focusTask(list.find(b=>b.dataset.key===key));
+    }
+    if (!existing && selected) {
+      const showing = body.classList.contains("showItem");
+      // Keep focus in the search box or sidebar if it was the filter that changed.
+      if ((showing && focused === body) || (focused && $("detail").contains(focused))) returnToTasks();
+      else body.classList.remove("showItem");
+      if (showing && active) toast(t("原记录已不在列表。","The previous item left the list."));
     }
     if (!active) {
       destroyStream();
@@ -513,10 +524,6 @@
       if (location.hash.startsWith("#task=")) history.replaceState(null,"",location.pathname+location.search);
       $("detail").replaceChildren(empty(t("未选中任务","No task selected"),t("选择左侧项目或查看所有任务。","Choose a project or view all tasks."),"layers"));
       return;
-    }
-    if (!existing && selected && body.classList.contains("showItem")) {
-      body.classList.remove("showItem");
-      toast(t("原记录已不在列表。","The previous item left the list."));
     }
     if (selected !== active.key || detail?.revision !== active.revision || detail?.status !== active.status ||
         detail?.heartbeat !== active.heartbeat || detail?.at !== active.at ||
@@ -542,6 +549,8 @@
       detail = null;
       $("detail").replaceChildren(empty(t("正在读取","Loading"),row.title,"clock"));
     }
+    // Move focus on entry only. A response arriving after Escape must not take it back.
+    if (user) $("detail").focus({preventScroll:true});
     try {
       const info = await request(api+"/"+row.key);
       if (id !== generation) return;
@@ -549,7 +558,6 @@
       if (info.key !== row.key || info.revision !== row.revision || info.status !== row.status) throw Error("changed");
       detail = info;
       panel();
-      if (user) $("detail").focus({preventScroll:true});
     } catch(e) {
       if (id !== generation) return;
       if ((preserveStream || quiet) && (e.message === "changed" || document.activeElement?.id === "draft")) {
@@ -564,11 +572,15 @@
     }
   }
 
+  function focusTask(task = $("tasks").querySelector(".task[aria-current=true]")) {
+    (task?.offsetWidth && !task.disabled ? task : $("query")).focus();
+  }
+  function returnToTasks() {
+    body.classList.remove("showItem");
+    focusTask();
+  }
   function back() {
-    return button(t("任务列表","Tasks"),"back",()=>{
-      body.classList.remove("showItem");
-      document.querySelector(".task[aria-current=true]")?.focus();
-    },"back");
+    return button(t("任务列表","Tasks"),"back",returnToTasks,"back");
   }
   function block(title, ...children) {
     const box = dom("div","block");
@@ -1091,11 +1103,17 @@
   $("menu").onclick=()=>{ body.classList.toggle("showMenu"); body.classList.remove("showItem"); };
   document.addEventListener("keydown",e=>{
     if (saving && e.key==="Escape") { e.preventDefault(); e.stopPropagation(); return; }
-    if ($("confirm").open || ["INPUT","SELECT","TEXTAREA"].includes(e.target.tagName)) return;
+    if ($("confirm").open || e.defaultPrevented || e.isComposing || e.keyCode===229 || composing?.isConnected ||
+        ["INPUT","SELECT","TEXTAREA"].includes(e.target.tagName)) return;
     if (e.key==="/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault(); body.classList.remove("showMenu","showItem"); $("query").focus();
     }
-    if (e.key==="Escape") body.classList.remove("showMenu","showItem");
+    if (e.key!=="Escape" || e.repeat) return;
+    if (body.classList.contains("showMenu")) {
+      body.classList.remove("showMenu"); $("menu").focus();
+    } else if ($("detail").contains(e.target) || (body.classList.contains("showItem") && !$("list").offsetWidth)) {
+      returnToTasks();
+    }
   });
   document.addEventListener("visibilitychange",()=>{ heartbeat(); if (!document.hidden) refresh(); });
   shell(); $("tasks").replaceChildren(empty(t("正在读取项目","Loading projects"),"","layers"));
