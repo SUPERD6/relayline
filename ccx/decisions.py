@@ -1,4 +1,5 @@
 """Queue questions. An unanswered question on the piece is itself the hold."""
+import uuid
 from pathlib import Path
 
 from . import queue
@@ -30,18 +31,48 @@ def hold(root: Path, piece: str, question: str, options: str | None) -> dict:
         if pending := queue.open_question(item):
             raise ValueError(f"{i} already waits on {pending['id']}")
         asked = new(item, question, choices)
-        queue._append(root, {"ev": "update", "id": i, "questions": [*item.get("questions", []), asked]})
+        # Unlike a question from a run, a manual hold has no unique run id. A new queue can reuse even q1.1.
+        queue._append(root, {"ev": "update", "id": i, "hold_id": uuid.uuid4().hex,
+                             "questions": [*item.get("questions", []), asked]})
         return asked
 
 
-def decide(root: Path, question_id: str, answer: str) -> dict:
+def question_key(item: dict, question: dict, journal_id: tuple | None) -> str:
+    """Bind a displayed question to its piece and originating hold or run, including older holds without an id."""
+    return queue.request_digest([journal_id, item["id"], item.get("added"), item.get("hold_id"), item.get("run"), question])
+
+
+def question_queue(root: Path, journal: Path | None, events: list[dict]) -> dict:
+    """A reset starts the journal with a confirmation. Even a verbatim import of old questions then belongs to
+    the new copy. The initial takeover of an older queue keeps its questions unchanged."""
+    q = queue.from_events(root, events)
+    first = next((e for e in events if e.get("ev") != "queue"), {})
+    said = first.get("confirmed")
+    if journal and isinstance(said, dict) and said.get("ok") and said.get("ids") == ["deleted"]:
+        st = journal.stat()
+        q["journal_id"] = st.st_dev, st.st_ino, getattr(st, "st_birthtime_ns", None), first.get("ts")
+    return q
+
+
+def decide(root: Path, question_id: str, answer: str, *, expected: str | None = None) -> dict:
     with queue._lock(root):
-        items = queue.load(root)["items"]
+        if expected is None:
+            q = queue.load(root)
+        else:
+            seen = queue._seen(root)
+            q = question_queue(root, seen.source, list(queue._that_count(seen)))
+        items = q["items"]
         piece, sep, number = question_id.strip().partition(".")
         i = queue.norm_id(piece, items)
         question_id = i + sep + number
-        questions = items.get(i, {}).get("questions", [])
-        question = next((q for q in questions if q["id"] == question_id), None)
+        item = items.get(i, {})
+        questions = item.get("questions", [])
+        question = next((asked for asked in questions if asked["id"] == question_id), None)
+        if expected is not None:
+            if not question or queue.open_question(item) is not question:
+                raise ValueError("answer_conflict")
+            if question_key(item, question, q.get("journal_id")) != expected:
+                raise ValueError("answer_conflict")
         if not question:
             raise ValueError(f"unknown question {question_id}")
         as_shown = shown(question)["options"]

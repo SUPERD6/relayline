@@ -726,9 +726,9 @@ class Does:
         if option and own:
             raise Refused("bad_request", self._say("one_of_two", a))
         try:
-            decisions.decide(to[1], to[2], option or " ".join(own.split()))
+            decisions.decide(to[1], to[2], option or " ".join(own.split()), expected=to[3])
         except ValueError as exc:
-            if str(exc) == "answer_conflict":              # somebody else answered it just now
+            if str(exc) == "answer_conflict":              # answered or replaced since the look
                 raise Refused("changed", self._say("need_gone", a), self._say("look_again", a)) from None
             raise Refused("cannot", self._told(exc, a), need.get("yourself")) from None
         self._note(a, caller, job=need.get("job") or "-")

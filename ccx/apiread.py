@@ -20,7 +20,7 @@ from pathlib import Path
 from . import agents, apispec, available, holds, jobcost, joblimits, ledger, livecap, nod, projects, queue, review_tests, viewdata, waiting
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, told, unreadable, when
 from .config import hub_away
-from .decisions import describe, shown
+from .decisions import describe, question_key, question_queue, shown
 from .lang import say
 from .leadview import waits_for_the_person
 from .metering import cost_unknown
@@ -287,8 +287,9 @@ class Reads:
         out = {}
         for root in {*self.catalog(), *(j.root for j in jobs.values() if j.root)}:
             try:
-                q = queue.from_events(root, self.rd.records(queue.journal(root, self.p), queue.read_event))
-                if any(n and f == queue.journal(root, self.p) for f, n in self.rd.skipped.items()):
+                journal = queue.journal(root, self.p)
+                q = question_queue(root, journal, self.rd.records(journal, queue.read_event))
+                if self.rd.skipped.get(journal):
                     self.unread.add("needs")
             except DAMAGED:
                 self.unread.add("needs")
@@ -503,7 +504,9 @@ class Reads:
         for root, q in self.queues.items():
             for it in q["items"].values():
                 if held := queue.open_question(it):
-                    need("question", f"{root} {held['id']}", clean(held.get("question")) or describe(held), said=True, to=("queue", root, held["id"]),
+                    key = question_key(it, held, q.get("journal_id"))
+                    need("question", [str(root), key], clean(held.get("question")) or describe(held), said=True,
+                         to=("queue", root, held["id"], key),
                          options=[{"key": o, "say": clean(o)} for o in shown(held)["options"]], project=viewdata.project_key(viewdata.shown_project(root)),
                          job=of_run.get(it.get("run")), since=when(it.get("updated")), why=line(it.get("title"), 200),
                          yourself=say("api_do_answer", self.p, lang=lang, cmd=f'ccx q{in_folder(root)} decide {held["id"]} --answer "..."'))

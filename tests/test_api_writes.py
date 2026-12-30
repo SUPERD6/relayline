@@ -13,7 +13,8 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from ccx import adopt, apidoes, apijobs, events, filemoves, handoff_store, joblimits, keptgit, ledger, mcp_jobs, notin, onlyperson, owed, queue, stop, ui, whochanged
+from ccx import (adopt, apidoes, apijobs, decisions, events, filemoves, handoff_store, joblimits, keptgit, ledger, mcp_jobs,
+                 notin, onlyperson, owed, queue, queuecopy, stop, ui, whochanged)
 from ccx.api import Api
 from ccx.apistart import Starts
 from test_api_starts import LINE, ME, Caller, Calls
@@ -1595,6 +1596,90 @@ class TestNoGit(Calls):
         self.assertIn("bring_back", done["job"]["can"])
         self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b")
         self.assertEqual((self.work / "a.py").read_text(), "x = 1")
+
+
+class TestQueueAnswer(Calls):
+    def hold(self, brief):
+        # Even the full timestamps of the pieces and their questions can coincide.
+        with mock.patch.object(time, "time", return_value=1700000000.25):
+            queue.add(self.work, "Chart", brief)
+            asked = decisions.hold(self.work, "q1", "Colour?", "blue,red")
+        self.assertEqual(asked, {"id": "q1.1", "question": "Colour?", "options": ["blue", "red"]})
+
+    def start_over(self):
+        queuecopy.in_project(self.work).rename(self.work / "old.jsonl")
+        code = queue.confirm(self.work, ["deleted"])["code"]
+        self.assertTrue(queue.confirm(self.work, ["deleted"], code=code)["confirmed"])
+
+    def test_rebuilding_notifies_and_refuses_an_old_answer(self):
+        self.hold("Plot rainfall")
+        before = self.ask("look")
+        old, = before["needs"]
+        self.start_over()
+        self.hold("Plot wind")
+        journal = queue.journal(self.work)
+        untouched = journal.read_bytes()
+        again = self.ask("changes", since=before["upto"])["again"]
+        current, = self.ask("look")["needs"]
+        self.no("changed", "answer", need=old["id"], option="blue", request_id="old")
+        self.assertEqual(journal.read_bytes(), untouched)
+        self.assertIn("needs", again)
+        self.assertNotEqual(current["id"], old["id"])
+        self.assertEqual(self.ask("look", lang="zh")["needs"][0]["id"], current["id"])
+        self.ask("answer", need=current["id"], option="red", request_id="new")
+        self.assertEqual(queue.load(self.work)["items"]["q1"]["questions"][0]["answer"], "red")
+
+    def test_identical_queue_rebuilt_just_before_the_answer_gets_the_lock(self):
+        self.hold("Plot rainfall")
+        old, = self.ask("look")["needs"]
+        lock = queue._lock
+
+        def after_rebuild(root):
+            # Another writer won the lock after the API found the question.
+            with mock.patch.object(queue, "_lock", lock):
+                self.start_over()
+                self.hold("Plot rainfall")
+            return lock(root)
+
+        with mock.patch.object(queue, "_lock", after_rebuild):
+            self.no("changed", "answer", need=old["id"], option="blue", request_id="late")
+        current, = self.ask("look")["needs"]
+        self.assertNotEqual(current["id"], old["id"])
+        self.assertNotIn("answer", queue.load(self.work)["items"]["q1"]["questions"][0])
+
+    def test_repeated_hold_on_the_same_piece_is_a_different_question(self):
+        self.hold("Plot rainfall")
+        old, = self.ask("look")["needs"]
+        queue.update(self.work, "q1", questions=[])
+        with mock.patch.object(time, "time", return_value=1700000000.25):
+            decisions.hold(self.work, "q1", "Colour?", "blue,red")
+        self.no("changed", "answer", need=old["id"], option="blue", request_id="old")
+
+    def test_older_question_survives_refresh_and_unrelated_work(self):
+        # Before ccx kept its own copy. The first write takes over this journal.
+        mirror = queuecopy.in_project(self.work)
+        mirror.parent.mkdir(parents=True, exist_ok=True)
+        old = {"ev": "add", "id": "q1", "ts": 1, "title": "Chart", "brief": "Plot rainfall", "deps": [], "depth": 0,
+               "questions": [{"id": "q1.1", "question": "Colour?", "options": []}]}
+        mirror.write_text(json.dumps(old) + "\n", encoding="utf-8", newline="")
+        need, = self.ask("look")["needs"]
+        queue.add(self.work, "Key", "Draw a key")
+        self.assertEqual(self.ask("look")["needs"][0]["id"], need["id"])
+        self.ask("answer", need=need["id"], say="red", request_id="old-format")
+        self.assertEqual(queue.load(self.work)["items"]["q1"]["questions"][0]["answer"], "red")
+
+    def test_same_old_records_accepted_into_a_new_queue_need_a_new_answer(self):
+        queue.add(self.work, "Chart", "Plot rainfall")
+        queue.update(self.work, "q1", questions=[{"id": "q1.1", "question": "Colour?", "options": []}])
+        old, = self.ask("look")["needs"]
+        self.start_over()
+        with queuecopy.in_project(self.work).open("ab") as mirror:
+            mirror.write((self.work / "old.jsonl").read_bytes())
+        code = queue.confirm(self.work, ["q1"])["code"]
+        self.assertTrue(queue.confirm(self.work, ["q1"], code=code)["confirmed"])
+        self.no("changed", "answer", need=old["id"], say="red", request_id="late")
+        current, = self.ask("look")["needs"]
+        self.assertNotEqual(current["id"], old["id"])
 
 
 class TestAnswer(Writes):
