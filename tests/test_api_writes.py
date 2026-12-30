@@ -2383,7 +2383,7 @@ class TestQueueAnswer(Calls):
 
         def after_read(file, wait=3.0, sources=None):
             data = read(file, wait, sources)
-            if sources is not None and file == mirror and not synced:
+            if sources is not None and file.resolve() == mirror.resolve() and not synced:
                 item = json.loads(data)
                 item["questions"][0]["answer"] = "red"
                 mirror.write_bytes(json.dumps(item).encode() + b"\n")
@@ -2422,10 +2422,11 @@ class TestQueueAnswer(Calls):
         need, = self.ask("look")["needs"]
         journal = queue.journal(self.work)
         before, stat = journal.read_bytes(), Path.stat
+        names = self.work, self.work.resolve()  # a short Windows temp path can name the same folder
 
         def switched(folder, *args, **kwargs):
             result = stat(folder, *args, **kwargs)
-            if folder == self.work:
+            if folder in names:
                 fields = list(result)
                 fields[2] = result.st_dev + 1
                 return os.stat_result(fields)
