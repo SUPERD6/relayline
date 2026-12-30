@@ -106,7 +106,7 @@ class TheAmounts(unittest.TestCase):
 
         def calls(f):
             return {ast.unparse(n.func) for n in ast.walk(f) if isinstance(n, ast.Call)}
-        WRITERS = {"_add", "_mirror", "_replace", "_put", "_settle", "_rename", "_copy_for", "_mark"}
+        WRITERS = {"_add", "_mirror", "_replace", "_put", "_settle", "_rename", "_copy_for", "_mark", "_take_over"}
         writes = [f.name for f in top("queuecopy.py") if f.name[0] != "_" and calls(f) & WRITERS]
         self.assertEqual(writes, ["begin", "append", "settle_strays", "begin_anew", "settle_moved"], "another function writes "
                          "the queue, or one has a new name: have COPY_WRITE in scripts/layers.py match it, then name it here")
