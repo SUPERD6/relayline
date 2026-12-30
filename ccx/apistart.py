@@ -112,6 +112,12 @@ def _called(row: dict) -> set[str]:
     return {row["name"], *([folder] if Path(row["name"]).name == folder else [])}
 
 
+def _review_said(a: dict) -> tuple:
+    """What these arguments tell the run of its review: the reviewer, and what follows --review."""
+    flags = a.get("flags") or []
+    return a.get("reviewer"), [v for f, v in zip(flags, flags[1:]) if f == "--review"]
+
+
 class Plans:
     def __init__(self, reads: Reads, checks: dict | None = None):
         self.reads, self.p, self.checks, self.starts = reads, reads.p, dict(checks or {}), {}
@@ -481,8 +487,8 @@ class Plans:
             bare, wish, barred = shown["asked"]
             self.reads.rd._timed.pop("cfg", None)          # as the settings are now, not as they were read a moment ago
             review = self._reviewer(bare, dict(now), wish, barred, self.reads.rd.cfg(), in_git(root))
-            # Even with the same visible name, switching review modes can change whether it is pinned.
-            if list(review) != shown["review"] or bare.get("reviewer") != args.get("reviewer"):
+            # Even with the same visible name, switching review modes can change whether it is pinned, or reviewed at all.
+            if list(review) != shown["review"] or _review_said(bare) != _review_said(args):
                 raise Refused("changed", say("api_review_changed", self.p, lang=lang))
             if "same" in shown:                            # begun since: by another tab, or by this very plan when its answer was lost
                 project, told_of = shown["same"]

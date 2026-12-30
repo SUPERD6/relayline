@@ -1976,8 +1976,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             req.tier = prev.get("tier", "T2")
 
     carried, cfg = (None, cfg) if prev else carried_on(p, req, cfg)
-    if test_review and not prev and req.job_limits is None and req.mode == "write":
-        # On the first write from the page there is no earlier run to inherit from. The exclusions apply here too.
+    if not prev and req.job_limits is None and req.mode == "write":
+        # On the first write from the page there is no earlier run to inherit from. The exclusions apply here too, whatever
+        # the review mode is by now: it may have been changed since the plan was shown.
         req.job_limits = joblimits.asked(p, req.run_id or os.environ.get("CCX_RUN_ID") or "")
         cfg = joblimits.within(cfg, req.job_limits)
     if req.review is None:                 # nothing to inherit from (a fresh run, or a new task in an old session)

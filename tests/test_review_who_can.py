@@ -13,7 +13,7 @@ from test_available import claude_quota, codex_quota, logged_in  # noqa: E402
 from test_third_vendor import _path_with_only_python_and_git  # noqa: E402
 from vendor_combo import installed  # noqa: E402
 
-from ccx import agents, joblimits, latereview, modeltable, paidreview, review, review_tests  # noqa: E402
+from ccx import agents, available as availability, joblimits, latereview, modeltable, paidreview, review, review_tests  # noqa: E402
 from ccx.config import load_config, paths  # noqa: E402
 from ccx.request import Request  # noqa: E402
 
@@ -96,6 +96,30 @@ def test_late_review_cannot_use_a_saved_name_that_the_job_excludes(monkeypatch):
     with pytest.raises(latereview.NotNow, match="claude is to take no part") as refused:
         latereview._plan(paths(), settings(), rec)
     assert not refused.value.waiting and refused.value.by_hand
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_late_review_does_not_take_the_page_s_own_pick_for_a_name(monkeypatch, named):
+    """With exclusions, read review notes whom the page picked as `reviewer`. Only a name the person gave overrides tests_model."""
+    monkeypatch.setattr(agents, "find_bin", lambda a: a in ("claude", "antigravity"))
+    monkeypatch.setattr(availability, "why_not_paid", lambda *a, **kw: "")
+    limits = {"not_these": ["gemini"], **({"reviewer": {"agent": "claude", "model": "haiku", "effort": "low"}} if named else {})}
+    rec = {"run_id": "change", "to": "codex", "attempts": [{"agent": "codex"}], "reviewer": "claude:haiku:low", "job_limits": limits}
+    tests, read = settings(mode="tests", tests_model="claude:opus:high"), settings()
+    assert joblimits.reviewer_of(tests, rec) == ("claude:haiku:low" if named else None)
+    assert joblimits.reviewer_of(read, rec) == joblimits.reviewer_of(tests, {**rec, "job_limits": None}) == "claude:haiku:low"
+    looked = []
+    monkeypatch.setattr(review, "named_reviewer", lambda cfg, spec, installed: looked.append(spec) or CLAUDE)
+    assert latereview._plan(paths(), tests, rec) == (None, [], "")
+    assert looked == (["claude:haiku:low"] if named else [])
+
+
+def test_the_page_s_own_pick_does_not_become_a_name_when_the_job_goes_on(tmp_path):
+    p, prev = paths(), {"run_id": "change", "to": "codex", "job_limits": {"not_these": ["gemini"]}}
+    for kept in (True, False):
+        req = Request(to="codex", brief="more", cwd=tmp_path, reviewer="claude:haiku:low", reviewer_kept=kept)
+        joblimits.go_on(p, req, prev)
+        assert ("reviewer" in req.job_limits) is not kept
 
 
 @pytest.mark.parametrize("left", [0, 1], ids=["spent", "no-authorization"])
@@ -182,6 +206,8 @@ def test_explicit_test_model_without_an_automatic_tier(tmp_path, monkeypatch, st
         monkeypatch.setattr(agents, "unsafe_to_read", lambda p, cfg, agent: "read-only check failed" if agent == "antigravity" else "")
     if stop == "budget":
         monkeypatch.setattr(review, "not_payable", lambda cfg, agent, model, p: "budget spent" if model == "custom" else "")
+    # What is left of its plan is no matter here: without this, ccx asks the program that find_bin only pretends to have.
+    monkeypatch.setattr(availability, "why_not_paid", lambda *a, **kw: "")
     rec = {"run_id": "change", "attempts": [{"agent": "codex"}]}
     asked = []
 

@@ -13,7 +13,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from ccx import adopt, apidoes, apijobs, events, filemoves, handoff_store, joblimits, keptgit, ledger, mcp_jobs, notin, onlyperson, owed, queue, runners, stop, ui, whochanged
+from ccx import adopt, apidoes, apijobs, apistart, events, filemoves, handoff_store, joblimits, keptgit, ledger, mcp_jobs, notin, onlyperson, owed, queue, runners, stop, ui, whochanged
 from ccx.api import Api
 from ccx.apistart import Starts
 from test_api_starts import LINE, ME, Caller, Calls
@@ -267,6 +267,35 @@ class TestGoOn(Writes):
         by = plan["reviewer"]
         self.set_test_model(f"{by['agent']}:{by['model']}:{by['effort']}")
         self.no("changed", "start", plan=plan["id"], request_id="stale")
+
+    def test_a_plan_shown_in_one_review_mode_does_not_start_in_another(self):
+        """Nobody could test it, for the one configured takes no part; in read mode nobody else is there. The page shows the same."""
+        wish = {"task": "change x to 2 in a.py", "to": {"agent": "codex"}, "mode": "write", "not_these": ["claude", "gemini"]}
+        self.set_test_model("claude:opus:high")
+        plan = self.ask("plan", wish=wish)["plan"]
+        self.assertNotIn("reviewer", plan)
+        self.p.user_tiers.write_text("", encoding="utf-8")
+        self.no("changed", "start", plan=plan["id"], request_id="to-read")
+        plan = self.ask("plan", wish=wish)["plan"]
+        self.set_test_model("claude:opus:high")
+        self.no("changed", "start", plan=plan["id"], request_id="to-tests")
+
+    def test_the_first_run_keeps_the_exclusions_when_the_review_mode_changes_after_the_start(self):
+        self.set_test_model("claude:opus:high")
+        plan = self.ask("plan", wish={"task": "change x to 2 in a.py", "to": {"agent": "codex"}, "mode": "write",
+                                      "not_these": ["claude", "gemini"]})["plan"]
+        real = apistart.Plans._reviewer
+
+        def then_read(*a, **kw):
+            out = real(*a, **kw)
+            self.p.user_tiers.write_text("", encoding="utf-8")       # after the last look, before the run reads its settings
+            return out
+
+        with mock.patch.object(apistart.Plans, "_reviewer", then_read), writes("a.py=x = 2"):
+            self.ended(self.ask("start", plan=plan["id"], request_id="1")["done"]["job"]["id"])
+        rec = ledger.load_run(self.p, self.rounds()[-1])
+        self.assertEqual(rec["job_limits"]["not_these"], ["claude", "gemini"])
+        self.assertEqual(self.who_took_part(), {"codex"})
 
     def test_going_on_does_not_inherit_an_automatic_read_reviewer_as_a_test_pin(self):
         row = self.made(not_these=["claude"])

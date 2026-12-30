@@ -245,6 +245,14 @@ class TestJudge(RepoEnv):
         by = {p["run_id"]: p for p in pieces(ui.collect(self.p, quota_wait=False))}
         self.assertEqual(len(by["r9"]["check"]["tail"]), viewdata.TAIL_MAX)
 
+    def test_a_test_reviewer_turned_down_before_it_was_asked_is_no_reviewer(self):
+        by = "claude:opus:high"
+        for rid, calls in (("r8", []), ("r9", [{"by": by}])):
+            put_run(self.hub, rid, self.work, review={"verdict": "unknown", "by": by, "reviewer_calls": calls})
+        got = {p["run_id"]: p["reviewer"] for p in pieces(ui.collect(self.p, quota_wait=False))}
+        self.assertIsNone(got["r8"])
+        self.assertIn("claude", got["r9"])
+
 
 class TestJudgeEndpoint(RepoEnv):
     def setUp(self):

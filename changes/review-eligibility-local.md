@@ -4,3 +4,6 @@
   Unknown without asking another agent.
   A provider name cannot reach another agent as part of a model name. An excluded reviewer saved for later review
   calls for a manual check even when out of budget.
+- **Fixed:** A plan from the page asks to be looked at again when the review mode changed since it was shown, and its first
+  run keeps the job's exclusions in every review mode. A reviewer the page picked to keep others out no longer counts as
+  named in a later review or continuation. `ccx ui` no longer names a test reviewer that was never asked.

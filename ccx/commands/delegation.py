@@ -1426,14 +1426,15 @@ def _run_records(p, unread: list):
             unread.append(f.parent.name)
 
 
-def _review_asked(p, row: dict) -> dict:
+def _review_asked(p, cfg: dict, row: dict) -> dict:
     """The review and the risk a run was started with, for the run that goes on for it. From its record: a ledger row
     lacks them."""
     try:
         row = ledger.load_run(p, row["run_id"])
     except (OSError, ValueError, KeyError):
         pass
-    return {"review": row.get("review_mode") or "auto", "reviewer": row.get("reviewer"), "reviewer_kept": True,
+    from ..joblimits import reviewer_of
+    return {"review": row.get("review_mode") or "auto", "reviewer": reviewer_of(cfg, row), "reviewer_kept": True,
             "risk": row.get("risk")}
 
 
@@ -1445,13 +1446,14 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str, begin) -
     first = last.get("first_rung") or ""
     rung = split_rung(first) if first.count(":") >= 2 else ()      # #1223: a model name may hold ':'
     model, effort = (rung[1], rung[2]) if rung and rung[0] == last["to"] else (None, None)
+    from ..joblimits import reviewer_of
     from ..takeover_run import inherit, provider
     req = Request(to=last["to"], brief=text, mode=last.get("mode") or "write", cwd=Path(last.get("cwd") or root),
                   caller=_caller(a.caller), task=a.task, step=step["n"],
                   label=last.get("label") or f"{a.task}#{step['n']}",    # the same step: keep its label
                   model=model, effort=effort, provider=provider(last),
                   pinned=bool(last.get("pinned")), model_named=bool(model),
-                  review=last.get("review_mode") or "auto", reviewer=last.get("reviewer"), reviewer_kept=True,
+                  review=last.get("review_mode") or "auto", reviewer=reviewer_of(load_config(p), last), reviewer_kept=True,
                   risk=last.get("risk"))
     # the earlier run's check: a typed one as it was, a plan's resolved again (ccx/plan_check.py::from_record)
     plan_check.take_from_record(req, last, load_config(p))
@@ -1612,7 +1614,7 @@ def _cmd_task(a, held) -> int:
               "brief": brief})
         return 0
     last = runs[-1]
-    asked = _review_asked(p, last)
+    asked = _review_asked(p, load_config(p), last)
     quota_out = last.get("kind") == "quota" and not a.same and not last.get("pinned")    # #917: no other agent
     if quota_out:
         # the old session's agent is (probably) still out of quota: a fresh session on the other agent,

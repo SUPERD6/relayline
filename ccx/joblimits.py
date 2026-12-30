@@ -102,7 +102,7 @@ def go_on(p, req, prev: dict, model_of: Callable[[str], str] | None = None) -> N
     if req.review_round or req.side_message:              # ccx's own fix round has all that from the run it fixes
         return
     if begun_here is None:                                # else the page has worked it out already
-        if req.reviewer:
+        if req.reviewer and not req.reviewer_kept:        # one kept from the run before is in there already, if it was named
             agent, model, effort = split_spec(req.reviewer)
             now["reviewer"] = {k: v for k, v in (("agent", agent), ("model", model), ("effort", effort)) if v}
         if req.reviewer or req.review == "on":
@@ -135,6 +135,15 @@ def _spec(by: dict, model_of) -> str:
         except ValueError:                                # the review says it, when it comes to that
             pass
     return ":".join(x for x in (by["agent"], *((model, by.get("effort")) if model else ())) if x)
+
+
+def reviewer_of(cfg: dict, rec: dict) -> str | None:
+    """The reviewer that this run was given by name. In test review not the one that the page only picked to keep others out
+    (`_reviewer` in ccx/apistart.py): a name overrides review.tests_model, and nobody had said one."""
+    from .review_tests import mode
+    held = rec.get("job_limits")
+    picked = isinstance(held, dict) and not held.get("reviewer")
+    return None if picked and mode(cfg.get("review") or {}) == "tests" else rec.get("reviewer")
 
 
 def within(cfg: dict, limits: dict | None) -> dict:
