@@ -94,7 +94,7 @@ from .assessment import late_problems, receipt_ok, review_of, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, hub_away, load_config
 from .jsonfile import atomic_json
 from .metering import is_finite_num, cost_unknown, of_reviews, own_usd
-from .needsyou import _act, _who_rung, accept_btn, is_test, not_in, waiting
+from .needsyou import _act, _who_rung, accept_btn, is_test, not_in, queue_token_act, waiting
 from .outlived import outlived
 from .pagebuttons import _btn, _button_key, _op, person_kind
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
@@ -906,6 +906,10 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
             pc.update(status="decide", act={"kind": "decide", "what": "a_q_dep_blocked",
                                             "why": ["w_q_dep_blocked", {"s": ", ".join(it.get("blocked_by") or [])}],
                                             "buttons": [_btn("b_tree", "ccx q tree")]})
+        elif wq.is_stopped(it) and (hit := it.get("cap_hit")) and wq.token_stop(hit):
+            if not pc.get("act"):                         # no run record: use what the queue kept
+                show = _btn("b_tree", "ccx q tree")
+                pc.update(status="decide", act=queue_token_act(rid, it["id"], hit.get("tokens"), hit["said"], show))
         elif st in ("needs_write", "blocked", "failed") and (not pc.get("act") or wq.is_stopped(it)):
             # a stopped one goes on in the queue, by its name: `ccx resume` of its run would leave the piece as it is
             show = _btn("b_see", f"ccx show {it['run']} --full") if it.get("run") else _btn("b_tree", "ccx q tree")

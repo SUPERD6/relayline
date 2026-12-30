@@ -382,6 +382,10 @@ python -m pytest -q tests        # 或 python -m unittest discover -s tests
   **synthetic**。会话、事件、消息、请求 ID 已替换，字段结构、拒绝原文、时间戳与成本保留；选中行不含路径、机器名或邮箱。
 - codex-cli 0.164.0 `exec --help`：`--json`、`-m`、`-c`、`--output-schema`、`-o`、`--ignore-user-config`、`--ephemeral`、`exec resume <id>`（resume 不接受 `-s`，所以沙箱统一用 `-c sandbox_mode=…`）；精简启动（`--ignore-user-config`）必须带上用户的 `windows.sandbox`，否则 Windows 上只读模式会拒绝所有命令
 - Claude Code 2.1.309 `--help`：`-p --output-format json|stream-json`（stream-json 必须加 `--verbose`）、`--model`、`--effort low..max`、`--json-schema`、`--resume`、`--strict-mcp-config`；实测：第一条事件带 session_id，最后的 result 事件带 `structured_output`、`usage`、`total_cost_usd`；`--resume` 报的是单次用量；默认参数无头启动约 4.6 万 token，写入 1 小时缓存；用 ccx 的精简参数约 2 万，一小时内再次启动（哪个项目都行）只新写入约 650–2000 token
+  - **2026-12-02 补充（Claude Code 2.1.309 和 2.1.316，见 [#817](https://github.com/SUPERD6/relayline/issues/817)）。**
+    “单次用量”只指主对话的 `result.usage`。一次调用有多轮时，最后一个 `result.usage` 只涵盖最后一轮。
+    续用时，`modelUsage`（各模型的 token 用量）和 `total_cost_usd`（费用）都是整个会话截至当时的累计值。
+    核对通过后，ccx 从这两项累计值中减去续用前 `cost-state` 记录的数值，得到本次尝试的用量和费用。
 - OpenAI GPT-6 文档：`gpt-6-astra` / `gpt-6.1-sol` / `gpt-6-luna`；6.1-sol 的 effort 为 low/medium/high/xhigh/max
 - Codex hooks 文档：`[[hooks.SessionStart]]`，stdout 作为开发者上下文注入，新 hook 需要在 `/hooks` 里信任
 - Gemini CLI 0.65.0 `--help` 与内置源码：`-p`（无头，附加在 stdin 之后）、`-o stream-json`（init / message / tool_use / tool_result / error / result 事件）、`--approval-mode plan|auto_edit`、`--session-id`、`--resume <uuid>`、模型别名 `flash-lite / flash / pro`

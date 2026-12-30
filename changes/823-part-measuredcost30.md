@@ -1,0 +1,1 @@
+- Clarify which figures count a turn and which include the earlier session on resume (#823).

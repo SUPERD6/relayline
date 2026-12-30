@@ -141,6 +141,39 @@ def _kept(d: dict) -> dict:
     return {k: v for k, v in d.items() if v not in (None, "", [], {})}
 
 
+def _late_stop_message(out: dict, fix: dict | None) -> str:
+    """The fix's record says how it ended. The stop receipt says what was requested and what was left running."""
+    followed = out.get("followed_from")
+    what = "the fix after its late review" if fix or followed or out.get("fix_run") else "its late review"
+    # A closed record also sets stopped when the agent was refused before it could start.
+    if (fix or followed) and (fix or out).get("kind") in NOTHING_RAN:
+        return what + " did not start"
+    if fix:
+        stopped = followed and fix.get("kind") == "user_stopped"
+        ended = fix.get("state") in ("finished", "stopped") and not stopped
+    else:
+        stopped = out.get("stopped")
+        ended = out.get("fix_run") or stopped and out.get("had_ended")
+    # The run host can report descendants in stop._unknown without the flag from stop._goes_on.
+    # Only the receipt for this fix counts here. A PID alone does not prove the agent exited.
+    left = out.get("left_running") or {}
+    if left.get("sub_agent_ended") or (fix and followed and left.get("others")):
+        if fix and not (ended or stopped):
+            return what + " is not yet confirmed to have ended; its agent exited but other processes are still running"
+        if fix and not stopped:
+            return what + " has ended, but not all it started"
+        return what + " was stopped, but not all it had started; files may be half changed"
+    if out.get("status") == "stop_unknown":
+        return what + " is not known to have stopped"
+    if ended:
+        return what + " had already ended"
+    if stopped:
+        return what + (" was stopped; files may be half changed" if followed else " was stopped")
+    if (not fix or followed) and (out.get("requested") or out.get("process_exited")):
+        return what + " was told to stop"
+    return what + " is not known to have stopped"
+
+
 def _alone(a: dict, last: dict | None) -> bool | None:
     """Nobody else goes on with this job: said now, or of the job it goes on from. What the answers say as `only_to`."""
     return bool(a.get("only_to") or last and last.get("no_fallback")) or None
@@ -1518,6 +1551,58 @@ class Jobs:
         rows = [r for r in ledger.rows(self.p) if r.get("type") == "mcp_view" and r.get("run_id") in ids]
         return [_cut(f"{r.get('by')}: {r.get('decision')} {r.get('note') or ''}", 160) for r in rows[-3:]]
 
+    def _late_review_to_stop(self, rec: dict) -> str | None:
+        work = rec.get("work_run") or rec["run_id"]
+        if owed.being_made(self.p, work):
+            # The sender of an answer need not have started the work it names.
+            return work if not rec.get("work_run") or self._started_here(work, self.actor) else None
+        # An answer names the fix once it starts. The late review is still marked on the original run.
+        if not rec.get("work_run"):
+            return None
+        first = self._first(work)
+        if first == work or not self._started_here(first, self.actor) or not owed.being_made(self.p, first):
+            return None
+        fix, _ = self._record(first)
+        return first if fix.get("run_id") == work and fix.get("state") == "running" else None
+
+    def _stop_late_review(self, rid: str, work: str) -> dict:
+        from .receipt import left_behind
+        out = self._ccx("stop", work, "--wait", "10")
+        answer, running = self._record(rid)
+        named, fix = answer.get("work_run"), None
+        if named == work:
+            # last_that_ran skips an unstarted fix. Stop can still name it even before its final record arrives.
+            named = out.get("run_id") if out.get("followed_from") == work else out.get("fix_run")
+        # A fix can start or finish while stop waits. Check the answer against the original
+        # job's own chain, even when stop found nothing running.
+        if answer.get("work_run") and self._started_here(work, self.actor):
+            latest, _ = self._record(work)
+            # If the fix was refused before stop reached the original job, neither the answer
+            # nor the stop receipt names it. Only that job's own chain can identify it.
+            if not named and latest.get("kind") in NOTHING_RAN:
+                named = latest.get("run_id")
+            if named and named != work and latest.get("run_id") == named:
+                fix = latest
+        if not fix:
+            return self._short(rid, answer, running) | {"stop": _late_stop_message(out, None)}
+
+        # The job can still be waiting for the fix to be tagged after its record closed.
+        if fix.get("state") == "running":
+            reply = self._short(rid, fix, True)
+        else:
+            # As in ccx_show, the answer carries the outcome but keeps its own author, summary and cost.
+            answer, running = self._record(rid)
+            reply = self._short(rid, answer, running)
+        # Until the fix closes, its record may still lack processes left by the original job.
+        # List them too, without treating them as evidence that the fix itself was stopped.
+        rounds = self._rounds(fix)
+        if rounds[0].get("run_id") != work:
+            rounds = [fix]
+        if names := left_behind(answer, *rounds, others=(out.get("left_running") or {}).get("others")):
+            reply["left_running"] = names
+        followed = out.get("followed_from") == work and out.get("run_id") == named
+        return reply | {"stop": _late_stop_message(out if followed else {}, fix)}
+
     def decide(self, a: dict, cancel) -> dict:
         self._sweep()
         # stop: also while it is open whether this AI is in a job, as ending one it started may be what settles that
@@ -1540,25 +1625,23 @@ class Jobs:
         if a["decision"] == "stop":
             if not self._started_here(a["id"], self.actor):
                 raise Rejected("only a job you started can be stopped here; the person can stop others")
-            work = rec.get("work_run") or rec["run_id"]
-            if not running and owed.being_made(self.p, work):      # its late review, not the job
-                out = self._ccx("stop", work, "--wait", "10")
-                gone, on = out.get("stopped"), (out.get("left_running") or {}).get("sub_agent_ended")
-                what = "the fix after its late review" if out.get("followed_from") or out.get("fix_run") else "its late review"
-                return self._short(a["id"], *self._record(a["id"])) | {
-                    "stop": what + (" was stopped, but not all it had started; files may be half changed" if on else
-                                    " is not known to have stopped" if out.get("status") == "stop_unknown" else
-                                    " was stopped; files may be half changed" if out.get("stopped") and out.get("followed_from") else
-                                    " had already ended" if out.get("fix_run") or gone and out.get("had_ended") else
-                                    " was stopped" if gone else " was told to stop")}
+            if not running and (work := self._late_review_to_stop(rec)):
+                return self._stop_late_review(a["id"], work)
             if not running:
-                return self._short(a["id"], rec, False)
+                # A fix can finish between reading the answer and checking the original job. Refresh the
+                # answer's view of the work even when there is no longer anything to stop.
+                if rec.get("work_run"):
+                    rec, running = self._record(a["id"])
+                return self._short(a["id"], rec, running)
             out = self._ccx("stop", rec["run_id"], "--wait", "10")
             unsure = out.get("status") == "stop_unknown"            # also when only a job it had started is unclear
             nothing = re.search(r"not running: nothing to stop(?! yet)", str(out.get("why") or ""))
             if not unsure and (out.get("stopped") or nothing):
-                now = self._short(a["id"], *self._record(a["id"]))         # `stopped` also when it ended by itself just then
+                current, running = self._record(a["id"])         # `stopped` also when it ended by itself just then
+                now = self._short(a["id"], current, running)
                 now |= {"note": out["note"]} if out.get("note") else {}
+                if current.get("work_run") and now["state"] == "stopped":    # the work was stopped earlier
+                    return now | {"stop": "the question had already ended"}
                 return now if now["state"] == "stopped" else now | {
                     "stop": "it had already ended" if now["state"] != "running" else
                     "stopping" if out.get("stopped") else "nothing to stop right now; look again in a moment"}

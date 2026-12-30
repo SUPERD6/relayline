@@ -37,3 +37,38 @@ class TestLaneAgent(QEnv):
         self.assertEqual([r["to"] for r in recs], ["codex", "codex"])
         self.assertEqual([r["warm"] for r in res], [False, True])
         self.assertEqual(recs[1]["session_id"], recs[0]["session_id"])
+
+    def test_a_restarted_piece_keeps_its_own_settings(self):
+        self.check_previous_job("run")
+
+    def test_a_retry_with_only_its_original_id_keeps_its_settings(self):
+        self.check_previous_job("again_of")
+
+    def test_a_part_inherits_the_settings_of_its_parent(self):
+        self.check_previous_job("parent")
+
+    def check_previous_job(self, source):
+        from ccx import ledger, queue
+        from ccx.config import paths
+
+        p = paths()
+        previous = ledger.new_run_id(p)
+        limits = {"not_these": ["claude"]}
+        ledger.write_record(p.runs / previous, {"run_id": previous, "job_limits": limits,
+                                                "to": "codex", "mode": "read", "cwd": str(self.work)})
+        self.q("add", "new work", "--mode", "read", *self.QUICK)
+        if source == "parent":
+            parent = self.q("add", "earlier work", "--mode", "read", *self.QUICK)["id"]
+            retry = self.q("add", "one part", "--parent", parent, "--mode", "read", *self.QUICK)["id"]
+            queue.update(self.work, parent, run=previous, status="split")
+        else:
+            retry = self.q("add", "restart this", "--mode", "read", *self.QUICK)["id"]
+            queue.update(self.work, retry, resume=False, **{source: previous})
+
+        first, second = self.q("run", "--from", "claude", "--max", "1", "--lanes", "1")["results"]
+        self.assertEqual(second["id"], retry)
+        rec = self.rec(second["run"])
+        self.assertEqual(rec["route"]["again_of"], previous)
+        self.assertEqual(rec.get("job_limits"), limits)
+        self.assertFalse(second["warm"])
+        self.assertNotEqual(self.rec(first["run"])["session_id"], rec["session_id"])
