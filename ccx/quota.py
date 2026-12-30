@@ -362,6 +362,14 @@ def codex_readings(days: float = 8, p=None, home: Path | None = None, now: float
     return [r for r in out if r["ts"] >= now - days * 86400]
 
 
+def expired_window(reset: float | None, now: float) -> dict | None:
+    """Fields that stop applying at reset, even when the last reading is still recent."""
+    if reset and reset <= now:
+        return {"used": None, "projected": 0.0, "projected_at_reset": None, "resets_at": reset,
+                "hours_left": 0.0, "note": "window has reset since the last reading"}
+    return None
+
+
 def pace(readings: list[dict], now: float | None = None) -> dict:
     """window -> {used, projected, resets_at, hours_left, per_day, note}."""
     now = now or time.time()
@@ -372,11 +380,8 @@ def pace(readings: list[dict], now: float | None = None) -> dict:
         last = rs[-1]
         reset = last.get("resets_at")
         freshness = round(max(0, now - last["ts"]) / 60, 1)
-        if reset and reset <= now:
-            # the window has reset since the last reading: what it says no longer applies
-            out[win] = {"used": None, "projected": 0.0, "resets_at": reset, "hours_left": 0.0,
-                        "freshness": freshness, "reading_age_min": round(freshness),
-                        "note": "window has reset since the last reading"}
+        if expired := expired_window(reset, now):
+            out[win] = {**expired, "freshness": freshness, "reading_age_min": round(freshness)}
             continue
         # the current window: same reset time as the latest reading, and no drop in use since
         cur = [r for r in rs if r.get("resets_at") is None or reset is None or abs(r["resets_at"] - reset) < 120]
@@ -401,9 +406,8 @@ def pace(readings: list[dict], now: float | None = None) -> dict:
             row.update(per_day=round(per_h * 24, 3), projected=round(last["used"] + per_h * hours_left, 3))
         else:
             row.update(projected=round(last["used"], 3), note="too early to project (less than 6 h of readings)")
+        row["projected_at_reset"] = row["projected"]
         out[win] = row
-    for row in out.values():
-        row["projected_at_reset"] = row["projected"] if row["used"] is not None else None
     return out
 
 

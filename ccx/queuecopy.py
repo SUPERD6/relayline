@@ -281,11 +281,17 @@ def look(p, root: Path, wait: float = 3.0) -> Seen:
 
 def read_from(p, root: Path) -> Path:
     """The file to read the queue of `root` from, for a page that reads only what is new in it."""
+    return journal_status(p, root)[0]
+
+
+def journal_status(p, root: Path) -> tuple[Path, bool]:
+    """The journal and whether its selection succeeded. A fallback can be readable even if the other file is locked."""
     f = file_for(p, root)
     try:
-        return look(p, root, 0).source or (in_project(root) / "none" if f.exists() else f)       # not another folder's
-    except OSError:                                     # held by another program: the reader will find that too
-        return f if f.exists() else in_project(root)
+        source = look(p, root, 0).source
+        return source or (in_project(root) / "none" if f.exists() else f), True       # not another folder's
+    except OSError:
+        return (f if f.exists() else in_project(root)), False
 
 
 def is_journal(p, f: Path) -> bool:

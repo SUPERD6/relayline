@@ -10,7 +10,6 @@ from pathlib import Path
 from . import decisions, holds, ledger, notin, project, queue as wq, staging, wholejob
 from .config import paths
 from .gitpaths import canonical
-from .modes import resolve_mode
 from .queueruns import asked_to_stop, item_runs, runner
 from .osproc import pid_alive
 from .printed import folder
@@ -28,6 +27,7 @@ def mode_of(it: dict) -> dict:
     """An item's read/write mode, decided the same way when `q run` counts its writers and when it runs: from its
     own words (task-split's title for a piece without a brief), never from SPLIT_HINT, whose "JSON list" read as
     analysis and made a plain "Disk backend" piece read-only."""
+    from .modes import resolve_mode  # compile the intent patterns only when a task needs a mode
     return resolve_mode(it.get("mode"), it.get("mode_from") or it.get("brief", ""))
 
 
