@@ -1,0 +1,1 @@
+- Queue retries and parts of an earlier job keep that job's settings in a lane. New pieces can still share a session (#2281).
