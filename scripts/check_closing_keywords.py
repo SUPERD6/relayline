@@ -48,9 +48,10 @@ REFS = re.compile(START + r"refs?\.?" + SPACE + "*[:：]?" + SPACE + "*(" + REF 
 
 PAUSE_S = 3               # before GitHub is asked a second time
 UMBRELLA = "umbrella"     # the label is "umbrella 总单"; its first word is enough
-# What is not text in a PR body: comments (the template's hints), fenced code, code within a line. A comment or a fence
-# that is never closed runs to the end only when it opens its line, as in Markdown.
-UNREAD = re.compile(r"<!--.*?-->|^ {0,3}<!--.*|^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}(?P=fence)|\Z)"
+# What is not text in a PR body: a comment (the template's hints), a fenced block, code within a line. Only what is plainly
+# opened and closed; in doubt it is text. A word flagged too many is reworded, one missed closes the list.
+UNREAD = re.compile(r"<!--(?:(?!\n[ \t\r]*\n).)*?-->"                    # no blank line inside
+                    r"|^[ \t]*(?P<fence>`{3,}|~{3,})[^`\n]*\n.*?^[ \t]*(?P=fence)[`~]*[ \t\r]*$"
                     r"|(?<!`)(?P<ticks>`+)(?!`)[^\n]*?(?<!`)(?P=ticks)(?!`)", re.DOTALL | re.MULTILINE)
 
 

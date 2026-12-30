@@ -184,7 +184,7 @@ The `closing-keywords` check (in the `hygiene` workflow) fails a PR whose body s
 message would close #N on merge. It also fails a PR that would close an umbrella issue (label `umbrella 总单`), whether
 the word is in the title, the body or a commit message: write `Refs #N` and name the line. When it is red, look for a
 closing keyword (close, fix, resolve and their forms) first; its log names the place. "cannot check" in the log means
-GitHub did not answer: run the job again.
+GitHub did not answer: run the job again, and if it stays red, read the reason in the log.
 
 If the `website` run on main fails, start a new run (push, or `gh workflow run website`) instead of using Re-run failed
 jobs: the same run then holds two `github-pages` artifacts and `deploy-pages` stops with "Multiple artifacts named".

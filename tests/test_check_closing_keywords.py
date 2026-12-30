@@ -128,14 +128,25 @@ def test_other_issues_may_be_closed_and_each_is_looked_up_once():
 
 @pytest.mark.parametrize("body", [
     None, "", "Refs #12", "Fixes other/project#12",
-    "Refs #12 <!-- never write Fixes #12 here -->", "<!-- several\nlines: Fixes #12\n--> done", "<!-- not closed Fixes #12",
-    "Refs #12, not ``Fixes #12``", "~~~\nFixes #12\n~~~", "````\n```\nFixes #12\n```\n````", "```\nnever closed\nFixes #12",
+    "Refs #12 <!-- never write Fixes #12 here -->", "<!-- several\nlines: Fixes #12\n--> done",
+    "Refs #12, not ``Fixes #12``", "~~~\nFixes #12\n~~~", "````\n```\nFixes #12\n```\n````", "- a\n\n    ```\n    Fixes #12\n    ```",
+    "```\r\nFixes #12\r\n```\r\nRefs #12\r\n", "<!-- Fixes\r\nFixes #12 -->\r\nRefs #12",
     "Fixes https://github.com/other/project/issues/12",
     "Refs #12, not `Fixes #12`", "```\nFixes #12\n```\nRefs #12",
 ])
 def test_a_body_that_does_not_close_the_umbrella_issue(body):
     asked = []
     assert umbrellas(body=body, asked=asked) == [] and asked == []
+
+
+@pytest.mark.parametrize("before", [
+    "- a\n <!-- hint -->\n", "- a\n  <!-- hint -->\n", "- a\n   <!-- hint -->\n", "  <!-- hint\n  more -->\n",
+    "```ccx run``` is quiet\n", "```ccx run``` is quiet\n\n```\ncode\n```\n", "```\ncode\n```\n", "```sh\r\ncode\r\n```\r\n",
+    "a stray <!-- in the text\n\n", "<!-- never closed\n", "```\nnever closed\n", "a stray ` in the text\n",
+])
+@pytest.mark.parametrize("after", ["", "\n\n<!-- hint -->\n", "\r\n\r\n`code` <!-- hint -->"])
+def test_what_stands_before_or_after_never_hides_a_closing_word(before, after):
+    assert umbrellas(body=f"{before}Fixes #12{after}") == [("PR body", 12)]
 
 
 def test_a_comment_or_code_does_not_hide_the_words_after_it():
