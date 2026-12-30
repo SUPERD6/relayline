@@ -1346,8 +1346,10 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
         return lost or (latest(first, later) if later else None)
 
     def goes_on(run_id, item_id):
-        """Can this run, that went on with an earlier one, be the work of that piece? Also under another label (#2322)."""
-        return labels[run_id] == f"q:{item_id}" or not labels[run_id].startswith("q:")
+        """Can this run, that went on with an earlier one, be the work of that piece? Also under another label (#2322). Not for
+        the row of a run that was not queued: which later run speaks for that one is for ccx/adopt.py to say."""
+        its = labels.get(run_id, "")
+        return its == f"q:{item_id}" or not its.startswith("q:") and not items[item_id].get("adopted")
 
     def lost_resume(first, ids):
         """Links can stop a decision, never supply a verdict or establish a target on their own."""
@@ -1379,7 +1381,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
                     or any(redoes(r, first) for r in _later_said_no(said, labels, item_id, first)))
         judged_run = bound if isinstance(bound, str) else first
         known = {first, judged_run}
-        linked = _resumes(p, known)
+        linked = {r for r in _resumes(p, known) if goes_on(r, item_id)}
         went_on = bool(linked - known) or any(r not in known and goes_on(r, item_id) and _not_older(r, first)
                                               for r in resumed.get((rec(first) or {}).get("cwd"), ()))
         if not rejected and not went_on and bound == first and decision_runs is None and item_id not in also:
@@ -1415,7 +1417,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
                 raise ValueError(error)
         if new != first:
             it["latest_run"] = new
-        if last_run and last_run != new and not (it.get("adopted") and it.get("merged")) and it.get("verdict") is not False and said_of(rec(last_run) or {}) is not True:
+        if last_run and last_run != new and it.get("verdict") is not False and said_of(rec(last_run) or {}) is not True:
             it["newer_run"] = last_run
         if not rejected or it["status"] != "done":
             continue
