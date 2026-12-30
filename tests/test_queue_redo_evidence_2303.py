@@ -51,6 +51,28 @@ class TestRedoEvidence(RejectEnv):
                 self.assertEqual([it["id"] for it in queue.ready(q)], [b] if ready else [])
                 self.assertEqual(queue.ready(q, gate=True), [])
 
+    def test_weak_redo_explains_what_did_not_count(self):
+        from ccx.verdicts import check_not_counted, unverified_write
+
+        a, b, first = self.first_done_second_waiting()
+        self.verdict(first, False)
+        for n, (extra, reason) in enumerate((
+                ({"weak": "none", "none_ran": "no tests ran"}, "no tests ran"),
+                ({"program_from_task_dir": "test.bat"}, "may have run test.bat"),
+                ({"programs_passed_over": ["test.bat"]}, "")), 1):
+            with self.subTest(extra=extra):
+                check = {"cmd": "test", "passed": True, "exit": 0, **extra}
+                new = self.redo(first, f"20990101-0000{n:02d}-redo", later=n, check=check, review=None)
+                rec = self.rec(new)
+                self.assertEqual(unverified_write(rec), bool(reason))
+                if reason:
+                    self.assertIn(reason, check_not_counted(rec))
+                    self.assertIn(reason, self.items()[a]["rejected"])
+                    self.assertEqual(self.ready(), [])
+                else:
+                    self.assertEqual(check_not_counted(rec), "")
+                    self.assertEqual(self.ready(), [b])
+
     def test_a_read_redo_needs_no_check(self):
         a, b, first = self.first_done_second_waiting("--mode", "read")
         self.verdict(first, False)
