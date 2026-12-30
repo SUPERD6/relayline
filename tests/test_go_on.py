@@ -262,8 +262,7 @@ class GoesOn(Alarmed):
         self.ccx("resume", rid, "go on")
         last = self.calls()[-1]
         self.assertIn("agents.max_concurrent_threads_per_session=2", last["argv"])
-        self.assertIn("your own sub-agents are fine when this task asks for them", last["prompt"])
-        self.assertNotIn("do not start sub-agents of your own", last["prompt"])
+        self.assertNotIn("do not start sub-agents of your own", last["prompt"])     # the session was told so the last time
 
     def test_a_limit_added_later_is_lifted_only_by_name(self):
         rid, _ = self.stopped(status="done")
@@ -275,14 +274,21 @@ class GoesOn(Alarmed):
         self.assertEqual([held("--context", "auto"), held()], [None] * 2)
 
     def test_a_record_that_cannot_be_read_frees_no_session_from_its_ban(self):
-        rid = self.ccx("run", "--from", "claude", "--to", "codex", "--mode", "write", "--tier", "T2", "--review", "off",
-                       "write b.py")[1]["run_id"]
-        banned = self.ccx("resume", rid, "--no-subagents", "test the change")[1]["run_id"]
-        (self.p.runs / banned / "run.json").write_text("{", encoding="utf-8")
-        self.ccx("resume", rid, "go on")
-        last = self.calls()[-1]["prompt"]
-        self.assertIn("do not hand this task on to another agent CLI", last)
-        self.assertNotIn("your own sub-agents are fine", last)
+        for say in ([], ["--subagents", "3"]):
+            rid = self.ccx("run", "--from", "claude", "--to", "codex", "--mode", "write", "--tier", "T2", "--review", "off",
+                           "--new", *say, "write b.py")[1]["run_id"]
+            f = self.p.runs / self.ccx("resume", rid, "--no-subagents", "test the change")[1]["run_id"] / "run.json"
+            whole = f.read_bytes()
+            f.write_bytes(b"{")
+            new = self.ccx("resume", rid, "go on")[1]["run_id"]
+            last = self.calls()[-1]["prompt"]
+            self.assertIn("do not hand this task on to another agent CLI", last)
+            self.assertNotIn("your own sub-agents are fine", last)
+            self.assertNotIn("These replace", last)
+            self.assertEqual(self.rec(new)["limits_named"], [])                 # nobody lifted it there
+            f.write_bytes(whole)
+            new = self.ccx("resume", new, "go on")[1]["run_id"]
+            self.assertIs(self.rec(new)["held_to"]["allow_subagents"], False)   # it can be read again
 
     def test_the_count_of_the_queue_is_no_word_of_a_person(self):
         rid, _ = self.stopped(status="done")
