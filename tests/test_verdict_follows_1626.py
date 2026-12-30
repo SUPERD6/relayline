@@ -57,12 +57,13 @@ class TestVerdictFollows(GrantEnv):
         self.assertIs(self.item(i)["verdict"], True)
 
     def redone_after_the_merge(self, run, year="2099"):
-        """The record `ccx resume run` leaves when its check passed."""
+        """The record `ccx resume run` leaves when its check passed and it found nothing left to change."""
         new = year + run[4:]
         rec = {**ledger.load_run(self.p, run), "run_id": new, "resumed_from": run, "ts": time.time()}
         rec.pop("verdict", None)
         (self.p.runs / new).mkdir()
         (self.p.runs / new / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        (self.p.runs / new / "undo.json").write_text(json.dumps({"began": "commit tree", "ended": "commit tree"}), encoding="utf-8")
         return new
 
     def test_a_merged_piece_sent_back_and_redone(self):

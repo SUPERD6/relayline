@@ -30,10 +30,10 @@ class TestLostRepair(RejectEnv):
         return a, b, new
 
     def began_here(self, run, tree, **more):
-        """What every write run in Git writes down as it begins: the commit it goes on from."""
+        """What a write run in Git writes down as it begins: the commit it goes on from."""
         head = git(tree, "rev-parse", "HEAD")
         (self.hub / "ccx" / "runs" / run / "undo.json").write_text(
-            json.dumps({"repo": tree, "head": head, "base": head, "untracked": [], **more}), encoding="utf-8")
+            json.dumps({"repo": tree, "head": head, "base": head, "untracked": [], "began": f"{head} t", **more}), encoding="utf-8")
 
     def gate_waits_for_a_yes_to_the_checked_repair(self, reach):
         a, b, new = self.approved_in_place(reach=reach)
@@ -117,7 +117,7 @@ class TestLostRepair(RejectEnv):
     def test_a_resume_that_changed_nothing_has_nothing_left_to_merge(self):
         first, readers, new = self.unmerged_repair()
         git(first["worktree"], "checkout", "--", "a.txt")
-        self.began_here(new, first["worktree"], began="t", ended="t")
+        self.began_here(new, first["worktree"], ended=git(first["worktree"], "rev-parse", "HEAD") + " t")
         self.verdict(new, True)
         self.assertEqual(self.ready(), readers)
 
@@ -130,3 +130,75 @@ class TestLostRepair(RejectEnv):
         git(self.work, "merge", "--no-edit", first["branch"])
         self.verdict(new, True)
         self.assertEqual(self.ready(), readers)
+
+    def test_a_repair_with_no_note_of_its_start_is_not_taken_for_merged(self):
+        first, _, new = self.unmerged_repair()
+        git(first["worktree"], "checkout", "--", "a.txt")
+        self.verdict(new, True)
+        self.assertEqual(self.ready(), [])
+        self.q("done", first["id"], "--ok", "1")            # the way out: the lead looked
+        self.assertEqual(len(self.ready()), 1)
+
+    def test_a_real_resume_of_a_run_that_committed_itself(self):
+        """The resume keeps the chain's first snapshot, whose `head` is older than what was merged."""
+        self.repo()
+        a = self.q("add", "a", "--brief", "write a.txt WRITE[a.txt=old]", "--mode", "write", "--to", "codex")["id"]
+        self.q("add", "pad", "--brief", "write pad.txt WRITE[pad.txt=x]", "--mode", "write", "--to", "codex")
+        self.q("run", "--once", "--max", "2")
+        self.accept(a)
+        first = self.items()[a]
+        b = queue.add(self.work, "reader", "read a.txt", deps=[a], mode="read")["id"]
+        self.verdict(first["run"], False)
+        new = self.j("resume", first["run"], "repair a.txt WRITE[a.txt=repair]", "--review", "off")["run_id"]
+        snap = json.loads((self.hub / "ccx" / "runs" / new / "undo.json").read_text(encoding="utf-8"))
+        self.assertTrue(snap["began"].startswith(git(first["worktree"], "rev-parse", "HEAD")))
+        f = self.hub / "ccx" / "runs" / new / "undo.json"            # as when the first run made the commit, not ccx
+        f.write_text(json.dumps({**snap, "head": git(first["worktree"], "rev-parse", "HEAD~1"), "chain_from": first["run"]}),
+                     encoding="utf-8")
+        git(first["worktree"], "checkout", "--", "a.txt")
+        self.verdict(new, True)
+        self.assertNotIn(b, self.ready())
+
+    def given_up(self):
+        """q1 failed, q2 waits for it, q3 waits for q2."""
+        a = self.q("add", "a", "--brief", "do a")["id"]
+        b = self.q("add", "b", "--brief", "do b", "--dep", a)["id"]
+        c = self.q("add", "c", "--brief", "do c", "--dep", b)["id"]
+        run = "20261029-120000-gone"
+        (self.hub / "ccx" / "runs" / run).mkdir(parents=True)
+        (self.hub / "ccx" / "runs" / run / "run.json").write_text(json.dumps(
+            {"run_id": run, "label": f"q:{a}", "cwd": str(self.work), "ok": False, "kind": "failed", "state": "finished"}), encoding="utf-8")
+        queue.update(self.work, a, status="failed", run=run)
+        return a, b, c
+
+    def test_a_piece_given_up_does_not_hold_what_was_done_without_it(self):
+        a, b, c = self.given_up()
+        self.q("done", a, "--ok", "0")
+        self.q("done", b, "--ok", "1")
+        for flags in ((), ("--gate",)):
+            self.assertEqual(self.q("ls", "--long", *flags)["ready"], [c])
+
+    def test_a_yes_to_the_piece_in_between_after_the_no_releases_what_waits(self):
+        a, b, _ = self.first_done_second_waiting()
+        self.q("done", b, "--ok", "1")
+        c = self.q("add", "c", "--brief", "do c", "--dep", b)["id"]
+        self.q("done", a, "--ok", "0")
+        self.assertEqual(self.ready(), [])
+        self.q("done", b, "--ok", "1")
+        self.assertEqual(self.q("ls", "--long", "--gate")["ready"], [c])
+
+    def test_who_waits_behind_a_split_piece_is_named(self):
+        a, b, _ = self.first_done_second_waiting()
+        part = self.q("add", "part", "--brief", "part of a", "--parent", a)["id"]
+        self.q("done", part, "--ok", "1")
+        self.q("done", b, "--ok", "1")
+        c = self.q("add", "c", "--brief", "do c", "--dep", b)["id"]
+        self.q("done", a, "--ok", "0")
+        self.assertEqual(self.q("run", "--once")["waiting"], [{"id": c, "on": [a]}])
+
+    def test_a_yes_that_cannot_be_placed_says_so(self):
+        a, _, new = self.approved_in_place(check=None)
+        queue.note_resume(Paths(self.hub), new, "20990301-000000-lost")
+        said = self.verdict(new, True)["not_updated"]
+        self.assertIn("20990301-000000-lost", said["why"])
+        self.assertIn(f"ccx verify {new} --ok 1", said["next"])

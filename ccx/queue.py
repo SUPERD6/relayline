@@ -636,7 +636,8 @@ def confirm(root: Path, ids, ok: bool = True, code: str | None = None, by: str =
 def from_events(root: Path, events) -> dict:
     """Replay the queue: the events of `load`, or those `read_event` took."""
     items, order, meta = {}, [], {}
-    for ev in events:
+    judged_ok, taken_back = {}, {}               # {id: at which event}, see _pending_repairs and _behind
+    for n, ev in enumerate(events):
         if ev.get("ev") == "add":
             it = {k: v for k, v in ev.items() if k not in ("ev", "ts")}
             it.setdefault("status", "todo")
@@ -648,8 +649,13 @@ def from_events(root: Path, events) -> dict:
             it = items[ev["id"]]
             if "verdict" in ev or ("run" in ev and ev["run"] != it.get("run")):
                 it.pop("verdict_run", None)  # a retry or an older writer must not inherit a prior binding
+            was_done = it.get("status") == "done"
             it.update({k: v for k, v in ev.items() if k not in ("ev", "ts", "id")})
             it["updated"] = ev["ts"]
+            if ev.get("verdict") is True:
+                judged_ok[ev["id"]] = n
+            elif ev.get("verdict") is False and was_done and it.get("status") == "failed":
+                taken_back[ev["id"]] = n
         elif ev.get("ev") == "meta":
             said, nod = ev.get("confirmed"), meta.get("nod")
             if isinstance(said, dict) and said.get("ok") and isinstance(nod, dict):
@@ -659,7 +665,8 @@ def from_events(root: Path, events) -> dict:
                 known = isinstance(ids, list) and all(isinstance(i, str) and i in items for i in ids)
                 meta["nod"] = {**nod, "not": [*(out if isinstance(out, list) else ()), *ids]} if known else {**nod, "pieces": {}}
             meta.update({k: v for k, v in ev.items() if k not in ("ev", "ts")})
-    return {"items": items, "order": order, "budget_usd": meta.get("budget_usd"), "meta": meta, "root": str(root)}
+    return {"items": items, "order": order, "budget_usd": meta.get("budget_usd"), "meta": meta, "root": str(root),
+            "judged_ok": judged_ok, "taken_back": taken_back}
 
 
 def norm_id(x, items: dict | None = None) -> str:
@@ -1371,9 +1378,10 @@ def waits_for(q: dict, it: dict) -> list[str]:
 def _pending_repairs(q: dict) -> list[str]:
     """#2303: indirect readers wait for the same repair as direct ones, even after a no via q done."""
     def pending(it):
-        # q done --ok 0 leaves a failed piece, outside judged()'s scan of completed work.
+        # q done --ok 0 leaves a failed piece, outside judged()'s scan of completed work. One that never got done was
+        # given up: nothing was built on it, and whoever did the next piece without it does not wait for it.
         if it.get("status") == "failed" and it.get("verdict") is False and it.get("run"):
-            return True
+            return it["id"] in q.get("taken_back", {})
         latest = it.get("latest_run") or it.get("verdict_run")
         return it.get("worktree") and latest not in (None, it.get("run")) and not accepted(it)
 
@@ -1384,9 +1392,15 @@ def _dispatch_deps(q: dict, it: dict, repairs: list[str]) -> list[str]:
     """A finished middle piece can predate a repair. Wait for its files too, without extending --gate."""
     deps = waits_for(q, it)
     if deps and repairs:
-        behind = prerequisites(q, it["id"])
-        deps.extend(i for i in repairs if i in behind and i not in deps)
+        deps.extend(i for i in repairs if i not in deps and i in _behind(q, it["id"], i))
     return deps
+
+
+def _behind(q: dict, item_id: str, repair: str) -> set[str]:
+    """prerequisites, but not past a piece that somebody judged right after `repair` was judged wrong with `q done`: that
+    yes was given knowing it."""
+    since, ok = q.get("taken_back", {}).get(repair), q.get("judged_ok", {})
+    return prerequisites(q, item_id, () if since is None else {i for i, n in ok.items() if n > since})
 
 
 def not_accepted(q: dict, it: dict, gate: bool = False, *, repairs: list[str] | None = None) -> list[str]:
@@ -1395,12 +1409,14 @@ def not_accepted(q: dict, it: dict, gate: bool = False, *, repairs: list[str] | 
     return [d for d in deps if not accepted(q["items"].get(d, {}), gate, q)]
 
 
-def prerequisites(q: dict, item_id: str) -> set[str]:
-    """Dependencies of this piece, including split parts and inherited dependencies."""
+def prerequisites(q: dict, item_id: str, settled=()) -> set[str]:
+    """Dependencies of this piece, including split parts and inherited dependencies; nothing behind one of `settled`."""
     items = q["items"]
     seen, todo = {item_id}, [item_id]
     while todo:
         x = todo.pop()
+        if x in settled and x != item_id:
+            continue
         nxt = waits_for(q, items.get(x) or {})
         if x != item_id:
             nxt += [k["id"] for k in children(q, x)]
@@ -1487,7 +1503,7 @@ def waiting(q: dict, gate: bool = False) -> list[dict]:
         if not all(d.get("status") in ("done", "unverified") or d.get("status") == "failed" and d["id"] not in own
                    for d in deps):               # one it names that failed: it is dep_blocked, which says so
             continue
-        on = [x for d in deps for x in _unaccepted(d, gate, q)]
+        on = [x for d in deps for x in ([d] if d.get("status") == "failed" else _unaccepted(d, gate, q))]
         on += [items[j] for j in held_by(q, it, gate) if items[j]["status"] in ("done", "blocked", "unverified")]
         on += [items[j] for j in rejected_behind(q, i)]
         if not on:

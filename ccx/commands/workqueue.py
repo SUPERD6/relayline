@@ -1933,7 +1933,8 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         steps += [f"{x}: {say}" for x, say in repairs.items()]
         failed = list(dict.fromkeys(x for w in waits for x in w["on"] if q["items"][x]["status"] == "failed"))
         if failed:                                     # judged wrong after what waits here was built on it
-            steps.append(f"resolve {', '.join(failed)} manually, then `ccx q done <id> --ok 1`")
+            steps.append(f"resolve {', '.join(failed)} manually, then `ccx q done <id> --ok 1`; or, if the piece built on it "
+                         "is right without it, say `ccx q done <that piece> --ok 1` again")
         if any(x not in w.get("partial", []) and x not in no and x not in pending and x not in repairs and x not in failed
                for w in waits for x in w["on"]):
             steps.append("they wait for your verdict on what they depend on: a piece on a worktree branch lands with "
