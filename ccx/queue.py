@@ -836,10 +836,35 @@ class StartRefused(Exception):
     """A batch lost permission to start this item. No attempt was made."""
 
 
+class StartBlocked(StartRefused):
+    """The piece has used up its money. Record just the stop instead of a dispatch."""
+
+    def __init__(self, **fields):
+        self.fields = {"status": "blocked", **fields}
+        super().__init__(fields.get("summary") or "spending cap reached")
+
+
+@contextmanager
+def _cap_lock():
+    """Serialize the last cap check and queue write with `ccx config set`, never with the work itself."""
+    from . import oslock, settings
+    from .config import paths
+    try:
+        lock = oslock.take(paths().state / "settings.lock", settings.LOCK_WAIT_S,
+                           lambda: LockBusy("ccx's settings are busy, check the spending cap and try again"))
+    except oslock.Unlockable as exc:
+        raise LockBusy(f"cannot lock ccx's settings to check the spending cap: {exc}") from exc
+    try:
+        yield
+    finally:
+        oslock.let_go(lock)
+
+
 def update(root: Path, item_id: str, *, starting: bool = False, can_start=None, **fields) -> list[dict] | None:
     """At dispatch, recheck under the lock in case a question arrived after ready().
+    A successful can_start may return the cap fields calculated under both locks instead of True.
     Return the latest answers to send, or None if the start was refused."""
-    with _lock(root) as held:
+    with _lock(root) as held, ExitStack() as locks:
         answers = None
         if starting:
             q = load(root)
@@ -849,8 +874,18 @@ def update(root: Path, item_id: str, *, starting: bool = False, can_start=None, 
             if open_question(item):
                 return None
             if can_start:
-                if not can_start(q, item):
+                locks.enter_context(_cap_lock())
+                try:
+                    allowed = can_start(q, item)
+                except StartBlocked as stop:
+                    if not held():
+                        raise StartRefused("queue lock lost, run the batch again") from None
+                    _append(root, {"ev": "update", "id": item_id, **stop.fields})
+                    raise
+                if not allowed:
                     raise StartRefused("needs approval")
+                if isinstance(allowed, dict):
+                    fields.update(allowed)
                 if not held():
                     raise StartRefused("queue lock lost, run the batch again")
             answers = item.get("questions", [])
@@ -1661,14 +1696,19 @@ def is_capped(it: dict) -> bool:
 def typed_for_list(root: Path, typed: float, since: float | None, may) -> None:
     """`ccx q run --max-usd` begins: keep the amount (0: no limit) for the parts of each split piece that are not done, where
     they all find it, unless one was typed after `since`. `may(q, parts)`: may it be kept for these?"""
-    with _lock(root):
+    with _lock(root) as held:
         q, left = load(root), {}
         for it in q["items"].values():
             if it.get("part") and is_capped(it):
                 left.setdefault(payer(q, it, own=False)["id"], []).append(it)
-        for i, parts in left.items():
-            if (since is None or since >= (q["items"][i].get("cap_of_at") or 0)) and may(q, parts):
-                _append(root, {"ev": "update", "id": i, "cap_of": typed, "cap_of_at": time.time() if since is None else since})
+        if not left:
+            return
+        with _cap_lock():
+            for i, parts in left.items():
+                if (since is None or since >= (q["items"][i].get("cap_of_at") or 0)) and may(q, parts):
+                    if not held():
+                        raise LockBusy("queue lock lost, run the batch again")
+                    _append(root, {"ev": "update", "id": i, "cap_of": typed, "cap_of_at": time.time() if since is None else since})
 
 
 def _share(amount, spent, n: int) -> float | None:

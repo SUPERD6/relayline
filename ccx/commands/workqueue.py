@@ -900,6 +900,35 @@ def _first_run(p, it: dict) -> str | None:
         return None
 
 
+def _cap_config() -> tuple[dict, float | None]:
+    """The queue's hub now, even if a caller has a display snapshot. Never substitute the scheduler's old cap."""
+    try:
+        current = load_config(paths(), documents={})
+        return current, jobcost.from_settings(current)
+    except (OSError, ValueError, TypeError, AttributeError, OverflowError) as exc:
+        raise wq.QueueUnreadable(f"cannot check the current spending cap: {exc}") from exc
+
+
+def _piece_cap(q, piece, default, typed, since, retry):
+    """The named amount and the actual cap. A temporary reservation is not a spent cap."""
+    spent = float(piece.get("cost_usd") or 0)
+    if piece.get("budget_usd") is not None and spent >= float(piece["budget_usd"]):
+        raise wq.StartBlocked(summary="its budget is used up")
+    shared = piece.get("part") and typed is None
+    named = wq.may_cost(q, piece, default) if shared else wq.named_cap(piece, typed, since)
+    cap = default if named is None else jobcost.usd(named)
+    if cap and (spent >= cap or named == wq.LEAST_CAP):
+        if shared and (wq.may_cost(q, piece, default, held=False) or 0) > cap:
+            raise wq.StartRefused("what is left of the spending cap it shares is held by a part that is still at work: "
+                                  + ("type this again" if retry else "`ccx q run` starts it")
+                                  + " once that one has ended (`ccx q resume`, when the window that had started it is gone)")
+        hit = _cap_hit({"cap": cap, "spent": spent})
+        if named == wq.LEAST_CAP:
+            hit["said"] = f"the piece it was split from ({wq.payer(q, piece)['id']}) has used up its spending cap"
+        raise wq.StartBlocked(why=wq.STOPPED, cap_hit=hit)
+    return named, cap
+
+
 def _one(*a, **k) -> dict:
     with ExitStack() as held:                    # the task, until it has ended (ccx/same_task.py)
         return _one_held(held, *a, **k)
@@ -929,25 +958,43 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         return {"id": it["id"], "status": "ignored", "why": "stale_receipt", **lanes.commit_said(rec or {})}
 
     try:
-        if it.get("budget_usd") is not None and float(it.get("cost_usd") or 0) >= float(it["budget_usd"]):
-            wq.update(root, it["id"], status="blocked", summary="its budget is used up")
-            return {"id": it["id"], "status": "blocked", "why": "budget"}
-        now, usual, part = wq.load(root), jobcost.from_settings(cfg), it.get("part")
-        if part and "_retry_reason" not in it or max_usd is not None and standing and not standing.raises(it) and (
-                onlyperson.lifts(now, [it], max_usd, cfg, cap_since)):
+        now, part, typed = wq.load(root), it.get("part"), max_usd
+        current_cfg, usual = _cap_config()
+        retry = "_retry_reason" in it
+        if part and not retry or max_usd is not None and standing and not standing.raises(it) and (
+                onlyperson.lifts(now, [it], max_usd, current_cfg, cap_since)):
             max_usd = None                                   # what was typed for the list is kept for all its parts; or it keeps its cap
-        named = wq.may_cost(now, it, usual) if part and max_usd is None else wq.named_cap(it, max_usd, cap_since)
-        cap, spent = usual if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
-        if part and max_usd is None and cap and (spent >= cap or named == wq.LEAST_CAP) and (wq.may_cost(now, it, usual, held=False) or 0) > cap:
-            return {"id": it["id"], "status": it.get("status", "todo"), "skipped": "what is left of the spending cap it shares "
-                    "is held by a part that is still at work: " + ("`ccx q run` starts it" if "_retry_reason" not in it else
-                    "type this again") + " once that one has ended (`ccx q resume`, when the window that had started it is gone)"}
-        if cap and (spent >= cap or named == wq.LEAST_CAP):      # every run of the piece counts, also those that failed
-            stop = {"status": "blocked", "why": wq.STOPPED, "cap_hit": _cap_hit({"cap": cap, "spent": spent})}
-            if named == wq.LEAST_CAP:
-                stop["cap_hit"]["said"] = f"the piece it was split from ({wq.payer(now, it)['id']}) has used up its spending cap"
-            wq.update(root, it["id"], **stop)
-            return {"id": it["id"], "status": "blocked", "why": wq.STOPPED, "next": _go_on({**it, **stop})}
+
+        def check_money(q, current):
+            nonlocal it
+            if any(current.get(k) != it.get(k) for k in ("status", "run", "live", "part", "parent")):
+                raise wq.StartRefused("piece status changed, check ccx q ls")
+            latest, default = _cap_config()
+            restricted = no_lift or max_usd is not None and standing and not standing.raises(current)
+            if typed is not None and restricted and onlyperson.lifts(q, [current], typed, latest, cap_since, alone=retry):
+                raise wq.StartRefused("its spending cap is lower now than when this was typed, and stays: look at `ccx q ls`, then type it again")
+            if part and not retry and typed is not None:
+                # A sibling may have prevented the whole list cap from being saved. Check the effective
+                # shared amount, before dividing it, even for a part with a cap of its own (including 0).
+                wanted = wq.shared_cap(q, current, default, typed, cap_since)
+                actual = wq.shared_cap(q, current, default)
+                if wanted and (not actual or actual > wanted):
+                    raise wq.StartRefused("the shared spending cap could not be applied, check `ccx q ls` and type it again")
+            # A late review can charge this run during routing. Keep that cost for the request and every write-back.
+            it = {**it, **{k: current[k] for k in ("cost_usd", "cost_unknown", "budget_usd") if k in current}}
+            return _piece_cap(q, current, default, max_usd, cap_since, retry)
+
+        try:
+            _, cap = _piece_cap(now, it, usual, max_usd, cap_since, retry)
+        except wq.StartBlocked:
+            # Do not route a spent piece. Only record the stop if it still holds under both locks.
+            def confirm_stop(q, current):
+                check_money(q, current)
+                raise wq.StartRefused("the spending limit changed, check `ccx q ls` and try again")
+            wq.update(root, it["id"], starting=True, can_start=confirm_stop)
+            return {"id": it["id"], "status": it["status"], "skipped": "waiting for an answer"}
+        except wq.StartRefused as e:                          # still waiting on another part's reservation
+            return {"id": it["id"], "status": it.get("status", "todo"), "skipped": str(e)}
         m = mode_of(it)                                      # before SPLIT_HINT is added (see mode_of)
         spec = {"brief": it["brief"] + ("\n\n" + wq.SPLIT_HINT if it.get("depth", 0) < wq.MAX_DEPTH else ""),
                 "to": it.get("to"), "minutes": it.get("minutes"), "kind": it.get("kind"), "mode": m["mode"],
@@ -1003,28 +1050,36 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             note.update(wq.preserve_branch(it))
         if it.get("why") in ("stale_receipt", wq.STOPPED):
             note.update(why=None, **({"cap_hit": None} if it.get("cap_hit") else {}))
-        if max_usd is not None:
-            note.update(max_usd=named, **({"cap_own": True} if part else {}), **({"cap_at": time.time()} if cap_since is None else {}))
-        if part:
-            note["cap_now"] = cap or 0
         again = it.get("run") or it.get("again_of")        # begun anew; else a part of a piece that ran before it was split
         if again := again or (wq.load(root)["items"].get(it.get("parent")) or {}).get("run"):
             note["again_of"] = again
         if not resume and it.get("run"):
             note["run"] = None             # a verdict given before this one is written back must not go to that one (#1659)
 
+        given = ()
+
         def can_start(q, current):
-            if batch and current["status"] != it["status"]:
-                raise wq.StartRefused("piece status changed, check ccx q ls")
-            if max_usd is not None and (no_lift or standing and not standing.raises(it)) and onlyperson.lifts(
-                    q, [current], max_usd, cfg, cap_since, alone="_retry_reason" in it):
-                raise wq.StartRefused("its spending cap is lower now than when this was typed, and stays: look at `ccx q ls`, then type it again")
-            if batch and (stop := _budget_stop(q, batch)):              # it also looks at a standing yes anew
-                got["stop"] = stop
+            nonlocal cap, given
+            named, cap = check_money(q, current)
+            if stop := _budget_stop(q, batch):                  # an earlier review can also have spent the list's last dollar
+                if got is not None:
+                    got["stop"] = stop
                 raise wq.StartRefused(stop["stopped"])
             if gone := wq.not_accepted(q, current) and wq.not_accepted(wq.judged(p, q), current):    # taken out since the round began
                 raise wq.StartRefused(f"it waits for {', '.join(gone)} again")
-            return not batch or batch.allows(current)
+            if batch and not batch.allows(current):
+                return False
+            # A share of an inherited cap is still inherited. An explicit zero is still named.
+            if named is not None and (not part or max_usd is not None or wq.shared_cap(q, current, None) is not None):
+                given = ("max_usd",)
+            fields = {"cap_now": cap or 0} if part else {}
+            if max_usd is not None:
+                fields["max_usd"] = named
+                if part:
+                    fields["cap_own"] = True
+                if cap_since is None:
+                    fields["cap_at"] = time.time()
+            return fields or True
 
         note["can_start"] = can_start
         questions = wq.update(root, it["id"], starting=True, status="doing", agent=kw["to"], live=live, **note)
@@ -1032,8 +1087,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             _dropped_empty_run(p, live)
             return {"id": it["id"], "status": it["status"], "skipped": "waiting for an answer"}
         published = True
-        left = (max(0.0, float(it["budget_usd"]) - float(it.get("cost_usd") or 0))   # F11: the cap is what it has left
-                if it.get("budget_usd") is not None else None)
+        left, spent = left_of(it), float(it.get("cost_usd") or 0)
         brief = ((nod.SESSION_NOTES.get(it["resume"], RESUME_NOTE) + (_open_issues(p, resume) if wq.is_stopped(it) else "")
                   if resume else "") + spec["brief"]
                  + ("" if resume else nod.tried({**it, **note})) + (nod.ASK_HINT if standing and not resume else "")
@@ -1055,9 +1109,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                           chain_unknown=int(bool(it.get("cost_unknown"))),
                           # one of several side by side, whoever named the amount: of a day's money it takes no more than
                           # half of what is left, unless the person started just this one
-                          usual_cap="_retry_reason" not in it,
-                          **({} if named is None or part and max_usd is None and wq.shared_cap(now, it, None) is None else {      # the settings
-                              "caps_given": ("max_usd",), "caps_named": ("max_usd",)}), **kw), p)
+                          usual_cap="_retry_reason" not in it, caps_given=given, caps_named=given, **kw), p)
         finished = True
         current = _until_in_reach(lambda: wq.load(root))["items"][it["id"]]
         if not _still_live(p, current, live):
@@ -1163,8 +1215,15 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         if resume:
             out["restored"] = restored(resume, rec)
         return out
+    except wq.StartBlocked as stop:
+        if live:
+            _dropped_empty_run(p, live)
+        if "cap_hit" not in stop.fields:
+            return {"id": it["id"], "status": "blocked", "why": "budget"}
+        return {"id": it["id"], "status": "blocked", "why": wq.STOPPED, "next": _go_on({**it, **stop.fields})}
     except wq.StartRefused as e:
-        _dropped_empty_run(p, live)
+        if live:
+            _dropped_empty_run(p, live)
         return {"id": it["id"], "skipped": str(e)}
     except DispatchStopped as e:
         # No attempt was made. Leave the piece available without consuming a retry.
@@ -2096,9 +2155,16 @@ def _keep_typed(a, root: Path, cfg: dict, batch) -> None:
     """`--max-usd` without --retry: one cap for all the parts of each split piece (queue.typed_for_list), where it may be raised."""
     typed, since, no_lift = getattr(a, "max_usd", None), getattr(a, "cap_since", None), "no_lift" in _of_command(a)
     if typed is not None and getattr(a, "retry", None) is None:
-        wq.typed_for_list(root, jobcost.usd(typed) or 0, since, lambda q, parts: all(
-            not no_lift and (not isinstance(batch, nod.Nod) or batch.raises(it)) or not onlyperson.lifts(q, [it], typed, cfg, since)
-            for it in parts))
+        latest = None
+
+        def may(q, parts):
+            nonlocal latest
+            if latest is None:                  # typed_for_list holds both locks across all the split pieces
+                latest, _ = _cap_config()
+            return all(not no_lift and (not isinstance(batch, nod.Nod) or batch.raises(it))
+                       or not onlyperson.lifts(q, [it], typed, latest, since) for it in parts)
+
+        wq.typed_for_list(root, jobcost.usd(typed) or 0, since, may)
 
 
 def _locked_run(a, root: Path) -> tuple[dict, int]:
