@@ -597,12 +597,6 @@ kind = "later"
 why = "a line about Gemini when it was named in a step; pipeline.py is changed by another session (the lead schedules it into #1199 step 4)"
 
 [[allow]]
-file = "ccx/runners.py"
-code = '''agent != 'codex''''
-kind = "later"
-why = "every tool but Codex puts its session id in `session_id`; an adapter field could say which event carries it (the lead schedules it into #1199 step 4)"
-
-[[allow]]
 file = "ccx/timeouts.py"
 code = '''agent == 'dsh''''
 kind = "later"
@@ -653,7 +647,7 @@ file = "ccx/leadcost.py"
 code = '''agent == 'claude''''
 kind = "own"
 why = "the parts of a turn and the cache breaks are parsed from each tool's own log format, and only Claude Code's says what each turn did; a third tool needs its own parser here"
-count = 4
+count = 3
 
 [[allow]]
 file = "ccx/report.py"
