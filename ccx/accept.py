@@ -947,7 +947,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             continue
         branch, why = piece_branch(p, items[i])
         if branch and not held:
-            step = {"id": i, "run": _landing_run(items[i]), "branch": branch,
+            step = {"id": i, "run": _landing_run(p, items[i]), "branch": branch,
                     **planned_check(p, cfg, root, items[i], cut, check), **_assessment(p, items[i])}
             if items[i]["status"] == "unverified" and not check and not step.get("check_from"):      # --all-ready never gets here with
                 # one; `check_from`: the check of an accept that was cut off, which may have been a --check
@@ -1395,13 +1395,16 @@ def _decision_error(p, it, q, deps, known) -> tuple[str | None, bool]:
     if not rec or rec.get("run_id") != rid:
         return f"cannot recheck run {rid}", False
     # judged() selects the latest run but only marks done pieces as rejected.
-    rec = wholejob.whole(p, rec)             # why_not looked at it before the check, which takes its time
-    verdict = rec.get("verdict") or {}
-    if verdict.get("ok") is False and not verdict.get("soft"):
-        return f"you rejected run {rid} during acceptance", False
-    said = assess(rec)
-    if late_problems(rec) or problems_open(rec, said) and said["decision"] != "accepted":
-        return f"a review of run {rid} that ended during acceptance found issues", False
+    for run in dict.fromkeys((rid, wq.run_that_counts(it))):
+        rec = wholejob.whole(p, _rec(p, run))            # why_not looked at it before the check, which takes its time
+        if not rec:
+            return f"cannot recheck run {run}", False
+        verdict = rec.get("verdict") or {}
+        if verdict.get("ok") is False and not verdict.get("soft"):
+            return f"you rejected run {run} during acceptance", False
+        said = assess(rec)
+        if late_problems(rec) or problems_open(rec, said) and said["decision"] != "accepted":
+            return f"a review of run {run} that ended during acceptance found issues", False
     if why := _dependency_error(q, deps, known):
         return why, True
     held = sorted(d for d in deps if d not in items or not wq.accepted(items[d], q=q))
@@ -1501,10 +1504,10 @@ def _keep_skipped(result: dict, skipped: list | None) -> None:
         skipped.append(result["learn_skipped"])
 
 
-def _landing_run(it: dict) -> str | None:
+def _landing_run(p, it: dict) -> str | None:
     """The run a merge is written down with: for a repair of a piece that was merged before its own, or the record of that
     first merge would be lost (`ccx undo` goes by it)."""
-    return wq.settled_run(it) if it.get("merged") else it.get("run")
+    return wq.settled_run(it) if it.get("merged") or it.get("run") and notin.merged(p.runs / it["run"]) else it.get("run")
 
 
 def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, patterns: list[str],
@@ -1515,7 +1518,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     note once this returns); `cut`: the note an earlier accept of this piece left when it was cut off. Nothing new is
     merged on top of that merge (its worktree has more since: refused); the same commit is checked as it is, and a
     failure takes it back to where it was before when it is still the tip (unfinished.on_tip)."""
-    run_id, branch, wt = _landing_run(it), step["branch"], Path(it["worktree"])
+    run_id, branch, wt = _landing_run(p, it), step["branch"], Path(it["worktree"])
     row: dict = {"id": it["id"], "run": run_id}
     if pin is not None and (branch != pin.get("branch") or _look(root, ref) != (True, tip)):
         return {**row, "key": "refused", "why": "the approved branch moved before landing"}

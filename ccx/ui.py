@@ -851,6 +851,7 @@ def _run_of(it: dict, recs: dict) -> str | None:
 
 def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, now: float) -> list[dict]:
     items, earlier = q["items"], _earlier(rd)
+    newer = wq.newer_runs(rd.p, q)
 
     def one(it: dict) -> dict:
         rid = _run_of(it, recs)
@@ -880,6 +881,11 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
             pc["status"] = "run"
         elif rec and late_problems(rec, verdicts.get(rec["run_id"])):
             pass                                          # accepted before its review: the run's own words stand
+        elif it["id"] in newer:                           # #2322: the yes is to an earlier run than the last one
+            run = newer[it["id"]]
+            pc.update(status="review", step=STEP["verdict"], act={
+                "kind": "review", "what": "a_review", "why": ["hint_queue_newer_run_yes", {"run": wq.settled_run(it), "new": run}],
+                "buttons": [_btn("b_see", ["ccx", "show", run, "--full"])]})
         elif wq.awaiting_merge(it) and it.get("verdict") is True:
             if it.get("merged"):
                 run = it["verdict_run"]

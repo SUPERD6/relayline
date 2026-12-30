@@ -168,6 +168,84 @@ class TestWhatWaitsForIt(NodEnv):
         self.assertEqual((len(self.calls()), self.items()[b]["status"]), (calls, "todo"))
 
 
+class TestWaysOnThatAreEasyToMiss(NodEnv):
+    """The work goes on under another label, behind an answer, or behind a record that is gone."""
+
+    def after(self, run, *more):
+        return self.j("run", "--from", "user", "--after", run, "--mode", "read", "--to", "codex", "--review", "off", *more, "go on")["run_id"]
+
+    def looked_at(self, a, b, new):
+        self.nothing_starts(a, b, new)
+        self.verdict(new, True)
+        self.assertEqual(self.gated(), [b])
+
+    def test_another_label(self):
+        a, b, first = self.pair()
+        self.say_yes("done", a, first)
+        new = self.after(first, "--label", "other")
+        self.assertEqual((self.rec(new)["label"], self.rec(new)["resumed_from"], self.rec(new)["continued"]), ("other", first, False))
+        self.nothing_starts(a, b, new)
+        (self.hub / "ccx" / "runs" / first / f"q-resume.{new}").unlink()           # one from an older ccx left no link
+        self.nothing_starts(a, b, new)
+        second = self.after(new, "--label", "another")
+        self.looked_at(a, b, second)
+
+    def test_another_label_still_at_work(self):
+        for before in (True, False):
+            with self.subTest(before=before):
+                self.tearDown()
+                self.setUp()
+                a, b, first = self.pair()
+                new = "20990101-000000-more"
+                if before:
+                    self.go_on(first, new, label="other", state="running")
+                    self.assertIn(new, self.say_yes("done", a, first)["not_looked_at"]["why"])
+                else:
+                    self.say_yes("done", a, first)
+                    self.go_on(first, new, label="other", state="running")
+                self.nothing_starts(a, b, new)
+                self.record(new, state="finished")
+                self.looked_at(a, b, new)
+
+    def test_behind_an_answer_still_at_work(self):
+        a, b, first = self.pair()
+        self.say_yes("done", a, first)
+        said = self.go_on(first, "20990101-000000-said", resume_chain=0)
+        self.assertEqual(self.gated(), [b])
+        self.looked_at(a, b, self.go_on(said, "20990102-000000-more", later=2, state="running", resume_chain=1))
+
+    def test_behind_a_record_that_is_gone(self):
+        a, b, first = self.pair()
+        self.say_yes("done", a, first)
+        gone = self.go_on(first, "20990101-000000-gone")
+        new = self.go_on(gone, "20990102-000000-more", later=2)
+        (self.hub / "ccx" / "runs" / gone / "run.json").unlink()
+        self.nothing_starts(a, b, new)
+
+    def test_another_piece_that_goes_on_in_the_same_conversation(self):
+        a, b, first = self.pair()
+        self.say_yes("done", a, first)
+        self.redo(first, "20990101-000000-other", label=f"q:{b}9", state="running")
+        self.go_on(first, "20990102-000000-other", label=f"q:{b}9")
+        self.assertEqual(self.gated(), [b])
+
+    def test_the_page_says_it_too(self):
+        from ccx import ui
+        a, b, first = self.pair()
+        self.say_yes("done", a, first)
+
+        def piece():
+            tasks = [t for pr in ui.collect(Paths(self.hub), quota_wait=False)["projects"] for t in pr["tasks"]]
+            return next(pc for t in tasks for pc in t["pieces"] if pc.get("qid") == a)
+        self.assertEqual((piece()["status"], piece()["act"]), ("done", None))
+        new = self.go_on(first, "20990101-000000-more")
+        now = piece()
+        self.assertEqual((now["status"], now["act"]["why"]), ("review", ["hint_queue_newer_run_yes", {"run": first, "new": new}]))
+        self.assertIn(new, now["act"]["buttons"][0]["cmd"])
+        self.verdict(new, True)
+        self.assertEqual((piece()["status"], piece()["act"]), ("done", None))
+
+
 class TestWhatIsNoLaterRunOfIt(NodEnv):
     """Work that is not this piece leaves the yes as it is."""
 
@@ -268,6 +346,38 @@ class TestWhatLands(LandEnv):
                     self.assertNotIn("not_merged", self.verdict(new, True))          # it is in the project already
                     self.assertEqual((self.ready(), self.gated()), ([b], [b]))
 
+    def test_another_label_does_not_come_in_either(self):
+        for state in ("running", "finished"):
+            for grant in (False, True):
+                with self.subTest(state=state, all_ready=grant):
+                    self.tearDown()
+                    self.setUp()
+                    self.repo()
+                    a = self.piece("writer", {"a.txt": "one\n"})
+                    first = self.items()[a]["run"]
+                    self.verdict(first, True)
+                    new = self.writes(first, "20990101-000000-more", "two\n", label="other", state=state)
+                    self.assertIn(new, json.dumps(self.accept(*(["--all-ready"] if grant else [a]), code=2)["refused"]))
+                    self.assertIsNone(self.text())
+
+    def test_its_last_run_is_looked_at_again_after_the_joint_check(self):
+        from unittest import mock
+
+        from ccx import accept
+        from ccx.config import load_config
+        self.repo()
+        a = self.piece("writer", {"a.txt": "one\n"})
+        new = self.writes(self.items()[a]["run"], "20990101-000000-more", "two\n")
+
+        def reviewed_meanwhile(*args, **kw):
+            self.record(new, fix_round_not_started="x", review={"verdict": "issues", "late": True, "issues": ["wrong"], "at": 1.0})
+            return {"cmd": "joint", "passed": True, "exit": 0, "seconds": 0.1, "tail": ""}
+        with mock.patch.object(accept, "run_check", reviewed_meanwhile):
+            out, code = accept.accept(Paths(self.hub), load_config(Paths(self.hub)), self.work, [a], check="joint")
+        self.assertEqual(code, 2, out)
+        self.assertIn(f"a review of run {new} that ended during acceptance found issues", json.dumps(out))
+        self.assertIsNone(self.text())
+
     def test_work_that_went_on_after_the_merge(self):
         self.repo()
         a = self.piece("writer", {"a.txt": "one\n"})
@@ -328,6 +438,17 @@ class TestARepairLands(LandEnv):
         self.accept(a)
         self.assertEqual((runs / first / "merge.json").read_text(encoding="utf-8"), old)
         self.assertEqual(json.loads((runs / new / "merge.json").read_text(encoding="utf-8"))["head"], self.items()[a]["merged"])
+
+    def test_a_repair_taken_out_again_leaves_the_first_merge(self):
+        a, b, first, new = self.repaired()
+        runs = self.hub / "ccx" / "runs"
+        old = (runs / first / "merge.json").read_text(encoding="utf-8")
+        self.verdict(new, True)
+        self.accept(a)
+        self.assertEqual(self.j("undo", new, "--apply")["applied"], True)
+        self.assertEqual((self.text(), self.ready()), ("one\n", []))
+        self.ccx("q", "accept", a)                              # whatever it says now, the first merge keeps its own record
+        self.assertEqual((runs / first / "merge.json").read_text(encoding="utf-8"), old)
 
     def test_a_joint_check_that_fails_takes_only_the_repair_back(self):
         a, b, _, new = self.repaired()

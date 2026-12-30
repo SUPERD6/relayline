@@ -1054,6 +1054,15 @@ def look_again(it: dict) -> str:
         say("hint_queue_repair_land", id=it["id"]) if it.get("worktree") else "")
 
 
+def newer_runs(p, q: dict) -> dict[str, str]:
+    """Piece -> the run in which its work went on after the yes, by the same rule as `ccx q ls`. For a page: `q` is not marked."""
+    yes = {i: dict(it) for i, it in q["items"].items() if it.get("verdict") is True and it.get("status") == "done"}
+    try:
+        return {i: run for i, it in judged(p, {"items": yes})["items"].items() if (run := yes_is_older(it))} if yes else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def yes_to_older_runs(p, root: Path, ids) -> dict:
     """What the answer to a yes adds when the work had gone on already in a run that nobody looked at (#2296). {} where that
     cannot be read now: the yes is written, and the list says it."""
@@ -1242,7 +1251,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
     deciding = bool(also) or decision_runs is not None
     rec = _records(p, confirm=deciding)
     locations = {} if deciding else None
-    resumed: set[str] = set()
+    resumed: dict[str | None, list[str]] = {}
     said, labels = _ledger_says(p, locations, resumed)
 
     def parent_run(r):
@@ -1265,27 +1274,34 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
 
     unbooked: list | None = None          # runs without a ledger row yet (still running), listed once, if at all
 
-    def redos(item_id, first):
+    def redos(item_id, first, linked):
         nonlocal unbooked
         if unbooked is None:
             unbooked = [d.name for d in (p.runs.iterdir() if p.runs.exists() else [])
                         if d.name not in labels and not (d / "final.row").exists()]
         label = f"q:{item_id}"
         mine = [r for r in labels if labels[r] == label]
-        found, missing = [], set()
+        found, missing, cut_off = [], set(), []
         cwd = (rec(first) or {}).get("cwd")
-        for r in {*mine, *unbooked}:
+        for r in {*mine, *unbooked, *linked, *(r for r in resumed.get(cwd, ()) if goes_on(r, item_id))}:
             if r == first or not _not_older(r, first):
                 continue
             # A resume keeps the label and cwd. Either its row or a readable child can
             # identify an unreadable link. A q1 in a different project cannot.
             record = rec(r) or {}
+            if label != (its := str(record.get("label") or "")) and its.startswith("q:"):
+                continue                             # another piece, that went on in the same session
             same = cwd and locations is not None and (
                 locations.get(r) == cwd or (record.get("label") == label and record.get("cwd") == cwd))
-            if redoes(r, first, missing if same else None):
+            gap: set[str] = set()
+            if redoes(r, first, gap):
                 ts = record.get("ts")
                 found.append((float(ts) if isinstance(ts, (int, float)) else 0.0, r))
-        return found, min(missing, default=None)
+            elif gap and same:
+                missing |= gap
+            if gap and its == label and record.get("cwd") == cwd:
+                cut_off.append(r)
+        return found, min(missing, default=None), cut_off
 
     def latest(first, found):
         if not found:
@@ -1304,9 +1320,13 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
                  and (redoes(r, judged_run) or _not_older(r, judged_run) and ts > at(judged_run))
                  and (rec(r).get("state") == "running" or not ledger.never_sent(rec(r)))
                  and not (notin.aside(rec(r)) and not notin.stands(p.runs / r, rec(r)))]
-        lost = next((c for r in sorted(ids) for c in _resumes(p, r) if c not in ids and _not_older(c, judged_run) and not rec(c)
+        lost = next((c for c in sorted(_resumes(p, ids)) if c not in ids and _not_older(c, judged_run) and not rec(c)
                      and ledger.look_record(p.runs / c / "run.json")[1] != ledger.MISSING), None)
         return lost or (latest(first, later) if later else None)
+
+    def goes_on(run_id, item_id):
+        """Can this run, that went on with an earlier one, be the work of that piece? Also under another label (#2322)."""
+        return labels[run_id] == f"q:{item_id}" or not labels[run_id].startswith("q:")
 
     def lost_resume(first, ids):
         """Links can stop a decision, never supply a verdict or establish a target on their own."""
@@ -1338,11 +1358,12 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
                     or any(redoes(r, first) for r in _later_said_no(said, labels, item_id, first)))
         judged_run = bound if isinstance(bound, str) else first
         known = {first, judged_run}
-        went_on = (any(r not in known and labels[r] == f"q:{item_id}" and _not_older(r, first) for r in resumed)
-                   or any(c not in known for r in known for c in _resumes(p, r)))
+        linked = _resumes(p, known)
+        went_on = bool(linked - known) or any(r not in known and goes_on(r, item_id) and _not_older(r, first)
+                                              for r in resumed.get((rec(first) or {}).get("cwd"), ()))
         if not rejected and not went_on and bound == first and decision_runs is None and item_id not in also:
             continue
-        found, missing = redos(item_id, first)
+        found, missing, cut_off = redos(item_id, first, linked)
         did = [x for x in found if not only_an_answer(rec(x[1]), rec(first))]
         rejected = rejected or any(assess(rec(r))["decision"] == "rejected" for _, r in did)
         ids = frozenset(r for _, r in found) | {first}
@@ -1350,7 +1371,8 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
             missing = bound or first
             bound = first
         new = latest(first, did) if rejected else bound
-        last_run = last_after(judged_run, first, did, ids)
+        last_run = last_after(judged_run, first, did, ids) or max(     # or one behind a record that is gone
+            (r for r in cut_off if r != judged_run and _not_older(r, judged_run)), default=None)
         if (last_run and deciding and it["status"] == "doing" and it.get("verdict") is None
                 and (rec(last_run) or {}).get("state", "running") != "running"):
             new = last_run                       # it was cut off, so the only result there is to look at is of the run that went on
@@ -1413,18 +1435,24 @@ def _records(p, *, confirm=False):
     return rec
 
 
-def _resumes(p, run_id: str) -> list[str]:
-    """The runs that went on with this one, as the links beside it say (note_resume). Reads one folder, no record."""
+def _resumes(p, runs) -> set[str]:
+    """The runs that went on with these, one after the other, as the links beside them say (note_resume). Reads their folders,
+    no record."""
     from .printed import is_run_id
-    try:
-        return [c for f in (p.runs / run_id).glob("q-resume.*") if is_run_id(c := f.name.removeprefix("q-resume."))]
-    except (OSError, ValueError):
-        return []
+    out, todo = set(), list(runs)
+    while todo:
+        try:
+            more = {c for f in (p.runs / todo.pop()).glob("q-resume.*") if is_run_id(c := f.name.removeprefix("q-resume."))} - out
+        except (OSError, ValueError):
+            continue
+        out |= more
+        todo += more
+    return out
 
 
 def _ledger_says(p, locations=None, resumed=None) -> tuple[dict, dict]:
     """Last explicit verdicts and run labels by ID. For decisions, collect working directories in the same read.
-    `resumed`: a set that gets the runs of pieces that went on with an earlier run."""
+    `resumed`: gets the runs that went on with an earlier one, by the folder they worked in."""
     from . import ledger
     said: dict = {}
     labels: dict = {}
@@ -1436,8 +1464,8 @@ def _ledger_says(p, locations=None, resumed=None) -> tuple[dict, dict]:
             said[run_id] = row.get("ok")
         elif not row.get("type"):
             labels[run_id] = str(row.get("label") or "")
-            if resumed is not None and row.get("resume_chain") and labels[run_id].startswith("q:"):
-                resumed.add(run_id)
+            if resumed is not None and row.get("resume_chain"):
+                resumed.setdefault(row.get("cwd") if isinstance(row.get("cwd"), str) else None, []).append(run_id)
             if locations is not None and labels[run_id].startswith("q:"):
                 locations[run_id] = row.get("cwd")
     return said, labels
