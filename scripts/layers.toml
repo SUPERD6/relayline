@@ -85,6 +85,7 @@ tools = [
     "agents.takeover_codex",
     "childenv",
     "cliparts",
+    "command_pause",
     "credential_guard",
     "deny_marks",
     "netlook",

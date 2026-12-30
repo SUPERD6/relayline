@@ -2,6 +2,8 @@
 
 [English](agent-modules.md) · 中文
 
+[逐条确认命令的试验](command-pause.zh.md)只接本地测试助手。ACP 仍会拒绝权限请求。
+
 **实验性。** 会说 [ACP](acp.zh.md) 的命令行智能体，写一个小文件就能接进 ccx，不用写代码。ccx 现在还没有自带的。所有模块都是关着的，
 点名打开才用。
 
