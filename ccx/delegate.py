@@ -2331,11 +2331,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 raise
 
     def on_session(sid: str) -> None:
-        record["session_id"] = sid
-        if registered.is_set():
-            write_on_the_way()           # crash from here on -> `ccx resume <run_id>` still works
-        else:                            # the first PID write was busy or failed
-            write_on_the_way(lambda: _write_record(run_dir, record, registered))
+        record["session_id"] = sid           # once written, `ccx resume <run_id>` still works after a crash
+        write_on_the_way(lambda: _write_record(run_dir, record, registered))       # the first PID write may have been busy or failed
         if req.task and req.step:
             write_on_the_way(lambda: learn.checkpoint(p, cwd, "session", req.task, str(req.step), sid))
 
