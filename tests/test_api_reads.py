@@ -294,7 +294,32 @@ class TestReads(AdapterEnv):
             self.no("changed", "answer", answer)
             self.assertEqual(start.call_count, 1)
             self.no("cannot", "go_on", {"job": work, "seen": self.row(work)["rev"], "say": "change x", "request_id": "more"})
-            self.assertEqual(start.call_args.args[0]["mode"], "write")   # an explicit follow-up keeps the work's mode
+            self.assertEqual(start.call_args.args[0]["mode"], "read")    # nor does a follow-up let it write, unless that says so
+
+    def test_words_alone_do_not_let_a_round_that_only_read_write(self):
+        ends = {"asked": ("needs_write", ["Which zone?"], "read"), "only told": ("needs_write", [], "read"),
+                "stopped at its question": ("user_stopped", ["Which zone?"], "read"),
+                "broke off": ("user_stopped", [], "write")}                 # it is the work that goes on, as before
+        for name, (kind, questions, mode) in ends.items():
+            with self.subTest(name), mock.patch("ccx.apistart.Starts.run", return_value={"state": "not started"}) as start:
+                work = self.record(mode="write")
+                self.record(mode="read", ok=False, kind=kind, resumed_from=work, resume_chain=1,
+                            result={"status": "blocked", "summary": "NEEDS_WRITE: edit x", "open_questions": questions})
+                more = {"job": work, "seen": self.row(work)["rev"], "say": "change x"}
+                self.no("cannot", "go_on", {**more, "request_id": name})
+                self.assertEqual(start.call_args.args[0]["mode"], mode)
+                self.no("cannot", "go_on", {**more, "mode": "write", "request_id": name + ", write"})
+                self.assertEqual(start.call_args.args[0]["mode"], "write")   # the person chose it
+
+    def test_a_request_to_write_waits_as_long_as_a_question_does(self):
+        old = time.time() - 30 * 86400
+        ask = {"status": "blocked", "summary": "NEEDS_WRITE: edit x", "open_questions": ["Which zone?"]}
+        kept = {self.record(mode="read", kind="needs_write", ok=False, ts=old, result=ask),
+                self.record(mode="read", kind="needs_write", ok=False, ts=old, result={**ask, "open_questions": []}),
+                self.record(ok=False, ts=old, result=ask)}
+        self.record(mode="read", kind="needs_write", ok=False, ts=old, result=ask, cwd=str(self.work / "gone"))
+        self.record(kind="quota", ok=False, ts=old, result=None)
+        self.assertEqual({n.get("job") for n in self.ask("look", only=["needs"])["needs"] if n.get("job")}, kept)
 
     def test_a_question_of_a_job_at_its_cap_is_answered_with_a_higher_one(self):
         rid = self.record(ok=False, result={"status": "blocked", "summary": "x", "open_questions": ["Which zone?"]},

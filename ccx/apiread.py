@@ -33,7 +33,7 @@ KINDS = {"job": "only_you", "big": "only_you", "held": "look", "queue": "look", 
 LIMIT, MOST, NEWS = 30, 200, 100
 TEXT = 20000
 DAMAGED = (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, sqlite3.Error)
-NEED_DAYS = 7                   # a job that stopped longer ago waits for nobody any more, unless it asks something
+NEED_DAYS = 7                   # a job that stopped longer ago waits for nobody any more, unless it asks something or wants to change files
 POLL = 1.5
 MINUTES = {name: n for n, name in available.WINDOWS.items()}
 
@@ -482,7 +482,8 @@ class Reads:
                 need("sign_in", r["agent"], "sign_in", words={"who": r["agent"]}, since=at, yourself=clean(r["log_in"]))
         for f in good.values():
             rec, rid = f.rec, f.rec["run_id"]
-            if f.running or f.settled or f.undone or not recent(rec, NEED_DAYS) and (f.no_folder or not f.asks()):
+            waits = f.asks() or rec.get("kind") == "needs_write"
+            if f.running or f.settled or f.undone or not recent(rec, NEED_DAYS) and (f.no_folder or not waits):
                 continue
             of = {"project": f.job.project, "job": f.job.id, "since": f.ended_at() or when(rec.get("ts"))}
             cap = rec.get("max_usd") or rec.get("kind") in ("over_budget", "max_usd")

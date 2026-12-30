@@ -260,6 +260,11 @@ def asks(record: object) -> list[str]:
     kind = record.get("kind")
     if kind in NO_ANSWER_HELPS and not (kind == "env" and record.get("git_held")):
         return []
+    return left_open(record)
+
+
+def left_open(record: dict) -> list[str]:
+    """The questions a blocked run ended with, also when no answer to them would let it go on."""
     result = record.get("result")
     asked = result.get("open_questions") if isinstance(result, dict) and result.get("status") == "blocked" else None
     return [str(q) for q in asked if str(q or "").strip()] if isinstance(asked, list) else []
