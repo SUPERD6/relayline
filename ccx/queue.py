@@ -1068,8 +1068,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
     caller detect a lost resume on a later read and lock just the runs involved in each decision. Check their
     records too: a verdict can be saved before its ledger entry (#1414)."""
     from . import notin
-    from .assessment import MUTUAL, assess, why_stop
-    from .verdicts import check_not_counted, unverified_write
+    from .assessment import MUTUAL, assess, check_not_counted, unverified_write, why_stop
     from .wholejob import only_an_answer, said as said_of, whole
 
     also = set(also)
