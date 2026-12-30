@@ -113,6 +113,10 @@ class TestShowAny(Env):
         self.assertEqual(out["next"], f"ccx show {a} --any --wait")
         self.assertLess(out["waited_s"], 1)
 
+    def test_any_without_wait_polls_once_even_if_the_lookup_is_slow(self):
+        a = "20991231-173100-aaaa"
+        self.put(_rec(a, state="running", result=None, kind=None, ok=False, pid=None))
+        (self.hub / "ccx" / "runs" / a / "beat").write_text(str(time.time()), encoding="utf-8")
         for lookup_s in (0, 1.2):
             with self.subTest(lookup_s=lookup_s):
                 out, polls, sleeps = self._observe_show(a, "--any", lookup_s=lookup_s)
