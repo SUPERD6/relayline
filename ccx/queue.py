@@ -957,10 +957,34 @@ def repair_to_judge(it: dict) -> str | None:
 def repair_next(it: dict, run: str | None = None) -> str:
     """What to do about it. ccx merges a piece once: what the repair changed after that merge is for the lead to merge.
     One still in its worktree is landed after the yes; what waits on it waits for that."""
-    branch = f", merge what is new on its branch {it['branch']}" if it.get("merged") and it.get("branch") else ""
+    branch = ", merge what is new on its branch" if it.get("merged") else ""
+    if branch and it.get("branch"):
+        branch += f" {it['branch']}"
     return (f"check the repair {run or repair_to_judge(it)}{branch} and confirm it with `ccx q done {it['id']} --ok 1` "
             "if it is right" + (f", then land it with `ccx q accept {it['id']}`"
                                      if it.get("worktree") and not it.get("merged") else ""))
+
+
+def _hold_redo(q: dict, it: dict, run: str, detail: str) -> None:
+    """#2303: hold all downstream work, even through an already accepted piece. Only a pending branch
+    can still supply evidence via q accept --check, so leave that piece itself open to the joint check."""
+    pending = it.get("worktree") and not it.get("merged") and not accepted(it)
+    if pending:
+        action = f"review the repair and give `ccx q accept {it['id']}` a joint --check"
+    elif it.get("merged"):
+        action = repair_next(it, run)
+    else:
+        action = f"once you checked the work, `ccx verify {run} --ok 1`"
+    reason = detail or "no valid check, review or approval for this write"
+    explanation = f"the newer run {run} has not passed (not verified: {reason}): {action}"
+    if not pending:
+        it["rejected"] = explanation
+    # Only the details view may name a program from the task directory or quote a check's output.
+    notice = explanation
+    if detail:
+        merge = "merge the repair before confirming it; " if it.get("merged") else ""
+        notice = f"the repair's check passed but is not counted; {merge}see the queue for details"
+    q.setdefault("unverified_redos", {})[it["id"]] = {"why": explanation, "notice": notice}
 
 
 def _unaccepted(it: dict, gate: bool, q: dict) -> list[dict]:
@@ -1059,7 +1083,9 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
     not passed (assessment.why_stop). A write must also have evidence of its own to release other pieces.
     ccx's own soft verdicts never count.
     `latest_run`: the newer run whose verdict counts after a rejection. An explicit queue decision on a
-    resume stays with it even when approving it cleared the only rejection. Returns q.
+    resume stays with it even when approving it cleared the only rejection.
+    `unverified_redos`: holds on downstream work, with a short reason safe for a batch notice. An outstanding
+    worktree can still supply its own evidence at merge time. Returns q.
 
     Normally reads the ledger and each done item's run record, looking for redos only after a rejection.
     Explicit decisions (also) include unfinished pieces and look for rejections in the run records
@@ -1195,12 +1221,8 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
             if not why and said_now["review"] == "mutual" and said_now["decision"] != "accepted":
                 why = f"only {MUTUAL}"           # as for one never rejected (verdicts.how_it_ended): the person decides
             if not why and unverified_write(last):
-                # A pending branch already holds its dependents. q accept checks the redo's evidence
-                # itself and can supply a joint --check when landing it.
-                if it.get("worktree") and not it.get("merged") and not accepted(it):
-                    continue
-                why = "not verified: " + (check_not_counted(last) or "no valid check, review or approval for this write")
-            if why:
+                _hold_redo(q, it, new, check_not_counted(last))
+            elif why:
                 why = why.replace("the previous step's", "its").replace("the previous step", "it")
                 it["rejected"] = (f"an earlier run of it was rejected and the newer run {new} has not passed ({why}): "
                                   f"wait for it or go on with `ccx resume {new} --brief-file FILE`; once you checked the "
@@ -1274,14 +1296,20 @@ def _run_ok(record: dict) -> bool:
         return False
 
 
+def rejection(q: dict, item_id: str, *, notice: bool = False) -> str | None:
+    """What stops work downstream of this item. A batch notice must not quote the check."""
+    if redo := q.get("unverified_redos", {}).get(item_id):
+        return redo["notice" if notice else "why"]
+    return q["items"][item_id].get("rejected")
+
+
 def rejected_behind(q: dict, item_id: str) -> list[str]:
-    """#1224: the pieces marked `rejected` (judged) that item_id builds on: what it waits for, directly or through
+    """#1224: rejected pieces and unverified redos that item_id builds on: what it waits for, directly or through
     others, the parts of those, and what the piece it was split from waits for."""
-    items = q["items"]
-    if not any(it.get("rejected") for it in items.values()):
+    if not q.get("unverified_redos") and not any(it.get("rejected") for it in q["items"].values()):
         return []
     deps = prerequisites(q, item_id)
-    return [i for i in q["order"] if i in deps and items[i].get("rejected")]
+    return [i for i in q["order"] if i in deps and rejection(q, i)]
 
 
 def waits_for(q: dict, it: dict) -> list[str]:
@@ -1389,7 +1417,7 @@ def waiting(q: dict, gate: bool = False) -> list[dict]:
         part = list(dict.fromkeys(x["id"] for x in on if x["status"] == "blocked"))
         if part:
             row["partial"] = part
-        no = list(dict.fromkeys(x["id"] for x in on if x.get("rejected")))
+        no = [j for j in row["on"] if rejection(q, j)]
         if no:
             row["rejected"] = no
         trees = {x["id"]: x["worktree"] for x in on if x.get("worktree")}

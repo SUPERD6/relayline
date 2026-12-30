@@ -1,11 +1,91 @@
 """#2303: a manual resume of a rejected queue piece needs its own evidence."""
+from pathlib import Path
+from unittest import mock
+
 from test_queue_rejected_1224 import RejectEnv
 
-from ccx import queue
+from ccx import queue, wake
 from ccx.config import Paths
 
 
 class TestRedoEvidence(RejectEnv):
+    def test_a_rejected_worktree_holds_even_indirect_readers_until_the_joint_check(self):
+        self.repo()
+        a = self.piece("writer", {"a.txt": "a\n"})
+        b = queue.add(self.work, "middle", "read a.txt", deps=[a], mode="read")["id"]
+        for _ in range(2):  # confirm the work, then its presence in the project (#1219)
+            self.q("done", a, "--ok", "1")
+        self.assertEqual([r["id"] for r in self.q("run", "--once", "--gate")["results"]], [b])
+        self.q("done", b, "--ok", "1")
+        c = queue.add(self.work, "indirect", "follow up on the reader", deps=[b], mode="read")["id"]
+        direct = queue.add(self.work, "direct", "read a.txt again", deps=[a], mode="read")["id"]
+        self.assertEqual(self.q("ls", "--long", "--gate")["ready"], [c, direct])
+        first = self.items()[a]["run"]
+        self.verdict(first, False)
+        self.assertEqual(self.ready(), [])
+        new = self.redo(first, "20990101-000000-redo", check=None)
+        calls = len(self.calls())
+        for flags in ((), ("--gate",)):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.q("ls", "--long", *flags)["ready"], [])
+        out = self.q("run", "--once", "--gate")
+        self.assertEqual((out["results"], len(self.calls())), ([], calls))
+        self.assertEqual({w["id"]: w["on"] for w in out["waiting"]}, {c: [a], direct: [a]})
+        self.assertIn("--check", self.row(a))
+        self.assertIn("--check", out["next"])
+        self.assertNotIn("ccx q done", out["next"])
+        self.assertIn("not verified", self.accept(a, code=2)["refused"][0]["why"])
+        fail, _ = self.joint(fail_if="a.txt")
+        self.assertEqual([r["id"] for r in self.accept(a, "--check", fail, code=2)["rolled_back"]], [a])
+        self.assertEqual(self.ready(), [])
+        cmd, _ = self.joint()
+        self.assertEqual([r["id"] for r in self.accept(a, "--check", cmd)["accepted"]], [a])
+        self.assertIs(self.rec(new)["verdict"]["ok"], True)
+        self.assertEqual(self.q("ls", "--long", "--gate")["ready"], [c, direct])
+
+    def test_an_unverified_repair_after_merge_says_to_merge_the_new_work_first(self):
+        self.repo()
+        a = self.piece("writer", {"a.txt": "old\n"})
+        queue.add(self.work, "reader", "read a.txt", deps=[a], mode="read")
+        self.accept(a)
+        original = self.items()[a]
+        self.verdict(original["run"], False)
+        (Path(original["worktree"]) / "a.txt").write_text("repair\n", encoding="utf-8")
+        new = self.redo(original["run"], "20990101-000000-redo", check=None)
+        out = self.q("run", "--once")
+        self.assertEqual(out["results"], [])
+        self.assertEqual((self.work / "a.txt").read_text(encoding="utf-8"), "old\n")
+        for hint in (out["next"], self.row(a), self.accept(a, code=2)["refused"][0]["why"]):
+            self.assertIn(f"check the repair {new}, merge what is new on", hint)
+            self.assertIn(f"ccx q done {a} --ok 1", hint)
+
+        check = {"cmd": "test", "passed": True, "program_from_task_dir": "outside.bat"}
+        self.redo(new, "20990101-000001-redo", check=check)
+        hint = self.q("run", "--once")["next"]
+        self.assertIn("merge", hint)
+        self.assertIn("not counted", hint)
+        self.assertNotIn("outside", hint)
+
+    def test_the_batch_notice_omits_the_weak_checks_own_words(self):
+        a, _, first = self.first_done_second_waiting()
+        self.verdict(first, False)
+        for n, extra in enumerate(({"program_from_task_dir": "outside.bat"},
+                                   {"weak": "none", "none_ran": "outside explanation"}), 1):
+            with self.subTest(extra=extra):
+                check = {"cmd": "outside command", "passed": True, "exit": 0, **extra}
+                self.redo(first, f"20990101-00000{n}-redo", later=n, check=check, review=None)
+                out = self.q("run", "--once")
+                self.assertEqual(out["results"], [])
+                self.assertIn("outside", self.items()[a]["rejected"])  # available on inspection
+                with mock.patch.object(wake, "notify") as notify:
+                    wake.queue_ended(Paths(self.hub), {}, out, "claude")
+                for text in (notify.call_args.kwargs["line"], out["next"]):
+                    self.assertIn(a, text)
+                    self.assertIn("not counted", text)
+                    self.assertNotIn("outside", text)
+                    self.assertNotIn("ccx verify", text)
+                    self.assertNotIn("ccx resume", text)
+
     def test_a_finished_write_waits_for_approval_of_the_resume(self):
         a = self.q("add", "writer", "--brief", "set x in a.py", "--mode", "write", "--to", "codex")["id"]
         b = self.q("add", "reader", "--brief", "read a.py", "--mode", "read", "--dep", a)["id"]
