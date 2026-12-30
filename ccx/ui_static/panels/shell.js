@@ -17,6 +17,7 @@
   let requestFromPage = null;
   function connected() { return !!TOKEN || !!requestFromPage; }
   let STR = {}, TOKEN = "", LANG = "en", failing = 0;
+  let worded = false;                   // strings.json has come, or has kept us waiting long enough
 
   function t(key, params) {
     if (params && params.n === 1 && (STR[LANG] || {})[key + "_1"] !== undefined) key += "_1";
@@ -49,8 +50,8 @@
   function draw(c) {
     const minute = Math.floor(Date.now() / 60000);              // a panel may say "2 min ago" too: once a minute again
     const want = c.next || (c.lang !== LANG || c.minute !== minute ? c.last : null);
-    put(c.title, t("panel_" + c.name));
-    if (want && c.impl) {
+    put(c.title, worded ? t("panel_" + c.name) : "");
+    if (want && c.impl && worded) {             // a reading can come before its words: it waits for them (#2245)
       const body = el("div", "panel-body");
       try {
         c.impl.render(body, want.data, help);
@@ -59,17 +60,18 @@
       } catch (e) { c.why = "draw"; }
       c.next = null;
     }
-    const age = !c.last ? (c.why ? "" : t("panel_loading")) : c.last.as_of === null ? ""
-      : t(c.why || c.last.stale ? "panel_old" : "panel_as_of", {a: ago(c.last.as_of)});
-    put(c.said, c.why ? t("panel_failed", {why: t("panel_why_" + c.why)}) : "");
+    const why = worded || FEW.en["panel_why_" + c.why] ? c.why : "";
+    const age = !c.last ? (why ? "" : t("panel_loading")) : c.last.as_of === null ? ""
+      : t(why || c.last.stale ? "panel_old" : "panel_as_of", {a: ago(c.last.as_of)});
+    put(c.said, why ? t("panel_failed", {why: t("panel_why_" + why)}) : "");
     const warnings = c.last && c.impl.warnings ? c.impl.warnings(c.last.data, help) : [];
     if (c.config) warnings.push(t("panel_config_stale"));
     put(c.warnings, warnings.join(" "));
     put(c.button, t("panel_retry"));
     put(c.age, age + (c.config ? " " + t("panel_config_stale") : ""));
-    if (!c.why && document.activeElement === c.button) c.title.focus();     // the button goes; the place stays
-    c.button.hidden = !c.why;
-    c.note.className = "panel-note" + (c.why ? " fail" : "");
+    if (!why && document.activeElement === c.button) c.title.focus();     // the button goes; the place stays
+    c.button.hidden = !why;
+    c.note.className = "panel-note" + (why ? " fail" : "");
   }
 
   /* ---------- reading ---------- */
@@ -251,8 +253,11 @@
     LANG = document.documentElement.lang.toLowerCase().startsWith("zh") ? "zh" : "en";
     for (const c of cells.values()) draw(c);
   }).observe(document.documentElement, {attributes: true, attributeFilter: ["lang"]});
-  fetch("/strings.json", {cache: "no-store"}).then(r => r.json()).then(s => {
-    STR = s || {};
+  function wordsAreIn() {
+    worded = true;
     for (const c of cells.values()) { c.lang = ""; draw(c); }
-  }).catch(() => { /* the few words above, keys for the rest */ });
+  }
+  setTimeout(() => { if (!worded) wordsAreIn(); }, GIVE_UP_MS);     // a reading does not wait for them for ever
+  fetch("/strings.json", {cache: "no-store"}).then(r => r.json()).then(s => { STR = s || {}; })
+    .catch(() => { /* the few words above, keys for the rest */ }).then(wordsAreIn);
 })();
