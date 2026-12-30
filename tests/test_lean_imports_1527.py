@@ -1,5 +1,6 @@
 """#1527: the ledger, the ability table and the locks they share do not import the web UI (ccx/ui.py, with
 http.server, email and ssl). ability used to import ui for one constant, and every ledger row took ability's lock."""
+import json
 import os
 import subprocess
 import sys
@@ -7,6 +8,8 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+
+from test_queue_pipeline import QEnv, checked_output
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,7 +39,44 @@ print("ok")
 """
 
 
+class TestQueueImports(QEnv):
+    def test_resume_does_not_load_task_inference_for_done_items(self):
+        self.q("add", "fix the parser", "--to", "codex", "--minutes", "5", "--check", checked_output(self.env))
+        first = self.q("resume")["results"][0]
+        self.assertEqual(first["status"], "done")
+        self.assertEqual(self.rec(first["run"])["mode"], "write")
+        code = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from ccx.cli import main
+rc = main(["q", "resume"])
+assert 'ccx.modes' not in sys.modules, 'resuming a finished queue loaded task inference'
+sys.exit(rc)
+"""
+        r = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(ROOT)], cwd=self.work, env=self.env,
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout)["results"], [])
+
+
 class TestLeanImports(unittest.TestCase):
+    def test_queue_waits_to_load_task_inference_until_it_has_a_task(self):
+        code = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from ccx import listwake, queuerules
+assert 'ccx.modes' not in sys.modules
+mode = queuerules.mode_of
+assert mode({'mode': 'read', 'brief': 'fix a bug'})['mode'] == 'read'
+assert mode({'mode_from': 'fix a bug', 'brief': 'read only'})['mode'] == 'write'
+assert mode({'brief': 'read only'})['mode'] == 'read'
+"""
+        with tempfile.TemporaryDirectory() as hub:
+            env = dict(os.environ, CCX_HUB=hub)
+            r = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(ROOT)], cwd=hub, env=env,
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_ledger_and_ability_never_load_the_ui(self):
         with tempfile.TemporaryDirectory() as hub:
             env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "CCX_CONFIG")}

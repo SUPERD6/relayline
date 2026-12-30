@@ -1449,7 +1449,7 @@ def _left_by(rec: dict) -> list[tuple[int, str, str]]:
 
 
 def _note_left(st: dict, it: dict, rec: dict | None, row: dict) -> None:
-    if _writer(it) and row.get("status") != "done" and _may_go_on(rec):
+    if row.get("status") != "done" and _writer(it) and _may_go_on(rec):
         st["left"][it["id"]] = rec
 
 
@@ -2189,7 +2189,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                         done.append({"id": it["id"], "status": "failed", "run": run_id, "summary": progress["summary"],
                                      **_retry_hint(it["id"], progress, cfg)})
     q = wq.load(root)
-    left = {it["id"]: rec for it in q["items"].values() if _writer(it) and it["status"] != "done"       # see _left_inside
+    left = {it["id"]: rec for it in q["items"].values() if it["status"] != "done" and _writer(it)       # see _left_inside
             and (rec := _run_record(p, it.get("live") or it.get("run")))
             and (it["status"] == "doing" or _may_go_on(rec))}
     if getattr(a, "retry", None) is not None:
