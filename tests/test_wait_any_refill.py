@@ -105,20 +105,20 @@ class TestShowAny(Env):
         a = "20991231-170000-aaaa"
         self.put(_rec(a, state="running", result=None, kind=None, ok=False, pid=None))
         (self.hub / "ccx" / "runs" / a / "beat").write_text(str(time.time()), encoding="utf-8")
-        for lookup_s in (0, 1.2):
-            with self.subTest(lookup_s=lookup_s):
-                out, polls, sleeps = self._observe_show(a, "--any", lookup_s=lookup_s)
-                self.assertEqual((polls, sleeps), ([a], []))
-                self.assertEqual((out["finished"], out["running"]), ([], [a]))
-                self.assertEqual(out["waited_s"], lookup_s)
-
-        # Keep the end-to-end bound as well as the direct poll and sleep checks.
+        # Time the real process before any in-process lookup of this record.
         r = self.ccx("show", a, "--any")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         out = json.loads(r.stdout)
         self.assertEqual((out["finished"], out["running"]), ([], [a]))
         self.assertEqual(out["next"], f"ccx show {a} --any --wait")
         self.assertLess(out["waited_s"], 1)
+
+        for lookup_s in (0, 1.2):
+            with self.subTest(lookup_s=lookup_s):
+                out, polls, sleeps = self._observe_show(a, "--any", lookup_s=lookup_s)
+                self.assertEqual((polls, sleeps), ([a], []))
+                self.assertEqual((out["finished"], out["running"]), ([], [a]))
+                self.assertEqual(out["waited_s"], lookup_s)
 
     def test_no_wait_when_the_wall_clock_moves_back(self):
         a = "20991231-173200-aaaa"
