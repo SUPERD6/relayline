@@ -21,7 +21,8 @@ OUT = {"FAKE_STATUS_CLAUDE": "quota"}
 class Moves(AdapterEnv):
     def setUp(self):
         super().setUp()
-        self.env.pop("CCX_GEMINI_BIN")             # only the tools a test names
+        # Only the two fakes unless a case adds another. CCX_NO_LOCATE still allows PATH.
+        self.env.update(CCX_GEMINI_BIN="none", CCX_ANTIGRAVITY_BIN="none", CCX_DSH_BIN="none")
 
     def go(self, *args, env=None):
         """(the answer the lead gets, the record) of one `ccx` call that runs a job."""

@@ -563,6 +563,10 @@ def win_left(pid: int | None, recorded: str | None) -> list[tuple[int, str, str]
         while grow:
             grow = False
             for p, (parent, _) in table.items():
+                # An open handle can keep the ended launcher in this snapshot.
+                # Its children belong to the attempt, not to our other helpers.
+                if p == pid and holder is None:
+                    continue
                 if parent in mine_below and p not in mine_below:
                     mine_below.add(p)
                     grow = True

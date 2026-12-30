@@ -1,0 +1,1 @@
+- On Windows the next assistant can see verified surviving programs even while an open handle keeps the previous launcher listed. This check only reports them (#2283).
