@@ -1,9 +1,11 @@
 """A piece that a list (`ccx q`) goes on with is not gone on with over MCP too (#2315): the same work was done, and paid for, twice.
 Fake AI tools; each of their starts is counted."""
+import json
+import os
 import subprocess
 import unittest
 
-from ccx import firstchange, ledger, queue as wq
+from ccx import firstchange, ledger, queue as wq, queueruns
 from ccx.config import Paths
 from test_mcp_jobs import JobsEnv
 
@@ -38,12 +40,12 @@ class TestBesideAList(JobsEnv):
         """How each AI began that was started for the work: in a conversation it had before, or in a new one."""
         return ["resume" in c["argv"] or "--resume" in c["argv"] for c in self.calls() if c.get("prompt") and "[ccx review" not in c["prompt"]]
 
-    def refused(self, run, does="run", **more):
+    def refused(self, run, does=" run`", **more):
         before, c = (self.runs(), self.worked()), self.client("write")
         for only_look in {}, {"plan_only": True}:
             said = c.call("run", True, task="go on", after=run, **more, **only_look)
             self.assertIn("goes on with it", said["error"])
-            self.assertRegex(said["error"], rf"`ccx q --cwd .* {does}`")
+            self.assertIn(does, said["error"])
         self.assertEqual((self.runs(), self.worked()), before, "something was started")
 
     def goes_on(self, run, **more):
@@ -72,7 +74,20 @@ class TestBesideAList(JobsEnv):
     def test_a_yes_that_does_not_cover_it_any_more_is_named(self):
         run = self.limited("nod")
         wq.update(self.repo, "q1", brief="write half.py, and more")
-        self.refused(run, does="nod")
+        self.refused(run, does=" nod`, once the person agrees to that")
+
+    def test_after_two_limits_the_first_round_is_the_list_s_too(self):
+        run = self.limited()
+        self.q("run", "--from", "claude", "--once", FAKE_STATUS_CODEX="quota", CCX_CLAUDE_BIN="none")
+        self.assertEqual((self.item()["status"], self.item()["run"] == run), ("todo", False))
+        self.refused(run)
+        self.refused(self.item()["run"])
+
+    def test_while_the_list_is_at_work_on_it_no_command_is_named(self):
+        run = self.limited()
+        wq.update(self.repo, "q1", status="doing", live="20990101-000000-0000")
+        (wq.qdir(self.repo) / queueruns.RUNNER).write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+        self.refused(run, does="The list is at work on it now")
 
     def test_a_round_cut_off_with_its_list_is_the_list_s_as_is_the_one_before(self):
         """Without a yes `ccx q run` leaves such a piece as it is: `ccx q resume` goes on with it, once."""
@@ -82,7 +97,7 @@ class TestBesideAList(JobsEnv):
         self.assertNotEqual(live, run)
         wq.update(self.repo, "q1", status="doing", run=run, live=live)          # as the list stood while it was at work on `live`
         for rid in run, live:
-            self.refused(rid, does="resume")
+            self.refused(rid, does=" resume`")
         began = len(self.worked())
         self.q("run", "--from", "claude", "--once")
         self.assertEqual(len(self.worked()), began)
@@ -99,7 +114,7 @@ class TestBesideAList(JobsEnv):
         self.assertEqual((self.item("q2")["status"], self.item("q2").get("resume")), ("todo", "limit"))
         self.q("done", "q1", "--ok", "0")
         self.assertEqual(self.item("q2")["status"], "dep_blocked")
-        self.refused(run)
+        self.refused(run, does=" run` once q1 is put right")
 
     def test_a_correction_after_the_review_belongs_to_it(self):
         """The list knows the run by its first id, MCP by its last."""
