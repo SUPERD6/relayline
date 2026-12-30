@@ -5,6 +5,7 @@ one. This module measures it from the tools' own session files (no model calls) 
 from __future__ import annotations
 
 import os
+import re
 import time
 from pathlib import Path
 
@@ -91,14 +92,27 @@ def _in_subagent() -> bool:
         return False
 
 
+_NOTICE = re.compile(
+    r"<(?:task-notification|cross-session-message)(?=\s|/?>)"
+    r"|\[SYSTEM NOTIFICATION(?: - NOT USER INPUT)?\]"
+    r"|Another Claude session sent a message(?=:|[\r\n]|$)"
+)
+
+
 def _machine_turn(hook_input: dict) -> bool:
-    """True when the prompt is a known machine message, not a person speaking: Claude Code's background-task notice
-    (an observed wrapper, not documented) or a message ccx pushed. The hook has no field for the source, so anything
-    else (scheduled prompts, messages from other sessions) counts as a person's turn.
-    The MARK test is the same one `turn_output` in ccx/commands/board.py makes before board.human_turn; keep the two
-    in step (#843 is about that one)."""
+    """The hook has no source field. Recognize only known notice prefixes, after leading whitespace (#843)."""
     from .board import MARK
-    return str(hook_input.get("prompt") or "").lstrip().startswith(("<task-notification", MARK))
+    prompt = hook_input.get("prompt")
+    if not isinstance(prompt, str):
+        return False
+    text = prompt.lstrip()
+    return text.startswith(MARK) or _NOTICE.match(text) is not None
+
+
+def is_human_turn(hook_input: dict) -> bool:
+    """Only a usable prompt can reset the board limit or receive a long-conversation hint."""
+    prompt = hook_input.get("prompt")
+    return isinstance(prompt, str) and bool(prompt.strip()) and not _machine_turn(hook_input)
 
 
 SHOWN = "#shown"            # key in context-hints.json: {conversation: hints so far}
@@ -145,7 +159,7 @@ def hint(p, agent: str, hook_input: dict, threshold: int = THRESHOLD, every: int
     s = {"agent": agent, "turns": turns, "last_turn_tokens": turn_tokens(u),
          "usd_per_turn": request_usd(p, agent, model, read_only)}
     text = advice(s, threshold)
-    if not text or _machine_turn(hook_input):     # after the read: its saved offset moves on every turn
+    if not text or not is_human_turn(hook_input):     # after the read: its saved offset moves on every turn
         return ""
     state_f = p.state / "context-hints.json"
     sid = hook_input.get("session_id") or hook_input["transcript_path"]
