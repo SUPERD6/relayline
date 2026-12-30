@@ -174,9 +174,22 @@ class TestNextLeg(Job):
         f.write_bytes(whole)
         self.assertEqual(self.rec(self.after(three["run_id"])["run_id"])["held_to"], ban)
         self.assertEqual(self.rec(self.after(two)["run_id"])["held_to"], ban)
+        four = self.rec(self.after(one)["run_id"])                                    # took the ban over, and that is gone then
+        self.assertEqual((four["held_to"], four["limits_kept"]), (ban, ["subagents"]))
+        for rid in (two, *(r.name for r in self.p.runs.iterdir() if r.name > three["run_id"] and r.name != four["run_id"])):
+            (self.p.runs / rid / "run.json").write_bytes(b"{")
+        self.assertEqual(self.rec(self.after(four["run_id"])["run_id"])["held_to"], ban)
         fix = Request(to="codex", brief="fix it", review_round=1, subagents="3")      # a review's fix round says nothing new either
         unattended.keep_limits(self.p, fix, self.rec(one))
         self.assertEqual(unattended.limits(fix)["limits_kept"], ["subagents"])
+
+    def test_a_taken_over_no_escalate_holds_where_the_run_that_said_it_is_gone(self):
+        one = self.go("ask", "--to", "codex", "is x right?")["run_id"]
+        two = self.after(one, "--no-escalate")["run_id"]
+        three = self.after(one)["run_id"]
+        self.assertEqual(self.rec(three)["limits_kept"], ["escalate"])
+        (self.p.runs / two / "run.json").write_bytes(b"{")
+        self.assertEqual(self.rec(self.after(three)["run_id"])["held_to"], {"escalate": False})
 
     def test_context_on_lifts_it_for_the_job(self):
         one = self.first("--review", "off", "--context", "off")
