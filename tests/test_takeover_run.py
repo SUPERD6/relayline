@@ -365,7 +365,13 @@ class TestRun(AdapterEnv):
                                                 caller="user", review=review), Paths(self.hub))
         return rec, self.calls_of("claude")
 
-    def test_nobody_starts_before_the_agent_itself_is_over(self):
+    def test_nobody_starts_before_the_agent_itself_is_over_on_quota(self):
+        self._assert_no_overlap("quota")
+
+    def test_nobody_starts_before_the_agent_itself_is_over_on_capacity(self):
+        self._assert_no_overlap("capacity")
+
+    def _assert_no_overlap(self, limit):
         """What it started may run on beside the next one (above); the agent may not, also one that has said its last word."""
         started, alive = [], []
 
@@ -379,12 +385,10 @@ class TestRun(AdapterEnv):
 
                 return real(*a, on_start=remember, **kw)
             return wrapped
-        for limit in ("quota", "capacity"):
-            with self.subTest(limit=limit), mock.patch.dict(self.env, CRASH_LINGER="1"):
-                started.clear()
-                rec, claude = self.run_here(limit, **{"delegate.execute": one_at_a_time})
-                self.assertEqual((claude, alive, [a["agent"] for a in rec["attempts"]][-1]), (1, [], "claude"), rec)
-                (Path(self.env["CRASH_LOG"]) / "claude").unlink()
+
+        with mock.patch.dict(self.env, CRASH_LINGER="1"):
+            rec, claude = self.run_here(limit, **{"delegate.execute": one_at_a_time})
+        self.assertEqual((claude, alive, [a["agent"] for a in rec["attempts"]][-1]), (1, [], "claude"), rec)
 
     def test_nobody_goes_on_while_the_agent_s_own_program_runs_on(self):
         """Codex from npm is a small program that starts the real one: the first can be over and the second not."""
