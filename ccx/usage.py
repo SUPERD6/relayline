@@ -470,7 +470,7 @@ def codex_threads(hours: float = 48, limit: int = 15, home: Path | None = None,
                 meta = (loads_deep_safe(fh.readline()) or {}).get("payload") or {}
         except (OSError, ValueError):
             continue
-        if codex_headless(meta):                            # headless runs, e.g. ccx's own sub-agents
+        if codex_headless(meta) or codex_spawned(meta):
             continue
         rows.append({"thread": meta.get("id") or f.stem[-36:], "cwd": meta.get("cwd"),
                      "app": meta.get("originator"), "last_active": time.strftime(
