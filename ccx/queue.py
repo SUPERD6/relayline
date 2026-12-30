@@ -57,10 +57,12 @@ def journal(root: Path, p=None) -> Path:
     return queuecopy.read_from(p or paths(), root)
 
 
-def journal_status(root: Path, p) -> tuple[Path, bool]:
-    """Like `journal`, also saying whether the source could be checked."""
+def journal_source(root: Path, p) -> tuple[Path, bool, bool]:
+    """The readable journal, whether the source could be checked and whether it is still the project's own file (before
+    takeover, so no header gives the folder's number)."""
     from . import queuecopy
-    return queuecopy.journal_status(p, root)
+    f, checked = queuecopy.journal_status(p, root)
+    return f, checked, f == _file(root)
 
 
 _WINDOWS = os.name == "nt"
@@ -311,7 +313,7 @@ def update_of_run(root: Path, item_id: str, run_id: str, change) -> bool:
     return bool(fields)
 
 
-def _append_many(root: Path, events, check=None) -> bool:
+def _append_many(root: Path, events, check=None, *, check_source=None) -> bool:
     """One write and sync while the caller owns the queue lock, even for a batch of verdicts. The one place that writes
     to a queue. False when the pieces it adds wait for `ccx q confirm`: ccx's own folder cannot be written here."""
     # Local, as every relative import in this file: a worker launched by filename imports it as top-level "queue".
@@ -319,7 +321,8 @@ def _append_many(root: Path, events, check=None) -> bool:
     from .config import paths
     events = list(events)
     rows = [json.dumps({**ev, "ts": time.time()}, ensure_ascii=False).encode("utf-8") for ev in events]
-    return queuecopy.append(paths(), root, rows, check, may_wait=all(ev.get("ev") == "add" for ev in events))
+    return queuecopy.append(paths(), root, rows, check, may_wait=all(ev.get("ev") == "add" for ev in events),
+                            check_source=check_source)
 
 
 class QueueUnreadable(ValueError):
@@ -341,13 +344,13 @@ def writable(root: Path) -> None:
         raise QueueUnreadable(str(exc)) from exc
 
 
-def _seen(root: Path, wait: float = 3.0):
+def _seen(root: Path, wait: float = 3.0, *, sources=None):
     """queuecopy.look. A file that is refused (Windows, another program has it open) is asked for again for `wait`
     seconds; still refused, it is an error: taken for empty, the next piece got an id already in use."""
     from . import queuecopy
     from .config import paths
     try:
-        return queuecopy.look(paths(), root, wait)
+        return queuecopy.look(paths(), root, wait, sources=sources)
     except OSError as exc:
         raise _unreadable(root, exc) from exc
 
@@ -356,6 +359,16 @@ def _that_count(seen, *, skip_damaged=True):
     # a byte that is not UTF-8 makes its line a damaged one, not the whole queue unreadable (memory.loads_line)
     return _events([line.decode("utf-8", "surrogateescape") for line in seen.lines], skip_damaged=skip_damaged,
                    file=seen.source)
+
+
+def journal_events(root: Path) -> tuple[os.stat_result | None, list[dict], list[bytes]]:
+    """For a locked answer, keep the open file's identity and the lines that yielded the events."""
+    sources = {}
+    seen = _seen(root, sources=sources)
+    events = list(_that_count(seen))
+    if seen.head.get("ev") == "queue":
+        events.insert(0, seen.head)
+    return sources.get(seen.source), events, seen.lines
 
 
 def load(root: Path, wait: float = 3.0) -> dict:
@@ -633,11 +646,16 @@ def confirm(root: Path, ids, ok: bool = True, code: str | None = None, by: str =
         return {"confirmed" if ok else "set_aside": _shown(rows)}
 
 
-def from_events(root: Path, events) -> dict:
-    """Replay the queue: the events of `load`, or those `read_event` took."""
+def from_events(root: Path, events, *, question_events: dict | None = None) -> dict:
+    """Replay the queue. For an answer, also remember which change of each piece's questions supplied them."""
     items, order, meta = {}, [], {}
     judged_ok, taken_back, n = {}, {}, 0         # {id: at which update} as it stands now, see _pending_repairs and _behind
     for ev in events:
+        if question_events is not None and "questions" in ev and ev.get("ev") in ("add", "update"):
+            i = ev.get("id")
+            if ev["ev"] == "add" or i in items and ev["questions"] != items[i].get("questions"):
+                # A repeated question can have the very same timestamp. Headers and unrelated updates don't count.
+                question_events[i] = (question_events.get(i, (0,))[0] + 1, ev["ts"])
         if ev.get("ev") == "add":
             it = {k: v for k, v in ev.items() if k not in ("ev", "ts")}
             it.setdefault("status", "todo")
