@@ -45,6 +45,7 @@ class RecordInfo:
     node: int | None = None
     stat: os.stat_result | None = None
     skipped: int = 0
+    refresh: object | None = None  # change to force a new read even if the file looks append-only
 
 
 def _stamp(st):
@@ -187,8 +188,9 @@ class Reader:
         belong with these, so a file that is there counts as not opened. Supply a fresh `info` for the source and count."""
         key = (f, _fold_record.__name__)                # one state per file: it has one owner
         last = self._tail.get(key)
-        if info and last and (last["stat"] is None or info.owner is not None and last["node"] is None):
-            self._tail.pop(key)                        # no source for those rows, even as a fallback
+        if info and last and (last.get("refresh") is not info.refresh or last["stat"] is None
+                              or info.owner is not None and last["node"] is None):
+            self._tail.pop(key)                        # don't use stale or unidentified rows even as a fallback
             last = None
         self.shut.discard(f)
         while True:
@@ -217,6 +219,7 @@ class Reader:
             self.shut.add(f)
         self.skipped[f] = t["state"]["bad"] + (f in self.shut)
         if info is not None:
+            t["refresh"] = info.refresh
             info.stat, info.node, info.skipped = t["stat"], t["node"], self.skipped[f]
         rest = t["rest"].decode("utf-8", errors="surrogateescape")
         if rest.strip() and (row := read_line(rest)) is not None:

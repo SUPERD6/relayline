@@ -644,10 +644,15 @@ def confirm(root: Path, ids, ok: bool = True, code: str | None = None, by: str =
         return {"confirmed" if ok else "set_aside": _shown(rows)}
 
 
-def from_events(root: Path, events) -> dict:
-    """Replay the queue: the events of `load`, or those `read_event` took."""
+def from_events(root: Path, events, *, question_events: dict | None = None) -> dict:
+    """Replay the queue. For an answer, also remember which change of each piece's questions supplied them."""
     items, order, meta = {}, [], {}
     for ev in events:
+        if question_events is not None and "questions" in ev and ev.get("ev") in ("add", "update"):
+            i = ev.get("id")
+            if ev["ev"] == "add" or i in items and ev["questions"] != items[i].get("questions"):
+                # A repeated question can have the very same timestamp. Headers and unrelated updates don't count.
+                question_events[i] = (question_events.get(i, (0,))[0] + 1, ev["ts"])
         if ev.get("ev") == "add":
             it = {k: v for k, v in ev.items() if k not in ("ev", "ts")}
             it.setdefault("status", "todo")

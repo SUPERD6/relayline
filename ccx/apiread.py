@@ -200,6 +200,7 @@ class Shared:
         self.agents: dict = {"at": -1e9, "ended": None, "rows": {}}        # rows: {language: what `available` said}, all of the same moment
         self.here: Path | None = here                      # the project the page was opened in
         self.found: dict[str, tuple[Path, bool]] = {}      # folders a sentence named that no scan has seen, and whether each looks like a project
+        self.queue_refresh: dict[Path, object] = {}        # a conflict invalidates this queue for every reader on the connection
 
 
 class Reads:
@@ -288,7 +289,7 @@ class Reads:
         for root in {*self.catalog(), *(j.root for j in jobs.values() if j.root)}:
             try:
                 journal, owner = queue.journal_source(root, self.p)
-                info = RecordInfo(owner=owner)
+                info = RecordInfo(owner=owner, refresh=self.shared.queue_refresh.get(root))
                 events = self.rd.records(journal, queue.read_event, info=info)
                 q = question_queue(root, info.stat, events, info.node)
                 if info.skipped:
@@ -506,7 +507,7 @@ class Reads:
         for root, q in self.queues.items():
             for it in q["items"].values():
                 if held := queue.open_question(it):
-                    key = question_key(it, held, q.get("journal_id"))
+                    key = question_key(q, it, held)
                     need("question", [str(root), key], clean(held.get("question")) or describe(held), said=True,
                          to=("queue", root, held["id"], key),
                          options=[{"key": o, "say": clean(o)} for o in shown(held)["options"]], project=viewdata.project_key(viewdata.shown_project(root)),

@@ -1909,6 +1909,41 @@ class TestQueueAnswer(Calls):
             self.sync_edit(journal, hold, b"0" * len(hold))
         self.check_changed_at_open(sync, moved=True)
 
+    def test_refresh_after_conflict_reads_a_synced_hold_in_the_middle(self):
+        self.hold("rain " * 1000)
+        queue.add(self.work, "Key", "wind " * 1000)
+        before = self.ask("look")
+        old, = before["needs"]
+        with self.api._desk():  # a second reader on this same connection also saw the old question
+            self.assertEqual(self.ask("look")["needs"], [old])
+        hold = queue.load(self.work)["items"]["q1"]["hold_id"].encode()
+        paths = queue.journal(self.work), queuecopy.in_project(self.work)
+        for path in paths:
+            self.sync_edit(path, hold, b"0" * len(hold))
+        queue.update(self.work, "q2", title="Legend")  # looks like an append at both ends of the old read
+        untouched = [p.read_bytes() for p in paths]
+        self.no("changed", "answer", need=old["id"], option="blue", request_id="late")
+        self.assertEqual([p.read_bytes() for p in paths], untouched)
+        self.assertIn("needs", self.ask("changes", since=before["upto"])["again"])
+        current, = self.ask("look")["needs"]
+        self.assertNotEqual(current["id"], old["id"])
+        with self.api._desk():
+            self.assertEqual(self.ask("look")["needs"], [current])
+        self.ask("answer", need=current["id"], option="red", request_id="new")
+        self.assertEqual(queue.load(self.work)["items"]["q1"]["questions"][0]["answer"], "red")
+
+    def test_normal_refresh_only_parses_the_new_queue_rows(self):
+        self.hold("Plot rainfall")
+        with mock.patch.object(queue, "read_event", wraps=queue.read_event) as read:
+            need, = self.ask("look")["needs"]
+            self.assertGreater(read.call_count, 1)
+            read.reset_mock()
+            self.assertEqual(self.ask("look")["needs"], [need])
+            self.assertEqual(read.call_count, 0)
+            queue.add(self.work, "Key", "Draw a key")
+            self.assertEqual(self.ask("look")["needs"], [need])
+            self.assertEqual(read.call_count, 1)
+
     def test_changed_legacy_question_stops_the_answer_before_migration(self):
         self.older_question()
         queuecopy.begin(self.p, self.work)
@@ -1936,6 +1971,50 @@ class TestQueueAnswer(Calls):
             journal.write_bytes(saved.read_bytes().replace(b"Colour?", b"Background colour?"))
         self.check_changed_at_open(replace, moved=True)
 
+    def test_an_answer_synced_during_migration_survives_the_header_rewrite(self):
+        self.hold("Plot rainfall")
+        question, = queue.load(self.work)["items"]["q1"]["questions"]
+        update = {"ev": "update", "ts": 2, "id": "q1", "questions": [{**question, "answer": "red"}]}
+        original = queue.journal(self.work)
+        synced = []
+        moved = self.work.rename(self.work.with_name("moved"))
+        need, = self.ask("look", project=self.known(moved))["needs"]
+        journal, replace = queuecopy.file_for(self.p, moved), queuecopy.replace
+        mirror = queuecopy.in_project(moved)
+        before = mirror.read_bytes()
+
+        def sync(src, dst):
+            replace(src, dst)
+            if src.name == original.name and dst.resolve() == journal.resolve():
+                with journal.open("ab") as f:
+                    f.write(json.dumps(update).encode() + b"\n")
+                synced.append(journal.read_bytes())
+
+        with mock.patch.object(queuecopy, "replace", sync):
+            result = self.api.call("answer", {"need": need["id"], "option": "blue", "request_id": "late"}, ME)
+        self.assertEqual(synced, [journal.read_bytes()])
+        self.assertEqual(mirror.read_bytes(), before)
+        self.assertEqual(result["error"]["code"], "changed")
+        self.assertEqual(queue.load(moved)["items"]["q1"]["questions"][0]["answer"], "red")
+
+    def test_a_sync_preserving_size_and_time_stops_a_header_repair(self):
+        with mock.patch.object(queuecopy, "_node", return_value=0):
+            self.hold("Plot rainfall")  # a copy begun when folders had no number
+        need, = self.ask("look")["needs"]
+        journal, mirror = queue.journal(self.work), queuecopy.in_project(self.work)
+        put, before = queuecopy._put, mirror.read_bytes()
+
+        def sync(out, data):
+            put(out, data)
+            if Path(out.name).name.startswith(journal.name + "."):
+                self.sync_edit(journal, b"Colour?", b"Format?")
+
+        with mock.patch.object(queuecopy, "_put", sync):
+            self.no("changed", "answer", need=need["id"], option="blue", request_id="late")
+        self.assertIn(b"Format?", journal.read_bytes())
+        self.assertNotIn(b'"answer"', journal.read_bytes())
+        self.assertEqual(mirror.read_bytes(), before)
+
     def test_replacement_immediately_after_the_answer_moves_the_copy(self):
         self.hold("Plot rainfall")
         moved = self.work.rename(self.work.with_name("moved"))
@@ -1962,6 +2041,28 @@ class TestQueueAnswer(Calls):
         with mock.patch.object(time, "time", return_value=1700000000.25):
             decisions.hold(self.work, "q1", "Colour?", "blue,red")
         self.no("changed", "answer", need=old["id"], option="blue", request_id="old")
+
+    def test_confirming_the_same_legacy_question_again_needs_a_new_answer(self):
+        queue.add(self.work, "Chart", "Plot rainfall")
+        update = {"ev": "update", "id": "q1", "ts": 1}
+        asked = {"id": "q1.1", "question": "Colour?", "options": ["blue", "red"]}
+        ask = json.dumps({**update, "questions": [asked]}).encode() + b"\n"
+        clear = json.dumps({**update, "questions": []}).encode() + b"\n"
+        self.import_question(ask)
+        old, = self.ask("look")["needs"]
+        queue.update(self.work, "q1", title="Chart with key", questions=[asked])
+        before = self.ask("look")
+        self.assertEqual(before["needs"][0]["id"], old["id"])
+        self.import_question(clear + ask)  # even the timestamp and the bytes of the two asks match
+        self.check_replaced(before)
+
+    def test_a_legacy_reask_does_not_inherit_a_prior_manual_hold(self):
+        self.hold("Plot rainfall")
+        before = self.ask("look")
+        asked = queue.load(self.work)["items"]["q1"]["questions"]
+        queue.update(self.work, "q1", questions=[])
+        queue.update(self.work, "q1", questions=asked)
+        self.check_replaced(before)
 
     def older_question(self):
         # Before ccx kept its own copy. The first write takes over this journal.

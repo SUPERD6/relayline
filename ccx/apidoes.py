@@ -729,6 +729,7 @@ class Does:
             decisions.decide(to[1], to[2], option or " ".join(own.split()), expected=to[3])
         except ValueError as exc:
             if str(exc) == "answer_conflict":              # answered or replaced since the look
+                self.reads.shared.queue_refresh[to[1]] = object()
                 raise Refused("changed", self._say("need_gone", a), self._say("look_again", a)) from None
             raise Refused("cannot", self._told(exc, a), need.get("yourself")) from None
         self._note(a, caller, job=need.get("job") or "-")

@@ -427,9 +427,12 @@ def _replace(f: Path, data: bytes, check_source=None) -> None:
     try:
         with open(tmp, "xb", buffering=0) as out:
             _put(out, data)
-            if check_source:
-                # Bind to the file this writer created, never a later occupant of the destination.
-                check_source(os.fstat(out.fileno()), None, rewritten=True)
+            rewritten = os.fstat(out.fileno()) if check_source else None
+        if check_source:
+            # A sync may have updated the moved copy while we prepared its new header.
+            sources = {}
+            current = _read(f, sources=sources) or b""
+            check_source(sources.get(f), _event(current.partition(b"\n")[0]), _body(current), rewritten=rewritten)
         replace(tmp, f)                      # a link is replaced, not followed. Windows: waits for a reader of the file
     finally:
         tmp.unlink(missing_ok=True)
@@ -573,8 +576,8 @@ def _known(p, cwd=None) -> set[Path]:
 def append(p, root: Path, rows: list[bytes], check=None, *, may_wait: bool = False, check_source=None) -> bool:
     """Write `rows` to the copy and to the project's file; the caller holds the queue lock. True when they count from
     now on. Where ccx's folder cannot be written (a sandbox), rows that `may_wait` go to the project's file alone, as
-    strays (False), and others are an error with nothing written. For an answer, check the open source both before
-    moving a copy and before appending to it, using the reads already needed for the write."""
+    strays (False), and others are an error with nothing written. For an answer, check the open source before
+    moving a copy, replacing its header and appending to it."""
     there, data = in_project(root), _joined(rows)
     try:
         begin(p, root)

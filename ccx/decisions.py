@@ -38,9 +38,10 @@ def hold(root: Path, piece: str, question: str, options: str | None) -> dict:
         return asked
 
 
-def question_key(item: dict, question: dict, journal_id: tuple | None) -> str:
-    """Bind a displayed question to its piece and originating hold or run, including older holds without an id."""
-    return queue.request_digest([journal_id, item["id"], item.get("added"), item.get("hold_id"), item.get("run"), question])
+def question_key(q: dict, item: dict, question: dict) -> str:
+    """A legacy ask may have no hold id, or inherit one from an earlier update."""
+    return queue.request_digest([q["journal_id"], item["id"], item.get("added"), item.get("hold_id"), item.get("run"),
+                                 q["question_events"][item["id"]], question])
 
 
 def _journal(owner: int, source: os.stat_result | None, head: dict) -> tuple:
@@ -51,8 +52,10 @@ def _journal(owner: int, source: os.stat_result | None, head: dict) -> tuple:
 
 def question_queue(root: Path, source: os.stat_result | None, events: list[dict], node: int | None = None) -> dict:
     """Use the same journal identity for the displayed rows and the answer under the lock."""
-    q = queue.from_events(root, events)
+    question_events = {}
+    q = queue.from_events(root, events, question_events=question_events)
     if q["items"]:
+        q["question_events"] = question_events
         # Before takeover the folder and file we opened count, never a header in the project's own file.
         head = events[0] if node is None and events[0].get("ev") == "queue" else {"node": node}
         q["journal_id"] = _journal(root.stat().st_ino if node is None else node, source, head)
@@ -74,7 +77,7 @@ def decide(root: Path, question_id: str, answer: str, *, expected: str | None = 
         if expected is not None:
             if not question or queue.open_question(item) is not question:
                 raise ValueError("answer_conflict")
-            if question_key(item, question, q.get("journal_id")) != expected:
+            if question_key(q, item, question) != expected:
                 raise ValueError("answer_conflict")
         if not question:
             raise ValueError(f"unknown question {question_id}")
@@ -94,17 +97,16 @@ def decide(root: Path, question_id: str, answer: str, *, expected: str | None = 
             if not held() or not os.path.samestat(owner, root.stat()):
                 raise ValueError("answer_conflict")
 
-        def check_source(opened, head, lines=None, *, rewritten=False):
+        def check_source(opened, head, lines, *, rewritten=None):
             nonlocal source
             check()
-            if rewritten:
-                source = opened
-                return
             # A sync can preserve size and mtime. Keep the lines behind the checked question even across a move.
             if (source is None or opened is None or not os.path.samestat(source, opened)
                     or source.st_size != opened.st_size or source.st_mtime_ns != opened.st_mtime_ns
                     or _journal(owner.st_ino, opened, head) != q["journal_id"] or lines != original_lines):
                 raise ValueError("answer_conflict")
+            if rewritten is not None:
+                source = rewritten  # only our own temporary file can continue this journal
 
         queue._append_many(root, [{"ev": "update", "id": i, "questions": questions}], check, check_source=check_source)
         return question
