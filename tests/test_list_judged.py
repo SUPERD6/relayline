@@ -15,7 +15,7 @@ import pytest
 from _own_procs import end_own, is_own
 from ccx import ledger, nod, queue as wq
 from ccx.config import load_config, paths
-from ccx.runners import pid_alive, unreaped
+from ccx.runners import group_left, pid_alive, unreaped
 from test_ccx import ROOT
 from test_nod import DONE, NodEnv
 from test_stop import wait_for
@@ -379,6 +379,8 @@ class TestStillAtWork(ListEnv):
 
     def finished_as_told(self, piece, rec):
         self.addCleanup(end_group, rec["pid"])
+        # The session begins before the fake starts the program that it leaves behind (#2365).
+        self.assertTrue(wait_for(lambda: group_left(rec["pid"]), 30), "it never started the program it leaves behind")
         os.kill(rec["pid"], signal.SIGKILL)
         wait_for(lambda: not pid_alive(rec["pid"]), 30)
         said = next(r for r in self.run_list()["results"] if r["id"] == piece)["skipped"]
