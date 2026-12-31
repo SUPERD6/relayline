@@ -1345,6 +1345,13 @@ def _passed_at_start(p: Paths, cfg: dict, before: list[dict], plan: list[dict]) 
     return [f"{first['agent']} was passed over: {paid_why(held) if held else 'little quota left'}"]
 
 
+def _left_out(req: Request, p: Paths, cfg: dict, before: list[dict], plan: list[dict]) -> dict:
+    """The record's fields for the rungs and agents that were not used, each where there is one."""
+    fields = {"rungs_not_installed": req.rungs_not_installed, "not_read_only": req.not_read_only,
+              "passed_over": _passed_at_start(p, cfg, before, plan)}
+    return {k: v for k, v in fields.items() if v}
+
+
 def _unpaid_stop(oc: Outcome | None, unpaid: dict) -> Outcome:
     """What a run ends with that may not start its next attempt (daymoney.start). An answer that was fine stays."""
     if oc and oc.ok:
@@ -2280,9 +2287,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "task_id": task_id, "dispatch_id": run_id,
         "requested_agent": requested["agent"], "requested_model": requested["model"], **unattended.came(), **unattended.limits(req),
         "agent": None, "model": None, "effort": None,  # populated only after an attempt actually ran
-        **({"rungs_not_installed": req.rungs_not_installed} if req.rungs_not_installed else {}),
-        **({"not_read_only": req.not_read_only} if req.not_read_only else {}),
-        **({"passed_over": passed} if (passed := _passed_at_start(p, cfg, before_budget, plan)) else {}),
+        **_left_out(req, p, cfg, before_budget, plan),
         "caller_vendor": _vendor(req.caller, cfg),
         "tier": plan[0].get("tier", "rung"), "start_tier": req.tier if not req.model else "rung",
         "mode": req.mode, "cwd": str(cwd), "session_id": prev.get("session_id") if prev and not next_leg and not moved else None,
