@@ -781,7 +781,8 @@ class Facts:
             out += [self.told(line(x, 300)) for x in (rec.get("agent_not_proven"), _dict(rec.get("review")).get("reviewer_not_proven")) if x]
             if rec.get("stay_in_folder", "on") != "on":
                 out.append(self.told("stay_in_folder is " + line(rec["stay_in_folder"], 300)))
-            if any(x.get("changed") or x.get("new") or x.get("unknown") for x in (both := beside.told(rec))[1:]):
+            both = beside.told(rec)
+            if any(x.get("changed") or x.get("new") or x.get("unknown") for x in both[1:]):
                 out.append(self.say("heed_second", folder=line(both[1]["folder"], 300), cmd=f"ccx undo {rec['run_id']}"))
             remotemain.note(main := {}, rec)
             if rec.get("kind") == remotemain.MOVED and rec.get("error") == self.rec.get("error"):        # `problem` says it

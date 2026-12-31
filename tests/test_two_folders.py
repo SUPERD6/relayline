@@ -16,7 +16,9 @@ from ccx import alongside, beside, check_baseline, firstchange, grant_dispatch, 
 from ccx.agents import codex as codex_agent  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
 from ccx.runners import proc_start  # noqa: E402
+from ccx.api import Caller  # noqa: E402
 from test_adapters import AdapterEnv  # noqa: E402
+from test_api_reads import Api  # noqa: E402
 from test_who_asks import a_process_beside_this_one  # noqa: E402
 
 RUN = ("run", "--from", "user", "--tier", "T2", "--mode", "write", "--review", "off", "--no-ab", "--new")
@@ -116,6 +118,14 @@ class TestBothAreChanged(TwoFolders):
         run = self.both()["run_id"]
         self.assertIn(run, json.dumps(self.j("show", str(self.b / "new_b.py"))))
         self.assertIn(run, json.dumps(self.j("show", str(self.a / "new_a.py"))))
+
+    def test_the_page_says_that_its_changes_are_the_first_folders_only(self):
+        api = Api(Paths(self.hub))
+        for write, said in ((None, True), ({self.a / "app.py": "x"}, False)):
+            self.both("--cwd", str(self.a), run=tuple(x for x in RUN if x != "--no-ab"), write=write)         # the page leaves trials out
+            newest = api.call("look", {}, Caller("person"))["data"]["jobs"][0]["id"]
+            job = api.call("job", {"id": newest}, Caller("person"))
+            self.assertIs(str(self.b) in job["data"].get("heed", ""), said, job)
 
     def test_a_change_there_alone_is_a_change(self):
         out = self.both(write={self.b / "app.py": "new b"})
