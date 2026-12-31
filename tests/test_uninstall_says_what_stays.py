@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -257,6 +258,34 @@ def test_the_program_last_by_what_installed_it(machine, monkeypatch, tmp_path, n
     assert last.startswith(f"the program: {how}") and "which stays" not in last
 
 
+def test_what_starts_a_program_in_an_environment_of_its_own(machine, monkeypatch, tmp_path):
+    """docs/install.md, "No pipx?": a link the person made themselves would lead nowhere once the environment is gone."""
+    env, hers, other = tmp_path / "relayline", tmp_path / "hers", tmp_path / "other"
+    inside, usual = env / ("Scripts" if sys.platform == "win32" else "bin"), machine / ".local" / "bin"
+    name, line = ("ccx.cmd", '"{}" %*') if sys.platform == "win32" else ("ccx", '#!/bin/sh\nexec "{}" "$@"\n')
+    for folder, starts in ((inside, sys.executable), (hers, inside / name), (other, tmp_path / "relayline2" / name)):
+        folder.mkdir(parents=True)
+        (folder / name).write_text(line.format(starts), encoding="utf-8")
+        (folder / name).chmod(0o755)
+    usual.mkdir(parents=True)
+    monkeypatch.setenv("PATH", os.pathsep.join(map(str, (inside, other, hers))))
+    monkeypatch.setattr(sys, "prefix", str(env))
+    monkeypatch.setattr(howinstalled, "data_dir", lambda name: env / "site-packages" / "ccx" / f"_{name}")
+    last = leftover.left(hub(machine))[-1]
+    assert "pip uninstall relayline" in last                                    # on Windows the ending is found as .CMD
+    assert os.path.normcase(last).endswith(os.path.normcase(f"what starts it, which works no longer then: {hers / name}"))
+    home = "%USERPROFILE%" if sys.platform == "win32" else "$HOME"
+    (other / name).write_text(line.format(Path(home) / "env" / name), encoding="utf-8")
+    monkeypatch.setattr(sys, "prefix", str(machine / "env"))
+    assert os.path.normcase(leftover.left(hub(machine))[-1]).endswith(os.path.normcase(f"then: {other / name}"))
+    monkeypatch.setattr(sys, "prefix", str(env))
+    if sys.platform != "win32":
+        (usual / name).symlink_to(inside / name)                        # also when this terminal does not look there
+        assert leftover.left(hub(machine))[-1].endswith(f"then: {hers / name}, {usual / name}")
+        (env / "pipx_metadata.json").write_text("", encoding="utf-8")
+        assert "what starts it" not in leftover.left(hub(machine))[-1]                     # pipx takes its own link away
+
+
 def test_the_program_from_a_clone(machine, monkeypatch, tmp_path):
     def missing(name):
         raise howinstalled.PackageNotFoundError(name)
@@ -270,6 +299,9 @@ def test_the_program_from_a_clone(machine, monkeypatch, tmp_path):
     last = leftover.left(hub(machine))[-1]
     assert str(tmp_path / "clone") in last and "nothing is installed" in last and str(start) not in last
     start.write_text(f'exec python "{tmp_path / "clone2" / "ccx.py"}"', encoding="utf-8")
+    assert str(start) not in leftover.left(hub(machine))[-1]
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "env"))                       # an environment ccx is not installed in
+    start.write_text(f'exec "{tmp_path / "env" / "python"}" "{tmp_path / "clone2" / "ccx.py"}"', encoding="utf-8")
     assert str(start) not in leftover.left(hub(machine))[-1]
     start.write_text(f'exec python "{tmp_path / "clone" / "ccx.py"}"', encoding="utf-8")
     assert leftover.left(hub(machine))[-1].endswith(f"what starts it: {start}")

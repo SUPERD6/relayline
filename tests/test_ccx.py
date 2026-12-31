@@ -3,6 +3,7 @@ import contextlib
 import errno
 import json
 import os
+import re
 import runpy
 import subprocess
 import sys
@@ -102,7 +103,7 @@ class Env(unittest.TestCase):
         for i in range(40):
             try:
                 self.tmp.cleanup()
-                self.assertEqual(left, [], "a --bg run had ended or was asked to stop, and its process still ran 20 s later")
+                self.assertEqual(left, [], "a --bg run had ended or was asked to stop, and was still busy 20 s later")
                 return
             except OSError as exc:
                 if i == 39 or not held_for_a_moment(exc):
@@ -110,12 +111,15 @@ class Env(unittest.TestCase):
                     raise
                 time.sleep(0.25)
 
+    sent_off: frozenset = frozenset()                # the --bg runs self.ccx started; one made by hand has no process
+
     def _still_closing(self):
         """The --bg runs (bg.log) whose record has ended, or that were asked to stop, while their process has not ended: it
         still writes the ledger row and more, and a file written while the hub is being removed fails the test ("Directory
         not empty"). One stopped before its sub-agent started has the number in `started_by` alone, and before its first
-        record in bg.pid (#2067; a page or MCP writes that one). One refused, or started by `--bg` and stopped before its
-        first record, names no number and is not seen here."""
+        record in bg.pid (#2067; a page or MCP writes that one). One that `self.ccx` sent off and that
+        was refused, or not delegated, names no number: it is over once wake.json is there, which it writes last, after the
+        notice for the lead (#2365). One stopped before its first record names none either and is not seen here."""
         out = []
         for log in self.hub.glob("ccx/runs/*/bg.log"):
             stopped, rec = (log.parent / "stop.request").exists(), {}
@@ -132,6 +136,9 @@ class Env(unittest.TestCase):
                 continue
             by = {"pid": rec["ccx_pid"], "start": rec.get("ccx_start")} if rec.get("ccx_pid") else rec.get("started_by") or {}
             pid, start = by.get("pid"), by.get("start")
+            if (not pid and log.parent.name in self.sent_off and rec.get("kind") in ("refused", "not_delegated")
+                    and not (log.parent / "wake.json").exists()):
+                out.append(log.parent.name)
             if ((rec.get("state") != "running" or stopped) and start and pid != os.getpid() and pid_alive(pid)
                     and same_process(pid, start) and not unreaped(pid)):
                 out.append(log.parent.name)
@@ -141,6 +148,8 @@ class Env(unittest.TestCase):
         e = {**self.env, **(env or {})}
         r = subprocess.run([sys.executable, str(self.ccx_entrypoint), *args], cwd=self.work, env=e,
                            capture_output=True, text=True, input=stdin, encoding="utf-8")
+        if "--bg" in args and '"state": "started"' in r.stdout:
+            self.sent_off = self.sent_off.union(re.findall(r'"run_id": "([^"]+)"', r.stdout))
         return r
 
     def calls(self):
