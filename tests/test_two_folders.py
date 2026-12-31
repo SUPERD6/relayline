@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import agents, alongside, beside, check_baseline, firstchange, grant_dispatch, holds, ledger, notin, same_task, undoboth, wholejob, workspace  # noqa: E402
+from ccx import agents, alongside, beside, check_baseline, firstchange, grant_dispatch, holds, ledger, notin, same_task, undoboth, waitlist, wholejob, workspace  # noqa: E402
 from ccx.agents import codex as codex_agent  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
 from ccx.runners import proc_start  # noqa: E402
@@ -344,6 +344,14 @@ class TestUndo(TwoFolders):
         rows = [json.loads(x) for x in p.ledger.read_text(encoding="utf-8").splitlines()]
         self.assertEqual([(r["type"], r["run_id"]) for r in rows if r.get("type") in ("dismiss", "undo")], [("dismiss", "waits"), ("undo", run)])
         self.assertEqual([x.name for x in (self.hub / "ccx" / "alongside").iterdir()], ["runs"])
+
+    def test_a_job_that_would_go_on_by_itself_does_not_say_so_any_more(self):
+        run, p = self.both()["run_id"], Paths(self.hub)
+        waitlist.write(p, {**waitlist.read(p), "runs": {run: {"at": 9e9}}})
+        ledger.write_record(p.runs / run, {**self.rec(run), "go_on": {"at": 9e9}})
+        with mock.patch.object(waitlist, "arm"):
+            undoboth.undo(p, run, True, only=str(self.b))
+        self.assertEqual((waitlist.listed(p), self.rec(run)["go_on"]["at"]), ({}, None))
 
     def test_what_the_second_side_kept_is_still_said_after_the_first(self):
         run = self.both()["run_id"]
