@@ -174,6 +174,16 @@ def refused(record: dict, cmd: str, cwd: Path, place: bool = True, then: str = "
 
 # ---- what a command does here
 
+def _written(tool: str, at: Path) -> list[Path]:
+    """The files in this folder that say what `tool` does, each by its name there: Windows finds a `Makefile` as `makefile` too."""
+    found = [x for x in WRITTEN.get(tool, ()) if os.path.isfile(at / x)]
+    try:
+        there = os.listdir(at) if found else []
+    except OSError:
+        there = []
+    return [at / x for x in dict.fromkeys(x if x in there else next((n for n in there if n.casefold() == x.casefold()), x) for x in found)]
+
+
 def _text(f: Path) -> str:
     try:
         with f.open(encoding="utf-8", errors="replace") as h:             # line ends as \n: a copy may have others
@@ -331,7 +341,7 @@ class _Behind:
             done = not self._its_own(ran, behind) and self._scripts_only(ran, behind, at)
         for name in dict.fromkeys(_bare(t) for t in toks):
             given = [at / b for a, b in zip(behind, behind[1:]) if name in TARGETS and a in ("-f", "--file", "--makefile", "--justfile")]
-            for f in given or [at / x for x in WRITTEN.get(name, ()) if os.path.isfile(at / x)][:1]:
+            for f in given or _written(name, at)[:1]:
                 self._whole(f)
                 if name in TARGETS:
                     done = self._targets(f, behind if name == ran else toks[[_bare(t) for t in toks].index(name) + 1:], at, name, deep) and name == ran and not unknown
@@ -625,9 +635,9 @@ def _fits(root: Path, cmd: str, inside: str) -> str | None:
         return None
     if name in PACKAGES and not _used(_scripts(here / next((b for a, b in zip(toks, toks[1:]) if a in FOLDER), ".")), toks):
         return None
-    if name in TARGETS and not UNSURE.search(text := "\n".join(_text(here / f) for f in WRITTEN[name] if (here / f).is_file())) and not {t for t in toks[1:] if t[0] != "-" and "=" not in t} <= _rules(text, name == "just").keys():
+    if name in TARGETS and not UNSURE.search(text := "\n".join(map(_text, _written(name, here)))) and not {t for t in toks[1:] if t[0] != "-" and "=" not in t} <= _rules(text, name == "just").keys():
         return None
-    if name in WRITTEN and not any((here / f).is_file() for f in WRITTEN[name]) or name in NEEDS and not (here / NEEDS[name]).is_file():
+    if name in WRITTEN and not _written(name, here) or name in NEEDS and not (here / NEEDS[name]).is_file():
         return None
     return (f"cd {inside} && " if inside else "") + _program(cmd)
 
@@ -655,8 +665,8 @@ def _built(root: Path) -> list[dict]:
     for f, cmd in (("Cargo.toml", "cargo test"), ("go.mod", "go test ./...")):
         if (root / f).is_file():
             out.append({"cmd": cmd, "where": f})
-    if (f := next((x for x in WRITTEN["make"] if (root / x).is_file()), None)) and "test" in _rules(_text(root / f)):
-        out.append({"cmd": "make test", "where": f})
+    if (f := next(iter(_written("make", root)), None)) and "test" in _rules(_text(f)):
+        out.append({"cmd": "make test", "where": f.name})
     return out
 
 

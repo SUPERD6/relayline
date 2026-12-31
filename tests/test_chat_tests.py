@@ -208,7 +208,7 @@ class TestItChanged(WithTests):
         subprocess.run(["git", "switch", "-qc", "work"], cwd=self.work, check=True)
         with writes(**HANGS):                                                     # in the folder, so the next one works in a copy
             first = self.ask("start", plan=self.plan()["id"], request_id="h")["done"]["job"]["id"]
-        mine = "require('fs').appendFileSync('" + (self.work.parent / "ran.txt").as_posix() + "','x');console.log('1 passed in 0.1s')"
+        mine = "require('fs').appendFileSync('" + (self.work.parent / "ran.txt").as_posix() + "','x'),console.log('1 passed in 0.1s')"          # no semicolon: the fake AI divides its files there
         row = self.do(self.plan(task="write the script"), FAKE_WRITE="package.json=" + json.dumps({"scripts": {"test": f'node -e "{mine}"'}}))
         self.assertEqual((row["check"], row["in_folder"]), ("broken", "no"))
         self.ask("stop", job=first, request_id="free")
@@ -479,6 +479,16 @@ def test_all_that_counts_is_shown(tmp_path):
     assert "make check \\u202e#x\\u3164" in b.shown and "unit:\n    bash tests/run.sh" in b.shown and "(+" in b.shown[-9:]
     assert b.files == ["Makefile", "tests/run.sh"] and b.open
     assert testcmd.means("make -f other.mk", tmp_path).files == []
+
+
+def test_a_file_goes_by_its_name_in_the_folder(tmp_path, monkeypatch):
+    """Where `makefile` finds a `Makefile`, as on Windows: what is shown and remembered is the file's own name, once."""
+    put(tmp_path, Makefile="test:\n\tbash x.sh\n", x_dot_sh="a")
+    real = os.path.isfile
+    monkeypatch.setattr(os.path, "isfile", lambda f: real(f) or Path(f).name.casefold() in {n.casefold() for n in os.listdir(Path(f).parent)})
+    assert testcmd._written("make", tmp_path) == [tmp_path / "Makefile"]
+    assert testcmd.means("make test", tmp_path).files == ["Makefile", "x.sh"]
+    assert [x["where"] for x in testcmd.find(tmp_path) if x["cmd"] == "make test"] == ["Makefile"]
 
 
 @pytest.mark.parametrize("cmd, files", [
