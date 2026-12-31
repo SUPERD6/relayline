@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import alongside, beside, check_baseline, check_reach, firstchange, grant_dispatch, holds, notin, same_task, undoboth, wholejob, workspace  # noqa: E402
+from ccx import alongside, beside, check_baseline, firstchange, grant_dispatch, holds, notin, same_task, undoboth, wholejob, workspace  # noqa: E402
 from ccx.agents import codex as codex_agent  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
 from ccx.runners import proc_start  # noqa: E402
@@ -501,6 +501,26 @@ class TestIsItDone(TwoFolders):
             with self.subTest(cmd):
                 out, check = self.checked(f"assert {cmd!r}", cmd=cmd, write={"../client/client.py": "x = 2", "../client/api.py": "x = 2"})
                 self.assertEqual((check.get("status"), check["reached_beside"], check.get("weak")), (None, "yes", None), check)
+                self.undo(out["run_id"], "--apply")
+
+    def test_other_tests_that_the_job_wrote_there_are_looked_at_too(self):
+        test = ("import unittest\nfrom pathlib import Path\n\n\nclass T(unittest.TestCase):\n    def test_x(self):\n"
+                "        self.assertEqual(Path(__file__).with_name('app.py').read_text(), 'new b')\n")
+        py = Path(sys.executable).as_posix()
+        for name, cmd in (("checks.py", f'-c pass && cd ../client && "{py}" -m unittest checks'), ("verify.py", f'-c pass && cd ../client && "{py}" -m pytest -q verify.py')):
+            with self.subTest(cmd):
+                out, check = self.checked(f"assert {cmd!r}", cmd=cmd, write={"../client/app.py": "new b", f"../client/{name}": test})
+                self.assertEqual((check["status"], check["reached_beside"]), ("unconfirmed", "yes"), check)
+                self.assertIn(f"({name}): look at those", check["weak"])
+                self.undo(out["run_id"], "--apply")
+
+    def test_the_whole_output_is_looked_at_for_a_test_that_failed(self):
+        fails = "import sys; ok = Path('../client/app.py').read_text() == 'new b'; %s; print('x\\n' * 2000, file=sys.stderr); sys.exit(not ok)"
+        for says, reached, why in (("print('1 passed in 0.1s' if ok else '1 failed in 0.1s')", "yes", None),
+                                   ("print('1 failed in 0.1s')", "unknown", "also when it passes")):
+            with self.subTest(says):
+                out, check = self.checked(fails % says, cmd='-c "from test_both import test_x; test_x()"')
+                self.assertEqual((check["reached_beside"], why is None or why in check["weak"]), (reached, True), check)
                 self.undo(out["run_id"], "--apply")
 
     def test_a_script_of_its_own_that_asks_for_the_change_is_no_test_that_failed(self):

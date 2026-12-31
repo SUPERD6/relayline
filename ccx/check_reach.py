@@ -18,6 +18,7 @@ the job wrote or changed there.
 thing. A command that fails now and then can give a wrong answer."""
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import subprocess
@@ -91,6 +92,15 @@ def _goes_there(repos: list[dict], folder: str) -> str | None:
     return None
 
 
+def _printed(check: dict) -> str:
+    """All of it that was kept. The end alone may be a long trace, or what was built."""
+    out = [str(check.get("tail") or "")]
+    for stream in ("stdout_path", "stderr_path"):
+        with contextlib.suppress(OSError, KeyError):
+            out.append(Path(check[stream]).read_text(encoding="utf-8", errors="replace"))
+    return "\n".join(out)
+
+
 def _count(check: dict) -> int:
     """How many tests passed, by the last lines of what it printed. 0 when they do not say it."""
     return sum(int(n) for n in re.findall(r"\b(\d+) passed\b", str(check.get("tail") or "")))
@@ -133,7 +143,7 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
         path = "/" + module.replace(".", "/")
         named += [n for n in changed if f"/{n}".endswith((path + ".py", path + "/__main__.py"))]
     if home:
-        if tests := [n for n in changed if _a_test(n) or n in named]:
+        if tests := [n for n in changed if _a_test(n) or n in named or _tests_inside(Path(start["repo"]) / n)]:
             check["tests_beside"] = tests[:20]
     kept = [n for n in named if not _a_test(n)]
     code = {n: had for n, had in changed.items() if not _a_test(n) and n not in named}
@@ -159,9 +169,11 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
             return None, "there no test was seen to run", []
         if home and ran["passed"] and _count(ran) < _count(check):
             return None, f"there {_count(ran)} tests passed, not {_count(check)}", []
-        if home and not ran["passed"] and (not one_failed(ran.get("tail")) or one_failed(check.get("tail"))):
-            # the check may start a program that the job wrote there: that it is missing says nothing about a test
+        # the check may start a program that the job wrote there: that it is missing says nothing about a test
+        if home and not ran["passed"] and not one_failed(_printed(ran)):
             return None, "it does not pass there, but no test was seen to fail", []
+        if home and not ran["passed"] and one_failed(_printed(check)):
+            return None, "it does not pass there, but it says that a test failed also when it passes", []
         return ran["passed"], "", out.get("import_origins") or []
 
     new = sum(not had for had in code.values())
