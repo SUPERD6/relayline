@@ -155,7 +155,7 @@ computer (the picture's bytes arrived in both), otherwise with fake CLIs; not ye
 `ui`. `ccx advanced` (same as `ccx -h --all`) lists every group: memory and context (with `mem` and `handoff`),
 accounting and reports (with `verify` and `lead`), between agents (the commands open sessions call: `peek`, `board`, `say`,
 `reply`), advanced (the work queue, the hub, several projects, installing: `q`, `init`, `projects`, `where`, `intake`,
-`sync`, `config`, `uninstall`, `repair`, `agents`, `ask`, `now`, `demo`), maintenance, and developer last. `ccx dev` lists the developer commands (`trial`,
+`sync`, `mcp`, `config`, `uninstall`, `repair`, `agents`, `ask`, `now`, `demo`), maintenance, and developer last. `ccx dev` lists the developer commands (`trial`,
 `ab`, `bench`, `improve`, `namecheck`); `ccx dev trial ...` is `ccx trial ...`. In `ccx run -h`, `ccx resume -h`,
 `ccx verify -h` and `ccx lead -h` the rarely used options sit under an "advanced" heading. This is help layout only:
 every command and option keeps its name and parses as before (`tests/data/cli_surface.json` froze the full list

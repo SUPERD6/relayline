@@ -316,15 +316,19 @@ def init_hub(hub: str | None = None, snapshot: str | None = None, external_sync:
 
 
 def cmd_uninstall(a) -> int:
+    from ..mcp_connect import remove
     from ..sync import uninstall
     p = paths()
+    mcp = remove(p, None, apply=a.apply)                 # first: its commands need the tools' settings as they are
     plan = uninstall(p, apply=a.apply)
     if why := no_hub(p):
         plan.warnings.append(f"{why}. What ccx put in for that hub (its skills, its MCP servers) may still be there: run this again then")
-    for x in plan.actions:
+    for x in mcp.actions + [x for x in plan.actions if not (mcp.actions and x == "nothing to remove")]:
         print(x)
-    for x in plan.warnings:
+    for x in mcp.warnings + plan.warnings:
         print("WARN", x)
+    for x in mcp.notes:
+        print("note:", x)
     from ..leftover import left
     print(f"\nWhat {'is still there' if a.apply else 'would stay, as things are now'}: yours to keep or to delete, ccx deletes none of it.")
     for x in left(p):
@@ -332,9 +336,10 @@ def cmd_uninstall(a) -> int:
     if not a.apply:
         print("\n(dry run — re-run with --apply to remove; your hub data is kept)")
     else:
-        print("\nTo put it back: `ccx sync --apply` (hooks, memory, MCP), then `ccx skills install --replace --apply` "
+        print("\nTo put it back: `ccx sync --apply` (hooks, memory, MCP), `ccx mcp add --apply` in each project you had "
+              "connected, then `ccx skills install --replace --apply` "
               "(the ccx skills; your own copies restored above are backed up again), then `ccx doctor`.")
-    return 0
+    return 1 if a.apply and mcp.warnings else 0
 
 
 def cmd_doctor(a) -> int:

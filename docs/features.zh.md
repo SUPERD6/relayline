@@ -129,7 +129,7 @@ ccx resume <run_id> --image now.png "还是不对，你看"
 `ccx -h` 只列 8 个日常命令：`setup`、`doctor`、`run`、`show`、`resume`、`stop`、`undo`、`ui`。
 `ccx advanced`（等于 `ccx -h --all`）列出所有分组：记忆和上下文（含 `mem`、`handoff`）、账本和报告（含 `verify`、`lead`）、
 智能体之间（开着的会话互相调用的 `peek`、`board`、`say`、`reply`）、进阶（工作队列、hub、多个项目、安装接线：`q`、`init`、
-`projects`、`where`、`intake`、`sync`、`config`、`uninstall`、`repair`、`agents`、`ask`、`now`、`demo`）、维护，开发者用的放最后。`ccx dev` 列出开发者命令
+`projects`、`where`、`intake`、`sync`、`mcp`、`config`、`uninstall`、`repair`、`agents`、`ask`、`now`、`demo`）、维护，开发者用的放最后。`ccx dev` 列出开发者命令
 （`trial`、`ab`、`bench`、`improve`、`namecheck`）；`ccx dev trial ...` 就是 `ccx trial ...`。`ccx run -h`、
 `ccx resume -h`、`ccx verify -h`、`ccx lead -h` 里不常用的选项放在 "advanced" 标题下。只改帮助排版：每个命令和选项
 名字不变、照旧解析（`tests/data/cli_surface.json` 冻结了完整清单，有测试核对）。
