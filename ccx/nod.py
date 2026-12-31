@@ -86,19 +86,22 @@ class Nod:
     def _see(self, q: dict) -> None:
         """What is covered in the queue as it is now: {id: (what was agreed, does it change files)}. The pieces named when the
         yes was given, unless changed or taken over since, and the parts ccx split a covered one into."""
-        rec, self.covered = q["meta"]["nod"], {}
+        rec, covered = q["meta"]["nod"], {}                     # put in place whole: another piece's thread asks meanwhile
+        # {id: run} done but not accepted when the yes was given: a piece of the list may go on from those as well (handon.py)
+        self.finished = {i: r for i, r in had.items() if i not in (rec.get("not") or ())} if isinstance(had := rec.get("done"), dict) else {}
         self.halted = bool(rec.get("stopped"))
         self.gate, self.l0 = bool(rec.get("gate")), self.left_alone()
         for i in q["order"]:                                    # a parent comes before its parts
             it, now = q["items"][i], _hash(q["items"][i])
             writes = mode_of(it)["mode"] == "write"
-            whole = self.covered.get(it.get("parent")) if it.get("part") else None
+            whole = covered.get(it.get("parent")) if it.get("part") else None
             agreed = rec["pieces"][i] == now if i in rec["pieces"] else whole and (whole[1] or not writes)
             if whole and i not in rec["pieces"] and any(it.get(k) != q["items"][it["parent"]].get(k)
                                                         for k in ("from_branch", "from_ref")):
                 agreed = False
             if agreed and i not in (rec.get("not") or ()):
-                self.covered[i] = now, writes
+                covered[i] = now, writes
+        self.covered = covered
 
     def raises(self, it: dict) -> bool:
         """May the cap of this `ccx q run` be more than the piece has?"""
@@ -174,7 +177,9 @@ def give(root: Path) -> dict:
         pieces = {i: _hash(q["items"][i]) for i in q["order"] if q["items"][i]["status"] in OPEN}
         if not pieces:
             raise ValueError("there is no open piece to say yes to: `ccx q ls` shows how each stands")
-        return {"at": time.time(), "pieces": pieces}
+        done = {i: it["run"] for i in q["order"] if (it := q["items"][i])["status"] == "done" and it.get("worktree") and it.get("run")
+                and not it.get("merged")}
+        return {"at": time.time(), "pieces": pieces, **({"done": done} if done else {})}
     note_stop(root)                                         # the one before this yes, not one for later
     q, rec = wq.set_meta(root, "nod", make)
     given_out(root)

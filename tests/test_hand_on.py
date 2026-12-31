@@ -4,6 +4,7 @@ import json
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
 from ccx import handon, nod, queue as wq
 from ccx.commands import workqueue
@@ -49,6 +50,10 @@ class HandOn(NodEnv, AcceptEnv):
         self.q("nod")
         for i in done:
             wq.update(self.work, i, status=was[i])
+
+    def config(self, text):
+        f = self.hub / "ccx" / "tiers.toml"
+        f.write_text(f.read_text(encoding="utf-8") + text, encoding="utf-8")
 
     def built_on(self, i):
         return [b["id"] for b in self.item(i).get("built_on") or ()]
@@ -122,6 +127,26 @@ class TestARealList(HandOn):
         self.run_list()
         self.assertEqual([self.rec(self.item(i)["run"]).get("review_mode") for i in (a, b)], ["on", "auto"])
 
+    def test_one_that_failed_is_tried_again_by_name_from_the_same_work(self):
+        a = self.piece("a", {"a.txt": "a"}, record=PASS)
+        after = self.writer("after", "--dep", a, "--check", self.has("a"), check=False)
+        self.yes()
+        wq.update(self.work, after, status="failed", failures=3)
+        again = ("q", "run", "--from", "claude", "--retry", after, "--force", "--reason", "the network is back")
+        r = self.ccx(*again, "--gate")
+        self.assertIn("is not ready to retry", r.stdout + r.stderr)
+        got = self.j(*again)
+        self.assertEqual((self.item(after)["status"], self.built_on(after)), ("done", [a]), got)
+
+    def test_a_piece_that_goes_on_in_the_session_of_another_is_not_reviewed_for_the_next(self):
+        """With --lanes: it works in the copy of the one before it, so nobody goes on from it anyway."""
+        one, two = self.writer("one"), self.writer("two")
+        self.writer("after", "--dep", two)
+        self.q("nod")
+        got = {r["id"]: r for r in self.run_list(0, "--lanes", "1")["results"]}
+        self.assertTrue(got[two].get("warm", True), got)
+        self.assertEqual(self.rec(self.item(two)["run"]).get("review_mode"), "auto")
+
 
 class TestOnTopOfOneOnTopOfAnother(HandOn):
     """b was built on a; c waits for b."""
@@ -142,7 +167,7 @@ class TestOnTopOfOneOnTopOfAnother(HandOn):
         self.assertNotIn(self.c, self.starts())
         wq.update(self.work, self.a, rejected=None)
         self.assertIn(self.c, self.starts())
-        anew = self.piece("a again", {"a.txt": "other"}, record=PASS)
+        anew = self.piece("a again", {"a.txt": "a, done anew"}, record=PASS)
         wq.update(self.work, self.a, **{k: self.item(anew)[k] for k in ("run", "worktree", "branch")})
         self.assertNotIn(self.c, self.starts())
 
@@ -215,12 +240,86 @@ class TestWhatIsHandedOn(HandOn):
         git(copy, "commit", "-qam", "by hand")
         self.assertNotIn(after, self.starts())
 
+    def test_what_changes_between_the_look_and_the_start_is_seen_again_under_the_locks(self):
+        first, after = self.two()
+        start, it = self.starts()[after], self.item(first)
+
+        def look():
+            return handon.seen(paths(), self.work, wq.load(self.work), start)
+        was, record = look(), self.hub / "ccx" / "runs" / it["run"] / "run.json"
+        self.assertEqual(look(), was)
+        record.write_text(record.read_text(encoding="utf-8") + "\n", encoding="utf-8")       # judged by `ccx verify`, or a late review
+        said = look()
+        self.assertNotEqual(said, was)
+        git(Path(it["worktree"]), "commit", "-q", "--allow-empty", "-m", "more")
+        moved = look()
+        self.assertNotEqual(moved, said)
+        wq.update(self.work, first, verdict=False)
+        self.assertNotEqual(look(), moved)
+
+    def test_the_yes_is_whole_while_another_thread_looks_at_it_again(self):
+        _, after = self.two()
+        q = wq.load(self.work)
+        yes, seen = nod.standing(q, left_alone(self.work)), []
+        with mock.patch("ccx.nod._hash", side_effect=lambda it, real=nod._hash: (seen.append(after in yes.covered), real(it))[1]):
+            yes.over(q)
+        self.assertTrue(seen and all(seen))
+
     def test_not_when_its_copy_is_gone(self):
         first, after = self.two()
         shutil.rmtree(self.item(first)["worktree"])
         self.assertNotIn(after, self.starts())
 
-    def test_not_without_a_yes_that_covers_both_nor_with_gate(self):
+    def test_a_piece_that_somebody_said_is_right_still_counts(self):
+        first, after = self.two()
+        self.q("done", first, "--ok", "1")
+        self.assertTrue(self.item(first)["verdict"])
+        self.assertIn(after, self.starts())
+
+    def test_a_piece_that_was_done_when_the_yes_was_given_counts_as_it_was_then(self):
+        first = self.piece("a", {"a.txt": "a"}, record=PASS)
+        after = self.add("after", "--dep", first, mode="write")
+        self.q("nod")
+        self.assertIn(after, self.starts())
+        anew = self.piece("a again", {"a.txt": "a, done anew"}, record=PASS)
+        wq.update(self.work, first, **{k: self.item(anew)[k] for k in ("run", "worktree", "branch")})
+        self.assertNotIn(after, self.starts())
+
+    def test_not_with_gate_nor_where_new_work_begins_upstream(self):
+        first, after = self.two()
+        self.assertEqual(self.q("ls", "--long")["ready"], [after])
+        got = self.run_list(0, "--gate")
+        self.assertEqual((got["results"], self.item(after)["status"]), ([], "todo"), got)
+        self.config("[worktree]\nbase = \"upstream\"\n")
+        self.assertEqual(self.starts(), {})
+
+    def test_a_record_that_cannot_be_read_and_an_old_git_only_mean_that_it_waits(self):
+        a, after = self.two()
+        b = self.piece("b", {"b.txt": "b"}, record=PASS)
+        both = self.add("both", "--dep", a, "--dep", b, mode="write")
+        self.yes()
+        self.assertEqual(set(self.starts()), {after, both})
+        handon._JOINED.clear()
+        with mock.patch("ccx.stillthere.merge_tree", return_value=None):          # before git 2.38
+            self.assertEqual(set(self.starts()), {after})
+        (self.hub / "ccx" / "runs" / self.item(a)["run"] / "run.json").write_text("{", encoding="utf-8")
+        self.assertEqual(self.starts(), {})
+        self.assertEqual(self.ccx("q", "ls").returncode, 0)
+
+    def test_the_parts_of_one_that_was_split_all_count(self):
+        whole = self.add("whole", mode="write")
+        parts = [self.piece(x, {f"{x}.txt": x}, record=PASS) for x in ("a", "b")]
+        after = self.add("after", "--dep", whole, mode="write")
+        wq.update(self.work, whole, status="split")
+        for i in parts:
+            wq.update(self.work, i, parent=whole)
+        self.yes()
+        wq.update(self.work, whole, status="done")
+        self.assertEqual(set(self.starts()[after]["on"]), set(parts))
+        wq.update(self.work, parts[0], verdict=False)
+        self.assertNotIn(after, self.starts())
+
+    def test_not_without_a_yes_that_covers_both(self):
         first = self.piece("a", {"a.txt": "a"}, record=PASS)
         after = self.add("after", "--dep", first, mode="write")
         self.assertEqual(self.starts(), {})
@@ -270,6 +369,47 @@ class TestAccepting(HandOn):
         self.assertEqual(git(self.work, "log", "--format=%s"), "base")
         self.assertEqual([x["id"] for x in self.accept(self.b, self.a)["accepted"]], [self.a, self.b])
 
+    def anew(self):
+        """The first piece is done anew, in another copy, and that is what gets accepted."""
+        anew = self.piece("a again", {"a.txt": "a, done anew"}, record=PASS)
+        wq.update(self.work, self.a, **{k: self.item(anew)[k] for k in ("run", "worktree", "branch")})
+        wq.update(self.work, anew, status="failed", worktree=None, branch=None, run=None)
+        self.assertEqual([x["id"] for x in self.accept(self.a)["accepted"]], [self.a])
+
+    def test_not_after_the_first_was_done_anew_and_that_was_accepted(self):
+        """Its branch still has the old work, which nobody accepted."""
+        self.anew()
+        out = self.accept(self.b, code=2)
+        self.assertIn("built on an earlier version of q1", json.dumps(out["refused"]))
+        self.assertEqual((self.work / "a.txt").read_text(encoding="utf-8"), "a, done anew")
+        self.assertFalse((self.work / "b.txt").exists())
+
+    def test_nor_does_one_that_was_cut_off_go_on_in_its_old_copy_then(self):
+        b = self.item(self.b)
+        wq.update(self.work, self.b, status="todo", resume="limit")
+        q = wq.load(self.work)
+        self.assertFalse(handon.outdated(self.work, q, q["items"][self.b]))
+        self.anew()
+        got = self.run_list()
+        self.assertEqual(self.item(self.b)["status"], "done", got)
+        self.assertNotEqual(self.item(self.b)["worktree"], b["worktree"])
+        self.assertEqual(self.built_on(self.b), [])
+        self.assertEqual((self.work / "a.txt").read_text(encoding="utf-8"), "a, done anew")
+
+    def test_it_lands_after_the_first_came_in_by_squash(self):
+        git(self.work, "merge", "-q", "--squash", self.item(self.a)["branch"])
+        git(self.work, "commit", "-qm", "a, squashed")
+        self.q("done", self.a, "--ok", "1")
+        self.assertEqual([x["id"] for x in self.accept(self.b)["accepted"]], [self.b])
+
+    def test_nor_after_the_first_was_taken_out_of_the_project_again(self):
+        run = self.item(self.a)["run"]
+        self.accept(self.a)
+        self.assertEqual(self.ccx("undo", run, "--apply").returncode, 0)
+        out = self.accept(self.b, code=2)
+        self.assertFalse(out.get("accepted"), out)
+        self.assertFalse((self.work / "b.txt").exists())
+
     def test_when_the_first_is_turned_down_neither_lands(self):
         self.q("done", self.a, "--ok", "0", "--note", "wrong")
         out = self.accept("--all-ready", code=2)
@@ -299,3 +439,23 @@ class TestWhoIsReviewed(HandOn):
         self.assertEqual(self.takers(a), [])                              # no yes
         self.q("nod")
         self.assertEqual([self.takers(i) for i in (a, plain, alone, after)], [[after], [], [], []])
+        with mock.patch("ccx.review.reviewers", return_value=[]):         # nobody else is here
+            self.assertEqual(self.takers(a), [])
+        wq.update(self.work, a, parent=a)                                 # by hand; it has to come to an end
+        wq.update(self.work, after, deps=[plain], files=["x"])
+        self.assertEqual(self.takers(a), [])
+
+
+class TestSharedFiles(HandOn):
+    def test_one_that_shares_a_file_goes_on_from_the_other_and_does_not_land_without_it(self):
+        a = self.piece("a", {"a.txt": "a"}, record=PASS)
+        wq.update(self.work, a, files=["a.txt"])
+        b = self.writer("b")
+        wq.update(self.work, b, files=["a.txt"])
+        self.yes()
+        self.run_list()
+        self.assertEqual((self.item(b)["status"], self.built_on(b), self.item(b)["deps"]), ("done", [a], []))
+        out = self.accept(b, code=2)
+        self.assertIn(a, json.dumps(out["refused"]))
+        self.assertFalse((self.work / "a.txt").exists())
+        self.assertEqual([x["id"] for x in self.accept("--all-ready")["accepted"]], [a, b])

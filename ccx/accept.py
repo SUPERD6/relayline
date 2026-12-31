@@ -245,6 +245,13 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
     return why or more_than_shown(p, root, it, "HEAD", own, tree=tree, landing=False)
 
 
+def built_on_is_in(root: Path, q: dict, b: dict, target: str) -> bool:
+    """Is the work `b` (one entry of a piece's `built_on`), accepted meanwhile, in `target`: that commit, or, landed by squash or
+    rebase, the changes of that same run?"""
+    it = q["items"].get(b["id"]) or {}
+    return contains(root, target, b["sha"]) or wq.accepted(it, q=q) and it.get("run") == b["run"] and branch_landed(root, it, at=target)
+
+
 def _built_on_missing(root: Path, q: dict, it: dict, target: str, start: dict, coming=()) -> str | None:
     """Why `it` cannot land in `target` yet: that lacks work it was built on. `coming`: pieces that are to land before it."""
     lacks = [c for c in start.get("parts") or () if not contains(root, target, c)]
@@ -252,7 +259,8 @@ def _built_on_missing(root: Path, q: dict, it: dict, target: str, start: dict, c
         return None
     of = {b["sha"]: b for b in it.get("built_on") or ()}
     here = {i: tip_of(Path(w), "") for i in coming if (w := (q["items"].get(i) or {}).get("worktree")) and Path(w).is_dir()}
-    lacks = [c for c in lacks if not (c in of and here.get(of[c]["id"]) and contains(root, here[of[c]["id"]], c))]
+    lacks = [c for c in lacks if not (c in of and (built_on_is_in(root, q, of[c], target)
+                                                   or here.get(of[c]["id"]) and contains(root, here[of[c]["id"]], c)))]
     if not lacks:
         return None
     first = [of[c] for c in lacks if c in of]
@@ -260,6 +268,9 @@ def _built_on_missing(root: Path, q: dict, it: dict, target: str, start: dict, c
         return (f"the branch that is checked out lacks the commit {lacks[0][:12]} that it started from: go to the branch the list was working on, "
                 "then accept it again (现在这个分支没有它开工时的起点)")
     ids = " ".join(dict.fromkeys(b["id"] for b in first))
+    if all(wq.accepted(q["items"].get(b["id"], {}), q=q) for b in first):
+        return (f"it was built on an earlier version of {ids.replace(' ', ', ')} than the one that was accepted (它接着做的是前一件的旧版，收下的是另一版): "
+                f"it has to be done again. `ccx q done {it['id']} --ok 0` says so, then `ccx q run --retry {it['id']} --force --reason \"built on an old version\"`")
     return (f"it was built on {', '.join(b['id'] + ' as run ' + b['run'] + ' left it (' + b['sha'][:12] + ')' for b in first)}, and that is not in the "
             f"project (它是接着前一件做的，那一件还没收下): `ccx q accept {ids} {it['id']}` takes them in order. If {ids.replace(' ', ', ')} "
             "was done anew or taken back since, this one has to be done again too")

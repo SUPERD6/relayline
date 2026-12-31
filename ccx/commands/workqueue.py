@@ -914,6 +914,7 @@ def _retry_hint(piece: str, fields: dict, cfg: dict, again: bool = False, *, rec
     return {}
 
 
+OVERTAKEN = "what it goes on from was changed or judged meanwhile"
 BRANCH = "branch"                    # `refused` of a piece whose branch to start from is gone or has moved
 
 
@@ -1167,6 +1168,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         now, part, typed = wq.load(root), it.get("part"), max_usd
         current_cfg, usual = _cap_config()
         retry = "_retry_reason" in it
+        the_yes = standing or (nod.standing(now, left_alone(root)) if retry else None)      # one named to --retry goes by it too
         if part and not retry or max_usd is not None and standing and not standing.raises(it) and (
                 onlyperson.lifts(now, [it], max_usd, current_cfg, cap_since)):
             max_usd = None                                   # what was typed for the list is kept for all its parts; or it keeps its cap
@@ -1320,10 +1322,10 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                 if got is not None:
                     got["stop"] = stop
                 raise wq.StartRefused(stop["stopped"])
-            if on_top:                                         # as good now as when this round began?
-                q = handon.mark(p, root, wq.judged(p, q), standing)
-                if (now := (q.get("starts") or {}).get(current["id"])) is None or now.get("parts") != on_top.get("parts"):
-                    raise wq.StartRefused("what it goes on from was changed or judged meanwhile")
+            if on_top:
+                if handon.seen(p, root, q, on_top) != looked:
+                    raise wq.StartRefused(OVERTAKEN)
+                q = {**q, "starts": {current["id"]: on_top}}
             if gone := ((wq.waits_for(q, current) if gate else wq.not_accepted(q, current))        # taken out since the round began,
                         and wq.not_accepted(wq.judged(p, q, only=wq.prerequisites(q, current["id"])), current, gate)):                      # or, with --gate, gone on with
                 raise wq.StartRefused(f"it waits for {', '.join(gone)} again")
@@ -1348,6 +1350,12 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             return fields or True
 
         note["can_start"] = can_start
+        if on_top:                         # as good now as when this round began? Before the locks: it can take a while
+            q = wq.load(root)
+            looked = handon.seen(p, root, q, on_top)
+            now = handon.mark(p, root, wq.judged(p, q), the_yes and nod.standing(q, left_alone(root)), bool(gate), retry=it["id"] if retry else None, only=it["id"])
+            if (now := (now.get("starts") or {}).get(it["id"])) is None or now.get("parts") != on_top.get("parts"):
+                raise wq.StartRefused(OVERTAKEN)
         questions = wq.update(root, it["id"], starting=True, status="doing", agent=kw["to"], live=live, **note)
         if questions is None:
             _dropped_empty_run(p, live)
@@ -1365,7 +1373,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         check, not_run, origin = plan_check.for_item(it, cfg, p, root)
         if got is not None:
             got["warm"] = bool(warm)
-        if worktree and _takers(p, cfg, wq.load(root), it, standing):    # they go on from it only once it was reviewed
+        if worktree and not warm and _takers(p, cfg, wq.load(root), it, the_yes):    # they go on from it only once it was reviewed
             kw.setdefault("review", "on")
         rec = run(Request(brief=brief, mode=spec["mode"], mode_source=spec["mode_source"], run_id=live,
                           queue_run=(got or {}).get("queue_run"), asks_person=bool(standing), start_elsewhere=bool(standing), enough=nod.enough(it, cfg),
@@ -1934,13 +1942,22 @@ def _note_queue_waits(report, q: dict, root: Path) -> None:
                     report.hold(i, [{"item": j, "project": str(root), "run": None, "resources": s}], other_process=False)
 
 
-def _ready(a, q: dict, gate: bool) -> list[dict]:
+def _marked(a, p, root: Path, standing, gate: bool) -> dict:
+    """The queue as it is now, with what can go on from work that nobody accepted yet: also for one named to --retry, which goes by
+    the same yes to the list."""
+    q, retry = wq.load(root), getattr(a, "retry", None)
+    if retry is not None:
+        retry, standing = wq.norm_id(retry, q["items"]), nod.standing(q, left_alone(root))
+    return handon.mark(p, root, wq.judged(p, q), standing, gate, retry=retry)
+
+
+def _ready(a, q: dict, gate: bool, root: Path) -> list[dict]:
     """A manual override applies to one item in memory only, still subject to normal gates. So does this: a piece whose copy
     is gone has no conversation to go on with, it begins again."""
     batch = getattr(a, "approved_batch", None)
 
     def anew(it):
-        it = {**it, "resume": False} if it.get("resume") and _copy_gone(it) else it
+        it = {**it, "resume": False} if it.get("resume") and (_copy_gone(it) or handon.outdated(root, q, it)) else it
         start = (q.get("starts") or {}).get(it["id"])
         return {**it, "_start": start} if start else it
     if getattr(a, "retry", None) is None:
@@ -1990,9 +2007,9 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
         stop = _queue_stop(a) or _over_budget(root, approved)
         if stop:
             return stop
-        q = handon.mark(p, root, wq.judged(p, wq.load(root)), standing)
+        q = _marked(a, p, root, standing, gate)
         _note_queue_waits(report, q, root)
-        batch = [it for it in _ready(a, q, gate) if it["id"] not in started and not (standing and standing.closed(it))]
+        batch = [it for it in _ready(a, q, gate, root) if it["id"] not in started and not (standing and standing.closed(it))]
         claims: dict[str, str | None] = {}
         held: dict = {}
         if any(it.get("uses") for it in batch):
@@ -2117,10 +2134,10 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                 if stop is None:
                     running = [x[0] for x in live.values()]
                     new: list[dict] = []
-                    q = handon.mark(p, root, wq.judged(p, wq.load(root)), standing)
+                    q = _marked(a, p, root, standing, gate)
                     _note_queue_waits(report, q, root)
                     asked: set[str] = set()
-                    ready = _ready(a, q, gate)
+                    ready = _ready(a, q, gate, root)
                     st["clean"], inside, waits, line = None, _left_inside(p, st, root), [], False
                     there = [q["items"][i] for i in inside if i in q["items"]] + [x[0] for x in live.values() if not x[2]]
                     for it in ready:
@@ -2443,8 +2460,8 @@ def _run(a, root: Path) -> int:
     if getattr(a, "bg", False):
         if getattr(a, "retry", None) is not None:
             p = paths()
-            q = wq.view(wq.judged(p, wq.load(root)), wq.failure_limit(load_config(p)))
-            _ready(a, q, a.gate)  # fail in the foreground; the child checks again under the runner lock
+            q = wq.view(_marked(a, p, root, None, a.gate), wq.failure_limit(load_config(p)))
+            _ready(a, q, a.gate, root)  # fail in the foreground; the child checks again under the runner lock
         code = _background(a, root)
         a.ended = True                          # the detached child says how the list stands
         return code

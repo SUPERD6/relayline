@@ -35,9 +35,10 @@ def _writes(it: dict) -> bool:
     return mode_of(it)["mode"] == "write"
 
 
-def _can(it: dict, standing) -> bool:
-    """May this open piece start from the work of others? One that names a branch starts there; one that only reads has no copy."""
-    return it["status"] in ("todo", "dep_blocked") and "from_branch" not in it and standing.allows(it) and _writes(it)
+def _can(it: dict, standing, retry: str | None = None) -> bool:
+    """May this open piece start from the work of others? One that names a branch starts there; one that only reads has no copy.
+    `retry`: the one named to `ccx q run --retry`."""
+    return (it["status"] in ("todo", "dep_blocked") or it["id"] == retry) and "from_branch" not in it and standing.allows(it) and _writes(it)
 
 
 def _passed(rec: dict) -> bool:
@@ -69,8 +70,9 @@ class _Look:
 
     def _left(self, it: dict) -> dict | None:
         p, i, run = self.p, it["id"], it.get("run")
-        if (it["status"] != "done" or not run or i not in self.standing.covered or not it.get("worktree") or it.get("merged") or "from_branch" in it
-                or it.get("verdict") is not None or it.get("latest_run") or it.get("newer_run") or wq.children(self.q, i)
+        if (it["status"] != "done" or not run or not (i in self.standing.covered or self.standing.finished.get(i) == run)
+                or not it.get("worktree") or it.get("merged") or "from_branch" in it
+                or it.get("verdict") is False or it.get("latest_run") or it.get("newer_run") or wq.children(self.q, i)
                 or wq.rejection(self.q, i) or i in self.q.get("unverified_redos", {})):
             return None
         wt, rec = Path(it["worktree"]), ledger.load_run(p, run)
@@ -90,7 +92,7 @@ class _Look:
         """Is all that `it` was built on still so: accepted and in the project, or handed on, and at `tip` not older than it is now?"""
         for b in it.get("built_on") or ():
             if wq.accepted(self.q["items"].get(b["id"], {}), q=self.q):
-                if not contains(self.root, self.head, b["sha"]):
+                if not accept.built_on_is_in(self.root, self.q, b, self.head):
                     return False
             elif not (now := self.left(b["id"])) or not contains(self.root, now["sha"], b["sha"]) or not contains(self.root, tip, b["sha"]):
                 return False
@@ -153,18 +155,38 @@ def _join(root: Path, parts: list[str]) -> str | None:
     return _JOINED[key]
 
 
-def mark(p, root: Path, q: dict, standing) -> dict:
+def mark(p, root: Path, q: dict, standing, gate: bool = False, *, retry: str | None = None, only: str | None = None) -> dict:
     """`q`, from queue.judged, with q["starts"]. Without the person's yes to the list, or with --gate (there each piece is to be
-    accepted first), there is none."""
+    accepted first), there is none. `only`: look at this piece alone."""
     q.pop("starts", None)
     items = q["items"].values()
-    if not standing or standing.gate or not any(o["status"] == "done" and o.get("worktree") and not o.get("merged") for o in items):
+    if not standing or standing.gate or gate or not any(o["status"] == "done" and o.get("worktree") and not o.get("merged") for o in items):
         return q
-    todo = [x for x in items if _can(x, standing)]
+    todo = [x for x in items if only in (None, x["id"]) and _can(x, standing, retry)]
     if not todo or worktree_base(load_config(p)) != "head" or not (look := _Look(p, Path(root), q, standing)).head:
         return q
     starts = {x["id"]: s for x in todo if (s := look.start(x))}             # all of them before any counts
     return {**q, "starts": starts} if starts else q
+
+
+def outdated(root: Path, q: dict, it: dict) -> bool:
+    """Has a piece that is to go on in its own copy been overtaken: what that was built on was done anew, and the new work is what
+    was accepted? Then it begins again: the old work could not land."""
+    return any(wq.accepted(q["items"].get(b["id"], {}), q=q) and not accept.built_on_is_in(root, q, b, "HEAD") for b in it.get("built_on") or ())
+
+
+def seen(p, root: Path, q: dict, start: dict) -> tuple:
+    """What `start` was judged by, quick to read again: the pieces as the queue has them, their records and their branches."""
+    its = [q["items"].get(i) for i in start["on"]]
+
+    def at(it: dict | None):
+        try:
+            s = (p.runs / it["run"] / "run.json").stat()
+            return s.st_mtime_ns, s.st_size
+        except (OSError, KeyError, TypeError):
+            return None
+    return [dict(it) if it else None for it in its], [at(it) for it in its], git(root, "rev-parse", "HEAD", *(
+        f"refs/heads/{it['branch']}" for it in its if it and it.get("branch") not in (None, "HEAD")))
 
 
 def preview(start: dict) -> dict:
@@ -183,10 +205,10 @@ def takers(cfg: dict, q: dict, it: dict, standing) -> list[str]:
 
 
 def _waits(q: dict, x: dict, i: str) -> bool:
-    names = wq.waits_for(q, x)
-    up = i
-    while up:
+    names, been, up = wq.waits_for(q, x), set(), i
+    while up and up not in been:                                # a queue written by hand may name a piece as its own parent
         if up in names:
             return True
+        been.add(up)
         up = (q["items"].get(up) or {}).get("parent")
     return False

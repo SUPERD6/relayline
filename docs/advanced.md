@@ -140,9 +140,10 @@ usage limit counts as no try, with a yes or without. Under a yes, a piece that n
 When nobody else can take it either, `ccx q ls` says which limit it waits for and until when. Under a yes, a piece that writes does not wait until the one before it is accepted, if that one was done in a copy of its own, its check passed
 and an AI of another vendor reviewed it and found nothing: it begins in a new copy that already holds that work (of several pieces, all of it joined), and
 `ccx q ls` writes `built on q1, lands after` in its line. `ccx q accept --all-ready` then takes them in order, in one go; a later one never without
-the one it was built on. So when you turn the earlier one down, what was built on it cannot be accepted either and has to be done again.
+the one it was built on. So when you turn the earlier one down, what was built on it cannot be accepted either: it has to be done again, unless the earlier one is put right in its own copy (`ccx resume`) and accepted.
 Still waited for: a piece with no check, no review, or one by its own vendor only, with findings, "not verified", judged wrong, changed since, or one that changes the same place as
-another that is needed too. A piece that others wait for is therefore always reviewed, also when its change alone would not have asked for it. Not with `--gate`, `[worktree] base = "upstream"`, nor for a piece that
+another that is needed too. A piece that others wait for is therefore always reviewed, also when its change alone would not have asked for it: one more AI call at least, and when that finds something a round of repair and a second review.
+What was done before your yes counts too: a new `ccx q nod` in the middle of a list goes by the finished pieces as they are then. Not with `--gate`, `[worktree] base = "upstream"`, from a piece that went on in another's session (`--lanes`), nor for a piece that
 only reads or names a branch (`from_branch`). The answer of `ccx q run` says in `list` when to run it again (`next`: `now`, `at` a time, `no`; and `why`). A piece you add or change
 later, and everything after a `ccx stop` on the batch, waits for a new `ccx q nod`; `ccx q nod --off` takes the yes back, and
 the queue runs whatever is ready again. `ccx stop --all` stops the batches that run at that moment: one that waited
