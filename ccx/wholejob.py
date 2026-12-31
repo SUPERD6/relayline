@@ -19,7 +19,7 @@ from .happened import UNDO_LISTS
 # what a record says of the work, not of who was asked about it
 OF_THE_WORK = ("mode", "ok", "kind", "error", "review", "review_skip", "review_mode", "reviewer", "risk", "fix_round_not_started",
                "max_usd", "git_held", "files_before", "files_before_error", "open_before", "stop_requested", "namecheck", "edited_tests", "verdict",
-               "remote_main", "main_moved_from")
+               "remote_main", "main_moved_from", "also")
 OF_THE_CHECK = ("check", "pieces_not_tested", "check_not_run", "check_baseline", "checked_tree")
 CHECK_KINDS = (None, "ok", "ok_self_checked", "check_failed", "check_broken", "check_baseline_failed")
 SPENT = ("usd", "used", "usd_unknown", "used_unknown")
@@ -157,11 +157,6 @@ def _work(p, rec: dict) -> dict | None:
         return None if run is None or _closed(run, rec) or _gone(p, run, _ids(before)) else Earlier(p)(run)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):     # a damaged record
         return None
-
-
-def work_before(p, rec: dict) -> dict | None:
-    """The same for one record: the run that changed files last before this one, which only read."""
-    return _work(p, rec) if only_looked(rec) else None
 
 
 def works_of(p, rec: dict, all_of_them: bool = False) -> tuple[list[dict], str]:

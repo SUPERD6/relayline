@@ -35,6 +35,15 @@ def began_before(pid, when: float) -> bool:
     return bool(start) and (int(start[3:]) - 116444736000000000) / 1e7 <= when + 0.05
 
 
+def written(file: Path) -> str:
+    """What stands in `file`, for waiting until a process that was just started has written it: "" while it is not there, is empty,
+    or cannot be read yet: on Windows one that was just made, even by a rename, was seen and refused to open (#2365)."""
+    try:
+        return file.read_text(encoding="utf-8").strip()
+    except (FileNotFoundError, PermissionError):
+        return ""
+
+
 def noted(file: Path) -> list[int]:
     """The numbers written in `file` (by the processes themselves, or by what started them) that are still running and
     began before it was last written: a process that took a number over began after its first owner had ended."""

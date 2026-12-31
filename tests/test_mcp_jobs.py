@@ -17,7 +17,7 @@ from unittest import mock
 
 import pytest
 
-from _own_procs import noted
+from _own_procs import noted, written
 from ccx import firstchange, holds, jsonfile, ledger, mcp_handoff, mcp_jobs, nested, projects, recover, runners
 from ccx.autonomy import HOW
 from ccx.config import Paths
@@ -383,7 +383,7 @@ class TestJobs(JobsEnv):
             byhand = json.loads(self.ccx("run", "--from", "claude", "--to", "codex", "--mode", mode, "--cwd", str(self.repo), "--bg",
                                          task).stdout)["run_id"]
             locks, until = Paths(self.hub).state / "task-locks", time.time() + 20
-            while not any(byhand in f.read_text(encoding="utf-8") for f in locks.glob("*.run")) and time.time() < until:
+            while not any(byhand in written(f) for f in locks.glob("*.run")) and time.time() < until:
                 time.sleep(0.05)                                                   # its detached half holds the task from then on
             c = self.client()
             got = c.call("run", to="codex", mode=mode, task=task, request_id=mode)

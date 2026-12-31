@@ -18,12 +18,16 @@ class Request:
     resume_run: str | None = None   # earlier ccx run id to continue
     worktree: bool = False
     worktree_base: str | None = None   # head | upstream; None = [worktree] base (default head)
+    from_branch: str | None = field(default=None, kw_only=True)  # explicit local or remote-tracking worktree base
+    branch_name: str | None = field(default=None, kw_only=True)  # what the worktree's branch starts with, instead of ccx/
+    branch_preview: dict | None = field(default=None, kw_only=True)  # ref and commit used for file preflight
     escalate: bool | int | None = None
     label: str = ""
     model: str | None = None        # explicit model/effort (from task-routing or --model/--effort);
     effort: str | None = None       # when set, the escalation path comes from the routing ladder
     route: dict | None = None       # {b, rung, ladder, minutes, rubric, ...} — what learning needs
     fallback: bool = True           # on quota/rate limit, go on with the other agents
+    start_elsewhere: bool = False   # the tool it names has next to nothing left of its plan: begin on another, as after a quota stop
     own_folder: bool = False        # ccx made cwd for this run and throws it away: no project of the person's (firstchange.free). No flag sets it
     no_copy: bool = False           # start in a folder without git although nothing can be undone then (ccx/folders.py)
     stays: str = ""                 # why fallback is off when an earlier run decided it (takeover_run.inherit)
@@ -101,6 +105,8 @@ class Request:
     session_of: str | None = None       # a follow-up: the agent whose session it goes on in
     only_there: str = ""                # ... and why no other agent can go on with it
     reviewer_rungs: list[str] | None = None     # #1687: the rungs first_plan left out of a fix round for that
+    also: Path | None = None        # a second folder to change (--also), said only when a job is given out; then as looked at (alongside.of)
+    also_git: dict | None = field(default=None, repr=False)     # git_config_before of that one
     images: tuple[str, ...] = ()    # pictures named with it (--image), as paths ...
     pictures: list | None = field(default=None, repr=False)      # ... and all the job has, read (pictures.py): of the run before too
     private: bool = False           # add nothing of the person's own (see delegate._asked_by): a review of such a run

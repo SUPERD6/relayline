@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
+from _own_procs import written
 
 from ccx import chatdesk_window, cli, ui
 from ccx.config import paths
@@ -52,7 +53,7 @@ def test_opened_from_the_icon_there_is_nowhere_to_print(tmp_path):
     log = hub / "ccx" / "ui-window.log"
     try:
         for _ in range(1200):                                   # macOS may take long to look up the name of 127.0.0.1
-            if p.poll() is not None or log.exists() and "stops on its own" in log.read_text(encoding="utf-8"):
+            if p.poll() is not None or "stops on its own" in written(log):
                 break
             time.sleep(.05)
         said = log.read_text(encoding="utf-8")

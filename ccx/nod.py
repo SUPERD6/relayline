@@ -62,7 +62,8 @@ ASK_HINT = ("\n\nNobody is at hand while you work. If you cannot go on without s
 
 
 def _hash(it: dict) -> str:
-    said = json.dumps({k: it.get(k) for k in AGREED}, sort_keys=True, ensure_ascii=False)
+    keys = (*AGREED, *(k for k in ("from_branch", "from_ref") if k in it))  # keep existing approvals valid
+    said = json.dumps({k: it.get(k) for k in keys}, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(said.encode("utf-8", "surrogatepass")).hexdigest()[:32]
 
 
@@ -93,6 +94,9 @@ class Nod:
             writes = mode_of(it)["mode"] == "write"
             whole = self.covered.get(it.get("parent")) if it.get("part") else None
             agreed = rec["pieces"][i] == now if i in rec["pieces"] else whole and (whole[1] or not writes)
+            if whole and i not in rec["pieces"] and any(it.get(k) != q["items"][it["parent"]].get(k)
+                                                        for k in ("from_branch", "from_ref")):
+                agreed = False
             if agreed and i not in (rec.get("not") or ()):
                 self.covered[i] = now, writes
 
@@ -601,7 +605,10 @@ def ends(p, root: Path, cfg: dict, yes: Nod, before: str, stop: dict, say: str |
     if now["next"] != "now" or stands != before and (once or not kind):      # further, and then a limit: that holds
         return now
     left = [r for r in stop.get("results") or [] if r.get("skipped") and r["id"] in now["ids"]]
-    say = say or stop.get("ask") or stop.get("stopped") or next((r["skipped"] for r in left), None)
+    # each tool it waits for, at a limit it met at work or not started: a part of each, not all of the first
+    met = [s["ask"] for s in (stop, *yes.stops) if limit and s.get("kind") == "quota" and s.get("ask")]
+    waits = list(dict.fromkeys([*met, *(r["skipped"] for r in left)]))
+    say = say or not limit and (stop.get("ask") or stop.get("stopped")) or "; ".join(one_line(x, 280 // len(waits)) for x in waits)
     dated = yes.dated if limit else set(now["ids"]) <= {        # one for any tool: another may be back sooner
         i for i in back if q["items"][i].get("resume") or q["items"][i].get("to") not in (None, "auto")}
     no_money = not kind and set(now["ids"]) <= {r["id"] for r in left if r.get("refused") == "day_money"}

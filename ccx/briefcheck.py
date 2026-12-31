@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
 
 from .check_shell import only_commands
@@ -126,7 +127,8 @@ def _platform_problem(command: str, platform: str) -> bool:
 
 
 def check(brief: str, mode: str, cwd: Path, command: str | None = None, *,
-          platform: str | None = None, named_files: bool = False) -> list[dict[str, str]]:
+          platform: str | None = None, named_files: bool = False,
+          path_exists: Callable[[str], bool] | None = None) -> list[dict[str, str]]:
     """Return stable warning codes; existence checks read no file contents or directories."""
     platform = os.name if platform is None else platform
     warnings: list[dict[str, str]] = []
@@ -147,7 +149,7 @@ def check(brief: str, mode: str, cwd: Path, command: str | None = None, *,
         if platform == "nt" and value.startswith("/"):
             continue
         try:
-            exists = (cwd / value).exists()
+            exists = path_exists(value) if path_exists else (cwd / value).exists()
         except (OSError, ValueError):
             continue                    # inaccessible is Unknown, not missing
         if not exists:
@@ -165,7 +167,7 @@ def check(brief: str, mode: str, cwd: Path, command: str | None = None, *,
             if platform == "nt" and value.startswith("/"):
                 continue
             try:
-                exists = (cwd / value).exists()
+                exists = path_exists(value) if path_exists else (cwd / value).exists()
             except (OSError, ValueError):
                 continue
             if not exists:

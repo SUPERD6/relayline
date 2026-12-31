@@ -122,7 +122,8 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 `ccx q decide` 回答以后，它在原来的对话里接着做，不会先叫更强的模型替你猜着做完。在原来的对话里接着做的，还有最后那次再试，不会退回比它用过的更弱的型号。你开跑过、自己跑到头的单子，剩下的都在等回答
 或等补审（`review.late`）、或等你同意 AI 第一次改这里的文件（`ccx held 文件夹 --kind first --ok`；在网页上或 `ccx run` 开工前同意的，不会叫它开始）时，等的东西一到，ccx 自己再跑一次 `ccx q run`，你当时写的 `--max-usd`、`--max`、`--lanes` 照旧。
 你停掉的、带 `--once` 跑的、窗口被关掉的不会；里面有按量付费的、或者可能派给按量付费的，也不会，要你自己再跑。要改文件又只能共用项目文件夹的块
-（有没提交的改动，或者不在 git 里），点没点头都一块一块轮着做；点过头的，只读但带检查的块也不和它们同时跑。额度用完不算一次，点没点头都一样。`ccx q run` 的输出里 `list` 写明什么时候再运行
+（有没提交的改动，或者不在 git 里），点没点头都一块一块轮着做；点过头的，只读但带检查的块也不和它们同时跑。额度用完不算一次，点没点头都一样。点过头的单子里，点了名的那家包月快用完（用量过了 `quota.avoid_above`，
+出厂 80%）、用完后会或可能会接着扣钱时，还没开工的块也换一家开工，和做到一半额度用完时一样，回执里写明跳过了谁（`passed_over`）；别家也接不了的，`ccx q ls` 写明在等哪家的额度、等到什么时候。`ccx q run` 的输出里 `list` 写明什么时候再运行
 （`next`：`now` 现在、`at` 到某个时间、`no` 不用，`why` 是原因）。之后新加或改过的块要再点一次，对这一批
 `ccx stop` 以后也要再点；`ccx q nod --off` 是收回点头，队列又变回有什么就做什么。`ccx stop --all` 停的是那一刻在跑的几批：
 当时没在跑的一批，点过的头还在，`ccx stop --lift` 以后你再跑 `ccx q run` 就接着做。还没同意 AI 改这里的文件时，`ccx q nod` 当场就说（`first_change`），并给出要你输入的那一行；在那之前只做只读的块。
@@ -165,7 +166,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | 分组 | 选项 | 标签 |
 |---|---|---|
 | 任务 | `brief ...`（或 `--brief-file`、标准输入）、`--image 文件`（[图](features.zh.md#给它看一张图)）、`--user-task-file`、`--label`、`--cwd`、`--project`、`--rules-ok`、`--after 编号`（同一件活的下一段，换一家或换读写方式）、`--carry-on 哪家[:会话]`、`--old-stopped`、`--not-agent 编号`（接着做停在这里的一段对话，见[功能](features.zh.md)） | 普通功能；`--image` 和这四个实验性（假 CLI；`--carry-on` 另在真的 Claude Code、Antigravity 会话上各试过一次） |
-| 做什么、在哪做 | `--mode read\|write`、`--worktree`、`--no-worktree`、`--base head\|upstream`、`--new`、`--fork`、`--seat 名字`、`--mcp` | 普通功能；`--seat` 实验性（seat：只有假 CLI） |
+| 做什么、在哪做 | `--mode read\|write`、`--also 文件夹`（实验性：[两个仓库](features.zh.md#一件活改两个仓库)）、`--worktree`、`--no-worktree`、`--base head\|upstream`、`--from-branch 名字`、`--branch 开头`、`--new`、`--fork`、`--seat 名字`、`--mcp` | 普通功能。`--from-branch`、`--branch`、`--seat` 实验性（仅用模拟 CLI 验证） |
 | 验收 | `--check CMD`、`--review auto\|on\|off`、`--reviewer 哪家[:型号[:强度]]`、`--namecheck warn\|fail\|off`、`--strict-brief` | `--reviewer`（目前只用假 CLI 测过）和 `--strict-brief` 实验性；其余普通功能 |
 | 后台 | `--bg`、`--wait 秒` | 普通功能 |
 | 谁来做 | `--to`、`--from`、`--provider`、`--role`、`--model`、`--effort`（只和 `--model` 或 `--provider` 一起才生效）、`--tier T0..T4`、`--tradeoff save\|balanced\|fast\|cheapest`、`--no-escalate`、`--no-fallback`（只拦转别家，这次运行以后每次 `ccx resume` 也算，不拦换型号；`ask --no-fallback` 两样都拦） | `--tradeoff save` 是发布的默认值（没有测量把它和其他档位比过）；`--role` 实验性（角色：只有假 CLI）；`--provider` 用于 Kimi、GLM、Qwen、OpenRouter 时实验性（已适配，没真跑过；只有 DeepSeek 真跑过）；额度用完时默认切换到另一个智能体（`--no-fallback` 可关，该选项本身仍是普通功能）实验性（真的额度用完时换过一次，Antigravity 换到 Claude，当时还没写任何文件；其余只有假 CLI）；其余普通功能 |
@@ -175,7 +176,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | 自主和队列 | `--autonomy L0\|L1\|L2`、`--approved`、`--proposal`、`--task`、`--step`、`--quota 智能体=已用`、`--force`、`--again`（同一件活还在跑也再跑一份；和 `--carry-on` 一起用时，那段对话已经有运行接过也再接一次）、`--no-ab` | 普通功能（L0/L1）；`--autonomy L2` 实验性（自动合并的端到端尚未验证）；`--quota` 实验性（额度排序和改派：只有假 CLI 和回放样本） |
 | 先看看 | `--dry-run`：显示会试哪几档；什么也不跑 | 普通功能 |
 
-上面表里没写的其他命令选项：`ccx q add`（`--brief --dep --parent --check --minutes --mode --kind --to --budget --request-id --again --plan`）、
+上面表里没写的其他命令选项：`ccx q add`（`--brief --dep --parent --check --minutes --mode --from-branch --kind --to --budget --request-id --again --plan`）、
 `q ls`（`--gate --long`）、`q run` 和 `q resume`（`--max --once --lanes --gate --from --force --bg`）、`q accept`（`--all-ready --check --dry-run --into-protected`）、
 `q done`（`--ok --note`）、`q confirm`（`--all --ok --code`）、`q nod`（`--off`）、`verify` 的抽查（`--sweep --after-h --sample --list --days --project --state --include-evals
 --builtin --b --agent-id`）、`route` 和 `propose`（`--lead --ctx-files --ctx-tokens --lead-ctx --turns-left --requests
@@ -269,7 +270,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | `sessions.archive`（`after_run`）、`sessions.auto_archive_hours`（2） | 结束的子会话何时归档（`after_run`、`hours`、`off`）；环境变量 `CCX_NO_AUTO_ARCHIVE=1`、`CCX_NO_START_ARCHIVE=1` | 普通功能 |
 | `snapshots.end`（`false`） | 写入运行结束时的文件也存一份副本（[副本](features.zh.md#写入运行前后的副本)）；开工前那份一直都存 | 实验性（只用假 CLI 测过） |
 | `snapshots.no_git`（`false`） | 没用 git 的文件夹，写入运行前先存一份副本，`ccx undo` 在那里也能用；存不成就不开工，除非加 `--no-copy`（[说明](features.zh.md#没用-git-的文件夹也能撤回)） | 实验性（只用假 CLI 测过） |
-| `worktree.location`（`sibling`）、`worktree.fetch`（`true`）、`worktree.fetch_timeout`（15）、`worktree.base`（`head`） | worktree 放哪、从哪开始 | 普通功能；`worktree.location = inside` 实验性（只用假智能体 CLI 和 Git 验证，没用真实智能体 CLI，也没验证 Codex 项目信任继承） |
+| `worktree.location`（`sibling`）、`worktree.fetch`（`true`）、`worktree.fetch_timeout`（15）、`worktree.base`（`head`） | worktree 放哪、从哪开始 | 普通功能；`worktree.location = inside` 或指定文件夹 实验性（只用假智能体 CLI 和 Git 验证，没用真实智能体 CLI，也没验证 Codex 项目信任继承） |
 | `lanes.default`（0）、`lanes.max_tokens`（200000）、`lanes.max_blocks`（5） | `batch` 和 `q run` 的热车道 | 已测不推荐当默认（比十次新运行便宜约 40%，是一次合并运行的 4–5 倍；[报告](research/2026-10-25-warm-lanes.zh.md)） |
 | `wake.enabled`（`true`）、`wake.trust_socket`（`true`） | `--bg` 运行结束时给主导一行 | 普通功能；Codex 桌面唤醒钩子实验性（没实际跑过） |
 | `handoff.auto_wake`（`false`） | `ccx handoff` 投递时写入目标端下一轮定向唤醒提示（默认关闭；拒绝广播 `--to any`、自唤醒与回执循环；#1499） | 实验性（仅自动化测试，真实两端会话实测待补） |

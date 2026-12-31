@@ -14,8 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple
 
-from . import (assessment, gitpaths, handoff_receipt, handoff_receipt_store, ledger, oslock, owed, packs, project, readscope, recover, runners,
-               tidy, workspace)
+from . import (assessment, gitpaths, handoff_receipt, handoff_receipt_store, ledger, oslock, owed, packs, printed, project, readscope, recover, runners,
+               tidy, workspace, worktree_files)
 from .cliparts import left_of
 from .config import Paths
 from .fixrounds import NOTHING_RAN
@@ -515,15 +515,28 @@ def belongs(cwd: Path, root: Path) -> bool:
     """Is a run that worked in `cwd` one of the project at `root` (both canonical)? In it or in a worktree ccx made for it,
     and not in a project of its own that lies inside this one. Neither folder need exist any more."""
     beside = workspace.canonical(root.parent / workspace.SIBLING_WORKTREE_DIR / root.name)
-    if not (_same_or_inside(cwd, root) or _same_or_inside(cwd, beside)):
-        return False
     # A worktree holds a copy of its project's context file when that is in git: ask about the checkout it was made from.
     at = gitpaths.worktree_repo(cwd)
+    if any(gitpaths.place_of(d, root) for d in cwd.parents):
+        return True
+    # The folder that worktree.location names may lie in any project: whose the worktree is, its note says.
+    noted = any(gitpaths.noted_project(d) for d in cwd.parents if not _same_or_inside(root, d))          # asked in one: it is its own
+    if not (at and _same_or_inside(at, root) or not noted and (
+            _same_or_inside(cwd, root) or _same_or_inside(cwd, beside) or _behind_a_link(cwd, root))):
+        return False
     if not (at and _same_or_inside(at, root)):
         linked = next((d for d in (cwd, *cwd.parents) if _strictly_inside(d, root) and (d / ".git").is_file()), None)
         at = gitpaths._group(linked) if linked else cwd
         at = cwd if at == linked else at                # a submodule is no worktree
     return not any((d / ".ccx" / "context.md").exists() for d in (at, *at.parents) if _strictly_inside(d, root))
+
+
+def _behind_a_link(cwd: Path, root: Path) -> bool:
+    """Is it in a worktree of this project that lies elsewhere because <root>/.ccx/worktrees is a link (#1949)? Git says so
+    in the worktree itself: another project may use that place too, and one that is gone is nobody's."""
+    place = workspace.canonical(root / ".ccx" / "worktrees")
+    return (not _same_or_inside(place, root) and _strictly_inside(cwd, place)
+            and gitpaths._group(place / cwd.relative_to(place).parts[0]) == root)
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
@@ -630,8 +643,8 @@ def _made_by_tool(wt_path: Path, rel: str) -> bool:
 
 
 def _lost_with_it(wt_path: Path) -> dict | None:
-    """What `git worktree remove` would delete without a word, as `git status` does not show it: files git ignores and no
-    tool makes again (a folder ignored whole is one entry), and tracked ones git was told not to look at. Or a submodule:
+    """What `git worktree remove` would delete without a word, as `git status` does not show it: files git ignores that no
+    tool makes again and the main checkout does not have just so (a folder ignored whole is one entry), and tracked ones git was told not to look at. Or a submodule:
     git does not remove a worktree that has one. None: nothing."""
     tags = _git(wt_path, "ls-files", "-v", "-s", "-z")
     r = _git(wt_path, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory",
@@ -652,7 +665,7 @@ def _lost_with_it(wt_path: Path) -> dict | None:
             found += [f".ccx/{c.name}" for c in sorted((wt_path / x).iterdir())] if x == ".ccx/" else [x]
     except OSError:
         return {"reason": "status_unreadable"}
-    ignored = [x for x in found if not _made_by_tool(wt_path, x)]
+    ignored = [x for x in found if not _made_by_tool(wt_path, x) and not worktree_files.still_there(wt_path, x)]
     return {"reason": "ignored_files", "ignored": ignored[:_NAMED_MAX], "ignored_count": len(ignored)} if ignored else None
 
 
@@ -799,7 +812,8 @@ def _prune_worktrees(
             if wt_path == root_can:
                 continue
             # Only inspect linked worktrees strictly inside ccx's own worktree roots.
-            if not (_strictly_inside(wt_path, wt_sibling) or _strictly_inside(wt_path, wt_inside)):
+            if not (_strictly_inside(wt_path, wt_sibling) or _strictly_inside(wt_path, wt_inside)
+                    or gitpaths.place_of(wt_path.parent, root_can)):
                 continue
             wt_str = str(wt_path)
             branch = item.get("branch", "")
@@ -810,13 +824,13 @@ def _prune_worktrees(
             if item.get("locked"):
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "locked"})
                 continue
-            if not item.get("detached") and not short_branch.startswith("ccx/"):
+            if not item.get("detached") and not printed.branch_run(short_branch):
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "non_ccx_branch"})
                 continue
             if any(_strictly_inside(other, wt_path) for other in all_wt_paths):
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "has_nested_worktree"})
                 continue
-            run_id_hint = short_branch[len("ccx/"):] if short_branch.startswith("ccx/") else ""
+            run_id_hint = printed.branch_run(short_branch) or ""
             if (any(_same_or_inside(a, wt_path) for a in active_cwds)
                     or wt_path.name in protected_run_ids
                     or (run_id_hint and run_id_hint in protected_run_ids)):
@@ -979,12 +993,14 @@ def not_ccxs(root: Path, cwd: Path | None = None, leave: frozenset[Path] = froze
             continue
     # ccx's own, of this checkout and of any other: those are for `ccx project prune` there
     # (`root` by itself: for a submodule git names its git folder as the first one)
-    ccxs = {d for c in ([root, *(c for c, _ in items)] if top == root else ()) for d in workspace.worktree_places(c)}
+    checkouts = {root, *(c for c, _ in items)} if top == root else set()
+    ccxs = {d for c in checkouts for d in workspace.worktree_places(c)}
     found = []
     # The first one is the main checkout, also when the project is a linked worktree itself.
     for wt, item in items[1:]:
         branch = (item.get("branch") or "").removeprefix("refs/heads/")
-        ours = not ccxs.isdisjoint(wt.parents) and (item.get("detached") or branch.startswith("ccx/"))
+        ours = ((not ccxs.isdisjoint(wt.parents) or any(gitpaths.place_of(wt.parent, c) for c in checkouts))
+                and (item.get("detached") or printed.branch_run(branch)))
         if not ours and wt != top and os.path.lexists(wt):
             found.append((wt, branch, item))
     if not found:
@@ -1175,7 +1191,7 @@ def summed_up(worktrees: list[dict]) -> dict:
     return {"count": len(worktrees), "bytes": sum(w["bytes"] for w in worktrees), "by_state": kinds,
             "list": worktrees[:_NAMED_MAX],
             "note": "ccx clears none of these from here: it did not make the branch or the folder, or the project is only a "
-                    "folder of the repository. Those that are `merged` hold nothing that is not in git elsewhere, and no "
+                    "folder of the repository. Those that are `merged` hold nothing that is not in git or the main checkout, and no "
                     "run of ccx needs them. Whether another program is still at work there ccx cannot tell: remove them in "
                     "the program that opened them."}
 
