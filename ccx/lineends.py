@@ -20,7 +20,7 @@ from .keyfiles import is_key
 from .logfile import to_disk
 from .osproc import git_exe
 from .runners import real_objects
-from .untracked import blocked_parents, undo_path
+from .untracked import blocked_parents, file_bytes, undo_path
 
 FILE = "ends.json"
 LOOK_S = 4.0                    # seconds to read files for this before a run; of those after that only the size is kept,
@@ -184,7 +184,7 @@ def _links(repo: Path, base: str, names: list[str]) -> list[str]:
             if said.startswith(b"120000 "):
                 f, text = undo_path(repo / os.fsdecode(name)), _git(repo, "cat-file", "blob", said.split()[2].decode("ascii"))
                 with suppress(OSError):             # without links (Windows) git writes a file with that text
-                    now = os.fsencode(os.readlink(f)) if stat.S_ISLNK(os.lstat(f).st_mode) else f.read_bytes()
+                    now = os.fsencode(os.readlink(f)) if stat.S_ISLNK(os.lstat(f).st_mode) else file_bytes(f)
                     if now.replace(b"\\", b"/") == text.replace(b"\\", b"/"):
                         out.append(os.fsdecode(name))
     return out

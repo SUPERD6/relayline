@@ -6,7 +6,7 @@ import posixpath
 import re
 from collections.abc import Callable
 
-from .changed import CODE_SUFFIXES, OLD_TEXT_UNKNOWN, _norm, is_test_file
+from .changed import CODE_SUFFIXES, OLD_TEXT_UNKNOWN, ONLY_ADDED, _norm, is_test_file
 
 # Files that decide which tests run and what counts as a failure, by the kind of words in them. A test left alone but
 # no longer run passes too. _LEAVES: a line that leaves tests out; _CHOOSES: one that picks them, read only in a file
@@ -229,6 +229,8 @@ def edited_tests(diff: str, lost: Callable[[str, str], bool] | None = None) -> l
       chooses which tests run or what counts as a failure; in a new file only a line that leaves tests out."""
     out: list[str] = []
     for old, new, lines in _files(diff):
+        if lines and f"{lines[0]}\n" == ONLY_ADDED:                          # in force before the run as it is now
+            continue
         if _changes_the_rules(old, new, lines):
             name = new if new and is_test_settings(new) else old
         elif old and is_test_file(old) and (any(ln.startswith("-") for ln in lines) or _norm(old).endswith(

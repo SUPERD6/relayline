@@ -28,7 +28,7 @@ from pathlib import Path
 
 from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, leftcopy, ledger, notin, own_files, plan_check,
                printed, queue as wq, staging, stillthere, testcmd, unfinished, wholejob)
-from .assessment import assess, late_problems, not_seen_to_run, open_issues
+from .assessment import assess, late_problems, not_seen_to_run, open_issues, review_status
 from .config import paths
 from .jsonfile import read_json
 from .keyfiles import is_key
@@ -65,6 +65,17 @@ def _assessment(p, it: dict | None) -> dict:
     it = it or {}
     rec = _rec(p, wq.run_that_counts(it))
     return {"assessment": assess(wholejob.whole(p, rec))} if rec else {}
+
+
+def not_reviewed(p, it: dict) -> str:
+    """Why nobody else has looked at this piece though a review was due, in one line; "" when somebody has, or none was asked for."""
+    from .transcript import redact_words
+    rec = _rec(p, wq.run_that_counts(it)) or {}
+    review = rec.get("review")
+    if review_status(rec) not in (("not-run", "missing", "owed") if isinstance(review, dict) else ("not-run",)):
+        return ""
+    why = redact_words(str((review or {}).get("error") or (review or {}).get("summary") or ("not yet" if review else "it was stopped")), commits=True)
+    return printed.one_line(why if why.startswith("not reviewed") else f"not reviewed: {why}", 200)
 
 
 def already_in(root: Path, q: dict, it: dict) -> str:
@@ -1100,6 +1111,9 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             halt = (f"stopped: the joint check, a hook or somebody left changes in tracked files "
                     f"({', '.join(dirty[:5])}); commit or discard them, then accept the rest")
             out.setdefault("dirty_after", []).append({"id": i, "files": dirty})
+    for x in out["accepted"]:
+        if why := not_reviewed(p, items[x["id"]]):
+            x["not_reviewed"] = why
     if out["accepted"]:
         out.update({k: v for k, v in wq.settle(root).items() if k in ("unblocked", "not_updated")})
         if "not_updated" not in out and wq.ready(wq.judged(p, wq.load(root))):
