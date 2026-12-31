@@ -24,8 +24,8 @@ from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
 from ..available import why_not_paid
 from ..check_shell import refuse_unless_every_line_runs
-from ..delegate import (ModelNotAllowed, ModuleHeld, NotInstalled, NotReadOnly, Request, can_start, check_left, check_listed, depth_guard,
-                        refuse_if_busy, require_installed, require_space, run)
+from ..delegate import (BRANCH_NEEDS, ModelNotAllowed, ModuleHeld, NotInstalled, NotReadOnly, Request, can_start, check_left, check_listed,
+                        depth_guard, refuse_if_busy, require_installed, require_space, run)
 from ..gitpaths import worktree_repo
 from ..gitstate import STALE_WHY, TURNS_WHY, clean, in_git, left_behind
 from ..receipt import compact, human_summary, recap
@@ -33,7 +33,7 @@ from ..agents import find_bin
 from ..rungs import split_rung
 from ..takeover_run import itself_since
 from ..stop import DispatchStopped, dispatch_guard
-from ..workspace import BranchUnavailable, branch_has_path, branch_start, canonical, missing_test_paths
+from ..workspace import BranchUnavailable, branch_has_path, branch_start, canonical, missing_test_paths, place_preview
 from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, answer_out as _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
     apply_mode, auto_agents, auto_pool, cash_ready, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
     picked_tier,
@@ -616,7 +616,7 @@ def dispatch_op(a, root: Path, *, project: str | None = None, executor: str | No
                    "mcp", "context", "seat", "new", "fork", "force", "autonomy", "task", "step", "risk", "namecheck")
     payload.update({key: getattr(a, key, None) for key in options})
     # Only when given: a yes from before the option existed stays valid.
-    for key in ("reviewer", "max_tokens", "after", "max_usd", "from_branch"):
+    for key in ("reviewer", "max_tokens", "after", "max_usd", "from_branch", "branch"):
         if getattr(a, key, None) is not None:
             payload[key] = getattr(a, key)
     if getattr(a, "no_copy", False):
@@ -985,6 +985,15 @@ def _run_task(a, admission, held) -> int:
     runs_with = {**vars(a), "check": typed, "mode": apply_mode(_run_spec(a, text))["mode"]} if role else {}
     if not_taken := role and roles.notice(role_settings, runs_with):
         print(f"ccx: {not_taken}", file=sys.stderr, flush=True)
+    named = getattr(a, "branch", None)
+    if (copy := a.worktree and apply_mode(_run_spec(a, text))["mode"] == "write") and a.bg or named is not None:
+        try:                                     # the place and the branch, as the run itself would refuse them
+            if named is not None and (before or not copy):
+                raise ValueError(BRANCH_NEEDS)
+            place_preview(folder, named, getattr(a, "base", None), branch)
+        except ValueError as e:
+            _bg_refused(p, a, _caller(a.caller), str(e), next_step="put right what it names, then run it again")
+            raise
     own_id = None
     if not dry_run:
         going, own_id = _still_going(p, a, held)
@@ -1213,7 +1222,7 @@ def _run_task(a, admission, held) -> int:
     if proj:
         text = f"{proj['header']}\n\n{text}"
     req = Request(brief=text, user_task=_user_task(a) if before else user_task,
-                  from_branch=getattr(a, "from_branch", None), branch_preview=branch,
+                  from_branch=getattr(a, "from_branch", None), branch_preview=branch, branch_name=getattr(a, "branch", None),
                   worktree=a.worktree, worktree_base=getattr(a, "base", None), task=a.task, step=a.step, mcp=True if a.mcp else None,
                   lead_session=lead, resume_run=prev, continued=bool(prev and not before), fork_lead=fork,
                   explicit_session=bool(a.seat or before), not_agent=tuple(a.not_agent or ()) if before else (),
@@ -1344,6 +1353,8 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
           **({"max_usd_unpriced": unpriced} if unpriced else {}),
           **({"max_usd_late": late} if late else {}),          # #1616: with a cap and a CLI that reports only at its end
           **({"pushing": pushing} if (pushing := remotemain.told(Path(req.cwd)) if req.mode == "write" else None) else {}),
+          **({"worktree": place_preview(req.cwd, req.branch_name, req.worktree_base, req.branch_preview)}
+             if req.worktree and req.mode == "write" and not req.resume_run else {}),
           "route": _shown_route(route),
           "hint": "nothing ran; run the same command without --dry-run to delegate it"})
     human_tail([f"Rung: {reasons_text(why)}", "Cost: $0 (dry run, nothing ran)",
@@ -2986,6 +2997,8 @@ def register(sub) -> None:
                    "HEAD with a note). ccx fetches only that upstream first when [worktree] fetch is on (default)")
     base.add_argument("--from-branch", metavar="NAME", help="experimental; with --worktree: start a write run from an existing "
                       "local or remote-tracking branch (e.g. topic or origin/topic), without fetching")
+    r.add_argument("--branch", metavar="START", help="with --worktree: what the name of its new branch starts with, then "
+                   "comes the run id (team/ gives team/20300131-093000-1a2b; default ccx/). --dry-run shows folder and branch")
     adv.add_argument("--quota", action="append", metavar="AGENT=USED",
                    help="share of a subscription's quota already used (claude=0.8; default: read by ccx, "
                         "`ccx quota`); the fuller it is, the dearer that quota is priced, so pay-per-token "

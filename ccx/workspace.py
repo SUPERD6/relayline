@@ -19,15 +19,15 @@ import threading
 import time
 import unicodedata
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
-from . import childenv, diskroom, happened, holds, keptgit, lead, ledger, lineends, notkept, own_files, printed, staging, swap, undoback, waitlist, without, worktree_files
+from . import childenv, diskroom, gitpaths, happened, holds, keptgit, lead, ledger, lineends, notkept, own_files, printed, staging, swap, undoback, waitlist, without, worktree_files
 from .awake import Awake
 from .check_programs import CMD_INTERNAL
-from .config import Paths, check_no_cwd_exe, check_skip_new_programs, hub_dir, load_config, worktree_location
+from .config import WORKTREE_LOCATIONS, Paths, check_no_cwd_exe, check_skip_new_programs, hub_dir, load_config, worktree_location
 from .newname import rename_new
 from .gitpaths import SIBLING_WORKTREE_DIR, _known, _readable, unquoted, canonical, worktree_repo, z_names
-from .jsonfile import atomic_json
+from .jsonfile import atomic_json, atomic_text
 from .keyfiles import is_key
 from .outlived import outlived
 from .recover import _look_for_undo
@@ -50,6 +50,8 @@ def worktree_path(root: Path, run_id: str, location: str = "sibling") -> Path:
     root = canonical(root)
     if location == "inside":
         return canonical(root / ".ccx" / "worktrees" / run_id)
+    if location != "sibling":           # a folder for the worktrees of all projects: two of them may have one name
+        return canonical(Path(location) / SIBLING_WORKTREE_DIR / gitpaths.place_name(root) / run_id)
     return canonical(root.parent / SIBLING_WORKTREE_DIR / root.name / run_id)
 
 
@@ -63,6 +65,37 @@ def made_by_ccx(folder: Path) -> bool:
     """Is it, by its name, a place where ccx puts worktrees (`worktree_path`), of any project?"""
     up = folder.parent
     return up.parent.name == SIBLING_WORKTREE_DIR or (up.name, up.parent.name) == ("worktrees", ".ccx")
+
+
+def _named_folder(root: Path, wt: Path, location: str, look: bool = False) -> None:
+    """Get the folder that worktree.location names ready for this project, with the note by which ccx knows later whose the
+    worktrees in it are. Raises before anything is made when it cannot be used; `look`: only that."""
+    folder = canonical(location)
+    if not folder.is_dir():
+        raise ValueError(f"worktree.location: there is no folder {folder}. Make it first, or set another place")
+    if folder.is_relative_to(root):
+        raise ValueError(f"worktree.location: {folder} is in the project itself; for that, set it to inside")
+    if wt.parent.parent != folder / SIBLING_WORKTREE_DIR:
+        raise ValueError(f"worktree.location: a link in {folder} leads elsewhere, to {wt.parent}")
+    if look:
+        return
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    if gitpaths.noted_project(wt.parent) is None:
+        atomic_text(wt.parent / gitpaths.PROJECT_NOTE, str(root))
+    if worktree_repo(wt) != root:
+        raise ValueError(f"worktree.location: {wt.parent / gitpaths.PROJECT_NOTE} names another project")
+
+
+def branch_name(start: str | None, run_id: str) -> str:
+    """The branch of a run's worktree: ccx/<run id>, or what the person wants its name to start with and then the run id.
+    So it is always a new one, and ccx knows it again (`printed.branch_run`)."""
+    if start is None:
+        return f"ccx/{run_id}"
+    name = f"{start}{'' if start.endswith(('/', '-')) else '-'}{run_id}"
+    if not printed.plain_name(start) or start.startswith("refs/") or subprocess.run(
+            [git_exe(), "check-ref-format", "--branch", name], capture_output=True, env=real_objects()).returncode:
+        raise ValueError(f"--branch {printed.one_line(start, 80)!r} cannot start a branch name: letters, digits and . _ - /, such as team/ or fix-login")
+    return name
 
 
 def _worktree_lock(root: Path) -> threading.Lock:
@@ -224,6 +257,30 @@ def base_preview(cwd: str | Path, base: str | None = None) -> dict:
                        "the worktree starts from the local HEAD. Use --base upstream, or git pull first"}
 
 
+def place_preview(cwd: Path, name_start: str | None = None, base: str | None = None, branch: dict | None = None) -> dict:
+    """What `make_worktree` would make now, for `ccx run --dry-run`; and what it would refuse, raised before anything is
+    made. The commit is by local refs, without a fetch. {} outside git, where the run itself says so."""
+    from .config import worktree_base
+    rc, top = _git(cwd, "rev-parse", "--show-toplevel")
+    if rc:
+        return {}
+    root, cfg = canonical(top), load_config()
+    location = worktree_location(cfg)
+    wt = worktree_path(root, "RUN_ID", location)
+    if location not in WORKTREE_LOCATIONS:
+        _named_folder(root, wt, location, look=True)
+    if branch is None:
+        rc, sha = 1, ""
+        if (base or worktree_base(cfg)) == "upstream":
+            rc, sha = _git(root, "rev-parse", "--verify", "-q", "@{upstream}^{commit}")
+        branch = {"base_sha": sha if rc == 0 else _git(root, "rev-parse", "--verify", "-q", "HEAD^{commit}")[1]}
+    name = branch_name(name_start, "RUN_ID")
+    for up in [str(x) for x in PurePosixPath(name).parents][:-1]:       # git has no room for team/x beside a branch `team`
+        if _git(root, "show-ref", "--verify", "-q", f"refs/heads/{up}")[0] == 0:
+            raise ValueError(f"--branch: there is a branch {printed.shown(up)}, and git takes no branch {printed.shown(up)}/... beside it")
+    return {"folder": str(wt), "branch": name, "from": branch["base_sha"] or None}
+
+
 def _resolve_base(root: Path, cfg: dict, base: str) -> tuple[str | None, dict]:
     """(start point for `git worktree add`, facts for the run record). Every warning is printed here, before the
     sub-agent starts. head: start point None (git's default, HEAD), base_behind = how far HEAD trails the upstream.
@@ -270,8 +327,9 @@ def _resolve_base(root: Path, cfg: dict, base: str) -> tuple[str | None, dict]:
 
 
 def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | None = None,
-                  base: str | None = None, from_branch: str | None = None, branch_preview: dict | None = None) -> Path:
-    """A new worktree on branch ccx/<run_id> in the configured location (beside the repo by default), started from
+                  base: str | None = None, from_branch: str | None = None, branch_preview: dict | None = None,
+                  name_start: str | None = None) -> Path:
+    """A new worktree on a branch of its own (`branch_name`) in the configured location (beside the repo by default), started from
     `base`: head = the local HEAD, upstream = the current branch's upstream; None = [worktree] base (default head).
     `from_branch` instead pins an existing local or remote-tracking branch without fetching.
     Threads of this process (the writers of one `ccx q run`
@@ -300,14 +358,15 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
         start, info = _resolve_base(root, cfg, base)
     if base_info is not None:
         base_info.update(info)
-    wt = worktree_path(root, run_id, location)
+    wt, branch = worktree_path(root, run_id, location), branch_name(name_start, run_id)
+    if location not in WORKTREE_LOCATIONS:
+        _named_folder(root, wt, location)
     if location == "inside":
         if _git(root, "check-ignore", "-q", ".ccx/")[0] != 0:
             print("ccx: warning: worktree.location = inside, but git does not ignore .ccx/ in "
                   f"{root}. Add .ccx/ to {root / '.gitignore'} to keep worktrees out of git status; "
                   "ccx will not edit .gitignore.", file=sys.stderr)
     wt.parent.mkdir(parents=True, exist_ok=True)
-    branch = f"ccx/{run_id}"
     with _worktree_lock(root):
         # start is a commit, which never sets up tracking; --no-track stays as a guard (branch.autoSetupMerge)
         args = ["--no-track", "-b", branch, str(wt), start] if start else ["-b", branch, str(wt)]

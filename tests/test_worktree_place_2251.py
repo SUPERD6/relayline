@@ -1,0 +1,215 @@
+"""The person says where the working folders go and what their branches are called (#2251), and ccx still knows later whose
+they are: to put a run in, take it out again, clear away what is in and leave everything else alone (#1949)."""
+import json
+import os
+import socket
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+from ccx import cli, closing, gitpaths, grant_dispatch, guardrails, leftover, printed, same_task, whochanged, workspace
+from ccx.commands import delegation
+from ccx.config import Paths
+from ccx.gitpaths import canonical
+from test_project_close import proj, record  # noqa: F401
+from test_queue_accept import AcceptEnv, git
+
+A, B = "20300131-093000-1a2b", "20300131-093000-3c4d"
+
+
+class TestPlace(AcceptEnv):
+    def setUp(self):
+        super().setUp()
+        self.repo()
+        self.folder = canonical(self.work.parent) / "my trees"
+        self.folder.mkdir()
+        self.j("config", "set", "worktree.location", str(self.folder))
+        self.env["FAKE_WRITE"] = "shared.txt=agent"
+
+    def go(self, *args):
+        return self.j("run", "--from", "user", "--to", "codex", "--tier", "T1", "--mode", "write", "--review", "off",
+                      "--worktree", *args, "edit shared.txt")
+
+    def test_a_run_in_the_named_folder_goes_in_comes_out_and_is_cleared_away(self):
+        said = self.go("--branch", "team/", "--dry-run")["worktree"]
+        assert said["branch"] == "team/RUN_ID" and said["from"] == git(self.work, "rev-parse", "HEAD")
+        assert Path(said["folder"]).is_relative_to(self.folder) and not list(self.folder.iterdir())
+        rid = self.go("--branch", "team/")["run_id"]
+        rec, wt = self.rec(rid), Path(self.rec(rid)["cwd"])
+        assert str(wt) == said["folder"].replace("RUN_ID", rid) and rec["branch"] == f"team/{rid}"
+        assert f"worktree {wt.as_posix()}\n" in git(self.work, "worktree", "list", "--porcelain").replace("\\", "/")
+        assert git(self.work, "branch", "--show-current") == "work" and gitpaths.worktree_repo(wt) == canonical(self.work)
+        assert not git(self.work, "branch", "--list", "ccx/*")
+
+        p, root = Paths(self.hub), canonical(self.work)
+        assert guardrails.belongs(wt, root) and not guardrails.not_ccxs(root)
+        assert guardrails.belongs(wt, wt) and guardrails.belongs(wt / "deep", wt)          # asked in the worktree itself, as beside the project
+        assert not guardrails.prune_project(root, p, apply=True)["worktrees"]["removed"] and wt.is_dir()     # work is in it
+        git(wt, "commit", "-qam", "done")
+        self.j("verify", rid, "--ok", "1")
+        got = self.accept(rid)["accepted"]
+        assert [x["run"] for x in got] == [rid], got
+        assert (self.work / "shared.txt").read_text(encoding="utf-8").strip() == "agent"
+        assert self.j("undo", rid, "--apply")["applied"]
+        assert (self.work / "shared.txt").read_text(encoding="utf-8").strip() == "base"
+        assert (wt / "shared.txt").read_text(encoding="utf-8").strip() == "agent"        # its own copy keeps it
+
+    def test_what_is_in_is_cleared_away_also_when_the_setting_is_another_now(self):
+        rid = self.go("--branch", "fix-login")["run_id"]
+        wt = Path(self.rec(rid)["cwd"])
+        git(wt, "commit", "-qam", "done")
+        self.j("config", "set", "worktree.location", "sibling")
+        p, root = Paths(self.hub), canonical(self.work)
+        base = git(root, "branch", "--list", "main", "master", "--format=%(refname:short)")
+        git(root, "checkout", "-q", base)
+        look = guardrails.prune_project(root, p)["worktrees"]
+        assert [(w["branch"], w["reason"]) for w in look["kept"]] == [(f"fix-login-{rid}", "unmerged_commits")]
+        git(root, "merge", "-q", f"fix-login-{rid}")
+        self.j("verify", rid, "--ok", "1")
+        got = guardrails.prune_project(root, p, apply=True)["worktrees"]
+        assert [w["path"] for w in got["removed"]] == [str(wt)] and not wt.exists(), got
+        assert gitpaths.worktree_repo(wt) == root and git(root, "rev-parse", f"fix-login-{rid}")          # the branch stays
+
+    def test_the_list_that_an_uninstall_leaves_names_them(self):
+        rid = self.go("--branch", "team/")["run_id"]
+        wt = Path(self.rec(rid)["cwd"])
+        said = " ".join(leftover._projects(Paths(self.hub)))
+        assert str(wt.parent) in said and "`git branch" in said, said
+
+    def test_with_the_note_or_the_drive_gone_ccx_still_knows_them(self):
+        rid = self.go("--branch", "ccx/fix")["run_id"]
+        wt, p, root = Path(self.rec(rid)["cwd"]), Paths(self.hub), canonical(self.work)
+        assert self.rec(rid)["branch"] == f"ccx/fix-{rid}"
+        own = wt.parent / "own"                                   # one the person made in that folder: never cleared from here
+        git(root, "worktree", "add", "-q", "-b", "mine", str(own), "HEAD")
+        note = wt.parent / ".project"
+        for said in (None, b"", b"some/where"):
+            note.unlink(missing_ok=True)
+            if said is not None:
+                note.write_bytes(said)
+            assert guardrails.belongs(wt, root)
+            look = guardrails.prune_project(root, p, apply=True)["worktrees"]
+            assert {(w["branch"], w["reason"]) for w in look["kept"]} >= {(f"ccx/fix-{rid}", "dirty_working_tree"), ("mine", "non_ccx_branch")}
+            assert own.is_dir() and wt.is_dir()
+        self.folder.rename(self.folder.with_name("unplugged"))
+        assert str(wt.parent) in " ".join(leftover._projects(p))
+        assert guardrails.belongs(wt, root) and not guardrails.belongs(wt, root.parent / "other")
+        look = guardrails.prune_project(root, p, apply=True)["worktrees"]
+        assert not look["removed"] and (self.folder.with_name("unplugged") / wt.relative_to(self.folder)).is_dir(), look
+        assert f"ccx/fix-{rid}" in git(root, "branch", "--list", "ccx/*")
+
+    def test_a_folder_that_lies_in_another_project_does_not_make_them_that_ones(self):
+        other = canonical(self.work.parent) / "other"
+        trees = other / "trees"
+        trees.mkdir(parents=True)
+        git(other, "init", "-q")
+        self.j("config", "set", "worktree.location", str(trees))
+        wt = Path(self.rec(self.go()["run_id"])["cwd"])
+        assert wt.is_relative_to(other) and guardrails.belongs(wt, canonical(self.work)) and not guardrails.belongs(wt, other)
+
+    def test_a_branch_that_starts_like_ccxs_own_is_taken_in_too(self):
+        rid = self.go("--branch", "ccx/fix-login")["run_id"]
+        git(Path(self.rec(rid)["cwd"]), "commit", "-qam", "done")
+        self.j("verify", rid, "--ok", "1")
+        assert [x["run"] for x in self.accept(rid)["accepted"]] == [rid]
+
+    def test_two_projects_of_one_name_do_not_meet(self):
+        other = canonical(self.work.parent) / "elsewhere" / self.work.name
+        other.mkdir(parents=True)
+        git(other, "init", "-q")
+        git(other, "commit", "-q", "--allow-empty", "-m", "base")
+        with mock.patch.dict(os.environ, self.env):
+            a, b = workspace.make_worktree(self.work, A), workspace.make_worktree(other, B)
+        root = canonical(self.work)
+        assert (gitpaths.worktree_repo(a), gitpaths.worktree_repo(b)) == (root, other)
+        assert guardrails.belongs(a, root) and not guardrails.belongs(b, root)
+        # what another project has in the same folder is not cleared from here, whatever the names say
+        assert not guardrails.prune_project(root, Paths(self.hub), apply=True)["worktrees"]["errors"] and b.is_dir()
+
+    def refused(self, *args):
+        r = self.ccx("run", "--from", "user", "--to", "codex", "--tier", "T1", "--mode", "write", "--review", "off", *args,
+                     "edit shared.txt")
+        assert r.returncode and not self.calls() and not list(self.folder.glob("*/*/2*")), r.stdout + r.stderr
+        assert len(git(self.work, "worktree", "list").splitlines()) == 1 and git(self.work, "branch", "--list", "*-*") == ""
+        return r.stdout + r.stderr
+
+    def test_a_branch_name_that_cannot_be_is_refused_before_anything_is_made(self):
+        for start in ("-x", "a b", "refs/heads/x", "x..y", "a//b", "$(x)", ".x", ""):
+            for bg in ((), ("--bg",)):
+                assert "--branch" in self.refused("--worktree", f"--branch={start}", *bg), start
+        for how in ((), ("--bg",), ("--dry-run",)):
+            assert "--worktree" in self.refused("--branch", "team/", *how), how
+            assert "write run" in self.refused("--worktree", "--branch", "team/", "--mode", "read", *how), how
+        git(self.work, "branch", "team")                          # git has no room for team/... beside it
+        for how in ((), ("--bg",), ("--dry-run",)):
+            assert "branch team" in self.refused("--worktree", "--branch", "team/", *how), how
+
+    def test_a_folder_that_cannot_be_used_is_refused_before_anything_is_made(self):
+        def wrong(at, bg=()):
+            Paths(self.hub).settings.write_text(f"[worktree]\nlocation = {json.dumps(str(at))}\n", encoding="utf-8")
+            return self.refused("--worktree", *bg)
+        for bg in ((), ("--bg",)):
+            assert "no folder" in wrong(self.folder / "gone", bg)
+            assert "set it to inside" in wrong(self.work, bg)
+            assert "full path" in wrong("some/where", bg)
+        r = self.ccx("config", "set", "worktree.location", str(self.folder / "gone"))
+        assert r.returncode and "Make it first" in r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("name, run", [
+    (f"ccx/{A}", A), ("ccx/demo-q2", "demo-q2"), (f"team/{A}", A), (f"fix-login-{A}", A), (f"a/b-{A}", A), (f"ccx/fix-login-{A}", A),
+    (f"ccx/team/{A}", A),
+    ("main", None), ("team/fix", None), (f"x{A}", None), (f"team/{A}-more", None), (f"team/{A}\n", None), ("", None), (None, None)])
+def test_which_branches_are_ccxs(name, run):
+    assert printed.branch_run(name) == run
+
+
+def test_a_note_that_is_no_note_changes_nothing(tmp_path):
+    wt = canonical(tmp_path) / ".ccx-worktrees" / "repo" / A
+    wt.mkdir(parents=True)
+    for said in (b"", b"some/where", b"\xff\xfe"):
+        (wt.parent / ".project").write_bytes(said)
+        assert gitpaths.worktree_repo(wt) == canonical(tmp_path) / "repo"
+
+
+def test_worktrees_behind_a_link_are_of_the_project_git_says(proj, tmp_path):  # noqa: F811
+    root, p = proj
+    store = canonical(tmp_path) / "store"
+    store.mkdir()
+    try:
+        (root / ".ccx" / "worktrees").symlink_to(store, target_is_directory=True)
+    except OSError:
+        if os.environ.get("CI"):
+            raise
+        pytest.skip("this account cannot make symbolic links")
+    wt = workspace.worktree_path(root, A, "inside")
+    git(root, "worktree", "add", "-q", "-b", f"ccx/{A}", str(wt), "HEAD")
+    assert wt.parent == store and guardrails.belongs(wt, root) and guardrails.belongs(wt / "deep", root)
+    other = canonical(tmp_path) / "other"
+    other.mkdir()
+    git(other, "init", "-q")
+    git(other, "commit", "-q", "--allow-empty", "-m", "base")
+    git(other, "worktree", "add", "-q", "-b", f"ccx/{B}", str(store / B), "HEAD")
+    assert not guardrails.belongs(store / B, root) and not guardrails.belongs(store / "gone", root)
+    record(p, wt, A, state="running", host=socket.gethostname(), ccx_pid=os.getpid())
+    said = closing.close(root, p, anyway=True)
+    assert (said["mode"], said["why"]) == ("refused", "running"), said
+
+
+def test_two_notes_that_name_each_other_are_not_followed_for_ever(tmp_path):
+    a, b = (canonical(tmp_path) / ".ccx-worktrees" / x / A for x in ("a", "b"))
+    for one, other in ((a, b), (b, a)):
+        one.mkdir(parents=True)
+        (one.parent / ".project").write_text(str(other), encoding="utf-8")
+    assert whochanged._main(a) in (a, b) and not guardrails.belongs(a, canonical(tmp_path) / "x")
+
+
+def test_a_yes_and_the_same_task_are_for_that_branch_name(tmp_path):
+    def said(*more):
+        a = cli.parse(["run", "--to", "codex", "--mode", "write", "--worktree", "--cwd", str(tmp_path), *more, "edit it"])
+        return (delegation.dispatch_op(a, tmp_path, executor="codex", mode="write", brief="edit it")["payload"],
+                grant_dispatch.operation(Paths(tmp_path / "hub"), a)["payload"], same_task.key(a, "edit it"))
+    plain, team, fix = said(), said("--branch", "team/"), said("--branch", "fix")
+    assert all(len({json.dumps(x[i], sort_keys=True, default=str) for x in (plain, team, fix)}) == 3 for i in range(3))
+    assert not any("branch" in x for x in plain[:2])                 # a yes from before the option existed still fits

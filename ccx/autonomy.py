@@ -31,7 +31,7 @@ from . import ledger, oslock, projects, staging
 from .assessment import assess
 from .config import Paths, keep_hub_words, load_config, paths
 from .jsonfile import atomic_json, read_json
-from .printed import _is_run_id, folder, plain_name, shown
+from .printed import _is_run_id, branch_run, folder, made_branch, plain_name, shown
 from .project import find_root, git_dirs
 from .runners import git_exe, real_objects
 
@@ -1053,15 +1053,16 @@ def run_branch(p: Paths, rec: dict, wt: Path, run_id: str | None = None,
                hops: int = 20) -> tuple[str | None, str | None]:
     """#374: the branch run `rec` worked on -> (branch, None), or (None, why not). A resume works in the worktree of
     the run it resumed, so a resumed run's branch is ccx/<first run_id>, not ccx/<its own>. The worktree's checked-out
-    branch is what its changes get committed to; it must be ccx/<id> of this run or of a run up its resume chain,
+    branch is what its changes get committed to; it must be the one made for this run or for a run up its resume chain,
     else (detached, moved to another branch) nothing is merged. A chain that breaks before reaching that branch (a
     record missing or unreadable, a loop, more than `hops` resumes) is refused with the reason, never guessed."""
     rc, cur = _git(wt, "symbolic-ref", "--short", "-q", "HEAD")
     if rc != 0 or not cur:
         return None, "the worktree is not on a branch (detached HEAD): the person merges it"
     rid = run_id or rec.get("run_id")
-    ids, broken = [rid], None
-    while rec.get("resumed_from") and f"ccx/{ids[-1]}" != cur:
+    ids, broken, made_for = [rid], None, branch_run(cur)
+    names = [made_branch(rec, rid)] if rid else []
+    while rec.get("resumed_from") and ids[-1] != made_for:
         parent = rec["resumed_from"]
         if parent in ids:
             broken = f"the resume chain loops back to run {shown(str(parent)[:80])}"
@@ -1072,13 +1073,14 @@ def run_branch(p: Paths, rec: dict, wt: Path, run_id: str | None = None,
         rec, broken = _resumed(p, ids[-1], parent)
         if _is_run_id(parent):         # its branch counts also when its record is gone; what is no id names no branch
             ids.append(parent)
+            names.append(made_branch(rec or {}, parent))
         if broken:
             break
-    if cur in {f"ccx/{i}" for i in ids if i}:
+    if made_for and made_for in ids:
         return cur, None
     if broken:
         return None, f"cannot tell which branch this run worked on ({broken}): the person merges it"
-    mine = ", ".join(f"ccx/{shown(str(i))}" for i in ids if i)
+    mine = ", ".join(dict.fromkeys(map(shown, names)))
     return None, (f"the worktree is on {shown(cur)}, not a branch of this run or of the runs it resumed ({mine}): "
                   "the person merges it")
 

@@ -9,9 +9,14 @@ from pathlib import Path
 from . import autonomy, jobcost, landing, ledger, notin, oslock, owed, staging
 from .assessment import assess, task_program
 from .config import Paths, load_config
-from .printed import folder, is_run_id, shown
+from .printed import branch_run, folder, is_run_id, made_branch, shown
 from .stillthere import not_wanted_back
 from .wholejob import is_work, works_of
+
+
+def _branch(rec: dict, run_id: str) -> str:
+    """By the record, for what is said before the branch itself is looked at."""
+    return made_branch(rec, run_id)
 
 
 def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: list | None = None,
@@ -43,7 +48,7 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
                     cut, extra = _cut_off(p, repo, True)
                     if cut:
                         rc, target = autonomy._git(repo, "symbolic-ref", "--short", "HEAD")   # the keys of a refusal below
-                        return {"run_id": run_id, "branch": f"ccx/{run_id}", "merged": False, "repo": str(repo),
+                        return {"run_id": run_id, "branch": _branch(rec, run_id), "merged": False, "repo": str(repo),
                                 "into": target if rc == 0 else "", "can_merge": False, "why_not": [cut["why"]],
                                 "unfinished": _shown_cut(cut), "assessment": assess(rec), **extra,
                                 **({"not_locked": not_locked} if not_locked else {})}
@@ -52,7 +57,7 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
                     return {**out, "not_locked": not_locked} if not_locked else out
             except landing.Busy as e:
                 rc, target = autonomy._git(repo, "symbolic-ref", "--short", "HEAD")    # the same keys as a refusal below
-                return {"run_id": run_id, "branch": f"ccx/{run_id}", "merged": False, "repo": str(repo),
+                return {"run_id": run_id, "branch": _branch(rec, run_id), "merged": False, "repo": str(repo),
                         "into": target if rc == 0 else "", "can_merge": False, "busy": str(e),
                         "why_not": [f"{e}; nothing was committed or merged: "
                                     + autonomy._retry(run_id, "once it has finished", "等它结束后重新合并这次运行就行")],
@@ -181,7 +186,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     st = autonomy.settings(cfg)
     rec = ledger.load_run(p, run_id)
     wt = Path(rec.get("cwd") or "")
-    branch = f"ccx/{run_id}"
+    branch = _branch(rec, run_id)
     no = []
     if info["level"] != "L2":
         no.append(f"autonomy is {info['level']}, merging needs L2")

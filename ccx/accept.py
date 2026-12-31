@@ -352,10 +352,10 @@ def off_branch(p, it: dict, why: str | None) -> str:
     rc, cur = autonomy._git(Path(it["worktree"]), "symbolic-ref", "--short", "-q", "HEAD")
     why = why.replace(cur, autonomy.shown(cur)) if rc == 0 and cur else why    # the name may be anybody's
     noted, run = it.get("branch") or "", it.get("run")
-    ours = [f"ccx/{i}" for i in autonomy.run_chain(p, _rec(p, run) or {}, run) or [run]]
-    branch = noted if noted.startswith("ccx/") else f"ccx/{run}"
+    ours = autonomy.run_chain(p, _rec(p, run) or {}, run) or [run]
+    branch = printed.made_branch(it if printed.branch_run(noted) else _rec(p, run) or {}, run)
     back = (f"switch it back (`git -C {printed.folder(it['worktree'])} switch {branch}`) and accept again, or "
-            if branch in ours and autonomy.plain_name(branch) else "")
+            if printed.branch_run(branch) in ours and autonomy.plain_name(branch) else "")
     return f"{why}: {back}merge it by hand and `{_by_hand_said(it)}`; look first that its commits add no file with keys"
 
 
@@ -695,7 +695,8 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "
     if stillthere.taken_out(paths(), root, stillthere.own_runs(it), at, some=True):
         return False                            # its commits are in, and `ccx undo` took their changes out again
     noted = it.get("branch")
-    branch = noted if noted and noted != "HEAD" else f"ccx/{it.get('run')}"   # #384: `HEAD` is always an ancestor
+    # #384: `HEAD` is always an ancestor
+    branch = noted if noted and noted != "HEAD" else printed.made_branch(_rec(paths(), it.get("run")) or {}, it.get("run"))
     wt = it.get("worktree")
     head = None
     if wt and Path(wt).exists():
@@ -717,7 +718,7 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "
         refs.append(branch)
     else:
         rc, cur = autonomy._git(Path(wt), "symbolic-ref", "--short", "-q", "HEAD")
-        if rc != 0 or not cur.startswith("ccx/"):   # #402 review: moved off its run's branch, which we cannot name
+        if rc != 0 or not printed.branch_run(cur):   # #402 review: moved off its run's branch, which we cannot name
             return False
     seen: dict = {}
     return all(_in_head(root, r, seen, at) for r in refs)

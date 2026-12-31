@@ -2331,6 +2331,17 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `--skip-git-repo-check`). `ccx doctor` shows the selected placement. Existing runs keep their recorded paths, so
   changing the setting does not move them or change where undo, stop, resume or session archiving act; remove a
   finished worktree with `git worktree remove <path>` when its changes are safe to discard.
+  **A folder of your own, and what the branch is called (experimental, tested with fake agents).**
+  `ccx config set worktree.location D:/trees` (the full path of a folder that is there) puts new worktrees of all your
+  projects in `D:/trees/.ccx-worktrees/<repo name>-<8 characters>/<run_id>`. The characters keep two projects of one name
+  apart, and the file `.project` beside the worktrees says whose they are: leave it there, ccx finds the project by it.
+  `ccx run --mode write --worktree --branch team/ "edit the parser"` calls the new branch `team/<run_id>`;
+  `--branch fix-login` makes it `fix-login-<run_id>`. The run id is always at the end, so the name is a new one and ccx
+  knows the branch again when it merges or clears away. Pieces of a list and of `ccx batch` stay on `ccx/<run_id>`. Add
+  `--dry-run` to see the folder, the branch (with `RUN_ID` in it) and the commit it starts from; nothing is made. A folder
+  that is not there, one inside the project and a name git does not take are refused before anything starts. On a drive
+  that can be unplugged name a folder on it, not the empty folder it is mounted at: that one is there without the drive
+  too, and `git worktree lock` the worktrees on it, or git forgets them after some months. With `--base upstream` the run fetches first, so it can start from a newer commit than `--dry-run` showed.
   **Start on another branch (experimental, tested with fake agents).** Use
   `ccx run --mode write --worktree --from-branch topic/next "edit the parser"` or name a remote-tracking
   branch already here, such as `origin/topic`. This option excludes `--base`. It uses local refs only, even

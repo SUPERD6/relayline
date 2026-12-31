@@ -1947,7 +1947,7 @@ def _worktree_start(req: Request, run_id: str, prev: dict | None) -> tuple[Path,
         return cwd, {}
     note, info = gitstate.base_note(cwd), {}
     wt = make_worktree(cwd, run_id, base_info=info, base=req.worktree_base, from_branch=req.from_branch,
-                       branch_preview=req.branch_preview)
+                       branch_preview=req.branch_preview, name_start=req.branch_name)
     if req.from_branch is not None and (left := gitstate.left_behind(cwd, info["base_ref"])):
         info["base_note"] = left
     elif note:
@@ -1956,9 +1956,14 @@ def _worktree_start(req: Request, run_id: str, prev: dict | None) -> tuple[Path,
     return wt, info
 
 
+BRANCH_NEEDS = "--branch names the branch of a new worktree: it needs a write run with --worktree"
+
+
 def _from_branch_fits(req: Request, p: Paths, prev: dict | None) -> None:
-    """A named start that would not be the one this run has is refused, not left out. Where the records do not say what that
-    is, the run goes on; a merge refuses it then."""
+    """A named start or branch name that would not be the one this run has is refused, not left out. Where the records do
+    not say what that start is, the run goes on; a merge refuses it then."""
+    if req.branch_name is not None and (req.mode != "write" or not req.worktree or prev):
+        raise ValueError(BRANCH_NEEDS)
     if (name := req.from_branch) is None:
         return
     if req.mode != "write" or not req.worktree or req.worktree_base is not None:

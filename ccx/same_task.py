@@ -30,8 +30,7 @@ class Going(Exception):
 
 def key(a, text: str) -> str:
     what = {k: v if (v := getattr(a, k, None)) != "auto" and v else None for k in NAMED}
-    if getattr(a, "from_branch", None) is not None:
-        what["from_branch"] = a.from_branch
+    what |= {k: v for k in ("from_branch", "branch") if (v := getattr(a, k, None)) is not None}
     if os.environ.get("CCX_COPY_ADDED"):    # `--worktree` came from the MCP job tools (another job writes there), not from
         what["worktree"] = None             # whoever asked: it is the same task as without
     what |= {"cwd": os.path.normcase(os.path.realpath(a.cwd or os.getcwd())), "text": text.strip()}
