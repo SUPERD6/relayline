@@ -17,14 +17,14 @@ from contextvars import copy_context
 from pathlib import Path, PurePosixPath
 
 from . import (accept, agents, decisions, filemoves, handoff_store, landed, ledger, listwake, nod, notin, onlyperson, oslock, printed, runners, stillthere,
-               stop, viewdata, waitlist, workspace, without)
+               stop, testcmd, viewdata, waitlist, workspace, without)
 from .apijobs import Facts, clean, line, told
 from .apiread import Caller, Reads, Refused
 from .apistart import Plans, named, place, request, source
 from .assessment import asks, left_open
 from .commands import list_on
 from .fixrounds import NOTHING_RAN
-from .lang import current, say
+from .lang import Keyed, current, say
 from .runroot import in_folder
 from .swap import few
 from .wholejob import only_looked
@@ -199,7 +199,8 @@ class Does:
             self.plans.fits(args, a)
             who = (a.get("to") or {}).get("agent") or str(rec.get("agent") or rec.get("to") or "")
             wrote = {str(x.get("agent") or r.get("agent") or "") for r in f.job.runs if r.get("mode") == "write" and r.get("kind") not in NOTHING_RAN for x in ledger.attempts_of(r) or [r]}
-            wish = self.plans.goes_on(args, a, held, who, wrote - {""}, f.job.root, was_off)
+            wish = self.plans.goes_on(args, a, held, who, wrote - {""}, f.job.root, was_off,
+                                      typed=bool(f.work.get("check_cmd")) and not (held or {}).get("check_means"))
 
         def first():
             if gone or row["rev"] != a.get("seen", row["rev"]):
@@ -730,6 +731,8 @@ class Does:
         if known:
             return self._done(known if known != "-" else None, caller, a, "answered_before")
         self.plans.no_secret((a.get("say"),), a, caller, lang)
+        if a["need"].startswith(testcmd.NEED):
+            return self._tests(a, caller)
         if args:                                           # the job it answers has begun, maybe: the same go_on once more
             return self._go_on({"job": args["after"], **a}, caller, args)
 
@@ -777,6 +780,33 @@ class Does:
             return self._done(need.get("job"), caller, a, "answer_goes_on")
         it = next(q["items"][i] for i, asked in decisions.held(q).items() if asked["id"] == to[2])
         return self._done(need.get("job"), caller, a, "answer_kept" if not (moved := list_on.held_up(to[1])) else "answer_waits" if moved["itself"] else "answer_branch", cmd=self.reads.list_goes_on(to[1], nod.standing(q), it))
+
+    def _tests(self, a: dict, caller: Caller) -> dict:
+        """The click on the command that tests a project, or the person's own words for it (ccx/testcmd.py). It runs nothing."""
+        if not self.plans.is_person(caller):
+            raise Refused("not_allowed", self._say("tests_yours", a))
+        row = next((x for x in self.reads._now(a.get("lang"))["projects"] if x["id"] == a["need"].removeprefix(testcmd.NEED)), None)
+        if not row:
+            raise Refused("not_found", self._say("no_project", a))
+        root, option, own = Path(row["folder"]), a.get("option"), str(a.get("say") or "").strip()
+        if bool(option) == bool(own):
+            raise Refused("bad_request", self._say("one_of_two", a) if own else "give option or say")
+        try:
+            if option == testcmd.OFF:
+                testcmd.forget(self.p, root)
+                cmd = None
+            elif own:
+                cmd = testcmd.typed(own)
+                testcmd.agree(self.p, root, cmd, testcmd.means(cmd, root).held)
+            else:                                          # what was shown, or it has to be looked at again
+                x = next((x for x in testcmd.look(self.p, root)["pick"] if x["key"] == option), None)
+                if not x:
+                    raise Refused("changed", self._say("tests_moved", a), self._say("look_again", a))
+                testcmd.agree(self.p, root, cmd := x["cmd"], x["behind"].held)
+        except (Keyed, ValueError) as exc:
+            raise Refused("cannot", self._told(exc, a)) from None
+        self._note(a, caller, job="-")
+        return self._done(None, caller, a, "tests_kept" if cmd else "tests_off", cmd=clean(cmd))
 
     def _not_needed(self, job: str, why: str, a: dict, caller: Caller) -> dict:
         """The files a round that only read wanted to change stay as they are. Said of that round: what the job did before is not judged."""

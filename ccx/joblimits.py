@@ -17,7 +17,7 @@ from .printed import is_run_id
 from .rungs import split_spec
 from .tiermodels import whose
 
-WISHES = ("not_these", "reviewer", "no_review", "check", "check_cmd")
+WISHES = ("not_these", "reviewer", "no_review", "check", "check_cmd", "check_means")
 PLACES = ("page", "line")                    # where a call of the person's comes from, as the records name who asked
 ROOMS, SEEN = "api-jobs", "api.db"           # in the state folder: the jobs begun at the page, and what was wished of them
 
@@ -156,8 +156,8 @@ def go_on(p, req, prev: dict, model_of: Callable[[str], str] | None = None) -> N
             now.pop("no_review", None)
         elif req.review == "off":
             now["no_review"] = True
-        if req.check:                                     # the one named at the page is not asked for any more
-            now.pop("check", None), now.pop("check_cmd", None)
+        if req.check and not (now.get("check_means") and req.check == now.get("check_cmd")):          # the one named at the page is not asked for any more
+            now.pop("check", None), now.pop("check_cmd", None), now.pop("check_means", None)
     by = now.get("reviewer") or {}
     if by.get("agent") in barred:
         raise ValueError(f"{by['agent']} is to take no part in this job, as was said at the page: name another --reviewer")

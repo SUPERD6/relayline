@@ -640,6 +640,21 @@ ccx 认识的一个项目。
 | `check` | `text`, 可能没有 | 你登记过的检查的名字，不能是命令 |
 | `tell_first` | `flag`, 可能没有 | 先说说打算，等你点头再动手 |
 
+### `tests`
+
+测这个项目的命令。本人点过才跑；背后写的内容变了，要重新点。
+
+| 字段 | 类型 | 意思 |
+|---|---|---|
+| `state` | `word:tests` | 到哪一步 |
+| `cmd` | `text`, 可能没有 | 命令原文 |
+| `means` | `text`, 可能没有 | 这条命令背后写的是什么：package.json 里的脚本、Makefile 里的那几行 |
+| `files` | `list:text`, 可能没有 | 它会整个用到的文件，比如它跑的脚本。哪个变了都要再点一次，被 Git 忽略的编译产物除外 |
+| `all_scripts` | `flag`, 可能没有 | ccx 没法一路看到底：项目里现有的脚本全都算（shell 和批处理文件、Makefile、package.json 一类里的脚本） |
+| `moved` | `list:text`, 可能没有 | state 是 changed 时：哪些和点的时候不一样 |
+| `where` | `text`, 可能没有 | 在哪个文件里找到的 |
+| `ask` | `need`, 可能没有 | 点一条或自己写一条，用 answer 回，再调一次 plan。它不进清单。没有这一项：在这里分不清是本人还是 AI |
+
 ### `plan`
 
 开工前说清楚的那一行。
@@ -656,6 +671,7 @@ ccx 认识的一个项目。
 | `reviewer` | `worker`, 可能没有 | 谁审；没有就看 why_review |
 | `why_review` | `word:why_review` | 为什么由它审，或为什么不审 |
 | `check` | `text`, 可能没有 | 做完后 ccx 跑哪个检查，写它的名字；没有就是不跑，ccx 自己什么都不测 |
+| `tests` | `tests`, 可能没有 | 测这个项目的命令；会改文件、又没点名检查时才有 |
 | `cost` | `money` | 大概花多少，不算审查 |
 | `why_cost` | `word:why_cost` | 这个数怎么来的，或为什么没有 |
 | `cost_low` | `usd`, 可能没有 | why_cost 是 earlier 时：有四分之一的次数比这个少 |
@@ -981,7 +997,19 @@ ccx 自己跑的检查。以后可能加词。
 | `sign_in` | 有一家要你登录或设好 |
 | `cap` | 到了花费上限 |
 | `only_you` | 有 AI 想做只有你能定的事。有 options 就从里面选；没有的话，同意就照 yourself 做 |
+| `tests` | 只出现在打算的 tests 里：用哪条命令测这个项目，本人点一次 |
 | `unclear` | 只出现在 plan 的回答里：照原样办不了，或认不准哪个项目 |
+
+### `word:tests`
+
+测这个项目的命令，ccx 知道到哪一步。以后可能加词。
+
+| 词 | 意思 |
+|---|---|
+| `agreed` | 本人点过，做完就跑 |
+| `changed` | 本人点过，但背后写的内容变了，再点一次之前不跑 |
+| `found` | 找到了，还没人点，不跑 |
+| `none` | 没找到，不等于没有 |
 
 ### `word:action`
 

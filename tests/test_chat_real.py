@@ -9,7 +9,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import apiread, ledger, projects, ui
+from ccx import apiread, ledger, onlyperson, projects, ui
 from ccx.commands.ui import _chat
 from test_chat_page import KEY, WORDS
 from test_api_writes import HANGS, Writes, writes
@@ -19,7 +19,7 @@ FREE = "document.getElementById('send').getAttribute('aria-disabled')==='false'"
 SAY = "(()=>{const s=document.getElementById('say');s.value='%s';s.dispatchEvent(new Event('input'));document.getElementById('box').requestSubmit()})()"
 
 
-class TestFromASentenceToAResult(Writes):
+class OnThePage(Writes):
     def setUp(self):
         super().setUp()
         self.pages = []
@@ -49,6 +49,13 @@ class TestFromASentenceToAResult(Writes):
             b.evaluate("document.getElementById('lang').click()")
         return b
 
+    def shot(self, b, name):
+        if folder := os.environ.get("CHAT_SHOTS"):
+            import base64
+            (Path(folder) / f"{name}.png").write_bytes(base64.b64decode(b.call("Page.captureScreenshot", {"captureBeyondViewport": True})["data"]))
+
+
+class TestFromASentenceToAResult(OnThePage):
     @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
     def test_said_shown_started_read_taken_and_undone(self):
         b = self.page()
@@ -306,7 +313,82 @@ class TestFromASentenceToAResult(Writes):
         self.assertTrue("只撤了一部分：最后一轮之前提交过" in text and "找回来" in text, text)
         self.shot(b, "undone-in-part")
 
-    def shot(self, b, name):
-        if folder := os.environ.get("CHAT_SHOTS"):
-            import base64
-            (Path(folder) / f"{name}.png").write_bytes(base64.b64decode(b.call("Page.captureScreenshot", {"captureBeyondViewport": True})["data"]))
+
+class TestTheTestCommand(OnThePage):
+    """Shown, clicked once, and run after every job from then on (ccx/testcmd.py)."""
+    opened_by = "user"
+
+    def setUp(self):
+        who = mock.patch.object(onlyperson, "who_types", lambda: self.opened_by)
+        who.start(), self.addCleanup(who.stop)
+        super().setUp()
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_shown_clicked_and_run(self):
+        (self.work / "tests").mkdir()
+        (self.work / "tests/test_a.py").write_text("import unittest\nclass A(unittest.TestCase):\n    def test_a(self): open('ran.txt', 'a').write('x')\n", encoding="utf-8")
+        b, cmd = self.page(), "python -m unittest discover -s tests"
+        box, shown = "(document.querySelector('[data-f=test]')?.innerText||'')", "document.getElementById('job').innerText"
+
+        def click(f, at="#reply"):
+            b.wait_for(FREE)
+            b.evaluate(f"document.querySelector('{at} [data-f={f}]').click()")
+
+        def times():
+            f = self.work / "ran.txt"
+            return len(f.read_text()) if f.exists() else 0
+        b.evaluate(SAY % "Codex 写，不用审。在 a.py 里加上 x")
+        b.wait_for(f"{box}.includes('{cmd[-20:]}')")
+        self.assertIn(WORDS["zh"]["no_test_found"], b.evaluate("document.querySelector('#reply .line').innerText"))
+        self.shot(b, "tests-found")
+        click("testuse")
+        b.wait_for(f"{box}.includes('{WORDS['zh']['test_will']}')")
+        self.assertEqual((times(), self.runs()), (0, []))                     # the click runs nothing
+        self.shot(b, "tests-agreed")
+        with writes("a.py=x = 1"):
+            click("start")
+            b.wait_for("!!document.querySelector('#job [data-f=accept]')")
+        said = b.evaluate(shown)
+        self.assertTrue(cmd in said and WORDS["zh"]["check_passed"] in said, said)
+        self.assertEqual(times(), 1)
+        self.shot(b, "tests-ran")
+        b.evaluate("document.querySelector('[data-f=close]').click()")
+        b.evaluate(SAY % "Codex 写，不用审。在 a.py 里再加上 y")
+        b.wait_for(f"{box}.includes('{WORDS['zh']['test_will']}')")           # not asked again
+        focus = "document.activeElement.dataset.f"
+        click("testmore")
+        self.assertEqual(b.evaluate(focus), "testown")
+        b.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+        self.assertEqual((b.evaluate(focus), b.evaluate("!!document.querySelector('[data-f=testown]')")), ("testmore", False))
+        click("testmore")
+        b.evaluate("(()=>{const i=document.querySelector('[data-f=testown]');i.value='exit 3';i.dispatchEvent(new Event('input'))})()")
+        self.shot(b, "tests-own")
+        click("testsave")
+        b.wait_for(f"{box}.includes('exit 3')")
+        b.wait_for(f"{focus}==='testmore'")
+        with writes("a.py=x = 2"):
+            click("start")
+            b.wait_for(f"({shown}).includes('{WORDS['zh']['check_failed']}')")
+        self.assertEqual(times(), 1)
+        self.shot(b, "tests-failed")
+        b.evaluate("document.querySelector('[data-f=close]').click()")
+        b.evaluate(SAY % "Codex 写，不用审。在 a.py 里再加上 z")
+        b.wait_for(f"{box}.includes('exit 3')")
+        click("testmore")
+        b.evaluate("[...document.querySelectorAll('[data-f=test] .opts button')].find(x=>x.textContent==='不再跑测试').click()")
+        b.wait_for("!!document.querySelector('[data-f=testuse]')")            # found, and not clicked: as in the beginning
+
+
+class TestTheTestCommandOnAPageAnAiOpened(TestTheTestCommand):
+    opened_by = "claude"
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_shown_clicked_and_run(self):
+        """Shown, with nothing to click."""
+        (self.work / "package.json").write_text('{"scripts": {"test": "vitest run"}}', encoding="utf-8")
+        b = self.page()
+        b.evaluate(SAY % "Codex 写，不用审。在 a.py 里加上 x")
+        b.wait_for("!!document.querySelector('[data-f=test]')")
+        said = b.evaluate("document.querySelector('[data-f=test]').innerText")
+        self.assertTrue("npm test" in said and "vitest run" in said and WORDS["zh"]["test_yours"] in said, said)
+        self.assertFalse(b.evaluate("!!document.querySelector('[data-f=test] button, [data-f=test] input')"))

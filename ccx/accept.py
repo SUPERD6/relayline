@@ -27,7 +27,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import (adopt, autonomy, check_programs, folderhold, gitconfig, inway, landing, lead, leftcopy, ledger, notin, own_files, plan_check,
-               printed, queue as wq, staging, stillthere, unfinished, wholejob)
+               printed, queue as wq, staging, stillthere, testcmd, unfinished, wholejob)
 from .assessment import assess, late_problems, not_seen_to_run, open_issues
 from .config import paths
 from .jsonfile import read_json
@@ -1010,7 +1010,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     if dry_run:
         out.pop("accepted")
         name = {pieces[r]: r for r in lines} if runs else {}         # no row is written yet: only the run's id says which
-        out["plan"] = [{k: v for k, v in s.items() if k not in ("check_origin", "check_spec", "named")} for s in plan]
+        out["plan"] = [{k: v for k, v in s.items() if k not in ("check_origin", "check_spec", "named", "given")} for s in plan]
         for x in (*out["plan"], *out["refused"]):
             x["id"] = name.get(x["id"], x["id"])
         if order:
@@ -1137,6 +1137,8 @@ def planned_check(p, cfg, root, item, cut, given):
     else:
         (own, not_run, origin), spec = plan_check.for_item(item, cfg, p, root), item.get("check")
     step = _check_of(cut if cut and cut["id"] == item["id"] else None, given, own, cfg, origin, spec)
+    if given:
+        step["given"] = True
     if not_run and not step.get("check") and not step.get("check_not_run"):
         step["check_not_run"] = not_run
     return step
@@ -1682,7 +1684,10 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         row["check_not_run"] = ("its commit was already in the branch, so its changed_only check had nothing to "
                                 "compare and was not run (已在分支里，没有可比较的改动，没跑检查)")
     # CCX_CHECK_BASE: a plan's changed_only check counts what this merge brought in (ccx/plan_check.py)
-    chk = run_check(cmd, root, timeout, env={**os.environ, "CCX_CHECK_BASE": tip}) if cmd and not moved else None
+    chk = None
+    if cmd and not moved:                            # what was clicked at the chat page, unless --check says it anew
+        chk = None if step.get("given") else testcmd.refused(ledger.look_record(Path(p.runs) / str(it.get("run")) / "run.json")[0] or {}, cmd, root, then="when it is right, give the check yourself")
+        chk = chk or run_check(cmd, root, timeout, env={**os.environ, "CCX_CHECK_BASE": tip})
     if chk and chk.get("git_held"):                  # #1656: no git from here on, so nothing is taken back either
         said, mine = gitconfig.said_held(chk["git_held"]), new or again
         what = "the joint check changed git's settings" if chk.get("git_config_changed") else (
@@ -1704,6 +1709,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         moved = _moved(root, target, ref, at)
     why = _no_answer(p, it, chk, bool(step.get("named"))) if not chk or chk["passed"] else (
         f"the joint check does not count: {chk['broken']}" if chk.get("own_files_changed") else
+        f"the joint check was {chk['broken']}. By hand: `ccx q accept {it['id']} --check \"...\"`" if chk.get("not_agreed") else
         "the joint check failed on the merged tree")
     if not moved and not why:
         note = f"ccx q accept: merged {branch} into {target} at {at[:12]}"
