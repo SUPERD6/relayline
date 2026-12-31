@@ -10,9 +10,9 @@ right 12/30 against 25/30 done by the lead itself, at 3.1 times the cost per suc
 9/30, at 0.57 times the cost per success. The one-file limit itself has not been measured against others.
 
 - **Name who does it and it goes there**, whatever its size: "let Codex do it", or your own `ccx run --to codex`. So does
-  a piece of a split you asked for (`ccx q run`). Your AI adds `--force` for the one you named, because ccx turns back a
-  very small task that an AI sends on its own. A very small one is also turned back with `--project` or `--autonomy`
-  and no `--force`, and through [the MCP tools](mcp-jobs.md).
+  a piece of a split you asked for (`ccx q run`). The same holds when your AI names it for you (`ccx run --to codex`, or
+  `to` in [the MCP tools](mcp-jobs.md)), with `--project` and `--autonomy` too. Only a very small task that names
+  nobody is turned back, and the answer says how to give it out all the same: name who does it, or `--force`.
 - **It is one rule for every tier.** `save` and `cheapest` (`policy.picked`) used to send small tasks out as well, and
   `balanced` a one-file task with a long brief; now they do so only when this switch is off or in the cases below.
 - It is not applied, and routing goes on as before, when your AI's own quota is nearly used up, when its conversation is
@@ -21,7 +21,7 @@ right 12/30 against 25/30 done by the lead itself, at 3.1 times the cost per suc
   known (a brief that names only a document, such as a plan, does not say it). `small_self.why` in the answer says which, except for an unknown size.
 
 It is advice to the AI, not a lock: an AI that calls `ccx run` without asking first is turned back only when the task
-is very small. `routing.small_self_run` below also stops it at one file, unless you picked a tier.
+is very small and it named nobody with `--to`. `routing.small_self_run` below also stops it at one file, unless you picked a tier.
 
 ## Two experimental switches
 

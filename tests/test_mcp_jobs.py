@@ -345,11 +345,14 @@ class TestJobs(JobsEnv):
         self.assertIn("may only read", read.call("run", True, task="fix the bug in half.py")["error"])
         self.assertIn("mode", read.call("run", True, task="look", mode="write")["error"])
         self.assertEqual(self.runs(), [])
-        small = read.call("run", task="review half.py", to="codex")            # ccx: cheaper to do it yourself
+        small = read.call("run", task="review half.py")                        # ccx: cheaper to do it yourself
         self.assertEqual(small["state"], "not started", small)
         self.assertIn("costs more than the task", small["why"])
-        self.assertEqual(small.get("next", "do it yourself"), "do it yourself")          # and not: add --force
+        self.assertIn("send it again with `to`", small["next"])                # and not: add --force
         self.assertNotIn("id", small)
+        named = read.call("run", task="review half.py", to="codex")            # so it goes to who is named
+        self.assertEqual((named["state"], named["by"].split(":")[0]), ("running", "codex"), named)
+        self.assertEqual(self.done(read, named["id"])["state"], "done")
         got = read.call("run", task="Compare how the three parsers treat broken input and list each difference", to="codex")
         self.assertEqual(got["state"], "running", got)
         self.assertEqual((got["mode"], self.done(read, got["id"])["state"]), ("read", "done"))
@@ -897,11 +900,11 @@ class TestJobs(JobsEnv):
         began = time.time()
         self.assertEqual(jobs.call("ccx_show", {"id": rid, "wait": 600})["state"], "interrupted")
         self.assertLess(time.time() - began, 15)                            # not only at the next sweep, 20 seconds later
-        with mock.patch.object(jobs, "_waits", return_value={"run_id": "x"}), mock.patch.object(mcp_jobs, "SHORT_WAIT", 1), \
+        with mock.patch.object(jobs, "_waits", return_value={"run_id": "x"}), \
                 mock.patch.object(jobs, "_still_waiting", return_value={"id": "x", "state": "needs the person"}):
             began = time.time()
             self.assertEqual(jobs.call("ccx_show", {"id": rid, "wait": 600})["state"], "needs the person")
-            self.assertLess(time.time() - began, 10)
+            self.assertLess(time.time() - began, 1.5)                        # the person is told now, not in 50 seconds
 
     def test_the_entry_for_a_client_says_how_long_it_may_wait(self):
         for actor, args, wait, more in (("claude", (), "600", {}), ("codex", (), "600", {"tool_timeout_sec": 660}),
@@ -1137,9 +1140,8 @@ class TestJobs(JobsEnv):
         self.assertIn("another call", c.call("run", True, task="other", request_id="r")["error"])
         self.assertIn("has not started", c.call("decide", True, id=rid, decision="accept")["error"])
         self.assertIn("has not started", c.call("run", True, task="go on", after=rid)["error"])
-        waiting = c.begin("show", id=rid, wait=40)
         self.assertEqual(self.ccx("autonomy", "set", "L2", "--project", self.repo.name).returncode, 0)
-        free = c.end(waiting)                                              # the wait ends when the person has agreed
+        free = c.call("show", id=rid, wait=40)                             # the person has agreed
         self.assertEqual((free["id"], free["state"], free["next"]), (rid, "not started", "send the same call again"))
         got = c.call("run", **ask)
         self.assertEqual((got["id"], got["state"]), (rid, "running"), got)

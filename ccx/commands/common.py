@@ -433,14 +433,12 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         for key in ("stale", "not_considered"):
             if pk.get(key):
                 route[key] = pk[key]
-        if pk.get("advice") and not spec.get("force") and (spec.get("person_to") or spec.get("goes_on")) \
-                and pk["advice"].startswith("do-it-yourself"):
-            if spec.get("person_to"):
-                route["cheaper_self"] = PERSON_TO_NOTE
+        too_small = bool(pk.get("advice")) and pk["advice"].startswith("do-it-yourself")
+        if too_small and not spec.get("force") and (to != "auto" or spec.get("goes_on")):
+            if not spec.get("goes_on"):
+                route["cheaper_self"] = NAMED_TO_NOTE
         elif pk.get("advice") and not spec.get("force"):
-            route["advice"] = pk["advice"]
-            if pk["advice"].startswith("do-it-yourself") and spec.get("managed_to"):
-                route["advice"] += f"; {MANAGED_TO_NOTE}"
+            route.update(advice=pk["advice"], **({"insist": NAME_WHO} if too_small else {}))
             return None, route
         from .. import trial
         rate = float(os.environ.get("CCX_AB_RATE") or cfg["defaults"].get("ab_self_rate", 0) or 0)
@@ -475,12 +473,10 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     if why:
         route["why"] = why
     if tier == "T0" and not spec.get("force") and not spec.get("goes_on"):
-        if spec.get("person_to"):
-            route["cheaper_self"] = PERSON_TO_NOTE
+        if to != "auto":
+            route["cheaper_self"] = NAMED_TO_NOTE
         else:
-            route["advice"] = "do-it-yourself: delegating costs more than the task"
-            if spec.get("managed_to"):
-                route["advice"] += f"; {MANAGED_TO_NOTE}"
+            route.update(advice="do-it-yourself: delegating costs more than the task", insist=NAME_WHO)
             return None, route
     if tier == "T0":
         tier = "T1"
@@ -548,18 +544,10 @@ def _named_unrated_tier(cfg: dict, agent: str, kind: str, b: float) -> tuple[str
     return tier, f"{base}: {want}, but {why}, so the nearest tier with a usable model, {tier}"
 
 
-PERSON_TO_NOTE = ("small enough that doing it yourself would be cheaper; delegated anyway because you named --to "
-                  "(a lead's call without --force is still refused)")
-MANAGED_TO_NOTE = ("naming the AI does not change that here: work handed into a listed project (--project) or with "
-                   "--autonomy counts as a manager's, and a manager keeps a task this small, as a lead does")
-
-
-def person_named_to(caller: str, to: str | None, force: bool = False) -> bool:
-    """Did a person at a plain terminal (no lead tool detected, or --from user) name the sub-agent themselves? Then a
-    too-small task is still delegated, with one line saying it would be cheaper to do it yourself: the README's first
-    command was refused as do-it-yourself in the 2026-10-29 new-user walkthrough. A lead's call keeps the refusal (the
-    agent-delegate skill relies on it)."""
-    return caller == "user" and bool(to) and to != "auto" and not force
+# A task this small is turned back only while nobody was named for it. Naming the AI is the choice, whoever types or passes
+# it on: a person, a leading AI, a program over MCP, into a listed project or not.
+NAMED_TO_NOTE = "small enough that doing it yourself would be cheaper; delegated anyway because --to names who does it"
+NAME_WHO = "to"             # route["insist"]: what to name to have it given out all the same
 
 
 def tier_policy(p, cfg: dict, spec: dict, tradeoff) -> dict | None:

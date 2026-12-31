@@ -69,8 +69,8 @@ One offer per piece. Small edits, questions, and work that needs your judgement 
 `ccx discuss`, `ccx run --mode read --to <other vendor>` (a review of your draft or diff edits nothing), `ccx mem`,
 the board, and `ccx resume` of a run already started. Use `--force` only when the person asks for that one run.
 **Small tasks yourself** (on as shipped; `ccx config set routing.small_self off` turns it off): a small task is not
-sent out unless the person names who does it ("let Codex do it"). Then it goes there: `ccx run --to <agent> --force`
-for that one task (without `--force` ccx turns a very small one from you back). Otherwise give `--lead` and `--files`
+sent out unless the person names who does it ("let Codex do it"). Then it goes there: `ccx run --to <agent>`
+for that one task, however small (ccx turns a very small one back only when no `--to` names who does it). Otherwise give `--lead` and `--files`
 (source files you expect to change, tests not counted; `--requests N` if you can tell how many requests it takes
 you) to `ccx propose`, and for a piece you would delegate without an offer, run
 `ccx route --lead <your rung> --files N` first. When doing it yourself costs less than delegating's fixed cost on

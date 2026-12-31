@@ -32,7 +32,7 @@ AI that connects, by its name in ccx, or [a program of your own](#connect-a-prog
 | `--jobs write` | also start jobs that change files |
 | `--check NAME=COMMAND` | an acceptance check a job may name. Repeatable. The AI can only pick a name |
 | `--max-usd 2` | spending cap of one job in $ at API prices (without it: `[run] max_usd`, the cap of every job however it is started, or 2 while that is 0), with all that goes on from it by `after`, whichever AI does it |
-| `--wait-limit 600` | most seconds one `ccx_show` waits. Each call makes the AI that asks read its whole conversation again, so fewer and longer waits are cheaper; a wait ends at once when the job is over, broke off or comes to need you (one that already needs you is looked at for up to 50 seconds, in case you just did it). Clients end a slow tool call after a limit of their own, so `config` writes 600 only for the member names `claude`, `codex` and `antigravity`, with what the last two need for it in the entry, and 50 for any other name; a number you give stays, and then nothing is added. Claude Code allows 30 minutes without an answer, and moves a call of the main conversation to the background after two ([its docs](https://code.claude.com/docs/en/mcp)). Codex allows 60 seconds unless `tool_timeout_sec` says more ([its docs](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)), Antigravity 180 unless `timeoutSeconds` does ([its docs](https://antigravity.google/docs/mcp)). All read 2026-12-23, long waits not tried with the real programs. When a client cancels a long wait, the job goes on and this connection waits at most 50 for the next ten minutes; the same as long as an earlier call that asked the same still waits. An entry printed before this keeps its 50 |
+| `--wait-limit 600` | most seconds one `ccx_show` waits. Each call makes the AI that asks read its whole conversation again, so fewer and longer waits are cheaper; a wait ends at once when the job is over, broke off or comes to need you (one that already needs you is answered at once). Clients end a slow tool call after a limit of their own, so `config` writes 600 only for the member names `claude`, `codex` and `antigravity`, with what the last two need for it in the entry, and 50 for any other name; a number you give stays, and then nothing is added. Claude Code allows 30 minutes without an answer, and moves a call of the main conversation to the background after two ([its docs](https://code.claude.com/docs/en/mcp)). Codex allows 60 seconds unless `tool_timeout_sec` says more ([its docs](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)), Antigravity 180 unless `timeoutSeconds` does ([its docs](https://antigravity.google/docs/mcp)). All read 2026-12-23, long waits not tried with the real programs. When a client cancels a long wait, the job goes on and this connection waits at most 50 for the next ten minutes; the same as long as an earlier call that asked the same still waits. An entry printed before this keeps its 50 |
 | `--rules-ok` | only you can add it. See below |
 
 ### What `--rules-ok` means
@@ -151,7 +151,7 @@ stops, news. It works in the folder you name (new or empty, or the one of an ear
 uses no login, key or network, and touches neither your own ccx nor your git settings; the other AI tools count as not installed. Delete the folder when you are done.
 If the folder already contains unrelated files, practice leaves them alone and exits with an error. Read captured stderr as UTF-8, including on Windows.
 
-Give a task of at least a few words, as the real ccx answers a smaller one with "do it yourself", and add to it what
+Name who does it with `to`, as the real ccx answers a task of a few words that names nobody with "do it yourself", and add to it what
 should happen, for example `{"task": "Add a file. practice: issues", "to": "codex", "mode": "write"}`:
 
 | Added to the task | What the pretend AI does |
@@ -190,8 +190,8 @@ earlier one. When the file with the projects' levels cannot be read, every job i
 settings in the repository that the chosen AI would start programs from: a read job of an AI that cannot leave them out, or any job after an
 earlier one changed them ([threat model](threat-model.md#settings-a-repository-brings-itself)). `for_the_person` then holds a few lines for
 you, with the one that is for you to type. Such a read job where ccx cannot look through the settings answers `not started`: give it to another AI. A job that changed settings which make git start a program ends as `failed`, with the
-line for you to type at the end of `git_settings`; each job after it answers `needs the person`, with that line at the end of `why`. A small task can come back as `not started` with
-the reason that doing it yourself is cheaper.
+line for you to type at the end of `git_settings`; each job after it answers `needs the person`, with that line at the end of `why`. A very small task without `to` can come back as `not started` with
+the reason that doing it yourself is cheaper; with `to`, the AI it names gets it.
 
 An accept or reject given here is a view. It is shown with the job and is not the person's verdict.
 
