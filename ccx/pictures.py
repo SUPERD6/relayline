@@ -5,13 +5,13 @@ adapter's `add_pictures`."""
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import agents, metering
 from .config import Paths, paths, provider_of
+from .jsonfile import atomic_json, read_json
 from .printed import file_name, is_run_id
 from .userfile import user_file
 
@@ -82,7 +82,7 @@ def leave(run_dir: Path, pictures: list[Picture]) -> None:
     """For the detached half of `--bg`: the file may be another picture by the time that it looks."""
     if pictures:
         rows = keep(run_dir, pictures)
-        (run_dir / FOLDER / LEFT).write_text(json.dumps(rows), encoding="utf-8")
+        atomic_json(run_dir / FOLDER / LEFT, rows)
 
 
 def left(rid: str | None) -> list[Picture] | None:
@@ -90,9 +90,10 @@ def left(rid: str | None) -> list[Picture] | None:
     if not is_run_id(rid):
         return None
     p = paths()
-    try:
-        rows = json.loads((p.runs / str(rid) / FOLDER / LEFT).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    rows, why = read_json(p.runs / str(rid) / FOLDER / LEFT)
+    if why:                                                     # never without them and without a word
+        raise ValueError(f"{OPTION}: which pictures were given cannot be read any more ({why}), so nothing was started: give the command again")
+    if rows is None:
         return None
     out = of(p, {**rows, "run_id": rid})
     if gone := [x.name for x in out if not x.data]:
@@ -176,7 +177,7 @@ def able_first(record: dict | None, names: list, cfg: dict, agent=lambda x: x) -
 
 def not_seen(record: dict) -> str | None:
     """Of a review's run: why the one that reviewed was not shown the pictures of the task."""
-    last = (record.get("attempts") or [{}])[-1]
+    last = (record.get("attempts") or [{}])[-1] or {}            # a damaged record can hold no attempt there
     return last.get("pictures_not_shown") and f"the reviewer did not see the pictures of the task: {last['pictures_not_shown']}"
 
 
