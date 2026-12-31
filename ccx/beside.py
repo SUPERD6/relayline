@@ -23,15 +23,11 @@ ITS_OWN = ("copies", "repo_settings_marks", "repo_settings_root", "repo_settings
 
 @dataclass(frozen=True)
 class Beside(Paths):
-    """The same hub; only the run folders are the second folders' own."""
+    """The same hub and the same ledger; only the run folders are the second folders' own."""
 
     @property
     def runs(self) -> Path:
         return self.state / FOLDER / "runs"
-
-    @property
-    def ledger(self) -> Path:
-        return self.state / FOLDER / "ledger.jsonl"
 
 
 def second(rec: object) -> str | None:
@@ -78,7 +74,7 @@ def told(rec: dict) -> list[dict]:
     if not second(rec) or rec.get("mode") != "write" or rec.get("state") == "running":
         return []
     also = rec[KEY]
-    return [{"folder": str(also.get(repo) or cwd), **(also.get(files) or {"unknown": "the run ended before git was asked: look there with `git status`"})}
+    return [{"folder": str(Path(also.get(repo) or cwd)), **(also.get(files) or {"unknown": "the run ended before git was asked: look there with `git status`"})}
             for repo, files, cwd in (("first_repo", "first_files", rec.get("cwd")), ("repo", "files", also["cwd"]))]
 
 
