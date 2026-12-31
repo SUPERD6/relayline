@@ -1,4 +1,4 @@
-# Read-only panels in `ccx ui`
+# Read-only panels in `ccx ui --overview`
 
 English · [中文](panels.zh.md)
 

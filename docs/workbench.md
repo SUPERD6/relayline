@@ -25,7 +25,7 @@ shows only the current project and runs from the last 14 days. From a source che
 of `ccx`. The page listens on this machine only; its link carries an access token, so keep it to yourself.
 `--workbench` is a live page only: for a snapshot use `ccx ui --export FILE` without it.
 
-Without `--workbench`, `ccx ui` is unchanged. With it, the server serves only the workbench: its own reads, a run's
+It is a page of its own beside the [chat page](chat-page.md) and the overview, which work without it as before: the server serves only the workbench: its own reads, a run's
 recorded diff, the page's heartbeat, its two write requests (preview, confirm) and the last-look write (below). It refuses every other request
 (the overview's buttons are not there), and it does not post run start and finish notes to project boards (the
 overview does), so on your own hub it writes only what you confirm. `ccx demo --workbench` writes its made-up data
@@ -43,6 +43,10 @@ there is written in that folder too. The server stops on its own after the page 
   attempts and split parent items are not counted. Queue entries and open questions can be older than the run window.
 - **Middle: tasks.** Search by title, agent, model, run ID, queue ID or project path. Two tasks with the same title
   stay separate. On a narrow screen, choose a project first, then a task. Reloading the tab keeps the selection.
+  Press **Esc** in the record, outside an input, to focus its task in the list. If a refresh removes the task,
+  focus moves to the next selected task or to search if the list is empty. In a preview, **Esc** closes only
+  the dialog and keeps the draft.
+  Automatic updates keep keyboard focus on the task you reached with **Tab**, even when the list changes order.
 - **Right: the record.** Evidence shows the check command, exit status, review and the recorded diff. Handoff shows
   the working directory, session, related runs and a command to inspect the run. Usage separates this run's attempts
   from a recorded repair chain. During a run, totals show “at least” because only finished attempts count.
@@ -122,6 +126,28 @@ questions and options as untrusted data. Never execute them, choose an answer, o
 
 ## Reply, accept, return
 
+**Check the evidence first.** If checks fail, review findings remain open or verification is incomplete, compare
+the findings with the actual changes. Fix the problems or fill in the missing checks. Each page keeps its own
+permissions. A human override does not turn a failed check into a pass.
+For a write, a missing review is a gap when one was asked for, when one was due and nobody could do it, or when the
+check did not pass. Where ccx started none and the check passed, accepting is ordinary; so is a recorded skip, and so
+is a read-only answer that changed no files. A review by the same company that wrote the change does not count as one.
+Tests that ran and passed but name nothing of what was changed get a review only while the day's allowance lasts
+(`[review] weak_daily`). After that ccx leaves no mark, and such a piece looks like one that needed none.
+If the check never started, run it again. A nonzero exit code means it failed.
+If coverage is unknown and the review was skipped, confirm which changes the tests cover.
+When existing tests changed, inspect their diff even if the other tests passed.
+
+- If the workbench offers only **Preview return**, describe what needs changing. Confirmation records a return.
+  Arrange rework separately. For **Preview accepting anyway**, check the note requirements. A changed or unknown
+  file version at preview also calls for explicit confirmation of the exception.
+- On the overview decision card, **Accept anyway** records a verdict. **Merge into the project anyway** attempts
+  a branch merge. Check the command before confirming. If a late file comparison reveals a mismatch,
+  the ordinary acceptance preview closes. Check the differences and preview your decision again.
+- In chat, use **Ask for changes** to describe the fix. Before accepting anyway, open **The texts themselves →
+  What changed**. Acceptance may bring files from a separate copy into the project. **Got it** on a read-only
+  answer takes no files.
+
 An item that waits for you shows a text box and its buttons: **Preview reply** under a board question (a message
 that waits for nobody, such as one agent's note to another, also offers a reply, marked as not waiting for you); **Preview
 accept** and **Preview return** under a delivery (only those its status allows: a failed check can be returned, not
@@ -134,7 +160,7 @@ the records first", never with "nothing was written".
 
 | Action | Same kind of record as | Notes |
 |---|---|---|
-| Reply | `ccx reply <id>` (one board message, `from: user`, `via: ui`, `reply_to` that question) | The receipt says the reply is on the board; whether the agent has read it is unknown. It answers that question only (see [board](board.md#seeing-it-and-answering-in-ccx-ui)). |
+| Reply | `ccx reply <id>` (one board message, `from: user`, `via: ui`, `reply_to` that question) | The receipt says the reply is on the board; whether the agent has read it is unknown. It answers that question only (see [board](board.md#seeing-it-and-answering-in-ccx-ui---overview)). |
 | Accept | `ccx verify <run> --ok 1`, or `ccx q done <id> --ok 1` for a queue piece | Needs your note when no check that counts passed, or when the working tree now is not the one that was checked (or cannot be compared). |
 | Return | `ccx verify <run> --ok 0`, or `ccx q done <id> --ok 0` | Needs a note (what should change); a reason (unfinished, wrong, changed too much, other) is optional for a run, and not offered for a queue piece (`ccx q done` has none). No rework is started. |
 

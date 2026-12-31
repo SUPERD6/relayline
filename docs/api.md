@@ -227,6 +227,8 @@ you get:
 | `problem` | `text`, may be missing | Why it did not work |
 | `heed` | `text`, may be missing | What else to know: it may have cost real money past a plan, an AI nobody has tried with a real account, a limit that did not hold, the remote's main branch that moved meanwhile or that nobody looked at, the note of an accept that is damaged or gone, files that an older ccx left out when it brought the rest in |
 | `why_review` | `word:why_review`, may be missing | Why it was reviewed, or why not |
+| `acceptance_hint` | `word:acceptance_hint`, may be missing | Suggested next step for the recorded work. Allowed actions still come from job.can. |
+| `review_gap` | `flag`, may be missing | Whether the review needs attention before acceptance. A write needs a passing review, a recorded skip, or a passed check when no review was started or asked for. This hint leaves allowed actions unchanged. |
 | `files` | `list:file`, may be missing | At most 200, `job.files` has the number; missing: not known, not none |
 | `files_from` | `word:files_from`, may be missing | Where that list comes from |
 | `check_ran` | `text`, may be missing | The check that ran |
@@ -658,6 +660,21 @@ What you want.
 | `check` | `text`, may be missing | The name of a check you registered, never a command |
 | `tell_first` | `flag`, may be missing | It says what it means to do and waits for your yes |
 
+### `tests`
+
+The command that tests the project. It runs only once the person clicked it, and only while the project makes the same of it.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `state` | `word:tests` | How far that is |
+| `cmd` | `text`, may be missing | The command itself |
+| `means` | `text`, may be missing | What the project's files make of it: the script of package.json, the lines of the Makefile |
+| `files` | `list:text`, may be missing | Files that it runs or reads as a whole, such as a script. When one changes it has to be clicked again, except for what Git ignores because it is built |
+| `all_scripts` | `flag`, may be missing | ccx cannot follow it to the end: every script that the project has now counts as well (shell and batch files, Makefiles, compose and Docker files, the scripts of package.json and its like) |
+| `moved` | `list:text`, may be missing | With `changed`: what is not as it was clicked |
+| `where` | `text`, may be missing | The file it was found in |
+| `ask` | `need`, may be missing | Click or write it, with the call `answer`, then `plan` again. It is in no list. Missing: whoever asks here cannot be told from an AI |
+
 ### `plan`
 
 What would happen, before anything does.
@@ -674,6 +691,7 @@ What would happen, before anything does.
 | `reviewer` | `worker`, may be missing | Who reviews; missing: nobody, `why_review` says why |
 | `why_review` | `word:why_review` | Why this one, or why nobody |
 | `check` | `text`, may be missing | The check ccx runs when the work is done, by its name; missing: none, so ccx tests nothing itself |
+| `tests` | `tests`, may be missing | The command that tests the project; there when files may change and the wish names no check |
 | `cost` | `money` | Expected cost, without the review |
 | `why_cost` | `word:why_cost` | Where that comes from, or why it is missing |
 | `cost_low` | `usd`, may be missing | With `earlier`: a quarter of those runs cost less |
@@ -803,6 +821,17 @@ Why this AI. Words may be added.
 | `best_placed` | has quota and did well at this kind |
 | `only_one` | nobody else can work now |
 
+### `word:acceptance_hint`
+
+Advice before accepting a delivery. Words may be added.
+
+| Word | Meaning |
+|---|---|
+| `ready` | ready for a decision |
+| `verify` | check the evidence first |
+| `coverage` | check which changes the tests cover |
+| `edited_tests` | inspect changes to existing tests |
+
 ### `word:why_review`
 
 Why this reviewer, or why nobody. Words may be added.
@@ -910,6 +939,7 @@ How sure a result is. ccx works it out from its records, never from what an AI s
 | `unknown` | the records do not say |
 | `unfinished` | it ended without being finished: stopped, broke off, blocked, partial or failed |
 | `failed` | a check or a review found a problem that is not corrected |
+| `not_tested` | not verified: the check that passed passes without the change too, whoever reviewed it (`reached` is `no`). Not a failure, and normal when the change is not meant to alter what the program does: look at it, then accept it |
 | `not_reviewed` | a change like this needs a review by another AI company and has none that counts, also when you asked for none, whatever the check says |
 | `reviewed` | another company reviewed it and passed it. That says nothing of tests: `check` says whether any ran |
 | `own_word` | no other company reviewed it: the AI that did it says so. `check` says whether a check passed, `reached` whether that ran what was changed |
@@ -987,7 +1017,19 @@ What waits for you. Words may be added.
 | `sign_in` | an AI needs you to sign in or set it up |
 | `cap` | a job reached its spending cap |
 | `only_you` | an AI asked for something only you may do: pick one of `options` where there are any; else `yourself` says what to do if you agree |
+| `tests` | only in `tests` of a plan: which command tests the project. The person clicks it once |
 | `unclear` | only in an answer of `plan`: it cannot be done as you want it, or the project is not clear |
+
+### `word:tests`
+
+What ccx knows of the command that tests a project. Words may be added.
+
+| Word | Meaning |
+|---|---|
+| `agreed` | the person clicked it: it runs when the work is done |
+| `changed` | the person clicked it, and the project makes something else of it by now: it does not run until it is clicked again |
+| `found` | ccx found it and nobody clicked it: it does not run |
+| `none` | none was found, which does not mean that there is none |
 
 ### `word:action`
 

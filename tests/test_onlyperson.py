@@ -107,7 +107,7 @@ BIG = [("cap", "discuss --confirmed which database"), ("cap", "config set quota.
        ("settings", "setup --yes"),
        ("delete", "project prune --apply"), ("delete", "project close --apply"), ("delete", "archive --apply r1"), ("delete", "repair --apply"),
        ("delete", "uninstall --apply"), ("delete", "undo r1 --apply"), ("settings", "init --force"),
-       ("settings", "init --external-sync x"), ("settings", "ui --chat --icon"),
+       ("settings", "init --external-sync x"), ("settings", "ui --chat --icon"), ("settings", "ui --icon"),
        ("settings", "skills install --apply"), ("cap", "config set policy.picked best"),
        ("settings", "roles set review claude:auto"), ("settings", "roles unset review"),
        ("settings", "models use gpt-6.9-nova --for gpt-6-astra"), ("settings", "models back")]
@@ -135,7 +135,7 @@ def test_a_sub_agent_gets_none_of_them_and_the_person_gets_the_line(repo, inside
 @pytest.mark.parametrize("line", ["autonomy", "autonomy merge r1", "q accept q1 --dry-run", "q budget 1 --lower-only",
                                   "config get run.max_usd", "archive r1", "project prune", "project close", "project reopen",
                                   "repair", "uninstall",
-                                  "init", "undo r1", "skills install", "ui --chat", "q run", "q resume", "resume r1 more",
+                                  "init", "undo r1", "skills install", "ui", "ui --chat", "ui --overview", "q run", "q resume", "resume r1 more",
                                   "resume r1 more --max-usd 1", "run --after r1 --max-usd 1 more"])        # refused where the work starts
 def test_what_changes_nothing_of_the_kind_is_open_to_a_sub_agent(line):
     assert onlyperson.asked(cli.parse(line.split())) is None

@@ -100,6 +100,141 @@ def confirmed(page):
     return b
 
 
+def test_a_button_shows_a_late_refusal_without_posting_again(page):
+    b = two(page)
+    b.evaluate("held[1].ok({cmd: 'ccx run button-B', nonce: 'B', spends: true}); true")
+    b.wait_for(f"{BOX}.includes('button-B')")
+    b.evaluate("press('[data-do=act-run]'); true")
+    b.wait_for("held.length === 3")
+    b.evaluate("""(() => {
+      const base = window.fetch;
+      window.reads = 0;
+      window.fetch = (path, options) => path !== '/api/chat/result/writing' ? base(path, options)
+        : Promise.resolve(new Response(JSON.stringify(++reads === 1 ? {pending:true, ok:true}
+          : {ok:false, pending:false, delegated:false, reason:'busy <b>elsewhere</b>'}), {status:200}));
+      held[2].ok({ok:true, started:true, cmd:'ccx run button-B', pending:true, result_url:'/api/chat/result/writing'});
+      return true;
+    })()""")
+    b.wait_for("text('#main').includes('busy <b>elsewhere</b>')")
+    assert b.evaluate("reads === 2 && held.length === 3")
+    assert "button-B" in b.evaluate("text('#main')")
+
+
+def button_receipts(page):
+    b = confirmed(page)
+    b.evaluate("""(() => {
+      const base = window.fetch;
+      window.receipts = [];
+      window.fetch = (path, options) => path !== '/api/chat/result/edit' ? base(path, options)
+        : new Promise(resolve => receipts.push((body, status = 200) => resolve(new Response(JSON.stringify(body), {status}))));
+      held[2].ok({ok:true, started:true, cmd:'ccx run edit', pending:true, result_url:'/api/chat/result/edit'});
+      return true;
+    })()""")
+    b.wait_for("receipts.length === 1")
+    return b
+
+
+def test_a_button_refusal_waits_for_the_chat_input_to_lose_focus(page):
+    b = button_receipts(page)
+    b.evaluate("location.hash = '#/'; true")
+    b.wait_for("!!document.querySelector('#chat-input')")
+    b.evaluate("""document.querySelector('#chat-input').focus(); write('#chat-input', 'still typing');
+                  Date.real = Date.now; receipts[0]({pending:false, delegated:false, reason:'already busy'});
+                  new Promise(r => setTimeout(r, 100))""")
+    assert "already busy" not in b.evaluate("text('#main')")
+    b.evaluate("Date.now = () => Date.real() + 60000; document.querySelector('#chat-input').blur(); true")
+    b.wait_for("text('#main').includes('already busy')")
+    assert b.evaluate("receipts.length === 1 && held.length === 3 && document.querySelector('#chat-input').value === 'still typing'")
+
+
+@pytest.mark.parametrize("status", [503, 200])
+def test_a_button_retries_only_the_receipt_after_a_failed_read(page, status):
+    b = button_receipts(page)
+    b.evaluate("receipts[0]({pending:true, href:'/runs/started'}); true")
+    b.wait_for("""!!document.querySelector('a[href$="/runs/started"]') && receipts.length === 2""")
+    message = b.evaluate("""document.querySelector('a[href$="/runs/started"]').closest('[role=status]').innerText""")
+    assert "It has started" in message or "已经开始了" in message          # a run may go on for an hour: not "checking" all that time
+    b.evaluate("receipts[1]({ok:false, pending:false, retryable:true, error:'cannot read record'}, " + str(status) + "); true")
+    b.wait_for("receipts.length === 3")
+    message = b.evaluate("""document.querySelector('a[href$="/runs/started"]').closest('[role=status]').innerText""")
+    assert ("Could not confirm" in message or "暂时无法确认" in message) and "Didn't work" not in message and "没成功" not in message
+    b.evaluate("receipts[2]({ok:true, pending:true, href:null}); true")
+    b.wait_for("receipts.length === 4")
+    assert b.evaluate("""!!document.querySelector('a[href$="/runs/started"]')""")
+    b.evaluate("receipts[3]({ok:false, pending:false, delegated:false, reason:'later refusal', href:null}); true")
+    b.wait_for("text('#main').includes('later refusal')")
+    assert b.evaluate("""!document.querySelector('a[href$="/runs/started"]') && held.length === 3""")
+
+
+def test_a_button_whose_run_ended_badly_without_a_reason_still_says_so(page):
+    b = button_receipts(page)
+    b.evaluate("receipts[0]({ok:false, pending:false, href:'/runs/ended'}); true")
+    b.wait_for("""!!document.querySelector('a[href$="/runs/ended"]')""")
+    message = b.evaluate("""document.querySelector('a[href$="/runs/ended"]').closest('[role=status]').innerText""")
+    assert "without success" in message or "没做成" in message
+
+
+def test_the_merge_of_a_piece_already_judged_goes_through(page):
+    """Its button is among the controls: nothing waits for the person any more, so the piece has no `act`."""
+    b, data = page
+    b.evaluate("""(() => {
+      const json = Response.prototype.json;
+      Response.prototype.json = async function () {
+        const data = await json.call(this);
+        const piece = data.projects?.flatMap(p => p.tasks).flatMap(t => t.pieces).find(p => p.id === 'demo-r-ok');
+        if (piece) piece.ctl = [{label:'b_q_merge', style:'primary', run:true, cmd:'ccx q accept q1', note:'act_merge_note'}];
+        return data;
+      };
+    })()""")
+    shop = project(data, demo.SHOP)
+    task = next(t for t in shop["tasks"] if any(x["id"] == "demo-r-ok" for x in walk(t["pieces"])))
+    b.evaluate(f"location.hash = '#/{shop['id']}/{task['id']}?sel=demo-r-ok'; true")
+    merge = "document.querySelector('#drawer .primary[data-btn=c0]')"
+    b.wait_for(f"!!{merge}")
+    b.evaluate(f"{merge}.click(); true")
+    b.wait_for("held.length === 1")
+    b.evaluate("held[0].ok({cmd:'ccx q accept q1', nonce:'M'}); true")
+    b.wait_for("!!document.querySelector('[data-do=act-run]')")
+    b.evaluate("press('[data-do=act-run]'); true")
+    b.wait_for("held.length === 2")
+    assert b.evaluate("held[1].body") == {"nonce": "M"}
+
+
+def test_two_button_results_keep_their_own_commands_after_switching_piece(page):
+    b = two(page)
+    b.evaluate("""(() => {
+      const base = window.fetch;
+      window.fetch = (path, options) => {
+        if (path === '/api/chat/result/b' && location.hash !== '#/runs/only-c')
+          return Promise.resolve(new Response(JSON.stringify({pending:true})));
+        const receipt = path === '/api/chat/result/b' ? {delegated:false, reason:'first refused'}
+          : path === '/api/chat/result/c' ? {ok:true, href:'/runs/only-c'} : null;
+        return receipt ? Promise.resolve(new Response(JSON.stringify({pending:false, ...receipt}))) : base(path, options);
+      };
+      held[1].ok({cmd:'ccx run button-B', nonce:'B', spends:true});
+      return true;
+    })()""")
+    b.wait_for(f"{BOX}.includes('button-B')")
+    b.evaluate("press('[data-do=act-run]'); true")
+    b.wait_for("held.length === 3")
+    b.evaluate("""press('.piece[data-sel="demo-r-ok"]'); press('[data-btn][data-key$="|demo-r-ok"].bad'); true""")
+    b.wait_for("held.length === 4")
+    b.evaluate("held[3].ok({cmd:'ccx run button-C', nonce:'C', spends:true}); true")
+    b.wait_for("""text('[data-actbox$="|demo-r-ok"]').includes('button-C')""")
+    b.evaluate("press('[data-do=act-run]'); true")
+    b.wait_for("held.length === 5")
+    b.evaluate("""held[4].ok({ok:true, started:true, pending:true, cmd:'ccx run button-C', result_url:'/api/chat/result/c'});
+                  held[2].ok({ok:true, started:true, pending:true, cmd:'ccx run button-B', result_url:'/api/chat/result/b'});
+                  true""")
+    b.wait_for("""!!document.querySelector('a[href$="/runs/only-c"]')""")
+    assert b.evaluate("""document.querySelector('a[href$="/runs/only-c"]').closest('[role=status]').innerText.includes('button-C')""")
+    b.evaluate("""press('a[href$="/runs/only-c"]'); true""")
+    b.wait_for("location.hash === '#/runs/only-c' && text('#main').includes('first refused')")
+    assert b.evaluate("""[...document.querySelectorAll('.banner')].some(n =>
+                           n.innerText.includes('first refused') && n.innerText.includes('button-B') && !n.querySelector('a'))""")
+    assert b.evaluate("held.length === 5")
+
+
 def test_what_ran_is_not_called_failed_because_the_page_could_not_be_read_again(page):
     b = confirmed(page)
     b.evaluate("window.down = true; held[2].ok({ok: true, cmd: 'ccx about-B'}); true")

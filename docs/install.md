@@ -398,6 +398,7 @@ ccx q run --gate                      # dependents start only after your yes (`c
                                       # wait for the runner to stop and use ccx q done ID --ok 0 (judges it wrong).
                                       # --retry cannot restore a parked piece. Finish it and use ccx q done ID --ok 1.
 ccx q run --retry ID --force --reason "what changed"  # unparked, at the limit; also bypasses routing.mode=off and self_first
+ccx q run --retry ID --if-run RUN     # only while RUN is still that piece's last run (the commands ccx suggests have it)
 ccx q ls [--long]                     # one line a piece: id, state, agent, seconds, $ (a worktree piece not landed
                                       # yet shows `unmerged` with `next: read its changes, ccx verify RUN --ok 1,
                                       # then ccx q accept qN`, or `next: ccx q accept qN` once judged; an unfinished attempt
@@ -411,7 +412,7 @@ ccx q accept q1 q2 | --all-ready [--check CMD] [--dry-run]   # land worktree pie
                                       # switched the project or committed meanwhile (then not accepted, also when the
                                       # check passed; features.md, Safety); refuses
                                       # unfinished / no_changes pieces and stops a piece at a conflict; an unverified
-                                      # piece lands only when you name it, --all-ready leaves it out and lists it;
+                                      # piece, or one whose check misses its change, lands only when you name it: --all-ready lists it;
                                       # never pushes, never into main without --into-protected (the person's yes);
                                       # refuses a run you rejected (verify --ok 0); stops the batch when a rollback
                                       # fails or the check leaves edits in tracked files; merges the branch the
@@ -426,7 +427,8 @@ ccx report [--days 30] [--publish]    # offline one-file dashboard; --publish co
 ccx report --daily [DAY] [--tz +08:00]     # one Markdown page for a day of real use (default today): delegations, right/failed/unverified, spend, wall clock, quota events, runs you marked wrong; read-only, written to <hub>/ccx/daily/DAY.md
 ccx report --daily [DAY] --real-use   # add relay-check receipts, re-judged runs and the running count of comparable real delegations toward 20 (#541)
 ccx report --daily [DAY] --quota-events [--quota-workspace DIR] [--quota-split DAY]   # add the quota-event section (decision 3 of the eval-rule decisions): events since 2026-11-19, verdict per event, summary
-ccx ui [--project DIR] [--no-open] [--export FILE]   # live page on 127.0.0.1 (never calls a model; writes only yes/no on suggested notes)
+ccx ui [--project DIR] [--no-open]   # the chat page (experimental) on 127.0.0.1: say what you want done; a job starts when you click Start
+ccx ui --overview [--export FILE]    # the overview: who works on what, what waits for you, quota, spend (never calls a model)
 ccx demo [--no-open] [--keep] [--export FILE]       # the same page on made-up data in a temp folder: no account, offline
 ccx config set ui.lang zh            # language of ccx ui and of the lines ccx writes into conversations
 ccx config set defaults.tradeoff 0.3  # the save <-> fast knob: save / balanced / fast, or 0..1

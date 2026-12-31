@@ -2187,7 +2187,7 @@ def test_a_button_still_runs_in_its_unchanged_folder(page, command):
     assert execute.call_count == 1
 
 
-@pytest.mark.parametrize("words", [["ui"], ["demo"]])
+@pytest.mark.parametrize("words", [["ui"], ["ui", "--overview"], ["demo"]])
 def test_the_page_is_started_with_the_command_lines_own_parser(words, monkeypatch, tmp_path):
     """Without it a button that needs the person's check could not be read, so it would be refused (#1589)."""
     seen = []

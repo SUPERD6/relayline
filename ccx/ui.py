@@ -90,7 +90,7 @@ from urllib.parse import parse_qs, parse_qsl, urlsplit
 from . import agents, board, console, grants, keptgit, lead, leadview, ledger, notin, personcheck, printed, quotaview
 from . import sessions, ui_grants, uiactions, wholejob
 from . import queue as wq
-from .assessment import late_problems, not_seen_to_run, receipt_ok, review_of, review_shown
+from .assessment import check_status, late_problems, not_seen_to_run, receipt_ok, review_gap, review_of, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, hub_away, load_config
 from .jsonfile import atomic_json
 from .metering import is_finite_num, cost_unknown, of_reviews, own_usd
@@ -120,6 +120,14 @@ POLL_S, BEAT_S, IDLE_S, FIRST_BEAT_S = 3, 10, 60, 120
 USED = ('<!doctype html><meta charset="utf-8"><title>ccx ui</title><p>This address opens the page once, and it was opened already. '
         'Use the address <code>ccx ui</code> printed in the terminal, or start it again as you did before.</p>'
         '<p lang="zh">这个地址只能打开一次，已经打开过了。请用 <code>ccx ui</code> 在终端里写出的那个地址，或照刚才的办法再开一次。</p>')
+NO_OVERVIEW = {why: f'<!doctype html><meta charset="utf-8"><title>ccx ui</title><p>{en}</p><p lang="zh">{zh}</p>' for why, en, zh in (
+    ("key", "This address is no longer valid. Run <code>ccx ui</code> again.", "这个地址失效了。再运行一次 <code>ccx ui</code>。"),
+    ("away", "ccx cannot find its shared folder (a drive that is not plugged in, or it was moved), so the overview does not open.",
+     "找不到 ccx 的共享文件夹（硬盘没插上，或者挪走了），所以总览打不开。"),
+    ("failed", "The overview could not be started. The terminal that runs <code>ccx ui</code> says why, or ui-window.log in the folder of ccx.",
+     "总览没能打开。原因写在运行 <code>ccx ui</code> 的终端里；从桌面图标打开的，在 ccx 文件夹的 ui-window.log 里。"),
+    ("inside", "An AI that ccx sent out opened the chat page, so it leads to no other page. Open one of your own with <code>ccx ui</code>.",
+     "聊天页是 ccx 派出去的 AI 打开的，所以从那里去不了别的页面。请自己运行 <code>ccx ui</code> 打开一个。"))}
 SLEPT_S = 20                  # the watcher looks every second: a gap this long means that the computer slept
 HIDDEN_IDLE_S = 300           # a page that said it is hidden (browsers beat ~1/min there): idle this long, then exit
 LEADS_EVERY_S, MONTH_EVERY_S = 15, 300
@@ -502,9 +510,11 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
     secs = round(sum(a.get("seconds") or 0 for a in atts), 1)
     if running:
         secs = round(now - float(rec.get("ts") or now), 1)
+    headline = leadview.record_headline(rec)
     piece = {
         "id": _sid(rec["run_id"]), "run_id": rec["run_id"], "title": title, "worker": rec.get("to"),
-        "headline": leadview.record_headline(rec),
+        "headline": headline, "acceptance_hint": leadview.acceptance_hint(rec, headline=headline),
+        "check_status": check_status(rec), "review_gap": review_gap(rec),
         "model": model, "effort": last.get("effort"), "mode": rec.get("mode"), "status": status, "step": step,
         "skip": skip, "secs": secs, "usd": _usd(rec), **_usd_unknown([rec]), "quota_units": _quota_units(rec, rd.cfg()),
         # running: None = unknown, not the attempts before; ended: None when none of its usage could be read (#1564)
@@ -855,6 +865,7 @@ def _run_of(it: dict, recs: dict) -> str | None:
 
 def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, now: float) -> list[dict]:
     items, earlier = q["items"], _earlier(rd)
+    newer = wq.newer_runs(rd.p, q, rd.ledger_rows(), recs)
 
     def one(it: dict) -> dict:
         rid = _run_of(it, recs)
@@ -884,6 +895,11 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
             pc["status"] = "run"
         elif rec and late_problems(rec, verdicts.get(rec["run_id"])):
             pass                                          # accepted before its review: the run's own words stand
+        elif it["id"] in newer:                           # #2322: the yes is to an earlier run than the last one
+            run = newer[it["id"]]
+            pc.update(status="review", step=STEP["verdict"], act={
+                "kind": "review", "what": "a_review", "why": ["hint_queue_newer_run_yes", {"run": wq.settled_run(it), "new": run}],
+                "buttons": [_btn("b_see", ["ccx", "show", run, "--full"])]})
         elif wq.awaiting_merge(it) and it.get("verdict") is True:
             if it.get("merged"):
                 run = it["verdict_run"]
@@ -931,7 +947,7 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
         elif st in ("needs_write", "blocked", "failed") and (not pc.get("act") and rid == it.get("run") or wq.is_stopped(it)):
             # a stopped one goes on in the queue, by its name: `ccx resume` of its run would leave the piece as it is
             show = _btn("b_see", f"ccx show {it['run']} --full") if it.get("run") else _btn("b_tree", "ccx q tree")
-            go, hit = ["run", "--retry", it["id"]] if wq.is_stopped(it) else ["resume"], it.get("cap_hit") or {}
+            go, hit = ["run", "--retry", it["id"], *(["--if-run", it["run"]] if it.get("run") else [])] if wq.is_stopped(it) else ["resume"], it.get("cap_hit") or {}
             go += ["--max-usd", "{usd}"] if hit and not hit.get("day") else []
             pc.update(status="decide", act={"kind": "decide", "what": "a_q_" + st, "why": ["w_q_" + st,
                                                                                              {"s": hit.get("said") or it.get("summary") or ""}],
@@ -2108,7 +2124,10 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
     p.state.mkdir(parents=True, exist_ok=True)
     row = {"ts": time.time(), "argv": argv[1:], "background": background}
     env = {**os.environ, lead.BEHIND: "page"}
-    if background:
+    if background and argv[1:2] == ["run"]:
+        # A process is not a delegation. Follow this exact run through the same receipt as the chat (#1661).
+        out = execute_chat(p, argv, p.state)
+    elif background:
         out_f = p.state / "ui-actions" / f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}.log"
         out_f.parent.mkdir(parents=True, exist_ok=True)
         with open(out_f, "wb") as fh:
@@ -2347,7 +2366,7 @@ def chat_result(rd: Reader, ident: str) -> dict:
                         "reason": rec.get("error") or route.get("advice") or (rec.get("result") or {}).get("summary")}
             out["href"] = f"/runs/{rid}"
         elif done and isinstance(_no_record(f), RunUnreadable):
-            out.update(ok=False, error=ledger.cannot_read(rid), href=f"/runs/{rid}")
+            out.update(ok=False, error=ledger.cannot_read(rid), href=f"/runs/{rid}", retryable=True)
         elif done:
             # Foreground CLI output is also understood for older/refusing entry points without a record.
             text = _run_text(rd.p.runs / rid, "bg.log")["text"]
@@ -2460,7 +2479,7 @@ class UI:
     def __init__(self, p: Paths, project: Path | None = None, days: float = 7, port: int = 0,
                  idle_s: float = IDLE_S, first_beat_s: float = FIRST_BEAT_S, hidden_idle_s: float = HIDDEN_IDLE_S,
                  *, workbench: bool = False, chat: bool = False, parse=None, api=None, inside: str | None = None,
-                 made_up: bool = False):
+                 made_up: bool = False, overview=None):
         self.p, self.project, self.days = p, project, days
         self.inside = inside      # why whoever opened this page counts as part of a sub-agent's job (ccx.nested): then it only shows
         self._api, self._api_lock = api, threading.Lock()   # makes the shared interface (docs/api.md) when it is first asked
@@ -2469,7 +2488,10 @@ class UI:
         # a verdict: workbench_actions), refuses every other POST and does not post run start/finish notes to project
         # boards (observe_runs).
         self.workbench = workbench
-        self.chat = chat          # `ccx ui --chat` (experimental): its own files, the heartbeat and the shared interface, nothing else
+        self.chat = chat          # the chat page: its own files, the heartbeat, the way to the overview and the shared interface, nothing else
+        self._overview = overview                 # makes the overview that a click on the chat page opens: a server of its own beside this one
+        self.beside: UI | None = None
+        self.at: threading.Thread | None = None   # where that one is served
         if workbench:
             from .workbench import Desk
             from .workbench_actions import Clerk
@@ -2681,12 +2703,7 @@ class UI:
                     ui.unused.remove(word)
                 except KeyError:
                     return self._send(410, USED.encode(), "text/html; charset=utf-8")
-                self.send_response(303)
-                self.send_header("Location", ui.url)
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Referrer-Policy", "no-referrer")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
+                self._go(ui.url)
 
             def do_POST(self):
                 if not self._host_ok():
@@ -2731,14 +2748,45 @@ class UI:
                 return self._send(404, b'{"error":"not found"}')
 
             def _chat_page(self, path: str):
-                """The files of `ccx ui --chat`. What it asks goes to the shared interface, like any page's (_v1)."""
+                """The files of the chat page. What it asks goes to the shared interface, like any page's (_v1)."""
                 from .chatdesk import FILES
+                if path == "/overview" and ui._overview:
+                    return self._to_overview()
                 name = "chat.html" if path == "/" else path.lstrip("/")
                 try:
                     kind = FILES[name]
                     return self._send(200, _static(name), kind)
                 except (KeyError, FileNotFoundError):                  # not one of its files, or the page was deleted
                     return self._send(404, b'{"error":"not found"}')
+
+            def _to_overview(self):
+                """Where the chat page's Overview link leads: to the overview, which is started for it. The page itself asks nothing here."""
+                given = parse_qs(urlsplit(self.path).query).get("k", [""])[0]
+                if self.command == "HEAD":
+                    return self._send(405, b"")
+                if self.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin") or not hmac.compare_digest(given.encode("utf-8", "replace"), ui.token.encode()):
+                    return self._send(403, NO_OVERVIEW["key"].encode(), "text/html; charset=utf-8")
+                if hub_away(ui.p):
+                    return self._send(409, NO_OVERVIEW["away"].encode(), "text/html; charset=utf-8")
+                if ui.inside:
+                    try:
+                        ui._refuse_person("/overview", "page", "a sub-agent of ccx opened this page")
+                    except _PersonCheckRefused:
+                        return self._send(403, NO_OVERVIEW["inside"].encode(), "text/html; charset=utf-8")
+                try:
+                    where = ui.open_overview()
+                except (OSError, RuntimeError):                            # no port, no thread
+                    _log_failure("/overview")
+                    return self._send(500, NO_OVERVIEW["failed"].encode(), "text/html; charset=utf-8")
+                self._go(where)
+
+            def _go(self, url: str):
+                self.send_response(303)
+                self.send_header("Location", url)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
 
             def _drain(self):
                 """Read a POST body nobody read before answering: closing with unread data makes Windows reset the
@@ -3728,6 +3776,20 @@ class UI:
                 self.httpd.shutdown()
                 return
 
+    def open_overview(self) -> str:
+        """The address of the overview. The one that was opened from here before, while it is still up."""
+        with self.lock:
+            if not self.beside or self.beside.why_stopped:
+                it = self._overview()
+                it.at = threading.Thread(target=it.serve, daemon=True)
+                try:
+                    it.at.start()
+                except RuntimeError:                                  # no thread: give the port back
+                    it.httpd.server_close()
+                    raise
+                self.beside = it
+            return self.beside.url
+
     def serve(self) -> str:
         self._done = threading.Event()
         threading.Thread(target=self._watch, daemon=True).start()
@@ -3736,9 +3798,13 @@ class UI:
         finally:
             self._done.set()
             self.httpd.server_close()
+        while self.beside and self.beside.at.is_alive():        # the overview may be open for longer; Ctrl+C ends both
+            self.beside.at.join(0.5)
         return self.why_stopped or "stopped"
 
     def stop(self):
+        if self.beside:
+            self.beside.stop()
         self.why_stopped = "stopped"
         self.httpd.shutdown()
 

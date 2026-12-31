@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import os
 
-from .assessment import assess, files_before, open_issues, review_shown, task_program
+from .assessment import assess, check_status, files_before, missed, open_issues, review_gap, review_shown, task_program
 from .testrules import edited_before
 
 SUMMARY_CHARS = 300
@@ -333,6 +333,8 @@ def receipt_headline(res: dict) -> str:
         return "FAILED"            # #848: a stop other than `ccx stop`, a review kind: ok is false, so FAILED
     if said.get("execution") == "stopped":
         return "STOPPED"
+    if missed(res):                                # #2380: only the word of somebody who looked makes up for that, no review
+        return "DONE" if status == "done" and said.get("decision") == "accepted" else "UNVERIFIED"
     if res.get("kind") == "ok_self_checked" or check.get("basis") or said.get("check") == "self_checked":
         return "SELF_CHECKED"
     namecheck = res.get("namecheck") or {}
@@ -371,6 +373,27 @@ def record_headline(record: dict) -> str:
                              "status": "running" if record.get("state") == "running" else
                              (record.get("result") or {}).get("status"),
                              "assessment": assess(record)})
+
+
+def acceptance_hint(record: dict, *, headline: str | None = None) -> str:
+    """Which action to highlight on the three decision pages. Never used to allow or deny an action."""
+    check = check_status(record)
+    answer = (check == "missing" and record.get("mode") == "read"          # words, no files: there is nothing to check
+              and not (record.get("result") or {}).get("files_changed"))
+    if check != "passed" and not answer or review_gap(record):
+        return "verify"
+    if record.get("edited_tests") or edited_before(record):
+        return "edited_tests"
+    if not isinstance(record.get("result"), dict):
+        return "verify"
+    headline = headline or record_headline(record)
+    if headline == "DONE" or answer and headline == "UNVERIFIED":
+        return "ready"
+    # An independent review can support DONE even if coverage could not be determined.
+    ran = record.get("check") or {}
+    if ran.get("covers_unknown") or (ran.get("covers") or {}).get("unknown"):
+        return "coverage"
+    return "verify"
 
 
 def with_assessment(res: dict, assessment: dict) -> dict:

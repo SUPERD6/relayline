@@ -480,6 +480,20 @@ def append_once(p: Paths, record: dict) -> bool | None:
     return True
 
 
+def _agent_over(record: dict, attempts: list[dict]) -> bool:
+    """Only the run itself can confirm this. A skipped attempt or unreadable check could hide work it left behind."""
+    if record.get("agent_over") is not True or record.get("agent_running") or record.get("work_left") or record.get("pid"):
+        return False
+    # The closing scan describes only the last launcher, never an earlier attempt's process tree.
+    if len(attempts) != 1 or len(record["attempts"]) != 1:
+        return False
+    if attempts[0].get("left_running") or attempts[0].get("tree_job"):
+        return False
+    checks = record.get("checks", [])
+    return (isinstance(checks, list) and all(isinstance(c, dict) and not c.get("tree_job") for c in checks)
+            and not (record.get("check") or {}).get("tree_job"))
+
+
 def _slim(record: dict, cfg: dict | None = None) -> dict:
     atts = attempts_of(record)                # #1140: an `attempts` of another shape is no attempts
     slim = {k: record.get(k) for k in ("run_id", "label", "to", "caller", "caller_vendor", "tier", "start_tier",
@@ -552,6 +566,9 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     slim["status"] = (record.get("result") or {}).get("status", "error")
     if record.get("plain_reply"):             # #2177: its "partial" is ccx's own word for "not verified"
         slim["plain_reply"] = True
+    # A damaged ancestor (#1179): keep just the flag, never the names or process numbers of anything it left behind.
+    if slim["ok"] is True and slim["kind"] == "ok" and slim["status"] == "done" and _agent_over(record, atts):
+        slim["agent_over"] = True
     slim["usage"] = sum_usage(atts)
     u4: dict[str, int] = {}
     for a in atts:
@@ -722,6 +739,11 @@ def look_record(f: Path, wait: float = 3.0, patience: Patience | None = None) ->
     except (ValueError, RecursionError):
         return None, DAMAGED
     return (rec, None) if isinstance(rec, dict) else (None, DAMAGED)
+
+
+def look_run(p: Paths, run_id: str) -> tuple[dict | None, str | None]:
+    """Like load_run for a validated run id, keeping the reason a record could not be read."""
+    return look_record(p.runs / run_id / "run.json")
 
 
 def record_files(p: Paths) -> list[Path]:

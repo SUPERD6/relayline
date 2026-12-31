@@ -65,8 +65,8 @@ class TestQueue(QEnv):
         rec = {**ledger.load_run(self.p, it["run"]), "run_id": it["run"]}
         self.assertEqual(rec["kind"], "check_failed")                    # its receipt and its card name the queue's command, no other
         self.assertNotIn("ccx resume", hint := receipt.compact(rec)["hint"])
-        self.assertIn(f"run --retry {i} --max-usd", hint)
-        self.assertTrue(needsyou._act(rec, None, 0, None)["buttons"][-1]["cmd"].endswith(f"run --retry {i} --max-usd 0.51"))
+        self.assertIn(f"run --retry {i} --if-run {it['run']} --max-usd", hint)
+        self.assertTrue(needsyou._act(rec, None, 0, None)["buttons"][-1]["cmd"].endswith(f"run --retry {i} --if-run {it['run']} --max-usd 0.51"))
         n = len(self.calls())
         self.q("run", "--from", "claude")                                # not by itself
         said = json.dumps(self.q("run", "--from", "claude", "--retry", i))      # nor by its name alone: nothing is left
@@ -85,7 +85,7 @@ class TestQueue(QEnv):
         for day, more in ((None, " --max-usd N"), ({"with": ["dsh"], "daily_usd": 1}, "")):
             rec["max_usd"]["day"] = day
             got = [b["cmd"] for b in needsyou._asks(rec, None, 0, None)["buttons"]]
-            self.assertTrue(got[-1].endswith(f"run --retry q1{more}"), got)
+            self.assertTrue(got[-1].endswith(f"run --retry q1 --if-run r{more}"), got)
             self.assertIn("run --retry q1", receipt.compact(rec)["hint"])
         rec["attempts"] = []                                            # never started: still in its turn
         self.assertTrue(needsyou._asks(rec, None, 0, None)["buttons"][-1]["cmd"].endswith(" run"))
@@ -102,10 +102,10 @@ class TestQueue(QEnv):
         act = needsyou._act(rec, None, 0, None)
         self.assertEqual((act["why"], act["buttons"][1]["usd"]), (["w_max_usd", {"used": "$10.42", "cap": "$10"}], "20.42"))
         rec.update(label="q:q1", parent_run="q-1")
-        self.assertIn("ccx q run --retry q1 --max-usd 20.42", needsyou._act(rec, None, 0, None)["buttons"][1]["cmd"])
+        self.assertIn("ccx q run --retry q1 --if-run r --max-usd 20.42", needsyou._act(rec, None, 0, None)["buttons"][1]["cmd"])
         # Only a token amount can be reconstructed: never use that as the dollar suggestion.
         rec.update(max_tokens_cap=5000, attempts=[{"agent": "codex", "usage": {"input_tokens": 6000}}])
-        self.assertIn("ccx q run --retry q1 --max-usd N", needsyou._act(rec, None, 0, None)["buttons"][1]["cmd"])
+        self.assertIn("ccx q run --retry q1 --if-run r --max-usd N", needsyou._act(rec, None, 0, None)["buttons"][1]["cmd"])
 
     def test_a_piece_at_its_token_cap_resumes_the_run(self):
         rec = {"run_id": "r", "label": "q:q1", "parent_run": "q-1", "cwd": str(self.work),
@@ -158,6 +158,7 @@ class TestQueue(QEnv):
         hit = workqueue._cap_hit({"unit": "tokens", "cap": 5000, "spent": 6000})
         old = {"day": False, "said": "its spending cap is used up (6,000 tokens of 5,000 tokens)"}
         i = self.add()
+        ledger.write_record(self.p.runs / "r", {"run_id": "r", "to": "claude"})        # the run it stopped in, which can go on
         for saved, amount in ((hit, "11000"), (old, "N")):
             wq.update(self.work, i, run="r", status="blocked", why="stopped", cap_hit=saved)
             q = wq.load(self.work)

@@ -18,7 +18,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import ledger, nested, recover, relay_lock, sessionguard, takeover_run
+from . import events, ledger, nested, recover, relay_lock, sessionguard, takeover_run
 from .runners import ccx_alive
 
 
@@ -66,7 +66,7 @@ def _key(cwd: Path) -> str:
     return sessionguard.FOLDER + os.path.normcase(str(tree(cwd)[0]))
 
 
-def hold(p, cwd: Path, what: str, not_agent=(), doubts=True):
+def hold(p, cwd: Path, what: str, not_agent=(), doubts=True, *, damaged_parent: str | None = None):
     """Take the folder for this process; gives the function that lets go of it. InUse when another one has it, when
     a run is at work in it, or when nothing can be locked on this file system. `not_agent`: numbers of processes the
     person looked at and said are not an AI of ccx's (as for `ccx resume --not-agent`). `doubts` False: a process that only may be one is
@@ -78,7 +78,7 @@ def hold(p, cwd: Path, what: str, not_agent=(), doubts=True):
     try:
         if release.not_held:
             raise InUse(f"this folder cannot be locked ({release.not_held}), so ccx cannot keep a second one out of it")
-        if who := at_work(p, cwd, not_agent, doubts):
+        if who := at_work(p, cwd, not_agent, doubts, damaged_parent=damaged_parent):
             raise InUse(who)
     except BaseException:
         release()
@@ -86,13 +86,36 @@ def hold(p, cwd: Path, what: str, not_agent=(), doubts=True):
     return release
 
 
-def look(p, cwd: Path, not_agent=()) -> None:
+def look(p, cwd: Path, not_agent=(), *, damaged_parent: str | None = None) -> None:
     """What `hold` would say, without keeping anything: for the half of `--bg` that only starts the other."""
-    if who := sessionguard.held_elsewhere(p, _key(cwd)) or at_work(p, cwd, not_agent):
+    if who := sessionguard.held_elsewhere(p, _key(cwd)) or at_work(p, cwd, not_agent, damaged_parent=damaged_parent):
         raise InUse(who)
 
 
-def at_work(p, cwd: Path, not_agent=(), doubts=True, unread=True) -> str | None:
+def _finished_parent(p, folder: Path) -> bool:
+    """A damaged run.json may be the recent write itself. Require the run's own successful close and ledger entry."""
+    try:
+        claim = ledger.final_holder(folder)
+        if not claim or claim[1].get("by") != "run":  # stop and sweep can leave a writer behind
+            return False
+        if (folder / "beat").stat().st_mtime_ns > (folder / "final.row").stat().st_mtime_ns:
+            return False
+        history, bad = events.read(folder)
+        if bad or not history or history[0]["kind"] != "start" or history[-1]["kind"] != "end":
+            return False
+        start, end = history[0].get("data"), history[-1].get("data")
+        if not isinstance(start, dict) or not ledger.is_finite_num(start.get("ts")) or not isinstance(end, dict):
+            return False
+        rows = [r for r in ledger.rows(p) if not r.get("type") and r.get("run_id") == folder.name]
+        return (end.get("state") == "finished" and end.get("ok") is True and len(rows) == 1
+                and rows[0].get("agent_over") is True  # a successful run can leave its agent at work
+                and rows[0].get("ts") == start["ts"] and rows[0].get("ok") is True
+                and rows[0].get("status") == "done" and rows[0].get("kind") == end.get("kind") == "ok")
+    except nested.UNREADABLE:
+        return False
+
+
+def at_work(p, cwd: Path, not_agent=(), doubts=True, unread=True, *, damaged_parent: str | None = None) -> str | None:
     """Who is, or may be, changing files in this working tree, in words; None when there is nobody. `unread` False: a run
     whose record cannot be read is passed over (it may be anywhere)."""
     here, since = tree(cwd), time.strftime("%Y%m%d", time.localtime(time.time() - nested.DAYS * 86400))
@@ -111,8 +134,12 @@ def at_work(p, cwd: Path, not_agent=(), doubts=True, unread=True) -> str | None:
             continue
         folder = p.runs / name
         try:
-            rec = ledger.read_record(folder / "run.json", patience=patience)
-            if not isinstance(rec, dict):
+            rec, why = ledger.look_record(folder / "run.json", patience=patience)
+            if why == ledger.MISSING:
+                continue
+            if rec is None:
+                if name == damaged_parent and why == ledger.DAMAGED and _finished_parent(p, folder):
+                    continue
                 raise ValueError("no record")
             said = _at_work(rec, folder, here, not_agent, doubts)
         except (FileNotFoundError, NotADirectoryError):     # a run has its record before its AI starts

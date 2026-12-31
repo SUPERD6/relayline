@@ -1,4 +1,4 @@
-# `ccx ui` 的只读面板
+# `ccx ui --overview` 的只读面板
 
 [English](panels.md) · 中文
 

@@ -156,7 +156,7 @@ the time of one or two more runs of the check.
 | `check.reached` | Meaning |
 |---|---|
 | `yes` | the check does not pass without the change, and does with it |
-| `no` | it passes without the change too, so passing says nothing about it. The check is marked `weak`: the receipt reads `UNVERIFIED` unless a review passed, and an automatic merge is refused |
+| `no` | it passes without the change too, so passing says nothing about it. The check is marked `weak`, and the work is [not verified](#work-whose-check-misses-the-change), whoever reviewed it |
 | `unknown` | ccx could not tell, or nobody looked |
 
 `check.reached_why` says in a sentence how that is known. It is `unknown`, for example, when:
@@ -185,5 +185,33 @@ files were new. Where ccx does not recognise a test as one (an unusual name or p
 and the answer can be wrong either way; code whose name ends like a test's (`latest.py`) stays in. A check that asks a
 server or container which was running already sees the changed folder both times: `no` is then wrong, where ccx does not
 see it in the command. A command that fails now and then can give a wrong answer. The checks of single pieces in a
-merged batch are not looked at.
+merged batch are looked at one by one, each for the files its piece names in `paths` (the changes of the others stay in); for a piece that
+names none, or changed none of them, the answer is `unknown`.
+
+### Work whose check misses the change
+
+When `check.reached` is `no`, the work is *not verified*, also when another company's AI reviewed it and passed it: a review says
+that somebody read it, not that it was run. Every place says so:
+
+| Where | What it says |
+|---|---|
+| receipt of `ccx run`, `ccx show`, overview of `ccx ui` | `UNVERIFIED`, and `needs_lead: not_tested: ...` with what to do |
+| `ccx_run` / `ccx_show` over MCP | `state` is `not verified`, and `not_verified` says why |
+| interface (`docs/api.md`) and chat page | `state` `said_done`, `proof` `not_tested`: *Not verified* |
+| workbench | *Unverified* |
+| `ccx q ls`, the end of `ccx q run` | the pieces by name, with the line that accepts each (`not_tested`) |
+| `ccx way` | `UNVERIFIED`, and `unverified` with what to do |
+
+It is no failure. The run keeps `ok: true` and exit code 0, nobody is sent to do it again, and what waits for the piece in a list
+starts. ccx does not put it into the main branch by itself, and `ccx q accept --all-ready` leaves it out and names it. For a change that is not meant to alter what the program does (tidying,
+renaming) this is the normal answer: look at the change and accept it with `ccx verify RUN --ok 1` (a piece of a list: the line that
+`ccx q ls` shows), and it is done. For a new behaviour, add a test that fails without it.
+
+`unknown` is another thing and changes nothing: work with only documents changed, or in a copy that lacks installed packages, reads as
+it does with the setting off. So does work without a check command.
+
+**What it costs.** The comparison asks no AI. `no` takes one more run of the check, `yes` two, after each round whose check passed. Whether
+work is reviewed does not change either, as ccx is shipped: that is decided while the check still runs. Only where the review waits for
+the check (`check.baseline = "on_fail"`, `review.skip_when_clean`, or steps to go through on a page) does one that misses the change count
+as weak evidence, and that has the work reviewed where it otherwise might not have been (at most `review.weak_daily` a day).
 Evidence so far: engineering checks with fake agent CLIs and real Git; **not run** with real models.

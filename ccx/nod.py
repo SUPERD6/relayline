@@ -305,10 +305,15 @@ def _twice(row: list[dict]) -> bool:
     return any(a.get("same") and a.get("same") == b.get("same") for a, b in zip(row, row[1:]))
 
 
+def _tries_left(it: dict, cfg: dict) -> int:
+    """When earlier tries are unknown, a manual retry allows one attempt, including any escalation."""
+    return 1 if it.get("tries_incomplete") is True else wq.failure_limit(cfg) - (it.get("failures") or 0)
+
+
 def enough(it: dict, cfg: dict):
     """What a run of the piece asks before another AI goes on where one failed, a stronger model or one of another company:
     is that no longer to be, because it was tried as often as it may be or ended on the same error twice running?"""
-    old, left = (it.get("tries") or [])[-1:] if it.get("failures") else [], wq.failure_limit(cfg) - (it.get("failures") or 0)
+    old, left = (it.get("tries") or [])[-1:] if it.get("failures") else [], _tries_left(it, cfg)
 
     def ask(rec: dict, fixed: dict | None = None) -> bool:
         now = [_round(it, rec, x) for x in _rounds(rec, fixed)]
@@ -320,7 +325,7 @@ def last_start(p, it: dict, kw: dict, cfg: dict) -> dict:
     """`kw`: who does the piece now. It goes on with stronger models no more often than there are starts left
     (a review's fix round counts what was used: delegate.fix_request), and where that could be one too many it begins with
     the model the last one ended with, when that is one it would have climbed to."""
-    d, left = cfg.get("defaults") or {}, wq.failure_limit(cfg) - (it.get("failures") or 0)
+    d, left = cfg.get("defaults") or {}, _tries_left(it, cfg)
     if not d.get("auto_escalate", True):
         return kw
     route, last = kw.get("route") or {}, (it.get("tries") or [{}])[-1].get("rung")
@@ -471,11 +476,26 @@ def tried(it: dict) -> str:
     return said
 
 
+INCOMPLETE_FIX = "A fix round has an invalid resumed_from link. The count includes only known tries."
+
+
 def given_up(q: dict) -> dict[str, dict]:
     """{piece: how often it was tried and why not} for those no `q run` tries again. Not one that is blocked for something else than
     its tries (it asks, or waits for a look)."""
-    return {i: {"tries": len(t), "why": t[-1]["why"]} for i in q["order"]
-            if ((it := q["items"][i])["status"] == "failed" or it["status"] == "blocked" and it.get("why") == PARTIAL) and (t := it.get("tries"))}
+    out = {}
+    for i in q["order"]:
+        it = q["items"][i]
+        if it["status"] != "failed" and not (it["status"] == "blocked" and it.get("why") == PARTIAL):
+            continue
+        tries = it.get("tries") or []
+        if it.get("tries_incomplete") is True:
+            if wq.open_question(it):
+                continue
+            out[i] = {"tries": len(tries), "why": tries[-1]["why"] if tries else "No completed try was recorded.",
+                      "tries_incomplete": True, "summary": INCOMPLETE_FIX}
+        elif tries:
+            out[i] = {"tries": len(tries), "why": tries[-1]["why"]}
+    return out
 
 
 # ---------------------------------------------------------------- when the list goes on

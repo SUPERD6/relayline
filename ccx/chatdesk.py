@@ -1,4 +1,4 @@
-"""The server's side of the chat page, `ccx ui --chat` (experimental, off by default, docs/chat-page.md). It makes a wish of
+"""The server's side of the chat page, `ccx ui` (docs/chat-page.md). It makes a wish of
 what the person says (chatdesk_hear.py), asks back what is not clear, and passes everything else on to the shared interface
 (docs/api.md) as it is. Nothing here chooses or starts an AI, and nothing of ccx's own work needs it."""
 from __future__ import annotations
@@ -12,6 +12,7 @@ from .chatdesk_files import SAID, Files, Trouble
 FILES = {"chat.html": "text/html; charset=utf-8", "chat.css": "text/css; charset=utf-8",
          "chat.js": "text/javascript; charset=utf-8", "chat-strings.json": "application/json; charset=utf-8", "chat.ico": "image/x-icon"}
 TEXT_MAX = 8000
+LAST = 5                                         # so many jobs are offered to go on with
 
 
 def _lang(asked: dict) -> str:
@@ -62,6 +63,25 @@ class Page:
     def _look(self, asked: dict, *parts: str) -> dict:
         return self.api.call("look", {"only": list(parts), **{k: asked[k] for k in ("lang", "trial") if k in asked}})
 
+    @staticmethod
+    def _here(seen: dict) -> list[str]:
+        return [a["agent"] for a in seen.get("agents", []) if a.get("installed", True)]
+
+    @staticmethod
+    def _go_on(seen: dict) -> list[tuple]:
+        """The last few jobs that can go on, newest first: (id, what to call it)."""
+        names = {p["id"]: p["name"] for p in seen.get("projects", [])}
+        rows = sorted((j for j in seen.get("jobs", []) if "go_on" in j["can"]), key=lambda j: j.get("ended_at") or j.get("started_at") or 0, reverse=True)[:LAST]
+
+        def words(j):
+            at = j.get("ended_at") or j.get("started_at")
+            try:
+                when = time.strftime("%m-%d %H:%M", time.localtime(at)) if at else ""
+            except (OSError, OverflowError, ValueError, TypeError):          # a damaged record; Windows takes no time before 1970
+                when = ""
+            return " · ".join(x for x in (j["title"], names.get(j.get("project"), ""), when) if x)
+        return [(j["id"], dict.fromkeys(("zh", "en"), words(j))) for j in rows]
+
     def _more(self, name: str, asked: dict, ids: list[str]) -> dict:
         """What is said about a job that is there, with its files put beside the others."""
         about = self.api.call("job", {"id": asked.get("job"), **{k: asked[k] for k in ("lang", "trial") if k in asked}}).get("data", {}).get("job", {}) if name == "go_on" else {}
@@ -90,12 +110,20 @@ class Page:
             return self._answer(error={"code": "bad_request", "say": str(exc) or "wish"})
         rest = {k: v for k, v in asked.items() if k not in ("text", "wish") and not (mine and k == "picked")}
         if got["ask"]:
+            going = got["ask"]["about"] == "which"
+            seen = self._look(asked, *(("jobs", "projects") if going else ("agents",)))
+            if not seen["ok"]:
+                return seen
+            say, lang = chatdesk_hear.question(got["wish"], got["ask"], self._here(seen["data"]), self._go_on(seen["data"]) if going else ()), _lang(asked)
+            return {**seen, "data": {"wish": got["wish"], **({"project": asked["project"]} if asked.get("project") else {}),
+                                     "ask": {"id": "ask", "kind": "unclear", "ask": say["ask"][lang], "options": [{**o, "say": o["say"][lang]} for o in say["options"]]}}}
+        if got.get("only"):                      # "only Claude": nobody else takes part, but whoever is named to review
             seen = self._look(asked, "agents")
             if not seen["ok"]:
                 return seen
-            say, lang = chatdesk_hear.question(got["wish"], got["ask"], [a["agent"] for a in seen["data"].get("agents", []) if a.get("installed", True)]), _lang(asked)
-            return {**seen, "data": {"wish": got["wish"], **({"project": asked["project"]} if asked.get("project") else {}),
-                                     "ask": {"id": "ask", "kind": "unclear", "ask": say["ask"][lang], "options": [{**o, "say": o["say"][lang]} for o in say["options"]]}}}
+            in_it = {got["wish"][k]["agent"] for k in ("to", "reviewer") if k in got["wish"]}
+            if out := [a for a in dict.fromkeys([*got["wish"].get("not_these", []), *self._here(seen["data"])]) if a not in in_it]:
+                got["wish"]["not_these"] = out
         out = self.api.call("plan", {**rest, "wish": got["wish"]})
         if not (plan := out.get("data", {}).get("plan")):
             return out

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, printed, remotemain, staging, wholejob
-from .assessment import assess, files_before, not_seen_to_run, open_issues, receipt_ok, review_of, review_word
+from .assessment import assess, files_before, not_seen_to_run, not_verified, open_issues, receipt_ok, review_of, review_word
 from .check_baseline import BASELINE_FAILED
 from .cliparts import left_of
 from .config import load_config
@@ -469,7 +469,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["check_baseline"] = record["check_baseline"]
     if "check_sensitivity_mode" in record and "check_baseline_seconds" in record:
         out["check_baseline_seconds"] = record["check_baseline_seconds"]
-    for key in ("check_sensitivity", "check_sensitivity_mode"):
+    for key in ("check_sensitivity", "check_sensitivity_mode", "pieces_not_tested"):
         if key in record:
             out[key] = record[key]
     if record.get("check"):
@@ -592,6 +592,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                        "check the fix against the original task yourself before accepting it; "
                        f"see `ccx show {record['run_id']}` and give your verdict "
                        f"(`ccx verify {record['run_id']} --ok 1|0`)")
+    if note := not_verified(record):                      # after that one, which cuts what it adds to
+        out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + "not_tested: " + note
     gitconfig.note(out, record.get("git_config_changed"), record.get("git_held"))       # #1656
     remotemain.note(out, record)
     seen = own_files.of_run(record)
@@ -777,6 +779,8 @@ def human_summary(record: dict, res: dict) -> list[str]:
     if res.get("ok") and res.get("kind") == SELF_CHECKED:
         head = ("done, but" if status == "done" else head + ";") + (
             " its check is not independent: every test it ran was written or changed by the sub-agent")
+    if not_verified(record):
+        head += (";" if head != "done" else ", but") + " not verified: its check passes without this change too"
     if notes:
         head += "; " + "; ".join(notes)
     cost = f"Cost: {cost_text(record, res)} on {res.get('agent')} {res.get('model')}"

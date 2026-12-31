@@ -537,7 +537,12 @@ def test_a_finished_command_with_an_unreadable_record_is_not_called_one_without_
     assert "the record of run one cannot be read" in out["error"] and "without a run record" not in out["error"]
     assert out["href"] == "/runs/one"
     with closed(record_of(p, "one")):
-        assert "cannot be read" in ui.chat_result(ui.Reader(p), "x")["error"]
+        locked = ui.chat_result(ui.Reader(p), "x")
+        assert "cannot be read" in locked["error"] and locked.get("retryable")
+    write(p, "one", {"kind": "refused", "error": "already running"})
+    recovered = ui.chat_result(ui.Reader(p), "x")
+    assert recovered.get("delegated") is False and recovered["reason"] == "already running"
+    assert not recovered.get("retryable") and not recovered.get("href")
 
 
 @contextlib.contextmanager
