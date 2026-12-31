@@ -1345,8 +1345,8 @@ Four commands read them into their numbers, when the machine can decode zstd (Py
   count the files with such a line about usage in the time asked for as `claude_format_unread`; `ccx trial report` lists a run
   led by such a conversation under `unmeasured`, and `ccx ab done` and a relay write Claude's part of its usage down as unknown.
   `ccx lead --breakdown`, `--suggest` and `--cache` leave such lines out and say how many (`unreadable_lines`). A last line without its end is not counted: it may be in the middle of being written.
-  Neither is one cut off before it says that it is an answer. A damaged usage line in a Codex file is not said yet; the
-  next running total makes up for it.
+  Neither is one cut off before it says that it is an answer. A damaged usage line in a Codex file is not said yet: a
+  running total after it makes up for it, and when it was the last one its usage is missing.
 
 These outputs say how many compressed files they did not read in full (`codex_compressed_unread`):
 
