@@ -18,7 +18,7 @@ from ccx.runners import pid_alive  # noqa: E402
 RUN = ["run", "--from", "claude", "--to", "codex", "--tier", "T1", "--review", "off", "--mode", "read"]
 BUSY = '''import os, runpy, sys, time
 if "exec" in sys.argv:
-    open(f"{{{seen!r}}}-{{os.getpid()}}-{{time.time_ns()}}", "x").close()      # a later one may get the number of one that ended
+    open({seen!r} + f"-{{os.getpid()}}-{{time.time_ns()}}", "x").close()      # a later one may get the number of one that ended
     end = time.monotonic() + 100
     while not os.path.exists({go!r}) and time.monotonic() < end:
         time.sleep(0.05)
@@ -66,8 +66,8 @@ class Busy(Env):
             try:
                 rec = json.loads((d / "run.json").read_text(encoding="utf-8"))
                 out.append(f"run {d.name}: {({k: rec.get(k) for k in ('state', 'kind', 'error')})}")
-            except (OSError, ValueError) as e:                              # none yet, or just being written
-                out.append(f"run {d.name}: {e!r}, {sorted(x.name for x in d.iterdir())}")
+            except (OSError, ValueError, AttributeError) as e:              # none yet, or just being written
+                out.append(f"run {d.name}: {e!r}, {sorted(x.name for x in d.glob('*'))}")
         was = [p.poll() for p in self.started]
         self.go_file.touch()
         for p, code in zip(self.started, was):
