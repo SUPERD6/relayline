@@ -100,7 +100,7 @@ class RolloutFolder:
         before = {k: n - last[k] for k, n in cur.items()} if last else cur
         if last and (before in self.ends or not any(before.values())):
             return before
-        return next((end for end in self.ends[:-3:-1] if all(before[k] >= n for k, n in end.items())), {})
+        return max((end for end in self.ends if all(before[k] >= n for k, n in end.items())), key=lambda x: sum(x.values()), default={})
 
     def lost(self) -> list[tuple[str, str | None, list]]:
         """(session, parent, gaps) of each session in the file that has usage which could not be read."""
@@ -149,11 +149,12 @@ class RolloutFolder:
                 self.lost_base |= inherited
                 return
             if cur is not None:
+                again = cur == self.prev or cur in self.ends
                 whole = self.gap is None
-                if not whole:
+                if not whole and not (again and self.unsure and not inherited):      # an earlier session's says nothing of this one's
                     self.gap[2] = t             # a total without a time makes up for nothing: its growth is dropped
                     self.gap = None
-                if self.lost_base and not inherited and last != cur:       # the growth since the last total is not all this session's
+                if self.lost_base and not inherited and (last != cur or again):       # the growth since the last total is not all this session's
                     self.gaps.append([float("-inf"), float("inf"), None] if t is None else [t, t, None])
                     base = cur
                     self.unsure = False
