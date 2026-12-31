@@ -295,10 +295,41 @@ def test_inside_is_seen_also_where_git_keeps_its_folder_elsewhere_and_a_locked_d
 
 
 def test_which_files_say_what_is_installed():
-    for x in ("package-lock.json", "web/package.json", "uv.lock", "requirements-dev.txt", "requirements/base.txt", "pyproject.toml", "go.sum"):
+    for x in ("package-lock.json", "web/package.json", "uv.lock", "requirements-dev.txt", "requirements/base.txt", "pyproject.toml", "go.sum",
+              "dev-requirements.txt", "test_requirements.in", "environment-dev.yml", "app/App.csproj", "build.gradle.kts", "pom.xml", "pixi.toml"):
         assert prepare.LISTS.fullmatch(x), x
-    for x in ("src/lock.py", "README.md", "my-package.json.md", "data.json"):
+    for x in ("src/lock.py", "README.md", "my-package.json.md", "data.json", "docs/environments.md"):
         assert not prepare.LISTS.fullmatch(x), x
+
+
+def test_which_changes_of_earlier_pieces_count(tmp_path):
+    root = tmp_path / "p"
+    root.mkdir()
+    for args in (("init", "-q"), ("config", "user.email", "t@example.com"), ("config", "user.name", "t")):
+        git(root, *args)
+    first = {"tools/dev.txt": "a", "notes.txt": "a", "get.py": "", "pyproject.toml": '[project]\nname = "x"\n[tool.ruff]\nline-length = 1\n',
+             "package.json": '{"name": "x"}'}
+    for name, text in first.items():
+        (root / name).parent.mkdir(exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    git(root, "add", "-A", "--", ".")
+    git(root, "commit", "-qm", "1")
+    since = git(root, "rev-parse", "HEAD").strip()
+
+    def counts(cmd, **files):
+        git(root, "checkout", "-q", "-B", "piece", since)
+        for name, text in files.items():
+            (root / name.replace("__", "/").replace("_DOT_", ".")).write_text(text, encoding="utf-8")
+        git(root, "commit", "-qam", "2")
+        return prepare._got_otherwise({"cmd": cmd, "means": testcmd.means(cmd, root, installs=True).held}, root, since)
+    for cmd in ("pip install -r tools/dev.txt", "pip install -rtools/dev.txt", "pip install --requirement=tools/dev.txt", 'pip install -r "tools\\dev.txt"'):
+        assert counts(cmd, tools__dev_DOT_txt="a\nb", notes_DOT_txt="b") == ["tools/dev.txt"], cmd
+    assert counts("pip install -r tools/dev.txt.old", tools__dev_DOT_txt="a\nb") == []
+    assert counts("python get.py", get_DOT_py="print(1)") == []                 # that is compared with what the person agreed to
+    tool = first["pyproject.toml"]
+    assert counts("uv sync", pyproject_DOT_toml=tool.replace("= 1", "= 2")) == []
+    assert counts("uv sync", pyproject_DOT_toml=tool + '[tool.uv.sources]\ny = {path = "y"}\n') == ["pyproject.toml"]
+    assert counts("uv sync", pyproject_DOT_toml="not toml") == ["pyproject.toml"]
 
 
 def moved(root: Path, cmd: str, **files: str) -> list[str]:

@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 from . import diskroom, gitpaths, ledger, printed, testcmd
@@ -26,11 +27,12 @@ MINUTES = 15
 KEPT = 20                            # ways that the project's branches make something of it, each agreed to
 # An install may put git hooks in too, new ones in each worktree, and ccx then holds the repository until a person has looked.
 # The agent does not commit there: these leave them out (husky, simple-git-hooks).
-# what says which packages are got: by whom it was changed counts, see `_got_otherwise`
-LISTS = re.compile(r"(?:.*/)?(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-(?:lock|workspace)\.yaml|bun\.lockb|pyproject\.toml|Pipfile"
-                   r"|setup\.(?:py|cfg)|environment\.ya?ml|(?:requirements|constraints)[^/]*\.(?:txt|in)|requirements/.*|go\.(?:mod|sum)|Cargo\.toml|Gemfile"
-                   r"|composer\.json|[^/]*\.lock)", re.DOTALL)
 NO_HOOKS = {"HUSKY": "0", "SKIP_INSTALL_SIMPLE_GIT_HOOKS": "1"}
+# what says which packages are got: by whom it was changed counts, see `_got_otherwise`
+LISTS = re.compile(r"(?:.*/)?(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-(?:lock|workspace)\.yaml|bun\.lockb|pyproject\.toml|pixi\.toml"
+                   r"|Pipfile|setup\.(?:py|cfg)|environment[^/]*\.ya?ml|[^/]*(?:requirements|constraints)[^/]*\.(?:txt|in)|requirements/.*|go\.(?:mod|sum|work)"
+                   r"|Cargo\.toml|Gemfile|composer\.json|pom\.xml|packages\.lock\.json|packages\.config|Directory\.Packages\.props|libs\.versions\.toml"
+                   r"|[^/]*\.(?:lock|lockfile|gemspec|csproj|fsproj|vbproj|gradle|gradle\.kts))", re.DOTALL | re.IGNORECASE)
 
 
 class NotReady(diskroom.NotStarted):
@@ -130,18 +132,28 @@ def _changes(wt: Path) -> set[str]:
     return {x[3:] for x in said.split("\0") if x}
 
 
-def _got_otherwise(wt: Path, since: str) -> list[str]:
-    """The lists of packages that the commits after `since` changed. Those are of pieces that nobody has accepted yet (handon.py):
-    an AI wrote them, and an install starts what the packages bring. Of a package.json the scripts are left to `_moved`."""
+def _got_otherwise(was: dict, wt: Path, since: str) -> list[str]:
+    """The lists of packages that the commits after `since` changed, and the files the command names. Those are of pieces that
+    nobody has accepted yet (handon.py): an AI wrote them, and an install starts what the packages bring. Of a package.json the
+    scripts are left to `_moved`, with what else that compares, and of a pyproject.toml what tools that install nothing are told."""
     def said(commit: str, name: str) -> object:
         text = _asked(wt, "show", f"{commit}:{name}")
         try:
-            return {k: v for k, v in json.loads(text or "").items() if k != "scripts"}
+            if name.endswith("package.json"):
+                return {k: v for k, v in json.loads(text or "").items() if k != "scripts"}
+            if name.endswith("pyproject.toml"):
+                has = tomllib.loads(text or "")
+                return {**has, "tool": {k: v for k, v in has.get("tool", {}).items() if k not in testcmd.NO_BUILD}}
         except (ValueError, AttributeError, RecursionError):
-            return text
+            pass
+        return text
+
+    def named(name: str) -> bool:                           # `pip install -r tools/dev.txt`, also as `-rtools/dev.txt`
+        return "=" + name not in was["means"] and bool(re.search(rf"(?:^|[\s\"'=/\\]|-[a-zA-Z]){re.escape(name.rpartition('/')[2])}(?![\w.-])", was["cmd"]))
     if (names := _asked(wt, "diff", "--name-only", "--no-renames", "-z", since, "HEAD")) is None:
         raise NotReady(f"no agent was started: git does not say what the pieces before this one changed in {wt}")
-    return [n for n in names.split("\0") if n and LISTS.fullmatch(n) and not (n.endswith("package.json") and said(since, n) == said("HEAD", n))]
+    return [n for n in names.split("\0") if n and (named(n) or LISTS.fullmatch(n) and
+            not (n.endswith(("package.json", "pyproject.toml")) and said(since, n) == said("HEAD", n)))]
 
 
 def _some(names: list[str]) -> str:
@@ -186,7 +198,7 @@ def _run(p: Paths, wt: Path, run_dir: Path, record: dict) -> None:
         raise NotAgreed(f"no agent was started: the person has to look at {_some(names)} in {wt}. If it is right, they agree to it as it is "
                         f"there, by typing the same `ccx project prepare` command with `--cwd {printed.folder(wt)}`; then start this again. It stands "
                         f"behind the prepare command `{said}`, and is not the same there as where they agreed to that")
-    if (since := record["prepared"].get("since")) and (names := _got_otherwise(wt, since)):
+    if (since := record["prepared"].get("since")) and (names := _got_otherwise(was, wt, since)):
         raise NotAgreed(f"no agent was started: the person has to look at {_some(names)} in {wt}. If it is right, accept the pieces that this one goes "
                         f"on from (`ccx q accept`), then start this again. They changed what the prepare command `{said}` installs, and nobody has "
                         "accepted them yet")
