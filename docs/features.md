@@ -2003,8 +2003,11 @@ one that would go on for money is passed over (`passed_over` in the receipt) or,
 A quota-classified stop records `quota_stop` evidence and goes on with another eligible vendor,
 unless `--no-fallback` was set. Naming an agent (`--to`, or `to` in the MCP job tools) says who starts, not that nobody else may go
 on: a lead gives `--no-fallback` (`only_to`) only when the person said "only this one", or "only this model, or wait" (then `--no-escalate` too). `--no-escalate` alone
-is for "X only with this model": no stronger one and no more effort after a failure (say it again on
-`ccx resume`), and another agent may still go on. Neither stops the swap of a model the account lacks;
+is for "X only with this model". After a failure, ccx will not step up to a stronger model or raise the effort.
+Another agent may still take over. Whoever goes on with the job keeps to `--no-escalate`, `--no-subagents` or `--subagents N`, and `--context off`: `ccx resume`,
+`ccx run --after` and `ccx task resume` alike. As with the caps, what was named last holds for the whole job, whichever of its runs
+you go on from. `ccx resume --auto-escalate`, `--subagents auto` and `--context auto` lift them; `ccx run --after`
+takes `--subagents N` and `--context on`. Neither limit stops the swap of a model the account lacks;
 `security.allowed_models` says which may be used at all. `quota_fallback` in both full and compact receipts names both vendors and the known reset time.
 When nobody goes on, `quota_no_switch` (in the record, the receipt and `not_moved` of the MCP job tools) says why, each
 other agent with its own reason. The rules:

@@ -80,6 +80,8 @@ class Request:
     brief_warnings: list[dict[str, str]] | None = None  # additive, advisory dispatch diagnostics
     given: dict | None = None       # what the person named (to/model/effort/tier/provider): rung reasons only (#379)
     explicit_session: bool = False  # `ccx resume` / --seat: the person named this session, so a claim on it refuses (#855)
+    resume_overrides: tuple[str, ...] | None = None   # ccx resume: which limits it named (unattended.NAMED). None: another command
+    limits_kept: tuple[str, ...] = ()       # set by unattended.keep_limits: which of them it took over from the job before
     not_agent: tuple[int, ...] = ()  # #1213 `ccx resume --not-agent PID` (repeatable): the person looked, not the sub-agent
     rungs_not_installed: list | None = None   # #1658: set by first_plan: rungs of its own it passed over
     not_read_only: str | None = None          # set by first_plan: why later rungs were left out of read-only work
