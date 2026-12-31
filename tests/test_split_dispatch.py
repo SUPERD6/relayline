@@ -237,6 +237,8 @@ class TestLandingWithoutAPassedCheck(SplitEnv):
         last = self.q("run")
         self.assertEqual([(r["id"], r["status"]) for r in last["results"]], [(after, "done")])
         self.assertEqual(self.items()[fix]["run"], attempt["run"])
+        self.assertFalse((self.work / "after.txt").exists())           # `parallel` is not accepted yet: beside it, not in its way
+        self.q("accept", "--all-ready")
         self.assertEqual((self.work / "after.txt").read_text(encoding="utf-8"), "after done")
 
 

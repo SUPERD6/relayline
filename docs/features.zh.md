@@ -71,6 +71,28 @@ UI 服务开着时，观察器把新的开始 / 完成状态写成 `kind: run` �
   <img alt="架构图：Claude Code、Codex、DeepSeek 都连到 ccx，谁都能当主导或接活；主导把简报交给另一家在后台跑、交回 JSON；ccx 选模型、重跑验收、请另一家审查，每次派活写一张收据（花费、验收、审查、结论、撤回）进账本，并从各工具自己的会话文件读出共享工作上下文；下面是个人层（hub：共享记忆、技能、MCP、账本）、项目层（.ccx：context.md、日志、对话板、交接、断点、撤回快照、队列）和本机页面 ccx ui（收据、token 去向）。Gemini CLI 只有子智能体适配器，没真跑过" src="assets/architecture-light.svg" width="100%">
 </picture>
 
+## 给它看一张图
+
+```
+ccx run --to claude --image shot.png "按钮像图里这样被切掉了，查出原因"
+ccx run --to codex --image before.png --image after.png "改成第二张的样子"
+ccx resume <run_id> --image now.png "还是不对，你看"
+```
+
+模型收到的是图本身，不只是文件名。可以是 PNG、JPEG、GIF、WebP，每张最多 5 MB，一件活最多 20 张、合起来最多 20 MB；是什么图看文件开头的内容，不看名字。
+不是这几种、太大或文件不在，命令当场停下，什么都不开工。
+
+- **Codex 和 Claude Code 能收图。** Gemini CLI、Antigravity、dsh 和各家 provider（DeepSeek 等）收不了，或者 ccx 不知道它们收不收得了：用 `--to` 点名它们时
+  不开工，并说明谁能收。ccx 自己挑人干活时挑能收图的，额度用完换另一家接着做时也一样。审查的人里能收图的排在前面；一个都没有时，审查结果里会写明它没看到图。
+- **图跟着活走。** 开工时先复制到这次运行的文件夹里，之后原文件可以挪走或删掉。重试、接手的另一家、审查的那个、`ccx run --after` 都拿得到；
+  `ccx resume` 只发那段对话还没看过的。你点名把这样的活交给看不了图的 AI（`--after RUN --to gemini`）时，它照样接着做，但会被告知缺哪几张，好让它来问，而不是猜。图的副本没了时也会这样说明。
+- **回执写明哪张图给了谁**：`"pictures": "shot.png; sent to codex, claude"`。`run.json` 里还有每张图的校验值。
+- **图放在哪里都行**，不要求在项目里：截图多半不在。它会发给干活那家和审查那家的服务，所以只给它们可以看的图。
+- 图是对方的服务拒收的（文件坏了、几千像素的长截图），就换一张小些的，加 `--new` 重新派：被拒的图可能还留在旧对话里。
+- 队列（`ccx q`）、`ccx batch`、`ccx ask`、`ccx way`、`ccx discuss`、MCP 派活工具和聊天页暂时还不收图；`ccx relay continue` 不转交图。
+
+**实验性**：用真的 `codex` 0.180.0 和 `claude` 2.1.358 连同一台电脑上的替身服务试过（两家都送到了图的内容），其余用假 CLI 测过；还没用真模型试过。
+
 ## 命令：日常的在前，一个不删
 
 `ccx -h` 只列 8 个日常命令：`setup`、`doctor`、`run`、`show`、`resume`、`stop`、`undo`、`ui`。

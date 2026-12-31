@@ -40,7 +40,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `doctor --codex-rule` | 打印一条规则，让沙箱里的 Codex 主导能在沙箱外运行 ccx | 实验性（还没在真实运行里核对过） |
 | `run` | 把一件事交给另一个智能体（全部选项见下） | 实测：见[实测](measured.zh.md) |
 | `show` | 查看一次运行：`--full`、`--wait [秒]`、`--any`（多个 id） | 普通功能 |
-| `resume` | 在同一个子会话里接着做。`--bg --wait`、`--env-fixed`、`--model --effort`、`--review`、`--reviewer`、`--check`、`--tier`、`--no-escalate`、`--no-fallback`、`--budget`、`--max-usd`、`--max-tokens`、`--namecheck`、`--from`、`--brief-file`、`--user-task-file`。保留已记录的子任务设置、子任务预算、`--no-escalate` 和 `--context off`。要改时用 `--subagents auto\|off\|N`（`--no-subagents` 等同 off。只有原生 Codex 接收并发数，Claude 只控制开关）、`--budget USD`、`--auto-escalate`（恢复本机升档设置）或 `--context auto\|on\|off`（只有重开会话时才会分享主会话最近的工作）。 | 普通功能。手动续跑时保留和修改这几项限制仍属实验性，只用假 CLI 验过。 |
+| `resume` | 在同一个子会话里接着做。`--bg --wait`、`--env-fixed`、`--model --effort`、`--review`、`--reviewer`、`--check`、`--tier`、`--no-escalate`、`--no-fallback`、`--budget`、`--max-usd`、`--max-tokens`、`--namecheck`、`--from`、`--brief-file`、`--image`、`--user-task-file`。保留已记录的子任务设置、子任务预算、`--no-escalate` 和 `--context off`。要改时用 `--subagents auto\|off\|N`（`--no-subagents` 等同 off。只有原生 Codex 接收并发数，Claude 只控制开关）、`--budget USD`、`--auto-escalate`（恢复本机升档设置）或 `--context auto\|on\|off`（只有重开会话时才会分享主会话最近的工作）。 | 普通功能。手动续跑时保留和修改这几项限制仍属实验性，只用假 CLI 验过。 |
 | `stop` | 停掉正在跑的委派（整棵进程树）。`--wait`。只有确认进程已经退出才算停了；确认不了就返回 `status: stop_unknown`、退出码 2，并写明下一步查什么（#1340）。`--abandon`：不再管这个运行，记成 `abandoned`。进程号已经登记的子智能体会继续跑，还没登记的会取消或结束（实验性，只用假 CLI 测过） | 普通功能 |
 | `undo` | 把可写运行改过的文件放回去，已经收进项目的就从项目里撤；不带 `--apply` 只演练；`--wrong` 同时记一个判定；`--piece` 用于合并批次的运行；运行本身或接续它的运行还在跑时，在副本里的 `--apply` 会被拒绝（先 `ccx stop`；不带 `--apply` 的预演照常，并说明这一点；#888） | 普通功能 |
 | `ui` | 实时页面：打开[聊天页](chat-page.zh.md)（实验性）：`--project`、`--no-open`、`--port`，`--window` 开成单独窗口，`--icon` 在 Windows 桌面放图标，`--chat --demo` 用虚构数据。`--overview` 打开总览，聊天页上也有按钮；`--days`、`--export FILE`、`--demo`、`--keep` 说的是总览；`--workbench` 改开[工作台](workbench.zh.md)，回复、验收、退回先预览、第二次点击才写（实验性） | 普通功能（`--workbench` 为实验性） |
@@ -164,7 +164,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 
 | 分组 | 选项 | 标签 |
 |---|---|---|
-| 任务 | `brief ...`（或 `--brief-file`、标准输入）、`--user-task-file`、`--label`、`--cwd`、`--project`、`--rules-ok`、`--after 编号`（同一件活的下一段，换一家或换读写方式）、`--carry-on 哪家[:会话]`、`--old-stopped`、`--not-agent 编号`（接着做停在这里的一段对话，见[功能](features.zh.md)） | 普通功能；这四个实验性（假 CLI；`--carry-on` 另在真的 Claude Code、Antigravity 会话上各试过一次） |
+| 任务 | `brief ...`（或 `--brief-file`、标准输入）、`--image 文件`（[图](features.zh.md#给它看一张图)）、`--user-task-file`、`--label`、`--cwd`、`--project`、`--rules-ok`、`--after 编号`（同一件活的下一段，换一家或换读写方式）、`--carry-on 哪家[:会话]`、`--old-stopped`、`--not-agent 编号`（接着做停在这里的一段对话，见[功能](features.zh.md)） | 普通功能；`--image` 和这四个实验性（假 CLI；`--carry-on` 另在真的 Claude Code、Antigravity 会话上各试过一次） |
 | 做什么、在哪做 | `--mode read\|write`、`--worktree`、`--no-worktree`、`--base head\|upstream`、`--from-branch 名字`、`--branch 开头`、`--new`、`--fork`、`--seat 名字`、`--mcp` | 普通功能。`--from-branch`、`--branch`、`--seat` 实验性（仅用模拟 CLI 验证） |
 | 验收 | `--check CMD`、`--review auto\|on\|off`、`--reviewer 哪家[:型号[:强度]]`、`--namecheck warn\|fail\|off`、`--strict-brief` | `--reviewer`（目前只用假 CLI 测过）和 `--strict-brief` 实验性；其余普通功能 |
 | 后台 | `--bg`、`--wait 秒` | 普通功能 |

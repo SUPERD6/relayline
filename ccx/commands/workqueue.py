@@ -935,9 +935,10 @@ def _no_place(a, p, root: Path) -> dict | None:
             if not (why := place_away(_copy_of((item_runs(p, root, it) or [{}])[-1], root).get("worktree"))):
                 return None
             said.setdefault(why, []).append(it["id"])
-    items = _ready(a, q, bool(getattr(a, "gate", False)))
-    items = items[:int(a.max or cfg["defaults"].get("max_parallel", 3))]
-    tree = _place(root, [it["id"] for it in items if _writer(it)], {}, {"git": None, "clean": None, "turns": True, "shared": []})
+    gate = bool(getattr(a, "gate", False))
+    items = _ready(a, q, gate)[:int(a.max or cfg["defaults"].get("max_parallel", 3))]
+    new = [it for it in items if _writer(it)]
+    tree = _place(root, [it["id"] for it in new], {}, {"git": None, "clean": None, "turns": True, "shared": []}, _to_land(q, new, gate))
     for it in items:
         why = place_away(it.get("worktree")) if it.get("resume") else None
         if not why and not it.get("resume") and _writer(it) and _own_copy(it, tree):
@@ -1783,7 +1784,8 @@ def _place(root: Path, new: list[str], alongside: dict[str, bool], st: dict, wai
     st["shared"], but not under a yes to the whole list, st["turns"]): a half-written piece fails the check of the one beside it.
     st["git"] caches whether the project is in git.
     `waiting`: writers that take turns with these only because of the budget (#1571). In one folder the changes of the
-    first would stand in the way of the next, and of accepting it, so they count as if they started now."""
+    first would stand in the way of the next, and of accepting it, so they count as if they started now. So do the
+    finished ones in copies of their own that nobody accepted yet (_to_land)."""
     if not new or len(new) + len(alongside) + waiting < 2:
         return {}
     if _must_share(root, st):
@@ -1791,6 +1793,45 @@ def _place(root: Path, new: list[str], alongside: dict[str, bool], st: dict, wai
             st["shared"] += [i for i, tree in alongside.items() if not tree] + new
         return {}
     return {i: True for i in new}
+
+
+def _to_land(q: dict, new: list[dict], gate: bool = False) -> int:
+    """How many pieces have work in a copy of their own that is still to be accepted, when one writer is about to start alone:
+    `ccx q accept` lands none of them while files that git tracks are changed in the project folder, so its work there could
+    keep them all out. Not one that was split (its parts are accepted), was turned down, or whose copy is gone.
+    None when another piece can go on only if this one works in the folder (_lets_go_on)."""
+    if len(new) != 1:
+        return 0
+    n = sum(o["id"] != new[0]["id"] and bool(o.get("worktree")) and not _copy_gone(o) and _still_to_land(q, o) for o in q["items"].values())
+    return 0 if n and _lets_go_on(q, new[0]["id"], gate) else n
+
+
+def _lets_go_on(q: dict, i: str, gate: bool = False) -> bool:
+    """Would the queue get further with the work of piece `i` in the project folder than with it in a copy, where whoever
+    waits for it (or for a file they share) waits until it is accepted? Played through with the rules of `ccx q run`, as if
+    each piece that can start gets done."""
+    def done(it: dict, copy=None) -> dict:
+        kept = {k: v for k, v in it.items() if k in ("id", "deps", "parent", "files", "uses")}
+        return {**kept, "status": "done", "run": "-", "worktree": copy, "verdict": None}
+
+    def reached(copy: str | None) -> set[str]:
+        items = {k: done(o, o.get("worktree")) if o["status"] == "doing" else o for k, o in q["items"].items()}
+        items[i], seen = done(q["items"][i], copy), set()
+        while True:
+            now = wq.view(wq.with_parents_closed({**q, "items": items}))
+            if not (new := [it for it in wq.ready(now, gate) if it["id"] not in seen]):
+                return seen
+            items = {**now["items"], **{it["id"]: done(it) for it in new}}
+            seen.update(it["id"] for it in new)
+    return bool(reached(None) - reached("a copy"))
+
+
+def _still_to_land(q: dict, it: dict) -> bool:
+    if wq.children(q, it["id"]) or it.get("verdict") is False or wq.rejection(q, it["id"]):
+        return False
+    if it["status"] == "done":
+        return wq.awaiting_merge(it) or not it.get("merged") and it.get("verdict") is not True
+    return it["status"] in ("unverified", "blocked", "todo", "doing") and not it.get("merged")
 
 
 def _own_copy(it: dict, tree: dict[str, bool]) -> bool:
@@ -1914,7 +1955,8 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
         if held:
             resources.drop_waiting(p)      # a round runs to its end before anyone is asked again: no place held meanwhile
         st["clean"], inside = None, _left_inside(p, st, root)
-        tree = _place(root, [it["id"] for it in batch if _writer(it)], dict.fromkeys(inside, False), st)
+        tree = _place(root, [it["id"] for it in batch if _writer(it)], dict.fromkeys(inside, False), st,
+                      waiting=_to_land(q, [it for it in batch if _writer(it)], gate))
 
         here = bool(inside) or any(_writes_here(it) and not _own_copy(it, tree) for it in batch)
 
@@ -2058,7 +2100,8 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                     _peers(report, running + new)
                     tree = _place(root, [it["id"] for it in new if _writer(it)],
                                   {x[0]["id"]: x[2] for x in live.values() if _writer(x[0])} | dict.fromkeys(inside, False), st,
-                                  waiting=sum(map(_writer, short)) + any(it["id"] in turns for it in new))
+                                  waiting=sum(map(_writer, short)) + any(it["id"] in turns for it in new)
+                                  + _to_land(q, [it for it in new if _writer(it)], gate))
                     if tree or any(x[2] for x in live.values()):
                         turns.update(it["id"] for it in short if _writer(it))
                     for it in new:
