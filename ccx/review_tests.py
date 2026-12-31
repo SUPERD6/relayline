@@ -15,6 +15,7 @@ import sys
 import tempfile
 from typing import TYPE_CHECKING
 
+from . import pictures
 from .fixrounds import fix_rounds
 from .keyfiles import is_key
 from .paidreview import cannot_review, limits, per_token
@@ -357,7 +358,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                                         cwd=tree, own_folder=True, brief=text, caller="ccx-test-review", escalate=False,
                                         fallback=False, review="off", allow_subagents=False, ephemeral=True,
                                         pinned=bool(req.reviewer), private=record.get("shared_notes") == "left out",
-                                        share_context="off", finish_note=FINISH, **within, label=f"review:{record['run_id']}"), p)
+                                        pictures=pictures.of(p, record), share_context="off", finish_note=FINISH, **within, label=f"review:{record['run_id']}"), p)
                 attempts = attempts_of(rev)
                 out["usd"] = round(out["usd"] + sum(a.get("ae_usd") or 0 for a in attempts), 6)
                 if req.max_usd is not None or req.max_tokens is not None:              # #1616: for the cap in tokens

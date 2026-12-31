@@ -4,6 +4,7 @@
   structured_output."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -176,6 +177,18 @@ def claude_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pr
     if spill is not None:
         put_settings(inv, spill)
     return inv
+
+
+def add_pictures(inv: Invocation) -> None:
+    """The task as one stream-json message, with the pictures in it: `-p` has no option for them. Seen with Claude Code 2.1.358
+    and a stand-in for its service (2026-12-31), also with --resume and --json-schema."""
+    kinds = {".jpg": "jpeg"}
+    content = [{"type": "text", "text": inv.stdin}]
+    for f in inv.pictures:
+        content.append({"type": "image", "source": {"type": "base64", "media_type": f"image/{kinds.get(f.suffix, f.suffix[1:])}",
+                                                    "data": base64.b64encode(f.read_bytes()).decode("ascii")}})
+    inv.argv += ["--input-format", "stream-json"]
+    inv.stdin = json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
 
 
 def claude_ended(stdout: str) -> bool:
@@ -389,7 +402,7 @@ def mcp_servers() -> dict:
 
 ADAPTER = Adapter(
     name="claude", vendor="anthropic", support="official", tested_version="2.1.309",
-    build=claude_invocation, parse=parse_claude,
+    build=claude_invocation, parse=parse_claude, add_pictures=add_pictures,
     login_argv=("auth", "status"), home=claude_home,
     mcp_servers=mcp_servers, mcp_remove=("mcp", "remove", "-s", "user"),
     session_files="<CLAUDE_CONFIG_DIR>/projects/<folder slug>/<session>.jsonl; its own sub-agents in "

@@ -124,6 +124,7 @@ class Invocation:
     spill_dir: Path | None = None        # where a long --settings JSON goes as a file (#585); None = always inline
     settings_file: Path | None = None    # the file ccx wrote for `--settings` (the credential guard may rewrite it)
     receipt: dict | None = None          # task and dispatch IDs of this launch, for delegate.run
+    pictures: list[Path] = field(default_factory=list)      # to go along with the task (the adapter's add_pictures puts them in)
     mcp_off: list[str] | None = None     # MCP servers of the user's own settings this launch turned off (the receipt names them)
 
 
