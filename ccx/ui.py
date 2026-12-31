@@ -2465,7 +2465,7 @@ class UI:
     def __init__(self, p: Paths, project: Path | None = None, days: float = 7, port: int = 0,
                  idle_s: float = IDLE_S, first_beat_s: float = FIRST_BEAT_S, hidden_idle_s: float = HIDDEN_IDLE_S,
                  *, workbench: bool = False, chat: bool = False, parse=None, api=None, inside: str | None = None,
-                 made_up: bool = False):
+                 made_up: bool = False, overview=None):
         self.p, self.project, self.days = p, project, days
         self.inside = inside      # why whoever opened this page counts as part of a sub-agent's job (ccx.nested): then it only shows
         self._api, self._api_lock = api, threading.Lock()   # makes the shared interface (docs/api.md) when it is first asked
@@ -2474,7 +2474,10 @@ class UI:
         # a verdict: workbench_actions), refuses every other POST and does not post run start/finish notes to project
         # boards (observe_runs).
         self.workbench = workbench
-        self.chat = chat          # `ccx ui --chat` (experimental): its own files, the heartbeat and the shared interface, nothing else
+        self.chat = chat          # the chat page: its own files, the heartbeat, the way to the overview and the shared interface, nothing else
+        self._overview = overview                 # makes the overview that a click on the chat page opens: a server of its own beside this one
+        self.beside: UI | None = None
+        self.at: threading.Thread | None = None   # where that one is served
         if workbench:
             from .workbench import Desk
             from .workbench_actions import Clerk
@@ -2721,6 +2724,10 @@ class UI:
                     return self._desk(step) if step else self._send(403, b'{"error":"not_on_workbench"}')
                 if urlsplit(self.path).path.startswith("/api/v1/") and ui.api:
                     return self._v1(urlsplit(self.path).path.removeprefix("/api/v1/"))
+                if ui.chat and urlsplit(self.path).path == "/api/overview" and ui._overview:
+                    if not self._same_origin():
+                        return self._deny("origin")
+                    return self._send(200, json.dumps({"url": ui.open_overview()}).encode())
                 if ui.chat:
                     return self._attach() if urlsplit(self.path).path == "/api/attach" else self._send(404, b'{"error":"not found"}')
                 if urlsplit(self.path).path == "/api/agent-friendly":
@@ -2736,7 +2743,7 @@ class UI:
                 return self._send(404, b'{"error":"not found"}')
 
             def _chat_page(self, path: str):
-                """The files of `ccx ui --chat`. What it asks goes to the shared interface, like any page's (_v1)."""
+                """The files of the chat page. What it asks goes to the shared interface, like any page's (_v1)."""
                 from .chatdesk import FILES
                 name = "chat.html" if path == "/" else path.lstrip("/")
                 try:
@@ -3733,6 +3740,15 @@ class UI:
                 self.httpd.shutdown()
                 return
 
+    def open_overview(self) -> str:
+        """The address of the overview. The one that was opened from here before, while it is still up."""
+        with self.lock:
+            if not self.beside or self.beside.why_stopped:
+                self.beside = self._overview()
+                self.beside.at = threading.Thread(target=self.beside.serve, daemon=True)
+                self.beside.at.start()
+            return self.beside.url
+
     def serve(self) -> str:
         self._done = threading.Event()
         threading.Thread(target=self._watch, daemon=True).start()
@@ -3741,9 +3757,13 @@ class UI:
         finally:
             self._done.set()
             self.httpd.server_close()
+        while self.beside and self.beside.at.is_alive():        # the overview may be open for longer; Ctrl+C ends both
+            self.beside.at.join(0.5)
         return self.why_stopped or "stopped"
 
     def stop(self):
+        if self.beside:
+            self.beside.stop()
         self.why_stopped = "stopped"
         self.httpd.shutdown()
 

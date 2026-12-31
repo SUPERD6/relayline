@@ -1,5 +1,6 @@
 """`ccx ui --chat` (docs/chat-page.md): what the page may ask for, its made-up data, its words, and one click through in a real
 browser. No AI, no hub, no cost. How a sentence is heard: tests/test_chat_hear.py."""
+import http.client
 import json
 import os
 import re
@@ -269,6 +270,43 @@ def test_a_split_is_not_promised():
     assert got["wish"]["split"] is True and "not_split" in got["plan"]["notes"]
 
 
+def test_two_jobs_in_one_sentence_are_offered_one_by_one():
+    demo = Demo()
+    text = "分工做：Codex 写导出，Claude 写说明"
+    ask = demo("plan", text=text, open="p-shop", lang="zh")["ask"]
+    first, second, whole = ask["options"]
+    assert "还不会" in ask["ask"] and first["say"] == "先派：写导出（Codex）" and first["then"] == [second["text"]] and second["then"] == [first["text"]]
+    for o, who in ((first, "codex"), (second, "claude")):
+        got = demo("plan", text=o["text"], open="p-shop")
+        assert got["plan"]["by"]["agent"] == who and "split" not in got["wish"]
+    got = demo("plan", text=text, open="p-shop", picked=whole["key"], wish={"task": text, "split": True})
+    assert "not_split" in got["plan"]["notes"] and got["wish"]["task"] == text
+
+
+def test_only_one_of_them_means_that_nobody_else_takes_part():
+    demo = Demo()
+    installed = {a["agent"] for a in demo("look")["agents"] if a.get("installed", True)}
+    got = demo("plan", text="只用 Claude，把标题改成绿色", open="p-shop")
+    assert got["wish"]["to"] == {"agent": "claude"} and set(got["wish"]["not_these"]) == installed - {"claude"} and got["wish"]["task"] == "把标题改成绿色"
+    assert got["plan"]["by"]["agent"] == "claude" and "reviewer" not in got["plan"]
+    wish = {**got["wish"], "reviewer": {"agent": "codex"}, "not_these": [a for a in got["wish"]["not_these"] if a != "codex"]}           # then a reviewer is clicked
+    again = demo("plan", text="只用 Claude，把标题改成绿色", open="p-shop", wish=wish)
+    assert again["plan"]["reviewer"]["agent"] == "codex"
+    got = demo("plan", text="只用 Claude，Codex 审，把标题改成绿色", open="p-shop")
+    assert got["plan"]["reviewer"]["agent"] == "codex" and "codex" not in got["wish"].get("not_these", [])
+
+
+def test_the_job_to_go_on_with_is_picked_from_the_last_ones():
+    demo = Demo()
+    ask = demo("plan", text="继续昨天那个活，按钮改成绿色", open="p-shop", lang="zh")["ask"]
+    *jobs, new = ask["options"]
+    can = {j["id"]: j for j in demo("look", lang="zh")["jobs"] if "go_on" in j["can"]}
+    assert 0 < len(jobs) <= chatdesk.LAST and all(o["key"].partition("/job:")[2] in can and o["text"] == "按钮改成绿色" for o in jobs)
+    ends = [can[o["key"].partition("/job:")[2]] for o in jobs]
+    assert ends == sorted(ends, key=lambda j: j.get("ended_at") or j["started_at"], reverse=True) and all(j["title"] in o["say"] for j, o in zip(ends, jobs))
+    assert "plan" in demo("plan", text="继续昨天那个活，按钮改成绿色", open="p-shop", picked=new["key"], wish={"task": "继续昨天那个活，按钮改成绿色"})
+
+
 def test_a_named_model_is_never_swapped_for_another():
     demo = Demo()
     assert demo("plan", text="Codex 写，Opus 审，改登录", open="p-shop")["plan"]["reviewer"]["model"] == "opus"
@@ -371,12 +409,91 @@ def test_the_demo_page_is_known_as_made_up(monkeypatch):
     assert made == [False, True]
 
 
-def test_the_command_is_off_by_default_and_says_what_it_needs(capsys):
-    a = cli.build_parser().parse_args(["ui"])
-    assert a.chat is False
-    for argv, said in ((["--chat", "--demo", "--workbench"], "live page"), (["--chat", "--changes"], "live page")):
+@pytest.mark.parametrize("argv, page", [
+    ([], "chat"), (["--chat"], "chat"), (["--port", "0"], "chat"), (["--project", "."], "chat"), (["--window"], "chat"), (["--chat", "--demo"], "chat"), (["--chat", "--days", "3"], "chat"),
+    (["--overview"], "overview"), (["--overview", "--project", "."], "overview"), (["--days", "14"], "overview"), (["--demo"], "overview"), (["--overview", "--demo"], "overview"), (["--workbench"], "workbench")])
+def test_which_page_opens(argv, page, tmp_path, monkeypatch):
+    """The chat page by itself; what only the overview has (--days, --demo, --export) still means the overview."""
+    opened = []
+
+    class Page:
+        url = "http://127.0.0.1:1/#k=x"
+        once = lambda self: self.url                                             # noqa: E731
+
+        def __init__(self, p, project=None, days=7, **kw):
+            opened.append(("chat" if kw["chat"] else "workbench" if kw["workbench"] else "overview", project, days))
+
+        def serve(self):
+            return "test"
+    monkeypatch.setenv("CCX_HUB", str(tmp_path / "hub"))
+    monkeypatch.setattr(ui, "UI", Page)
+    monkeypatch.setattr("ccx.chatdesk_window.open_window", lambda url: True)
+    monkeypatch.setattr("ccx.demo.build", lambda base: Paths(tmp_path / "hub"))
+    monkeypatch.setattr("ccx.demo.env", lambda base: {})
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["ui", *argv, *([] if "--window" in argv else ["--no-open"])]) == 0
+    assert opened == [(page, tmp_path if "--project" in argv else None, {"14": 14, "3": 3}.get(argv[-1] if argv else "", 7))]
+
+
+def test_the_setting_for_desktop_agents_keeps_its_page(tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setenv("CCX_HUB", str(tmp_path / "hub"))
+    monkeypatch.setattr("ccx.commands.ui._serve", lambda p, project, days, a: opened.append(a.chat) or 0)
+    (tmp_path / "hub" / "ccx").mkdir(parents=True)
+    (tmp_path / "hub" / "ccx" / "tiers.toml").write_text("[ui]\nagent_friendly = true\n", encoding="utf-8")
+    for argv in ([], ["--chat"]):
+        assert cli.main(["ui", *argv]) == 0
+    assert opened == [False, True]
+
+
+def test_pages_that_do_not_go_together_are_said_so(capsys):
+    for argv, said in ((["--chat", "--demo", "--workbench"], "live page"), (["--chat", "--changes"], "live page"), (["--chat", "--overview"], "live page"), (["--overview", "--workbench"], "of its own"),
+                       (["--overview", "--changes"], "of its own"), (["--project", "no-such-folder"], "--overview")):
         assert cli.main(["ui", *argv]) == 2
         assert said in capsys.readouterr().err
+
+
+def test_the_overview_is_opened_from_the_chat_page_and_outlives_it(tmp_path):
+    p = Paths(tmp_path / "hub")
+    srv = ui.UI(p, None, chat=True, api=lambda: chatdesk.Page(chatdesk_sample.Sample()), overview=lambda: ui.UI(p, None, 14))
+    at = threading.Thread(target=srv.serve, daemon=True)
+    at.start()
+    try:
+        key, srv.token = srv.token, "another"
+        c = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=30)
+        c.request("POST", "/api/overview", body="{}", headers={"X-CCX-Token": key, "Content-Type": "application/json", "Origin": f"http://127.0.0.1:{srv.port}"})
+        assert c.getresponse().status == 403 and srv.beside is None                              # not without the page's key
+        assert post(srv, "/api/overview", {}, origin="https://example.com")[0] == 403 and srv.beside is None
+        code, out = post(srv, "/api/overview", {})
+        old = srv.beside
+        assert code == 200 and out == {"url": old.url} and old.port != srv.port and old.token != srv.token and old.days == 14
+        assert get(old, "/api/data")[0] == 200 and get(srv, "/api/data")[0] == 404              # each serves its own, and keeps its own key
+        assert post(srv, "/api/overview", {})[1] == out                                          # the one that is open
+        old.why_stopped = "page closed"
+        old.httpd.shutdown()
+        assert post(srv, "/api/overview", {})[1] != out                                          # it was closed: another
+        srv.why_stopped = "page closed"
+        srv.httpd.shutdown()
+        at.join(1.5)
+        assert at.is_alive() and get(srv.beside, "/api/data")[0] == 200                          # the chat page is closed, the overview is not
+        srv.beside.stop()
+        at.join(10)
+        assert not at.is_alive()
+    finally:
+        srv.stop()
+
+
+def test_a_page_that_an_ai_opened_leads_to_no_other(tmp_path):
+    srv = ui.UI(Paths(tmp_path / "hub"), None, chat=True, inside="why", api=lambda: chatdesk.Page(chatdesk_sample.Sample()), overview=lambda: pytest.fail("opened"))
+    threading.Thread(target=srv.serve, daemon=True).start()
+    try:
+        assert post(srv, "/api/overview", {})[0] == 403
+    finally:
+        srv.stop()
+
+
+def test_made_up_data_has_no_overview_of_the_real_projects(served):
+    assert post(served, "/api/overview", {})[0] == 404
 
 
 # -- its words, and that it can be served from elsewhere later

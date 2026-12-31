@@ -18,7 +18,7 @@ FAKES = Path(__file__).resolve().parent / "fakes"
 def panels(cwd, env):
     from ccx.console.panels import quota
     assert Path(quota.__file__).is_relative_to(sys.prefix), quota.__file__
-    for mode in ([], ["--workbench"]):
+    for mode in (["--overview"], ["--workbench"]):
         # Run the installed interpreter directly so stopping it also stops the server on Windows.
         with subprocess.Popen([sys.executable, "-I", "-m", "ccx", "ui", "--no-open", *mode],
                               cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as proc:

@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from ccx.chatdesk_hear import choices, hear, pick, understand
+from ccx.chatdesk_hear import choices, hear, pick, question, understand
 
 AGENTS = ["claude", "codex", "antigravity"]
 
@@ -274,8 +274,86 @@ def test_what_was_clicked_wins_and_answers_only_what_it_is_about():
     assert understand("让 Kimi 写，修登录", {"to": {"agent": "claude"}})["ask"] is None                       # clicked before: nothing left to ask
 
 
+# -- what is asked before anything else
+
+@pytest.mark.parametrize("text, jobs", [
+    ("分工做：Codex 写导出，Claude 写说明", ["写导出，Codex 写", "写说明，Claude 写"]),
+    ("拆成两块做，Codex 写后端，Claude 写页面", ["写后端，Codex 写", "写页面，Claude 写"]),
+    ("拆成两块做，Codex 写后端 Claude 写页面", ["写后端，Codex 写", "写页面，Claude 写"]),
+    ("让他们分工做：一个写导出，一个写说明", ["写导出", "写说明"]),
+    ("分工做：opus 写后端，codex 负责页面", ["写后端，opus 写", "页面，codex 写"]),
+    ("给博客加导出，分工做：Codex 写导出，要支持 CSV，Claude 写说明，不用审", ["不用审，给博客加导出，写导出，要支持 CSV，Codex 写", "不用审，给博客加导出，写说明，Claude 写"]),
+    ("Split the work: Codex writes the export, Claude writes the docs", ["write the export. Codex does it", "write the docs. Claude does it"]),
+    ("Split it in two: one does the API, the other does the page", ["do the API", "do the page"]),
+])
+def test_a_job_that_is_to_be_divided_is_offered_in_parts(text, jobs):
+    got = understand(text)
+    assert got["ask"]["about"] == "parts" and [p["text"] for p in got["ask"]["parts"]] == jobs and got["wish"] == {"task": text, "split": True}
+    for job, p in zip(jobs, got["ask"]["parts"]):                                                # each is heard as one that names its AI
+        one = understand(job)
+        assert one["ask"] is None and bool(one["wish"].get("to")) == bool(p["who"]) and "split" not in one["wish"]
+    assert understand(text, got["wish"], "0/whole")["ask"] is None
+
+
+@pytest.mark.parametrize("text", ["分工做：把支付模块换成新接口", "拆成两块做，改支付模块", "分工做：Codex 写，Claude 审，修登录"])
+def test_without_a_word_on_who_does_which_part_it_is_one_job(text):
+    got = understand(text)
+    assert got["ask"] is None and got["wish"]["split"] is True
+
+
+@pytest.mark.parametrize("text, task", [("只用 Claude，把标题改成绿色", "把标题改成绿色"), ("把标题改成绿色，只用 claude", "把标题改成绿色"), ("Only use Claude, make the title green", "make the title green"),
+                                        ("只用 Claude 把标题改成绿色", "只用 Claude 把标题改成绿色")])
+def test_only_one_of_them(text, task):
+    got = understand(text)
+    assert got == {"wish": {"task": task, "to": {"agent": "claude"}}, "ask": None, "only": True}
+    assert "only" not in understand(text, got["wish"]) and "only" not in understand(text, {"to": {"agent": "codex"}})          # clicked since: that counts
+    assert "only" not in understand("只让 Claude 写，把标题改成绿色") and understand("只用 Kimi，修登录")["ask"]["about"] == "unknown"
+
+
+@pytest.mark.parametrize("text, task", [
+    ("今晚十二点再开始做，给首页加个页脚", "给首页加个页脚"), ("给首页加个页脚，明天早上八点再做", "给首页加个页脚"), ("明天再把首页改一下", "把首页改一下"), ("过两个小时再开始，修登录", "修登录"), ("Codex 写，23:30 开始做，修登录", "修登录"),
+    ("Start tonight at 11 pm. Add a footer", "Add a footer"), ("Add a footer, start at midnight", "Add a footer"), ("Wait until tomorrow, fix the login", "fix the login")])
+def test_a_job_for_later_is_not_started_now_without_a_word(text, task):
+    got = understand(text)
+    assert got["ask"]["about"] == "later" and got["wish"]["task"] == task and choices(got["wish"], got["ask"], AGENTS) == ["0/now", "0/leave", "0/as_said"]
+    assert understand(text, got["wish"], "0/now") == {"wish": got["wish"], "ask": None}
+    whole = understand(text, got["wish"], "0/as_said")["wish"]["task"]
+    assert whole == text.removeprefix("Codex 写，")                                              # those words were a part of it
+
+
+@pytest.mark.parametrize("text", ["今天把首页改了", "加一个按钮，三天后再弹出来", "晚上模式下字太暗，改一下", "三点水偏旁显示不对，修一下", "Show the banner tonight at 8", "Fix the start page", "继续优化首页", "继续按钮点不动，修一下", "Fix the continue button",
+                                  "把长单词拆成两块", "别把整个项目删掉", "加一个删掉整个项目的按钮", "把所有文件里的空行删掉", "把项目里没用的文件删掉", "删掉所有没用的文件", "rm -rf dist 这一步会报错，修一下", "Don't delete the whole project, only dist", "删除整个项目时报错，修一下"])
+def test_none_of_that_is_heard_in_other_words(text):
+    assert understand(text) == {"wish": {"task": text}, "ask": None}
+
+
+@pytest.mark.parametrize("text, rest", [("继续昨天那个活", ""), ("继续", ""), ("接着做上次没做完的那件", ""), ("继续昨天那个活，谢谢", ""), ("接着做昨天那个活，把按钮改成绿色", "把按钮改成绿色"),
+                                        ("continue yesterday's job", ""), ("Continue with the last one, make it blue", "make it blue"), ("pick up where we left off", "")])
+def test_a_job_to_go_on_with_is_asked_for(text, rest):
+    got = understand(text)
+    assert (got["ask"]["about"], got["ask"]["rest"]) == ("which", rest)
+    assert [o["key"] for o in question(got["wish"], got["ask"], AGENTS, [("j1", {"zh": "一", "en": "one"})])["options"]] == ["0/job:j1", "0/as_said"]
+    assert understand(text, got["wish"], "0/as_said") == {"wish": {"task": text}, "ask": None}
+
+
+@pytest.mark.parametrize("text", ["把整个项目删掉", "把这个项目删了吧", "删掉整个仓库", "清空整个目录", "把代码全删了", "先备份，再把所有文件都删掉", "delete the whole project", "Delete everything", "Remove all the files", "跑一下 rm -rf /", "rm -rf ."])
+def test_wiping_a_project_is_asked_about_once_more(text):
+    got = understand(text)
+    assert got["ask"]["about"] == "wipe" and choices(got["wish"], got["ask"], AGENTS) == ["0/leave", "0/sure", "0/as_said"]
+    assert understand(text, got["wish"], "0/sure") == {"wish": {"task": text}, "ask": None}
+    got = understand("让 Kimi 写，" + text)
+    assert got["ask"]["about"] == "wipe" and understand("让 Kimi 写，" + text, got["wish"], "0/sure")["ask"]["about"] == "unknown"             # and the rest after it
+
+
+def test_what_only_the_page_can_do_is_no_answer():
+    for text, key in (("把整个项目删掉", "0/leave"), ("继续昨天那个活", "0/job:j1"), ("分工做：Codex 写导出，Claude 写说明", "0/part:0")):
+        with pytest.raises(ValueError):
+            understand(text, {"task": text}, key)
+
+
 def test_a_long_text_does_not_hold_the_page_up():
-    for text in ("嗯" * 8000, "写完以后" * 2000 + "Codex", " " * 7990 + "Codex x", "让 Codex" + " " * 7900 + "y", "Codex 写 " * 900, "x. " * 2600, "不要再" * 2600 + "Codex", "，".join(["我想" * 16 + "Codex"] * 200)):
+    for text in ("今晚" * 4000, "过两个小时" * 1600, "分工做，" + "一个写" * 2500, "分工做，" + "Codex 写导出 " * 700, "继续" * 4000, "所有的文件都" * 1300, "删掉 " * 2600, "rm -r" * 1600, "continue " * 880, "start at " * 880,
+                 "嗯" * 8000, "写完以后" * 2000 + "Codex", " " * 7990 + "Codex x", "让 Codex" + " " * 7900 + "y", "Codex 写 " * 900, "x. " * 2600, "不要再" * 2600 + "Codex", "，".join(["我想" * 16 + "Codex"] * 200)):
         began = time.perf_counter()
         hear(text)
         assert time.perf_counter() - began < 3, text[:20]

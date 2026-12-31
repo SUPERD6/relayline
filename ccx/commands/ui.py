@@ -1,5 +1,5 @@
-"""ccx now — a read-only project card; ccx ui — the live page and manager's board or a static snapshot (--export);
-ccx demo (or ccx ui --demo) — the same page on a throwaway hub of made-up data (ccx/demo.py)."""
+"""ccx now — a read-only project card; ccx ui — the chat page, or the overview and manager's board (--overview, --export);
+ccx demo (or ccx ui --demo) — that overview on a throwaway hub of made-up data (ccx/demo.py)."""
 from __future__ import annotations
 
 import os
@@ -79,7 +79,7 @@ def _serve(p, project, days: float, a) -> int:
         _out({"snapshot": str(out)})
         print(f"next: open {out} in a browser", file=sys.stderr, flush=True)
         return 0
-    chat, made_up = getattr(a, "chat", False), getattr(a, "demo", False)
+    chat, made_up = getattr(a, "chat", False), getattr(a, "demo", False)          # `ccx demo` has no --chat
     here = _opened_in(getattr(a, "project", None)) if chat and not made_up else None
     quiet = sys.stderr is None            # opened from the desktop icon: no terminal to say anything in
     if quiet:
@@ -89,15 +89,20 @@ def _serve(p, project, days: float, a) -> int:
         except OSError:
             pass
     inside = None if chat and made_up else inside_job(p, sure=True)         # asked now: later whoever opened it may be gone
-    srv = ui.UI(p, project, days, port=a.port, workbench=workbench, chat=chat, parse=getattr(a, "parse", None), inside=inside, made_up=made_up,
-                api=lambda: _chat(p, made_up, inside, here) if chat else _interface(p, inside))
+    parse = getattr(a, "parse", None)
+
+    def overview():
+        return ui.UI(p, project, days, parse=parse, inside=inside, api=lambda: _interface(p, inside))
+    srv = ui.UI(p, project, days, port=a.port, workbench=workbench, chat=chat, parse=parse, inside=inside, made_up=made_up,
+                api=lambda: _chat(p, made_up, inside, here) if chat else _interface(p, inside), overview=overview if chat and not made_up else None)
     at = srv.url.partition("#")[0] if quiet else srv.url      # a file that stays gets the bare address: the page is opened from here
     print(f"ccx ui: {at}", flush=True)
-    kind = " --chat" if chat else " --workbench" if workbench else ""
+    kind = "" if chat else " --workbench" if workbench else " --overview"
     print(f"next: if no window opened, click the icon again, or type ccx ui{kind} in a terminal" if quiet else
           f"next: open {at} in a browser" + ("" if a.no_open else " (opening it now)"), file=sys.stderr, flush=True)
-    print(("the chat page (experimental) on made-up data: nothing there starts an AI or costs anything" if chat and made_up else
-           "the chat page (experimental): a job starts, and uses your quota, once you have seen who would do it and clicked" if chat else
+    print(("the chat page on made-up data: nothing there starts an AI or costs anything" if chat and made_up else
+           "the chat page: a job starts, and uses your quota, once you have seen who would do it and clicked; "
+           "the page with every project and number is behind its Overview button, or ccx ui --overview" if chat else
            "the workbench (experimental): a reply, an accept or a return is previewed and written on a second click; "
            "nothing starts an agent" if workbench else
            "buttons that change something show their ccx command and run it on a second click")
@@ -135,6 +140,15 @@ def _changes(p, project, days: float, a) -> int:
     return 0
 
 
+def _for_agents() -> bool:
+    """`ui.agent_friendly` is on: it changes the overview's home page, and the chat page takes no click then. So it opens that one."""
+    from ..config import load_config
+    try:
+        return load_config(paths()).get("ui", {}).get("agent_friendly") is True
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def cmd_ui(a) -> int:
     from .. import desk_reader
     changes, seen = getattr(a, "changes", False), getattr(a, "seen", False)
@@ -162,19 +176,27 @@ def cmd_ui(a) -> int:
         print("--changes only prints: it goes with --project and --days, not --export, --demo or --workbench",
               file=sys.stderr)
         return 2
-    if (getattr(a, "window", False) or getattr(a, "icon", False)) and not getattr(a, "chat", False):
-        print("--window and --icon go with --chat", file=sys.stderr)
+    other = changes or a.export or getattr(a, "workbench", False) or getattr(a, "overview", False)
+    if getattr(a, "chat", False) and other:
+        print("--chat is a live page of its own: use it without --changes, --export, --workbench or --overview", file=sys.stderr)
         return 2
-    if getattr(a, "chat", False):
-        if changes or a.export or getattr(a, "workbench", False):
-            print("--chat is a live page of its own: use it without --changes, --export or --workbench", file=sys.stderr)
-            return 2
+    if getattr(a, "overview", False) and (changes or getattr(a, "workbench", False)):
+        print("--overview is a page of its own: use it without --changes or --workbench", file=sys.stderr)
+        return 2
+    alone = getattr(a, "window", False) or getattr(a, "icon", False)
+    if alone and (other or getattr(a, "demo", False) and not getattr(a, "chat", False)):
+        print("--window and --icon go with the chat page", file=sys.stderr)
+        return 2
+    a.chat = getattr(a, "chat", False) or bool(alone) or not (other or getattr(a, "demo", False) or a.days is not None or _for_agents())
+    a.days = 7 if a.days is None else a.days
+    if a.chat:
         if getattr(a, "project", None) and not Path(a.project).is_dir():
-            print(f"--project: no such folder: {a.project}", file=sys.stderr)
+            print(f"--project: no such folder: {a.project} (add --overview to see what was done there)", file=sys.stderr)
             return 2
         if getattr(a, "icon", False):
             return _icon()
-        return _serve(paths(), None, 7, a)       # with --demo its data is in memory: no demo folder, and the hub is not read
+        project = Path(a.project).resolve() if a.project else None                # for the overview that is opened from it
+        return _serve(paths(), project, a.days, a)       # with --demo its data is in memory: no demo folder, and the hub is not read
     if getattr(a, "demo", False):
         return cmd_demo(a)
     p = paths()
@@ -235,21 +257,26 @@ def register(sub) -> None:
     network.add_argument("--offline", action="store_true", help="use only cached GitHub PRs, never start gh")
     network.add_argument("--refresh", action="store_true", help="refresh GitHub PRs before the five-minute cache expires")
     n.set_defaults(fn=cmd_now)
-    u = sub.add_parser("ui", help="a live page on this machine: who works on what across projects, what waits "
-                       "for you, quota, this month's spend; buttons run ccx commands after a second click")
-    u.add_argument("--project", help="only this project folder (default: every project with recent runs); "
-                   "with --chat, the project a new job goes to unless you name another")
+    u = sub.add_parser("ui", help="a page on this machine: say what you want done and see who is doing what; its Overview "
+                       "button leads to every project, quota and spend",
+                       description="Opens the chat page: one box to say what you want done, and one screen of who is doing what. "
+                       "The overview (who works on what across projects, what waits for you, quota, this month's spend) is behind "
+                       "its Overview button. --overview, --days, --demo and --export open or write the overview itself.")
+    u.add_argument("--project", help="the project a new job goes to unless you name another; on the overview, only this "
+                   "project folder (default: every project with recent runs)")
     u.add_argument("--no-open", action="store_true", help="print the address, don't open a browser")
     u.add_argument("--workbench", action="store_true", help="experimental: one page of every project's tasks, what "
                    "waits for you and the conversations; reply, accept or return there after a preview (nothing "
                    "starts an agent)")
-    u.add_argument("--chat", action="store_true", help="experimental: one box to say what you want done and one screen "
-                   "of who is doing what; with --demo on made-up data, where no AI starts")
-    u.add_argument("--window", action="store_true", help="with --chat: open it as a window of its own (Chrome or Edge; without one, a tab)")
-    u.add_argument("--icon", action="store_true", help="with --chat: put an icon on the desktop that opens that window, and stop (Windows)")
+    u.add_argument("--overview", action="store_true", help="open the overview instead of the chat page: who works on what across "
+                   "projects, what waits for you, quota, this month's spend; buttons run ccx commands after a second click")
+    u.add_argument("--chat", action="store_true", help="the chat page, which opens without it too; with --demo on made-up "
+                   "data, where no AI starts")
+    u.add_argument("--window", action="store_true", help="open the chat page as a window of its own (Chrome or Edge; without one, a tab)")
+    u.add_argument("--icon", action="store_true", help="put an icon on the desktop that opens the chat page in that window, and stop (Windows)")
     u.add_argument("--port", type=int, default=0, help="default: a random free port")
-    u.add_argument("--days", type=float, default=7, help="runs from the last N days")
-    u.add_argument("--export", metavar="FILE", help="write a static snapshot page instead of serving")
+    u.add_argument("--days", type=float, help="the overview with the runs of the last N days (default 7)")
+    u.add_argument("--export", metavar="FILE", help="write a static snapshot of the overview instead of serving")
     u.add_argument("--changes", action="store_true", help="experimental: print as JSON what is new since this machine's last "
                    "look (a new piece, a changed check, files or verdict), 10 at a time (--offset for the next page); reads "
                    "only, serves nothing")
@@ -263,7 +290,7 @@ def register(sub) -> None:
                    "in the selected projects and days, even if on another page")
     u.add_argument("--seen", action="store_true", help="with --changes: after the list was shown to the person, move "
                    "this machine's last-look position for the items listed by this call (with --reader, only for that name)")
-    u.add_argument("--demo", action="store_true", help="the page on made-up data (same as `ccx demo`)")
+    u.add_argument("--demo", action="store_true", help="the overview on made-up data (same as `ccx demo`)")
     u.add_argument("--keep", action="store_true", help="with --demo: keep the demo folder after the page closes")
     u.set_defaults(fn=cmd_ui)
     d = sub.add_parser("demo", help="see ccx ui in 30 seconds, no account needed: made-up projects, runs, costs "
