@@ -22,7 +22,8 @@ STEPS = (("does", 0), ("check", 9), ("reviews", 13), ("done", 21))       # secon
 PLAN_TTL_S, KEEP = 900, 200
 PROJECTS = [{"id": "p-shop", "name": "shop-api", "git": True, "here": True}, {"id": "p-docs", "name": "docs-site", "git": True},
             {"id": "p-photos", "name": "photos", "git": False}]
-TESTED = ("p-shop",)         # where there is a check for ccx to run
+TESTED = {"p-shop": "pytest -q"}         # the command that tests it, clicked before the page was opened
+FOUND = {"p-shop": ("pytest -q", None, "README.md"), "p-docs": ("npm test", "test: vitest run", "AGENTS.md")}          # what ccx finds: command, what that runs, where
 BIG = ("重构", "支付", "付款", "迁移", "数据库", "登录", "结算", "整个", "refactor", "payment", "migrat", "database", "login", "checkout", "whole")
 
 
@@ -95,6 +96,7 @@ class Sample:
         self.answered: dict[str, tuple] = {}         # request_id -> what was asked and answered: the same wish is not done twice
         self.seen: dict[str, tuple] = {}
         self.news = 0
+        self.tested = dict(TESTED)
         self.lock = threading.RLock()
 
     def kind(self, name: str) -> None:
@@ -263,7 +265,7 @@ class Sample:
             return j
         t, now = self.now() - j["live"], self.now()
         phase = [k for k, at in STEPS if t >= at][-1]
-        tests = j["mode"] == "write" and j["project"] in TESTED
+        tests = j["mode"] == "write" and j.get("test")
         if phase == "check" and not tests:
             phase = "reviews"
         if phase == "reviews" and not j["reviewer"]:
@@ -288,7 +290,7 @@ class Sample:
             return {"said": _w("（示例）最近的报错都来自同一处，改两行就好。没有动文件。", "(Sample) The errors share one cause, a two-line fix. No file was touched."), "why_review": "read"}
         found = {"reviewer_said": _w("改好以后又看了一遍，可以。", "Looked at again after the fix: fine."),
                  "findings": [{"say": _w("有一处没处理空值。", "An empty value was not handled."), "found_by": j["reviewer"], "must": True, "fixed": "yes"}]} if j["reviewer"] else {}
-        return {"said": _w("（示例）按你说的改好了，补了 1 个测试。", "(Sample) Done as you asked, with one new test."), **found, **({"check_ran": "pytest -q"} if j["project"] in TESTED else {}),
+        return {"said": _w("（示例）按你说的改好了，补了 1 个测试。", "(Sample) Done as you asked, with one new test."), **found, **({"check_ran": j["test"]} if j.get("test") else {}),
                 "files": _files("app/main.py", "tests/test_main.py")}
 
     # -- a plan and its start
@@ -316,6 +318,8 @@ class Sample:
         plan = {"id": "plan-" + secrets.token_urlsafe(9), "project": project, "title": wish["task"][:80], "until": now + PLAN_TTL_S}
         who, reviewer, why_review = self._who(wish, project)
         plan |= who
+        if plan["mode"] == "write" or "says_first" in plan["notes"]:
+            plan["tests"] = self._tests(project["id"])
         if same := next((j for j in reversed(self.jobs) if (j["asked"], j["project"], j["mode"]) == (wish["task"], project["id"], plan["mode"])
                          and j["state"] not in ("failed", "stopped", "interrupted") and j["taken"] != "no" and not j["undone"]), None):
             plan |= {"same_as": same["id"], "notes": ["same_running" if same["state"] == "running" else "same_done", *plan["notes"]]}
@@ -377,8 +381,7 @@ class Sample:
     def _ask_project() -> dict:
         return {"ask": _w("这是哪个项目的活？", "Which project is this for?"), "options": [{"key": p["id"], "say": p["name"]} for p in PROJECTS]}
 
-    @staticmethod
-    def _who(wish: dict, project: dict) -> tuple[dict, dict | None, str]:
+    def _who(self, wish: dict, project: dict) -> tuple[dict, dict | None, str]:
         """What the plan says, and who reviews what is written in the end, and why."""
         task = wish["task"]
         reads = (wish.get("mode") or modes.infer_mode(task)[0]) == "read"
@@ -394,7 +397,7 @@ class Sample:
         model = (wish.get("to") or {}).get("model") or ({"best": "opus", "cheap": "haiku"}.get(wish.get("pace"), names[0]) if agent == "claude" else names[0])
         others = [a for a in free if a != agent]
         reviewer, why_review = (None, "told_not_to") if wish.get("no_review") else (chosen, "named") if chosen else (None, "read") if reads else \
-            (None, "small") if size == "small" and project["id"] in TESTED else (others[0], "big" if size == "big" else "no_check") if others else (None, "none_free")
+            (None, "small") if size == "small" and project["id"] in self.tested else (others[0], "big" if size == "big" else "no_check") if others else (None, "none_free")
         reviewer = reviewer and _by(reviewer, (chosen and wish["reviewer"].get("model")) or MODELS[reviewer][0][0])
         first = bool(wish.get("tell_first")) and not reads                # its plan first, as a job that only reads
         cost = next(m for m in MODELS[agent] if m[0] == model)[1 if size == "small" else 2]
@@ -402,7 +405,7 @@ class Sample:
         notes = [*(["quota_out"] if agent == "antigravity" else []), *(["not_split"] if wish.get("split") else []), *(["says_first"] if first else []),
                  *([] if reads or first or project["git"] else ["no_undo"])]
         return {"mode": "read" if reads or first else "write", "by": _by(agent, model), "why": "named" if wish.get("to") else "read" if reads else size,
-                "why_review": "read" if first else why_review, **({"check": "tests"} if project["id"] in TESTED and not reads and not first else {}), **({"reviewer": reviewer} if reviewer and not first else {}), "cost": {"usd": round(usd, 2)}, "why_cost": "expected",
+                "why_review": "read" if first else why_review, **({"check": "project-tests"} if project["id"] in self.tested and not reads and not first else {}), **({"reviewer": reviewer} if reviewer and not first else {}), "cost": {"usd": round(usd, 2)}, "why_cost": "expected",
                 "can_undo": "yes" if reads or first or project["git"] else "no", "notes": notes}, reviewer, why_review
 
     def _start(self, asked: dict) -> dict:
@@ -414,7 +417,7 @@ class Sample:
         j = {"id": f"n{self.n}", "project": plan["project"]["id"], "title": plan["title"], "asked": kept["asked"], "state": "running", "phase": "does", "mode": plan["mode"],
              "by": plan["by"], "reviewer": plan.get("reviewer"), "why_review": plan["why_review"], "started": now, "at": now, "ended": None, "usd": None, "expected": plan["cost"]["usd"],
              "step": None, "result": None, "need": None, "taken": None, "live": now, "proof": "not_yet", "check": "not_yet" if plan.get("check") else "missing", "undone": False, "undoable": plan["mode"] == "write" and plan["can_undo"] == "yes",
-             "first": "says_first" in plan["notes"], "then": (kept["reviewer"], kept["why_review"])}
+             "test": self.tested.get(plan["project"]["id"]), "first": "says_first" in plan["notes"], "then": (kept["reviewer"], kept["why_review"])}
         self.jobs.append(j)
         return self._did(_w("开工了。", "Started."), j)
 
@@ -456,7 +459,7 @@ class Sample:
             return self._did(_w("还是要你先回答。", "It still needs your answer first."), self._touch(j, state="blocked", need=j.pop("held")))
         if asked.get("mode") == "write" and j["mode"] == "read":
             reviewer, why = j.get("then") or (None, "small")
-            j.update(mode="write", first=False, reviewer=reviewer, why_review=why, undoable=self._git(j), check="not_yet" if j["project"] in TESTED else "missing")
+            j.update(mode="write", first=False, reviewer=reviewer, why_review=why, undoable=self._git(j), test=self.tested.get(j["project"]), check="not_yet" if j["project"] in self.tested else "missing")
         if (to := asked.get("to")) and to["agent"] != j["by"]["agent"]:
             new = _by(to["agent"], to.get("model") or MODELS[to["agent"]][0][0])
             if (j.get("reviewer") or {}).get("agent") == new["agent"]:
@@ -496,7 +499,29 @@ class Sample:
         del self.confirms[token]
         return self._did(_w("撤回了。", "Undone."), self._touch(j, undone=True))
 
+    def _tests(self, project: str) -> dict:
+        cmd, (found, means, where) = self.tested.get(project), FOUND.get(project, (None, None, None))
+        state = "agreed" if cmd else "found" if found else "none"
+        say = {"agreed": _w("以后都用这条测试命令。要换，就选一条或自己写一条。", "This command tests every job from here on. To change it, pick one or write your own."),
+               "found": _w("找到了这个项目的测试命令。点一次，以后在这里派的活做完都会跑它；没点之前不跑。", "This looks like the command that tests the project. Click it once and every job from here is tested with it; until then it is not run."),
+               "none": _w("没找到这个项目的测试命令（不等于没有）。知道的话，自己写一条。", "No command that tests this project was found, which does not mean there is none. If you know it, write it here.")}[state]
+        options = [{"key": "found", "say": found + (f"  ({means})" if means else "")}] if found and found != cmd else []
+        return {"state": state, "cmd": cmd or found, "means": means if (cmd or found) == found else None, "where": where if not cmd else None,
+                "ask": {"id": "tests-" + project, "kind": "tests", "ask": say, "in_words": True, "options": [*options, *([{"key": "off", "say": _w("不再跑测试", "Run no tests any more")}] if cmd else [])]}}
+
+    def _tests_answer(self, asked: dict) -> dict:
+        project, option, own = asked["need"].removeprefix("tests-"), asked.get("option"), (asked.get("say") or "").strip()
+        if project not in [p["id"] for p in PROJECTS] or bool(option) == bool(own) or option and option not in [o["key"] for o in self._tests(project)["ask"]["options"]]:
+            raise BAD
+        self.tested.pop(project, None)
+        if option != "off":
+            self.tested[project] = cmd = own or FOUND[project][0]
+            return {"done": {"did": True, "say": _w(f"记下了：以后在这里派的活，做完都会跑 `{cmd}`。", f"Noted: every job from here is tested with `{cmd}` when it is done.")}}
+        return {"done": {"did": True, "say": _w("好，以后新派的活做完不跑测试。", "Noted: new jobs from here are not tested any more.")}}
+
     def _answer(self, asked: dict) -> dict:
+        if asked["need"].startswith("tests-"):
+            return self._tests_answer(asked)
         j = next((j for j in self.jobs if j["need"] and j["need"]["id"] == asked.get("need")), None)
         if not j:
             raise LATE

@@ -42,7 +42,16 @@ ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that wi
   task. A folder made since the last scan counts too, by its name, when it lies beside a project ccx knows or under a root in `projects.roots`: it is taken when it
   looks like a project, and asked about when it does not (beside a project only if something was put in it in the last seven days, or it was made then). When it is not clear which one is
   meant, the page asks; two with one name are shown as `parent/name`. With no project at all it says how to open one.
-- **Tested, or not:** ccx runs a check only where one is set for that project. The plan says whether there is one. Without one nothing is tested, and
+- **Tested, or not:** ccx looks for the command that tests the project (in `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` and the readme, then in files such as
+  `package.json`, `Cargo.toml` or a `Makefile`, and one folder down). The plan shows it word for word, with what it runs and where it was found. Click
+  *Always use this one* once, and ccx runs it after every job that is started here in that project; the result names it. You can pick another one, write
+  your own, or stop it for new jobs. When what it runs has changed (the script in `package.json`, the `Makefile`), ccx does not run it until you
+  have looked and clicked again. Finding none is said as that: there may be one that ccx does not recognise, such as a script of your own.
+  A command that you did not click is never run by this page. An AI that ccx sent, or a page that an AI opened, gets no button, and a
+  job cannot change the command it is tested with. What is clicked is kept in `tests.json` in ccx's own folder, not in the project: an AI with your
+  rights on this computer could write there, as with every yes that ccx keeps, so each plan shows the command. The tests themselves belong to the
+  project, and a job may change them. A job done in a copy of the project has no `.venv` or `node_modules` there, so a command that needs one fails and says so.
+  Without a command nothing is tested, and
   a change is reviewed even when it is small, up to 20 such reviews a day (`[review] weak_daily`), unless you say "no review".
 - **Files:** paste a screenshot, drop files on the page or pick them, 20 MB each and 100 MB together. When the job starts they are put into `.ccx/attached/` of its
   project, which Git does not see, and the task names them there, so an AI that takes over finds them too. Nothing deletes them: that is

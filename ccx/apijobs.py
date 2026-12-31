@@ -422,8 +422,6 @@ class Facts:
         if proof == "own_word" and self.of.get("mode") == "read":
             return self.say("why_read")
         if proof == "own_word":
-            if _dict(self.of.get("check")).get("not_agreed"):
-                return self.say("why_check_not_agreed")
             return self.say("why_check_" + ("reached" if self.check == "passed" and self.reached == "yes" else self.check))
         return self.say("why_unknown") if proof == "unknown" else None
 
@@ -756,6 +754,8 @@ class Facts:
         out = [self.say("unread", file=str(self.unread))] if self.unread else []
         if self.partly:
             out.append(self.say("partly", files=line(", ".join(self.partly), 300)))
+        if _dict(self.of.get("check")).get("not_agreed"):
+            out.append(self.say("heed_not_agreed"))
         for rec in (*self.job.asides, *self.job.runs):
             if why := rec.get("paid_overflow"):
                 out.append(self.say("heed_paid", why=self.told(line(why, 400))))

@@ -130,6 +130,24 @@ class Demo:
         return self("job", id=job)["job"]
 
 
+def test_the_test_command_of_the_made_up_projects():
+    demo = Demo()
+    plan = demo("plan", text="修好导出按钮，Codex 写", open="p-docs")["plan"]
+    assert (plan["tests"]["state"], plan["tests"]["cmd"], "check" in plan) == ("found", "npm test", False)
+    assert demo("answer", need="tests-p-docs", option="nothing") == "bad_request"
+    demo("answer", need="tests-p-docs", option=plan["tests"]["ask"]["options"][0]["key"])
+    plan = demo("plan", text="修好导出按钮，Codex 写", open="p-docs")["plan"]
+    assert (plan["tests"]["state"], plan["check"]) == ("agreed", "project-tests")
+    job = demo("start", plan=plan["id"])["done"]["job"]["id"]
+    demo.now += 60
+    assert demo("job", id=job)["check_ran"] == "npm test"
+    demo("answer", need="tests-p-docs", say="npm run all")
+    assert demo("plan", text="修好导出按钮", open="p-docs")["plan"]["tests"]["cmd"] == "npm run all"
+    demo("answer", need="tests-p-docs", option="off")
+    assert demo("plan", text="修好导出按钮", open="p-docs")["plan"]["tests"]["state"] == "found"
+    assert demo("plan", text="修好导出按钮", open="p-photos")["plan"]["tests"]["state"] == "none"
+
+
 def test_a_plan_starts_nothing_and_a_start_takes_it_once():
     demo = Demo()
     plan = demo("plan", text="修好导出按钮，Codex 写，Claude 审", open="p-shop")["plan"]
@@ -768,7 +786,7 @@ def test_tests_are_promised_only_where_there_are_some(served, tmp_path):
             b.evaluate(ASK % "'Claude writes, no review. Fix the footer'")
             b.wait_for(f"!!document.querySelector('[data-f=start]') && {FREE}")
             said = b.evaluate(plan)
-            assert ("ccx runs the tests afterwards" in said, "it does not test the result" in said) == (tested, not tested), said
+            assert ("When it is done, ccx runs: pytest -q" in said, WORDS["en"]["no_test_found"] in said) == (tested, not tested), said
             assert "No separate review, as you asked." in said and "still run" not in said
             b.evaluate("document.querySelector('[data-f=start]').click()")
             b.wait_for("!!document.querySelector('#job .way')")
