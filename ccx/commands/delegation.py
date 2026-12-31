@@ -2190,7 +2190,7 @@ def cmd_stop(a) -> int:
     return 0 if out.get("stopped") or out.get("requested") else 2
 
 
-def _batch_waits(p, cfg: dict, a, reqs: list) -> dict | None:
+def _batch_waits(p, cfg: dict, a, reqs: list, text: str) -> dict | None:
     """What to answer instead of starting, when a folder of the plan is at level L0: the rule of a plain `ccx run` there,
     for work that only reads too. One yes is for the whole plan, so none of it starts before: run again with `--approved`,
     it would do the rest twice."""
@@ -2202,14 +2202,14 @@ def _batch_waits(p, cfg: dict, a, reqs: list) -> dict | None:
         a.grant, a.bg, cwd = None, False, str(canonical(Path.cwd()))
         return dispatch_grant(p, a, {"kind": "cli_dispatch", "project": cwd, "executor": "batch", "payload": {
             "command": "batch", "cwd": cwd, "folders": list(levels), "caller": a.caller, "lanes": a.lanes, "merge": a.merge,
-            "plan_sha256": hashlib.sha256(Path(a.plan).read_bytes()).hexdigest()}})
+            "plan_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}})
     wait = [r for r in reqs if levels[str(r.cwd.resolve())]]
     stop = autonomy.gate(levels[str(wait[0].cwd.resolve())], "write", False, {"tasks": [
         {k: v for k, v in (("id", r.label), ("to", r.to), ("model", r.model), ("effort", r.effort), ("mode", r.mode),
-                           ("cwd", str(r.cwd))) if v} for r in wait]})
+                           ("check", r.check), ("cwd", str(r.cwd))) if v} for r in wait]})
     if len(wait) < len(reqs):
-        stop["why"] += (f". Nothing of this plan was started: {len(wait)} of its {len(reqs)} tasks wait for that yes; the others "
-                        "can go now in a plan of their own")
+        stop["why"] += (f". Nothing of this plan was started: {len(wait)} of its {len(reqs)} tasks wait for that yes. To start the "
+                        "others now, take them out of this plan and put them in one of their own")
     return stop
 
 
@@ -2225,7 +2225,8 @@ def cmd_batch(a) -> int:
     if _refused_off(p, cfg, a, "ccx batch"):
         return 0
     with user_file(a.plan, "ccx batch"):
-        plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
+        text = Path(a.plan).read_text(encoding="utf-8")
+        plan = json.loads(text)
     caller = _caller(a.caller)
     tasks = plan["tasks"]
     previews = {}
@@ -2372,7 +2373,11 @@ def cmd_batch(a) -> int:
         names[id(r)] = same_task.key_of(t, r.cwd), t.get("id") or f"#{i}"
         req_tasks.append(t)
         reqs.append(r)
-    if stop := _batch_waits(p, cfg, a, reqs):
+    use_merge, why = merge.choose(getattr(a, "merge", None), getattr(a, "lanes", None), cfg)
+    if why:
+        _out({"error": why})
+        return 2
+    if stop := _batch_waits(p, cfg, a, reqs, text):
         _out({**stop, **({"do_yourself": skipped} if skipped else {})})
         return 0
     absent = _absent(skipped)                    # asked for and not run: exit 2 as before, also when the rest went well
@@ -2392,10 +2397,6 @@ def cmd_batch(a) -> int:
         extra["not_considered"] = "; ".join(dict.fromkeys(older))
     threads = int(cfg["defaults"].get("max_parallel", 3))
     n = lanes.width(getattr(a, "lanes", None), cfg)
-    use_merge, why = merge.choose(getattr(a, "merge", None), getattr(a, "lanes", None), cfg)
-    if why:
-        _out({"error": why})
-        return 2
     if use_merge:
         return _batch_merged(p, cfg, reqs, req_tasks, skipped, extra, threads, no_net, halted, given, run_as)
     if n:

@@ -98,8 +98,9 @@ def test_l0_batch_starts_nothing_and_says_what_waits(tmp_path):
     assert code == 0 and out["delegated"] is False and "L0" in out["why"] and "--approved" in out["next"], out
     assert out["autonomy"]["level"] == "L0" and [(t["id"], t["mode"]) for t in out["plan"]["tasks"]] == [("a", "read"), ("b", "write")]
     assert "of its" not in out["why"] and not calls(tmp_path)
-    code, out = batch(env, tmp_path, "--force", a=d)                       # past the size of a task, not past the level
-    assert code == 0 and out["delegated"] is False and not calls(tmp_path), out
+    for more in (["--force"], ["--merge"], ["--lanes", "2"]):               # past the size of a task, not past the level
+        code, out = batch(env, tmp_path, *more, a=d)
+        assert code == 0 and out["delegated"] is False and not calls(tmp_path), out
 
 
 def test_l0_batch_goes_with_approved_and_the_yes_is_written_down_once(tmp_path):
@@ -109,6 +110,8 @@ def test_l0_batch_goes_with_approved_and_the_yes_is_written_down_once(tmp_path):
     assert code == 0 and [r["ok"] for r in out["results"]] == [True, True] and len(calls(tmp_path)) == 2, out
     said = (paths().state / "grants.jsonl").read_text(encoding="utf-8")
     assert said.count("flag:--approved") == 1 and "plan_sha256" in said
+    code, out = batch(env, tmp_path, "--approved", "--lanes", "2", "--merge", a=d)     # refused before a yes is used
+    assert code == 2 and (paths().state / "grants.jsonl").read_text(encoding="utf-8") == said, out
 
 
 def test_a_batch_waits_whole_when_one_of_its_folders_is_l0(tmp_path):

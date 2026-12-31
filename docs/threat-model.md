@@ -131,7 +131,7 @@ desktop.
   been anybody, this job too. The AI starts once the remote has answered, which mostly takes less than a second, and after 5 seconds at the latest. When it has not answered by then, or not within 10 seconds once the work is done, or there is no network, the receipt says that nobody looked, unless a later answer shows that the branch moved. Not covered: other branches, the
   remotes of submodules, and a ccx that was itself ended midway.
 - **Saying yes for you, or judging work** is not done for an AI ccx started either: `--approved`, `--autonomy`,
-  `--proposal` and `--rules-ok` on `ccx run`, `--no-copy` on `ccx run` and `ccx resume`, `--approved` on `ccx q run` and `ccx q resume`, `ccx q done`, `ccx q decide`,
+  `--proposal` and `--rules-ok` on `ccx run`, `--no-copy` on `ccx run` and `ccx resume`, `--approved` on `ccx batch`, `ccx q run` and `ccx q resume`, `ccx q done`, `ccx q decide`,
   `ccx q add --check`, `ccx verify` with `--ok 1`, `--dismiss` or `--sample`, `ccx held --ok`, `ccx mem accept`. It is told to
   put the question in its result; nothing waits for you. Here ccx lets a command through when it cannot tell, because the
   AI you lead with gives these all day.

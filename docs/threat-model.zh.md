@@ -106,7 +106,7 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   本来就没做成的活保持原来的结局，可能照常再试，回执和「等你处理」里一样会写明。主线动了、这里却看不出是谁动的，只写在回执里：
   可能是任何人，也可能就是这件活。远端答了 AI 才开工，多半不到一秒，最多等 5 秒。到那时还没答、干完后再问时 10 秒内没答、或没有网，回执里写没人核对过；后来的答复看得出主线动过的，照样写出来。管不到的：别的分支、子模块的远端，还有 ccx 自己半路被结束的时候。
 - **替你说「同意」、替你判活做得对不对**，ccx 派出去的 AI 也办不了：`ccx run` 的 `--approved`、`--autonomy`、
-  `--proposal`、`--rules-ok`，`ccx run`、`ccx resume` 的 `--no-copy`，`ccx q run`、`ccx q resume` 的 `--approved`，`ccx q done`、`ccx q decide`、`ccx q add --check`，
+  `--proposal`、`--rules-ok`，`ccx run`、`ccx resume` 的 `--no-copy`，`ccx batch`、`ccx q run`、`ccx q resume` 的 `--approved`，`ccx q done`、`ccx q decide`、`ccx q add --check`，
   `ccx verify` 的 `--ok 1`、`--dismiss`、`--sample`，`ccx held --ok`，还有 `ccx mem accept`。ccx 让它把问题写进结果，不列进「等你处理」。这几件分不清时放行，因为你用来主导的 AI 整天在敲。
 - **这样的 AI 打开的网页**（`ccx ui`、`--overview`、`--workbench`）只能看：在上面按什么都不办（对做完的活说的话，只记成那个 AI 的看法），请你自己另开一个。
   **验收命令启动的程序**也算这样的 AI，不管是谁让 ccx 跑的验收：验收命令再用 ccx 派活，那件活会被拒绝。
