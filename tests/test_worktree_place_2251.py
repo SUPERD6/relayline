@@ -292,7 +292,7 @@ class TestPlace(AcceptEnv):
                     workspace.place_preview(self.work)
         with mock.patch.object(Path, "is_dir", side_effect=locked):
             assert workspace.place_away(str(wt)) is None        # the folder is there
-            assert "Plug in" in workspace.place_away(str(wt).replace("my trees", "gone"))
+            assert "plug in" in workspace.place_away(str(wt).replace("my trees", "gone"))
 
     def test_pieces_that_start_together_do_not_take_the_drive_for_one_that_refuses(self):
         def go(n):
