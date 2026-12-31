@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import alongside, beside, check_baseline, firstchange, grant_dispatch, holds, notin, same_task, undoboth, wholejob, workspace  # noqa: E402
+from ccx import alongside, beside, check_baseline, check_reach, firstchange, grant_dispatch, holds, notin, same_task, undoboth, wholejob, workspace  # noqa: E402
 from ccx.agents import codex as codex_agent  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
 from ccx.runners import proc_start  # noqa: E402
@@ -489,6 +489,26 @@ class TestIsItDone(TwoFolders):
                                   write={"../client/api.py": "x = 1", "../client/test_new.py": "from api import x\n\n\ndef test_x():\n    assert x == 1\n"})
         self.assertEqual((check["status"], check["reached_beside"]), ("unconfirmed", "yes"), check)
         self.assertIn("(test_new.py): look at those", check["weak"])
+
+    def test_a_usual_command_names_no_file_by_the_way(self):
+        (self.b / "test_old.py").write_text("from client import x\n\n\ndef test_x():\n    assert x == 2\n", encoding="utf-8")
+        for name in ("client.py", "api.py"):
+            (self.b / name).write_text("x = 1\n", encoding="utf-8")
+        commit(self.b)
+        py = Path(sys.executable).as_posix()
+        for cmd in (f'-m pytest -q && cd ../client && "{py}" -m pytest -q', f'-m pytest -q && "{py}" -m pytest -q ../client/test_old.py'):
+            with self.subTest(cmd):
+                out, check = self.checked(f"assert {cmd!r}", cmd=cmd, write={"../client/client.py": "x = 2", "../client/api.py": "x = 2"})
+                self.assertEqual((check.get("status"), check["reached_beside"], check.get("weak")), (None, "yes", None), check)
+                self.undo(out["run_id"], "--apply")
+
+    def test_which_files_a_command_names(self):
+        for cmd, file, named in ((r'"C:\Users\me\python.exe" -m pytest -q', "models/users.py", False), (r"cd /d ..\client && pytest -q", "client.py", False),
+                                 ("npm --prefix ../client test", "client.ts", False), (r"python ..\client\verify.py", "verify.py", True),
+                                 (r"python ../client/my\ verify.py", "my verify.py", True), ("python ../client/tool/", "tool/__main__.py", True),
+                                 ("python ../client", "__main__.py", True), ("bash -c 'cd ../client && ./检查.sh -v'", "检查.sh", True)):
+            with self.subTest(cmd):
+                self.assertEqual(check_reach._named_beside(cmd, [file], "client"), [file] * named)
 
     def test_a_script_of_its_own_that_asks_for_the_change_is_looked_at_too(self):
         out, check = self.checked("pass", cmd="../client/verify.py", write={"../client/api.py": "x = 1", "../client/verify.py": "import api"})

@@ -46,7 +46,7 @@ _INSIDE = re.compile(r"""#\[(\w+::)*test|cfg\(test\)|^\s*>>> |\bdef test_|\bunit
                      r"\[(Fact|Theory|Test|TestMethod)\]", re.M)
 # what says which files are built and what is installed: the tests may need its change as much as the code does
 _BUILD = re.compile(r"(^|/)(CMakeLists\.txt|go\.(mod|sum|work)|Cargo\.toml|package-lock\.json|pnpm-lock\.yaml|pom\.xml|setup\.py|"
-                    r"requirements[^/]*\.txt|environment\.ya?ml|GNUmakefile|Makefile|meson\.build|BUILD(\.bazel)?|Gemfile|"
+                    r"requirements[^/]*\.txt|environment\.ya?ml|GNUmakefile|Makefile|\.?justfile|Taskfile\.ya?ml|meson\.build|BUILD(\.bazel)?|Gemfile|"
                     r"composer\.json|mix\.exs|Package\.swift|[^/]+\.(lock|sln|slnx|csproj|fsproj|vbproj|cmake|gradle(\.kts)?))$", re.I)
 # a command that goes to another folder, or to something that runs already: it may use the folder itself, not the copy
 _AWAY = re.compile(r"""\b(docker|podman|ssh|wsl|kubectl|curl|wget)\b|\blocalhost\b|\b127\.0\.0\.1\b|"""
@@ -90,16 +90,18 @@ def _goes_there(repos: list[dict], folder: str) -> str | None:
     return None
 
 
-def _named_beside(cmd: str, files: list[str]) -> list[str]:
+def _named_beside(cmd: str, files: list[str], folder: str) -> list[str]:
     """`names_of` for files of the second repository, which the command names on the way there (../client/verify.py). By the last
-    name alone, with or without its ending, wherever it stands (in brackets, in a text for `bash -c`): one that is meant to be
-    another file only leaves the answer open."""
-    text = re.sub(r"""\b(?:cd|pushd)\s+(?:"[^"]*"|'[^']*'|[^\s;&|)]+)""", " ", cmd.replace("\\", "/").casefold())
+    name alone, with or without its ending, wherever it stands (in brackets, in a text for `bash -c`), but not as a folder on
+    the way to something else: one that is meant to be another file only leaves the answer open."""
+    text = cmd.replace("\\ ", " ").replace("\\", "/").casefold()
+    text = re.sub(r"""\b(?:cd|pushd)\s+(?:/d\s+)?(?:"[^"]*"|'[^']*'|[^\s;&|)]+)""", " ", text)
+    text = re.sub(rf"\.\./{re.escape(folder.casefold())}(?![\w.-])", "..", text)                 # the second repository itself
 
     def its(n: str) -> list[str]:
         p = PurePosixPath(n.casefold())
         return [p.name, p.stem, *([p.parent.name] if p.stem in ("__main__", "index") and p.parent.name else [])]
-    return [n for n in files if any(re.search(rf"(?<![\w-]){re.escape(x)}(?![\w-])", text) for x in its(n))]
+    return [n for n in files if n == "__main__.py" or any(re.search(rf"(?<![\w-]){re.escape(x)}(?![\w-]|/[\w.])", text) for x in its(n))]
 
 
 def _count(check: dict) -> int:
@@ -144,7 +146,7 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
         path = "/" + module.replace(".", "/")
         named += [n for n in changed if f"/{n}".endswith((path + ".py", path + "/__main__.py"))]
     if home:
-        named += _named_beside(check["cmd"], [n for n in changed if n not in named])
+        named += _named_beside(check["cmd"], [n for n in changed if n not in named], Path(start["repo"]).name)
         if tests := [n for n in changed if _a_test(n) or n in named]:
             check["tests_beside"] = tests[:20]
     kept = [n for n in named if not _a_test(n)]

@@ -199,7 +199,8 @@ look at those. Beside the cases above it is `unknown` when:
 - a tracked file of either repository, or an environment variable, says where the second one is (by its last two folders): the
   tests may have gone there and not to the copy;
 - the check was seen to run tests, and in the copy none, or fewer passed (pytest);
-- the check passes without the change, and the command names a file that was changed there, or one with the same name (`python ../client/verify.py`);
+- the command names a file that was changed there, or one with the same name (`python ../client/verify.py`), and the check passes without
+  the rest of the change, or nothing else but tests was changed;
 - the two lie on different drives, or too far apart.
 
 A link that leads to the second repository, or a path that a program puts together itself, is not seen: `no` can then be wrong.
