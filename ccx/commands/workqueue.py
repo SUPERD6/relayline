@@ -30,8 +30,9 @@ from ..metering import of_reviews, own_usd
 from ..plan import DayUsedUp, NoRungLeft
 from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, never_began, no_record, refuse_at_work, root_of, settlement, that_wrote
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
-from ..receipt import alone, compact, more_tokens, queue_token_hint, stop_note
+from ..receipt import alone, clock, compact, more_tokens, queue_token_hint, stop_note
 from ..runners import proc_start, still_at_work
+from ..runroot import in_folder
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
 from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches, to_be_seen
 from ..workspace import BranchUnavailable, NoPlace, branch_start, canonical, place_away, place_preview, run_check, worktree_repo
@@ -119,7 +120,7 @@ def _cmd_q(a) -> int:
         q = wq.view(wq.judged(paths(), wq.load(root)), wq.failure_limit(load_config(paths())))
         yes = nod.standing(wq.load(root), left_alone(root))
         on = listwake.words(paths(), waitlist.lists(paths()).get(listwake.key(root), {}), left_alone(root))
-        strange = [*_strange(root), *(yes.line(q) if yes else []), *([f"goes on {on}"] if on else [])]
+        strange = [*_strange(root), *(yes.line(q) if yes else []), *_limit_line(root, yes, bool(on)), *([f"goes on {on}"] if on else [])]
         if a.q_cmd == "tree":
             print("\n".join([*(wq.tree(q) or ["(queue empty)"]), *strange]))
         elif not getattr(a, "long", False):
@@ -966,6 +967,16 @@ def _no_place(a, p, root: Path) -> dict | None:
     return {"refused": "no_folder", "why": "; ".join(f"{', '.join(ids)}: {why}" for why, ids in said.items())} if said else None
 
 
+def _limit_line(root: Path, yes, goes_on: bool) -> list[str]:
+    """For `ccx q ls`, of a list with a yes: which usage limit it waits for and until when; and unless ccx goes on by itself, how to."""
+    now = nod.due(paths(), root, load_config(paths()), left_alone(root)) if yes else {}
+    if now.get("why") != "limit":
+        return []
+    until = f"until {clock(now['named'])}" if now.get("named") else "nobody said until when" + (f", worth a try at {clock(now['at'])}" if now.get("at") else "")
+    then = "" if goes_on else f". Then: ccx q{in_folder(root)} run --bg"
+    return [f"{', '.join(now['ids'])} waits for a usage limit to end ({until}){then}. {now.get('say') or ''}".rstrip()]
+
+
 def _none_here(a, p, root: Path) -> dict | None:
     """Why no piece this batch would start can start: each one names an AI whose program is not here (#1663), a module
     that is off, or one that would go on for money, so a one-time yes would be used up for nothing. None once one may, or
@@ -1341,7 +1352,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         if got is not None:
             got["warm"] = bool(warm)
         rec = run(Request(brief=brief, mode=spec["mode"], mode_source=spec["mode_source"], run_id=live,
-                          queue_run=(got or {}).get("queue_run"), asks_person=bool(standing), enough=nod.enough(it, cfg),
+                          queue_run=(got or {}).get("queue_run"), asks_person=bool(standing), start_elsewhere=bool(standing), enough=nod.enough(it, cfg),
                           mode_why=spec["mode_why"], cwd=root, caller=caller, label=f"q:{it['id']}",
                           check=check, check_not_run=not_run, check_origin=origin,
                           check_spec=it.get("check") if origin == plan_check.PLAN else None,
@@ -1687,6 +1698,11 @@ def _limited(standing: nod.Nod | None, it: dict, rec: dict | None) -> dict | Non
     if not standing or rec.get("git_held") or rec.get("offline"):
         return stop
     met = [x for x in rec.get("attempts") or [] if x.get("kind") in PRESSURE_KINDS]
+    who = {k: ", ".join(dict.fromkeys(x["agent"] for x in met if x["kind"] == k and x.get("agent"))) for k in PRESSURE_KINDS}
+    if kind == "quota" and who["quota"]:       # the one that would have gone on may need the person, not time
+        also = [who["auth"] and f"{who['auth']} is not signed in", who["env"] and f"{who['env']} could not work on this computer"]
+        stop["ask"] = "; ".join(filter(None, [f"{who['quota']} met a usage limit", *also])) + (
+            f" (see `ccx show {rec.get('run_id')}`): `ccx q run` goes on when that limit has reset")
     standing.limited(it, stop, _held_up(rec), all(type(x.get("retry_after")) in (int, float) for x in met))
     return None
 

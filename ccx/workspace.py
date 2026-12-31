@@ -98,8 +98,9 @@ def place_away(worktree: str | None) -> str | None:
     at = Path(worktree) if worktree else None
     if at is None or not made_by_ccx(at) or not re.search("-[0-9a-f]{8}$", at.parent.name) or os.path.isdir(at.parents[2]):
         return None
-    return (f"its work so far is in {at}, and the folder {at.parents[2]} is not to be seen now. Plug in or unlock its drive, then go "
-            "on. If it is gone for good: `ccx q done <id> --ok 0`, and add the piece again")
+    # what to do comes first: where several pieces wait, a list's own line has room for the beginning of each
+    return (f"plug in or unlock the drive of {at.parents[2]}, then go on: its work so far is in {at}. If that is gone for good: "
+            "`ccx q done <id> --ok 0`, and add the piece again")
 
 
 def _use_folder(root: Path, wt: Path, folder: Path, look: bool) -> None:
