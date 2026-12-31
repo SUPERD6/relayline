@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import cli, grant_actions, grant_dispatch, onlyperson, pictures  # noqa: E402
+from ccx import cli, grant_actions, grant_dispatch, onlyperson, pictures, same_task  # noqa: E402
 from ccx.agents import codex as codex_agent  # noqa: E402
 from ccx.cliparts import Invocation  # noqa: E402
 import test_grants_cli_1358 as yes  # noqa: E402
@@ -114,16 +114,13 @@ class TestPictures(AdapterEnv):
         self.assertEqual(self.sent()[-1][:2], ("claude", [PNG]))
 
     def test_the_same_question_about_another_picture_is_another_task(self):
-        env = {"FAKE_STATUS": "hang"}
-        ask = (*READ, "--new", "--to", "codex", "--bg", "what is wrong here?")
-        ids = [self.j(*ask, "--image", str(f), env=env)["run_id"] for f in (self.png, self.gif)]
-        try:
-            self.assertEqual(len(set(ids)), 2)
-            again = self.j(*ask, "--image", str(self.png), env=env)
-            self.assertEqual((again["run_id"], again.get("status")), (ids[0], again.get("status")), again)
-        finally:
-            for i in ids:
-                self.ccx("stop", i, "--wait")
+        (same := self.work / "again").mkdir()
+        (same / self.png.name).write_bytes(GIF)
+        (copy := self.work / "copy.png").write_bytes(PNG)
+        first, other, copied, none = (same_task.key(SimpleNamespace(cwd=str(self.work), image=x), "what is wrong here?")
+                                      for x in ([str(self.png)], [str(same / self.png.name)], [str(copy)], None))
+        self.assertEqual(first, copied)
+        self.assertEqual(len({first, other, none}), 3)
 
     def test_one_whose_copy_is_gone_is_said_to_be_gone(self):
         first = self.j(*READ, "--to", "codex", "--image", str(self.png), "--image", str(self.gif), "look")["run_id"]
@@ -204,7 +201,7 @@ class TestPictures(AdapterEnv):
         (self.work / "notes.png").write_text("not a picture", encoding="utf-8")
         (self.work / "big.png").write_bytes(PNG + b"\0" * pictures.ONE_MAX)
         for name, says in (("notes.png", "not a picture that can be sent"), ("big.png", "larger than 5 MB"),
-                           ("none.png", "none.png"), (".", "not a file")):
+                           ("none.png", "(No such file or directory)"), (".", "not a file")):
             with self.subTest(name):
                 self.refused(*READ, "--to", "codex", "--image", str(self.work / name), "--bg", "look", says=says)
 
