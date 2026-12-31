@@ -124,8 +124,8 @@ NO_OVERVIEW = {why: f'<!doctype html><meta charset="utf-8"><title>ccx ui</title>
     ("key", "This address is no longer valid. Run <code>ccx ui</code> again.", "这个地址失效了。再运行一次 <code>ccx ui</code>。"),
     ("away", "ccx cannot find its shared folder (a drive that is not plugged in, or it was moved), so the overview does not open.",
      "找不到 ccx 的共享文件夹（硬盘没插上，或者挪走了），所以总览打不开。"),
-    ("failed", "The overview could not be started. The terminal that runs <code>ccx ui</code> says why.",
-     "总览没能打开。原因写在运行 <code>ccx ui</code> 的终端里。"),
+    ("failed", "The overview could not be started. The terminal that runs <code>ccx ui</code> says why, or ui-window.log in the folder of ccx.",
+     "总览没能打开。原因写在运行 <code>ccx ui</code> 的终端里；从桌面图标打开的，在 ccx 文件夹的 ui-window.log 里。"),
     ("inside", "An AI that ccx sent out opened the chat page, so it leads to no other page. Open one of your own with <code>ccx ui</code>.",
      "聊天页是 ccx 派出去的 AI 打开的，所以从那里去不了别的页面。请自己运行 <code>ccx ui</code> 打开一个。"))}
 SLEPT_S = 20                  # the watcher looks every second: a gap this long means that the computer slept
