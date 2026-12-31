@@ -135,8 +135,8 @@ on it keeps its meaning, so a program can go by it. (`plan_only` answers `plan`:
 | `not reviewed yet` | only with `review.late` on ([late review](late-review.md)): the AI finished, but no AI of another company could review it. `waiting_for` names them, `since` and `until` are times in seconds, `being_reviewed` says that somebody is at it now. A `stop` then ends that review only, and the job stays as it is. It is no end: ccx reviews the work once somebody can, and the same id then says `done`, `running` again (the problems are being corrected) or `review found problems`, which `ccx_show` with `since` tells. `wait` does not wait for it. Do not call it done. `review` may then read `reviewed by each other`: two companies wrote it and each reviewed the other's part, so only the person puts it into the main branch |
 | `not verified` | only with `check.sensitivity = "reach"`: the AI finished and nothing found a problem, but the check passes without this change too (`check_reached` is `no`), so it says nothing about it, whoever reviewed it. `not_verified` says what to do. It is not a failure, and normal for work that only tidies: do not send it again and do not call it done. Once somebody who looked accepts it, the same id says `done` |
 
-A job that needs you has an id from then on. It is in the list of `ccx_show`, `ccx_show` with `wait` returns as soon as
-nothing is in its way, and the same call sent again starts it under that id. `ccx_decide` with `stop` withdraws it. It
+A job that needs you has an id from then on. It is in the list of `ccx_show`. `ccx_show` with its id answers at
+once, also with `wait`, and says `not started` when nothing is in its way any more; the same call sent again then starts it under that id. `ccx_decide` with `stop` withdraws it. It
 does not start by itself. The AI that asked tells you, and `ccx now` in that project and the pages of `ccx ui` list it
 under what waits for you, with what to do or the line to type; you say yes there, not on the page, and then have the
 same AI send the job again. It leaves the lists when it started, was withdrawn (that AI does it, `ccx_decide` with `stop`) or refused, when that AI's

@@ -124,7 +124,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 | `not verified` | 只有 `check.sensitivity = "reach"` 时才会出现：AI 做完了，也没查出问题，但拿掉这次改动，检查照样过（`check_reached` 是 `no`），所以它说明不了什么，别家审过也一样。`not_verified` 写着接下来怎么办。这不是失败，只整理代码时很正常：不用再派，也不能说成做完了。有人看过、收下以后，同一个编号就写 `done` |
 | `not reviewed yet` | 只有打开 `review.late` 才会出现（[补审](late-review.zh.md)）：AI 做完了，但别家没有一个能审。`waiting_for` 是在等谁，`since`、`until` 是时间（秒），`being_reviewed` 表示正有人在补审；这时 `stop` 只停补审，活还是原来那样。这不是终点：等有人能审，ccx 会补上，同一个编号随后变成 `done`、又回到 `running`（在改审出来的问题）或 `review found problems`，用带 `since` 的 `ccx_show` 能看到。带 `wait` 不会等它。不能说成做完了。之后 `review` 也可能写 `reviewed by each other`：两家都写过，各审了对方那段，所以只有你本人点头才放进主线 |
 
-要你定的活从那时起就有编号：`ccx_show` 的清单里看得到；`ccx_show` 带 `wait`，等到没有东西拦着就会返回；同样的请求再发一次，就用这个
+要你定的活从那时起就有编号：`ccx_show` 的清单里看得到；用编号问 `ccx_show`，带不带 `wait` 都马上回答，没有东西拦着了就说 `not started`；这时同样的请求再发一次，就用这个
 编号开工；`ccx_decide` 用 `stop` 可以撤回。它不会自己开工。派活的 AI 会告诉你；在那个项目里运行 `ccx now`、
 打开 `ccx ui` 的网页，也会把它列在「等你」里，写明要你做什么、输入哪一行。同意不是在网页上点，照那一行做完，再让同一个 AI 把活重发一次。
 活开工了、撤回了（由那个 AI 用 `ccx_decide` 的 `stop` 撤）、被拒了，或者那个 AI 的连接看到已经没有东西挡着了，它就从清单里消失；

@@ -457,7 +457,7 @@ def route(b, pri, state, agents, ctx_tokens=0):
         self.assertIsInstance(out["not_considered"], str)
         self.assertIn("risk", out["not_considered"])
         (self.work / "plan.json").write_text(json.dumps({"tasks": [
-            {"brief": "add a helper", "to": "codex", "b": 1, "risk": "critical"}]}), encoding="utf-8")
+            {"brief": "add a helper", "b": 1, "risk": "critical"}]}), encoding="utf-8")
         out, _ = j("batch", "plan.json", "--from", "claude")               # advised to do it yourself: said there too
         self.assertEqual((len(out["do_yourself"]), out["results"]), (1, []), out)
         self.assertIn("risk", out["not_considered"])
