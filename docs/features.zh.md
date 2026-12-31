@@ -1610,14 +1610,14 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   - 直接写 `pip install`，装到哪里和你平时一样：装进当前打开的那个环境，不是装进 worktree。要在 worktree 里单独建一个，
     写成一行：`python -m venv .venv && .venv/bin/pip install -e .`（Windows 写 `.venv\Scripts\pip`）。这样写时，项目里任何脚本变了都会再问你一次。
   - 单子里接着「还没人收下的件」往下做的那一件（`ccx q nod`），命令在它们的成果上跑。它们改了依赖清单（锁文件、`requirements.txt`、
-    `package.json` 里的依赖这类，或命令里写到的文件），就不跑：先看过、收下那几件。只有这一件等着，别的件照做。
+    `package.json` 里的依赖这类，或命令本身写到的文件），就不跑：先看过、收下那几件。只有这一件等着，别的件照做。
     用 `--from-branch` 时分支是你自己点名的，它的依赖清单不比。
   - 命令背后的东西和你设的时候不一样（它启动的脚本被改过，或这条分支上是另一个），就不跑，AI 也不开工。提示会写明哪里不同，
     以及怎样按那边的样子同意（`--cwd` 写那个 worktree）；你以前同意过的，在别的分支上照样算数。
   - `npm ci`、`yarn`、`pnpm install`、`uv sync`、`pip install -e .` 这类安装命令，只看它们会启动的项目自己的东西，项目里每个能安装的文件夹
     都算：`postinstall` 这类脚本、`setup.py`、`pyproject.toml` 里怎么构建、`.npmrc` 这类设置，以及这些里面写到的文件。这类脚本启动的
     工具可能再跑项目里别的脚本时（`turbo run build`），那些脚本也算。不看的：那些文件又加载了什么，setuptools 从哪个模块取版本号（`attr`），锁文件、依赖清单或 `requirements.txt` 改了以后装的是哪些包、从哪里下载（接着单子里还没人收下的件做时除外，见上面）。
-  - 命令留下的还在跑的程序（比如构建用的后台程序），按 AI 自己留下的算：它没结束前，单子不会再开这一件。
+  - 命令留下的还在跑的程序（比如构建用的后台程序），按 AI 自己留下的算：AI 被中途打断时，它没结束前，单子不会再开这一件。
   - 在那里会告诉 husky 和 simple-git-hooks 别装 git 钩子（`HUSKY=0`；用真的 npm 和 husky 9 试过）。别的装钩子的工具会让 ccx
     先停住这个仓库，等你看过，和验收命令改了钩子时一样。
   - 给 `[check] baseline` 和 `sensitivity` 用的干净副本里不跑它：检查在那里没过，就写 `unknown`。

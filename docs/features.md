@@ -2739,7 +2739,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     that, a change to any script of the project asks you again.
   - A piece of a list that goes on from pieces nobody has accepted yet (`ccx q nod`) gets the command run on their work. When they
     changed a list of packages (a lock file, `requirements.txt`, the dependencies in `package.json` and their like, or a file the
-    command names), it does not run: look at them and accept them first. Such a piece waits by itself, the others go on. With
+    command itself names), it does not run: look at them and accept them first. Such a piece waits by itself, the others go on. With
     `--from-branch` you name the branch yourself, so its lists of packages are not compared.
   - When the project makes something else of the command than when you gave it (the script it starts was changed, or this
     branch has another one), it does not run and no agent starts. The message names what differs and how you agree to it as it is
@@ -2749,9 +2749,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     built, settings such as `.npmrc`, and the files that these name. When such a script starts a tool that may run any other
     script of the project (`turbo run build`), those count too. Not looked at: what such a file loads in its turn, the
     module that setuptools takes the version from (`attr`), and the packages that a changed lock file, list of dependencies or `requirements.txt` names, nor
-    where that says to get them (except after pieces of a list that nobody has accepted yet, see above).
+    where that says to get them (the lists of packages do count after pieces of a list that nobody has accepted yet, see above).
   - A program that the command leaves running, such as a build daemon, is taken for one that the agent left
-    running: a list does not start that piece again until it has ended.
+    running: when the agent was cut short, a list does not start that piece again until the program has ended.
   - husky and simple-git-hooks are told to leave git's hooks alone there (`HUSKY=0`; tried with real npm and husky 9). Another tool
     that sets hooks up makes ccx hold the repository until you have looked, as after a check.
   - The clean copies made for `[check] baseline` and `sensitivity` do not get it: a check that fails there says `unknown`.

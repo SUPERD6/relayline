@@ -31,7 +31,7 @@ NO_HOOKS = {"HUSKY": "0", "SKIP_INSTALL_SIMPLE_GIT_HOOKS": "1"}
 # what says which packages are got: by whom it was changed counts, see `_got_otherwise`
 LISTS = re.compile(r"(?:.*/)?(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-(?:lock|workspace)\.yaml|bun\.lockb|pyproject\.toml|pixi\.toml"
                    r"|Pipfile|setup\.(?:py|cfg)|environment[^/]*\.ya?ml|[^/]*(?:requirements|constraints)[^/]*\.(?:txt|in)|requirements/.*|go\.(?:mod|sum|work)"
-                   r"|Cargo\.toml|Gemfile|composer\.json|pom\.xml|packages\.lock\.json|packages\.config|Directory\.Packages\.props|libs\.versions\.toml"
+                   r"|Cargo\.toml|Gemfile|composer\.json|deno\.json|vcpkg\.json|pylock\.toml|Package\.swift|pom\.xml|packages\.lock\.json|packages\.config|Directory\.Packages\.props|libs\.versions\.toml"
                    r"|[^/]*\.(?:lock|lockfile|gemspec|csproj|fsproj|vbproj|gradle|gradle\.kts))", re.DOTALL | re.IGNORECASE)
 
 
@@ -135,7 +135,8 @@ def _changes(wt: Path) -> set[str]:
 def _got_otherwise(was: dict, wt: Path, since: str) -> list[str]:
     """The lists of packages that the commits after `since` changed, and the files the command names. Those are of pieces that
     nobody has accepted yet (handon.py): an AI wrote them, and an install starts what the packages bring. Of a package.json the
-    scripts are left to `_moved`, with what else that compares, and of a pyproject.toml what tools that install nothing are told."""
+    scripts are left to `_moved`, with the other files that the command names and that compares, and of a pyproject.toml what
+    tools that install nothing are told."""
     def said(commit: str, name: str) -> object:
         text = _asked(wt, "show", f"{commit}:{name}")
         try:
