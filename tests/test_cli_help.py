@@ -292,3 +292,4 @@ def test_a_mistyped_option_exits_2_as_a_real_process():
     r = subprocess.run([sys.executable, str(ccx), "resume", "R", "--chek", "X", "fix"], capture_output=True,
                        text=True, encoding="utf-8", timeout=60)
     assert r.returncode == 2 and "unrecognized arguments: --chek" in r.stderr
+    assert "a text that starts with '-' goes last, after a bare --" in r.stderr

@@ -118,9 +118,12 @@ class Missing(Env):
 
     def test_with_only_a_mistyped_tool_auto_says_that_and_not_to_install_the_other(self):
         gone = str(Path(self.tmp.name) / "gone")
-        _, out = self.said("run", "--to", "auto", "--force", "--mode", "read", "look", env=self.with_only(CCX_CLAUDE_BIN=gone))
-        self.assertIn("claude CLI not found. Correct CCX_CLAUDE_BIN", out)
-        self.assertNotIn("codex", out)
+        for rated in ([], ["--b", "4"], ["--minutes", "20"]):
+            with self.subTest(rated=rated):
+                _, out = self.said("run", "--to", "auto", "--force", "--mode", "read", *rated, "look",
+                                   env=self.with_only(CCX_CLAUDE_BIN=gone))
+                self.assertIn("claude CLI not found. Correct CCX_CLAUDE_BIN", out)
+                self.assertNotIn("codex", out)
 
     def test_a_refused_run_says_how_to_get_the_tool(self):
         _, out = self.said("run", "--to", "codex", "--mode", "read", "look", env=self.with_only("claude"))

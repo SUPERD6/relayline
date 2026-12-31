@@ -47,7 +47,8 @@ def auto_pool(cfg: dict | None = None) -> tuple[list[str], str | None]:
     left out or used in place of the usual ones (#1199). The installed agents of agents.auto_routed() (they can work
     and ccx reads their quota); when none of those is installed, the installed agents that can work on a
     subscription. Never one that ships no model while the tiers table gives it none (agents.has_model): it is neither
-    picked nor suggested. Nothing installed at all: auto_routed() as it was, so the error names the usual CLI."""
+    picked nor suggested. Nothing installed at all: the ones whose path is mistyped (#1586), else auto_routed(), so the error
+    names the CLI to put right."""
     from .agents import auto_routed, get_it, wrong_bin
     if cfg is None:
         from .config import load_config, paths

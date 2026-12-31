@@ -141,6 +141,11 @@ def _mistyped_and_placed(argv: list[str], placed: list[str]) -> list[str]:
     return [w for w in _mistyped(words[first + 1:]) if w in placed]
 
 
+def _unrecognized(words: list[str], takes_text: bool) -> str:
+    said = f"unrecognized arguments: {' '.join(words)}"
+    return said + (" (a text that starts with '-' goes last, after a bare --)" if takes_text and _mistyped(words) else "")
+
+
 def parse(argv: list[str], *, parser_class=argparse.ArgumentParser) -> argparse.Namespace:
     """parse_args, except that words left over after an option join the brief. `ccx resume R --check X "fix"` and
     `ccx run --check pytest --to codex do it` stopped with "unrecognized arguments": argparse fills a `nargs="*"`
@@ -169,13 +174,13 @@ def parse(argv: list[str], *, parser_class=argparse.ArgumentParser) -> argparse.
     if "--force" in a._explicit and getattr(a, "force", False) is True:
         a._user_force = True
     if a.cmd in ("resume", "reply") and (wrong := _mistyped_and_placed(argv, a.message if a.cmd == "reply" else a.brief)):
-        ap.error(f"unrecognized arguments: {' '.join(wrong)}")
+        ap.error(_unrecognized(wrong, True))
     if rest and (a.cmd == "reply" or isinstance(getattr(a, "brief", None), list)) and not _mistyped(rest):
         rest = [*_before_dashes(rest), *rest[len(_before_dashes(rest)) + 1:]]        # text, all of it
         if a.cmd == "reply":               # Python 3.13 gives `reply 1 --from deepseek "hi"` its text, 3.11 leaves it over (#1851)
             a.message, rest = a.message + rest, []
     elif rest:
-        ap.error(f"unrecognized arguments: {' '.join(rest)}")
+        ap.error(_unrecognized(rest, a.cmd == "reply" or isinstance(getattr(a, "brief", None), list)))
     if isinstance(getattr(a, "brief", None), list):
         # leftovers: after any free-text option; words argparse itself put in the brief: after --check only (the
         # acceptance gate), so that a one-word brief such as `--provider deepseek x` keeps working. `resume` has a word
