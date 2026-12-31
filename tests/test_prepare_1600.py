@@ -322,6 +322,15 @@ def test_the_programs_a_python_project_offers_are_not_how_it_is_built(tmp_path):
                                              '[tool.setuptools.cmdclass]\nbuild = "tools.build.Build"\n', encoding="utf-8")
     assert not moved(tmp_path, "pip install .") and not moved(tmp_path, "pip install .", mine__cli_DOT_py="1", mine__v_DOT_py="1")
     assert moved(tmp_path, "pip install .", tools__build_DOT_py="1") == ["tools/build.py"]
+    assert moved(tmp_path, "pip install .", pyproject_DOT_toml='[tool.hatch.version]\nsource = "code"\npath = "mine/v.py"\n')
+    assert moved(tmp_path, "pip install .", mine__v_DOT_py="2") == ["mine/v.py"]          # and now that file is run
+
+
+def test_a_hook_that_is_started_by_itself_too_counts_as_that(tmp_path):
+    (tmp_path / "package.json").write_text('{"scripts": {"postinstall": "node up.js", "setup": "node up.js"}}', encoding="utf-8")
+    (tmp_path / "up.js").write_text("1", encoding="utf-8")
+    (tmp_path / "get.sh").write_text("1", encoding="utf-8")
+    assert moved(tmp_path, "npm ci && npm run setup", get_DOT_sh="2") == ["get.sh"]
 
 
 def test_husky_does_not_make_every_script_of_the_project_count(tmp_path):

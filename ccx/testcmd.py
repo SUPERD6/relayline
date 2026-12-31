@@ -51,7 +51,7 @@ SETTINGS = (".npmrc", ".yarnrc", ".yarnrc.yml", "bunfig.toml", "pnpm-workspace.y
 MORE_HOOKS = {"dependencies", "predependencies", "postdependencies", "pnpm:devPreinstall"}          # beside HOOKS
 HOOKS_KNOWN = {"husky", "patch-package", "simple-git-hooks", "is-ci"}          # started by such a script, these start none of the project's
 NO_BUILD = {"ruff", "pytest", "mypy", "pyright", "black", "isort", "coverage", "pylint", "bandit", "codespell", "tox", "nox"}          # [tool.x] of a pyproject.toml
-NO_BUILD_IN = {"poetry": {"scripts", "plugins", "version", "dependencies", "group", "extras"}, "hatch": {"version", "envs", "publish"}, "setuptools": {"dynamic"}}          # and [tool.x.y]
+NO_BUILD_IN = {"poetry": {"scripts", "plugins", "version", "dependencies", "group", "extras"}, "hatch": {"envs", "publish"}}          # and [tool.x.y]
 HOOKS = {"preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"}          # what an install starts by itself
 NPM = {"run", "run-script", "test", "t", "tst", "start", "stop", "restart"}          # and of npm, the only words that start a script
 FOLDER = {"--prefix", "-C", "--cwd", "--dir", "--directory"}               # of a package manager or make: where its file is
@@ -300,16 +300,17 @@ class _Behind:
     def _line(self, f: Path, name: str, said: str, deep: int) -> None:
         """One script of a file that has several, and what it starts."""
         key = f"{self._name(f)} {name}"
-        if key not in self.seen:
-            self.seen.add(key)
+        if (key, self.hook) not in self.seen:
+            self.seen.add((key, self.hook))
+            if "=" + key not in self.held:
+                self.lines.append(f"{name}: {said}" if f.parent == self.root else f"{self._name(f.parent)}/ {name}: {said}")
             self.held["=" + key] = _sum(said)
-            self.lines.append(f"{name}: {said}" if f.parent == self.root else f"{self._name(f.parent)}/ {name}: {said}")
             self.follow(said, f.parent, deep)
 
     def follow(self, text: str, here: Path, deep: int = 0, script: Path | None = None) -> None:
-        if (text, here) in self.seen:
+        if (text, here, self.hook) in self.seen:
             return
-        self.seen.add((text, here))
+        self.seen.add((text, here, self.hook))
         if deep > DEEP:
             self.open = True
             return
@@ -435,7 +436,12 @@ class _Behind:
         if said := {k: v for k, v in said.items() if v}:
             text = json.dumps(said, sort_keys=True, default=str, ensure_ascii=False)
             self.held[f"={self._name(f)} (how it is built)"] = _sum(text)
-            self._mentioned(text, d)
+            # where the version is read, those files are the program's own: only one that is run for it counts
+            tool = {k: dict(v) if isinstance(v, dict) else v for k, v in said["tool"].items()} if isinstance(said.get("tool"), dict) else {}
+            for k, x in (("hatch", "version"), ("setuptools", "dynamic")):
+                if isinstance(tool.get(k), dict) and (k != "hatch" or not isinstance(v := tool[k].get(x), dict) or v.get("source", "regex") == "regex"):
+                    tool[k].pop(x, None)
+            self._mentioned(json.dumps({**said, "tool": tool}, default=str, ensure_ascii=False), d)
         build = said.get("build-system")
         build = build if isinstance(build, dict) else {}
         name = re.split(r"[.:]", str(build.get("build-backend") or ""))[0]
