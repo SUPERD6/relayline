@@ -40,6 +40,7 @@
     blocked:["受阻","Blocked","bad","warning"], quota:["额度或容量中断","Quota or capacity","warm","clock"],
     stale:["进度待核对","Check progress","warm","clock"], conflict:["记录不一致","Records disagree","bad","warning"],
     running:["执行中","Running","blue","work"], queued:["已排队","Queued","blue","layers"],
+    starting:["等首条记录","Awaiting record","blue","clock"],
     message:["项目消息","Message","","message"], answered:["已写入留言板","Reply recorded","good","message"],
     accepted:["已验收","Accepted","good","check"], rejected:["已退回","Returned","bad","review"],
     undo_partial:["部分撤销","Partly undone","warm","back"], undo_unknown:["撤销待核对","Check undo","bad","warning"],
@@ -101,7 +102,8 @@
     row.append(span(label, "small"), dom("strong", mono ? "mono" : "", value ?? t("未知","Unknown")));
     return row;
   }
-  function badge(status) {
+  function badge(row) {
+    const status = row.source === "run" && row.status === "queued" ? "starting" : row.status;
     const [zh,en,color,symbol] = statuses[status], el = span(null,"pill " + color);
     el.append(icon(symbol), span(t(zh,en))); return el;
   }
@@ -239,6 +241,7 @@
       t("有 "+data.incomplete+" 条记录无法读取。请刷新后核对。",data.incomplete+" record(s) could not be read. Refresh and verify.") : "";
   }
   const projectOf = p => data.projects.find(proj => proj.key === p);
+  const taskProject = r => projectOf(r.project) || {name:r.start_project, path:r.home};
   const filterNames = () => ({
     all:[t("所有任务","All tasks"),"grid"], attention:[t("待我处理","Needs me"),"inbox"],
     ...(filter === "away" || data?.tasks.some(r => r.changed && (!project || r.project === project)) ? {away:[t("离开后","Since last look"),"clock"]} : {}),
@@ -365,7 +368,7 @@
   function renderHealthBar() {
     const box = $("healthbar");
     if (!box) return;
-    if (!project) { box.hidden = true; box.replaceChildren(); return; }
+    if (!projectOf(project)) { box.hidden = true; box.replaceChildren(); return; }
     box.hidden = false;
     const entry = healthCache.get(project) || { state: "idle" };
     const top = dom("div", "healthbar-top");
@@ -468,7 +471,7 @@
     renderHealthBar();
     const q = $("query").value.trim().toLowerCase();
     const shown = rows.filter(r => matches(r,filter) && (!q || [r.title,r.worker,r.model,r.run_id,r.thread,r.queue_id,
-      projectOf(r.project)?.name,projectOf(r.project)?.path].join(" ").toLowerCase().includes(q)));
+      taskProject(r).name,taskProject(r).path].join(" ").toLowerCase().includes(q)));
     const asks = ["all","attention"].includes(filter) && !q ? asksHere() : [];
     const title = filterNames()[filter][0];
     $("heading").textContent = projectOf(project)?.name || title;
@@ -495,8 +498,8 @@
         for (const r of group) {
           const b = button("","task",() => select(r));
           b.dataset.key = r.key; b.setAttribute("aria-current",r===active);
-          const head = span(null,"rowtop"); head.append(badge(r.status),dom("time","",date(r.at)));
-          b.append(head,dom("b","",r.title),span(projectOf(r.project).name+" · "+name(r.worker),"small"));
+          const head = span(null,"rowtop"); head.append(badge(r),dom("time","",date(r.at)));
+          b.append(head,dom("b","",r.title),span(taskProject(r).name+" · "+name(r.worker),"small"));
           if (r.changed?.length) b.append(tags(r.changed));
           list.push(b);
         }
@@ -895,13 +898,13 @@
     if (typing && $("draft")) { $("draft").focus({preventScroll:true}); $("draft").setSelectionRange(...typing); }
   }
   function render(r, target) {
-    const p=projectOf(r.project);
+    const p=taskProject(r);
     const crumb=dom("div","crumb");
     // The folder this record lives in (its queue and board): a linked worktree's own, not its repository's.
     const home=r.home || p.path;
     const path=span(p.name+(r.thread?" / "+r.thread:""),"small"); path.title=home; crumb.append(path);
     crumb.append(copyButton(t("复制路径","Copy path"),home));
-    const top=dom("div","rowtop"); top.append(badge(r.status),dom("time","",date(r.at,true)));
+    const top=dom("div","rowtop"); top.append(badge(r),dom("time","",date(r.at,true)));
     const worker=name(r.worker), who=span(null,"person"), by=dom("div","byline");
     who.append(span(worker[0]?.toUpperCase(),"avatar "+(r.worker?.startsWith("claude")?"warm":"blue")),span(worker));
     by.append(who);
@@ -909,6 +912,14 @@
     if (r.mode) by.append(span(label(r.mode)));
     if (r.caller) by.append(span(t("由 ","From ")+name(r.caller)+t(" 派发","")));
     const headNodes = [back(),crumb,top,dom("h1","",r.source==="message"?(r.thread+" · #"+r.message_id):r.title),by];
+    if (r.start_project) {
+      const note = r.status==="stale" ? t("后台进程已退出，未找到运行记录。","The background process exited before a run record appeared.") : t(
+        "正在等首条运行记录，还不能确认 AI 是否已经开工。",
+        "Waiting for the first run record. It is too early to tell whether the AI has started.");
+      target.replaceChildren(...headNodes,dom("p","panel",note),
+        line(t("运行编号","Run"),r.run_id,true));
+      return;
+    }
     if (r.unreadable) {
       target.replaceChildren(...headNodes);
       target.append(dom("p","panel",t("这条记录有字段读不了，只显示列表里的信息。请在命令行用 ccx show 查看原始记录。",
