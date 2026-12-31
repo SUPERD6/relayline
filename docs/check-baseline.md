@@ -201,7 +201,7 @@ answer is `check.reached_beside`, with `check.reached_beside_why`; `check.reache
 count, and not when the job wrote or changed tests (a new file with tests in it too), test settings or a script that the command names there (`check.tests_beside`):
 look at those. Beside the cases above it is `unknown` when:
 
-- a tracked file of either repository, or an environment variable, says where the second one is (by its last two folders): the
+- a tracked file of either repository, a file that the copies got by `.worktreeinclude`, or an environment variable, says where the second one is (by its last two folders): the
   tests may have gone there and not to the copy;
 - the check was seen to run tests, and in the copy none, or fewer passed (pytest);
 - it does not pass without the change, but no report says that a test failed: the check may start a program that the job itself wrote

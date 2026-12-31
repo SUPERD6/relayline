@@ -315,6 +315,7 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
         for real, seen in linked:
             origins = [str(seen / Path(p).relative_to(real)) if Path(p).is_relative_to(real) else p for p in origins]
         out["import_origins"] = origins
+        out["copied"] = [str(at / name) for at, _, got in brought for name in got.get("copied", [])]
         if check.get("stopped"):             # #828: no verdict is not a failing baseline
             out.update(status="Unknown", reason="stopped by ccx stop: no verdict")
         elif not check["passed"] and (not origins or any(

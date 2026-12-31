@@ -109,7 +109,7 @@ One task, one AI, one run; it may change files in the folder it works in and in 
   change, it counts (`reached_beside: yes`). Otherwise the pass is shown as "unconfirmed", with the reason. That costs one or two more
   runs of the check, no AI. So write a check that goes to the other side, by the way from one folder to the other (`../client`), not by a
   full path or a variable that holds one: `pytest -q && cd ../client && pytest -q`. What the copies do not have leaves it "unconfirmed":
-  `npm test` needs `node_modules`, which git ignores. So do tests, test settings and check scripts that the job wrote or changed on the second side: they are named, for you to
+  `npm test` needs `node_modules`, which git ignores: name it in the `.worktreeinclude` of its repository, and the copies get it. So do tests, test settings and check scripts that the job wrote or changed on the second side: they are named, for you to
   look at. The reviewer gets the diff of both. More: [check-baseline](check-baseline.md).
 - Both must be separate git repositories, neither inside the other. Not with `--worktree` yet. The queue (`ccx q`), `ccx batch`, `ccx way` and
   the MCP job tools cannot name a second folder yet.

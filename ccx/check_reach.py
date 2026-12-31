@@ -76,9 +76,9 @@ def _tests_inside(file: Path) -> bool:
         return False
 
 
-def _goes_there(repos: list[dict], folder: str) -> str | None:
-    """What says where the second repository really is, a file of the two or a variable: the tests may have gone there, not to the
-    copy. Looked for by its last two folders, however the way to them is written."""
+def _goes_there(repos: list[dict], folder: str, copied: list[str]) -> str | None:
+    """What says where the second repository really is, a file of the two (`copied`: those the copies got besides what Git tracks)
+    or a variable: the tests may have gone there, not to the copy. Looked for by its last two folders, however the way to them is written."""
     end = "/".join(Path(folder).parts[-2:]).lstrip("/\\") if len(Path(folder).parts) > 2 else folder.replace("\\", "/")
     for name, value in os.environ.items():
         if name not in ("PWD", "OLDPWD", "PYTHONPATH") and end.casefold() in value.replace("\\", "/").casefold():
@@ -89,6 +89,13 @@ def _goes_there(repos: list[dict], folder: str) -> str | None:
                              text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=60, env=real_objects())
         if got.returncode != 1:                          # 0: there is one, else git could not tell
             return got.stdout.partition("\n")[0].partition(":")[2] or "a file"
+    for one in map(Path, copied):
+        try:
+            text = one.read_bytes().decode("utf-8", "replace").replace("\\\\", "/").replace("\\", "/")
+        except OSError:                                  # it cannot be told
+            return one.name
+        if end.casefold() in text.casefold():
+            return one.name
     return None
 
 
@@ -152,8 +159,8 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
     if not code:
         return "unknown", "nothing but tests, or files the command names, was changed" if changed else "nothing was changed" if not only else "of the files this piece names, none was changed"
 
-    def passes(name: str, put_back=None) -> tuple[bool | None, str, list[str]]:
-        """(does it, or None; why it cannot be told; the files its Python programs came from)."""
+    def passes(name: str, put_back=None) -> tuple[bool | None, str, dict]:
+        """(does it, or None; why it cannot be told; what `run_there` gave)."""
         kwargs = {"beside": (start, put_back)} if home else {"put_back": put_back, **({"beside": (along, None)} if along else {})}
         out = checks.run_there(check["cmd"], at, f"check.{len(checks.record['checks'])}.{name}{'.beside' * bool(home)}", **kwargs)
         ran = out.get("check") or {}
@@ -162,32 +169,33 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
         if ran.get("own_files_changed"):
             own_files.spoil(check, ran["own_files_changed"])
         if ran.get("stopped") or not ran and out.get("reason"):
-            return None, out["reason"], []
+            return None, out["reason"], {}
         if type(ran.get("passed")) is not bool or ran.get("exit") == -1 or checks.record.get("git_held"):
-            return None, "the command did not run to its end", []
+            return None, "the command did not run to its end", {}
         if ran.get("broken"):
-            return None, "there the command could not test anything", []
+            return None, "there the command could not test anything", {}
         if (home or along) and ran["passed"] and not_seen_to_run(ran) and not not_seen_to_run(check):
-            return None, "there no test was seen to run", []
+            return None, "there no test was seen to run", {}
         if home and ran["passed"] and _count(ran) < _count(check):
-            return None, f"there {_count(ran)} tests passed, not {_count(check)}", []
+            return None, f"there {_count(ran)} tests passed, not {_count(check)}", {}
         # the check may start a program that the job wrote there: that it is missing says nothing about a test
         if home and not ran["passed"] and not one_failed(_printed(ran)):
-            return None, "it does not pass there, but no test was seen to fail", []
+            return None, "it does not pass there, but no test was seen to fail", {}
         if home and not ran["passed"] and one_failed(_printed(check)):
-            return None, "it does not pass there, but it says that a test failed also when it passes", []
-        return ran["passed"], "", out.get("import_origins") or []
+            return None, "it does not pass there, but it says that a test failed also when it passes", {}
+        return ran["passed"], "", out
 
     new = sum(not had for had in code.values())
     put_back = (f"with {len(code)} changed file{'s' if len(code) > 1 else ''} as before the run"
                 + (f" ({new} of them new, so not there)" if new else ""))
-    without, why, origins = passes("without", put_back=(base, code))
+    without, why, there = passes("without", put_back=(base, code))
+    origins = there.get("import_origins") or []
     if without is None:
         return "unknown", f"not run without the change: {why}"
     if without:
         if any(Path(p).resolve().is_relative_to(folder) for p in origins for folder in folders):
             return "unknown", "in the copy it still ran code of the folder itself"
-        if home and (says := _goes_there([at, start], start["repo"])):
+        if home and (says := _goes_there([at, start], start["repo"], there.get("copied") or [])):
             return "unknown", f"{says} says where the second repository is, so the tests may have gone there and not to the copy"
         if all(n.lower().endswith(DOCUMENTS) for n in code):
             return "unknown", "nothing but documents and tests was changed"

@@ -95,7 +95,7 @@ ccx undo <run_id> --apply
 - **检查通过，还要真测到第二边才算。** `--check` 在第一个文件夹里跑。它过了、第二边又有改动时，ccx 会在两边的副本里拿掉第二边的改动再跑一遍：
   这时有测试失败，而带着改动的副本里能过，才算数（`reached_beside: yes`）；不然就写「没核实」，并写明原因。这要多跑一两遍检查，不问 AI。所以检查命令要走到另一边去，
   用从一个文件夹到另一个的相对路径（`../client`），别写完整路径，也别用装着完整路径的变量，比如 `pytest -q && cd ../client && pytest -q`。副本里没有的东西会让它停在「没核实」：
-  `npm test` 要用的 `node_modules` 就被 git 忽略了。这件活自己在第二边写过或改过的测试、测试设置和检查脚本也一样，会点名让你看。审查的 AI 会拿到两边的改动。细节见 [check-baseline](check-baseline.zh.md)。
+  `npm test` 要用的 `node_modules` 就被 git 忽略了，写进那个仓库的 `.worktreeinclude`，副本里就有。这件活自己在第二边写过或改过的测试、测试设置和检查脚本也一样，会点名让你看。审查的 AI 会拿到两边的改动。细节见 [check-baseline](check-baseline.zh.md)。
 - 两边必须是两个独立的 git 仓库，谁也不在谁里面。暂时不能和 `--worktree` 一起用。队列（`ccx q`）、`ccx batch`、`ccx way` 和 MCP 派活工具暂时还不能写第二个文件夹。
 
 **实验性**：在 Linux 上用真的 `codex` 0.180.0 和 `claude` 2.1.358 连替身服务试过：两家都改到了两个仓库，`ccx undo` 两边都撤回了；在 Codex 的沙箱里，
