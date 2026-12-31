@@ -18,8 +18,12 @@ ccx config set modules.on "officialreview"        # the whole list: keep the nam
 ccx run "task" --to claude --worktree --reviewer officialreview:gpt-6.3-astra:high
 ```
 
-The model is one of those `plugin.json` offers (`"--offer"` in `args`). In a repository that brings its own Codex settings ccx asks you once
-before it starts.
+The model is one of those `plugin.json` offers (`"--offer"` in `args`). Turning it on says "written from its
+documentation", because no account has used it yet (see the end of this page). Sign in with `codex login`: a key kept only in an
+environment variable is [not handed to a module](agent-modules.md).
+
+In a repository that brings its own Codex settings the work is done first and its review is `not-run`, with a
+`ccx held` line for you to type. After that the next reviews are made.
 
 ## Swap it out
 
@@ -35,13 +39,13 @@ Name another reviewer, or none. The settings are what they were. Reviews it made
 |---|---|---|
 | What it is told | the task, the change, the result of the check | "review what is not committed here", in Codex's own words |
 | What it can miss | | that the task asked for something the change leaves out: it does not see the task |
-| What it looks at | the change of this run | everything not committed in the folder, so use `--worktree` or a clean folder |
-| What stops the change | `[must]` | Codex's P0 and P1. P2 and P3 become notes |
-| Without Git | works | does not |
+| What it looks at | the change of this run | everything not committed in the folder, so use `--worktree` or a clean folder. Was part of the change committed meanwhile, or had its files been edited before, there is no verdict |
+| What stops the change | `[must]` | Codex's P0 and P1, one without a priority, and any change Codex calls incorrect. Its other P2 and P3 become notes. With `[review] must_needs_repro` on, its problems become notes too: it gives no `repro:` |
+| A change longer than the brief (`[review] max_diff_chars`, or a new file of more than 4,000 characters) | the reviewer opens the rest and says so | Codex does not say what it opened, so its pass is `not all seen` and does not count as a clear one; the problems it finds do |
 
 The verdict is read from the record Codex keeps of the review, because the text it prints does not say whether the change is
 correct. No record, no quota, an error: no verdict, never a pass. For work that Codex wrote it counts as a review by the same
-vendor. How much it used is told when Codex says so.
+vendor. How much it used is told with a verdict; without one it is not.
 
 ## How far it was tried
 
@@ -51,4 +55,4 @@ macOS, so nothing here says which of the two reviews finds more. `tests/test_swa
 stand-in for Codex.
 
 What the swap showed about ccx: the review is one of the parts that can be exchanged from outside. A tool that does not speak ACP
-needs a small program in between, here about 160 lines.
+needs a small program in between, here about 210 lines.

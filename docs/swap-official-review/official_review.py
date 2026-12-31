@@ -7,6 +7,7 @@ The verdict comes from the record Codex keeps of the review (sessions/**/rollout
 it prints is the same whether it found the change correct or never looked. No record, no verdict: then ccx asks its next reviewer."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,7 +16,9 @@ import uuid
 from pathlib import Path
 
 LEVELS = ["low", "medium", "high", "xhigh"]
-BLOCKS = (0, 1)                      # Codex's P0 and P1 hold the change up; P2 and P3 are notes for the person
+NOTES = (2, 3)                       # Codex's P2 and P3 are notes for the person; P0 and P1 hold the change up
+CHANGE = re.compile(r"(?ms)^## The change \(git diff .*?^<<<ccx-ref (\w+)\n(.*?)\nccx-ref \1>>>$")      # its part of ccx's brief
+HEADS = ("diff --git ", "index ", "+++ b/")
 IDS = "Return these two fields unchanged in the final JSON result: "
 ALIVE_S = 20                         # a review is silent for minutes; ccx takes a silent program for a dead one
 
@@ -42,11 +45,48 @@ def options(chosen, offered):
     return [*([select("model", offered)] if offered else []), select("thought_level", LEVELS)]
 
 
+def which(name):
+    """shutil.which, but never from the current directory: that is the folder under review, and Windows looks there first."""
+    if os.name != "nt":
+        return shutil.which(name)
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        folder = folder.strip().strip('"')
+        for end in (".exe", ".cmd", ".bat"):
+            if os.path.splitdrive(folder)[0] and os.path.isabs(folder) and os.path.isfile(at := os.path.join(folder, name + end)):
+                return at
+    return None
+
+
+def git(*args):
+    program = which("git")
+    if not program:
+        raise NoVerdict("git is not on PATH")
+    r = subprocess.run([program, "-c", "core.quotepath=off", "-c", "core.fsmonitor=false", *args],
+                       stdin=subprocess.DEVNULL, capture_output=True)
+    if r.returncode:
+        raise NoVerdict(f"git {args[0]}: {r.stderr.decode('utf-8', 'replace').strip()[-300:]}")
+    return r.stdout.decode("utf-8", "replace")
+
+
+def all_uncommitted(brief):
+    """Codex is asked for what is not committed; ccx's change begins where the work began. If part of it was committed since,
+    Codex would call the rest correct, or nothing at all: then there is no verdict."""
+    heads = [x for m in CHANGE.finditer(brief) for x in m[2].split("\n") if x.startswith(HEADS)]
+    if not heads:
+        raise NoVerdict("the brief shows no change to compare with what is not committed here")
+    known = set(git("diff", "--no-ext-diff", "--no-textconv", "--no-relative", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/",
+                    "HEAD").split("\n"))
+    known |= {"+++ b/" + n for n in git("ls-files", "--others", "--exclude-standard", "--full-name", "-z", ":/").split("\0")}
+    if any(x not in known for x in heads):
+        raise NoVerdict("part of the change is committed already, or its files were edited before the work began: codex exec review "
+                        "--uncommitted does not see it as this change")
+
+
 def record(thread):
     """The review as Codex wrote it down, or None."""
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     for f in (home / "sessions").rglob(f"rollout-*{thread}.jsonl"):
-        for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in f.read_text(encoding="utf-8", errors="replace").split("\n"):
             try:
                 item = json.loads(line)["payload"]["item"]
                 if item["type"] == "ExitedReviewMode" and isinstance(item["review_output"], dict):
@@ -56,18 +96,22 @@ def record(thread):
     return None
 
 
+def codex():
+    at = os.environ.get("OFFICIAL_CODEX") or which("codex")
+    if not at:
+        raise NoVerdict("codex is not on PATH")
+    return [*([sys.executable] if at.endswith(".py") else []), at]
+
+
 def official(chosen):
     """(the review as Codex wrote it down, what it used)"""
-    codex = os.environ.get("OFFICIAL_CODEX") or shutil.which("codex")
-    if not codex:
-        raise NoVerdict("codex is not on PATH")
-    argv = [*([sys.executable] if codex.endswith(".py") else []), codex, "exec", "--sandbox", "read-only", "review",
+    argv = [*codex(), "exec", "--sandbox", "read-only", "review",
             "--uncommitted", "--json", "--effort", chosen["thought_level"]]
     if chosen["model"]:
         argv += ["--model", chosen["model"]]
     r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True)
     thread, used, error = "", {}, ""
-    for line in r.stdout.decode("utf-8", "replace").splitlines():
+    for line in r.stdout.decode("utf-8", "replace").split("\n"):
         try:
             e = json.loads(line)
         except ValueError:
@@ -86,7 +130,7 @@ def official(chosen):
 
 def answer(found):
     """Its findings in the words ccx's reviewers use."""
-    items = []
+    items = []                       # "Codex:" first: ccx takes a [must] that begins with a word like "hardening" for a note
     for f in found.get("findings") or []:
         at = f.get("code_location") or {}
         where = f"{at.get('absolute_file_path', '?')}:{(at.get('line_range') or {}).get('start', '?')}"
@@ -94,11 +138,11 @@ def answer(found):
             where = Path(where).relative_to(Path.cwd()).as_posix()
         except ValueError:
             pass
-        tag = "note" if f.get("priority") in (2, 3) else "must"           # one without a priority is not made light of
-        items.append(f"[{tag}] {where} — {f.get('title')}: {f.get('body')}")
+        tag = "note" if f.get("priority") in NOTES else "must"           # one without a priority is not made light of
+        items.append(f"[{tag}] Codex: {where} — {f.get('title')}: {f.get('body')}")
     why = str(found.get("overall_explanation") or "").strip()
     if found["overall_correctness"] == "patch is incorrect" and not any(x.startswith("[must]") for x in items):
-        items.insert(0, f"[must] {why or 'Codex calls the change incorrect and names no line'}")
+        items.insert(0, f"[must] Codex: {why or 'the change is incorrect (it names no line)'}")
     items.sort(key=lambda x: not x.startswith("[must]"))
     verdict = "issues" if items and items[0].startswith("[must]") else "pass"
     return {"status": "done", "summary": f"REVIEW: {verdict}. {why}".strip(), "files_changed": [], "commands_run": [],
@@ -109,6 +153,7 @@ def prompt(session, text, chosen):
     if "[ccx review" not in text:
         return {"status": "blocked", "summary": "This module only reviews; give the task itself to another AI.",
                 "files_changed": [], "commands_run": [], "verification": "not-run", "open_questions": [], "next_step": ""}, {}
+    all_uncommitted(text)
     over = threading.Event()
 
     def alive():
@@ -158,7 +203,10 @@ WRITING = threading.Lock()
 if __name__ == "__main__":
     args = sys.argv[1:]
     if args == ["--version"]:
-        print("official-review 0.1.0")
+        try:                             # ccx doctor compares it with the version in plugin.json: Codex's is the one that counts
+            subprocess.run([*codex(), "--version"], stdin=subprocess.DEVNULL)
+        except NoVerdict as e:
+            sys.exit(str(e))
     elif args[:1] != ["acp"] or "--only-looks" not in args:
         sys.exit("usage: official_review.py acp --only-looks [--offer MODEL]...")
     else:

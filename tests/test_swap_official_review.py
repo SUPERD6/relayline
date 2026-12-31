@@ -2,6 +2,7 @@
 files are the ones the page gives; `codex` is a stand-in that prints and writes down what Codex 0.180.0 did."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import shutil
 import subprocess
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from test_ccx import Env
 
-from ccx import modules
+from ccx import modules, review
 
 PAGE = Path(__file__).parent.parent / "docs" / "swap-official-review"
 NAME = "officialreview"
@@ -26,15 +27,21 @@ if how == "refused":
     say(type="turn.failed", error={"message": "You've hit your usage limit."})
     sys.exit(1)
 here = {"absolute_file_path": str(Path.cwd() / "a.txt"), "line_range": {"start": 1, "end": 1}}
-found = {"correct": [], "wrong": [{"title": "[P2] name", "body": "vague", "priority": 2, "code_location": here},
-                                  {"title": "[P1] wrong word", "body": "says new", "priority": 1, "code_location": here}]}
+found = {"only P2": [{"title": "[P2] name", "body": "vague", "priority": 2, "code_location": here}],
+         "wrong": [{"title": "[P2] name", "body": "vague", "priority": 2, "code_location": here},
+                   {"title": "[P1] wrong word", "body": "says new", "priority": 1, "code_location": here}]}
+right = how in ("correct", "recorded, then failed")
 if how != "no record":
     at = Path(os.environ["CODEX_HOME"], "sessions", "2026", "12", "31")
     at.mkdir(parents=True, exist_ok=True)
-    review = {"findings": found.get(how, []), "overall_correctness": f"patch is {'correct' if how == 'correct' else 'incorrect'}",
+    review = {"findings": found.get(how, []), "overall_correctness": "unsure" if how == "no word" else f"patch is {'correct' if right else 'incorrect'}",
               "overall_explanation": "Looked at a.txt.", "overall_confidence_score": 0.9}
+    if how == "empty record":
+        review = None
     (at / "rollout-2026-12-31T00-00-00-t-1.jsonl").write_text(json.dumps({"type": "event_msg", "payload": {
         "type": "item_completed", "item": {"type": "ExitedReviewMode", "review_output": review}}}) + "\\n", encoding="utf-8")
+if how == "recorded, then failed":
+    sys.exit(1)
 say(type="item.completed", item={"type": "agent_message", "text": "Looked at a.txt."})
 say(type="turn.completed", usage={"input_tokens": 900, "cached_input_tokens": 400, "output_tokens": 30})
 '''
@@ -61,10 +68,10 @@ class TestSwap(Env):
     def git(self, *args):
         subprocess.run(["git", *args], cwd=self.work, check=True)
 
-    def job(self, reviewer, **env):
+    def job(self, reviewer, to="claude", **env):
         self.git("checkout", "-q", "--", ".")
         self.env.update(env)
-        r = self.ccx("run", "--from", "user", "--to", "claude", "--force", "--mode", "write", "--review", "on", "--reviewer", reviewer,
+        r = self.ccx("run", "--from", "user", "--to", to, "--force", "--mode", "write", "--review", "on", "--reviewer", reviewer,
                      "--check", f"{Path(sys.executable).as_posix()} -c \"print('1 test passed'); assert open('a.txt').read() == 'new'\"", "write new into a.txt")
         self.assertTrue(r.stdout.strip().startswith("{"), r.stdout + r.stderr)
         return json.loads(r.stdout)
@@ -104,12 +111,33 @@ class TestSwap(Env):
         self.assertIn("wrong word", out["review"]["issues"][0])
         self.assertNotIn("vague", json.dumps(out["review"]["issues"]))
 
-    def test_no_record_or_a_refusal_is_no_pass(self):
+    def test_what_is_no_verdict_is_no_pass(self):
         self.switch(NAME)
-        for how in ("no record", "refused"):
+        old = Path(self.env["CODEX_HOME"], "sessions", "2026", "12", "30", "rollout-2026-12-30T00-00-00-t-0.jsonl")
+        old.parent.mkdir(parents=True)                       # another review of his, which found nothing wrong
+        old.write_text(json.dumps({"payload": {"item": {"type": "ExitedReviewMode", "review_output": {
+            "findings": [], "overall_correctness": "patch is correct", "overall_explanation": ""}}}}) + "\n", encoding="utf-8")
+        for n, how in enumerate(("no record", "empty record", "no word", "refused", "recorded, then failed"), 1):
             with self.subTest(how):
                 out = self.job(NAME + ":gpt-6.3-astra", FAKE_OFFICIAL=how)
-                self.assertEqual(out["review"]["verdict"], "not-run", out)
+                self.assertEqual((out["review"]["verdict"], len(self.official_calls())), ("not-run", n), out)
+
+    def test_incorrect_with_notes_only_holds_the_change_up(self):
+        self.switch(NAME)
+        out = self.job(NAME + ":gpt-6.3-astra", FAKE_OFFICIAL="only P2")
+        self.assertEqual(out["review"]["verdict"], "issues", out)
+
+    def test_what_the_writer_committed_is_not_passed_unseen(self):
+        self.switch(NAME)
+        out = self.job(NAME + ":gpt-6.3-astra", to="codex", FAKE_WRITE="a.txt=new;b.txt=more", FAKE_COMMIT="mine")
+        self.assertEqual((out["review"]["verdict"], self.official_calls()), ("not-run", []), out)
+        self.assertIn("committed already", json.dumps(out["review"]))
+
+    def test_a_new_file_and_one_in_a_folder_are_seen(self):
+        self.switch(NAME)
+        (self.work / "sub").mkdir()
+        out = self.job(NAME + ":gpt-6.3-astra", FAKE_WRITE="a.txt=new;sub/\u00fc b.txt=more")
+        self.assertEqual((out["review"]["verdict"], len(self.official_calls())), ("pass", 1), out)
 
     def test_it_only_reviews(self):
         self.switch(NAME)
@@ -118,6 +146,15 @@ class TestSwap(Env):
 
 
 class TestTheFiles(unittest.TestCase):
+    def test_no_name_turns_a_problem_into_a_note(self):
+        spec = importlib.util.spec_from_file_location("official_review", PAGE / "official_review.py")
+        official = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(official)
+        at = {"absolute_file_path": str(Path.cwd() / "hardening" / "x.py"), "line_range": {"start": 3}}
+        for found in ({"findings": [{"title": "t", "body": "b", "priority": 1, "code_location": at}], "overall_explanation": ""},
+                      {"findings": [], "overall_explanation": "Robustness of the parser is gone."}):
+            self.assertEqual(review.verdict(official.answer({**found, "overall_correctness": "patch is incorrect"}))["verdict"], "issues")
+
     def test_ccx_takes_the_page_s_plugin(self):
         agent = modules.check(json.loads((PAGE / "plugin.json").read_text(encoding="utf-8")), NAME, set(), "0.8.2")
         self.assertEqual(agent["vendor"], "openai")          # so that work Codex wrote is not called reviewed by another vendor
