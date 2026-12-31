@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-NOT_WITH = ("carry_on", "seat", "fork", "worktree", "project", "role")
+NOT_WITH = ("carry_on", "seat", "fork", "worktree", "project", "role", "also")
 
 
 def check(a) -> None:

@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import check_reach, filemoves, handdown, keptgit, leadview, ledger, notin, own_files, projects, recover, remotemain, viewdata
+from . import beside, check_reach, filemoves, handdown, keptgit, leadview, ledger, notin, own_files, projects, recover, remotemain, viewdata
 from .assessment import asks, check_status, files_before, missed, open_issues, own_review, review_gap, review_of, review_status
 from .fixrounds import NOTHING_RAN
 from .folders import in_git
@@ -781,6 +781,8 @@ class Facts:
             out += [self.told(line(x, 300)) for x in (rec.get("agent_not_proven"), _dict(rec.get("review")).get("reviewer_not_proven")) if x]
             if rec.get("stay_in_folder", "on") != "on":
                 out.append(self.told("stay_in_folder is " + line(rec["stay_in_folder"], 300)))
+            if any(x.get("changed") or x.get("new") or x.get("unknown") for x in (both := beside.told(rec))[1:]):
+                out.append(self.say("heed_second", folder=line(both[1]["folder"], 300), cmd=f"ccx undo {rec['run_id']}"))
             remotemain.note(main := {}, rec)
             if rec.get("kind") == remotemain.MOVED and rec.get("error") == self.rec.get("error"):        # `problem` says it
                 main.pop("needs_lead", None)

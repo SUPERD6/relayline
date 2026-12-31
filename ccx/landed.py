@@ -8,7 +8,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from . import autonomy, events, landing, ledger, notin, printed, queue as wq, untracked, workspace
+from . import autonomy, beside, events, landing, ledger, notin, printed, queue as wq, untracked, workspace
 from .gitpaths import canonical, worktree_repo
 from .happened import UNDO_LISTS
 from .jsonfile import read_json
@@ -340,6 +340,8 @@ def _said(p, run_id: str, copy: str, out: dict) -> dict:
 
 def preview(p, run_id: str, **args) -> dict:
     """What a grant to undo this run would do."""
+    if two := beside.undo_in_terminal(p, run_id):
+        return {"run_id": run_id, "applied": False, "refused": two}
     out = refusal(p, run_id, True, here=NOT_HERE) or workspace._undo(
         p, run_id, grant_preview=True, recover_files=False, **args)
     return _said(p, run_id, copy, out) if not out.get("in_project") and (copy := _copy_of(p, run_id)) else out
@@ -355,6 +357,8 @@ def proposed_undo(p, run_id: str) -> dict:
 
 def undo(p, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *, authorize=None) -> dict:
     """See workspace.undo. An `apply` holds the merge lock of the project from the look on, so nothing lands meanwhile."""
+    if authorize and (two := beside.undo_in_terminal(p, run_id)):
+        return {"run_id": run_id, "applied": False, "refused": two}
     copy, verdict_only = _copy_of(p, run_id), wrong and piece is not None
 
     def go() -> dict:

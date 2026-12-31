@@ -11,7 +11,7 @@ import uuid
 
 from pathlib import Path
 
-from .. import daymoney, learn, ledger, quota, router
+from .. import beside, daymoney, learn, ledger, quota, router
 from ..agents import auto_routed, reads_lead
 from ..config import warn_once
 from ..tiermodels import tier_spec_safe
@@ -295,6 +295,8 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     to = spec.get("to") or "auto"
     from ..plan import auto_quota_agents, quota_candidates
     pool, pool_note = auto_pool(cfg) if to == "auto" else (None, None)
+    if pool and spec.get("also"):                            # ccx picks only among those it can let into a second folder
+        pool = beside.able(pool, cfg) or pool                # nobody: the run says so
     refresh_agents = ([spec["provider"]] if spec.get("provider") else quota.refresh_order() if to == "auto"
                       else [to])
     _maybe_probe_claude(p, cfg, refresh_agents, spec.get("quota") or {})
@@ -372,6 +374,8 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
             # none of the agents ccx reads quota for is installed: the installed ones that can work on a
             # subscription (auto_pool; never a pay-per-token one the cash rule did not authorise)
             agents = auto_quota_agents(cfg, agents) or list(pool)
+            if spec.get("also"):
+                agents = beside.able(agents, cfg) or list(pool)
             if not learn.rated(p, agents):
                 # e.g. only antigravity, given a model in tiers.toml: task-routing has no price rows for it, so
                 # the difficulty cannot rank it; pick by tier as without --b rather than fail (#1199)
@@ -625,7 +629,7 @@ def _spec_from_args(a, text: str) -> dict:
             "parallel": getattr(a, "parallel", False),
             "independent_parts": getattr(a, "independent_parts", False),
             "_user_force": getattr(a, "_user_force", False),
-            "cwd": getattr(a, "cwd", None)}
+            "cwd": getattr(a, "cwd", None), "also": bool(getattr(a, "also", None))}
 
 
 def _routing_args(ap, into) -> None:

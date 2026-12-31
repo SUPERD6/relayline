@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from . import allowlist, fence, learn, ledger, owed, review_seen
+from . import allowlist, alongside, fence, learn, ledger, owed, review_seen
 from .assessment import KEPT_OUT, files_before, not_seen_to_run, task_program
 from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, beside, changes, cut_note, noted_lines,  # noqa: F401
                       diff_base, is_test_file)                                    # (moved there, #1589)
@@ -1393,10 +1393,11 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     its_own = not_shown if not_shown and worktree_repo(cwd) else named_beside(p, record, cwd, req.cwd, snap, not_shown)
     not_shown = [f for f in not_shown if f not in its_own]
     actual, diff = saved.part if saved and saved.part else rv.changes(cwd, snap, failed, **({"also": its_own} if its_own else {}))
+    there, diff_there = ([], "") if saved else alongside.change_there(p, record, failed)        # in its second folder
     if failed and mode != "off" and review_tests.mode(rc) != "tests":       # "tests" is not given the diff
         record["review"] = {"verdict": "not-run", "reason": "the change could not be read", "error": failed[0]}
         return
-    if not actual and (mode == "on" or mode != "off" and req.risk in ("visible", "critical")):
+    if not actual and not there and (mode == "on" or mode != "off" and req.risk in ("visible", "critical")):
         # #1558: a review that was asked for never drops out without a word
         asked = "asked" if mode == "on" else f"risk {req.risk}"
         cause = failed[0] if failed else NO_CHANGE_SEEN if snap else NO_GIT
@@ -1412,7 +1413,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     before = edited_before(record)            # by the conversation it carries on: as little to go by as its own
     if edited:                                # shown to the lead even when no review runs (e.g. `weak = false`)
         record["edited_tests"] = edited
-    why = rv.reason(mode, req.risk, res, res.get("files_changed") or [], actual, rv.code_lines(diff),
+    why = rv.reason(mode, req.risk, res, res.get("files_changed") or [], actual + there, rv.code_lines(diff) + rv.code_lines(diff_there),
                     int(rc.get("min_lines", 50)))
     weak = False
     chk = record.get("check") or {}
@@ -1428,7 +1429,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         why, weak = "check basis self-authored: every test it ran was written or changed by the sub-agent", True
     elif why and selfc:
         why += "; check basis self-authored"
-    if not why and mode == "auto" and actual:
+    if not why and mode == "auto" and (actual or there):
         why = rv.weak_reason(p, rc, record, cwd=cwd, actual=actual, diff=diff, edited=edited, before=before)
         weak = bool(why)
     if not why:
@@ -1450,6 +1451,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                          committed=committed, claimed=res.get("files_changed") or [],
                                          unread=rv.unreadable((snap or {}).get("repo"), actual, diff),
                                          status=rv.name_status(cwd, snap, actual))
+        if there:
+            miss.append("a second folder changed")
         if not walk.clean(record.get("walk")):
             miss.append("going through the page left something to look into")
         record["review_skip"] = {"unmet": miss}
@@ -1471,7 +1474,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     unlisted: list[str] = []
     writers = implementation_writers(req, record, cfg)
     worker = writers[0]
-    late = (saved is not None or owed.on(cfg)) and review_tests.mode(rc) != "tests"
+    late = (saved is not None or owed.on(cfg)) and review_tests.mode(rc) != "tests" and not there      # it keeps one folder
     passed_over: list[str] = []          # who was put behind others or left out, and why: said in the receipt
     unusable: dict[str, str] = {}        # those of them the person wrote in [review] and ccx cannot ask (#1791)
 
@@ -1528,6 +1531,10 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             if edited:
                 record["review"]["edited_tests"] = edited
             return
+    if review_tests.mode(rc) == "tests" and there:
+        record["review_test_mode"] = "tests"
+        record["review"] = review_tests.unknown("a test review looks at one folder, and this job changed a second one too", reason=why)
+        return
     if review_tests.mode(rc) == "tests":
         # The allowlist can rule out every automatic candidate while still allowing the configured model.
         review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel, run_agent=run_agent,
@@ -1565,7 +1572,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         except Exception:  # noqa: BLE001 — weak evidence only; never stops the review
             nc = None
     focus = None
-    if req.review_round and req.prior_issues and not req.continued and fix_rereview(rc) == "focus":
+    if req.review_round and req.prior_issues and not req.continued and not there and fix_rereview(rc) == "focus":
         from .workspace import fix_delta
         try:
             delta = fix_delta(p, req.resume_run, cwd, (snap or {}).get("base"))
@@ -1582,15 +1589,16 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     if task_unread:
         task = f"[ccx: {task_unread}]\n\n{task}"
     limit = int(rc.get("max_diff_chars", 12000))
+    own_diff, diff = diff, diff + ("\n" if diff_there else "") + diff_there
     not_whole = review_seen.not_whole(diff, limit, focus)
     text = rv.brief(record["run_id"], task, res.get("summary", ""), diff, limit, record.get("check"), edited,
-                    (saved.note if saved else "") + nck.brief_note(nc) + walk.brief_note(record.get("walk")) + _before_note(before)
+                    (saved.note if saved else "") + (alongside.FOR_REVIEWER.format(at=record["also"]["cwd"]) if there else "") + nck.brief_note(nc) + walk.brief_note(record.get("walk")) + _before_note(before)
                     + _left_note(files_before(record)) + project_rules(cwd, snap)
                     + (NOT_SHOWN.format(files=_names_of(not_shown)) if not_shown else ""),
                     cwd=cwd if rc.get("context", False) else None, **({"focus": focus} if focus else {}),
                     repro=repro_mode != "off",
                     rubric=coverage_rubric(rc), self_checked=selfc, others=rv.not_named(p, record, cwd, actual),
-                    covers=covers or _covers(chk or None, cwd, snap, edited, diff), unseen=review_seen.named(not_whole, diff, cwd))
+                    covers=covers or _covers(chk or None, cwd, snap, edited, own_diff), unseen=review_seen.named(not_whole, diff, cwd))
     runs: list[dict] = []                     # the reviewers' own runs, for what the review cost
     tried: list[str] = []
     spent: list[tuple[str, str]] = []         # reviewers that stopped on their quota

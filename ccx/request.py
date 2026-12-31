@@ -101,5 +101,7 @@ class Request:
     session_of: str | None = None       # a follow-up: the agent whose session it goes on in
     only_there: str = ""                # ... and why no other agent can go on with it
     reviewer_rungs: list[str] | None = None     # #1687: the rungs first_plan left out of a fix round for that
+    also: Path | None = None        # a second folder to change (--also), said only when a job is given out; then as looked at (alongside.of)
+    also_git: dict | None = field(default=None, repr=False)     # git_config_before of that one
     private: bool = False           # add nothing of the person's own (see delegate._asked_by): a review of such a run
     legacy_max_usd: float | None = None  # before caps_given: still a ceiling, never permission to override a tighter default

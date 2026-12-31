@@ -1,0 +1,312 @@
+"""One job in two repositories (`ccx run --also FOLDER`, #2250): both are changed by one AI under one run, the receipt names what git
+saw in each, and undo takes both back or neither. Fake CLIs only. What the real codex sandbox lets through is noted in
+ccx/alongside.py."""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from ccx import alongside, beside, firstchange, holds  # noqa: E402
+from ccx.agents import codex as codex_agent  # noqa: E402
+from ccx.config import Paths  # noqa: E402
+from ccx.runners import proc_start  # noqa: E402
+from test_adapters import AdapterEnv  # noqa: E402
+from test_who_asks import a_process_beside_this_one  # noqa: E402
+
+RUN = ("run", "--from", "user", "--tier", "T2", "--mode", "write", "--review", "off", "--no-ab", "--new")
+
+
+def repo(at: Path) -> Path:
+    at.mkdir(parents=True)
+    at = at.resolve()
+    for args in (("init", "-q", "-b", "main"), ("config", "user.email", "t@example.com"), ("config", "user.name", "t"),
+                 ("config", "core.autocrlf", "false"), ("config", "maintenance.auto", "false"), ("config", "gc.auto", "0")):
+        subprocess.run(["git", *args], cwd=at, check=True)
+    (at / "app.py").write_bytes(b"old\n")
+    (at / "sub").mkdir()
+    (at / "sub" / "deep.py").write_bytes(b"deep\n")
+    commit(at)
+    return at
+
+
+def commit(at: Path) -> None:
+    subprocess.run(["git", "add", "-A"], cwd=at, check=True)
+    subprocess.run(["git", "commit", "-qm", "x"], cwd=at, check=True)
+
+
+class TwoFolders(AdapterEnv):
+    def setUp(self):
+        super().setUp()
+        self.a, self.b, self.c = (repo(Path(self.tmp.name) / "repos" / x) for x in ("server", "client", "third"))
+
+    def go(self, *more, to="codex", env=None, write=None, run=RUN, cwd=None):
+        """A job that changes one file and adds one on both sides, unless `write` says otherwise."""
+        write = write if write is not None else {self.a / "app.py": "new a", self.a / "new_a.py": "1", self.b / "app.py": "new b", self.b / "new_b.py": "1"}
+        return self.ccx(*run, *(("--to", to) if to else ()), *(("--cwd", str(cwd or self.a)) if run is RUN else ()), *more, "change both",
+                        env={"FAKE_WRITE": ";".join(f"{k}={v}" for k, v in write.items()), **(env or {})})
+
+    def out(self, *more, **kw):
+        r = self.go(*more, **kw)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return json.loads(r.stdout)
+
+    def both(self, *more, **kw):
+        return self.out("--also", str(self.b), *more, **kw)
+
+    def refused(self, *more, says, **kw):
+        before = len(self.calls())
+        r = self.go(*more, **kw)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn(says, r.stdout + r.stderr)
+        self.assertEqual(len(self.calls()), before, "no AI was started")
+
+    def undo(self, run, *more, code=0):
+        r = self.ccx("undo", run, *more)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return json.loads(r.stdout)
+
+    def text(self, at: Path) -> str | None:
+        return at.read_text(encoding="utf-8") if at.exists() else None
+
+    def files(self) -> list:
+        return [self.text(x / n) for x, new in ((self.a, "new_a.py"), (self.b, "new_b.py")) for n in ("app.py", new)]
+
+
+class TestBothAreChanged(TwoFolders):
+    def test_the_receipt_and_the_record_name_what_git_saw_on_both_sides(self):
+        for to in ("codex", "claude"):
+            with self.subTest(to):
+                out = self.both(to=to, env={"FAKE_FILES_CHANGED": "nothing-of-it.py"})       # what the AI says is not where it comes from
+                want = [{"folder": str(x), "changed": ["app.py"], "new": [n]} for x, n in ((self.a, "new_a.py"), (self.b, "new_b.py"))]
+                self.assertEqual(out["folders"], want)
+                self.assertEqual(self.j("show", out["run_id"])["folders"], want)
+                also = self.rec(out["run_id"])["also"]
+                self.assertEqual((also["cwd"], also["files"]["new"], also["first_files"]["changed"]), (str(self.b), ["new_b.py"], ["app.py"]))
+                self.undo(out["run_id"], "--apply")
+
+    def test_the_ai_is_let_into_that_one_folder_and_told_of_it(self):
+        self.both()
+        argv = self.calls()[-1]["argv"]
+        self.assertIn(f"sandbox_workspace_write.writable_roots={json.dumps([str(self.b)], ensure_ascii=False)}", argv)
+        self.assertIn('sandbox_mode="workspace-write"', argv)
+        self.assertIn(str(self.b), self.calls()[-1]["prompt"])
+        self.both(to="claude", write={self.b / "app.py": "newer"})
+        argv = self.calls()[-1]["argv"]
+        self.assertIn(str(self.b), argv[argv.index("--add-dir"):])
+        self.assertNotIn(str(self.c), json.dumps(argv))
+
+    def test_a_job_in_one_folder_is_as_it_was(self):
+        out = self.out(write={self.a / "app.py": "x"})
+        self.assertIn("sandbox_workspace_write.writable_roots=[]", self.calls()[-1]["argv"])
+        self.assertNotIn("folders", out)
+        self.assertNotIn("also", self.rec(out["run_id"]))
+        self.assertFalse((self.hub / "ccx" / "alongside").exists())
+
+    def test_in_the_background_too(self):
+        out = self.both("--bg", "--wait", "60")
+        self.assertEqual([x["new"] for x in out["folders"]], [["new_a.py"], ["new_b.py"]])
+
+    def test_who_changed_a_file_is_known_for_the_second_folder(self):
+        run = self.both()["run_id"]
+        self.assertIn(run, json.dumps(self.j("show", str(self.b / "new_b.py"))))
+        self.assertIn(run, json.dumps(self.j("show", str(self.a / "new_a.py"))))
+
+    def test_a_change_there_alone_is_a_change(self):
+        out = self.both(write={self.b / "app.py": "new b"})
+        self.assertIn("client", out["diffstat"])
+        self.assertEqual([x.get("changed") for x in out["folders"]], [None, ["app.py"]])
+
+
+class TestWhatIsRefused(TwoFolders):
+    def test_folders_that_do_not_go(self):
+        plain = Path(self.tmp.name).resolve() / "plain"
+        plain.mkdir()
+        inner = repo(self.a / "vendor" / "inner")
+        subprocess.run(["git", "worktree", "add", "-q", str(self.a.parent / "wt")], cwd=self.a, check=True)
+        for at, says in ((self.a.parent / "none", "there is no folder"), (plain, "under git"), (self.a / "sub", "same repository"), (self.a, "same repository"),
+                         (self.a.parent / "wt", "same repository"), (inner, "inside the other")):
+            with self.subTest(at.name):
+                self.refused("--also", str(at), says=says)
+
+    def test_ways_that_do_not_go(self):
+        self.refused("--also", str(self.b), to="gemini", says="only Claude Code and Codex can")
+        self.refused("--also", str(self.b), "--worktree", says="does not go with --worktree")
+        self.refused("--also", str(self.b), "--mode", "read", says="may change files")
+        first = self.both()["run_id"]
+        self.refused("--also", str(self.c), "--after", first, run=(*RUN[:5],), says="--after does not go with --also")
+
+    def test_a_dispatched_ai_cannot_name_one(self):
+        self.refused("--also", str(self.b), env={"CCX_DEPTH": "1"}, says="only whoever leads")
+
+    def test_the_first_change_of_the_second_project_waits_for_the_person(self):
+        env = {"PYTHONPATH": os.pathsep.join(x for x in os.environ.get("PYTHONPATH", "").split(os.pathsep) if Path(x).name != "agreed")}
+        firstchange._count_earlier()
+        firstchange.agree(self.a)
+        self.refused("--also", str(self.b), env=env, says=str(self.b))
+        self.assertTrue([h for h in holds.holds("first") if h["cwd"] == str(self.b)])
+        firstchange.agree(self.b)
+        self.both(env=env)
+
+    def test_another_job_at_work_there_holds_it_up(self):
+        run = self.both()["run_id"]
+        f = self.hub / "ccx" / "runs" / run / "run.json"
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        with a_process_beside_this_one() as going:
+            f.write_text(json.dumps({**rec, "state": "running", "ccx_pid": going.pid, "ccx_start": proc_start(going.pid), "pid": going.pid,
+                                     "cwd": str(self.b), "also": {"cwd": str(self.c)}}), encoding="utf-8")
+            self.refused("--also", str(self.b), says=run)
+            self.refused("--also", str(self.c), says=run)
+
+    def test_l0_of_the_second_project_counts(self):
+        (self.b / ".ccx").mkdir()
+        (self.b / ".ccx" / "autonomy.toml").write_text('level = "L0"\n', encoding="utf-8")
+        before = len(self.calls())
+        r = self.go("--also", str(self.b))
+        self.assertIn("L0", r.stdout + r.stderr)
+        self.assertEqual(len(self.calls()), before)
+
+
+class TestUndo(TwoFolders):
+    OLD = ["old\n", None, "old\n", None]
+
+    def test_both_or_neither(self):
+        run = self.both()["run_id"]
+        dry = self.undo(run)
+        self.assertEqual((dry["restore"], dry["also"]["restore"], dry["also"]["folder"]), (["app.py"], ["app.py"], str(self.b)))
+        self.assertEqual(self.files(), ["new a", "1", "new b", "1"])
+        (self.b / "app.py").write_text("somebody since", encoding="utf-8")
+        out = self.undo(run, "--apply", code=2)
+        self.assertIn("nothing was changed in either folder", out["refused"])
+        self.assertIn("--only", out["refused"])
+        self.assertEqual(self.files(), ["new a", "1", "somebody since", "1"])
+        (self.b / "app.py").write_text("new b", encoding="utf-8")
+        self.undo(run, "--apply")
+        self.assertEqual(self.files(), self.OLD)
+        self.assertFalse(any(json.loads(self.undone(run).read_text(encoding="utf-8")).get(k) for k in ("not_restored", "left_untracked")))
+
+    def undone(self, run):
+        return self.hub / "ccx" / "runs" / run / "undone.json"
+
+    def test_one_alone_and_then_the_rest(self):
+        for only, after in ((self.a, ["old\n", None, "new b", "1"]), (self.b, ["new a", "1", "old\n", None])):
+            with self.subTest(only.name):
+                run = self.both()["run_id"]
+                self.undo(run, "--apply", "--only", str(only))
+                self.assertEqual(self.files(), after)
+                if only == self.a:
+                    self.assertIn(str(self.b), json.loads(self.undone(run).read_text(encoding="utf-8"))["not_restored"][0])
+                self.undo(run, "--apply")
+                self.assertEqual(self.files(), self.OLD)
+                self.assertNotIn("not_restored", json.loads(self.undone(run).read_text(encoding="utf-8")))
+
+    def test_a_folder_that_is_neither(self):
+        r = self.ccx("undo", self.both()["run_id"], "--apply", "--only", str(self.c))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("neither of the two", r.stdout + r.stderr)
+        self.assertEqual(self.files(), ["new a", "1", "new b", "1"])
+
+    def test_one_that_changed_only_the_second_is_undone_after_it(self):
+        run = self.both(write={self.b / "app.py": "new b"})["run_id"]
+        self.undo(run, "--apply")
+        self.assertEqual(self.files(), self.OLD)
+        self.assertTrue(self.undone(run).exists())
+
+    def test_the_second_fails_midway_and_the_same_command_does_the_rest(self):
+        from unittest import mock
+        from ccx import undoboth, workspace
+        run = self.both()["run_id"]
+        with mock.patch.object(workspace, "undo", side_effect=self.fails_there(workspace.undo)):
+            out = undoboth.undo(Paths(self.hub), run, True)
+        self.assertIn("only one side is done", out["refused"])
+        self.assertEqual(self.files(), ["old\n", None, "new b", "1"])
+        self.assertEqual(undoboth.undo_exit(out), 2)
+        self.undo(run, "--apply")
+        self.assertEqual(self.files(), self.OLD)
+
+    def fails_there(self, undo):
+        def go(p, *args, **kw):
+            if isinstance(p, beside.Beside):
+                raise OSError("the disk went away")
+            return undo(p, *args, **kw)
+        return go
+
+
+class TestGoingOn(TwoFolders):
+    def on(self, *args, **kw):
+        return self.out(*args, to=None, run=(), **kw)
+
+    def test_the_second_folder_comes_along_and_undo_goes_back_to_before_the_first_round(self):
+        for to in ("codex", "claude"):
+            with self.subTest(to):
+                first = self.both(to=to)["run_id"]
+                out = self.on("resume", first, write={self.b / "later.py": "2"})
+                self.assertIn(str(self.b), json.dumps(self.calls()[-1]["argv"]))
+                self.assertEqual(out["folders"][1]["new"], ["later.py", "new_b.py"])
+                self.undo(out["run_id"], "--apply")
+                self.assertEqual([*self.files(), self.text(self.b / "later.py")], [*TestUndo.OLD, None])
+
+    def test_another_ai_takes_it_over_with_both(self):
+        first = self.both()["run_id"]
+        out = self.out("--after", first, to="claude", run=RUN[:5], write={self.b / "later.py": "2"})
+        self.assertIn(str(self.b), json.dumps(self.calls()[-1]["argv"]))
+        self.assertIn("new_b.py", self.calls()[-1]["prompt"])
+        self.assertEqual(out["folders"][1]["new"], ["later.py", "new_b.py"])
+        self.refused("--after", first, to="gemini", run=RUN[:5], says="only Claude Code and Codex can")
+
+    def test_out_of_quota_only_one_of_the_two_that_can_goes_on(self):
+        out = self.both(env={"FAKE_STATUS_CODEX": "quota"})
+        self.assertEqual([c["agent"] for c in self.calls() if c["prompt"]], ["codex", "claude"])
+        self.assertEqual(out["folders"][1]["new"], ["new_b.py"])
+
+    def test_it_stops_when_the_second_folder_is_not_as_it_was_left(self):
+        first = self.both()["run_id"]
+        (self.b / "app.py").write_text("somebody since", encoding="utf-8")
+        self.refused("resume", first, to=None, run=(), says=f"is not as run {first} left it")
+        self.undo(first, code=0)
+
+    def test_a_commit_there_stops_it_too(self):
+        first = self.both()["run_id"]
+        commit(self.b)
+        self.refused("resume", first, to=None, run=(), says=f"is not as run {first} left it")
+
+
+class TestIsItDone(TwoFolders):
+    def test_a_check_that_passed_is_no_proof_for_the_second_folder(self):
+        (self.a / "test_app.py").write_text("def test_x():\n    assert open('app.py').read()\n", encoding="utf-8")
+        commit(self.a)
+        check = ("--check", f'"{sys.executable}" -m pytest -q test_app.py')
+        out = self.both(*check)
+        self.assertEqual(out["check"]["status"], "unconfirmed")
+        self.assertIn(str(self.b), out["check"]["weak"])
+        self.undo(out["run_id"], "--apply")
+        out = self.both(*check, write={self.a / "app.py": "new a"})
+        self.assertNotEqual(out["check"].get("status"), "unconfirmed")
+
+    def test_the_reviewer_gets_both_sides(self):
+        out = self.both("--review", "on", run=(*RUN[:7], *RUN[9:], "--cwd", str(self.a)))
+        asked = next(c["prompt"] for c in self.calls() if "[ccx review" in c["prompt"])
+        top = self.b.as_posix()
+        for x in (f"+++ b/{top}/app.py", f"+++ b/{top}/new_b.py", "+++ b/app.py", "second repository"):
+            self.assertIn(x, asked)
+        self.assertIn(out["review"]["verdict"], ("pass", "issues"))
+
+
+class TestTheParts(TwoFolders):
+    def test_the_diff_there_is_named_from_the_top(self):
+        diff = "diff --git a/x y.py b/x y.py\nindex 1..2 100644\n--- a/x y.py\n+++ b/x y.py\n@@ -1 +1 @@\n---- a/no\n+--- a/no\n\n--- /dev/null\n+++ b/n.py\n+--- a/no\n"
+        self.assertEqual(alongside._from_top(diff, "/b/"),
+                         "diff --git a//b/x y.py b//b/x y.py\nindex 1..2 100644\n--- a//b/x y.py\n+++ b//b/x y.py\n@@ -1 +1 @@\n---- a/no\n+--- a/no\n\n"
+                         "--- /dev/null\n+++ b//b/n.py\n+--- a/no\n")
+
+    def test_codex_keeps_the_persons_own_folders_when_its_own_settings_rule(self):
+        home = Path(self.tmp.name) / "codex-home"
+        home.mkdir(exist_ok=True)
+        (home / "config.toml").write_text('[sandbox_workspace_write]\nwritable_roots = ["/mine"]\n', encoding="utf-8")
+        old = os.environ.get("CODEX_HOME")
+        os.environ["CODEX_HOME"] = str(home)
+        self.addCleanup(lambda: os.environ.pop("CODEX_HOME") if old is None else os.environ.update(CODEX_HOME=old))
+        self.assertEqual(codex_agent.reach_args("config", Path("/b")), ["-c", f'sandbox_workspace_write.writable_roots={json.dumps(["/mine", str(Path("/b"))])}'])
+        self.assertEqual(codex_agent.reach_args("config"), [])
