@@ -253,6 +253,8 @@ def receipt_notes(res: dict) -> list[str]:
         notes.append("page: " + res["walk"])
     if res.get("subagent_tools") == "told only":    # #1880
         notes.append("own sub-agents: only told not to start any (their tools could not be removed on this run)")
+    if res.get("pictures"):
+        notes.append("pictures: " + res["pictures"])
     if res.get("mcp_off"):                          # not left to the sub-agent to say
         notes.append("started without MCP servers: " + ", ".join(res["mcp_off"]) + " (--mcp keeps them)")
     if (res.get("mcp_retry") or {}).get("servers"):     # it asked for one of them: ccx went on once with them on

@@ -355,6 +355,16 @@ def codex_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pro
     return Invocation(argv, prompt, cwd, last, mcp_off=off or None)
 
 
+def add_pictures(inv: Invocation) -> None:
+    """`--image=FILE` for each, before the `-` that stands for stdin. Seen with codex-cli 0.180.0 and a stand-in for its
+    service (2026-12-31): the file's bytes reach the model, on `exec` and on `exec resume`; it splits the value at commas,
+    and what it then does not find it leaves out without a word."""
+    for f in inv.pictures:
+        if "," in str(f):
+            raise ValueError(f"Codex takes no picture whose path has a comma in it: {f}")
+        inv.argv.insert(-1, f"--image={f}")
+
+
 # Codex's exec_command returns {output, exit_code?, session_id?}; a command still running when the yield ends
 # (Windows: at most 30 s) has no exit_code and is continued with write_stdin({session_id, chars:""}) (tool names and
 # fields checked in codex-cli 0.164.0 rollouts, 2026-10-28). Round 5: 85% of exec_command calls printed only
@@ -585,7 +595,7 @@ def mcp_servers() -> dict:
 
 ADAPTER = Adapter(
     name="codex", vendor="openai", support="official", tested_version="0.164.0",
-    build=codex_invocation, parse=parse_codex,
+    build=codex_invocation, parse=parse_codex, add_pictures=add_pictures,
     login_argv=("login", "status"), home=codex_home,
     mcp_servers=mcp_servers, mcp_remove=("mcp", "remove"),      # ends with 0 for a name it does not have (0.180.0)
     session_files="<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*.jsonl (session_meta has cwd and, for its own "

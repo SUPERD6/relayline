@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from . import allowlist, alongside, fence, learn, ledger, owed, review_seen
+from . import allowlist, alongside, fence, learn, ledger, owed, pictures, review_seen
 from .assessment import KEPT_OUT, files_before, not_seen_to_run, task_program
 from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, beside, changes, cut_note, noted_lines,  # noqa: F401
                       diff_base, is_test_file)                                    # (moved there, #1589)
@@ -1505,6 +1505,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         cands = at_full_effort(p, cfg, cands)
         if not (review_tests.mode(rc) == "tests" and rc.get("tests_model")):     # a named test reviewer stays that one
             cands, passed_over = with_room_first(p, cfg, cands)
+            cands = pictures.able_first(record, cands, cfg, lambda x: x[0])
             said = {str(rung).split(":")[0] for rung, no in unusable.items() if no == NOT_LISTED}      # said there
             passed_over += _left_out([x for x in unlisted if x.split(":")[0] not in said], cands)
     nobody = ("no reviewer from another vendor installed" if not rc.get("takes_no_part") else
@@ -1600,6 +1601,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                     repro=repro_mode != "off",
                     rubric=coverage_rubric(rc), self_checked=selfc, others=rv.not_named(p, record, cwd, actual),
                     covers=covers or _covers(chk or None, cwd, snap, edited, own_diff), unseen=review_seen.named(not_whole, diff, cwd))
+    seen_by_it = pictures.of(p, record)
     runs: list[dict] = []                     # the reviewers' own runs, for what the review cost
     tried: list[str] = []
     spent: list[tuple[str, str]] = []         # reviewers that stopped on their quota
@@ -1619,7 +1621,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             continue
         rev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd, brief=text,
                           caller="ccx-review", escalate=False, fallback=False, review="off", allow_subagents=False,
-                          **within, pinned=bool(req.reviewer), ephemeral=True, private=record.get("shared_notes") == "left out",
+                          **within, pinned=bool(req.reviewer), ephemeral=True, pictures=seen_by_it, private=record.get("shared_notes") == "left out",
                           label=f"review:{record['run_id']}"), p)
         runs.append(rev)
         tried.append(f"{agent}:{model}:{effort}")
@@ -1668,7 +1670,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                 ctext = head + rv.CONFIRM.format(items=items) + sep + tail
                 crev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd,
                                    brief=ctext, caller="ccx-review", escalate=False, fallback=False, review="off",
-                                   **within,
+                                   **within, pictures=seen_by_it,
                                    allow_subagents=False, ephemeral=True, private=record.get("shared_notes") == "left out",
                                    label=f"review:{record['run_id']}"), p)
                 runs.append(crev)
@@ -1685,8 +1687,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         repro_note["downgraded"] = v.get("downgraded", 0)
     record["review"] = {**v, "reason": why, **(adopted or first), "run_id": reviewed["run_id"], **cost_of(runs, req)}
     mark_independence(record["review"], writers, reviewed, bool(record.get("writer_history_incomplete")), unlisted)
-    if task_unread:                       # beside the reviewer's own notes: the receipt and the page show those
-        record["review"]["notes"] = [f"[ccx] {task_unread}", *(record["review"].get("notes") or [])]
+    for said in filter(None, (pictures.not_seen(reviewed), task_unread)):     # beside the reviewer's own notes: the receipt and the page show those
+        record["review"]["notes"] = [f"[ccx] {said}", *(record["review"].get("notes") or [])]
     _unseen(record["review"], not_shown, own_words(p, record)[2])
     review_seen.settle(record["review"], not_whole, reviewed.get("result"))
     name_rules_edit(record["review"], cwd, snap)

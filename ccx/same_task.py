@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import oslock
+from . import oslock, pictures
 
 # what makes it the same task; `--bg`, `--wait` or a budget do not make it another one
 NAMED = ("to", "provider", "model", "effort", "tier", "mode", "role", "seat", "label", "check", "worktree",
@@ -35,6 +35,8 @@ def key(a, text: str) -> str:
     what |= {"cwd": os.path.normcase(os.path.realpath(a.cwd or os.getcwd())), "text": text.strip()}
     if also := getattr(a, "also", None):    # in another second folder it is another task
         what["also"] = os.path.normcase(os.path.realpath(also))
+    if getattr(a, "image", None):           # the same question about another picture is another task, also when its file is called the same
+        what["image"] = [x["sha256"] for x in pictures.agreed(pictures.named(a))]
     return hashlib.sha256(json.dumps(what, sort_keys=True, default=str).encode("utf-8", "replace")).hexdigest()[:24]
 
 
