@@ -27,6 +27,7 @@ from .check_shell import needs_bash, only_commands
 from .gitpaths import SIBLING_WORKTREE_DIR
 from .runners import git_exe
 from .testrules import JS_CODE, edited_tests, is_test_settings
+from .untracked import file_text
 
 SHOWN = 20                                # file names kept in the record; n_files has the full count
 WALK_CAP = 5000                           # files looked at when a folder is not in git (then the count is a floor)
@@ -217,7 +218,7 @@ def _settings_for(folder: Path, top: Path) -> dict:
 def _settings_in(f: Path, *at: str) -> dict | None:
     """What this file says to pytest, in the table or section `at`; None when it cannot be read."""
     try:
-        text = f.read_text(encoding="utf-8-sig")
+        text = file_text(f, "utf-8-sig", "strict")
         if f.suffix == ".toml":
             found = tomllib.loads(text)
             for key in at if len(at) > 1 or "pytest" in found else ("tool", "pytest"):
@@ -436,7 +437,7 @@ def _conftest_ignores(files: list[str], repo: Path) -> list[str]:
     out = []
     for name in (posixpath.join(d, "conftest.py") for d in sorted(folders)[:200]):
         try:
-            if re.search(r"^\s*collect_ignore(_glob)?\b", (repo / name).read_text(encoding="utf-8", errors="replace"), re.M):
+            if re.search(r"^\s*collect_ignore(_glob)?\b", file_text(repo / name), re.M):
                 out.append(name)
         except OSError:
             continue

@@ -7,11 +7,11 @@ import sys
 import threading
 import time
 
-
 import pytest
 
+from ccx import check_reach, coverage, leadview, namecheck, review, review_seen, workspace
 from ccx.config import Paths
-from ccx import check_reach, coverage, namecheck, review, review_seen, workspace
+from test_ccx import Env
 from test_untracked_edit_1558 import TestRuns as Runs
 from test_untracked_edit_1558 import git, make_repo, write
 
@@ -211,7 +211,7 @@ def test_the_review_does_not_open_a_pipe(repo):
     there = repo / "half.py"
     assert ends(lambda: review.unreadable(repo, names, diff), there) == ["half.py"]
     ends(lambda: review.check_gap("python -m pytest -q test_a.py", repo, names, diff), there)
-    ends(lambda: review.context(diff, repo, "python -m pytest -q", 5000), there)
+    ends(lambda: review.code_context(repo, diff, 5000, "python -m pytest -q"), there)
 
 
 @pipes
@@ -269,6 +269,40 @@ class TestWholeRuns(Runs):
                                 FAKE_STAGE=str(self.work / "test_half.py"))
         self.assertEqual(rec["edited_tests"], ["test_half.py"])
         self.assertIn("test_half.py", json.dumps(out))
+
+    def go_on(self, run_id, *extra, write=""):
+        r = self.ccx("resume", run_id, *extra, "go on", env={"FAKE_WRITE_CODEX": write and f"{self.work}{os.sep}{write}"})
+        self.assertIn(r.returncode, (0, 2), r.stderr)
+        return json.loads(r.stdout)["run_id"]
+
+    def test_the_third_one_in_a_row_still_shows_what_the_first_changed(self):
+        run = self.run_ccx("--review", "off")[0]["run_id"]
+        for i in range(2):
+            run = self.go_on(run, "--review", "off", write=f"a.py=x = {i + 5}\n")
+        self.go_on(run, "--review", "on", write="a.py=x = 9\n")
+        self.assertIn("x = 222", self.reviewer_saw())
+
+    def test_after_a_run_that_was_cut_off_the_file_is_still_shown(self):
+        """It left no marks of its end, so whose edit it is cannot be told: it is shown rather than left out."""
+        run = self.run_ccx("--review", "off")[0]["run_id"]
+        undo = self.runs() / run / "undo.json"
+        snap = json.loads(undo.read_text(encoding="utf-8"))
+        self.assertTrue(snap.pop("end_marks"))
+        undo.write_text(json.dumps(snap), encoding="utf-8")
+        self.go_on(run, "--review", "on", write="a.py=x = 9\n")
+        self.assertIn("x = 222", self.reviewer_saw())
+
+
+class TestWithoutGit(Env):
+    def test_a_passed_check_does_not_make_up_for_the_review_that_was_asked_for(self):
+        r = self.ccx("run", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low", "--mode", "write", "--no-fallback",
+                     "--review", "on", "--check", f'"{sys.executable}" -c "print(1)"', "write half.py",
+                     env={"FAKE_WRITE_CODEX": f"{self.work / 'half.py'}=x = 1\n"})
+        out = json.loads(r.stdout)
+        self.assertEqual((r.returncode, out["check"]["passed"], out["review"]["verdict"]), (0, True, "not-run"), out)
+        self.assertEqual(leadview.receipt_status({**out, "status": "done", "ok": True}), "partial")
+        rec = json.loads((Paths(self.hub).runs / out["run_id"] / "run.json").read_text(encoding="utf-8"))
+        self.assertIsNone(rec.get("learned"))
 
 
 for _name in [n for n in dir(Runs) if n.startswith("test_")]:
