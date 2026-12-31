@@ -17,7 +17,7 @@ import os
 import re
 from pathlib import Path
 
-from . import autonomy, beside, changed, diskroom, firstchange, folderhold, gitconfig, holds, nested, remotemain, repofiles, review_seen, snapshots, timeouts
+from . import autonomy, beside, changed, check_reach, diskroom, firstchange, folderhold, gitconfig, holds, nested, remotemain, repofiles, review_seen, snapshots, timeouts
 from .assessment import not_seen_to_run
 from .config import Paths
 from .gitpaths import worktree_repo
@@ -283,12 +283,25 @@ class Second:
         """For a run that only read and checked, too: what the job has changed there before it."""
         return bool(self.dir or self.named and self.goes_on_from) and _changes(self.p, self.snap if self.dir else None, self.goes_on_from)
 
+    def before_check(self, checks):
+        """ccx/check_reach.py for this folder, whatever [check] sensitivity says: a check that passed in the first one is no
+        proof for this one until it was seen to fail without the change here. What changed before a new start is not asked about."""
+        if self.dir and not self.snap.get("changed_before") and self.changed() != SAME:
+            return check_reach.before(checks, self.at, self.snap, first=checks.cwd)
+        return None
+
     def untested(self, record: dict) -> None:
-        """A check that passed ran in the first folder, and nobody looked whether it tests what changed in this one: until
-        that is known it is no proof."""
+        """A check that passed ran in the first folder: until it is known that it tests what changed in this one, it is no proof."""
         chk = record.get("check")
         if isinstance(chk, dict) and chk.get("passed") is True and not not_seen_to_run(chk) and self._changed_there():
-            why = f"it ran in the first folder only, and nobody looked whether it tests what changed in {self.at or self.named}"
+            seen_to, tests = chk.get("reached_beside") == "yes", chk.get("tests_beside")
+            if seen_to and not tests:
+                return
+            where = f"what changed in {self.at or self.named}"
+            why = (f"it tests {where}, but this job wrote or changed tests, test settings or check scripts there ({', '.join(tests[:3])}): look at those" if seen_to else
+                   f"it does not test {where}: {chk['reached_beside_why']}" if chk.get("reached_beside") == "no" else
+                   f"it ran in the first folder only, and it is not known whether it tests {where}"
+                   + (f": {chk['reached_beside_why']}" if chk.get("reached_beside") else ""))
             chk.update(unconfirmed=why, weak=why, note=why)
 
     def end(self, record: dict, first: dict | None, both_copies: bool) -> None:

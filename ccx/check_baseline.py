@@ -199,7 +199,7 @@ atexit.register(_ccx_import_origins)
 '''
 
 
-def _baseline_environment(source: Path, cwd: Path, probe: Path, evidence: Path) -> dict:
+def _baseline_environment(sources: list[Path], cwd: Path, probe: Path, evidence: Path) -> dict:
     env = dict(os.environ)
     kept = []
     for entry in env.get("PYTHONPATH", "").split(os.pathsep):
@@ -207,17 +207,44 @@ def _baseline_environment(source: Path, cwd: Path, probe: Path, evidence: Path) 
             continue
         path = Path(entry)
         resolved = (path if path.is_absolute() else cwd / path).resolve()
-        if not resolved.is_relative_to(source.resolve()):
+        if not any(resolved.is_relative_to(source.resolve()) for source in sources):
             kept.append(entry)
     env["PYTHONPATH"] = os.pathsep.join([str(probe), *kept])
     env["CCX_BASELINE_IMPORTS"] = str(evidence)
     return env
 
 
+class NotBeside(OSError):
+    """The copies of two repositories cannot lie as these do. Its text says why."""
+
+
+def _side_by_side(top: Path, repo: str, other: str) -> tuple[Path, Path]:
+    """Where the copies of two repositories go, so that a path from one to the other (../client) is the same as between them."""
+    try:
+        common = Path(os.path.commonpath([repo, other]))
+    except ValueError:                       # two drives
+        raise NotBeside("the two repositories are on different drives, so their copies cannot lie side by side") from None
+    ways = [Path(x).relative_to(common) for x in (repo, other)]
+    if sum(len(way.parts) for way in ways) > 6:
+        raise NotBeside("the two repositories are too far apart for copies that lie side by side")
+    for way in ways:
+        (top / way).parent.mkdir(parents=True, exist_ok=True)
+    return top / ways[0], top / ways[1]
+
+
+def _clone(start: dict, tree: Path, hooks: Path) -> None:
+    _git(hooks.parent, "-c", f"core.hooksPath={hooks}", "clone", "--shared", "--no-checkout", "--", start["repo"], str(tree))
+    _git(tree, "config", "core.hooksPath", str(hooks))
+    for key, value in start["git_options"].items():
+        _git(tree, "config", key, value)
+
+
 def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, name: str = "check.baseline",
-                 stop_file: Path | None = None, put_back: tuple[str, dict[str, bool]] | None = None) -> dict:
+                 stop_file: Path | None = None, put_back: tuple[str, dict[str, bool]] | None = None,
+                 beside: tuple[dict, tuple[str, dict[str, bool]] | None] | None = None) -> dict:
     """An independent local clone: no source worktree registration, index, branch or checkout is changed.
-    `put_back`: (a commit or tree, files as `differing` gives them) that are to be there as that one has them."""
+    `put_back`: (a commit or tree, files as `differing` gives them) that are to be there as that one has them.
+    `beside`: (what `pinned` gives, its own `put_back`) of a second repository, whose copy lies beside this one as it does itself."""
     began = time.monotonic()
     out = {"status": "Unknown", "reason": start.get("reason", "baseline unavailable")}
     temporary, check = None, {}
@@ -228,7 +255,7 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
             out["reason"] = "stopped by ccx stop: not run"
             return out
         # Absolute references into the source would test the modified tree instead of the clone.
-        if start["repo"].replace("\\", "/").casefold() in cmd.replace("\\", "/").casefold():
+        if any(x["repo"].replace("\\", "/").casefold() in cmd.replace("\\", "/").casefold() for x in (start, *(beside or ())[:1])):
             out["reason"] = "command references the source tree by absolute path"
             return out
         temporary = Path(tempfile.mkdtemp(prefix="baseline-tree-", dir=run_dir)).resolve()
@@ -237,11 +264,13 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
         tree = temporary / "tree"
         hooks = temporary / "empty-hooks"
         hooks.mkdir()
-        _git(temporary, "-c", f"core.hooksPath={hooks}", "clone", "--shared", "--no-checkout", "--",
-             start["repo"], str(tree))
-        _git(tree, "config", "core.hooksPath", str(hooks))
-        for key, value in start["git_options"].items():
-            _git(tree, "config", key, value)
+        if beside:
+            tree, other = _side_by_side(tree, start["repo"], beside[0]["repo"])
+            _clone(beside[0], other, hooks)
+            _git(other, "checkout", "--detach", beside[0]["head"])
+            if beside[1]:
+                _put_back(other, *beside[1])
+        _clone(start, tree, hooks)
         if start.get("archive"):
             # Populate HEAD/index without running Git smudge filters or checkout hooks. In particular,
             # an LFS filter must not download data merely to reconstruct bytes already in the snapshot.
@@ -264,7 +293,7 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
         probe.mkdir()
         (probe / "sitecustomize.py").write_text(_IMPORT_PROBE, encoding="utf-8", newline="")
         evidence = temporary / "import-origins"
-        env = _baseline_environment(Path(start["repo"]), tree / start["relative_cwd"], probe, evidence)
+        env = _baseline_environment([Path(x["repo"]) for x in (start, *(beside or ())[:1])], tree / start["relative_cwd"], probe, evidence)
         check = runner(cmd, tree / start["relative_cwd"], timeout, log_dir=run_dir, log_name=name, env=env,
                        **({} if stop_file is None else {"stop_file": stop_file}))
         out = {"status": "Pass" if check["passed"] else "Fail", "head": start["head"], "check": check}
@@ -276,8 +305,8 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
         elif not check["passed"] and (not origins or any(
                 Path(p).resolve().is_relative_to(Path(start["repo"]).resolve()) for p in origins)):
             out.update(status="Unknown", reason="baseline import origins unavailable or reference source tree")
-    except (OSError, ValueError, subprocess.TimeoutExpired, zipfile.BadZipFile):
-        out = {"status": "Unknown", "reason": "baseline checkout or command could not run",
+    except (OSError, ValueError, subprocess.TimeoutExpired, zipfile.BadZipFile) as e:
+        out = {"status": "Unknown", "reason": str(e) if isinstance(e, NotBeside) else "baseline checkout or command could not run",
                **({"check": check} if own_files.kept(check) else {})}
     finally:
         if temporary is not None and temporary.parent == run_dir.resolve():
@@ -327,12 +356,13 @@ class Checks:
     """One baseline per distinct command; each actual attempt retains its own check and log paths."""
     def __init__(self, cfg: dict, cwd: Path, run_dir: Path, record: dict, runner, enabled: bool, *,
                  start: dict | None = None, mark_attempt: bool = True, stop_file: Path | None = None,
-                 snapshot=None, reach=None):
+                 snapshot=None, reach=None, beside=None):
         self.cwd, self.run_dir, self.record, self.runner = cwd, run_dir, record, runner
         self.snapshot, self.tree = snapshot, None   # #1054: snapshot(cwd) as the latest check left it
         self.timeout = int(cfg["defaults"].get("check_timeout_sec", 900))
         self.sensitivity = (cfg.get("check") or {}).get("sensitivity", "off")
         self.reach = reach if self.sensitivity == "reach" else None      # check_reach.before
+        self.beside = beside                 # alongside.Second.before_check
         if self.sensitivity == "reach":      # it asks another question than the comparison with the dispatch tree below
             self.sensitivity = "off"
         self.on_fail = (cfg.get("check") or {}).get("baseline") == "on_fail"
@@ -369,6 +399,7 @@ class Checks:
             checks.append(not_run)
             return not_run
         look = self.reach() if self.reach else None        # before the check writes anything
+        look_beside = self.beside(self) if self.beside else None
         if self.stop_file is not None:
             kwargs["stop_file"] = self.stop_file
         check = self.runner(cmd, self.cwd, self.timeout, log_dir=self.run_dir,
@@ -391,6 +422,8 @@ class Checks:
             self.record["check_sensitivity"] = "unknown"
         if look and check.get("passed") is True:
             look(check)
+        if look_beside and check.get("passed") is True and not self.record.get("git_held"):
+            look_beside(check)
         if (self.start is None or check.get("broken") or check.get("stopped")
                 or (check["passed"] and self.sensitivity == "off")):
             return check
@@ -442,6 +475,6 @@ class Checks:
 def log_fields(check: dict) -> dict:
     return {k: check[k] for k in ("stdout_path", "stderr_path", "stdout_truncated", "stderr_truncated",
                                 "baseline_comparison", "new_failures", "sensitivity", "fixed_cases",
-                                "sensitivity_seconds", "sensitivity_hint", "reached", "reached_why",
+                                "sensitivity_seconds", "sensitivity_hint", "reached", "reached_why", "reached_beside", "reached_beside_why", "tests_beside",
                                 "program_from_task_dir", "programs_passed_over", "none_ran", "unconfirmed", "weak", "note", "login_hint",
                                 "own_files_changed", "own_files_longer") if k in check}
