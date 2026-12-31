@@ -71,7 +71,7 @@ from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, rece
                        soft_verdicts, verify, verify_builtin)
 from .writers import BASE_CONTENT_CHECK, HANDOFF_CONTENT_CHECK, implementation_writers, inherit_writers
 from .workspace import (HANDOFF_TIMEOUT, _git, bash_form, chain_snapshot, commit_state, diffstat,  # noqa: F401
-                        handoff_content_matches, handoff_visible, handover_border, keep_start, make_worktree, mark_run_end, place_preview,
+                        handoff_content_matches, handoff_visible, handover_border, keep_start, make_worktree, mark_run_end,
                         full_tree, run_check, run_snapshot, undo, undo_snapshot, worktree_repo, write_end_tree)
 
 AGENTS = DELEGATE_AGENTS
@@ -1933,8 +1933,6 @@ def _until_published(p: Paths, req: Request, beat: _Beat, goes_on: bool) -> cont
 def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_from: str | None) -> None:
     """A one-time yes that this run came with is used up here, and not for a run that would not start for want of a copy."""
     if req.before_start:
-        if req.worktree and req.mode == "write" and not prev:
-            place_preview(req.cwd, req.branch_name, req.worktree_base, req.branch_preview)       # raises where it could not be made
         folders.before_a_yes(p, cfg, req.mode, req.no_copy, req.cwd.resolve(), on_from)
         req.before_start(req, prev, not_held)
         req.before_start = None

@@ -986,8 +986,8 @@ def _run_task(a, admission, held) -> int:
     if not_taken := role and roles.notice(role_settings, runs_with):
         print(f"ccx: {not_taken}", file=sys.stderr, flush=True)
     named = getattr(a, "branch", None)
-    if (copy := a.worktree and apply_mode(_run_spec(a, text))["mode"] == "write") and a.bg or named is not None:
-        try:                                     # the place and the branch, as the run itself would refuse them
+    if (copy := a.worktree and apply_mode(_run_spec(a, text))["mode"] == "write") or named is not None:
+        try:                                     # the place and the branch, as the run itself would refuse them, before a yes is used up
             if named is not None and (before or not copy):
                 raise ValueError(BRANCH_NEEDS)
             place_preview(folder, named, getattr(a, "base", None), branch)

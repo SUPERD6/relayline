@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from . import holds, ledger, queue as wq, runlinks
+from .gitpaths import place_of
 from .osproc import git_exe, pid_alive
 from .runners import same_process
 from .verdicts import receipt_matches
@@ -106,7 +107,7 @@ def _here(cwd: Path, root: Path) -> bool:
     top = _top(str(root))
     if top:
         tops.add(canonical(top))
-    return worktree_repo(cwd) in tops
+    return worktree_repo(cwd) in tops or any(place_of(d, t) for d in cwd.parents for t in tops)       # its drive may be away
 
 
 def runner(root: Path) -> dict | None:

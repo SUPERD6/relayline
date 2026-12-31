@@ -75,8 +75,28 @@ def _named_folder(root: Path, wt: Path, location: str, look: bool = False) -> No
     """Get the folder that worktree.location names ready for this project, with the note by which ccx knows later whose the
     worktrees in it are. Raises before anything is made when it cannot be used; `look`: only that."""
     folder = canonical(location)
+    try:
+        _use_folder(root, wt, folder, look)
+    except OSError as e:                     # there, and locked or read-only
+        if isinstance(e, NoPlace):
+            raise
+        said = f"worktree.location: {folder} cannot be used now ({e.strerror or e}); nothing was started"
+        raise (diskroom.DiskFull if diskroom.is_full(e) else NoPlace)(said) from e
+
+
+def place_away(worktree: str | None) -> str | None:
+    """Why this worktree cannot be reached now, when the whole folder that the worktrees were put in is not there (its drive is
+    not plugged in). None when it is there, or when it alone is gone: somebody deleted that one."""
+    at = Path(worktree) if worktree else None
+    if at is None or not made_by_ccx(at) or at.parents[2].is_dir():
+        return None
+    return (f"its work so far is in {at}, and there is no folder {at.parents[2]} now. Plug in its drive, then go on; "
+            "when it is gone for good, make that folder again: what was in it is then done anew")
+
+
+def _use_folder(root: Path, wt: Path, folder: Path, look: bool) -> None:
     if not folder.is_dir():
-        raise NoPlace(f"worktree.location: there is no folder {folder}. Make it first, or set another place")
+        raise NoPlace(f"worktree.location: there is no folder {folder}. Plug in its drive or make it first, or set another place")
     if folder.is_relative_to(root):
         raise NoPlace(f"worktree.location: {folder} is in the project itself; for that, set it to inside")
     if wt.parent.parent != folder / SIBLING_WORKTREE_DIR:

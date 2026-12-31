@@ -34,7 +34,7 @@ from ..receipt import alone, compact, more_tokens, queue_token_hint, stop_note
 from ..runners import proc_start, still_at_work
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
 from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches, to_be_seen
-from ..workspace import BranchUnavailable, NoPlace, branch_start, canonical, run_check, worktree_repo
+from ..workspace import BranchUnavailable, NoPlace, branch_start, canonical, place_away, place_preview, run_check, worktree_repo
 from .common import _caller, _out, answer_out, other_mode, resolve, user_file
 from .list_on import BG, afterwards, held_up, left_alone, news
 from ..gitconfig import said_held
@@ -225,7 +225,7 @@ def _start(a, root: Path) -> int:
     approved = a.grant is not None or a.approved or bool(getattr(a, "nod", None))
     if a.grant is not None or (info and a.approved):
         from ..grant_dispatch import prepare
-        if no := _none_here(a, p, root):
+        if no := _none_here(a, p, root) or _no_place(a, p, root):
             return _refused_batch(a, root, {"delegated": False, **no},
                                   os.environ.get(BG))
         try:
@@ -924,6 +924,30 @@ def _no_day_money(it: dict, why: str) -> dict:
     return {"id": it["id"], "status": it["status"], "skipped": why + then, "refused": "day_money"}
 
 
+def _no_place(a, p, root: Path) -> dict | None:
+    """Why none of the pieces that would start first can: each needs a worktree, and the folder for those is not there. Like
+    `_none_here`, before a one-time yes is used up."""
+    cfg = load_config(p)
+    q = wq.view(wq.with_parents_closed(wq.judged(p, wq.load(root))), wq.failure_limit(cfg))
+    if a.q_cmd == "resume" and any(it["status"] == "doing" for it in q["items"].values()):
+        return None                                    # as there: a run that has finished is taken first
+    items = _ready(a, q, bool(getattr(a, "gate", False)))
+    items = items[:int(a.max or cfg["defaults"].get("max_parallel", 3))]
+    tree = _place(root, [it["id"] for it in items if _writer(it)], {}, {"git": None, "clean": None, "turns": True, "shared": []})
+    said = {}
+    for it in items:
+        why = place_away(it.get("worktree")) if it.get("resume") else None
+        if not why and not it.get("resume") and _writer(it) and _own_copy(it, tree):
+            try:
+                place_preview(root)
+            except NoPlace as e:
+                why = str(e)
+        if not why:
+            return None
+        said.setdefault(why, []).append(it["id"])
+    return {"refused": "no_folder", "why": "; ".join(f"{', '.join(ids)}: {why}" for why, ids in said.items())} if said else None
+
+
 def _none_here(a, p, root: Path) -> dict | None:
     """Why no piece this batch would start can start: each one names an AI whose program is not here (#1663), a module
     that is off, or one that would go on for money, so a one-time yes would be used up for nothing. None once one may, or
@@ -1158,6 +1182,11 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         if _lost_fix_origin(p, it):
             return {"id": it["id"], "skipped": "the fix run cannot be identified, so its job limits cannot be checked",
                     "next": _manual_next(it)}
+        if it.get("resume") and (why := place_away(it.get("worktree"))):
+            wq.update(root, it["id"], summary=why[:300])
+            if got is not None:
+                got["stop"] = {"stopped": "no folder", "ask": why}
+            return {"id": it["id"], "status": it.get("status", "todo"), "skipped": why}
         m = mode_of(it)                                      # before SPLIT_HINT is added (see mode_of)
         preview = None
         if "from_branch" in it and not it.get("resume"):
@@ -1660,8 +1689,8 @@ def _copy_of(rec: dict, root: Path) -> dict:
 
 
 def _copy_gone(it: dict) -> bool:
-    """Somebody deleted the copy that this piece, or run, worked in."""
-    return bool(it.get("worktree")) and not os.path.isdir(it["worktree"])
+    """Somebody deleted the copy that this piece, or run, worked in. Not so when the drive it is on is not here."""
+    return bool(it.get("worktree")) and not os.path.isdir(it["worktree"]) and not place_away(it["worktree"])
 
 
 def _in_the_way(it: dict, there: list[dict], root: Path, st: dict) -> bool:
@@ -2443,6 +2472,9 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 last = runs[-1] if runs else {}
                 stopped = _stopped(p, last or {"run_id": it.get("live")})
                 copy = _copy_of(last, root)                # nobody had written it down yet
+                if why := place_away(copy.get("worktree")):         # what it did cannot be looked at now: it stays as it is
+                    done.append({"id": it["id"], "status": "doing", "run": last["run_id"], "skipped": why})
+                    continue
                 if not _copy_gone(copy) and (last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
                         and (last.get("result") or {}).get("status") in ("done", PARTIAL)
                         or last and stopped or last.get("state") == "finished" and (

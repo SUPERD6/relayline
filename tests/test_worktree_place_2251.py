@@ -1,5 +1,6 @@
 """The person says where the working folders go and what their branches are called (#2251), and ccx still knows later whose
 they are: to put a run in, take it out again, clear away what is in and leave everything else alone (#1949)."""
+import errno
 import json
 import os
 import socket
@@ -8,7 +9,8 @@ from unittest import mock
 
 import pytest
 
-from ccx import cli, closing, delegate, gitpaths, grant_dispatch, guardrails, leftover, printed, request, same_task, whochanged, workspace
+from ccx import cli, closing, gitpaths, grant_actions, grant_dispatch, grants, guardrails, leftover, printed, same_task, whochanged, workspace
+from ccx import queue as wq
 from ccx.commands import delegation
 from ccx.config import Paths
 from ccx.gitpaths import canonical
@@ -173,13 +175,76 @@ class TestPlace(AcceptEnv):
         self.q("run")
         assert {self.items()[one]["status"] for one in ids} == {"done"}
 
-    def test_a_yes_is_not_used_up_when_the_folder_is_gone(self):
-        self.folder.rmdir()
-        said, req = [], request.Request("codex", "edit shared.txt", cwd=self.work, mode="write", worktree=True)
-        req.before_start = lambda *a: said.append(a)
-        with mock.patch.dict(os.environ, self.env), pytest.raises(workspace.NoPlace, match="there is no folder"):
-            delegate._use_yes(req, Paths(self.hub), {}, None, None, None)
-        assert not said and req.before_start
+    def a_yes(self, argv, strength):
+        """A one-time yes to this command, as a person gives it."""
+        p, a = Paths(self.hub), cli.parse(list(argv))
+        if strength == "recorded":
+            op, guard = delegation.dispatch_op(a, self.work, executor="codex", mode="write", brief="edit shared.txt"), grants.cli_guard(p)
+        else:
+            op, guard = grant_dispatch.operation(p, a), grant_actions.guard(p)
+        gid = guard.draft(**op, strength=strength)["id"]
+        if strength == "recorded":
+            guard.record(gid, "test:issued")
+        else:
+            guard.approve(gid, type("Person", (), {"name": "test:person", "__call__": lambda self, said: grants.VERIFIED})())
+        return gid
+
+    def test_a_yes_is_not_used_up_while_the_folder_is_gone(self):
+        run = ("run", "--to", "codex", "--tier", "T1", "--mode", "write", "--review", "off", "--no-escalate", "--worktree", "--cwd", str(self.work),
+               "edit shared.txt")
+        self.q("add", "edit shared.txt", "--mode", "write", "--to", "codex", "--from-branch", "work", "--minutes", "5")
+        self.j("q", "budget", "10")
+        away = self.folder.with_name("away")
+        for strength, argv in (("recorded", run), ("verified", run), ("verified", ("q", "run", "--max", "1", "--from", "claude", "--cwd", str(self.work)))):
+            with mock.patch.dict(os.environ, self.env):
+                gid = self.a_yes(argv, strength)
+            n = 2 if argv[0] == "q" else 1
+            with_yes = (*argv[:n], "--grant", gid, *argv[n:])
+
+            def state():
+                return grants.read_rows(grants.ledger_path(Paths(self.hub)))[gid]["state"]
+            was, calls = state(), len(self.calls())
+            self.folder.rename(away)
+            r = self.ccx(*with_yes)
+            assert "there is no folder" in r.stdout + r.stderr and state() == was and len(self.calls()) == calls, r.stdout + r.stderr
+            away.rename(self.folder)
+            r = self.ccx(*with_yes)
+            assert len(self.calls()) > calls and state() == "done", r.stdout + r.stderr
+
+    def test_a_piece_half_done_on_the_drive_waits_for_it(self):
+        one = self.q("add", "edit shared.txt", "--mode", "write", "--to", "codex", "--from-branch", "work")["id"]
+        self.q("run")
+        it = self.items()[one]
+        assert Path(it["worktree"]).is_relative_to(self.folder)
+        wq.update(self.work, one, status="todo", resume="limit", failures=0)
+        away, calls = self.folder.rename(self.folder.with_name("away")), len(self.calls())
+        r = self.ccx("q", "run")
+        now = self.items()[one]
+        assert "there is no folder" in r.stdout and '"no folder"' in r.stdout and len(self.calls()) == calls, r.stdout + r.stderr
+        assert (now["status"], now["resume"], now["run"], now.get("failures") or 0) == ("todo", "limit", it["run"], 0)
+        assert (self.work / "shared.txt").read_text(encoding="utf-8").strip() == "base"
+        # one that ended while the queue was cut off: what it did is not looked for, nor done over, until the drive is back
+        wq.update(self.work, one, status="doing", resume=False, live=it["run"], run=None, worktree=None, branch=None)
+        r = self.ccx("q", "resume")
+        now = self.items()[one]
+        assert "there is no folder" in r.stdout and (now["status"], now["live"]) == ("doing", it["run"]), r.stdout + r.stderr
+        assert len(self.calls()) == calls
+        away.rename(self.folder)
+        self.q("resume")
+        now = self.items()[one]
+        assert (now["status"], now["run"], now["worktree"]) == ("done", it["run"], it["worktree"]) and len(self.calls()) == calls
+        wq.update(self.work, one, status="todo", resume="limit")
+        self.env["FAKE_WRITE"] = "shared.txt=more"
+        said = self.q("run")
+        now = self.items()[one]
+        assert now["status"] == "done", json.dumps([now, said])
+        assert now["worktree"] == it["worktree"] and self.rec(now["run"])["resumed_from"] == it["run"]
+
+    def test_a_folder_that_takes_nothing_is_told_like_one_that_is_gone(self):
+        wt = workspace.worktree_path(canonical(self.work), A, str(self.folder))
+        for no, kind in ((errno.EROFS, workspace.NoPlace), (errno.EACCES, workspace.NoPlace), (errno.ENOSPC, workspace.diskroom.DiskFull)):
+            with mock.patch.object(Path, "mkdir", side_effect=OSError(no, os.strerror(no))), pytest.raises(kind, match="cannot be used now"):
+                workspace._named_folder(canonical(self.work), wt, str(self.folder))
 
     def test_a_place_a_name_and_a_start_together_from_the_background_to_what_is_taken_in(self):
         git(self.work, "switch", "-qc", "topic/next")

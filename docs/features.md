@@ -2339,8 +2339,10 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `--branch fix-login` makes it `fix-login-<run_id>`. The run id is always at the end, so the name is a new one and ccx
   knows the branch again when it merges or clears away. Pieces of a list and of `ccx batch` stay on `ccx/<run_id>`. Add
   `--dry-run` to see the folder, the branch (with `RUN_ID` in it) and the commit it starts from; nothing is made. A folder
-  that is not there, one inside the project and a name git does not take are refused before anything starts; a list then
-  stops with its pieces still to do, none of them counted as failed. On a drive
+  that is not there, one inside the project and a name git does not take are refused before anything starts. While the
+  folder is not there or takes nothing (its drive is not plugged in), a list stops with its pieces still to do, none counted as failed, and the
+  work so far of a half-done one waits on the drive; `ccx batch` skips the pieces that need it and does the others; a one-time yes
+  is not used up. On a drive
   that can be unplugged name a folder on it, not the empty folder it is mounted at: that one is there without the drive
   too, and `git worktree lock` the worktrees on it, or git forgets them after some months; `ccx project prune` leaves a locked one alone until `git worktree unlock`. With `--base upstream` the run fetches first, so it can start from a newer commit than `--dry-run` showed.
   **Start on another branch (experimental, tested with fake agents).** Use
