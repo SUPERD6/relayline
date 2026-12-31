@@ -120,6 +120,70 @@ class TestAStartThatFailed(NodEnv):
         self.assertEqual((now["resume"], now["run"] != it["run"], now["failures"]), (False, True, 1), now)
 
 
+class TestARunThatNeverBegan(NodEnv):
+    """A start can fail before its record is written (no key, say). Its folder holds the words only: that is no damaged record,
+    and says nothing of the job's limits (#1179)."""
+    LIMITS = {"not_these": ["codex"]}
+
+    def refused(self, req, p):
+        (p.runs / req.run_id / "brief.md").write_text(req.brief, encoding="utf-8")
+        raise ValueError("it needs the environment variable SOME_KEY")
+
+    def start(self, piece, run, **more):
+        with mock.patch.object(workqueue, "run", run):
+            return workqueue._one({**self.item(piece), **more}, self.work, "claude", paths(), load_config(paths()))
+
+    def test_it_starts_once_what_was_missing_is_there(self):
+        self.answers(one=[DONE])
+        one = self.add("one")
+        for failures in (1, 2):
+            row = self.start(one, self.refused)
+            self.assertIn("SOME_KEY", row.get("error", ""), row)
+            self.assertEqual((self.item(one)["failures"], self.item(one)["run"]), (failures, row["run"]))
+        row = self.start(one, workqueue.run, _retry_reason="the key is there now")
+        self.assertEqual((row.get("status"), len(self.asked("one"))), ("done", 1), row)
+
+    def test_the_limits_of_the_run_before_it_still_hold(self):
+        self.answers(one=[DONE])
+        one, p = self.add("one"), paths()
+        before = ledger.new_run_id(p)
+        ledger.write_record(p.runs / before, {"run_id": before, "to": "claude", "ok": False, "state": "finished", "kind": "error",
+                                              "attempts": [{"kind": "error"}], "job_limits": self.LIMITS})
+        wq.update(self.work, one, run=before)
+        for _ in range(2):
+            self.start(one, self.refused)
+        self.assertEqual(self.item(one)["again_of"], before)
+        self.start(one, workqueue.run)
+        rec = ledger.load_run(p, self.item(one)["run"])
+        self.assertEqual((rec["job_limits"], rec["route"]["again_of"]), (self.LIMITS, before))
+
+    def test_a_damaged_record_after_it_still_stops_the_piece(self):
+        self.answers(one=[DONE])
+        one = self.add("one")
+        self.start(one, self.refused)
+
+        def broke(req, p):
+            (p.runs / req.run_id / "run.json").write_text("{ half", encoding="utf-8")
+            raise OSError("refused")
+        self.start(one, broke)
+        row = self.start(one, workqueue.run)
+        self.assertIn("job limits cannot be checked", row.get("skipped", ""), row)
+        self.assertEqual(self.asked("one"), [])
+
+    def test_a_fix_with_unknown_tries_is_still_known_after_it(self):
+        """By hand, each time: the start that failed does not hide which fix run the piece goes on from."""
+        self.answers(one=[DONE])
+        one, p = self.add("one"), paths()
+        fix = ledger.new_run_id(p)
+        ledger.write_record(p.runs / fix, {"run_id": fix, "to": "claude", "ok": False, "state": "finished", "kind": "error",
+                                           "review_round": 1, "resumed_from": ["7"], "attempts": [{"kind": "error"}], "job_limits": self.LIMITS})
+        wq.update(self.work, one, run=fix, status="failed", failures=1, tries_incomplete=True, tries=[{"run": fix, "why": "x"}])
+        self.assertIn("SOME_KEY", self.start(one, self.refused, _retry_reason="again").get("error", ""))
+        row = self.start(one, workqueue.run, _retry_reason="again")
+        self.assertEqual(row.get("status"), "done", row)
+        self.assertEqual(ledger.load_run(p, row["run"])["job_limits"], self.LIMITS)
+
+
 def test_only_the_first_failure_and_while_a_try_is_left_to_begin_anew():
     it, cfg = {"id": "q1", "run": "r1", "resume": "answer"}, {}
     first = nod.not_begun(None, it, {}, cfg, "ValueError: x")
