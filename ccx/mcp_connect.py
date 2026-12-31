@@ -283,7 +283,7 @@ def add(p: Paths, project: Path, only: list[str] | None = None, *, jobs: str | N
                                        "run `ccx mcp add --apply` again") from again
                 raise
         o = _options(want)
-        does = f"--jobs {o.jobs}{' --rules-ok' if o.rules_ok else ''}"
+        does = f"--jobs {o.jobs}{' --tasks' if o.tasks else ''}{' --rules-ok' if o.rules_ok else ''}"
         try:
             plan.do(f"{label}: {'change' if old else 'add'} the MCP server {name} in {client.file()}, {does} ("
                     + ("only in this folder" if client.per_project else

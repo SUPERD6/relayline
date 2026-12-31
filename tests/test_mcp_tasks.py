@@ -152,7 +152,7 @@ class TestTasks(unittest.TestCase):
     def test_the_wait_goes_on_when_another_takes_over_and_when_a_review_is_answered(self):
         c = self.client("--tasks")
         for word, key, value in (("no-quota", "moved", "codex -> claude"), ("issues", "review", "pass")):
-            rid = c.call("run", task=f"add a file. practice: {word}", to="codex", mode="write")["id"]
+            rid = c.call("run", task=f"add a file. practice: {word} practice: slow 3", to="codex", mode="write")["id"]
             task = c.ask("show", id=rid, wait=600)
             self.assertEqual(task["resultType"], "task")
             end = data(c.follow(task)[-1]["result"])
@@ -230,16 +230,32 @@ class TestRecords(JobsEnv):
 
     def test_what_comes_back_is_waited_for_on(self):
         tasks, runs, hub = self.tasks(), Paths(self.hub).runs, Path(self.hub)
+
+        def move(a, b):
+            for left in range(40, -1, -1):                 # Windows: another program may look at a new file for a moment
+                try:
+                    return a.rename(b)
+                except PermissionError:
+                    if not left:
+                        raise
+                    time.sleep(0.25)
         for part in ("job", "diff"):
             rid = self.record(ccx_pid=os.getpid(), host=socket.gethostname())
             task, record = f"{part}:{rid}:{int(time.time())}", runs / rid / "run.json"
             kept, away = record.read_bytes(), hub.with_name(hub.name + "-away")
             for gone, back in ((lambda: record.write_bytes(b"{"), lambda: record.write_bytes(kept)),
-                               (lambda: hub.rename(away), lambda: (shutil.rmtree(hub, ignore_errors=True), away.rename(hub)))):
+                               (lambda: move(hub, away), lambda: move(away, hub))):
                 for do, unread in ((gone, 1), (back, 0)):
                     do()
                     now = tasks.answer("tasks/get", {"taskId": task}, CAN, mcp_handoff.Endpoint.told)
                     self.assertEqual((now["status"], len(tasks.unread)), ("working", unread), now)
+                    self.assertEqual("running" in now["statusMessage"], not unread, now)
+        upto = self.jobs.call("ccx_show", {})["upto"]
+        for do in (lambda: move(hub, away), lambda: move(away, hub)):      # and no job is noted as failed meanwhile
+            do()
+            now = tasks.answer("tasks/get", {"taskId": f"news:{upto}:{int(time.time())}"}, CAN, mcp_handoff.Endpoint.told)
+            self.assertEqual(now["status"], "working", now)
+        self.assertEqual(self.jobs.call("ccx_show", {"since": upto}), {"upto": upto})
 
     def test_a_job_whose_ccx_dies_ends_the_wait(self):
         tasks, alive = self.tasks(), subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
@@ -283,7 +299,7 @@ class TestWithoutAProcess(unittest.TestCase):
     def test_what_may_pass_is_waited_for_and_then_told(self):
         here = self.jobs.p.hub
         for exc, hub, words in ((Unreadable("being written"), here, "being written"), (KeyError("x"), here, "KeyError"),
-                                (Rejected("nothing was done"), here / "away", "nothing was done")):
+                                (None, here / "away", "not there now"), (None, here / ("x" * 5000), "not there now")):
             tasks = self.tasks = mcp_tasks.Tasks(self.jobs)
             with self.subTest(exc), mock.patch.object(self.jobs.p, "hub", hub), \
                     mock.patch.object(mcp_tasks.time, "monotonic", return_value=1000.0) as clock:

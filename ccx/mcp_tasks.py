@@ -6,6 +6,7 @@ id says what is waited for and since when, so a new connection can answer it too
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from datetime import datetime, timezone
@@ -73,17 +74,7 @@ class Tasks:
             raise Fault(-32602, "Unknown task")
         kind, about, since = (x for x in got.groups() if x)
         args = {"since": about} if kind == "news" else {"id": about} | ({} if kind == "job" else {"part": kind})
-        error, sure = False, self.jobs.p.hub.is_dir()      # not there: a drive that is away for a moment
-        try:
-            now = self.jobs.call("ccx_show", args)
-            sure = sure and not _lost(now)
-        except Exception as exc:  # noqa: BLE001 — one odd record must not end the connection
-            none = type(exc) is Rejected and sure          # what an ordinary look says of a job that is not here
-            if none and not self._damaged(about):
-                raise Fault(-32602, str(exc)) from None
-            now = {"error": f"the record of {about} cannot be read" if none else str(exc) if isinstance(exc, Rejected) else
-                   f"ccx could not do this ({type(exc).__name__})"}
-            error, sure = True, False
+        now, error, sure = self._look(about, args)
         if method != "tasks/get":                          # ccx asks nothing, and to wait no longer does not stop the job:
             return {}                                      # ccx_decide does
         waited = max(0.0, time.time() - int(since))
@@ -97,6 +88,23 @@ class Tasks:
         result = told(now, error)
         self.jobs.count("ccx_show", args, now, len(result["content"][0]["text"]), waited)
         return self._shape(task, "completed", now) | {"result": result}
+
+    def _look(self, about: str, args: dict) -> tuple[dict, bool, bool]:
+        """(what ccx_show says, is that an error, is it sure). Not sure: it may be another thing in a moment. Raises Fault
+        when there is no such job, after a second look: a record may have been in the middle of being replaced."""
+        for _ in range(2):
+            if not os.path.isdir(self.jobs.p.hub):         # a drive that is away: a look now would note its jobs as failed
+                return {"error": "the folder with ccx's records is not there now"}, True, False
+            try:
+                now = self.jobs.call("ccx_show", args)
+                return now, False, not _lost(now)
+            except Exception as exc:  # noqa: BLE001 — one odd record must not end the connection
+                said = str(exc) if isinstance(exc, Rejected) else f"ccx could not do this ({type(exc).__name__})"
+                if type(exc) is not Rejected:
+                    return {"error": said}, True, False
+            if self._damaged(about):
+                return {"error": f"the record of {about} cannot be read"}, True, False
+        raise Fault(-32602, said)
 
     def _damaged(self, rid: str) -> bool:
         """Is there a record of this id that cannot be read? One that can is of another project."""

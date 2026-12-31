@@ -112,7 +112,7 @@ without news. A shorter `wait`, and a client that does not say it can follow a t
 
 - To stop waiting is not to stop the job: when the client cancels the task, the job goes on. `ccx_decide` with `stop` ends it.
 - ccx keeps nothing for a task. The job runs outside the client either way, and the same task can be asked about after a restart;
-  the answer is always how the job stands then. When its record is gone or cannot be read for 5 minutes, the wait ends and says so.
+  the answer is always how the job stands then. When its record cannot be read for 5 minutes, or is gone, the wait ends and says so.
 - Claude Code 2.1.358 in a terminal went on talking and got the result as a message of its own. Codex 0.180.0 waited in
   the call, also past its `tool_timeout_sec`. Both are the real programs with a made-up model and the pretend AIs of `practice`, on Linux
   (2026-12-31); neither was tried with a real model, on Windows or in a desktop app. When a client does what you do not expect, take the option out again.
