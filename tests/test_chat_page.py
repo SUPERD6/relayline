@@ -498,14 +498,24 @@ def test_made_up_data_has_no_overview_of_the_real_projects(served):
 
 # -- its words, and that it can be served from elsewhere later
 
+def _inside(js: str, at: int) -> str:
+    """The first argument of a call whose bracket opens just before `at`."""
+    depth = 0
+    for end in range(at, len(js)):
+        depth += (js[end] in "([{") - (js[end] in ")]}")
+        if depth < 0 or not depth and js[end] == ",":
+            return js[at:end]
+    return js[at:]
+
+
 def test_both_languages_have_every_word_the_page_asks_for():
     js = (STATIC / "chat.js").read_text(encoding="utf-8")
     assert WORDS["zh"].keys() == WORDS["en"].keys()
     asked = set(re.findall(r'\bt\("(\w+)"[,)]', js))
     assert len(asked) > 40 and asked <= WORDS["en"].keys(), asked - WORDS["en"].keys()
-    either = {w for one in re.findall(r"\bt\(([^?\n]*\?.*)", js) for w in re.findall(r'^[^?]*\? "(\w+)"(?: : [^?"]*"(\w+)"\))?', one)[0:1] for w in w if w and not w.endswith("_")}
+    either = {w for m in re.finditer(r'\bt\((?!")', js) for w in re.findall(r'[?:] "(\w+)"', _inside(js, m.end())) if not w.endswith("_")}
     assert len(either) > 15 and "before_unknown_skip" in either and either <= WORDS["en"].keys(), either - WORDS["en"].keys()
-    judged = set(re.findall(r'proof [!=]== "(\w+)"', js))
+    judged = {*re.findall(r'proof [!=]== "(\w+)"', js), *(w for a in re.findall(r"\[([^\[\]]*)\]\.includes\(\w+\.proof\)", js) for w in re.findall(r'"(\w+)"', a))}
     assert "own_word" in judged and judged <= SPEC["words"]["proof"]["words"].keys(), judged
     for made in ("e_", "rev_", "rev_none_", "no_rev_", "why_", "proof_", "state_", "taken_", "c_", "g_", "n_"):
         assert any(k.startswith(made) for k in WORDS["en"]), made
