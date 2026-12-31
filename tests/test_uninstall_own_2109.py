@@ -272,7 +272,7 @@ class TestUninstallOwn(Env):
 
         def busy(*a):
             raise PermissionError("in use")
-        with patch.object(sync, "_comments_back", busy), patch.object(sync, "_write_bytes", side_effect=sync._write_bytes) as put:
+        with patch.object(sync, "comments_back", busy), patch.object(sync, "_write_bytes", side_effect=sync._write_bytes) as put:
             put.side_effect = lambda path, data, real=put.side_effect: busy() if data == SETTINGS else real(path, data)
             plan = sync.uninstall(self.p, apply=True)
         self.assertEqual(sorted("comments above" in w or "old layout" in w for w in plan.warnings), [True, True])

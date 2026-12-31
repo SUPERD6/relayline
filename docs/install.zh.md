@@ -399,6 +399,7 @@ ccx run --project "桌宠" "简报"          # 派进那个项目（先读它的
                                          # --force 跳过「太小」这一关和别的选谁做的建议，自主档位照旧（L1 改文件前要 --approved，L0 只出方案）
 ccx autonomy --project desk-pet         # 总管不用问能做多少：L0 / L1（默认）/ L2
 ccx sync [--apply] [--only skills,memory,hooks,mcp,command]
+ccx mcp add | status | remove | config 名字   # 用 MCP 把 AI 工具接到这个项目（mcp-jobs.zh.md）
 ccx doctor
 ```
 
