@@ -702,9 +702,12 @@ class Reads:
         if a.get("project"):
             self._known(everything, scope, lang)
         lost = scope and any(pid is None for pid, _ in everything["rows"].values())        # a record nobody can tell the project of
-        pending = any(job.unknown_start or scope in (None, job.project) for job in everything["starts"].values())
-        bad = [x for x in PARTS if x in only and (x in everything["unread"] or x == "jobs" and (lost or pending))]
-        out: dict = {"upto": everything["upto"], **({"unread": bad} if bad else {})}
+        lost = lost or any(job.unknown_start for job in everything["starts"].values())
+        bad = [x for x in PARTS if x in only and (x in everything["unread"] or x == "jobs" and lost)]
+        # These have no record yet: nothing is damaged, and no lane is theirs.
+        starting = [{"id": jid, "project": job.project, **({"gone": True} if job.awaiting_record.gone else {})}
+                    for jid, job in sorted(everything["starts"].items()) if job.awaiting_record and scope in (None, job.project)] if "jobs" in only else []
+        out: dict = {"upto": everything["upto"], **({"unread": bad} if bad else {}), **({"starting": starting} if starting else {})}
         if "projects" in only:
             out["projects"] = [x for x in everything["projects"]
                                if caller.kind != "ai" or x["id"] == scope]

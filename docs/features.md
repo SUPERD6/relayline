@@ -185,8 +185,8 @@ provides the same data for UI work; this change adds no page or frontend control
 
 After `ccx run --bg` or `ccx resume --bg` returns an ID, a task may still be preparing its worktree.
 For up to ten minutes, `ccx now`, the overview of `ccx ui` and the workbench show the ID as waiting for its first run record. This
-does not confirm execution or a queue entry. The API flags `jobs` as incomplete in `unread` until the job
-can be listed. If the local process has gone, check the ID before retrying. A recent start
+does not confirm execution or a queue entry. The API names it in `starting` until the job
+can be listed, and the chat page says that it is getting ready. If the local process has gone, check the ID before retrying. A recent start
 that cannot be assigned to a project counts towards `incomplete` without exposing its ID. The start marker
 contains no task text. The marker is written only after launch succeeds, including for runs started on the
 page or resumed automatically. A resume started with a button of the page has none yet. A log alone does not prove a launch. Once the run record exists, it takes precedence.

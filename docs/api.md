@@ -53,7 +53,7 @@ or `POST /api/v1/changes` with `"trial": true`. Keep the same project filter. Th
 ## Rules for who writes against it
 
 1. **Missing means not known.** A field marked "may be missing" that is not there is unknown or does not apply: never 0, "no" or "fine".
-   `look` names in `unread` the parts in which something could not be read: there a job or a sum may be missing.
+   `look` names in `unread` the parts in which something could not be read: there a job or a sum may be missing. A job sent to the background a moment ago is in `starting`, not in `jobs`.
 2. **Pass over fields you do not know; take a word you do not know as "cannot tell".** More will be added. An unknown `proof` or
    `review` is never shown as reviewed. The other way round ccx is strict: it turns down an argument it does not know.
 3. **`lane`, `can` and `proof` are all a list needs**: where a row goes, which buttons it has, how sure the result is. ccx worked them out
@@ -176,6 +176,7 @@ you get:
 | `needs` | `list:need`, may be missing | Oldest first |
 | `upto` | `text` | Where `changes` goes on from |
 | `unread` | `list:word:list`, may be missing | Something in these parts could not be read: what is there may not be all |
+| `starting` | `list:beginning`, may be missing | Sent to the background a moment ago and not in `jobs` yet; ten minutes at most |
 
 It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `changed`, `cannot`.
 
@@ -710,6 +711,16 @@ What today has cost, for all projects on that computer.
 |---|---|---|
 | `day` | `text` | YYYY-MM-DD, on that computer's clock |
 | `spent` | `money` | Everything ccx started today |
+
+### `beginning`
+
+A job that was sent to the background and has no record yet.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | `id` | What it will be listed as |
+| `project` | `id` | Its project; it may not be among `projects` yet |
+| `gone` | `flag`, may be missing | Its process has ended without a record: look at what is there before it is sent again |
 
 ### `counts`
 

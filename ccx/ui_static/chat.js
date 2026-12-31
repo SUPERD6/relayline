@@ -438,8 +438,9 @@
   const loose = n => h("li.card.ask", asks(n), replies(n, () => { opening = jobId = job = null; form = {job: n.id, kind: "answer", need: n.id, loose: n}; draw(); $("words").focus(); }));
   function list() {
     const running = data.jobs.filter(j => j.state === "running"), places = [...new Set(running.map(j => j.project))], alone = data.needs.filter(n => !data.jobs.some(j => j.need === n.id));
-    const odd = data.unread?.length > 0 && h("p.note", t("unread"));
-    if (!data.jobs.length && !alone.length) return odd || h("p.small", t("none_yet"));
+    const fresh = (data.starting || []).filter(s => !s.gone).length, gone = (data.starting || []).filter(s => s.gone).map(s => s.id);
+    const odd = [data.unread?.length > 0 && h("p.note", t("unread")), fresh > 0 && h("p.note", t("starting", {n: fresh})), gone.length > 0 && h("p.note", t("start_gone", {ids: gone.join(", ")}))].filter(Boolean);
+    if (!data.jobs.length && !alone.length) return odd.length ? odd : h("p.small", t("none_yet"));
     return [odd, [...LANES, ["", "unsure"]].map(([l, g]) => {
       const rows = data.jobs.filter(j => lane(j) === g), own = g === "needs" ? alone : [];
       const first = rows.length > 0 && g === (running.some(j => lane(j) === "doing") ? "doing" : "reviewing") && running.length;
@@ -658,7 +659,7 @@
     put("files", fileSign("box"), () => [filesView("box")]);
     put("aside", aside, asideView);
     put("reply", [answer, stray && confirm, test.open, othersLeft() && [queued, !$("say").value.trim()]], () => [stray && confirmCard(confirm), answer && (answer.secret ? secretCard() : answer.plan ? planCard(answer) : askCard(answer.ask)), othersLeft() && leftCard()]);
-    put("jobs", [data.jobs, data.needs, data.unread, jobId, minute], list);
+    put("jobs", [data.jobs, data.needs, data.unread, data.starting, jobId, minute], list);
     $("main").classList.toggle("open", !!(job || form)); $("job").hidden = !job && !form;
     put("jobTop", [job, data.needs, form && formKey(form), confirm, minute, innerWidth <= 1000], () => job ? jobTop() : form ? [jobHead(form.loose.ask, closeForm), form.loose.why && h("p.small", form.loose.why)] : []);
     put("jobForm", form && [formKey(form), !!form.secret, settled()], () => form ? formView() : []);

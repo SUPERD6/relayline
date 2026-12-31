@@ -569,6 +569,15 @@
     "spent": {"type": "money", "en": "Everything ccx started today", "zh": "今天 ccx 派出去的全部"}
    }
   },
+  "beginning": {
+   "en": "A job that was sent to the background and has no record yet",
+   "zh": "派到后台、还没有第一条记录的活",
+   "fields": {
+    "id": {"type": "id", "en": "What it will be listed as", "zh": "有了记录后用的编号"},
+    "project": {"type": "id", "en": "Its project; it may not be among `projects` yet", "zh": "哪个项目；可能还不在 projects 里"},
+    "gone": {"type": "flag", "optional": true, "en": "Its process has ended without a record: look at what is there before it is sent again", "zh": "进程已经退出，没留下记录：先看看有没有动过东西，再决定要不要重派"}
+   }
+  },
   "counts": {
    "en": "How many jobs are in each lane, also those not sent",
    "zh": "每栏几件，没传的也算",
@@ -681,7 +690,8 @@
     "more": {"type": "text", "optional": true, "en": "There are more jobs: send it as `before`", "zh": "清单还有，翻页时传它"},
     "needs": {"type": "list:need", "optional": true, "en": "Oldest first", "zh": "等你的事，等得久的在前"},
     "upto": {"type": "text", "en": "Where `changes` goes on from", "zh": "之后问变化从这里起"},
-    "unread": {"type": "list:word:list", "optional": true, "en": "Something in these parts could not be read: what is there may not be all", "zh": "这几块里有读不出来的东西，给出来的可能不全"}
+    "unread": {"type": "list:word:list", "optional": true, "en": "Something in these parts could not be read: what is there may not be all", "zh": "这几块里有读不出来的东西，给出来的可能不全"},
+    "starting": {"type": "list:beginning", "optional": true, "en": "Sent to the background a moment ago and not in `jobs` yet; ten minutes at most", "zh": "刚派到后台、还不在 jobs 里的，最多写十分钟"}
    }
   },
   "changes": {

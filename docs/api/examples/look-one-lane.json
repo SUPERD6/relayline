@@ -66,6 +66,13 @@
    "upto": "812",
    "unread": [
     "jobs"
+   ],
+   "starting": [
+    {
+     "id": "20261224-060215-b7c2",
+     "project": "p-3f9a12",
+     "gone": true
+    }
    ]
   },
   "made_up": true

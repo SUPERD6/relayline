@@ -441,10 +441,10 @@
     // A project can still accept tasks when its map failed to load. Never substitute another project's map.
     // Only what can be given work: a start without a record is no project yet, a board's project may have no map.
     const able = D.projects.filter(x => hasTask(x.tasks));
-    const shown = id => able.find(x => x.id === id) || chatProject(id);
     const only = D.start?.chat?.scoped && D.start.chat;      /* a window for one folder has one target, maybe a worktree of the map's project */
+    const shown = id => able.find(x => x.id === id) || (!only && chatProject(id));
     const pr = able.length && (shown(pid || history.state?.mapProject) || shown(MAPPID)
-      || (!only && CHATDRAFT && shown(CHATPROJECT))            /* a first run elsewhere does not take the text away */
+      || (CHATDRAFT && shown(CHATPROJECT))            /* a first run elsewhere does not take the text away */
       || (ms.length ? findProject(busiest(ms).id) : able[0]));
     if (!pr) return renderOverview();                 /* nothing worked on yet: the overview's first steps */
     const m = ms.find(x => x.id === pr.id);

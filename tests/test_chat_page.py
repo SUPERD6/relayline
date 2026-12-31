@@ -875,14 +875,14 @@ def test_a_job_that_is_only_getting_ready_is_not_called_unreadable(served, tmp_p
         b.call(reload)
         b.wait_for(f"{notes} !== ''")
         said = b.evaluate(notes)
-        assert "1 job was just sent" in said and "could not be read" not in said
+        assert "getting ready: 1." in said and "could not be read" not in said
         assert "20261231-081500-bbbb" in said and "20261231-081500-aaaa" not in said         # the one to look at before it is sent again
         assert (b.evaluate("document.querySelectorAll('.item').length") == 0) is empty
         assert "Nothing" not in b.evaluate("document.querySelector('#jobs').innerText") or not empty
         new["unread"] = ["jobs"]
         b.call(reload)
         b.wait_for(f"{notes}.includes('could not be read')")
-        assert "1 job was just sent" in b.evaluate(notes)
+        assert "getting ready: 1." in b.evaluate(notes)
     finally:
         b.close()
 
