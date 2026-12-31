@@ -442,8 +442,9 @@
     // Only what can be given work: a start without a record is no project yet, a board's project may have no map.
     const able = D.projects.filter(x => hasTask(x.tasks));
     const shown = id => able.find(x => x.id === id) || chatProject(id);
+    const only = D.start?.chat?.scoped && D.start.chat;      /* a window for one folder has one target, maybe a worktree of the map's project */
     const pr = able.length && (shown(pid || history.state?.mapProject) || shown(MAPPID)
-      || (CHATDRAFT && shown(CHATPROJECT))            /* a first run elsewhere does not take the text away */
+      || (!only && CHATDRAFT && shown(CHATPROJECT))            /* a first run elsewhere does not take the text away */
       || (ms.length ? findProject(busiest(ms).id) : able[0]));
     if (!pr) return renderOverview();                 /* nothing worked on yet: the overview's first steps */
     const m = ms.find(x => x.id === pr.id);
@@ -451,7 +452,6 @@
     if (!SNAP) {
       // Back to #/ must restore the map that was there before the first project switch.
       if (!pid && history.state?.mapProject !== pr.id) history.replaceState({...history.state, mapProject: pr.id}, "");
-      const only = D.start?.chat?.scoped && D.start.chat;      /* a window for one folder has one target */
       selectChatProject((only || pr).id);
     }
     let h = banner() + `<h1 data-map-project="${esc(pr.id)}">${t("map_title", {p: pr.name})}</h1>` + todayHTML() + unreadHTML();

@@ -554,7 +554,7 @@
     selected = row.key;
     if (!preserveStream && !quiet) {
       detail = null;
-      $("detail").replaceChildren(empty(t("正在读取","Loading"),row.title,"clock"));
+      $("detail").replaceChildren(empty(t("正在读取","Loading"),titleOf(row),"clock"));
     }
     // Move focus on entry only. A response arriving after Escape must not take it back.
     if (user) $("detail").focus({preventScroll:true});
