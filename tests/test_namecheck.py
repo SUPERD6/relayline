@@ -3,6 +3,7 @@ True positives are the two round-5 bugs (r5c `cmd_mem`, r5g `_brief_notes`), reb
 positives are the ones the design review found in the first prototype. Runs use fakes only."""
 import builtins
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -656,15 +657,15 @@ def head_snap(w):
 
 
 def refuse(monkeypatch, name, error):
-    """Reading the file `name` raises `error`, the other files read as usual."""
-    real = Path.read_bytes
+    """Opening the file `name` to read it raises `error` (untracked.file_bytes), the other files open as usual."""
+    real = os.open
 
-    def read_bytes(self):
-        if self.name == name:
+    def opened(path, *a, **k):
+        if os.path.basename(os.fspath(path)) == name:
             raise error
-        return real(self)
+        return real(path, *a, **k)
 
-    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    monkeypatch.setattr(os, "open", opened)
 
 
 def test_no_permission_in_the_changes_is_told(tmp_path, monkeypatch, capsys):
