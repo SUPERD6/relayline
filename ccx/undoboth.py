@@ -58,13 +58,16 @@ def undo(p, run_id: str, apply: bool = False, wrong: bool = False, piece: str | 
             _note(p, b, run_id, here, there, out)
         return out
     if side == "first":
-        return {**first(apply), "only": here}
+        out = {**first(apply), "only": here}
+        if out.get("applied"):
+            _note(p, b, run_id, here, there, out)
+        return out
     if not apply:
         out = {**first(False), "also": second(False)}
         if out.get("nothing_to_undo") and not out["also"].get("nothing_to_undo"):
             out["nothing_to_undo"] += f". In the second folder there is: see `also`, {plain(there)}"
         return out
-    sides = ((here, workspace._undo(p, run_id, grant_preview=True)), (there, {"folder": there, **workspace._undo(b, run_id, grant_preview=True)}))
+    sides = ((here, _look(p, run_id)), (there, {"folder": there, **_look(b, run_id)}))
     if any(_no(x) for _, x in sides):
         return {"run_id": run_id, "applied": False, "also": sides[1][1],
                 "refused": "nothing was changed in either folder: " + ". ".join(
@@ -91,30 +94,43 @@ def _all(folder: str) -> str:
 
 def _still(b: beside.Beside, run_id: str, there: str) -> tuple[str, ...]:
     """What the first folder's record says of the second one before that is put back: () when nothing is to be."""
-    out = workspace._undo(b, run_id, grant_preview=True)
+    out = _look(b, run_id)
     return () if out.get("nothing_to_undo") and not _no(out) else (_all(there),)
+
+
+def _look(p, run_id: str) -> dict:
+    """What --apply would do in the folder of this record. One that is gone, or whose record or git cannot be read, stays as it is
+    and does not stop the other one."""
+    try:
+        return workspace._undo(p, run_id, grant_preview=True)
+    except Exception as e:  # noqa: BLE001
+        return {"run_id": run_id, "refused": f"it cannot be looked at: {type(e).__name__}: {plain(str(e))[:300]}"}
 
 
 def _note(p, b: beside.Beside, run_id: str, here: str, there: str, out: dict, wrong: bool = False) -> None:
     """After the second folder: the run's own undone.json, and that of each run undone with it, speaks of both sides. What is still
     there of either is in its lists, by which every reader says "partly"."""
-    other, mark = read_json(b.runs / run_id / "undone.json")[0], f"{there}: "
-    other = other if isinstance(other, dict) else {}
-    left = {k: [mark + str(n) for n in other.get(k) or []] for k in UNDO_LISTS}
-    if not other:
-        left["not_restored"] = [*_still(b, run_id, there)]
-    for rid in dict.fromkeys((run_id, *(out.get("also_undone") or []), *(out["also"].get("also_undone") or []))):
+    mark = f"{there}: "
+    for rid in dict.fromkeys((run_id, *(out.get("also_undone") or []), *((out.get("also") or {}).get("also_undone") or []))):
+        if not beside.kept(p, rid):
+            continue
+        other = read_json(b.runs / rid / "undone.json")[0]
+        other = other if isinstance(other, dict) else {}
+        left = {k: [mark + str(n) for n in other.get(k) or []] for k in UNDO_LISTS}
+        if not other:
+            left["not_restored"] = [*_still(b, rid, there)]
         f = p.runs / rid / "undone.json"
         done, why = read_json(f)
         if why or done is not None and not isinstance(done, dict):
             continue
         fresh = done is None
         if fresh:                                # nothing was put back in the first folder: is there something?
-            was = landed.undo(p, rid, False)
+            was = _look(p, rid)
             nothing = bool(was.get("nothing_to_undo")) and not _no(was)
             if not other and nothing:
                 continue
-            done = {"ts": time.time(), "wrong": wrong, "not_compared": [], **lead.behind(), "as_before_here": nothing,
+            same = nothing and not (was.get("left_alone") or was.get("line_ends_left") or "could be compared" in was["nothing_to_undo"])
+            done = {"ts": time.time(), "wrong": wrong, "not_compared": [], **lead.behind(), "as_before_here": same,
                     **({} if nothing else {"not_restored": [_all(here)]})}
         lists = {k: [n for n in done.get(k) or [] if not str(n).startswith(mark)] + left[k] for k in UNDO_LISTS}
         now = {**{k: v for k, v in done.items() if k not in UNDO_LISTS}, **{k: v for k, v in lists.items() if v}}

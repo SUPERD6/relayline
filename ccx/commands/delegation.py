@@ -1522,7 +1522,7 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str, begin) -
                   model=model, effort=effort, provider=provider(last),
                   pinned=bool(last.get("pinned")), model_named=bool(model),
                   review=last.get("review_mode") or "auto", reviewer=reviewer_of(load_config(p), last), reviewer_kept=True,
-                  risk=last.get("risk"), also=(two := beside.second(last)) and Path(two))
+                  risk=last.get("risk"), also=(two := beside.second(last)) and last.get("mode") != "read" and Path(two) or None)
     # the earlier run's check: a typed one as it was, a plan's resolved again (ccx/plan_check.py::from_record)
     plan_check.take_from_record(req, last, load_config(p))
     inherit(req, last)

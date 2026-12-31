@@ -99,6 +99,7 @@ def go(p) -> None:
             broke.append(rid)
     snapshots.sweep(p)
     waits: set[str] = set()                  # runs not to be started again now
+    seconds: dict = {}                       # run id -> the working tree of its second folder
     works, later, looked = {}, [], 0.0       # run id or queue folder -> (its working tree, the id of the run that goes on
                                              # with it or the log, process)
     while True:
@@ -135,15 +136,16 @@ def go(p) -> None:
                 with failed(rid):
                     cwd = Path(rec["cwd"]) if rec else one["root"]
                     here = folderhold.tree(cwd)
+                    both = [here, *([folderhold.tree(Path(two))] if (two := beside.second(rec)) else [])]
                     if rec and (no := _never(p, cfg, rec)):
                         never[rid] = no
                     elif (len(works) >= int(cfg["defaults"].get("max_parallel", 3))
-                          or any(folderhold.shared(here, tree) for tree, *_ in works.values())
+                          or any(folderhold.shared(x, y) for x in both for k, (tree, *_) in works.items() for y in (tree, *seconds.get(k, ())))
                           or _not_now(p, cfg, rec.get("agent") or rec["to"] if rec else one["to"], cwd, beside.second(rec))
                           or rid in waits or rec and why_not_paid(p, cfg, rec.get("agent") or rec["to"], rec.get("model"))):
                         later.append(one)
                     elif started := _start(p, one) if rec else _start_list(p, one):
-                        works[rid] = here, *started
+                        works[rid], seconds[rid] = (here, *started), both[1:]
                     else:
                         looked = 0.0                        # `due` says why not
             if broke:

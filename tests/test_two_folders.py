@@ -3,6 +3,7 @@ saw in each, and undo takes both back or neither. Fake CLIs only. What the real 
 ccx/alongside.py."""
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -200,9 +201,10 @@ class TestUndo(TwoFolders):
     def undone(self, run):
         return self.hub / "ccx" / "runs" / run / "undone.json"
 
-    def left(self, run) -> list:
+    def left(self, run, stray=False) -> list:
         done = json.loads(self.undone(run).read_text(encoding="utf-8"))
-        self.assertEqual(done["as_before"], not done.get("not_restored"))
+        if not stray:                     # a file of somebody else's: whether all is as before is not asked then
+            self.assertEqual(done["as_before"], not done.get("not_restored"))
         return done.get("not_restored") or []
 
     def test_one_alone_and_then_the_rest(self):
@@ -257,6 +259,40 @@ class TestUndo(TwoFolders):
         second = self.out("resume", first, to=None, run=(), write={self.a / "app.py": "later a", self.b / "app.py": "later b"})["run_id"]
         self.undo(second, "--apply")
         self.assertEqual(self.files(), ["new a", "1", "new b", "1"])
+
+    def test_a_run_that_goes_on_after_a_stray_new_file_is_undone_with_the_first_on_both_sides(self):
+        for change in ({self.a / "app.py": "2", self.b / "later.py": "2"}, {self.a / "app.py": "2", self.b / "app.py": "2"}):
+            with self.subTest(str(change)):
+                first = self.both()["run_id"]
+                (self.a / "stray.txt").write_text("mine", encoding="utf-8")
+                later = self.out("resume", first, to=None, run=(), write=change)["run_id"]
+                out = self.undo(first, "--apply")
+                self.assertEqual((out["also_undone"], out["also"]["also_undone"]), ([later], [later]))
+                self.assertEqual((self.files(), self.text(self.b / "later.py"), self.left(first, True), self.left(later, True)), (self.OLD, None, [], []))
+                (self.a / "stray.txt").unlink()
+
+    def test_one_folder_that_is_gone_does_not_hold_the_other(self):
+        for gone, only, after in ((self.b, self.a, ["old\n", None]), (self.a, self.b, ["old\n", None])):
+            with self.subTest(only.name):
+                run = self.both()["run_id"]
+                gone.rename(gone.parent / "away")
+                out = self.undo(run, "--apply", code=2)
+                self.assertRegex(out["refused"], f"--only \"?{re.escape(str(only))}")
+                self.undo(run, "--apply", "--only", str(only))
+                self.assertEqual([self.text(only / "app.py"), self.text(only / ("new_a.py" if only == self.a else "new_b.py"))], after)
+                self.assertEqual(self.left(run), [f"{gone}: all it changed there"])
+                (gone.parent / "away").rename(gone)
+                self.undo(run, "--apply")
+                self.assertEqual(self.files(), self.OLD)
+
+    def test_what_the_second_side_kept_is_still_said_after_the_first(self):
+        run = self.both()["run_id"]
+        self.undo(run, "--apply", "--only", str(self.b))
+        f = self.hub / "ccx" / "alongside" / "runs" / run / "undone.json"
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "left_ignored": ["b.log"], "as_before": False}), encoding="utf-8")
+        self.undo(run, "--apply", "--only", str(self.a))
+        done = json.loads(self.undone(run).read_text(encoding="utf-8"))
+        self.assertEqual((done["left_ignored"], done["as_before"]), ([f"{self.b}: b.log"], False))
 
     def test_what_does_not_go_together(self):
         run = self.both()["run_id"]

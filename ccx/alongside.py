@@ -190,7 +190,9 @@ class Second:
             return
         if self.snap.get("chain_from") and first and not first.get("chain_from"):
             if anew := undo_snapshot(self.at):
-                self.snap = {**anew, "chain_broken": "the first folder was changed in between: both count from this run's own start"}
+                was, gap = self.goes_on_from, first.get("chain_gap")         # in the words by which an undo finds the runs that came later
+                self.snap = {**anew, "chain_broken": f"the first folder changed after run {was} ended: this run's undo counts from its own start on both sides",
+                             **({"chain_gap": {"after": was, "added": []}} if gap else {})}
         run_id = record["run_id"]
         b = beside.Beside(self.p.hub, self.p.guessed)
         self.dir, self.rec = b.runs / run_id, {"run_id": run_id}
