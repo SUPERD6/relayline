@@ -172,8 +172,9 @@ def _back(p, me: str, data: dict, peek: bool) -> str:
             save(project.commit_handoff)
     except Exception as e:  # noqa: BLE001 — one that cannot be read must not hide what follows
         hooktimeout.note(e, "handoffs")
+        project.handoff_for_me = False
     hookbudget.part("since its last turn")
-    back = went_on.look(me, data, p, handoffs=not project.handoff_for_me, each_turn=False, peek=peek)
+    back = went_on.look(me, data, p, waiting=not project.handoff_for_me, each_turn=False, peek=peek)
     parts.append(back.text)
     if back.text:
         save(back.mark)

@@ -157,7 +157,9 @@ class TestTurn(Base):
         self.assertEqual(self.turn(f), "")                                  # both at work side by side: said already
         self.wrote(HOUR)                                                    # that was an hour ago
         self._append(g, at(60, patch("c.py"), DONE), age=60)
-        self.assertIn("changed c.py, b.py. ", self.turn(f))                 # with what was not said then
+        text = self.turn(f)
+        self.assertIn(BACK, text)
+        self.assertIn("changed c.py, b.py. ", text)                         # with what was not said then
         self.wrote(HOUR)
         self.assertEqual(self.turn(f), "")                                  # nothing new since
 
@@ -169,7 +171,10 @@ class TestTurn(Base):
         self.assertEqual(self.turn(f), "")
         self.wrote(45 * 60)
         os.utime(g, (time.time() - HOUR,) * 2)                              # its file is older than that message
-        self.assertIn("changed b.py. ", self.turn(f))
+        text = self.turn(f)
+        self.assertIn("changed b.py. ", text)
+        self.assertIn("in the last 60 min (with what this conversation was not told at the time)", text)
+        self.assertNotIn(BACK, text)
 
     def test_a_turn_no_person_began_hides_nothing(self):
         """A task in the background ends and wakes the tool: it writes, and nobody was there to be told."""
@@ -250,6 +255,7 @@ class TestTurn(Base):
         text = self.turn(f)
         self.assertIn("It may still be at work.", text)
         self.assertIn("ask the person before you change the same files", text)
+        self.assertIn("--session 019a0000-1111-7222-8333-999999999999 ", text)          # what it names is that one
 
     def test_a_long_log_says_that_it_was_not_read_whole(self):
         f = self.mine()
@@ -281,7 +287,7 @@ class TestTurn(Base):
             told.mark()
             again = self.here(f)
             self.assertNotIn("a.py", again.text)
-            self.assertIn("no time to finish checking", again.text)
+            self.assertIn("not possible to finish checking", again.text)
             again.mark()
         self.assertEqual(self.here(f).text, "")
 
@@ -296,7 +302,39 @@ class TestTurn(Base):
         os.utime(g, (time.time() - HOUR,) * 2)
         with mock.patch.object(went_on, "_of_tool", side_effect=went_on.tk.Late):
             self.here(f).mark()
-        self.assertIn("changed b.py. ", self.here(f).text)
+        text = self.here(f).text
+        self.assertIn("changed b.py. ", text)
+        self.assertNotIn(BACK, text)                                        # not since the last message, a moment ago
+
+    def test_a_session_that_cannot_be_opened_is_looked_at_again_and_then_said(self):
+        f, real = self.mine(), went_on._since
+        self.theirs(patch("a.py"), DONE)
+        held = mock.patch.object(went_on, "_since", side_effect=PermissionError("held"))
+        with held:
+            told = self.here(f)
+            self.assertEqual(told.text, "")
+            told.mark()
+        self.assertIs(went_on._since, real)
+        self.assertIn("a.py", self.here(f).text)
+        with held:
+            told = self.here(f)
+            self.assertIn("not possible to finish checking", told.text)
+            told.mark()
+            self.assertEqual(self.here(f).text, "")                         # said, and left at that
+
+    def test_out_of_time_before_it_is_known_since_when(self):
+        """What the person typed now is read first, then time is out: not an old conversation with nothing new."""
+        f = self.mine(5 * HOUR, *at(1, *claude_lines(ask="go on", uuid="u-9")))
+        self.theirs(patch("a.py"), DONE)
+        calls = []
+
+        def check(deadline):
+            calls.append(1)
+            if len(calls) == 2:
+                raise went_on.tk.Late
+        with mock.patch.object(went_on.tk, "check", check):
+            told = self.here(f)
+        self.assertIn("not possible to finish checking", told.text)
 
     def test_not_known_since_when_is_said(self):
         """An old conversation whose end is one line longer than what is read is no new one."""
@@ -304,7 +342,7 @@ class TestTurn(Base):
         self.theirs(patch("a.py"), DONE)
         with mock.patch.object(went_on, "READ", (4096,)), mock.patch.object(went_on.tk, "GLANCE", 1024):
             told = self.here(f)
-        self.assertIn("no time to finish checking", told.text)
+        self.assertIn("not possible to finish checking", told.text)
 
     def test_a_look_ahead_keeps_nothing(self):
         f = self.mine()
@@ -338,7 +376,7 @@ class TestTurn(Base):
         self._append(f, at(5, said("Here is my answer.")), age=5)            # that turn went by
         with late:
             told = self.here(f)
-        self.assertIn("no time to finish checking whether another tool (codex, antigravity)", told.text)
+        self.assertIn("not possible to finish checking whether another tool (codex, antigravity)", told.text)
         self.assertIn("changed a.py", self.here(f).text)                    # nothing is marked: still owed
 
     def test_told_only_once_it_is_saved(self):
@@ -422,6 +460,16 @@ class TestHandoffs(Base):
         self.assertEqual(text.count("- codex,"), 1)
         self.assertEqual(self.turn(f), "")
 
+    def test_blocked_again_after_it_was_taken_over(self):
+        f = self.mine()
+        self.ack("job", "--state", "blocked", "--reason", "no access")
+        self.assertIn("(no access)", self.turn(f))
+        for state, more, words in (("accepted", ("--step", "tests"), "(tests)"), ("blocked", ("--reason", "disk full"), "(disk full)")):
+            time.sleep(1.1)                                                 # their times are whole seconds
+            r = self.ccx("handoff", "--ack", "job", "--by", "codex", "--state", state, *more)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn(words, self.turn(f))
+
     def test_its_answer_does_not_hide_what_it_changed_since(self):
         """Told of a session already, and it is too soon to tell of it again: the per-turn line of a project says it."""
         f = self.mine()
@@ -459,7 +507,18 @@ class TestAntigravity(Base):
         text = self.told(self.start(agy.CID, transcriptPath=f))
         self.assertIn("parser done, docs next", text)
         self.assertNotIn("It left you a handoff", text)                     # it is there whole
+        self.assertNotIn("took over", text)
         self.assertEqual(self.start(agy.CID, transcriptPath=f), "")
+
+    def test_an_answer_is_not_hidden_by_a_handoff(self):
+        f = self.old()
+        self.assertEqual(self.ccx("project", "init").returncode, 0)
+        self.assertEqual(self.ccx("handoff", "--by", "antigravity", "--to", "codex", "--handoff-id", "job", "do it").returncode, 0)
+        self.assertEqual(self.ccx("handoff", "--ack", "job", "--by", "codex", "--state", "blocked", "--reason", "no access").returncode, 0)
+        self.assertEqual(self.ccx("handoff", "--by", "codex", "--to", "antigravity", "docs next").returncode, 0)
+        text = self.told(self.start(agy.CID, transcriptPath=f))
+        self.assertIn("docs next", text)
+        self.assertIn("It could not take over your handoff", text)
 
     def test_claude_code_is_told_what_antigravity_did(self):
         f = self.mine()
