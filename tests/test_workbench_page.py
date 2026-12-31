@@ -110,7 +110,6 @@ def test_review_buttons_follow_the_evidence_without_adding_permissions(tmp_path,
                     [back, ["accept", "", "预览例外验收"]]], "确认例外验收"]
 
 
-@pytest.mark.skipif(not shutil.which("git"), reason="the file comparison needs git")
 def test_accepting_an_answer_asks_for_a_note_and_is_no_exception(tmp_path, desk, clerk):
     root = tmp_path / "work"
     _run(desk.p, root, "answer")
@@ -124,6 +123,7 @@ def test_accepting_an_answer_asks_for_a_note_and_is_no_exception(tmp_path, desk,
     assert out[:2] == ["确认验收", "确认验收"] and "没有跑检查。请写一句你看过什么。" in out[2] and "例外" not in out[2]
 
 
+@pytest.mark.skipif(not shutil.which("git"), reason="the file comparison needs git")
 def test_changed_version_marks_the_accept_confirmation_as_an_exception(tmp_path, desk, clerk):
     from test_workbench import _git
     from ccx import workspace
