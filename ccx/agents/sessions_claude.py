@@ -10,6 +10,7 @@ from pathlib import Path
 from ..config import loads_deep_safe
 from ..logfile import WRONG_FORM, log_lines, text_or_none
 from ..sessions import Sessions
+from ..usage import CLAUDE_LOST
 
 ANSWER_FILES, ANSWER_FILES_MAX, ANSWER_TAIL = 5, 20, 256 * 1024     # at most 20 opened to find 5 that say something
 # How the CLI words a quota that is used up for every model (code.claude.com/docs/en/errors, read 2026-12-22, and
@@ -214,7 +215,8 @@ def _children(session, cwd, since, home=None, kids=None, unread=None):
 SESSIONS = Sessions(find=_find, read=_read, events=_events, lost=_lost, session_file=_session_file, last_turn=_last_turn,
                     latest_user=_latest_user, session_id=lambda f: f.stem, stream_floor=_stream_floor,
                     has_session=_has_session, turn_parts=True, recent=_recent, skill_loads=_skill_loads,
-                    live_tokens=_live_tokens, last_answer=_last_answer, by_request=_by_request, children=_children)
+                    live_tokens=_live_tokens, last_answer=_last_answer, by_request=_by_request, children=_children,
+                    lost_words=CLAUDE_LOST)
 
 
 def _claude_usage(lines, short: list | None = None) -> dict:

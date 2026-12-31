@@ -51,24 +51,15 @@ class _Lines(list):
     odd = 0
 
 
-def _lines(path: Path, agent: str = "") -> _Lines:
-    """The lines that can be read, by each of the readers below when `agent` is given: a line one of them fails on when it has
-    it alone would end the whole look at this conversation."""
+def _lines(path: Path, *readers) -> _Lines:
+    """The lines that can be read, by each of `readers` (below) too: a line one of them fails on when it has it alone would end
+    the whole look at this conversation."""
     out = _Lines()
 
     def take(e: dict) -> None:
-        if agent == "claude":
-            m = e.get("message") or {}
-            if e.get("type") == "assistant":
-                text_or_none(m.get("model")), text_or_none(m.get("id"))
-                claude_used(m.get("usage") or {})
-            _claude_parts([e]), _claude_turns([e]), _claude_breaks([e])
-        elif agent:
-            _codex_parts([e]), _codex_breaks([e])
-        if agent:
-            _mcp_calls(agent, [e])
+        for read in readers:
+            read([e])
         out.append(e)
-    from .usage import claude_used
     try:
         out.odd = read_log(path.read_text(encoding="utf-8", errors="replace"), take)
     except OSError:
@@ -145,6 +136,7 @@ def _mcp_calls(agent: str, evs: list[dict]) -> dict[str, int]:
 
 # ---------------------------------------------------------------- J1
 def _claude_parts(evs: list[dict]) -> tuple[list[dict], int | None, str]:
+    from .usage import claude_used
     parts: dict[str, float] = {}
     measured, model, shape_seen = None, "", False
     for e in evs:
@@ -178,9 +170,9 @@ def _claude_parts(evs: list[dict]) -> tuple[list[dict], int | None, str]:
         elif t == "assistant" and measured is None and not e.get("isSidechain"):
             u = (e.get("message") or {}).get("usage") or {}
             if u:
-                measured = int(u.get("input_tokens", 0) or 0) + int(u.get("cache_creation_input_tokens", 0) or 0) \
-                    + int(u.get("cache_read_input_tokens", 0) or 0)
-                model = (e.get("message") or {}).get("model") or ""
+                used = claude_used(u)
+                measured = used["input_tokens"] + used["cache_write_tokens"] + used["cached_input_tokens"]
+                model = text_or_none((e.get("message") or {}).get("model")) or ""
     if not shape_seen:
         parts["system prompt + tool definitions (not in this log)"] = 0.0
     return [{"part": k, "est": v} for k, v in parts.items()], measured, model
@@ -227,8 +219,9 @@ def breakdown(p, agent: str, path: Path) -> dict:
     cfg = load_config(p)
     mode = ledger.billing_config(cfg)["mode"]
     subscription = mode == "subscription"
-    evs = _lines(path, agent)
-    parts, measured, model = (_claude_parts if agent == "claude" else _codex_parts)(evs)
+    read = _claude_parts if agent == "claude" else _codex_parts
+    evs = _lines(path, read, lambda e: _mcp_calls(agent, e))
+    parts, measured, model = read(evs)
     est = sum(x["est"] for x in parts)
     scale = measured / est if measured and est > measured else 1.0
     for x in parts:
@@ -300,8 +293,7 @@ DOC_EXT = (".md", ".txt", ".rst", ".adoc", ".json", ".toml", ".yml", ".yaml", ".
 def _claude_turns(evs: list[dict]) -> list[dict]:
     """Per assistant reply: usage, model and what it did (edited code / edited docs / read or ran / only talked). A reply
     is logged as several lines, one per content block; its last one says what it used in the end."""
-    from .agents.claude import said_usage
-    from .cliparts import usage_dict
+    from .usage import claude_used
     out: list[dict] = []
     by_id: dict[str, dict] = {}
     for e in evs:
@@ -312,9 +304,9 @@ def _claude_turns(evs: list[dict]) -> list[dict]:
             continue
         t = by_id.get(m.get("id"))
         if t is None:
-            t = by_id[m.get("id")] = {"model": m.get("model") or "", "work": "talk"}
+            t = by_id[m.get("id")] = {"model": text_or_none(m.get("model")) or "", "work": "talk"}
             out.append(t)
-        t["usage"] = usage_dict(*said_usage(m["usage"])[0])
+        t["usage"] = claude_used(m["usage"])
         for c in m.get("content") or []:
             if not isinstance(c, dict) or c.get("type") != "tool_use":
                 continue
@@ -336,7 +328,7 @@ def suggest(p, agent: str, path: Path, turns: int = RECENT_TURNS) -> dict:
     if agent != "claude":
         return {"agent": agent, "suggestion": None,
                 "note": "only read from Claude Code logs so far (Codex logs don't say what each turn did)"}
-    evs = _lines(path, agent)
+    evs = _lines(path, _claude_turns)
     ts = _claude_turns(evs)[-turns:]
     if not ts:
         return {"agent": agent, "suggestion": None, **_odd(evs), "note": "no turns in this session file"}
@@ -395,7 +387,7 @@ def _rewrite_usd(p, agent: str, model: str, used: dict, new: int = 0) -> float |
 
 # ---------------------------------------------------------------- J2
 def _claude_breaks(evs: list[dict]) -> tuple[list[dict], str, int]:
-    from .agents.claude import said_usage
+    from .usage import _ts, claude_used
     breaks, prev, model, ttl = [], None, "", CLAUDE_TTL_MIN
     pending: list[str] = []
     shape = None
@@ -425,10 +417,9 @@ def _claude_breaks(evs: list[dict]) -> tuple[list[dict], str, int]:
             if not u or m.get("id") in seen or m.get("model") == "<synthetic>":   # an error the CLI wrote itself
                 continue
             seen.add(m.get("id"))
-            from .usage import _ts
+            used, named = claude_used(u), text_or_none(m.get("model"))
             ts = _ts(e.get("timestamp"))
-            w = int(u.get("cache_creation_input_tokens", 0) or 0)
-            r = int(u.get("cache_read_input_tokens", 0) or 0)
+            w, r = used["cache_write_tokens"], used["cached_input_tokens"]
             ctx = w + r       # what the cache held after this turn; uncached input was never in it, so not "lost"
             key = (e.get("timestamp"), w)
             if key[0] and key in seen_tw:     # the same reply logged again under another id (needs a timestamp)
@@ -443,17 +434,16 @@ def _claude_breaks(evs: list[dict]) -> tuple[list[dict], str, int]:
                 gap = (ts - prev[0]) / 60 if ts and prev[0] else 0
                 if gap > ttl:
                     why.append(f"idle {gap:.0f} min (the cache lives {ttl} min)")
-                if prev[1] and m.get("model") and m.get("model") != prev[1]:
-                    why.append(f"model switched {prev[1]} → {m.get('model')}")
+                if prev[1] and named and named != prev[1]:
+                    why.append(f"model switched {prev[1]} → {named}")
                 why += [x for x in dict.fromkeys(pending) if x != "the tool list changed"] or \
                     [x for x in dict.fromkeys(pending)]
-                hour = said_usage(u)[0][2]
                 breaks.append({"ts": e.get("timestamp"), "rewritten_tokens": w, "read_tokens": r,
-                               "model": m.get("model"), "why": why or ["unknown"],
-                               "used": {"cache_write_tokens": w, "cache_write_1h_tokens": hour, "cached_input_tokens": r},
-                               "new": said_usage(u)[0][0]})
-            prev = (ts, m.get("model"), ctx)
-            model = m.get("model") or model
+                               "model": named, "why": why or ["unknown"],
+                               "used": {"cache_write_tokens": w, "cache_write_1h_tokens": used["cache_write_1h_tokens"], "cached_input_tokens": r},
+                               "new": used["input_tokens"]})
+            prev = (ts, named, ctx)
+            model = named or model
             pending = []
     return breaks, model, 0
 
@@ -513,8 +503,9 @@ def cause_key(why: str) -> str:
 
 
 def cache_breaks(p, agent: str, path: Path) -> dict:
-    evs = _lines(path, agent)
-    breaks, model, unread = (_claude_breaks if agent == "claude" else _codex_breaks)(evs)
+    read = _claude_breaks if agent == "claude" else _codex_breaks
+    evs = _lines(path, read)
+    breaks, model, unread = read(evs)
     for b in breaks:
         b["extra_usd"] = _times(_rewrite_usd(p, agent, b.get("model") or model, b.pop("used"), b.pop("new", 0)), places=4)
     extra = [b["extra_usd"] for b in breaks]

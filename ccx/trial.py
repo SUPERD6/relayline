@@ -147,7 +147,7 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
             continue
         why = next((r for d, r in skipped if own in str(d) and r != UNKNOWN_FORM), None)
         if why is None and sessions.lost(agent, a, b, subs, own, compressed=compressed, memo=memo):
-            why = usage.CLAUDE_LOST if agent == "claude" else UNKNOWN_FORM             # in this window, by the lead or a sub-agent of its own (#1564)
+            why = sessions.lost_words(agent)             # in this window, by the lead or a sub-agent of its own (#1564)
         if why is None and agent == "claude" and not usage.session_files(own):
             why = "files gone"             # e.g. a temporary scratchpad's conversation, deleted with it
         if why:
