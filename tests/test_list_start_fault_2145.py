@@ -1,5 +1,6 @@
 """A piece that goes on in its conversation keeps it when a start fails before an AI was asked (#2145). Fake AI only."""
 import contextlib
+import os
 import subprocess
 import sys
 import threading
@@ -130,7 +131,7 @@ class TestARunThatNeverBegan(NodEnv):
         raise ValueError("it needs the environment variable SOME_KEY")
 
     def start(self, piece, run, **more):
-        with mock.patch.object(workqueue, "run", run):
+        with mock.patch.object(workqueue, "run", run), mock.patch.dict(os.environ, self.env):
             return workqueue._one({**self.item(piece), **more}, self.work, "claude", paths(), load_config(paths()))
 
     def test_it_starts_once_what_was_missing_is_there(self):
