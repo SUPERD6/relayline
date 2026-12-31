@@ -224,6 +224,7 @@ class TestPlace(AcceptEnv):
         r = self.ccx("q", "run")
         now = self.items()[one]
         assert "its work so far is in" in r.stdout and '"no_folder"' in r.stdout and len(self.calls()) == calls, r.stdout + r.stderr
+        assert '"skipped": "plug in or unlock the drive of ' in r.stdout, r.stdout          # first: a list with several has room for no more
         assert (now["status"], now["resume"], now["run"], now.get("failures") or 0) == ("todo", "limit", it["run"], 0)
         assert (self.work / "shared.txt").read_text(encoding="utf-8").strip() == "base"
         # what can be done without the drive is done
