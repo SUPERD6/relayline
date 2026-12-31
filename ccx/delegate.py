@@ -1020,21 +1020,35 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
 
 def _start_elsewhere(req: Request, p: Paths, cfg: dict, plan: list[dict]) -> dict | None:
     """The rung of another agent that a job begins on, chosen as after a quota stop, when each of `plan` was left out since its
-    plan is nearly used up and would then go on for money. None: it stays where it is, or nobody else can take it now (a
-    program that does not even say its version cannot)."""
-    from . import takeover_run as takeover
-    if not (req.start_elsewhere and req.fallback) or req.pinned or req.resume_run or req.only_there or not all(x.get("past_plan") for x in plan):
+    plan is nearly used up and would then go on for money. None: it stays where it is, or nobody else can take it now."""
+    from . import quotaprobe, takeover_run as takeover
+    if not (req.start_elsewhere and req.fallback) or req.pinned or req.resume_run and not req.continued or req.only_there or (
+            not all(x.get("past_plan") for x in plan)):
         return None
     wide, tried = "quota" if takeover.enabled(cfg) else "", list(dict.fromkeys(x["agent"] for x in plan))
-    while (fb := _fallback_plan(req, p, cfg, plan[0], exclude=tuple(tried), takeover=wide)) and fb["agent"] not in tried:
-        tried.append(fb["agent"])
-        if req.mode == "read" and agents.unsafe_to_read(p, cfg, fb["agent"]) or not agents.cli_version(_program_of(cfg, fb["agent"])):
+    while (fb := _fallback_plan(req, p, cfg, plan[0], exclude=tuple(tried), takeover=wide)) and (to := fb["agent"]) not in tried:
+        tried.append(to)
+        if _held_at_start(req, p, cfg, to):
             continue
+        quota.read_again(p, to)                 # what it said last may be hours old, as in _past_plan
+        quotaprobe.maybe_refresh(p, cfg, [to])
         try:
             return _within_budget(p, cfg, [fb])[0]
         except NoRungLeft:
             continue
     return None
+
+
+def _held_at_start(req: Request, p: Paths, cfg: dict, to: str) -> bool:
+    """Would run() stop `to` before its first attempt, or is its program not one that starts? Then a job of another agent does
+    not begin on it: that would be a failure of the job, which only waits for a limit now."""
+    cli = _program_of(cfg, to)
+    own, given = list(cfg["permissions"][cli][req.mode]), [str(x) for x in (provider_of(cfg, to) or {}).get("args") or []]
+    return bool(
+        req.mode == "read" and agents.unsafe_to_read(p, cfg, to) or _module_refused(req, to, req.cwd, cfg)
+        or not allowlist.handwritten(cfg, to, [("", own), ("", given)], agents.get(cli).model_args)["allowed"]
+        or repofiles.why_not(cli, req.cwd, req.mode, _loads_repo_settings(cfg, cli, req.mode, own + given))
+        or not (agents.cli_version(cli) or agents.cli_version.__wrapped__(cli)))          # a busy machine may miss it once
 
 
 def _stopped_by_list(record: dict, item: dict) -> None:

@@ -601,7 +601,7 @@ def ends(p, root: Path, cfg: dict, yes: Nod, before: str, stop: dict, say: str |
     if now["next"] != "now" or stands != before and (once or not kind):      # further, and then a limit: that holds
         return now
     left = [r for r in stop.get("results") or [] if r.get("skipped") and r["id"] in now["ids"]]
-    say = say or stop.get("ask") or stop.get("stopped") or next((r["skipped"] for r in left), None)
+    say = say or stop.get("ask") or stop.get("stopped") or "; ".join(dict.fromkeys(r["skipped"] for r in left))
     dated = yes.dated if limit else set(now["ids"]) <= {        # one for any tool: another may be back sooner
         i for i in back if q["items"][i].get("resume") or q["items"][i].get("to") not in (None, "auto")}
     no_money = not kind and set(now["ids"]) <= {r["id"] for r in left if r.get("refused") == "day_money"}

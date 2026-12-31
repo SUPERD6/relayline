@@ -1,8 +1,12 @@
 """A list with a standing yes: a piece that names a tool whose plan is nearly used up begins on another one, as it would go on
 there had the limit come while it was at work; and `ccx q ls` says which limit it waits for when nobody else can (fakes only)."""
 
-from ccx import ledger
-from ccx.config import paths
+from unittest import mock
+
+from ccx import delegate, ledger, quotaprobe
+from ccx.config import load_config, paths
+from ccx.plan import NoRungLeft
+from ccx.request import Request
 from test_nod import DONE, NodEnv
 from test_paid_overflow import claude_quota, codex_quota
 
@@ -53,4 +57,48 @@ class TestBeginsElsewhere(NodEnv):
         self.assertEqual((self.item(i)["status"], self.asked("one"), self.due()["why"]), ("todo", [], "limit"))
         said = self.ccx("q", "ls").stdout
         self.assertIn(f"{i} waits for a usage limit to end", said)
-        self.assertIn("codex", said.split("waits for a usage limit")[1])
+        self.assertRegex(said.split("waits for a usage limit")[1], r"\(until .*\d\d:\d\d.*\)\. Then: ccx q --cwd .* run --bg\. .*codex")
+
+
+class TestWhoIsAsked(NodEnv):
+    """delegate.first_plan itself, for a job that names codex, with codex near the end of a plan that goes on for money."""
+    def setUp(self):
+        super().setUp()
+        codex_quota(100, paid=True)
+        claude_quota(0.1, paid=False)
+
+    def first(self, **kw):
+        req = Request(**{"brief": "look", "to": "codex", "mode": "read", "cwd": self.work, "caller": "claude", "start_elsewhere": True, **kw})
+        try:
+            return delegate.first_plan(req, paths(), load_config(paths()), 0)[0][0]["agent"]
+        except NoRungLeft:
+            return "waits"
+
+    def test_who_has_to_wait_all_the_same(self):
+        for mode in "read", "write":
+            self.assertEqual(self.first(mode=mode), "claude")
+        self.assertEqual(self.first(resume_run="x", continued=True), "claude")                  # a new task in a conversation that is warm
+        for kw in {"fallback": False}, {"pinned": True}, {"resume_run": "x"}, {"only_there": "its session is there"}, {"start_elsewhere": False}:
+            with self.subTest(kw):
+                self.assertEqual(self.first(**kw), "waits")
+
+    def test_one_that_would_be_stopped_before_it_begins_is_not_asked(self):
+        """The piece would count as failed, and it only waits."""
+        with mock.patch.object(delegate.repofiles, "why_not", lambda kind, *a: delegate.repofiles.Stop("look first") if kind == "claude" else None):
+            self.assertEqual(self.first(), "waits")
+        with mock.patch.object(delegate, "_module_refused", lambda req, to, *a: "no" if to == "claude" else None):
+            self.assertEqual(self.first(), "waits")
+
+    def test_what_the_other_one_said_hours_ago_is_asked_again(self):
+        with mock.patch.object(quotaprobe, "maybe_refresh", lambda p, cfg, who, *a: who == ["claude"] and claude_quota(1.0, paid=True)):
+            self.assertEqual(self.first(), "waits")
+
+    def test_the_next_one_is_asked_when_the_first_cannot(self):
+        real, asked = delegate._fallback_plan, []
+
+        def pick(*a, exclude=(), **kw):
+            asked.append(exclude)
+            return {**real(*a, exclude=("codex",), **kw), **({"agent": "antigravity"} if len(asked) == 1 else {})}
+        with mock.patch.object(delegate, "_fallback_plan", pick), mock.patch.object(delegate, "_held_at_start", lambda r, p, c, to: to != "claude"):
+            self.assertEqual(self.first(), "claude")
+        self.assertEqual(asked, [("codex",), ("codex", "antigravity")])
