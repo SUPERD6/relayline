@@ -137,7 +137,13 @@ Pieces that change files and have to share the project folder (it has uncommitte
 under a yes none of them runs beside a piece that only reads and has a check. A
 usage limit counts as no try, with a yes or without. Under a yes, a piece that names a tool whose plan is nearly used up (past `quota.avoid_above`,
 80% as shipped) and would then go on, or may go on, for money begins on another tool, as it would go on there after a limit in the middle; its receipt says who was passed over (`passed_over`).
-When nobody else can take it either, `ccx q ls` says which limit it waits for and until when. The answer of `ccx q run` says in `list` when to run it again (`next`: `now`, `at` a time, `no`; and `why`). A piece you add or change
+When nobody else can take it either, `ccx q ls` says which limit it waits for and until when. Under a yes, a piece that writes does not wait until the one before it is accepted, if that one was done in a copy of its own, its check passed
+and an AI of another vendor reviewed it and found nothing: it begins in a new copy that already holds that work (of several pieces, all of it joined), and
+`ccx q ls` writes `built on q1, lands after` in its line. `ccx q accept --all-ready` then takes them in order, in one go; a later one never without
+the one it was built on. So when you turn the earlier one down, what was built on it cannot be accepted either and has to be done again.
+Still waited for: a piece with no check, no review, or one by its own vendor only, with findings, "not verified", judged wrong, changed since, or one that changes the same place as
+another that is needed too. A piece that others wait for is therefore always reviewed, also when its change alone would not have asked for it. Not with `--gate`, `[worktree] base = "upstream"`, nor for a piece that
+only reads or names a branch (`from_branch`). The answer of `ccx q run` says in `list` when to run it again (`next`: `now`, `at` a time, `no`; and `why`). A piece you add or change
 later, and everything after a `ccx stop` on the batch, waits for a new `ccx q nod`; `ccx q nod --off` takes the yes back, and
 the queue runs whatever is ready again. `ccx stop --all` stops the batches that run at that moment: one that waited
 keeps its yes and goes on with your next `ccx q run` after `ccx stop --lift`. Where no AI may change files yet, the answer of `ccx q nod` says so at once (`first_change`), with the line you type; until then only the pieces that read are done. A piece whose review was due but could not
