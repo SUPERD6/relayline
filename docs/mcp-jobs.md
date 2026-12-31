@@ -34,7 +34,8 @@ one `works, 2 tools (ccx_note, ccx_show)` or what is wrong. No model is asked. O
 | `ccx mcp config cursor` | prints the entry for [another program](#another-program), to paste |
 
 - **One project at a time.** Do it again in the next project. In Claude Code the tools show in this folder only. Codex and
-  Antigravity keep one list for all folders, so there every conversation sees them, under a name with the project in it; they still work on this project only.
+  Antigravity keep one list for all folders, so there every conversation sees them, under a name with the project in it; they still work on this project only
+  (a job that the person started with `--also` keeps its second folder when it goes on).
 - **An entry you wrote yourself** under the same name in that tool's own settings file is left alone, and `add` says so.
 - **What you changed in ccx's entry**, such as switching it off or allowing only some tools, stays too, unless you name `--jobs`: then it is written anew.
   Codex drops comments inside the entry when that happens; those above it stay.
