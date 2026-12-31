@@ -153,7 +153,7 @@ def resume_answer(root: Path, e: dict, run_id: str) -> dict:
     from ..delegate import Request, run
     from ..receipt import compact
     req = Request(to="codex", brief=pushed_text(e, posted_for_you=True), resume_run=run_id, caller=board.vendor_of(e["from"]),
-                  escalate=False, cwd=root, side_message=True)
+                  escalate=0, cwd=root, side_message=True)       # 0: ccx's own choice (unattended.keep_limits)
     rec = run(req, paths())
     out = compact(rec)
     answer, who = out.get("summary") or "", board.vendor_of(out.get("agent") or "")

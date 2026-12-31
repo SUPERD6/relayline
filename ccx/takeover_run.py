@@ -12,7 +12,6 @@ from .metering import attempts_of
 from .outlived import itself_since, said_left  # noqa: F401  (moved there)
 from .plan import NOT_KNOWN, who
 from .printed import SINGLE_MARKS, one_line, word
-from .unattended import keep_limits
 
 PROMPT = "prompt-takeover.md"
 WAIT_S = 5.0            # what a dead agent started gets this long to end by itself
@@ -489,7 +488,6 @@ def inherit(req, prev: dict) -> None:
                      "the run it goes on from was started to stay with this agent (--no-fallback, or a step of ccx that keeps "
                      "its agent)" if prev.get("no_fallback")
                      else "the run it goes on from is older than this rule and does not say whether another vendor may take over")
-    keep_limits(req, prev)
 
 
 def why_not(p, cfg: dict, agent: str, *, left: list[str] | None = None, listed: dict | None = None, no_task: bool = False,

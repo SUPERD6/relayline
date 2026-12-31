@@ -1382,7 +1382,7 @@ def cmd_ask(a) -> int:
         # takes no effort setting: said by its tier table (#1199); the account's own model keeps the account's effort
         effort = default_effort(cfg, to, "low") if row else spec["effort"]
     req = Request(to=to, brief=_brief(a), mode="read", cwd=Path(a.cwd or os.getcwd()), caller=caller,
-                  escalate=False, label="ask", model=model, effort=effort, ephemeral=True,
+                  escalate=0, label="ask", model=model, effort=effort, ephemeral=True,
                   # #1329: pinned = one rung as named, no model swap, no other vendor (the same switch `way` stages use)
                   **({"pinned": True, "fallback": False} if a.no_fallback else {}),
                   # #1324: the refusal then names `--model`, as `run` does, not "a model the caller or a role fixed"
@@ -1831,6 +1831,13 @@ def cmd_namecheck(a) -> int:
     return 1 if res["hits"] else 0
 
 
+def _resume_subagents(value: str) -> str:
+    """On resume only an explicit auto may reset a limit. An empty value is not auto."""
+    if not value.strip():
+        raise argparse.ArgumentTypeError("give auto, off or a positive number")
+    return subagents_spec(value)
+
+
 def _pipeline_resume(a, p) -> int:
     """`ccx resume w-...` (experimental, #917 §6): go on with a `ccx way --preset` pipeline. Only --yes and --max-usd
     go with it; without --max-usd it keeps the cap it was started with (#1256)."""
@@ -1840,6 +1847,7 @@ def _pipeline_resume(a, p) -> int:
         ("the follow-up text", a.brief), ("--brief-file", a.brief_file), ("--user-task-file", a.user_task_file),
         ("--bg", a.bg), ("--wait", a.wait is not None), ("--env-fixed", a.env_fixed), ("--not-agent", a.not_agent),
         ("--tier", a.tier != "auto"), ("--from", a.caller), ("--no-escalate", a.no_escalate), ("--no-fallback", a.no_fallback), ("--model", a.model),
+        ("--auto-escalate", hasattr(a, "auto_escalate")), ("--subagents", hasattr(a, "subagents")), ("--context", hasattr(a, "context")),
         ("--effort", a.effort), ("--budget", a.budget is not None), ("--max-tokens", a.max_tokens is not None),
         ("--review", a.review), ("--reviewer", a.reviewer), ("--check", a.check), ("--namecheck", a.namecheck), ("--no-copy", a.no_copy)) if on]
     if given:
@@ -1919,6 +1927,10 @@ def _cmd_resume(a, admission=None) -> int:
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, piped=piped)
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
+                  resume_overrides=tuple(k for k, said in (
+                      ("subagents", hasattr(a, "subagents")), ("escalate", a.no_escalate or hasattr(a, "auto_escalate")),
+                      ("share_context", hasattr(a, "context"))) if said),
+                  subagents=getattr(a, "subagents", "auto"), share_context=getattr(a, "context", None),
                   not_agent=tuple(getattr(a, "not_agent", None) or ()),
                   user_task=_user_task(a), before_start=admission.start if admission else None, caps_agreed=bool(admission),
                   restart_task=admission.files.get("restart_task") if admission else None,
@@ -2921,7 +2933,8 @@ def register(sub) -> None:
     adv.add_argument("--no-subagents", action="store_true", help="the sub-agent may not start its own sub-agents "
                    "(same as --subagents off)")
     adv.add_argument("--subagents", default="auto", metavar="auto|off|N", help="experimental: how many of its own at "
-                   "once: auto = the tool's default, fewer when quota is tight (default); off; or a number")
+                   "once: auto = the tool's default, fewer when quota is tight (default); off; or a number "
+                   "(passed only to native Codex; Claude gets an on/off switch)")
     adv.add_argument("--budget", type=float, metavar="USD", help="experimental: spending cap for its own sub-agents on "
                    "this piece (default [subagents] max_usd, $2); over it the run stops and can go on with "
                    "ccx resume --budget")
@@ -3054,7 +3067,19 @@ def register(sub) -> None:
     radv = rs.add_argument_group("advanced (routing, caller and limits; most follow-ups need none)")
     radv.add_argument("--tier", choices=["auto", *TIER_ORDER], default="auto")
     radv.add_argument("--from", dest="caller", choices=[*DELEGATE_AGENTS, *PROVIDER_AGENTS, "user"])
-    radv.add_argument("--no-escalate", action="store_true")
+    esc = radv.add_mutually_exclusive_group()
+    esc.add_argument("--no-escalate", action="store_true", help="keep this agent from trying a stronger model or more "
+                     "effort after failure; kept on later resumes too")
+    esc.add_argument("--auto-escalate", action="store_true", default=argparse.SUPPRESS,
+                     help="return to [defaults] auto_escalate after --no-escalate")
+    subs = radv.add_mutually_exclusive_group()
+    subs.add_argument("--subagents", type=_resume_subagents, metavar="auto|off|N", default=argparse.SUPPRESS,
+                      help="experimental: replace the previous limit on its own sub-agents; auto restores the usual policy. "
+                      "Only native Codex gets N; Claude gets an on/off switch")
+    subs.add_argument("--no-subagents", dest="subagents", action="store_const", const="off", default=argparse.SUPPRESS,
+                      help="same as --subagents off; kept on later resumes too")
+    radv.add_argument("--context", choices=["auto", "on", "off"], default=argparse.SUPPRESS,
+                      help="share the lead's recent work if starting over without a session; off is kept until changed")
     radv.add_argument("--no-fallback", action="store_true", help="stay with this agent when its quota runs out or it "
                       "stops without a result (also so when the resumed run was started with --no-fallback)")
     rs.add_argument("--model")

@@ -53,7 +53,7 @@ from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, ask_read_gu
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total, launch_kw  # noqa: F401
 from .plan import NoRungLeft, _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
 from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, HAND_ON_LEAD, LEAD_NOTE, hand_on, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, MCP_RETRY, PROMPT,  # noqa: F401
-                      CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
+                      CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, NO_HAND_ON, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
                       for_antigravity_read, for_no_shell_read, with_project_notes,
                       is_policy_line, review_permission, still_asked)
@@ -419,14 +419,12 @@ def depth_guard(cfg: dict, p: Paths) -> None:
             "Do the work yourself or report it in open_questions.")
 
 
-def _levels(cfg: dict, req: Request, resumed: dict | None) -> int | None:
+def _levels(cfg: dict, req: Request) -> int | None:
     """How many more times this job may be handed on (nested.levels_below). A read run could otherwise start one that writes;
-    --no-subagents means nobody else, also when that job is resumed."""
+    --no-subagents means nobody else, also when that job is resumed (hold_limits)."""
     from .nested import levels_below
-    left, held = levels_below(cfg), (resumed or {}).get("held_to")
-    alone = (req.mode != "write" or not req.allow_subagents
-             or isinstance(held, dict) and held.get("allow_subagents") is False)
-    return 0 if left and alone else left
+    left = levels_below(cfg)
+    return 0 if left and (req.mode != "write" or not req.allow_subagents) else left
 
 
 def _namecheck(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path) -> dict | None:
@@ -1484,6 +1482,25 @@ def _unsent(p: Paths, prev: dict, words: str) -> str:
     return UNSENT.format(said="\n\n".join(reversed(said))) if said else ""
 
 
+_NO_SUBAGENTS = "do not start sub-agents of your own (no spawn_agent / Agent tool)"
+
+
+def _followup_prompt(req: Request, p: Paths, prev: dict, run_id: str, below: int | None) -> str:
+    more = ("" if req.side_message else _unsent(p, prev, req.brief)) + req.brief
+    if req.resume_overrides is not None:
+        # The same session may have heard another run's rules. That its own sub-agents are fine is said where it was named
+        # just now, or on a run that never reached it: a record that cannot be read may hold a later ban.
+        unheard = prev.get("limits_named") if ledger.never_sent(prev) else None
+        named = (*req.resume_overrides, *(unheard if isinstance(unheard, list) else ()))
+        own = (_NO_SUBAGENTS if not req.allow_subagents else
+               "your own sub-agents are fine when this task asks for them" if "subagents" in named else None)
+        more += (f"\nThese replace ccx's earlier delegation rules: {hand_on(NO_HAND_ON, below)}; {own}." if own else
+                 f"\nThis replaces ccx's earlier rule on handing work on: {hand_on(NO_HAND_ON, below)}.")
+    elif not (req.allow_subagents or req.review_round or req.side_message):
+        more += f"\nAlso: {_NO_SUBAGENTS}."
+    return FOLLOWUP.format(run_id=run_id, brief=more)
+
+
 def _settled(run: dict) -> bool:
     """The lead accepted it, or its review passed, it was `DONE` and nobody rejected it: what it changed has been looked at."""
     from .leadview import record_headline
@@ -1827,6 +1844,7 @@ def hold_limits(p: Paths, req: Request, prev: dict, cfg: dict) -> dict:
     """What was said of the whole job of `prev`, put into the request that goes on with it; the settings that go with it."""
     from .review import named_reviewer
     joblimits.go_on(p, req, prev, lambda agent: named_reviewer(cfg, agent, agents.find_bin)[1])
+    unattended.keep_limits(p, req, prev)
     return joblimits.within(cfg, req.job_limits)
 
 
@@ -2090,9 +2108,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             mode_text += READ_GIT_NOTE       # #682: how to write the git commands ccx's read-mode check lets through
     if not req.allow_subagents:
         # codex-cli 0.164 offers its multi_agent v2 tools (spawn_agent ...) even with both features disabled and
-        # --ignore-user-config (checked 2026-10-24), so the rule has to be said; the spend watchdog stays as backstop.
+        # --ignore-user-config (checked 2026-10-24), so the rule has to be said.
         # #1880: where ccx can read Codex's model catalog the tools are removed too (no_agents below); the rule stays
-        mode_text += "; do not start sub-agents of your own (no spawn_agent / Agent tool)"
+        mode_text += "; " + _NO_SUBAGENTS
     # [brief] slim (#428, experimental, default off): see prompts.PROMPT_SLIM. ccx's own reviewer has no builder advice to
     # move out, so for it nothing changes. If guidance.md cannot be written, the run gets the full text as before.
     slim_cfg = slim_brief(cfg)
@@ -2156,7 +2174,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if shared:
             (run_dir / "shared-context.md").write_text(shared, encoding="utf-8")
             brief += "\n\n" + shared
-    below = _levels(cfg, req, None if cont else prev)
+    below = _levels(cfg, req)
     # "you are the implementer" only where it is true and the block it refers to is there: a write run with the
     # lead's shared context attached; never ccx's read-only reviewer or a read task
     lead_note = (LEAD_NOTE + (HAND_ON_LEAD if below else "")) if shared and req.mode == "write" and not reviewer else ""
@@ -2177,8 +2195,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             run_id=run_id, caller=req.caller, cwd=cwd, brief=brief, mode_text=mode_text, selfcheck=selfcheck,
             lead_note=lead_note, guidance_line=guidance_line)
     elif prev and not restart and not next_leg:
-        first_prompt = FOLLOWUP.format(run_id=run_id, brief=(
-            "" if req.side_message else _unsent(p, prev, req.brief)) + req.brief)
+        first_prompt = _followup_prompt(req, p, prev, run_id, below)
     else:
         first_prompt = fresh_prompt = make_fresh_prompt()
     from . import user_words

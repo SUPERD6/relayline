@@ -220,6 +220,19 @@ def test_a_bare_word_after_a_one_value_option_exits_2(argv, word, capsys):
     assert repr(word) in err and "Quote a value of several words" in err
 
 
+@pytest.mark.parametrize("spec", ["2", "off", "auto"])
+def test_a_short_follow_up_after_the_subagent_limit(spec):
+    a = cli.parse(["resume", "R", "--subagents", spec, "继续"])
+    assert a.subagents == spec and a.brief == ["继续"]
+
+
+@pytest.mark.parametrize("value", ["", " ", "0", "many"])
+def test_a_bad_subagent_limit_does_not_lift_a_ban(value):
+    with pytest.raises(SystemExit) as e:
+        cli.parse(["resume", "R", "--subagents=" + value, "go on"])
+    assert e.value.code == 2
+
+
 def test_a_mistyped_option_exits_2_as_a_real_process():
     ccx = Path(__file__).resolve().parent.parent / "ccx.py"
     r = subprocess.run([sys.executable, str(ccx), "resume", "R", "--chek", "X", "fix"], capture_output=True,
