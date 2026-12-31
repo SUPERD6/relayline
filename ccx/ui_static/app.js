@@ -14,7 +14,7 @@
   let RUNLIST = null, RUNPAGE = null, RUNERR = "", RUNBUSY = false, RUNSTAMP = 0, RUNDIFF = null;
   let RUNFILTER = {project: "", status: "", date: "", until: ""};
   let RUNPAGE_NO = 0;
-  let CHATDRAFT = "", CHATPROJECT = "", CHATPREP = null, CHATRESULT = null;
+  let CHATDRAFT = "", CHATPROJECT = "", CHATPREP = null, CHATRESULT = null, CHATDRAWN = null;
   const CHATDRAFTS = new Map();       /* this tab only; never save a preview or its nonce */
   let CHATGEN = 0, CHATVISIT = 0;
   const buttonRuns = new Map();   /* one receipt per confirmed run, independent of selection and chat */
@@ -1602,6 +1602,7 @@
     }
   }
   function chatOutcome() {
+    CHATDRAWN = CHATRESULT;
     if (!CHATRESULT) return "";
     const body = CHATRESULT.delegated === false ? `${t("chat_not_delegated")} · ${esc(CHATRESULT.decision)}<pre>${esc(CHATRESULT.reason)}</pre>`
       : esc(CHATRESULT.error || (CHATRESULT.demo ? t("act_demo") : t("chat_sent")));
@@ -1609,12 +1610,15 @@
     return `<div role="status">${of}${body} ${CHATRESULT.href ? `<a href="${esc(CHATRESULT.href)}">${t("runs_open")}</a>` : ""}</div>`;
   }
   async function refreshChatResult() {
-    if (!CHATRESULT || !CHATRESULT.pending || !CHATRESULT.result_url || SNAP) return false;
-    const old = CHATRESULT, generation = CHATGEN;
-    const result = await api(old.result_url);
-    if (CHATGEN !== generation || CHATRESULT !== old) return false;
-    CHATRESULT = Object.assign({}, old, result);
-    return !result.pending || result.href !== old.href;      /* nothing new to show: no redraw under the person's hands */
+    if (!CHATRESULT || SNAP) return false;
+    if (CHATRESULT.pending && CHATRESULT.result_url) {
+      const old = CHATRESULT, generation = CHATGEN;
+      const result = await api(old.result_url);
+      if (CHATGEN !== generation || CHATRESULT !== old) return false;
+      /* the same object while nothing is new: no redraw under the person's hands */
+      if (!result.pending || result.href !== old.href) CHATRESULT = Object.assign({}, old, result);
+    }
+    return CHATDRAWN !== CHATRESULT && !!document.querySelector(".ui-chat");      /* render waits while the person types there */
   }
   function roleDraft(text) {
     const wrapped = /^ccx run --role ([A-Za-z][A-Za-z0-9_-]*) -- ([\s\S]*)$/.exec(text);
