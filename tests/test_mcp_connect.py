@@ -337,7 +337,8 @@ def test_claude_code_may_file_the_entry_under_another_folder(home):
     home.ccx("mcp", "add", "--only", "claude", "--apply")
     f = home.tmp / "claude" / ".claude.json"
     d = json.loads(f.read_text(encoding="utf-8"))
-    f.write_text(json.dumps({"projects": {str(home.tmp): d["projects"][str(home.project)]}}), encoding="utf-8")
+    [entry] = d["projects"].values()                     # its key has forward slashes on Windows
+    f.write_text(json.dumps({"projects": {str(home.tmp): entry}}), encoding="utf-8")
     assert "works, 2 tools" in home.ccx("mcp", "status", "--only", "claude")
     assert "nothing to change" in home.ccx("mcp", "add", "--only", "claude")
 
