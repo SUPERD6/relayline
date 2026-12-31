@@ -168,7 +168,9 @@ class TestWhatIsRefused(TwoFolders):
 
     def test_ways_that_do_not_go(self):
         self.refused("--also", str(self.b), to="gemini", says="only Claude Code and Codex can")
-        self.refused("--also", str(self.b), "--worktree", says="does not go with --worktree")
+        for more in (("--worktree",), ("--branch", "team/"), ("--from-branch", "main"), ("--worktree", "--from-branch", "main", "--branch", "team/")):
+            with self.subTest(more):
+                self.refused("--also", str(self.b), *more, says="--also does not go with --worktree yet, nor with --branch or --from-branch")
         self.refused("--also", str(self.b), "--mode", "read", says="may change files")
         first = self.both()["run_id"]
         self.refused("--also", str(self.c), "--after", first, run=(*RUN[:5],), says="--after does not go with --also")

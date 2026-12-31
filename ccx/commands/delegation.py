@@ -921,8 +921,8 @@ def _both(p, a, cfg: dict, auto: dict | None, text: str) -> dict | None:
     try:
         if apply_mode(_run_spec(a, text))["mode"] != "write":
             raise ValueError("--also is for a job that may change files (--mode write); one that only reads can read other folders already")
-        if a.worktree:
-            raise ValueError("--also does not go with --worktree yet: both folders are worked on where they are")
+        if a.worktree or a.branch is not None or a.from_branch is not None:
+            raise ValueError("--also does not go with --worktree yet, nor with --branch or --from-branch: both folders are worked on where they are")
         if (to := a.provider or a.to) != "auto" and (why := beside.cannot(to, cfg)):
             raise ValueError(why)
         at = alongside.newly(p, cfg, Path(a.cwd or os.getcwd()), a.also)
@@ -1017,7 +1017,7 @@ def _run_task(a, admission, held) -> int:
     folder = Path(a.cwd or os.getcwd())
     branch = None
     background_id = os.environ.get("CCX_RUN_ID")
-    if getattr(a, "from_branch", None) is not None:
+    if getattr(a, "from_branch", None) is not None and not a.also:           # _both refuses the two together
         try:
             pin = os.environ.pop("CCX_BG_BRANCH", None) if background_id else None
             a._branch_preview = branch = branch_start(folder, a.from_branch, mode=apply_mode(_run_spec(a, text))["mode"],
