@@ -13,6 +13,8 @@ class TestTheOneThatIsLeft(AcceptEnv):
         super().setUp()
         self.repo()
         self.env["FAKE_WRITE"] = "shared.txt=c"                          # a file git tracks: a new one stops no `accept`
+        self.new = wq.add(self.work, "new", "new")["id"]
+        wq.update(self.work, self.new, status="failed")                   # only named by left(): no run takes it
         self.first = [self.piece("a", {"a.txt": "a"}), self.piece("b", {"b.txt": "b"})]
 
     def add(self, *args):
@@ -63,7 +65,7 @@ class TestTheOneThatIsLeft(AcceptEnv):
         return wq.load(self.work)["items"][i]
 
     def left(self):
-        return workqueue._to_land(wq.load(self.work), [{"id": "new"}])
+        return workqueue._to_land(wq.load(self.work), [{"id": self.new}])
 
     def test_one_that_another_waits_for_stays_in_the_folder_so_that_one_goes_on_in_the_same_run(self):
         i = self.add()
@@ -72,12 +74,39 @@ class TestTheOneThatIsLeft(AcceptEnv):
         self.assertNotIn("worktree", got[i])
         self.assertIn(after, got, json.dumps(got))
 
+    def goes_on_after(self, *args, first, both):
+        i = self.add()
+        after = self.q("add", "d", "--brief", "look at it", "--to", "codex", "--mode", "read", *(i if x == "it" else x for x in args))["id"]
+        wq.update(self.work, i, **first)
+        for x in i, after:
+            wq.update(self.work, x, **both)
+        got = self.run_it()
+        self.assertNotIn("worktree", got[i])
+        self.assertIn(after, got, json.dumps(got))
+
+    def test_so_does_one_that_failed_once_and_is_tried_again(self):
+        self.goes_on_after("--dep", "it", first={"failures": 1}, both={})
+
+    def test_so_does_one_that_shares_a_file_with_the_next(self):
+        self.goes_on_after(first={}, both={"files": ["shared.txt"]})
+
+    def test_one_whose_next_piece_waits_for_the_others_as_well_gets_a_copy(self):
+        i = self.add()
+        self.q("add", "all", "--brief", "put it together", "--to", "codex", "--mode", "write", "--dep", i, "--dep", self.first[0])
+        self.assertTrue(self.run_it()[i].get("worktree"))
+        self.assertEqual({x["id"] for x in self.q("accept", "--all-ready")["accepted"]}, {*self.first, i})
+
     def test_a_part_of_a_piece_that_another_waits_for_stays_there_too(self):
         whole = wq.add(self.work, "whole", "whole")["id"]
         wq.update(self.work, whole, status="split")
-        part = wq.add(self.work, "part", "part", parent=whole)["id"]
-        self.assertEqual(workqueue._to_land(wq.load(self.work), [{"id": part}]), 2)
+        part, other = (wq.add(self.work, x, x, parent=whole)["id"] for x in ("part", "other"))
+
+        def left():
+            return workqueue._to_land(wq.load(self.work), [wq.load(self.work)["items"][part]])
+        self.assertEqual(left(), 2)
         after = wq.add(self.work, "after", "after", deps=[whole])["id"]
-        self.assertEqual(workqueue._to_land(wq.load(self.work), [{"id": part}]), 0)
+        self.assertEqual(left(), 0)                                      # once `other` is done as well
+        wq.update(self.work, other, status="doing")
+        self.assertEqual(left(), 0)
         wq.update(self.work, after, status="done")
-        self.assertEqual(workqueue._to_land(wq.load(self.work), [{"id": part}]), 2)
+        self.assertEqual(left(), 2)

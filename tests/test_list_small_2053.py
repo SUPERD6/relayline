@@ -75,7 +75,7 @@ class TestWhereAPieceGoesOn(ListEnv):
         shutil.rmtree(copy)
         self.run_list()
         self.assertEqual((self.state(one, two), len(self.asked("one"))), (["done"] * 2, 2))
-        again = self.item(one)["worktree"]              # `two` is still to be accepted, so it is not written over in the folder
+        again = self.item(one)["worktree"]              # not in the folder, where it could keep `two` from being accepted
         self.assertNotIn(again, (None, copy))
         self.assertTrue((Path(again) / "one.py").exists())
         self.assertFalse((self.work / "one.py").exists())
