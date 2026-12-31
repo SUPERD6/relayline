@@ -2795,6 +2795,9 @@ class TestJobs(JobsEnv):
             if not done:
                 done.append(one)
                 jobs._forget(seq, rid)
+                before = time.time()
+                while time.time() == before:                               # a tick of the clock is 16 ms on Windows
+                    time.sleep(0.005)
                 self.assertEqual(jobs._reserve(a, str(self.repo), True)[1], rid)
                 raise mcp_jobs.Unsure("said of the one before")
             return real(this, one)
