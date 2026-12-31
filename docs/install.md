@@ -110,7 +110,19 @@ python -m venv "$env:USERPROFILE\.relayline"; & "$env:USERPROFILE\.relayline\Scr
 ```
 
 Then run `ccx` from that environment's `bin` (Windows: `Scripts`) folder, or link just `ccx` into a folder on your
-PATH (putting the whole folder on PATH also puts its `python` and `pip` first).
+PATH (putting the whole folder on PATH also puts its `python` and `pip` first). On Linux and macOS:
+
+```bash
+mkdir -p ~/.local/bin && ln -s ~/.relayline/bin/ccx ~/.local/bin/ccx
+```
+
+To remove an installation made this way, run `ccx uninstall --apply` first, then delete the environment and the link (Linux and macOS):
+
+```bash
+rm -r ~/.relayline && rm ~/.local/bin/ccx
+```
+
+On Windows, delete the folder `%USERPROFILE%\.relayline`, and the `ccx.cmd` you made for it if there is one.
 
 **Windows, with a `ccx.cmd` of your own on PATH:** PowerShell and cmd find it, Git Bash does not, and Claude Code runs
 its commands in Git Bash. `ccx sync --apply` (part of `ccx setup`) then writes a small `ccx` beside it that starts the
