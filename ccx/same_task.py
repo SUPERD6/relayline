@@ -30,6 +30,7 @@ class Going(Exception):
 
 def key(a, text: str) -> str:
     what = {k: v if (v := getattr(a, k, None)) != "auto" and v else None for k in NAMED}
+    what |= {k: v for k in ("from_branch", "branch") if (v := getattr(a, k, None)) is not None}
     if os.environ.get("CCX_COPY_ADDED"):    # `--worktree` came from the MCP job tools (another job writes there), not from
         what["worktree"] = None             # whoever asked: it is the same task as without
     what |= {"cwd": os.path.normcase(os.path.realpath(a.cwd or os.getcwd())), "text": text.strip()}
@@ -43,7 +44,7 @@ def key(a, text: str) -> str:
 def key_of(t: dict, cwd) -> str:
     """The same for a task of a plan or a list, as if `ccx run` had been given it. Its id there does not make it another one."""
     mode = t.get("mode") if t.get("mode_source") in (None, "explicit") else None
-    named = {k: t.get(k) for k in NAMED if k not in ("label", "after")}
+    named = {k: t.get(k) for k in (*NAMED, "from_branch") if k not in ("label", "after")}
     return key(SimpleNamespace(**{**named, "mode": mode}, cwd=str(cwd)), t.get("brief") or "")
 
 

@@ -85,8 +85,9 @@ def _top_of(cwd: Path) -> Path:
 
 def _main(top: Path) -> Path:
     """The folder a ccx worktree was made from; that may be one as well."""
-    while (its := worktree_repo(top)) and its != top:
-        top = its
+    seen = set()                                    # two notes may name each other
+    while (its := worktree_repo(top)) and its not in seen:
+        seen.add(top := its)
     return canonical(top)
 
 

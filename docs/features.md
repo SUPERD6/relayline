@@ -2399,7 +2399,47 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `--skip-git-repo-check`). `ccx doctor` shows the selected placement. Existing runs keep their recorded paths, so
   changing the setting does not move them or change where undo, stop, resume or session archiving act; remove a
   finished worktree with `git worktree remove <path>` when its changes are safe to discard.
-  Before creating a worktree, ccx fetches only the current branch's upstream (default `[worktree] fetch = true`,
+  **A folder of your own, and what the branch is called (experimental, tested with fake agents).**
+  `ccx config set worktree.location D:/trees` (the full path of a folder that is there) puts new worktrees of all your
+  projects in `D:/trees/.ccx-worktrees/<repo name>-<8 characters>/<run_id>`. The characters keep two projects of one name
+  apart, and the file `.project` beside the worktrees says whose they are: leave it there, ccx finds the project by it.
+  `ccx run --mode write --worktree --branch team/ "edit the parser"` calls the new branch `team/<run_id>`;
+  `--branch fix-login` makes it `fix-login-<run_id>`. The run id is always at the end, so the name is a new one and ccx
+  knows the branch again when it merges or clears away. Pieces of a list and of `ccx batch` stay on `ccx/<run_id>`. Add
+  `--dry-run` to see the folder, the branch (with `RUN_ID` in it) and the commit it starts from; nothing is made. A folder
+  that is not there, one inside the project and a name git does not take are refused before anything starts. While the
+  folder is not there or takes nothing (its drive is not plugged in or is locked), a list stops with its pieces still to do, none counted as
+  failed, and a half-done one waits for the drive; `ccx batch` skips the pieces that need it and does the others; a one-time yes
+  is not used up. On a drive
+  that can be unplugged name a folder on it, not the empty folder it is mounted at: that one is there without the drive
+  too, and `git worktree lock` the worktrees on it, or git forgets them after some months; `ccx project prune` leaves a locked one alone until `git worktree unlock`. With `--base upstream` the run fetches first, so it can start from a newer commit than `--dry-run` showed.
+  **Start on another branch (experimental, tested with fake agents).** Use
+  `ccx run --mode write --worktree --from-branch topic/next "edit the parser"` or name a remote-tracking
+  branch already here, such as `origin/topic`. This option excludes `--base`. It uses local refs only, even
+  with fetching enabled. It creates a fresh `ccx/<id>` branch without tracking or switching your checkout.
+  The push guard and the usual read-only remote main branch checks still apply. A run can therefore contact
+  remotes even though choosing the starting point never fetches. For `ccx run`, file preflight looks up recognized
+  relative inputs in that commit. Explicit Python test paths under a `tests/` folder, including
+  `pkg/tests/test_parser.py`, must match exactly. This check skips globs and cannot validate arbitrary shell
+  commands. ccx runs the original `--check` in the worktree.
+  A missing or ambiguous name stops dispatch. Use `refs/heads/origin/topic` or `refs/remotes/origin/topic` to
+  disambiguate. Changes that are not committed where that branch is checked out (a single run leaves its work so) are not
+  taken along: ccx warns and names the folder. Tags, symbolic refs and revision expressions are not starting branches.
+  `ccx q add --mode write --from-branch topic/next "edit the parser"` requests isolation even for one writer.
+  In `ccx batch` and `ccx q add --plan`, set `"from_branch": "topic/next"` on a write task. It implies
+  `"worktree": true`. What an earlier item changed is in the new worktree only as far as the named branch has it; the
+  brief says so. The queue saves the full branch reference at entry and selects its current commit at
+  dispatch. A missing or replaced reference leaves the item pending without counting a failure, and the other items go on. For an old experimental
+  item with a name like `team/next` but no saved reference, re-add it using the full reference. A read-only part
+  split off automatically stays blocked with its original permissions. Independent work can continue.
+  Foreground runs, background runs and batches pin the commit at preflight. A final check just before waiting
+  for the worktree lock stops the task if the reference or commit has changed. If the branch moves after
+  that check, the new worktree still starts at the pinned commit. The run record and short receipt include
+  `worktree_base: "branch"`, the full
+  `base_ref` and the pinned commit `base_sha`. Inspection and undo
+  use that starting snapshot even if the name moves. Both merge commands require the target to contain that commit.
+
+  For the usual `head` and `upstream` bases, ccx fetches only the current branch's upstream (default `[worktree] fetch = true`,
   `fetch_timeout = 15` seconds), warns if the local branch is behind, and still starts from the local HEAD;
   a failed or timed-out fetch prints one warning and does not stop the run; timeouts stop Git and its helper
   processes together. Upstream lookup uses the full branch reference even when a tag has the same name.
@@ -2414,7 +2454,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   to HEAD with a note, never an error; after a failed fetch it uses the last-fetched upstream and records no
   distance; local commits not in the upstream get a warning (`local_ahead`). The worktree starts from the
   upstream's commit, recorded as `base_sha` beside `base_ref`. The record gains `worktree_base` (and
-  `worktree_base_fallback` on a fallback) only when upstream was asked for (flag or config). Every warning comes
+  `worktree_base_fallback` on a fallback) when upstream was asked for (flag or config). Every warning comes
   before the sub-agent starts; with `--bg`, the parent says it before detaching (stderr, and `base_preview` in the receipt), from
   local refs only, since the fetch happens in the detached child. ccx never fetches more than that one upstream
   and never pulls. Merging such a run back (`ccx autonomy merge`, `ccx q accept`) counts lines and files from
@@ -2424,8 +2464,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   those commits in too, an implicit pull. A resumed run uses the base of the run it continued; when that resume
   chain breaks (a record missing or unreadable, a loop, over 20 resumes), the merge is refused with `cannot tell
   where this run started` rather than measured from the merge-base.
-  Both merges (for `--base head` and upstream runs alike) take the branch the run's worktree has checked out, and
-  only when it is `ccx/<id>` of the run or of a run up its resume chain; a worktree on a detached HEAD or moved to
+  Both merges take the branch the run's worktree has checked out, and
+  only when it is `ccx/<id>` (or the name begun with `--branch`) of the run or of a run up its resume chain; a worktree on a detached HEAD or moved to
   another branch is refused (`the worktree is not on a branch` / `the worktree is on X, not ...`) rather than merged
   by the branch name the queue noted when the run ended; `ccx q accept` then says to switch the worktree back
   (`git -C <worktree> switch ccx/<id>`, given only when that is the branch ccx made for this work) and accept again,
@@ -2670,7 +2710,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     tests in the worktree would run the checkout's code instead of the change.
   - Everything else is copied: at most 500 files, 5 MB each and 50 MB in all.
   - **What may hold a key is left behind**, by its name (`.env`, `*.pem`, ...) or by what is in it: the AI that works
-    there may be another company's.
+    there may be another company's. A test that needs such a file cannot pass in the worktree; run that one in your own
+    checkout after you have accepted the work.
   - What was named but not brought is printed at the start, told to the sub-agent and kept on the receipt as `not_brought`;
     the run goes on without it. On Windows links need Developer Mode (or an administrator); without it dependency
     folders are not linked, and it says so.

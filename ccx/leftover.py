@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import glob
 import os
+import re
 import sys
 from collections.abc import Iterator
 from contextlib import suppress
@@ -12,7 +13,8 @@ from pathlib import Path
 
 from . import firstchange, holds, howinstalled, ledger, projects
 from .config import Paths, claude_home, codex_home, hub_named, no_hub, user_config, user_config_file
-from .gitpaths import SIBLING_WORKTREE_DIR
+from .gitpaths import PROJECT_NOTE, SIBLING_WORKTREE_DIR
+from .printed import branch_run
 from .osproc import which
 from .sync import plugin_tools, tool_files
 
@@ -134,6 +136,11 @@ def _projects(p: Paths) -> Iterator[str]:
             for place in (top.parent / SIBLING_WORKTREE_DIR / top.name, top / ".ccx" / "worktrees"):
                 if _names(place) != []:
                     copies.add(place)
+            for place in folder.parents:                             # in the folder that worktree.location names, or named
+                if place.parent.name == SIBLING_WORKTREE_DIR and (
+                        _names(place) not in ([], [PROJECT_NOTE])
+                        or re.search(r"-[0-9a-f]{8}\Z", place.name) and not place.parent.parent.is_dir()):         # its drive is not there now
+                    copies.add(place)
             if _branches(holds.follow(top / ".git")[0]):
                 branches.add(top)
     if copies:
@@ -141,7 +148,7 @@ def _projects(p: Paths) -> Iterator[str]:
                "remove` them in their project: " + _all(copies))
     if branches:
         yield ('branches `ccx/...` that ccx made for jobs with a working copy of their own, maybe with work you have not taken over yet. Look '
-               'first (`git branch --list "ccx/*"`), then `git branch -D NAME` deletes one, in: '
+               'first (`git branch --list "ccx/*"`, or with what you had them start with), then `git branch -D NAME` deletes one, in: '
                + _all(branches))
     if notes:
         inside = " (after what is said above: working copies are in some of them)" if any(c.parent in notes for c in copies) else ""
@@ -152,11 +159,13 @@ def _projects(p: Paths) -> Iterator[str]:
 
 
 def _branches(git: Path) -> bool:
-    """Has the project branches named `ccx/<run>`? Read from git's files: no program is started for this."""
-    if _names(git / "refs" / "heads" / "ccx"):
+    """Has the project branches ccx made for a run? Read from git's files: no program is started for this."""
+    heads = git / "refs" / "heads"
+    if _names(heads / "ccx") or any(branch_run(f.relative_to(heads).as_posix()) for f in heads.rglob("*-*-*")):
         return True
     with suppress(*UNREADABLE):
-        return " refs/heads/ccx/" in (git / "packed-refs").read_text(encoding="utf-8", errors="replace")
+        said = (git / "packed-refs").read_text(encoding="utf-8", errors="replace")
+        return any(branch_run(line.partition(" refs/heads/")[2]) for line in said.splitlines())
     return False
 
 

@@ -24,16 +24,16 @@ from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
 from ..available import why_not_paid
 from ..check_shell import refuse_unless_every_line_runs
-from ..delegate import (ModelNotAllowed, ModuleHeld, NotInstalled, NotReadOnly, Request, can_start, check_left, check_listed, depth_guard,
-                        refuse_if_busy, require_installed, require_space, run)
+from ..delegate import (BRANCH_NEEDS, ModelNotAllowed, ModuleHeld, NotInstalled, NotReadOnly, Request, can_start, check_left, check_listed,
+                        depth_guard, refuse_if_busy, require_installed, require_space, run)
 from ..gitpaths import worktree_repo
-from ..gitstate import STALE_WHY, TURNS_WHY, clean, in_git
+from ..gitstate import STALE_WHY, TURNS_WHY, clean, in_git, left_behind
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
 from ..rungs import split_rung
 from ..takeover_run import itself_since
 from ..stop import DispatchStopped, dispatch_guard
-from ..workspace import canonical, missing_test_paths
+from ..workspace import BranchUnavailable, branch_has_path, branch_start, canonical, missing_test_paths, place_preview
 from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, answer_out as _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
     apply_mode, auto_agents, auto_pool, cash_ready, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
     picked_tier,
@@ -128,7 +128,7 @@ def _hidden_start(a, prev=None, *, after=None) -> bool:
 
 
 def _background(argv: list[str], p, procs: list | None = None, piped: str | None = None, *,
-                cwd=None, hidden=False, shown=()) -> dict:
+                cwd=None, hidden=False, shown=(), base: dict | None = None) -> dict:
     """Re-run this exact command detached; the run id is fixed up front so the caller can poll it. `procs`, when
     given, gets the detached process (for `--bg --wait N`, which waits on it in the same call)."""
     from .common import detach
@@ -142,8 +142,9 @@ def _background(argv: list[str], p, procs: list | None = None, piped: str | None
     # its stdout is a log the waiting parent reads (_child_extras): always the whole result there; the parent hands
     # the lead the one line (ccx/leadview.py)
     word = personcheck.hand_on(p, [onlyperson.CAP_BG])
+    pin = {"CCX_BG_BRANCH": json.dumps(base)} if base and base.get("worktree_base") == "branch" else {}
     try:
-        proc = detach(_without_wait(argv), log, {"CCX_RUN_ID": run_id, "CCX_LEAD_VIEW": "full",
+        proc = detach(_without_wait(argv), log, {"CCX_RUN_ID": run_id, "CCX_LEAD_VIEW": "full", **pin,
                                                  **({onlyperson.CAP_BG: word} if word != "1" else {})}, piped=piped)
     except OSError:
         # mcp_jobs still checks for this log when it supplied the ID. Drop only the newly
@@ -186,6 +187,8 @@ def _bg_base_preview(a) -> dict:
     """`ccx run --bg --worktree`: the worktree is made in the detached child, whose warnings only reach its log. Say
     here, before detaching, what it will start from and whether the local HEAD trails its upstream (local refs only;
     the child fetches when [worktree] fetch is on and records the real distance)."""
+    if getattr(a, "_branch_preview", None):
+        return a._branch_preview
     if not a.worktree or apply_mode(_run_spec(a, _brief(a)))["mode"] != "write":
         return {}            # (--base alone was noted in _cmd_run)
     from ..workspace import BASE_TIP, base_preview
@@ -215,7 +218,7 @@ def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, cwd, hidden=False,
     once with the end of its log; refusals write a finished record (_bg_refused /
     _bg_not_delegated) and end it the same way."""
     procs: list = []
-    bg = _background(argv, p, procs, piped, cwd=cwd, hidden=hidden, shown=shown)
+    bg = _background(argv, p, procs, piped, cwd=cwd, hidden=hidden, shown=shown, base=base)
     if brief_warnings:
         bg["brief_warnings"] = brief_warnings
     if before:
@@ -305,16 +308,20 @@ def _child_extras(proc, log: Path, deadline: float) -> dict:
     return {k: doc[k] for k in _CHILD_EXTRAS if isinstance(doc, dict) and k in doc}
 
 
-def _check_names_real_tests(check: str | None, cwd: Path) -> str | None:
+def _check_names_real_tests(check: str | None, cwd: Path, *, branch: dict | None = None) -> str | None:
     """Stop before any sub-agent is paid when --check names test files that are not there (pytest exit 4 later).
-    A missing tests/X.py is swapped for the files tests/X_*.py that exist (a guessed short name; listed one by one, not
+    A named branch needs an exact path at its commit. Otherwise a missing tests/X.py is swapped for the files
+    tests/X_*.py that exist (a guessed short name; listed one by one, not
     a glob, so it works on Windows), else for its one near-identical match (a typo), with a one-line notice on stderr;
     otherwise the error lists the test files that do exist, so the lead can fix the check in one retry.
     A check of several lines that could not all be run is refused here too."""
     refuse_unless_every_line_runs(check)
-    miss = missing_test_paths(check or "", cwd)
+    miss = missing_test_paths(check or "", cwd, base_sha=branch["base_sha"] if branch else None)
     if not miss:
         return check
+    if branch:
+        raise ValueError(f"--check names test files missing from {branch['base_ref']} at {branch['base_sha'][:12]}: "
+                         + ", ".join(m["path"] for m in miss))
     if all(m["prefix"] or len(m["sure"]) == 1 for m in miss):
         for m in miss:
             use = " ".join(m["prefix"] or m["sure"])
@@ -370,12 +377,12 @@ def _bg_not_delegated(p, a, route: dict, caller: str) -> None:
 
 
 def _bg_refused(p, a, caller: str, error: str, cwd: str | None = None, to: str | None = None,
-                next_step: str | None = None) -> None:
+                next_step: str | None = None, *, run_id: str | None = None) -> None:
     """The detached half of `ccx run --bg` refused before any sub-agent starts (a pre-authorised proposal that is
     used up, sized smaller, or lapsed), or of `ccx resume --bg` / `ccx run --bg --seat` whose session another run
     is working in: write a finished record so `ccx show <id> --wait` ends at once instead of waiting out its
     timeout. Only for that detached process; a foreground refusal stays an error."""
-    rid = os.environ.get("CCX_RUN_ID")
+    rid = run_id or os.environ.get("CCX_RUN_ID")
     if rid and (p.runs / rid / "bg.log").exists() and not (p.runs / rid / "run.json").exists():
         _write_refused(p, a, rid, caller, error, cwd, to, next_step)
 
@@ -609,7 +616,8 @@ def dispatch_op(a, root: Path, *, project: str | None = None, executor: str | No
                    "budget", "max_usd", "no_escalate", "no_fallback", "no_subagents", "subagents", "parallel",
                    "mcp", "context", "seat", "new", "fork", "force", "autonomy", "task", "step", "risk", "namecheck")
     payload.update({key: getattr(a, key, None) for key in options})
-    for key in ("reviewer", "max_tokens", "after", "max_usd"):    # only when given: a yes from before the option existed stays valid
+    # Only when given: a yes from before the option existed stays valid.
+    for key in ("reviewer", "max_tokens", "after", "max_usd", "from_branch", "branch"):
         if getattr(a, key, None) is not None:
             payload[key] = getattr(a, key)
     if getattr(a, "no_copy", False):
@@ -950,7 +958,8 @@ def _run_task(a, admission, held) -> int:
     if not role and getattr(a, "mode", None) != "read" and _refused_off(p, cfg, a, "ccx run"):
         return 0                                 # --mode read (a review, a second opinion) edits nothing: it runs
     max_usd(a, cfg), max_tokens(a, cfg)          # a bad cap fails here, before --bg detaches anything
-    _self_check(p, cfg, a)
+    if getattr(a, "from_branch", None) is None:
+        _self_check(p, cfg, a)
     proj = None
     if a.project:                                # into a project from the catalog (ccx/commands/projects.py)
         from .projects import for_run
@@ -976,7 +985,7 @@ def _run_task(a, admission, held) -> int:
     elif not dry_run_flag(a):                    # a plain run: only L0 (propose only) applies; L1 and L2 leave it as it was
         auto = autonomy.plain_l0(p, cfg, a.cwd or os.getcwd())
     typed = a.check
-    if a.check:
+    if a.check and getattr(a, "from_branch", None) is None:
         a.check = _check_names_real_tests(a.check, Path(a.cwd or os.getcwd()))
     if a.bg and not a.brief and not a.brief_file and not getattr(a, "carry_on", None):
         raise ValueError("--bg needs the task as text, --brief-file FILE, or - to read it from stdin")
@@ -1005,6 +1014,22 @@ def _run_task(a, admission, held) -> int:
     text = _brief(a)
     # Cache stdin too; check the caller's task before role/project/context wrapping and before detaching.
     a.brief = [text]
+    folder = Path(a.cwd or os.getcwd())
+    branch = None
+    background_id = os.environ.get("CCX_RUN_ID")
+    if getattr(a, "from_branch", None) is not None:
+        try:
+            pin = os.environ.pop("CCX_BG_BRANCH", None) if background_id else None
+            a._branch_preview = branch = branch_start(folder, a.from_branch, mode=apply_mode(_run_spec(a, text))["mode"],
+                                                      worktree=a.worktree, expected=json.loads(pin) if pin else None)
+            if a.check:
+                _check_names_real_tests(a.check, folder, branch=branch)  # keep the exact command
+            if not background_id and (left := left_behind(folder, branch["base_ref"])):
+                print(f"ccx: warning: {left}", file=sys.stderr, flush=True)
+        except ValueError as e:
+            _bg_refused(p, a, _caller(a.caller), str(e), next_step="check the branch and files, then retry")
+            raise
+        _self_check(p, cfg, a)  # no tool probes for an invalid branch
     # what the project's role files ask for and this run does not do: said here, before --bg detaches
     runs_with = {**vars(a), "check": typed, "mode": apply_mode(_run_spec(a, text))["mode"]} if role else {}
     if not_taken := role and roles.notice(role_settings, runs_with):
@@ -1013,6 +1038,15 @@ def _run_task(a, admission, held) -> int:
         auto = _both(p, a, cfg, auto, text)
     elif (its := beside.second(before)) and not dry_run and apply_mode(_run_spec(a, text))["mode"] == "write":
         auto = alongside.stricter(p, cfg, auto, its)         # the next part of a job that has two folders
+    named = getattr(a, "branch", None)
+    if (copy := a.worktree and apply_mode(_run_spec(a, text))["mode"] == "write") or named is not None:
+        try:                                     # the place and the branch, as the run itself would refuse them, before a yes is used up
+            if named is not None and (before or not copy):
+                raise ValueError(BRANCH_NEEDS)
+            place_preview(folder, named, getattr(a, "base", None), branch)
+        except (ValueError, diskroom.NotStarted) as e:
+            _bg_refused(p, a, _caller(a.caller), str(e), next_step="put right what it names, then run it again")
+            raise
     own_id = None
     if not dry_run:
         going, own_id = _still_going(p, a, held)
@@ -1034,7 +1068,8 @@ def _run_task(a, admission, held) -> int:
         pre = str((cfg.get("run") or {}).get("preflight_files", False)).strip().lower() in ("true", "on", "yes", "1")
     # what the person wrote now: a file named in a conversation of before may well be gone
     brief_warnings = briefcheck.check(carried["words"] if carried else text, apply_mode(_run_spec(a, text))["mode"],
-                                     Path(a.cwd or os.getcwd()), a.check, named_files=bool(pre))
+                                     folder, a.check, named_files=bool(pre),
+                                     path_exists=(lambda path: branch_has_path(folder, branch["base_sha"], path)) if branch else None)
     # The foreground dispatcher already printed these; keep them in the detached child's record only.
     if not os.environ.get("CCX_RUN_ID"):
         briefcheck.emit(brief_warnings)
@@ -1242,6 +1277,7 @@ def _run_task(a, admission, held) -> int:
     if proj:
         text = f"{proj['header']}\n\n{text}"
     req = Request(brief=text, user_task=_user_task(a) if before else user_task,
+                  from_branch=getattr(a, "from_branch", None), branch_preview=branch, branch_name=getattr(a, "branch", None),
                   worktree=a.worktree, worktree_base=getattr(a, "base", None), task=a.task, step=a.step, mcp=True if a.mcp else None,
                   lead_session=lead, resume_run=prev, continued=bool(prev and not before), fork_lead=fork,
                   explicit_session=bool(a.seat or before), not_agent=tuple(a.not_agent or ()) if before else (),
@@ -1280,6 +1316,10 @@ def _run_task(a, admission, held) -> int:
     req.run_id = own_id
     try:
         rec = run(req, p)
+    except BranchUnavailable as e:
+        # run() consumes CCX_RUN_ID before it creates the worktree.
+        _bg_refused(p, a, caller, str(e), run_id=background_id, next_step="check the branch and retry")
+        raise
     except DispatchStopped as e:
         _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=str(e))
         raise
@@ -1372,6 +1412,8 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
           **({"max_usd_unpriced": unpriced} if unpriced else {}),
           **({"max_usd_late": late} if late else {}),          # #1616: with a cap and a CLI that reports only at its end
           **({"pushing": pushing} if (pushing := remotemain.told(Path(req.cwd)) if req.mode == "write" else None) else {}),
+          **({"worktree": place_preview(req.cwd, req.branch_name, req.worktree_base, req.branch_preview)}
+             if req.worktree and req.mode == "write" and not req.resume_run else {}),
           "route": _shown_route(route),
           "hint": "nothing ran; run the same command without --dry-run to delegate it"})
     human_tail([f"Rung: {reasons_text(why)}", "Cost: $0 (dry run, nothing ran)",
@@ -2149,7 +2191,7 @@ def cmd_stop(a) -> int:
 
 
 def cmd_batch(a) -> int:
-    """plan.json: {"tasks":[{"id", "brief", "to"?, "mode"?, "cwd"?, "tier"? | "model"+"effort"? |
+    """plan.json: {"tasks":[{"id", "brief", "to"?, "mode"?, "cwd"?, "worktree"?, "from_branch"?, "tier"? | "model"+"effort"? |
     rubric keys ("files","coupling","clarity","risk","novelty")?, "minutes"?, "task"?, "step"?, "check"?,
     "review"? (auto|on|off, as `ccx run --review`), "reviewer"? (as `ccx run --reviewer`)}]}
     Tasks are independent: "deps" / "depends_on" are not read (the output says which tasks named them, under
@@ -2163,8 +2205,13 @@ def cmd_batch(a) -> int:
         plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
     caller = _caller(a.caller)
     tasks = plan["tasks"]
+    previews = {}
     for t in tasks:
         apply_mode(t)                            # a task without "mode" gets it from its brief
+        if "from_branch" in t:
+            previews[id(t)] = branch_start(Path(t.get("cwd") or os.getcwd()), t["from_branch"], mode=t["mode"],
+                                           worktree=t.get("worktree", True))
+            t["worktree"] = True
     twins, asked = {}, {}                        # {the number of a task that asks for the same as an earlier one: that one's name}
     for i, t in enumerate(tasks):
         work = json.dumps({k: v for k, v in t.items() if k not in ("id", "deps", "depends_on", "minutes", "again")}, sort_keys=True)
@@ -2268,6 +2315,7 @@ def cmd_batch(a) -> int:
         # a plan file's check is data: it runs only a command check.plan_commands lists (ccx/plan_check.py)
         check, not_run = plan_check.resolve(t.get("check"), cfg)
         r = Request(brief=t["brief"], mode=t["mode"], mode_source=t["mode_source"], mode_why=t["mode_why"],
+                    from_branch=t.get("from_branch"), branch_preview=previews.get(id(t)),
                     check=check, check_not_run=not_run, check_origin=plan_check.PLAN, check_spec=t.get("check"),
                     review=t.get("review", "auto"), reviewer=t.get("reviewer"), risk=t.get("risk"),
                     cwd=Path(t.get("cwd") or os.getcwd()), caller=caller, label=t.get("id", ""),
@@ -2306,7 +2354,11 @@ def cmd_batch(a) -> int:
     extra = {"done_before": before, **({"done_once": {"ids": done_once, "why": TWINS_WHY}} if twins else {}),
              **({"shared_folder": {"ids": shared, "why": TURNS_WHY}} if shared else {})}
     if stale:
-        extra["stale_base"] = {"ids": stale, "why": STALE_WHY}
+        why = STALE_WHY
+        if any("from_branch" in t and state(t) == (True, False) for t in req_tasks):
+            why = ("these worktrees exclude uncommitted changes in the project. For tasks with from_branch, "
+                   "choose a branch that contains the changes they need")
+        extra["stale_base"] = {"ids": stale, "why": why}
     ignored = [t.get("id") or f"#{i}" for i, t in enumerate(tasks) if t.get("deps") or t.get("depends_on")]
     if ignored:                                  # said, not refused: whether to refuse is a separate decision (#928)
         extra["deps_ignored"] = {"ids": ignored, "why": DEPS_IGNORED_WHY}
@@ -2322,7 +2374,8 @@ def cmd_batch(a) -> int:
         return _batch_merged(p, cfg, reqs, req_tasks, skipped, extra, threads, no_net, halted, given, run_as)
     if n:
         # warm lanes (ccx/lanes.py): same project + agent + mode share at most n sessions, piece after piece
-        lane_list = lanes.split(reqs, n, lambda r: (str(r.cwd.resolve()), r.to, r.provider, r.mode))
+        lane_list = lanes.split(reqs, n, lambda r: (str(r.cwd.resolve()), r.to, r.provider, r.mode, r.from_branch,
+                                                    (r.branch_preview or {}).get("base_ref"), (r.branch_preview or {}).get("base_sha")))
         for lane in lane_list:                   # a lane works in one folder: its first piece's worktree (if any)
             for r in lane[1:]:
                 r.worktree = lane[0].worktree
@@ -2359,8 +2412,8 @@ def cmd_batch(a) -> int:
             return alone(r)
         except NotNow as e:
             return {"label": r.label, **e.row}
-        except (holds.Held, diskroom.NotStarted, NoRungLeft) as e:      # #1656: an earlier piece's doing, no space (#1876),
-            # no copy, no budget or quota left for it: the others' receipts are still given
+        except (holds.Held, diskroom.NotStarted, NoRungLeft, BranchUnavailable) as e:
+            # #1656: this piece could not start. The others' receipts are still given.
             return {"label": r.label, "ok": False, "skipped": str(e)}
     if any(t.get("uses") for t in req_tasks):       # #1259: a port, database or file two tasks name: not at once
         from .. import resources
@@ -3014,9 +3067,14 @@ def register(sub) -> None:
                    "first one. Not with --worktree")
     r.add_argument("--worktree", action="store_true", help="isolate write task in a git worktree")
     r.add_argument("--no-worktree", dest="worktree", action="store_false", help="override a role's worktree default")
-    r.add_argument("--base", choices=("head", "upstream"), help="with --worktree: start it from the local HEAD "
+    base = r.add_mutually_exclusive_group()
+    base.add_argument("--base", choices=("head", "upstream"), help="with --worktree: start it from the local HEAD "
                    "(default, or [worktree] base) or from the current branch's upstream (@{upstream}; no upstream = "
                    "HEAD with a note). ccx fetches only that upstream first when [worktree] fetch is on (default)")
+    base.add_argument("--from-branch", metavar="NAME", help="experimental; with --worktree: start a write run from an existing "
+                      "local or remote-tracking branch (e.g. topic or origin/topic), without fetching")
+    r.add_argument("--branch", metavar="START", help="experimental; with --worktree: what the name of its new branch starts "
+                   "with, then comes the run id (team/ gives team/20300131-093000-1a2b; default ccx/). --dry-run shows folder and branch")
     adv.add_argument("--quota", action="append", metavar="AGENT=USED",
                    help="share of a subscription's quota already used (claude=0.8; default: read by ccx, "
                         "`ccx quota`); the fuller it is, the dearer that quota is priced, so pay-per-token "
@@ -3228,7 +3286,8 @@ def register(sub) -> None:
                     "a child whose PID is not yet recorded. Leave a registered agent running.")
     sp.set_defaults(fn=cmd_stop)
     b = sub.add_parser("batch", help="run independent tasks in parallel from plan.json",
-                       epilog="See also `ccx q add --plan` + `ccx q run` (experimental): a queue kept on disk that "
+                       epilog="A write task's from_branch names a local or remote-tracking branch and implies worktree=true. "
+                       "See also `ccx q add --plan` + `ccx q run` (experimental): a queue kept on disk that "
                        "waits for `deps`, which batch ignores; it does not keep per-task cwd, tier, model, effort or "
                        "review, and has no --merge (small pieces as one run). Its worktree pieces land with "
                        "`ccx q accept`.")

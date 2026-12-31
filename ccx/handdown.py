@@ -222,4 +222,6 @@ def before(p, q: dict, it: dict, root: Path) -> str:
         return ""
     if rest := [x["id"] for x in waited[len(shown):]]:
         shown.append(f"> left out for length: {', '.join(rest[:20])}{', ...' if len(rest) > 20 else ''} (ccx q ls)")
-    return HEAD + block("\n\n".join(shown))
+    start = (f"This one starts from the branch {_line(it['from_branch'], NAME)}: what they changed is in this folder only as far as "
+             "that branch has it.\n") if it.get("from_branch") else ""
+    return HEAD + start + block("\n\n".join(shown))

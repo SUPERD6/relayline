@@ -27,7 +27,7 @@ def operation(p, a, files=None) -> dict:
     payload = {k: v for k, v in vars(a).items() if k not in _TRANSPORT}
     if payload.get("also"):                  # as the person is shown it, wherever the command is typed again
         payload["also"] = str(workspace.canonical(payload["also"]))
-    for key in ("reviewer", "max_tokens", "after", "also"):
+    for key in ("reviewer", "max_tokens", "after", "also", "from_branch", "branch"):
         if payload.get(key) is None:
             payload.pop(key, None)           # not given: the same operation as before the option existed
     if not payload.get("no_copy"):

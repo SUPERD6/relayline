@@ -12,6 +12,7 @@ from . import autonomy, beside, events, landing, ledger, notin, printed, queue a
 from .gitpaths import canonical, worktree_repo
 from .happened import UNDO_LISTS
 from .jsonfile import read_json
+from .printed import branch_run
 from .stillthere import merge_tree, own_way, taken_out, tip_of
 
 PUT = ("merged", "by_hand")
@@ -64,10 +65,10 @@ def copies(p) -> dict[str, str]:
             out[d.name] = _copy(folder)
         elif (d / "merge.json").is_file():
             rest.append(d)
-    names = {(canonical(worktree_repo(x)), f"ccx/{Path(x).name}"): x for x in set(out.values()) if x} if rest else {}
+    names = {(canonical(worktree_repo(x)), Path(x).name): x for x in set(out.values()) if x} if rest else {}
     for d in rest:
         x = read_json(d / "merge.json")[0] or {}
-        if isinstance(x.get("repo"), str) and (at := names.get((canonical(x["repo"]), x.get("branch")))):
+        if isinstance(x.get("repo"), str) and (at := names.get((canonical(x["repo"]), branch_run(x.get("branch"))))):
             out[d.name] = at
     return out
 
@@ -143,7 +144,7 @@ def _branches(project: Path, sha: str, copy: Path) -> list[str]:
     """The project's own branches that have this commit, not those of ccx's copies."""
     rc, out = _git(project, "for-each-ref", "--contains", sha, "--format=%(refname:short)", "refs/heads")
     theirs = _git(copy, "symbolic-ref", "--short", "-q", "HEAD")[1] if copy.is_dir() else None
-    here = [x for x in out.splitlines() if x != theirs and not x.startswith("ccx/")] if rc == 0 else []
+    here = [x for x in out.splitlines() if x != theirs and not branch_run(x)] if rc == 0 else []
     return here or (["HEAD"] if _git(project, "merge-base", "--is-ancestor", sha, "HEAD")[0] == 0 else [])
 
 
