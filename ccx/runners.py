@@ -533,7 +533,8 @@ def win_left(pid: int | None, recorded: str | None) -> list[tuple[int, str, str]
     text)] oldest first. Windows has no process group to ask for, so this follows the parent each process names (it still
     names it when that parent has ended), from the sub-agent down through parents that are still running, and keeps a
     process only when it began after its parent did (a number reused by another process did not start what began
-    before it). While another process holds the sub-agent's number, only what began before that process did counts.
+    before it; what counts as ccx's own goes by the same rule). While another process holds the sub-agent's number,
+    only what began before that process did counts.
     This is evidence, not proof: a number reused and then ended in its turn cannot be told from the sub-agent, and a
     process whose own parent has ended too is not linked to it any more: so what this finds is only named, never ended
     (recover.left_running says not sure). [] with no recorded start, on another platform and whenever it cannot be
@@ -560,9 +561,19 @@ def _win_left(pid: int | None, recorded: str | None, names: set[str]) -> tuple[l
             if holder == s0 and pid_alive(pid):
                 return [], False               # the sub-agent itself is still there: nothing was left
             holder = None if holder == s0 else holder
+        starts: dict[int, int | None] = {}
+
+        def after(p, q):
+            """Did `p` begin after `q`, as far as both are known? Then it is not q's parent: it got an ended one's number (#2365)."""
+            for n in (p, q):
+                if n not in starts:
+                    starts[n] = _win_start_int(n) if n in table else None
+            return None not in (starts[p], starts[q]) and starts[p] > starts[q]
         mine, x = set(), os.getpid()           # this process, its ancestors and what it started: never counted
-        while x and x not in mine:
+        below = x                              # the last one on the way up whose start is known
+        while x and x not in mine and not after(x, below):
             mine.add(x)
+            below = below if starts[x] is None else x
             x = table.get(x, (0, ""))[0]
         mine_below, grow = {os.getpid()}, True
         while grow:
@@ -572,7 +583,7 @@ def _win_left(pid: int | None, recorded: str | None, names: set[str]) -> tuple[l
                 # Its children belong to the attempt, not to our other helpers.
                 if p == pid and holder is None:
                     continue
-                if parent in mine_below and p not in mine_below:
+                if parent in mine_below and p not in mine_below and not after(parent, p):
                     mine_below.add(p)
                     grow = True
         mine |= mine_below
