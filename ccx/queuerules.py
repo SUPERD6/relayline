@@ -471,7 +471,7 @@ def _not_the_last(p, root: Path, it: dict, record: dict, state: str = "rejected"
                 "next": f"the verdict on {rid} is written; {item_id} stays {state}. Once that record can be read, give "
                         f"the verdict again: ccx verify {rid} --ok 1"}
     others = {r: rec for r in found.ids if r != rid and (rec := ledger.look_record(p.runs / r / "run.json")[0])}
-    work = wholejob.work_in(record, others.values())       # another run when this one only read, and that one changed files
+    work = wholejob.work_in(p, record, others.values())       # another run when this one only read, and that one changed files
     others = {r: rec for r, rec in others.items() if not wholejob.only_an_answer(rec, work)
               and (rec.get("state") == "running" or not ledger.never_sent(rec))}     # ended before it began: no work
 
@@ -484,9 +484,10 @@ def _not_the_last(p, root: Path, it: dict, record: dict, state: str = "rejected"
     new = max(later, key=lambda r: (at(others[r]), r))
     why = f"{new} is a newer run of {item_id} in {root}, and that one is what the piece is now"
     if (others[new].get("verdict") or {}).get("ok") is False:
+        on = rid if work is record else new                # from a run that only read, going on would only read again
         return {"why": f"{why}; you judged it wrong",
-                "next": f"the verdict on {rid} is written; {item_id} stays {state}. To go on from {rid}: "
-                        f'ccx resume {rid} --brief-file FILE (what is still to do), then judge that run'}
+                "next": f"the verdict on {rid} is written; {item_id} stays {state}. To go on from {on}: "
+                        f'ccx resume {on} --brief-file FILE (what is still to do), then judge that run'}
     if it.get("merged"):
         from .lang import say
         return {"why": why, "next": say("hint_queue_old_approval", run=rid, id=item_id,

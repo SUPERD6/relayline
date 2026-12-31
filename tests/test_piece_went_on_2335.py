@@ -163,7 +163,37 @@ class TestWentOn(Writes):
             look()
             q = wq.judged(self.p, wq.load(self.work))
             self.assertEqual((wq.ready(q), wq.ready(q, gate=True)), ([], []))
-        self.assertIn(rid, self.verify(asked)["not_updated"]["why"])
+        said = self.verify(asked)["not_updated"]
+        self.assertIn(rid, said["why"])
+        self.assertIn(f"ccx resume {rid} ", said["next"])        # going on from the question would only read again
+
+    def test_a_question_before_it_was_let_change_files(self):
+        self.asks(self.first)
+        rid = self.goes_on()
+        self.assertIn(rid, json.loads(self.ccx("q", "done", "q1", "--ok", "1", "--note", "looked").stdout)["not_looked_at"]["next"])
+        self.waits_for(rid)
+        self.verify(rid)
+        self.follows(rid)
+
+    def test_a_question_while_the_change_is_being_made(self):
+        rid = self.goes_on()
+        asked = self.asks(self.first)
+        f = self.p.runs / rid / "run.json"
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "state": "running", "attempts": []}), encoding="utf-8")
+        self.ccx("q", "done", "q1", "--ok", "1", "--note", "looked")
+        self.verify(asked)
+        self.waits_for(rid)
+
+    def test_a_change_that_was_taken_back_makes_no_answer_of_what_is_read_after_it(self):
+        self.ccx("q", "done", "q1", "--ok", "1", "--note", "looked")
+        rid = self.goes_on()
+        self.ccx("undo", rid, "--apply")
+        self.ccx("verify", rid, "--dismiss")
+        self.assertIsNone(wq.judged(self.p, wq.load(self.work))["items"]["q1"].get("newer_run"))
+        again = self.asks(self.first)
+        self.waits_for(again)
+        self.verify(again)
+        self.follows(again)
 
     def test_a_yes_reaches_it_from_a_run_under_another_label(self):
         rid = self.goes_on("--label", "by-hand")

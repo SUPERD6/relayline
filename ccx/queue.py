@@ -1388,7 +1388,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
         if not rejected and not went_on and bound == first and decision_runs is None and item_id not in also:
             continue
         found, missing, cut_off = redos(item_id, first, linked)
-        work = work_in(rec(first), (rec(r) for _, r in found))
+        work = work_in(p, rec(first), (rec(r) for _, r in found))
         did = [x for x in found if not only_an_answer(rec(x[1]), work)]
         rejected = rejected or any(assess(rec(r))["decision"] == "rejected" for _, r in did)
         ids = frozenset(r for _, r in found) | {first}
