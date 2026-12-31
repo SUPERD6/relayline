@@ -477,6 +477,7 @@ class TestIsItDone(TwoFolders):
     def test_a_script_of_the_other_side_that_the_command_names_is_no_change_it_tests(self):
         py = Path(sys.executable).as_posix()
         for cmd, more in (("../client/verify.py", {"../client/verify.py": "print(1)"}), ("app.py", {"app.py": "print(1)", "../client/app.py": "print(2)"}),
+                          (f'-m pytest -q && cd ../client && "{py}" .', {"../client/__main__.py": "print(1)"}),
                           (f'-m pytest -q && (cd ../client && "{py}" verify.py)', {"../client/verify.py": "print(1)"}),
                           (f"""-c "import subprocess, sys; sys.exit(subprocess.call([sys.executable, '../client/verify.py', '--fast']))" """, {"../client/verify.py": "print(1)"})):
             with self.subTest(cmd):
@@ -502,21 +503,10 @@ class TestIsItDone(TwoFolders):
                 self.assertEqual((check.get("status"), check["reached_beside"], check.get("weak")), (None, "yes", None), check)
                 self.undo(out["run_id"], "--apply")
 
-    def test_which_files_a_command_names(self):
-        for cmd, file, named in ((r'"C:\Users\me\python.exe" -m pytest -q', "models/users.py", False), (r"cd /d ..\client && pytest -q", "client.py", False),
-                                 ("npm --prefix ../client test", "client.ts", False), (r"python ..\client\verify.py", "verify.py", True),
-                                 (r"python ../client/my\ verify.py", "my verify.py", True), ("python ../client/tool/", "tool/__main__.py", True),
-                                 ("python ../client", "__main__.py", True), ("node ../client", "index.js", True),
-                                 ("go run -C ../client .", "client.go", True),
-                                 ("cd ../client && node .", "index.js", True), ("go run -C ../client ./cmd/verify", "cmd/verify/main.go", True),
-                                 ("node --test ../client", "api.js", False), ("node check.js", "api.js", False), ("node ../client/tests/run.js", "api.js", False), ("bash -c 'cd ../client && ./检查.sh -v'", "检查.sh", True)):
-            with self.subTest(cmd):
-                self.assertEqual(check_reach._named_beside(cmd, [file], "client"), [file] * named)
-
-    def test_a_script_of_its_own_that_asks_for_the_change_is_looked_at_too(self):
+    def test_a_script_of_its_own_that_asks_for_the_change_is_no_test_that_failed(self):
         out, check = self.checked("pass", cmd="../client/verify.py", write={"../client/api.py": "x = 1", "../client/verify.py": "import api"})
-        self.assertEqual((check["status"], check["reached_beside"]), ("unconfirmed", "yes"), check)
-        self.assertIn("(verify.py): look at those", check["weak"])
+        self.assertEqual((check["status"], check["reached_beside"]), ("unconfirmed", "unknown"), check)
+        self.assertIn("no test was seen to fail", check["weak"])
 
     def test_in_folders_of_the_two_repositories_and_with_the_first_side_asked_too(self):
         for at in (self.a, self.b):
