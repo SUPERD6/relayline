@@ -149,7 +149,7 @@ later, and everything after a `ccx stop` on the batch, waits for a new `ccx q no
 the queue runs whatever is ready again. `ccx stop --all` stops the batches that run at that moment: one that waited
 keeps its yes and goes on with your next `ccx q run` after `ccx stop --lift`. Where no AI may change files yet, the answer of `ccx q nod` says so at once (`first_change`), with the line you type; until then only the pieces that read are done. A piece whose review was due but could not
 be made (every reviewer at its limit) is shown as `not reviewed: ...` by `ccx q ls` and by `ccx q accept`; it can still be accepted. Not part of it: landing in the main branch, a higher cap, deleting, and, in a project
-at L0, changing files. With `run.go_on`, ccx starts `ccx q run` again itself ([go-on.md](go-on.md), Windows). Experimental: run
+at L0, changing files. With `run.go_on`, ccx starts `ccx q run` again itself ([go-on.md](go-on.md)). Experimental: run
 with fake CLIs only.
 
 ### Maintenance (`ccx -h --all` lists names only)
@@ -294,7 +294,7 @@ say why.
 | `run.stall_minutes` (0) | stop an attempt that printed no event for this long, marked `stalled`; once it is certain that all of it is over another agent of `defaults.crash_fallback` goes on ([details](timeouts.md#stall-detection-experimental-off-by-default)) | Experimental |
 | `run.offline_stop` (`true`) | an attempt lost its connection and no AI tool's service can be reached: stop, keep the work, try no other tool ([details](timeouts.md#the-computer-sleeps-has-no-network-or-has-almost-no-disk-left-experimental)) | Experimental |
 | `run.min_free_mb` (100) | start no run while fewer MB are free where ccx's folder, the project or the temp folder is; 0 = do not look | Experimental (100 is an estimate) |
-| `run.go_on` (`false`) | Windows: work a usage limit, a restart or a power cut stopped goes on by itself, waking the computer when it is plugged in ([details](go-on.md)) | Experimental |
+| `run.go_on` (`false`) | Work a usage limit, a restart or a power cut stopped goes on by itself. `lists`: only a queue whose whole list you said yes to. `true`: single runs too (Windows). On Windows an alarm starts it, waking the computer when it is plugged in; a queue also goes on when a conversation begins or `ccx ui` is open, on every system ([details](go-on.md)) | Experimental |
 | `run.keep_awake` (`false`) | while a run is at work and the computer is plugged in, it does not go to sleep by itself (Windows, macOS; [details](go-on.md)) | Experimental |
 | `run.preflight_files` (`false`) | stop before any agent starts when a file the brief or a `git diff -- PATH` check names is missing (extra, narrow rules; off = exactly as before); `--no-preflight-files` skips ([brief checks](brief-check.md)) | Experimental |
 | `run.max_usd` (0) | cap of every job, whichever command or connection starts it, in $ at API prices (a subscription does not charge them); `--max-usd` wins; 0 = no limit | Shipped |

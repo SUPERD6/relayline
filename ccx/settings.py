@@ -89,6 +89,16 @@ def _takeover(raw: str) -> bool | list[str]:
 _takeover.__name__ = "true | false | list of agent names"
 
 
+def _go_on(raw: str) -> bool | str:
+    try:
+        return raw if raw == "lists" else _bool(raw)
+    except ValueError:
+        raise ValueError(f"{raw!r} is not true, lists or false") from None
+
+
+_go_on.__name__ = "true | lists | false"
+
+
 def _paid_overflow(raw: str) -> list[str]:
     """`ccx config set` value for quota.paid_overflow: agent=what the person says of it, separated by ';'."""
     items = [x.replace(" ", "") for x in path_list(raw)]
@@ -390,9 +400,11 @@ SETTINGS = {
                                 "the same way (default true)"),
     "run.min_free_mb": (float, "experimental: start no run while fewer MB than this are free on the disk of ccx's folder, "
                                "the project or the temp folder (default 100; 0 = do not look)"),
-    "run.go_on": (_bool, "true | false: experimental, Windows only: work that a usage limit stopped goes on by itself when the "
-                         "limit is back, and work that a restart or a power cut ended goes on when you sign in; plugged in, "
-                         "ccx has Windows wake the computer for it. false removes ccx's alarm at once (default false)"),
+    "run.go_on": (_go_on, "true | lists | false: experimental: work that a usage limit stopped goes on by itself when the "
+                          "limit is back, and work that a restart or a power cut ended goes on when you sign in to Windows; "
+                          "plugged in, ccx has Windows wake the computer for it. lists: only a queue whose whole list you said yes "
+                          "to (`ccx q nod`), also when a conversation begins or ccx's page is open (all systems). false removes "
+                          "ccx's alarm at once (default false)"),
     "run.keep_awake": (_bool, "true | false: experimental: while a run is at work and the computer is plugged in, it does not "
                               "go to sleep by itself (Windows, macOS; default false)"),
     "run.max_usd": Setting(float, "default --max-usd of every job, whichever command starts it: stop the job (its attempts, review and fix "

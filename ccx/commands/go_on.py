@@ -126,6 +126,8 @@ def go(p) -> None:
             if not standby.on(p, cfg) or dispatch_mark(p).exists():
                 waitlist.clear(p, why="it was switched off")
                 return
+            if not standby.runs_on(p, cfg):
+                waitlist.clear(p, why="it was switched off", runs_only=True)
             go_now, never = standby.due(p, cfg, failed)
             lists = listwake.due(p, cfg, failed, works, time.time() + AGAIN_S, left_alone)
             later = []
