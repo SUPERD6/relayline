@@ -527,7 +527,7 @@
     "state": {"type": "word:tests", "en": "How far that is", "zh": "到哪一步"},
     "cmd": {"type": "text", "optional": true, "en": "The command itself", "zh": "命令原文"},
     "means": {"type": "text", "optional": true, "en": "What the project's files make of it: the script of package.json, the lines of the Makefile", "zh": "这条命令背后写的是什么：package.json 里的脚本、Makefile 里的那几行"},
-    "files": {"type": "list:text", "optional": true, "en": "Files that count as a whole, such as a script it runs: when one changes, it has to be clicked again", "zh": "整个文件都算的那些，比如它跑的脚本：哪个变了，都要再点一次"},
+    "files": {"type": "list:text", "optional": true, "en": "Files that it runs or reads as a whole, such as a script. When one changes it has to be clicked again, except for what Git ignores because it is built", "zh": "它会整个用到的文件，比如它跑的脚本。哪个变了都要再点一次，被 Git 忽略的编译产物除外"},
     "all_scripts": {"type": "flag", "optional": true, "en": "ccx cannot follow it to the end: every script that the project has now counts as well (shell and batch files, Makefiles, the scripts of package.json and its like)", "zh": "ccx 没法一路看到底：项目里现有的脚本全都算（shell 和批处理文件、Makefile、package.json 一类里的脚本）"},
     "moved": {"type": "list:text", "optional": true, "en": "With `changed`: what is not as it was clicked", "zh": "state 是 changed 时：哪些和点的时候不一样"},
     "where": {"type": "text", "optional": true, "en": "The file it was found in", "zh": "在哪个文件里找到的"},

@@ -341,6 +341,8 @@ def test_the_build_files_say_it(tmp_path, files, cmds):
 
 
 T = {"scripts": {"test": "true"}}
+
+
 @pytest.mark.parametrize("cmd, files, name, after, same", [
     ("npm test", {"package.json": {"scripts": {"test": "npm run unit", "unit": "jest"}}}, "package.json", {"scripts": {"test": "npm run unit", "unit": "true"}}, False),
     ("npm test", {"package.json": {"scripts": {"test": "run-s t:*", "t:a": "jest"}}}, "package.json", {"scripts": {"test": "run-s t:*", "t:a": "true"}}, False),
@@ -406,6 +408,13 @@ T = {"scripts": {"test": "true"}}
     ("bash all.sh", {"all.sh": "for f in s/*.sh; do bash $f; done", "s/a.sh": "a"}, "s/b.sh", "b", False), ("bash all.sh", {"all.sh": "bash a.sh"}, "s/b.sh", "b", True),
     ("some-tool --all", {"s/a.sh": "a"}, "s/a.sh", "b", False), (".venv/bin/python -m pytest", {".venv/bin/python": "a", "s/a.sh": "a"}, "s/a.sh", "b", True),
     ("npm ci && npm test", {"package.json": {"scripts": {"test": "jest", "prepare": "x"}}}, "package.json", {"scripts": {"test": "jest", "prepare": "y"}}, False),
+    ("just lint test", {"justfile": "lint:\n    ruff check\ntest:\n    bash t.sh\n", "t.sh": "a"}, "t.sh", "b", False),
+    ("just lint test", {"justfile": "lint:\n    ruff check\ntest:\n    pytest\n", "t.sh": "a"}, "t.sh", "b", True), ("just test x", {"justfile": "test a:\n    pytest\n", "t.sh": "a"}, "t.sh", "b", False),
+    ("npm ci && npm test", {"package.json": {"scripts": {"ci": "jest", "test": "jest", "prepare": "x"}}}, "package.json", {"scripts": {"ci": "jest", "test": "jest", "prepare": "y"}}, False),
+    ("s/t.bat", {"s/t.bat": 'python "%~dp0run_all.py"\n', "s/run_all.py": "a"}, "s/run_all.py", "b", False), ("bash t.sh", {"t.sh": 'python "$ROOT/s/run_all.py"\n', "s/run_all.py": "a"}, "s/run_all.py", "b", False),
+    ("make", {"Makefile": ".DEFAULT_GOAL := test\nall:\n\tpytest\ntest:\n\tbash t.sh\n", "t.sh": "a"}, "t.sh", "b", False),
+    ("npx nx run-many --target=test", {"a/package.json": {"scripts": {"test": "jest"}}}, "b/package.json", T, False), ("node --test -r ./setup", {"setup.js": "a"}, "setup.js", "b", False),
+    ("pnpm -r test", {".claude/worktrees/w/.git": "gitdir: /x/.git/worktrees/w", "a/package.json": T}, ".claude/worktrees/w/package.json", T, True),
     ("source venv/bin/activate && pytest -k 'a or b'", {"venv/bin/activate": "a", "venv/pyvenv.cfg": "x"}, "venv/bin/activate", "b", True)])
 def test_what_stands_behind_a_command(tmp_path, cmd, files, name, after, same):
     def write(files):
@@ -426,6 +435,12 @@ def test_what_is_built_is_not_watched(tmp_path):
     assert was.files == ["out/run.js"]
     put(tmp_path, out__run_dot_js="b")
     assert not testcmd.moved(was.held, testcmd.means("npm test", tmp_path).held)
+    put(tmp_path, Makefile="test: all\n\t./out/tests\nall:\n\tcc\n", out__local_dot_sh="a")
+    was = testcmd.means("make test", tmp_path)
+    put(tmp_path, out__tests="ELF")
+    assert not testcmd.moved(was.held, testcmd.means("make test", tmp_path).held) and testcmd.means("make test", tmp_path).files[1:] == ["out/tests"]
+    put(tmp_path, out__local_dot_sh="b")                   # a script is one, ignored or not
+    assert testcmd.moved(was.held, testcmd.means("make test", tmp_path).held) == ["out/local.sh"]
 
 
 def test_a_new_script_moves_no_other(tmp_path):

@@ -41,6 +41,8 @@ SKIP = {"node_modules", "venv", "env", "__pycache__", "site-packages", "dist", "
 LOCKS = (("pnpm-lock.yaml", "pnpm test"), ("yarn.lock", "yarn test"), ("bun.lock", "bun run test"), ("bun.lockb", "bun run test"))
 PACKAGES = {"npm", "pnpm", "yarn", "bun"}
 STARTERS = PACKAGES | {"npm-run-all", "npm-run-all2", "run-s", "run-p", "concurrently"}          # what starts scripts of package.json
+OWN = {"ci", "install", "i", "add", "remove", "update", "up", "upgrade", "pack", "publish", "link", "rebuild", "exec", "x", "dlx", "create", "init", "audit"}
+NPM = {"run", "run-script", "test", "t", "tst", "start", "stop", "restart"}          # and of npm, the only words that start a script
 FOLDER = {"--prefix", "-C", "--cwd", "--dir", "--directory"}               # of a package manager or make: where its file is
 MANY = {"-w", "--workspace", "--workspaces", "-ws", "--filter", "-F", "-r", "--recursive", "workspace", "workspaces", "turbo", "nx", "lerna", "wireit"}          # scripts of the parts of a project
 # what these do is written in one file of the folder
@@ -63,11 +65,11 @@ SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "source", ".", "cmd", "pwsh", "pow
 PYTHON, NODES = re.compile(r"py(?:thon)?[\d.]*"), {"node", "tsx", "ts-node", "bun", "deno"}
 SCRIPT = {".sh", ".bash", ".zsh", ".bat", ".cmd", ".ps1", ".mk"}
 CODE = SCRIPT | {".py", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".rb", ".pl", ".php"}
-INSTALLED = {".git", ".venv", "node_modules", "site-packages"}             # not the project's own words
+INSTALLED = {".git", ".ccx", ".venv", "node_modules", "site-packages"}             # not the project's own words
 A_TEST = re.compile(r"(?:test_.*|.*_test|.*[.-](?:test|spec))\.(?:py|[mc]?[jt]sx?|rb)", re.I)          # by its own name: it is the work's to change
 UNKNOWN = re.compile(r"[$`]|%\w+%|%~|\{\{")                               # what is only known when it runs
 ITSELF = re.compile(r"""\$\(dirname (?:-- )?"?\$\{?(?:0|BASH_SOURCE(?:\[0\])?)\}?"?\)|%~dp0""")          # the folder of the script that says it
-UNSURE = re.compile(r"\$[({](?:shell|eval)|!=|`|^[ \t]*(?:-?include|sinclude|load|import|mod|ifn?def|ifn?eq)\b|^[^\t#=]*%[^=]*:", re.M)          # in a Makefile or a justfile
+UNSURE = re.compile(r"\$[({](?:shell|eval)|!=|`|^[ \t]*(?:-?include|sinclude|load|import|mod|ifn?def|ifn?eq)\b|^\.(?:DEFAULT_GOAL|RECIPEPREFIX)|^[^\t#=]*%[^=]*:", re.M)          # in a Makefile or a justfile
 IFS = re.compile(r"[ \t]*(?:ifn?def|ifn?eq|else|endif)\b")
 MOST, DEEP = 6000, 30                                                      # characters shown of what stands behind a command; how far it is followed
 # a command that a text of the project names is only taken from one of these: a script of its own that is called like a test may
@@ -182,7 +184,9 @@ def _scripts(folder: Path) -> dict[str, str]:
 
 
 def _installed(folder: Path | str) -> bool:
-    return os.path.basename(folder).casefold() in INSTALLED or os.path.isfile(os.path.join(folder, "pyvenv.cfg"))
+    """Not the project's own, by its name or because it is a Python environment or another working copy (git worktree) in the project."""
+    link = Path(folder, ".git")
+    return os.path.basename(folder).casefold() in INSTALLED or os.path.isfile(os.path.join(folder, "pyvenv.cfg")) or os.path.isfile(link) and "/worktrees/" in _text(link).replace("\\", "/")
 
 
 def _walk(root: Path, every: bool = False):
@@ -192,10 +196,11 @@ def _walk(root: Path, every: bool = False):
         folder = todo.popleft()
         try:
             found = sorted(os.scandir(folder), key=lambda e: e.name)
+            names = [e.name for e in found if e.is_file(follow_symlinks=every)]
         except OSError:
             continue
         left -= len(found)
-        yield folder, [e.name for e in found if e.is_file(follow_symlinks=every)]
+        yield folder, names
         todo += [Path(e.path) for e in found if e.is_dir(follow_symlinks=False)
                  and not (_installed(e.path) if every else e.name.startswith(".") or e.name.casefold() in SKIP)]
 
@@ -236,7 +241,7 @@ class _Behind:
     held: {"=name" or "~name": digest}, see `moved`; files: those that count as a whole."""
 
     def __init__(self, root: Path):
-        self.root, self.held, self.lines, self.files, self.seen, self.every, self.open = root, {}, [], [], set(), set(), False
+        self.root, self.held, self.lines, self.files, self.seen, self.every, self.names, self.open = root, {}, [], [], set(), set(), set(), False
 
     @property
     def shown(self) -> str:
@@ -281,7 +286,7 @@ class _Behind:
             self.open = True
             return
         back: list[Path] = []
-        for toks in parts_of(ITSELF.sub(lambda _: (script.parent if script else here).as_posix(), text)):
+        for toks in parts_of(ITSELF.sub(lambda m: (script.parent if script else here).as_posix() + "/" * m[0].startswith("%"), text)):
             opened = toks[0].startswith("(")
             closed = toks[-1].endswith(")") and "(" not in toks[-1].lstrip("(")
             toks = [t for t in [toks[0].lstrip("@({"), *toks[1:-1], *([toks[-1].rstrip(")}") if closed else toks[-1]] if toks[1:] else [])] if t]
@@ -318,9 +323,9 @@ class _Behind:
         at = Path(os.path.normpath(here / next((b for a, b in zip(behind, behind[1:]) if a in FOLDER), next((t.partition("=")[2] for t in behind if t.partition("=")[0] in FOLDER and "=" in t), "."))))
         done = False                                       # followed to its end
         if words & MANY or any("*" in t for t in toks):    # every part of the project that has one, every file that is like it
-            self.every |= {y for t in toks for y in t.split()} | ({"project.json"} if "nx" in words else set())
+            self.every |= {y for t in toks for y in re.split(r"[\s=]", t) if y} | ({"project.json"} if "nx" in words else set())
         elif not unknown and ran in STARTERS:
-            done = self._scripts_only(ran, behind, at)
+            done = not self._its_own(ran, behind) and self._scripts_only(ran, behind, at)
         for name in dict.fromkeys(_bare(t) for t in toks):
             given = [at / b for a, b in zip(behind, behind[1:]) if name in TARGETS and a in ("-f", "--file", "--makefile", "--justfile")]
             for f in given or [at / x for x in WRITTEN.get(name, ()) if os.path.isfile(at / x)][:1]:
@@ -329,7 +334,7 @@ class _Behind:
                     done = self._targets(f, behind if name == ran else toks[[_bare(t) for t in toks].index(name) + 1:], at, name, deep) and name == ran and not unknown
             for file, way in NAMED.get(name, ()):
                 self._named(at / file, way, toks, deep)
-        if ran in STARTERS or "npx" in toks:
+        if (ran in STARTERS or "npx" in toks) and not self._its_own(ran, behind):
             for k, v in _used(_scripts(at), toks).items():
                 self._line(at / "package.json", k, v, deep)
         if done:
@@ -347,7 +352,12 @@ class _Behind:
         if ran in PACKAGES and behind and behind[0] not in _scripts(here) and SURE.get(behind[0], ()) is None:          # `pnpm vitest`
             return True
         need = SURE.get(ran, ())
-        return need is None or bool(behind and behind[0] in need) and not (ran == "node" and any(os.path.splitext(t)[1] in CODE and not A_TEST.fullmatch(t.rsplit("/", 1)[-1]) for t in behind))
+        return need is None or bool(behind and behind[0] in need) and not (ran == "node" and any(t.partition("=")[0] in ("-r", "--require", "--import", "--loader", "--experimental-loader") or os.path.splitext(t)[1] in CODE and not A_TEST.fullmatch(t.rsplit("/", 1)[-1]) for t in behind))
+
+    @staticmethod
+    def _its_own(ran: str, behind: list[str]) -> bool:
+        """`npm ci` is npm's own, also where a script is called like that. It starts scripts by names of its own (`prepare`)."""
+        return ran in PACKAGES and behind[:1] != [] and behind[0] in OWN or ran == "npm" and bool(behind) and not behind[0].startswith("-") and behind[0] not in NPM
 
     @staticmethod
     def _scripts_only(ran: str, behind: list[str], at: Path) -> bool:
@@ -365,8 +375,8 @@ class _Behind:
                 self._whole(here / x)
                 targets = _rules(_text(here / x), just) | targets
         named = [t for i, t in enumerate(behind) if not t.startswith("-") and "=" not in t and not (i and (behind[i - 1] in after or behind[i - 1] == "-j" and t.isdigit()))]
-        todo = (named[:1] if just else named) or [t for t in targets if not t.startswith(".")][:1]
-        sure = sure and bool(todo)
+        todo = (named[:1] + [t for t in named[1:] if t in targets] if just else named) or [t for t in targets if not t.startswith(".")][:1]
+        sure = sure and bool(todo) and all(t in targets for t in named)          # with just, it may be a word for the one before it
         while todo:
             if (f, t := todo.pop(0)) in self.seen:
                 continue
@@ -422,12 +432,23 @@ class _Behind:
                     continue
                 if Path(t).is_absolute() and self.root not in f.parents or f.name.startswith(("activate", ".env")):
                     continue
-                if end in CODE - SCRIPT and not subprocess.run([git_exe(self.root), "check-ignore", "-q", str(f)], cwd=self.root, capture_output=True).returncode:
+                shell = before in SHELLS or end in SCRIPT or re.match(r"#!.*sh\b", _text(f)[:80])
+                if not shell and self._ignored(f):
                     if f not in self.seen:                 # built from the sources: it is another one after each build, and in no copy
                         self.seen.add(f)
                         self.files.append(in_a_window(self._name(f)))
-                elif self._whole(f) and (before in SHELLS or end in SCRIPT or re.match(r"#!.*sh\b", _text(f)[:80])):
+                elif self._whole(f) and shell:
                     self.follow(_text(f), here, deep, f)
+
+        for t in toks:                                     # `python "$DIR/run.py"`: every file of that name counts
+            if UNKNOWN.search(t) and os.path.splitext(t)[1].lower() in CODE - SCRIPT and not UNKNOWN.search(t.rsplit("/", 1)[-1]):
+                self.names.add(t.rsplit("/", 1)[-1])
+
+    def _ignored(self, f: Path) -> bool:
+        try:
+            return not subprocess.run([git_exe(self.root), "check-ignore", "-q", str(f)], cwd=self.root, capture_output=True).returncode
+        except OSError:
+            return False
 
     def watch(self, found: dict[str, str]) -> None:
         """Every script that the project has, by what it is called and where: package.json line by line."""
@@ -449,7 +470,8 @@ class _Behind:
                         found[self._name(f)] = _sum(f.read_bytes())
                 except (OSError, ValueError, RecursionError):
                     continue
-        self.held |= {"~" + k: v for k, v in found.items() if "=" + k not in self.held}
+        extra = {self._name(folder / n): _sum(_text(folder / n)) for folder, files in (_walk(self.root, every=True) if self.names else ()) for n in files if n in self.names}
+        self.held |= {"~" + k: v for k, v in (found | extra).items() if "=" + k not in self.held}
         if self.every:
             self.held["*"] = "\n".join(sorted(self.every))
 
