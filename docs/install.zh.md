@@ -97,7 +97,19 @@ python -m venv "$env:USERPROFILE\.relayline"; & "$env:USERPROFILE\.relayline\Scr
 ```
 
 然后从这个环境的 `bin`（Windows 上是 `Scripts`）文件夹运行 `ccx`，或者只把 `ccx` 一个文件链接到 PATH 里的某个文件夹
-（把整个文件夹加进 PATH，会让它的 `python`、`pip` 排到前面）。
+（把整个文件夹加进 PATH，会让它的 `python`、`pip` 排到前面）：
+
+```bash
+mkdir -p ~/.local/bin && ln -s ~/.relayline/bin/ccx ~/.local/bin/ccx
+```
+
+这样装的要卸掉：先运行 `ccx uninstall --apply`，再删这个环境和链接：
+
+```bash
+rm -r ~/.relayline && rm ~/.local/bin/ccx
+```
+
+Windows 上删掉 `%USERPROFILE%\.relayline` 文件夹；自己给它做过 `ccx.cmd` 的，把那个文件也删掉。
 
 **Windows 上，PATH 里只有自己放的 `ccx.cmd` 时：**PowerShell 和 cmd 找得到，Git Bash 找不到，而 Claude Code 的命令是在 Git Bash 里跑的。
 这时 `ccx sync --apply`（`ccx setup` 里也有这一步）会在它旁边写一个小文件 `ccx`，启动的是同一个 ccx；以前装过的，跑一次就补上，改过 `ccx.cmd` 以后再跑一次（会重写这个小文件，不再合用时把它拿掉）。

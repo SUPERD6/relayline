@@ -41,7 +41,8 @@ A project where ccx already did jobs that may change files, before it had this q
 blocks, and the links and MCP servers a sync made. It deletes no records. The end of what it prints lists what is still
 there, where it is and how to remove it: your hub folder with the record of every job and the shared memory (`~/.ccx-hub`
 unless you chose another), copies of your settings, the `.ccx` folders in projects, and the program itself. Remove the program last, with the
-command it names (`pipx uninstall relayline` when pipx installed it).
+command it names (`pipx uninstall relayline` when pipx installed it). If you put a `ccx` link or script on your PATH yourself,
+it is named there too: delete it as well, it starts nothing once the program is gone.
 
 **Read-only or allowed to edit?** Without `--mode`, ccx decides from the task text: analysis words (review,
 explain, compare, 分析, 解释 …) mean read-only, edit words (fix, add, refactor, 修复, 改成 …) mean it may edit, and

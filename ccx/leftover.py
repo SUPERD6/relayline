@@ -181,23 +181,32 @@ def _program() -> Iterator[str]:
         yield (f"the plugin in {tool}, which brings a ccx of its own: {tool} plugin remove relayline@relayline, then "
                f"{tool} plugin marketplace remove relayline")
     how, clone = howinstalled.undo(), howinstalled.clone()
+    env = Path(sys.prefix) if sys.prefix != sys.base_prefix else None
+    start = ", ".join(_starts([x for x in (env, clone) if x]))
     if clone and any(clone.is_relative_to((home / "plugins").resolve()) for home in (claude_home(), codex_home())):
         yield "the ccx of your own terminal, if you installed one: this one is the plugin's. `ccx uninstall` there says how to remove it"
     elif how:
         yield (f"the program: {how}" + (f". It runs from {clone}, which stays: delete that folder too once nothing of yours is in it"
-                                        if clone else ""))
+                                        if clone else "")
+               + (f". Delete also what starts it, which works no longer then: {start}" if start and how.startswith("python") else ""))
     else:
         yield (f"the program: it runs from {clone}, nothing is installed. Delete that folder once nothing of yours is in it"
-               + (f", and what starts it: {start}" if (start := _starts(clone)) else ""))
+               + (f", and what starts it: {start}" if start else ""))
 
 
-def _starts(clone: Path) -> str | None:
-    """The `ccx` on the PATH when it is this one: another program may have that name."""
-    if not (found := which("ccx")):
-        return None
-    at = Path(found)
-    with suppress(*UNREADABLE):
-        if at.resolve().is_relative_to(clone) or at.stat().st_size < 10_000 and any(
-                f"{clone}{sep}" in at.read_text(encoding="utf-8", errors="replace") for sep in "/\\"):
-            return found
-    return None
+def _starts(tops: list[Path]) -> list[str]:
+    """Each `ccx` outside these folders that starts the one in them: a link or a small script the person put on the PATH, or in the
+    usual place for one when this terminal does not look there. Another program may have that name. pipx and uv take their own away."""
+    tops, found = [Path(os.path.abspath(x)) for x in tops], []
+    usual = str(Path.home() / ".local" / "bin")
+    for folder in dict.fromkeys([*os.environ.get("PATH", "").split(os.pathsep), usual]):
+        if not folder or not (at := which("ccx", path=folder)):
+            continue
+        with suppress(*UNREADABLE):
+            at = Path(os.path.abspath(at))
+            if str(at) in found or any(at.is_relative_to(x) for t in tops for x in (t, t.resolve())):
+                continue
+            if any(at.resolve().is_relative_to(t.resolve()) for t in tops) or at.stat().st_size < 10_000 and any(
+                    os.path.normcase(f"{t}{os.sep}") in os.path.normcase(at.read_text(encoding="utf-8", errors="replace")) for t in tops):
+                found.append(str(at))
+    return found
