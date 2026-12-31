@@ -153,11 +153,16 @@ Copy `ccx/agents/_template.py` (a working skeleton with notes) and `tests/fakes/
 
 ## Pull requests
 
-A pull request runs two cells (Windows 3.11, in four parts at once: `scripts/test_part.py`; Ubuntu 3.13); the full
+A pull request runs two cells (Windows 3.11, in five parts at once: `scripts/test_part.py`; Ubuntu 3.13); the full
 matrix runs after it lands on main. The
 maintainer checks main's run (`gh run list --branch main --workflow tests -L 3`). A red main is fixed, or the pull
 request reverted, before anything else is merged. A change to platform-specific code (paths, processes, signals,
 worktrees, encodings) runs the full matrix before it is merged: `gh workflow run tests --ref <branch>`.
+
+The parts are dealt by how long each test file took when last measured (`tests/data/file_seconds.json`). A new file
+needs no entry. When one part keeps taking much longer than the others, measure again: download the logs of the Windows
+jobs of a finished run or two and run `python scripts/test_part.py --learn <logs>`. When every part comes near the
+job's 120 minutes, add a part; the limit stays.
 
 Main has one full run at a time. A run that has started is never cancelled; of the merges waiting behind it only the
 newest keeps its run, and the others show as `cancelled`. So a red run can come from any merge since the last run that
