@@ -34,7 +34,7 @@ from .coverage import names_of
 from .runners import git_exe, real_objects
 from .testrules import is_test_settings
 from .testsran import one_failed
-from .untracked import file_text, untracked_changed
+from .untracked import file_bytes, file_text, untracked_changed
 from .workspace import full_tree
 
 NOT_LOOKED = 'nobody looked ([check] sensitivity = "reach" does)'
@@ -91,7 +91,8 @@ def _goes_there(repos: list[dict], folder: str, copied: list[str]) -> str | None
             return got.stdout.partition("\n")[0].partition(":")[2] or "a file"
     for one in map(Path, copied):
         try:
-            text = one.read_bytes().decode("utf-8", "replace").replace("\\\\", "/").replace("\\", "/")
+            raw = file_bytes(one)
+            text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8", "replace").replace("\\\\", "/").replace("\\", "/")
         except OSError:                                  # it cannot be told
             return one.name
         if end.casefold() in text.casefold():

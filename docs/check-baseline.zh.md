@@ -160,7 +160,7 @@ blocked，等待修基线，不记为任务完成。清理失败会记录 `clean
 只拿掉第二边的改动。答案写在 `check.reached_beside` 和 `check.reached_beside_why`；`check.reached` 仍只说第一个仓库。只有 `yes` 才让这次通过算数；
 这件活在那边写过或改过测试（新文件里带测试的也算）、测试设置，或命令点名的脚本时（`check.tests_beside`）也不算，要你看一眼那几个文件。除了上面那些，下面几种也写 `unknown`：
 
-- 两个仓库里有进了 Git 的文件、有按 `.worktreeinclude` 带进副本的文件、或有环境变量写着第二个仓库在哪（按最后两层文件夹名认）：测试可能去了原处，没去副本；
+- 两个仓库里有进了 Git 的文件、有按 `.worktreeinclude` 带进副本的文件（链接过来的依赖文件夹里面不看）、或有环境变量写着第二个仓库在哪（按最后两层文件夹名认）：测试可能去了原处，没去副本；
 - 原来看得到测试跑了，在副本里却看不到，或通过的个数变少（pytest）；
 - 拿掉改动就过不了，但没有哪份报告说有测试失败：检查可能启动了这件活自己在那边写的程序（`python ../client/verify.py`、`node ../client`），
   程序不在了证明不了什么。ccx 认得常见测试工具的报告（pytest、unittest、jest、vitest、mocha、node、go、cargo、rspec、maven、gradle、dotnet、googletest、TAP）；

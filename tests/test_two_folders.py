@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import agents, alongside, beside, check_baseline, firstchange, grant_dispatch, holds, ledger, notin, same_task, undoboth, waitlist, wholejob, workspace  # noqa: E402
+from ccx import agents, alongside, beside, check_baseline, check_reach, firstchange, grant_dispatch, holds, ledger, notin, same_task, undoboth, waitlist, wholejob, workspace  # noqa: E402
 from ccx.agents import codex as codex_agent  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
 from ccx.runners import proc_start  # noqa: E402
@@ -516,6 +516,16 @@ class TestIsItDone(TwoFolders):
         out, check = self.checked("import json; assert Path(json.loads(Path('local.json').read_text(encoding='utf-8'))['client'], 'app.py').read_text() == 'new b'")
         self.assertEqual((check["status"], check["reached_beside"]), ("unconfirmed", "unknown"), check)
         self.assertIn("local.json says where", check["reached_beside_why"])
+
+    def test_however_that_file_writes_the_way(self):
+        there, f = "C:/work/repos/client", self.a / "x.txt"
+        for text, says in (("d: C:/work/repos/client/app.py", "x.txt"), (r"C:\WORK\Repos\Client", "x.txt"), (r'{"at": "C:\\work\\repos\\client"}', "x.txt"),
+                           ("C:/work/repos/server", None), ("client", None)):
+            for encoding in ("utf-8", "utf-16"):
+                with self.subTest(text, encoding=encoding):
+                    f.write_bytes(text.encode(encoding))
+                    self.assertEqual(check_reach._goes_there([], there, [str(f)]), says)
+        self.assertEqual(check_reach._goes_there([], there, [str(self.a / "gone.txt")]), "gone.txt")
 
     def test_no_baseline_of_the_first_alone_calls_it_an_old_failure(self):
         (self.hub / "ccx").mkdir(exist_ok=True)
