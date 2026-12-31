@@ -330,6 +330,22 @@ class TestWinLeftRules(t13.Base):
         self.assertEqual(self.left(table, starts, me=300), [500])      # 200 is its parent, 400 its child
         self.assertEqual(self.left(table, starts, me=9000), [200, 300, 400, 500])
 
+    def test_a_program_that_got_the_number_of_our_ended_ancestor_is_still_named(self):
+        """#2365: a parent's number is kept after it ended, and Windows gives it to a new process."""
+        table = {9000: (700, "ccx.exe"), 700: (716, "shell.exe"), 716: (100, "left.exe"), 717: (716, "below.exe")}
+        starts = {9000: self.T0 - 10, 700: self.T0 - 20, 716: self.T0 + 5, 717: self.T0 + 6}
+        self.assertEqual(self.left(table, starts), [716, 717])
+        # One that began before its child is the parent: ours, as before. So is one whose start cannot be read.
+        for real in (self.T0 - 30, None):
+            self.assertEqual(self.left(table, {**starts, 716: real}, alive=set(table)), [], real)
+        # A parent in between that cannot be read: the nearest start below it that is known tells.
+        self.assertEqual(self.left(table, {**starts, 700: None}, alive=set(table)), [716, 717])
+
+    def test_our_helper_that_got_the_number_of_an_ended_parent_does_not_hide_what_that_left(self):
+        table = {9000: (4, "ccx.exe"), 100: (9000, "helper.exe"), 200: (100, "left.exe"), 300: (100, "of-the-helper.exe")}
+        starts = {9000: self.T0 - 10, 100: self.T0 + 50, 200: self.T0 + 5, 300: self.T0 + 60}
+        self.assertEqual(self.left(table, starts), [200])
+
     def test_without_a_usable_recorded_start_or_a_snapshot_nothing_is_judged(self):
         from ccx import runners
         table = {200: (100, "a.exe")}
