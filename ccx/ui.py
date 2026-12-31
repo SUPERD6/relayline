@@ -279,8 +279,8 @@ def _work_folders(p, argv: list[str]) -> list[str]:
     a button that starts no agent."""
     if _op(argv) != "spend":
         return []
-    if argv[1] == "resume":
-        found = [ledger.load_run(p, argv[2]).get("cwd") or "."]
+    if argv[1] == "resume" or argv[1:3] == ["run", "--after"]:
+        found = [ledger.load_run(p, argv[argv.index("--after") + 1 if argv[1] == "run" else 2]).get("cwd") or "."]
     else:
         found = [argv[argv.index("--cwd") + 1] if "--cwd" in argv else "."]
     if argv[1] == "q":
@@ -846,7 +846,11 @@ def _unmerged(it: dict) -> bool:
 
 
 def _run_of(it: dict, recs: dict) -> str | None:
-    """The run a queue piece is at: while it is worked on the one that was named for it (`run` is written when that is over)."""
+    """The run a queue piece is at: while it is worked on the one that was named for it (`run` is written when that is over);
+    after it stopped to ask for it, the newest one that was let change files (#2335)."""
+    if it.get("status") == "needs_write":
+        from .queuerules import that_wrote
+        return (that_wrote(it, recs) or {}).get("run_id") or it.get("run")
     live = it.get("live") if it.get("status") == "doing" else None
     return live if live in recs else it.get("run")
 
@@ -922,7 +926,11 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
             if not pc.get("act"):                         # no run record: use what the queue kept
                 show = _btn("b_tree", "ccx q tree")
                 pc.update(status="decide", act=queue_token_act(rid, it["id"], hit.get("tokens"), hit["said"], show))
-        elif st in ("needs_write", "blocked", "failed") and (not pc.get("act") or wq.is_stopped(it)):
+        elif st == "needs_write" and rec and rid != it.get("run") and pc["status"] == "done" and not pc.get("act"):
+            # that run was judged right, and the list never heard of it (ccx was killed in between, or was older)
+            pc.update(status="review", step=STEP["verdict"], act={"kind": "review", "what": "a_review", "why": None, "buttons": [
+                _btn("b_see", f"ccx show {rid} --full"), _btn("b_ok", ["ccx", "verify", rid, "--ok", "1"], "good")]})
+        elif st in ("needs_write", "blocked", "failed") and (not pc.get("act") and rid == it.get("run") or wq.is_stopped(it)):
             # a stopped one goes on in the queue, by its name: `ccx resume` of its run would leave the piece as it is
             show = _btn("b_see", f"ccx show {it['run']} --full") if it.get("run") else _btn("b_tree", "ccx q tree")
             go, hit = ["run", "--retry", it["id"]] if wq.is_stopped(it) else ["resume"], it.get("cap_hit") or {}

@@ -27,6 +27,7 @@ from .printed import one_line
 from .prompts import still_asked
 from .queuerules import mode_of
 from .queueruns import asked_to_stop, runner
+from .runroot import in_folder
 from .transcript import redact_all
 from .verdicts import PARTIAL
 
@@ -478,6 +479,23 @@ def given_up(q: dict) -> dict[str, dict]:
 
 
 # ---------------------------------------------------------------- when the list goes on
+def command(root: Path, nod: Nod | None, it: dict) -> str:
+    """The command with which that list (`ccx q`) goes on with this piece: under a yes that does not cover it, a new one first. Without
+    a yes `ccx q run` leaves one that was cut off as it is."""
+    return f"ccx q{in_folder(root)} {'resume' if not nod and it['status'] == 'doing' else 'run' if not nod or nod.allows(it) else 'nod'}"
+
+
+def takes_up(q: dict, named=()) -> dict[str, dict]:
+    """{run: its piece} for the pieces a list goes on with: once more, after the piece they wait for is put right, or because
+    they were cut off. Whoever goes on with a job asks this first, the page and MCP alike: both would do the work twice (#2315).
+    named: `queue.runs_named`, for who does not know which runs are one job: a round that met a limit is no try of its piece."""
+    going = {i: it for i, it in q["items"].items() if it["status"] in OPEN}
+    out = {run: going[i] for i, run in named if i in going}
+    for it in going.values():
+        out |= dict.fromkeys(filter(None, (it.get("run"), it.get("live"), *(t.get("run") for t in it.get("tries") or ()))), it)
+    return out
+
+
 def due(p, root: Path, cfg: dict, left_alone=lambda: False, *, mine: bool = False) -> dict:
     """When a list with a standing yes can go on, for whoever would wake the computer or start `ccx q run`.
     {"next": "now" | "at" (with "at", seconds, and "named": the end of its limit that a tool said, if it did) | "no",

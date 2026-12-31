@@ -979,7 +979,7 @@ ccx 自己跑的检查。以后可能加词。
 | `out_of_quota` | 没有一家有额度能接 |
 | `sign_in` | 有一家要你登录或设好 |
 | `cap` | 到了花费上限 |
-| `only_you` | 有 AI 想做只有你能定的事。同意的话，照 yourself 做 |
+| `only_you` | 有 AI 想做只有你能定的事。有 options 就从里面选；没有的话，同意就照 yourself 做 |
 | `unclear` | 只出现在 plan 的回答里：照原样办不了，或认不准哪个项目 |
 
 ### `word:action`

@@ -726,6 +726,37 @@ def test_a_question_about_files_that_did_not_pass_shows_what_is_wrong_with_them(
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_a_request_to_change_files_is_allowed_or_turned_down_with_a_click(served, tmp_path):
+    """#2336: of a job that wrote before too. Where a yes has to be typed, the card says what, and it can still be turned down."""
+    b = _open(served, tmp_path)
+    try:
+        b.evaluate("(()=>{const f=window.fetch;window.sent=[];window.opts=['write','no'];window.mode='write';"
+                   "window.fetch=async(u,o)=>{if(u.endsWith('/answer')){sent.push(JSON.parse(o.body));throw new Error('cut')}const r=await f(u,o);"
+                   "if(!u.endsWith('/job')&&!u.endsWith('/look'))return r;const out=await r.json(),d=out.data;"
+                   "(d.needs||[]).filter(n=>n.job==='s1').forEach(n=>{delete n.in_words;Object.assign(n,{kind:'only_you',ask:'May it edit?',yourself:'Type `ccx run --after s1`',"
+                   "options:opts.map(k=>({key:k,say:k==='no'?'Not needed':'Let it'}))})});"
+                   "if(d.job)Object.assign(d.job,{mode,can:['answer','accept','go_on']});"
+                   "return new Response(JSON.stringify(out),{status:r.status})}})()")
+        buttons = "[...document.querySelectorAll('#job .opts button')].map(x=>x.innerText).join()"
+        opened = lambda opts, mode: (b.evaluate(f"document.querySelector('#job [data-f=close]')?.click();window.opts={json.dumps(opts)};window.mode={mode!r};document.getElementById('lang').click()"),
+                                     b.wait_for("document.documentElement.lang.startsWith('zh')"), b.evaluate("document.getElementById('lang').click()"),
+                                     b.wait_for(f"document.documentElement.lang === 'en' && document.querySelector('[data-f=s1]').innerText.includes('May it edit?')"),
+                                     b.evaluate("document.querySelector('[data-f=s1]').click()"), b.wait_for(f"({buttons}).includes('Not needed')"),
+                                     b.evaluate("document.querySelector('#job').innerText"))[-1]
+        for mode in ("write", "read"):
+            said = opened(["write", "no"], mode)
+            assert b.evaluate(buttons) == "Let it,Not needed" and "ccx run --after" not in said
+            assert not b.evaluate("!!document.querySelector('#job [data-f=change]')")          # the same yes, once
+        said = opened(["no"], "read")
+        assert b.evaluate(buttons) == "Not needed" and "Type ccx run --after s1" in said
+        b.evaluate("document.querySelector('#job .opts button').click()")
+        b.wait_for("sent.length > 0")
+        assert b.evaluate("sent[0].option + ',' + sent[0].need + ',' + ('say' in sent[0])") == "no,n-41,false"
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 def test_tests_are_promised_only_where_there_are_some(served, tmp_path):
     """ccx runs a check only where one is set: elsewhere the plan, the job at work and its result say that nothing is tested."""
     b, plan = _open(served, tmp_path), "document.querySelector('#reply').innerText"

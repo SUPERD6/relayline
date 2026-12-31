@@ -59,6 +59,13 @@ def human_tail(lines: list[str], stream=None) -> None:
         print("\n" + "\n".join(lines), file=stream)
 
 
+def _words_from(args: list[str]) -> int:
+    """Where the task or the question begins that was typed after `--`: what looks like an option there is part of it. argparse
+    passes over a `--` before the command, and `ccx q` takes no such words."""
+    at = next((i for i, x in enumerate(args) if x != "--"), len(args))
+    return args.index("--", at) if "--" in args[at:] and args[at] != "q" else len(args)
+
+
 def detach(args: list[str], log: Path, env: dict, cwd: str | None = None, piped: str | None = None, lone: bool = False):
     """Start `ccx <args>` detached (hidden console), its output into `log`: `ccx run --bg`, `ccx discuss --bg`.
     Returns the Popen, for a caller that waits on it in the same call (`ccx run --bg --wait N`). `piped`: what this
@@ -69,7 +76,9 @@ def detach(args: list[str], log: Path, env: dict, cwd: str | None = None, piped:
     from .. import lead
     from ..config import ccx_argv
     from ..winproc import BACKGROUND as kw, ON_ITS_OWN   # hidden console: its git/codex/claude calls pop no windows
-    args = [x for x in args if x != "--bg" and (not (x[:5] == "--usu" and "--usual-cap".startswith(x)) or lead.by_connection())]
+    end = _words_from(args)
+    args = [*(x for x in args[:end] if x != "--bg" and (not (x[:5] == "--usu" and "--usual-cap".startswith(x)) or lead.by_connection())),
+            *args[end:]]
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w", encoding="utf-8") as lf, contextlib.nullcontext() if piped is None else tempfile.TemporaryFile() as given:
         if given:

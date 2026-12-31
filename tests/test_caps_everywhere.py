@@ -3,6 +3,7 @@ billed per token cost together in a day. Fake CLIs only."""
 import json
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -302,6 +303,9 @@ class TestFinishedWorkIsKept(QEnv):
 class TestQueueDay(Day):
     def setUp(self):
         super().setUp()
+        # One budget day for every command of a test, also when the host crosses midnight meanwhile: the commands run near
+        # local noon (POSIX TZ counts hours west of UTC). The ledger's times and this process's clock stay as they are (#2223).
+        self.env["TZ"] = f"UTC{time.gmtime().tm_hour - 12:+d}"
         self.cap(100)
 
     def q(self, *argv, **env):

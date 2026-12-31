@@ -999,7 +999,7 @@ What waits for you. Words may be added.
 | `out_of_quota` | nobody who could go on has quota left |
 | `sign_in` | an AI needs you to sign in or set it up |
 | `cap` | a job reached its spending cap |
-| `only_you` | an AI asked for something only you may do. `yourself` says what to do if you agree |
+| `only_you` | an AI asked for something only you may do: pick one of `options` where there are any; else `yourself` says what to do if you agree |
 | `unclear` | only in an answer of `plan`: it cannot be done as you want it, or the project is not clear |
 
 ### `word:action`

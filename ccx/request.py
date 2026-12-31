@@ -80,6 +80,8 @@ class Request:
     brief_warnings: list[dict[str, str]] | None = None  # additive, advisory dispatch diagnostics
     given: dict | None = None       # what the person named (to/model/effort/tier/provider): rung reasons only (#379)
     explicit_session: bool = False  # `ccx resume` / --seat: the person named this session, so a claim on it refuses (#855)
+    resume_overrides: tuple[str, ...] | None = None   # ccx resume: which limits it named (unattended.NAMED). None: another command
+    limits_kept: tuple[str, ...] = ()       # set by unattended.keep_limits: which of them it took over from the job before
     not_agent: tuple[int, ...] = ()  # #1213 `ccx resume --not-agent PID` (repeatable): the person looked, not the sub-agent
     rungs_not_installed: list | None = None   # #1658: set by first_plan: rungs of its own it passed over
     not_read_only: str | None = None          # set by first_plan: why later rungs were left out of read-only work
@@ -92,7 +94,7 @@ class Request:
     caps_agreed: bool = False       # the person's one-time yes (--grant) named the caps typed with it
     before_start: Callable | None = None  # after all admission checks, before reserving a run folder
     user_words_text: str | None = None  # the exact file contents checked for this dispatch
-    restart_task: str | None = None  # task_so_far as checked for a granted resume without a session
+    restart_task: str | None = None  # task_so_far as checked for a granted resume without a session, or --after
     whole_task: str | None = None       # what a review goes by when `brief` is not all of it (delegate.asked_here)
     reviewed_by: tuple[str, ...] = ()   # a fix round: who reviewed the run it fixes (takeover_run.reviewers)
     fix_writer: str | None = None       # #1687 ... and who wrote it last (it may have climbed away from `to`)

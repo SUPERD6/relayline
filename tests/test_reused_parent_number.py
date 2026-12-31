@@ -90,7 +90,8 @@ def test_a_clock_set_back_since_the_job_began_does_not_let_it_go(hub, tree, back
     assert nested.inside_job(hub) == f"this AI is doing the ccx job {RID}"
 
 
-@pytest.mark.parametrize("by", [None, {}, {"clock": None}, {"clock": "1"}, {"clock": float("nan")}])
+@pytest.mark.parametrize("by", [None, {}, {"clock": None}, {"clock": "1"}, {"clock": float("nan")},
+                                {"clock": 10 ** 400}])
 def test_a_record_that_does_not_tell_its_clock_is_judged_as_before(hub, tree, by):  # noqa: F811
     tree({**UP, OLD: CCX, CCX: ME}, {**AT, OLD: 400, CCX: 399})
     job(hub, OLD, 400, by=by)

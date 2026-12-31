@@ -53,7 +53,7 @@ from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, ask_read_gu
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total, launch_kw  # noqa: F401
 from .plan import NoRungLeft, _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
 from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, HAND_ON_LEAD, LEAD_NOTE, hand_on, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, MCP_RETRY, PROMPT,  # noqa: F401
-                      CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
+                      CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, NO_HAND_ON, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
                       for_antigravity_read, for_no_shell_read, with_project_notes,
                       is_policy_line, review_permission, still_asked)
@@ -66,8 +66,8 @@ from .relaypack import task_text
 from .request import Request
 from .review import cost_of, review_run as _review
 from .review_task import ASKED_THEN, rules_from
-from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
-                       verify_builtin)
+from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, settle_plain_reply,  # noqa: F401
+                       soft_verdicts, verify, verify_builtin)
 from .writers import BASE_CONTENT_CHECK, HANDOFF_CONTENT_CHECK, implementation_writers, inherit_writers
 from .workspace import (HANDOFF_TIMEOUT, _git, bash_form, chain_snapshot, commit_state, diffstat,  # noqa: F401
                         handoff_content_matches, handoff_visible, handover_border, keep_start, make_worktree, mark_run_end,
@@ -419,14 +419,12 @@ def depth_guard(cfg: dict, p: Paths) -> None:
             "Do the work yourself or report it in open_questions.")
 
 
-def _levels(cfg: dict, req: Request, resumed: dict | None) -> int | None:
+def _levels(cfg: dict, req: Request) -> int | None:
     """How many more times this job may be handed on (nested.levels_below). A read run could otherwise start one that writes;
-    --no-subagents means nobody else, also when that job is resumed."""
+    --no-subagents means nobody else, also when that job is resumed (hold_limits)."""
     from .nested import levels_below
-    left, held = levels_below(cfg), (resumed or {}).get("held_to")
-    alone = (req.mode != "write" or not req.allow_subagents
-             or isinstance(held, dict) and held.get("allow_subagents") is False)
-    return 0 if left and alone else left
+    left = levels_below(cfg)
+    return 0 if left and (req.mode != "write" or not req.allow_subagents) else left
 
 
 def _namecheck(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path) -> dict | None:
@@ -1212,6 +1210,13 @@ class _Beat(threading.Event):
         self.unlisted = self.decided = self.closing = self.done = False
 
 
+def _keep_result(record: dict, oc: Outcome) -> None:
+    """Keep the answer and its origin together, even when a later step fails or is stopped."""
+    record["result"] = oc.result
+    if oc.plain_reply and oc.result is not None:
+        record["plain_reply"] = True
+
+
 def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
     """#1876: the hub's disk is full. No check, review, retry or other agent: they would meet it too, and what they find
     could not be written down. The answer stays; one that stopped for a reason of its own (quota, a timeout) keeps it."""
@@ -1363,8 +1368,8 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
         readmcp.not_gone_on(record)
         daymoney.give(record)
         oc = _disk_stop(oc or Outcome(ok=False, kind="error"), record, why)
-        record.update(state="stopped" if oc.kind == "user_stopped" else "finished", ok=False, kind=oc.kind, error=oc.error,
-                      result=oc.result)
+        _keep_result(record, oc)
+        record.update(state="stopped" if oc.kind == "user_stopped" else "finished", ok=False, kind=oc.kind, error=oc.error)
         if (moved := record.get("quota_fallback")) and [a["agent"] for a in record["attempts"][-1:]] == [moved["from"]]:
             _nobody_went_on(record, why)
     try:
@@ -1475,6 +1480,25 @@ def _unsent(p: Paths, prev: dict, words: str) -> str:
         except (OSError, ValueError):
             break
     return UNSENT.format(said="\n\n".join(reversed(said))) if said else ""
+
+
+_NO_SUBAGENTS = "do not start sub-agents of your own (no spawn_agent / Agent tool)"
+
+
+def _followup_prompt(req: Request, p: Paths, prev: dict, run_id: str, below: int | None) -> str:
+    more = ("" if req.side_message else _unsent(p, prev, req.brief)) + req.brief
+    if req.resume_overrides is not None:
+        # The same session may have heard another run's rules. That its own sub-agents are fine is said where it was named
+        # just now, or on a run that never reached it: a record that cannot be read may hold a later ban.
+        unheard = prev.get("limits_named") if ledger.never_sent(prev) else None
+        named = (*req.resume_overrides, *(unheard if isinstance(unheard, list) else ()))
+        own = (_NO_SUBAGENTS if not req.allow_subagents else
+               "your own sub-agents are fine when this task asks for them" if "subagents" in named else None)
+        more += (f"\nThese replace ccx's earlier delegation rules: {hand_on(NO_HAND_ON, below)}; {own}." if own else
+                 f"\nThis replaces ccx's earlier rule on handing work on: {hand_on(NO_HAND_ON, below)}.")
+    elif not (req.allow_subagents or req.review_round or req.side_message):
+        more += f"\nAlso: {_NO_SUBAGENTS}."
+    return FOLLOWUP.format(run_id=run_id, brief=more)
 
 
 def _settled(run: dict) -> bool:
@@ -1820,6 +1844,7 @@ def hold_limits(p: Paths, req: Request, prev: dict, cfg: dict) -> dict:
     """What was said of the whole job of `prev`, put into the request that goes on with it; the settings that go with it."""
     from .review import named_reviewer
     joblimits.go_on(p, req, prev, lambda agent: named_reviewer(cfg, agent, agents.find_bin)[1])
+    unattended.keep_limits(p, req, prev)
     return joblimits.within(cfg, req.job_limits)
 
 
@@ -2083,9 +2108,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             mode_text += READ_GIT_NOTE       # #682: how to write the git commands ccx's read-mode check lets through
     if not req.allow_subagents:
         # codex-cli 0.164 offers its multi_agent v2 tools (spawn_agent ...) even with both features disabled and
-        # --ignore-user-config (checked 2026-10-24), so the rule has to be said; the spend watchdog stays as backstop.
+        # --ignore-user-config (checked 2026-10-24), so the rule has to be said.
         # #1880: where ccx can read Codex's model catalog the tools are removed too (no_agents below); the rule stays
-        mode_text += "; do not start sub-agents of your own (no spawn_agent / Agent tool)"
+        mode_text += "; " + _NO_SUBAGENTS
     # [brief] slim (#428, experimental, default off): see prompts.PROMPT_SLIM. ccx's own reviewer has no builder advice to
     # move out, so for it nothing changes. If guidance.md cannot be written, the run gets the full text as before.
     slim_cfg = slim_brief(cfg)
@@ -2126,7 +2151,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     chome = clean_home(p, run_id) if switches["clean"] else None    # one empty HOME for the whole run's attempts
     asked = req.brief
     if next_leg:                  # from here on its task is the whole job's: its review and whoever comes after read that
-        restart_brief, req.brief = handover.texts(p, prev, cwd, asked, since_then(p, prev, report=False))
+        restart_brief, req.brief = handover.texts(p, prev, cwd, asked, since_then(p, prev, report=False), req.restart_task)
     brief = (restart_brief or req.brief).strip()
     fork_turns = None                  # [subagents] fork_turns this --parallel native Codex run went with (B3 M3)
     if req.allow_subagents and req.parallel:
@@ -2149,7 +2174,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if shared:
             (run_dir / "shared-context.md").write_text(shared, encoding="utf-8")
             brief += "\n\n" + shared
-    below = _levels(cfg, req, None if cont else prev)
+    below = _levels(cfg, req)
     # "you are the implementer" only where it is true and the block it refers to is there: a write run with the
     # lead's shared context attached; never ccx's read-only reviewer or a read task
     lead_note = (LEAD_NOTE + (HAND_ON_LEAD if below else "")) if shared and req.mode == "write" and not reviewer else ""
@@ -2170,8 +2195,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             run_id=run_id, caller=req.caller, cwd=cwd, brief=brief, mode_text=mode_text, selfcheck=selfcheck,
             lead_note=lead_note, guidance_line=guidance_line)
     elif prev and not restart and not next_leg:
-        first_prompt = FOLLOWUP.format(run_id=run_id, brief=(
-            "" if req.side_message else _unsent(p, prev, req.brief)) + req.brief)
+        first_prompt = _followup_prompt(req, p, prev, run_id, below)
     else:
         first_prompt = fresh_prompt = make_fresh_prompt()
     from . import user_words
@@ -3400,7 +3424,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     status = (oc.result or {}).get("status")
     if record.get("parallel_fork_turns") and any(a.get("agent") != "codex" for a in record["attempts"]):
         record["parallel_fork_turns_moved"] = True    # it went on another agent: no spawn_agent there (M3 drops it)
-    record.update(result=oc.result, ok=oc.ok, error=None if oc.ok else oc.error,
+    _keep_result(record, oc)
+    record.update(ok=oc.ok, error=None if oc.ok else oc.error,
                   auth_problem=oc.auth_problem, kind=oc.kind,
                   state="stopped" if oc.kind == "user_stopped" else "finished")
     if oc.kind == "timeout" and record["attempts"]:
@@ -3489,14 +3514,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         oc = _main_stop(oc, record)        # no fix round before the person looked either; what failed says so itself
     room.give()                    # nothing more is started: from here on ccx writes how it ended
     beat.outcome = oc
-    res_now = oc.result or {}
-    if (req.mode == "read" and oc.ok and status in ("done", "partial") and record.get("kind") in (None, "ok")
-            and not str(req.label or "").startswith("discuss") and no_answer(res_now, req.user_task)):
-        # 2026-10-31 install walkthrough: the README's first example (a read run on T1) came back 4/4 with an empty
-        # answer and the receipt said ok. A read run's answer is its summary: none is not a success
-        record["kind"] = "no_answer"
     if no_change:
         _nothing_changed(record)
+    status = _answer_status(req, record, oc, status)
     if (run_dir / "final.lock").exists():     # a review can outlive abandonment too
         return _closed_by_another(p, run_id, run_dir)
     if req.task and req.step and oc.kind != "stale_receipt":
@@ -3691,6 +3711,17 @@ def _asked_for(word: str, task: str) -> bool:
     if re.search(_ASKED_FOR + w + r"(?![\w])", t):
         return True
     return bool(re.search(_ASKED_FOR_ZH + w, t))
+
+
+def _answer_status(req: Request, record: dict, oc: Outcome, status: str | None) -> str | None:
+    if (req.mode == "read" and oc.ok and status in ("done", "partial") and record.get("kind") in (None, "ok")
+            and not str(req.label or "").startswith("discuss") and no_answer(oc.result or {}, req.user_task)):
+        # A read run's answer is its summary: none is not a success.
+        record["kind"] = "no_answer"
+    if record.get("plain_reply") and oc.ok:
+        settle_plain_reply(record)
+        status = record["result"]["status"]
+    return status
 
 
 def no_answer(res: dict, task: str | None = None) -> bool:

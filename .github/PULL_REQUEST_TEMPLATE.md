@@ -2,7 +2,9 @@
 
 <!-- What changes, and the problem it solves. Link the issue if there is one. -->
 
-Fixes # <!-- the issue this PR fully fixes; write `Refs #` if it does not fix it fully; delete if there is none -->
+Fixes # <!-- one line for each issue this PR fully fixes; `Refs #` if not fully; delete if there is none. For a line of an umbrella issue: `Refs #` and name the line, never Fixes -->
+
+Review tier: <!-- light, medium or heavy: docs/engineering-standards.md, "Review tiers" -->
 
 ## How it was tested
 

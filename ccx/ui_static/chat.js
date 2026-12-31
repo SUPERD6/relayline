@@ -362,7 +362,9 @@
       h("span.side", [j.by && name(j.by.agent), place(j.project), age(j)].filter(Boolean).join(" · ")), h("span.sub", sub)));
   }
   /* What can be answered here is, with one of its options or in words; for the rest `yourself` says what to do, a line to type in backticks. */
-  const asks = (n, can = n.in_words || n.options?.length) => [h("p.line", n.ask), n.why && h("p.small", n.why), !can && n.yourself && h("p.small", n.yourself.split("`").map((x, i) => i % 2 ? h("code", x) : x))];
+  const asks = (n, can = n.in_words || n.options?.length) => [h("p.line", n.ask), n.why && h("p.small", n.why), (!can || onlyNo(n)) && n.yourself && h("p.small", n.yourself.split("`").map((x, i) => i % 2 ? h("code", x) : x))];
+  /* A request to change files: here it can always be turned down, and allowed only where nothing has to be typed for that. */
+  const lets = n => n?.kind === "only_you" && !!n.options?.some(o => o.key === "write"), onlyNo = n => n.kind === "only_you" && n.options?.length > 0 && !lets(n);
   const replies = (n, write) => h("div.opts", (n.options || []).map((o, i) => option(o, n.id + i, () => act("answer", {need: n.id, option: o.key}))), n.in_words && h("button.primary", {"data-f": "own" + n.id, onclick: write}, t("answer_own")));
   const loose = n => h("li.card.ask", asks(n), replies(n, () => { opening = jobId = job = null; form = {job: n.id, kind: "answer", need: n.id, loose: n}; draw(); $("words").focus(); }));
   function list() {
@@ -501,11 +503,11 @@
     const id = j.id, can = a => j.can.includes(a), b = (f, label, click, cls = "") => h("button" + cls, {"data-f": f, "data-busy": "", onclick: click}, t(label));
     const waits = data.needs.find(n => n.id === j.need)?.kind === "out_of_quota", seen = {job: id, seen: j.rev}, over = !waits && !["stopped", "interrupted", "not_started"].includes(j.state);
     const label = !takes(j) ? "got_it" : unseen(j) ? "accept_unreviewed" : exception ? "accept_anyway" : "accept";
-    const accept = can("accept") && b("accept", label, () => act("accept", {...seen, ok: true}), exception || can("answer") || !over ? "" : ".primary");
+    const accept = can("accept") && b("accept", label, () => act("accept", {...seen, ok: true}), exception || can("answer") || !over ? "" : ".primary");       // its question, or going on, comes first
     const more = can("go_on") && [!over && b("goon", "go_on", () => act("go_on", seen), ".primary"),
       b("more", over ? "more" : "go_on_say", () => openForm(job, "go_on"), exception && over && !can("answer") ? ".primary" : "")];
     return [...(exception ? [more, accept] : [accept, more]),
-      can("go_on") && over && j.mode === "read" && b("change", "now_change", () => act("go_on", {...seen, mode: "write"})),
+      can("go_on") && (over || j.state === "not_started") && j.mode === "read" && !lets(data.needs.find(n => n.id === j.need)) && b("change", "now_change", () => act("go_on", {...seen, mode: "write"})),
       can("undo") && b("undo", "undo", () => act("undo", seen)), can("bring_back") && b("restore", "restore", () => act("undo", {...seen, back: true})), can("stop") && !j.stopping && [b("stop", "stop", () => act("stop", {job: id})), b("stopsay", "stop_say", async () => { if (await act("stop", {job: id})) { halted = id; draw(); } })]].filter(Boolean);
   }
   const event = e => h("li", h("b", word("step_", e.what)), " ", [e.by ? name(e.by.agent) : word("by_", e.who), e.at && when(e.at)].filter(Boolean).join(" · "), e.say && [colon(), e.say], e.ok === false && [" ", h("span.tag.bad", t("not_ok"))]);

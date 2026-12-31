@@ -11,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import board, delegate, jobcost, ledger, needsyou, receipt, ui  # noqa: E402
+from ccx import board, delegate, jobcost, ledger, needsyou, receipt, ui, unattended  # noqa: E402
 from ccx.commands import after, workqueue  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.mcp_jobs import Jobs  # noqa: E402
@@ -145,6 +145,63 @@ class TestNextLeg(Job):
         out = self.go("run", "--after", one, "--to", "codex", "--dry-run", "x")
         self.assertNotIn("resumed", out["rung_why"]["model"])
         self.assertTrue(self.rec(self.after(one)["run_id"])["no_fallback"])
+
+    def test_it_keeps_what_the_job_was_held_to(self):
+        def held(rid):
+            rec = self.rec(rid)
+            return rec.get("held_to"), rec["no_fallback"]
+        for say, want in ((["--no-escalate"], {"escalate": False}), (["--subagents", "2"], {"subagents": "2"}),
+                          (["--no-subagents", "--context", "off"], {"allow_subagents": False, "subagents": "off", "share_context": "off"})):
+            one = self.first("--review", "off", *say)
+            two = self.after(one)["run_id"]
+            self.assertEqual([held(two), held(self.after(two, to="claude")["run_id"])], [(want, False)] * 2)
+        self.assertEqual(held(self.after(self.first("--review", "off", "--no-fallback"))["run_id"]), (None, True))
+
+    def test_what_ccx_chose_itself_holds_for_that_run_only(self):
+        said = self.go("ask", "--to", "codex", "is x right?")["run_id"]
+        self.assertEqual(self.rec(said)["held_to"], {"escalate": 0})
+        self.assertIsNone(self.rec(self.after(said)["run_id"]).get("held_to"))
+
+    def test_what_was_only_taken_over_does_not_outweigh_what_was_said(self):
+        one = self.first("--review", "off", "--subagents", "3")
+        two = self.after(one, "--no-subagents", "--context", "on")["run_id"]          # said together with another
+        ban = {"allow_subagents": False, "subagents": "off"}
+        f = self.p.runs / two / "run.json"
+        whole = f.read_bytes()
+        f.write_bytes(b"{")
+        three = self.rec(self.after(one)["run_id"])                                   # goes on past the ban
+        self.assertEqual((three["held_to"], three["limits_kept"]), ({"subagents": "3"}, ["subagents"]))
+        f.write_bytes(whole)
+        self.assertEqual(self.rec(self.after(three["run_id"])["run_id"])["held_to"], ban)
+        self.assertEqual(self.rec(self.after(two)["run_id"])["held_to"], ban)
+        four = self.rec(self.after(one)["run_id"])                                    # took the ban over, and that is gone then
+        self.assertEqual((four["held_to"], four["limits_kept"]), (ban, ["subagents"]))
+        for rid in (two, *(r.name for r in self.p.runs.iterdir() if r.name > three["run_id"] and r.name != four["run_id"])):
+            (self.p.runs / rid / "run.json").write_bytes(b"{")
+        self.assertEqual(self.rec(self.after(four["run_id"])["run_id"])["held_to"], ban)
+        fix = Request(to="codex", brief="fix it", review_round=1, subagents="3")      # a review's fix round says nothing new either
+        unattended.keep_limits(self.p, fix, self.rec(one))
+        self.assertEqual(unattended.limits(fix)["limits_kept"], ["subagents"])
+
+    def test_a_taken_over_no_escalate_holds_where_the_run_that_said_it_is_gone(self):
+        one = self.go("ask", "--to", "codex", "is x right?")["run_id"]
+        two = self.after(one, "--no-escalate")["run_id"]
+        three = self.after(one)["run_id"]
+        self.assertEqual(self.rec(three)["limits_kept"], ["escalate"])
+        (self.p.runs / two / "run.json").write_bytes(b"{")
+        self.assertEqual(self.rec(self.after(three)["run_id"])["held_to"], {"escalate": False})
+
+    def test_context_on_lifts_it_for_the_job(self):
+        one = self.first("--review", "off", "--context", "off")
+        two = self.after(one, "--context", "on")["run_id"]
+        self.assertIsNone(self.rec(two).get("held_to"))
+        self.assertIsNone(self.rec(self.go("resume", two, "go on")["run_id"]).get("held_to"))
+
+    def test_no_escalate_is_lifted_only_by_name(self):
+        one = self.first("--review", "off", "--no-escalate")
+        two = self.after(one)["run_id"]
+        self.assertIsNone(self.rec(self.go("resume", two, "--auto-escalate", "go on")["run_id"]).get("held_to"))
+        self.assertIsNone(self.rec(self.after(one, to="claude")["run_id"]).get("held_to"))      # and holds for the job from then on
 
     def test_not_beside_another_agent_on_the_same_job(self):
         one = self.first("--review", "off")
@@ -411,11 +468,15 @@ class TestCap(Job):
     def test_a_step_of_a_long_task_is_one_job_too(self):
         task = subprocess.run([sys.executable, str(CHECKPOINT), "init", "--title", "long job", "--step", "part a"], cwd=self.work,
                               env=self.env, check=True, capture_output=True, text=True).stdout.strip()
-        one = self.first("--task", task, "--step", "1", "--review", "off", "--no-fallback", "--max-usd", "5", FAKE_STATUS_CLAUDE="quota_real",
-                         to="codex", FAKE_STATUS_CODEX="quota_real")
+        one = self.first("--task", task, "--step", "1", "--review", "off", "--no-fallback", "--max-usd", "5", "--no-escalate",
+                         "--no-subagents", "--context", "off", FAKE_STATUS_CLAUDE="quota_real", to="codex", FAKE_STATUS_CODEX="quota_real")
         out = self.go("task", "resume", task)
         rec = self.rec(out["run_id"])
         self.assertEqual((rec["resumed_from"], rec["to"], rec["max_usd_cap"]), (one, "claude", 5))
+        held = {"allow_subagents": False, "subagents": "off", "escalate": False, "share_context": "off"}
+        self.assertEqual(rec["held_to"], held)
+        out = self.go("task", "resume", task)                 # the same session again
+        self.assertIn("do not start sub-agents of your own", self.calls()[-1]["prompt"])
         f = self.p.runs / one / "run.json"                                         # where it was named
         f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "max_usd_cap": 0.0000001}), encoding="utf-8")
         self.go("task", "resume", task, code=(1, 3))
@@ -427,7 +488,7 @@ class TestCap(Job):
         one = self.first("--task", task, "--step", "1", "--mode", "read", "--no-fallback", "--max-usd", "5", to="codex", write="",
                          FAKE_STATUS_CODEX="quota_real")
         f = self.p.runs / one / "run.json"
-        rec = {**json.loads(f.read_text(encoding="utf-8")), "cwd": str(self.work / "gone")}
+        rec = {**json.loads(f.read_text(encoding="utf-8")), "cwd": str(self.work / "gone"), "held_to": {"escalate": False}}
         own = {"pid": os.getpid(), "name": "codex", "started": "", "start": proc_start(os.getpid())}
         f.write_text(json.dumps({**rec, "agent_running": [own]}), encoding="utf-8")                # its agent is not over itself
         runs = len(list(self.p.runs.iterdir()))
@@ -436,7 +497,7 @@ class TestCap(Job):
         self.assertEqual(len(list(self.p.runs.iterdir())), runs)
         f.write_text(json.dumps(rec), encoding="utf-8")
         got = self.rec(self.go("task", "resume", task)["run_id"])
-        self.assertEqual((got["max_usd_cap"], got["mode"], got.get("resumed_from")), (5, "read", None))
+        self.assertEqual((got["max_usd_cap"], got["mode"], got.get("resumed_from"), got["held_to"]), (5, "read", None, {"escalate": False}))
         f.write_text(json.dumps({**rec, "max_usd_cap": 0.0000001, "review": {"usd": 1.0}}), encoding="utf-8")
         with self.p.ledger.open("w", encoding="utf-8", newline="") as out:            # the step's only run again
             out.write(json.dumps(ledger._slim(rec)) + "\n")

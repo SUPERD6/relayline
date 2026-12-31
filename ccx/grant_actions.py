@@ -227,8 +227,12 @@ def _describe(op, target, *, ready_count=None, interrupted_count=0, spent_unknow
     options += [f"{i} check {it.get('check_says') or it['check']}" for i, it in pieces.items() if it.get("check")]
     if cmd == "resume" and target.get("cwd") and str(workspace.canonical(target["cwd"])) != op["project"]:
         options.append(f"works in {target['cwd']}")          # a worktree of the project named above
+    if cmd == "run" and target.get("review"):
+        options.append(f"--review {target['review']}" + ("" if args.get("reviewer") else " (as before)"))
     options += [flag for flag in args.get("explicit") or [] if flag.startswith("--no-")]    # over a role's default
-    unset = {"files": 0, "tier": "auto", "subagents": "auto"}
+    unset = {"files": 0, "tier": "auto"}
+    if cmd != "resume":                    # on resume, --subagents auto can lift a limit
+        unset["subagents"] = "auto"
     for key in dict.fromkeys((*priority, *args)):
         value = args.get(key)
         if key in shown or value is None or value is False or value in ("", [], {}) or unset.get(key) == value:

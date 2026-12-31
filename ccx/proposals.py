@@ -147,7 +147,7 @@ def stats(p: Paths, days: float = 7.0, now: float | None = None) -> dict:
                           "declined": sum(not v for v in answers.values()),
                           "unanswered": len(props) - len(answers), "delegated": len({r["proposal"] for r in sent}),
                           "judged": len(judged),
-                          "held_up": sum(bool(verdicts[r["run_id"]].get("ok")) and r.get("status") != "partial"
+                          "held_up": sum(bool(verdicts[r["run_id"]].get("ok")) and not (r.get("status") == "partial" and not r.get("plain_reply"))
                                          for r in judged),
                           "chain_complete_share": share(len({r["proposal"] for r in judged}), len(props)),
                           "tier_decided": len(in_window) - len(props)},

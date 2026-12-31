@@ -5,7 +5,7 @@ import hashlib
 import math
 from pathlib import Path
 
-from . import grants, ledger, project, queue as wq, queuerules, snapshots, workspace
+from . import fixrounds, grants, ledger, project, queue as wq, queuerules, snapshots, workspace
 from .budget_hold import Holds
 from .config import load_config
 from .modes import resolve_mode
@@ -57,7 +57,7 @@ def operation(p, a, files=None) -> dict:
                 raise ValueError("the run has no project folder")
             root = workspace.worktree_repo(cwd) or project.find_root(Path(cwd)) or cwd
         else:
-            root = Path(a.cwd or ".")
+            root = Path(a.cwd or (_before(p, a.after).get("cwd") if getattr(a, "after", None) else None) or ".")
             if a.project:
                 from . import projects
                 if lost := projects.problem(p):
@@ -71,8 +71,19 @@ def operation(p, a, files=None) -> dict:
                 defaults = roles.get(p, root, a.role, load_config(p))["effective_defaults"]
                 payload["effective_defaults"] = defaults
                 mode = mode or defaults.get("mode")
+            if payload.get("after"):             # what is not given now is as the job has it (commands/after.py)
+                mode = mode or _before(p, a.after).get("mode")
+                if "--review" not in a._explicit:
+                    payload.pop("review", None)
             payload["effective_mode"] = resolve_mode(mode, brief)["mode"]
     return dict(kind=kind, project=str(workspace.canonical(root)), executor=cmd, payload=payload)
+
+
+def _before(p, rid):
+    """The run that `--after` goes on from, as it is now."""
+    if Path(rid).name != rid or rid == "..":
+        raise ValueError("invalid run ID")
+    return fixrounds.last_that_ran(p, {**ledger.load_run(p, rid), "run_id": rid})
 
 
 def fingerprint(item):
@@ -82,7 +93,26 @@ def fingerprint(item):
 def target(p, op, *, live=False, prev=None, files=None, preview=None):
     args, cmd = op["payload"], op["executor"]
     if cmd == "run":
-        return {"mode": args["effective_mode"]}
+        out = {"mode": args["effective_mode"]}
+        if args.get("after"):
+            from .delegate import task_so_far
+            if not live:
+                snapshots.sweep(p)
+            rec = _before(p, args["after"])
+            if prev is not None and prev != rec:
+                return {"changed_during_resume": True}
+            task = task_so_far(p, rec)
+            if not task:                         # as below: nobody can be shown what would be sent
+                if live:
+                    return {"missing_task": True}
+                raise ValueError("original brief unavailable, send the task again with ccx run")
+            if files is not None:
+                files["restart_task"] = task
+            out.update(after=rec["run_id"], cwd=rec.get("cwd"), hash=grants.content_hash({}, rec),
+                       brief_sha256=hashlib.sha256(task.encode("utf-8")).hexdigest())
+            if "review" not in args:
+                out["review"] = "on" if args.get("reviewer") else rec.get("review_mode") or "auto"
+        return out
     if cmd == "resume":
         if not live:     # as `ccx resume` does first: a run whose ccx was killed is closed, which changes its record
             snapshots.sweep(p)
@@ -193,7 +223,8 @@ class Admission:
         if self.op["executor"] == "run":
             if str(workspace.canonical(req.cwd)) != self.op["project"] or req.mode != self.op["payload"]["effective_mode"]:
                 raise grants.Refused("mismatch")
-            prev = None  # a warm session does not supply the new task's settings
+            if not self.op["payload"].get("after"):
+                prev = None  # a warm session does not supply the new task's settings
         self.check(prev=prev)
 
     def batch(self, root):
@@ -217,6 +248,8 @@ def prepare(p, a):
     if not row:
         raise grants.Refused("no_such_grant")
     if row["op"]["kind"] == "cli_dispatch" and a.cmd != "resume":
+        if getattr(a, "after", None):            # only a yes given at the page names the run it goes on from
+            raise ValueError("--after does not go with a recorded --grant")
         return None
     files = {}
     try:

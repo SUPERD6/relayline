@@ -28,7 +28,7 @@ from ..envfail import env_cause
 from ..learn import SkillError, _no_price, cost_unknown
 from ..metering import of_reviews, own_usd
 from ..plan import DayUsedUp, NoRungLeft
-from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, no_record, refuse_at_work, root_of, settlement
+from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, no_record, refuse_at_work, root_of, settlement, that_wrote
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
 from ..receipt import alone, compact, more_tokens, queue_token_hint, stop_note
 from ..runners import proc_start, still_at_work
@@ -46,6 +46,15 @@ def cmd_q(a) -> int:
         return _cmd_q(a)
     finally:
         listwake.tidy(paths(), lambda: root_of(a))
+
+
+def _cli_item(item: dict) -> dict:
+    """Manual holds have an internal identity, including on an add that returns an existing piece."""
+    return {k: v for k, v in item.items() if k != "hold_id"} if "hold_id" in item else item
+
+
+def _cli_changes(rows: list[dict]) -> list[dict]:
+    return [{**row, "says": _cli_item(row["says"])} for row in rows]
 
 
 def _cmd_q(a) -> int:
@@ -79,7 +88,7 @@ def _cmd_q(a) -> int:
                          "(a budget, minutes) is not taken over; `--again` has it done once more")
         elif a.check and not it.get("to_confirm"):
             plan_check.mark_typed(paths(), root, it["id"], a.check)
-        _out(it)
+        _out(_cli_item(it))
     elif a.q_cmd == "hold":
         _out(decisions.shown(decisions.hold(root, a.id, a.question, a.options)))
     elif a.q_cmd == "decide":
@@ -106,7 +115,7 @@ def _cmd_q(a) -> int:
             print("\n".join([compact_ls(root, q, bool(getattr(a, "gate", False))), *strange]))
         else:
             gate = bool(getattr(a, "gate", False))
-            out = {"items": [q["items"][i] for i in q["order"]], "ready": [x["id"] for x in wq.ready(q, gate)],
+            out = {"items": [_cli_item(q["items"][i]) for i in q["order"]], "ready": [x["id"] for x in wq.ready(q, gate)],
                    "spent_usd": wq.spent(q), **wq.spent_unknown(q), "budget_usd": q["budget_usd"]}
             if questions := decisions.held(q):
                 out["held"] = {i: decisions.shown(x) for i, x in questions.items()}
@@ -115,7 +124,7 @@ def _cmd_q(a) -> int:
             if on:
                 out["go_on"] = on
             if waits := wq.to_confirm(root):
-                out["to_confirm"] = {"items": waits, "next": "ccx q confirm"}
+                out["to_confirm"] = {"items": _cli_changes(waits), "next": "ccx q confirm"}
             held = runner(root)
             if held:
                 out["runner"] = held                 # a `q run` (--bg or not) is working on it now
@@ -382,6 +391,9 @@ def _confirm(a, root: Path) -> int:
         if was and _more(was, _money(root)) or moved and not _asks_whose(root):
             onlyperson.did(f"ccx q confirm --ok {int(a.ok)}", ok=False)
         raise
+    for key in ("to_confirm", "confirmed", "set_aside"):
+        if key in out:
+            out[key] = _cli_changes(out[key])
     if "to_confirm" not in out:
         rows = out.get("confirmed") or out.get("set_aside")
         if rows[0]["what"] == "moved" or _more(was, _money(root)):
@@ -512,6 +524,13 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             row += f" its worktree is gone: ccx q accept {i} says how to go on"
         elif unm:
             row += f" next: ccx q accept {i}"
+        elif st == "needs_write" and it.get("run"):
+            if on := rec and that_wrote(it, {rid: _run_record(p, rid) or r for rid, r in jobcost.runs(p, rec)[0].items()}):
+                row += f" run {on['run_id']} went on with it: once that is right, ccx verify {on['run_id']} --ok 1 finishes {i}"
+            else:
+                more = "".join(f" {x}" for x in jobcost.raised_for_answer(rec or {}))
+                row += (f" may it change files? ccx run --after {it['run']} --mode write --brief-file FILE{more}; once that run "
+                        f"is right, ccx verify RUN --ok 1 finishes {i}")
         elif st == "dep_blocked" and it.get("blocked_by"):
             row += f" fix {','.join(it['blocked_by'])} first"
         elif st == "blocked" and it.get("why") in (PARTIAL, wq.STOPPED):
