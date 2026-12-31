@@ -464,6 +464,7 @@ class TestIsItDone(TwoFolders):
                           (f"assert Path({self.b.as_posix()!r}, 'app.py').exists()", "test_both.py says where"),
                           ("import os; assert Path(os.environ['CLIENT'], 'app.py').read_text() == 'new b'", "the variable CLIENT says where"),
                           ("import pytest; Path('../client/node_modules').exists() or pytest.skip('no')", "no test was seen to run"),
+                          ("pass\n\n\ndef test_y():\n    import pytest; Path('../client/node_modules').exists() or pytest.skip('no')", "there 1 tests passed, not 2"),
                           ("assert Path('../client/app.py').read_text() == 'new b' and Path('../third/app.py').exists()", "does not pass with the change either")):
             with self.subTest(asks):
                 (self.b / "node_modules").mkdir(exist_ok=True)
@@ -474,7 +475,10 @@ class TestIsItDone(TwoFolders):
                 self.undo(out["run_id"], "--apply")
 
     def test_a_script_of_the_other_side_that_the_command_names_is_no_change_it_tests(self):
-        for cmd, more in (("../client/verify.py", {"../client/verify.py": "print(1)"}), ("app.py", {"app.py": "print(1)", "../client/app.py": "print(2)"})):
+        py = Path(sys.executable).as_posix()
+        for cmd, more in (("../client/verify.py", {"../client/verify.py": "print(1)"}), ("app.py", {"app.py": "print(1)", "../client/app.py": "print(2)"}),
+                          (f'-m pytest -q && (cd ../client && "{py}" verify.py)', {"../client/verify.py": "print(1)"}),
+                          (f"""-c "import subprocess, sys; sys.exit(subprocess.call([sys.executable, '../client/verify.py', '--fast']))" """, {"../client/verify.py": "print(1)"})):
             with self.subTest(cmd):
                 out, check = self.checked(f"assert {cmd!r}", cmd=cmd, write={"../client/api.py": "x = 1", **more})
                 self.assertEqual((check["status"], check["reached_beside"]), ("unconfirmed", "unknown"), check)
@@ -485,6 +489,11 @@ class TestIsItDone(TwoFolders):
                                   write={"../client/api.py": "x = 1", "../client/test_new.py": "from api import x\n\n\ndef test_x():\n    assert x == 1\n"})
         self.assertEqual((check["status"], check["reached_beside"]), ("unconfirmed", "yes"), check)
         self.assertIn("(test_new.py): look at those", check["weak"])
+
+    def test_a_script_of_its_own_that_asks_for_the_change_is_looked_at_too(self):
+        out, check = self.checked("pass", cmd="../client/verify.py", write={"../client/api.py": "x = 1", "../client/verify.py": "import api"})
+        self.assertEqual((check["status"], check["reached_beside"]), ("unconfirmed", "yes"), check)
+        self.assertIn("(verify.py): look at those", check["weak"])
 
     def test_in_folders_of_the_two_repositories_and_with_the_first_side_asked_too(self):
         for at in (self.a, self.b):

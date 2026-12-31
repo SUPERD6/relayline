@@ -298,7 +298,7 @@ class Second:
             if seen_to and not tests:
                 return
             where = f"what changed in {self.at or self.named}"
-            why = (f"it tests {where}, but with tests that this job wrote or changed there ({', '.join(tests[:3])}): look at those" if seen_to else
+            why = (f"it tests {where}, but this job wrote or changed tests, test settings or check scripts there ({', '.join(tests[:3])}): look at those" if seen_to else
                    f"it does not test {where}: {chk['reached_beside_why']}" if chk.get("reached_beside") == "no" else
                    f"it ran in the first folder only, and it is not known whether it tests {where}"
                    + (f": {chk['reached_beside_why']}" if chk.get("reached_beside") else ""))

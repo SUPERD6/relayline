@@ -11,7 +11,8 @@ not touched. In the run's record, `check`:
     reached_seconds
 
 For a job in two repositories (ccx/alongside.py) the copies of both lie beside each other as the folders do, and the same is asked
-about the second one: `reached_beside`, `reached_beside_why`, and `tests_beside`, the tests the job wrote or changed there.
+about the second one: `reached_beside`, `reached_beside_why`, and `tests_beside`, the tests, test settings and check scripts
+the job wrote or changed there.
 
 "yes" is about the change as a whole: some of it is tested, maybe not all, and the tests may still ask for the wrong
 thing. A command that fails now and then can give a wrong answer."""
@@ -28,7 +29,7 @@ from . import own_files
 from .assessment import not_seen_to_run
 from .changed import changes, diff_base, is_test_file
 from .check_baseline import Checks, differing, pinned
-from .coverage import names_of, parts_of
+from .coverage import names_of
 from .runners import git_exe, real_objects
 from .testrules import is_test_settings
 from .untracked import untracked_changed
@@ -91,13 +92,19 @@ def _goes_there(repos: list[dict], folder: str) -> str | None:
 
 def _named_beside(cmd: str, files: list[str]) -> list[str]:
     """`names_of` for files of the second repository, which the command names on the way there (../client/verify.py). By the last
-    name alone, with or without its ending: one that is meant to be another file only leaves the answer open."""
-    last = {re.split(r"[/=]", t.replace("\\", "/").rstrip("/").casefold())[-1] for part in parts_of(cmd) if part and part[0] not in ("cd", "pushd") for t in part}
+    name alone, with or without its ending, wherever it stands (in brackets, in a text for `bash -c`): one that is meant to be
+    another file only leaves the answer open."""
+    text = re.sub(r"""\b(?:cd|pushd)\s+(?:"[^"]*"|'[^']*'|[^\s;&|)]+)""", " ", cmd.replace("\\", "/").casefold())
 
-    def its(n: str) -> set[str]:
+    def its(n: str) -> list[str]:
         p = PurePosixPath(n.casefold())
-        return {p.name, p.stem, *([p.parent.name] if p.stem in ("__main__", "index") else [])}
-    return [n for n in files if its(n) & last]
+        return [p.name, p.stem, *([p.parent.name] if p.stem in ("__main__", "index") and p.parent.name else [])]
+    return [n for n in files if any(re.search(rf"(?<![\w-]){re.escape(x)}(?![\w-])", text) for x in its(n))]
+
+
+def _count(check: dict) -> int:
+    """How many tests passed, by the last lines of what it printed. 0 when they do not say it."""
+    return sum(int(n) for n in re.findall(r"\b(\d+) passed\b", str(check.get("tail") or "")))
 
 
 def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tuple | None, left: list[str],
@@ -138,7 +145,7 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
         named += [n for n in changed if f"/{n}".endswith((path + ".py", path + "/__main__.py"))]
     if home:
         named += _named_beside(check["cmd"], [n for n in changed if n not in named])
-        if tests := [n for n in changed if _a_test(n)]:
+        if tests := [n for n in changed if _a_test(n) or n in named]:
             check["tests_beside"] = tests[:20]
     kept = [n for n in named if not _a_test(n)]
     code = {n: had for n, had in changed.items() if not _a_test(n) and n not in named}
@@ -162,6 +169,8 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
             return None, "there the command could not test anything", []
         if (home or along) and ran["passed"] and not_seen_to_run(ran) and not not_seen_to_run(check):
             return None, "there no test was seen to run", []
+        if home and ran["passed"] and _count(ran) < _count(check):
+            return None, f"there {_count(ran)} tests passed, not {_count(check)}", []
         return ran["passed"], "", out.get("import_origins") or []
 
     new = sum(not had for had in code.values())

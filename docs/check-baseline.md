@@ -193,13 +193,16 @@ names none, or changed none of them, the answer is `unknown`.
 After `ccx run --also FOLDER` the same is asked about the second repository, whatever `check.sensitivity` says, when the check passed and
 files changed there: copies of both lie beside each other as the folders do, and only the change of the second one is taken out. The
 answer is `check.reached_beside`, with `check.reached_beside_why`; `check.reached` stays about the first one. Only `yes` lets the pass
-count, and not when the job wrote or changed tests there (`check.tests_beside`). Beside the cases above it is `unknown` when:
+count, and not when the job wrote or changed tests, test settings or a script that the command names there (`check.tests_beside`):
+look at those. Beside the cases above it is `unknown` when:
 
 - a tracked file of either repository, or an environment variable, says where the second one is (by its last two folders): the
   tests may have gone there and not to the copy;
-- the check was seen to run tests, and none was seen to run in the copy;
-- the command names a file that was changed there, or one with the same name (`python ../client/verify.py`);
+- the check was seen to run tests, and in the copy none, or fewer passed (pytest);
+- the check passes without the change, and the command names a file that was changed there, or one with the same name (`python ../client/verify.py`);
 - the two lie on different drives, or too far apart.
+
+A link that leads to the second repository, or a path that a program puts together itself, is not seen: `no` can then be wrong.
 
 ### Work whose check misses the change
 
