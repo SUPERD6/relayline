@@ -25,10 +25,10 @@ from .agents.base import _load
 from .agents.mcp_entries import printed
 from .config import Paths, hub_away, hub_dir, hub_named
 from .handoff_store import Rejected, init, validate_id
-from .mcp_jobs import LONG_WAIT, SHORT_WAIT
+from .mcp_jobs import LONG_WAIT, OURS, SHORT_WAIT
 from .plugintag import in_plugin_cache
 from .project import git_dirs
-from .sync import Plan, run_mcp
+from .sync import Plan, comments_above, comments_back, run_mcp
 
 LEVELS = {"look": "see the jobs of this project and leave notes; starts nothing",
           "read": "also start jobs that change no files; each one uses the quota of the AI that does it",
@@ -117,10 +117,9 @@ def _name(agent: str, room: str) -> str:
     return "ccx" if clients()[agent].per_project else f"ccx-{room}"
 
 
-def _find(p: Paths, agent: str, project: Path, room: str) -> Entry | None:
-    per_project = clients()[agent].per_project
-    return next((e for e in ours(p, agent) if e.options.room == room
-                 and (not per_project or _same(e.folder, project))), None)
+def _find(p: Paths, agent: str, room: str) -> Entry | None:
+    # by the room alone, which names the folder: Claude Code files a worktree of a bare repository under another one
+    return next((e for e in ours(p, agent) if e.options.room == room), None)
 
 
 def passing_copy(pkg: Path | None = None) -> str | None:
@@ -186,8 +185,17 @@ def _off(raw: dict) -> bool:
     return raw.get("disabled") is True or raw.get("enabled") is False
 
 
-def _run(agent: str, args: list[str], cwd: Path) -> None:
-    run_mcp([*agents.bin_argv(agent), *args], f"{agents.get(agent).command or agent} {' '.join(args[:2])} ...", cwd)
+def _run(agent: str, args: list[str], cwd: Path, name: str) -> None:
+    """Its own command, on the server `name`. Codex takes the person's comments above an entry along with it: put back."""
+    f = clients()[agent].file()
+    above = comments_above(f, name) if f.suffix == ".toml" else ("", "")
+    try:
+        run_mcp([*agents.bin_argv(agent), *args], f"{agents.get(agent).command or agent} {' '.join(args[:2])} ...", cwd)
+    finally:
+        try:
+            comments_back(f, above)
+        except (OSError, ValueError) as e:
+            raise RuntimeError(f"your comments above {name} in {f} went with it and could not be put back ({e})") from e
 
 
 def _known(only: list[str] | None) -> list[str]:
@@ -220,7 +228,7 @@ def add(p: Paths, project: Path, only: list[str] | None = None, *, jobs: str | N
     for agent in names:
         client, label = clients()[agent], agents.get(agent).display()
         try:
-            old, there = _find(p, agent, project, room), client.entries()
+            old, there = _find(p, agent, room), client.entries()
         except ValueError as e:
             plan.warnings.append(f"{label}: {e}; left alone")
             continue
@@ -239,13 +247,13 @@ def add(p: Paths, project: Path, only: list[str] | None = None, *, jobs: str | N
 
         def write(agent=agent, client=client, name=name, old=old, want=want):
             if not old or client.replaces:               # when this fails, what was there is there still
-                return _run(agent, client.add(name, want), project)
-            _run(agent, client.remove(name), project)
+                return _run(agent, client.add(name, want), project, name)
+            _run(agent, client.remove(name), project, name)
             try:
-                _run(agent, client.add(name, want), project)
+                _run(agent, client.add(name, want), project, name)
             except RuntimeError as e:                    # its own command took the new one badly: the old one again
                 try:
-                    _run(agent, client.add(name, old.raw), project)
+                    _run(agent, client.add(name, old.raw), project, name)
                 except RuntimeError as again:
                     raise RuntimeError(f"{e}. The old connection is gone as well ({again}). Look at {client.file()}, then "
                                        "run `ccx mcp add --apply` again") from again
@@ -257,6 +265,7 @@ def add(p: Paths, project: Path, only: list[str] | None = None, *, jobs: str | N
                     + ("only in this folder" if client.per_project else
                        "every conversation there sees it, in any folder; it works on this project only") + ")", write)
             plan.levels.add(o.jobs)
+            plan.wrote.add(agent)
         except RuntimeError as e:
             plan.actions.pop()
             plan.warnings.append(f"{label}: {'the change failed' if old else 'not connected'}: {e}")
@@ -271,8 +280,11 @@ def by_hand(p: Paths, project: Path, name: str, *, jobs: str | None = None, chec
         raise Refused(f"ccx connects {agents.get(name).display()} itself: ccx mcp add --only {name} --apply")
     try:
         validate_id(name)
+        if name in OURS:
+            raise Rejected("taken")
     except Rejected as e:
-        raise Refused(f"{name!r} cannot be a name here: small letters, digits and - (such as cursor or my-app)") from e
+        raise Refused(f"{name!r} cannot be a name here: small letters, digits and -, such as cursor or my-app; {', '.join(OURS)} are "
+                      "taken") from e
     room = _room(p, project, [*clients(), name])
     want = _wanted(p, name, room, None, jobs, checks, max_usd)
     return printed(name, f"ccx-{room}", want), _works(want, project, _options(want).jobs)
@@ -281,6 +293,7 @@ def by_hand(p: Paths, project: Path, name: str, *, jobs: str | None = None, chec
 @dataclass
 class Changes(Plan):
     levels: set = field(default_factory=set)             # of the entries it writes, to say what they mean
+    wrote: set = field(default_factory=set)              # the tools it wrote one in
     notes: list[str] = field(default_factory=list)       # left behind and harmless: said, no failure
 
 
@@ -309,7 +322,7 @@ def remove(p: Paths, project: Path | None, only: list[str] | None = None, *, app
             else:
                 try:
                     plan.do(f"{label}: remove the MCP server {e.name}{where} from {client.file()}",
-                            lambda agent=agent, client=client, e=e: _run(agent, client.remove(e.name), e.folder or Path.cwd()))
+                            lambda agent=agent, client=client, e=e: _run(agent, client.remove(e.name), e.folder or Path.cwd(), e.name))
                 except RuntimeError as why:
                     plan.actions.pop()
                     plan.warnings.append(f"{label}: the MCP server {e.name}{where} is still in {client.file()}: {why}")
@@ -319,7 +332,10 @@ def remove(p: Paths, project: Path | None, only: list[str] | None = None, *, app
 def try_entry(raw: dict, cwd: Path, seconds: float = 30) -> tuple[set[str], str]:
     """Start the server just as the entry says, ask which tools it has, end it. No model is asked and no job started.
     -> (their names, what it says about itself). Raises Refused with the reason when it does not answer."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("CCX_")} | (raw.get("env") or {})
+    more = raw.get("env") or {}
+    if not isinstance(raw.get("command"), str) or not isinstance(more, dict) or not all(isinstance(v, str) for v in more.values()):
+        raise Refused("its entry is damaged; `ccx mcp add --apply` writes it anew")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CCX_")} | more
     ask = [{"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {},
                                                         "clientInfo": {"name": "ccx-mcp-status", "version": "1"}}},
            {"method": "notifications/initialized"}, {"id": 2, "method": "tools/list"}]
@@ -374,13 +390,14 @@ def _works(raw: dict, project: Path, level: str) -> str:
     return f"works, {len(tools)} tools ({', '.join(sorted(tools))}), --jobs {level}"
 
 
-def status(p: Paths, project: Path, only: list[str] | None = None) -> tuple[list[str], bool]:
-    """(lines for the person, is every connection of this project working?). Each one is started and asked."""
+def status(p: Paths, project: Path, only: list[str] | None = None, *, written: set = frozenset()) -> tuple[list[str], bool]:
+    """(lines for the person, is every connection of this project working?). Each one is started and asked. `written`:
+    the tools whose own command just said it was added: one that is not there is a fault then."""
     lines, fine, room = [], True, room_of(project)
     for agent in _known(only):
         label = agents.get(agent).display()
         try:
-            e = _find(p, agent, project, room)
+            e = _find(p, agent, room)
             others = sum(1 for x in ours(p, agent) if x.options.room != room)
         except ValueError as why:
             lines.append(f"{label}: unknown, {why}")
@@ -388,7 +405,9 @@ def status(p: Paths, project: Path, only: list[str] | None = None) -> tuple[list
             continue
         more = f" ({others} other project{'s' if others > 1 else ''} connected)" if others else ""
         if not e:
-            lines.append(f"{label}: not connected{'' if agents.find_bin(agent) else ' (not installed)'}{more}")
+            lines.append(f"{label}: not connected{'' if agents.find_bin(agent) else ' (not installed)'}{more}"
+                         + (f". Its command said it was added, and it is not in {clients()[agent].file()}" if agent in written else ""))
+            fine = fine and agent not in written
             continue
         level = e.options.jobs
         try:

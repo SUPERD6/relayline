@@ -1,6 +1,6 @@
 # 通过 MCP 把活派给别的 AI
 
-[English](mcp-jobs.md) · 中文 · 实验功能，不带 `--jobs` 接入就是关着的
+[English](mcp-jobs.md) · 中文 · 实验功能，接入之前是关着的；不带 `--jobs` 接入，只能看和留话
 
 你正在用的 AI（Claude Code、Codex、Antigravity 或任何 MCP 客户端）可以用这四个工具把一件活交给另一家、跟进它，再请第三家来审。
 它们只是 `ccx run`、`ccx resume`、`ccx show`、`ccx stop` 外面薄薄的一层：选谁做、验收、审查、花费上限和记录都是同一套，
@@ -53,14 +53,14 @@ ccx mcp config opencode --jobs write --check "tests=python -m pytest -q"
 ```
 
 它按那个软件认的样子打印一段配置，说明该放进哪个文件，并且已经启动过一次，看过能不能用。ccx 不往那个软件的设置里写任何东西，
-所以 `ccx mcp remove` 也不知道有它：想撤，就从你贴的地方删掉。选项和不写 `--jobs` 时的权限都和 `add` 一样。这一段里有这台电脑的文件夹，别提交进仓库。
+所以 `ccx mcp remove` 也不知道有它：想撤，就从你贴的地方删掉。它只在自己的记录（`<hub>/ccx/mcp`）里记一笔：这个软件可以接到这个项目。选项和不写 `--jobs` 时的权限都和 `add` 一样。这一段里有这台电脑的文件夹，别提交进仓库。
 
 | 软件 | 放哪里 | 试过没有 |
 |---|---|---|
-| OpenCode（`opencode`） | 项目里的 `opencode.json`（[它的说明](https://opencode.ai/docs/mcp-servers/)，那页现在写的是带 `mcp.servers` 的新样子） | 1.19.6：派出一件活并收回来，检查和审查都有 |
-| Qwen Code（`qwen`） | 项目里的 `.qwen/settings.json`（[它的说明](https://qwenlm.github.io/qwen-code-docs/en/users/features/mcp/)） | 0.35.1：同上 |
+| OpenCode（`opencode`） | 项目里的 `opencode.json`（[它的说明](https://opencode.ai/docs/mcp-servers/)，那页写的是第 2 版的样子，ccx 打印的是给 1.x 用的） | 1.19.6：派出一件活并收回来，检查和审查都有 |
+| Qwen Code（`qwen`） | 项目里的 `.qwen/settings.json`（[它的说明](https://qwenlm.github.io/qwen-code-docs/en/users/features/mcp/)） | 0.35.1：同上。它可能先要你批准这个服务（`qwen mcp approve 名字`） |
 | Cursor（`cursor`） | 项目里的 `.cursor/mcp.json`（[它的说明](https://cursor.com/docs/context/mcp)） | 没试 |
-| VS Code（`vscode`） | 项目里的 `.vscode/mcp.json`（[它的说明](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration)） | 没试 |
+| 带 GitHub Copilot 的 VS Code（`vscode`） | `~/.copilot/mcp-config.json`（[它的说明](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration)） | 没试 |
 | Gemini CLI（`gemini`） | 项目里的 `.gemini/settings.json`（[它的说明](https://geminicli.com/docs/tools/mcp-server/)） | 没试 |
 | Claude Desktop（`claude-desktop`） | `claude_desktop_config.json`（[它的说明](https://modelcontextprotocol.io/docs/develop/connect-local-servers)） | 没试 |
 

@@ -88,7 +88,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `sync` | 把技能、记忆、钩子、MCP 接进两个工具；Windows 上 PATH 里只有 `ccx.cmd` 时，再补一个 Git Bash 认的 `ccx`（`command`）；不带 `--apply` 只演练；`--only skills,memory,hooks,mcp,command` | 普通功能 |
 | `config` | `set`、`get`、`list` | 普通功能 |
 | `mcp add`、`mcp status`、`mcp remove`、`mcp config` | 用各家自己的命令，把这个文件夹的项目经 MCP 接到这台电脑上的 Claude Code、Codex、Antigravity，并看能不能用；`config 名字` 打印给别的软件用的那一段；不带 `--apply` 只演练；`--jobs look`（默认）、`read`、`write`，`--check 名字=命令`，`--max-usd`（[说明](mcp-jobs.zh.md#接入)） | 实验性 |
-| `uninstall` | 移除 ccx 的钩子和标记块，以及 `ccx sync` 和 `ccx skills install` 自己建的技能链接、`ccx sync` 登记的 MCP 服务；后来被改过的、没有记录的留着并点名。它不删记录：最后列出还留着什么（你的 hub、设置的备份、各项目里的 `.ccx` 文件夹、程序本身）、在哪、怎么删；不带 `--apply` 只演练 | 普通功能 |
+| `uninstall` | 移除 ccx 的钩子和标记块，以及 `ccx sync` 和 `ccx skills install` 自己建的技能链接、`ccx sync` 和 `ccx mcp add` 登记的 MCP 服务；后来被改过的、没有记录的留着并点名。它不删记录：最后列出还留着什么（你的 hub、设置的备份、各项目里的 `.ccx` 文件夹、程序本身）、在哪、怎么删；不带 `--apply` 只演练 | 普通功能 |
 | `repair` | 重算修正计数方式之前写下的账本行；不带 `--apply` 只演练 | 普通功能 |
 | `agents` | 每个智能体 CLI：厂商、能做什么、测过的版本 | 普通功能 |
 | `models` | 每个工具现在用哪个模型；`use 新模型 --for 旧模型`（`--agent`）、`back`（`--agent`）、`--check`（去问各工具有没有新型号）、`--json`：见[功能详解](features.zh.md) | 实验性（只做过工程检查） |

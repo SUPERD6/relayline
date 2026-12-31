@@ -375,13 +375,18 @@ def paid_overflow(info: dict) -> bool | None:
 # set there is not read, nor one in --agents JSON or in an environment variable.
 MODEL_ARGS = finder(long=("--model",), listy=("--fallback-model",))
 
-def mcp_servers() -> dict:
-    """What `claude mcp add-json -s user` writes to (claude 2.1, seen 2026-12-26)."""
+def mcp_file() -> Path:
+    """What `claude mcp add-json` writes to (claude 2.1, seen 2026-12-26): next to its folder, or in it when CLAUDE_CONFIG_DIR
+    names one; an old version's place is still used where it exists."""
     home = claude_home()
-    old = home / ".config.json"             # an old version's place, still used where it exists
-    f = old if old.exists() else (home if os.environ.get("CLAUDE_CONFIG_DIR") else Path.home()) / ".claude.json"
+    old = home / ".config.json"
+    return old if old.exists() else (home if os.environ.get("CLAUDE_CONFIG_DIR") else Path.home()) / ".claude.json"
+
+
+def mcp_servers() -> dict:
+    """The MCP servers of `claude mcp add-json -s user`."""
     try:
-        got = json.loads(f.read_text(encoding="utf-8")).get("mcpServers")
+        got = json.loads(mcp_file().read_text(encoding="utf-8")).get("mcpServers")
     except (OSError, ValueError, AttributeError):
         return {}
     return got if isinstance(got, dict) else {}

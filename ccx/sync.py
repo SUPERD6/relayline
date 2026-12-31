@@ -944,7 +944,7 @@ def _take_back_links(p: Paths, plan: Plan, made: dict) -> None:
                              "hub or of the other tool (you, or an older ccx); left there, remove those you do not want: " + ", ".join(unknown))
 
 
-def _comments_above(config: Path, name: str) -> tuple[str, str]:
+def comments_above(config: Path, name: str) -> tuple[str, str]:
     """(the text before them, the comment lines right above this server's table) in Codex's config.toml. `codex mcp remove`
     takes them along (codex-cli 0.180.0), and they are the person's: the table may have come below the end of their file."""
     try:
@@ -956,11 +956,13 @@ def _comments_above(config: Path, name: str) -> tuple[str, str]:
     return (text[:m.start()], m[1].rstrip("\n")) if m else ("", "")
 
 
-def _comments_back(config: Path, above: tuple[str, str]) -> None:
+def comments_back(config: Path, above: tuple[str, str]) -> None:
     before, comments = above
     if not comments.strip():
         return
     text = config.read_text(encoding="utf-8")
+    if not text.startswith("\ufeff"):       # the mark an editor on Windows puts in front, gone with the rewrite
+        before = before.removeprefix("\ufeff")
     rest = text[len(before):]
     if text.startswith(before) and not rest.lstrip("\n").startswith(comments.lstrip("\n")):
         _write(config, before + comments + "\n" + rest)
@@ -969,14 +971,14 @@ def _comments_back(config: Path, above: tuple[str, str]) -> None:
 def _take_back_mcp(p: Paths, plan: Plan, made: dict) -> None:
     """The MCP servers a sync added, through each tool's own command, where they are as they were added."""
     def remove(tool, name, label):
-        above = _comments_above(codex_home() / "config.toml", name)
+        above = comments_above(codex_home() / "config.toml", name)
         try:
             run_mcp([*bin_argv(tool.name), *tool.mcp_remove, name], label)
             why = "it is still there" if name in tool.mcp_servers() else ""
         except (RuntimeError, OSError) as e:        # OSError: the program is gone, its file is not
             why = str(e)
         try:
-            _comments_back(codex_home() / "config.toml", above)
+            comments_back(codex_home() / "config.toml", above)
         except OSError as e:
             plan.warnings.append(f"the comments above {name} in {codex_home() / 'config.toml'} went with it and could not be "
                                  f"put back ({e}); they are in the .ccx-backup copy beside it")

@@ -1,6 +1,6 @@
 # Give work to other AIs over MCP
 
-English · [中文](mcp-jobs.zh.md) · Experimental, off until you connect it with `--jobs`
+English · [中文](mcp-jobs.zh.md) · Experimental, off until you connect it, and without `--jobs` it can only look and leave notes
 
 Four tools let the AI you are talking to (Claude Code, Codex, Antigravity, any MCP client) hand a job to another one,
 follow it, and have a third one review it. They are a thin layer over `ccx run`, `ccx resume`, `ccx show` and
@@ -55,15 +55,16 @@ ccx mcp config opencode --jobs write --check "tests=python -m pytest -q"
 ```
 
 It prints the entry in the form that program reads, says where it goes, and has started it once to see whether it works. ccx writes nothing into
-that program's settings, so `ccx mcp remove` does not know of it: to undo, take the entry out where you put it. The options and the level without
+that program's settings, so `ccx mcp remove` does not know of it: to undo, take the entry out where you put it. In its own records (`<hub>/ccx/mcp`) it notes
+that this program may connect to this project. The options and the level without
 `--jobs` are those of `add`. The entry names folders of this computer: do not commit it.
 
 | Program | Where the entry goes | Tried |
 |---|---|---|
-| OpenCode (`opencode`) | `opencode.json` in the project ([its page](https://opencode.ai/docs/mcp-servers/), which now shows a newer form with `mcp.servers`) | 1.19.6: gave out a job and got it back, with check and review |
-| Qwen Code (`qwen`) | `.qwen/settings.json` in the project ([its page](https://qwenlm.github.io/qwen-code-docs/en/users/features/mcp/)) | 0.35.1: the same |
+| OpenCode (`opencode`) | `opencode.json` in the project ([its page](https://opencode.ai/docs/mcp-servers/), which shows the form of version 2; what ccx prints is for 1.x) | 1.19.6: gave out a job and got it back, with check and review |
+| Qwen Code (`qwen`) | `.qwen/settings.json` in the project ([its page](https://qwenlm.github.io/qwen-code-docs/en/users/features/mcp/)) | 0.35.1: the same. It may first ask you to approve the server (`qwen mcp approve NAME`) |
 | Cursor (`cursor`) | `.cursor/mcp.json` in the project ([its page](https://cursor.com/docs/context/mcp)) | no |
-| VS Code (`vscode`) | `.vscode/mcp.json` in the project ([its page](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration)) | no |
+| VS Code with GitHub Copilot (`vscode`) | `~/.copilot/mcp-config.json` ([its page](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration)) | no |
 | Gemini CLI (`gemini`) | `.gemini/settings.json` in the project ([its page](https://geminicli.com/docs/tools/mcp-server/)) | no |
 | Claude Desktop (`claude-desktop`) | `claude_desktop_config.json` ([its page](https://modelcontextprotocol.io/docs/develop/connect-local-servers)) | no |
 

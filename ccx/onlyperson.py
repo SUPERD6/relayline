@@ -91,6 +91,8 @@ TABLE = {
     ("setup", None): (lambda a: "settings", lambda a: a.hub or a.restore),      # what it asks at the end: setup.ask_paid
     ("init", None): (lambda a: _hub(a) and "settings", True),
     ("skills", "install"): (lambda a: a.apply and "settings", False),
+    ("mcp", "add"): (lambda a: a.apply and _connects(a), lambda a: _connects(a) != "settings"),
+    ("mcp", "remove"): (lambda a: a.apply and "settings", False),
     ("undo", None): (lambda a: a.apply and "delete", False),                # it is never the sub-agent's own run
     ("project", "prune"): (lambda a: a.apply and "delete", False),          # these keep a copy or can be undone
     ("project", "close"): (lambda a: a.apply and "delete", False),
@@ -109,6 +111,11 @@ TABLE = {
     ("held", None): (_yes("ok"), False),
     ("ui", None): (lambda a: a.icon and "settings", False),       # on their desktop; what a page does goes by who opened it
 }
+
+
+def _connects(a) -> str:
+    """What `ccx mcp add` does for the AI that is connected: look only, or start work, or work at another cap."""
+    return "cap" if a.max_usd is not None else "write" if a.jobs in ("read", "write") or a.check else "settings"
 
 
 def _raises(a) -> bool:
@@ -438,7 +445,8 @@ def _request(a, argv: list[str], what: str) -> dict:
     """What was typed, as the person is shown it: `line` can be typed as it stands in bash, cmd and PowerShell, or is None."""
     from hashlib import sha256
     try:
-        folder = Path(getattr(a, "cwd", None) or os.getcwd()).resolve()
+        here = a.cmd == "mcp" and not getattr(a, "all", False) and a.project        # `ccx mcp` names its folder so
+        folder = Path(here or getattr(a, "cwd", None) or os.getcwd()).resolve()
     except OSError:                                         # the folder it was typed in is gone
         folder = Path(".")
     words, rest = [], iter(argv)
@@ -447,8 +455,8 @@ def _request(a, argv: list[str], what: str) -> dict:
              for k in ("brief_file", "user_task_file", "user_words_file") if isinstance(v := getattr(a, k, None), str) and v != "-"}
     placed = hasattr(a, "cwd") and not (a.cmd == "run" and a.project)      # that names the folder itself
     for x in rest:
-        if hasattr(a, "cwd") and x.partition("=")[0] == "--cwd":
-            if x == "--cwd":
+        if (at := "--cwd" if hasattr(a, "cwd") else "--project" if a.cmd == "mcp" else "") and x.partition("=")[0] == at:
+            if x == at:
                 next(rest, None)
             continue
         # what the pack brings is shown to them first (argparse takes `--ye` for it too)
@@ -464,6 +472,8 @@ def _request(a, argv: list[str], what: str) -> dict:
         f'"{x}"' if x in named.values() and _same_everywhere(x) else None) for x in words]
     if placed:                                              # the person's terminal is somewhere else
         parts += ["--cwd", printed.folder(folder, "") or None]
+    elif a.cmd == "mcp" and not getattr(a, "all", False):
+        parts += ["--project", printed.folder(folder, "") or None]
     elif any(_from_here(x.rpartition("=")[2]) for x in words) or any(
             _from_here(getattr(a, k, None) or "/", True) for k in ("hub", *(["restore"] if a.cmd == "setup" else []))):
         parts = [None]                                      # it means another place in the person's terminal

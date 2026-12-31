@@ -6,13 +6,12 @@ is taken, Codex and Antigravity write over the entry and Claude Code refuses (`r
 from __future__ import annotations
 
 import json
-import os
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from ..config import claude_home, codex_home
+from ..config import codex_home
 
 
 @dataclass(frozen=True)
@@ -28,7 +27,7 @@ class Client:
         """Every MCP entry in its settings. Raises ValueError when the file is there and cannot be read."""
         f = self.file()
         try:
-            text = f.read_text(encoding="utf-8")
+            text = f.read_text(encoding="utf-8-sig")      # an editor on Windows may have put a mark in front
         except FileNotFoundError:
             return []
         except (OSError, UnicodeDecodeError) as e:
@@ -50,8 +49,8 @@ def _pairs(flag: str, entry: dict) -> list[str]:
 
 
 def _claude_file() -> Path:
-    """Next to its folder, or inside it when CLAUDE_CONFIG_DIR names one."""
-    return (claude_home() if os.environ.get("CLAUDE_CONFIG_DIR") else Path.home()) / ".claude.json"
+    from .claude import mcp_file
+    return mcp_file()
 
 
 def _agy_file() -> Path:
@@ -84,18 +83,16 @@ ANTIGRAVITY = Client(
 # OpenCode 1.19.6 and Qwen Code 0.35.1 were tried with an entry of this shape and a made-up model, the others were not.
 GOES_IN = {
     "cursor": ".cursor/mcp.json in the project",
-    "vscode": ".vscode/mcp.json in the project",
+    "vscode": "~/.copilot/mcp-config.json (VS Code with GitHub Copilot)",
     "gemini": ".gemini/settings.json in the project",
     "qwen": ".qwen/settings.json in the project",
-    "opencode": "opencode.json in the project",
+    "opencode": "opencode.json in the project (OpenCode 1.x)",
     "claude-desktop": "claude_desktop_config.json (Settings > Developer > Edit Config)",
 }
 
 
 def printed(program: str, name: str, entry: dict) -> dict:
     """The entry in the form that program reads. `mcpServers` is what most take."""
-    if program == "vscode":
-        return {"servers": {name: {"type": "stdio", **entry}}}
     if program == "opencode":
         env = {"environment": entry["env"]} if entry.get("env") else {}
         return {"mcp": {name: {"type": "local", "command": [entry["command"], *entry["args"]], "enabled": True, **env}}}

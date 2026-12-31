@@ -6,6 +6,7 @@ import json
 import sys
 from pathlib import Path
 
+from .. import printed
 from ..config import paths
 
 
@@ -37,7 +38,7 @@ def cmd_mcp(a) -> int:
             raise mc.Refused("--all and --project: name one of them")
         project, note = (None, None) if every else mc.project_of(a.project)
         if note:
-            print(note)
+            print(note, file=sys.stderr if a.mcp_cmd == "config" else sys.stdout)
         if a.mcp_cmd == "config":
             entry, works = mc.by_hand(p, project, a.name, jobs=a.jobs, checks=a.check, max_usd=a.max_usd)
             print(json.dumps(entry, ensure_ascii=False, indent=2))
@@ -73,12 +74,13 @@ def cmd_mcp(a) -> int:
             else:
                 print("nothing to change" + ("" if plan.warnings else ": connected already. `ccx mcp status` looks whether it works"))
             return 1 if plan.warnings and not plan.actions else 0
-        lines, fine = mc.status(p, project, a.only or mc.chosen(None))
+        lines, fine = mc.status(p, project, a.only or mc.chosen(None), written=plan.wrote)
         print("\nlooked whether it works:", *lines, sep="\n")
         if fine and not plan.warnings:
             print("\nOpen a new conversation in this folder to see the tools (one that is open does not get them)."
                   if plan.actions else "\nNothing had to be changed.")
-            print("Undo: ccx mcp remove --apply")
+            print("Undo: ccx mcp remove --apply" + (f" --only {','.join(a.only)}" if a.only else "")
+                  + (f" --project {printed.folder(project)}" if a.project else ""))
         return 0 if fine and not plan.warnings else 1
     except mc.Refused as e:
         print(f"ccx mcp: {e}", file=sys.stderr)

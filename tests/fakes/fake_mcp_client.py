@@ -13,9 +13,12 @@ with open(Path(__file__).with_name("calls.jsonl"), "a", encoding="utf-8") as fh:
 assert args.pop(0) == "mcp", "no model may be asked"
 verb, name = args.pop(0), None
 bad = Path(__file__).with_name("fail")            # one line for each call that fails: "add" or "remove", of any tool or "codex add"
-if bad.exists() and (left := bad.read_text().splitlines()) and left[0] in (verb.split("-")[0], f"{ME} {verb.split('-')[0]}"):
+left = bad.read_text().splitlines() if bad.exists() else []
+if left and left[0] in (verb.split("-")[0], f"{ME} {verb.split('-')[0]}"):
     bad.write_text("\n".join(left[1:]))
     sys.exit("cannot write the settings")
+if left == ["lost"]:
+    sys.exit(0)                                   # says it did, and did not
 
 
 def pairs(flag):
@@ -30,7 +33,8 @@ def pairs(flag):
 
 if ME == "claude":
     assert args[:2] == ["-s", "local"]
-    f = Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".claude.json"
+    home = Path(os.environ["CLAUDE_CONFIG_DIR"])
+    f = home / ".config.json" if (home / ".config.json").exists() else home / ".claude.json"
     data = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
     top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
     have = data.setdefault("projects", {}).setdefault(top or os.getcwd(), {}).setdefault("mcpServers", {})
@@ -44,7 +48,7 @@ if ME == "claude":
     f.write_text(json.dumps(data), encoding="utf-8")
 elif ME == "codex":
     f = Path(os.environ["CODEX_HOME"]) / "config.toml"
-    text = f.read_text(encoding="utf-8") if f.exists() else ""
+    text = f.read_text(encoding="utf-8-sig") if f.exists() else ""
     env, name = pairs("--env"), args[0]
     head = f"\n[mcp_servers.{name}]\n"
     if head in text:                              # both verbs drop what is there, a time limit included
@@ -52,7 +56,10 @@ elif ME == "codex":
         b = text.find("\n[", a + len(head))
         while b >= 0 and text.startswith(f"\n[mcp_servers.{name}.", b):
             b = text.find("\n[", b + 2)
-        text = text[:a] + (text[b:] if b >= 0 else "")
+        before = text[:a]
+        while Path(__file__).with_name("comments").exists() and before.rsplit("\n", 1)[-1].startswith("#"):
+            before = before.rpartition("\n")[0]    # and the comments right above it
+        text = before + (text[b:] if b >= 0 else "")
     if verb == "add":
         assert args[1] == "--"
         text += head + f"command = {json.dumps(args[2])}\nargs = {json.dumps(args[3:])}\n"

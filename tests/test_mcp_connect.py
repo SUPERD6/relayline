@@ -215,7 +215,8 @@ def test_a_server_named_ccx_for_every_folder_is_not_covered_up(home):
 
 def test_not_from_inside_a_job_nor_from_a_copy_that_goes_away(home, monkeypatch):
     monkeypatch.setenv("CCX_DEPTH", "1")
-    assert "doing a job" in home.ccx("mcp", "add", "--jobs", "write", "--apply", code=1) and not home.calls()
+    assert "only the person" in home.ccx("mcp", "add", "--jobs", "write", "--apply", code=2) and not home.calls()
+    assert "doing a job" in home.ccx("mcp", "config", "cursor", code=1)
     for path in ("/h/.cache/uv/archive-v0/x/lib/python3.13/site-packages/ccx", "/h/.cache/pipx/ab12/lib/site-packages/ccx",
                  "/tmp/mycache/archive-v0/x/lib/python3.13/site-packages/ccx",          # UV_CACHE_DIR
                  "/h/.claude/plugins/cache/relayline/relayline/0.8.2/ccx"):
@@ -275,12 +276,13 @@ def test_another_program_gets_an_entry_to_paste_that_works(home):
     assert ".cursor/mcp.json" in said and "works, 2 tools (ccx_note, ccx_show), --jobs look" in said
     assert mc.try_entry(entry, home.tmp)[0] == mc.LOOK                     # from any folder
     out, said = config("vscode", "--jobs", "write", "--check", "tests=python -m pytest -q")
-    vs = json.loads(out)["servers"][room]
-    assert vs["type"] == "stdio" and "tests=python -m pytest -q" in vs["args"] and "works, 4 tools" in said
+    vs = json.loads(out)["mcpServers"][room]
+    assert "tests=python -m pytest -q" in vs["args"] and "works, 4 tools" in said
     oc = json.loads(config("opencode")[0])["mcp"][room]
     assert mc.try_entry({"command": oc["command"][0], "args": oc["command"][1:], "env": oc["environment"]}, home.tmp)[0] == mc.LOOK
     assert "the MCP settings of my-app" in config("my-app")[1]
     assert "ccx mcp add --only codex" in config("codex", code=1)[1] and "cannot be a name" in config("My App", code=1)[1]
+    assert "are taken" in config("ccx", code=1)[1]
     assert not home.calls() and mc.try_entry(entry, home.tmp)[0] == mc.LOOK  # the ones let in before stay
 
 
@@ -288,3 +290,68 @@ def test_sync_says_nothing_about_the_connection_of_codex_and_copies_it_nowhere(h
     home.ccx("mcp", "add", "--only", "codex", "--apply")
     said = home.ccx("sync", "--only", "mcp")
     assert "NOT copied" not in said and "import MCP servers from Codex" in said and ": mine" in said and mc.room_of(home.project) not in said
+
+
+def test_claude_codes_old_settings_file_is_the_one_it_uses(home):
+    (home.tmp / "claude" / ".config.json").write_text("{}", encoding="utf-8")
+    assert "Claude Code: works, 2 tools" in home.ccx("mcp", "add", "--only", "claude", "--apply")
+    assert not (home.tmp / "claude" / ".claude.json").exists()
+    home.ccx("mcp", "remove", "--only", "claude", "--apply")
+    assert not mc.ours(home.p, "claude")
+
+
+def test_one_its_command_said_it_added_and_that_is_not_there_is_a_fault(home):
+    (home.tmp / "bin" / "fail").write_text("lost")
+    out = home.ccx("mcp", "add", "--only", "codex", "--apply", code=1)
+    assert "said it was added" in out and "Open a new conversation" not in out
+
+
+def test_claude_code_may_file_the_entry_under_another_folder(home):
+    """A worktree of a bare repository: under the repository (Claude Code 2.1.358, 2026-12-31)."""
+    home.ccx("mcp", "add", "--only", "claude", "--apply")
+    f = home.tmp / "claude" / ".claude.json"
+    d = json.loads(f.read_text(encoding="utf-8"))
+    f.write_text(json.dumps({"projects": {str(home.tmp): d["projects"][str(home.project)]}}), encoding="utf-8")
+    assert "works, 2 tools" in home.ccx("mcp", "status", "--only", "claude")
+    assert "nothing to change" in home.ccx("mcp", "add", "--only", "claude")
+
+
+def test_a_damaged_entry_is_said_and_written_anew(home):
+    home.ccx("mcp", "add", "--only", "codex", "--apply")
+    f = home.tmp / "codex" / "config.toml"
+    good = f.read_text(encoding="utf-8")
+    command = f"command = {json.dumps(sys.executable)}"
+    assert command in good
+    for bad in ("command = 3", f"{command}\nenv = 3"):
+        f.write_text(good.split("[mcp_servers.ccx")[0] + "[mcp_servers.ccx" + good.split("[mcp_servers.ccx")[1].replace(command, bad), encoding="utf-8")
+        out = home.ccx("mcp", "status", "--only", "codex", code=1)
+        assert "damaged" in out and "Traceback" not in out, bad
+        assert "works, 2 tools" in home.ccx("mcp", "add", "--only", "codex", "--apply")
+
+
+def test_a_mark_in_front_of_the_settings_and_comments_of_the_person(home):
+    f = home.tmp / "codex" / "config.toml"
+    f.write_text("\ufeff" + MINE, encoding="utf-8")
+    assert "works, 2 tools" in home.ccx("mcp", "add", "--only", "codex", "--apply")
+    text = f.read_text(encoding="utf-8-sig")
+    f.write_text(text.replace("[mcp_servers.ccx", "# why I have this\n[mcp_servers.ccx"), encoding="utf-8")
+    (home.tmp / "bin" / "comments").write_text("")                         # the stand-in drops them, as the real one does
+    home.ccx("mcp", "add", "--only", "codex", "--jobs", "read", "--apply")
+    assert "# why I have this\n\n[mcp_servers.ccx" in f.read_text(encoding="utf-8")
+
+
+def test_the_line_to_undo_names_what_was_named(home):
+    other = home.tmp / "elsewhere"
+    other.mkdir()
+    out = home.ccx("mcp", "add", "--only", "codex", "--project", other, "--apply")
+    line = next(x for x in out.splitlines() if x.startswith("Undo: "))
+    assert "--only codex" in line and "--project" in line and str(other) in line
+
+
+def test_a_worktree_is_no_word_in_the_printed_entry(home):
+    g = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+    subprocess.run([*g, "commit", "-q", "--allow-empty", "-m", "x"], cwd=home.project, check=True)
+    subprocess.run([*g, "worktree", "add", "-q", str(home.tmp / "wt")], cwd=home.project, check=True)
+    r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), "mcp", "config", "cursor"], cwd=home.tmp / "wt", text=True,
+                       capture_output=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=120)
+    assert json.loads(r.stdout) and "is a git worktree of" in r.stderr
