@@ -28,7 +28,7 @@ from ..envfail import env_cause
 from ..learn import SkillError, _no_price, cost_unknown
 from ..metering import of_reviews, own_usd
 from ..plan import DayUsedUp, NoRungLeft
-from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, no_record, refuse_at_work, root_of, settlement, that_wrote
+from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, never_began, no_record, refuse_at_work, root_of, settlement, that_wrote
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
 from ..receipt import alone, compact, more_tokens, queue_token_hint, stop_note
 from ..runners import proc_start, still_at_work
@@ -155,8 +155,9 @@ def _cmd_q(a) -> int:
         ids = list(dict.fromkeys(wq.norm_id(x, q["items"]) for x in a.id))
         known = wq.judge_runs(p, q, ids)
         notes = done_notes(p, q, ids, bool(a.ok), a.note or [])
-        for decision in known.values():
-            if decision.error:
+        for i, decision in known.items():
+            # A no needs no proof, so a piece whose record is lost can still be closed: it holds its files no longer.
+            if decision.error and (a.ok or _run_record(p, q["items"][i].get("run")) is not None):
                 raise ValueError(decision.error)
         loose, skipped = [], {}
         for i in ids:
@@ -437,7 +438,8 @@ def _record_done(p, root, it, decision, note, fields) -> str | None:
     """Never redirect a manual verdict if a resume appeared or disappeared while we were looking. The verdict's
     learn_skipped, if any (#1526: written, learning pending)."""
     i = it["id"]
-    with wq.decision_lock(p, root, decision.ids if decision else ()) as check:
+    lost = bool(decision and decision.error)          # only a no comes this far, and there is no record to write it in
+    with wq.decision_lock(p, root, decision.ids if decision and not lost else ()) as check:
         q = wq.load(root)
         # Discovery already saved any missing links. Do not take another parent lock here.
         current = wq.judge_runs(p, q, [i], dry_run=True).get(i)
@@ -445,7 +447,7 @@ def _record_done(p, root, it, decision, note, fields) -> str | None:
             raise ValueError(f"the queue item, run or verdict for {i} changed. Check it and retry.")
         check()
         skipped = None
-        if decision:
+        if decision and not lost:
             skipped = verdicts.verify_locked(p, decision.target, fields["verdict"], note, "").get("learn_skipped")
         wq._append_many(root, [{"ev": "update", "id": i, **fields}], check)
     return skipped
@@ -706,8 +708,10 @@ def _partial_next(item_id: str, run_id: str, worktree: str | None) -> str:
 
 def _manual_next(it: dict) -> str:
     """A broken fix link can hide the job's limits too. Do not suggest a resume that may be refused."""
-    if lost := _lost_record(it):
-        return lost
+    if it.get("run") and _run_record(paths(), it["run"]) is None:
+        return (f"the record of its run {it['run']} is missing or unreadable, so it can neither go on nor be judged right: look at "
+                f"what is there, close it with `ccx q done {it['id']} --ok 0`, then add what is left as a new piece (`ccx q add`), and "
+                "what waits for it too")
     pending = wq.open_question(it)
     answer = f'answer `ccx q decide {pending["id"]} --answer "<text>"` first, then ' if pending else ""
     stop = f"{it['cap_hit']['said']}. " if it.get("cap_hit") else ""
@@ -715,18 +719,10 @@ def _manual_next(it: dict) -> str:
             + (f" and `ccx q accept {it['id']}` to land its branch" if it.get("worktree") else ""))
 
 
-def _lost_record(it: dict) -> str | None:
-    """The one way on for a piece whose own last run cannot be read: neither `--retry` nor `ccx q done` takes it."""
-    run = it.get("run")
-    if not run or run == it.get("no_start") or _run_record(paths(), run) is not None:
-        return None
-    return (f"the record of its run {run} is missing or unreadable, so it can neither go on nor be judged: look at what is there, "
-            "then add what is left as a new piece (`ccx q add`)")
-
-
 def _go_on(it: dict) -> str:
     """The ways on for a piece that is only part done or was stopped."""
-    if _lost_record(it) or _needs_fix_limits(it):
+    p = paths()
+    if (last := _goes_on_from(p, it)) and _run_record(p, last) is None or _needs_fix_limits(it, p=p):
         return _manual_next(it)
     if it.get("why") != wq.STOPPED:
         return _partial_next(it["id"], it.get("run") or "<run>", it.get("worktree"))
@@ -959,18 +955,18 @@ def _broken_fix_link(rec: dict) -> bool:
     return bool(fix) and parent not in (None, "") and not printed.is_run_id(parent)
 
 
-def _goes_on_from(it: dict) -> str | None:
-    """The run whose limits hold for the next start. A start that failed before its record was written (`no_start`: no key,
-    say) asked no AI and has nothing to say of the job, so it is the one before it; None: there is none, the piece is new."""
+def _goes_on_from(p, it: dict) -> str | None:
+    """The run whose limits hold for the next start. A start that never began has nothing to say of the job, so it is the one
+    before it; None: there is none, the piece is new."""
     run = it.get("run")
-    return it.get("again_of") if not run or run == it.get("no_start") else run
+    return it.get("again_of") if not run or printed.is_run_id(run) and never_began(p, it, run) else run
 
 
 def _needs_fix_limits(it: dict, rec: dict | None = None, *, p=None) -> bool:
     """A known review parent counts tries, but does not repair the link to the job's limits."""
     if it.get("tries_incomplete") is True:
         return True
-    if rec is None and printed.is_run_id(run := _goes_on_from(it)):
+    if rec is None and printed.is_run_id(run := _goes_on_from(p or paths(), it)):
         rec = _run_record(p or paths(), run)
     return _broken_fix_link(rec or {})
 
@@ -979,7 +975,7 @@ def _lost_fix_origin(p, it: dict) -> bool:
     """Older queues could keep a previous session's id or none at all instead of the interrupted fix."""
     if it.get("tries_incomplete") is not True:
         return False
-    run = _goes_on_from(it)
+    run = _goes_on_from(p, it)
     if not printed.is_run_id(run):
         return True
     latest = next((t.get("run") for t in reversed(it.get("tries") or []) if t.get("run")), None)      # none: a start that failed
@@ -1164,9 +1160,9 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         kw = nod.last_start(p, it, kw, cfg)
         # A retry or split continues an earlier job. Reusing a different session
         # here would skip the settings that delegate.carried_on reads from again_of.
-        again = _goes_on_from(it)
+        again = _goes_on_from(p, it)
         if not again and it.get("parent"):
-            again = (wq.load(root)["items"].get(it["parent"]) or {}).get("run")
+            again = _goes_on_from(p, wq.load(root)["items"].get(it["parent"]) or {})
         if warm and (again or _needs_fix_limits(it, p=p) or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
                      or other_mode(last, spec["mode"], kw["to"]) or takeover_run.itself_since(last)):
             warm = None                    # its own session, another agent's (#1612), one that keeps the other mode, or still in use

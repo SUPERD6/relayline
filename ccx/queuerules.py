@@ -170,6 +170,20 @@ def no_record(p, run_id: str | None) -> bool:
     return not run_id or ledger.look_record(Path(p.runs) / run_id / "run.json")[1] == ledger.MISSING
 
 
+def never_began(p, it: dict, run: str) -> bool:
+    """That start of the piece failed before its record was written (no key, say): it asked no AI. The piece says so
+    (`no_start`); for one of an older ccx, only when its folder is there and nothing on record names that run as begun."""
+    if run == it.get("no_start"):
+        return True
+    from . import happened
+    folder = Path(p.runs) / run
+    try:
+        return (folder.is_dir() and no_record(p, run) and not happened.began(folder)
+                and all(r.get("run_id") != run for r in ledger.rows(p)) and not ledger.unreadable_lines(p))
+    except OSError:                          # it cannot be looked at: no sign that nothing began
+        return False
+
+
 def done_notes(p, q: dict, ids: list[str], ok: bool, notes: list[str]) -> dict[str, str]:
     """{id: the note kept with its verdict}. One id: every --note, joined (as before). Several ids accepted at
     once: each needs evidence of its own, its run's passed check or review, or a `--note "<id>: why"` naming it;

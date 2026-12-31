@@ -70,7 +70,7 @@ def of(p, rec: dict) -> dict | None:
 
 
 def last_of(p, run: str) -> dict:
-    """The record of the run that a job goes on from. What was said of the job in it is nowhere else, so without it nothing goes on."""
+    """The record of the run that a job goes on from. What was said of the job at a terminal is nowhere else, so without it nothing goes on."""
     rec = ledger.look_run(p, run)[0] if is_run_id(run) else None
     if not rec:
         raise UnknownLimits.of(f"the record of run {run} is missing or unreadable")
@@ -108,6 +108,8 @@ def _back(p, rec: dict) -> Iterator[dict]:
             if start.get("new_task"):
                 return
             up = start.get("after")
+            if up in (None, "") and checked_missing:      # all before it was looked at when that was noted
+                return
             if up in (None, ""):                          # it may have begun on another conversation, or as the same piece begun anew
                 raise UnknownLimits.of(f"the record of run {rid} is missing or unreadable, and nothing says which run came before it")
         if up in (None, ""):
