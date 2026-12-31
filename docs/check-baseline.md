@@ -48,6 +48,8 @@ and mismatched counts remain Unknown; equal nonzero exit codes alone never estab
 Bracket pairs delimit parameter IDs, preserving embedded ` - `; unbalanced brackets remain Unknown.
 Dirty/non-Git dispatch trees, submodules, symlinks, unavailable commits, checkout errors and cleanup errors also remain
 Unknown. A command containing an absolute reference into the source tree is not rerun there as a baseline.
+After `ccx run --also FOLDER` it is Unknown too: the clean copy would be of the first repository alone. (What asks about the second one
+is `check.reached_beside`, below.)
 Baseline checks remove source-tree entries from `PYTHONPATH`. A startup probe records actual Python module
 paths in `check_baseline.import_origins` (also in each `check_baselines` entry), including editable imports.
 If a failing check imports from the source tree, or import evidence cannot be collected (for example a

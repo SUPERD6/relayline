@@ -494,6 +494,14 @@ class TestIsItDone(TwoFolders):
                 self.assertEqual(self.files(), ["new a", "1", "new b", "1"])
                 self.undo(out["run_id"], "--apply")
 
+    def test_no_baseline_of_the_first_alone_calls_it_an_old_failure(self):
+        (self.hub / "ccx").mkdir(exist_ok=True)
+        with (self.hub / "ccx" / "tiers.toml").open("a", encoding="utf-8", newline="") as f:
+            f.write('[check]\nbaseline = "on_fail"\n')
+        out, check = self.checked("assert Path('../client/app.py').read_text() == 'old\\n'")      # the job breaks it
+        self.assertEqual((check["passed"], check["baseline_comparison"]), (False, "Unknown"), check)
+        self.assertNotEqual(out.get("kind"), "check_baseline_failed")
+
     def test_it_is_not_when_it_passes_without_that_too(self):
         out, check = self.checked("assert Path('../client/app.py').exists() and Path('app.py').read_text() == 'new a'")
         self.assertEqual((check["status"], check["reached_beside"]), ("unconfirmed", "no"))

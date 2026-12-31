@@ -369,6 +369,8 @@ class Checks:
         self.defer_review = self.on_fail or self.sensitivity == "escalate"
         self.start = ((start if start is not None else capture(cwd, run_dir))
                       if enabled and (self.on_fail or self.sensitivity != "off") else None)
+        if self.start is not None and "also" in record:      # its copy would be of the first one alone, and fail or pass for that
+            self.start = {"status": "Unknown", "reason": "the job has a second repository, and the baseline is of the first one alone"}
         if self.sensitivity != "off":
             record.update(check_sensitivity="unknown", check_sensitivity_mode=self.sensitivity)
         self.mark_attempt = mark_attempt
