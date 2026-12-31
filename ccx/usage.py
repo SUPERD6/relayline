@@ -189,8 +189,8 @@ def _claude_entries(data: bytes):
     """The assistant lines of one Claude session file's bytes, parsed, one at a time; None for one that cannot be. A last
     line without its end is no such one: Claude Code may be writing it."""
     unfinished = data[data.rfind(b"\n") + 1:].decode("utf-8", errors="replace")
-    for line in _lines_holding(data, (b'"usage"',)):
-        if '"assistant"' not in line or '"usage"' not in line:
+    for line in _lines_holding(data, (b'"usage"', b'"assistant"')):      # one cut off before its usage has only the second
+        if '"assistant"' not in line:
             continue
         try:
             e = loads_deep_safe(line)
@@ -199,7 +199,7 @@ def _claude_entries(data: bytes):
         if not isinstance(e, dict):
             if line != unfinished:
                 yield None
-        elif e.get("type") == "assistant":
+        elif e.get("type") == "assistant" and '"usage"' in line:
             yield e
 
 
@@ -241,6 +241,15 @@ def token_count(n) -> int:
     if not 0 <= n < 10 ** 15:
         raise ValueError("no number of tokens")
     return n
+
+
+def claude_used(u: dict) -> dict:
+    """`usage_dict` of one `usage` of Claude's; ValueError or the like when a number in it is none."""
+    from .agents.claude import said_usage
+    for part in (u, u.get("cache_creation") or {}):
+        for k in (*_KEPT_USAGE[:4], *_KEPT_CACHE):
+            token_count(part.get(k))
+    return usage_dict(*said_usage(u)[0])
 
 
 def _claude_turn(e: dict, f: Path, parent: str | None, exclude: set[str]) -> tuple | None:

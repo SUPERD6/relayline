@@ -1,5 +1,5 @@
 - One line of a session file that is damaged, nested too deep or in a form ccx does not know no longer costs the rest: the
-  handoff written from a conversation, `ccx peek`, the shared context a task gets, the lead's usage in `ccx report`,
+  handoff written from a conversation, `ccx peek`, the shared context a task gets, Claude's usage as the lead in `ccx report`,
   `ccx stats --summary`, `ccx lead` and `ccx trial report`, and the check whether somebody is in a Codex conversation before `ccx send`
   leave out that line and read on. The handoff, `ccx peek` and these reports say how many lines or files that was
   (`lines_not_read`, `unreadable_lines`, `claude_format_unread`). Before, one such line ended the command, or all of Claude's usage was

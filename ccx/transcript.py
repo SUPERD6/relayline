@@ -484,7 +484,7 @@ def read_codex(path: Path) -> dict:
             if pl.get("name") == "update_plan" and isinstance(args.get("plan"), list):
                 d["plan"] = _steps(args["plan"], "step")
             elif pl.get("name") == "apply_patch":
-                d["files"] += _PATCHED.findall(str(args.get("input") or args.get("patch") or ""))
+                d["files"] += _PATCHED.findall(text_or_none(str(args.get("input") or args.get("patch") or "")))
 
     def take_user(e: dict) -> None:
         nonlocal delegated
@@ -818,8 +818,11 @@ def find_codex_session(root: Path, exclude: set[str], session: str | None = None
     here = str(root.resolve()).lower().rstrip("\\/")
 
     def mine(meta: dict) -> bool:
-        return (_resolved(meta.get("cwd")) == here and not codex_headless(meta)
-                and not codex_spawned(meta) and (meta.get("id") or meta.get("session_id")) not in exclude)
+        try:
+            return (_resolved(meta.get("cwd")) == here and not codex_headless(meta)
+                    and not codex_spawned(meta) and (meta.get("id") or meta.get("session_id")) not in exclude)
+        except WRONG_FORM:                         # a header of a form this ccx does not know is nobody's (#1026)
+            return False
 
     home, packed = home or xh(), []
 
@@ -876,10 +879,9 @@ def find_codex_session(root: Path, exclude: set[str], session: str | None = None
             continue
         try:
             meta = header(f)
-            found = session or mine(meta)
-        except (OSError, *WRONG_FORM):           # a header of a form this ccx does not know is nobody's (#1026)
+        except (OSError, ValueError):
             continue
-        if found:
+        if session or mine(meta):
             return note(f.stat().st_mtime) or f
     return note(0.0)
 

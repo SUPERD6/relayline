@@ -1345,6 +1345,8 @@ Four commands read them into their numbers, when the machine can decode zstd (Py
   count the files with such a line about usage in the time asked for as `claude_format_unread`; `ccx trial report` lists a run
   led by such a conversation under `unmeasured`, and `ccx ab done` and a relay write Claude's part of its usage down as unknown.
   `ccx lead --breakdown`, `--suggest` and `--cache` leave such lines out and say how many (`unreadable_lines`). A last line without its end is not counted: it may be in the middle of being written.
+  Neither is one cut off before it says that it is an answer. A damaged usage line in a Codex file is not said yet; the
+  next running total makes up for it.
 
 These outputs say how many compressed files they did not read in full (`codex_compressed_unread`):
 
@@ -1362,7 +1364,7 @@ These outputs say how many compressed files they did not read in full (`codex_co
   decoding of one handoff (picking and reading) within 30 s; each file is decoded once per handoff, kept in memory only
   and dropped when the handoff is done (a failed read is never kept). Files not looked at, or that cannot be read, are
   counted. A line that is damaged or in a form this ccx does not know is left out, in Claude's files too, and the handoff says
-  how many there were (`ccx peek` does the same, #1026). The handoff is written from what could be read and says so in a "Not read in full" section near its top,
+  how many there were (`ccx peek` does the same, but not for a last line that is still being written, #1026). The handoff is written from what could be read and says so in a "Not read in full" section near its top,
   next to a line saying the file is zstd-compressed (the one-page cut does not reach them). When the file was found
   but nothing of it could be read, the error names the file, why (time ran out, damaged, too large) and what to do
   (decompress a copy elsewhere); the exit code is the same as before. The notes suggested after a handoff are skipped

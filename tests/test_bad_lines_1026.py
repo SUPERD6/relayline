@@ -240,6 +240,30 @@ class TestTheHandoff:
             assert d["final"] == "now the last words" and d["session"] == SID and d["lines_not_read"]
             assert "z.py" in page and page.encode("utf-8")
 
+    def test_half_a_character_anywhere(self, agent, home):
+        """Each alone: of the commands that failed the page shows only the last."""
+        before, after, samples = VENDORS[agent]
+        call = CLAUDE_SAMPLES[5]
+        assert call["message"]["content"][0]["name"] == "Bash"
+        half, shown = "in \ud83d", 0
+        for sample in samples:
+            for way in places(sample):
+                line = copy.deepcopy(sample)
+                inner = line
+                for k in way[:-1]:
+                    inner = inner[k]
+                if not way or not isinstance(inner[way[-1]], str):
+                    continue
+                inner[way[-1]] = inner[way[-1]].replace("b.py", half + "b.py") if "b.py" in inner[way[-1]] else inner[way[-1]].replace("one", half) if '"one"' in inner[way[-1]] else half
+                _, page = self.read(agent, home, *before, *([call] if agent == "claude" else []), line, *after)
+                assert page.encode("utf-8")
+                shown += "in \ufffd" in page
+        assert shown >= 6
+        failed = samples[2 if agent == "claude" else 3]
+        text = json.dumps(failed).replace("it failed", "it \\ud83d failed")
+        d, page = self.read(agent, home, *before, *([call] if agent == "claude" else []), text, *after)
+        assert d["failed"][0]["out"] == "it \ufffd failed" and "it \ufffd failed" in page and "lines_not_read" not in d
+
     def test_the_end_of_a_file_that_was_cut_off_is_said(self, agent, home):
         before, after, _ = VENDORS[agent]
         f = (claude_file if agent == "claude" else codex_file)(home, *before)
@@ -270,7 +294,8 @@ USAGE_BAD |= {k: json.dumps(e) for k, e in {
     "message a text": {"type": "assistant", "message": "usage"}, "usage a list": {"type": "assistant", "message": {"usage": [1]}},
     "tokens a word": claude_turn("m2", "x", ago=50, input_tokens="many"), "tokens a table": claude_turn("m2", "x", ago=50, output_tokens={"a": 1}),
     "tokens without end": claude_turn("m2", "x", ago=50, input_tokens=float("inf")), "no time": {**claude_turn("m2", "x"), "timestamp": 5},
-    "session a list": {**claude_turn("m2", "x"), "sessionId": [1]}}.items()}
+    "tokens below zero": claude_turn("m2", "x", ago=50, input_tokens=-3),
+    "session a list": {**claude_turn("m2", "x"), "sessionId": [1]}}.items()} | {"cut in its text": json.dumps(CLAUDE_SAMPLES[3]).split("in between")[0]}
 
 
 class TestClaudesUsage:
@@ -408,6 +433,9 @@ class TestWhatALeadReadsAgain:
             odd = [line for _, line in with_other_values(sample)]
             got = self.look(home, "claude", first, *odd, last)
             assert got[1]["recent_turns"] >= 2 and got[0]["first_turn_tokens"] and (got[2]["breaks"] or sample["type"] == "assistant")
+        below = claude_turn("m0", "x", ago=145, input_tokens=-10 ** 6)
+        got = self.look(home, "claude", below, first, last)
+        assert got[0]["first_turn_tokens"] == 90_010 and [g["unreadable_lines"] for g in got] == [1, 1, 1]
         got = self.look(home, "claude", first, "[1]", USAGE_BAD["usage a list"], last)
         assert [g["unreadable_lines"] for g in got] == [2, 2, 2] and "2 line(s) are damaged" in got[2]["note"]
         assert [{k: v for k, v in g.items() if k not in ("unreadable_lines", "note")} for g in got] == [{k: v for k, v in g.items() if k != "note"} for g in whole]
@@ -437,11 +465,8 @@ class TestTheLastTurn:
         for lines in ((*CLAUDE_BEFORE, bad, *CLAUDE_AFTER), (*CLAUDE_BEFORE, *CLAUDE_AFTER, bad)):
             f = claude_file(home, *lines)
             got = sessions_claude._last_turn(f, home / "state.json") if state else sessions_claude._last_turn(f)
-            assert got[1] == "claude-opus-5-6" and got[0]["input_tokens"] in (0, 10)
-            if '"id": "m2"' in bad and bad not in NO_RECORD.values():      # an answer all the same: its number, time or session is odd
-                assert got[2] == 3 and (got[0]["input_tokens"] == 10 or lines[-1] is bad)
-            else:
-                assert got[2] == 2 and got[0]["input_tokens"] == 10
+            fine = bad in (USAGE_BAD["no time"], USAGE_BAD["session a list"])           # what is odd in it is not asked for here
+            assert got[1] == "claude-opus-5-6" and got[0]["input_tokens"] == 10 and got[2] == 2 + fine
 
     @pytest.mark.parametrize("state", [False, True])
     def test_a_text_with_a_line_separator_in_it(self, home, state):

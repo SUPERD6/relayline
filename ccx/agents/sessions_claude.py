@@ -292,9 +292,7 @@ def _id_key(m: dict) -> str:
 def _answer_in(line: str) -> tuple[str, dict, str] | None:
     """(message id as `_id_key`, usage, model) of a line of the person's own conversation that holds an answer, else None: also
     for one that is damaged or of a form this ccx does not know, which costs that answer and not the file (#1026)."""
-    from ..cliparts import usage_dict
-    from ..usage import token_count
-    from .claude import said_usage
+    from ..usage import claude_used
     if '"assistant"' not in line or '"usage"' not in line:
         return None
     try:
@@ -302,9 +300,7 @@ def _answer_in(line: str) -> tuple[str, dict, str] | None:
         m = e.get("message") or {}
         if e.get("type") != "assistant" or e.get("isSidechain") or not m.get("usage"):
             return None
-        if not isinstance(m["usage"], dict):
-            raise TypeError("no table")
-        return _id_key(m), usage_dict(*map(token_count, said_usage(m["usage"])[0])), text_or_none(m.get("model")) or ""
+        return _id_key(m), claude_used(m["usage"]), text_or_none(m.get("model")) or ""
     except WRONG_FORM:
         return None
 

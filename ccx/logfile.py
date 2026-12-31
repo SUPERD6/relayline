@@ -104,6 +104,15 @@ def collect_lines(lines, collect) -> int:
 WRONG_FORM = (AttributeError, TypeError, ValueError, LookupError, OverflowError, RecursionError)
 
 
+def _mended(value):
+    """The same with every text and name in it as `text_or_none` gives it."""
+    if isinstance(value, dict):
+        return {text_or_none(k): _mended(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mended(v) for v in value]
+    return text_or_none(value) if isinstance(value, str) else value
+
+
 def read_records(lines, take, odd: set | None = None) -> int:
     """`take` each record of a session file or a CLI's output; -> how many lines could not be read (#1026, #1037).
 
@@ -119,7 +128,7 @@ def read_records(lines, take, odd: set | None = None) -> int:
             record = json.loads(line)
             if not isinstance(record, dict):
                 raise TypeError("not a table")
-            take(record)
+            take(_mended(record) if "\\ud" in line or "\\uD" in line else record)
         except WRONG_FORM:
             odd.add(i)
     return len(odd)

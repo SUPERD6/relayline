@@ -61,16 +61,14 @@ def _lines(path: Path, agent: str = "") -> _Lines:
             m = e.get("message") or {}
             if e.get("type") == "assistant":
                 text_or_none(m.get("model")), text_or_none(m.get("id"))
-                for n in said_usage(m.get("usage"))[0]:
-                    token_count(n)
+                claude_used(m.get("usage") or {})
             _claude_parts([e]), _claude_turns([e]), _claude_breaks([e])
         elif agent:
             _codex_parts([e]), _codex_breaks([e])
         if agent:
             _mcp_calls(agent, [e])
         out.append(e)
-    from .agents.claude import said_usage
-    from .usage import token_count
+    from .usage import claude_used
     try:
         out.odd = read_log(path.read_text(encoding="utf-8", errors="replace"), take)
     except OSError:
