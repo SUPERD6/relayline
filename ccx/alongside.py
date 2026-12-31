@@ -17,7 +17,7 @@ import os
 import re
 from pathlib import Path
 
-from . import autonomy, beside, changed, check_reach, diskroom, firstchange, folderhold, gitconfig, holds, nested, remotemain, repofiles, review_seen, snapshots, timeouts
+from . import autonomy, beside, changed, check_reach, diskroom, firstchange, folderhold, gitconfig, holds, nested, remotemain, repofiles, review_seen, snapshots, timeouts, worktree_files
 from .assessment import not_seen_to_run
 from .config import Paths
 from .gitpaths import worktree_repo
@@ -213,6 +213,7 @@ class Second:
         self.git_was = git_before or gitconfig.state(self.at)
         if self.git_was is None:
             record["git_config_not_compared"] = True
+        record[beside.KEY]["check_include"] = worktree_files.listed(self.at)     # as Checks has it of the first one
         self.settings_were = repofiles.before(self.at)
         keep_start(self.dir, self.snap, self.at)
         beside.fresh(self.p)

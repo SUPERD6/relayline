@@ -52,8 +52,11 @@ Baseline checks remove source-tree entries from `PYTHONPATH`. A startup probe re
 paths in `check_baseline.import_origins` (also in each `check_baselines` entry), including editable imports.
 If a failing check imports from the source tree, or import evidence cannot be collected (for example a
 non-Python command, `-I`/`-S`, or abrupt exit), the baseline is Unknown and cannot establish `baseline_only`.
-Ignored dependencies and other external state are not copied; this is a clean Git baseline, not a reproduced
-machine environment. Each explicit delegation/resume pins its own dispatch tree; a baseline is reused only within
+Ignored dependencies and other external state are not copied, except what the project names in `.worktreeinclude`
+([what a new worktree brings along](features.md)): the copy gets that as a new worktree does. When something named could
+not be brought and the check fails in the copy, the baseline is Unknown and says what was missing. These files are taken as they are when
+the check runs: a named file that the run itself changed is changed in the copy too. This is a clean Git
+baseline, not a reproduced machine environment. Each explicit delegation/resume pins its own dispatch tree; a baseline is reused only within
 that run. Merged batch pieces also use the group's dispatch snapshot, including the original group's snapshot
 after a review fix round. With sensitivity enabled, passing pieces also run a baseline; each distinct command
 is cached once. With baseline failure comparison enabled,
@@ -191,7 +194,7 @@ names none, or changed none of them, the answer is `unknown`.
 ### A job in two repositories
 
 After `ccx run --also FOLDER` the same is asked about the second repository, whatever `check.sensitivity` says, when the check passed and
-files changed there: copies of both lie beside each other as the folders do, and only the change of the second one is taken out. The
+files changed there: copies of both lie beside each other as the folders do, each with what its own `.worktreeinclude` names, and only the change of the second one is taken out. The
 answer is `check.reached_beside`, with `check.reached_beside_why`; `check.reached` stays about the first one. Only `yes` lets the pass
 count, and not when the job wrote or changed tests (a new file with tests in it too), test settings or a script that the command names there (`check.tests_beside`):
 look at those. Beside the cases above it is `unknown` when:

@@ -440,7 +440,7 @@ def line(res: dict) -> dict:
               "went_through", "needs_login", "review_void",
               "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked",
               "not_read_only", "paid_overflow", "passed_over", "open_issues", "work_run",
-              "remote_main", "remote_main_not_checked"):
+              "remote_main", "remote_main_not_checked", "not_brought"):
         if res.get(k):
             out[k] = res[k]
     if res.get("planned_first_rung") and res.get("actual_first_rung") and \

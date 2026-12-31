@@ -494,6 +494,19 @@ class TestIsItDone(TwoFolders):
                 self.assertEqual(self.files(), ["new a", "1", "new b", "1"])
                 self.undo(out["run_id"], "--apply")
 
+    def test_the_copies_have_what_each_of_the_two_names_for_a_new_worktree(self):
+        for at, name in ((self.a, "of_a"), (self.b, "of_b")):
+            (at / ".gitignore").write_text("node_modules\n", encoding="utf-8")
+            (at / ".worktreeinclude").write_text("node_modules\n", encoding="utf-8")
+            (at / "node_modules" / name).mkdir(parents=True)
+            (at / "node_modules" / name / "x.js").write_text("1", encoding="utf-8")
+        commit(self.b)
+        there = "Path('node_modules/of_a/x.js').exists() and Path('../client/node_modules/of_b/x.js').exists()"
+        out, check = self.checked(f"assert {there}\n    assert Path('../client/app.py').read_text() == 'new b'")
+        self.assertEqual((check.get("status"), check["reached_beside"]), (None, "yes"), check)
+        for at, name in ((self.a, "of_a"), (self.b, "of_b")):
+            self.assertTrue((at / "node_modules" / name / "x.js").exists(), "the copies are gone, not what they lead to")
+
     def test_it_is_not_when_it_passes_without_that_too(self):
         out, check = self.checked("assert Path('../client/app.py').exists() and Path('app.py').read_text() == 'new a'")
         self.assertEqual((check["status"], check["reached_beside"]), ("unconfirmed", "no"))
