@@ -156,8 +156,8 @@ class TestStatsReads(Env):
 
         def wanted(lines):
             return [x for x in lines if '"token_count"' in x or '"usage"' in x]
-        self.assertEqual(wanted(usage._lines_holding(data, marks)),
-                         wanted(f.read_text(encoding="utf-8", errors="replace").splitlines()))
+        self.assertEqual(wanted(usage._lines_holding(data, marks)),            # text mode turns \r\n and \r into \n (#2307)
+                         wanted(f.read_text(encoding="utf-8", errors="replace").split("\n")))
         self.assertEqual(list(usage._lines_holding(b'{"a":1}\n{"b":2}\n', marks)), [])
 
     def test_every_event_is_what_the_whole_file_reader_gave(self):

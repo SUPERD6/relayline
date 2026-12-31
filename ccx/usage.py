@@ -153,14 +153,14 @@ def _helper_parent(f: Path) -> str | None:
 
 
 def _lines_holding(data: bytes, marks: tuple):
-    """The lines of a session file's bytes that can hold one of `marks` (ASCII), cut as
-    `read_text().splitlines()` cuts them, without decoding the rest (#844). A newline byte is never part of a longer
-    UTF-8 character, so a piece decoded alone reads as it did in the whole file; a piece splitlines cuts further (a
-    raw U+2028) may give back lines without a mark."""
+    """The lines of a session file's bytes that can hold one of `marks` (ASCII), without decoding the rest (#844). A
+    newline byte is never part of a longer UTF-8 character, so a piece decoded alone reads as it did in the whole file.
+    Cut at "\\n", "\\r\\n" and "\\r" only, which JSON writes as escapes: `str.splitlines` also cuts at U+2028, U+2029 and U+0085,
+    which may stand in a string as they are, and the record around them was lost (#2307)."""
     hit = codex_log.byte_matcher(marks)
     for raw in data.split(b"\n"):
         if hit(raw):
-            yield from raw.decode("utf-8", errors="replace").splitlines()
+            yield from raw.decode("utf-8", errors="replace").split("\r")
 
 
 def _claude_entries(data: bytes):
@@ -495,7 +495,7 @@ def thread_activity(thread: str, home: Path | None = None, now: float | None = N
     try:
         with f.open("rb") as fh:
             fh.seek(max(0, f.stat().st_size - 400_000))
-            lines = fh.read().decode("utf-8", errors="replace").splitlines()
+            lines = fh.read().decode("utf-8", errors="replace").split("\n")
     except OSError:
         return {"busy": False, "why": "unreadable"}
     started = completed = user = None
