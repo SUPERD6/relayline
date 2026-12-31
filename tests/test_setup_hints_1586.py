@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -115,6 +116,12 @@ class Missing(Env):
         _, out = self.said("run", "--to", "auto", "--dry-run", "--mode", "read", "look", env=self.with_only("codex", CCX_CLAUDE_BIN=gone))
         self.assertIn("--to auto leaves out claude: correct CCX_CLAUDE_BIN", out)
 
+    def test_with_only_a_mistyped_tool_auto_says_that_and_not_to_install_the_other(self):
+        gone = str(Path(self.tmp.name) / "gone")
+        _, out = self.said("run", "--to", "auto", "--force", "--mode", "read", "look", env=self.with_only(CCX_CLAUDE_BIN=gone))
+        self.assertIn("claude CLI not found. Correct CCX_CLAUDE_BIN", out)
+        self.assertNotIn("codex", out)
+
     def test_a_refused_run_says_how_to_get_the_tool(self):
         _, out = self.said("run", "--to", "codex", "--mode", "read", "look", env=self.with_only("claude"))
         self.assertIn("codex CLI not found on PATH", out)
@@ -175,6 +182,18 @@ class Commands(unittest.TestCase):
                     mock.patch.dict(os.environ, {"CCX_CLAUDE_BIN": ""}):
                 self.assertEqual(agents.how_to_get("claude")["command"], agents.get("claude").install_how[at])
                 self.assertEqual("PowerShell" in agents.get_it("claude"), system == "nt")
+
+    def test_on_windows_a_path_without_an_ending_is_the_exe_or_cmd_beside_it(self):
+        """npm puts `claude` (a shell script Windows cannot start) next to `claude.cmd`."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(agents.os, "name", "nt"):
+            said = os.path.join(tmp, "claude")
+            with mock.patch.dict(os.environ, {"CCX_CLAUDE_BIN": said}):
+                open(said, "w").close()             # (a Path made while the system is said to be "nt" is a Windows one)
+                self.assertEqual((agents.find_bin("claude"), agents.wrong_bin("claude")), (None, said))
+                open(said + ".cmd", "w").close()
+                self.assertEqual((agents.find_bin("claude"), agents.wrong_bin("claude")), (said + ".cmd", None))
+                os.environ["CCX_CLAUDE_BIN"] = said + ".cmd"
+                self.assertEqual(agents.find_bin("claude"), said + ".cmd")
 
     def test_a_refusal_shown_inside_json_holds_no_command_with_quotes(self):
         with mock.patch.object(agents.os, "name", "nt"), mock.patch.dict(os.environ, {"CCX_CODEX_BIN": ""}), \

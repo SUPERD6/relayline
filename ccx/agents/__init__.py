@@ -164,9 +164,7 @@ def find_bin(agent: str) -> str | None:
     if override == "none":                    # as if it were not installed (practice.py), whatever is on PATH
         return None
     if override:
-        if os.name == "nt" and not os.path.isabs(override) and not any(c in override for c in "/\\:"):
-            return which(override)             # a bare program name: PATH decides, never the current directory
-        return None if wrong_bin(agent) else override
+        return _named_program(override)
     found = path_bin(agent)
     if found or os.environ.get("CCX_NO_LOCATE"):     # tests set it: never find a real CLI by itself
         return found
@@ -174,15 +172,24 @@ def find_bin(agent: str) -> str | None:
     return ad.locate() if ad and ad.locate else None
 
 
+def _named_program(said: str) -> str | None:
+    """The program a CCX_<NAME>_BIN names, or None when there is none. A folder is no program. On Windows a bare name is
+    looked up on PATH, never in the current directory, and a path without an ending means the .exe or .cmd beside it: npm
+    also puts a shell script of that name there, which Windows cannot start."""
+    if os.name != "nt":
+        return said if os.path.isfile(said) or which(said) else None
+    if not os.path.isabs(said) and not any(c in said for c in "/\\:"):
+        return which(said)
+    if found := next((said + end for end in (".exe", ".cmd", ".bat", ".com") if os.path.isfile(said + end)), None):
+        return found
+    return said if os.path.splitext(said)[1] and os.path.isfile(said) else None
+
+
 def wrong_bin(agent: str) -> str | None:
     """What CCX_<NAME>_BIN says when no such program is there, else None. It is then not installed for every command
     alike: setup called it installed, doctor could not start it, and a run stopped halfway (#1586)."""
     said = os.environ.get(f"CCX_{agent.upper()}_BIN")
-    if not said or said == "none" or which(said):
-        return None
-    if os.name == "nt" and not os.path.isabs(said) and not any(c in said for c in "/\\:"):
-        return said                            # as in find_bin: PATH decides about a bare name, and it does not have it
-    return None if os.path.isfile(said) or os.name == "nt" and os.path.isfile(said + ".exe") else said     # a folder is no program
+    return said if said and said != "none" and not _named_program(said) else None
 
 
 def how_to_get(agent: str) -> dict:

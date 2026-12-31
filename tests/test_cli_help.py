@@ -230,6 +230,7 @@ def test_a_bare_word_after_a_one_value_option_exits_2(argv, word, capsys):
     (["resume", "R", "more", "--reviewer", "claude"], ["more"]),
     (["resume", "R", "--reviewer", "claude"], []),
     (["resume", "R", "--effort", "low", "-"], ["-"]),
+    (["resume", "R", "--check", "-x --y", "fix it"], ["fix it"]),            # an option's own value may look like one
     (["resume", "R", "--reviewer", "claude", "- fix it"], ["- fix it"]),
     (["resume", "R", "--reviewer", "claude", "--", "-x", "it"], ["-x", "it"]),
     (["run", "--provider", "deepseek", "x"], ["x"]),
@@ -255,7 +256,11 @@ def test_a_reply_may_stand_on_either_side_of_its_options(argv, words):
 
 @pytest.mark.parametrize("argv", [["reply", "1", "--form", "deepseek", "hi"], ["reply", "1", "hi", "--form=deepseek"],
                                   ["reply", "1", "--from", "deepseek", "--bogus", "--", "hi"], ["resume", "R", "--bogus", "- done"],
-                                  ["run", "do it", "--to", "codex", "--chek=make test"]])
+                                  ["run", "do it", "--to", "codex", "--chek=make test"],
+                                  ["run", "do it", "--to", "codex", "--check:pytest"], ["run", "do it", "--to", "codex", "--max-usd:5"],
+                                  ["run", "do it", "--to", "codex", "--check make test"], ["run", "do it", "--to", "codex", "---check"],
+                                  ["resume", "R", "--effort", "low", "--chek=make test"], ["resume", "R", "--effort", "low", "--check make test"],
+                                  ["reply", "1", "--from", "deepseek", "--form=hi there"]])
 def test_words_after_the_options_do_not_hide_a_mistyped_one(argv):
     with pytest.raises(SystemExit) as e:
         cli.parse(argv)

@@ -54,19 +54,22 @@ def auto_pool(cfg: dict | None = None) -> tuple[list[str], str | None]:
         cfg = load_config(paths())
     routed = list(auto_routed())
     pool, rest = auto_installed(cfg)
-    if (pool or rest) and (gone := [ag for ag in routed if wrong_bin(ag)]):       # a mistyped path must not change who works unsaid
-        return pool or rest, f"--to auto leaves out {', '.join(gone)}: " + "; ".join(get_it(ag) for ag in gone)
+    wrong = [ag for ag in routed if wrong_bin(ag)]          # a mistyped path must not change who works unsaid (#1586)
+    note = f"--to auto leaves out {', '.join(wrong)}: {'; '.join(get_it(ag) for ag in wrong)}" if wrong else None
+
+    def with_note(said: str | None) -> str | None:
+        return ". ".join(x for x in (note, said) if x) or None
     if pool:
         if not rest or len(pool) == len(routed):
-            return pool, None
+            return pool, note
         alt, one = rest[0], len(pool) == 1
-        return pool, (f"--to auto picks {pool[0] if one else 'among ' + ', '.join(pool)}: ccx reads "
+        return pool, with_note(f"--to auto picks {pool[0] if one else 'among ' + ', '.join(pool)}: ccx reads "
                       f"{'its' if one else 'their'} quota, not {alt}'s. To use {alt}, name it: --to {alt}; or keep "
                       f"it for building: ccx roles set build {alt}:auto, then ccx run --role build")
     if rest:
-        return rest, (f"only {', '.join(rest)} installed: --to auto uses it, though ccx cannot read its quota "
+        return rest, with_note(f"only {', '.join(rest)} installed: --to auto uses it, though ccx cannot read its quota "
                       "(quota does not steer the pick)")
-    return routed, None
+    return wrong or routed, None           # the refusal of the first one says what is wrong with its path
 
 
 def _target(to: str, caller: str, pool: list[str] | None = None) -> str:

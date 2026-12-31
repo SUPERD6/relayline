@@ -120,20 +120,32 @@ def build_parser(full: bool = False, *, parser_class=argparse.ArgumentParser,
     return ap
 
 
-# a word nobody quoted that looks like an option: `--chek`, `--chek=X`, `-x`. "- done" (a list), "-" (stdin) are text, as
-# argparse has it for the words it places itself
-_OPTION = re.compile(r"--?[^\W\d][\w-]*(=|$)")
+# what may start with "-" and is still text: "-" (stdin), a list ("- done") and a number. Anything else that does is a
+# mistyped option (`--chek X`, `--check:X`, "--check X" in quotes): as text it would start the work without its check or cap
+_TEXT = re.compile(r"-(\s|$|\d+(\.\d+)?$)")
 
 
 def _before_dashes(words: list[str]) -> list[str]:
     return words[:words.index("--")] if "--" in words else words
 
 
+def _mistyped(words: list[str]) -> list[str]:
+    return [w for w in _before_dashes(words) if w.startswith("-") and not _TEXT.match(w)]
+
+
+def _mistyped_and_placed(argv: list[str], placed: list[str]) -> list[str]:
+    """Words after the first option that argparse of Python 3.13 took as the text of `resume` or `reply` though they look
+    like an option (it does so when they hold a space); 3.11 and 3.12 leave them over (#2163)."""
+    words = _before_dashes(argv)
+    first = next((i for i, w in enumerate(words) if w.startswith("-") and " " not in w and w != "-"), len(words))
+    return [w for w in _mistyped(words[first + 1:]) if w in placed]
+
+
 def parse(argv: list[str], *, parser_class=argparse.ArgumentParser) -> argparse.Namespace:
     """parse_args, except that words left over after an option join the brief. `ccx resume R --check X "fix"` and
     `ccx run --check pytest --to codex do it` stopped with "unrecognized arguments": argparse fills a `nargs="*"`
-    brief only once. A leftover that starts with '-' is still a mistyped option and exits 2, as does any leftover for
-    a command without a brief. A bare brief word right after a free-text option's value exits 2 too: in
+    brief only once. A leftover that starts with '-' is still a mistyped option and exits 2 (but for _TEXT, and after
+    `--`), as does any leftover for a command without a brief. A bare brief word right after a free-text option's value exits 2 too: in
     `--check make test` or `--label a b` it is the value's second word, and taking it as brief would quietly shorten
     the check."""
     if len(argv) > 1 and argv[0] == "dev" and argv[1] in DEV:
@@ -156,7 +168,9 @@ def parse(argv: list[str], *, parser_class=argparse.ArgumentParser) -> argparse.
     a._explicit = {x.split("=", 1)[0] for x in options if x.startswith("--")}
     if "--force" in a._explicit and getattr(a, "force", False) is True:
         a._user_force = True
-    if rest and (a.cmd == "reply" or isinstance(getattr(a, "brief", None), list)) and not any(map(_OPTION.match, _before_dashes(rest))):
+    if a.cmd in ("resume", "reply") and (wrong := _mistyped_and_placed(argv, a.message if a.cmd == "reply" else a.brief)):
+        ap.error(f"unrecognized arguments: {' '.join(wrong)}")
+    if rest and (a.cmd == "reply" or isinstance(getattr(a, "brief", None), list)) and not _mistyped(rest):
         rest = [*_before_dashes(rest), *rest[len(_before_dashes(rest)) + 1:]]        # text, all of it
         if a.cmd == "reply":               # Python 3.13 gives `reply 1 --from deepseek "hi"` its text, 3.11 leaves it over (#1851)
             a.message, rest = a.message + rest, []
