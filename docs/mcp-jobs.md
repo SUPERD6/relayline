@@ -15,6 +15,64 @@ follow it, and have a third one review it. They are a thin layer over `ccx run`,
 
 ## Connect it
 
+In the folder of your project, with ccx [installed](install.md) (a version later than 0.8.2):
+
+```sh
+ccx mcp add            # shows what it would change
+ccx mcp add --apply    # changes it, then starts each connection once to see whether it works
+```
+
+It connects this project to the Claude Code, Codex and Antigravity it finds, each through that tool's own `mcp add` command, and says for each
+one `works, 2 tools (ccx_note, ccx_show)` or what is wrong. No model is asked. Open a new conversation in the folder to see the tools.
+
+| Command | What it does |
+|---|---|
+| `ccx mcp add --jobs write --check "tests=python -m pytest -q" --apply` | lets the AI give out jobs as well. Without `--jobs` it can only look and leave notes. Run it again with other options to change a connection; what you don't name stays |
+| `ccx mcp add --only codex --apply` | only that tool (`claude`, `codex`, `antigravity`) |
+| `ccx mcp status` | looks again whether each connection of this project works |
+| `ccx mcp remove --apply` | takes them out again. `ccx uninstall --apply` does it for all projects |
+| `ccx mcp config cursor` | prints the entry for [another program](#another-program), to paste |
+
+- **One project at a time.** Do it again in the next project. In Claude Code the tools show in this folder only. Codex and
+  Antigravity keep one list for all folders, so there every conversation sees them, under a name with the project in it; they still work on this project only.
+- **An entry you wrote yourself** under the same name in that tool's own settings file is left alone, and `add` says so.
+- **Waiting.** For Claude Code one look may wait up to 10 minutes, for the other two 50 seconds, because their longer limit is not something their
+  `mcp add` can set. To have it there, use `config` [by hand](#by-hand).
+
+### How to ask for a job
+
+Connected with `--jobs write`, say it in your own words in a new conversation: "let Codex change the title of the page, and have Claude review it". The AI you
+are talking to calls `ccx_run`. In Claude Code and Codex the [ccx skills](install.md) lead it to `ccx run` in the terminal as well, so
+there it also works without this connection. A program that knows no MCP can only use the [command line](features.md).
+
+### Another program
+
+Any program that starts MCP servers itself can have the same tools. In the project's folder:
+
+```sh
+ccx mcp config cursor                 # or vscode, gemini, qwen, opencode, claude-desktop, or a name of your own
+ccx mcp config opencode --jobs write --check "tests=python -m pytest -q"
+```
+
+It prints the entry in the form that program reads, says where it goes, and has started it once to see whether it works. ccx writes nothing into
+that program's settings, so `ccx mcp remove` does not know of it: to undo, take the entry out where you put it. The options and the level without
+`--jobs` are those of `add`. The entry names folders of this computer: do not commit it.
+
+| Program | Where the entry goes | Tried |
+|---|---|---|
+| OpenCode (`opencode`) | `opencode.json` in the project ([its page](https://opencode.ai/docs/mcp-servers/), which now shows a newer form with `mcp.servers`) | 1.19.6: gave out a job and got it back, with check and review |
+| Qwen Code (`qwen`) | `.qwen/settings.json` in the project ([its page](https://qwenlm.github.io/qwen-code-docs/en/users/features/mcp/)) | 0.35.1: the same |
+| Cursor (`cursor`) | `.cursor/mcp.json` in the project ([its page](https://cursor.com/docs/context/mcp)) | no |
+| VS Code (`vscode`) | `.vscode/mcp.json` in the project ([its page](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration)) | no |
+| Gemini CLI (`gemini`) | `.gemini/settings.json` in the project ([its page](https://geminicli.com/docs/tools/mcp-server/)) | no |
+| Claude Desktop (`claude-desktop`) | `claude_desktop_config.json` ([its page](https://modelcontextprotocol.io/docs/develop/connect-local-servers)) | no |
+
+The two were tried on Linux on 2026-12-31 with an entry of this form written by hand, a made-up model in the program and the pretend AIs of
+[practice](#try-it-without-cost): it shows that they connect, not that a real model thinks of using the tools. The places of the others are from
+their pages, read the same day.
+
+### By hand
+
 In a trusted copy of the source, outside of which `../private-state` lies:
 
 ```sh
@@ -24,6 +82,8 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 
 `config` prints the entry for that client; it does not edit your settings. Make one entry per client; `ccx sync` does not copy it to another one. `--actor` is the
 AI that connects, by its name in ccx, or [a program of your own](#connect-a-program-of-your-own).
+
+### Options
 
 | Option | Meaning |
 |---|---|
@@ -205,5 +265,6 @@ both ways, never what was said. It shows how often a job was asked about; a call
 ## How far it is tested
 
 Over real stdio with fake AI programs: the whole job, the same request sent twice, stopping while another call waits,
-cancelling, a client that leaves, a ccx process that dies, going on with the same and with another AI, two jobs that write, and the refusals above. Not yet tried with a
+cancelling, a client that leaves, a ccx process that dies, going on with the same and with another AI, two jobs that write, and the refusals above. `ccx mcp add`, `status` and `remove` ran on Linux with the real Claude Code
+2.1.358, Codex 0.180.0 and Antigravity 1.6.4, not logged in (2026-12-24); not on Windows or macOS. Not yet tried with a
 real model or a desktop client. Unknown: how each client treats a long wait.

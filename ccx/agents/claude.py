@@ -406,6 +406,7 @@ ADAPTER = Adapter(
     paid_where="claude.ai, Settings > Usage",
     repo_files=(".claude/settings.json", ".claude/settings.local.json", ".mcp.json"), repo_files_off=True,
     services=("https://api.anthropic.com",),
+    mcp="ccx.agents.mcp_entries:CLAUDE",
     label="Claude Code", long_wait={},           # its own limit: 30 minutes without an answer (docs, 2026-12-23)
     login_files=(".credentials.json",), login_how=("claude", "/login"),
     lead_env=("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"),     # set for the commands its Bash tool runs
