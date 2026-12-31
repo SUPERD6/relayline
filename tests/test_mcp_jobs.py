@@ -2683,6 +2683,40 @@ class TestJobs(JobsEnv):
         self.assertEqual(at, [again["id"]])                                # the new one alone
         c.call("decide", id=again["id"], decision="stop")
 
+    def test_a_start_given_up_while_its_request_comes_again_is_no_unknown_job(self):
+        """Its row and its folder go at any moment of the second call, which then starts the job, for another task too."""
+        first = {"task": "add half.py", "to": "codex", "mode": "read", "request_id": "r"}
+        for at in ("_nothing_ran", "_cancelled", "_waits", "_started_here", "_follow"):
+            for after in (False, True):                                    # before that look, or right after it
+                for task in (first["task"], "add other.py") if at == "_nothing_ran" else (first["task"],):
+                    jobs, real = self._jobs(), getattr(mcp_jobs.Jobs, at)
+                    a, given_up = first | {"request_id": f"{at}{after}{task}"}, []
+                    seq, rid, _ = jobs._reserve(a, str(self.repo), False)
+
+                    def look(this, *args, **kw):
+                        def forget():
+                            if not given_up:
+                                given_up.append(rid)
+                                jobs._forget(seq, rid)
+                        if not after:
+                            forget()
+                        try:
+                            return real(this, *args, **kw)
+                        finally:
+                            forget()
+                    with self.subTest(at=at, after=after, task=task), mock.patch.object(mcp_jobs.Jobs, at, look):
+                        self.assertIsNone(jobs._known(a | {"task": task}))
+                        self.assertEqual(given_up, [rid])
+                        self.assertFalse((jobs.p.runs / rid).exists())
+                        self.assertEqual(jobs.may_run(a), "no")
+
+    def test_a_job_whose_folder_was_removed_is_still_not_begun_again(self):
+        jobs, a = self._jobs(), {"task": "add half.py", "to": "codex", "mode": "read", "request_id": "r"}
+        _, rid, _ = jobs._reserve(a, str(self.repo), False)
+        (jobs.p.runs / rid).rmdir()
+        out = jobs._known(a)
+        self.assertEqual((out["id"], out["repeated"]), (rid, True))
+
     def test_a_start_is_either_answered_or_stopped(self):
         """Also when the cancel comes after the start looked for it for the last time. Once answered, its job goes on."""
         with mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS_CODEX": "hang", "FAKE_HANG_S": "60"}, clear=True):

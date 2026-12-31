@@ -685,7 +685,22 @@ class Jobs:
         """What became of the same request, when it was sent before and something came of it."""
         if not (rid := a.get("request_id")):
             return None
-        job = self._row("jobs", "sender=? AND request_id=?", self.actor, rid)
+        while True:
+            job, wrong = self._row("jobs", "sender=? AND request_id=?", self.actor, rid), None
+            try:
+                out = self._became(a, rid, job)
+            except Rejected as exc:
+                wrong = exc
+            # a start that was cancelled or turned down gives its place back at any moment (_forget): then this was said of
+            # a job that never was, and the request is looked up again
+            if job and not self._row("jobs", "run_id=?", job["run_id"]):
+                continue
+            if wrong:
+                raise wrong
+            return out
+
+    def _became(self, a: dict, rid: str, job) -> dict | None:
+        """_known, by the row `job` of the request `rid`."""
         put_off = self._row("waiting", "sender=? AND request_id=?", self.actor, rid)
         ran = job and not self._nothing_ran(job["run_id"])         # else its id is free, for another task too
         if job and not ran and put_off and put_off["run_id"] == job["run_id"] and self._detached(job["run_id"]):
