@@ -408,6 +408,14 @@ T = {"scripts": {"test": "true"}}
     ("bash all.sh", {"all.sh": "for f in s/*.sh; do bash $f; done", "s/a.sh": "a"}, "s/b.sh", "b", False), ("bash all.sh", {"all.sh": "bash a.sh"}, "s/b.sh", "b", True),
     ("some-tool --all", {"s/a.sh": "a"}, "s/a.sh", "b", False), (".venv/bin/python -m pytest", {".venv/bin/python": "a", "s/a.sh": "a"}, "s/a.sh", "b", True),
     ("npm ci && npm test", {"package.json": {"scripts": {"test": "jest", "prepare": "x"}}}, "package.json", {"scripts": {"test": "jest", "prepare": "y"}}, False),
+    *(("npm ci && npm test", {"package.json": {"scripts": {"test": "jest"}}}, "package.json", {"scripts": {"test": "jest", hook: "node x.js"}}, False) for hook in ("prepare", "postinstall")),
+    ("npm test", {"package.json": {"scripts": {"test": "jest"}}}, "package.json", {"scripts": {"test": "jest", "prepare": "node x.js"}}, True),
+    ("npm --prefix web ci", {"web/package.json": {"scripts": {"ci": "jest", "prepare": "a"}}}, "web/package.json", {"scripts": {"ci": "jest", "prepare": "b"}}, False),
+    ("yarn ci", {"package.json": {"scripts": {"ci": "eslint . && node s/e2e.js"}}, "s/e2e.js": "a"}, "s/e2e.js", "b", False),
+    ("bash t.sh", {"t.sh": 'cd "$ROOT/back"\npython run_all.py\n', "back/run_all.py": "a"}, "back/run_all.py", "b", False),
+    ("uv run --directory back python run_all.py", {"back/run_all.py": "a"}, "back/run_all.py", "b", False),
+    ("docker compose run --rm test", {"compose.yaml": "a"}, "compose.yaml", "b", False), ("pre-commit run -a", {".pre-commit-config.yaml": "a"}, ".pre-commit-config.yaml", "b", False),
+    ("npx mocha --require ./s/setup.js", {"s/setup.js": "a"}, "s/setup.js", "b", False), ("just", {"justfile": "[group: 'x']\ntest:\n    bash t.sh\n", "t.sh": "a"}, "t.sh", "b", False),
     ("just lint test", {"justfile": "lint:\n    ruff check\ntest:\n    bash t.sh\n", "t.sh": "a"}, "t.sh", "b", False),
     ("just lint test", {"justfile": "lint:\n    ruff check\ntest:\n    pytest\n", "t.sh": "a"}, "t.sh", "b", True), ("just test x", {"justfile": "test a:\n    pytest\n", "t.sh": "a"}, "t.sh", "b", False),
     ("npm ci && npm test", {"package.json": {"scripts": {"ci": "jest", "test": "jest", "prepare": "x"}}}, "package.json", {"scripts": {"ci": "jest", "test": "jest", "prepare": "y"}}, False),
@@ -441,6 +449,15 @@ def test_what_is_built_is_not_watched(tmp_path):
     assert not testcmd.moved(was.held, testcmd.means("make test", tmp_path).held) and testcmd.means("make test", tmp_path).files[1:] == ["out/tests"]
     put(tmp_path, out__local_dot_sh="b")                   # a script is one, ignored or not
     assert testcmd.moved(was.held, testcmd.means("make test", tmp_path).held) == ["out/local.sh"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need a right there")
+def test_a_link_to_itself_hides_nothing(tmp_path):
+    put(tmp_path, a_dot_sh="bash $X", b_dot_sh="a")
+    (tmp_path / "loop").symlink_to("loop")
+    was = testcmd.means("bash a.sh", tmp_path).held
+    put(tmp_path, b_dot_sh="b")
+    assert testcmd.moved(was, testcmd.means("bash a.sh", tmp_path).held) == ["b.sh"]
 
 
 def test_a_new_script_moves_no_other(tmp_path):
