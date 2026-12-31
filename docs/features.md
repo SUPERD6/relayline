@@ -2627,6 +2627,35 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.
+- What a new worktree brings along (experimental: tried with stand-in AI tools only): git leaves ignored files such as
+  `node_modules` out of a new worktree, so the project's tests cannot run there. Name what the work needs in a file called
+  `.worktreeinclude` in the project's top folder, in `.gitignore` syntax. Claude Code reads the same file for its own
+  worktrees. **Without that file nothing is brought**, as before; only what git ignores is ever brought.
+
+  ```gitignore
+  node_modules/
+  .venv/
+  config/local.json
+  ```
+
+  - `node_modules` and Python virtual environments are linked, not copied: a real folder whose folders lead to those of
+    the main checkout. Removing the worktree removes the links and leaves the originals. What `npm install` or
+    `pnpm install` adds, updates or removes there stays in the worktree (tried with npm 10 and pnpm 9). `pip install`
+    into a linked environment, or a tool that writes into a package's own folder (`prisma generate`), does reach the
+    original: the sub-agent is told to use the packages and not to
+    install or remove any, but ccx does not stop it.
+  - Only what is in the project's folder can be named. A link that leads anywhere but to a dependency folder of the project
+    is left out; links deeper inside a package are not looked at.
+  - A dependency folder that leads back into the checkout (npm or pnpm workspaces, `pip install -e .`) is not linked:
+    tests in the worktree would run the checkout's code instead of the change.
+  - Everything else is copied: at most 500 files, 5 MB each and 50 MB in all.
+  - **What may hold a key is left behind**, by its name (`.env`, `*.pem`, ...) or by what is in it: the AI that works
+    there may be another company's.
+  - What was named but not brought is printed at the start, told to the sub-agent and kept on the receipt as `not_brought`;
+    the run goes on without it. On Windows links need Developer Mode (or an administrator); without it dependency
+    folders are not linked, and it says so.
+  - The clean copies made for `[check] baseline` and `sensitivity` get the same files, by the list as it was before the
+    work.
 - A sub-agent cannot delegate again (`CCX_DEPTH`, and the processes above the command). `[defaults] max_depth = 2`
   (experimental: checked with stand-in CLIs only) lets it hand parts on once more, and its task then says so: only
   with `ccx run`, and how many levels are left. A read run and one with `--no-subagents` are still told not to. ccx

@@ -320,6 +320,8 @@ def take_along(record: dict, prev: dict, fix_round: bool) -> None:
         if (prev.get("takeover") or {}).get("to"):
             record["takeover"] = without_prompt(prev["takeover"])
         record["hands_before"] = hands(prev)
+        if prev.get("passed_over"):
+            record["passed_over"] = list(dict.fromkeys([*prev["passed_over"], *(record.get("passed_over") or [])]))
     if fix_round or why:
         waited = [*(prev.get("waited_for") or []), *(x["agent"] for x in hands(prev) if x["end"] == "quota")]
         record["waited_for"] = list(dict.fromkeys(waited))

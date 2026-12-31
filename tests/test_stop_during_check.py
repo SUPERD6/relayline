@@ -8,6 +8,7 @@ import sys
 import time
 from unittest import mock
 
+from _own_procs import written
 from test_stop import StopEnv, wait_for
 
 from ccx import automerge, ledger, stop as stop_mod
@@ -66,8 +67,8 @@ class TestStopDuringCheck(StopEnv):
         """A stop while the check runs; nobody lets the check go. Returns the record of the run whose ccx has exited."""
         run_id = self.start(self.gate_check(), **start)
         started = self.work.parent / "gate-828.started"
-        self.assertTrue(wait_for(started.exists), "the check never started")
-        check_pid = int(started.read_text())
+        self.assertTrue(wait_for(lambda: written(started)), "the check never started")
+        check_pid = int(written(started))
         t0 = time.time()
         r = self.ccx("stop", run_id)
         self.assertLess(time.time() - t0, 10, "stop blocked for the whole check")
