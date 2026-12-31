@@ -217,7 +217,17 @@ class TestStoppedPiece(QEnv):
         for said in (named["next"], hint):                                       # and only ways on that work
             self.assertIn("ccx q add", said)
             self.assertNotIn("--retry", said)
-            self.assertNotIn("q done", said)
+            self.assertNotIn("--ok 1", said)
+            self.assertIn(f"ccx q done {one} --ok 0", said)
+        self.assertNotEqual(self.ccx("q", "done", one, "--ok", "1").returncode, 0)                   # a yes needs the run it is about
+        self.assertEqual(self.item(one)["status"], "blocked")
+        same = {"files": ["a.py"]}
+        wq.update(self.work, one, **same)
+        held = wq.held_by(wq.load(self.work), {"id": "new", **same})
+        self.q("done", one, "--ok", "0")
+        it = self.item(one)
+        self.assertEqual((held, it["status"], it["verdict"]), ([one], "failed", False))
+        self.assertEqual(wq.held_by(wq.load(self.work), {"id": "new", **same}), [])
 
     def test_a_named_start_beside_a_resume_outside_the_queue(self):
         one = self.add("FIRST-PIECE")

@@ -523,6 +523,16 @@ def test_only_a_checked_absence_survives_a_missing_parent(tmp_path, monkeypatch)
     assert joblimits.saved(req, middle) == {"job_limits": {}}  # an explicit page choice, not silence
 
 
+def test_a_checked_absence_also_survives_a_parent_of_which_only_the_start_is_left(tmp_path):
+    p, middle, _ = chain(tmp_path, "7")
+    ledger.write_record(p.runs / "7", {"run_id": "7", "to": "claude", "ts": 1, "started_by": {"who": "line"}})
+    (p.runs / "7" / "run.json").unlink()
+    assert joblimits.happened.began(p.runs / "7")
+    assert joblimits.of(p, {**middle, "no_limits_from": "7"}) is None
+    with pytest.raises(joblimits.UnknownLimits):
+        joblimits.of(p, middle)
+
+
 def test_checked_absence_never_hides_a_damaged_or_relinked_parent(tmp_path):
     p, middle, _ = chain(tmp_path, "7")
     checked = {**middle, "no_limits_from": "7"}

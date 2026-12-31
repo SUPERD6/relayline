@@ -1,6 +1,7 @@
 """A piece that goes on in its conversation keeps it when a start fails before an AI was asked (#2145). Fake AI only."""
 import contextlib
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -157,6 +158,48 @@ class TestARunThatNeverBegan(NodEnv):
         self.start(one, workqueue.run)
         rec = ledger.load_run(p, self.item(one)["run"])
         self.assertEqual((rec["job_limits"], rec["route"]["again_of"]), (self.LIMITS, before))
+
+    def test_a_part_added_to_it_by_hand_starts_and_keeps_those_limits(self):
+        self.answers(part=[DONE])
+        one, p = self.add("one"), paths()
+        self.start(one, self.refused)
+        part = wq.add(self.work, "part", "part", to="claude", mode="read", parent=one)["id"]
+        before = ledger.new_run_id(p)
+        ledger.write_record(p.runs / before, {"run_id": before, "to": "claude", "ok": False, "state": "finished", "kind": "error",
+                                              "attempts": [{"kind": "error"}], "job_limits": self.LIMITS})
+        for had, limits in ((None, None), (before, self.LIMITS)):
+            wq.update(self.work, one, again_of=had)
+            wq.update(self.work, part, status="todo", run=None, again_of=None, verdict=None)
+            row = self.start(part, workqueue.run)
+            self.assertEqual((row.get("status"), ledger.load_run(p, row["run"]).get("job_limits")), ("done", limits), row)
+
+    def test_one_of_an_older_ccx_that_did_not_note_it_starts_too(self):
+        """Nothing of it is on record anywhere: no run.json, no line of its start, no row in the ledger."""
+        self.answers(one=[DONE])
+        one, p = self.add("one"), paths()
+        self.start(one, self.refused)
+        wq.update(self.work, one, no_start=None)
+        self.assertNotIn("missing", workqueue._go_on({**self.item(one), "status": "blocked", "why": wq.STOPPED}))
+        self.assertEqual(self.start(one, workqueue.run).get("status"), "done")
+
+    def test_a_trace_of_its_beginning_is_a_lost_record(self):
+        one, p = self.add("one"), paths()
+        for trace in ("start", "row", "folder"):
+            self.start(one, self.refused, _retry_reason="again")
+            wq.update(self.work, one, no_start=None, status="todo", failures=0)
+            run = self.item(one)["run"]
+            rec = {"run_id": run, "to": "claude", "ts": 1, "started_by": {"who": "line"}}
+            if trace == "start":
+                ledger.write_record(p.runs / run, rec)
+                (p.runs / run / "run.json").unlink()
+            elif trace == "row":
+                ledger.append(p, rec)
+            else:
+                shutil.rmtree(p.runs / run)
+            row = self.start(one, workqueue.run)
+            self.assertIn("job limits cannot be checked", row.get("skipped", ""), (trace, row))
+            wq.update(self.work, one, run=None, again_of=None)
+        self.assertEqual(self.asked("one"), [])
 
     def test_a_damaged_record_after_it_still_stops_the_piece(self):
         self.answers(one=[DONE])
