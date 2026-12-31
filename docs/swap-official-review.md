@@ -19,7 +19,8 @@ ccx run "task" --to claude --worktree --reviewer officialreview:gpt-6.3-astra:hi
 ```
 
 The model is one of those `plugin.json` offers (`"--offer"` in `args`). Turning it on says "written from its
-documentation", because no account has used it yet (see the end of this page). Sign in with `codex login`: a key kept only in an
+documentation, never run": the steps that [agent modules](agent-modules.md) asks for before a file may say more were not all done (what was
+tried is at the end of this page). Sign in with `codex login`: a key kept only in an
 environment variable is [not handed to a module](agent-modules.md).
 
 In a repository that brings its own Codex settings the work is done first and its review is `not-run`, with a
@@ -40,6 +41,7 @@ Name another reviewer, or none. The settings are what they were. Reviews it made
 | What it is told | the task, the change, the result of the check | "review what is not committed here", in Codex's own words |
 | What it can miss | | that the task asked for something the change leaves out: it does not see the task |
 | What it looks at | the change of this run | everything not committed in the folder, so use `--worktree` or a clean folder. Was part of the change committed meanwhile, or had its files been edited before, there is no verdict |
+| Files that by their name may hold a key | ccx says that they changed, not what is in them, and tells the reviewer to leave them closed | Codex gets no such word: what is in one may go to its model. Do not use it on a change that touches one |
 | What stops the change | `[must]` | Codex's P0 and P1, one without a priority, and any change Codex calls incorrect. Its other P2 and P3 become notes. With `[review] must_needs_repro` on, its problems become notes too: it gives no `repro:` |
 | A change longer than the brief (`[review] max_diff_chars`, or a new file of more than 4,000 characters) | the reviewer opens the rest and says so | Codex does not say what it opened, so its pass is `not all seen` and does not count as a clear one; the problems it finds do |
 

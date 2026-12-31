@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -145,11 +147,33 @@ class TestSwap(Env):
         self.assertEqual((json.loads(r.stdout)["status"], self.official_calls()), ("blocked", []), r.stdout)
 
 
+def the_program():
+    spec = importlib.util.spec_from_file_location("official_review", PAGE / "official_review.py")
+    official = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(official)
+    return official
+
+
 class TestTheFiles(unittest.TestCase):
+    def test_one_half_committed_is_not_the_change(self):
+        official = the_program()
+        with tempfile.TemporaryDirectory() as d:
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(d)
+            git = lambda *a: subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], check=True, capture_output=True, text=True).stdout
+            git("init", "-q")
+            for n, text in enumerate(("one\n", "two\n", "three\n")):
+                Path("a.txt").write_text(text, encoding="utf-8")
+                if n < 2:
+                    git("add", "a.txt")
+                    git("commit", "-qm", text)
+            official.all_uncommitted(review.brief("r", "t", "s", git("diff", "HEAD"), 12000))
+            with self.assertRaises(official.NoVerdict):
+                official.all_uncommitted(review.brief("r", "t", "s", git("diff", "HEAD~1"), 12000))
+            os.chdir(PAGE)
+
     def test_no_name_turns_a_problem_into_a_note(self):
-        spec = importlib.util.spec_from_file_location("official_review", PAGE / "official_review.py")
-        official = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(official)
+        official = the_program()
         at = {"absolute_file_path": str(Path.cwd() / "hardening" / "x.py"), "line_range": {"start": 3}}
         for found in ({"findings": [{"title": "t", "body": "b", "priority": 1, "code_location": at}], "overall_explanation": ""},
                       {"findings": [], "overall_explanation": "Robustness of the parser is gone."}):

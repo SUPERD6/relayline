@@ -78,8 +78,8 @@ def all_uncommitted(brief):
                     "HEAD").split("\n"))
     known |= {"+++ b/" + n for n in git("ls-files", "--others", "--exclude-standard", "--full-name", "-z", ":/").split("\0")}
     if any(x not in known for x in heads):
-        raise NoVerdict("part of the change is committed already, or its files were edited before the work began: codex exec review "
-                        "--uncommitted does not see it as this change")
+        raise NoVerdict("codex exec review --uncommitted would not see this change whole: part of it is committed already, its files "
+                        "were edited before the work began, or the brief was cut in the middle of a file's name")
 
 
 def record(thread):
