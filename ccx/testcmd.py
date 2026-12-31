@@ -13,8 +13,10 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import time
 import tomllib
+from collections import deque
 from pathlib import Path
 
 from .check_shell import refuse_unless_every_line_runs
@@ -23,6 +25,7 @@ from .coverage import parts_of
 from .jsonfile import atomic_json
 from .lang import Keyed
 from .printed import in_a_window
+from .runners import git_exe
 from .testrules import is_test_file
 from .testsran import named
 from .transcript import COMMAND_SECRETS, redact
@@ -33,7 +36,7 @@ PLACE = "(where it is in its repository)"
 SHOWN, LONG = 3, 400                 # commands to pick from; characters of one
 SAYS = ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "README.md")          # where a project says how it is tested, the best first
 READ = 400_000                       # characters read of one of those
-LOOKED = 4000                        # names looked at for a test file
+LOOKED, EVERY = 4000, 100_000        # names looked at for a test file, and for scripts
 SKIP = {"node_modules", "venv", "env", "__pycache__", "site-packages", "dist", "build", "target", "vendor", "coverage"}
 LOCKS = (("pnpm-lock.yaml", "pnpm test"), ("yarn.lock", "yarn test"), ("bun.lock", "bun run test"), ("bun.lockb", "bun run test"))
 PACKAGES = {"npm", "pnpm", "yarn", "bun"}
@@ -43,23 +46,30 @@ MANY = {"-w", "--workspace", "--workspaces", "-ws", "--filter", "-F", "-r", "--r
 # what these do is written in one file of the folder
 WRITTEN = {**dict.fromkeys(("make", "gmake"), ("GNUmakefile", "makefile", "Makefile")), "just": ("justfile", "Justfile", ".justfile"),
            "task": ("Taskfile.yml", "Taskfile.yaml", "taskfile.yml", "taskfile.yaml"), "rake": ("Rakefile", "rakefile"),
-           "tox": ("tox.ini",), "nox": ("noxfile.py",), "mix": ("mix.exs",), "turbo": ("turbo.json",), "nx": ("nx.json",), "lerna": ("lerna.json",)}
+           "tox": ("tox.ini", "tox.toml"), "nox": ("noxfile.py",), "mix": ("mix.exs",), "turbo": ("turbo.json",), "nx": ("nx.json",), "lerna": ("lerna.json",)}
 TARGETS = {"make", "gmake", "just"}
 # and of these, the lines that somebody gave a name: (file, the way to them)
-NAMED = {"composer": (("composer.json", "scripts"),), "deno": (("deno.json", "tasks"), ("deno.jsonc", "tasks")), "pdm": (("pyproject.toml", "tool.pdm.scripts"),),
+NAMED = {"composer": (("composer.json", "scripts"),), "tox": (("pyproject.toml", "tool.tox"),), "deno": (("deno.json", "tasks"), ("deno.jsonc", "tasks")), "pdm": (("pyproject.toml", "tool.pdm.scripts"),),
          "pixi": (("pixi.toml", "tasks"), ("pyproject.toml", "tool.pixi.tasks")), "rye": (("pyproject.toml", "tool.rye.scripts"),), "pipenv": (("Pipfile", "scripts"),),
          "hatch": (("hatch.toml", "envs"), ("pyproject.toml", "tool.hatch.envs")), "poe": (("pyproject.toml", "tool.poe.tasks"), ("poe_tasks.toml", "tasks")), "task": (("pyproject.toml", "tool.taskipy.tasks"),)}
+# These run the tests by their own rules and start no script of the project that they are not told of in their settings; a set: only
+# with one of these words. Whatever is not one of them, and not followed to its end, is taken to run any script there is (`_Behind.open`)
+SURE: dict[str, set[str] | None] = {**dict.fromkeys(("pytest", "py.test", "unittest", "jest", "vitest", "mocha", "ava", "playwright", "cypress", "mvn", "gradle", "sbt", "rspec", "phpunit",
+    "ctest", "tsc", "eslint", "prettier", "biome", "ruff", "mypy", "pyright", "black", "flake8", "echo", "true", "set", "export", "exit", "fi", "done", "rm", "mkdir", "rimraf")),
+    "cargo": {"test", "nextest", "build", "check", "clippy", "fmt"}, "go": {"test", "vet", "build"}, "dotnet": {"test", "build", "restore"}, "swift": {"test", "build"},
+    "flutter": {"test", "analyze"}, "dart": {"test", "analyze"}, "bun": {"test"}, "node": {"--test"}}
+BEFORE = {"npx", "exec", "time", "cross-env", "command", "then", "do", "else", "if", "while", "!"}          # and `uv run`, `poetry run`
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "source", ".", "cmd", "pwsh", "powershell", "call"}
-RUNS_A_FILE = re.compile(r"py(?:thon)?[\d.]*|coverage|node|deno|bun|tsx|ts-node|ruby|perl|php")
-BEFORE = {"npx", "env", "exec", "time", "timeout", "nice", "sudo", "cross-env", "command", "uv", "poetry", "pdm", "pipenv", "hatch", "pixi", "rye", "run", "then", "do", "else",
-          "if", "while", "!", "dotenv", "winpty", "xvfb-run", "c8", "nyc"}
+PYTHON, NODES = re.compile(r"py(?:thon)?[\d.]*"), {"node", "tsx", "ts-node", "bun", "deno"}
 SCRIPT = {".sh", ".bash", ".zsh", ".bat", ".cmd", ".ps1", ".mk"}
 CODE = SCRIPT | {".py", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".rb", ".pl", ".php"}
-INSTALLED = {".venv", "venv", "env", "node_modules", "site-packages"}      # not the project's own words
+INSTALLED = {".git", ".venv", "node_modules", "site-packages"}             # not the project's own words
 A_TEST = re.compile(r"(?:test_.*|.*_test|.*[.-](?:test|spec))\.(?:py|[mc]?[jt]sx?|rb)", re.I)          # by its own name: it is the work's to change
-UNKNOWN = re.compile(r"[$`]|%\w+%|%~")                                     # what is only known when it runs
-ITSELF = re.compile(r"\$\(dirname (?:-- )?\$\{?(?:0|BASH_SOURCE(?:\[0\])?)\}?\)|%~dp0")          # the folder of the script that says it
-MOST, DEEP, MANY_FILES = 6000, 30, 300                                     # characters shown of what stands behind a command; how far it is followed; scripts watched one by one
+UNKNOWN = re.compile(r"[$`]|%\w+%|%~|\{\{")                               # what is only known when it runs
+ITSELF = re.compile(r"""\$\(dirname (?:-- )?"?\$\{?(?:0|BASH_SOURCE(?:\[0\])?)\}?"?\)|%~dp0""")          # the folder of the script that says it
+UNSURE = re.compile(r"\$[({](?:shell|eval)|!=|`|^[ \t]*(?:-?include|sinclude|load|import|mod|ifn?def|ifn?eq)\b|^[^\t#=]*%[^=]*:", re.M)          # in a Makefile or a justfile
+IFS = re.compile(r"[ \t]*(?:ifn?def|ifn?eq|else|endif)\b")
+MOST, DEEP = 6000, 30                                                      # characters shown of what stands behind a command; how far it is followed
 # a command that a text of the project names is only taken from one of these: a script of its own that is called like a test may
 # as well be the one that asks a paid service (`python tools/test_live.py`). `python` only with `-m`
 TOOLS = {"pytest", "py.test", "tox", "nox", "npm", "pnpm", "yarn", "bun", "npx", "node", "deno", "make", "gmake", "just", "task", "rake", "cargo", "go",
@@ -127,11 +137,14 @@ def typed(text: str) -> str:
 
 def moved(was: dict[str, str], now: dict[str, str]) -> list[str]:
     """What is not as it was clicked, by name. "=x" stands in the way of the command itself: it has to be there, and the same.
-    "~x" is only watched: gone or new it changes nothing by itself, for what starts it would be another one then."""
-    had, has = ({k[1:]: v for k, v in x.items()} for x in (was, now))
-    out = [n for k, v in was.items() if (n := k[1:]) not in has and k[0] == "=" or has.get(n, v) != v]
-    hooks = [n for n in has if n not in had and (m := re.fullmatch(r"(.* )(?:pre|post)(.+)", n)) and m[1] + m[2] in had]          # npm runs them by itself
-    return list(dict.fromkeys([*out, *(k[1:] for k in now if k[0] == "=" and k[1:] not in had), *hooks]))
+    "~x" is only watched: gone or new it changes nothing by itself, for what starts it would be another one then. Unless it is
+    one that `was["*"]` starts wherever there is one."""
+    words = [w.rsplit("/", 1)[-1] for w in was.get("*", "").split("\n") if w]          # of a command for every part of the project, or every file like it
+    had, has = ({k[1:]: v for k, v in x.items() if k != "*"} for x in (was, now))
+    out = [n for k, v in was.items() if k != "*" and ((n := k[1:]) not in has and k[0] == "=" or has.get(n, v) != v)]
+    out += [n for n in has if n not in had and ("=" + n in now or (m := re.fullmatch(r"(.* )(?:pre|post)(.+)", n)) and m[1] + m[2] in had          # npm runs them by itself
+                                                or any(fnmatch.fnmatchcase(re.split(r"[ /]", n)[-1], w) for w in words))]
+    return list(dict.fromkeys(out))
 
 
 def refused(record: dict, cmd: str, cwd: Path, place: bool = True, then: str = "when they are right, it is agreed to again at the chat page") -> dict | None:
@@ -168,18 +181,23 @@ def _scripts(folder: Path) -> dict[str, str]:
     return {str(k): v for k, v in said.items() if isinstance(v, str)} if isinstance(said, dict) else {}
 
 
-def _walk(root: Path):
-    """(folder, file names) under the project, the nearest first, up to LOOKED names."""
-    left, todo = LOOKED, [root]
+def _installed(folder: Path | str) -> bool:
+    return os.path.basename(folder).casefold() in INSTALLED or os.path.isfile(os.path.join(folder, "pyvenv.cfg"))
+
+
+def _walk(root: Path, every: bool = False):
+    """(folder, file names) under the project, the nearest first, up to LOOKED names. every: up to EVERY, in all but what was installed."""
+    left, todo = EVERY if every else LOOKED, deque([root])
     while todo and left > 0:
-        folder = todo.pop(0)
+        folder = todo.popleft()
         try:
             found = sorted(os.scandir(folder), key=lambda e: e.name)
         except OSError:
             continue
         left -= len(found)
-        yield folder, [e.name for e in found if e.is_file(follow_symlinks=False)]
-        todo += [Path(e.path) for e in found if e.is_dir(follow_symlinks=False) and not e.name.startswith(".") and e.name.casefold() not in SKIP]
+        yield folder, [e.name for e in found if e.is_file(follow_symlinks=every)]
+        todo += [Path(e.path) for e in found if e.is_dir(follow_symlinks=False)
+                 and not (_installed(e.path) if every else e.name.startswith(".") or e.name.casefold() in SKIP)]
 
 
 def _used(scripts: dict[str, str], words: list[str]) -> dict[str, str]:
@@ -187,7 +205,7 @@ def _used(scripts: dict[str, str], words: list[str]) -> dict[str, str]:
     out: dict[str, str] = {}
     todo = list(words)
     while todo:
-        w = todo.pop().removeprefix("npm:")
+        w = (todo.pop().split() or [""])[0].removeprefix("npm:")          # `run-s "test:unit -- --ci"`
         w = {"t": "test", "tst": "test"}.get(w, w)
         for name in [n for n in scripts if n not in out and (n == w or "*" in w and fnmatch.fnmatchcase(n, w))]:
             out[name] = scripts[name]
@@ -195,29 +213,30 @@ def _used(scripts: dict[str, str], words: list[str]) -> dict[str, str]:
     return out
 
 
-def means(cmd: str, root: Path) -> _Behind:
+def means(cmd: str, root: Path, every: dict[str, str] | None = None) -> _Behind:
+    """every: filled with what `watch` finds, for the next command of the same project."""
     b = _Behind(root.resolve())
     b.follow(cmd, b.root)
     if b.open:
-        b.watch()
+        b.watch({} if every is None else every)
     top = next((d for d in (b.root, *b.root.parents) if (d / ".git").exists()), b.root)
     b.held["=" + PLACE] = b.root.relative_to(top).as_posix()          # a copy is of the whole repository: there, a part of it is another folder
     return b
 
 
 def _sum(data: bytes | str) -> str:
-    return hashlib.sha256((data.encode("utf-8", "replace") if isinstance(data, str) else data).replace(b"\r\n", b"\n")).hexdigest()[:24]
+    return hashlib.sha256((data.encode("utf-8", "replace") if isinstance(data, str) else data).replace(b"\r\n", b"\n")).hexdigest()[:16]
 
 
 class _Behind:
     """What the project's files make of a command. It is followed through scripts of package.json and their like, targets of a
-    Makefile and script files, for what is `shown`. Where that cannot be known for sure (`open`: it runs a script file, or says
-    something with a variable), every script that the project has now is watched as well.
+    Makefile and script files, for what is `shown`. Unless all of that ends in what is known (SURE), it is `open`: then every
+    script that the project has now is watched as well.
 
     held: {"=name" or "~name": digest}, see `moved`; files: those that count as a whole."""
 
     def __init__(self, root: Path):
-        self.root, self.held, self.lines, self.files, self.seen, self.open = root, {}, [], [], set(), False
+        self.root, self.held, self.lines, self.files, self.seen, self.every, self.open = root, {}, [], [], set(), set(), False
 
     @property
     def shown(self) -> str:
@@ -231,7 +250,7 @@ class _Behind:
             return str(f)
 
     def _own(self, f: Path) -> bool:
-        return not {x.casefold() for x in Path(self._name(f)).parts} & INSTALLED
+        return not any(_installed(x) for x in f.parents if x != self.root and x not in self.root.parents)
 
     def _whole(self, f: Path) -> bool:
         """The file counts as it is, whatever its line ends. False: it is not there, or was here before."""
@@ -262,7 +281,7 @@ class _Behind:
             self.open = True
             return
         back: list[Path] = []
-        for toks in parts_of(text):
+        for toks in parts_of(ITSELF.sub(lambda _: (script.parent if script else here).as_posix(), text)):
             opened = toks[0].startswith("(")
             closed = toks[-1].endswith(")") and "(" not in toks[-1].lstrip("(")
             toks = [t for t in [toks[0].lstrip("@({"), *toks[1:-1], *([toks[-1].rstrip(")}") if closed else toks[-1]] if toks[1:] else [])] if t]
@@ -271,117 +290,152 @@ class _Behind:
             if opened:
                 back.append(here)
             if toks and toks[0] in ("cd", "pushd", "chdir") and len(toks) > 1:
-                to = ITSELF.sub(lambda _: (script.parent if script else here).as_posix(), toks[-1])
-                at = Path(os.path.normpath(here / to))
+                at = Path(os.path.normpath(here / toks[-1]))
                 if toks[0] == "pushd":
                     back.append(here)
-                if UNKNOWN.search(to) or to == "-" or not os.path.isdir(at):
+                if UNKNOWN.search(toks[-1]) or toks[-1] == "-" or not os.path.isdir(at):
                     self.open = True
                 else:
                     here = at
             elif toks and toks[0] == "popd":
                 here = back.pop() if back else here
-            elif toks:
-                for t in toks:
-                    if " " in t:                           # `sh -c "…"`, `concurrently "…" "…"`
-                        self.follow(t, here, deep + 1, script)
-                self._one([t.replace("$(MAKE)", "make").replace("${MAKE}", "make") for t in toks], here, deep + 1)
+            elif toks and not toks[0].startswith("#"):
+                self._one([t.replace("$(MAKE)", "make").replace("${MAKE}", "make") for t in toks], here, deep + 1, script)
             if closed and back:
                 here = back.pop()
 
-    def _one(self, toks: list[str], here: Path, deep: int) -> None:
-        names, words = dict.fromkeys(_bare(t) for t in toks), {t.partition("=")[0] for t in toks}
-        at = Path(os.path.normpath(here / next((b for a, b in zip(toks, toks[1:]) if a in FOLDER), next((t.partition("=")[2] for t in toks if t.partition("=")[0] in FOLDER and "=" in t), "."))))
-        self.open = self.open or any(UNKNOWN.search(t) for t in toks) or bool(names.keys() & (NAMED.keys() | MANY) or names.keys() & STARTERS and words & MANY)
-        for name in names:
-            given = [at / b for a, b in zip(toks, toks[1:]) if name in TARGETS and a in ("-f", "--file", "--makefile", "--justfile")]
+    def _one(self, toks: list[str], here: Path, deep: int, script: Path | None) -> None:
+        """One simple command."""
+        i = 0
+        while i < len(toks) - 1 and (re.match(r"\w+=", toks[i]) or _bare(toks[i]) in BEFORE or toks[i] in ("uv", "poetry") and toks[i + 1] == "run" or i and toks[i] == "run" and toks[i - 1] in ("uv", "poetry")):
+            i += 1
+        ran, behind, unknown = _bare(toks[i]), toks[i + 1:], any(UNKNOWN.search(t) for t in toks)
+        if not unknown and not (os.path.isfile(here / toks[i]) and self._own(here / toks[i])) and self._sure(ran, behind, here):
+            return
+        if ran in TARGETS:                                 # `-Cweb` is `-C web`
+            behind = [y for t in behind for y in ([t[:2], t[2:]] if re.match(r"-[Cf].", t) else [t])]
+        words = {t.partition("=")[0] for t in toks}
+        at = Path(os.path.normpath(here / next((b for a, b in zip(behind, behind[1:]) if a in FOLDER), next((t.partition("=")[2] for t in behind if t.partition("=")[0] in FOLDER and "=" in t), "."))))
+        done = False                                       # followed to its end
+        if words & MANY or any("*" in t for t in toks):    # every part of the project that has one, every file that is like it
+            self.every |= {y for t in toks for y in t.split()} | ({"project.json"} if "nx" in words else set())
+        elif not unknown and ran in STARTERS:
+            done = self._scripts_only(ran, behind, at)
+        for name in dict.fromkeys(_bare(t) for t in toks):
+            given = [at / b for a, b in zip(behind, behind[1:]) if name in TARGETS and a in ("-f", "--file", "--makefile", "--justfile")]
             for f in given or [at / x for x in WRITTEN.get(name, ()) if os.path.isfile(at / x)][:1]:
                 self._whole(f)
                 if name in TARGETS:
-                    self._targets(f, toks[toks.index(next(t for t in toks if _bare(t) == name)) + 1:], at, name, deep)
+                    done = self._targets(f, behind if name == ran else toks[[_bare(t) for t in toks].index(name) + 1:], at, name, deep) and name == ran and not unknown
             for file, way in NAMED.get(name, ()):
                 self._named(at / file, way, toks, deep)
-        if names.keys() & (STARTERS | {"npx"}) and not ("bun" in names and "test" in toks and "run" not in toks):          # `bun test` is bun's own
-            used = _used(_scripts(at), toks)
-            self.open = self.open or bool(MANY & {t.partition("=")[0] for v in used.values() for t in v.split()})
-            for k, v in used.items():
+        if ran in STARTERS or "npx" in toks:
+            for k, v in _used(_scripts(at), toks).items():
                 self._line(at / "package.json", k, v, deep)
-            if not used and names.keys() & STARTERS:       # it starts something, and not what was looked at
-                self.open = True
-        self._file(toks, here, deep)
+        if done:
+            return
+        self.open = True
+        for t in toks:
+            if " " in t:                                   # `sh -c "…"`, `concurrently "…" "…"`
+                self.follow(t, here, deep, script)
+        self._run_files(toks, i, here, deep)
 
-    def _targets(self, f: Path, behind: list[str], here: Path, tool: str, deep: int) -> None:
-        """The lines of the targets that are named, else of the first, and of those they need."""
-        text, values = _text(f), {"-C", "-f", "-j", "-I", "-o", "-W", "--directory", "--file", "--makefile", "--justfile"}
-        for more in re.findall(r"^[ \t]*(?:-?include|import)[ \t]+['\"]?([^'\"\n#]+)", text, re.M):
+    @staticmethod
+    def _sure(ran: str, behind: list[str], here: Path) -> bool:
+        if PYTHON.fullmatch(ran) and behind[:1] == ["-m"] and behind[1:] and behind[1] not in ("node", "echo"):
+            return SURE.get(behind[1], ()) is None
+        if ran in PACKAGES and behind and behind[0] not in _scripts(here) and SURE.get(behind[0], ()) is None:          # `pnpm vitest`
+            return True
+        need = SURE.get(ran, ())
+        return need is None or bool(behind and behind[0] in need) and not (ran == "node" and any(os.path.splitext(t)[1] in CODE and not A_TEST.fullmatch(t.rsplit("/", 1)[-1]) for t in behind))
+
+    @staticmethod
+    def _scripts_only(ran: str, behind: list[str], at: Path) -> bool:
+        """Every word is a script of package.json, and that is all it starts."""
+        scripts, said = _scripts(at), behind[:behind.index("--")] if "--" in behind else behind
+        words = [t for i, t in enumerate(said) if not t.startswith("-") and not (i and said[i - 1] in FOLDER) and not (ran in PACKAGES and t in ("run", "run-script"))]
+        return bool(words) and all({"t": "test", "tst": "test"}.get(w, w).split()[0].removeprefix("npm:") in scripts for w in words if w.strip())
+
+    def _targets(self, f: Path, behind: list[str], here: Path, tool: str, deep: int) -> bool:
+        """The lines of the targets that are named, else of the first, and of those they need. True: that is all it does."""
+        text, just, after = _text(f), tool == "just", {"-C", "-f", "-I", "-o", "-W", "--directory", "--file", "--makefile", "--justfile"}
+        sure, targets = not UNSURE.search(text), _rules(text, just)
+        for more in re.findall(r"^[ \t]*(?:-?include|sinclude|import)[ \t]+['\"]?([^'\"\n#]+)", text, re.M):
             for x in more.split():
-                self.open = self.open or not self._whole(here / x)
-        targets = _rules(text, tool == "just")
-        named = [t for i, t in enumerate(behind) if not t.startswith("-") and "=" not in t and (not i or behind[i - 1] not in values)]
-        if any(t not in targets for t in named[:1] if tool == "just") or tool != "just" and any(t not in targets for t in named):
-            self.open = True
-        todo = [t for t in named if t in targets] or ([] if named else [t for t in targets if not t.startswith(".")][:1])
+                self._whole(here / x)
+                targets = _rules(_text(here / x), just) | targets
+        named = [t for i, t in enumerate(behind) if not t.startswith("-") and "=" not in t and not (i and (behind[i - 1] in after or behind[i - 1] == "-j" and t.isdigit()))]
+        todo = (named[:1] if just else named) or [t for t in targets if not t.startswith(".")][:1]
+        sure = sure and bool(todo)
         while todo:
-            if (f, t := todo.pop(0)) in self.seen or t not in targets:
+            if (f, t := todo.pop(0)) in self.seen:
                 continue
             self.seen.add((f, t))
+            if t not in targets:
+                sure = False
+                continue
             lines, needs, does = targets[t]
             self.lines.append(lines)
             todo += needs
             for x in does:
                 self.follow(x.strip().lstrip("@-+"), here, deep)
+        return sure
 
     def _named(self, f: Path, way: str, toks: list[str], deep: int) -> None:
-        """Which of them a word starts is each tool's own affair: those it names are shown, the others only watched (`watch`)."""
-        lines, todo = _lines_of(f, way), [t.lstrip("@") for t in toks]
-        if lines is None:
+        """Which of them a word starts is each tool's own affair: all of them count, those that it names are shown."""
+        if not os.path.isfile(f):
+            return
+        try:
+            said = _section(f, way)
+        except (ValueError, RecursionError):
             self._whole(f)
             return
+        if not said:
+            return
+        self.held[f"={self._name(f)} {way}"] = _sum(json.dumps(said, sort_keys=True, default=str))
+        lines, todo = _lines(said), [t.lstrip("@") for t in toks]
         while todo:
             t = todo.pop(0)
-            for name, said in lines:
-                if (name == t or t.endswith(":" + name)) and f"{self._name(f)} {name}" not in self.seen:
+            for name in dict.fromkeys(n for n, _ in lines if n == t or t.endswith(":" + n)):
+                if (f, name) not in self.seen:
+                    self.seen.add((f, name))
                     every = " && ".join(x for n, x in lines if n == name)
+                    self.lines.append(f"{name}: {every}")
                     todo += [y.lstrip("@") for y in every.split()]
-                    self._line(f, name, every, deep)
+                    self.follow(every, f.parent, deep)
 
-    def _file(self, toks: list[str], here: Path, deep: int) -> None:
-        """Script files of the project that this runs: its first word, or what a shell or an interpreter is given."""
-        by, module = None, False
-        for t in toks:
-            name = _bare(t)
-            if by is None:
-                if (name in SHELLS or RUNS_A_FILE.fullmatch(name)) and not os.path.isfile(here / t):
-                    by = name
+    def _run_files(self, toks: list[str], first: int, here: Path, deep: int) -> None:
+        """The script files of the project that a command names, wherever: what a program makes of its words is not known here."""
+        for i, t in enumerate(toks):
+            before = _bare(toks[i - 1]) if i else ""
+            t = t.partition("=")[2] if t.startswith("-") and "=" in t else t
+            names = [t]
+            if before == "-m":
+                names = [t.replace(".", "/") + ".py", t.replace(".", "/") + "/__main__.py"]
+            elif i == first:                               # Windows takes gradlew.bat for `gradlew`
+                names += [t + x for x in (".bat", ".cmd", ".ps1")]
+            elif NODES & {_bare(x) for x in toks[:i]}:
+                names += [t + x for x in (".js", ".mjs", ".cjs", ".ts", "/index.js")]
+            for f in (Path(os.path.normpath(here / x)) for x in names if x):
+                end = f.suffix.lower()
+                if not os.path.isfile(f) or not (end in CODE or i == first or before in SHELLS or not end and _starts(f)) or A_TEST.fullmatch(f.name) or not self._own(f):
                     continue
-                if t.startswith("-") or name in BEFORE or re.fullmatch(r"\w+=.*|[\d.]+[smhd]?", t):
+                if Path(t).is_absolute() and self.root not in f.parents or f.name.startswith(("activate", ".env")):
                     continue
-            elif t == "--test":                            # node's own: the tests come behind it
-                return
-            elif t == "-m":
-                module = True
-                continue
-            elif t.startswith("-"):
-                continue
-            first = by is None and not RUNS_A_FILE.fullmatch(name)
-            names = [t.replace(".", "/") + ".py", t.replace(".", "/") + "/__main__.py"] if module else [t, t + ".bat", t + ".cmd", t + ".ps1"] if first else [t]
-            for f in (Path(os.path.normpath(here / x)) for x in names):          # Windows takes gradlew.bat for `gradlew`
-                if (first or module or by in SHELLS or f.suffix.lower() in CODE or not f.suffix) and self._own(f) and not A_TEST.fullmatch(f.name) and not (first and Path(t).is_absolute()) and self._whole(f):
-                    self.open = True
-                    if by in SHELLS or f.suffix.lower() in SCRIPT or re.match(r"#!.*sh\b", _text(f)[:80]):
-                        self.follow(_text(f), here, deep, f)
-            if first or module:
-                return
-            by = by or name
+                if end in CODE - SCRIPT and not subprocess.run([git_exe(self.root), "check-ignore", "-q", str(f)], cwd=self.root, capture_output=True).returncode:
+                    if f not in self.seen:                 # built from the sources: it is another one after each build, and in no copy
+                        self.seen.add(f)
+                        self.files.append(in_a_window(self._name(f)))
+                elif self._whole(f) and (before in SHELLS or end in SCRIPT or re.match(r"#!.*sh\b", _text(f)[:80])):
+                    self.follow(_text(f), here, deep, f)
 
-    def watch(self) -> None:
-        """Every script that the project has, by what it is called and where: package.json and its like line by line."""
-        found: dict[str, str] = {}
+    def watch(self, found: dict[str, str]) -> None:
+        """Every script that the project has, by what it is called and where: package.json line by line."""
         whole = {x for names in WRITTEN.values() for x in names} | {"project.json"}
-        tables: dict[str, set[str]] = {}
+        ways: dict[str, set[str]] = {}
         for f, way in (x for y in NAMED.values() for x in y):
-            tables.setdefault(f, set()).add(way)
-        for folder, files in _walk(self.root):
+            ways.setdefault(f, set()).add(way)
+        for folder, files in () if found else _walk(self.root, every=True):
             for n in files:
                 f = folder / n
                 try:
@@ -389,23 +443,23 @@ class _Behind:
                         found |= {f"{self._name(f)} {k}": _sum(v) for k, v in _scripts(folder).items()}
                         if more := _json(f).get("wireit"):
                             found[f"{self._name(f)} wireit"] = _sum(json.dumps(more, sort_keys=True))
-                    elif n in tables:
-                        for lines in (_lines_of(f, way) or [] for way in tables[n]):
-                            found |= {f"{self._name(f)} {k}": _sum(" && ".join(v for x, v in lines if x == k)) for k, _ in lines}
+                    elif n in ways:
+                        found |= {f"{self._name(f)} {way}": _sum(json.dumps(said, sort_keys=True, default=str)) for way in ways[n] if (said := _section(f, way))}
                     elif n in whole or f.suffix.lower() in SCRIPT or not f.suffix and _starts(f):
                         found[self._name(f)] = _sum(f.read_bytes())
-                except OSError:
+                except (OSError, ValueError, RecursionError):
                     continue
-        found = {k: v for k, v in found.items() if "=" + k not in self.held}
-        one, rest = list(found.items())[:MANY_FILES], list(found.items())[MANY_FILES:]
-        self.held |= {"~" + k: v for k, v in one}
-        if rest:
-            self.held["=(the scripts after those)"] = _sum(json.dumps(rest))
+        self.held |= {"~" + k: v for k, v in found.items() if "=" + k not in self.held}
+        if self.every:
+            self.held["*"] = "\n".join(sorted(self.every))
 
 
 def _starts(f: Path) -> bool:
-    with f.open("rb") as h:
-        return h.read(2) == b"#!"
+    try:
+        with f.open("rb") as h:
+            return h.read(2) == b"#!"
+    except OSError:
+        return False
 
 
 def _json(f: Path) -> dict:
@@ -416,17 +470,12 @@ def _json(f: Path) -> dict:
     return d if isinstance(d, dict) else {}
 
 
-def _lines_of(f: Path, way: str) -> list[tuple[str, str]] | None:
-    """The named commands of a tool's file, None when the file cannot be read as what it is."""
-    if not os.path.isfile(f):
-        return []
-    try:
-        d = json.loads(_text(f).lstrip("\ufeff")) if f.suffix in (".json", ".jsonc") else tomllib.loads(_text(f))
-        for k in way.split("."):
-            d = d.get(k) or {}
-        return _lines(d)
-    except (ValueError, AttributeError, RecursionError):
-        return None
+def _section(f: Path, way: str) -> dict:
+    """The named commands in a tool's file; ValueError when it cannot be read as what it is."""
+    d = json.loads(_text(f).lstrip("\ufeff")) if f.suffix in (".json", ".jsonc") else tomllib.loads(_text(f))
+    for k in way.split("."):
+        d = d.get(k) if isinstance(d, dict) else None
+    return d if isinstance(d, dict) else {}
 
 
 def _lines(d) -> list[tuple[str, str]]:
@@ -458,7 +507,7 @@ def _rules(text: str, just: bool = False) -> dict[str, tuple[str, list[str], lis
             gap = 0
             continue
         gap = 0
-        if raw[0] == "#":
+        if raw[0] == "#" or not just and IFS.match(raw):   # inside a recipe it goes on behind that
             continue
         bare = re.sub(r"'[^']*'|\"[^\"]*\"", lambda m: "_" * len(m[0]), raw) if just else raw          # a justfile may say ":" in a word of an argument
         at = bare.find(":")
@@ -549,6 +598,8 @@ def _fits(root: Path, cmd: str, inside: str) -> str | None:
         return None
     if name in PACKAGES and not _used(_scripts(here / next((b for a, b in zip(toks, toks[1:]) if a in FOLDER), ".")), toks):
         return None
+    if name in TARGETS and not UNSURE.search(text := "\n".join(_text(here / f) for f in WRITTEN[name] if (here / f).is_file())) and not {t for t in toks[1:] if t[0] != "-" and "=" not in t} <= _rules(text, name == "just").keys():
+        return None
     if name in WRITTEN and not any((here / f).is_file() for f in WRITTEN[name]) or name in NEEDS and not (here / NEEDS[name]).is_file():
         return None
     return (f"cd {inside} && " if inside else "") + _program(cmd)
@@ -615,8 +666,9 @@ def look(p: Paths, root: Path) -> dict:
         pick = []
     if was:
         pick = [next((x for x in pick if x["cmd"] == was["cmd"]), {"cmd": was["cmd"]}), *(x for x in pick if x["cmd"] != was["cmd"])]
+    every: dict[str, str] = {}
     for x in pick:
-        x["behind"] = means(x["cmd"], root)
+        x["behind"] = means(x["cmd"], root, every)
         x["key"] = key(x["cmd"], x["behind"].held)
     other = moved(was["means"], pick[0]["behind"].held) if was else []
     state = ("changed" if other else "agreed") if was else "found" if pick else "none"

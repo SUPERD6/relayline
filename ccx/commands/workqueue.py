@@ -15,7 +15,7 @@ from contextvars import copy_context
 from pathlib import Path
 
 from .. import cliparts, decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
-    own_files, personcheck, plan_check, printed, queue as wq, remotemain, resources, same_task, takeover_run, unattended, verdicts, viewdata, waitcount, \
+    own_files, personcheck, plan_check, printed, queue as wq, remotemain, resources, same_task, takeover_run, testcmd, unattended, verdicts, viewdata, waitcount, \
     waitlist, wholejob
 from ..assessment import assess, late_problems, not_seen_to_run, open_issues, review_of, review_status
 from ..budget_hold import Holds, left_of
@@ -2204,7 +2204,7 @@ def _look_after_all(a, p, root: Path, it: dict, last: dict, cfg: dict) -> None:
     """The check of a piece whose AI had ended when ccx was gone, run now: whether it is to be tried again hangs on that."""
     check = plan_check.for_item(it, cfg, p, root)[0]
     if check and nod.not_looked_at(last) and not (last.get("check") or {}).get("passed") and Path(str(last.get("cwd") or "?")).is_dir():
-        nod.looked_at(last, run_check(check, Path(last["cwd"]), log_dir=p.runs / last["run_id"], log_name="check.after",
+        nod.looked_at(last, testcmd.refused(last, check, Path(last["cwd"])) or run_check(check, Path(last["cwd"]), log_dir=p.runs / last["run_id"], log_name="check.after",
                                       stop_file=getattr(a, "stop_request", None)))
 
 

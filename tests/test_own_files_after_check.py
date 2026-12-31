@@ -172,7 +172,7 @@ def test_a_run_says_it_and_does_not_try_a_stronger_model(box):  # noqa: F811
 def test_a_run_points_out_an_added_approval(box):  # noqa: F811
     (box.work / "c.py").write_text(WRITE.format(name="grants.jsonl") + f"f.write_text({APPROVED!r})", encoding="utf-8")
     r, out = native_run(box, "claude", "--mode", "write", "--check", f'"{sys.executable}" c.py')
-    assert out["check"]["passed"] and "approvals were added" in out["needs_lead"], r.stdout
+    assert out["check"]["passed"] and "approvals were added or changed" in out["needs_lead"], r.stdout
 
 
 def test_a_check_of_another_kind_names_the_tests_the_sub_agent_touched():

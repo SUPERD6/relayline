@@ -349,7 +349,7 @@ class Checks:
 
     def run_there(self, cmd: str, start: dict, name: str, **kwargs) -> dict:
         """`run_baseline` for this run: what the command did to ccx's own files counts here too."""
-        out = run_baseline(start, cmd, self.run_dir, self.timeout, self.runner, name, self.stop_file, **kwargs)
+        out = run_baseline(start, cmd, self.run_dir, self.timeout, self._as_agreed, name, self.stop_file, **kwargs)
         self._added(out.get("check") or {})
         return out
 
@@ -360,7 +360,7 @@ class Checks:
                                                       *(self.record.get("own_files_longer") or [])})
 
     def _as_agreed(self, cmd: str, cwd: Path, *args, **kwargs) -> dict:
-        """The runner for the tree from before the work, where an earlier round may have left other scripts."""
+        """The runner for a tree from before the work or without it, where an earlier round may have left other scripts."""
         return testcmd.refused(self.record, cmd, Path(cwd), place=False) or self.runner(cmd, cwd, *args, **kwargs)
 
     def __call__(self, cmd: str, **kwargs) -> dict:

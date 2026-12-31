@@ -670,7 +670,7 @@ The command that tests the project. It runs only once the person clicked it, and
 | `cmd` | `text`, may be missing | The command itself |
 | `means` | `text`, may be missing | What the project's files make of it: the script of package.json, the lines of the Makefile |
 | `files` | `list:text`, may be missing | Files that count as a whole, such as a script it runs: when one changes, it has to be clicked again |
-| `all_scripts` | `flag`, may be missing | ccx cannot follow it to the end: every script that the project has now counts as well |
+| `all_scripts` | `flag`, may be missing | ccx cannot follow it to the end: every script that the project has now counts as well (shell and batch files, Makefiles, the scripts of package.json and its like) |
 | `moved` | `list:text`, may be missing | With `changed`: what is not as it was clicked |
 | `where` | `text`, may be missing | The file it was found in |
 | `ask` | `need`, may be missing | Click or write it, with the call `answer`, then `plan` again. It is in no list. Missing: whoever asks here cannot be told from an AI |

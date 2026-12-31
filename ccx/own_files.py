@@ -142,7 +142,7 @@ def compare(p: Paths, before: dict) -> tuple[list[str], list[str]]:
     if before[TYPED] - now[TYPED]:
         changed.append(p.state / TYPED)
     longer += [x for x in (TYPED, LOOKED) if now[x] - before[x]]
-    if any(before["tests"].get(n) != x for n, x in now["tests"].items()):          # a click for another job, at the page, while this one is tested
+    if before["tests"] != now["tests"]:          # a click for another job, at the page, while this one is tested
         longer.append(TESTS)
     return list(dict.fromkeys(map(str, changed))), longer
 
@@ -154,7 +154,7 @@ def said(changed: list[str], then: str = ", then run only the check again") -> s
 
 
 def said_longer(names: list[str]) -> str:
-    return (f"own_files: approvals were added while the check ran ({', '.join(names)}): if neither you, your lead nor "
+    return (f"own_files: approvals were added or changed while the check ran ({', '.join(names)}): if neither you, your lead nor "
             "a queue that split a piece gave one just then, look at them in ccx's hub before you go on")
 
 

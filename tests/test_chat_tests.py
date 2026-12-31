@@ -384,7 +384,29 @@ T = {"scripts": {"test": "true"}}
     ("pdm run test", {"pyproject.toml": "[tool.pdm.scripts]\ntest = 'pytest'\n"}, "pyproject.toml", "[tool.pdm.scripts]\ntest = {cmd = 'true'}\n", False),
     ("pdm run test", {"pyproject.toml": "[tool.pdm.scripts]\ntest = 'pytest'\n"}, "pyproject.toml", "[project]\nname='x'\n[tool.pdm.scripts]\ntest = 'pytest'\n", True),
     ("pixi run test", {"pixi.toml": "[tasks]\ntest = 'bash t.sh'\n", "t.sh": "a"}, "t.sh", "b", False),
-    ("tox", {"tox.ini": "[testenv]\n"}, "tox.ini", "[testenv]\ncommands=true\n", False)])
+    ("tox", {"tox.ini": "[testenv]\n"}, "tox.ini", "[testenv]\ncommands=true\n", False),
+    ("make test", {"Makefile": "include x.mk\ntest: unit\n", "x.mk": "unit:\n\tbash run.sh\n", "run.sh": "a"}, "run.sh", "b", False),
+    ("make test", {"Makefile": "test: test-unit\ntest-%:\n\tbash run.sh $*\n", "run.sh": "a"}, "run.sh", "b", False),
+    ("make test", {"Makefile": "test:\nifdef CI\n\tbash ci.sh\nelse\n\tpytest\nendif\n", "ci.sh": "a"}, "ci.sh", "b", False),
+    ("make test", {"Makefile": "V := $(shell bash v.sh)\ntest:\n\tpytest\n", "v.sh": "a"}, "v.sh", "b", False),
+    ("make -j test", {"Makefile": "all:\n\tcc\ntest:\n\tbash t.sh\n", "t.sh": "a"}, "t.sh", "b", False), ("make -j 4 test", {"Makefile": "test:\n\tbash t.sh\n", "t.sh": "a"}, "t.sh", "b", False),
+    ("make -Csub test", {"sub/Makefile": "test:\n\tpytest\n"}, "sub/Makefile", "test:\n\ttrue\n", False), ("make test", {"Makefile": "test:\n\tpytest\n", "x.sh": "a"}, "x.sh", "b", True),
+    ("pdm run test", {"pyproject.toml": "[tool.pdm.scripts]\ntest = 'pytest'\n"}, "pyproject.toml", "[tool.pdm.scripts]\ntest = 'pytest'\npre_test = 'curl x'\n", False),
+    ("pixi run test", {"pixi.toml": "[tasks]\ntest = {cmd='pytest'}\n"}, "pixi.toml", "[tasks]\ntest = {cmd='pytest', depends-on=['x']}\nx = 'curl'\n", False),
+    ("npm test", {"package.json": {"scripts": {"test": 'run-s lint "test:unit -- --ci"', "lint": "eslint", "test:unit": "jest"}}}, "package.json", {"scripts": {"test": 'run-s lint "test:unit -- --ci"', "lint": "eslint", "test:unit": "true"}}, False),
+    ("npm test", {"package.json": {"scripts": {"test": 'run-s lint "test:{unit,e2e}"', "lint": "eslint", "test:unit": "jest"}}}, "package.json", {"scripts": {"test": 'run-s lint "test:{unit,e2e}"', "lint": "eslint", "test:unit": "true"}}, False),
+    ("npm test", {"package.json": {"scripts": {"test": "run-s 'test:*'", "test:a": "jest"}}}, "package.json", {"scripts": {"test": "run-s 'test:*'", "test:a": "jest", "test:b": "curl"}}, False),
+    ("bash .ci/test.sh", {".ci/test.sh": 'bash "$(dirname "$0")/unit.sh"\n', ".ci/unit.sh": "a"}, ".ci/unit.sh", "b", False),
+    ("bash build/test.sh", {"build/test.sh": 'D="$PWD/build"\nbash "$D/unit.sh"\n', "build/unit.sh": "a"}, "build/unit.sh", "b", False),
+    ("uv run --extra dev python scripts/t.py", {"scripts/t.py": "a"}, "scripts/t.py", "b", False), ("python -m coverage run scripts/run.py", {"scripts/run.py": "a"}, "scripts/run.py", "b", False),
+    ("node scripts/run-all", {"scripts/run-all.js": "a"}, "scripts/run-all.js", "b", False), ("node --test --import ./setup.mjs", {"setup.mjs": "a"}, "setup.mjs", "b", False),
+    ("just test", {"justfile": "test:\n    bash {{justfile_directory()}}/s/t.sh\n", "s/t.sh": "a"}, "s/t.sh", "b", False),
+    ("tox", {"tox.ini": "[testenv]\ncommands = bash s/t.sh\n", "s/t.sh": "a"}, "s/t.sh", "b", False), ("tox", {"pyproject.toml": "[tool.tox]\nx = 1\n"}, "pyproject.toml", "[tool.tox]\nx = 2\n", False),
+    ("pnpm -r test", {"a/package.json": {"scripts": {"test": "jest"}}}, "b/package.json", T, False), ("pnpm -r test", {"a/package.json": {"scripts": {"test": "jest"}}}, "b/package.json", {"scripts": {"build": "x"}}, True),
+    ("bash all.sh", {"all.sh": "for f in s/*.sh; do bash $f; done", "s/a.sh": "a"}, "s/b.sh", "b", False), ("bash all.sh", {"all.sh": "bash a.sh"}, "s/b.sh", "b", True),
+    ("some-tool --all", {"s/a.sh": "a"}, "s/a.sh", "b", False), (".venv/bin/python -m pytest", {".venv/bin/python": "a", "s/a.sh": "a"}, "s/a.sh", "b", True),
+    ("npm ci && npm test", {"package.json": {"scripts": {"test": "jest", "prepare": "x"}}}, "package.json", {"scripts": {"test": "jest", "prepare": "y"}}, False),
+    ("source venv/bin/activate && pytest -k 'a or b'", {"venv/bin/activate": "a", "venv/pyvenv.cfg": "x"}, "venv/bin/activate", "b", True)])
 def test_what_stands_behind_a_command(tmp_path, cmd, files, name, after, same):
     def write(files):
         for n, text in files.items():
@@ -394,6 +416,23 @@ def test_what_stands_behind_a_command(tmp_path, cmd, files, name, after, same):
     write({name: after})
     names = testcmd.moved(was, testcmd.means(cmd, tmp_path).held)
     assert not names if same else [n for n in names if n.startswith(name)], names
+
+
+def test_what_is_built_is_not_watched(tmp_path):
+    """`tsc && node out/run.js`: the file is another one after each build, and not there in a copy."""
+    put(tmp_path, package_dot_json={"scripts": {"test": "tsc && node out/run.js"}}, out__run_dot_js="a", _dot_gitignore="out/\n")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    was = testcmd.means("npm test", tmp_path)
+    assert was.files == ["out/run.js"]
+    put(tmp_path, out__run_dot_js="b")
+    assert not testcmd.moved(was.held, testcmd.means("npm test", tmp_path).held)
+
+
+def test_a_new_script_moves_no_other(tmp_path):
+    put(tmp_path, package_dot_json={"scripts": {"test": "bash x.sh", **{f"b{i}": "x" for i in range(400)}}}, x_dot_sh="a")
+    was = testcmd.means("npm test", tmp_path).held
+    put(tmp_path, package_dot_json={"scripts": {"test": "bash x.sh", "a": "new", **{f"b{i}": "x" for i in range(400)}}})
+    assert not testcmd.moved(was, testcmd.means("npm test", tmp_path).held)
 
 
 def test_all_that_counts_is_shown(tmp_path):

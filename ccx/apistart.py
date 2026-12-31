@@ -169,8 +169,10 @@ class Plans:
 
         def text(x):
             return clean("\n".join([in_a_window(x["cmd"]), *filter(None, [x["behind"].shown, ", ".join(x["behind"].files)])]))
+        moved = [say("api_tests_place", self.p, lang=lang) if x == testcmd.PLACE else in_a_window(x) for x in got["moved"]]
+        moved = moved[:20] + ([f"(+{len(moved) - 20})"] if moved[20:] else [])
         out = {"state": got["state"], "cmd": clean(in_a_window(first.get("cmd") or "")) or None, "means": clean(first["behind"].shown) if first else None, "files": first["behind"].files or None if first else None,
-               "all_scripts": first["behind"].open or None if first else None, "moved": [in_a_window(x) for x in got["moved"]][:20] or None, "where": clean(first.get("where"))}
+               "all_scripts": first["behind"].open or None if first else None, "moved": moved or None, "where": clean(first.get("where"))}
         if self.is_person(caller):
             options = [{"key": x["key"], "say": text(x)} for x in got["pick"][got["state"] == "agreed":]]
             if got["state"] in ("agreed", "changed"):
