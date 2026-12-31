@@ -498,20 +498,23 @@ class TestSharedFiles(HandOn):
         self.assertFalse((self.work / "a.txt").exists())
         self.assertEqual([x["id"] for x in self.accept("--all-ready")["accepted"]], [a, b])
 
-    def test_one_that_was_cut_off_begins_again_once_the_other_was_given_up(self):
-        a = self.piece("a", {"a.txt": "a"}, record=PASS)
-        wq.update(self.work, a, files=["a.txt"])
-        b = self.writer("b")
-        wq.update(self.work, b, files=["a.txt"])
-        self.yes()
-        self.run_list()
-        was = self.item(b)["worktree"]
-        wq.update(self.work, b, status="todo", resume="limit")
-        self.q("done", a, "--ok", "0")
-        self.assertEqual(self.q("ls", "--long")["ready"], [b])
-        self.run_list()
-        self.assertEqual((self.item(b)["status"], self.built_on(b)), ("done", []))
-        self.assertNotEqual(self.item(b).get("worktree"), was)
+    def test_one_that_did_not_get_done_begins_again_once_the_other_was_given_up(self):
+        for how, retry in (({"status": "todo", "resume": "limit"}, ()), ({"status": "failed", "failures": 3}, ("--force", "--reason", "again")),
+                           ({"status": "blocked", "why": wq.STOPPED, "resume": "rest"}, ())):
+            with self.subTest(how):
+                self.setUp()
+                a = self.piece("a", {"a.txt": "a"}, record=PASS)
+                wq.update(self.work, a, files=["a.txt"])
+                b = self.writer("b")
+                wq.update(self.work, b, files=["a.txt"])
+                self.yes()
+                self.run_list()
+                was = self.item(b)["worktree"]
+                wq.update(self.work, b, **how)
+                self.q("done", a, "--ok", "0")
+                got = self.run_list(0, *(() if how["status"] == "todo" else ("--retry", b, *retry)))
+                self.assertEqual((self.item(b)["status"], self.built_on(b)), ("done", []), got)
+                self.assertNotEqual(self.item(b).get("worktree"), was)
 
     def test_a_retry_that_has_to_wait_says_for_what(self):
         """After a stop of the whole list its yes is over."""

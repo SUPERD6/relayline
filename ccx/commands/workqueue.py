@@ -1326,8 +1326,9 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                 if handon.seen(p, root, q, on_top) != looked:
                     raise wq.StartRefused(OVERTAKEN)
                 q = {**q, "starts": {current["id"]: on_top}}
-            if gone := ((wq.waits_for(q, current) if gate else wq.not_accepted(q, current))        # taken out since the round began,
-                        and wq.not_accepted(wq.judged(p, q, only=wq.prerequisites(q, current["id"])), current, gate)):                      # or, with --gate, gone on with
+            begins = {**current, "status": "todo", "resume": it.get("resume")}         # as it was found ready, also one named to --retry
+            if gone := ((wq.waits_for(q, begins) if gate else wq.not_accepted(q, begins))        # taken out since the round began,
+                        and wq.not_accepted(wq.judged(p, q, only=wq.prerequisites(q, current["id"])), begins, gate)):                      # or, with --gate, gone on with
                 raise wq.StartRefused(f"it waits for {', '.join(gone)} again")
             if batch and not batch.allows(current):
                 return False
