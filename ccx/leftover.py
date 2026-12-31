@@ -181,7 +181,7 @@ def _program() -> Iterator[str]:
         yield (f"the plugin in {tool}, which brings a ccx of its own: {tool} plugin remove relayline@relayline, then "
                f"{tool} plugin marketplace remove relayline")
     how, clone = howinstalled.undo(), howinstalled.clone()
-    env = Path(sys.prefix) if sys.prefix != sys.base_prefix else None
+    env = Path(sys.prefix) if how and sys.prefix != sys.base_prefix else None         # not one this ccx is not installed in
     start = ", ".join(_starts([x for x in (env, clone) if x]))
     if clone and any(clone.is_relative_to((home / "plugins").resolve()) for home in (claude_home(), codex_home())):
         yield "the ccx of your own terminal, if you installed one: this one is the plugin's. `ccx uninstall` there says how to remove it"
@@ -206,7 +206,8 @@ def _starts(tops: list[Path]) -> list[str]:
             at = Path(os.path.abspath(at))
             if str(at) in found or any(at.is_relative_to(x) for t in tops for x in (t, t.resolve())):
                 continue
-            if any(at.resolve().is_relative_to(t.resolve()) for t in tops) or at.stat().st_size < 10_000 and any(
-                    os.path.normcase(f"{t}{os.sep}") in os.path.normcase(at.read_text(encoding="utf-8", errors="replace")) for t in tops):
+            text = at.read_text(encoding="utf-8", errors="replace") if at.stat().st_size < 10_000 else ""
+            text = os.path.normcase(os.path.expandvars(text))                         # "$HOME/...", "%USERPROFILE%\..."
+            if any(at.resolve().is_relative_to(t.resolve()) for t in tops) or any(os.path.normcase(f"{t}{os.sep}") in text for t in tops):
                 found.append(str(at))
     return found

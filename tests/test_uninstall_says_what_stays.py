@@ -272,7 +272,13 @@ def test_what_starts_a_program_in_an_environment_of_its_own(machine, monkeypatch
     monkeypatch.setattr(sys, "prefix", str(env))
     monkeypatch.setattr(howinstalled, "data_dir", lambda name: env / "site-packages" / "ccx" / f"_{name}")
     last = leftover.left(hub(machine))[-1]
-    assert "pip uninstall relayline" in last and last.endswith(f"what starts it, which works no longer then: {hers / name}")
+    assert "pip uninstall relayline" in last                                    # on Windows the ending is found as .CMD
+    assert os.path.normcase(last).endswith(os.path.normcase(f"what starts it, which works no longer then: {hers / name}"))
+    home = "%USERPROFILE%" if sys.platform == "win32" else "$HOME"
+    (other / name).write_text(line.format(Path(home) / "env" / name), encoding="utf-8")
+    monkeypatch.setattr(sys, "prefix", str(machine / "env"))
+    assert os.path.normcase(leftover.left(hub(machine))[-1]).endswith(os.path.normcase(f"then: {other / name}"))
+    monkeypatch.setattr(sys, "prefix", str(env))
     if sys.platform != "win32":
         (usual / name).symlink_to(inside / name)                        # also when this terminal does not look there
         assert leftover.left(hub(machine))[-1].endswith(f"then: {hers / name}, {usual / name}")
@@ -293,6 +299,9 @@ def test_the_program_from_a_clone(machine, monkeypatch, tmp_path):
     last = leftover.left(hub(machine))[-1]
     assert str(tmp_path / "clone") in last and "nothing is installed" in last and str(start) not in last
     start.write_text(f'exec python "{tmp_path / "clone2" / "ccx.py"}"', encoding="utf-8")
+    assert str(start) not in leftover.left(hub(machine))[-1]
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "env"))                       # an environment ccx is not installed in
+    start.write_text(f'exec "{tmp_path / "env" / "python"}" "{tmp_path / "clone2" / "ccx.py"}"', encoding="utf-8")
     assert str(start) not in leftover.left(hub(machine))[-1]
     start.write_text(f'exec python "{tmp_path / "clone" / "ccx.py"}"', encoding="utf-8")
     assert leftover.left(hub(machine))[-1].endswith(f"what starts it: {start}")

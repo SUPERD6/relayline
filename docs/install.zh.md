@@ -97,13 +97,13 @@ python -m venv "$env:USERPROFILE\.relayline"; & "$env:USERPROFILE\.relayline\Scr
 ```
 
 然后从这个环境的 `bin`（Windows 上是 `Scripts`）文件夹运行 `ccx`，或者只把 `ccx` 一个文件链接到 PATH 里的某个文件夹
-（把整个文件夹加进 PATH，会让它的 `python`、`pip` 排到前面）：
+（把整个文件夹加进 PATH，会让它的 `python`、`pip` 排到前面）。Linux 和 macOS 上：
 
 ```bash
 mkdir -p ~/.local/bin && ln -s ~/.relayline/bin/ccx ~/.local/bin/ccx
 ```
 
-这样装的要卸掉：先运行 `ccx uninstall --apply`，再删这个环境和链接：
+这样装的要卸掉：先运行 `ccx uninstall --apply`，再删这个环境和链接（Linux 和 macOS）：
 
 ```bash
 rm -r ~/.relayline && rm ~/.local/bin/ccx

@@ -110,13 +110,13 @@ python -m venv "$env:USERPROFILE\.relayline"; & "$env:USERPROFILE\.relayline\Scr
 ```
 
 Then run `ccx` from that environment's `bin` (Windows: `Scripts`) folder, or link just `ccx` into a folder on your
-PATH (putting the whole folder on PATH also puts its `python` and `pip` first):
+PATH (putting the whole folder on PATH also puts its `python` and `pip` first). On Linux and macOS:
 
 ```bash
 mkdir -p ~/.local/bin && ln -s ~/.relayline/bin/ccx ~/.local/bin/ccx
 ```
 
-To remove an installation made this way, run `ccx uninstall --apply` first, then delete the environment and the link:
+To remove an installation made this way, run `ccx uninstall --apply` first, then delete the environment and the link (Linux and macOS):
 
 ```bash
 rm -r ~/.relayline && rm ~/.local/bin/ccx
