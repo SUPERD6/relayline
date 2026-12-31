@@ -1506,7 +1506,7 @@ def _settled(run: dict) -> bool:
     from .leadview import record_headline
     decision = assess(run)["decision"]
     if misses_the_change(run.get("check")):               # not verified, but looked at: as without [check] sensitivity
-        run = {**run, "check": {**run["check"], "reached": None}}
+        run = {**run, "check": {k: v for k, v in run["check"].items() if k != "reached" and v not in (check_reach.WEAK, check_reach.NOTE)}}
     run = {**run, "pieces_not_tested": None} if run.get("pieces_not_tested") else run
     return decision == "accepted" or decision != "rejected" and review_status(run) == "passed" and record_headline(run) == "DONE"
 

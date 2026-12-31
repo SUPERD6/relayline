@@ -180,7 +180,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 --builtin --b --agent-id`）、`route` 和 `propose`（`--lead --ctx-files --ctx-tokens --lead-ctx --turns-left --requests
 --needs --quota`）。除 `route` 和 `propose` 的 `--quota` 是**实验性**（额度排序：只有假 CLI 和回放样本）外，都是**普通功能**，详见 `ccx <命令> -h`。
 
-队列里的写活做完了却没有任何证据（验收没通过、独立审查没通过、你也没下结论）时，记为 `unverified`（未验证），不再记为 `done`（#1339）：依赖它的块继续等，`q ls` 和 `q run` 会列出它。`q accept` 用同一个判断，两边结论一致：验收虽然通过、但可能跑到了任务文件夹里新出现、改过或说不清来历的程序（[#774](threat-model.zh.md)），对两边都不算证据；这时 `q ls` 会写明是哪个程序，后面的块会写明在等谁。`q accept --all-ready` 不收未验证的块，会在 `left_unverified` 里列出来；你放到一边的块（`ccx verify <run_id> --dismiss`）也不收，列在 `left_aside` 里，点名收它照样收。读过它的 diff 后用 `ccx q accept <id>` 接受它（在 worktree 里做的会顺带合并分支）；只读的块、验收或审查通过的块照旧记为 `done`。**实验性**（只用假 CLI 跑过）。
+队列里的写活做完了却没有任何证据（验收没通过、独立审查没通过、你也没下结论）时，记为 `unverified`（未验证），不再记为 `done`（#1339）：依赖它的块继续等，`q ls` 和 `q run` 会列出它。`q accept` 用同一个判断，两边结论一致：验收虽然通过、但可能跑到了任务文件夹里新出现、改过或说不清来历的程序（[#774](threat-model.zh.md)），对两边都不算证据；这时 `q ls` 会写明是哪个程序，后面的块会写明在等谁。`q accept --all-ready` 不收未验证的块，也不收[检查没测到改动](check-baseline.zh.md#检查没测到改动的活)的，会在 `left_unverified` 里列出来；你放到一边的块（`ccx verify <run_id> --dismiss`）也不收，列在 `left_aside` 里，点名收它照样收。读过它的 diff 后用 `ccx q accept <id>` 接受它（在 worktree 里做的会顺带合并分支）；只读的块、验收或审查通过的块照旧记为 `done`。**实验性**（只用假 CLI 跑过）。
 
 ## 配置项（`ccx config set <键> <值>`）
 

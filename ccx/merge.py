@@ -549,8 +549,8 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             c = x["check"]
             out["check"] = {"cmd": c["cmd"], "passed": c["passed"], "exit": c["exit"],
                             **{k: c[k] for k in ("weak", "note", "reached", "reached_why") if c.get(k) and c.get("reached")}}
-            if misses_the_change(c):
-                out["needs_lead"] = "; ".join(filter(None, (out.get("needs_lead"), "not_tested: " + NOT_TESTED.format(run=rec["run_id"]) + " (that accepts all pieces of this run)")))
+            if misses_the_change(c) and not held:                 # held: the review said no to all of it
+                out["needs_lead"] = "; ".join(filter(None, (out.get("needs_lead"), "not_tested: " + NOT_TESTED.format(run=fix_id or rec["run_id"]) + " (that accepts all pieces of this run)")))
             out["check"].update(log_fields(c))
             if x["check_cmd"] in checks.baselines:
                 out["check_baseline"] = checks.baselines[x["check_cmd"]]

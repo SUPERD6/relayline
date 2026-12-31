@@ -1059,6 +1059,20 @@ def run_that_counts(it: dict) -> str | None:
     return it.get("latest_run") or it.get("verdict") is None and it.get("newer_run") or it.get("run")
 
 
+def not_tested(p, it: dict) -> str:
+    """assessment.not_verified for a finished piece that nobody accepted and that is not merged yet, "" for any other: its check
+    misses its change. What builds on such a piece goes on all the same. `it`: marked by `judged`."""
+    from . import ledger
+    from .assessment import not_verified
+    from .wholejob import whole
+    if it.get("status") != "done" or it.get("verdict") is True or it.get("merged") or it.get("rejected") or not it.get("run"):
+        return ""
+    try:
+        return not_verified(whole(p, ledger.load_run(p, run_that_counts(it))))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):     # a damaged record
+        return ""
+
+
 def yes_is_older(it: dict) -> str | None:
     """The run in which the work went on after the one that has the yes (#2322); None when there is no such run."""
     return it.get("newer_run") if it.get("verdict") is True and not it.get("rejected") else None

@@ -204,12 +204,12 @@ class TestOneJob(Env):
 
 
 class TestSeveral(Env):
-    def batch(self, *pieces, **env):
-        brief = {"to": "codex", "tier": "T1", "mode": "write", "review": "on", "minutes": 2, "cwd": str(self.work)}
+    def batch(self, *pieces, cwd=None, **env):
+        brief = {"to": "codex", "tier": "T1", "mode": "write", "review": "on", "minutes": 2, "cwd": str(cwd or self.work)}
         self.p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
         self.p.user_tiers.write_text(f"[check]\nplan_commands = [{json.dumps(UNRELATED)}, {json.dumps(OWN)}]\n", encoding="utf-8")
         tasks = self.hub.parent / "tasks.json"
-        tasks.write_text(json.dumps({"tasks": [{"id": i, "brief": i, "check": check, "paths": [path], **brief} for i, check, path in pieces]}),
+        tasks.write_text(json.dumps({"tasks": [{"id": i, "brief": i, "check": check, **({"paths": [path]} if path else {}), **brief} for i, check, path in pieces]}),
                          encoding="utf-8")
         self.env.update(FAKE_SUMMARY="\n".join(f"[{i}] done: x" for i, *_ in pieces), **env)
         return self.j("batch", str(tasks), "--from", "claude", "--merge")["results"]
@@ -239,6 +239,21 @@ class TestSeveral(Env):
         fix = self.rec(b["piece_fix"])
         self.assertNotEqual(fix["run_id"], a["merged_run"])
         self.assertEqual(self.told(fix)[:5], ("UNVERIFIED", "UNVERIFIED", "not verified", "said_done", "not_tested"))
+        # the line that it gives finishes what the pages show
+        self.assertIn(f"ccx verify {fix['run_id']} --ok 1", a["needs_lead"])
+        self.j("verify", fix["run_id"], "--ok", "1")
+        self.assertEqual(self.told(self.rec(fix["run_id"]))[:5], ("DONE", "DONE", "done", "done", "reviewed"))
+
+    def test_in_a_folder_of_the_repository_and_of_a_piece_that_names_no_files(self):
+        inner = self.work / "shop"
+        inner.mkdir()
+        for name, text in FILES.items():
+            (inner / name).write_text(text, encoding="utf-8", newline="")
+        git(self.work, "add", "shop")
+        git(self.work, "commit", "-qm", "shop")
+        a, b, c = self.batch(("a", UNRELATED, "side.py"), ("b", OWN, "page.py"), ("c", UNRELATED, None), cwd=inner, FAKE_WRITE=FOOTER + ";side.py=x = 1")
+        self.assertEqual([x["check"].get("reached") for x in (a, b, c)], ["no", "yes", "unknown"])
+        self.assertEqual([leadview.receipt_headline(x) for x in (a, b, c)], ["UNVERIFIED", "DONE", "DONE"])
 
 
 class TestQueue(RejectEnv):
@@ -259,6 +274,7 @@ class TestQueue(RejectEnv):
         out = self.q("run")
         self.assertEqual(out["not_tested"], [a])
         self.assertIn(f"`ccx q accept {a}`", out["next"])
+        self.assertIn(f"land the branches with `ccx q accept {b}`", out["next"])         # not the two in one line
         for args in (("--dry-run",), ()):
             out = self.accept("--all-ready", *args)
             self.assertEqual([x["id"] for x in out["left_unverified"]], [a])
@@ -268,6 +284,18 @@ class TestQueue(RejectEnv):
         self.assertIn("not verified", self.row(a))
         self.assertEqual([x["id"] for x in self.accept(a)["accepted"]], [a])
         self.assertNotIn("not verified", self.row(a))
+
+    def test_gone_on_with_and_tested_it_is_no_longer_named(self):
+        """What the note itself asks for: a test that fails without the change."""
+        self.shop()
+        a = self.q("add", "footer", "--brief", "add a footer", "--mode", "write", "--to", "codex", "--check", UNRELATED)["id"]
+        self.q("run")
+        self.assertIn("not verified", self.row(a))
+        run = self.items()[a]["run"]
+        out = self.j("resume", run, "--check", OWN, "add a test", env={"FAKE_WRITE": FOOTER + ";test_page.py=import page"})
+        self.assertEqual(out["check"]["reached"], "yes")
+        self.assertNotIn("not verified", self.row(a))
+        self.assertNotIn("not_tested", self.q("run"))
 
     def test_a_piece_done_again_after_a_no_is_named_again(self):
         self.shop()

@@ -883,7 +883,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         known = None
         wq.judged(p, q)  # match the grant's preview
     put_aside = {i for i in asked if all_ready and known and i in known and known[i].aside}
-    not_tested = {i: why for i in asked if all_ready and i not in put_aside and (why := wholejob.not_tested(p, items[i]))}
+    not_tested = {i: why for i in asked if all_ready and i not in put_aside and (why := wq.not_tested(p, items[i]))}
     asked = [i for i in asked if i not in put_aside and i not in not_tested]   # "all of them" is no word about one that nobody wanted, or looked at
     if pinned is not None and not dry_run:
         from .grantcheck import merge_change

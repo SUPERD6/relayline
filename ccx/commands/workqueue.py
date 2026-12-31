@@ -563,7 +563,7 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             said = resources.words(p, root, q, it, wq)
             if said:
                 row += f" {said}"
-        if wholejob.not_tested(p, it):
+        if wq.not_tested(p, it):
             row += (" not verified: its check passes without its change too, so look at the change" +
                     ("" if unm else f"; if it is right: {_accept_line(it)}"))
         if pending := wq.open_question(it):
@@ -2059,10 +2059,11 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         steps += [f"{x}: {no[x]}" for x in dict.fromkeys(x for w in waits for x in w.get("rejected", []))]
         out["next"] = "; ".join([*steps, "then `ccx q run` again"])
     waited_on = {x for w in waits for x in w["on"]}
+    missed = [i for i in q["order"] if wq.not_tested(paths(), q["items"][i])]
     loose = [u for u in wq.unmerged(q) if u["id"] not in waited_on]
     if loose:
         out["unmerged"] = loose          # nothing waits on them, but their work is only on these branches
-        landable = [u["id"] for u in loose if u["id"] not in no and not wq.rejected_behind(q, u["id"])]
+        landable = [u["id"] for u in loose if u["id"] not in no and u["id"] not in missed and not wq.rejected_behind(q, u["id"])]
         if landable:
             out.setdefault("next", "land the branches with `ccx q accept " + " ".join(landable) + "`")
     unfin = [u for u in _unfinished(root, q) if u["id"] not in waited_on or u.get("previous")]
@@ -2124,7 +2125,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
             actions.append(f"the check of {', '.join(odd)} passed but is not counted: it may have run a program from the "
                            "task directory that is new or changed since the run began, or nobody can tell since when; "
                            "`ccx q ls` names it, read it first")
-    if missed := [i for i in q["order"] if wholejob.not_tested(paths(), q["items"][i])]:
+    if missed:
         out["not_tested"] = missed
         actions.append(f"{', '.join(missed)}: done, but not verified: the check passes without that change too, so it says nothing about "
                        "it (normal for work that only tidies). Look at the change, then " +

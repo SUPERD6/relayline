@@ -1545,7 +1545,7 @@ def _finish(p: Paths, out: dict, rs: dict, folder: Path, max_usd: float | None, 
         out["unverified"] = "no executed check: nothing ran to verify the work"
     elif unsure:
         out["unverified"] = f"the last check does not count: {unsure}"
-    elif last_build and last_build.get("not_tested"):
+    elif out["state"] == "done" and last_build and last_build.get("not_tested"):
         out["unverified"] = last_build["not_tested"]
     changed = [s for s in out["stages"] if s.get("files_changed")]
     out["changes"] = ({"where": out["cwd"], "by_runs": {s["run_id"]: s["files_changed"] for s in changed}}
