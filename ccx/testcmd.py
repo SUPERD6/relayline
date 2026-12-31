@@ -52,6 +52,7 @@ WRITTEN = {**dict.fromkeys(("make", "gmake"), ("GNUmakefile", "makefile", "Makef
            "tox": ("tox.ini", "tox.toml"), "nox": ("noxfile.py",), "mix": ("mix.exs",), "turbo": ("turbo.json",), "nx": ("nx.json",), "lerna": ("lerna.json",),
            **dict.fromkeys(("docker", "docker-compose", "podman"), ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")), "pre-commit": (".pre-commit-config.yaml",)}
 TARGETS = {"make", "gmake", "just"}
+DOCKER = re.compile(r"(?:docker-)?compose[\w.-]*\.ya?ml|(?:[\w-]+\.)?dockerfile(?:\.[\w.-]+)?", re.I)          # it may name another one with -f, and takes an `override` by itself
 # and of these, the lines that somebody gave a name: (file, the way to them)
 NAMED = {"composer": (("composer.json", "scripts"),), "tox": (("pyproject.toml", "tool.tox"),), "deno": (("deno.json", "tasks"), ("deno.jsonc", "tasks")), "pdm": (("pyproject.toml", "tool.pdm.scripts"),),
          "pixi": (("pixi.toml", "tasks"), ("pyproject.toml", "tool.pixi.tasks")), "rye": (("pyproject.toml", "tool.rye.scripts"),), "pipenv": (("Pipfile", "scripts"),),
@@ -317,7 +318,7 @@ class _Behind:
         while i < len(toks) - 1 and (re.match(r"\w+=", toks[i]) or _bare(toks[i]) in BEFORE or toks[i] in ("uv", "poetry") and toks[i + 1] == "run" or i and toks[i] == "run" and toks[i - 1] in ("uv", "poetry")):
             i += 1
         ran, behind, unknown = _bare(toks[i]), toks[i + 1:], any(UNKNOWN.search(t) for t in toks)
-        if not unknown and not any(t.startswith("NODE_OPTIONS=") for t in toks[:i]) and not (os.path.isfile(here / toks[i]) and self._own(here / toks[i])) and self._sure(ran, behind, here):
+        if not unknown and not any(re.match(r"NODE_OPTIONS=.*(?:require|import|loader|-r\b)", t) for t in toks[:i]) and not (os.path.isfile(here / toks[i]) and self._own(here / toks[i])) and self._sure(ran, behind, here):
             return
         if ran in TARGETS:                                 # `-Cweb` is `-C web`
             behind = [y for t in behind for y in ([t[:2], t[2:]] if re.match(r"-[Cf].", t) else [t])]
@@ -351,10 +352,10 @@ class _Behind:
     def _sure(ran: str, behind: list[str], here: Path) -> bool:
         if PYTHON.fullmatch(ran) and behind[:1] == ["-m"] and behind[1:] and behind[1] not in ("node", "echo"):
             return SURE.get(behind[1], ()) is None
+        if any(t.partition("=")[0] in ("--require", "--import", "--loader", "--experimental-loader") for t in behind) or "-r" in behind and {"node", "mocha"} & {ran, *behind[:1]}:
+            return False
         if ran in PACKAGES and behind and behind[0] not in _scripts(here) and SURE.get(behind[0], ()) is None:          # `pnpm vitest`
             return True
-        if any(t.partition("=")[0] in ("--require", "--import", "--loader", "--experimental-loader") for t in behind) or ran in ("node", "mocha") and "-r" in behind:
-            return False
         need = SURE.get(ran, ())
         return need is None or bool(behind and behind[0] in need) and not (ran == "node" and any(os.path.splitext(t)[1] in CODE and not A_TEST.fullmatch(t.rsplit("/", 1)[-1]) for t in behind))
 
@@ -362,7 +363,7 @@ class _Behind:
     def _its_own(ran: str, behind: list[str]) -> bool:
         """`npm ci` is npm's own, also where a script is called like that. It starts scripts by names of its own (`prepare`)."""
         first = next((t for i, t in enumerate(behind) if not t.startswith("-") and not (i and behind[i - 1] in FOLDER)), "")
-        return ran in PACKAGES and first in OWN or ran == "npm" and first not in NPM
+        return ran in PACKAGES and first in OWN or ran == "npm" and first not in NPM and not NPM & set(behind)
 
     @staticmethod
     def _scripts_only(ran: str, behind: list[str], at: Path) -> bool:
@@ -429,7 +430,7 @@ class _Behind:
                 names = [t.replace(".", "/") + ".py", t.replace(".", "/") + "/__main__.py"]
             elif i == first:                               # Windows takes gradlew.bat for `gradlew`
                 names += [t + x for x in (".bat", ".cmd", ".ps1")]
-            elif NODES & {_bare(x) for x in toks[:i]}:
+            elif (NODES | {"mocha"}) & {_bare(x) for x in toks[:i]}:
                 names += [t + x for x in (".js", ".mjs", ".cjs", ".ts", "/index.js")]
             if before != "-m" and os.path.splitext(t)[1].lower() in CODE - SCRIPT and not os.path.isfile(here / t) and not UNKNOWN.search(last := t.rsplit("/", 1)[-1]) and not A_TEST.fullmatch(last):
                 self.names.add(last)                       # `python "$DIR/run.py"`, or from a folder that is not known here: every file of that name
@@ -470,11 +471,11 @@ class _Behind:
                             found[f"{self._name(f)} wireit"] = _sum(json.dumps(more, sort_keys=True))
                     elif n in ways:
                         found |= {f"{self._name(f)} {way}": _sum(json.dumps(said, sort_keys=True, default=str)) for way in ways[n] if (said := _section(f, way))}
-                    elif n in whole or f.suffix.lower() in SCRIPT or not f.suffix and _starts(f):
+                    elif n in whole or DOCKER.fullmatch(n) or f.suffix.lower() in SCRIPT or not f.suffix and _starts(f):
                         found[self._name(f)] = _sum(f.read_bytes())
                 except (OSError, ValueError, RecursionError):
                     continue
-        extra = {self._name(folder / n): _sum(_text(folder / n)) for folder, files in (_walk(self.root, every=True) if self.names else ()) for n in files if n in self.names}
+        extra = {self._name(folder / n): _sum(_text(folder / n)) for folder, files in (_walk(self.root, every=True) if self.names else ()) for n in files if n in self.names and not self._ignored(folder / n)}
         self.held |= {"~" + k: v for k, v in (found | extra).items() if "=" + k not in self.held}
         if self.every:
             self.held["*"] = "\n".join(sorted(self.every))
