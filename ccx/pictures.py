@@ -5,16 +5,19 @@ adapter's `add_pictures`."""
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import agents, metering
-from .config import Paths, provider_of
+from .config import Paths, paths, provider_of
 from .printed import file_name, is_run_id
 from .userfile import user_file
 
 OPTION = "--image"
 FOLDER = "pictures"                      # in the run's folder
+LEFT = "given.json"                      # in there: what the command that `--bg` detached has read already
 # below what the services take (Claude's, 2026-12-31: 10 MB for one in base64, stricter rules over 20 in a request, 32 MB in all)
 MOST, ONE_MAX, ALL_MAX = 20, 5_000_000, 20_000_000
 ASK = "If the work depends on one, say so in open_questions instead of guessing what is in it."
@@ -70,8 +73,31 @@ def named(a) -> list[Picture]:
     if (agreed_to := (getattr(a, "_grant_files", None) or {}).get("image")) is not None:
         return agreed_to
     if getattr(a, "_pictures", None) is None:
-        a._pictures = read(getattr(a, "image", None))
+        here = left(os.environ.get("CCX_RUN_ID")) if getattr(a, "image", None) else None
+        a._pictures = read(getattr(a, "image", None)) if here is None else here
     return a._pictures
+
+
+def leave(run_dir: Path, pictures: list[Picture]) -> None:
+    """For the detached half of `--bg`: the file may be another picture by the time that it looks."""
+    if pictures:
+        rows = keep(run_dir, pictures)
+        (run_dir / FOLDER / LEFT).write_text(json.dumps(rows), encoding="utf-8")
+
+
+def left(rid: str | None) -> list[Picture] | None:
+    """What `leave` put there for this run; None: nothing. Raises when one of them cannot be read any more."""
+    if not is_run_id(rid):
+        return None
+    p = paths()
+    try:
+        rows = json.loads((p.runs / str(rid) / FOLDER / LEFT).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    out = of(p, {**rows, "run_id": rid})
+    if gone := [x.name for x in out if not x.data]:
+        raise ValueError(f"{OPTION}: the copy of {', '.join(gone)} cannot be read any more, so nothing was started: give the command again")
+    return out
 
 
 def rows_of(record: dict | None) -> list[dict]:
@@ -95,7 +121,9 @@ def of(p: Paths, record: dict | None) -> list[Picture]:
 
 def gathered(p: Paths, req, before: dict | None) -> list[Picture]:
     """All that this run has to show: those of the run it goes on from, then the ones named now."""
-    return _fit([*of(p, before), *(read(req.images) if req.pictures is None else req.pictures)])
+    now = read(req.images) if req.pictures is None else req.pictures
+    again = {x.name for x in now}            # given once more, because its copy is gone
+    return _fit([*(x for x in of(p, before) if x.data or x.name not in again), *now])
 
 
 def agreed(pictures: list[Picture]) -> list[dict]:
@@ -106,6 +134,7 @@ def agreed(pictures: list[Picture]) -> list[dict]:
 def keep(run_dir: Path, pictures: list[Picture]) -> dict:
     """Copy them into the run's folder. What the record says of them; {}: there are none."""
     rows = []
+    (run_dir / FOLDER / LEFT).unlink(missing_ok=True)
     for n, x in enumerate(pictures, 1):
         row = {"name": x.name}
         if x.data:
@@ -173,7 +202,8 @@ def line(record: dict) -> str | None:
     if saw or blind:
         said = [*([f"sent to {', '.join(saw)}"] if saw else []), *blind]
     else:
-        said = [] if not tried else ["in the conversation already" if all(x.get("session") for x in rows) else "not sent"]
+        here = record.get("session_id")      # none when the program never began: another vendor's conversation is not this one
+        said = [] if not tried else ["in the conversation already" if here and all(x.get("session") == here for x in rows) else "not sent"]
     return "; ".join([", ".join(x["name"] + ("" if x.get("file") else " (its copy is gone)") for x in rows), *said])
 
 

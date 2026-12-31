@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -160,6 +161,44 @@ class TestPictures(AdapterEnv):
     def test_in_the_background(self):
         out = self.j(*READ, "--to", "claude", "--image", str(self.png), "--bg", "--wait", "60", "look")
         self.assertEqual((out["status"], self.sent()[-1][:2]), ("done", ("claude", [PNG])))
+
+    def test_in_the_background_the_file_may_change_at_once(self):
+        """A screenshot tool writes the same file again."""
+        a = SimpleNamespace(image=[str(self.png)])
+        p = Paths(self.hub)
+        folder = p.runs / "20260101-000000-abcd"
+        folder.mkdir(parents=True)
+        pictures.leave(folder, pictures.named(a))
+        self.png.write_bytes(PNG + b"later")
+        with mock.patch.dict(os.environ, {"CCX_RUN_ID": folder.name}), mock.patch("ccx.pictures.paths", return_value=p):
+            self.assertEqual([(x.name, x.data) for x in pictures.named(SimpleNamespace(image=a.image))], [(self.png.name, PNG)])
+            (folder / "pictures" / "1.png").unlink()
+            with self.assertRaisesRegex(ValueError, "cannot be read any more"):
+                pictures.named(SimpleNamespace(image=a.image))
+
+    def test_one_that_never_started_was_shown_nothing(self):
+        first = self.j(*READ, "--to", "codex", "--image", str(self.png), "look")["run_id"]
+        rows = self.rec(first)["pictures"]
+        self.assertTrue(rows[0]["session"])
+        self.assertEqual(pictures.line({"pictures": rows, "attempts": [{"agent": "claude"}]}), f"{self.png.name}; not sent")
+
+    def test_one_given_again_takes_the_place_of_the_copy_that_is_gone(self):
+        first = self.j(*READ, "--to", "claude", "--image", str(self.png), "look")["run_id"]
+        (self.hub / "ccx" / "runs" / first / "pictures" / "1.png").unlink()
+        out = self.j("resume", first, "--image", str(self.png), "look again")
+        agent, data, text = self.sent()[-1]
+        self.assertEqual((agent, data), ("claude", [PNG]))
+        self.assertNotIn("no copy", text)
+        self.assertEqual(out["pictures"], f"{self.png.name}; sent to claude")
+
+    def test_a_new_task_in_the_conversation_of_the_last_one_takes_its_own(self):
+        lead = {"CLAUDE_CODE_SESSION_ID": "11111111-1111-1111-1111-111111111111", "CLAUDECODE": "1"}
+        args = ("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "--review", "off")
+        first = self.j(*args, "--image", str(self.png), "look", env=lead)
+        out = self.j(*args, "--image", str(self.gif), "another thing", env=lead)
+        self.assertEqual(self.rec(out["run_id"])["session_id"], self.rec(first["run_id"])["session_id"])
+        self.assertIn("resume", self.calls()[-1]["argv"])
+        self.assertEqual(self.sent()[-1][:2], ("codex", [GIF]))
 
     def test_a_file_that_cannot_go_along_stops_it_before_anything_starts(self):
         (self.work / "notes.png").write_text("not a picture", encoding="utf-8")

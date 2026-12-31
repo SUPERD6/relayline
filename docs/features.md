@@ -104,7 +104,9 @@ command before anything starts.
 - **The receipt says which ones went to whom**: `"pictures": "shot.png; sent to codex, claude"`. `run.json` has their checksums too.
 - **A picture may lie anywhere**, not only in the project: screenshots rarely do. It goes to the service of the AI that does the
   work and of the one that reviews it, so name only what they may see.
-- The queue (`ccx q`), `ccx batch`, `ccx ask`, the MCP job tools and the chat page take none yet; `ccx relay continue` hands none on.
+- If the service itself refuses a picture (a damaged file, a screenshot many thousand pixels long), give the task again with `--new` and a
+  smaller one: the old conversation may keep the refused picture.
+- The queue (`ccx q`), `ccx batch`, `ccx ask`, `ccx way`, `ccx discuss`, the MCP job tools and the chat page take none yet; `ccx relay continue` hands none on.
 
 **Experimental**: tried with the real `codex` 0.180.0 and `claude` 2.1.358 against a stand-in for their services on the same
 computer (the picture's bytes arrived in both), otherwise with fake CLIs; not yet with a real model.

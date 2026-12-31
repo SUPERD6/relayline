@@ -88,7 +88,8 @@ ccx resume <run_id> --image now.png "还是不对，你看"
   `ccx resume` 只发那段对话还没看过的。你点名把这样的活交给看不了图的 AI（`--after RUN --to gemini`）时，它照样接着做，但会被告知缺哪几张，好让它来问，而不是猜。图的副本没了时也会这样说明。
 - **回执写明哪张图给了谁**：`"pictures": "shot.png; sent to codex, claude"`。`run.json` 里还有每张图的校验值。
 - **图放在哪里都行**，不要求在项目里：截图多半不在。它会发给干活那家和审查那家的服务，所以只给它们可以看的图。
-- 队列（`ccx q`）、`ccx batch`、`ccx ask`、MCP 派活工具和聊天页暂时还不收图；`ccx relay continue` 不转交图。
+- 图是对方的服务拒收的（文件坏了、几千像素的长截图），就换一张小些的，加 `--new` 重新派：被拒的图可能还留在旧对话里。
+- 队列（`ccx q`）、`ccx batch`、`ccx ask`、`ccx way`、`ccx discuss`、MCP 派活工具和聊天页暂时还不收图；`ccx relay continue` 不转交图。
 
 **实验性**：用真的 `codex` 0.180.0 和 `claude` 2.1.358 连同一台电脑上的替身服务试过（两家都送到了图的内容），其余用假 CLI 测过；还没用真模型试过。
 

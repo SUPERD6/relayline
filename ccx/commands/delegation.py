@@ -128,7 +128,7 @@ def _hidden_start(a, prev=None, *, after=None) -> bool:
 
 
 def _background(argv: list[str], p, procs: list | None = None, piped: str | None = None, *,
-                cwd=None, hidden=False) -> dict:
+                cwd=None, hidden=False, shown=()) -> dict:
     """Re-run this exact command detached; the run id is fixed up front so the caller can poll it. `procs`, when
     given, gets the detached process (for `--bg --wait N`, which waits on it in the same call)."""
     from .common import detach
@@ -138,6 +138,7 @@ def _background(argv: list[str], p, procs: list | None = None, piped: str | None
         raise ValueError("CCX_BG_ID names no run id reserved here; nothing was started")
     run_id = given or ledger.new_run_id(p)       # its folder made here: no other run can draw the same id
     log = p.runs / run_id / "bg.log"
+    pictures.leave(log.parent, shown)
     # its stdout is a log the waiting parent reads (_child_extras): always the whole result there; the parent hands
     # the lead the one line (ccx/leadview.py)
     word = personcheck.hand_on(p, [onlyperson.CAP_BG])
@@ -206,7 +207,7 @@ def _look_at_words(a) -> None:
 
 
 def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, cwd, hidden=False, brief_warnings: list | None = None,
-                   base: dict | None = None, piped: str | None = None, before: str | None = None) -> int:
+                   base: dict | None = None, piped: str | None = None, before: str | None = None, shown=()) -> int:
     """`--bg`: detach and print the run id. `--bg --wait N` (one call instead of `--bg` then `ccx show --wait`):
     the id goes to stderr at once (flushed: a lead whose tool call is cut off still has it), then this process waits
     up to N s. Finished: the final compact result on stdout (exit 0 / 2 as a foreground run). Not finished:
@@ -214,7 +215,7 @@ def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, cwd, hidden=False,
     once with the end of its log; refusals write a finished record (_bg_refused /
     _bg_not_delegated) and end it the same way."""
     procs: list = []
-    bg = _background(argv, p, procs, piped, cwd=cwd, hidden=hidden)
+    bg = _background(argv, p, procs, piped, cwd=cwd, hidden=hidden, shown=shown)
     if brief_warnings:
         bg["brief_warnings"] = brief_warnings
     if before:
@@ -889,11 +890,13 @@ def _step_of(p, prev: dict, req=None):
         yield
 
 
-def pictures_go(a, to: str | None, cfg: dict) -> None:
+def pictures_go(a, to: str | None, cfg: dict, p=None, before: dict | None = None) -> None:
     """Refuse here, before --bg detaches anything, what `--image` names and cannot go along, and an AI named for the work
     that cannot be shown a picture."""
     if a.image:
-        pictures.named(a)
+        now = pictures.named(a)
+        if before:                                              # with those that the job has: not too many together
+            pictures.gathered(p, Request(to="", brief="", pictures=now), before)
         if to and (to in NAMES or provider_of(cfg, to)):        # an unknown name: said where it is looked up
             pictures.refuse(Request(to=to, brief="", images=tuple(a.image)), to, cfg)
 
@@ -945,7 +948,7 @@ def _run_task(a, admission, held) -> int:
         raise ValueError("--bg needs the task as text, --brief-file FILE, or - to read it from stdin")
     if a.wait is not None and not a.bg:
         raise ValueError("--wait N goes with --bg (a foreground run already waits until it is done)")
-    pictures_go(a, a.provider or (a.to if a.to != "auto" else None), cfg)
+    pictures_go(a, a.provider or (a.to if a.to != "auto" else None), cfg, p, before)
     dry_run = bool(getattr(a, "dry_run", False))
     if dry_run and a.bg:
         raise ValueError("--dry-run only shows the plan, in the foreground: drop --bg")
@@ -1042,7 +1045,7 @@ def _run_task(a, admission, held) -> int:
         _ask_the_person(p, a, cfg, before, apply_mode(_run_spec(a, _brief(a)))["mode"], cap=True, agreed=bool(admission))
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, cwd=a.cwd or os.getcwd(), hidden=_hidden_start(a, after=before), brief_warnings=brief_warnings,
                               base=_bg_base_preview(a), piped=text if piped else None,
-                              before=getattr(a, "done_before", None))
+                              before=getattr(a, "done_before", None), shown=pictures.named(a))
     text = _brief(a)
     user_task = _user_task(a, text)
     caller = _caller(a.caller)
@@ -1180,7 +1183,7 @@ def _run_task(a, admission, held) -> int:
         jobcost.look(p, before, {**caps(a, cfg), "caps_agreed": bool(admission)}, ask=True, after=True)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, cwd=a.cwd or os.getcwd(), hidden=_hidden_start(a, after=before), brief_warnings=brief_warnings,
                               base=_bg_base_preview(a), piped=text if piped else None,
-                              before=getattr(a, "done_before", None))
+                              before=getattr(a, "done_before", None), shown=pictures.named(a))
     lead = lead_session_id(caller)
     cwd = Path(a.cwd or os.getcwd())
     if role and not a.brief_file:
@@ -1948,7 +1951,7 @@ def _cmd_resume(a, admission=None) -> int:
         prev = ledger.load_run(p, a.run_id)          # an unknown run id fails here, not in the detached child
         from ..takeover_run import provider
         cfg = load_config(p)
-        pictures_go(a, provider(prev, p, cfg, a.model) or prev.get("to"), cfg)
+        pictures_go(a, provider(prev, p, cfg, a.model) or prev.get("to"), cfg, p, prev)
         if a.check:                                  # the same check the child makes, before anything detaches
             _check_names_real_tests(a.check, Path(prev.get("cwd") or os.getcwd()))
         sweep(p)
@@ -1965,7 +1968,8 @@ def _cmd_resume(a, admission=None) -> int:
                         a.reviewer, a.review)
         piped = _brief(a) if a.brief == ["-"] and not a.brief_file else None       # first: nobody is asked for a task that is not there
         _ask_the_person(p, a, load_config(p), prev, prev.get("mode"), cap=True, agreed=bool(admission))
-        return _bg_maybe_wait(sys.argv[1:], p, a.wait, cwd=prev.get("cwd"), hidden=_hidden_start(a, prev), piped=piped)
+        return _bg_maybe_wait(sys.argv[1:], p, a.wait, cwd=prev.get("cwd"), hidden=_hidden_start(a, prev), piped=piped,
+                              shown=pictures.named(a))
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
                   resume_overrides=tuple(k for k, said in (
