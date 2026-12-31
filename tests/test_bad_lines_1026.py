@@ -138,6 +138,7 @@ def other_forms(samples):
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.setenv("CODEX_SQLITE_HOME", str(tmp_path / "codex"))
     monkeypatch.setenv("CCX_HOME", str(tmp_path / "hub"))
     return tmp_path
 
