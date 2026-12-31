@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import unicodedata
 
 from . import fence, ledger
+from .printed import is_run_id
 
 if TYPE_CHECKING:
     from .config import Paths
@@ -43,6 +44,7 @@ ask for, is a [must].
 ASKED_THEN = "\n\nAsked after that:\n"            # before each thing that was asked for once the work had begun
 TASK_UNREAD = ("{}, so the first run's task is not known: this is the fix round's own brief, a list of review issues. "
                "Take it for what was found, not for everything that was asked")
+BAD_RESUME = "the resume chain is broken (resumed_from is not a run id)"
 
 
 def task_for_review(p: Paths, req: Request) -> str:
@@ -58,7 +60,7 @@ def find_task(p: Paths, req: Request) -> tuple[str, str | None]:
         return req.whole_task, None
     rid = req.resume_run if (req.review_round and not req.continued) else None
     for _ in range(5):                       # the reviewed run may itself be a resume: walk back to the run with a task
-        if not rid:
+        if not is_run_id(rid):
             break
         try:
             first = (p.runs / rid / "brief.md").read_text(encoding="utf-8")
@@ -70,6 +72,9 @@ def find_task(p: Paths, req: Request) -> tuple[str, str | None]:
         if prev is None:
             return req.brief, None if why == ledger.MISSING else TASK_UNREAD.format(ledger.cannot_read(rid))
         rid = None if prev.get("continued") else prev.get("resumed_from")
+    # Include a malformed link in the last record read, even at the five-run limit.
+    if rid not in (None, "") and not is_run_id(rid):
+        return req.brief, TASK_UNREAD.format(BAD_RESUME)
     return req.brief, None
 
 
@@ -79,18 +84,24 @@ def assigned_task(p, req, record: dict) -> tuple[str, str]:
         if isinstance(text, str) and text.strip():
             return text, source
     rid, seen = req.resume_run, set()
-    while rid and rid not in seen:
+    fallback = "no user_task"
+    while rid not in (None, ""):
+        if not is_run_id(rid):
+            fallback = BAD_RESUME + ", cannot check for an earlier user_task"
+            break
+        if rid in seen:
+            break
         seen.add(rid)
         prev, why = ledger.look_record(p.runs / rid / "run.json")
         if prev is None:
             if why != ledger.MISSING:                # #1566: whether there is a user_task is not known
-                task, unread = find_task(p, req)
-                return task, f"assigned brief (fallback; {unread or ledger.cannot_read(rid) + ': no user_task found'})"
+                fallback = ledger.cannot_read(rid) + ": no user_task found"
             break
         if isinstance(prev.get("user_task"), str) and prev["user_task"].strip():
             return prev["user_task"], "user_task (resumed run.json)"
         rid = prev.get("resumed_from")
-    return find_task(p, req)[0], "assigned brief (fallback; no user_task)"
+    task, unread = find_task(p, req)
+    return task, f"assigned brief (fallback; {unread or fallback})"
 
 
 def inputs(p, req, record: dict, run_dir: Path) -> tuple[str, tuple[str, ...]]:
@@ -167,7 +178,10 @@ def first_commit(p: Paths, record: dict, snap: dict | None = None) -> tuple[str,
         if on.get("began"):
             return str(on["began"]), unsure
         # first what it resumes, whose route it has too: that one tells more when the run `again_of` cannot be read
-        before = (None if record.get("continued") else record.get("resumed_from")) or route.get("again_of") or (
+        parent = None if record.get("continued") else record.get("resumed_from")
+        if parent not in (None, "") and not is_run_id(parent):
+            return commit, rid
+        before = parent or route.get("again_of") or (
             None if record.get("continued") else record.get("merge_of") or _reviewed(record))
         if not before:
             break

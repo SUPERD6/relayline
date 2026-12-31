@@ -459,7 +459,7 @@ MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "v
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
                         "request_digest", "cap_line", "cap_of_line"), str),
        **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_of", "cap_of_at", "cap_at", "cap_now"), float), "verdict": bool, "cap_own": bool, "files": [str], "uses": [str],
-       "cuts": int, "tries": [{"why": str}],
+       "cuts": int, "tries": [{"why": str}], "tries_incomplete": bool,
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
        "cap_hit": {"said": str, "day?": bool, "on?": str, "usd?": float, "tokens?": int},
@@ -860,7 +860,9 @@ def _twin(q: dict, want: dict, plan: str | None, among=None) -> dict | None:
 
 def open_question(item: dict) -> dict | None:
     # Older queues may retain an unanswered question after the piece was settled.
-    if item.get("status") not in QUESTION_STATES:
+    # A fix with a broken link must stay blocked on its files even while it asks (#1179).
+    if item.get("status") not in QUESTION_STATES and not (
+            item.get("status") == "blocked" and item.get("tries_incomplete") is True):
         return None
     questions = item.get("questions")
     return questions[-1] if questions and "answer" not in questions[-1] else None
@@ -1011,6 +1013,8 @@ def verdict_binding(it: dict, run: str) -> dict:
 def verdict_fields(it: dict, ok: bool) -> dict:
     """The exact q done update, apart from a merge that must be checked in Git."""
     fields = {"status": "done" if ok else "failed", "verdict": ok}
+    if ok and it.get("tries_incomplete") is True:
+        fields["tries_incomplete"] = False
     if it.get("why"):
         fields["why"] = None  # your verdict settles why it was stuck (#1053)
     if it.get("run"):
@@ -1123,7 +1127,7 @@ def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
         st, first = o["status"], line[j] < line.get(it["id"], 0)
         if overlaps(it, o, q.get("root")):
             if (st in ("doing", "unverified") or (st == "done" and not accepted(o, gate, q)) or (first and st == "todo")
-                    or (st == "blocked" and o.get("why") in ("partial", STOPPED))):
+                    or (st == "blocked" and (o.get("why") in ("partial", STOPPED) or open_question(o)))):
                 out.append(j)
         elif (st == "doing" or (first and st == "todo")) and shared_uses(it, o, q.get("root")):
             out.append(j)
@@ -1148,6 +1152,14 @@ def judge_runs(p, q: dict, ids, *, dry_run=False) -> dict[str, DecisionRuns]:
     return runs
 
 
+class ResumeNotStarted(ValueError):
+    """The parent lock failed before publication of this queue resume."""
+
+    def __init__(self, parent, child, message):
+        super().__init__(message)
+        self.parent, self.child = parent, child
+
+
 def note_resume(p, parent: str, child: str, *, publish=None) -> None:
     """Publish a queue resume and its parent link together, or backfill a confirmed older link."""
     from . import ledger
@@ -1157,7 +1169,13 @@ def note_resume(p, parent: str, child: str, *, publish=None) -> None:
         raise ValueError("cannot record an invalid resume identifier")
     # A decision can lock the parent before it knows the child exists. Take that same
     # lock before archive.start_resumed takes the archive lock, as verify_locked does.
-    with ledger.verdict_lock(p, parent):
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(ledger.verdict_lock(p, parent))
+        except ValueError as exc:
+            if publish is None:
+                raise
+            raise ResumeNotStarted(parent, child, str(exc)) from exc
         if publish is not None:
             publish()
         try:

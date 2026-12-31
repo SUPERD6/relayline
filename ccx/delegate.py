@@ -46,6 +46,7 @@ from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .envfail import OFFLINE, disk_full, env_cause, env_failure, env_hint, env_refusal  # noqa: F401
 from .metering import of_reviews
+from .printed import is_run_id
 from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _tokens, _unknown, _unread, actual_first_rung, commit_note, compact, human_summary,  # noqa: F401
                       recap, stop_note, unpriced_cap)
 from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, ask_read_guard, claude_slim_flags, deny_write_tools, named_write_tools, no_shell,
@@ -101,9 +102,8 @@ def _in_session(p: Paths, prev: dict, scan: int = 300, not_agent: tuple[int, ...
         return None
     left, whole = None, jobcost.root(p, prev)
     for d in dirs:
-        try:
-            rec = ledger.read_record(d / "run.json") or {}
-        except (OSError, ValueError):            # no record yet, or one being replaced
+        rec, _ = ledger.look_record(d / "run.json")
+        if rec is None:  # missing or unreadable, keep looking for a live run in this session
             continue
         by = rec.get("started_by")
         if os.getpid() in (rec.get("ccx_pid"), by.get("pid") if isinstance(by, dict) else None):
@@ -1430,6 +1430,17 @@ def _starts(record: dict, spec: dict, first: bool, guard: dict | None, current: 
 FOUND = "What a review of it had found by then, given to the agent of that time to fix:"
 
 
+def _earlier_words(p: Paths, rec: dict) -> dict | None:
+    """Prompt history stops at an unreadable link. Keep the words already found in this session."""
+    parent = rec.get("resumed_from")
+    if is_run_id(parent):
+        try:
+            return ledger.load_run(p, parent)
+        except (OSError, ValueError):
+            pass
+    return None
+
+
 def since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True, words: str = "", start: str | None = None) -> str:
     """What happened to a task between its first text and now, for an agent that never saw it: each follow-up as it was
     asked (follow-up.md; `fixes`: also what a review found, given to a fix round; not one that says what `words`, sent as
@@ -1447,10 +1458,7 @@ def since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True, wo
             pass
         if rec.get("went_on_from") or rec.get("fresh_session") or rec.get("run_id") == start:
             break                           # its brief.md holds all that was asked before it
-        try:
-            rec = ledger.load_run(p, rec["resumed_from"]) if rec.get("resumed_from") else None
-        except (OSError, ValueError):
-            break
+        rec = _earlier_words(p, rec)
     said = str((prev.get("result") or {}).get("summary") or "").strip() if report else ""
     parts, room = [], 12000                 # the newest first; what does not fit is named, never dropped in silence
     for x, where, found in asked:
@@ -1475,10 +1483,7 @@ def _unsent(p: Paths, prev: dict, words: str) -> str:
             text = ""
         if text and text not in words and text not in said:
             said.append(text)
-        try:
-            rec = None if new or not rec.get("resumed_from") else ledger.load_run(p, rec["resumed_from"])
-        except (OSError, ValueError):
-            break
+        rec = None if new else _earlier_words(p, rec)
     return UNSENT.format(said="\n\n".join(reversed(said))) if said else ""
 
 
@@ -1614,13 +1619,13 @@ def _words_of(p: Paths, run: dict, depth: int = 50) -> str | None:
     if run.get("went_on"):
         return ""
     before = wholejob.before(run)
-    if not run.get("fresh_session") or not before or not depth:
+    if not run.get("fresh_session") or not is_run_id(before) or depth <= 0:
         return None
     try:
         held = before                               # whose brief.md it was given (task_text)
-        while held and depth and not (p.runs / held / "brief.md").exists():
+        while is_run_id(held) and depth and not (p.runs / held / "brief.md").exists():
             held, depth = wholejob.before(ledger.load_run(p, held)), depth - 1
-        if not held or _words_of(p, ledger.load_run(p, held), depth - 1) is None:
+        if not is_run_id(held) or _words_of(p, ledger.load_run(p, held), depth - 1) is None:
             return None
         text = (p.runs / run["run_id"] / "brief.md").read_text(encoding="utf-8")
     except (OSError, ValueError, KeyError, AttributeError):
@@ -1632,7 +1637,7 @@ def _words_of(p: Paths, run: dict, depth: int = 50) -> str | None:
 def all_asked(p: Paths, rec: dict) -> str:
     """What a review goes by: the task and what people asked since, nothing that ccx or a review said."""
     run, seen = rec, set()
-    while isinstance(run, dict) and run.get("run_id") not in seen and (up := wholejob.before(run)):
+    while isinstance(run, dict) and run.get("run_id") not in seen and is_run_id(up := wholejob.before(run)):
         seen.add(run.get("run_id"))
         try:
             before = ledger.load_run(p, up)
@@ -1662,7 +1667,8 @@ def asked_here(p: Paths, rec: dict, snap: dict | None) -> str | None:
         if run.get("went_on_from") or run.get("fresh_session"):      # a new session began in that part: what it was asked is in its brief.md
             return all_asked(p, rec)
         seen.add(run.get("run_id"))
-        run = ledger.look_record(p.runs / str(run.get("resumed_from")) / "run.json")[0] if run.get("run_id") != first else None
+        parent = run.get("resumed_from")
+        run = ledger.look_record(p.runs / parent / "run.json")[0] if run.get("run_id") != first and is_run_id(parent) else None
     return since_then(p, rec, report=False, fixes=False, start=snap.get("began_in") or start).removeprefix(ASKED_THEN) or None
 
 
@@ -2284,7 +2290,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # the review the person asked for, which a later resume inherits; a review fix round (forced "on")
         # keeps the setting of the run it fixes
         **({"reviewer": req.reviewer} if req.reviewer else {}),
-        **({"job_limits": req.job_limits} if req.job_limits is not None else {}),
+        **joblimits.saved(req, prev_for_settings),
         "review_mode": ((prev or {}).get("review_mode") or "auto") if req.review_round else req.review,
         "shared_context": shared_meta,
         "user_words": words_meta,
@@ -3402,8 +3408,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["stopped_midway"] = takeover.by_hand(req, record, oc, session, could, ended)
         except Exception as e:  # noqa: BLE001 — a hint only: the run has ended and its result still has to be written
             print(f"ccx: no command to go on with was worked out ({type(e).__name__}: {e})", file=sys.stderr)
+    agent_over = False  # an incomplete look can also leave agent_running empty
     if oc and record["attempts"] and not itself:     # for who goes on with the job in another run: they look again, so no wait here
-        takeover.itself_at_work(record, ended, cli, wait=0)
+        agent_over = takeover.itself_at_work(record, ended, cli, wait=0, closing=True) is None and ended[0] is not None
         if record.get("agent_running"):              # the checks and reviews below may take long, and be cut off
             _write_record(run_dir, record)
     kept_back = kept_back or (oc.error if oc else None) or "stopped before it started"
@@ -3601,7 +3608,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record["stop_requested"] = True
     dispatch.receipt(record)
     _write_record(run_dir, record)
-    ledger.append(p, record)
+    ledger.append(p, {**record, "agent_over": agent_over})  # only the ledger needs this if run.json is later damaged
     beat.done = True
     # #1132: the heartbeat lasts until the row is written, so a slow closing step (git_pending.finish) on another
     # machine is not taken for a dead closer (recover._holder_gone); a way out before here stops it too (_with_beat)
