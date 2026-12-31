@@ -97,14 +97,14 @@ def _named_beside(cmd: str, files: list[str], folder: str) -> list[str]:
     text = cmd.replace("\\ ", " ").replace("\\", "/").casefold()
     text = re.sub(r"""\b(?:cd|pushd)\s+(?:/d\s+)?(?:"[^"]*"|'[^']*'|[^\s;&|)]+)""", " ", text)
     itself = rf"\.\./{re.escape(folder.casefold())}(?![\w.-])"                      # the second repository
-    # `node ../client`, `go run -C ../client .`: which file at its top is started is not worked out
-    started = re.search(rf"\b(?:node|go\s+run)\b[^;&|]*{itself}(?!/\w)", text)
+    # `node ../client`, `cd ../client && node .`, `go run ./cmd/x`: which file of a folder is started is not worked out
+    started = re.search(rf"""\bgo\s+run\b|\bnode\b(?![^;&|]*--test)[^;&|]*[\s"'](?:\.|{itself})/?(?=["'\s;&|)]|$)""", text)
     text = re.sub(itself, "..", text)
 
     def its(n: str) -> list[str]:
         p = PurePosixPath(n.casefold())
         return [p.name, p.stem, *([p.parent.name] if p.stem in ("__main__", "index") and p.parent.name else [])]
-    return [n for n in files if n == "__main__.py" or started and "/" not in n or any(re.search(rf"(?<![\w-]){re.escape(x)}(?![\w-]|/[\w.])", text) for x in its(n))]
+    return [n for n in files if n == "__main__.py" or started and ("/" not in n or n.endswith(".go")) or any(re.search(rf"(?<![\w-]){re.escape(x)}(?![\w-]|/[\w.])", text) for x in its(n))]
 
 
 def _count(check: dict) -> int:

@@ -507,7 +507,9 @@ class TestIsItDone(TwoFolders):
                                  ("npm --prefix ../client test", "client.ts", False), (r"python ..\client\verify.py", "verify.py", True),
                                  (r"python ../client/my\ verify.py", "my verify.py", True), ("python ../client/tool/", "tool/__main__.py", True),
                                  ("python ../client", "__main__.py", True), ("node ../client", "index.js", True),
-                                 ("go run -C ../client .", "client.go", True), ("node ../client/tests/run.js", "api.js", False), ("bash -c 'cd ../client && ./检查.sh -v'", "检查.sh", True)):
+                                 ("go run -C ../client .", "client.go", True),
+                                 ("cd ../client && node .", "index.js", True), ("go run -C ../client ./cmd/verify", "cmd/verify/main.go", True),
+                                 ("node --test ../client", "api.js", False), ("node check.js", "api.js", False), ("node ../client/tests/run.js", "api.js", False), ("bash -c 'cd ../client && ./检查.sh -v'", "检查.sh", True)):
             with self.subTest(cmd):
                 self.assertEqual(check_reach._named_beside(cmd, [file], "client"), [file] * named)
 
