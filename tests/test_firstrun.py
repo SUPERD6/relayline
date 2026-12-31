@@ -61,6 +61,26 @@ class TestFirstDelegation(FirstEnv):
             self.assertEqual((out["tier"], len(self.calls())), ("T1", n))
             self.assertIn("names who does it", out["route"]["cheaper_self"])
 
+    def test_it_is_not_drawn_to_measure_what_delegating_saves(self):
+        out = self.j("run", "--from", "claude", "--to", "codex", "--b", "1", "--mode", "read", "Summarise README.md in three lines",
+                     env={"CCX_AB_RATE": "1"})
+        self.assertNotIn("delegated", out)
+
+    def test_a_role_names_nobody(self):
+        self.j("roles", "set", "build", "codex:auto:auto")
+        small = ("run", "--role", "build", "--mode", "read", "Summarise README.md in three lines")
+        self.assertIn("--to codex", self.j(*small)["hint"])
+        self.assertNotIn("delegated", self.j(*small, "--to", "codex"))
+
+    def test_a_batch_says_it_too(self):
+        words = "Summarise README.md in three lines"
+        plan = Path(self.tmp.name) / "plan.json"
+        plan.write_text(json.dumps({"tasks": [{"id": "a", "brief": words, "mode": "read"}, {"id": "b", "brief": words, "mode": "read", "to": "codex"}]}))
+        r = self.ccx("batch", str(plan))
+        self.assertIn('\\"to\\": \\"codex\\"', r.stdout, r.stderr)
+        self.assertIn("ccx: b: small enough", r.stderr)
+        self.assertEqual(len(self.calls()), 1)
+
     def test_a_small_task_handed_into_a_listed_project_goes_to_who_is_named(self):
         root = Path(self.tmp.name) / "ws"
         (root / "alpha" / ".git").mkdir(parents=True)

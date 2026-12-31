@@ -13,6 +13,7 @@ right 12/30 against 25/30 done by the lead itself, at 3.1 times the cost per suc
   a piece of a split you asked for (`ccx q run`). The same holds when your AI names it for you (`ccx run --to codex`, or
   `to` in [the MCP tools](mcp-jobs.md)), with `--project` and `--autonomy` too. Only a very small task that names
   nobody is turned back, and the answer says how to give it out all the same: name who does it, or `--force`.
+  A role (`--role`) names nobody.
 - **It is one rule for every tier.** `save` and `cheapest` (`policy.picked`) used to send small tasks out as well, and
   `balanced` a one-file task with a long brief; now they do so only when this switch is off or in the cases below.
 - It is not applied, and routing goes on as before, when your AI's own quota is nearly used up, when its conversation is
@@ -29,7 +30,7 @@ Both default to false. Existing commands, options, JSON meanings and exit codes 
 
 | Setting | Opt-in behavior |
 | --- | --- |
-| `routing.small_self_run` | Before `ccx run` starts or detaches, reuse the `routing.small_self` sizing rule. A known lead (not a ccx sub-agent, user or unknown caller) receives `state="small_self"`, `delegated=false`, advice and a `--force` hint. Exit 0 means nothing was delegated, as for the existing routing refusal. |
+| `routing.small_self_run` | Also for a task that names who does it: before `ccx run` starts or detaches, reuse the `routing.small_self` sizing rule. A known lead (not a ccx sub-agent, user or unknown caller) receives `state="small_self"`, `delegated=false`, advice and a `--force` hint. Exit 0 means nothing was delegated, as for the existing routing refusal. |
 | `routing.strict_escalate` | In `ccx/plan.py`, unchecked writes and briefs matching the strict-interface rule skip the cheapest configured T1 rung (also Codex gpt-6-luna low). Stronger starts stay unchanged. This floor applies even with `--no-escalate`; it is not a retry. |
 
 Run sizing uses `--files` or existing file paths named in the brief (documents alone

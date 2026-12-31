@@ -306,6 +306,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     tradeoff = spec.get("tradeoff") or cfg["defaults"].get("tradeoff", "save")
     policy_tier = spec.get("tradeoff") or picked_tier(cfg) or tradeoff
     route = {"tradeoff": tradeoff}
+    named = to != "auto" and (not spec.get("role") or "--to" in (spec.get("explicit") or ()))      # a role names nobody
     if pool_note:
         route["auto_note"] = pool_note
     from ..self_first import decision
@@ -313,7 +314,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     if gate is not None:
         route["self_first"] = gate
         if gate["applied"]:
-            route["advice"] = "do-it-yourself: " + gate["why"]
+            route.update(advice="do-it-yourself: " + gate["why"], insist=NAME_WHO)
             return None, route
     if spec.get("no_ab"):                     # kept in the ledger: ledger.is_eval leaves such runs out
         route["no_ab"] = True
@@ -434,7 +435,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
             if pk.get(key):
                 route[key] = pk[key]
         too_small = bool(pk.get("advice")) and pk["advice"].startswith("do-it-yourself")
-        if too_small and not spec.get("force") and (to != "auto" or spec.get("goes_on")):
+        if too_small and not spec.get("force") and (named or spec.get("goes_on")):
             if not spec.get("goes_on"):
                 route["cheaper_self"] = NAMED_TO_NOTE
         elif pk.get("advice") and not spec.get("force"):
@@ -445,7 +446,8 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         # only the run of a proposal the person's picked tier pre-authorised skips the random A/B self-run and the
         # trial (the tier decided who does it). A plain --tradeoff (project-manager passes --tradeoff save) is a
         # model pick and keeps A/B and the H11 trial exactly as before
-        explicit = bool(spec.get("tier_preauth") or spec.get("goes_on"))         # nor does a job that is under way
+        # nor does a job that is under way, nor a small one that goes out only because it names who does it
+        explicit = bool(spec.get("tier_preauth") or spec.get("goes_on") or route.get("cheaper_self"))
         tr = (trial.active(p) if reads_lead(caller) and not spec.get("force") and not spec.get("no_ab")
               and not explicit else None)
         if tr:                                # H11: a formal comparison is running: balanced halves
@@ -473,7 +475,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     if why:
         route["why"] = why
     if tier == "T0" and not spec.get("force") and not spec.get("goes_on"):
-        if to != "auto":
+        if named:
             route["cheaper_self"] = NAMED_TO_NOTE
         else:
             route.update(advice="do-it-yourself: delegating costs more than the task", insist=NAME_WHO)
@@ -546,7 +548,7 @@ def _named_unrated_tier(cfg: dict, agent: str, kind: str, b: float) -> tuple[str
 
 # A task this small is turned back only while nobody was named for it. Naming the AI is the choice, whoever types or passes
 # it on: a person, a leading AI, a program over MCP, into a listed project or not.
-NAMED_TO_NOTE = "small enough that doing it yourself would be cheaper; delegated anyway because --to names who does it"
+NAMED_TO_NOTE = "small enough that doing it yourself would be cheaper; delegated anyway because it names who does it"
 NAME_WHO = "to"             # route["insist"]: what to name to have it given out all the same
 
 

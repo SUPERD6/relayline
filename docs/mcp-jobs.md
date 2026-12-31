@@ -191,7 +191,7 @@ settings in the repository that the chosen AI would start programs from: a read 
 earlier one changed them ([threat model](threat-model.md#settings-a-repository-brings-itself)). `for_the_person` then holds a few lines for
 you, with the one that is for you to type. Such a read job where ccx cannot look through the settings answers `not started`: give it to another AI. A job that changed settings which make git start a program ends as `failed`, with the
 line for you to type at the end of `git_settings`; each job after it answers `needs the person`, with that line at the end of `why`. A very small task without `to` can come back as `not started` with
-the reason that doing it yourself is cheaper; with `to`, the AI it names gets it.
+the reason that doing it yourself is cheaper; with `to`, the AI it names gets it, unless `routing.small_self_run` is on (off as shipped; [small tasks](small-tasks.md)).
 
 An accept or reject given here is a view. It is shown with the job and is not the person's verdict.
 

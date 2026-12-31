@@ -2218,8 +2218,11 @@ def cmd_batch(a) -> int:
             continue
         older += _not_considered(route)
         if kw is None:
-            skipped.append({"id": t.get("id"), "advice": route.get("advice")})
+            skipped.append({"id": t.get("id"), "advice": route.get("advice"),
+                            **({"hint": 'name who does it in the plan ("to": "codex", for example) to delegate anyway'} if route.get("insist") else {})})
             continue
+        if route.get("cheaper_self"):
+            print(f"ccx: {t.get('id')}: {route['cheaper_self']}", file=sys.stderr, flush=True)
         # a plan file's check is data: it runs only a command check.plan_commands lists (ccx/plan_check.py)
         check, not_run = plan_check.resolve(t.get("check"), cfg)
         r = Request(brief=t["brief"], mode=t["mode"], mode_source=t["mode_source"], mode_why=t["mode_why"],

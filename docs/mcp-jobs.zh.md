@@ -156,7 +156,7 @@ python -I -S -B ccx/mcp_handoff.py practice --folder ../ccx-practice --actor hom
 `plan_only` 这时仍会说打算交给谁，AI 可以先告诉你再由你定。仓库自带的设置会让选中的那家 AI 启动程序，
 因此被停下的活也先回答 `needs the person`：只读的活派给不能不加载这些设置的那家，或者之前的活改过这些设置（见[威胁模型](threat-model.zh.md#仓库自带的设置)）。
 这时 `for_the_person` 里是给你看的几行话，其中一行命令留给你自己输入。这样的只读活里，ccx 看不清设置时回答 `not started`：换一家 AI 做。活改了会让 git 启动程序的设置，
-就以 `failed` 结束，要你输入的命令写在 `git_settings` 的末尾；之后的每件活都先回答 `needs the person`，命令写在 `why` 的末尾。很小、又没写 `to` 的活可能回答 `not started`，理由是自己做更划算；写了 `to` 就交给那一家。
+就以 `failed` 结束，要你输入的命令写在 `git_settings` 的末尾；之后的每件活都先回答 `needs the person`，命令写在 `why` 的末尾。很小、又没写 `to` 的活可能回答 `not started`，理由是自己做更划算；写了 `to` 就交给那一家，除非你开了 `routing.small_self_run`（出厂关着，见[小活](small-tasks.zh.md)）。
 
 在这里说的接受或不接受只是一个看法，会跟活一起显示，不算人的结论。
 
