@@ -2737,6 +2737,45 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     folders are not linked, and it says so.
   - The clean copies made for `[check] baseline` and `sensitivity` get the same files, by the list as it was before the
     work.
+- One command that gets every new worktree ready before its agent starts (experimental: tried with stand-in AI tools only):
+  `ccx project prepare "npm ci"`. `ccx project prepare` shows it, `--off` stops it. **Without one nothing runs**, as before.
+  It holds for the repository: said in one worktree, it runs in every new one, also of a bare repository.
+  - It is kept in ccx's own folder, not in the project: nothing in a repository can switch one on. A sub-agent cannot set
+    it; when the AI you talk to does, you are asked or told, as for other settings that let more happen by themselves.
+  - It runs in the new worktree as a check does: without the keys that checks do not get, for at most 15 minutes, and `ccx stop`
+    ends it, and `ccx stop --all` names what it left running (not on Windows, where that is ended too). What it prints is kept in the run's folder as `prepare.stdout.log` and `prepare.stderr.log`.
+  - When it does not end well, no agent starts and nothing is spent; it says what the command printed. A piece of a list
+    stays waiting. The new worktree stays there to look at; `ccx project prune` lists it. A yes for this one run is used up by then.
+  - The same when it changed files that git does not ignore: they would be taken for the agent's work and committed with it.
+    `npm install` may rewrite the lock file, `npm ci` does not.
+  - Not where the new worktree would be inside a checkout of the project: with `worktree.location = "inside"`, or when you start ccx
+    in a worktree that is in the main checkout itself (`.claude/worktrees/...`). `npm ci` and its like look for a project in the
+    folders above too, and from a branch without a `package.json` they would empty the main checkout's `node_modules`. No agent
+    starts then; `ccx config set worktree.location` with a folder outside puts it right.
+  - Plain `pip install` goes where it goes for you: into the environment that is switched on, not into the worktree. Give it one
+    there, in one line: `python -m venv .venv && .venv/bin/pip install -e .` (Windows: `.venv\Scripts\pip`). With
+    that, a change to any script of the project asks you again.
+  - A piece of a list that goes on from pieces nobody has accepted yet (`ccx q nod`) gets the command run on their work. When they
+    changed a list of packages (a lock file, `requirements.txt`, the dependencies in `package.json` and their like, or a file the
+    command itself names), it does not run: look at them and accept them first. Such a piece waits by itself, the others go on. With
+    `--from-branch` you name the branch yourself, so its lists of packages are not compared.
+  - When the project makes something else of the command than when you gave it (the script it starts was changed, or this
+    branch has another one), it does not run and no agent starts. The message names what differs and how you agree to it as it is
+    there (`--cwd` with that worktree); what you agreed to before still holds for the other branches.
+  - Of `npm ci`, `yarn`, `pnpm install`, `uv sync`, `pip install -e .` and their like only what they start of the project's own
+    counts, in every folder of it that can be installed: scripts such as `postinstall`, `setup.py`, how `pyproject.toml` says it is
+    built, settings such as `.npmrc`, and the files that these name. When such a script starts a tool that may run any other
+    script of the project (`turbo run build`), those count too. Not looked at: what such a file loads in its turn, the
+    module that setuptools takes the version from (`attr`), and the packages that a changed lock file, list of dependencies or `requirements.txt` names, nor
+    where that says to get them (the lists of packages do count after pieces of a list that nobody has accepted yet, see above).
+  - A program that the command leaves running, such as a build daemon, is taken for one that the agent left
+    running: when the agent was cut short, a list does not start that piece again until the program has ended.
+  - husky and simple-git-hooks are told to leave git's hooks alone there (`HUSKY=0`; tried with real npm and husky 9). Another tool
+    that sets hooks up makes ccx hold the repository until you have looked, as after a check.
+  - The clean copies made for `[check] baseline` and `sensitivity` do not get it: a check that fails there says `unknown`.
+  - With such a command, dependency folders named in `.worktreeinclude` are not linked: `npm ci` would empty the main
+    checkout's through the links. The other files are brought.
+  - `ccx run --worktree --dry-run` shows it. A resumed run goes on in its worktree; it runs there again only when it did not end well before.
 - A sub-agent cannot delegate again (`CCX_DEPTH`, and the processes above the command). `[defaults] max_depth = 2`
   (experimental: checked with stand-in CLIs only) lets it hand parts on once more, and its task then says so: only
   with `ccx run`, and how many levels are left. A read run and one with `--no-subagents` are still told not to. ccx

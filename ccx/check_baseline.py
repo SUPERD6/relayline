@@ -459,6 +459,8 @@ class Checks:
             # what this check too had to do without; one that passed did not want for it
             if not check["passed"] and (missing := worktree_files.left_out(self.record.get("worktree_files"))):
                 start = {**start, "not_there": missing}
+            if was := self.record.get("prepared"):
+                start = {**start, "not_there": f"`{was['cmd']}` did not run in the clean copy it was tried in"}
             baseline = {"cmd": cmd, **run_baseline(start, cmd, self.run_dir, self.timeout, self._as_agreed, name,
                                                    self.stop_file)}
             self.baselines[cmd] = baseline

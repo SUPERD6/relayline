@@ -5,6 +5,7 @@ import io
 import itertools
 import json
 import shutil
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
@@ -97,6 +98,33 @@ class TestARealList(HandOn):
         self.run_list()
         self.assertEqual((self.item(both)["status"], set(self.built_on(both))), ("done", {a, b}))
         self.assertEqual({x["id"] for x in self.accept("--all-ready")["accepted"]}, {a, b, both})
+
+    def test_the_prepare_command_runs_on_the_work_of_the_pieces_before_and_not_on_what_they_changed_about_it(self):
+        (self.work / "get.py").write_text("import os; open('ready.txt', 'w').write(str(os.path.exists('one.txt')))\n", encoding="utf-8")
+        (self.work / "package.json").write_text('{"name": "x"}', encoding="utf-8")
+        (self.work / ".gitignore").write_text("ready.txt\n", encoding="utf-8")
+        git(self.work, "add", "get.py", "package.json", ".gitignore")
+        git(self.work, "commit", "-qm", "how it is made ready")
+        self.j("project", "prepare", f'"{Path(sys.executable).as_posix()}" get.py')
+        changed = {"script": "get.py=print(1)", "packages": 'package.json={"dependencies": {"y": "1"}}', "scripts": 'package.json={"name": "x", "scripts": {"t": "1"}}'}
+        firsts = {w: self.q("add", w, "--brief", f"piece <{w}> WRITE[{what}] WRITE[one.txt=1]", "--to", "codex", "--mode", "write", "--check",
+                            "git grep --untracked -q 1 -- one.txt")["id"] for w, what in changed.items()}
+        after = {w: self.writer(f"after-{w}", "--dep", i) for w, i in firsts.items()}
+        alone = self.writer("alone")
+        self.q("nod")
+        got = {r["id"]: r for r in self.run_list()["results"]}
+        self.assertEqual({w: self.item(i)["status"] for w, i in firsts.items()}, dict.fromkeys(firsts, "done"), got)
+        # another one goes on; each that waits does so alone, is no failure and says what to do
+        self.assertEqual([self.item(i)["status"] for i in (alone, after["scripts"], after["script"], after["packages"])], ["done", "done", "todo", "todo"], got)
+        self.assertEqual((Path(self.item(after["scripts"])["worktree"]) / "ready.txt").read_text(encoding="utf-8"), "True")
+        for w, name, then in (("script", "get.py", "--cwd"), ("packages", "package.json", "ccx q accept")):
+            self.assertEqual((got[after[w]]["refused"], self.item(after[w]).get("failures") or 0), ("prepare", 0))
+            self.assertIn(name, got[after[w]]["skipped"][:200])
+            self.assertIn(then, got[after[w]]["skipped"])
+            self.assertFalse([c for c in self.calls() if f"piece <after-{w}>" in c["prompt"]])
+        self.accept(firsts["packages"])                                     # that is the person's look at it
+        self.run_list()
+        self.assertEqual(self.item(after["packages"])["status"], "done")
 
     def test_it_does_not_start_when_the_first_was_changed_after_the_round_began(self):
         """`--lanes` settles on the pieces of a round before the first of them starts."""

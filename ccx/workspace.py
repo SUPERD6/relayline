@@ -371,7 +371,7 @@ def _resolve_base(root: Path, cfg: dict, base: str) -> tuple[str | None, dict]:
 
 def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | None = None,
                   base: str | None = None, from_branch: str | None = None, branch_preview: dict | None = None,
-                  name_start: str | None = None) -> Path:
+                  name_start: str | None = None, link: bool = True) -> Path:
     """A new worktree on a branch of its own (`branch_name`) in the configured location (beside the repo by default), started from
     `base`: head = the local HEAD, upstream = the current branch's upstream; None = [worktree] base (default head).
     `from_branch` instead pins an existing local or remote-tracking branch without fetching.
@@ -431,7 +431,7 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
             except OSError:
                 pass
             time.sleep(0.2 * (n + 1))         # the other process is mid-add: give it a moment to finish
-    if brought := worktree_files.bring(root, wt):
+    if brought := worktree_files.bring(root, wt, link=link):
         print(worktree_files.note(brought), file=sys.stderr)
         if base_info is not None:
             base_info["worktree_files"] = brought
