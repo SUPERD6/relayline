@@ -1559,7 +1559,7 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
     先停住这个仓库，等你看过，和验收命令改了钩子时一样。
   - 给 `[check] baseline` 和 `sensitivity` 用的干净副本里不跑它：检查在那里没过，就写 `unknown`。
   - 设了这条命令，`.worktreeinclude` 里点名的依赖文件夹就不链接了：`npm ci` 会顺着链接把主检出里的清空。其他文件照带。
-  - `ccx run --worktree --dry-run` 会显示它。接着做的运行留在原来的 worktree 里，不会再跑一遍。
+  - `ccx run --worktree --dry-run` 会显示它。接着做的运行留在原来的 worktree 里，只有上次没跑成才再跑一遍。
 - 子智能体不能再派子智能体（看 `CCX_DEPTH`，也看这条命令上面的进程）。`[defaults] max_depth = 2`（实验性：只用假智能体 CLI 核对过）允许它再派一层，这时任务开头会写明：只能用 `ccx run` 派，还能派几层。只读任务和带 `--no-subagents` 的，照旧写不许转派。别的权限 ccx 不会替你放开：按出厂设置，Claude 子智能体不许运行 `ccx`（要在 `[permissions.claude] write` 里加 `Bash(ccx:*)`），Codex 的沙箱也不让 `ccx run` 写 ccx 自己的文件夹、不让联网。被拒时，开头的话让它自己做那一部分。
 - `ccx sync` 默认只预演。真改时每个被改的文件当天先备份一次。Codex 的 `config.toml` 只追加一个带标记的 hook 块，写入前先用 TOML 解析器检查。MCP 一律通过两边官方 CLI 添加。
 - 不读取、不复制任何账号凭据。

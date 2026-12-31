@@ -44,12 +44,14 @@ OWN = {"ci", "install", "i", "add", "remove", "update", "up", "upgrade", "pack",
 # these get what the project depends on, and start of the project's own what HOOKS and its build files say (`_install`); "": `yarn`
 INSTALLS = {"ci", "install", "i", "clean-install", "install-clean", "sync", ""}
 PY_INSTALLS = {"pip", "pip3", "uv", "poetry", "pdm", "pipenv", "rye", "pixi", "hatch"}
+ON_WINDOWS = (".cmd", ".bat", ".exe", ".com", ".ps1")          # it takes such a one from the folder it is in first
 PARTS = {"package.json", "pyproject.toml", "setup.py", "setup.cfg", "binding.gyp"}          # a folder with one of these can be installed
 SETTINGS = (".npmrc", ".yarnrc", ".yarnrc.yml", "bunfig.toml", "pnpm-workspace.yaml", ".pnpmfile.cjs", "pnpmfile.js", "binding.gyp",
-            "setup.py", "setup.cfg", "hatch_build.py", "uv.toml", "pip.conf", "pip.ini")          # an install takes orders from these too
+            "setup.py", "setup.cfg", "hatch_build.py", "hatch.toml", "uv.toml", "pip.conf", "pip.ini")          # an install takes orders from these too
 MORE_HOOKS = {"dependencies", "predependencies", "postdependencies", "pnpm:devPreinstall"}          # beside HOOKS
-HOOKS_KNOWN = {"husky", "patch-package", "simple-git-hooks", "lefthook", "is-ci"}          # started by such a script, these start none of the project's
+HOOKS_KNOWN = {"husky", "patch-package", "simple-git-hooks", "is-ci"}          # started by such a script, these start none of the project's
 NO_BUILD = {"ruff", "pytest", "mypy", "pyright", "black", "isort", "coverage", "pylint", "bandit", "codespell", "tox", "nox"}          # [tool.x] of a pyproject.toml
+NO_BUILD_IN = {"poetry": {"scripts", "plugins", "version", "dependencies", "group", "extras"}, "hatch": {"version", "envs", "publish"}, "setuptools": {"dynamic"}}          # and [tool.x.y]
 HOOKS = {"preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"}          # what an install starts by itself
 NPM = {"run", "run-script", "test", "t", "tst", "start", "stop", "restart"}          # and of npm, the only words that start a script
 FOLDER = {"--prefix", "-C", "--cwd", "--dir", "--directory"}               # of a package manager or make: where its file is
@@ -267,7 +269,7 @@ class _Behind:
     held: {"=name" or "~name": digest}, see `moved`; files: those that count as a whole."""
 
     def __init__(self, root: Path):
-        self.root, self.held, self.lines, self.files, self.seen, self.every, self.names, self.open, self.installs = root, {}, [], [], set(), set(), set(), False, False
+        self.root, self.held, self.lines, self.files, self.seen, self.every, self.names, self.open, self.installs, self.hook = root, {}, [], [], set(), set(), set(), False, False, False
 
     @property
     def shown(self) -> str:
@@ -347,7 +349,10 @@ class _Behind:
             behind = [y for t in behind for y in ([t[:2], t[2:]] if re.match(r"-[Cf].", t) else [t])]
         words = {t.partition("=")[0] for t in toks}
         at = Path(os.path.normpath(here / next((b for a, b in zip(behind, behind[1:]) if a in FOLDER), next((t.partition("=")[2] for t in behind if t.partition("=")[0] in FOLDER and "=" in t), "."))))
-        if self.installs and not unknown and (ran in HOOKS_KNOWN or self._install(toks, i, here, deep)):
+        if self.hook and not unknown and (ran in HOOKS_KNOWN or ran == "lefthook" and behind == ["install"]) and not any(
+                os.path.isfile(here / x) for x in (toks[i], *(ran + y for y in ON_WINDOWS))):
+            return
+        if self.installs and not unknown and self._install(toks, i, here, deep):
             return
         done = False                                       # followed to its end
         if words & MANY or any("*" in t for t in toks):    # every part of the project that has one, every file that is like it
@@ -367,8 +372,8 @@ class _Behind:
                 self._line(at / "package.json", k, v, deep)
         if done:
             return
-        if self.installs and not unknown and (ran in NODES or PYTHON.fullmatch(ran)) and behind and (f := Path(os.path.normpath(here / behind[0]))).suffix.lower() in CODE and self._own(f):
-            self._run_files(toks, i, here, deep)           # `node scripts/post.js`: that file counts, whole
+        if self.hook and not unknown and (ran in NODES or PYTHON.fullmatch(ran)) and behind and (f := Path(os.path.normpath(here / behind[0]))).suffix.lower() in CODE and self._own(f):
+            self._run_files(toks, i, here, deep)           # `"postinstall": "node scripts/post.js"`: that file counts, whole
             if f in self.seen:
                 return
         self.open = True
@@ -391,8 +396,9 @@ class _Behind:
         if ran not in PACKAGES | PY_INSTALLS or (words or [""])[0] not in INSTALLS or not words and ran != "yarn":
             return False
         # one of that name in the project itself runs in its place: from the folder it is started in, on Windows also without `./`
-        own = [here / toks[first], *(here / (ran + x) for x in (".cmd", ".bat", ".exe", ".com", ".ps1")), *((here / f"{ran}.py", here / ran / "__main__.py") if module else ())]
-        if any([self._whole(f) for f in own if self._own(f)]) or any(f in self.seen for f in own):
+        own = [here / toks[first], *(here / (ran + x) for x in ON_WINDOWS), *((here / f"{ran}.py", here / ran / "__main__.py") if module else ())]
+        own = [f for x in own if self.root in (f := Path(os.path.normpath(x))).parents and self._own(f)]
+        if any([self._whole(f) for f in own]) or any(f in self.seen for f in own):
             self.open = True
         self._run_files(toks, first, here, deep)
         for t in toks[:first]:                             # `npm_config_script_shell=./sh npm ci`
@@ -409,7 +415,9 @@ class _Behind:
                 self._mentioned(_text(f), d)
         if node:
             for k, v in _used(_scripts(d), sorted(HOOKS | MORE_HOOKS)).items():
+                self.hook, was = True, self.hook
                 self._line(d / "package.json", k, v, deep)
+                self.hook = was
         f = d / "pyproject.toml"
         try:
             said = tomllib.loads(_text(f))
@@ -420,6 +428,10 @@ class _Behind:
         said = {k: v for k, v in said.items() if k not in ("project", "dependency-groups")}
         if isinstance(said.get("tool"), dict):
             said["tool"] = {k: v for k, v in said["tool"].items() if k not in NO_BUILD}
+            for k in NO_BUILD_IN.keys() & said["tool"].keys():
+                if isinstance(v := said["tool"][k], dict):
+                    said["tool"][k] = {x: y for x, y in v.items() if x not in NO_BUILD_IN[k]}
+            said["tool"] = {k: v for k, v in said["tool"].items() if v}
         if said := {k: v for k, v in said.items() if v}:
             text = json.dumps(said, sort_keys=True, default=str, ensure_ascii=False)
             self.held[f"={self._name(f)} (how it is built)"] = _sum(text)
@@ -435,7 +447,7 @@ class _Behind:
     def _mentioned(self, text: str, here: Path) -> None:
         """The script files of the project that a text names, by path or as a Python module."""
         for t in dict.fromkeys(re.findall(r"[\w./\\@-]+", text)):
-            for x in (t, t.replace(".", "/") + ".py") if "." in t or "/" in t else (t + ".py",):
+            for x in (t, *(m.replace(".", "/") + ".py" for m in (t, t.rpartition(".")[0]) if m)):          # `tools.build.Build`: a class in one
                 f = Path(os.path.normpath(here / x.replace("\\", "/").lstrip("/")))
                 if (f.suffix.lower() in CODE or not f.suffix and _starts(f)) and self.root in f.parents and self._own(f):
                     self._whole(f)

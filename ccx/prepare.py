@@ -107,8 +107,12 @@ def as_now(p: Paths, wt: Path, had: dict) -> dict:
     """Of the run that another one goes on from: when the command never ended well there, the one that is agreed to now."""
     if "seconds" in had:
         return had
-    now = agreed(p, wt)
-    return {**had, "cmd": now["cmd"]} if now else {}
+    if now := agreed(p, wt):
+        return {**had, "cmd": now["cmd"]}
+    if "had" in had and (made := sorted(_changes(wt) - {*had["had"]})):
+        raise NotReady(f"no agent was started: the prepare command `{had['cmd']}` left changes in {wt} that would be taken for the agent's "
+                       f"work: {_some(made)}. Take them away there, or start the task again in a new worktree")
+    return {}
 
 
 def _run(p: Paths, wt: Path, run_dir: Path, record: dict) -> None:
@@ -153,7 +157,7 @@ def ready(p: Paths, record: dict, run_dir: Path) -> None:
     except NotReady as e:
         # no session, no spend: not a piece of work in stats or the ui
         record.update(state="finished", ok=False, kind="refused", error=str(e), ephemeral=True,
-                      result={"status": "refused", "summary": str(e), "next_step": "put right what it names, then run this task again"})
+                      result={"status": "refused", "summary": str(e), "next_step": "tell the person what it says; once that is put right, run this task again"})
         ledger.write_record(run_dir, record)
         raise
 

@@ -2670,7 +2670,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   - The clean copies made for `[check] baseline` and `sensitivity` do not get it: a check that fails there says `unknown`.
   - With such a command, dependency folders named in `.worktreeinclude` are not linked: `npm ci` would empty the main
     checkout's through the links. The other files are brought.
-  - `ccx run --worktree --dry-run` shows it. A resumed run goes on in its worktree and does not run it again.
+  - `ccx run --worktree --dry-run` shows it. A resumed run goes on in its worktree; it runs there again only when it did not end well before.
 - A sub-agent cannot delegate again (`CCX_DEPTH`, and the processes above the command). `[defaults] max_depth = 2`
   (experimental: checked with stand-in CLIs only) lets it hand parts on once more, and its task then says so: only
   with `ccx run`, and how many levels are left. A read run and one with `--no-subagents` are still told not to. ccx

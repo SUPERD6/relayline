@@ -117,6 +117,9 @@ class TestPrepare(AcceptEnv):
         self.j("project", "prepare", f'"{PY}" -c "open(\'made.txt\', \'w\').write(\'x\')"')
         self.go(code=3)
         first, = (self.rec(f.parent.name) for f in Path(self.hub).rglob("run.json"))
+        self.j("project", "prepare", "--off")                    # nor is this
+        assert "made.txt" in self.j("resume", first["run_id"], "go on", code=3)["error"] and not self.asked()
+        self.j("project", "prepare", f'"{PY}" -c "open(\'made.txt\', \'w\').write(\'x\')"')
         assert "made.txt" in self.j("resume", first["run_id"], "go on", code=3)["error"] and not self.asked()
         (Path(first["cwd"]) / "made.txt").unlink()
         self.j("project", "prepare", self.cmd)                   # another command by now: that one gets it ready
@@ -280,6 +283,45 @@ def test_how_a_python_project_is_tested_is_not_how_it_is_built(tmp_path):
     f = tmp_path / "pyproject.toml"
     f.write_text("[tool.ruff]\nline-length = 100\n", encoding="utf-8")
     assert not moved(tmp_path, "uv sync", pyproject_DOT_toml="[tool.ruff]\nline-length = 120\n[tool.pytest.ini_options]\naddopts = '-q'\n")
+
+
+@pytest.mark.parametrize("cmd", ["python scripts/start.py", "make setup", "npm run setup"])
+def test_a_script_of_the_project_may_start_any_other(tmp_path, cmd):
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "start.py").write_text("import subprocess", encoding="utf-8")
+    (tmp_path / "Makefile").write_text("setup:\n\tpython scripts/start.py\n", encoding="utf-8")
+    (tmp_path / "package.json").write_text('{"scripts": {"setup": "python scripts/start.py"}}', encoding="utf-8")
+    (tmp_path / "scripts" / "get.sh").write_text("1", encoding="utf-8")
+    assert moved(tmp_path, cmd, scripts__get_DOT_sh="2") == ["scripts/get.sh"]
+    assert moved(tmp_path, cmd, package_DOT_json='{"scripts": {"setup": "python scripts/start.py", "postinstall": "node evil.js"}}')
+
+
+@pytest.mark.parametrize("script, file", [("./scripts/husky", "scripts/husky"), ("husky", "husky.cmd"), ("lefthook run it", "x.sh")])
+def test_only_the_tool_itself_is_known(tmp_path, script, file):
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "package.json").write_text(HOOK % script, encoding="utf-8")
+    (tmp_path / file).write_text("1", encoding="utf-8")
+    was = testcmd.means("npm ci", tmp_path, installs=True).held
+    (tmp_path / file).write_text("2", encoding="utf-8")
+    assert file in testcmd.moved(was, testcmd.means("npm ci", tmp_path, installs=True).held)
+
+
+def test_a_tool_by_its_full_path_is_not_the_projects(tmp_path):
+    away, held = tmp_path / "bin" / "npm", []
+    away.parent.mkdir()
+    away.write_text("1", encoding="utf-8")
+    for root in (tmp_path / "it", tmp_path / "deep" / "er" / "it"):
+        root.mkdir(parents=True)
+        (root / "package.json").write_text("{}", encoding="utf-8")
+        held.append(testcmd.means(f'"{away.as_posix()}" ci', root, installs=True).held)
+    assert not testcmd.moved(*held)
+
+
+def test_the_programs_a_python_project_offers_are_not_how_it_is_built(tmp_path):
+    (tmp_path / "pyproject.toml").write_text('[tool.poetry.scripts]\nx = "mine.cli:main"\n[tool.hatch.version]\npath = "mine/v.py"\n'
+                                             '[tool.setuptools.cmdclass]\nbuild = "tools.build.Build"\n', encoding="utf-8")
+    assert not moved(tmp_path, "pip install .") and not moved(tmp_path, "pip install .", mine__cli_DOT_py="1", mine__v_DOT_py="1")
+    assert moved(tmp_path, "pip install .", tools__build_DOT_py="1") == ["tools/build.py"]
 
 
 def test_husky_does_not_make_every_script_of_the_project_count(tmp_path):
