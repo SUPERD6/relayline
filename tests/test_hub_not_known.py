@@ -325,7 +325,7 @@ class TestWhatCcxPassesOn(Env):
             config.require_hub(p)
 
     def test_the_alarm_knows_who_named_the_hub(self):
-        with mock.patch.object(waitlist.alarm, "put") as put:
+        with mock.patch.object(waitlist.alarm, "here", return_value=True), mock.patch.object(waitlist.alarm, "put") as put:
             for env in ({}, {"CCX_HUB": str(self.hub)}):
                 with mock.patch.dict(os.environ, env):
                     waitlist.arm(config.paths(), {"runs": {"r": {"at": time.time() + 60}}, "lists": {}})

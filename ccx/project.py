@@ -538,6 +538,9 @@ def _work(handoffs: list, me: str) -> tuple | None:
                  and not h[2].startswith("# Handoff Receipt ")), None)
 
 
+work_in = _work             # ccx/went_on.py asks it too
+
+
 def _ask(root: Path, handoffs: list, me: str) -> str:
     """What goes after the heading of the newest one; the work may be in an older one."""
     if not (work := _work(handoffs, me)):

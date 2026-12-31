@@ -8,23 +8,29 @@ import contextlib
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
 
-from . import nod, oslock, queue as wq, standby, waitlist
+from . import alarm, nod, oslock, queue as wq, standby, waitlist
+from .agents import all_adapters
+from .childenv import INBOX, NATIVE_OWN
 from .config import load_config
 from .gitpaths import canonical
 from .gitstate import git
 from .jsonfile import atomic_json
+from .nested import inside_job
 from .queuerules import mode_of
 from .queueruns import runner
 from .receipt import clock
+from .runners import without_launcher_vars
 from .stop import dispatch_mark
+from .winproc import BACKGROUND, ON_ITS_OWN
 
 HELD_S = 1800.0                 # how long a list with another branch in its folder waits for the next look
 BEAT_S = 60.0                   # a sign of life of the `q run` at work, as delegate's for a run
-OFF = "not by itself: `ccx config set run.go_on true` once, and Windows starts it when its time has come"
+OFF = "not by itself: `ccx config set run.go_on lists` once, and it goes on when its time has come"
 WHY = {"limit": "quota", "branch": "branch"}        # why it waited -> why it was started, for receipt.alone; anything else: tried again
 
 
@@ -42,8 +48,10 @@ class Watch:
         self.came, self.off = bool(came) and came.get("why") != "news", False   # off: called off right after the alarm started it
         # a person's own `q run` goes by what is checked out now, one that ccx starts by what was when the last one ended
         self.itself = bool(came)
-        was = (waitlist.lists(p).get(self.key) or begun(p, root)).get("branch") if came else checked_out(self.root)
-        self.entry = {**how, "root": str(self.root), "at": None, "n": (came or {}).get("n", 0), "branch": was}
+        old = (waitlist.lists(p).get(self.key) or begun(p, root)) if came else {}
+        was = old.get("branch") if came else checked_out(self.root)
+        self.entry = {**how, "root": str(self.root), "at": None, "n": (came or {}).get("n", 0), "branch": was,
+                      "logins": old.get("logins") or [] if came else logins()}
 
     def elsewhere(self) -> str | None:
         """For Nod.elsewhere. Whether it goes on by itself, only `end` can say."""
@@ -89,6 +97,7 @@ class Watch:
         if self.begun:
             self._note(ended=True, over=due["why"] in ("done", "no nod"))
         at = why = None
+        kept = {}
         try:
             cfg = load_config(self.p)
             if not standby.on(self.p, cfg):
@@ -100,9 +109,10 @@ class Watch:
             if self.begun or not self.once and not runner(self.root):       # else another `q run` works on it, and sees to it
                 if not _put(self.p, self.key, at and {**self.entry, **at, "since": time.time()}):
                     at = None
+            kept = at and waitlist.lists(self.p).get(self.key)
         except (OSError, ValueError, oslock.Busy) as e:
             at, why = None, str(e)[:300] if due["next"] != "no" else None       # `ccx doctor` sees an alarm left behind
-        return words(self.p, {**self.entry, **at}, self.left_alone) if at else f"not by itself: {why}" if why else None
+        return words(self.p, kept or {**self.entry, **at}, self.left_alone) if at else f"not by itself: {why}" if why else None
 
     def over(self) -> None:
         """This process lets go of the queue. One that ended without a word was interrupted by a person (Ctrl+C), or `end` comes
@@ -172,7 +182,7 @@ def comes(p, root: Path) -> bool:
     """Will the alarm start a list it has an entry for: is that switched on, and is this one not billed per token?"""
     with contextlib.suppress(OSError, ValueError, AttributeError, TypeError):       # settings nobody can read: not promised
         cfg = load_config(p)
-        return cfg["run"].get("go_on") is True and not paid(root, cfg)
+        return standby.wanted(cfg) and not paid(root, cfg)
     return False
 
 
@@ -202,7 +212,54 @@ def words(p, e: dict, left_alone=lambda: False) -> str | None:
     at = held_up(root := Path(e["root"]), e, left_alone)
     if not comes(p, root):
         return at and by_hand(at)
-    return f"{by_itself(at) if at else 'by itself at ' + clock(e['at'])}; not wanted: ccx q nod --off"
+    if alarm.here() and not e.get("no_alarm"):
+        when = f"by itself at {clock(e['at'])}"
+    else:                                               # nothing rings: `kick`
+        when = f"by itself after {clock(e['at'])}, once a conversation begins or ccx's page (`ccx ui`) is open" + (
+            f" ({e['no_alarm']})" if e.get("no_alarm") else "")
+    return f"{by_itself(at) if at else when}; not wanted: ccx q nod --off"
+
+
+def kick(p) -> bool:
+    """Somebody is there: a conversation began, or ccx's page is open. A list whose time has come, or that a restart cut off, goes
+    on now, as when the alarm rings (commands/go_on.py, which looks at everything anew): there may be no alarm. Never raises."""
+    with contextlib.suppress(Exception):
+        if os.environ.get("CCX_PARENT_RUN") or not (lists := waitlist.lists(p)) or not standby.on(p, load_config(p)):
+            return False
+        if any(standby.list_gone(p, k, e) for k, e in lists.items()):       # its window was closed: after a restart nobody could tell
+            with contextlib.suppress(OSError, oslock.Busy):
+                _put(p, "", None)
+            lists = waitlist.lists(p)
+        now = time.time()
+        go = [e for k, e in lists.items() if ((e["at"] <= now) if e.get("at") else standby.list_cut(p, k, e)) and not runner(Path(e["root"]))]
+        if not go or inside_job(p, sure=True):
+            return False
+        with oslock.hold(p.state / "go-on-work.lock", 0.0, "going on by itself"):
+            pass                                        # else (Busy) one is at work, and sees to these when it can
+        _ring(p, set.intersection(*(set(e.get("logins") or ()) for e in go)))
+        return True
+    return False
+
+
+def logins() -> list[str]:
+    """The names of the variables here that say with whose login, or where, an AI tool works."""
+    return sorted({k.upper() for k in os.environ} & {n for names in NATIVE_OWN.values() for n in names})
+
+
+def _ring(p, may_have: set[str]) -> None:
+    """What the alarm starts, in a process that is nobody's child. It is not of the conversation or page that happens to be open: no
+    word of which that is, and no login (a key billed per token, say) but those the lists had when they were started."""
+    drop = {*INBOX, "CCX_LEAD", "CCX_LEAD_SESSION", *(set(logins()) - may_have), *(k for ad in all_adapters() for k in (*ad.lead_env, *ad.session_env))}
+    env = {k: v for k, v in without_launcher_vars(os.environ).items() if k.upper() not in drop}
+    subprocess.run([sys.executable, "-I", "-S", "-c", ON_ITS_OWN, sys.executable, *waitlist.command(p)], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=p.state, env=env, timeout=30, **BACKGROUND)
+
+
+def while_open(p, over: threading.Event) -> None:
+    """`kick`, now and as long as ccx's page is open."""
+    kick(p)
+    while not over.wait(BEAT_S):
+        kick(p)
 
 
 def agreed(p, root: Path, args: list[str]) -> dict:
@@ -276,26 +333,23 @@ def _put(p, k: str, e: dict | None, seen: dict | None = None) -> bool:
     like that any more. False: it may not go on by itself now, so it is off."""
     with waitlist.lock(p):
         got = waitlist.read(p)
-        if seen is not None and got["lists"].get(k) != seen:
+        if seen is not None and not waitlist.same(got["lists"].get(k), seen):
             return False
         ok = True
         if e and e["at"]:                               # called off just now, by whoever waited for this lock or had it before
             ok = standby.on(p, load_config(p)) and not dispatch_mark(p).exists() and stands(Path(e["root"]))
         if e and ok:
-            got["lists"][k] = e
+            got["lists"][k] = dict(e)
             if e["at"] is None:
                 _beat(p, k)
         else:
             got["lists"].pop(k, None)
         standby.look(p, got)
         try:
-            waitlist.arm(p, got)
-        except OSError:                                 # without this one: nothing may stay behind for it
-            if e and e["at"]:
-                got["lists"].pop(k, None)
-                with contextlib.suppress(OSError):
-                    waitlist.arm(p, got)
-            raise
+            waitlist.arm_or_say(p, got)
+        except OSError:
+            if k not in got["lists"]:                   # that one goes on without
+                raise
         finally:
             waitlist.write(p, got)
     return ok
@@ -311,6 +365,12 @@ def _beat(p, k: str) -> None:
     f = waitlist.beat(p, k)
     f.parent.mkdir(parents=True, exist_ok=True)
     f.touch()
+
+
+def _last_beat(p, k: str, cut: float) -> float:
+    with contextlib.suppress(OSError):
+        return min(cut, waitlist.beat(p, k).stat().st_mtime)
+    return cut
 
 
 def _when(root: Path, cfg: dict, due: dict) -> tuple[dict | None, str | None]:
@@ -359,6 +419,9 @@ def due(p, cfg: dict, failed, works, again: float, left_alone) -> list[dict]:
             continue
         with failed(k):
             if not e.get("cut") and (cut := standby.list_cut(p, k, e)):      # later nobody could tell
+                if not alarm.here() and now - _last_beat(p, k, cut) > standby.KEEP_S:       # when it began anew says nothing of when it stopped
+                    _put(p, k, None, e)
+                    continue
                 seen, e = e, {**e, "cut": cut}
                 if not _put(p, k, e, seen):
                     continue
@@ -404,7 +467,7 @@ def starts(p, one: dict) -> tuple[dict, dict] | None:
     with waitlist.lock(p):                              # a stop meanwhile waits for it
         got = waitlist.read(p)
         e = got["lists"].get(one["key"])
-        if (e != one["seen"] or not standby.on(p, load_config(p)) or dispatch_mark(p).exists() or runner(one["root"])
+        if (not waitlist.same(e, one["seen"]) or not standby.on(p, load_config(p)) or dispatch_mark(p).exists() or runner(one["root"])
                 or not stands(one["root"])):
             return None
         _beat(p, one["key"])

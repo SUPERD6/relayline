@@ -204,6 +204,7 @@ work = [
     "grantcheck",
     "guardrails",
     "handdown",
+    "handon",
     "handoff",
     "handoff_receipt",
     "leftcopy",
@@ -386,6 +387,7 @@ shells = [
     "ui",
     "ui_grants",
     "waitcount",
+    "went_on",
     "workbench_actions",
 ]
 # optional features that can be installed and removed: no earlier layer may import them, so that a missing or broken one

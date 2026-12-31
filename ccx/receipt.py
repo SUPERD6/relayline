@@ -298,7 +298,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     if "base_behind" in record:
         out["base_behind"] = record["base_behind"]
     if record.get("worktree_base") == "branch":
-        out.update({k: record[k] for k in ("worktree_base", "base_ref", "base_sha") if k in record})
+        out.update({k: record[k] for k in ("worktree_base", "base_ref", "base_sha", "base_parts") if k in record})
     if record.get("quota_fallback"):
         out["quota_fallback"] = record["quota_fallback"]
     if record.get("takeover"):              # the agent stopped without a result: who went on, or why nobody did

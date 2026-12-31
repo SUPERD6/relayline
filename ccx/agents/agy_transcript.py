@@ -133,12 +133,12 @@ def _started_by_ccx(f: Path, deadline: float = float("inf")) -> bool:
     return False
 
 
-def find(folders: list[Path], deadline: float, skip=frozenset(), above=(), every=False):
-    since, rows, seen = time.time() - tk.MAX_AGE_S, [], set()
+def find(folders: list[Path], deadline: float, skip=frozenset(), above=(), every=False, since=None):
+    since, rows, seen = time.time() - tk.MAX_AGE_S if since is None else since, [], set()
     for group in (folders, above):                      # apart: a busy folder further up does not crowd this one out
         new = [x for x in conversations(group, since) if x[3] not in seen] if group else []
         seen.update(x[3] for x in new)                  # opened in both: this workspace's own
-        rows += new[:None if every else MAX_ROWS]
+        rows += new[:None if every or since is not None else MAX_ROWS]
     for mtime, size, f, cid, opened in sorted(rows, key=lambda x: x[0], reverse=True):
         tk.check(deadline)
         if cid not in skip and not _started_by_ccx(f, deadline):
