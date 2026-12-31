@@ -547,6 +547,44 @@ def test_missing_record_can_still_lead_to_the_saved_limits(tmp_path, monkeypatch
         joblimits.of(p, middle)
 
 
+@pytest.mark.parametrize("raw", [None, "{", '["7"]'], ids=["gone", "truncated", "array"])
+@pytest.mark.parametrize("route", [{"again_of": "7"}, {"carried_on": {"session": "s"}}], ids=["again", "carry-on"])
+def test_a_job_whose_last_record_is_lost_is_not_gone_on_with_as_a_new_one(tmp_path, route, raw):
+    """What that run wrote down when it began says who came before it at most, not what was said of the job in it."""
+    p, _, _ = chain(tmp_path, "7")
+    folder = p.runs / "7"
+    rec = {"run_id": "7", "session_id": "s", "to": "claude", "mode": "write", "ts": time.time(), "started_by": {"who": "line"},
+           "attempts": [{"agent": "claude", "session_id": "s", "ok": True}], "job_limits": {"not_these": ["codex"]}, "result": {"status": "done"}}
+    ledger.write_record(folder, rec)
+    ledger.append(p, rec)
+    assert joblimits.happened.began(folder)
+    req = Request(to="claude", mode="write", brief="again", route=route)
+    delegate.carried_on(p, req, {"defaults": {}})
+    assert req.job_limits == {"not_these": ["codex"]}
+    (folder / "run.json").unlink() if raw is None else (folder / "run.json").write_text(raw, encoding="utf-8")
+    with pytest.raises(joblimits.UnknownLimits, match="run 7"):
+        delegate.carried_on(p, Request(to="codex", mode="write", brief="again", route=route), {"defaults": {}})
+
+
+@pytest.mark.parametrize("began,goes_on", [({"ts": 1}, False), ({"ts": 1, "new_task": True, "after": "x"}, True)])
+def test_a_damaged_run_that_names_nobody_before_it_is_not_taken_for_the_first(tmp_path, monkeypatch, began, goes_on):
+    """It may have begun on another conversation or as the same piece begun anew: that line does not say so."""
+    p, middle, _ = chain(tmp_path, "gone")
+    monkeypatch.setattr(joblimits.happened, "began", lambda path: began)
+    if goes_on:
+        assert joblimits.of(p, middle) is None
+    else:
+        with pytest.raises(joblimits.UnknownLimits, match="gone"):
+            joblimits.of(p, middle)
+
+
+def test_a_piece_that_asks_after_a_stop_keeps_no_reason_of_the_stop():
+    fields = {"status": "todo", "why": queue.STOPPED}
+    assert workqueue._settle_tries({}, {}, fields, None) == {} and "why" not in fields
+    fields = {"status": "todo", "why": "stale_receipt"}
+    assert workqueue._settle_tries({}, {}, fields, None) == {} and fields["why"] == "stale_receipt"
+
+
 def test_after_a_stop_the_retry_keeps_its_unsent_words_at_a_bad_link(broken, monkeypatch):
     p, middle, _ = broken
     q, _ = recover_fix(p, {**middle, "attempts": [], "kind": "user_stopped", "job_limits": {},
@@ -639,12 +677,13 @@ def test_an_interrupted_fix_with_no_recorded_attempt_does_not_invent_one(tmp_pat
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-def test_a_known_review_parent_still_allows_a_remaining_try(tmp_path, monkeypatch, legacy):
+def test_a_known_review_parent_counts_but_does_not_retry_by_itself(tmp_path, monkeypatch, legacy):
     p, middle, _ = chain(tmp_path, ["7"])
     if legacy:
         middle.pop("review_round")
     q, _ = recover_fix(p, {**middle, "review_of": "7"}, monkeypatch, earlier_failure=False)
-    assert [it["failures"] for it in queue.ready(q)] == [1]
+    item = q["items"][q["order"][0]]
+    assert (item["status"], item["failures"], item["tries_incomplete"]) == ("failed", 1, True) and not queue.ready(q)
 
 
 def test_a_fix_cannot_count_itself_as_the_missing_review_parent(tmp_path, monkeypatch):
@@ -692,7 +731,7 @@ def test_a_known_review_parent_counts_tries_but_does_not_supply_the_fix_limits(t
     fix = {**middle, "review_of": "7", "session_id": None, "job_limits": limits}
     q, _ = recover_fix(p, fix, monkeypatch, previous="7")
     piece = q["items"][q["order"][0]]
-    assert piece["failures"] == 2 and not piece.get("tries_incomplete")
+    assert piece["failures"] == 2 and piece["tries_incomplete"]
     _, _, attempts, _, _ = retry_once(p, q, monkeypatch, "failed", warm=warm)
     assert len(attempts) == 1 and attempts[0].job_limits == limits
     assert not attempts[0].resume_run and attempts[0].route["again_of"] == middle["run_id"]
@@ -704,7 +743,7 @@ def test_known_review_counts_do_not_cancel_the_file_hold_of_a_broken_link(tmp_pa
     q, out = recover_fix(p, fix, monkeypatch, finished=True, neighbours=True)
     first, same, other = q["order"]
     assert queue.held_by(q, q["items"][same]) == [first] and [it["id"] for it in queue.ready(q)] == [other]
-    assert not q["items"][first].get("tries_incomplete")
+    assert q["items"][first]["tries_incomplete"]
     assert out["results"][0]["assessment"]["check"] == "failed"
     assert f"ccx q done {first}" in out["results"][0]["next"] and "ccx resume" not in out["next"]
 
