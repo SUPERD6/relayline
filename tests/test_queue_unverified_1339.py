@@ -307,9 +307,10 @@ class TestUnverifiedBranch(AcceptEnv):
     def test_mixed_accept_dirty_project_only_stops_branch(self):
         self.repo()
         self.j("config", "set", "review.mode", "off")
-        branch = self.piece("branch", {"a.py": "x = 2\n"}, check=None, status="unverified")
+        # before the other piece: one that starts alone after it gets a copy of its own
         local = self.q("add", "local", "--brief", "edit shared.txt", "--mode", "write", "--to", "codex")["id"]
         self.q("run", env={"FAKE_WRITE": "shared.txt=local"})
+        branch = self.piece("branch", {"a.py": "x = 2\n"}, check=None, status="unverified")
         self.assertEqual(self.items()[local]["status"], "unverified")
         out = self.accept(branch, local, code=2)
         self.assertEqual([r["id"] for r in out["accepted"]], [local])

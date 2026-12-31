@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from . import allowlist, fence, learn, ledger, owed, review_seen
+from . import allowlist, fence, learn, ledger, owed, pictures, review_seen
 from .assessment import KEPT_OUT, files_before, not_seen_to_run, task_program
 from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, beside, changes, cut_note, noted_lines,  # noqa: F401
                       diff_base, is_test_file)                                    # (moved there, #1589)
@@ -31,6 +31,7 @@ from .receipt import _capped
 from .request import Request
 from .review_task import ASKED_THEN, find_task, name_rules_edit, project_rules
 from .testrules import edited_before, edited_tests, is_test_settings
+from .untracked import behind_link, file_bytes, file_text
 from .writers import (UNKNOWN_WRITERS_NOTE, Writer, implementation_writers, review_overlap, reviewer_receipt,
                       writer_vendor)
 
@@ -218,7 +219,7 @@ def _test_files(cwd: Path, cmd: str) -> list[tuple[str, str]]:
     for f in files:
         if is_test_file(f) and f.lower().endswith(CODE_SUFFIXES):
             try:
-                texts.append((f, (cwd / f).read_text(encoding="utf-8", errors="replace")[:200_000]))
+                texts.append((f, file_text(cwd / f)[:200_000]))
             except OSError:
                 pass
         if len(texts) >= 300:
@@ -247,7 +248,7 @@ def check_gap(cmd: str, cwd: Path, actual: list[str], diff: str) -> str | None:
             gaps.append(f"{f} (never named)")
             continue
         try:
-            text = (cwd / f).read_text(encoding="utf-8", errors="replace")
+            text = file_text(cwd / f)
         except OSError:
             continue
         lines = next((v for k, v in per.items() if _norm(k) == _norm(f)), [])
@@ -354,7 +355,7 @@ def code_context(cwd: Path | None, diff: str, budget: int, check_cmd: str = "") 
         if not lines or f in new_files or is_test_file(f) or not f.lower().endswith(CODE_SUFFIXES):
             continue
         try:
-            src = (cwd / f).read_text(encoding="utf-8", errors="replace").splitlines()
+            src = file_text(cwd / f).splitlines()
         except OSError:
             continue
         spans, touched = _spans(src), set(n - 1 for n in lines)
@@ -383,7 +384,7 @@ def code_context(cwd: Path | None, diff: str, budget: int, check_cmd: str = "") 
                 items.append((1, f, c, sp[1], min(sp[2], sp[1] + _CALLEE_LINES), src))
             elif not sp and c in imported:
                 try:
-                    osrc = (cwd / imported[c]).read_text(encoding="utf-8", errors="replace").splitlines()
+                    osrc = file_text(cwd / imported[c]).splitlines()
                 except OSError:
                     continue
                 sp = next((s for s in _spans(osrc) if s[0] == c), None)
@@ -1501,6 +1502,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         cands = at_full_effort(p, cfg, cands)
         if not (review_tests.mode(rc) == "tests" and rc.get("tests_model")):     # a named test reviewer stays that one
             cands, passed_over = with_room_first(p, cfg, cands)
+            cands = pictures.able_first(record, cands, cfg, lambda x: x[0])
             said = {str(rung).split(":")[0] for rung, no in unusable.items() if no == NOT_LISTED}      # said there
             passed_over += _left_out([x for x in unlisted if x.split(":")[0] not in said], cands)
     nobody = ("no reviewer from another vendor installed" if not rc.get("takes_no_part") else
@@ -1591,6 +1593,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                     repro=repro_mode != "off",
                     rubric=coverage_rubric(rc), self_checked=selfc, others=rv.not_named(p, record, cwd, actual),
                     covers=covers or _covers(chk or None, cwd, snap, edited, diff), unseen=review_seen.named(not_whole, diff, cwd))
+    seen_by_it = pictures.of(p, record)
     runs: list[dict] = []                     # the reviewers' own runs, for what the review cost
     tried: list[str] = []
     spent: list[tuple[str, str]] = []         # reviewers that stopped on their quota
@@ -1610,7 +1613,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             continue
         rev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd, brief=text,
                           caller="ccx-review", escalate=False, fallback=False, review="off", allow_subagents=False,
-                          **within, pinned=bool(req.reviewer), ephemeral=True, private=record.get("shared_notes") == "left out",
+                          **within, pinned=bool(req.reviewer), ephemeral=True, pictures=seen_by_it, private=record.get("shared_notes") == "left out",
                           label=f"review:{record['run_id']}"), p)
         runs.append(rev)
         tried.append(f"{agent}:{model}:{effort}")
@@ -1659,7 +1662,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                 ctext = head + rv.CONFIRM.format(items=items) + sep + tail
                 crev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd,
                                    brief=ctext, caller="ccx-review", escalate=False, fallback=False, review="off",
-                                   **within,
+                                   **within, pictures=seen_by_it,
                                    allow_subagents=False, ephemeral=True, private=record.get("shared_notes") == "left out",
                                    label=f"review:{record['run_id']}"), p)
                 runs.append(crev)
@@ -1676,8 +1679,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         repro_note["downgraded"] = v.get("downgraded", 0)
     record["review"] = {**v, "reason": why, **(adopted or first), "run_id": reviewed["run_id"], **cost_of(runs, req)}
     mark_independence(record["review"], writers, reviewed, bool(record.get("writer_history_incomplete")), unlisted)
-    if task_unread:                       # beside the reviewer's own notes: the receipt and the page show those
-        record["review"]["notes"] = [f"[ccx] {task_unread}", *(record["review"].get("notes") or [])]
+    for said in filter(None, (pictures.not_seen(reviewed), task_unread)):     # beside the reviewer's own notes: the receipt and the page show those
+        record["review"]["notes"] = [f"[ccx] {said}", *(record["review"].get("notes") or [])]
     _unseen(record["review"], not_shown, own_words(p, record)[2])
     review_seen.settle(record["review"], not_whole, reviewed.get("result"))
     name_rules_edit(record["review"], cwd, snap)
@@ -1729,7 +1732,7 @@ def changed_lines(diff: str) -> int:
 def name_status(cwd: Path, snap: dict | None, actual: list[str]) -> list[tuple[str, str]] | None:
     """[(status letter, path)] of every file changed since the snapshot, renames split into a delete of the old name
     and an add of the new one (--no-renames), new untracked files as "A", files that were untracked before the run
-    as "?". None when git cannot say."""
+    as "?", also when the run added them to git. None when git cannot say."""
     if not snap or not snap.get("base"):
         return None
     base = diff_base(cwd, snap)
@@ -1743,8 +1746,9 @@ def name_status(cwd: Path, snap: dict | None, actual: list[str]) -> list[tuple[s
     tracked = set(_git(cwd, "-c", "core.quotepath=off", "diff", "--name-only", base).splitlines())
     if tracked - seen:                # the two git answers disagree: not shown clean
         return None
-    from .gitpaths import _known
+    from .gitpaths import _known, _readable, unquoted
     before = _known(snap.get("untracked"))
+    rows = [("?" if c == "A" and (unquoted(n) if _readable(n) else n) in before else c, n) for c, n in rows]        # added since (#1563)
     rows += [("?" if n in before else "A", n) for n in actual if n not in seen]
     return rows
 
@@ -1776,7 +1780,6 @@ def unreadable(repo, actual: list[str], diff: str) -> list[str]:
     """Changed files whose lines the diff does not count in full: binary ones, new untracked ones longer than
     the part changes() puts into the diff, and those that look like they hold a key, which it only names."""
     from .keyfiles import is_key
-    from .untracked import behind_link
     outside = {*(behind_link(Path(repo), actual) if repo else ()), *(n for n in actual if is_key(n))}
     out = [n for n in actual if n in outside]
     tracked = {ln.rsplit(" b/", 1)[-1] for ln in diff.splitlines() if ln.startswith("diff --git ")}
@@ -1784,8 +1787,12 @@ def unreadable(repo, actual: list[str], diff: str) -> list[str]:
         if n in outside:
             continue
         try:
-            data = (Path(repo) / n).read_bytes() if repo else b""
-        except OSError:
+            data = file_bytes(Path(repo) / n) if repo else b""
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:                                    # a pipe, or held by another program; a folder has no lines
+            if not (Path(repo) / n).is_dir():
+                out.append(n)
             continue
         if bytes(1) in data[:8192]:
             out.append(n)

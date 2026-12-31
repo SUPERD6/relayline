@@ -26,11 +26,15 @@ argv = sys.argv[1:]
 # runpy wrappers may provide already-decoded io.StringIO instead of a byte pipe.
 if hasattr(sys.stdin, "reconfigure"):
     sys.stdin.reconfigure(encoding="utf-8")
-prompt = sys.stdin.read() if "-p" in argv else ""
+prompt, pictures = sys.stdin.read() if "-p" in argv else "", []
+if "--input-format" in argv and prompt:      # stream-json: one user message, in it the text and the pictures (base64)
+    parts = json.loads(prompt)["message"]["content"]
+    prompt = "".join(x["text"] for x in parts if x["type"] == "text")
+    pictures = [x["source"]["data"] for x in parts if x["type"] == "image"]
 log = os.environ.get("FAKE_LOG")
 if log:
     with locked_append(log) as f:
-        f.write(json.dumps({"agent": "claude", "argv": argv, "prompt": prompt,
+        f.write(json.dumps({"agent": "claude", "argv": argv, "prompt": prompt, "pictures": pictures,
                             "env_claudecode": os.environ.get("CLAUDECODE"),
                             "depth": os.environ.get("CCX_DEPTH"),
                             "base_url": os.environ.get("ANTHROPIC_BASE_URL"),
