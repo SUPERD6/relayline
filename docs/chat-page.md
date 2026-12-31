@@ -62,7 +62,7 @@ operates the computer), `ccx ui` goes on opening the overview.
   and watches every script that the project has now: shell and batch files, `Makefile`s, compose and Docker files, the scripts of each `package.json`, a script file that the command names. So it may ask once more than needed. It does not watch what a
   Python or Node program starts in turn, a `.py` or `.js` file that only a script ccx did not follow names (another package's, or a `.sh` that is run in a loop), the settings of a tool (`pytest.ini`, `.npmrc`), files that Git ignores because they are built, or, in a very large project, scripts behind the first 100,000 names. Finding none is said as that: there may be one that ccx does not recognise, such as a script of your own.
   A command that you did not click is never run by this page. An AI that ccx sent, or a page that an AI opened, gets no button, and a
-  job cannot change the command it is tested with. What is clicked is kept in ccx's own folder (`state/project-tests`), not in the project: an AI with your
+  job cannot change the command it is tested with. What is clicked is kept in ccx's own folder (`project-tests`), not in the project: an AI with your
   rights on this computer could write there, as with every yes that ccx keeps, so each plan shows the command. The tests themselves belong to the
   project, and a job may change them. A job done in a copy of the project has no `.venv` or `node_modules` there, so a command that needs one fails and says so;
   and a change of yours that is not committed is missing there: when it is in one of those scripts, the command is not run, and the page says why.
