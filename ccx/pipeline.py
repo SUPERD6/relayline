@@ -922,9 +922,9 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             return end("stopped", name, f"budget cap: ${spent['usd']:.4f} of the pipeline's max_usd ${max_usd:g} "
                                         "was spent before this stage")
         why = before() if before else ""
-        if (folder / STOP_FILE).exists():               # asked for while `before` waited
-            return end("stopped", name, "stopped by `ccx stop` before this stage started" + (f"; {why}" if why else ""))
         if why:
+            if (folder / STOP_FILE).exists():           # asked for while `before` waited
+                return end("stopped", name, f"stopped by `ccx stop` before this stage started; {why}")
             return end("failed", name, why)
         slug = re.sub(r'[^a-z]+', '-', name).strip('-')
         if prior:
@@ -1331,6 +1331,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             wrote = [ledger.look_record(p.runs / r["run_id"] / "run.json")[0] or {} for r in out["stages"] if r["stage"].startswith("build")]
             if still := once_over(lambda: next(filter(None, map(outlived, wrote)), None)):       # not over itself (#2148)
                 return f"{still}. End it or wait until it ends, then go on with `ccx resume {wid}`"
+            if (folder / STOP_FILE).exists():                  # before anything is noted of a docs run that does not come
+                return "who wrote the code is over"
             tree = full_tree(cwd)
             if not tree:
                 if held := holds.held(cwd, "git"):

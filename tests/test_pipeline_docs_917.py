@@ -317,7 +317,9 @@ def test_a_stop_that_comes_while_the_docs_stage_waits_is_heeded(ends):
         return None if ends else "codex still runs"
     with tempfile.TemporaryDirectory() as tmp, mock.patch("ccx.outlived.WAIT_S", 0.3), mock.patch.object(pipeline, "outlived", look):
         out, asked = _run(tmp)
+        kept = json.loads((asked_for[0].parent / "pipeline.json").read_text(encoding="utf-8"))
     assert (asked[-1], out["state"], out["stopped_at"]) == ("review", "stopped", "docs"), out
+    assert '"runs": []' in json.dumps(kept), kept             # no docs run noted: a later edit by hand would count as its
     assert "ccx stop" in out["why"] and ("codex still runs" in out["why"]) == (not ends)
 
 
