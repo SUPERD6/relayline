@@ -460,7 +460,7 @@ SETTINGS = {
                                      "it does anything (default true; docs/backup.md)"),
     "ui.lang": Setting(str, "zh | en: language of `ccx ui` and of the lines ccx writes into conversations (unset: the "
                             "page follows the browser, the lines stay English)", choices=("zh", "en")),
-    "ui.agent_friendly": (_bool, "on | off: experimental fixed-layout ccx ui for desktop agents (default off)"),
+    "ui.agent_friendly": (_bool, "on | off: experimental: `ccx ui` opens the overview in a fixed layout for desktop agents (default off)"),
 }
 
 

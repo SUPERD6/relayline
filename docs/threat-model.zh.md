@@ -85,7 +85,7 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
 四件事归你：把活放进项目的分支、调高能花多少、让 AI 能改一个项目的文件、清走文件或记录（`ccx/onlyperson.py`）。
 这些也算：`ccx config set`、`ccx setup` 和换一个 hub 的 `ccx init`（上限就存在那里）；给排队的活（`ccx q run`）或接着跑的流水线（`ccx resume w-...`）写 `--max-usd`，或给一件活写得比它原来的高（`ccx resume`、`ccx run --after`）、比 `[run]` 里设的高（`ccx run`、`ccx way`）；`ccx discuss --confirmed`（等于替你
 答应花费）；`ccx roles set`、`ccx roles unset`、`ccx models use`、`ccx models back`（决定谁来做、谁来审）；`ccx relay continue --launch` 和 `ccx fresh --launch`；`ccx report --publish`；`ccx undo --apply`；在你桌面放图标的
-`ccx ui --chat --icon`。
+`ccx ui --icon`。
 
 - **ccx 派出去的 AI** 能敲任何 ccx 命令。这几件不替它办：ccx 回 `only the person`（退出码 2），记下它想做什么，列进
   `ccx now`、`ccx ui` 的网页和开工那一行的「等你处理」，附上你同意时要敲的那一行。不同意就不用管，3 天后自己消失。
@@ -106,7 +106,7 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
 - **替你说「同意」、替你判活做得对不对**，ccx 派出去的 AI 也办不了：`ccx run` 的 `--approved`、`--autonomy`、
   `--proposal`、`--rules-ok`，`ccx run`、`ccx resume` 的 `--no-copy`，`ccx q run`、`ccx q resume` 的 `--approved`，`ccx q done`、`ccx q decide`、`ccx q add --check`，
   `ccx verify` 的 `--ok 1`、`--dismiss`、`--sample`，`ccx held --ok`，还有 `ccx mem accept`。ccx 让它把问题写进结果，不列进「等你处理」。这几件分不清时放行，因为你用来主导的 AI 整天在敲。
-- **这样的 AI 打开的网页**（`ccx ui`、`--workbench`、`--chat`）只能看：在上面按什么都不办（对做完的活说的话，只记成那个 AI 的看法），请你自己另开一个。
+- **这样的 AI 打开的网页**（`ccx ui`、`--overview`、`--workbench`）只能看：在上面按什么都不办（对做完的活说的话，只记成那个 AI 的看法），请你自己另开一个。
   **验收命令启动的程序**也算这样的 AI，不管是谁让 ccx 跑的验收：验收命令再用 ccx 派活，那件活会被拒绝。
 - **你用来主导的那个 AI** 就在你自己的终端里敲命令，ccx 没法确定地把它和你分开，所以只拦两样：上面的第一次改，和给接着做的活调高上限。
   后一样包括 `ccx resume`、`ccx run --after`、`ccx run --carry-on`、`ccx resume w-...`，单子里各块和整张单子的上限（`ccx q run`、`ccx q resume`、`ccx q budget`，
@@ -333,7 +333,7 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   这些条目是配合之前的命令实测的，git 2.54.0.windows.1、Windows 11、2026-12-01 至 2026-12-02（当时的 `tests/test_read_run_git_766.py`：真 git 经 `ccx run` 加假 CLI，仓库里的 fsmonitor 程序和钩子只写标记文件）：开关关闭时每种情况（Codex 和 Claude，普通、`--check`、`--context on`）两个标记都写出，打开后一个都没有。
   没覆盖：子 agent 自己跑的 `git status` 仍可能启动 filter（#765，见上）。
   有意不覆盖：write 运行（它的子 agent 本来就执行仓库代码，给 ccx 自己的调用加保护什么也保护不了；
-  它的 undo 快照和树状态调用不变），以及不启动子 agent 的命令（不带 `--chat` 的 `ccx ui`、项目列表；
+  它的 undo 快照和树状态调用不变），以及不启动子 agent 的命令（`ccx ui --overview`、项目列表；
   没有逐个跟踪）。
   没实测：Linux、macOS（新测试在 CI 上跑）、低于 2.54 的 git。
 

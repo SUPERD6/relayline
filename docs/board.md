@@ -95,9 +95,9 @@ DeepSeek runs `ccx board --as deepseek` at the start of every turn; all three tr
   before this rule has to run `ccx board --init` again to get it in its `AGENTS.md`. The board itself still refuses
   `--to user`.
 
-## Seeing it and answering in `ccx ui`
+## Seeing it and answering in `ccx ui --overview`
 
-`ccx ui` has an **Agent conversation** page per project (`#/conv/<project>`; not to be confused with the page's own
+The overview (`ccx ui --overview`) has an **Agent conversation** page per project (`#/conv/<project>`; not to be confused with the page's own
 "manager's board", which is about runs and queues). It reads each project's `.ccx/board.jsonl` (read only, from
 where it last stopped) for the projects the page shows and the `ccx projects` catalog, and lists the threads, newest
 first, each message with who wrote it (an agent or you), when, to whom, `via`, and its text. Board text is written by
@@ -114,7 +114,7 @@ Two kinds of to-do join the overview's list (`#/all`; the home map shows them to
   (`ccx reply <id>`, the page's reply box, the workbench) answers that one question only; a plain message from
   the person in the thread (`ccx say`) answers every question before it.
 
-Only messages within the `ccx ui --days` window (7 days by default) count as to-dos; older threads still show on the
+Only messages within the window of `ccx ui --days` (7 days by default) count as to-dos; older threads still show on the
 page.
 
 **Replying from the page** (decision 2026-10-29 in DECISIONS.md): the reply box under a thread answers its last

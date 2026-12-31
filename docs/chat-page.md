@@ -1,20 +1,24 @@
-# Chat page (experimental)
+# Chat page
 
 English · [中文](chat-page.zh.md)
 
 One box to say what you want done, and one screen of who is doing what.
 
-**Experimental and off by default.** It works on your real projects through ccx's [shared interface](api.md), itself on trial.
-So far it was tried with fake AIs only. With `--demo` everything on it is made up: no AI starts, nothing is read, nothing costs.
+**This is what `ccx ui` opens.** It works on your real projects through ccx's [shared interface](api.md), itself on trial.
+Two jobs were done with real AIs (2026-12-25, an earlier version); everything else was tried with fake AIs only. With `--demo` everything on it is made up: no AI starts, nothing is read, nothing costs.
 
 ```sh
-ccx ui --chat          # your projects; a job starts when you click Start
-ccx ui --chat --demo   # to look around
-ccx ui --chat --window # in a window of its own (Chrome or Edge; without one, a tab)
-ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that window, without a terminal
+ccx ui               # your projects; a job starts when you click Start
+ccx ui --chat --demo # to look around
+ccx ui --window      # in a window of its own (Chrome or Edge; without one, a tab)
+ccx ui --icon        # Windows: puts an icon on the desktop that opens that window, without a terminal
+ccx ui --overview    # the overview, the page that `ccx ui` opened before
 ```
 
-`ccx ui`, `ccx ui --workbench` and `ccx demo` are unchanged.
+**The overview** (who works on what across projects, what waits for you, quota, this month's spend) is behind the *Overview* button at the
+top right, in a tab of its own; `ccx ui --overview` opens it directly. It is itself unchanged. `--days`, `--export` and `--demo` are about the overview, and
+open or write it as before; `--chat` can still be typed, and `ccx ui --workbench` and `ccx demo` are unchanged. With `ui.agent_friendly` on (the layout for an AI that
+operates the computer), `ccx ui` goes on opening the overview.
 
 ## What it does
 
@@ -26,19 +30,26 @@ ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that wi
   count only behind a word like "use" or in a clause of their own ("cc reviews"); in quotes only a name that stands there alone does.) Nothing starts meanwhile. What is not said is left to ccx.
   "No review" in the middle of the task is asked about too: it may be what the task is about.
 - **Before anything starts** you see the task in your own words (only clauses such as "Claude reviews" or "no review" are left out), and who
-  does it and why, who reviews, whether files change and can be put back, and a rough cost. Asked to split it, it says that ccx cannot do that yet.
+  does it and why, who reviews, whether files change and can be put back, and a rough cost.
   Click a name to change it. **Start** takes only the plan that was shown, once.
   Press **Esc** in the box or plan to dismiss the preview and return to your draft without starting the job.
   If the agent picker is open, **Esc** closes it first. In a job's reply form, **Esc** closes only that form.
   While a previous job is loading, **Esc** cancels opening it and leaves the plan in place. Pressing **Esc**
   in the job list or page header leaves your plan and selections intact.
+- **Some sentences are asked about first, not guessed:**
+  - "Split it: Codex writes the export, Claude the docs": ccx cannot divide one job between several AIs yet. The page lists the parts it heard and asks which goes
+    out first; after that one, the next is put into the box and waits for your click. You can also keep it one job for one AI. Asked to split it without saying how, it says that ccx cannot do that yet.
+  - "Only Claude: make the title green": Claude does it, and no other is used.
+  - "Tonight at twelve, add a footer": ccx cannot start a job at a set time yet, so it asks whether to do it now or to leave it.
+  - "Go on with yesterday's job": it lists the latest jobs that can go on, to click one, or to say that this is a new one.
+  - "Delete the whole project": it asks first whether you really want that.
 - **The same words again:** when a job was asked for in the very same words in that project within a day, the plan says so, and offers to look at that one
   or to do it once more. One that failed, was stopped, turned down or undone does not count: that is to be done again.
 - **A reload loses nothing you wrote:** the text in the box, what you picked, a half-written answer and files that were already added are there again,
   in the same tab, as long as this `ccx ui` runs. They are kept by the browser for that tab only; where a key was refused, nothing is kept until
   that text was sent or the box emptied. A file that was still on its way has to be
   added again, and the page names it.
-- **Which project:** the folder the page was opened in (`ccx ui --chat --project DIR` names another, and is needed for a folder without any mark of a project such as `.git`, `AGENTS.md` or a readme), one that is picked, or one named in the
+- **Which project:** the folder the page was opened in (`ccx ui --project DIR` names another, and is needed for a folder without any mark of a project such as `.git`, `AGENTS.md` or a readme), one that is picked, or one named in the
   task. A folder made since the last scan counts too, by its name, when it lies beside a project ccx knows or under a root in `projects.roots`: it is taken when it
   looks like a project, and asked about when it does not (beside a project only if something was put in it in the last seven days, or it was made then). When it is not clear which one is
   meant, the page asks; two with one name are shown as `parent/name`. With no project at all it says how to open one.
@@ -49,7 +60,7 @@ ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that wi
   have looked and clicked again, and the page names what changed. ccx follows the scripts of `package.json` and
   their like, the targets of a `Makefile` and script files through one another. When all of that ends in test tools it knows (`pytest`, `jest`, `cargo test`), that is all it watches. Everywhere else it says so
   and watches every script that the project has now: shell and batch files, `Makefile`s, compose and Docker files, the scripts of each `package.json`, a script file that the command names. So it may ask once more than needed. It does not watch what a
-  Python or Node program starts in turn, a `.py` or `.js` file that only a script of another package names, the settings of a tool (`pytest.ini`, `.npmrc`), files that Git ignores because they are built, or, in a very large project, scripts behind the first 100,000 names. Finding none is said as that: there may be one that ccx does not recognise, such as a script of your own.
+  Python or Node program starts in turn, a `.py` or `.js` file that only a script ccx did not follow names (another package's, or a `.sh` that is run in a loop), the settings of a tool (`pytest.ini`, `.npmrc`), files that Git ignores because they are built, or, in a very large project, scripts behind the first 100,000 names. Finding none is said as that: there may be one that ccx does not recognise, such as a script of your own.
   A command that you did not click is never run by this page. An AI that ccx sent, or a page that an AI opened, gets no button, and a
   job cannot change the command it is tested with. What is clicked is kept in ccx's own folder (`state/project-tests`), not in the project: an AI with your
   rights on this computer could write there, as with every yes that ccx keeps, so each plan shows the command. The tests themselves belong to the

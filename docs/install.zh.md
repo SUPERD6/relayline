@@ -339,7 +339,8 @@ ccx report [--days 30] [--publish]  # 看板网页（离线单文件）；--publ
 ccx report --daily [日期] [--tz +08:00]  # 某一天（默认今天）真实使用的一页 Markdown：派活、做对/失败/未验证、花费、墙钟、额度事件、你标错的运行；只读，写到 <hub>/ccx/daily/日期.md
 ccx report --daily [日期] --real-use   # 加上接力回执、改判次数和累计可比真实派活数（对照 20 次门槛，#541）
 ccx report --daily [日期] --quota-events [--quota-workspace DIR] [--quota-split 日期]   # 加上额度事件一节（评测规则决定 3）：2026-11-19 起的事件、逐事件判定、汇总
-ccx ui [--project 文件夹] [--no-open] [--export 文件]   # 本机实时页面（127.0.0.1，不调用模型；只写“建议记下的事”的同意/拒绝）
+ccx ui [--project 文件夹] [--no-open]   # 聊天页（127.0.0.1）：说你要做什么，点「开工」才开始
+ccx ui --overview [--export 文件]       # 总览：谁在做什么、什么在等你、额度、花费（不调用模型）
 ccx demo [--no-open] [--keep] [--export 文件]       # 同一个页面，用临时目录里编好的数据：不用账号，离线可用
 ccx config set ui.lang zh          # ccx ui 和 ccx 写进会话的提示用中文
 ccx config set defaults.tradeoff 0.3   # 省钱↔快 的旋钮：save / balanced / fast，或 0..1

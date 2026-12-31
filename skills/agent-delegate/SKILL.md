@@ -356,5 +356,5 @@ most, estimated $, which model each uses), then wait. Only on a yes:
 `ccx discuss --confirmed --question-file FILE [--context-file notes.md] [--with codex,claude,gemini] [--rounds 1-3]` (without
 `--confirmed` you get only the estimate, nothing runs; `--bg` to keep working; follow it with `ccx discuss --show ID`).
 One proposes, one finds faults, one judges. Read `result` (recommendation, consensus, disagreements, reasons); the
-person sees the turns in `ccx ui`. It advises; the decision stays with you and the person. Not for routine choices:
+person sees the turns in `ccx ui --overview`. It advises; the decision stays with you and the person. Not for routine choices:
 every turn is a full model call.

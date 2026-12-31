@@ -153,7 +153,7 @@ class TestFromASentenceToAResult(OnThePage):
         b.call("Page.navigate", {"url": self.srv.url})
         b.wait_for("!!document.querySelector('#agents li')")
         b.evaluate(SAY % "Codex 写，不用审。在 a.py 里加上 x")
-        b.wait_for("document.querySelector('#reply code')?.innerText.startsWith('ccx ui --chat --project ')")
+        b.wait_for("document.querySelector('#reply code')?.innerText.startsWith('ccx ui --project ')")
         self.assertFalse(b.evaluate("!!document.querySelector('[data-f=start]')"))
         here[0] = self.work
         self.srv.httpd.shutdown()
@@ -392,3 +392,104 @@ class TestTheTestCommandOnAPageAnAiOpened(TestTheTestCommand):
         said = b.evaluate("document.querySelector('[data-f=test]').innerText")
         self.assertTrue("npm test" in said and "vitest run" in said and WORDS["zh"]["test_yours"] in said, said)
         self.assertFalse(b.evaluate("!!document.querySelector('[data-f=test] button, [data-f=test] input')"))
+
+
+class TestWhatIsAskedFirst(OnThePage):
+    """Sentences that no job is made of without a word from the person, and the way to the overview (#2382)."""
+
+    def asked(self, b, text):
+        b.evaluate("(()=>{const s=document.getElementById('say');s.value='';s.dispatchEvent(new Event('input'))})()")
+        b.wait_for("!document.querySelector('#reply .card')")
+        b.evaluate(SAY % text)
+        b.wait_for("!!document.querySelector('#reply .card')")
+        return b.evaluate("document.querySelector('#reply').innerText")
+
+    def until(self, true):
+        end = time.monotonic() + 60
+        while not true():
+            self.assertLess(time.monotonic(), end)
+            time.sleep(0.1)
+
+    def pick(self, b, n):
+        b.wait_for(FREE)
+        b.evaluate(f"document.querySelector('#reply [data-f=o{n}]').click()")
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_two_jobs_of_one_sentence_go_out_one_by_one(self):
+        b = self.page()
+        said = self.asked(b, "分工做：Codex 在 a.py 里写 x，Claude 在 b.py 里写 y")
+        self.assertIn("还不会把一件活拆给几家", said)
+        self.shot(b, "ask-parts")
+        self.pick(b, 0)
+        b.wait_for("!!document.querySelector('#reply [data-f=start]')")
+        self.assertEqual(b.evaluate("document.getElementById('say').value"), "在 a.py 里写 x，Codex 写")
+        self.assertIn("在 b.py 里写 y，Claude 写", b.evaluate("document.querySelector('#reply').innerText"))         # not forgotten
+        self.assertEqual(self.runs(), [])
+        self.shot(b, "ask-parts-first")
+        b.wait_for(FREE)
+        with writes("a.py=x = 1"):
+            b.evaluate("document.querySelector('#reply [data-f=start]').click()")
+            b.wait_for("document.getElementById('say').value==='在 b.py 里写 y，Claude 写'")
+            b.wait_for("!!document.querySelector('#toast:not([hidden])')")
+            self.shot(b, "ask-parts-next")
+            self.until(lambda: self.ask("look")["jobs"][0]["state"] != "running")
+        with writes("b.py=y = 2"):
+            b.wait_for(FREE)
+            b.evaluate("document.getElementById('box').requestSubmit()")
+            b.wait_for("!!document.querySelector('#reply [data-f=start]')")
+            self.assertNotIn("这件之后还要派", b.evaluate("document.querySelector('#reply').innerText"))
+            b.wait_for(FREE)
+            b.evaluate("document.querySelector('#reply [data-f=start]').click()")
+            self.until(lambda: len(self.ask("look")["jobs"]) == 2 and all(j["state"] != "running" for j in self.ask("look")["jobs"]))
+        self.assertEqual({j["by"]["agent"] for j in self.ask("look")["jobs"]}, {"codex", "claude"})
+        self.assertEqual(b.evaluate("document.getElementById('say').value"), "")
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_later_wipe_and_going_on(self):
+        b = self.page()
+        text = "document.getElementById('say').value"
+        self.assertIn("现在不会定时开工", self.asked(b, "今晚十二点再开始做，给首页加个页脚"))
+        self.shot(b, "ask-later")
+        self.pick(b, 1)                                                      # leave it
+        b.wait_for("!document.querySelector('#reply .card')")
+        self.assertEqual((b.evaluate(text), self.runs()), ("今晚十二点再开始做，给首页加个页脚", []))
+        self.asked(b, "今晚十二点再开始做，给首页加个页脚")
+        self.pick(b, 0)                                                      # now
+        b.wait_for("!!document.querySelector('#reply [data-f=start]')")
+        self.assertEqual(b.evaluate("document.querySelector('#reply .task').lastChild.textContent"), "给首页加个页脚")
+        self.assertIn("真的要删吗", self.asked(b, "把整个项目删掉"))
+        self.shot(b, "ask-wipe")
+        self.pick(b, 1)
+        b.wait_for("!!document.querySelector('#reply [data-f=start]')")
+        self.assertEqual(self.runs(), [])                                    # and even then only with a click on Start
+        self.assertIn("没找到能接着做的活", self.asked(b, "继续昨天那个活"))
+        self.asked(b, "Codex 写，不用审。在 a.py 里加上 x")
+        with writes("a.py=x = 1"):
+            b.wait_for(FREE)
+            b.evaluate("document.querySelector('#reply [data-f=start]').click()")
+            b.wait_for("!!document.querySelector('#job [data-f=accept]')")
+        b.evaluate("document.querySelector('[data-f=close]').click()")
+        said = self.asked(b, "继续昨天那个活，把 x 改成 2")
+        self.assertIn("在 a.py 里加上 x", said)
+        self.shot(b, "ask-which")
+        self.pick(b, 0)
+        b.wait_for("document.getElementById('words')?.value==='把 x 改成 2'")
+        self.assertEqual((b.evaluate(text), len(self.runs())), ("", 1))
+        self.shot(b, "ask-which-form")
+        with writes("a.py=x = 2"):
+            b.wait_for(FREE)
+            b.evaluate("document.querySelector('[data-f=sendform]').click()")
+            self.until(lambda: (self.work / "a.py").read_text() == "x = 2")
+            self.until(lambda: self.ask("look")["jobs"][0]["state"] != "running")
+        self.assertEqual((len(self.ask("look")["jobs"]), len(self.runs())), (1, 2))              # the same job
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_the_overview_opens_in_a_page_of_its_own(self):
+        self.srv._overview = lambda: ui.UI(self.p, None, 7)
+        self.addCleanup(lambda: self.srv.beside and self.srv.beside.stop())
+        b = self.page()
+        b.wait_for("!document.getElementById('over').hidden")
+        self.shot(b, "with-overview-button")
+        b.call("Runtime.evaluate", {"expression": "document.getElementById('over').click()", "userGesture": True})
+        self.until(lambda: self.srv.beside and self.srv.beside.last_beat)     # the page is there, with its key
+        self.assertEqual(b.evaluate("location.port"), str(self.srv.port))    # and this one stays

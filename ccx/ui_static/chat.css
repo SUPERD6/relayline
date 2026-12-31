@@ -1,4 +1,4 @@
-/* The chat page (`ccx ui --chat`). Colours are the workbench's. No remote fonts. */
+/* The chat page (`ccx ui`). Colours are the workbench's. No remote fonts. */
 :root {
   color-scheme:light; --paper:#FAF8F3; --rail:#F1ECE1; --card:#FFFEFB; --ink:#1F1D1A; --muted:#57524A; --accent:#A84B2B;
   --on:#FAF8F3; --selected:#F2E5DA; --line:#E4DDD0; --edge:#847B6E; --good:#225942; --mint:#E5F0E8;

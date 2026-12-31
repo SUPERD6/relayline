@@ -74,7 +74,7 @@ done.
 - Report in one or two sentences: what is now true, where it is (branch, PR, files), what costs it had, and what
   was **not** verified. No step-by-step story.
 
-Other tools: `ccx ui` (a live page of who works on what, what waits for the person), `ccx say` / `ccx board` /
+Other tools: `ccx ui` (the person's page: say what to do, who works on what, what waits for them), `ccx say` / `ccx board` /
 `ccx peek` (talk to or read the other open sessions here), `ccx intake pull` (takes tasks the person filed as issues in
 their private repository; not recommended: give the lead session the issue link instead; `ccx intake ask` / `done` comment on those issues as the person, which is sending outside
 this machine: section 6),

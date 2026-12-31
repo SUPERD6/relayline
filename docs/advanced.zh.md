@@ -43,7 +43,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `resume` | 在同一个子会话里接着做。`--bg --wait`、`--env-fixed`、`--model --effort`、`--review`、`--reviewer`、`--check`、`--tier`、`--no-escalate`、`--no-fallback`、`--budget`、`--max-usd`、`--max-tokens`、`--namecheck`、`--from`、`--brief-file`、`--user-task-file`。保留已记录的子任务设置、子任务预算、`--no-escalate` 和 `--context off`。要改时用 `--subagents auto\|off\|N`（`--no-subagents` 等同 off。只有原生 Codex 接收并发数，Claude 只控制开关）、`--budget USD`、`--auto-escalate`（恢复本机升档设置）或 `--context auto\|on\|off`（只有重开会话时才会分享主会话最近的工作）。 | 普通功能。手动续跑时保留和修改这几项限制仍属实验性，只用假 CLI 验过。 |
 | `stop` | 停掉正在跑的委派（整棵进程树）。`--wait`。只有确认进程已经退出才算停了；确认不了就返回 `status: stop_unknown`、退出码 2，并写明下一步查什么（#1340）。`--abandon`：不再管这个运行，记成 `abandoned`。进程号已经登记的子智能体会继续跑，还没登记的会取消或结束（实验性，只用假 CLI 测过） | 普通功能 |
 | `undo` | 把可写运行改过的文件放回去，已经收进项目的就从项目里撤；不带 `--apply` 只演练；`--wrong` 同时记一个判定；`--piece` 用于合并批次的运行；运行本身或接续它的运行还在跑时，在副本里的 `--apply` 会被拒绝（先 `ccx stop`；不带 `--apply` 的预演照常，并说明这一点；#888） | 普通功能 |
-| `ui` | 实时页面：`--project`、`--no-open`、`--port`、`--days`、`--export FILE`、`--demo`、`--keep`；`--chat` 打开[聊天页](chat-page.zh.md)，加 `--demo` 用虚构数据，`--window` 开成单独窗口，`--icon` 在 Windows 桌面放图标（实验性）；`--workbench` 改开[工作台](workbench.zh.md)，回复、验收、退回先预览、第二次点击才写（实验性） | 普通功能（`--workbench` 为实验性） |
+| `ui` | 实时页面：打开[聊天页](chat-page.zh.md)：`--project`、`--no-open`、`--port`，`--window` 开成单独窗口，`--icon` 在 Windows 桌面放图标，`--chat --demo` 用虚构数据。`--overview` 打开总览，聊天页上也有按钮；`--days`、`--export FILE`、`--demo`、`--keep` 说的是总览；`--workbench` 改开[工作台](workbench.zh.md)，回复、验收、退回先预览、第二次点击才写（实验性） | 普通功能（`--workbench` 为实验性） |
 
 ### 记忆和上下文
 

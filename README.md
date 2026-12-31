@@ -169,7 +169,7 @@ ccx run --to codex --brief-file task.md
   To merge a finished queue item's worktree branch into local `main`, review the changes, check out `main` and
   run `ccx q accept --into-protected q1` with your item's ID (experimental). This does not push.
   If you decide to update the remote, push it yourself.
-- In `ccx ui`, every button that changes something shows the exact `ccx` command first and runs it only on a second
+- On the overview (`ccx ui --overview`), every button that changes something shows the exact `ccx` command first and runs it only on a second
   click.
 
 ## Safety boundary
@@ -192,10 +192,10 @@ ccx run --to codex --brief-file task.md
   [SECURITY.md](https://github.com/SUPERD6/relayline/blob/main/SECURITY.md); what it defends against and what it does not:
   [threat model](https://github.com/SUPERD6/relayline/blob/main/docs/threat-model.md).
 
-**Try it without accounts:** `ccx demo` opens `ccx ui` on made-up projects, runs, notes and costs in a temporary
+**Try it without accounts:** `ccx demo` opens the overview on made-up projects, runs, notes and costs in a temporary
 folder (offline, no Claude or Codex login; your own setup is not touched).
 
-On the `ccx ui` map, the task box follows the selected project even when no maps load. Each project keeps its own
+On the map of `ccx ui --overview`, the task box follows the selected project even when no maps load. Each project keeps its own
 draft until you reload the page. Switching projects or moving between the map and the agent conversation requires
 a fresh preview, even on Back. Check the project name on **Confirm execution**.
 
@@ -237,7 +237,7 @@ One delegation walks through all eight layers. Each row: what ccx does, one meas
 | ⑤ Checks and receipts | ccx re-runs your `--check` itself, another vendor reviews the diff, you give the verdict; the receipt says what the check covered and whether the run edited its own tests | hc2 hidden tests: 28/30 (clean 25/27) | [pg3b](https://github.com/SUPERD6/relayline/blob/main/docs/research/2026-11-03-pg3b-receipts.md): 15 of 29 `ok_self_checked` receipts failed hidden tests; independent review passed all 29, so this pass does not mean correct |
 | ⑥ Control and recovery | `ccx stop`, `ccx resume`, `ccx undo`, `--worktree`, autonomy levels L0–L2 (below) | from a handoff alone the next agent said where things stood 3/3 in controlled runs, one of them killed midway | one real long session failed at first (it read a stale plan); correct once fixed |
 | ⑦ Measurement and honesty | One ledger across vendors, clean-environment checks before an evaluation, a public benchmark, negative results published | API-equivalent cost was 1.5 % from Claude's own reported cost on one real run | prices are API-equivalent; on a subscription you pay in quota |
-| ⑧ Interface and first steps | `ccx ui`: one project on one map (the agents and their conversation, memory linked to the receipts, the receipts, this week's spend); `ccx demo` with no account; `ccx setup` and `ccx doctor` | none measured (no user study yet) | real use outside ccx's own tests is still thin |
+| ⑧ Interface and first steps | `ccx ui`: a [chat page](https://github.com/SUPERD6/relayline/blob/main/docs/chat-page.md) to say what you want done, and an overview with one project on one map (the agents and their conversation, memory linked to the receipts, the receipts, this week's spend); `ccx demo` with no account; `ccx setup` and `ccx doctor` | none measured (no user study yet) | real use outside ccx's own tests is still thin |
 
 Where the numbers sit in [docs/measured.md](https://github.com/SUPERD6/relayline/blob/main/docs/measured.md): ② and ③ in the [best-case numbers of single features](https://github.com/SUPERD6/relayline/blob/main/docs/measured.md#best-case-features); ④ and ⑤ in
 [hc1](https://github.com/SUPERD6/relayline/blob/main/docs/measured.md#hold-out-set-hc1-2026-10-29) and [hc2](https://github.com/SUPERD6/relayline/blob/main/docs/measured.md#hc2); ⑥ in the [2026-10-24 table](https://github.com/SUPERD6/relayline/blob/main/docs/measured.md#measured-2026-10-24); ⑦ in [How savings are measured](https://github.com/SUPERD6/relayline/blob/main/docs/measured.md#how-savings-measured).
@@ -319,7 +319,7 @@ No command, option, JSON meaning, exit code or runtime default is changed by thi
 Each layer's commands and options in detail: [docs/features.md](https://github.com/SUPERD6/relayline/blob/main/docs/features.md).
 
 **Switching leads.** Claude Code did the first half and Codex should do the rest (or the other way round)? On a
-project's page in `ccx ui`, "Continue with Codex" / "Continue with Claude" runs `ccx handoff` for that project
+project's page in `ccx ui --overview`, "Continue with Codex" / "Continue with Claude" runs `ccx handoff` for that project
 after a second click: it writes what is done, the decisions and what comes next into the project (from the current
 lead's own conversation file when it is there). A new Claude
 Code or Codex conversation there is shown it: just say to go on (for the others the page has a line to paste). The task timeline shows which lead worked when.

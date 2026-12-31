@@ -93,7 +93,7 @@ def lines(s: dict) -> list[tuple[str, str]]:
         ("ok", f"    review   {who} (another vendor): {rv['verdict']}"),
         ("out", f"    cost     ${s['cost']:.4f} (stand-in price), review included · undo: ccx undo <run>"),
         ("gap", ""),
-        ("cmd", "ccx ui"),
+        ("cmd", "ccx ui --overview"),
         ("card", ""),
     ]
 

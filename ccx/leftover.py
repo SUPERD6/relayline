@@ -118,7 +118,7 @@ def _settings() -> Iterator[str]:
     if empty:
         yield "nothing is in these files now; delete those you did not have before ccx: " + ", ".join(empty)
     if sys.platform == "win32":
-        yield "the icon `relayline` on your desktop, if you had `ccx ui --chat --icon` put one there: delete it as any icon"
+        yield "the icon `relayline` on your desktop, if you had `ccx ui --icon` put one there: delete it as any icon"
 
 
 def _projects(p: Paths) -> Iterator[str]:

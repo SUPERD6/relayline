@@ -187,8 +187,7 @@ def cmd_ui(a) -> int:
     if alone and (other or getattr(a, "demo", False) and not getattr(a, "chat", False)):
         print("--window and --icon go with the chat page", file=sys.stderr)
         return 2
-    a.chat = getattr(a, "chat", False) or bool(alone) or not (other or getattr(a, "demo", False) or a.days is not None or _for_agents())
-    a.days = 7 if a.days is None else a.days
+    a.chat = getattr(a, "chat", False) or bool(alone) or not (other or getattr(a, "demo", False) or isinstance(a.days, float) or _for_agents())          # the default is an int: 7 that was typed asks for the overview too
     if a.chat:
         if getattr(a, "project", None) and not Path(a.project).is_dir():
             print(f"--project: no such folder: {a.project} (add --overview to see what was done there)", file=sys.stderr)
@@ -275,7 +274,7 @@ def register(sub) -> None:
     u.add_argument("--window", action="store_true", help="open the chat page as a window of its own (Chrome or Edge; without one, a tab)")
     u.add_argument("--icon", action="store_true", help="put an icon on the desktop that opens the chat page in that window, and stop (Windows)")
     u.add_argument("--port", type=int, default=0, help="default: a random free port")
-    u.add_argument("--days", type=float, help="the overview with the runs of the last N days (default 7)")
+    u.add_argument("--days", type=float, default=7, help="the overview with the runs of the last N days (default 7)")
     u.add_argument("--export", metavar="FILE", help="write a static snapshot of the overview instead of serving")
     u.add_argument("--changes", action="store_true", help="experimental: print as JSON what is new since this machine's last "
                    "look (a new piece, a changed check, files or verdict), 10 at a time (--offset for the next page); reads "

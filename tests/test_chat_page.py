@@ -411,7 +411,7 @@ def test_the_demo_page_is_known_as_made_up(monkeypatch):
 
 @pytest.mark.parametrize("argv, page", [
     ([], "chat"), (["--chat"], "chat"), (["--port", "0"], "chat"), (["--project", "."], "chat"), (["--window"], "chat"), (["--chat", "--demo"], "chat"), (["--chat", "--days", "3"], "chat"),
-    (["--overview"], "overview"), (["--overview", "--project", "."], "overview"), (["--days", "14"], "overview"), (["--demo"], "overview"), (["--overview", "--demo"], "overview"), (["--workbench"], "workbench")])
+    (["--overview"], "overview"), (["--overview", "--project", "."], "overview"), (["--days", "14"], "overview"), (["--days", "7"], "overview"), (["--demo"], "overview"), (["--overview", "--demo"], "overview"), (["--workbench"], "workbench")])
 def test_which_page_opens(argv, page, tmp_path, monkeypatch):
     """The chat page by itself; what only the overview has (--days, --demo, --export) still means the overview."""
     opened = []
@@ -815,7 +815,7 @@ def test_a_question_about_files_that_did_not_pass_shows_what_is_wrong_with_them(
                    "Object.assign(out.data,{findings:[{say:'off by one in the loop',must:true,fixed:'no'}]});"
                    "Object.assign(out.data.job,{mode:'write',proof:'failed',review:'issues',in_folder:'no',can:['answer','accept','go_on']},window.more||{});"
                    "if(window.more?.resolved)out.data.findings[0].fixed='yes';"
-                   "if(window.more?.reached)out.data.reached=window.more.reached;"
+                   "if(window.more?.reached)out.data.reached=window.more.reached;if(window.more?.why_review)Object.assign(out.data,{why_review:window.more.why_review,reviewer_said:''});"
                    "return new Response(JSON.stringify(out),{status:r.status})}})()")
         b.evaluate("document.querySelector('[data-f=s1]').click()")
         b.wait_for("document.querySelector('#job')?.innerText.includes('off by one in the loop')")
@@ -850,6 +850,8 @@ def test_a_question_about_files_that_did_not_pass_shows_what_is_wrong_with_them(
         # several pieces merged as one run: the run has no check of its own, one of its pieces does. Not two lines that disagree
         said, button = shown({"proof": "not_tested", "review": "passed", "check": "missing", "reached": "no", "state": "said_done", "x": WORDS["en"]["reached_no"]})
         assert button == "Accept anyway" and "No tests were run." not in said
+        said, button = shown({"proof": "not_tested", "review": "skipped", "check": "missing", "reached": "no", "why_review": "small", "state": "said_done", "x": WORDS["en"]["reached_no"]})
+        assert WORDS["en"]["no_rev_small"] in said and WORDS["en"]["not_tested"] not in said
         primary = "[...document.querySelectorAll('#jobTop .acts .primary')].map(n=>n.dataset.f)"
         for proof, review, check, resolved, ready in (
             ("failed", "issues", "weak", False, False),

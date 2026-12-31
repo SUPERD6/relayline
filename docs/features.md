@@ -10,7 +10,7 @@ and off by default.
 
 ## Desktop agent mode for `ccx ui` (experimental, off by default)
 
-Run `ccx config set ui.agent_friendly on`, then open or reload the live `ccx ui` home page.
+Run `ccx config set ui.agent_friendly on`, then run `ccx ui`: it opens the overview in this layout instead of the chat page. A home page that is open takes it on after a reload.
 To switch in the browser, open the printed address first, then visit `/settings` on the same host and port
 in that tab. The agent view also has the setting at the bottom. Reopen the home page to apply a change.
 Only a terminal can restore the ordinary overview with `ccx config set ui.agent_friendly off`. Set `ui.lang` to `zh` or `en`
@@ -35,7 +35,7 @@ No desktop agent has been tested live. ccx does not read the screen or drive the
 
 ## See delegated work
 
-`ccx ui` links to **Runs** (`/runs` or `/#/runs`). All saved runs, including live ones, have project/status/date
+`ccx ui --overview` links to **Runs** (`/runs` or `/#/runs`). All saved runs, including live ones, have project/status/date
 filters, sender, agent:model:effort, task, API-equivalent cost, wall time and receipt. Lists and details refresh
 every five seconds. Each `/runs/<id>` page has five open sections:
 
@@ -267,6 +267,9 @@ Only the `ccx.py` and `bin/` launchers suppress `__pycache__` writes for `now`.
 
 ## See it live: `ccx ui`
 
+`ccx ui` opens the [chat page](chat-page.md): one box to say what you want done, and who is doing what. This section is about the overview,
+behind its *Overview* button or opened with `ccx ui --overview`.
+
 The home page's **Today** line keeps the weekly totals and adds recorded delegation spend in API-equivalent
 dollars (plus quota units in `[billing] mode = "subscription"`), each vendor's quota use, and the count from
 `needsyou.waiting()` (cached in the page's Reader until the ledger or recent run files change). Links open today's
@@ -325,7 +328,7 @@ judged. Every page below stays where it was: the overview with every to-do and b
 
 <img alt="ccx ui home page: one project on one map — spend on top, shared memory, the agents and their conversation, receipts (demo data)" src="assets/ui/map-en.png" width="100%">
 
-`ccx ui` opens a page on this machine: what waits for you (red = your call, amber = check the result, teal = a question for you; also
+`ccx ui --overview` opens a page on this machine: what waits for you (red = your call, amber = check the result, teal = a question for you; also
 jobs, stops, issues and queue entries that belong to no run, each with what to do or type, since the page cannot answer those),
 who works on what (one column per agent, new agents get their own), and how the quota windows are going. Click a
 block for the reason, the evidence and its buttons (a run stopped by the machine itself, `kind: env`, shows its fix
@@ -606,7 +609,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      now"` (experimental, fake CLIs only). It gets the task as first given, what was asked since and a page on what is there now,
      and works in the same folder. It stays the same job: label, check, review and mode go on unless you name others, and the review
      and `ccx undo` cover the work of all its runs, as with a resume. A named reviewer that now does the work itself is
-     replaced. What was said of the job on the `ccx ui --chat` page holds as well, also after `ccx resume`,
+     replaced. What was said of the job on the chat page of `ccx ui` holds as well, also after `ccx resume`,
      with `--carry-on` of a conversation ccx had in that job, and in an AI's `ccx_run`: an agent that is to take no part neither
      works, takes over nor reviews until you name it, at the page or with `--to` in a terminal (`ccx_run` refuses it, as does a
      `--model` of its without `--to`; an AI that types the command in your terminal cannot be told from you for certain, so it is not stopped);
@@ -2370,7 +2373,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   Of a file whose name looks like a key or a password file (the list below, `ccx/keyfiles.py`) the reviewer is told only
   that it is new, changed, renamed or gone (in most reviews also how many lines changed), not what is in it or was in it, and is asked not to open it and to say when you
   should look at it yourself: a review says nothing about what is in such a file. The same goes for the diff that `ccx way`
-  hands on, for a review that comes later, for the page of `ccx ui`, and for the change you ask `ccx ui --chat` or the MCP for. What looks like a key
+  hands on, for a review that comes later, for the pages of `ccx ui`, and for the change you ask the chat page or the MCP for. What looks like a key
   in the output of the check is taken out before it is kept or handed on (`[redacted]`), and for the reviewer passwords and the like
   too. Names and shapes are all it goes by: a key written into an ordinary file is in the diff like any text, and a
   reviewer can read what is in the folder. Text that was copied or moved from a key file to an ordinary name is known

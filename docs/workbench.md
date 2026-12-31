@@ -25,7 +25,7 @@ shows only the current project and runs from the last 14 days. From a source che
 of `ccx`. The page listens on this machine only; its link carries an access token, so keep it to yourself.
 `--workbench` is a live page only: for a snapshot use `ccx ui --export FILE` without it.
 
-Without `--workbench`, `ccx ui` is unchanged. With it, the server serves only the workbench: its own reads, a run's
+It is a page of its own beside the [chat page](chat-page.md) and the overview, which work without it as before: the server serves only the workbench: its own reads, a run's
 recorded diff, the page's heartbeat, its two write requests (preview, confirm) and the last-look write (below). It refuses every other request
 (the overview's buttons are not there), and it does not post run start and finish notes to project boards (the
 overview does), so on your own hub it writes only what you confirm. `ccx demo --workbench` writes its made-up data
