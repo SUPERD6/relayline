@@ -5,7 +5,6 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -303,7 +302,7 @@ def found(root):
 
 @pytest.fixture(autouse=True)
 def one_python(monkeypatch):
-    monkeypatch.setattr(testcmd, "shutil", SimpleNamespace(which=lambda name: name))
+    monkeypatch.setattr(testcmd, "which", lambda name: name)
 
 
 @pytest.mark.parametrize("text, cmd", [

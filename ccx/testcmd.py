@@ -12,7 +12,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import time
 import tomllib
@@ -25,7 +24,7 @@ from .coverage import parts_of
 from .jsonfile import atomic_json
 from .lang import Keyed
 from .printed import in_a_window
-from .runners import git_exe
+from .runners import git_exe, which
 from .testrules import is_test_file
 from .testsran import named
 from .transcript import COMMAND_SECRETS, redact
@@ -665,7 +664,7 @@ def _python(root: Path) -> str:
         for exe in ("Scripts/python.exe", "bin/python"):
             if (root / own / exe).is_file():
                 return _program(f"{own}/{exe}")
-    return "python" if shutil.which("python") or not shutil.which("python3") else "python3"
+    return "python" if which("python") or not which("python3") else "python3"
 
 
 def _built(root: Path) -> list[dict]:
