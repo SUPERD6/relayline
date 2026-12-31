@@ -137,7 +137,7 @@ class TestPictures(AdapterEnv):
         out = json.loads(self.ccx(*READ, "--to", "codex", "--no-fallback", "--image", str(self.png), "look",
                                   env={"CCX_CODEX_BIN": str(bad)}).stdout)
         self.assertFalse(out["ok"])
-        self.assertTrue(out["run_id"], "ended before the try to start it")
+        self.assertTrue(out.get("pictures", "").endswith("; not sent"), out)         # said only when there was a try
         self.assertNotIn("sent to", out.get("pictures", ""))
 
     def test_a_step_begun_anew_has_them(self):
