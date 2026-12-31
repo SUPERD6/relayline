@@ -1636,9 +1636,17 @@ def rejected_behind(q: dict, item_id: str) -> list[str]:
     return [i for i in q["order"] if i in deps and rejection(q, i)]
 
 
+def given_up(it: dict | None) -> bool:
+    """Somebody said that this piece is not to be: nothing comes of it any more unless it is taken up anew."""
+    return not it or it.get("status") == "failed" and it.get("verdict") is False
+
+
 def waits_for(q: dict, it: dict) -> list[str]:
-    """What this piece names and was built on, then what the piece it was split from names, and so on up."""
-    items, out, up, chain = q["items"], [*(it.get("deps") or []), *built_on(it)], it.get("parent"), {it.get("id")}
+    """What this piece names and was built on, then what the piece it was split from names, and so on up. One that is still to go on
+    does not wait for what was given up under it: it begins again without (handon.outdated)."""
+    items, up, chain = q["items"], it.get("parent"), {it.get("id")}
+    under = [i for i in built_on(it) if it.get("status") not in ("todo", "dep_blocked") or not given_up(items.get(i))]
+    out = [*(it.get("deps") or []), *under]
     while up in items and up not in chain:
         chain.add(up)
         out += items[up].get("deps") or []

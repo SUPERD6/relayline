@@ -1,11 +1,15 @@
 """Under the person's yes to a list, a piece goes on from the branch of one that was checked and reviewed, before anybody accepted
 that (ccx/handon.py): what is handed on and what is not, and that one `ccx q accept` lands them in order (fakes and git only)."""
+import contextlib
+import io
+import itertools
 import json
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
+from ccx.cli import main
 from ccx import handon, nod, queue as wq
 from ccx.commands import workqueue
 from ccx.commands.workqueue import left_alone
@@ -257,6 +261,14 @@ class TestWhatIsHandedOn(HandOn):
         wq.update(self.work, first, verdict=False)
         self.assertNotEqual(look(), moved)
 
+    def test_and_then_it_does_not_start(self):
+        _, after = self.two()
+        with mock.patch.dict("os.environ", self.env), mock.patch("ccx.handon.seen", side_effect=itertools.count()), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.chdir(self.work):
+            main(["q", "run", "--from", "claude"])
+        self.assertIn("was changed or judged meanwhile", out.getvalue())
+        self.assertEqual((self.item(after)["status"], self.item(after).get("run")), ("todo", None))
+
     def test_the_yes_is_whole_while_another_thread_looks_at_it_again(self):
         _, after = self.two()
         q = wq.load(self.work)
@@ -279,7 +291,7 @@ class TestWhatIsHandedOn(HandOn):
     def test_a_piece_that_was_done_when_the_yes_was_given_counts_as_it_was_then(self):
         first = self.piece("a", {"a.txt": "a"}, record=PASS)
         after = self.add("after", "--dep", first, mode="write")
-        self.q("nod")
+        self.assertEqual(self.q("nod")["goes_on_from"], [first])
         self.assertIn(after, self.starts())
         anew = self.piece("a again", {"a.txt": "a, done anew"}, record=PASS)
         wq.update(self.work, first, **{k: self.item(anew)[k] for k in ("run", "worktree", "branch")})
@@ -396,6 +408,32 @@ class TestAccepting(HandOn):
         self.assertEqual(self.built_on(self.b), [])
         self.assertEqual((self.work / "a.txt").read_text(encoding="utf-8"), "a, done anew")
 
+    def test_nor_with_what_a_repair_had_taken_out_of_the_first_before_it_was_squashed(self):
+        copy = Path(self.item(self.a)["worktree"])
+        git(copy, "rm", "-q", "a.txt")
+        (copy / "better.txt").write_text("better", encoding="utf-8")
+        git(copy, "add", "better.txt")
+        git(copy, "commit", "-qm", "repaired")
+        git(self.work, "merge", "-q", "--squash", self.item(self.a)["branch"])
+        git(self.work, "commit", "-qm", "a, repaired and squashed")
+        self.q("done", self.a, "--ok", "1")
+        self.assertIn("built on an earlier version of q1", json.dumps(self.accept(self.b, code=2)["refused"]))
+        self.assertFalse((self.work / "a.txt").exists())
+        self.q("done", self.b, "--ok", "0")                               # what it says to do
+        again = self.writer("b", "--dep", self.a)
+        self.q("nod")
+        self.run_list()
+        self.assertEqual((self.item(again)["status"], self.built_on(again), (self.work / "a.txt").exists()), ("done", [], False))
+
+    def test_it_lands_after_a_squash_also_when_the_branch_of_the_first_is_gone(self):
+        a = self.item(self.a)
+        git(self.work, "merge", "-q", "--squash", a["branch"])
+        git(self.work, "commit", "-qm", "a, squashed")
+        self.q("done", self.a, "--ok", "1")
+        git(self.work, "worktree", "remove", "--force", a["worktree"])
+        git(self.work, "branch", "-D", a["branch"])
+        self.assertEqual([x["id"] for x in self.accept(self.b)["accepted"]], [self.b])
+
     def test_it_lands_after_the_first_came_in_by_squash(self):
         git(self.work, "merge", "-q", "--squash", self.item(self.a)["branch"])
         git(self.work, "commit", "-qm", "a, squashed")
@@ -459,3 +497,26 @@ class TestSharedFiles(HandOn):
         self.assertIn(a, json.dumps(out["refused"]))
         self.assertFalse((self.work / "a.txt").exists())
         self.assertEqual([x["id"] for x in self.accept("--all-ready")["accepted"]], [a, b])
+
+    def test_one_that_was_cut_off_begins_again_once_the_other_was_given_up(self):
+        a = self.piece("a", {"a.txt": "a"}, record=PASS)
+        wq.update(self.work, a, files=["a.txt"])
+        b = self.writer("b")
+        wq.update(self.work, b, files=["a.txt"])
+        self.yes()
+        self.run_list()
+        was = self.item(b)["worktree"]
+        wq.update(self.work, b, status="todo", resume="limit")
+        self.q("done", a, "--ok", "0")
+        self.assertEqual(self.q("ls", "--long")["ready"], [b])
+        self.run_list()
+        self.assertEqual((self.item(b)["status"], self.built_on(b)), ("done", []))
+        self.assertNotEqual(self.item(b).get("worktree"), was)
+
+    def test_a_retry_that_has_to_wait_says_for_what(self):
+        """After a stop of the whole list its yes is over."""
+        a = self.piece("a", {"a.txt": "a"}, record=PASS)
+        b = self.writer("b", "--dep", a)
+        wq.update(self.work, b, status="failed", failures=3)
+        r = self.ccx("q", "run", "--retry", b, "--force", "--reason", "again")
+        self.assertIn(f"it waits for {a}. Accept what is done first: `ccx q accept {a}`", r.stdout + r.stderr)

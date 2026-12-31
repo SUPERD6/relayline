@@ -184,7 +184,7 @@ def give(root: Path) -> dict:
     q, rec = wq.set_meta(root, "nod", make)
     given_out(root)
     rest = {i: it["status"] for i in q["order"] if (it := q["items"][i])["status"] not in (*OPEN, "done", "split")}
-    return {"nod": list(rec["pieces"]), **({"not_covered": rest} if rest else {}), "budget_usd": q["budget_usd"]}
+    return {"nod": list(rec["pieces"]), **({"not_covered": rest} if rest else {}), **({"goes_on_from": list(rec["done"])} if rec.get("done") else {}), "budget_usd": q["budget_usd"]}
 
 
 def end(root: Path) -> bool:

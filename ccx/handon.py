@@ -170,9 +170,12 @@ def mark(p, root: Path, q: dict, standing, gate: bool = False, *, retry: str | N
 
 
 def outdated(root: Path, q: dict, it: dict) -> bool:
-    """Has a piece that is to go on in its own copy been overtaken: what that was built on was done anew, and the new work is what
-    was accepted? Then it begins again: the old work could not land."""
-    return any(wq.accepted(q["items"].get(b["id"], {}), q=q) and not accept.built_on_is_in(root, q, b, "HEAD") for b in it.get("built_on") or ())
+    """Has a piece that is to go on in its own copy been overtaken: what that was built on was given up, or was done anew and the new
+    work is what was accepted? Then it begins again: the old work could not land."""
+    def over(b: dict) -> bool:
+        under = q["items"].get(b["id"])
+        return wq.given_up(under) or wq.accepted(under, q=q) and not accept.built_on_is_in(root, q, b, "HEAD")
+    return any(over(b) for b in it.get("built_on") or ())
 
 
 def seen(p, root: Path, q: dict, start: dict) -> tuple:

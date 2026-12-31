@@ -246,10 +246,11 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
 
 
 def built_on_is_in(root: Path, q: dict, b: dict, target: str) -> bool:
-    """Is the work `b` (one entry of a piece's `built_on`), accepted meanwhile, in `target`: that commit, or, landed by squash or
-    rebase, the changes of that same run?"""
+    """Is the work `b` (one entry of a piece's `built_on`), accepted meanwhile, in `target`: that very commit, or its changes, landed
+    by squash or rebase? Not those of its branch now: what a repair took out would come back with the piece built on it."""
     it = q["items"].get(b["id"]) or {}
-    return contains(root, target, b["sha"]) or wq.accepted(it, q=q) and it.get("run") == b["run"] and branch_landed(root, it, at=target)
+    return contains(root, target, b["sha"]) or wq.accepted(it, q=q) and _content_in(root, b["sha"], at=target) and not stillthere.taken_out(
+        paths(), root, stillthere.own_runs(it), target, some=True)
 
 
 def _built_on_missing(root: Path, q: dict, it: dict, target: str, start: dict, coming=()) -> str | None:
@@ -270,7 +271,7 @@ def _built_on_missing(root: Path, q: dict, it: dict, target: str, start: dict, c
     ids = " ".join(dict.fromkeys(b["id"] for b in first))
     if all(wq.accepted(q["items"].get(b["id"], {}), q=q) for b in first):
         return (f"it was built on an earlier version of {ids.replace(' ', ', ')} than the one that was accepted (它接着做的是前一件的旧版，收下的是另一版): "
-                f"it has to be done again. `ccx q done {it['id']} --ok 0` says so, then `ccx q run --retry {it['id']} --force --reason \"built on an old version\"`")
+                f"it has to be done again. Close it with `ccx q done {it['id']} --ok 0`, then add it anew (`ccx q add`, with what waited for it)")
     return (f"it was built on {', '.join(b['id'] + ' as run ' + b['run'] + ' left it (' + b['sha'][:12] + ')' for b in first)}, and that is not in the "
             f"project (它是接着前一件做的，那一件还没收下): `ccx q accept {ids} {it['id']}` takes them in order. If {ids.replace(' ', ', ')} "
             "was done anew or taken back since, this one has to be done again too")
