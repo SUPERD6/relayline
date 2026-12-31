@@ -293,6 +293,18 @@ class TestPicksAmongTheListed(Base):
         self.assertEqual((rec["state"], rec["ok"], rec["kind"]), ("finished", False, "refused"), shown.stdout)
         self.assertIn("security.allowed_models", rec["error"])
         self.assertEqual(self.started(), [])
+        self.assertIn(rid, self.sent_off)                          # so the clean-up waits for its last file (below)
+
+    def test_the_clean_up_waits_for_the_last_file_of_a_refused_run(self):          # #2365
+        d = self.hub / "ccx" / "runs" / "refused-1"
+        d.mkdir(parents=True)
+        (d / "bg.log").write_text("", encoding="utf-8")
+        (d / "run.json").write_text(json.dumps({"state": "finished", "ok": False, "kind": "refused"}), encoding="utf-8")
+        self.assertEqual(self._still_closing(), [])                # made by hand: nobody writes on
+        self.sent_off = frozenset({"refused-1"})
+        self.assertEqual(self._still_closing(), ["refused-1"])
+        (d / "wake.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(self._still_closing(), [])
 
     def test_route_and_the_other_advice_commands_say_it_and_do_not_crash(self):
         self.nothing_priced()
