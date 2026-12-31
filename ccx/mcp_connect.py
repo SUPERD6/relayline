@@ -24,7 +24,7 @@ from . import agents, mcp_handoff, nested
 from .agents.base import _load
 from .agents.mcp_entries import printed
 from .config import Paths, hub_away, hub_dir, hub_named
-from .handoff_store import Rejected, init, validate_id
+from .handoff_store import DATABASE, Rejected, init, open_db, validate_id
 from .mcp_jobs import LONG_WAIT, OURS, SHORT_WAIT
 from .plugintag import in_plugin_cache
 from .project import git_dirs
@@ -158,6 +158,21 @@ def _room(p: Paths, project: Path, members: list[str]) -> str:
     return room
 
 
+def _lost(p: Paths, project: Path) -> bool:
+    """Are ccx's own records of this project not there? Entries can outlive them: a backup of ccx does not hold them."""
+    db = None
+    try:
+        if not (state_dir(p) / DATABASE).is_file():
+            return True
+        db = open_db(state_dir(p), "ro")
+        return not db.execute("SELECT 1 FROM rooms WHERE room=?", (room_of(project),)).fetchone()
+    except (sqlite3.Error, OSError):                     # there, and unreadable: the server's own words say it
+        return False
+    finally:
+        if db:
+            db.close()
+
+
 def _wanted(p: Paths, agent: str, room: str, old: Entry | None, jobs, checks, max_usd) -> dict:
     """The entry as it should be: what was asked for now, else what it says already, else the careful defaults."""
     had = old.options if old else None
@@ -223,6 +238,7 @@ def add(p: Paths, project: Path, only: list[str] | None = None, *, jobs: str | N
     if not names:
         raise Refused(f"none of the AI tools ccx can connect is installed here ({', '.join(clients())})")
     room, plan = room_of(project), Changes(apply=apply)
+    lost = _lost(p, project)
     if apply:                                            # also when the entries are right already: this file may be gone
         _room(p, project, list(clients()))
     for agent in names:
@@ -232,6 +248,9 @@ def add(p: Paths, project: Path, only: list[str] | None = None, *, jobs: str | N
         except ValueError as e:
             plan.warnings.append(f"{label}: {e}; left alone")
             continue
+        if old and lost:
+            lost = False                                 # said once
+            plan.do(f"make ccx's own records of this project anew in {state_dir(p)}: they are missing", lambda: None)
         name = old.name if old else _name(agent, room)
         if not old and any(n == name and (w is None or _same(w, project)) for w, n, _ in there):
             plan.warnings.append(f"{label}: it already has an MCP server named {name} that ccx did not make here; left alone")
@@ -420,5 +439,6 @@ def status(p: Paths, project: Path, only: list[str] | None = None, *, written: s
             lines.append(f"{label}: {_works(e.raw, project, level)}{more}")
         except Refused as why:
             fine = False
-            lines.append(f"{label}: connected with --jobs {level}, but {why}{more}")
+            lines.append(f"{label}: connected with --jobs {level}, but {why}{more}" + (
+                ". ccx's own records of this project are missing: `ccx mcp add --apply` makes them anew" if _lost(p, project) else ""))
     return lines, fine

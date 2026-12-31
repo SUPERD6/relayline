@@ -152,8 +152,13 @@ def test_status_tells_a_broken_connection(home):
     assert "change the MCP server" in out and "works, 2 tools" in out
     f.write_text(good, encoding="utf-8")
     (home.tmp / "hub" / "ccx" / "mcp" / "receipts.sqlite3").unlink()
-    assert "it ended at once: ccx-handoff" in home.ccx("mcp", "status", code=1)
-    assert "Nothing had to be changed" in home.ccx("mcp", "add", "--only", "codex", "--apply")      # and this
+    out = home.ccx("mcp", "status", code=1)
+    assert "it ended at once: ccx-handoff" in out and "`ccx mcp add --apply` makes them anew" in out
+    out = home.ccx("mcp", "add", "--only", "codex")                        # a restored hub: the entry is there, the records not
+    assert "records of this project anew" in out and "dry run" in out and "connected already" not in out
+    out = home.ccx("mcp", "add", "--only", "codex", "--apply")             # and this
+    assert out.count("records of this project anew") == 1 and "works, 2 tools" in out and "change the MCP server" not in out
+    assert "Nothing had to be changed" in home.ccx("mcp", "add", "--only", "codex", "--apply")
 
 
 @pytest.mark.parametrize("tool", ["claude", "codex", "antigravity"])
