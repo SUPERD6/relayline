@@ -691,7 +691,7 @@ def stop_for_cli(p: Paths, run_id: str, wait: float, *, abandon: bool = False) -
 
 def _stop_late(p: Paths, run_id: str, wait: float) -> dict:
     """The reviewer first, then a look at whether the fix came all the same: that one may have changed files."""
-    from .fixrounds import _fix_may_start, fix_round
+    from .fixrounds import fix_may_start, fix_round
     rows = _stop_members(p, run_id, wait)
     out = _single(p, run_id, wait)
     if "followed_from" not in out:
@@ -705,7 +705,7 @@ def _stop_late(p: Paths, run_id: str, wait: float) -> dict:
         elif fix and out.get("status") != "stop_unknown":
             out.update(fix_run=fix["run_id"], why="not running: nothing to stop. Its late review found problems, and the "
                                                   f"fix, {fix['run_id']}, has ended")
-        elif out.get("status") != "stop_unknown" and _fix_may_start(ledger.load_run(p, run_id)) and owed.being_made(p, run_id):
+        elif out.get("status") != "stop_unknown" and fix_may_start(ledger.load_run(p, run_id)) and owed.being_made(p, run_id):
             # it asks for the last time just before the fix starts, whose record takes a moment (#2343)
             out.update(stopped=False, why=f"{NOT_RUNNING} yet. Its late review found problems, and the fix that it may have let through "
                                           "just before has no record so far: stop again in a moment, or watch with "

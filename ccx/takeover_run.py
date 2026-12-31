@@ -173,6 +173,21 @@ def itself_at_work(record: dict, ended: tuple, cli: str, wait: float | None = No
     return f"{cli} itself still runs and may edit the files: {', '.join(said_left(still))}. End it, then go on"
 
 
+def next_held_back(record: dict, ended: tuple, cli: str, agent: str, *, write: bool, told: bool) -> str | None:
+    """Why the run's next attempt, by `agent`, may not start while the one before it (its CLI was `cli`) is not over.
+    Nobody else begins until that is certain. The same agent's own next step waits only where files may be edited, and only
+    for an agent that ccx sees at work: it goes on when ccx could not look. `told`: the record says it in another way."""
+    if not (had := record["attempts"]):
+        return None
+    same = had[-1]["agent"] == agent
+    if same and not write or not (why := itself_at_work(record, ended, cli)) or same and not record.get("agent_running"):
+        return None
+    if not told:
+        said = "its next step did not start" if same else "nobody took over"
+        nobody_went_on(record, {"from": had[-1]["agent"], "itself": True, "not_switched": f"{said}: {why}"[:300]})
+    return why
+
+
 def _arg(s: str) -> str | None:
     """`s` as one word that bash and PowerShell read alike and the receipt's JSON shows as it is; None when there is no such
     way, or when it holds a secret."""
