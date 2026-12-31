@@ -1717,8 +1717,9 @@ def _place(root: Path, new: list[str], alongside: dict[str, bool], st: dict, wai
 def _to_land(q: dict, new: list[dict]) -> int:
     """How many pieces have work in a copy of their own that is still to be accepted, when one writer is about to start alone:
     `ccx q accept` lands none of them while files that git tracks are changed in the project folder, so its work there could
-    keep them all out. Not one that was split (its parts are accepted), was turned down, or whose copy is gone."""
-    if len(new) != 1:
+    keep them all out. Not one that was split (its parts are accepted), was turned down, or whose copy is gone.
+    None when a piece still to do waits for the new one: from a copy it could only go on once that one is accepted."""
+    if len(new) != 1 or any(o["status"] in ("todo", "blocked") and new[0]["id"] in wq.prerequisites(q, i) for i, o in q["items"].items()):
         return 0
     return sum(o["id"] != new[0]["id"] and bool(o.get("worktree")) and not _copy_gone(o) and _still_to_land(q, o) for o in q["items"].values())
 
