@@ -244,10 +244,31 @@ def test_it_holds_in_every_worktree_of_a_bare_repository(tmp_path):
         git(bare, "worktree", "add", "-q", "--detach", str(tmp_path / name), "main")
     prepare.command(p, tmp_path / "a", "npm ci", False)
     assert prepare.agreed(p, tmp_path / "b")["cmd"] == prepare.agreed(p, bare)["cmd"] == "npm ci"
+    with mock.patch.object(prepare, "load_config", lambda: {}):
+        assert prepare.for_new(p, tmp_path / "a")["cmd"] == "npm ci"
     with pytest.raises(ValueError, match="one of its worktrees"):
         prepare.command(p, bare, "npm ci", False)
     with pytest.raises(prepare.NotReady, match="which repository"):
         prepare.agreed(p, tmp_path)                             # git's silence is not taken for "nothing was said"
+
+
+def test_inside_is_seen_also_where_git_keeps_its_folder_elsewhere_and_a_locked_drive_does_not_matter(tmp_path):
+    p, sub, lost = Paths(tmp_path / "hub"), tmp_path / "sub", tmp_path / "lost"
+    git(tmp_path, "init", "-q", "--separate-git-dir", str(tmp_path / "kept"), str(sub))          # as of a submodule
+    tree = git(sub, "hash-object", "-t", "tree", "-w", "--stdin")
+    git(sub, "worktree", "add", "-q", "--detach", str(lost), git(sub, "commit-tree", "-m", "base", tree))
+    prepare.command(p, sub, "npm ci", False)
+    real = Path.resolve
+
+    def locked(self, *a, **kw):
+        if self.name == "lost":
+            raise PermissionError(errno.EACCES, "locked")
+        return real(self, *a, **kw)
+    with mock.patch.object(Path, "resolve", locked):
+        with mock.patch.object(prepare, "load_config", lambda: {}):
+            assert prepare.for_new(p, sub)["cmd"] == "npm ci"
+        with mock.patch.object(prepare, "load_config", lambda: {"worktree": {"location": "inside"}}), pytest.raises(prepare.NotReady, match="would be inside"):
+            prepare.for_new(p, sub)
 
 
 def moved(root: Path, cmd: str, **files: str) -> list[str]:

@@ -66,10 +66,13 @@ def for_new(p: Paths, cwd: Path) -> dict | None:
     node_modules there."""
     was = agreed(p, cwd)
     if was and (top := _asked(cwd, "rev-parse", "--show-toplevel")):
-        place = worktree_path(Path(top.rstrip("\r\n")), "x", worktree_location(load_config()))
+        top = top.rstrip("\r\n")
+        place, trees = worktree_path(Path(top), "x", worktree_location(load_config())), [top]          # of a submodule git names its git folder
         for one in (_asked(cwd, "worktree", "list", "--porcelain") or "").split("\n\n"):
             has = one.strip().split("\n")
-            if has[0].startswith("worktree ") and "bare" not in has and (up := gitpaths.canonical(has[0][9:])) in place.parents:
+            trees += [has[0][9:]] if has[0].startswith("worktree ") and "bare" not in has else []
+        for tree in trees:                                  # one may be on a locked drive, or gone
+            if (up := gitpaths.canonical_or_as_is(tree)) in place.parents and os.path.exists(up / ".git"):
                 raise NotReady(f"no agent was started: the new worktree would be inside {up}, and what the prepare command installs could take "
                                "that for its project. Set a place outside (`ccx config set worktree.location` with the full path of a folder, or "
                                "`sibling` where it was `inside`), or take the command off (`ccx project prepare --off`)")
