@@ -922,6 +922,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             return end("stopped", name, f"budget cap: ${spent['usd']:.4f} of the pipeline's max_usd ${max_usd:g} "
                                         "was spent before this stage")
         why = before() if before else ""
+        if (folder / STOP_FILE).exists():               # asked for while `before` waited
+            return end("stopped", name, "stopped by `ccx stop` before this stage started" + (f"; {why}" if why else ""))
         if why:
             return end("failed", name, why)
         slug = re.sub(r'[^a-z]+', '-', name).strip('-')

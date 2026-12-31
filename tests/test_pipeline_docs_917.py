@@ -305,6 +305,22 @@ def test_the_docs_stage_waits_for_who_wrote_the_code():
             assert f"codex ({os.getpid()})" in out["why"] and f"`ccx resume {out['pipeline']}`" in out["why"], out["why"]
 
 
+@pytest.mark.parametrize("ends", [True, False])
+def test_a_stop_that_comes_while_the_docs_stage_waits_is_heeded(ends):
+    asked_for = []
+
+    def look(rec):
+        if not asked_for:
+            asked_for.append(next(Path(tmp).rglob("pipeline.json")).parent / pipeline.STOP_FILE)
+            asked_for[0].touch()
+            return "codex still runs"
+        return None if ends else "codex still runs"
+    with tempfile.TemporaryDirectory() as tmp, mock.patch("ccx.outlived.WAIT_S", 0.3), mock.patch.object(pipeline, "outlived", look):
+        out, asked = _run(tmp)
+    assert (asked[-1], out["state"], out["stopped_at"]) == ("review", "stopped", "docs"), out
+    assert "ccx stop" in out["why"] and ("codex still runs" in out["why"]) == (not ends)
+
+
 def test_an_error_in_the_docs_stage_counts_its_cost_as_unknown():
     with tempfile.TemporaryDirectory() as tmp:
         with pytest.raises(RuntimeError, match="boom"):

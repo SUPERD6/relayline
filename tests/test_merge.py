@@ -565,6 +565,7 @@ def test_an_agent_that_is_just_ending_is_waited_for(monkeypatch, tmp_path, stopp
     monkeypatch.setattr("ccx.outlived.WAIT_S", 0.3 if stopped else 30)
     out = merge.finish(first, [req("a", check="c")], [{}], tmp_path, CFG)
     assert (len(fake.started), out["results"][0]["ok"], out["results"][0].get("kind")) == ((0, False, "user_stopped") if stopped else (1, True, None))
+    assert not stopped or "it still runs" in out["results"][0]["hint"]
 
 
 def test_a_check_that_passed_is_run_again_after_later_runs(monkeypatch):

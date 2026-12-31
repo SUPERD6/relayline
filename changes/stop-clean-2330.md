@@ -1,5 +1,6 @@
 - Windows: a program that a failing agent left running is ended also when `ccx stop` is first seen while ccx reads the agent's
-  answer. ccx had let go of those programs just before, and they ran on unseen (#2330). Not when the stop comes later still.
+  answer. ccx had let go of those programs just before, and they ran on unseen (#2330). Not yet: a
+  stop that comes later still, or that meets an answer which is fine. On Windows nothing names those programs then.
 - While an agent still runs after its run is over, nothing more is started beside it: not its own next step in a write run (a
   stronger model, say), not the later runs of `ccx batch --merge`, not the docs stage of `ccx way --preset`. The receipt's `needs_lead`
   names it (#2148).
