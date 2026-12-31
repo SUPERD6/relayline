@@ -857,6 +857,37 @@ def _open(served, tmp_path, lang="en"):
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.parametrize("empty", [False, True])
+def test_a_job_that_is_only_getting_ready_is_not_called_unreadable(served, tmp_path, monkeypatch, empty):
+    """#2167: a job sent to the background has no record for a moment. Nothing is damaged then."""
+    look, new = chatdesk_sample.Sample._look, {}
+
+    def with_starts(self, asked):
+        out = look(self, asked)
+        return {**out, **({"jobs": [], "needs": []} if new and empty else {}), **new}
+    monkeypatch.setattr(chatdesk_sample.Sample, "_look", with_starts)
+    b = _open(served, tmp_path)
+    notes = "[...document.querySelectorAll('#jobs .note')].map(n=>n.innerText).join('|')"
+    reload = "Page.reload"
+    try:
+        assert b.evaluate(notes) == ""
+        new["starting"] = [{"id": "20261231-081500-aaaa", "project": "p-shop"}, {"id": "20261231-081500-bbbb", "project": "p-shop", "gone": True}]
+        b.call(reload)
+        b.wait_for(f"{notes} !== ''")
+        said = b.evaluate(notes)
+        assert "1 job was just sent" in said and "could not be read" not in said
+        assert "20261231-081500-bbbb" in said and "20261231-081500-aaaa" not in said         # the one to look at before it is sent again
+        assert (b.evaluate("document.querySelectorAll('.item').length") == 0) is empty
+        assert "Nothing" not in b.evaluate("document.querySelector('#jobs').innerText") or not empty
+        new["unread"] = ["jobs"]
+        b.call(reload)
+        b.wait_for(f"{notes}.includes('could not be read')")
+        assert "1 job was just sent" in b.evaluate(notes)
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 def test_a_question_about_files_that_did_not_pass_shows_what_is_wrong_with_them(served, tmp_path):
     """The job waits for an answer, and its files wait too (ccx/apijobs.py `beside`): the button is one that takes files, and
     what the review found stands above it."""

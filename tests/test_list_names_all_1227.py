@@ -82,7 +82,10 @@ def test_started_ids_have_no_authority_and_keep_their_project(start, monkeypatch
     out = reads.look({"only": ["jobs", "projects"]}, caller)
     assert unrelated.name not in json.dumps(out)
     assert out["projects"] == []  # scope the notice to its owner without making it a selectable project
-    assert out["unread"] == ["jobs"] and not out["jobs"] and not any(out["counts"].values())
+    # nothing is unreadable here: it only has no record yet
+    assert out["starting"] == [{"id": d.name, "project": caller.project}] and "unread" not in out
+    assert not out["jobs"] and not any(out["counts"].values())
+    assert "starting" not in reads.look({"only": ["projects"]}, caller)
     with pytest.raises(apiread.Refused) as unknown:
         reads.look({"project": caller.project, "only": ["jobs", "projects"]}, caller)
     assert unknown.value.code == "not_found"
@@ -123,7 +126,8 @@ class TestStartTargets(Calls):
             for live in (True, False):
                 alive.return_value = live
                 got = self.ask("look")
-                assert "jobs" in got["unread"] and got["projects"] == before
+                assert got["starting"] == [{"id": rid, "project": self.aid, **({} if live else {"gone": True})}]
+                assert "unread" not in got and got["projects"] == before
                 assert self.ask("plan", wish=wish, open=got["projects"][0]["id"])["plan"]["project"] == before[0]
                 self.no("not_found", "plan", wish=wish, project=self.aid)
             _run(self.p, self.a, "older", tier="T2", ts=time.time() - 120)
@@ -225,16 +229,16 @@ def test_api_poll_refreshes_the_affected_project_before_and_after_publication(st
     notice = reads.changes({"since": before["upto"]}, mine)
     assert "jobs" in notice["again"] and not notice["jobs"]
     pending = reads.look(query, mine)
-    assert pending["unread"] == ["jobs"] and not pending["jobs"]
+    assert [x["id"] for x in pending["starting"]] == [d.name] and not pending.get("unread") and not pending["jobs"]
     outside = reads.look(query, other)
-    assert not outside.get("unread") and not outside["jobs"]
+    assert not outside.get("starting") and not outside.get("unread") and not outside["jobs"]
     ledger.atomic_json(d / "run.json", dict(run_id=d.name, cwd=str(project), state="running",
                                            ts=1800000000, mode="read", to="codex"))
     os.utime(d / "run.json", (1800000000, 1800000000))
     news = reads.changes({"since": pending["upto"]}, mine)
     assert [j["id"] for j in news["jobs"]] == [d.name]
     after = reads.look(query, mine)
-    assert not after.get("unread") and [j["id"] for j in after["jobs"]] == [d.name]
+    assert not after.get("starting") and not after.get("unread") and [j["id"] for j in after["jobs"]] == [d.name]
 
 
 def test_published_run_wins_even_on_the_same_polling_reader(start, monkeypatch):
@@ -1059,6 +1063,11 @@ def test_first_run_of_a_worktree_window_shows_the_map(tmp_path, picker_hub):
         assert browser.evaluate("!!document.querySelector('#main .map')")
         assert browser.evaluate("[document.querySelector('#chat-project').value, document.querySelector('#chat-input').value]") == [
             ui.project_key(alpha), "read notes"]
+        # An address with the worktree's own name (picking it in the box makes one) leads to the same map.
+        browser.evaluate(f"location.hash = '#/map/{ui.project_key(alpha)}'; dispatchEvent(new Event('hashchange')); true")
+        browser.wait_for("!!document.querySelector('#main [data-map-project]')")
+        assert browser.evaluate("document.querySelector('#main [data-map-project]').dataset.mapProject") == ui.project_key(main)
+        assert browser.evaluate("!!document.querySelector('#main .map')")
     finally:
         if browser:
             browser.close()
