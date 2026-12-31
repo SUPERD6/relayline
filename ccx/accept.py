@@ -680,7 +680,7 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "
     #402: with its worktree still there, the commit the worktree has checked out must be in, so new commits on a
     detached worktree count, and a resumed piece (whose own ccx/<run> never existed: its worktree is on the first
     run's branch, see autonomy.run_branch) is judged by the branch it is really on. The branch the queue noted (or
-    ccx/<run> when it noted `HEAD` or nothing) must be in too when that ref exists, so a worktree moved to a branch
+    the one in the run's record when it noted `HEAD` or nothing) must be in too when that ref exists, so a worktree moved to a branch
     that is already in does not hide its run's branch. When that ref does not exist, the worktree's commit is trusted
     only while the worktree is on a ccx/* branch; detached or on another branch, the answer is "not landed", as before
     #402 (the run's real branch is not known then).
@@ -689,8 +689,7 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "
     #1347: with `since` (the commit the run started from), the branch must also have a commit of its own after it,
     so a branch still at its fork point (its per-piece commit failed) is not landed.
     Limits: uncommitted changes in the worktree are not looked at here (landed_head checks a worktree that still
-    exists). With the worktree gone only the noted name is left: a resumed piece that noted no branch then reads as
-    not landed, commits made only on a detached worktree are not seen, and uncommitted work lost with the worktree
+    exists). With the worktree gone only the name is left, noted here or in the run's record; commits made only on a detached worktree are not seen, and uncommitted work lost with the worktree
     is not noticed."""
     if stillthere.taken_out(paths(), root, stillthere.own_runs(it), at, some=True):
         return False                            # its commits are in, and `ccx undo` took their changes out again

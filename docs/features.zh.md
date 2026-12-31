@@ -1333,7 +1333,7 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   单子和 `ccx batch` 里的活仍用 `ccx/<run_id>`。加上 `--dry-run` 先看文件夹、分支（编号处写着 `RUN_ID`）和从哪个提交开始，
   什么都不建。文件夹不存在、在项目自己里面，或名字 git 不接受，都会在开工前拒绝。
   放在会拔掉的盘上时，写盘里的一个文件夹，别写挂载点那个空文件夹：盘不在时它也还在；再对盘上的 worktree 用 `git worktree lock`，
-  不然几个月后 git 会忘掉它们。用 `--base upstream` 时，运行会先 fetch，
+  不然几个月后 git 会忘掉它们；锁着的 `ccx project prune` 不清，要先 `git worktree unlock`。用 `--base upstream` 时，运行会先 fetch，
   所以可能从比 `--dry-run` 显示的更新的提交开始。
   **从另一条分支开始（实验性，用模拟助手验证）。** 例如
   `ccx run --mode write --worktree --from-branch topic/next "修改解析器"`。也可以指定本机已有的远程跟踪分支，

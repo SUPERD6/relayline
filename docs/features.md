@@ -2341,7 +2341,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `--dry-run` to see the folder, the branch (with `RUN_ID` in it) and the commit it starts from; nothing is made. A folder
   that is not there, one inside the project and a name git does not take are refused before anything starts. On a drive
   that can be unplugged name a folder on it, not the empty folder it is mounted at: that one is there without the drive
-  too, and `git worktree lock` the worktrees on it, or git forgets them after some months. With `--base upstream` the run fetches first, so it can start from a newer commit than `--dry-run` showed.
+  too, and `git worktree lock` the worktrees on it, or git forgets them after some months; `ccx project prune` leaves a locked one alone until `git worktree unlock`. With `--base upstream` the run fetches first, so it can start from a newer commit than `--dry-run` showed.
   **Start on another branch (experimental, tested with fake agents).** Use
   `ccx run --mode write --worktree --from-branch topic/next "edit the parser"` or name a remote-tracking
   branch already here, such as `origin/topic`. This option excludes `--base`. It uses local refs only, even
