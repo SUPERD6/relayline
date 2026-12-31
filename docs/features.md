@@ -2639,7 +2639,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     tests in the worktree would run the checkout's code instead of the change.
   - Everything else is copied: at most 500 files, 5 MB each and 50 MB in all.
   - **What may hold a key is left behind**, by its name (`.env`, `*.pem`, ...) or by what is in it: the AI that works
-    there may be another company's.
+    there may be another company's. A test that needs such a file cannot pass in the worktree; run that one in your own
+    checkout after you have accepted the work.
   - What was named but not brought is printed at the start, told to the sub-agent and kept on the receipt as `not_brought`;
     the run goes on without it. On Windows links need Developer Mode (or an administrator); without it dependency
     folders are not linked, and it says so.
