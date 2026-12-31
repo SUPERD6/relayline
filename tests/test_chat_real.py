@@ -660,5 +660,3 @@ class TestWhatIsAskedFirst(OnThePage):
         b.call("Runtime.evaluate", {"expression": "document.getElementById('over').click()", "userGesture": True})
         self.until(lambda: self.srv.beside and self.srv.beside.last_beat)     # the page is there, with its key
         self.assertEqual(b.evaluate("location.port"), str(self.srv.port))    # and this one stays
-        b.evaluate("(()=>{window.open=()=>null;document.getElementById('over').click()})()")
-        b.wait_for("document.querySelector('#toast:not([hidden])')?.innerText.includes('浏览器拦住了')")

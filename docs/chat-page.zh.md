@@ -86,7 +86,7 @@ ccx ui --overview    # 总览，就是以前 `ccx ui` 打开的那一页
 
 ## 背后
 
-页面问事、办事都只走 `POST /api/v1/<调用>`，也就是[统一接口](api.zh.md)；「总览」按钮请页面自己的后台打开那一页（`POST /api/overview`）；文件先交给页面自己的后台（`POST /api/attach`，
+页面问事、办事都只走 `POST /api/v1/<调用>`，也就是[统一接口](api.zh.md)；「总览」按钮是个链接，页面自己的后台会把那一页开起来（`/overview`）；文件先交给页面自己的后台（`POST /api/attach`，
 `ccx/chatdesk_files.py`），开工前只放在内存里。你说的话在页面这一侧
 （`ccx/chatdesk_hear.py`）变成一条明白的要求，听不清的也在这里问；ccx 只收到「这件活，让这家做」，不听话。十二个调用都用：`look`、
 `changes`、`job`、`text`、`plan`、`start`、`go_on`、`stop`、`accept`、`undo`、`answer`、`confirm`。按钮只按每件活的 `can` 显示；不认识的词显示成

@@ -453,25 +453,33 @@ def test_pages_that_do_not_go_together_are_said_so(capsys):
         assert said in capsys.readouterr().err
 
 
+def follow(srv, key=None, method="GET", site="same-origin"):
+    """What the Overview link gets: the code, and where it leads."""
+    c = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=30)
+    c.request(method, "/overview?k=" + (srv.token if key is None else key), headers={"Sec-Fetch-Site": site} if site else {})
+    r = c.getresponse()
+    r.read()
+    return r.status, r.headers.get("Location")
+
+
 def test_the_overview_is_opened_from_the_chat_page_and_outlives_it(tmp_path):
     p = Paths(tmp_path / "hub")
     srv = ui.UI(p, None, chat=True, api=lambda: chatdesk.Page(chatdesk_sample.Sample()), overview=lambda: ui.UI(p, None, 14))
     at = threading.Thread(target=srv.serve, daemon=True)
     at.start()
     try:
-        key, srv.token = srv.token, "another"
-        c = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=30)
-        c.request("POST", "/api/overview", body="{}", headers={"X-CCX-Token": key, "Content-Type": "application/json", "Origin": f"http://127.0.0.1:{srv.port}"})
-        assert c.getresponse().status == 403 and srv.beside is None                              # not without the page's key
-        assert post(srv, "/api/overview", {}, origin="https://example.com")[0] == 403 and srv.beside is None
-        code, out = post(srv, "/api/overview", {})
+        for key in ("", "another", "%ff"):
+            assert follow(srv, key) == (403, None)                                               # not without the page's key
+        assert follow(srv, site="cross-site") == follow(srv, site="same-site") == (403, None)    # nor from a page that is elsewhere
+        assert follow(srv, method="HEAD") == (405, None) and srv.beside is None
+        code, out = follow(srv)
         old = srv.beside
-        assert code == 200 and out == {"url": old.url} and old.port != srv.port and old.token != srv.token and old.days == 14
+        assert code == 303 and out == old.url and old.port != srv.port and old.token != srv.token and old.days == 14
         assert get(old, "/api/data")[0] == 200 and get(srv, "/api/data")[0] == 404              # each serves its own, and keeps its own key
-        assert post(srv, "/api/overview", {})[1] == out                                          # the one that is open
+        assert follow(srv, site=None) == (303, out)                                              # the one that is open
         old.why_stopped = "page closed"
         old.httpd.shutdown()
-        assert post(srv, "/api/overview", {})[1] != out                                          # it was closed: another
+        assert follow(srv)[1] not in (None, out)                                                 # it was closed: another
         srv.why_stopped = "page closed"
         srv.httpd.shutdown()
         at.join(1.5)
@@ -487,13 +495,23 @@ def test_a_page_that_an_ai_opened_leads_to_no_other(tmp_path):
     srv = ui.UI(Paths(tmp_path / "hub"), None, chat=True, inside="why", api=lambda: chatdesk.Page(chatdesk_sample.Sample()), overview=lambda: pytest.fail("opened"))
     threading.Thread(target=srv.serve, daemon=True).start()
     try:
-        assert post(srv, "/api/overview", {})[0] == 403
+        assert follow(srv) == (403, None)
+    finally:
+        srv.stop()
+
+
+def test_the_overview_does_not_open_while_the_shared_folder_is_away(tmp_path, monkeypatch):
+    srv = ui.UI(Paths(tmp_path / "hub"), None, chat=True, api=lambda: chatdesk.Page(chatdesk_sample.Sample()), overview=lambda: pytest.fail("opened"))
+    threading.Thread(target=srv.serve, daemon=True).start()
+    monkeypatch.setattr(ui, "hub_away", lambda p: "away")
+    try:
+        assert follow(srv) == (409, None)
     finally:
         srv.stop()
 
 
 def test_made_up_data_has_no_overview_of_the_real_projects(served):
-    assert post(served, "/api/overview", {})[0] == 404
+    assert follow(served) == (404, None)
 
 
 # -- its words, and that it can be served from elsewhere later

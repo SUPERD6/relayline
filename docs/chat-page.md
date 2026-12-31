@@ -111,7 +111,7 @@ out or say that it is none. Only the usual shapes are known: a password that loo
 
 ## Behind it
 
-The page asks and acts only through `POST /api/v1/<call>`, the [shared interface](api.md); its *Overview* button asks its own server to open that page (`POST /api/overview`); a file goes to the page's own server first
+The page asks and acts only through `POST /api/v1/<call>`, the [shared interface](api.md); its *Overview* button is a link to that page, which its own server starts (`/overview`); a file goes to the page's own server first
 (`POST /api/attach`, `ccx/chatdesk_files.py`), which keeps it in memory until the job starts. What you say is turned into a plain request here, on the page's side
 (`ccx/chatdesk_hear.py`), and what is unclear is asked here; ccx itself gets "this task, by that AI" and hears no sentences.
 It uses all twelve calls: `look`, `changes`, `job`, `text`, `plan`, `start`, `go_on`, `stop`, `accept`,

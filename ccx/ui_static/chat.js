@@ -641,7 +641,7 @@
   const dark = () => root.dataset.theme === "dark";
   function draw() {
     root.lang = zh() ? "zh-CN" : "en"; document.title = t("title");
-    $("lang").textContent = t("lang"); $("lang").title = t("lang_title"); $("over").textContent = t("over"); $("over").title = t("over_title"); $("theme").textContent = t(dark() ? "theme_light" : "theme_dark");
+    $("lang").textContent = t("lang"); $("lang").title = t("lang_title"); $("over").textContent = t("over"); $("over").title = t("over_title"); $("over").href = "/overview?k=" + encodeURIComponent(key); $("theme").textContent = t(dark() ? "theme_light" : "theme_dark");
     if (!data) return;
     if (halted && halted === job?.job.id && !form && job.job.can.includes("go_on")) { halted = null; return openForm(job, "go_on", document.activeElement === $("say")); }
     if (halted !== jobId) halted = null;
@@ -764,15 +764,6 @@
   addEventListener("dragover", drag(true)); addEventListener("dragleave", e => { if (!e.relatedTarget) drag(false)(e); });
   addEventListener("drop", e => { drag(false)(e); if (e.dataTransfer.files.length) add(holder(e.target), [...e.dataTransfer.files]); });
   $("who").addEventListener("click", () => openPick(!open.pick));
-  $("over").addEventListener("click", async () => {
-    try {
-      const r = await fetch("/api/overview", {method: "POST", headers: {"X-CCX-Token": key}}).catch(() => { throw fail("net"); });
-      const out = await r.json().catch(() => ({}));
-      if (!r.ok) throw fail(out.error === "token" ? "ended" : out.away ? "away" : r.status === 403 ? "not_allowed" : "server");
-      const page = window.open(out.url);
-      if (page) page.opener = null; else toast(t("over_blocked"));
-    } catch (e) { oops(e); }
-  });
   $("lang").addEventListener("click", () => { lang = zh() ? "en" : "zh"; store(localStorage, "ccx-chat-lang", lang); draw(); load(); const same = () => { if (answer && !answer.secret) again(); }; if (busy) later.push(same); else same(); });
   $("theme").addEventListener("click", () => { root.dataset.theme = dark() ? "light" : "dark"; store(localStorage, "ccx-chat-theme", root.dataset.theme); draw(); });
   document.addEventListener("keydown", e => {
