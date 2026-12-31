@@ -160,8 +160,8 @@ ccx run --to codex --brief-file task.md
   change in is not one of them. Do not run `ccx undo --apply` on the same run twice at the same time: both would pick
   the same folder for their copies.
 - `--worktree` runs a piece on its own branch: nothing touches yours until it is merged.
-- Autonomy, per project (`ccx autonomy set`; it gates a project's dispatches, `ccx run --project` / `--autonomy`, not a
-  plain `ccx run`): **L0** only proposes; **L1** (the default) runs read-only work and stops
+- Autonomy, per project (`ccx autonomy set`; it gates a project's dispatches, `ccx run --project` / `--autonomy`; of it a
+  plain `ccx run`, `ccx batch` and `ccx q run` keep L0 alone): **L0** only proposes, and each start waits for your yes, reading work too; **L1** (the default) runs read-only work and stops
   before anything that may edit files; **L2** also edits, and (only with `--auto-merge on`) may merge a small, checked, reviewed
   worktree branch locally. Auto-merge skips protected branches such as `main`, `master` and `release/*` and does not push.
 - **Merging into main.** Permission to edit does not authorize the sub-agent to push to the remote main branch.

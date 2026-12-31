@@ -109,8 +109,8 @@ run one of them, as its text says.
 A resumed run merges the branch of the run it resumed (`ccx/<first run_id>`, the worktree it works in); a
 worktree moved off that branch is refused.
 
-`ccx batch` and `ccx q run` don't read the level: at L0 and L1 start them only after the person said yes to that
-plan. At L1, a sentence asking for the work to be split up and done (section 7) is that yes for the table you show
+`ccx batch` and `ccx q run` stop at L0 as well, reading work too; on a yes, the same command with `--approved`. They don't
+read L1: start them there only after the person said yes to that plan. At L1, a sentence asking for the work to be split up and done (section 7) is that yes for the table you show
 from it; at L0 show the table and wait.
 
 Whatever the level, ask the person for these (`--approved` never stands in for them):
