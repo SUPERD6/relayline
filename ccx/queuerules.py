@@ -40,10 +40,23 @@ def _not_yet(it: dict | None, i: str) -> str | None:
     return f"{i} has not been started, or is to be started again: `ccx q run` does that when it is its turn" if it and it["status"] == "todo" else None
 
 
-def _check_retry_options(retry, force, reason, q: dict) -> None:
+def _check_if_run(q: dict, i: str, run: str | None) -> None:
+    """#2301: a retry that ccx suggested is for one run (`--if-run`). Pasted later, it may meet another piece of that number."""
+    it = q["items"].get(i) or {}
+    if run is None or run in (it.get("run"), it.get("live")):
+        return
+    has = f"{i} in {q.get('root') or 'this queue'} has {'run ' + it['run'] if it.get('run') else 'no run'} now" if it else f"there is no {i} in this queue"
+    raise ValueError(f"this retry was for run {run}, but {has}: nothing was started or changed. Look at `ccx q ls` in the project you mean "
+                     "and choose the retry again (这条命令是给另一次运行的，什么都没开始也没改；请到对的项目里看 `ccx q ls`，重新选)")
+
+
+def _check_retry_options(retry, force, reason, q: dict, if_run: str | None = None) -> None:
     """A piece the person stopped goes on by its name alone; a failed one needs --force and what changed."""
+    if if_run is not None and retry is None:
+        raise ValueError("--if-run requires --retry ID")
     if retry is not None:
         i = wq.norm_id(retry, q["items"])
+        _check_if_run(q, i, if_run)
         if wq.is_stopped(it := q["items"].get(i)) and reason is None:
             return
         if not force and (first := _not_yet(it, i)):
@@ -54,7 +67,8 @@ def _check_retry_options(retry, force, reason, q: dict) -> None:
         raise ValueError("--reason requires --retry ID")
 
 
-def _check_retry(q: dict, i: str, gate: bool) -> None:
+def _check_retry(q: dict, i: str, gate: bool, if_run: str | None = None) -> None:
+    _check_if_run(q, i, if_run)
     it = q["items"].get(i)
     if it:
         decisions.require_answered(it)
@@ -218,8 +232,13 @@ def _to_land(items: list[dict]) -> str:
     return ". ".join(say)
 
 
-def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
+def finish_done(root: Path, ids: list[str], loose: list[str], judged: dict | None = None) -> dict:
+    """judged: the pieces as they were when the word on them was given, marked by queue.judged."""
     out = {"id": ids[0]} if len(ids) == 1 else {"ids": ids}
+    if other := [it for i in ids if (it := (judged or {}).get(i, {})).get("no_result_in")]:
+        out["judged_run"] = {"runs": {it["id"]: it["latest_run"] for it in other}, "why": "; ".join(
+            f"run {it['no_result_in']} did not finish {it['id']}, so your word on it is to run {it['latest_run']}, in which its work went on"
+            for it in other)}
     if loose:   # recorded as asked; but their work is still only on their branches
         from .accept import merge_not_recorded
         items = wq.load(root)["items"]
@@ -230,6 +249,7 @@ def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
             say.append(f"What waits on {', '.join(free)} no longer waits for it, and goes on without that work unless "
                        "you merged it yourself")
         out["not_merged"] = {"ids": loose, "next": ". ".join(say)}
+    out.update(wq.yes_to_older_runs(paths(), root, ids))
     out.update(wq.settle(root))
     _in_by_hand(root, ids)
     if keys := _keys_left(root, ids):
@@ -273,7 +293,7 @@ def _keys_left(root: Path, ids: list[str]) -> dict:
 
 def check_run_verdict(record: dict, p=None) -> None:
     """Call before a verdict is written: raises when `record_run_verdict` could not read the queue it has to update."""
-    for root, item_id in _verdict_queues(record):
+    for root, item_id in _judged_pieces(p, record):
         it = wq.items_or(root, "so the verdict was not written").get(item_id, {})
         if record.get("run_id") in (it.get("run"), wq.settled_run(it)) or _redone(p, record, it)[0] or _let_write(p, record, it)[0]:
             wq.writable(root)
@@ -296,6 +316,17 @@ def _verdict_queues(record: dict) -> list[tuple[Path, str]]:
         return [(repo, i) for i, it in items.items() if it.get("adopted") and rid in (it.get("run"), it.get("verdict_run"))]
     roots = dict.fromkeys((Path(asked) if asked else None, repo, Path(cwd), Path.cwd() if repo else None))
     return [(root, label[2:]) for root in roots if root is not None and wq.journal(root).is_file()]
+
+
+def _judged_pieces(p, record: dict) -> list[tuple[Path, str]]:
+    """_verdict_queues, and for a run that went on with the work of a piece under another label the piece (#2322)."""
+    out, up, seen = _verdict_queues(record), record, set()
+    while p and up and not out and not up.get("continued") and isinstance(parent := up.get("resumed_from"), str) and parent not in seen:
+        seen.add(parent)
+        up = ledger.look_record(p.runs / parent / "run.json")[0]
+        if up and str(up.get("label") or "").startswith("q:"):
+            return _verdict_queues(up)
+    return out
 
 
 def lists_of(record: dict) -> list[Path]:
@@ -391,9 +422,9 @@ def _redo_of(p, record: dict, first: str | None) -> tuple[bool, str | None]:
 
 
 def _redone(p, record: dict, it: dict) -> tuple[bool, str | None]:
-    """A possible repair of a rejected run, including when the first no is on a resume of approved work: whether this
-    run is the one to judge there is for the caller to ask (queue.judge_runs)."""
-    if p and it.get("verdict") is True:
+    """A possible repair of a rejected run, or one that went on with the work, including when the first no is on a resume of
+    approved work: whether this run is the one to judge there is for the caller to ask (queue.judge_runs)."""
+    if p and (it.get("verdict") is True or it.get("verdict") is None and it.get("status") in ("done", "unverified")):
         return _redo_of(p, record, it.get("run"))[0], None
     if it.get("verdict") is not False:
         return False, None
@@ -444,22 +475,24 @@ def _not_the_last(p, root: Path, it: dict, record: dict, state: str = "rejected"
         return {"why": f"{found.error}, so ccx cannot tell whether {rid} is the last run of {item_id} in {root}",
                 "next": f"the verdict on {rid} is written; {item_id} stays {state}. Once that record can be read, give "
                         f"the verdict again: ccx verify {rid} --ok 1"}
-    others = {r: rec for r in found.ids if r != rid and (rec := ledger.look_record(p.runs / r / "run.json")[0])
-              and not wholejob.only_an_answer(rec, record)
+    others = {r: rec for r in found.ids if r != rid and (rec := ledger.look_record(p.runs / r / "run.json")[0])}
+    work = wholejob.work_in(p, record, others.values())       # another run when this one only read, and that one changed files
+    others = {r: rec for r, rec in others.items() if not wholejob.only_an_answer(rec, work)
               and (rec.get("state") == "running" or not ledger.never_sent(rec))}     # ended before it began: no work
 
     def at(rec: dict) -> float:
         return rec["ts"] if isinstance(rec.get("ts"), (int, float)) else 0
     later = [r for r, rec in others.items()              # not by the clock alone: it may have been set back in between
-             if _redo_of(p, rec, rid)[0] or at(rec) > at(record) and not _redo_of(p, record, r)[0]]
+             if work is not record or _redo_of(p, rec, rid)[0] or at(rec) > at(record) and not _redo_of(p, record, r)[0]]
     if not later:
         return None
     new = max(later, key=lambda r: (at(others[r]), r))
     why = f"{new} is a newer run of {item_id} in {root}, and that one is what the piece is now"
     if (others[new].get("verdict") or {}).get("ok") is False:
+        on = new if record.get("mode") == "read" and others[new].get("mode") == "write" else rid                # from a run that only read, going on would only read again
         return {"why": f"{why}; you judged it wrong",
-                "next": f"the verdict on {rid} is written; {item_id} stays {state}. To go on from {rid}: "
-                        f'ccx resume {rid} --brief-file FILE (what is still to do), then judge that run'}
+                "next": f"the verdict on {rid} is written; {item_id} stays {state}. To go on from {on}: "
+                        f'ccx resume {on} --brief-file FILE (what is still to do), then judge that run'}
     if it.get("merged"):
         from .lang import say
         return {"why": why, "next": say("hint_queue_old_approval", run=rid, id=item_id,
@@ -519,7 +552,7 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
     """_on_its_piece, and for a run in a copy of its own that nobody queued: a yes puts nothing into the project, so the
     answer says so and which command does (`not_in_project`)."""
     out = _on_its_piece(record, granted=granted, p=p) or {}
-    if p and (root := notin.waits(p.runs / record["run_id"], record) or notin.came_along(p.runs / record["run_id"], record)):
+    if p and "not_merged" not in out and (root := notin.waits(p.runs / record["run_id"], record) or notin.came_along(p.runs / record["run_id"], record)):
         from .accept import merged_by_hand
         rid = record["run_id"]
         if row := notin.including_merge(p, rid, record):
@@ -546,7 +579,7 @@ def _on_its_piece(record: dict, *, granted: bool = False, p=None) -> dict | None
     None, or what the receipt adds: `not_merged`, what to do when a merge was left out because another one is running;
     `not_updated`, see settle; also when a yes may belong to a repair, but a run between cannot be read."""
     rid, unsure = record.get("run_id"), None
-    for root, item_id in _verdict_queues(record):
+    for root, item_id in _judged_pieces(p, record):
         from .accept import landed_head
         if granted:
             before = wq.load(root)["items"].get(item_id, {})
@@ -556,16 +589,18 @@ def _on_its_piece(record: dict, *, granted: bool = False, p=None) -> dict | None
             q = wq.load(root)
             it = q["items"].get(item_id, {})
             settled, (redo, unknown) = wq.settled_run(it), _redone(p, record, it)
-            if redo and it.get("verdict") is True and rid != settled:
-                # Only the delivery q done would now judge can replace an existing approval.
-                # Without a rejection, the queue still points to the approved run.
+            redo = redo and (it.get("verdict") is not None or record["verdict"]["ok"])
+            if redo and it.get("verdict") is not False and rid != settled:
+                # Only the delivery q done would now judge can replace an existing approval, or, for a yes, the run in
+                # which the work went on last (#2322).
                 choice = wq.judge_runs(p, q, [item_id], dry_run=True).get(item_id)
                 if choice and choice.error and record["verdict"]["ok"]:
                     unsure = unsure or {"not_updated": {
                         "why": f"{choice.error}, so ccx cannot tell whether {rid} is the last run of {item_id} in {root}",
                         "next": f"the verdict on {rid} is written; in the queue {item_id} stays as it was. Once that record "
                                 f"can be read, give the verdict again: ccx verify {rid} --ok 1"}}
-                if not choice or choice.error or choice.target != rid:
+                if not choice or choice.error or rid not in (choice.target, choice.last):
+                    unsure = unsure or record["verdict"]["ok"] and wq.yes_to_older_runs(paths(), root, [item_id]) or None
                     continue
             did_it, lost = _let_write(p, record, it) if record["verdict"]["ok"] else (False, None)
             if rid not in (it.get("run"), settled) and not redo and not did_it:
@@ -584,7 +619,8 @@ def _on_its_piece(record: dict, *, granted: bool = False, p=None) -> dict | None
             done = it["status"] == "done"
             verified = it.get("run") == rid and (it["status"] == "unverified" or done and it.get("verdict_run", rid) == rid
                                                  and (it.get("verified_run") == rid or it.get("verdict") is None))
-            if not verified and not did_it and not (done and it.get("verdict") is not None and (settled == rid or redo)):
+            if not verified and not did_it and not (redo and it["status"] == "unverified" or done and (
+                    redo or it.get("verdict") is not None and settled == rid)):
                 return None
             if (record["verdict"]["ok"] and (did_it or it.get("verdict") is False)
                     and (last := _not_the_last(p, root, it, record, it["status"] if did_it else "rejected"))):
@@ -602,11 +638,13 @@ def _on_its_piece(record: dict, *, granted: bool = False, p=None) -> dict | None
                 event.update(yes_to_run(root, it, event))
             wq._append(root, event)
         late = wq.settle(root).get("not_updated")
-        out = {"not_updated": late} if late else {}
+        out = {**({"not_updated": late} if late else {}), **wq.yes_to_older_runs(paths(), root, [item_id])}
         if unmerged and not event.get("merged"):
             from .accept import merge_not_recorded
             if say := merge_not_recorded(root, [item_id])[0]:
                 out["not_merged"] = {"ids": [item_id], "next": say}
+        elif event["verdict"] and it.get("merged") and wq.awaiting_merge(now := {**it, **event}):        # a repair (#1649)
+            out["not_merged"] = {"ids": [item_id], "next": wq.repair_next(now)}
         if event.get("merged") and (keys := _keys_left(root, [item_id])):
             out["left_out"] = keys
         return out or None

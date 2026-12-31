@@ -2309,7 +2309,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     def publish():
         start_resumed(p, record, lambda: _write_record(run_dir, record))
 
-    if queue_id and prev and not cont and not req.side_message and req.label == prev.get("label"):
+    of_piece = str(prev.get("label") or "") if prev and not cont else ""
+    if of_piece.startswith("q:") and (not queue_id or req.label == of_piece):      # under another label too (#2322); not one of another piece
         from .queue import note_resume
         note_resume(p, req.resume_run, run_id, publish=publish)
     else:

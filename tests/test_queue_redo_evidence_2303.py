@@ -317,7 +317,7 @@ class TestRedoEvidence(RejectEnv):
         self.verdict(new, False)
         hint = self.q("done", a, "--ok", "1")["not_merged"]["next"]
         self.assertIn(f"ccx q done {a} --ok 1", hint)
-        self.assertNotIn("ccx q accept", hint)  # ccx already merged the first delivery
+        self.assertIn(f"ccx q accept {a}", hint)  # it can merge a repair of what it merged before (#1649)
         self.assertEqual(self.ready(), [])
         (self.work / "a.txt").write_text("edited repair\n", encoding="utf-8")
         git(self.work, "commit", "-qm", "by hand", "--", "a.txt")

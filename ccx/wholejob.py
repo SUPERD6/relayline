@@ -43,6 +43,18 @@ def only_an_answer(rec: dict | None, first: dict | None) -> bool:
     return is_side(rec or {}) or (rec or {}).get("mode") == "read" and (first or {}).get("mode") != "read"
 
 
+def work_in(p, first: dict | None, others) -> dict | None:
+    """What only_an_answer compares the runs of a piece with: `first`, or when that only read, the newest of the `others` that was
+    let change files after it (#2335). From then on the piece is that change, and whatever only reads is an answer about it. Not
+    one that never got to it, or that was put aside or changed nothing and left no change."""
+    def changed(r):
+        return is_work(r) and (r.get("state") == "running" or not ledger.never_sent(r) and not (
+            (notin.aside(r) or r.get("kind") == "no_changes") and not notin.stands(p.runs / str(r.get("run_id")), r)))
+    if (first or {}).get("mode") != "read":
+        return first
+    return max((r for r in others if r and changed(r)), key=lambda r: (r["ts"] if ledger.is_finite_num(r.get("ts")) else 0, str(r.get("run_id"))), default=first)
+
+
 def said(rec: dict) -> bool | None:
     """What a person or the lead said of this run; None also when only ccx has drawn its own conclusion."""
     v = rec.get("verdict")

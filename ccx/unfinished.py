@@ -23,7 +23,7 @@ import os
 import time
 from pathlib import Path
 
-from . import autonomy, landing, printed
+from . import autonomy, landing, printed, queue
 from .gitpaths import canonical
 from .jsonfile import atomic_json, read_json
 
@@ -201,7 +201,8 @@ def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str,
     it = (items(rec) if callable(items) else items).get(i)
     if not it:
         return gone(f"{i} is not in the queue any more")
-    if it.get("merged"):                       # a verdict alone is not a merge: `q done --ok 1` comes before accept
+    # a verdict alone is not a merge: `q done --ok 1` comes before accept; a repair that waits for its own is not in yet (#1649)
+    if it.get("merged") and not queue.awaiting_merge(it):
         return gone(f"{i} was recorded as merged since")
     branch = ref.removeprefix("refs/heads/")
     rc, tip = autonomy._git(root, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}")

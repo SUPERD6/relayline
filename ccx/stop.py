@@ -942,7 +942,7 @@ def way_on(record: dict) -> str:
     """The command that goes on with a stopped run. A queue piece goes on in its queue: `ccx resume` of its run would do
     the work outside it, and the piece would stay stopped."""
     if piece := queue_piece(record):
-        return f"ccx q{piece[0]} run --retry {piece[1]}"
+        return f"ccx q{piece[0]} run --retry {piece[1]} --if-run {record['run_id']}"
     return f"ccx resume {record['run_id']}"
 
 
