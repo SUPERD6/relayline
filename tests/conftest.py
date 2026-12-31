@@ -5,6 +5,7 @@ other. No test finds a real agent CLI on its own either (e.g. a desktop app's bu
 CCX_NO_LOCATE is set before any test, so the ccx processes the tests start inherit it (CCX_NO_START_SUMMARY too).
 Nor does a test write into the checkout's own .ccx/ (tests/_ccx_repo_outputs.py, issue #506)."""
 import importlib.util
+import json
 import os
 import runpy
 import shutil
@@ -131,6 +132,22 @@ def _a_failed_test_keeps_its_folders(request, tmp_path):
     yield
     if request.node.stash.get(_FAILED, False):
         del _made[before:]
+
+
+def pytest_addoption(parser):
+    parser.addoption("--file-seconds", action="store_true",
+                     help="print how long each test file took, for scripts/test_part.py --learn")
+
+
+def pytest_terminal_summary(terminalreporter):
+    if not terminalreporter.config.getoption("--file-seconds"):
+        return
+    took = {}
+    for report in (r for reports in terminalreporter.stats.values() for r in reports):
+        if type(report) is pytest.TestReport:           # not a subtest's, whose time is in its test's already
+            f = report.nodeid.partition("::")[0]
+            took[f] = took.get(f, 0) + report.duration
+    terminalreporter.write_line("file seconds: " + json.dumps({f: round(s, 1) for f, s in sorted(took.items())}))
 
 
 @pytest.hookimpl(tryfirst=True)

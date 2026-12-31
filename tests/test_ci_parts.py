@@ -2,6 +2,9 @@
 import importlib.util
 import json
 import re
+import shutil
+import subprocess
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -32,13 +35,75 @@ def _cells(matrix: dict) -> list[tuple]:
     return product + [(c["os"], c["python"], c["part"]) for c in matrix.get("include", [])]
 
 
-@pytest.mark.parametrize("n", [1, 2, 3, 4])
+@pytest.mark.parametrize("n", [1, 2, 3, 4, 5])
 def test_every_file_is_in_exactly_one_part(n):
     part = _script()
     dealt = Counter(f for i in range(1, n + 1) for f in part.files(f"{i}/{n}"))
     every = {f.relative_to(ROOT).as_posix() for f in (ROOT / "tests").rglob("*.py")
              if f.name.startswith("test_") or f.name.endswith("_test.py")}       # what pytest collects by default
     assert set(dealt) == every and set(dealt.values()) == {1}
+
+
+def _tests(root: Path, took: dict[str, int], *untimed: str) -> None:
+    (root / "tests" / "data").mkdir(parents=True)
+    for name in [*took, *untimed]:
+        (root / name).write_text("", encoding="utf-8")
+    (root / "tests" / "data" / "file_seconds.json").write_text(json.dumps(took), encoding="utf-8")
+
+
+def test_the_long_files_go_to_different_parts(tmp_path):
+    """Dealt by name, a, c and e were one part: 2,700 seconds beside 60."""
+    _tests(tmp_path, {"tests/test_a.py": 900, "tests/test_b.py": 20, "tests/test_c.py": 1000, "tests/test_d.py": 20,
+                      "tests/test_e.py": 800, "tests/test_f.py": 20, "tests/test_gone.py": 5000})
+    (tmp_path / "tests" / "test_gone.py").unlink()
+    (tmp_path / "tests" / "test_new.py").write_text("", encoding="utf-8")       # counts as the median, 800
+    part = _script()
+    assert part.files("1/2", tmp_path) == ["tests/test_c.py", "tests/test_new.py"]
+    assert part.files("2/2", tmp_path) == [f"tests/test_{x}.py" for x in "abdef"]
+
+
+@pytest.mark.parametrize("n", [2, 5])
+def test_the_parts_get_the_same_work_by_the_last_measured_times(n):
+    part = _script()
+    took = part.seconds()
+    work = [sum(took.get(f, 0) for f in part.files(f"{i}/{n}")) for i in range(1, n + 1)]
+    assert max(work) < 1.05 * min(work), work
+
+
+def test_learn_takes_the_mean_of_the_logs_and_keeps_what_they_do_not_have(tmp_path):
+    _tests(tmp_path, {"tests/test_a.py": 7, "tests/test_kept.py": 9, "tests/test_gone.py": 5}, "tests/test_never.py")
+    (tmp_path / "tests" / "test_gone.py").unlink()
+    (tmp_path / "1.txt").write_text(
+        "2026-12-31T05:47:48.7Z ##[group]Run python scripts/test_part.py 1/5 --file-seconds\n"
+        '2026-12-31T06:47:48.7Z file seconds: {"tests/test_a.py": 10.4, "tests/test_gone.py": 3.0}\n'
+        '2026-12-31T06:49:48.7Z file seconds: {"tests/test_a.py": 9.6}\n', encoding="utf-8")
+    (tmp_path / "2.txt").write_text('file seconds: {"tests/test_a.py": 30.0}\n', encoding="utf-8")
+    part = _script()
+    assert part.learn([str(tmp_path / "1.txt"), str(tmp_path / "2.txt")], tmp_path) == part.seconds(tmp_path) == {
+        "tests/test_a.py": 25, "tests/test_kept.py": 9}
+    (tmp_path / "3.txt").write_text("a job that was cut off\n", encoding="utf-8")
+    for logs in ([], [str(tmp_path / "2.txt"), str(tmp_path / "3.txt")]):
+        with pytest.raises(ValueError):
+            part.learn(logs, tmp_path)
+    assert part.seconds(tmp_path)["tests/test_a.py"] == 25
+
+
+@pytest.mark.parametrize("workers", [[], ["-n", "2"]])
+def test_file_seconds_prints_what_learn_reads(tmp_path, workers):
+    if workers:
+        pytest.importorskip("xdist")
+    (tmp_path / "tests").mkdir()
+    shutil.copy(ROOT / "tests" / "conftest.py", tmp_path / "tests")
+    (tmp_path / "tests" / "test_slow.py").write_text(
+        "import time, pytest\n@pytest.fixture\ndef f():\n    time.sleep(1)\ndef test_x(f):\n    time.sleep(1)\n",
+        encoding="utf-8")
+    run = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", str(tmp_path),
+                          "--file-seconds", *workers, "tests/test_slow.py"], cwd=tmp_path, capture_output=True,
+                         encoding="utf-8", errors="replace", timeout=300)
+    assert run.returncode == 0, run.stdout + run.stderr
+    (tmp_path / "log.txt").write_text(run.stdout, encoding="utf-8")
+    (tmp_path / "tests" / "data").mkdir()
+    assert _script().learn([str(tmp_path / "log.txt")], tmp_path)["tests/test_slow.py"] >= 2     # set-up counts too
 
 
 @pytest.mark.parametrize("bad", ["", "0/2", "3/2", "2", "1/0", "a/b", "1/2/3"])
@@ -114,14 +179,16 @@ def test_the_workflow_runs_every_part_of_every_cell():
         for cell, got in parts.items():
             n = int(next(iter(got)).split("/")[1])
             assert got == {f"{i}/{n}" for i in range(1, n + 1)}, cell
-            # Windows whole ran into the job's time limit (#1192), then so did a half (#2012), and a third came near it;
+            # Windows whole ran into the job's time limit (#1192), then so did a half (#2012); a third and then a
+            # quarter came near it;
             # macOS whole came near it (#2023); Linux runs it whole
-            assert n >= {"windows-latest": 4, "macos-latest": 2}.get(cell[0], 1), cell
+            assert n >= {"windows-latest": 5, "macos-latest": 2}.get(cell[0], 1), cell
             assert n == 1 or cell[0] != "ubuntu-latest", cell
     assert {c[:2] for c in pull} == {("windows-latest", "3.11"), ("ubuntu-latest", "3.13")}
     assert {c[:2] for c in full} == {(o, py) for o in ("ubuntu-latest", "windows-latest", "macos-latest")
                                      for py in ("3.11", "3.12", "3.13")}
-    assert "scripts/test_part.py ${{ matrix.part }} --workers auto " in WORKFLOW.read_text(encoding="utf-8")
+    assert "scripts/test_part.py ${{ matrix.part }} --workers auto -q -rs --file-seconds " in WORKFLOW.read_text(
+        encoding="utf-8")
 
 
 def test_main_has_one_full_run_at_a_time_and_a_started_one_is_not_cancelled():
