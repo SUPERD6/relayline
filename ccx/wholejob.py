@@ -159,11 +159,6 @@ def _work(p, rec: dict) -> dict | None:
         return None
 
 
-def work_before(p, rec: dict) -> dict | None:
-    """The same for one record: the run that changed files last before this one, which only read."""
-    return _work(p, rec) if only_looked(rec) else None
-
-
 def works_of(p, rec: dict, all_of_them: bool = False) -> tuple[list[dict], str]:
     """For whoever goes on from `rec`: the runs of its job that did the work, newest first, itself included when it is one; and what
     is to be known of that beside their records: "taken back" (`ccx undo`), "not known" (the record of one before it cannot be read, and

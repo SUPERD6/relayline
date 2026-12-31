@@ -196,17 +196,6 @@ def side_stamp(p: Paths) -> tuple:
     return tuple(f.name for f in _side_files(p))
 
 
-def side_ids(lines) -> set[str]:
-    """The `side_id` of every merged side row among these ledger lines."""
-    out = set()
-    for line in lines:
-        if '"side_id"' in line:
-            row = read_row(line)
-            if row is not None and isinstance(row.get("side_id"), str):
-                out.add(row["side_id"])
-    return out
-
-
 def _line_key(line: str) -> str:
     """A short fingerprint of one ledger line: a side row's anchor (`side_anchor`)."""
     return hashlib.sha256(line.encode("utf-8", "surrogateescape")).hexdigest()[:16]
