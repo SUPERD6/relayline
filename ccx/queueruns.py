@@ -7,6 +7,7 @@ import json
 import socket
 import subprocess
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from . import holds, ledger, queue as wq, runlinks
@@ -100,7 +101,9 @@ def _top(root: str) -> str | None:
 def _here(cwd: Path, root: Path) -> bool:
     """A run in this project: in its folder, or in a ccx worktree of it (workspace.make_worktree's layout, named
     after the repository's top folder, which is not the project folder when the queue lives in a subfolder)."""
-    cwd, root = canonical(cwd), canonical(root)
+    root = canonical(root)
+    with suppress(OSError):             # on a locked drive: as the record has it
+        cwd = canonical(cwd)
     if cwd == root:
         return True
     tops = {root}

@@ -3,6 +3,7 @@ they are: to put a run in, take it out again, clear away what is in and leave ev
 import errno
 import json
 import os
+import shutil
 import socket
 from pathlib import Path
 from unittest import mock
@@ -225,12 +226,16 @@ class TestPlace(AcceptEnv):
         assert (self.work / "shared.txt").read_text(encoding="utf-8").strip() == "base"
         # what can be done without the drive is done
         other = self.q("add", "what is in shared.txt?", "--mode", "read", "--to", "codex")["id"]
-        self.q("run")
-        assert (self.items()[one]["status"], self.items()[other]["status"]) == ("todo", "done")
+        self.j("q", "budget", "10")
+        wq.update(self.work, one, resume=True)          # it is asked first
+        argv = ("--max", "1", "--from", "claude", "--cwd", str(self.work))
+        with mock.patch.dict(os.environ, self.env):
+            gid = self.a_yes(("q", "run", *argv), "verified")
+        r = self.ccx("q", "run", "--grant", gid, *argv)
+        assert (self.items()[one]["status"], self.items()[other]["status"]) == ("todo", "done"), r.stdout + r.stderr
         calls = len(self.calls())
         # one that ended while the queue was cut off: what it did is not looked for, nor done over, until the drive is back
         wq.update(self.work, one, status="doing", resume=False, live=it["run"], run=None, worktree=None, branch=None)
-        self.j("q", "budget", "10")
         resume = ("--from", "claude", "--cwd", str(self.work))
         with mock.patch.dict(os.environ, self.env):
             gid = self.a_yes(("q", "resume", *resume), "verified")
@@ -258,8 +263,25 @@ class TestPlace(AcceptEnv):
                 workspace._named_folder(canonical(self.work), wt, str(self.folder))
         read_only, locked = OSError(errno.EROFS, "read-only"), PermissionError(errno.EACCES, "locked")
         with mock.patch.dict(os.environ, self.env):
-            with mock.patch.object(workspace.tempfile, "TemporaryFile", side_effect=read_only), pytest.raises(workspace.NoPlace):
+            opened = os.open
+
+            def refuse(why):
+                def there(path, *args, **kw):
+                    if "my trees" in str(path):
+                        raise why
+                    return opened(path, *args, **kw)
+                return mock.patch.object(os, "open", there)
+            with refuse(read_only), pytest.raises(workspace.NoPlace):
                 workspace.place_preview(self.work)              # so also before a yes is used up
+            used = workspace.worktree_path(canonical(self.work), B, str(self.folder / "used"))         # all there, from before
+            used.parent.mkdir(parents=True)
+            (used.parent / ".project").write_text(str(canonical(self.work)), encoding="utf-8")
+            for look in (True, False):
+                with refuse(locked), pytest.raises(workspace.NoPlace, match="cannot be used now"):
+                    workspace._named_folder(canonical(self.work), used, str(self.folder / "used"), look=look)
+                workspace._named_folder(canonical(self.work), used, str(self.folder / "used"), look=look)
+            assert [x.name for x in used.parent.iterdir()] == [".project"]
+            shutil.rmtree(self.folder / "used")
             assert not list(self.folder.iterdir()) and workspace.place_preview(self.work) and not list(self.folder.iterdir())
             canon = workspace.canonical
             with mock.patch.object(workspace, "canonical", side_effect=lambda x: (_ for _ in ()).throw(locked) if "my trees" in str(x) else canon(x)):

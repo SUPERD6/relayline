@@ -108,9 +108,13 @@ def _use_folder(root: Path, wt: Path, folder: Path, look: bool) -> None:
         raise NoPlace(f"worktree.location: {folder} is in the project itself; for that, set it to inside")
     if wt.parent.parent != folder / SIBLING_WORKTREE_DIR:
         raise NoPlace(f"worktree.location: a link in {folder} leads elsewhere, to {wt.parent}")
+    # a drive may take nothing any more, also where all the folders and the note are there. Not by `tempfile`: on Windows, Python
+    # before 3.13 tries again without an end where writing is refused
+    probe = next(d for d in (wt.parent, wt.parent.parent, folder) if d.is_dir()) / f".ccx-try-{os.getpid()}-{time.time_ns()}"
+    os.close(os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    probe.unlink()
     if look:
-        with tempfile.TemporaryFile(dir=folder):        # a drive may take nothing; this leaves nothing
-            return
+        return
     wt.parent.mkdir(parents=True, exist_ok=True)
     if gitpaths.noted_project(wt.parent) is None:
         atomic_text(wt.parent / gitpaths.PROJECT_NOTE, str(root))

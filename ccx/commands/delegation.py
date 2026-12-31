@@ -1006,7 +1006,7 @@ def _run_task(a, admission, held) -> int:
             if named is not None and (before or not copy):
                 raise ValueError(BRANCH_NEEDS)
             place_preview(folder, named, getattr(a, "base", None), branch)
-        except ValueError as e:
+        except (ValueError, diskroom.NotStarted) as e:
             _bg_refused(p, a, _caller(a.caller), str(e), next_step="put right what it names, then run it again")
             raise
     own_id = None

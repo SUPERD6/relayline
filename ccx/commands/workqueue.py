@@ -936,15 +936,23 @@ def _no_place(a, p, root: Path) -> dict | None:
                 return None
             said.setdefault(why, []).append(it["id"])
     gate = bool(getattr(a, "gate", False))
-    items = _ready(a, q, gate)[:int(a.max or cfg["defaults"].get("max_parallel", 3))]
+    try:
+        items = _ready(a, q, gate)
+    except ValueError:                                 # `--retry` of one that cannot be: said where it starts
+        return None
+    for it in items:                                   # it waits alone, and gives its place to the next one
+        if it.get("resume") and (why := place_away(it.get("worktree"))):
+            said.setdefault(why, []).append(it["id"])
+    items = [it for it in items if not (it.get("resume") and place_away(it.get("worktree")))][
+        :int(a.max or cfg["defaults"].get("max_parallel", 3))]
     new = [it for it in items if _writer(it)]
     tree = _place(root, [it["id"] for it in new], {}, {"git": None, "clean": None, "turns": True, "shared": []}, _to_land(q, new, gate))
     for it in items:
-        why = place_away(it.get("worktree")) if it.get("resume") else None
-        if not why and not it.get("resume") and _writer(it) and _own_copy(it, tree):
+        why = None
+        if not it.get("resume") and _writer(it) and _own_copy(it, tree):
             try:
                 place_preview(root)
-            except NoPlace as e:
+            except diskroom.NotStarted as e:
                 why = str(e)
             except ValueError:                         # that is said, and counted, where it starts
                 pass
