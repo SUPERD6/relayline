@@ -240,6 +240,9 @@ def _describe(op, target, *, ready_count=None, interrupted_count=0, spent_unknow
         if key == "notes":
             options.extend(f"--note {note}" for note in value)
             continue
+        if key == "image":
+            options.append("with the pictures " + ", ".join(x["name"] for x in value))
+            continue
         flag = {"caller": "--from", "effective_defaults": "role defaults"}.get(key, "--" + key.replace("_", "-"))
         if isinstance(value, (dict, list)):
             value = json.dumps(value, ensure_ascii=False, sort_keys=True)

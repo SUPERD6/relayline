@@ -104,6 +104,7 @@ tools = [
     "pickable",
     "quota_signals",
     "readguard",
+    "pictures",
     "readmcp",
     "readsearch",
     "reqstats",

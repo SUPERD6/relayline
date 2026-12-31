@@ -59,6 +59,8 @@ class Adapter:
     locate: Callable | None = None    # () -> path of the CLI when it is installed but not on PATH (a desktop app's own)
     model_args: Callable | None = None  # (args) -> every model value hand-written in an argument list (#1081);
                                         # build with modelargs.finder; None = ccx does not read this CLI's spellings
+    add_pictures: Callable | None = None  # (Invocation) puts its `pictures` beside the task, last of all before the start
+                                      # (ccx/pictures.py); None = ccx cannot give it any, and says so
     takeover: str | None = None       # "module:NAME" of its takeover Reader (ccx/takeover.py, #1201): how ccx finds
                                       # its sessions for a folder and where the last turn stands, so the next lead
                                       # (another tool) is told it stopped mid-task; None = skipped quietly
