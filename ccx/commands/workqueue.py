@@ -987,7 +987,7 @@ def _hold_unfinished(rec: dict, fields: dict) -> None:
                       resume=False)
 
 
-def _settle_tries(it: dict, rec: dict, fields: dict, fixed: dict | None) -> dict:
+def _settle_tries(it: dict, rec: dict, fields: dict) -> dict:
     """Settle retries and holds together, including after a manual retry. Return the same decision for the receipt."""
     known_incomplete = it.get("tries_incomplete") is True
     status = fields["status"]
@@ -995,15 +995,12 @@ def _settle_tries(it: dict, rec: dict, fields: dict, fixed: dict | None) -> dict
         if status == "done" and known_incomplete:
             fields["tries_incomplete"] = False
         return {}
-    # Only the parent actually read for counting can account for the tries, not its id alone.
-    broken = _broken_fix_link(rec)
-    incomplete = known_incomplete or (broken and not fixed)
-    if incomplete or (broken and status != "todo"):
-        _hold_unfinished(rec, fields)
-    if not incomplete:
-        if status == "todo" and fields.get("why") == PARTIAL:
+    # Also where the run it fixes can be read (review_of): that counts its tries, but the limits of the job are not found.
+    if not known_incomplete and not _broken_fix_link(rec):
+        if status == "todo" and fields.get("why") != "stale_receipt":
             fields.pop("why", None)
-        return {"status": fields["status"]} if fields["status"] != status else {}
+        return {}
+    _hold_unfinished(rec, fields)
     note = nod.INCOMPLETE_FIX + " This piece will not retry automatically."
     summary = f"{note} {fields['summary']}"[:300] if fields.get("summary") else note
     fields.update(summary=summary, tries_incomplete=True)
@@ -1280,7 +1277,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             back = {"status": "todo", "run": rec["run_id"], "resume": True, "live": None, "why": "stale_receipt",
                     "cost_usd": round(float(it.get("cost_usd") or 0) + _item_cost(rec), 6), **_copy_of(rec, root),
                     **({"cost_unknown": True} if _cost_unknown(p, rec) else {})}
-            _settle_tries(it, rec, back, _fixed(p, rec))
+            _settle_tries(it, rec, back)
             _until_in_reach(lambda: _write_back(p, root, it["id"], live, **back))
             return stale()
         if not _current_receipt(p, current, rec):
@@ -1320,7 +1317,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         # another tool that went on after a limit and failed at the work itself: that is a try
         fixed = _fixed(p, rec)
         fields |= nod.after(standing, it, rec, attempt, why, cfg, pressure=_held_up(rec), fixed=fixed)
-        incomplete = _settle_tries(it, rec, fields, fixed)
+        incomplete = _settle_tries(it, rec, fields)
         again = nod.goes_on(standing, fields, limited)
         if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, **fields)):
             return stale()
@@ -1470,7 +1467,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             fixed = _fixed(p, tried) if _broken_fix_link(tried) else None
             fields = {"resume": False, "summary": why,
                       **(fields or nod.after(standing, it, tried, "failed", None, cfg, error=why, fixed=fixed))}
-            row.update(_settle_tries(it, tried, fields, fixed))
+            row.update(_settle_tries(it, tried, fields))
             # Reserving a run folder does not make it the queue's live dispatch if publication failed.
             if not _write_back(p, root, it["id"], live if published else None,
                                **{**ran, **fields}, live=None):
@@ -2388,7 +2385,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                               **nod.after(getattr(a, "nod", None), it, last, status, why, cfg,
                                           pressure=_held_up(last), fixed=fixed)}
                     fields.setdefault("summary", str((last.get("result") or {}).get("summary") or last.get("error") or "")[:300])
-                    incomplete = _settle_tries(it, last, fields, fixed)
+                    incomplete = _settle_tries(it, last, fields)
                     if not _write_back(p, root, it["id"], it.get("live"), recovery=batch, **fields, run=last["run_id"],
                                        agent=last.get("to"), cost_usd=cost, live=None,
                                        **(_capped(last) if why == wq.STOPPED else {}), **where, **unk):
@@ -2419,7 +2416,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 else:
                     _look_after_all(a, p, root, it, last, cfg)
                     progress |= nod.cut(getattr(a, "nod", None), it, last, cfg, fixed)
-                _settle_tries(it, last, progress, fixed)
+                _settle_tries(it, last, progress)
                 progress.update(_interrupted_origin(it, last, progress))
                 if _write_back(p, root, it["id"], it.get("live"), recovery=batch, **progress):
                     if batch:

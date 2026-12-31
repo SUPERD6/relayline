@@ -1870,20 +1870,16 @@ def _named_before(req: Request, prev: dict, cfg: dict, next_leg: bool) -> str | 
 
 
 def carried_on(p: Paths, req: Request, cfg: dict) -> tuple[dict | None, dict]:
-    """(ccx's own last run in the conversation that `--carry-on` goes on with: the same job. None: there is none, or its record
-    cannot be read; the settings that go with what was said of it, which holds then too, as for work that is begun anew)."""
+    """(ccx's own last run in the conversation that `--carry-on` goes on with: the same job. None: there is none; the settings
+    that go with what was said of it, which holds then too, as for work that is begun anew). UnknownLimits: its record cannot be read."""
     on = (req.route or {}).get("carried_on") or {}
     session = on.get("session")
     if not session and (again := (req.route or {}).get("again_of")):      # the same step or piece begun anew
-        try:
-            prev = {**ledger.load_run(p, again), "run_id": again}
-        except (OSError, ValueError, TypeError, RecursionError):
-            prev = {"run_id": again}
-        return None, hold_limits(p, req, prev, cfg)
+        return None, hold_limits(p, req, joblimits.last_of(p, again), cfg)
     if last := jobcost.last_id(p, session):
         on["run"] = last                         # for wholejob.went_on_from: whose work this goes on with
-    carried = jobcost.last_in(p, session) if last else None
-    return carried, hold_limits(p, req, carried or {"run_id": last}, cfg) if last else cfg
+    carried = joblimits.last_of(p, last) if last else None
+    return carried, hold_limits(p, req, carried, cfg) if carried else cfg
 
 
 def _before_anything(p: Paths, cfg: dict, parent: str | None, cwd: str) -> None:

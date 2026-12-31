@@ -69,6 +69,14 @@ def of(p, rec: dict) -> dict | None:
     return noted(p, _back(p, rec))
 
 
+def last_of(p, run: str) -> dict:
+    """The record of the run that a job goes on from. What was said of the job in it is nowhere else, so without it nothing goes on."""
+    rec = ledger.look_run(p, run)[0] if is_run_id(run) else None
+    if not rec:
+        raise UnknownLimits.of(f"the record of run {run} is missing or unreadable")
+    return {**rec, "run_id": run}
+
+
 def saved(req, checked: dict | None) -> dict:
     """After go_on: distinguish no page wishes from an explicit empty wish, and from an unknown history."""
     if req.job_limits is not None:
@@ -97,7 +105,11 @@ def _back(p, rec: dict) -> Iterator[dict]:
                 if checked_missing:                       # the page was checked above; only this exact missing hop was verified
                     return
                 raise UnknownLimits.of(f"the record of run {rid} is missing or unreadable")
-            up = None if start.get("new_task") else start.get("after")
+            if start.get("new_task"):
+                return
+            up = start.get("after")
+            if up in (None, ""):                          # it may have begun on another conversation, or as the same piece begun anew
+                raise UnknownLimits.of(f"the record of run {rid} is missing or unreadable, and nothing says which run came before it")
         if up in (None, ""):
             return
         if not is_run_id(up) or up in seen:
