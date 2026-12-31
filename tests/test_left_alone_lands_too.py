@@ -90,6 +90,11 @@ class TestTheOneThatIsLeft(AcceptEnv):
     def test_so_does_one_that_shares_a_file_with_the_next(self):
         self.goes_on_after(first={}, both={"files": ["shared.txt"]})
 
+    def test_with_gate_the_next_piece_waits_for_a_yes_anyway_so_it_gets_a_copy(self):
+        i = self.add()
+        self.q("add", "d", "--brief", "look at it", "--to", "codex", "--mode", "read", "--dep", i)
+        self.assertTrue(self.run_it("--gate")[i].get("worktree"))
+
     def test_one_whose_next_piece_waits_for_the_others_as_well_gets_a_copy(self):
         i = self.add()
         self.q("add", "all", "--brief", "put it together", "--to", "codex", "--mode", "write", "--dep", i, "--dep", self.first[0])

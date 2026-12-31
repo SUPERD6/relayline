@@ -1731,7 +1731,7 @@ def _lets_go_on(q: dict, i: str, gate: bool = False) -> bool:
     each piece that can start gets done."""
     def done(it: dict, copy=None) -> dict:
         kept = {k: v for k, v in it.items() if k in ("id", "deps", "parent", "files", "uses")}
-        return {**kept, "status": "done", "run": "-", "worktree": copy, "verdict": None if copy else True}
+        return {**kept, "status": "done", "run": "-", "worktree": copy, "verdict": None}
 
     def reached(copy: str | None) -> set[str]:
         items = {k: done(o, o.get("worktree")) if o["status"] == "doing" else o for k, o in q["items"].items()}
