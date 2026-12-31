@@ -843,7 +843,7 @@ def test_a_task_beside_a_conversation_works_where_it_always_did(tmp_path, picker
 
 
 @pytest.mark.parametrize("known", ["catalog", "old run"])
-def test_the_only_repository_known_can_be_given_a_first_task(tmp_path, picker_hub, known):
+def test_the_only_repository_known_can_be_given_a_first_task(tmp_path, picker_hub, monkeypatch, known):
     from ccx import projects
     from test_ui import linked_worktree, put_run
     main = tmp_path / "main"
@@ -859,6 +859,13 @@ def test_the_only_repository_known_can_be_given_a_first_task(tmp_path, picker_hu
             record = picker_hub.runs / name / "run.json"
             record.write_text(json.dumps({**json.loads(record.read_text(encoding="utf-8")), "cwd": cwd}), encoding="utf-8")
             os.utime(record, (long_ago, long_ago))
+        real = ui.project_root
+
+        def looked_up(cwd):                          # Windows with Python 3.13 raises nothing for it
+            assert "\0" not in cwd
+            return real(cwd)
+
+        monkeypatch.setattr(ui, "project_root", looked_up)
     data = ui.collect(picker_hub)
     assert data["projects"] == []
     assert data["start"]["chat"]["id"] == ui.project_key(main.resolve())
@@ -867,6 +874,30 @@ def test_the_only_repository_known_can_be_given_a_first_task(tmp_path, picker_hu
     data = ui.collect(picker_hub)
     assert [t["kind"] for pr in data["projects"] for t in pr["tasks"]] == ["start"]
     assert data["start"]["chat"]["id"] == ui.project_key(main.resolve())
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check a first try in a temporary folder")
+def test_a_first_try_in_a_temporary_folder_has_a_target(tmp_path, picker_hub, monkeypatch):
+    from ccx import projects
+    from test_ui_runs import HeadlessBrowser
+    from test_workbench import _serve
+    root = tmp_path / "trial"
+    (root / ".git").mkdir(parents=True)
+    projects.save(picker_hub, {"projects": [{"name": "trial", "path": str(root)}]})
+    monkeypatch.setattr(ui, "scratch_roots", lambda *_: [root.resolve()])
+    srv = ui.UI(picker_hub, idle_s=60)
+    thread, browser = _serve(srv), None
+    try:
+        browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for("!!document.querySelector('#chat-project')")
+        assert browser.evaluate("""[document.querySelector('#chat-project').selectedOptions[0].textContent,
+            document.querySelector('[data-chat=preview]').disabled]""") == ["trial", False]
+    finally:
+        if browser:
+            browser.close()
+        srv.stop()
+        thread.join(5)
 
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check what the task box offers")

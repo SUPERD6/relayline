@@ -1138,8 +1138,10 @@ def _task_folders(p: Paths, rd: Reader) -> set[Path]:
     folders, places = set(catalog_of(rd)), set()
     for f in p.runs.glob("*/run.json"):
         rec = rd.json_file(f)
-        if isinstance(rec, dict) and rec.get("run_id") == f.parent.name and _ordinary_run(rec) and isinstance(rec.get("cwd"), str):
-            places.add(rec["cwd"])
+        if isinstance(rec, dict) and rec.get("run_id") == f.parent.name and _ordinary_run(rec):
+            cwd = rec.get("cwd")
+            if isinstance(cwd, str) and "\0" not in cwd:       # Windows with 3.13 would read it as a folder below ours
+                places.add(cwd)
     for cwd in places:                               # once per folder, however many runs it had
         try:
             root = project_root(cwd)
