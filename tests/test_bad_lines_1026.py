@@ -163,6 +163,10 @@ READERS = {"claude": context_share.events_claude_text, "codex": context_share.ev
 
 
 class TestTheHelper:
+    def test_what_a_hook_quotes_of_another_tools_conversation(self):
+        from ccx.takeover import _quote
+        assert _quote("half \ud83d of it, \U0001F600").encode("utf-8").decode("utf-8") == "half \ufffd of it, \U0001F600"
+
     def test_each_bad_line_is_counted_and_the_rest_taken(self):
         got = []
         lines = ['{"a": 1}', "", "  ", *NO_RECORD.values(), '{"a": 2}']
