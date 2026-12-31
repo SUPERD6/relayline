@@ -119,6 +119,34 @@ def test_a_counter_that_goes_on_or_begins_again_counts_each_request_once(fake, a
     assert window() == {(A, P): 5, (B, Q): 7}
 
 
+@pytest.mark.parametrize("rows, second", [
+    ([request(11, 2), total(12, 102, 2)], 2),                       # goes on; the request cut short is not in it
+    ([request(11, 2), total(12, 106, 2)], 2),                       # goes on; it is
+    ([request(11, 2), total(12, 2, 2), request(13, 3), total(14, 5, 3)], 5),                 # begins at zero
+    ([total(11, 100, 40), request(12, 2), total(13, 102, 2)], 2),   # the first one's total once more, then on
+    ([total(11, 104, 4), request(12, 2), total(13, 106, 2)], 2),    # the first one's last total, written late
+    ([total(11, 100, 40)], 0),
+    ([total(12, 102)], 2), ([total(12, 106)], 2), ([total(12, 7)], 7),       # without the last request's own numbers
+    ([total(12, 102, 2), total(13, 109, 7)], 9),
+    ([total(12, 30, 10), total(13, 31, 1)], 31),                    # its first request was never said by itself
+])
+def test_a_second_session_after_a_total_and_a_request_that_was_cut_short(fake, rows, second):  # noqa: F811
+    put(head(A, P, 0), request(1, 60), request(2, 40), total(3, 100, 40), request(4, 4), head(B, Q, 10), *rows)
+    want = {(A, P): 104, **({(B, Q): second} if second else {})}
+    assert window() == want
+    assert children(P, Q) == {P: {A: 104}, Q: {B: second} if second else {}}
+
+
+def test_a_session_that_comes_back_goes_on_from_its_own_total(fake):  # noqa: F811
+    put(head(A, P, 0), total(1, 34, 34), head(B, Q, 10), total(11, 7, 7), head(A, P, 20), total(21, 36, 2), total(22, 40, 4))
+    assert children(P, Q) == {P: {A: 40}, Q: {B: 7}}
+
+
+def test_a_header_written_again_without_its_parent(fake):  # noqa: F811
+    put(head(A, P, 0), request(1, 5), head(A, None, 10), request(11, 7))
+    assert children(P) == {P: {A: 12}} and window() == {(A, P): 12}
+
+
 @pytest.mark.parametrize("ext", ["", ".zst"])
 def test_usage_that_cannot_be_read_is_said_of_its_own_session(fake, ext):  # noqa: F811
     """The second session's total does not make up for what the first one lost."""
@@ -211,11 +239,21 @@ def test_a_header_that_was_half_written_when_it_was_looked_at(fake):  # noqa: F8
     assert children(P, Q) == {P: {A: 5}, Q: {B: 7}}
 
 
+def test_a_half_line_at_the_end_answers_the_same_each_time(fake):  # noqa: F811
+    """Codex was killed while it wrote; the file does not change any more."""
+    f = put(*TWO)
+    with f.open("a", encoding="utf-8") as fh:
+        fh.write('{"timestamp": "20')
+    for _ in range(3):
+        assert children(P, Q) == {P: {A: 5}, Q: {B: 7}}
+
+
 def test_a_header_without_a_line_end_yet(fake):  # noqa: F811
     f = put(request(1, 1))
     with f.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(head(B, Q, 10)))
-    assert children(Q) == {Q: {B: 1}}                                    # what is before the only header is that session's
+    for _ in range(2):
+        assert children(Q) == {Q: {B: 1}}                                # what is before the only header is that session's
     with f.open("a", encoding="utf-8") as fh:
         fh.write("\n" + text([request(11, 7)]))
     assert children(Q) == {Q: {B: 8}}
