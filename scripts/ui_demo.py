@@ -1,4 +1,4 @@
-"""A throwaway hub with real ccx runs on the stand-in CLIs (tests/fakes), then `ccx ui` on it.
+"""A throwaway hub with real ccx runs on the stand-in CLIs (tests/fakes), then `ccx ui --overview` on it.
 
     python scripts/ui_demo.py [--dir FOLDER] [--export FILE] [--no-serve] [--lang zh|en] [--port N] [--plain]
 
@@ -144,7 +144,7 @@ def main() -> int:
     if a.no_serve:
         return 0
     port = ["--port", a.port] if a.port else []
-    return subprocess.call([sys.executable, str(ROOT / "ccx.py"), "ui", "--no-open", *port], cwd=shop, env=env)
+    return subprocess.call([sys.executable, str(ROOT / "ccx.py"), "ui", "--overview", "--no-open", *port], cwd=shop, env=env)
 
 
 if __name__ == "__main__":

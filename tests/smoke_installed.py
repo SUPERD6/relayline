@@ -19,6 +19,7 @@ def panels(cwd, env):
     from ccx.console.panels import quota
     assert Path(quota.__file__).is_relative_to(sys.prefix), quota.__file__
     for mode in (["--overview"], ["--workbench"]):
+        overview = mode == ["--overview"]
         # Run the installed interpreter directly so stopping it also stops the server on Windows.
         with subprocess.Popen([sys.executable, "-I", "-m", "ccx", "ui", "--no-open", *mode],
                               cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as proc:
@@ -39,14 +40,14 @@ def panels(cwd, env):
                 api = "/api/panel/quota"
                 for name in ("shell", "quota"):
                     status, mime, body = get(f"/panels/{name}.js", {})
-                    assert status == (404 if mode else 200)
-                    if not mode:
+                    assert status == (200 if overview else 404)
+                    if overview:
                         assert mime == "text/javascript" and body
                 assert get(api, {})[0] == get(api, {"X-CCX-Token": "wrong"})[0] == 403
                 assert get(api, {**token, "Host": "wrong.invalid"})[0] == 403
                 status, _, body = get(api, token)
-                assert status == (404 if mode else 200)
-                if not mode:
+                assert status == (200 if overview else 404)
+                if overview:
                     assert json.loads(body)["panel"] == "quota"
             finally:
                 proc.terminate()
