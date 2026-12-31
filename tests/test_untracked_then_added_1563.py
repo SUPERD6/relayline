@@ -147,6 +147,7 @@ def test_what_is_said_of_a_key_file(repo, changed):
     diff = review.changes(repo, snap)[1]
     assert "hunter" not in diff and ("--- a/.env" in diff) is changed and "+++ b/.env" in diff
     assert ("left its text as it was" in diff) is not changed
+    assert review_seen.not_whole(diff, 10) == []                           # nobody is asked to open it, however little fits
 
 
 def test_a_key_file_that_git_takes_for_the_origin_of_one_is_not_told_as_gone(repo):

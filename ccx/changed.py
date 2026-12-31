@@ -28,7 +28,6 @@ OLD_TEXT_UNKNOWN = ("(ccx: git did not track this file before the run, so its ol
 
 
 # Said of a file git did not track before the run, which the run has `git add`ed or committed as it was.
-_NEW_NAME = re.compile(r"^(?:rename|copy) to (.*)$", re.M)
 ONLY_ADDED = "\\ ccx: git did not track this file before the run, which only added it to git and left its text as it was\n"
 
 
@@ -36,6 +35,7 @@ ONLY_ADDED = "\\ ccx: git did not track this file before the run, which only add
 KEY_FILE = ("ccx: going by its name, or the one it had, it may hold a key or a password, so only that it changed is said "
             "here, not how. Do not open it; say so if the person should look at it")
 NOT_GIVEN = ", so its text is not given here"
+_NEW_NAME = re.compile(r"^(?:rename|copy) to (.*)$", re.M)              # in the header of a file in git's diff
 _KEY_LINES = re.compile(r"[-\\] ?" + re.escape(KEY_FILE) + r" \((\d+) lines changed\)$")
 
 
