@@ -1,6 +1,7 @@
 """What a new worktree gets besides the tracked files (ccx/worktree_files.py): real git, no agent CLI."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -87,7 +88,7 @@ def test_files_that_may_hold_keys_stay_behind_and_are_named(repo):
     "secrets:\n  stripe: abc123", "stripe.api.key=abc", '"Authorization": "Basic bWU6eA=="',
     "DATABASE_URL=postgres://me:pass@host/db", "REDIS_URL=redis://:hunter2@localhost:6379/0",
     "-----BEGIN PRIVATE KEY-----\nabc",
-    "AZURE_OPENAI_KEY=0123456789abcdef0123456789abcdef", "DEEPL_KEY=ab-cd", "jwt_key: abc", "DB_PASSWORD=12345678",
+    "AZURE_OPENAI_KEY=0123456789abcdef0123456789abcdef", "DEEPL_KEY=ab-cd", "jwt_key: abc", "stripe_key: abc1", '"deeplKey": "ab"', '"tokens": ["ab"]', "DB_PASSWORD=12345678",
     "requirepass hunter2", "args: --password hunter2 -v", "machine h\nlogin me\npassword hunter2", "client-key-data: LS0tLS1C",
     "密码：hunter2", "https://ghs0123456789abcdefgh@example.com/a.git", "https://hooks.slack.com/services/T0/B0/abc",
     "https://discord.com/api/webhooks/1/abc", "https://a.blob.core.windows.net/c?sv=1&sig=abc"])
@@ -101,7 +102,7 @@ def test_a_key_inside_is_found_in_the_usual_ways_to_write_it(tmp_path, text):
     '{"max_tokens": 4096, "use_token": false, "url": "http://localhost:80/a", "password": null}', "max_tokens = 4096",
     'password: ""\nuser: me', "secrets:\nuser: me",
     '{"type": "password",\n  "name": "x"}', "tokenizer: cl100k_base", "tests passed: all", "token_limit: 1.5",
-    "password_min_length: 12", "git+ssh://git@example.com/a.git", "key: value", "https://example.com/a?design=1"])
+    "password_min_length: 12", "git+ssh://git@example.com/a.git", "key: value", "PRIMARY_KEY=id", "sort_key: name", '"cacheKey": "v1"', "compass: x", "two-pass encoding", '"tokens": []', '"auth": {\n "user": "me"}', "monkey: 1", "https://example.com/a?design=1"])
 def test_ordinary_settings_are_not_taken_for_keys(tmp_path, text):
     (tmp_path / "c").write_text(text, encoding="utf-8")
     assert not worktree_files._holds_key(tmp_path / "c")
@@ -256,8 +257,9 @@ def test_a_link_to_itself_stops_nothing(repo, can_link):
 def test_a_key_or_a_big_file_beside_the_packages_stays_behind(repo, can_link, monkeypatch):
     monkeypatch.setattr(worktree_files, "MAX_ONE", 100)
     put(repo, {DEPS: "node_modules/\n", "node_modules/dep/i.js": "ok\n", "node_modules/.env": "A=1\n", "node_modules/big": "x" * 101})
+    os.symlink(".env", repo / "node_modules/x")
     assert sorted(worktree_files.bring(repo, worktree(repo))["skipped"]) == [
-        "node_modules/.env: may hold keys", "node_modules/big: over 5 MB".replace("5", str(100 // 1_000_000))]
+        "node_modules/.env: may hold keys", "node_modules/big: over 0 MB", "node_modules/x: may hold keys"]
 
 
 def test_a_name_cannot_write_a_line_of_its_own(repo):
@@ -287,6 +289,12 @@ def test_ccx_removes_a_finished_worktree_with_links_and_keeps_what_they_lead_to(
     kept = guardrails.prune_project(repo, p, apply=True)["worktrees"]
     assert not kept["removed"] and [x["ignored"] for x in kept["kept"] if x["path"] == str(wt)] == [["x.local"]]
     (wt / "x.local").write_text("a\n", encoding="utf-8")
+    shutil.rmtree(repo / "local")
+    os.symlink(wt / "local", repo / "local", target_is_directory=True)        # to look at the results from there
+    kept = guardrails.prune_project(repo, p, apply=True)["worktrees"]
+    assert not kept["removed"] and (wt / "local/a.cfg").is_file()
+    (repo / "local").unlink()
+    put(repo, {"local/a.cfg": "a\n"})
     assert [x["path"] for x in guardrails.prune_project(repo, p, apply=True)["worktrees"]["removed"]] == [str(wt)]
     assert not wt.exists() and (repo / "node_modules/dep/index.js").is_file()
 

@@ -2598,8 +2598,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   - What was named but not brought is printed at the start, told to the sub-agent and kept on the receipt as `not_brought`;
     the run goes on without it. On Windows links need Developer Mode (or an administrator); without it dependency
     folders are not linked, and it says so.
-  - The clean copies made for `[check] baseline` and `sensitivity` get the same files, by the list as it was committed before
-    the work.
+  - The clean copies made for `[check] baseline` and `sensitivity` get the same files, by the list as it was before the
+    work.
 - A sub-agent cannot delegate again (`CCX_DEPTH`, and the processes above the command). `[defaults] max_depth = 2`
   (experimental: checked with stand-in CLIs only) lets it hand parts on once more, and its task then says so: only
   with `ccx run`, and how many levels are left. A read run and one with `--no-subagents` are still told not to. ccx

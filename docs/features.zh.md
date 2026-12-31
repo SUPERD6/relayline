@@ -1503,7 +1503,7 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   - **可能有密钥的留下不带**，看名字（`.env`、`*.pem` 等）也看内容：在那里干活的可能是别家公司的 AI。
   - 点了名但没带上的，开工时打印、告诉子智能体，并写进回执的 `not_brought`；运行照常进行。Windows 上建链接要开「开发者模式」
     （或用管理员身份）；没开就不链接依赖文件夹，并说明。
-  - `[check] baseline` 和 `sensitivity` 用的干净副本也带上同样的文件，照干活之前提交的那份名单带。
+  - `[check] baseline` 和 `sensitivity` 用的干净副本也带上同样的文件，照干活之前的那份名单带。
 - 子智能体不能再派子智能体（看 `CCX_DEPTH`，也看这条命令上面的进程）。`[defaults] max_depth = 2`（实验性：只用假智能体 CLI 核对过）允许它再派一层，这时任务开头会写明：只能用 `ccx run` 派，还能派几层。只读任务和带 `--no-subagents` 的，照旧写不许转派。别的权限 ccx 不会替你放开：按出厂设置，Claude 子智能体不许运行 `ccx`（要在 `[permissions.claude] write` 里加 `Bash(ccx:*)`），Codex 的沙箱也不让 `ccx run` 写 ccx 自己的文件夹、不让联网。被拒时，开头的话让它自己做那一部分。
 - `ccx sync` 默认只预演。真改时每个被改的文件当天先备份一次。Codex 的 `config.toml` 只追加一个带标记的 hook 块，写入前先用 TOML 解析器检查。MCP 一律通过两边官方 CLI 添加。
 - 不读取、不复制任何账号凭据。

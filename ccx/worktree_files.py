@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from .gitpaths import is_link_or_reparse
+from .gitpaths import is_link_or_reparse, path_stays_inside
 from .keyfiles import is_key
 from .printed import one_line
 from .runners import git_exe, real_objects
@@ -38,32 +38,43 @@ _KEY_NAMED = re.compile(r"secret|credential|passw|token(?!iz)|(?:^|/)\.(?:docker
 # null is a setting (`max_tokens: 4096`), but not behind a password's whole name. Beside what ccx masks in a text
 # (`without_keys`): one file too many left out costs a line, a key handed over cannot be taken back
 _KEY_IN = re.compile(r"""
-    (?: passw | pass(?:phrase|code) | (?:pass|auth)(?![a-z]) | pwd | secret | credential | token(?!iz) | authorization
+    (?: passw | pass(?:phrase|code) | (?<!by)(?<!com)pass(?![a-z]) | auth(?![a-z]) | pwd | secret | credential | token(?!iz) | authorization
       | (?:api|app|access|private|auth|account|encrypt\w{0,3}|sign\w{0,3}|license|master)[_.-]?key
-      | (?-i:[A-Z0-9]_KEY) | (?:jwt|ssh|hmac|shared|webhook)[_.-]?key | client-key-data )
+      | client-key-data | (?:[a-z0-9][_-]key | (?-i:[a-z0-9]Key)) (?![a-z])
+        (?<!primary.key)(?<!foreign.key)(?<!partition.key)(?<!sort.key)(?<!cache.key)(?<!public.key)(?<!index.key)(?<!hot.key)
+        (?<!primaryKey)(?<!foreignKey)(?<!partitionKey)(?<!sortKey)(?<!cacheKey)(?<!publicKey)(?<!indexKey)(?<!hotKey) )
     \w{0,40}+ (?: ["']? \]? [ \t]*+ (?: =>?+ | :=?+ | > ) (?: [ \t]*+ \r?\n (?=[ \t]) )?
       | ["'][ \t]*+ (?: , | value[ \t]*= ) ) [ \t]*+
-    (?: ["'][^"'\n] | (?! (?:true|false|yes|no|on|off|none|null|-?[\d.]+) (?:[\s,;}\])<]|$) ) [^\s"',;}<] )
+    (?: ["'][^"'\n] | (?! \{[ \t]*(?:\}|$) | \[[ \t]*\] | (?:true|false|yes|no|on|off|none|null|-?[\d.]+) (?:[\s,;}\])<]|$) ) [^\s"',;}<] )
     | (?: passw(?:or)?d | passcode | pwd ) ["']? [ \t]*+ [:=] [ \t]*+ \d{4}
-    | ^ [ \t]* (?: requirepass | password | passwd ) [ \t]++ (?![:=]) \S | --?pass(?:word|wd)?[ \t]++ (?!-) \S
+    | ^ [ \t]* (?: requirepass | password | passwd ) [ \t]++ (?![:=]) \S | (?<!\w)--?pass(?:word|wd)?[ \t]++ (?!-) \S
     | (?: 密码 | 口令 | 密钥 ) [ \t]*+ [:=：＝] [ \t]*+ \S
     | ://[^/\s:@]*:[^/\s@]+@ | ://[^/\s:@]{16,}@ | [?&]sig=
     | hooks\.slack\.com/services/ | discord(?:app)?\.com/api/webhooks/""", re.I | re.X | re.M)
 
 
-def bring(root: Path, wt: Path, *, watched: bool = True) -> dict:
+def bring(root: Path, wt: Path, *, include: Path | None = None) -> dict:
     """Into the new worktree `wt` of the checkout `root`: {"linked": [...], "copied": [...], "skipped": ["name: why"]}, each
-    only when there is something in it. `watched`: git's status of `wt` counts, so what git would show there stays out.
-    Not watched: a clean copy for a check, which goes by the list as it was committed before the work."""
+    only when there is something in it. `include`: the list to go by, for a clean copy for a check; else `wt` is a run's
+    worktree, where what git would show as a change stays out."""
     out: dict[str, list[str]] = {"linked": [], "copied": [], "skipped": []}
     try:
-        if include := (None if watched else _include(wt)) or _include(root):
-            _bring(root, wt, include, watched, out)
+        if names := include or _include(root):
+            _bring(root, wt, names, include is None, out)
     except _TROUBLE as e:
         out["skipped"].append(f"{INCLUDE}: {e}")
     # a name that is not valid text (POSIX) can be brought but not printed or written to run.json; and it is someone
     # else's text, on its way to a terminal and into a brief
     return {k: [one_line(x.encode("utf-8", "backslashreplace").decode(), 300) for x in v] for k, v in out.items() if v}
+
+
+def listed(cwd: Path) -> str | None:
+    """The project's list as it is now, for a clean copy made later: until then the sub-agent can write a new one."""
+    try:
+        include = _include(next((x for x in (cwd, *cwd.parents) if (x / ".git").exists()), cwd))
+        return include.read_text(encoding="utf-8", errors="replace") if include else None
+    except _TROUBLE:
+        return None
 
 
 def _git(cwd: Path, *args: str, names: list[str] | None = None) -> list[str]:
@@ -109,17 +120,17 @@ def _bring(root: Path, wt: Path, include: Path, watched: bool, out: dict) -> Non
         # what is in the other folders, without those that are repositories of their own ("x/")
         rest = [n for n in _git(root, *listing, "--", ".", *(f":(exclude,literal){d}" for d in deps))
                 if not n.endswith("/") and not n.startswith(".ccx/")]
-    _copy(root, wt, rest, ignored, out)
+    _copy(root, wt, rest, ignored, watched, out)
 
 
-def _copy(root: Path, wt: Path, names: list[str], ignored, out: dict) -> None:
+def _copy(root: Path, wt: Path, names: list[str], ignored, watched: bool, out: dict) -> None:
     if len(names) > MAX_FILES:
         out["skipped"].append(f"{INCLUDE}: names {len(names)} files, more than {MAX_FILES}; none of them copied")
         return
     there, total = ignored(names), 0
     for n in names:
         src, dst = root / n, wt / n
-        if os.path.lexists(dst):
+        if os.path.lexists(dst) or not watched and n not in there:      # not ignored: a file of the work itself
             continue
         try:
             size = src.lstat().st_size
@@ -172,7 +183,7 @@ def _link(root: Path, wt: Path, name: str, ignored: bool, homes: list[Path], lef
         return ""
     if not ignored:                            # uv and Python 3.13 put a .gitignore inside the environment itself
         return "git does not ignore it in the worktree; name it in the .gitignore you commit"
-    if _leads_back(src, root):
+    if _leads_back(src, root, homes):
         return ("it leads back into this checkout (a workspace or an editable install): tests in the worktree would run "
                 "this checkout's code, not the change")
     if not dst.parent.resolve().is_relative_to(wt.resolve()):
@@ -203,29 +214,32 @@ def _fill(src: Path, dst: Path, name: str, homes: list[Path], left: list[str]) -
                 child.name in (".bin", ".pnpm") or child.name.startswith("@") or name.endswith("/.pnpm") and child.name == "node_modules"):
             at.mkdir()
             _fill(child, at, f"{name}/{child.name}", homes, left)
-        elif child.is_dir() or child.is_symlink():
-            os.symlink(to, at, target_is_directory=child.is_dir())
-        elif why := (KEYS if is_key(child.name) or _KEY_NAMED.search(child.name) else
+        elif child.is_dir():
+            os.symlink(to, at, target_is_directory=True)
+        elif why := (KEYS if any(is_key(x) or _KEY_NAMED.search(x) for x in (child.name, to.name)) else
+                     "" if child.is_symlink() else
                      "not a file" if not child.is_file() else
                      f"over {MAX_ONE // 1_000_000} MB" if child.stat().st_size > MAX_ONE else
                      KEYS if _login_in(child) else ""):
             left.append(f"{name}/{child.name}: {why}")
+        elif child.is_symlink():
+            os.symlink(to, at)
         else:
             shutil.copy2(child, at)
 
 
-def _leads_back(folder: Path, root: Path) -> bool:
-    """Would code found through `folder` come from `root` itself? npm / pnpm workspaces and `flit install -s` are links
+def _leads_back(folder: Path, root: Path, homes: list[Path]) -> bool:
+    """Would code found through `folder` come from `root` itself, not from its dependency folders (`homes`)? npm / pnpm workspaces and `flit install -s` are links
     to packages beside it; an editable Python install says so in direct_url.json (PEP 610: pip, uv, poetry) and names
     the source in a .pth or finder file."""
-    top, inside = root.resolve(), folder.resolve()
+    top = root.resolve()
 
     def back(path: Path) -> bool:
         try:
             to = path.resolve()
         except RuntimeError:                   # a loop of links leads nowhere
             return False
-        return to.is_relative_to(top) and not to.is_relative_to(inside)
+        return to.is_relative_to(top) and not any(to.is_relative_to(x) for x in homes)
 
     sites = [x for lib in ("lib/py*/site-packages", "Lib/site-packages") for x in folder.glob(lib)]
     if any(back(x) for base in (folder, folder / ".pnpm" / "node_modules", *sites)
@@ -254,22 +268,32 @@ def _leads_back(folder: Path, root: Path) -> bool:
     return False
 
 
+def _fail(e: OSError) -> None:
+    raise e
+
+
 def still_there(wt: Path, name: str) -> bool:
     """Is what git ignores in `wt` under `name` also in the main checkout, to the byte? Then it goes with `wt` without a loss."""
     try:
         main = _project(wt)[-1]
         if main == wt:
             return False
-        top, files = wt / name, 0
-        for x in (top, *top.rglob("*")):
-            if is_link_or_reparse(x) or not (x.is_file() or x.is_dir()):
-                return False
-            if x.is_file():
-                files += 1
-                other = main / x.relative_to(wt)
-                if files > MAX_FILES or is_link_or_reparse(other) or not other.is_file() or not filecmp.cmp(x, other, shallow=False):
+        files, total = [wt / name], 0
+        if files[0].is_dir():
+            files = []
+            for folder, inside, names in os.walk(wt / name, onerror=_fail):      # one it cannot read: not known to be there
+                files += [Path(folder, x) for x in names]
+                if len(files) > MAX_FILES or any(is_link_or_reparse(Path(folder, x)) for x in inside):
                     return False
-        return files > 0
+        for x in files:
+            other = main / x.relative_to(wt)
+            # no link on the way either: main's folder may be one to this very worktree
+            if not (path_stays_inside(x, wt) and path_stays_inside(other, main) and x.is_file() and other.is_file()):
+                return False
+            total += x.stat().st_size
+            if total > MAX_BYTES or os.path.samefile(x, other) or not filecmp.cmp(x, other, shallow=False):
+                return False
+        return bool(files)
     except _TROUBLE:
         return False
 

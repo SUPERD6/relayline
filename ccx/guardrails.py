@@ -630,8 +630,8 @@ def _made_by_tool(wt_path: Path, rel: str) -> bool:
 
 
 def _lost_with_it(wt_path: Path) -> dict | None:
-    """What `git worktree remove` would delete without a word, as `git status` does not show it: files git ignores and no
-    tool makes again (a folder ignored whole is one entry), and tracked ones git was told not to look at. Or a submodule:
+    """What `git worktree remove` would delete without a word, as `git status` does not show it: files git ignores that no
+    tool makes again and the main checkout does not have just so (a folder ignored whole is one entry), and tracked ones git was told not to look at. Or a submodule:
     git does not remove a worktree that has one. None: nothing."""
     tags = _git(wt_path, "ls-files", "-v", "-s", "-z")
     r = _git(wt_path, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory",
@@ -1175,7 +1175,7 @@ def summed_up(worktrees: list[dict]) -> dict:
     return {"count": len(worktrees), "bytes": sum(w["bytes"] for w in worktrees), "by_state": kinds,
             "list": worktrees[:_NAMED_MAX],
             "note": "ccx clears none of these from here: it did not make the branch or the folder, or the project is only a "
-                    "folder of the repository. Those that are `merged` hold nothing that is not in git elsewhere, and no "
+                    "folder of the repository. Those that are `merged` hold nothing that is not in git or the main checkout, and no "
                     "run of ccx needs them. Whether another program is still at work there ccx cannot tell: remove them in "
                     "the program that opened them."}
 

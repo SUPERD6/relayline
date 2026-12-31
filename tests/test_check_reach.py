@@ -441,8 +441,30 @@ def test_the_list_is_the_one_from_before_the_work(repo):
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "ignore")
     write(repo, {"a.local": "1\n"})
-    start = check_baseline.capture(repo)
-    write(repo, {".worktreeinclude": ""})
     (repo.parent / "run").mkdir()
-    out = check_baseline.run_baseline(start, f"{PY} -c \"open('a.local')\"", repo.parent / "run", 60, workspace.run_check)
-    assert out["status"] == "Pass"
+    checks = check_baseline.Checks({"defaults": {}, "check": {"baseline": "on_fail"}}, repo, repo.parent / "run", record := {},
+                                   workspace.run_check, enabled=True)
+    write(repo, {".worktreeinclude": "*.txt\n", "new.txt": "of the work\n"})
+    checks(f"{PY} -c \"open('a.local'); assert not __import__('os').path.exists('new.txt')\"")
+    assert record["check_baseline"]["status"] == "Pass"
+    git(repo, "rm", "-qf", "--cached", ".worktreeinclude")
+    git(repo, "commit", "-qm", "no list")
+    (repo / ".worktreeinclude").unlink()
+    (repo / "new.txt").unlink()
+    (repo.parent / "run2").mkdir()
+    checks = check_baseline.Checks({"defaults": {}, "check": {"baseline": "on_fail"}}, repo, repo.parent / "run2", record := {},
+                                   workspace.run_check, enabled=True)
+    write(repo, {".worktreeinclude": "a.local\n"})                    # one that the run wrote
+    checks(f"{PY} -c \"assert not __import__('os').path.exists('a.local')\"")
+    assert record["check_baseline"]["status"] == "Pass"
+
+
+def test_a_new_file_of_the_work_that_the_list_names_is_not_missing(repo):
+    write(repo, {".gitignore": "__pycache__/\n*.local\n", ".worktreeinclude": "conf/\n"})
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "ignore")
+    start = check_baseline.capture(repo)
+    write(repo, {"conf/new.json": "{}\n"})
+    (repo.parent / "run").mkdir()
+    out = check_baseline.run_baseline(start, f"{PY} -c \"import json; assert 0\"", repo.parent / "run", 60, workspace.run_check)
+    assert out["status"] == "Fail"
