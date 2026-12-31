@@ -43,12 +43,12 @@ seconds, and for a job that takes longer the AI asks again and again. MCP has an
 [tasks extension](https://modelcontextprotocol.io/extensions/tasks/overview). With `--tasks`, a `ccx_show` whose `wait` is
 50 seconds or more (or the `--wait-limit`, when that is less) on a job that still runs is answered at once with a task.
 The client program then asks ccx by itself, every 2 seconds in the first minute and every 10 after it, and its AI gets
-one answer when the job is over, breaks off or comes to need you (tried up to nearly 12 minutes). `since` works the same way and ends after an hour
+one answer when the job is over, breaks off or comes to need you (tried up to nearly 12 minutes). `since` works the same way, is asked every 10 seconds and ends after an hour
 without news. A shorter `wait`, and a client that does not say it can follow a task, are answered as before.
 
 - To stop waiting is not to stop the job: when the client cancels the task, the job goes on. `ccx_decide` with `stop` ends it.
 - ccx keeps nothing for a task. The job runs outside the client either way, and the same task can be asked about after a restart;
-  the answer is always how the job stands then. When its record cannot be read for 5 minutes, the wait ends and says so.
+  the answer is always how the job stands then. When its record is gone or cannot be read for 5 minutes, the wait ends and says so.
 - Claude Code 2.1.358 in a terminal went on talking and got the result as a message of its own. Codex 0.180.0 waited in
   the call, also past its `tool_timeout_sec`. Both are the real programs with a made-up model and the pretend AIs of `practice`, on Linux
   (2026-12-31); neither was tried with a real model, on Windows or in a desktop app. When a client does what you do not expect, take the option out again.
@@ -216,9 +216,9 @@ An accept or reject given here is a view. It is shown with the job and is not th
 ## What it costs to have connected
 
 The four definitions are about 3,600 characters and an ordinary answer is 200 to 600. The result is sent once, as text.
-Waiting costs one call per `--wait-limit`, not a running commentary, and with `--tasks` one call in all; one waiting call can cover all jobs (`since`).
+Waiting costs one call per `--wait-limit`, not a running commentary, and one call in all where `--tasks` is used; one waiting call can cover all jobs (`since`).
 Every call adds a line to `<hub>/ccx/mcp-calls.jsonl`: the time, who asked, the tool, the job's id, the seconds and the number of characters
-both ways, never what was said. It shows how often a job was asked about; a call about all jobs (`since`, the list) has no id. A task has two lines, when it began and when its answer went out (then `seconds` is the whole wait); what the client program asks in between is not counted. The file is moved aside at 5 MB, and one old one is kept.
+both ways, never what was said. It shows how often a job was asked about; a call about all jobs (`since`, the list) has no id. A task has two lines, when it began and when its answer went out (then `seconds` is the whole wait); what the client program asks in between is not counted, one more look after the end is. The file is moved aside at 5 MB, and one old one is kept.
 
 ## How far it is tested
 

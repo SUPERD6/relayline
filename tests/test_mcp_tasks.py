@@ -81,7 +81,7 @@ class TestTasks(unittest.TestCase):
         c = self.client("--tasks")
         offer = c.rpc("server/discover")["result"]
         self.assertEqual(offer["capabilities"], {"tools": {}, **CAN})
-        rid = self.slow(c, 12)
+        rid = self.slow(c, 20)
         task = c.ask("show", id=rid, wait=600)
         self.assertEqual((task["resultType"], task["status"], task["ttlMs"], task["pollIntervalMs"]), ("task", "working", None, 2000))
         self.assertNotIn("content", task)
@@ -138,7 +138,7 @@ class TestTasks(unittest.TestCase):
 
     def test_to_wait_no_longer_does_not_stop_the_job(self):
         c = self.client("--tasks")
-        rid = self.slow(c, 12)
+        rid = self.slow(c, 20)
         task = c.ask("show", id=rid, wait=600)
         for method in ("tasks/cancel", "tasks/update"):
             got = c.rpc(method, taskId=task["taskId"])["result"]
@@ -148,6 +148,16 @@ class TestTasks(unittest.TestCase):
         task = c.ask("show", id=rid, wait=600)
         c.call("decide", id=rid, decision="stop")                          # this does, and the task says so
         self.assertEqual(data(c.follow(task)[-1]["result"])["state"], "stopped")
+
+    def test_the_wait_goes_on_when_another_takes_over_and_when_a_review_is_answered(self):
+        c = self.client("--tasks")
+        for word, key, value in (("no-quota", "moved", "codex -> claude"), ("issues", "review", "pass")):
+            rid = c.call("run", task=f"add a file. practice: {word}", to="codex", mode="write")["id"]
+            task = c.ask("show", id=rid, wait=600)
+            self.assertEqual(task["resultType"], "task")
+            end = data(c.follow(task)[-1]["result"])
+            self.assertEqual((end["id"], end["state"]), (rid, "done"))
+            self.assertTrue(end[key].startswith(value), end)
 
     def test_news_and_parts(self):
         c = self.client("--tasks")
@@ -202,16 +212,34 @@ class TestRecords(JobsEnv):
 
     def test_a_job_whose_record_is_lost_is_not_waited_for_for_ever(self):
         tasks = self.tasks()
+        def get(task):
+            return tasks.answer("tasks/get", {"taskId": task}, CAN, mcp_handoff.Endpoint.told)
         for spoil in (lambda d: shutil.rmtree(d), lambda d: (d / "run.json").write_text("{", encoding="utf-8")):
             rid = self.record(ccx_pid=os.getpid(), host=socket.gethostname())
             self.jobs.call("ccx_show", {})                                 # its state is noted: running
             task = tasks.instead("ccx_show", {"id": rid, "wait": 600}, CAN)["taskId"]
-            self.assertEqual(tasks.answer("tasks/get", {"taskId": task}, CAN, mcp_handoff.Endpoint.told)["status"], "working")
+            self.assertEqual(get(task)["status"], "working")
             spoil(Paths(self.hub).runs / rid)
-            end = tasks.answer("tasks/get", {"taskId": task}, CAN, mcp_handoff.Endpoint.told)
+            self.assertEqual((get(task)["status"], list(tasks.unread)), ("working", [task]))         # it may come back
+            with mock.patch.object(mcp_tasks, "PASSES", 0):
+                end = get(task)
             self.assertEqual(end["status"], "completed", end)
             self.assertIn("gone or cannot be read", data(end["result"])["why"])
             self.assertIsNone(tasks.instead("ccx_show", {"id": rid, "wait": 600}, CAN))
+            tasks.unread.clear()
+
+    def test_what_comes_back_is_waited_for_on(self):
+        tasks, runs, hub = self.tasks(), Paths(self.hub).runs, Path(self.hub)
+        for part in ("job", "diff"):
+            rid = self.record(ccx_pid=os.getpid(), host=socket.gethostname())
+            task, record = f"{part}:{rid}:{int(time.time())}", runs / rid / "run.json"
+            kept, away = record.read_bytes(), hub.with_name(hub.name + "-away")
+            for gone, back in ((lambda: record.write_bytes(b"{"), lambda: record.write_bytes(kept)),
+                               (lambda: hub.rename(away), lambda: (shutil.rmtree(hub, ignore_errors=True), away.rename(hub)))):
+                for do, unread in ((gone, 1), (back, 0)):
+                    do()
+                    now = tasks.answer("tasks/get", {"taskId": task}, CAN, mcp_handoff.Endpoint.told)
+                    self.assertEqual((now["status"], len(tasks.unread)), ("working", unread), now)
 
     def test_a_job_whose_ccx_dies_ends_the_wait(self):
         tasks, alive = self.tasks(), subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
@@ -237,7 +265,9 @@ class TestWithoutAProcess(unittest.TestCase):
     RID = "20261231-120000-abcd"
 
     def setUp(self):
-        self.jobs = mock.Mock(wait_limit=600, instructions="", specs={
+        top = tempfile.TemporaryDirectory()
+        self.addCleanup(top.cleanup)
+        self.jobs = mock.Mock(wait_limit=600, instructions="", p=mock.Mock(hub=Path(top.name), runs=Path(top.name) / "runs"), specs={
             "ccx_show": {"inputSchema": {"properties": {"wait": {"description": "Seconds."}}}}})
         self.tasks = mcp_tasks.Tasks(self.jobs)
 
@@ -251,10 +281,11 @@ class TestWithoutAProcess(unittest.TestCase):
         self.assertEqual(self.look()["statusMessage"], f"{self.RID} running: codex is doing the task")
 
     def test_what_may_pass_is_waited_for_and_then_told(self):
-        for exc, away, words in ((Unreadable("being written"), None, "being written"), (KeyError("x"), None, "KeyError"),
-                                 (Rejected("nothing was done"), "the hub is gone", "nothing was done")):
+        here = self.jobs.p.hub
+        for exc, hub, words in ((Unreadable("being written"), here, "being written"), (KeyError("x"), here, "KeyError"),
+                                (Rejected("nothing was done"), here / "away", "nothing was done")):
             tasks = self.tasks = mcp_tasks.Tasks(self.jobs)
-            with self.subTest(exc), mock.patch.object(mcp_tasks.config, "hub_away", return_value=away), \
+            with self.subTest(exc), mock.patch.object(self.jobs.p, "hub", hub), \
                     mock.patch.object(mcp_tasks.time, "monotonic", return_value=1000.0) as clock:
                 self.jobs.call.side_effect, task = exc, f"job:{self.RID}:{int(time.time())}"
 
@@ -264,8 +295,9 @@ class TestWithoutAProcess(unittest.TestCase):
                 clock.return_value += 299
                 self.assertIn(words, look()["statusMessage"])
                 self.jobs.call.side_effect, self.jobs.call.return_value = None, {"id": self.RID, "state": "running"}
+                self.jobs.p.hub = here
                 self.assertEqual(look()["status"], "working")              # it is back: counted anew from the next time
-                self.jobs.call.side_effect = exc
+                self.jobs.call.side_effect, self.jobs.p.hub = exc, hub
                 clock.return_value += 200
                 self.assertEqual(look()["status"], "working")
                 clock.return_value += 300
@@ -273,7 +305,7 @@ class TestWithoutAProcess(unittest.TestCase):
                 self.assertEqual((end["status"], end["result"]["isError"]), ("completed", True))
                 self.assertIn(words, data(end["result"])["error"])
         self.jobs.call.side_effect = Rejected("no job")
-        with mock.patch.object(mcp_tasks.config, "hub_away", return_value=None), self.assertRaises(mcp_tasks.Fault) as got:
+        with self.assertRaises(mcp_tasks.Fault) as got:
             self.look()
         self.assertEqual(got.exception.code, -32602)
 
@@ -286,6 +318,7 @@ class TestWithoutAProcess(unittest.TestCase):
     def test_no_news_for_an_hour_is_an_end(self):
         self.jobs.call.return_value = {"upto": "5.6"}
         self.assertEqual(self.look(3500, "news", "5.6")["status"], "working")
+        self.assertEqual(self.look(0, "news", "5.6")["pollIntervalMs"], 10000)           # to look at all jobs takes longer
         end = self.look(3700, "news", "5.6")
         self.assertEqual((end["status"], data(end["result"])), ("completed", {"upto": "5.6"}))
 
