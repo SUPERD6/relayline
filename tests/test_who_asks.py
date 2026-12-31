@@ -1,4 +1,5 @@
 """Pages, checks and new jobs go by the same rule for who asks as the commands do (ccx/onlyperson.py, ccx/nested.py)."""
+import contextlib
 import http.client
 import inspect
 import json
@@ -115,19 +116,32 @@ def test_a_job_started_from_inside_a_job_is_refused_whatever_the_variables_say(h
     assert [d.name for d in hub.runs.iterdir()] == [rid]
 
 
+@contextlib.contextmanager
+def a_process_beside_this_one():
+    """One that lives and is not above this process, not by its number either. Windows goes on naming a parent that has
+    ended and may give its number to any new process. One that got such a number is passed over: what ccx says of it is
+    judged in test_reused_parent_number.py, with made-up trees."""
+    made = []
+    try:
+        while not made or made[-1].pid in (nested.ancestors() or {}):         # None: the process list cannot be read
+            assert len(made) < 20, "every new process has the number of one above this process"
+            made.append(subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE))
+        yield made[-1]
+    finally:
+        for one in made:
+            one.communicate(b"\n")
+
+
 @pytest.mark.parametrize("pid", ["x", 2 ** 70, None, [1]])
 @pytest.mark.parametrize("sure", [True, False])
 def test_a_damaged_record_of_another_job_stops_nobody_for_certain(hub, pid, sure):
     rid = job(hub, ccx_pid=pid, pid=pid, started_by={"clock": 10 ** 400}, run_id="a\0b")
     said = nested.inside_job(hub, sure=sure)
     assert said is None if sure else said is None or "cannot tell" in said and "\0" not in said
-    agent = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)        # its sub-agent is there, beside this
-    try:
+    with a_process_beside_this_one() as agent:                              # its sub-agent is there
         job_file = hub.runs / rid / "run.json"
         job_file.write_text(json.dumps({**json.loads(job_file.read_text(encoding="utf-8")), "pid": agent.pid}), encoding="utf-8")
         assert nested.inside_job(hub, sure=sure) is None or not sure
-    finally:
-        agent.communicate(b"\n")
 
 
 def test_how_deep_goes_by_the_setting(hub, monkeypatch):
