@@ -26,7 +26,7 @@ from .config import provider_of
 from .fixrounds import fix_rounds
 from .gitpaths import worktree_repo
 from .paidreview import NotPayable, cannot_review, limits, not_here, not_payable, not_today, per_token
-from .printed import file_name
+from .printed import file_name, is_run_id
 from .receipt import _capped
 from .request import Request
 from .review_task import ASKED_THEN, find_task, name_rules_edit, project_rules
@@ -916,6 +916,9 @@ def own_words(p: Paths, record: dict) -> tuple[set[str], bool, bool]:
                != (tries[-1].get("agent"), tries[-1].get("session_id")) for a in tries[:-1]):
             return said, False, False
         parent = rec.get("resumed_from")
+        if parent not in (None, "") and not is_run_id(parent):
+            # Neither the earlier authors nor their lists of edits are known.
+            return said, False, False
         try:
             rec = ledger.load_run(p, parent) or {} if parent else None
         except (OSError, ValueError):

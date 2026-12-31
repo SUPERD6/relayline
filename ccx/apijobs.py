@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import check_reach, filemoves, handdown, keptgit, leadview, ledger, notin, projects, recover, remotemain, viewdata, workbench
-from .assessment import asks, check_status, files_before, open_issues, own_review, review_gap, review_of, review_status
+from .assessment import asks, check_status, files_before, missed, open_issues, own_review, review_gap, review_of, review_status
 from .fixrounds import NOTHING_RAN
 from .folders import in_git
 from .gitpaths import _group, worktree_repo
@@ -69,8 +69,8 @@ def word(said: str) -> str:
 
 
 def state_word(said: str) -> str:
-    """A state of mcp_jobs.STATES. "not reviewed yet" is a job that is done here: `review` and `proof` say the rest."""
-    return "done" if said == "not reviewed yet" else word(said)
+    """A state of mcp_jobs.STATES. "not reviewed yet" and "not verified" are jobs that are done here: `review` and `proof` say the rest."""
+    return "done" if said in ("not reviewed yet", "not verified") else word(said)
 
 
 def review_word(rec: dict, status=review_status) -> str:
@@ -365,6 +365,8 @@ class Facts:
     @property
     def reached(self) -> str | None:
         """Did the check that passed run what was changed? None when nobody looked (`[check] sensitivity`), or it did not pass."""
+        if missed(self.of) and not self.running:            # also of one piece among several done as one run
+            return "no"
         looked = check_reach.of(_dict(self.of.get("check"))) if _dict(self.of.get("check")).get("reached") else None
         return None if looked is None or self.running else looked[0] if looked[0] in ("yes", "no") else "unknown"
 
@@ -393,6 +395,8 @@ class Facts:
             return "unfinished"
         if self.state in ("check_failed", "review_found_problems") or self.check == "failed" or self.review == "issues" or open_issues(self.of):
             return "failed"
+        if self.reached == "no" and not (self.verdict and self.verdict["ok"]):        # accepted: somebody looked
+            return "not_tested"
         if self.review in ("not_yet", "not_run", "not_independent", "missing", "part"):
             return "not_reviewed"
         if self.beside and self.state not in ("done", "said_done") and said(self.rec) is None:      # the files are fine: what is not over is the question
@@ -417,6 +421,8 @@ class Facts:
             names = [clean(x) for x in left.get("files") or []]
             return self.say("why_review_" + self.review.replace("-", "_"), who=by, files=line(", ".join(names[:5]), 300) + (
                 " …" if len(names) > 5 or left.get("more") else "") or "?")
+        if proof == "not_tested":
+            return self.say("why_not_tested_" + ("reviewed" if self.review == "passed" else "unseen" if self.unseen else "alone"), who=by)
         if proof == "reviewed":
             return self.say("why_reviewed", who=by)
         if proof == "own_word" and self.of.get("mode") == "read":
@@ -438,7 +444,8 @@ class Facts:
     @property
     def unseen(self) -> bool:
         """Are there changes that nobody reviewed, as far as they should have been?"""
-        return self.proof == "not_reviewed" or self.proof == "unfinished" and self.of.get("mode") == "write" and self.review not in ("passed", "skipped")
+        return self.proof == "not_reviewed" or self.review not in ("passed", "skipped") and (
+            self.proof == "not_tested" or self.proof == "unfinished" and self.of.get("mode") == "write")
 
     @property
     def taken_out(self) -> bool:

@@ -457,9 +457,9 @@ ORDINARY = {"status": "todo", "failures": 0, "deps": [], "parent": None, "depth"
 MUST = {"title": str, "brief": str, "deps": [str], "status": str, "failures": int, "depth": int}
 MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "verified_run", "worktree", "branch",
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
-                        "request_digest", "cap_line", "cap_of_line"), str),
+                        "request_digest", "cap_line", "cap_of_line", "no_start"), str),
        **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_of", "cap_of_at", "cap_at", "cap_now"), float), "verdict": bool, "cap_own": bool, "files": [str], "uses": [str],
-       "cuts": int, "tries": [{"why": str}],
+       "cuts": int, "tries": [{"why": str}], "tries_incomplete": bool,
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
        "cap_hit": {"said": str, "day?": bool, "on?": str, "usd?": float, "tokens?": int},
@@ -860,7 +860,9 @@ def _twin(q: dict, want: dict, plan: str | None, among=None) -> dict | None:
 
 def open_question(item: dict) -> dict | None:
     # Older queues may retain an unanswered question after the piece was settled.
-    if item.get("status") not in QUESTION_STATES:
+    # A fix with a broken link must stay blocked on its files even while it asks (#1179).
+    if item.get("status") not in QUESTION_STATES and not (
+            item.get("status") == "blocked" and item.get("tries_incomplete") is True):
         return None
     questions = item.get("questions")
     return questions[-1] if questions and "answer" not in questions[-1] else None
@@ -1011,6 +1013,8 @@ def verdict_binding(it: dict, run: str) -> dict:
 def verdict_fields(it: dict, ok: bool) -> dict:
     """The exact q done update, apart from a merge that must be checked in Git."""
     fields = {"status": "done" if ok else "failed", "verdict": ok}
+    if ok and it.get("tries_incomplete") is True:
+        fields["tries_incomplete"] = False
     if it.get("why"):
         fields["why"] = None  # your verdict settles why it was stuck (#1053)
     if it.get("run"):
@@ -1059,9 +1063,31 @@ def run_that_counts(it: dict) -> str | None:
     return it.get("latest_run") or it.get("verdict") is None and it.get("newer_run") or it.get("run")
 
 
+def not_tested(p, it: dict) -> str:
+    """assessment.not_verified for a finished piece that nobody accepted and that is not merged yet, "" for any other: its check
+    misses its change. What builds on such a piece goes on all the same. `it`: marked by `judged`."""
+    from . import ledger
+    from .assessment import not_verified
+    from .wholejob import whole
+    if it.get("status") != "done" or it.get("verdict") is True or it.get("merged") or it.get("rejected") or not it.get("run"):
+        return ""
+    try:
+        return not_verified(whole(p, ledger.load_run(p, run_that_counts(it))))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):     # a damaged record
+        return ""
+
+
 def yes_is_older(it: dict) -> str | None:
     """The run in which the work went on after the one that has the yes (#2322); None when there is no such run."""
     return it.get("newer_run") if it.get("verdict") is True and not it.get("rejected") else None
+
+
+def how_to_take(it: dict) -> list[str]:
+    """The commands by which the person takes a finished piece that nobody judged yet: work that went on in a newer run is judged
+    there first; then one on a branch of its own is landed, one in the project folder is judged. `it`: marked by `judged`."""
+    new = it.get("newer_run") if it.get("verdict") is None and not it.get("latest_run") else None
+    return ([f"ccx verify {new} --ok 1"] if new else []) + (
+        [f"ccx q accept {it['id']}"] if it.get("worktree") else [] if new else [f"ccx q done {it['id']} --ok 1"])
 
 
 def look_again(it: dict) -> str:
@@ -1175,7 +1201,7 @@ def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
         st, first = o["status"], line[j] < line.get(it["id"], 0)
         if overlaps(it, o, q.get("root")):
             if (st in ("doing", "unverified") or (st == "done" and not accepted(o, gate, q)) or (first and st == "todo")
-                    or (st == "blocked" and o.get("why") in ("partial", STOPPED))):
+                    or (st == "blocked" and (o.get("why") in ("partial", STOPPED) or open_question(o)))):
                 out.append(j)
         elif (st == "doing" or (first and st == "todo")) and shared_uses(it, o, q.get("root")):
             out.append(j)
@@ -1201,6 +1227,14 @@ def judge_runs(p, q: dict, ids, *, dry_run=False) -> dict[str, DecisionRuns]:
     return runs
 
 
+class ResumeNotStarted(ValueError):
+    """The parent lock failed before publication of this queue resume."""
+
+    def __init__(self, parent, child, message):
+        super().__init__(message)
+        self.parent, self.child = parent, child
+
+
 def note_resume(p, parent: str, child: str, *, publish=None) -> None:
     """Publish a queue resume and its parent link together, or backfill a confirmed older link."""
     from . import ledger
@@ -1210,7 +1244,13 @@ def note_resume(p, parent: str, child: str, *, publish=None) -> None:
         raise ValueError("cannot record an invalid resume identifier")
     # A decision can lock the parent before it knows the child exists. Take that same
     # lock before archive.start_resumed takes the archive lock, as verify_locked does.
-    with ledger.verdict_lock(p, parent):
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(ledger.verdict_lock(p, parent))
+        except ValueError as exc:
+            if publish is None:
+                raise
+            raise ResumeNotStarted(parent, child, str(exc)) from exc
         if publish is not None:
             publish()
         try:

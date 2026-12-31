@@ -412,7 +412,7 @@ ccx q accept q1 q2 | --all-ready [--check CMD] [--dry-run]   # land worktree pie
                                       # switched the project or committed meanwhile (then not accepted, also when the
                                       # check passed; features.md, Safety); refuses
                                       # unfinished / no_changes pieces and stops a piece at a conflict; an unverified
-                                      # piece lands only when you name it, --all-ready leaves it out and lists it;
+                                      # piece, or one whose check misses its change, lands only when you name it: --all-ready lists it;
                                       # never pushes, never into main without --into-protected (the person's yes);
                                       # refuses a run you rejected (verify --ok 0); stops the batch when a rollback
                                       # fails or the check leaves edits in tracked files; merges the branch the

@@ -485,7 +485,7 @@
   }
   /* Does its button take files that it changed? Then the page says how sure they are, whatever else it waits for. */
   const takes = j => j.can.includes("accept") && (j.mode !== "read" || ["no", "unknown"].includes(j.in_folder)),
-    unseen = j => j.proof === "not_reviewed" || j.proof === "unfinished" && j.mode !== "read" && !["passed", "skipped"].includes(j.review);
+    unseen = j => j.proof === "not_reviewed" || (j.proof === "not_tested" || j.proof === "unfinished" && j.mode !== "read") && !["passed", "skipped"].includes(j.review);
   // Older replies use "skipped" for both an explicit policy skip and no review record.
   function unknownSkip(d) {
     return d.job.mode === "write" && d.job.review === "skipped" && d.review_gap == null && d.acceptance_hint == null;
@@ -521,7 +521,7 @@
       : d.reviewer_said ? (j.reviewer ? name(j.reviewer.agent) + colon() : "") + d.reviewer_said : looked ? word("review_", j.review) : d.why_review && j.proof !== "not_reviewed" ? word("no_rev_", d.why_review) + (["small", "if_big"].includes(d.why_review) && j.check !== "unconfirmed" ? (zh() ? "" : " ") + t(j.check === "missing" ? "not_tested" : "only_tested") : "") : "";
     return [(ODD.includes(j.state) || d.problem) && h("div.proof.bad", ODD.includes(j.state) && h("b", word("state_", j.state)), d.problem), proof(j) !== "read_only" && h("div.proof", {class: tone}, h("b", word("proof_", j.proof)), j.proof_why), heed(d),
       d.said && h("div", h("h3", t("said", {who: name(j.by?.agent)})), h("p", d.said)),
-      j.mode !== "read" && !["not_yet", "read_only"].includes(proof(j)) && h("div", {"data-f": "tests"}, h("h3", t("tests")), h("p", word("check_", j.check), d.check_ran && h("small", " ", d.check_ran)), d.reached && h("p", word("reached_", d.reached))),
+      j.mode !== "read" && !["not_yet", "read_only"].includes(proof(j)) && h("div", {"data-f": "tests"}, h("h3", t("tests")), !(j.check === "missing" && d.reached) && h("p", word("check_", j.check), d.check_ran && h("small", " ", d.check_ran)), d.reached && h("p", word("reached_", d.reached))),
       proof(j) !== "read_only" && (review || found.length > 0) && h("div", h("h3", t("review")), review && h("p", review), found.length > 0 && h("ul", found.map(f => h("li", (f.fixed === "yes" ? t("fixed") : f.fixed === "no" ? t("not_fixed") : t("unsure")) + colon() + f.say)))),
       d.files?.length > 0 && h("ul.files", d.files.map(f => h("li", f.path))),
       d.views?.length > 0 && h("div", h("h3", t("views")), d.views.map(v => h("p", name(v.by) + colon() + (v.say || t(v.ok ? "view_ok" : "view_no"))))),

@@ -158,6 +158,7 @@ class TestQueue(QEnv):
         hit = workqueue._cap_hit({"unit": "tokens", "cap": 5000, "spent": 6000})
         old = {"day": False, "said": "its spending cap is used up (6,000 tokens of 5,000 tokens)"}
         i = self.add()
+        ledger.write_record(self.p.runs / "r", {"run_id": "r", "to": "claude"})        # the run it stopped in, which can go on
         for saved, amount in ((hit, "11000"), (old, "N")):
             wq.update(self.work, i, run="r", status="blocked", why="stopped", cap_hit=saved)
             q = wq.load(self.work)
