@@ -185,7 +185,8 @@ files were new. Where ccx does not recognise a test as one (an unusual name or p
 and the answer can be wrong either way; code whose name ends like a test's (`latest.py`) stays in. A check that asks a
 server or container which was running already sees the changed folder both times: `no` is then wrong, where ccx does not
 see it in the command. A command that fails now and then can give a wrong answer. The checks of single pieces in a
-merged batch are looked at one by one, each against the change of the whole run.
+merged batch are looked at one by one, each for the files its piece names in `paths` (the changes of the others stay in); for a piece that
+names none, or changed none of them, the answer is `unknown`.
 
 ### Work whose check misses the change
 
@@ -199,9 +200,10 @@ that somebody read it, not that it was run. Every place says so:
 | interface (`docs/api.md`) and chat page | `state` `said_done`, `proof` `not_tested`: *Not verified* |
 | workbench | *Unverified* |
 | `ccx q ls`, the end of `ccx q run` | the pieces by name, with the line that accepts each (`not_tested`) |
+| `ccx way` | `UNVERIFIED`, and `unverified` with what to do |
 
 It is no failure. The run keeps `ok: true` and exit code 0, nobody is sent to do it again, and what waits for the piece in a list
-starts. ccx does not put it into the main branch by itself. For a change that is not meant to alter what the program does (tidying,
+starts. ccx does not put it into the main branch by itself, and `ccx q accept --all-ready` leaves it out and names it. For a change that is not meant to alter what the program does (tidying,
 renaming) this is the normal answer: look at the change and accept it with `ccx verify RUN --ok 1` (a piece of a list: the line that
 `ccx q ls` shows), and it is done. For a new behaviour, add a test that fails without it.
 

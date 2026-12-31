@@ -16,6 +16,7 @@ from ccx.config import Paths
 from test_adapters import AdapterEnv
 from test_check_baseline import git
 from test_mcp_jobs import SERVER
+from test_pipeline_run_917 import Base
 from test_queue_rejected_1224 import RejectEnv
 
 PY = f'"{sys.executable}"'
@@ -127,8 +128,18 @@ class TestOneJob(Env):
             self.assertNotIn("fail ", text.lower())
         self.j("verify", rec["run_id"], "--ok", "1")
         rec = self.rec(rec["run_id"])
-        self.assertEqual((self.j("show", rec["run_id"])["headline"], self.mcp(rec)["state"], self.api(rec)["taken"]), ("DONE", "done", "yes"))
+        job = self.api(rec)
+        self.assertEqual((self.j("show", rec["run_id"])["headline"], self.mcp(rec)["state"], job["state"], job["proof"], job["taken"]),
+                         ("DONE", "done", "done", "reviewed", "yes"))
+        self.assertNotIn("accept", job["proof_why"])
         self.assertNotIn("not_verified", self.mcp(rec))
+
+    def test_whoever_goes_on_from_it_is_told(self):
+        from ccx.delegate import _settled
+        from ccx.handdown import _stands
+        _, rec = self.go()
+        self.assertIn("NOT VERIFIED", _stands({"id": "a"}, rec, rec["run_id"]))
+        self.assertTrue(_settled(rec))                       # another company looked at it: the next review need not begin there
 
     def test_a_check_that_tests_it_is_done_as_before(self):
         out, rec = self.go(check=OWN)
@@ -193,30 +204,84 @@ class TestOneJob(Env):
 
 
 class TestSeveral(Env):
-    def test_pieces_done_together_say_it_each_for_itself(self):
+    def batch(self, *pieces, **env):
         brief = {"to": "codex", "tier": "T1", "mode": "write", "review": "on", "minutes": 2, "cwd": str(self.work)}
         self.p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
         self.p.user_tiers.write_text(f"[check]\nplan_commands = [{json.dumps(UNRELATED)}, {json.dumps(OWN)}]\n", encoding="utf-8")
         tasks = self.hub.parent / "tasks.json"
-        tasks.write_text(json.dumps({"tasks": [{"id": "a", "brief": "a footer", "check": UNRELATED, "paths": ["page.py"], **brief},
-                                               {"id": "b", "brief": "its words", "check": OWN, "paths": ["words.py"], **brief}]}), encoding="utf-8")
-        self.env.update(FAKE_WRITE=FOOTER, FAKE_SUMMARY="[a] done: x\n[b] done: y")
-        a, b = self.j("batch", str(tasks), "--from", "claude", "--merge")["results"]
-        self.assertEqual((a["merged_run"], a["ok"], b["ok"]), (b["merged_run"], True, True))
-        self.assertEqual((a["check"].get("reached"), b["check"].get("reached")), ("no", "yes"))
-        self.assertEqual((leadview.receipt_headline(a), leadview.receipt_headline(b)), ("UNVERIFIED", "DONE"))
-        self.assertEqual((a["needs_lead"].split(":")[0], b.get("needs_lead")), ("not_tested", None))
+        tasks.write_text(json.dumps({"tasks": [{"id": i, "brief": i, "check": check, "paths": [path], **brief} for i, check, path in pieces]}),
+                         encoding="utf-8")
+        self.env.update(FAKE_SUMMARY="\n".join(f"[{i}] done: x" for i, *_ in pieces), **env)
+        return self.j("batch", str(tasks), "--from", "claude", "--merge")["results"]
+
+    def test_pieces_done_together_say_it_each_for_itself(self):
+        """Each check is asked about the change of its own piece: one that only changed a text is no false alarm."""
+        a, b, c = self.batch(("a", UNRELATED, "side.py"), ("b", OWN, "page.py"), ("c", UNRELATED, "README.md"),
+                             FAKE_WRITE=FOOTER + ";side.py=x = 1;README.md=Our shop")
+        self.assertEqual((a["merged_run"], a["ok"], b["ok"], c["ok"]), (b["merged_run"], True, True, True))
+        self.assertEqual([x["check"].get("reached") for x in (a, b, c)], ["no", "yes", "unknown"], c["check"])
+        self.assertEqual([leadview.receipt_headline(x) for x in (a, b, c)], ["UNVERIFIED", "DONE", "DONE"])
+        self.assertEqual((a["needs_lead"].split(":")[0], b.get("needs_lead"), c.get("needs_lead")), ("not_tested", None, None))
+        # the run they were done in, and a question about it
+        rec = self.rec(a["merged_run"])
+        self.assertEqual(rec["pieces_not_tested"], ["a"])
+        self.assertEqual(self.told(rec)[:5], ("UNVERIFIED", "UNVERIFIED", "not verified", "said_done", "not_tested"))
+        asked = self.j("run", "--from", "claude", "--to", "codex", "--after", rec["run_id"], "--mode", "read", "what did you do?",
+                       env={"FAKE_WRITE": ""})
+        self.assertEqual(self.j("show", asked["run_id"])["headline"], "UNVERIFIED")
+        self.j("verify", rec["run_id"], "--ok", "1")
+        self.assertEqual(self.told(self.rec(rec["run_id"]))[:3], ("DONE", "DONE", "done"))
+
+    def test_the_run_that_put_another_piece_right_says_it_too(self):
+        """It is the last run of the job, so it is the one that the pages show."""
+        a, b = self.batch(("a", UNRELATED, "side.py"), ("b", OWN, "page.py"), FAKE_WRITE="side.py=x = 1", FAKE_WRITE_RESUMED=FOOTER)
+        self.assertEqual((a["ok"], b["ok"], a["check"]["reached"], b["check"]["reached"]), (True, True, "no", "yes"))
+        fix = self.rec(b["piece_fix"])
+        self.assertNotEqual(fix["run_id"], a["merged_run"])
+        self.assertEqual(self.told(fix)[:5], ("UNVERIFIED", "UNVERIFIED", "not verified", "said_done", "not_tested"))
 
 
 class TestQueue(RejectEnv):
-    def test_the_list_goes_on_and_its_end_names_what_was_not_tested(self):
+    def shop(self):
         for name, text in FILES.items():
             (self.work / name).write_text(text, encoding="utf-8", newline="")
         for args in (["init", "-q"], ["config", "core.autocrlf", "false"], ["add", "."],
-                     ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "start"]):
+                     ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "start"], ["checkout", "-qb", "work"]):
             subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
         self.j("config", "set", "check.sensitivity", "reach")
         self.env["FAKE_WRITE"] = FOOTER
+
+    def test_all_that_is_ready_leaves_it_out_and_names_it(self):
+        """`ccx q accept --all-ready` is no word about work that nobody looked at; naming the piece is."""
+        self.shop()
+        a = self.q("add", "footer", "--brief", "add a footer", "--mode", "write", "--to", "codex", "--check", UNRELATED)["id"]
+        b = self.q("add", "footer too", "--brief", "add a footer", "--mode", "write", "--to", "codex", "--check", OWN)["id"]
+        out = self.q("run")
+        self.assertEqual(out["not_tested"], [a])
+        self.assertIn(f"`ccx q accept {a}`", out["next"])
+        for args in (("--dry-run",), ()):
+            out = self.accept("--all-ready", *args)
+            self.assertEqual([x["id"] for x in out["left_unverified"]], [a])
+            self.assertIn(f"`ccx q accept {a}`", out["left_unverified"][0]["why"])
+            self.assertEqual([x["id"] for x in out["plan" if args else "accepted"]], [b])
+        self.assertIsNone(self.items()[a].get("verdict"))
+        self.assertIn("not verified", self.row(a))
+        self.assertEqual([x["id"] for x in self.accept(a)["accepted"]], [a])
+        self.assertNotIn("not verified", self.row(a))
+
+    def test_a_piece_done_again_after_a_no_is_named_again(self):
+        self.shop()
+        a = self.q("add", "footer", "--brief", "add a footer", "--mode", "write", "--to", "codex", "--check", UNRELATED)["id"]
+        self.q("run")
+        run = self.items()[a]["run"]
+        self.verdict(run, False)
+        self.assertNotIn("not verified", self.row(a))          # it was judged: that is what its line says
+        self.redo(run, "20991231-000000-new", review={"verdict": "pass", "by": "claude:sonnet:low"})
+        self.assertIn("not verified", self.row(a))
+        self.assertEqual(self.q("run")["not_tested"], [a])
+
+    def test_the_list_goes_on_and_its_end_names_what_was_not_tested(self):
+        self.shop()
         a = self.q("add", "footer", "--brief", "add a footer", "--mode", "write", "--to", "codex", "--check", UNRELATED)["id"]
         b = self.q("add", "next", "--brief", "read it", "--mode", "read", "--dep", a, "--to", "codex")["id"]
         out = self.q("run")
@@ -229,6 +294,24 @@ class TestQueue(RejectEnv):
         self.q("done", a, "--ok", "1")
         self.assertNotIn("not verified", self.row(a))
         self.assertNotIn("not_tested", self.q("run"))
+
+
+class TestWay(Base):
+    def test_work_done_in_stages_says_why_it_is_not_verified(self):
+        for name, text in FILES.items():
+            (self.work / name).write_text(text, encoding="utf-8", newline="")
+        for args in (["init", "-q"], ["config", "core.autocrlf", "false"], ["add", "."],
+                     ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "start"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        self.conf('[check]\nsensitivity = "reach"\n[presets.t]\nstages = [{ kind = "build", use = "codex:gpt-6.1-sol:medium" }, '
+                  '{ kind = "review", use = "claude:sonnet:low" }]\n')
+        name, _, text = FOOTER.partition("=")
+        for check, headline in ((UNRELATED, "UNVERIFIED"), (OWN, "DONE")):
+            (self.work / name).write_text(FILES[name], encoding="utf-8", newline="")
+            out = self.go("add a footer", "--check", check, preset="t", env={"FAKE_WRITE_CODEX": f"{self.work / name}={text}"})
+            self.assertEqual(out["headline"], headline)
+            build = out["stages"][0]["run_id"]
+            self.assertEqual(f"ccx verify {build} --ok 1" in out.get("unverified", ""), headline != "DONE")
 
 
 if __name__ == "__main__":

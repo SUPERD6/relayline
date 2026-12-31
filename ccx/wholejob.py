@@ -12,7 +12,7 @@ from __future__ import annotations
 import time
 
 from . import ledger, notin
-from .assessment import check_status, open_issues, review_status
+from .assessment import check_status, not_verified, open_issues, review_status
 from .fixrounds import NOTHING_RAN, last_that_ran
 from .happened import UNDO_LISTS
 
@@ -20,7 +20,7 @@ from .happened import UNDO_LISTS
 OF_THE_WORK = ("mode", "ok", "kind", "error", "review", "review_skip", "review_mode", "reviewer", "risk", "fix_round_not_started",
                "max_usd", "git_held", "files_before", "files_before_error", "open_before", "stop_requested", "namecheck", "edited_tests", "verdict",
                "remote_main", "main_moved_from")
-OF_THE_CHECK = ("check", "check_not_run", "check_baseline", "checked_tree")
+OF_THE_CHECK = ("check", "pieces_not_tested", "check_not_run", "check_baseline", "checked_tree")
 CHECK_KINDS = (None, "ok", "ok_self_checked", "check_failed", "check_broken", "check_baseline_failed")
 SPENT = ("usd", "used", "usd_unknown", "used_unknown")
 
@@ -150,6 +150,17 @@ def _work(p, rec: dict) -> dict | None:
 def work_before(p, rec: dict) -> dict | None:
     """The same for one record: the run that changed files last before this one, which only read."""
     return _work(p, rec) if only_looked(rec) else None
+
+
+def not_tested(p, it: dict) -> str:
+    """not_verified for a finished piece of a list that nobody accepted and that is not merged yet, "" for any other. After a
+    rejection the newest run counts (`latest_run`, see queue.judged). What builds on such a piece goes on all the same."""
+    if it.get("status") != "done" or it.get("verdict") is True or it.get("merged") or it.get("rejected") or not it.get("run"):
+        return ""
+    try:
+        return not_verified(whole(p, ledger.load_run(p, it.get("latest_run") or it["run"])))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):     # a damaged record
+        return ""
 
 
 def works_of(p, rec: dict, all_of_them: bool = False) -> tuple[list[dict], str]:

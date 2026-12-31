@@ -469,11 +469,9 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["check_baseline"] = record["check_baseline"]
     if "check_sensitivity_mode" in record and "check_baseline_seconds" in record:
         out["check_baseline_seconds"] = record["check_baseline_seconds"]
-    for key in ("check_sensitivity", "check_sensitivity_mode"):
+    for key in ("check_sensitivity", "check_sensitivity_mode", "pieces_not_tested"):
         if key in record:
             out[key] = record[key]
-    if note := not_verified(record):
-        out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + "not_tested: " + note
     if record.get("check"):
         c = record["check"]
         out["check"] = {"cmd": c["cmd"], "passed": c["passed"], "exit": c["exit"],
@@ -594,6 +592,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                        "check the fix against the original task yourself before accepting it; "
                        f"see `ccx show {record['run_id']}` and give your verdict "
                        f"(`ccx verify {record['run_id']} --ok 1|0`)")
+    if note := not_verified(record):                      # after that one, which cuts what it adds to
+        out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + "not_tested: " + note
     gitconfig.note(out, record.get("git_config_changed"), record.get("git_held"))       # #1656
     remotemain.note(out, record)
     seen = own_files.of_run(record)

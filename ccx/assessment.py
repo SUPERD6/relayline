@@ -202,10 +202,9 @@ def misses_the_change(check: object) -> bool:
 
 
 def missed(record: dict) -> bool:
-    """misses_the_change of a run or its receipt, or of a piece in it (`ccx batch --merge`: each piece has its own check)."""
-    pieces = record.get("pieces")
-    return misses_the_change(record.get("check")) or any(
-        misses_the_change(x.get("check")) for x in (pieces if isinstance(pieces, list) else ()) if isinstance(x, dict) and not x.get("spun_off"))
+    """misses_the_change of a run or its receipt, or of a piece in it: in `ccx batch --merge` each has a check of its own, and
+    `pieces_not_tested` names those whose check misses what they changed (merge.finish)."""
+    return misses_the_change(record.get("check")) or bool(record.get("pieces_not_tested"))
 
 
 NOT_TESTED = ("not verified: the check passes without this change too, so it says nothing about it, whoever reviewed it. That is "

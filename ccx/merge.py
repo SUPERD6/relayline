@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import os
 import re
 from pathlib import Path
 
@@ -306,17 +307,29 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             start = None
     start = start or {"status": "Unknown", "reason": "merged dispatch snapshot unavailable"}
     runs = Path(getattr(p, "runs", "."))
+    asked_of: dict = {}                                 # the piece whose check runs
+
+    def its_own(changed: list[str]) -> list[str]:
+        """Of the changed files, those of that piece: what its check is asked to test. None when it named no files."""
+        top, folder, others = Path(run_snapshot(p, rec)["repo"]).resolve(), cwd.resolve(), [f for n, t in enumerate(tasks) if n != asked_of["n"] for f in _files(t)]
+        here = {os.path.relpath(top / f, folder): f for f in changed}
+        return [here[f] for f in restrict(list(here), sorted(_files(tasks[asked_of["n"]])), others)]
+
+    def check_of(n: int, before: list[dict]) -> dict:
+        asked_of["n"] = n
+        return _check(checks, reqs[n].check, before)
+
     checks = Checks(cfg, cwd, runs / rec["run_id"], rec, run_check, enabled=True,
-                    start=start, mark_attempt=False, reach=lambda: check_reach.before(checks, cwd, run_snapshot(p, rec)))
+                    start=start, mark_attempt=False, reach=lambda: check_reach.before(checks, cwd, run_snapshot(p, rec), its_own))
     base = compact(rec)
     kind = rec.get("kind")
     ids = piece_ids(reqs)
     said = _summary_lines(p, rec)
     pieces: list[dict] = []
-    for r, t, pid in zip(reqs, tasks, ids):
+    for n, (r, t, pid) in enumerate(zip(reqs, tasks, ids)):
         x = {"id": pid, "paths": sorted(_files(t)) or None, "check_cmd": r.check}
         if r.check and not rec.get("git_held"):
-            x["check"] = _check(checks, r.check, pieces)
+            x["check"] = check_of(n, pieces)
         _judge(x, said)
         pieces.append(x)
     # how the group ends when no piece can be judged done on its own: the run's own verdict holds for every piece
@@ -389,7 +402,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             x["fixed_in"] = fix_id
             if x.get("check_cmd"):
                 if not (git_held or rec.get("git_held")):
-                    x["check"] = _check(checks, x["check_cmd"], pieces)
+                    x["check"] = check_of(pieces.index(x), pieces)
                 _judge(x, fsaid)
             else:
                 # its line in the follow-up, else what it said before (a failed / partial stays that)
@@ -414,13 +427,13 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         # later runs changed the same folder: a check that passed before is run again, the last result counts
         for n, x in enumerate(pieces):
             if n not in spun and x.get("check_cmd") and (x["ok"] or x["state"] == UNVERIFIED) and not (git_held or rec.get("git_held")):
-                x["check"] = _check(checks, x["check_cmd"], pieces)
+                x["check"] = check_of(n, pieces)
                 _judge(x, {})
         for n in [n for n in spun if n != max(spun)]:        # so is that of a piece whose own run was not the last one
             own = spun[n]
             if not (own.get("check") or {}).get("passed") or git_held or rec.get("git_held") or _own_files([*pieces, *spun.values()]):
                 continue
-            again = _check(checks, pieces[n]["check_cmd"], pieces)
+            again = check_of(n, pieces)
             if again["passed"] and not shows_nothing(again):
                 continue
             own.update(check=again)
@@ -467,9 +480,14 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
               **({"held": held} if held else {})}
     baseline_held = (not (stop_kind or held) and any(x["state"] == BASELINE_FAILED for x in pieces)
                      and all(x["ok"] or x["state"] == BASELINE_FAILED for x in pieces))
+    not_tested = [x["id"] for x in pieces if misses_the_change(x.get("check")) and not x.get("spun_off")]       # one with a run of its own: that says it
+    if not_tested and fix_id:                            # the last run of the job is the one that is shown for it
+        with contextlib.suppress(Exception):
+            ledger.write_record(p.runs / fix_id, {**ledger.load_run(p, fix_id), "pieces_not_tested": not_tested})
     for rid in dict.fromkeys([rec["run_id"], first]):
         try:
             d = ledger.load_run(p, rid)
+            d.update({"pieces_not_tested": not_tested} if not_tested else {})
             d.update(pieces=rows, merged=merged)
             if baseline_held:
                 d["kind"] = BASELINE_FAILED
@@ -532,7 +550,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             out["check"] = {"cmd": c["cmd"], "passed": c["passed"], "exit": c["exit"],
                             **{k: c[k] for k in ("weak", "note", "reached", "reached_why") if c.get(k) and c.get("reached")}}
             if misses_the_change(c):
-                out["needs_lead"] = "; ".join(filter(None, (out.get("needs_lead"), "not_tested: " + NOT_TESTED.format(run=rec["run_id"]))))
+                out["needs_lead"] = "; ".join(filter(None, (out.get("needs_lead"), "not_tested: " + NOT_TESTED.format(run=rec["run_id"]) + " (that accepts all pieces of this run)")))
             out["check"].update(log_fields(c))
             if x["check_cmd"] in checks.baselines:
                 out["check_baseline"] = checks.baselines[x["check_cmd"]]

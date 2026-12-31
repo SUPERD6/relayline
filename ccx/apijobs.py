@@ -395,7 +395,7 @@ class Facts:
             return "unfinished"
         if self.state in ("check_failed", "review_found_problems") or self.check == "failed" or self.review == "issues" or open_issues(self.of):
             return "failed"
-        if self.reached == "no":
+        if self.reached == "no" and not (self.verdict and self.verdict["ok"]):        # accepted: somebody looked
             return "not_tested"
         if self.review in ("not_yet", "not_run", "not_independent", "missing", "part"):
             return "not_reviewed"
