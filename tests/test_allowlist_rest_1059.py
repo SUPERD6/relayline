@@ -476,14 +476,14 @@ class TestReceipt(Base):
         self.assertNotIn("model_allowlist_earlier", out)
 
     def test_show_does_not_wait_for_a_fix_round_the_list_refused(self):
-        from ccx.commands.records import _fix_may_start
+        from ccx.commands.records import fix_may_start
         from ccx.delegate import FIX_ROUND_STEP
         rec = {"state": "finished", "kind": "review_issues", "session_id": "s"}
-        self.assertTrue(_fix_may_start(rec))
-        self.assertFalse(_fix_may_start({**rec, "model_allowlist": {"step": FIX_ROUND_STEP}}))
-        self.assertFalse(_fix_may_start({**rec, "model_allowlist": {"step": "the quota fallback from x"},
+        self.assertTrue(fix_may_start(rec))
+        self.assertFalse(fix_may_start({**rec, "model_allowlist": {"step": FIX_ROUND_STEP}}))
+        self.assertFalse(fix_may_start({**rec, "model_allowlist": {"step": "the quota fallback from x"},
                                          "model_allowlist_earlier": [{"step": FIX_ROUND_STEP}]}))
-        self.assertTrue(_fix_may_start({**rec, "model_allowlist": {"step": "the quota fallback from x"}}))
+        self.assertTrue(fix_may_start({**rec, "model_allowlist": {"step": "the quota fallback from x"}}))
 
     def test_a_second_stop_keeps_the_first(self):
         from ccx.delegate import _stopped_by_list

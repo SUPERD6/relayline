@@ -3,10 +3,12 @@ what was built, and may change documentation files only (default *.md, *.rst, *.
 replaces the list). Only fake CLIs run: the docs stage's `note` carries WRITE[...] / DELETE[...] marks
 (tests/fakes/fake_marks.py), so only that stage changes those files."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -16,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ccx import pipeline  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.delegate import SessionBusy  # noqa: E402
+from ccx.runners import proc_start  # noqa: E402
 from test_pipeline_run_917 import Base  # noqa: E402
 
 
@@ -246,8 +249,9 @@ def _git_dir(tmp: str) -> Path:
     return cwd
 
 
-def _run(tmp, at=None, cap=None, error=None, started=False):
-    """`started`: the run's record is written before `error` is raised (it had begun when it failed)."""
+def _run(tmp, at=None, cap=None, error=None, started=False, still=None):
+    """`started`: the run's record is written before `error` is raised (it had begun when it failed). `still`: the agent of the
+    build that runs on after its run."""
     cwd = _git_dir(tmp)
     p = Paths(Path(tmp) / "hub")
     seats = {"plan": "read", "build": "write", "review": "read", "docs": "write"}
@@ -270,6 +274,9 @@ def _run(tmp, at=None, cap=None, error=None, started=False):
             (other / "run.json").write_text(json.dumps({"pipeline": req["pipeline"]}), encoding="utf-8")
         if stage == at and error:
             raise error
+        if stage == "build" and still:
+            (p.runs / "r-build").mkdir(parents=True, exist_ok=True)
+            (p.runs / "r-build" / "run.json").write_text(json.dumps({"run_id": "r-build", "state": "finished", "agent_running": [still]}), encoding="utf-8")
         result = {"status": "done", "summary": "REVIEW: pass" if stage == "review" else "s", "files_changed": [],
                   "open_questions": ["[step] a"]}
         return {"run_id": f"r-{stage}", "to": "codex", "tier": "T2", "cwd": str(cwd), "status": "done", "ok": True,
@@ -284,6 +291,36 @@ def test_the_cap_stops_before_the_docs_stage():
     assert asked == ["plan", "build", "review"]
     assert (out["state"], out["stopped_at"], out["headline"]) == ("stopped", "docs", "STOPPED")
     assert "max_usd" in out["why"]
+
+
+def test_the_docs_stage_waits_for_who_wrote_the_code():
+    """#2148: Codex from npm starts the real program, which can be at work after its run is over."""
+    me = {"pid": os.getpid(), "name": "codex", "started": "", "start": proc_start(os.getpid())}
+    for still, last in ((me, "review"), ({**me, "start": "another process with this number"}, "docs")):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("ccx.outlived.WAIT_S", 0.3):
+            out, asked = _run(tmp, still=still)
+        assert asked[-1] == last, out
+        if last == "review":
+            assert out["stopped_at"] == "docs" and out["state"] != "done"
+            assert f"codex ({os.getpid()})" in out["why"] and f"`ccx resume {out['pipeline']}`" in out["why"], out["why"]
+
+
+@pytest.mark.parametrize("ends", [True, False])
+def test_a_stop_that_comes_while_the_docs_stage_waits_is_heeded(ends):
+    asked_for = []
+
+    def look(rec):
+        if not asked_for:
+            asked_for.append(next(Path(tmp).rglob("pipeline.json")).parent / pipeline.STOP_FILE)
+            asked_for[0].touch()
+            return "codex still runs"
+        return None if ends else "codex still runs"
+    with tempfile.TemporaryDirectory() as tmp, mock.patch("ccx.outlived.WAIT_S", 0.3), mock.patch.object(pipeline, "outlived", look):
+        out, asked = _run(tmp)
+        kept = json.loads((asked_for[0].parent / "pipeline.json").read_text(encoding="utf-8"))
+    assert (asked[-1], out["state"], out["stopped_at"]) == ("review", "stopped", "docs"), out
+    assert '"runs": []' in json.dumps(kept), kept             # no docs run noted: a later edit by hand would count as its
+    assert "ccx stop" in out["why"] and ("codex still runs" in out["why"]) == (not ends)
 
 
 def test_an_error_in_the_docs_stage_counts_its_cost_as_unknown():

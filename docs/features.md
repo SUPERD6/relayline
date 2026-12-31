@@ -2186,7 +2186,9 @@ other agent with its own reason. The rules:
   is a small program that starts the real one), nobody goes on, and `quota_no_switch`, `capacity_recovery` or
   `takeover.not_switched` names it. The same when ccx could not look at all programs. While it still runs, `ccx resume`,
   `ccx task resume`, `--carry-on` and the queue do not go on with that job either; `--not-agent PID` (with `ccx resume` and
-  `--carry-on`) says that you looked and it is another program.
+  `--carry-on`) says that you looked and it is another program. In a write run its own next step (a stronger model, say) does not
+  start either when ccx sees it at work, nor do the later runs of `ccx batch --merge` or the docs stage of `ccx way --preset`. The receipt's `needs_lead` names
+  an agent that still runs, and the rows of `ccx q run` have the same words (#2148; tried with fake CLIs only).
   On Windows a program of its own that ccx may not read is passed over.
 - **An automatic review** whose reviewer is out of quota is not tried again on another model of the same quota: the next
   vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)

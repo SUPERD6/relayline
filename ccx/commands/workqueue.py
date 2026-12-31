@@ -30,7 +30,7 @@ from ..metering import of_reviews, own_usd
 from ..plan import DayUsedUp, NoRungLeft
 from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, never_began, no_record, refuse_at_work, root_of, settlement, that_wrote
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
-from ..receipt import alone, clock, compact, more_tokens, queue_token_hint, stop_note
+from ..receipt import alone, clock, compact, left_note, more_tokens, queue_token_hint, stop_note
 from ..runners import proc_start, still_at_work
 from ..runroot import in_folder
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
@@ -658,8 +658,9 @@ def _still_open(rec: dict) -> dict:
 
 
 def _look_first(it: dict, rec: dict) -> dict:
-    """What the answer says of a piece whose check does not count: how to go on without doing the work again."""
-    out: dict = {}
+    """What the answer says of a piece whose check does not count: how to go on without doing the work again. And what the
+    run left running (#2065)."""
+    out: dict = {"needs_lead": left} if (left := left_note(rec)) else {}
     own_files.note(out, own_files.of_run(rec))
     if no_result(rec):
         out["next"] = (f"look at those files, then run only the check again (`{rec['check'].get('cmd')}`); when it passes: "
@@ -1447,7 +1448,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             if origin == plan_check.FLAG:            # the parts take the typed check, noted for each (mark_typed)
                 for kid in kids:
                     plan_check.mark_typed(p, root, kid, it["check"])
-            out = {"id": it["id"], "split_into": kids, **lanes.commit_said(rec)}
+            out = {"id": it["id"], "split_into": kids, **({"needs_lead": left} if (left := left_note(rec)) else {}), **lanes.commit_said(rec)}
             gitconfig.note(out, rec.get("git_config_changed"), rec.get("git_held"))
             remotemain.note(out, rec)
             return out

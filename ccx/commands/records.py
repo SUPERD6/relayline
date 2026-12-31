@@ -10,7 +10,7 @@ from .. import (daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledg
 from ..config import LimitWrong, daily_cap, load_config, paid_total, paths
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
-from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, _fix_may_start, fix_round, fix_round_due, fix_round_finishing,
+from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, fix_may_start, fix_round, fix_round_due, fix_round_finishing,
                          follow_chain)
 from ..pickable import provider_agents
 from .common import _out, answer_out, lead_out, lead_session_id
@@ -139,7 +139,7 @@ class RunWaiter:
             if nxt:
                 self.rid, self.ended_at = nxt["run_id"], None
                 continue
-            fix_due = _fix_may_start(rec)                                    # one is about to start
+            fix_due = fix_may_start(rec)                                    # one is about to start
             tag_due = self.rid != self.run_id and not rec.get("review_of")   # its parent writes review_of right after
             if not (fix_due or tag_due):
                 return rec
