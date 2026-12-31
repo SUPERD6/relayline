@@ -78,9 +78,10 @@ piece goes on from it, and `ccx q accept --all-ready` takes it with the others. 
 `ccx q accept` say so in its line (`each part was reviewed by a company that did not write it, no third company saw the whole`), and the receipt of the run names who
 wrote and who reviewed each part. Every part has to be reviewed by a company that did not write it, a fix after such a review too: one that nobody
 reviewed again, or of which the record does not say who reviewed what, waits for you. So does a piece without a check, one of which an earlier
-run left changes that nobody reviewed (ccx commits after each run in a copy, so a review begins after them), one you changed or turned down, every piece that was not
+run or try left changes that nobody reviewed (ccx commits after each run in a copy, and a try begun anew in the project folder finds what the last one wrote, so
+a review begins after that), one you changed or turned down, every piece that was not
 done yet when you stopped the list or took your yes back, every piece of a list run with `--gate`, and one that was finished before you said yes, also when only its
-review was still to come and you say yes anew meanwhile. Accept those by name. What was done before you took the yes back stays done; no other piece goes on from it. Without a yes nothing changes: such work waits for your word.
+review was still to come and you say yes anew meanwhile. Accept those by name. What was done before you took the yes back stays done; of a piece done in a copy of its own, no other one goes on any more until you accept it. Without a yes nothing changes: such work waits for your word.
 
 **Limits**
 

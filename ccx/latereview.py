@@ -31,7 +31,7 @@ from . import beside, diskroom, holds, jobcost, joblimits, ledger, notin, oslock
 from .assessment import check_status, each_by_another, given_up, own_review, review_shown, review_status, review_word
 from .check_baseline import remove_tree
 from .config import Paths, load_config, require_hub
-from .gitpaths import worktree_repo, z_names
+from .gitpaths import canonical, worktree_repo, z_names
 from .jsonfile import utc_now
 from .paidreview import may_come_back, not_today
 from .printed import file_name
@@ -744,17 +744,20 @@ def _as_the_whole(p: Paths, rec: dict, review: dict) -> dict:
 def _all_of_it(p: Paths, rec: dict) -> bool:
     """Has somebody looked at all that the runs before this one did in the same work? The review of this one begins where the runs
     do that go on from exactly what the one before left (run_snapshot). What came before that, committed since by ccx or by a person, is
-    not in it: each run that left a change there has to have a review of its own, of all of it, or the person's yes."""
+    not in it: each run that left a change there has to have a review of its own, of all of it, or the person's yes. So does a
+    try that the work was begun anew after in the same folder (`again_of`): what it wrote is still there."""
     from .workspace import run_snapshot
     whole, run, seen = wholejob.Earlier(p), rec, {rec["run_id"]}
     first = (run_snapshot(p, rec) or {}).get("began_in")
     inside = first != rec["run_id"]                       # not yet back at the run where that review begins
-    while first and (rid := wholejob.went_on_from(run)):
-        run = ledger.look_record(p.runs / str(rid) / "run.json")[0]
+    while first and (rid := (on := wholejob.went_on_from(run)) or (run.get("route") or {}).get("again_of")):
+        at, run = run.get("cwd"), ledger.look_record(p.runs / str(rid) / "run.json")[0]
         if not run or rid in seen:
             return False
+        if not on and canonical(run.get("cwd") or "") != canonical(at or ""):
+            break                                         # in a new copy, without what that one wrote
         seen.add(rid)
-        if inside or not notin.stands(p.runs / rid, run):
+        if inside or not notin.stands(p.runs / rid, run) or notin.only_spoke(p.runs / rid, run):
             inside = inside and rid != first
         elif wholejob.said(run) is not None or each_by_another(run):
             return wholejob.said(run) is not False

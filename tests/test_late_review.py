@@ -1455,6 +1455,28 @@ class TestOneCompanyWroteIt(Late):
         self.run_list()
         self.assertEqual(it(after)["status"], "todo")
 
+    def test_under_a_yes_what_a_try_before_left_in_the_folder_has_to_be_reviewed_too(self):
+        """A piece that is begun anew: in the project folder what the last try wrote is still there, a new copy is without it."""
+        started = {"files": {"zero.py": "zero = 0\n"}, "quota": True}
+        for beside in (False, True):
+            with self.subTest(beside=beside):
+                self.tearDown()
+                self.setUp()
+                n = 1 + beside
+                one, _, it = self.under_a_yes(*[started] * n, *[self.HALVES[0]] * n, claude=[{"quota": True}] * n + [{"files": {"two.py": TWO}}] * n, beside=beside)
+                self.assertEqual(it(one)["status"], "todo")
+                for i in (one, "q3")[:n]:                                   # as when that one left no conversation to go on in
+                    wq.update(self.repo, i, resume=False)
+                self.quota("codex", 0.1)
+                self.quota("claude", 0.1)
+                self.run_list()
+                rec = self.rec(it(one)["run"])
+                self.assertEqual((len(rec["written"]), rec.get("resumed_from"), bool((rec["route"] or {}).get("again_of"))), (2, None, True), it(one))
+                self.assertEqual((Path(rec["cwd"]) / "zero.py").exists(), not beside)
+                self.quota("codex", 0.1)
+                self.pay()
+                self.assertEqual(it(one)["status"], "done" if beside else "unverified", self.rec(it(one)["run"])["review"])
+
     def test_whether_all_that_the_runs_before_did_was_reviewed(self):
         good = {"verdict": "pass", "independent": True}
         each = {"verdict": "pass", "mutual": True, "independent": False, "all_of_it": True, "parts": [{"wrote": "codex", "by": "claude:x", "verdict": "pass", "run_id": "r"}]}
@@ -1481,18 +1503,27 @@ class TestOneCompanyWroteIt(Late):
                 ("further back", [nobody, (False, {"review": good}), now], False), ("further back, in that review", [nobody, (True, {"review": good}), now], True),
                 ("further back, all reviewed", [(False, {"review": good}), (False, {"mode": "read"}), (True, {})], True)):
             self.assertEqual(seen(*runs), want, name)
+        said = self.p.runs / names[0]
+        for name, anew, before, want in (("begun anew here", {}, {}, False), ("in a new copy", {"cwd": "/copy"}, {}, True), ("it had changed nothing", {}, {"no_changes": True}, True)):
+            seen((False, {"cwd": "/here", **before}), (False, {"review": each, "cwd": "/here", "resumed_from": None, "route": {"again_of": names[0]}, **anew}))
+            self.assertEqual(latereview._all_of_it(self.p, self.rec(names[1])), want, name)
         seen(nobody, now)
-        shutil.rmtree(self.p.runs / names[0])
+        shutil.rmtree(said)
         self.assertFalse(latereview._all_of_it(self.p, self.rec(names[1])))        # its record is gone
 
     def test_what_was_done_before_the_yes_was_taken_back_stays_done(self):
-        one, after, it = self.under_a_yes(*self.BOTH, claude=[{"files": {"two.py": TWO}}] * 2, beside=True)
-        self.quota("codex", 0.1)
-        self.pay()
-        self.j("q", "--cwd", str(self.repo), "nod", "--off")
-        self.run_list()
-        self.assertEqual((it(one)["status"], it(after)["status"]), ("done", "todo"))         # and nothing goes on from it
-        self.assertEqual(self.accept_all(), [one, "q3"])
+        for beside in (True, False):
+            with self.subTest(beside=beside):
+                self.tearDown()
+                self.setUp()
+                one, after, it = self.under_a_yes(*(self.BOTH if beside else self.HALVES), claude=[{"files": {"two.py": TWO}}] * (1 + beside), beside=beside)
+                self.quota("codex", 0.1)
+                self.pay()
+                self.j("q", "--cwd", str(self.repo), "nod", "--off")
+                self.run_list()
+                self.assertEqual(it(one)["status"], "done")
+                self.assertEqual(it(after)["status"], "todo" if beside else "done")      # in the project folder it is there already
+                self.assertEqual(self.accept_all(), [one, "q3"] if beside else [])
 
     def test_a_restart_that_finds_the_piece_reviewed_already_writes_it_down_as_done(self):
         one, after, it = self.under_a_yes(*self.HALVES, claude=({"files": {"two.py": TWO}},))
