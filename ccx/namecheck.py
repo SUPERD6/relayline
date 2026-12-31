@@ -376,7 +376,7 @@ def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str
     per = changed._per_file(diff)
     repo = Path(snap.get("repo") or cwd)
     base = changed.diff_base(repo, snap) if snap.get("base") else None     # the one changed.changes() diffed against
-    from .untracked import behind_link
+    from .untracked import behind_link, file_bytes
     outside = behind_link(repo, names)
     notes, skips, unread = [], [], 0                      # notes: could not be checked; skips: by design
     for n in names:
@@ -388,7 +388,7 @@ def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str
             skips.append(f"{n}: a link, or in a folder that is one: not opened")
             continue
         try:
-            data = f.read_bytes()
+            data = file_bytes(f)
         except (FileNotFoundError, NotADirectoryError):
             if key in per:                                 # the diff has its new side, so the run did not delete it
                 notes.append(f"{n}: not opened: its name is not UTF-8" if chr(0xFFFD) in n else   # z_names put it
@@ -412,6 +412,9 @@ def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str
             removed = defined_names(old) - defined_names(data)
         elif changed.old_text_unknown(n, diff):                 # which functions are the run's cannot be told
             skips.append(f"{n}: not tracked by git before the run, so what changed in it is not known")
+            continue
+        elif changed.only_added(n, diff):
+            skips.append(f"{n}: not tracked by git before the run, which only added it to git")
             continue
         else:
             lines, removed = None, set()                  # new file: every function is the run's

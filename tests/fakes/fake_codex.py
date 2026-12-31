@@ -266,6 +266,9 @@ for path in filter(None, "" if "[ccx review" in prompt else os.environ.get("FAKE
     subprocess.run(["git", "-c", "core.autocrlf=false", "add", "--", path], check=True)
 for path in filter(None, "" if "[ccx review" in prompt else os.environ.get("FAKE_DELETE", "").split(";")):   # files the builder deletes
     os.remove(path)
+for path in filter(None, "" if "[ccx review" in prompt else os.environ.get("FAKE_PIPE", "").split(";")):   # files the builder replaces by a named pipe
+    os.remove(path)
+    os.mkfifo(path)
 if os.environ.get("FAKE_TOUCH") and "[ccx review" not in prompt:         # a change of its own on every call: a new file in its working folder
     with open(f"fake-{tid}-{time.time_ns()}.txt", "w", encoding="utf-8") as fh:
         fh.write("touched\n")
