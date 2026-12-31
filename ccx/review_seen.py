@@ -7,14 +7,14 @@ import re
 
 from pathlib import Path
 
-from .changed import KEY_FILE, NOT_GIVEN, inside
+from .changed import KEY_FILE, NOT_GIVEN, ONLY_ADDED, inside
 from .printed import file_name
 
 MOST = 100                                   # names in a brief; of more than these nobody can say that all were opened
 SECTION = re.compile(r"diff --git |--- (?=[^\n]*\n\+\+\+ )")
 CUT = re.compile(r"\n\\ ccx: only the first \d+ (?:characters )?of \d+ \w+ are shown here")          # changed.cut_note
 UNSEEN = re.compile(rf"\n(?:Binary files (?![^\n]* and /dev/null differ)[^\n]* differ|[-+]Subproject commit [0-9a-f]{{40,}}(?:-dirty)?|\\ ccx: [^\n]*{re.escape(NOT_GIVEN)})(?=\n|\Z)")
-KEY = re.compile(rf"--- [^\n]*\n\+\+\+ [^\n]*\n(?:-|\\ ){re.escape(KEY_FILE)}")         # changed.key_file_notes: at its place, not in a text
+KEY = re.compile(rf"--- [^\n]*\n\+\+\+ [^\n]*\n(?:{re.escape(ONLY_ADDED)})?(?:-|\\ ){re.escape(KEY_FILE)}")      # changed.key_file_notes: at its place, not in a text
 GONE = re.compile(r"(?m)^(?:deleted file mode |\+\+\+ /dev/null$)")
 SAID = re.compile(r"(?im)(?:^|(?<=[.,;。，；])[ \t]*)[ \t*_`>-]*(?:\[note\] *)?[*_`]*NOT[ _]OPENED[*_`]*[ \t]*[:：][ \t*_`]*(.*?)[ \t*_`.。]*$")
 NONE = re.compile(r"(?i)(?:none|nothing|no files?|无|没有)[*_`]*(?:[ \t]*(?:[(（,，;；—–]|-+ )(.*))?")         # "none of the tests" is some
