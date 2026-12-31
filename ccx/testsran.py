@@ -200,6 +200,21 @@ def _one_ran(text: str) -> bool:
     return bool(_GO.search(text) and (_GO_RAN.search(text) or not _GO_LOUD.search(text)))
 
 
+_FAILED = re.compile(_BY + r"(?:" + "|".join((
+    r"(?:=+ )?(?:\d+ [a-z]+, )*[1-9]\d* (?:failed|errors?)(?:, [^\n]*?| \([^\n]*?)? in \d[\d.]*s\b",            # pytest
+    r"FAILED \((?:failures|errors)=[1-9]",                                                       # unittest
+    r" *Tests:? +(?:\d+ [a-z]+(?:, | \| ))*[1-9]\d* failed\b", r" *[1-9]\d* failing$",           # jest, vitest; mocha
+    r" *--- FAIL: ", r"test result: FAILED\.", r"not ok \d+\b(?![^\n]*# *(?i:skip|todo))",         # go, cargo, TAP
+    r"(?:#|\u2139) fail +[1-9]", r"\d+ (?:examples?|specs?|tests?), [1-9]\d* failures?\b",      # node; rspec, jasmine, bats
+    r"(?:\[ERROR\] +)?Tests run: \d+, Failures: (?:[1-9]|0, Errors: [1-9])", r"[1-9]\d* tests? completed, [1-9]\d* failed\b",   # maven, gradle
+    r"(?:Failed! +- )?Failed: +[1-9]\d*, Passed: ", r"\[  FAILED  \] [1-9]")) + ")", re.M)             # dotnet, googletest
+
+
+def one_failed(text: object) -> bool:
+    """Does a report in it say that a test failed? Of a runner that is not known here: no."""
+    return bool(_FAILED.search(_seen(str(text or ""))))
+
+
 def _none(text: str) -> list[str]:
     """The reports of pytest and unittest in it that say no test ran."""
     return [*(x.strip("= ")[:80] for x in _PYTEST.findall(text) if not _PYTEST_RAN.search(x)),

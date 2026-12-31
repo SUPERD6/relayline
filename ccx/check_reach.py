@@ -18,12 +18,13 @@ the job wrote or changed there.
 thing. A command that fails now and then can give a wrong answer."""
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import subprocess
 import time
 from collections.abc import Callable
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from . import own_files
 from .assessment import not_seen_to_run
@@ -32,6 +33,7 @@ from .check_baseline import Checks, differing, pinned
 from .coverage import names_of
 from .runners import git_exe, real_objects
 from .testrules import is_test_settings
+from .testsran import one_failed
 from .untracked import untracked_changed
 from .workspace import full_tree
 
@@ -90,21 +92,13 @@ def _goes_there(repos: list[dict], folder: str) -> str | None:
     return None
 
 
-def _named_beside(cmd: str, files: list[str], folder: str) -> list[str]:
-    """`names_of` for files of the second repository, which the command names on the way there (../client/verify.py). By the last
-    name alone, with or without its ending, wherever it stands (in brackets, in a text for `bash -c`), but not as a folder on
-    the way to something else: one that is meant to be another file only leaves the answer open."""
-    text = cmd.replace("\\ ", " ").replace("\\", "/").casefold()
-    text = re.sub(r"""\b(?:cd|pushd)\s+(?:/d\s+)?(?:"[^"]*"|'[^']*'|[^\s;&|)]+)""", " ", text)
-    itself = rf"\.\./{re.escape(folder.casefold())}(?![\w.-])"                      # the second repository
-    # `node ../client`, `go run -C ../client .`: which file at its top is started is not worked out
-    started = re.search(rf"\b(?:node|go\s+run)\b[^;&|]*{itself}(?!/\w)", text)
-    text = re.sub(itself, "..", text)
-
-    def its(n: str) -> list[str]:
-        p = PurePosixPath(n.casefold())
-        return [p.name, p.stem, *([p.parent.name] if p.stem in ("__main__", "index") and p.parent.name else [])]
-    return [n for n in files if n == "__main__.py" or started and "/" not in n or any(re.search(rf"(?<![\w-]){re.escape(x)}(?![\w-]|/[\w.])", text) for x in its(n))]
+def _printed(check: dict) -> str:
+    """All of it that was kept. The end alone may be a long trace, or what was built."""
+    out = [str(check.get("tail") or "")]
+    for stream in ("stdout_path", "stderr_path"):
+        with contextlib.suppress(OSError, KeyError):
+            out.append(Path(check[stream]).read_text(encoding="utf-8", errors="replace"))
+    return "\n".join(out)
 
 
 def _count(check: dict) -> int:
@@ -149,8 +143,9 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
         path = "/" + module.replace(".", "/")
         named += [n for n in changed if f"/{n}".endswith((path + ".py", path + "/__main__.py"))]
     if home:
-        named += _named_beside(check["cmd"], [n for n in changed if n not in named], Path(start["repo"]).name)
-        if tests := [n for n in changed if _a_test(n) or n in named]:
+        # a new file with tests in it, whatever it is called; those in a file that was there are taken out with it
+        if tests := [n for n, had in changed.items() if _a_test(n) or n in named
+                     or not had and not n.lower().endswith(DOCUMENTS) and _tests_inside(Path(start["repo"]) / n)]:
             check["tests_beside"] = tests[:20]
     kept = [n for n in named if not _a_test(n)]
     code = {n: had for n, had in changed.items() if not _a_test(n) and n not in named}
@@ -176,6 +171,11 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
             return None, "there no test was seen to run", []
         if home and ran["passed"] and _count(ran) < _count(check):
             return None, f"there {_count(ran)} tests passed, not {_count(check)}", []
+        # the check may start a program that the job wrote there: that it is missing says nothing about a test
+        if home and not ran["passed"] and not one_failed(_printed(ran)):
+            return None, "it does not pass there, but no test was seen to fail", []
+        if home and not ran["passed"] and one_failed(_printed(check)):
+            return None, "it does not pass there, but it says that a test failed also when it passes", []
         return ran["passed"], "", out.get("import_origins") or []
 
     new = sum(not had for had in code.values())

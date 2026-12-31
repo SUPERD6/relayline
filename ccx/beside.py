@@ -20,20 +20,14 @@ KEY = "also"                    # in the run's record: {"cwd": the second folder
 # of the second folder, but kept under its own name in there
 ITS_OWN = ("copies", "repo_settings_marks", "repo_settings_root", "repo_settings_changed", "diffstat")
 
-CAN = ("claude", "codex")
-
 
 @dataclass(frozen=True)
 class Beside(Paths):
-    """The same hub; only the run folders are the second folders' own."""
+    """The same hub and the same ledger; only the run folders are the second folders' own."""
 
     @property
     def runs(self) -> Path:
         return self.state / FOLDER / "runs"
-
-    @property
-    def ledger(self) -> Path:
-        return self.state / FOLDER / "ledger.jsonl"
 
 
 def second(rec: object) -> str | None:
@@ -80,7 +74,7 @@ def told(rec: dict) -> list[dict]:
     if not second(rec) or rec.get("mode") != "write" or rec.get("state") == "running":
         return []
     also = rec[KEY]
-    return [{"folder": str(also.get(repo) or cwd), **(also.get(files) or {"unknown": "the run ended before git was asked: look there with `git status`"})}
+    return [{"folder": str(Path(also.get(repo) or cwd)), **(also.get(files) or {"unknown": "the run ended before git was asked: look there with `git status`"})}
             for repo, files, cwd in (("first_repo", "first_files", rec.get("cwd")), ("repo", "files", also["cwd"]))]
 
 
@@ -107,9 +101,10 @@ def able(agents, cfg: dict) -> list[str]:
 
 def cannot(agent: str, cfg: dict) -> str | None:
     """Why this agent cannot be given a second folder; None when it can."""
+    from . import agents
     pv = provider_of(cfg, agent)
     cli = pv.get("agent", "claude") if pv else agent
-    if cli not in CAN:
+    if cli not in agents.NAMES or not agents.get(cli).second_folder:
         return f"{agent} cannot be let into a second folder: only Claude Code and Codex can (--also)"
     if cli == "codex" and (cfg.get("security") or {}).get("credential_guard", False) is not False:
         return f"{agent} cannot be let into a second folder while security.credential_guard is on: its rules know one folder (--also)"

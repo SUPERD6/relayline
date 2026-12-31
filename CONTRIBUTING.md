@@ -106,7 +106,8 @@ Copy `ccx/agents/_template.py` (a working skeleton with notes) and `tests/fakes/
    `can_work` (takes sub-tasks), `can_lead` (sits in the lead's chair: start hook, memory, `ccx turn --as`),
    `quota_readable` (ccx reads its quota: only then does `--to auto` pick it by itself, unless no such tool is
    installed), `pay_per_token` (billed per token: never picked by itself), `needs_tier_model` (ships no model),
-   `live_cost`, `turn_hook`.
+   `live_cost`, `turn_hook`, `second_folder` (may write in one more repository, `ccx run --also`:
+   write in `ccx/alongside.py` `let_in` how the tool is let in, too).
    `repo_files` / `repo_files_off`: which files of a repository the tool loads by itself that can start programs. To
    find out, run it through `ccx run --mode read` in a throwaway repository, in a folder it trusts and in one it does
    not, with a command that only writes a marker file in every place it might read; write down what started. A tool that

@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import alongside, beside, check_baseline, check_reach, firstchange, grant_dispatch, holds, notin, same_task, undoboth, wholejob, workspace  # noqa: E402
+from ccx import agents, alongside, beside, check_baseline, firstchange, grant_dispatch, holds, ledger, notin, same_task, undoboth, waitlist, wholejob, workspace  # noqa: E402
 from ccx.agents import codex as codex_agent  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
 from ccx.runners import proc_start  # noqa: E402
@@ -68,6 +68,11 @@ class TwoFolders(AdapterEnv):
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn(says, r.stdout + r.stderr)
         self.assertEqual(len(self.calls()), before, "no AI was started")
+
+    def let_in(self) -> bool:
+        """Did the last AI that was started get the second folder?"""
+        argv = self.calls()[-1]["argv"]
+        return str(self.b) in argv or f"sandbox_workspace_write.writable_roots={json.dumps([str(self.b)], ensure_ascii=False)}" in argv
 
     def undo(self, run, *more, code=0):
         r = self.ccx("undo", run, *more)
@@ -155,6 +160,12 @@ class TestWhatIsRefused(TwoFolders):
             with self.subTest(at.name):
                 self.refused("--also", str(at), says=says)
 
+    def test_only_two_can(self):
+        self.assertEqual([a.name for a in agents.all_adapters() if a.second_folder], ["codex", "claude"])
+        for who in ("dsh", "antigravity", "nobody"):
+            self.assertIn("only Claude Code and Codex can", beside.cannot(who, {}))
+        self.assertIn("only Claude Code and Codex can", beside.cannot("x", {"providers": {"x": {"agent": "gemini"}}}))
+
     def test_ways_that_do_not_go(self):
         self.refused("--also", str(self.b), to="gemini", says="only Claude Code and Codex can")
         self.refused("--also", str(self.b), "--worktree", says="does not go with --worktree")
@@ -169,7 +180,7 @@ class TestWhatIsRefused(TwoFolders):
         env = {"PYTHONPATH": os.pathsep.join(x for x in os.environ.get("PYTHONPATH", "").split(os.pathsep) if Path(x).name != "agreed")}
         firstchange._count_earlier()
         firstchange.agree(self.a)
-        self.refused("--also", str(self.b), env=env, says=str(self.b))
+        self.refused("--also", str(self.b), env=env, says=json.dumps(str(self.b))[1:-1])
         self.assertTrue([h for h in holds.holds("first") if h["cwd"] == str(self.b)])
         firstchange.agree(self.b)
         self.both(env=env)
@@ -337,6 +348,23 @@ class TestUndo(TwoFolders):
                 self.undo(run, "--apply")
                 self.assertEqual(self.files(), self.OLD)
 
+    def test_the_ledger_is_the_one_there_is(self):
+        """The undo of the second side is written there, and a row that waits beside it goes in there too."""
+        run, p = self.both()["run_id"], Paths(self.hub)
+        ledger._write_side(p, {"type": "dismiss", "run_id": "waits", "ts": 1.0})
+        self.undo(run, "--apply", "--only", str(self.b))
+        rows = [json.loads(x) for x in p.ledger.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(r["type"], r["run_id"]) for r in rows if r.get("type") in ("dismiss", "undo")], [("dismiss", "waits"), ("undo", run)])
+        self.assertEqual([x.name for x in (self.hub / "ccx" / "alongside").iterdir()], ["runs"])
+
+    def test_a_job_that_would_go_on_by_itself_does_not_say_so_any_more(self):
+        run, p = self.both()["run_id"], Paths(self.hub)
+        waitlist.write(p, {**waitlist.read(p), "runs": {run: {"at": 9e9}}})
+        ledger.write_record(p.runs / run, {**self.rec(run), "go_on": {"at": 9e9}})
+        with mock.patch.object(waitlist, "arm"):
+            undoboth.undo(p, run, True, only=str(self.b))
+        self.assertEqual((waitlist.listed(p), self.rec(run)["go_on"]["at"]), ({}, None))
+
     def test_what_the_second_side_kept_is_still_said_after_the_first(self):
         run = self.both()["run_id"]
         self.undo(run, "--apply", "--only", str(self.b))
@@ -370,7 +398,7 @@ class TestGoingOn(TwoFolders):
             with self.subTest(to):
                 first = self.both(to=to)["run_id"]
                 out = self.on("resume", first, write={self.b / "later.py": "2"})
-                self.assertIn(str(self.b), json.dumps(self.calls()[-1]["argv"]))
+                self.assertTrue(self.let_in())
                 self.assertEqual(out["folders"][1]["new"], ["later.py", "new_b.py"])
                 self.undo(out["run_id"], "--apply")
                 self.assertEqual([*self.files(), self.text(self.b / "later.py")], [*TestUndo.OLD, None])
@@ -387,7 +415,7 @@ class TestGoingOn(TwoFolders):
     def test_another_ai_takes_it_over_with_both(self):
         first = self.both()["run_id"]
         out = self.out("--after", first, to="claude", run=RUN[:5], write={self.b / "later.py": "2"})
-        self.assertIn(str(self.b), json.dumps(self.calls()[-1]["argv"]))
+        self.assertTrue(self.let_in())
         self.assertIn("new_b.py", self.calls()[-1]["prompt"])
         self.assertEqual(out["folders"][1]["new"], ["later.py", "new_b.py"])
         self.refused("--after", first, to="gemini", run=RUN[:5], says="only Claude Code and Codex can")
@@ -489,6 +517,7 @@ class TestIsItDone(TwoFolders):
     def test_a_script_of_the_other_side_that_the_command_names_is_no_change_it_tests(self):
         py = Path(sys.executable).as_posix()
         for cmd, more in (("../client/verify.py", {"../client/verify.py": "print(1)"}), ("app.py", {"app.py": "print(1)", "../client/app.py": "print(2)"}),
+                          (f'-m pytest -q && cd ../client && "{py}" .', {"../client/__main__.py": "print(1)"}),
                           (f'-m pytest -q && (cd ../client && "{py}" verify.py)', {"../client/verify.py": "print(1)"}),
                           (f"""-c "import subprocess, sys; sys.exit(subprocess.call([sys.executable, '../client/verify.py', '--fast']))" """, {"../client/verify.py": "print(1)"})):
             with self.subTest(cmd):
@@ -510,23 +539,34 @@ class TestIsItDone(TwoFolders):
         py = Path(sys.executable).as_posix()
         for cmd in (f'-m pytest -q && cd ../client && "{py}" -m pytest -q', f'-m pytest -q && "{py}" -m pytest -q ../client/test_old.py'):
             with self.subTest(cmd):
-                out, check = self.checked(f"assert {cmd!r}", cmd=cmd, write={"../client/client.py": "x = 2", "../client/api.py": "x = 2"})
+                out, check = self.checked(f"assert {cmd!r}", cmd=cmd, write={"../client/client.py": "x = 2  # unittest", "../client/api.py": "x = 2", "../client/new.md": "unittest"})
                 self.assertEqual((check.get("status"), check["reached_beside"], check.get("weak")), (None, "yes", None), check)
                 self.undo(out["run_id"], "--apply")
 
-    def test_which_files_a_command_names(self):
-        for cmd, file, named in ((r'"C:\Users\me\python.exe" -m pytest -q', "models/users.py", False), (r"cd /d ..\client && pytest -q", "client.py", False),
-                                 ("npm --prefix ../client test", "client.ts", False), (r"python ..\client\verify.py", "verify.py", True),
-                                 (r"python ../client/my\ verify.py", "my verify.py", True), ("python ../client/tool/", "tool/__main__.py", True),
-                                 ("python ../client", "__main__.py", True), ("node ../client", "index.js", True),
-                                 ("go run -C ../client .", "client.go", True), ("node ../client/tests/run.js", "api.js", False), ("bash -c 'cd ../client && ./检查.sh -v'", "检查.sh", True)):
+    def test_other_tests_that_the_job_wrote_there_are_looked_at_too(self):
+        test = ("import unittest\nfrom pathlib import Path\n\n\nclass T(unittest.TestCase):\n    def test_x(self):\n"
+                "        self.assertEqual(Path(__file__).with_name('app.py').read_text(), 'new b')\n")
+        py = Path(sys.executable).as_posix()
+        for name, cmd in (("checks.py", f'-c pass && cd ../client && "{py}" -m unittest checks'), ("verify.py", f'-c pass && cd ../client && "{py}" -m pytest -q verify.py')):
             with self.subTest(cmd):
-                self.assertEqual(check_reach._named_beside(cmd, [file], "client"), [file] * named)
+                out, check = self.checked(f"assert {cmd!r}", cmd=cmd, write={"../client/app.py": "new b", f"../client/{name}": test})
+                self.assertEqual((check["status"], check["reached_beside"]), ("unconfirmed", "yes"), check)
+                self.assertIn(f"({name}): look at those", check["weak"])
+                self.undo(out["run_id"], "--apply")
 
-    def test_a_script_of_its_own_that_asks_for_the_change_is_looked_at_too(self):
+    def test_the_whole_output_is_looked_at_for_a_test_that_failed(self):
+        fails = "import sys; ok = Path('../client/app.py').read_text() == 'new b'; %s; print('x\\n' * 2000, file=sys.stderr); sys.exit(not ok)"
+        for says, reached, why in (("print('1 passed in 0.1s' if ok else '1 failed in 0.1s')", "yes", None),
+                                   ("print('1 failed in 0.1s')", "unknown", "also when it passes")):
+            with self.subTest(says):
+                out, check = self.checked(fails % says, cmd='-c "from test_both import test_x; test_x()"')
+                self.assertEqual((check["reached_beside"], why is None or why in check["weak"]), (reached, True), check)
+                self.undo(out["run_id"], "--apply")
+
+    def test_a_script_of_its_own_that_asks_for_the_change_is_no_test_that_failed(self):
         out, check = self.checked("pass", cmd="../client/verify.py", write={"../client/api.py": "x = 1", "../client/verify.py": "import api"})
-        self.assertEqual((check["status"], check["reached_beside"]), ("unconfirmed", "yes"), check)
-        self.assertIn("(verify.py): look at those", check["weak"])
+        self.assertEqual((check["status"], check["reached_beside"]), ("unconfirmed", "unknown"), check)
+        self.assertIn("no test was seen to fail", check["weak"])
 
     def test_in_folders_of_the_two_repositories_and_with_the_first_side_asked_too(self):
         for at in (self.a, self.b):
@@ -645,13 +685,13 @@ class TestTheParts(TwoFolders):
         home = Path(self.tmp.name) / "codex-home"
         home.mkdir(exist_ok=True)
         (home / "config.toml").write_text('[sandbox_workspace_write]\nwritable_roots = ["/mine"]\n', encoding="utf-8")
-        old = os.environ.get("CODEX_HOME")
-        os.environ["CODEX_HOME"] = str(home)
-        self.addCleanup(lambda: os.environ.pop("CODEX_HOME") if old is None else os.environ.update(CODEX_HOME=old))
+        env = mock.patch.dict(os.environ, {"CODEX_HOME": str(home), "CODEX_SQLITE_HOME": str(home)})
+        env.start()
+        self.addCleanup(env.stop)
         self.assertEqual(codex_agent.reach_args("config", Path("/b")), ["-c", f'sandbox_workspace_write.writable_roots={json.dumps(["/mine", str(Path("/b"))])}'])
         self.assertEqual(codex_agent.reach_args("config"), [])
         self.assertEqual(codex_agent.reach_args("config", Path("/b"), False), ["-c", f'sandbox_workspace_write.writable_roots={json.dumps([str(Path("/b"))])}'])
         off = {"clean": False}
         self.assertTrue(codex_agent.reads_own_config({}, off, False, []))
-        for extra, lean, args in (({"CODEX_HOME": "x"}, False, []), ({}, True, []), ({}, False, ["--ignore-user-config"])):
+        for extra, lean, args in (({"CODEX_HOME": "x", "CODEX_SQLITE_HOME": "x"}, False, []), ({}, True, []), ({}, False, ["--ignore-user-config"])):
             self.assertFalse(codex_agent.reads_own_config(extra, off, lean, args))

@@ -105,7 +105,7 @@ One task, one AI, one run; it may change files in the folder it works in and in 
   and say so. After a run that was cut off (power, a kill) ccx sees only commits there, not edits: the next AI is told that it cannot tell
   who made them. If you commit in the first folder alone and go on, an undo of the next run goes back to that point in both.
 - **A check that passed has to have tested the second side too.** `--check` runs in the first folder. When it passed and files changed in
-  the second one, ccx runs it once more in copies of both, without the change there; when it fails then, and passes in such copies with the
+  the second one, ccx runs it once more in copies of both, without the change there; when a test fails then, and it passes in such copies with the
   change, it counts (`reached_beside: yes`). Otherwise the pass is shown as "unconfirmed", with the reason. That costs one or two more
   runs of the check, no AI. So write a check that goes to the other side, by the way from one folder to the other (`../client`), not by a
   full path or a variable that holds one: `pytest -q && cd ../client && pytest -q`. What the copies do not have leaves it "unconfirmed":
