@@ -457,7 +457,7 @@ ORDINARY = {"status": "todo", "failures": 0, "deps": [], "parent": None, "depth"
 MUST = {"title": str, "brief": str, "deps": [str], "status": str, "failures": int, "depth": int}
 MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "verified_run", "worktree", "branch",
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
-                        "request_digest", "cap_line", "cap_of_line"), str),
+                        "request_digest", "cap_line", "cap_of_line", "no_start"), str),
        **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_of", "cap_of_at", "cap_at", "cap_now"), float), "verdict": bool, "cap_own": bool, "files": [str], "uses": [str],
        "cuts": int, "tries": [{"why": str}], "tries_incomplete": bool,
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],

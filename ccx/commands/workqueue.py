@@ -948,11 +948,18 @@ def _broken_fix_link(rec: dict) -> bool:
     return bool(fix) and parent not in (None, "") and not printed.is_run_id(parent)
 
 
+def _goes_on_from(it: dict) -> str | None:
+    """The run whose limits hold for the next start. A start that failed before its record was written (`no_start`: no key,
+    say) asked no AI and has nothing to say of the job, so it is the one before it; None: there is none, the piece is new."""
+    run = it.get("run")
+    return it.get("again_of") if not run or run == it.get("no_start") else run
+
+
 def _needs_fix_limits(it: dict, rec: dict | None = None, *, p=None) -> bool:
     """A known review parent counts tries, but does not repair the link to the job's limits."""
     if it.get("tries_incomplete") is True:
         return True
-    if rec is None and printed.is_run_id(run := it.get("run")):
+    if rec is None and printed.is_run_id(run := _goes_on_from(it)):
         rec = _run_record(p or paths(), run)
     return _broken_fix_link(rec or {})
 
@@ -961,10 +968,10 @@ def _lost_fix_origin(p, it: dict) -> bool:
     """Older queues could keep a previous session's id or none at all instead of the interrupted fix."""
     if it.get("tries_incomplete") is not True:
         return False
-    run = it.get("run")
+    run = _goes_on_from(it)
     if not printed.is_run_id(run):
         return True
-    latest = (it.get("tries") or [{}])[-1].get("run")
+    latest = next((t.get("run") for t in reversed(it.get("tries") or []) if t.get("run")), None)      # none: a start that failed
     if printed.is_run_id(latest) and latest in (run, it.get("again_of")):
         return False  # the last counted attempt, or its retry cut off before another attempt was counted
     return not _broken_fix_link(_run_record(p, run) or {})  # the fix itself may have had no counted attempts
@@ -1149,7 +1156,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         kw = nod.last_start(p, it, kw, cfg)
         # A retry or split continues an earlier job. Reusing a different session
         # here would skip the settings that delegate.carried_on reads from again_of.
-        again = it.get("run") or it.get("again_of")
+        again = _goes_on_from(it)
         if not again and it.get("parent"):
             again = (wq.load(root)["items"].get(it["parent"]) or {}).get("run")
         if warm and (again or _needs_fix_limits(it, p=p) or (last := ledger.load_run(p, warm)).get("to") != kw["to"]
@@ -1449,7 +1456,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         elif live and _dropped_empty_run(p, live):
             ran = earlier                                # its folder was empty and is gone (#1141): no run to name
         elif live:
-            ran = {"run": live}                          # no record yet but the folder holds something: name it
+            ran = {"run": live, **({"no_start": live} if no_record(p, live) else {})}  # the folder holds something: name it
             row["run"] = live
         try:
             tried = {**ran, **(rec if isinstance(rec, dict) else {})}
