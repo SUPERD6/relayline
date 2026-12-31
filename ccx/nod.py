@@ -18,7 +18,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from . import decisions, learn, queue as wq
+from . import decisions, handon, learn, queue as wq
 from .assessment import NO_ANSWER_HELPS, not_seen_to_run
 from .config import paths
 from .fence import block
@@ -536,7 +536,7 @@ def due(p, root: Path, cfg: dict, left_alone=lambda: False, *, mine: bool = Fals
     if not mine and runner(root):
         return {"next": "no", "why": "running"}
     cut_off = [i for i in q["order"] if q["items"][i]["status"] == "doing" and nod.allows(q["items"][i])]
-    view = _view(p, q, cfg)
+    view = _view(p, q, cfg, nod)
     go = cut_off + [it["id"] for it in wq.ready(view, nod.gate) if nod.allows(it)]
     limit = q["budget_usd"]
     if go and limit is not None and wq.spent(q) >= float(limit):
@@ -558,13 +558,14 @@ def due(p, root: Path, cfg: dict, left_alone=lambda: False, *, mine: bool = Fals
         "next": "no", "why": "done"}
 
 
-def _view(p, q: dict, cfg: dict) -> dict:
+def _view(p, q: dict, cfg: dict, yes: Nod) -> dict:
     # as they are written: whether one makes sense is for the run that goes by it
     day = [(cfg.get("run") or {}).get("paid_daily_usd"), *(x.get("daily_usd") for k in ("providers", "pay_per_token")
                                                            for _, x in sorted((cfg.get(k) or {}).items()) if isinstance(x, dict))]
     may = [x.get(k) if isinstance(x := cfg.get(s), dict) else x                     # who may work, by the person's word
            for s, k in (("quota", "paid_overflow"), ("modules", "on"))]
-    return {**wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(cfg)), "day_money": [*day, *may]}
+    q = handon.mark(p, Path(q["root"]), wq.with_parents_closed(wq.judged(p, q)), yes)
+    return {**wq.view(q, wq.failure_limit(cfg)), "day_money": [*day, *may]}
 
 
 def _stands(view: dict, nod: Nod) -> str:
@@ -586,7 +587,7 @@ def look_again(root: Path, gate: bool = False) -> None:
 def begins(p, root: Path, cfg: dict, yes: Nod, gate: bool) -> str:
     """A `q run` that goes by the yes starts: what the last one waited for is tried again. -> how the list stands, for `ends`."""
     look_again(root, gate)
-    return _stands(_view(p, wq.load(root), cfg), yes)
+    return _stands(_view(p, wq.load(root), cfg, yes), yes)
 
 
 def ends(p, root: Path, cfg: dict, yes: Nod, before: str, stop: dict, say: str | None = None, once: bool = False) -> dict:
@@ -597,7 +598,7 @@ def ends(p, root: Path, cfg: dict, yes: Nod, before: str, stop: dict, say: str |
     now = due(p, root, cfg, yes.left_alone, mine=True)
     if not (last := standing(q := wq.load(root), yes.left_alone)):
         return now
-    stands = _stands(_view(p, q, cfg), last)
+    stands = _stands(_view(p, q, cfg, last), last)
     # pieces not started so near the end of their tool's plan (available.why_not_paid) wait for its reset, as at a limit
     back = {r["id"]: r["resets_at"] for r in stop.get("results") or [] if r.get("skipped") and r.get("resets_at")}
     limit, kind = stop.get("kind") == "quota", stop.get("kind") or back and "quota"

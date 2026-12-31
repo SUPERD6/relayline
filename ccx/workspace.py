@@ -222,6 +222,10 @@ def branch_start(cwd: Path, name: str, *, mode: str = "write", worktree: bool = 
     """Only literal, existing branch refs. No DWIM, symbolic aliases, rev expressions or upstream refresh."""
     if mode != "write" or worktree is not True:
         raise ValueError("--from-branch requires a write run with --worktree")
+    if expected and expected.get("base_parts"):          # a piece of a list, from what those before it left (handon.py): these commits
+        if _git(cwd, "cat-file", "-e", expected["base_sha"] + "^{commit}")[0]:
+            raise BranchUnavailable(f"the commit {expected['base_sha'][:12]} that it was to start from is gone")
+        return dict(expected)
     heads, remotes = "refs/heads/", "refs/remotes/"
     if not isinstance(name, str) or not name or not name.isprintable() or name != name.strip():
         raise ValueError("--from-branch needs a nonempty branch name")
