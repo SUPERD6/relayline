@@ -289,7 +289,7 @@ def test_ccx_removes_a_finished_worktree_with_links_and_keeps_what_they_lead_to(
     (wt / "x.local").write_text("only here\n", encoding="utf-8")
     kept = guardrails.prune_project(repo, p, apply=True)["worktrees"]
     assert not kept["removed"] and [x["ignored"] for x in kept["kept"] if x["path"] == str(wt)] == [["x.local"]]
-    (wt / "x.local").write_text("a\n", encoding="utf-8")
+    put(wt, {"x.local": "a\n"})
     shutil.rmtree(repo / "local")
     os.symlink(wt / "local", repo / "local", target_is_directory=True)        # to look at the results from there
     kept = guardrails.prune_project(repo, p, apply=True)["worktrees"]
