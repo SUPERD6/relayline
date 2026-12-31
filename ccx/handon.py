@@ -19,7 +19,7 @@ from .assessment import assess, late_problems, not_verified, receipt_ok, task_pr
 from .config import load_config, worktree_base
 from .osproc import git_exe
 from .queuerules import mode_of
-from .workspace import canonical, real_objects
+from .workspace import canonical, contains, real_objects
 
 
 def git(root: Path, *args: str) -> tuple[int, str]:
@@ -90,9 +90,9 @@ class _Look:
         """Is all that `it` was built on still so: accepted and in the project, or handed on, and at `tip` not older than it is now?"""
         for b in it.get("built_on") or ():
             if wq.accepted(self.q["items"].get(b["id"], {}), q=self.q):
-                if not accept.holds(self.root, self.head, b["sha"]):
+                if not contains(self.root, self.head, b["sha"]):
                     return False
-            elif not (now := self.left(b["id"])) or not accept.holds(self.root, now["sha"], b["sha"]) or not accept.holds(self.root, tip, b["sha"]):
+            elif not (now := self.left(b["id"])) or not contains(self.root, now["sha"], b["sha"]) or not contains(self.root, tip, b["sha"]):
                 return False
         return True
 
@@ -131,7 +131,7 @@ class _Look:
             return None
         had = [self.left(i) for i in ids]
         parts = list(dict.fromkeys([self.head, *(b["sha"] for b in had)]))
-        parts = [c for c in parts if not any(c != o and accept.holds(self.root, o, c) for o in parts)]
+        parts = [c for c in parts if not any(c != o and contains(self.root, o, c) for o in parts)]
         sha = _join(self.root, parts)
         return sha and {"on": ids, "parts": parts, "sha": sha, "ref": had[-1]["ref"],
                         "built_on": [{k: b[k] for k in ("id", "run", "sha")} for b in had]}

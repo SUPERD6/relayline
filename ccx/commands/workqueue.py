@@ -514,6 +514,8 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
         row = (f"{i} {'rejected' if it.get('rejected') else 'unmerged' if unm else st} {it.get('agent') or '-'} "
                f"{int(secs)}s "
                f"${float(it.get('cost_usd') or 0):.3f}" + (" (some cost unknown)" if it.get("cost_unknown") else ""))
+        if under := [j for j in wq.built_on(it) if not wq.accepted(q["items"].get(j, {}), q=q)]:
+            row += f" built on {','.join(under)}, lands after;"
         if st == "doing" and it.get("live"):
             row += f" live {it['live']}"
         elif why := wq.rejection(q, i):

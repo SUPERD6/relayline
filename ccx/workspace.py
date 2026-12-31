@@ -1232,6 +1232,11 @@ def _git(cwd: Path, *args: str, timeout: float | None = None) -> tuple[int, str]
     return r.returncode, r.stdout.strip()
 
 
+def contains(root: Path, commit: str, part: str) -> bool:
+    """Is the commit `part` in the history of `commit`? False also when git cannot tell."""
+    return _git(root, "merge-base", "--is-ancestor", part, commit)[0] == 0
+
+
 def _git_said(cwd: Path, *args: str) -> tuple[int, str]:
     """Like _git, for a command that changes files: (exit code, what git said on stderr and stdout), so that a failure
     can say why (#896: `git checkout failed: ` with nothing after it)."""

@@ -33,9 +33,9 @@ from .config import paths
 from .jsonfile import read_json
 from .keyfiles import is_key
 from .lang import Keyed
-from .stillthere import came_in, few as _few, merge_tree, names as _names, not_all_there, record as _rec
+from .stillthere import came_in, tip_of, few as _few, merge_tree, names as _names, not_all_there, record as _rec
 from .verdicts import check_not_counted, evidence
-from .workspace import canonical, full_tree, run_check, worktree_repo
+from .workspace import canonical, contains, full_tree, run_check, worktree_repo
 
 FAILED_WHY = {
     "no_changes": "its run changed nothing: there is nothing to merge",
@@ -245,18 +245,14 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
     return why or more_than_shown(p, root, it, "HEAD", own, tree=tree, landing=False)
 
 
-def holds(root: Path, commit: str, part: str) -> bool:
-    return autonomy._git(root, "merge-base", "--is-ancestor", part, commit)[0] == 0
-
-
 def _built_on_missing(root: Path, q: dict, it: dict, target: str, start: dict, coming=()) -> str | None:
     """Why `it` cannot land in `target` yet: that lacks work it was built on. `coming`: pieces that are to land before it."""
-    lacks = [c for c in start.get("parts") or () if not holds(root, target, c)]
+    lacks = [c for c in start.get("parts") or () if not contains(root, target, c)]
     if not lacks:
         return None
     of = {b["sha"]: b for b in it.get("built_on") or ()}
-    here = {i: autonomy._git(Path(w), "rev-parse", "HEAD")[1] for i in coming if (w := (q["items"].get(i) or {}).get("worktree")) and Path(w).is_dir()}
-    lacks = [c for c in lacks if not (c in of and here.get(of[c]["id"]) and holds(root, here[of[c]["id"]], c))]
+    here = {i: tip_of(Path(w), "") for i in coming if (w := (q["items"].get(i) or {}).get("worktree")) and Path(w).is_dir()}
+    lacks = [c for c in lacks if not (c in of and here.get(of[c]["id"]) and contains(root, here[of[c]["id"]], c))]
     if not lacks:
         return None
     first = [of[c] for c in lacks if c in of]
