@@ -3313,7 +3313,7 @@ def undo_exit(out: dict) -> int:
 
 
 def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
-         authorize=None, recover_files: bool = True) -> dict:
+         authorize=None, recover_files: bool = True, still_there: tuple[str, ...] = ()) -> dict:
     """See _undo. #1234: `apply` holds the merge lock of the run's project (landing.landing, which `ccx q accept` and
     `ccx autonomy merge --apply` hold) from its first look at the files to its last record: while an accept's joint
     check runs there, putting files back would change the tree it is checking. Turned away at once then (`busy`,
@@ -3333,7 +3333,7 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
                 with landing.landing(p, Path(repo), what) as not_locked:
                     if authorize is not None:
                         return authorize(not_locked, Path(repo))
-                    out = _undo(p, run_id, apply, wrong, piece)
+                    out = _undo(p, run_id, apply, wrong, piece, still_there=still_there)
                     return {**out, "not_locked": not_locked} if not_locked else out
             except landing.Busy as e:
                 return undo_busy(run_id, e)
@@ -3361,7 +3361,7 @@ def _recovered(p: Paths, repo: Path, names: list[str], locked: bool) -> bool:
 
 def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
           expected_snapshot: str | None = None, check_plan=None, grant_preview: bool = False,
-          recover_files: bool = True) -> dict:
+          recover_files: bool = True, still_there: tuple[str, ...] = ()) -> dict:
     """Put back the files a write run changed. Dry run unless apply. New files are moved aside, not deleted.
     All of it or nothing: what the run changed and somebody changed again since in the same place stops it (`changed_since`); in
     other places only the run's part goes (`joined`). What else appeared or
@@ -3369,6 +3369,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     Undoing is not a verdict by itself (people undo to try again, or to split the work); `wrong` says it was.
     piece: a merged run (`ccx batch --merge`): only the files that piece declared; never a verdict (a verdict is
     per run), and the run is not marked undone (its other pieces stand).
+    still_there: what it changed in a second folder and is there still (undoboth.py): the record says so from its first write on.
     #888: `apply` while the run, or a run that goes on from it, is running is refused before any file is looked at or
     touched (a dry run still works and says so); `ccx stop` first, as the page's Undo button has always required."""
     busy_run = undo_blocked_by(p, run_id)
@@ -4088,6 +4089,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                                               or left_ends) and all(
             all((s.get("untracked_marks") or {}).get(n) is not None for n in s.get("untracked") or [] if not n.startswith(".ccx/"))
             and not set(untracked_changed(s)).difference(new_files) for s in of_group)
+        if still_there:
+            done.update(as_before_here=done["as_before"], as_before=False, not_restored=[*done.get("not_restored", []), *still_there])
         atomic_json(p.runs / run_id / "undone.json", done)
         waitlist.settled(p, run_id)
         ledger.append_event(p, {"type": "undo", "run_id": run_id, "reason": "undone", "wrong": wrong,

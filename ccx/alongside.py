@@ -23,10 +23,12 @@ from .config import Paths
 from .gitpaths import worktree_repo
 from .jsonfile import read_json
 from .printed import folder as typed
-from .workspace import chain_snapshot, diffstat, git_base, keep_start, mark_run_end, undo_snapshot
+from .workspace import chain_snapshot, diffstat, git_base, keep_start, mark_run_end, run_snapshot, undo_snapshot
 
 FOR_REVIEWER = ("\nThe change covers a second repository too, {at}: its files are named by their full path in the diff. Open and judge "
                 "them as well, and whether the two sides fit together.\n")
+CUT_OFF = ("The run before you was cut off, so ccx cannot tell its edits there from what somebody else edited since: look before "
+           "you change or take back anything there")
 FILES = 200                     # of each kind a record names
 SAME = "no changes"             # workspace.diffstat
 
@@ -58,6 +60,9 @@ def place(p: Paths, cwd: Path, named: Path | str) -> Path:
     if tops[0] in tops[1].parents or tops[1] in tops[0].parents:
         raise Refused(f"--also: one of the two repositories is inside the other ({_name(first[0])}, {_name(dirs[0])}); "
                       "ccx could not tell their changes apart")
+    for i, dirs_of in enumerate((first, dirs)):            # `git init --separate-git-dir`: its settings and hooks lie elsewhere
+        if any(tops[1 - i] in Path(holds.key_of(os.path.realpath(x))).parents for x in dirs_of[1:]):
+            raise Refused(f"--also: the git folder of {_name(dirs_of[0])} is inside the other repository, where the AI could write its settings")
     for kept in (Path.home(), p.hub):
         end = Path(holds.key_of(os.path.realpath(kept)))
         if tops[1] == end or tops[1] in end.parents:
@@ -98,29 +103,33 @@ def seen(snap: dict | None) -> dict:
     return {**{k: x[:FILES] for k, x in out.items()}, **({"more": more} if more else {})}
 
 
-def change_there(p: Paths, record: dict, failed: list[str]) -> tuple[list[str], str]:
-    """changed.changes of the second folder, for a reviewer who works in the first one: every file by its full path. `failed`
-    gets why when git could not give all of it."""
+def change_there(p: Paths, record: dict, failed: list[str]) -> tuple[list[str], str, list[str]]:
+    """changed.changes of the second folder, for a reviewer who works in the first one: every file by its full path, and the
+    new files beside that folder, which are only named (changed.beside). `failed` gets why when git could not give all of it."""
     if not beside.kept(p, record["run_id"]):
-        return [], ""
+        return [], "", []
     snap, why = read_json(beside.Beside(p.hub).runs / record["run_id"] / "undo.json")
     if not isinstance(snap, dict):
         failed.append(f"the record of the second folder cannot be read ({why})")
-        return [], ""
-    names, text = changed.changes(Path(record[beside.KEY]["cwd"]), snap, failed)
+        return [], "", []
+    at = Path(record[beside.KEY]["cwd"])
+    names, text = changed.changes(at, snap, failed)
     top = Path(snap["repo"]).as_posix().rstrip("/") + "/"
-    return [top + n for n in names], _from_top(text, top)
+    return [top + n for n in names], _from_top(text, top), [top + n for n in changed.beside(at, snap, failed)]
 
 
 def _from_top(diff: str, top: str) -> str:
-    out, at = [], 0
+    out, at, quoted = [], 0, top.replace("\\", "\\\\").replace('"', '\\"')            # git quotes a name with such characters in it
     for _, end, text in review_seen.sections(diff):
         head, hunks, rest = text.partition("\n@@ ") if text.startswith("diff --git ") else (*_two_lines(text), "")
         whole = head.partition("\n")[0].removeprefix("diff --git a/")
         half = len(whole) // 2 - 1                              # "x b/x"
         if text.startswith("diff --git a/") and whole[:half] + " b/" + whole[:half] == whole:
             head = head.replace(f"diff --git a/{whole}", f"diff --git a/{top}{whole[:half]} b/{top}{whole[:half]}", 1)
-        head = re.sub(r"(?m)^(--- a/|\+\+\+ b/|(?:rename|copy) (?:from|to) )", lambda m: m[1] + top, head)
+            head = head.replace(f"\nBinary files a/{whole[:half]} and b/{whole[:half]} differ", f"\nBinary files a/{top}{whole[:half]} and b/{top}{whole[:half]} differ")
+        head = re.sub(r"(?m)^(--- a/|\+\+\+ b/|(?:rename|copy) (?:from|to) )(?!\")", lambda m: m[1] + top, head)
+        head = re.sub(r'(?m)^((?:diff --git |--- |\+\+\+ ).*)$', lambda m: re.sub(r'(?<= )"([ab])/', lambda q: f'"{q[1]}/{quoted}', m[1]), head)
+        head = re.sub(r'(?m)^((?:rename|copy) (?:from|to) ")', lambda m: m[1] + quoted, head)
         out += [diff[at:end - len(text)], head, hunks, rest]
         at = end
     return "".join([*out, diff[at:]])
@@ -163,19 +172,25 @@ class Second:
         self.rec: dict = {}             # what the first folder's code writes into a run's record, for this one
         self.dir = self.copied = self.git_was = self.settings_were = None
 
+        cut = bool((snap or {}).get("found"))
         self.told = "" if not at else (
             f". This task covers a second repository too: {at}. You may edit files there in the same way, and nothing outside these "
             "two folders. Before you change files there, read its AGENTS.md or CLAUDE.md if it has one. Name files there by their full path, "
-            f"in files_changed too{'. ' + self.so_far() if goes_on_from else ''}")
+            f"in files_changed too{'. ' + self.so_far() if goes_on_from else ''}{'. ' * cut}{CUT_OFF * cut}")
+        self.warned = f"\nIn the second repository, {at}: {CUT_OFF}." if cut else ""       # for one that goes on in its session
 
     def first_words(self) -> dict:
         """For the run's record, from its first write on."""
         return {beside.KEY: {"cwd": self.named, **({"goes_on_from": self.goes_on_from} if self.goes_on_from else {})}} if self.named else {}
 
-    def begin(self, record: dict, git_before=None) -> None:
-        """Once the run's record is written and before its AI starts: how the folder is now."""
+    def begin(self, record: dict, git_before=None, first: dict | None = None) -> None:
+        """Once the run's record is written and before its AI starts: how the folder is now. `first`: the snapshot of the first
+        one. Where that begins anew (a commit in between), this one does too: an undo goes back to one point on both sides."""
         if not self.at:
             return
+        if self.snap.get("chain_from") and first and not first.get("chain_from"):
+            if anew := undo_snapshot(self.at):
+                self.snap = {**anew, "chain_broken": "the first folder was changed in between: both count from this run's own start"}
         run_id = record["run_id"]
         b = beside.Beside(self.p.hub, self.p.guessed)
         self.dir, self.rec = b.runs / run_id, {"run_id": run_id}
@@ -249,18 +264,23 @@ class Second:
         what = ", ".join(names[:40]) + (f" and {len(names) - 40} more" if len(names) > 40 else "") if names else now.get("unknown") or "nothing yet"
         return f"Changed so far in the second repository, {self.at} (look with git there): {what}"
 
-    def goes_on(self, snap: dict | None) -> dict | None:
-        """The first folder's snapshot, for the question who wrote before (writers.inherit_writers): what this folder holds of
-        the runs before counts, also where the first one had a new start (a commit in between)."""
-        since = (self.snap or {}).get("chain_from")
-        return {**snap, "chain_from": since} if snap and since and "chain_from" not in snap else snap
+    def _changed_there(self) -> bool:
+        """For a run that only read and checked, too: what the job has changed there before it."""
+        if self.dir:
+            return self.changed() != SAME
+        if not (self.named and self.goes_on_from):
+            return False
+        try:
+            return diffstat(run_snapshot(beside.fresh(self.p), {"run_id": "-", "resumed_from": self.goes_on_from})) != SAME
+        except Exception:  # noqa: BLE001 — not known: then a pass proves nothing for it
+            return True
 
     def untested(self, record: dict) -> None:
         """A check that passed ran in the first folder, and nobody looked whether it tests what changed in this one: until
         that is known it is no proof."""
         chk = record.get("check")
-        if self.dir and isinstance(chk, dict) and chk.get("passed") is True and not not_seen_to_run(chk) and self.changed() != SAME:
-            why = f"it ran in the first folder only, and nobody looked whether it tests what changed in {self.at}"
+        if isinstance(chk, dict) and chk.get("passed") is True and not not_seen_to_run(chk) and self._changed_there():
+            why = f"it ran in the first folder only, and nobody looked whether it tests what changed in {self.at or self.named}"
             chk.update(unconfirmed=why, weak=why, note=why)
 
     def end(self, record: dict, first: dict | None, both_copies: bool) -> None:
@@ -275,10 +295,12 @@ class Second:
         if now != SAME:                          # one text for both, so that whoever asks "was anything changed" need not know of this
             here = record.get("diffstat")
             record["diffstat"] = f"{'no changes here' if here in (None, SAME) else here}; in {self.at}: {also['diffstat']}"
-        mark_run_end(self.dir, self.at)
-        b = beside.fresh(self.p)
-        if said := snapshots.finish(b, self.dir, self.at, both_copies, self.copied):
-            also["copies"] = said
+        try:
+            mark_run_end(self.dir, self.at)
+            if said := snapshots.finish(beside.fresh(self.p), self.dir, self.at, both_copies, self.copied):
+                also["copies"] = said
+        except Exception as e:  # noqa: BLE001 — a full disk: the first folder's record and the answer matter more
+            also["end_not_noted"] = f"{type(e).__name__}: {e}"[:300]
 
     def again(self, req):
         """The fix round of this run compares git's settings with how they were before the first one."""
@@ -310,6 +332,9 @@ def of(p: Paths, cfg: dict, req, prev: dict | None, on_from: str | None) -> Seco
     snap = undo_snapshot(at) if not (last and on_from) else chain_snapshot(beside.fresh(p), {"run_id": "-", "resumed_from": last}, at, last)
     if not snap:
         raise Refused(f"the second folder, {_name(at)}: git could not say how its files are now, so nothing could be taken back there")
+    if last and on_from and not snap.get("chain_from") and not snap.get("chain_broken"):
+        raise Refused(f"the second folder, {_name(at)}: ccx's record of how run {last} found it cannot be read, so it cannot tell whether it is as "
+                      f"that one left it. Look at it, then give the rest out as a new job")
     if snap.get("chain_broken"):
         raise Refused(f"the second folder, {_name(at)}, is not as run {last} left it: a commit or an edit since. ccx does not go on there by "
                       f"itself. Look at it, then give the rest out as a new job: `ccx run --also {typed(at)} \"...\"`")

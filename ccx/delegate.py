@@ -51,7 +51,7 @@ from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _tokens, _
                       recap, stop_note, unpriced_cap)
 from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, ask_read_guard, claude_slim_flags, deny_write_tools, named_write_tools, no_shell,
                                   repo_settings_state, setting_sources_check, settle_read_guard)
-from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total, launch_kw  # noqa: F401
+from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total, launch_kw, reads_own_config  # noqa: F401
 from .plan import NoRungLeft, _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
 from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, HAND_ON_LEAD, LEAD_NOTE, hand_on, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, MCP_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, NO_HAND_ON, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
@@ -1389,9 +1389,9 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
             if ds := diffstat(snap := run_snapshot(p, record)):      # which files it had written
                 record["diffstat"] = ds
                 _write_record(run_dir, record)
+            mark_run_end(run_dir, Path(record["cwd"]))       # the tree a resume goes on from
             if side := getattr(beat, "side", None):
                 side.end(record, snap, False)
-            mark_run_end(run_dir, Path(record["cwd"]))       # the tree a resume goes on from
             record["copies"] = folders.finish(p, run_dir, Path(record["cwd"]), False, beat.copied)
             _write_record(run_dir, record)
     except Exception:  # noqa: BLE001 — git may fail on it too; the receipt matters more
@@ -1843,7 +1843,7 @@ def link_fix(p: Paths, record: dict, fix: dict) -> dict:
 
 
 def _codex_write_args(perm: list[str], mode: str, cfg: dict, reach: str, provider: list[str], record: dict, *, lean: bool,
-                      foreign: bool, also: Path | None = None) -> list[str]:
+                      foreign: bool, also: Path | None = None, reads=lambda args: True) -> list[str]:
     """`perm` for a Codex attempt that may write: fewer tools, and no further than [codex_subagent] write_reach."""
     from .agents.codex import LEAN_TOOLS, LEAN_TOOLS_NATIVE, write_reach
     if lean:
@@ -1851,7 +1851,7 @@ def _codex_write_args(perm: list[str], mode: str, cfg: dict, reach: str, provide
         # research runs keep web); apps / plugins too on OpenAI's own server (a provider run has them off already)
         perm = [*perm, *LEAN_TOOLS, *([] if foreign else LEAN_TOOLS_NATIVE)]
     if mode == "write":
-        perm = write_reach(reach, cfg, provider, record, also) + perm         # first: what the person wrote outranks it
+        perm = write_reach(reach, cfg, provider, record, also, reads([*provider, *perm])) + perm         # first: what the person wrote outranks it
     return perm
 
 
@@ -2229,7 +2229,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             run_id=run_id, caller=req.caller, cwd=cwd, brief=brief, mode_text=mode_text, selfcheck=selfcheck,
             lead_note=lead_note, guidance_line=guidance_line)
     elif prev and not restart and not next_leg:
-        first_prompt = _followup_prompt(req, p, prev, run_id, below)
+        first_prompt = _followup_prompt(req, p, prev, run_id, below) + side.warned
     else:
         first_prompt = fresh_prompt = make_fresh_prompt()
     from . import user_words
@@ -2392,14 +2392,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 except OSError:                         # Windows may refuse one write; a later one has it too
                     pass
         req.whole_task = req.whole_task or (asked_here(p, record, snap) if prev and not cont else None)
-        side.begin(record, req.also_git)
+        side.begin(record, req.also_git, snap)
         beat.copied = beat.copied or snapshots.start(run_dir, cwd, bool(snap))      # what git's clean-up must not take away (#1872)
         # A joined resume reviews the whole chain. review_of is set only after the fix has been reviewed.
         if prev and snap and snap.get("chain_from") and owed.on(cfg):
             record["began_tree"] = _seen_tree(cwd, timeout=60)   # is it what the one before left? (owed.parts)
         if prev and (not snap or not (cont or req.side_message)):
             try:
-                inherit_writers(p, record, prev, side.goes_on(snap))
+                inherit_writers(p, record, prev, snap)
             except Exception:  # noqa: BLE001 — a damaged record never fails the run; nothing is claimed from it
                 record["writer_history_incomplete"] = True
     if req.task and req.step:
@@ -2694,7 +2694,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 perm += ["-c", f'agents.default_subagent_model="{sp["model"]}"']
         if cli == "codex" and req.mode != "read":
             perm = _codex_write_args(perm, req.mode, cfg, reach, prov_args, record,
-                                     lean=switches["codex_lean_tools"], foreign=foreign, also=side.at)
+                                     lean=switches["codex_lean_tools"], foreign=foreign, also=side.at,
+                                     reads=lambda args: reads_own_config(extra, switches, spec["lean"], args))
         if foreign and cli == "claude":
             # --bare: auth is strictly ANTHROPIC_API_KEY, OAuth and keychain are never read (claude 2.1.309 --help),
             # so the caller's Claude login can't reach the provider's server
@@ -3516,6 +3517,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["kind"] = BASELINE_FAILED if only_baseline(record["check"]) else "check_failed"
     elif cheap_dispatch and same and not record.get("git_held") and not record.get("disk_full"):
         record["check"] = early_check[1]
+        side.untested(record)
         check_passed = record["check"]["passed"]
         if not check_passed and not record["check"].get("stopped"):
             record["kind"] = ("check_broken" if record["check"].get("broken") else
@@ -3605,8 +3607,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if req.mode == "write":
         snap = _what_changed(p, record, prev, cwd)
         look_at_repo_settings()              # once more: the check and what it started may have written there
-        side.end(record, snap, bool((cfg.get("snapshots") or {}).get("end")))
         mark_run_end(run_dir, cwd)           # the tree as this run left it: a resume inherits only if still so
+        side.end(record, snap, bool((cfg.get("snapshots") or {}).get("end")))
         record["copies"] = folders.finish(p, run_dir, cwd, bool((cfg.get("snapshots") or {}).get("end")), beat.copied)
         if checks.snapshot is not None:
             # #1054, for `ccx autonomy merge`: the tree the check saw, only if it is still that now, after the review

@@ -33,6 +33,8 @@ def key(a, text: str) -> str:
     if os.environ.get("CCX_COPY_ADDED"):    # `--worktree` came from the MCP job tools (another job writes there), not from
         what["worktree"] = None             # whoever asked: it is the same task as without
     what |= {"cwd": os.path.normcase(os.path.realpath(a.cwd or os.getcwd())), "text": text.strip()}
+    if also := getattr(a, "also", None):    # in another second folder it is another task
+        what["also"] = os.path.normcase(os.path.realpath(also))
     return hashlib.sha256(json.dumps(what, sort_keys=True, default=str).encode("utf-8", "replace")).hexdigest()[:24]
 
 

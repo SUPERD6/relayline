@@ -996,6 +996,8 @@ def _run_task(a, admission, held) -> int:
         print(f"ccx: {not_taken}", file=sys.stderr, flush=True)
     if a.also:
         auto = _both(p, a, cfg, auto, text)
+    elif (its := beside.second(before)) and not dry_run and apply_mode(_run_spec(a, text))["mode"] == "write":
+        auto = alongside.stricter(p, cfg, auto, its)         # the next part of a job that has two folders
     own_id = None
     if not dry_run:
         going, own_id = _still_going(p, a, held)
@@ -1193,7 +1195,8 @@ def _run_task(a, admission, held) -> int:
         plan = {"to": kw["to"], "model": kw.get("model"), "effort": kw.get("effort"), "mode": mode["mode"],
                 **{k: route[k] for k in ("rung", "p", "expected_usd") if route.get(k) is not None},
                 **({"check": a.check} if a.check else {}), **({"budget_usd": a.budget} if a.budget else {}),
-                **({"project": proj["name"]} if proj else {})}
+                **({"project": proj["name"]} if proj else {}),
+                **({"second_folder": str(two)} if (two := canonical(a.also) if a.also else beside.second(before)) else {})}
         stop = autonomy.gate(auto, mode["mode"], approved, plan)
         if stop:
             _bg_refused(p, a, caller, stop["why"], cwd=str(Path(a.cwd or os.getcwd())), to=kw["to"], next_step=stop["next"])
@@ -1519,7 +1522,7 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str, begin) -
                   model=model, effort=effort, provider=provider(last),
                   pinned=bool(last.get("pinned")), model_named=bool(model),
                   review=last.get("review_mode") or "auto", reviewer=reviewer_of(load_config(p), last), reviewer_kept=True,
-                  risk=last.get("risk"))
+                  risk=last.get("risk"), also=(two := beside.second(last)) and Path(two))
     # the earlier run's check: a typed one as it was, a plan's resolved again (ccx/plan_check.py::from_record)
     plan_check.take_from_record(req, last, load_config(p))
     inherit(req, last)
@@ -1691,7 +1694,9 @@ def _cmd_task(a, held) -> int:
         except (OSError, ValueError, KeyError):
             rec = {"run_id": last.get("run_id")}
         barred = (joblimits.of(p, rec) or {}).get("not_these") or ()        # ccx's own pick is no word of the person that lets one in again
-        there = others(last["to"], load_config(p))
+        there = others(last["to"], cfg := load_config(p))
+        if beside.second(rec):
+            there = beside.able(there, cfg)
         to = next((x for x in there if x not in barred), None)
         if to is None:          # no other tool installed: none is named (#1199 step 4)
             kept = [x for x in there if x in barred]

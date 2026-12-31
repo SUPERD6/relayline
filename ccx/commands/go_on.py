@@ -51,7 +51,7 @@ def _start_list(p, one: dict):
     return list_on.start(p, one["root"], *got) if (got := listwake.starts(p, one)) else None
 
 
-def _not_now(p, cfg: dict, tool: str, cwd: Path) -> str | None:
+def _not_now(p, cfg: dict, tool: str, cwd: Path, second: str | None = None) -> str | None:
     """Why it waits a little longer. The network, which may take minutes, comes first: the rest holds right before it starts.
     `tool`: whose service is looked for; for one that is not named, or a module that is off now, another's."""
     from ccx import awake, backup, diskroom, folderhold, netlook
@@ -72,16 +72,17 @@ def _not_now(p, cfg: dict, tool: str, cwd: Path) -> str | None:
         return "too little room on a disk"
     return ("on battery" if not awake.on_mains() else f"there is no {cwd.anchor}" if not cwd.exists() else
             "ccx's data is being put back" if backup.under_way(p) else
-            "somebody is at work there" if folderhold.at_work(p, cwd) else None)
+            "somebody is at work there" if folderhold.at_work(p, cwd) or second and folderhold.at_work(p, Path(second)) else None)
 
 
 def _never(p, cfg: dict, rec: dict) -> str | None:
     from ccx.autonomy import plain_l0
-    return "its project asks before each piece of work (level L0)" if plain_l0(p, cfg, rec["cwd"]) else None
+    from ccx.beside import second
+    return "its project asks before each piece of work (level L0)" if any(plain_l0(p, cfg, x) for x in (rec["cwd"], second(rec)) if x) else None
 
 
 def go(p) -> None:
-    from ccx import folderhold, ledger, listwake, snapshots, standby, waitlist
+    from ccx import beside, folderhold, ledger, listwake, snapshots, standby, waitlist
     from ccx.available import why_not_paid
     from ccx.commands.list_on import left_alone
     from ccx.config import load_config
@@ -138,7 +139,7 @@ def go(p) -> None:
                         never[rid] = no
                     elif (len(works) >= int(cfg["defaults"].get("max_parallel", 3))
                           or any(folderhold.shared(here, tree) for tree, *_ in works.values())
-                          or _not_now(p, cfg, rec.get("agent") or rec["to"] if rec else one["to"], cwd)
+                          or _not_now(p, cfg, rec.get("agent") or rec["to"] if rec else one["to"], cwd, beside.second(rec))
                           or rid in waits or rec and why_not_paid(p, cfg, rec.get("agent") or rec["to"], rec.get("model"))):
                         later.append(one)
                     elif started := _start(p, one) if rec else _start_list(p, one):

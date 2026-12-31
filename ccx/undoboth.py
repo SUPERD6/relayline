@@ -38,31 +38,39 @@ def undo(p, run_id: str, apply: bool = False, wrong: bool = False, piece: str | 
         if only:
             raise ValueError("--only is for a job that worked in two folders (`ccx run --also`); this one had one")
         return landed.undo(p, run_id, apply, wrong=wrong, piece=piece)
+    if piece is not None:
+        raise ValueError("--piece does not go with a job that worked in two folders: take back all of it, or one side with --only FOLDER")
+    if only and wrong:
+        raise ValueError(f"--wrong is said of the whole job: `ccx undo {run_id} --apply --wrong`, or `ccx verify {run_id} --ok 0` beside --only")
     b = beside.fresh(p)
     rec = ledger.load_run(p, run_id)
-    there, side = str(beside.second(rec)), _which(rec, only) if only else None
+    here, there, side = str(rec["cwd"]), str(beside.second(rec)), _which(rec, only) if only else None
 
-    def second(do: bool, **kw) -> dict:
-        return {"folder": there, **workspace.undo(b, run_id, do, **kw)}
+    def first(do: bool) -> dict:
+        """`do`: its record says from its first write on what is left in the second one, should this end before that is done."""
+        return landed.undo(p, run_id, do, wrong=wrong, still_there=_still(b, run_id, there) if do else ())
+
+    def second(do: bool) -> dict:
+        return {"folder": there, **workspace.undo(b, run_id, do)}
     if side == "second":
         out = {"run_id": run_id, "only": there, "also": second(apply)}
-        if apply:
-            _note(p, b, run_id, there, wrong)
+        if apply and out["also"].get("applied"):
+            _note(p, b, run_id, here, there, out)
         return out
     if side == "first":
-        out = {**landed.undo(p, run_id, apply, wrong=wrong), "only": str(rec["cwd"])}
-        if apply:
-            _note(p, b, run_id, there, wrong)
-        return out
+        return {**first(apply), "only": here}
     if not apply:
-        return {**landed.undo(p, run_id, False, wrong=wrong), "also": second(False)}
-    sides = ((str(rec["cwd"]), workspace._undo(p, run_id, grant_preview=True)), (there, {"folder": there, **workspace._undo(b, run_id, grant_preview=True)}))
+        out = {**first(False), "also": second(False)}
+        if out.get("nothing_to_undo") and not out["also"].get("nothing_to_undo"):
+            out["nothing_to_undo"] += f". In the second folder there is: see `also`, {plain(there)}"
+        return out
+    sides = ((here, workspace._undo(p, run_id, grant_preview=True)), (there, {"folder": there, **workspace._undo(b, run_id, grant_preview=True)}))
     if any(_no(x) for _, x in sides):
         return {"run_id": run_id, "applied": False, "also": sides[1][1],
                 "refused": "nothing was changed in either folder: " + ". ".join(
                     f"{plain(at)}: {_no(x) or 'could be put back'}" for at, x in sides)
                 + f". One side alone: `ccx undo {run_id} --apply --only {typed(next((at for at, x in sides if not _no(x)), there))}`"}
-    out = landed.undo(p, run_id, True, wrong=wrong)
+    out = first(True)
     if _no(out):                             # changed since the look
         return {**out, "also": {"folder": there, "applied": False, "not_tried": "the first folder could not be put back"}}
     try:
@@ -71,43 +79,54 @@ def undo(p, run_id: str, apply: bool = False, wrong: bool = False, piece: str | 
         out["also"] = {"folder": there, "applied": False, "refused": f"not applied: {type(e).__name__}: {e}"}
     if _no(out["also"]):
         done = "was put back" if out.get("applied") else "had nothing to put back"
-        out["refused"] = (f"only one side is done: {plain(str(rec['cwd']))} {done}, {plain(there)} was not: {_no(out['also'])}. "
+        out["refused"] = (f"only one side is done: {plain(here)} {done}, {plain(there)} was not: {_no(out['also'])}. "
                           f"`ccx undo {run_id} --apply` again does the rest (只撤了一边，再跑一次这条命令会接着撤另一边)")
-    _note(p, b, run_id, there, wrong)
+    _note(p, b, run_id, here, there, out, wrong)
     return out
 
 
-def _note(p, b: beside.Beside, run_id: str, there: str, wrong: bool) -> None:
-    """The run's own undone.json speaks of both sides: what is still there of the second one is in its lists, by which every
-    reader says "partly". A job whose first folder had nothing to put back is undone when the second one is."""
-    f, at = p.runs / run_id / "undone.json", b.runs / run_id
-    other, mark = read_json(at / "undone.json")[0], f"{there}: "
-    changed = (ledger.load_run(p, run_id).get(beside.KEY) or {}).get("diffstat") != "no changes"
-    done = read_json(f)[0]
-    if done is None:
-        if not isinstance(other, dict) or f.exists() or not _first_has_nothing(p, run_id):
-            return
-        done = {"ts": time.time(), "wrong": wrong, "not_compared": [], **lead.behind()}
-    if not isinstance(done, dict):
-        return
-    lists = {k: [n for n in done.get(k) or [] if not str(n).startswith(mark)] for k in UNDO_LISTS}
-    if isinstance(other, dict):
-        for k in UNDO_LISTS:
-            lists[k] += [mark + str(n) for n in other.get(k) or []]
-    elif changed:
-        lists["not_restored"].append(f"{mark}all it changed there")
-    now = {**{k: v for k, v in done.items() if k not in UNDO_LISTS}, **{k: v for k, v in lists.items() if v}}
-    if (changed and not (isinstance(other, dict) and other.get("as_before"))) or any(lists.values()):
-        now["as_before"] = False
-    if now != done or not f.exists():
-        atomic_json(f, now)
-        waitlist.settled(p, run_id)
-        ledger.keep_told(p.runs / run_id)
+def _all(folder: str) -> str:
+    return f"{folder}: all it changed there"
 
 
-def _first_has_nothing(p, run_id: str) -> bool:
-    out = landed.undo(p, run_id, False)
-    return bool(out.get("nothing_to_undo")) and not _no(out)
+def _still(b: beside.Beside, run_id: str, there: str) -> tuple[str, ...]:
+    """What the first folder's record says of the second one before that is put back: () when nothing is to be."""
+    out = workspace._undo(b, run_id, grant_preview=True)
+    return () if out.get("nothing_to_undo") and not _no(out) else (_all(there),)
+
+
+def _note(p, b: beside.Beside, run_id: str, here: str, there: str, out: dict, wrong: bool = False) -> None:
+    """After the second folder: the run's own undone.json, and that of each run undone with it, speaks of both sides. What is still
+    there of either is in its lists, by which every reader says "partly"."""
+    other, mark = read_json(b.runs / run_id / "undone.json")[0], f"{there}: "
+    other = other if isinstance(other, dict) else {}
+    left = {k: [mark + str(n) for n in other.get(k) or []] for k in UNDO_LISTS}
+    if not other:
+        left["not_restored"] = [*_still(b, run_id, there)]
+    for rid in dict.fromkeys((run_id, *(out.get("also_undone") or []), *(out["also"].get("also_undone") or []))):
+        f = p.runs / rid / "undone.json"
+        done, why = read_json(f)
+        if why or done is not None and not isinstance(done, dict):
+            continue
+        fresh = done is None
+        if fresh:                                # nothing was put back in the first folder: is there something?
+            was = landed.undo(p, rid, False)
+            nothing = bool(was.get("nothing_to_undo")) and not _no(was)
+            if not other and nothing:
+                continue
+            done = {"ts": time.time(), "wrong": wrong, "not_compared": [], **lead.behind(), "as_before_here": nothing,
+                    **({} if nothing else {"not_restored": [_all(here)]})}
+        lists = {k: [n for n in done.get(k) or [] if not str(n).startswith(mark)] + left[k] for k in UNDO_LISTS}
+        now = {**{k: v for k, v in done.items() if k not in UNDO_LISTS}, **{k: v for k, v in lists.items() if v}}
+        whole = now.get("as_before_here", now.get("as_before")) is True and not any(lists.values()) and (not other or other.get("as_before") is True)
+        now["as_before"] = whole
+        if whole:
+            now.pop("as_before_here", None)
+        if now != done or fresh:
+            atomic_json(f, now)
+            if not any(lists.values()):
+                waitlist.settled(p, rid)
+            ledger.keep_told(p.runs / rid)
 
 
 def undo_exit(out: dict) -> int:

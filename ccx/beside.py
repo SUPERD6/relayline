@@ -6,6 +6,7 @@ undo, the copies and "who changed this file" read it with the code they have. It
 written anew from the run's own before it is read (`fresh`)."""
 from __future__ import annotations
 
+import contextlib
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,7 @@ from . import ledger
 from .config import Paths, provider_of
 from .jsonfile import atomic_json
 
+FOLDER = "alongside"
 KEY = "also"                    # in the run's record: {"cwd": the second folder, "goes_on_from", what changed there, ...}
 # of the second folder, but kept under its own name in there
 ITS_OWN = ("copies", "repo_settings_marks", "repo_settings_root", "repo_settings_changed", "diffstat")
@@ -27,11 +29,11 @@ class Beside(Paths):
 
     @property
     def runs(self) -> Path:
-        return self.state / "alongside" / "runs"
+        return self.state / FOLDER / "runs"
 
     @property
     def ledger(self) -> Path:
-        return self.state / "alongside" / "ledger.jsonl"
+        return self.state / FOLDER / "ledger.jsonl"
 
 
 def second(rec: object) -> str | None:
@@ -56,7 +58,8 @@ def fresh(p: Paths) -> Beside:
         if isinstance(rec, dict) and second(rec):
             now = record({**rec, "run_id": d.name})
             if ledger.look_record(d / "run.json", 0)[0] != now:
-                atomic_json(d / "run.json", now)
+                with contextlib.suppress(OSError):       # as it was: "running" there refuses an undo, so nothing is taken for ended
+                    atomic_json(d / "run.json", now)
     return b
 
 
@@ -110,6 +113,9 @@ def cannot(agent: str, cfg: dict) -> str | None:
         return f"{agent} cannot be let into a second folder: only Claude Code and Codex can (--also)"
     if cli == "codex" and (cfg.get("security") or {}).get("credential_guard", False) is not False:
         return f"{agent} cannot be let into a second folder while security.credential_guard is on: its rules know one folder (--also)"
-    if cli == "codex" and "writable_roots" in str(((cfg.get("permissions") or {}).get("codex") or {}).get("write")):
-        return f"{agent} cannot be let into a second folder: [permissions.codex] write says itself which folders are open (--also)"
+    if cli == "codex":
+        for where, args in (("[permissions.codex] write says itself", ((cfg.get("permissions") or {}).get("codex") or {}).get("write")),
+                            ("its args in [providers] say themselves", (pv or {}).get("args"))):
+            if "writable_roots" in str(args):
+                return f"{agent} cannot be let into a second folder: {where} which folders are open (--also)"
     return None

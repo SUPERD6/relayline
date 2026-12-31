@@ -355,7 +355,7 @@ def proposed_undo(p, run_id: str) -> dict:
     return _said(p, run_id, copy, out) if (copy := _copy_of(p, run_id)) else out
 
 
-def undo(p, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *, authorize=None) -> dict:
+def undo(p, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *, authorize=None, still_there: tuple[str, ...] = ()) -> dict:
     """See workspace.undo. An `apply` holds the merge lock of the project from the look on, so nothing lands meanwhile."""
     if authorize and (two := beside.undo_in_terminal(p, run_id)):
         return {"run_id": run_id, "applied": False, "refused": two}
@@ -365,7 +365,7 @@ def undo(p, run_id: str, apply: bool = False, wrong: bool = False, piece: str | 
         here = PIECE if piece is not None else NOT_HERE if authorize else None
         if not verdict_only and (there := refusal(p, run_id, apply, wrong, here=here)):
             return there
-        out = workspace.undo(p, run_id, apply, wrong, piece, authorize=authorize)
+        out = workspace.undo(p, run_id, apply, wrong, piece, authorize=authorize, **({"still_there": still_there} if still_there else {}))
         return _said(p, run_id, copy, out) if copy and not verdict_only and isinstance(out, dict) else out
     if not (copy and apply):
         return go()

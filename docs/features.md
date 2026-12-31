@@ -94,15 +94,16 @@ One task, one AI, one run; it may change files in the folder it works in and in 
 - **The result names what changed on both sides**, seen by git, not told by the AI: `"folders": [{"folder", "changed", "new"}, ...]` in the
   receipt and in `ccx show`. `ccx show FILE` knows who changed a file in the second repository too.
 - **`ccx undo` puts both back, or neither.** It looks at both first; when one side cannot be put back, it changes nothing and says which one and
-  why. `--only FOLDER` takes back one side alone. The pages do not undo such a job; they show the command.
+  why. `--only FOLDER` takes back one side alone; until the other one is done too, the job counts as partly undone. The pages do not undo such a job; they show the command.
 - **Codex and Claude Code only**, by name or by themselves, also when the quota ends and another vendor goes on. Each is let into that one
-  folder more: Codex keeps its sandbox (`.git` stays closed on both sides), Claude Code gets the folder with `--add-dir`.
+  folder more: Codex keeps its sandbox (`.git` stays closed on both sides; arguments of your own in `[permissions.codex]` still come after it), Claude Code gets the folder with `--add-dir`.
 - **The second repository is asked about like the first one**: the first time an AI is to change files there it waits for your yes
   (`ccx held`), and it does not start while another job is at work there, when that project's autonomy level is L0, or when its own
   settings would start a program. Settings of git that changed there, or a push to its main branch, are reported as for the first.
 - **Only you name the folder, on the command that gives the job out.** A file in a project cannot, nor can an AI that ccx sent to work.
   `ccx resume`, `ccx run --after` and a fix round keep it; when it is not as the last run left it (you committed or edited), they stop
-  and say so.
+  and say so. After a run that was cut off (power, a kill) ccx sees only commits there, not edits: the next AI is told that it cannot tell
+  who made them. If you commit in the first folder alone and go on, an undo of the next run goes back to that point in both.
 - **A check that passed is not enough for the second side.** `--check` runs in the first folder. When files changed in the second one, a
   passed check is shown as "unconfirmed", because nobody looked whether it tests them. The reviewer gets the diff of both.
 - Both must be separate git repositories, neither inside the other. Not with `--worktree` yet. The queue (`ccx q`), `ccx batch`, `ccx way` and

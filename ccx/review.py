@@ -1393,7 +1393,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     its_own = not_shown if not_shown and worktree_repo(cwd) else named_beside(p, record, cwd, req.cwd, snap, not_shown)
     not_shown = [f for f in not_shown if f not in its_own]
     actual, diff = saved.part if saved and saved.part else rv.changes(cwd, snap, failed, **({"also": its_own} if its_own else {}))
-    there, diff_there = ([], "") if saved else alongside.change_there(p, record, failed)        # in its second folder
+    there, diff_there, near = ([], "", []) if saved else alongside.change_there(p, record, failed)        # in its second folder
+    not_shown += near
     if failed and mode != "off" and review_tests.mode(rc) != "tests":       # "tests" is not given the diff
         record["review"] = {"verdict": "not-run", "reason": "the change could not be read", "error": failed[0]}
         return
