@@ -25,7 +25,7 @@ from .changed import changes, diff_base, is_test_file
 from .check_baseline import Checks, differing, pinned
 from .coverage import names_of
 from .testrules import is_test_settings
-from .untracked import untracked_changed
+from .untracked import file_text, untracked_changed
 from .workspace import full_tree
 
 NOT_LOOKED = 'nobody looked ([check] sensitivity = "reach" does)'
@@ -61,7 +61,7 @@ def _a_test(name: str) -> bool:
 
 def _tests_inside(file: Path) -> bool:
     try:
-        return bool(_INSIDE.search(file.read_text(encoding="utf-8", errors="replace")))
+        return bool(_INSIDE.search(file_text(file)))
     except OSError:                                      # deleted
         return False
 
