@@ -706,6 +706,8 @@ def _partial_next(item_id: str, run_id: str, worktree: str | None) -> str:
 
 def _manual_next(it: dict) -> str:
     """A broken fix link can hide the job's limits too. Do not suggest a resume that may be refused."""
+    if lost := _lost_record(it):
+        return lost
     pending = wq.open_question(it)
     answer = f'answer `ccx q decide {pending["id"]} --answer "<text>"` first, then ' if pending else ""
     stop = f"{it['cap_hit']['said']}. " if it.get("cap_hit") else ""
@@ -713,9 +715,18 @@ def _manual_next(it: dict) -> str:
             + (f" and `ccx q accept {it['id']}` to land its branch" if it.get("worktree") else ""))
 
 
+def _lost_record(it: dict) -> str | None:
+    """The one way on for a piece whose own last run cannot be read: neither `--retry` nor `ccx q done` takes it."""
+    run = it.get("run")
+    if not run or run == it.get("no_start") or _run_record(paths(), run) is not None:
+        return None
+    return (f"the record of its run {run} is missing or unreadable, so it can neither go on nor be judged: look at what is there, "
+            "then add what is left as a new piece (`ccx q add`)")
+
+
 def _go_on(it: dict) -> str:
     """The ways on for a piece that is only part done or was stopped."""
-    if _needs_fix_limits(it):
+    if _lost_record(it) or _needs_fix_limits(it):
         return _manual_next(it)
     if it.get("why") != wq.STOPPED:
         return _partial_next(it["id"], it.get("run") or "<run>", it.get("worktree"))
@@ -1430,7 +1441,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                 said = _at_work(p, _run_record(p, it["run"]) or {"run_id": it["run"]}) or said
             back = {**earlier, "status": it["status"], "live": None, "summary": why}
             if it.get("run") and isinstance(e, (FileNotFoundError, ValueError, AttributeError)) and _run_record(p, it["run"]) is None:
-                back["resume"] = False       # the record of its session is gone: named again, it starts from the beginning
+                back["resume"] = False       # the record of its session is gone, so there is none to go on with
             left = {}
             try:
                 _until_in_reach(lambda: _write_back(p, root, it["id"], live if published else None, **back))
