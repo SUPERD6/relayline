@@ -132,7 +132,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 `ccx stop` 以后也要再点；`ccx q nod --off` 是收回点头，队列又变回有什么就做什么。`ccx stop --all` 停的是那一刻在跑的几批：
 当时没在跑的一批，点过的头还在，`ccx stop --lift` 以后你再跑 `ccx q run` 就接着做。还没同意 AI 改这里的文件时，`ccx q nod` 当场就说（`first_change`），并给出要你输入的那一行；在那之前只做只读的块。
 该审、但审的几家都没额度没审成的块，`ccx q ls` 和 `ccx q accept` 会写 `not reviewed: ...`，照旧能收下。合进主分支、调高花费上限、删除，还有在
-L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会自己再跑 `ccx q run`（[go-on.zh.md](go-on.zh.md)，Windows）。
+L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会自己再跑 `ccx q run`（[go-on.zh.md](go-on.zh.md)）。
 实验性：只用假 CLI 跑过。
 
 ### 维护（`ccx -h --all` 只列名字）
@@ -265,7 +265,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | `run.stall_minutes`（0） | 这么久没有任何事件就结束这次尝试，标 `stalled`；确认它全停干净了，由 `defaults.crash_fallback` 里的另一家接着做（[说明](timeouts.zh.md#卡住检测实验性默认关)） | 实验性 |
 | `run.offline_stop`（`true`） | 断了连接、各家 AI 的服务一家都连不上：停下、留着已做的，不换别家（[说明](timeouts.zh.md#电脑睡着断网硬盘快满实验性)） | 实验性 |
 | `run.min_free_mb`（100） | ccx 的文件夹、项目、临时文件夹所在的盘剩余不到这么多 MB 就不开工；0 = 不看 | 实验性（100 是估的） |
-| `run.go_on`（`false`） | Windows：额度用完、重启、断电停下的活自己接着做，插着电源时会叫醒电脑（[说明](go-on.zh.md)） | 实验性 |
+| `run.go_on`（`false`） | 额度用完、重启、断电停下的活自己接着做。`lists`：只接整份点过头的排队；`true`：单独的活也接（Windows）。Windows 上靠定时，插着电源时会叫醒电脑；排队的在开新对话时、`ccx ui` 开着时也会接上，三个系统都行（[说明](go-on.zh.md)） | 实验性 |
 | `run.keep_awake`（`false`） | 有活在跑、又插着电源时，不让电脑自己睡（Windows、macOS；[说明](go-on.zh.md)） | 实验性 |
 | `run.preflight_files`（`false`） | 简报或 `git diff -- 路径` 检查点名的文件不存在就在启动子 agent 前停下（额外的窄规则；关闭时与以前完全一样）；`--no-preflight-files` 跳过（[简报检查](brief-check.zh.md)） | 实验性 |
 | `run.max_usd`（0） | 每件活的上限，不管从哪条命令或连接派的；按官方 API 价折算成美元，包月订阅不会因此另外扣钱；写了 `--max-usd` 以它为准；0 = 不限 | 普通功能 |

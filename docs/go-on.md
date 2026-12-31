@@ -5,7 +5,8 @@ English · [中文](go-on.zh.md)
 Experimental, off as shipped. Two switches:
 
 ```
-ccx config set run.go_on true        # Windows: go on after a usage limit, a restart, a power cut
+ccx config set run.go_on lists       # a queue you said yes to goes on after a usage limit, a restart, a power cut
+ccx config set run.go_on true        # single runs too (Windows)
 ccx config set run.keep_awake true   # Windows, macOS: no sleep while a run is at work
 ```
 
@@ -23,6 +24,11 @@ back, or another reason why nothing got further: it is tried again after 10 minu
 computer is not woken for that. So it is when the list got further first and then stopped for another reason, a full disk say. A question a piece asks you, and a piece that needs a yes of its own, keep waiting for you. In a project at
 level L0 your yes to the list does not cover the pieces that change files: raise the level and run `ccx q run` yourself.
 Where nothing is left but pieces that wait for your answer, or for a review that comes later (`review.late`), the list goes on as soon as that is there; that needs no alarm, so it does not depend on `run.go_on` or on Windows.
+
+**A queue goes on as well once somebody is there**, on every system: when you begin or go on with a conversation (in a tool that has ccx's
+start hook, `ccx sync`), and while ccx's page (`ccx ui`) is open, which looks every minute. Then a queue whose time has come, or that a restart
+cut off, is started as the alarm would have done it, after the same checks. So it goes on where there is no alarm (Linux, macOS) and where Windows refused one;
+`ccx q ls` says which of the two it is.
 
 It goes on through an ordinary `ccx resume` in the same conversation. The caps, permissions, approvals and allowed models are
 those of that moment, and nobody is there to say yes: what needs a yes is refused and waits for you.
@@ -63,9 +69,11 @@ For a queue, the answer of `ccx q run` and `ccx q ls` say it.
 One entry in the Windows Task Scheduler, `\ccx-go-on-...`, and while a run waits for its limit a second one, `\ccx-go-on-...-wake`
 (the only one that may wake the computer). For your account only: no administrator, no password, no
 program that keeps running, no window. They are registered when a run starts or begins to wait, and deleted when none is at work or waiting. If ccx
-itself is gone, Windows deletes them after 8 days. If Windows refuses one, the receipt says so and the work itself goes on as usual.
+itself is gone, Windows deletes them after 8 days. If Windows refuses one, the receipt says so and the work itself goes on as usual; a queue then goes on once somebody is there.
+On Linux and macOS nothing is left: only ccx's own list, `state/go-on.json` in its folder.
 
 - Not this one: `ccx stop <run_id>`; for a queue `ccx q nod --off` in its folder.
+- No single runs, but queues: `ccx config set run.go_on lists`.
 - All of it: `ccx config set run.go_on false`. The entries are deleted at once.
 - What there is now: `ccx doctor`, line "goes on by itself".
 
@@ -74,7 +82,7 @@ can still send it to sleep, and nothing is changed in the system's settings.
 
 ## What it does not do
 
-- Linux: nothing. macOS: only `run.keep_awake`.
+- Linux and macOS: no alarm and no single runs; a queue goes on once somebody is there. `run.keep_awake` does nothing on Linux.
 - The entries start ccx with the variables of your Windows account. One set only in the terminal you gave the work from (a proxy, say) is missing.
 - A computer that is switched off is not switched on, and after a restart nothing goes on before you sign in.
 - A window closed on a run or a queue, followed by a power cut before the next ccx command, or by an orderly shutdown within three minutes,
@@ -83,6 +91,6 @@ can still send it to sleep, and nothing is changed in the system's settings.
 
 Evidence: **engineering check**, with fake AI tools. With the real Task Scheduler of GitHub's Windows Server and a fake Claude Code
 (2026-12-24, two runs): the entry was registered, started ccx 62 seconds later, the work went on and ended, and nothing was left (one run; a queue went
-through this only on Linux, without the Task Scheduler); registering takes
+through this only on Linux, without the Task Scheduler; there also in processes of their own: cut off, "restarted" by dating its sign of life before the start of the computer, begun again by the start hook); registering takes
 about 0.08 s, `run.go_on false` 0.15 s. **Unknown:** waking a sleeping computer, going on after a real restart or power cut
 (a restart by Windows Update may end the AI tool first, and the run may then look like an ordinary error), a real tool's limit.
