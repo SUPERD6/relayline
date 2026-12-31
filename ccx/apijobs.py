@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import check_reach, filemoves, handdown, keptgit, leadview, ledger, notin, projects, recover, remotemain, viewdata, workbench
+from . import check_reach, filemoves, handdown, keptgit, leadview, ledger, notin, projects, recover, remotemain, viewdata
 from .assessment import asks, check_status, files_before, open_issues, own_review, review_gap, review_of, review_status
 from .fixrounds import NOTHING_RAN
 from .folders import in_git
@@ -161,7 +161,7 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
             of = str(rec.get("label") or "")
             if of.startswith("review:") and rec.get("state") == "running":
                 reviews[of[7:]] = rec
-            if found := workbench._read_run(rd, rid, scratch, demo, places, rec):
+            if found := viewdata.visible_run(rd, rid, scratch, demo, places, rec):
                 root = homes.get(found[0]) or homes.setdefault(found[0], _group(found[0]))
                 seen[rid] = root, found[1]
         except (OSError, ValueError, TypeError, AttributeError, RecursionError):

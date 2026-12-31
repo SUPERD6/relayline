@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import agents, board, printed, projects, sessions, tidy
+from . import agents, board, ledger, printed, projects, sessions, tidy
 from .assessment import not_seen_to_run, task_program
 from .gitpaths import _group, worktree_repo
 from .happened import UNDO_LISTS
@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from .viewreader import Reader
 
 INTERNAL = ("review:", "quota-probe", "selftest", "handoff-from-transcript")
+RUN_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
 STALE_MIN = 10                # a running run with no write for this long may be stuck
 TITLE_MAX = 90
 TAIL_MAX = 800                # the check's last output (run_check keeps the same)
@@ -75,11 +76,12 @@ def is_scratch(path: str | Path | None, roots: list[Path]) -> bool:
     if not path:
         return False
     c = _work_folder(str(path))
-    return ".ccx" in c.parts or any(c == _resolved(str(r)) or _resolved(str(r)) in c.parents for r in roots)
+    return ".ccx" in c.parts or any(c == resolved(str(r)) or resolved(str(r)) in c.parents for r in roots)
 
 
 @functools.lru_cache(maxsize=4096)
-def _resolved(path: str) -> Path:                   # the page asks every 3 s about the same few hundred folders
+def resolved(path: str) -> Path:
+    """Cached path for comparing recorded folders in views. Keep the spelling on error. Never use it to authorize work."""
     try:
         return Path(path).resolve()
     except (OSError, RuntimeError):                 # RuntimeError: a symlink loop (3.11, 3.12)
@@ -90,7 +92,7 @@ def _resolved(path: str) -> Path:                   # the page asks every 3 s ab
 def _work_folder(path: str) -> Path:
     """`path` resolved; a ccx worktree counts as its repository: with worktree.location = inside it is under
     <repo>/.ccx too (#1198)."""
-    c = _resolved(path)
+    c = resolved(path)
     if ".ccx" in c.parts:                           # only then: this runs for every record at session start
         with contextlib.suppress(RuntimeError):     # a symlink loop
             c = worktree_repo(c) or c
@@ -98,7 +100,34 @@ def _work_folder(path: str) -> Path:
 
 
 def project_key(root: Path) -> str:
-    return "p" + hashlib.sha1(str(_resolved(str(root))).lower().encode("utf-8")).hexdigest()[:10]
+    return "p" + hashlib.sha1(str(resolved(str(root))).lower().encode("utf-8")).hexdigest()[:10]
+
+
+def visible_run(rd: Reader, rid: str, scratch: list[Path], demo: bool, locations: dict, rec=None) -> tuple[Path, dict] | None:
+    """The checkout and record for a run shown by the API and workbench, before either scopes it to a project."""
+    if not isinstance(rid, str) or not RUN_ID.fullmatch(rid):
+        return None
+    directory = rd.p.runs / rid
+    f = directory / "run.json"
+    if rec is None:
+        rec = rd.json_file(f)
+    if not isinstance(rec, dict) or rec.get("run_id") != rid or not isinstance(rec.get("cwd"), str):
+        if f.exists():
+            raise ValueError("incomplete run")
+        return None
+    route = rec.get("route")
+    if (rec.get("ephemeral") or rec.get("dismissed") or str(rec.get("label") or "").startswith(INTERNAL)
+            or not demo and ledger.is_eval({**rec, "no_ab": route.get("no_ab") if isinstance(route, dict) else None})):
+        return None
+    cwd = rec["cwd"]
+    if not Path(cwd).is_absolute() or directory.is_symlink() or f.is_symlink():
+        return None
+    # Many runs share the same checkout. Resolve it once per scan, never reuse it to authorize a later click.
+    if cwd not in locations:
+        owner = worktree_repo(cwd) or cwd
+        locations[cwd] = None if not demo and is_scratch(owner, scratch) else project_root(cwd)
+    root = locations[cwd]
+    return (root, rec) if root else None
 
 
 def brief_of(run_dir: Path, rd: Reader | None = None) -> str:
@@ -132,13 +161,17 @@ def said(text) -> str:
     return redact_words(str(text or ""), commits=True)
 
 
-def _clip(s, n: int) -> str:
+def clip(s, n: int) -> str:
+    """The first n characters for display, followed by an ellipsis only when something was left out."""
     s = str(s or "")
     return s if len(s) <= n else s[:n] + "…"
 
 
+_clip = clip  # The workbench and quota view still use the old name.
+
+
 def _field(v) -> str:
-    return _clip(v if isinstance(v, str) else "" if v is None else str(v), CONV_FIELD)
+    return clip(v if isinstance(v, str) else "" if v is None else str(v), CONV_FIELD)
 
 
 def ui_lang(cfg: dict) -> str | None:
@@ -199,7 +232,7 @@ def undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
 def catalog_of(rd: Reader) -> dict[Path, dict]:
     """The `ccx projects` catalog by resolved folder (read again only when the file changes)."""
     cat = rd.json_file(projects.store(rd.p)) or {}
-    return {_resolved(str(e["path"])): e for e in cat.get("projects") or [] if isinstance(e, dict) and e.get("path")}
+    return {resolved(str(e["path"])): e for e in cat.get("projects") or [] if isinstance(e, dict) and e.get("path")}
 
 
 def handoff_history(rd: Reader, root: Path) -> list[dict]:
