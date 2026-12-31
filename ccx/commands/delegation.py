@@ -17,7 +17,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 from .. import (allowlist, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson, remotemain,
-               personcheck, plan_check, printed, quota, quotaprobe, router, usage, wholejob)
+               personcheck, pictures, plan_check, printed, quota, quotaprobe, router, usage, wholejob)
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of, require_hub
 from ..tiermodels import tier_spec_safe
@@ -613,6 +613,8 @@ def dispatch_op(a, root: Path, *, project: str | None = None, executor: str | No
             payload[key] = getattr(a, key)
     if getattr(a, "no_copy", False):
         payload["no_copy"] = True
+    if getattr(a, "image", None):
+        payload["image"] = pictures.agreed(pictures.read(a.image))
     return {"kind": "cli_dispatch", "project": project or cwd, "executor": executor, "payload": payload}
 
 
@@ -887,6 +889,15 @@ def _step_of(p, prev: dict, req=None):
         yield
 
 
+def pictures_go(a, to: str | None, cfg: dict) -> None:
+    """Refuse here, before --bg detaches anything, what `--image` names and cannot go along, and an AI named for the work
+    that cannot be shown a picture."""
+    if a.image:
+        pictures.read(a.image)
+        if to:
+            pictures.refuse(Request(to=to, brief="", images=tuple(a.image)), to, cfg)
+
+
 def _run_task(a, admission, held) -> int:
     from . import after, carry_on
     carry_on.check(a)
@@ -934,6 +945,7 @@ def _run_task(a, admission, held) -> int:
         raise ValueError("--bg needs the task as text, --brief-file FILE, or - to read it from stdin")
     if a.wait is not None and not a.bg:
         raise ValueError("--wait N goes with --bg (a foreground run already waits until it is done)")
+    pictures_go(a, a.provider or (a.to if a.to != "auto" else None), cfg)
     dry_run = bool(getattr(a, "dry_run", False))
     if dry_run and a.bg:
         raise ValueError("--dry-run only shows the plan, in the foreground: drop --bg")
@@ -1104,7 +1116,7 @@ def _run_task(a, admission, held) -> int:
             to = kw.get("provider") or kw["to"]
             require_installed(cfg, to)       # #1658: also before a yes is used up
             require_space(cfg, p, Path(a.cwd or os.getcwd()))
-            first = Request(brief=text, **asked)
+            first = Request(brief=text, images=tuple(a.image or ()), **asked)
             can_start(first, to, cfg)
             check_left(first, p, cfg, spends_yes=not admission and bool(a.grant is not None or a.approved or person_proposal))
     approved = bool(admission or a.approved or person_proposal)
@@ -1198,6 +1210,7 @@ def _run_task(a, admission, held) -> int:
                   user_words_text=admission.files.get("user_words_file") if admission else None,
                   restart_task=admission.files.get("restart_task") if admission else None,
                   before_start=admission.start if admission else None, caps_agreed=bool(admission),
+                  images=tuple(a.image or ()), pictures=admission.files.get("image") if admission else None,
                   progress=not os.environ.get("CCX_RUN_ID"), **asked)    # not the detached child of --bg
     if dry_run:
         from ..delegate import carried_on, hold_limits
@@ -1868,7 +1881,7 @@ def _pipeline_resume(a, p) -> int:
     from .. import pipeline, pipeline_resume
     require_hub()
     given = [flag for flag, on in (
-        ("the follow-up text", a.brief), ("--brief-file", a.brief_file), ("--user-task-file", a.user_task_file),
+        ("the follow-up text", a.brief), ("--brief-file", a.brief_file), ("--image", a.image), ("--user-task-file", a.user_task_file),
         ("--bg", a.bg), ("--wait", a.wait is not None), ("--env-fixed", a.env_fixed), ("--not-agent", a.not_agent),
         ("--tier", a.tier != "auto"), ("--from", a.caller), ("--no-escalate", a.no_escalate), ("--no-fallback", a.no_fallback), ("--model", a.model),
         ("--auto-escalate", hasattr(a, "auto_escalate")), ("--subagents", hasattr(a, "subagents")), ("--context", hasattr(a, "context")),
@@ -1932,6 +1945,7 @@ def _cmd_resume(a, admission=None) -> int:
             _brief(a)
         _user_task(a)
         prev = ledger.load_run(p, a.run_id)          # an unknown run id fails here, not in the detached child
+        pictures_go(a, prev.get("provider") or prev.get("to"), load_config(p))
         if a.check:                                  # the same check the child makes, before anything detaches
             _check_names_real_tests(a.check, Path(prev.get("cwd") or os.getcwd()))
         sweep(p)
@@ -1956,6 +1970,7 @@ def _cmd_resume(a, admission=None) -> int:
                       ("share_context", hasattr(a, "context"))) if said),
                   subagents=getattr(a, "subagents", "auto"), share_context=getattr(a, "context", None),
                   not_agent=tuple(getattr(a, "not_agent", None) or ()),
+                  images=tuple(a.image or ()), pictures=admission.files.get("image") if admission else None,
                   user_task=_user_task(a), before_start=admission.start if admission else None, caps_agreed=bool(admission),
                   restart_task=admission.files.get("restart_task") if admission else None,
                   caller=_caller(a.caller), escalate=False if a.no_escalate else None,
@@ -2847,6 +2862,12 @@ def cmd_propose(a) -> int:
     return 0
 
 
+def _image_flag(ap) -> None:
+    ap.add_argument("--image", metavar="FILE", action="append", help="a picture (PNG, JPEG, GIF, WebP) the AI is to see, a "
+                    "screenshot or a drawing; once for each. Who takes the job over or reviews it sees it too; an AI that "
+                    "cannot be given one is not started")
+
+
 def _no_copy_flag(ap) -> None:
     ap.add_argument("--no-copy", action="store_true", help="with `[snapshots] no_git` on, in a folder that is not in git: "
                     "start without copying the folder first; what the run changes cannot be undone then")
@@ -2878,6 +2899,7 @@ def register(sub) -> None:
     r.add_argument("--role", type=role_name,
                    help="experimental: configured role: agent/model/effort and optional run defaults")
     r.add_argument("--brief-file")
+    _image_flag(r)
     r.add_argument("--strict-brief", action="store_true", help="experimental: refuse dispatch on static brief "
                    "warnings (default: warn on stderr and in the receipt, then continue)")
     r.add_argument("--preflight-files", action=argparse.BooleanOptionalAction, default=None,
@@ -3077,6 +3099,7 @@ def register(sub) -> None:
                     "--yes and --max-usd are taken")
     rs.add_argument("brief", nargs="*")
     rs.add_argument("--brief-file")
+    _image_flag(rs)
     rs.add_argument("--grant", metavar="ID", help="one-use verified spend grant for this run and follow-up")
     rs.add_argument("--user-task-file", help="UTF-8 original task for test review; otherwise keep the saved task")
     rs.add_argument("--bg", action="store_true", help="run detached, as ccx run --bg (needs the text, "

@@ -81,6 +81,31 @@ the live UI; static export remains read-only.
   <img alt="Architecture: Claude Code, Codex and DeepSeek connect to ccx, each can lead or take work; a lead hands a brief to another, which runs headless and returns JSON; ccx routes, reruns the check, asks another vendor to review, and writes a receipt for every delegated run (cost, check, review, verdict, undo) into the ledger, and reads the other tools' sessions for the shared working context; below: the personal layer (hub: shared memory, skills, MCP, ledger), the project layer (.ccx: context.md, journal, board, handoffs, checkpoints, undo snapshots, queue) and ccx ui, a local page with the receipts and where tokens go. Gemini CLI: a worker adapter, not run for real" src="assets/architecture-light.svg" width="100%">
 </picture>
 
+## Show it a picture
+
+```
+ccx run --to claude --image shot.png "the button is cut off, as in the picture: find out why"
+ccx run --to codex --image before.png --image after.png "make it look like the second one"
+ccx resume <run_id> --image now.png "still wrong, look"
+```
+
+The model gets the picture itself, not only the name of the file. PNG, JPEG, GIF and WebP, up to 5 MB each, 20 for a job and
+20 MB together; what a file is, its first bytes say, not its name. A file that is none of these, is too large or is not there stops the
+command before anything starts.
+
+- **Codex and Claude Code can be given pictures.** Gemini CLI, Antigravity, dsh and the providers (DeepSeek and others) cannot, or ccx does
+  not know that they can: named with `--to`, they are not started and the message says who can. ccx itself picks only one that can,
+  also when the quota ends and another vendor goes on.
+- **They stay with the job.** They are copied into the run's folder at the start, so you can move or delete the file. A
+  retry, another AI that takes over, the reviewer and `ccx run --after` get them; `ccx resume` sends only what that conversation has not
+  seen. If you hand such a job by name to an AI that cannot see them (`--after RUN --to gemini`), it goes on and is told which
+  pictures it is missing, so that it asks instead of guessing.
+- **The receipt says which ones went to whom**: `"pictures": "shot.png; sent to codex, claude"`. `run.json` has their checksums too.
+- The queue (`ccx q`), `ccx batch` and `ccx ask` take none yet.
+
+**Experimental**: tried with the real `codex` 0.180.0 and `claude` 2.1.358 against a stand-in for their services on the same
+computer (the picture's bytes arrived in both), otherwise with fake CLIs; not yet with a real model.
+
 ## Commands: everyday first, nothing removed
 
 `ccx -h` lists the eight everyday commands only: `setup`, `doctor`, `run`, `show`, `resume`, `stop`, `undo`,

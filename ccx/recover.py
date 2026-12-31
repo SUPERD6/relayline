@@ -298,7 +298,7 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
             **({"usage_partial": True} if short else {}),
             **({"usage_partial": True, "subagents_unread": {"n": len(unread), "note": livecap.blind_note(len(unread))}}
                if unread else {}),
-            **{k: cur[k] for k in ("vendor", "credential_guard", "env_rule", "env_withheld", "env_scrub", "env_note")
+            **{k: cur[k] for k in ("vendor", "credential_guard", "env_rule", "env_withheld", "env_scrub", "env_note", "pictures", "pictures_not_shown")
                if k in cur},
             **({"codex_total": total} if total else {})})
     if rec.get("ccx_pid"):                 # its agent had started (runs without a part of the day's money: nothing)

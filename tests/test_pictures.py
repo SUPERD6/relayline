@@ -1,0 +1,166 @@
+"""Pictures given with a task (`--image FILE`, #2178): whoever works on it is sent the picture itself, not only its name; the
+record says who was. Fake CLIs only. That the real `codex` and `claude` pass them on is in the adapters' notes."""
+import base64
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from ccx import cli, grant_actions, grant_dispatch, onlyperson, pictures  # noqa: E402
+from ccx.agents import codex as codex_agent  # noqa: E402
+from ccx.cliparts import Invocation  # noqa: E402
+import test_grants_cli_1358 as yes  # noqa: E402
+from ccx.config import paths  # noqa: E402
+from test_adapters import AdapterEnv  # noqa: E402
+
+PNG, GIF, JPG = b"\x89PNG\r\n\x1a\nred", b"GIF89ablue", b"\xff\xd8\xffgreen"
+READ = ("run", "--from", "user", "--tier", "T2", "--mode", "read", "--review", "off")
+
+
+def seen(call: dict) -> tuple[list[bytes], str]:
+    """What the model gets: the pictures and the text."""
+    files = [a.partition("=")[2] for a in call["argv"] if a.startswith("--image=")]
+    return [Path(f).read_bytes() for f in files] + [base64.b64decode(x) for x in call.get("pictures", [])], call["prompt"]
+
+
+class TestPictures(AdapterEnv):
+    def setUp(self):
+        super().setUp()
+        self.png, self.gif, self.jpg = (self.work / x for x in ("屏幕 shot.png", "b.gif", "c.jpeg"))
+        for f, data in ((self.png, PNG), (self.gif, GIF), (self.jpg, JPG)):
+            f.write_bytes(data)
+
+    def sent(self, agent=None):
+        return [(c["agent"], *seen(c)) for c in self.calls() if agent in (None, c["agent"]) and c["prompt"]]
+
+    def refused(self, *args, says):
+        before = len(self.calls())
+        r = self.ccx(*args)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn(says, r.stdout + r.stderr)
+        self.assertEqual(len(self.calls()), before)
+
+    def test_codex_and_claude_get_the_picture_itself_and_the_record_says_so(self):
+        for to in ("codex", "claude"):
+            with self.subTest(to):
+                out = self.j(*READ, "--to", to, "--image", str(self.png), "--image", str(self.jpg), "what is wrong here?")
+                agent, data, text = self.sent()[-1]
+                self.assertEqual((agent, data), (to, [PNG, JPG]))
+                self.assertIn("what is wrong here?", text)
+                self.assertIn("1. 屏幕 shot.png; 2. c.jpeg", text)
+                self.assertEqual(out["pictures"], f"屏幕 shot.png, c.jpeg; sent to {to}")
+                rec = self.rec(out["run_id"])
+                self.assertEqual([x["name"] for x in rec["pictures"]], ["屏幕 shot.png", "c.jpeg"])
+                self.assertEqual(rec["attempts"][0]["pictures"], ["屏幕 shot.png", "c.jpeg"])
+
+    def test_a_job_without_one_is_started_as_before(self):
+        out = self.j(*READ, "--to", "claude", "look")
+        self.assertNotIn("--input-format", self.calls()[-1]["argv"])
+        self.assertNotIn("pictures", {**out, **self.rec(out["run_id"])})
+
+    def test_going_on_sends_only_the_new_one(self):
+        for to in ("codex", "claude"):
+            with self.subTest(to):
+                first = self.j(*READ, "--to", to, "--image", str(self.png), "look")["run_id"]
+                self.png.unlink()                                       # its copy is in the run's folder
+                out = self.j("resume", first, "--image", str(self.gif), "and this one?")
+                self.assertEqual(self.sent()[-1][:2], (to, [GIF]))
+                self.assertEqual(out["pictures"], f"屏幕 shot.png, b.gif; sent to {to}")
+                out = self.j("resume", out["run_id"], "sure?")
+                self.assertEqual(self.sent()[-1][:2], (to, []))
+                self.assertEqual(out["pictures"], "屏幕 shot.png, b.gif; in the conversation already")
+                self.png.write_bytes(PNG)
+
+    def test_a_stronger_try_in_the_same_conversation_is_not_sent_it_again(self):
+        self.j(*READ, "--to", "codex", "--image", str(self.png), "look", env={"FAKE_STATUS": "blocked_then_done"})
+        self.assertEqual([x[:2] for x in self.sent()], [("codex", [PNG]), ("codex", [])])
+
+    def test_another_vendor_that_takes_over_gets_it_too(self):
+        out = self.j(*READ, "--to", "codex", "--image", str(self.png), "look", env={"FAKE_STATUS_CODEX": "quota"})
+        self.assertEqual([x[:2] for x in self.sent()], [("codex", [PNG]), ("claude", [PNG])])      # gemini is there, and is passed over
+        self.assertEqual(out["pictures"], "屏幕 shot.png; sent to codex, claude")
+
+    def test_one_that_cannot_be_given_any_is_not_started(self):
+        for args in (READ, (*READ, "--bg")):
+            self.refused(*args, "--to", "gemini", "--image", str(self.png), "look",
+                         says="gemini cannot be given pictures through ccx, so nothing was started. codex, claude can")
+        self.assertEqual(list(self.hub.glob("ccx/runs/*/run.json")), [])
+
+    def test_a_job_handed_to_one_that_cannot_see_them_tells_it_so(self):
+        first = self.j(*READ, "--to", "codex", "--image", str(self.png), "look")["run_id"]
+        out = self.j(*READ, "--after", first, "--to", "gemini", "go on")
+        agent, data, text = self.sent()[-1]
+        self.assertEqual((agent, data), ("gemini", []))
+        self.assertIn("pictures that you cannot be shown: 1. 屏幕 shot.png", text)
+        self.assertEqual(out["pictures"], "屏幕 shot.png; gemini cannot be given pictures through ccx")
+        self.assertEqual(self.rec(out["run_id"])["attempts"][-1]["pictures_not_shown"], "gemini cannot be given pictures through ccx")
+
+    def test_in_the_background(self):
+        out = self.j(*READ, "--to", "claude", "--image", str(self.png), "--bg", "--wait", "60", "look")
+        self.assertEqual((out["status"], self.sent()[-1][:2]), ("done", ("claude", [PNG])))
+
+    def test_a_file_that_cannot_go_along_stops_it_before_anything_starts(self):
+        (self.work / "notes.png").write_text("not a picture", encoding="utf-8")
+        (self.work / "big.png").write_bytes(PNG + b"\0" * pictures.ONE_MAX)
+        for name, says in (("notes.png", "not a picture that can be sent"), ("big.png", "larger than 5 MB"),
+                           ("none.png", "none.png"), (".", "not a file")):
+            with self.subTest(name):
+                self.refused(*READ, "--to", "codex", "--image", str(self.work / name), "--bg", "look", says=says)
+
+    def test_the_reviewer_sees_it(self):
+        for args in (["init", "-q"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "t"],
+                     ["commit", "-q", "--allow-empty", "-m", "start"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        out = self.j("run", "--from", "user", "--to", "codex", "--tier", "T2", "--mode", "write", "--no-worktree", "--review", "on",
+                     "--image", str(self.png), "write a.py as in the picture", env={"FAKE_WRITE_CODEX": "a.py=x = 1"})
+        review = [x for x in self.sent("claude") if "[ccx review" in x[2]]
+        self.assertEqual([x[1] for x in review], [[PNG]], out)
+
+
+def test_a_yes_is_for_the_picture_it_was_given_for(tmp_path):
+    """The same name with something else in it is another picture."""
+    yes.l0()
+    env, d, png = yes.run_env(tmp_path), yes.work(tmp_path), tmp_path / "a.png"
+    png.write_bytes(PNG)
+    yes.run_approved(env, d, "--image", str(png))
+    op = next(iter(yes.dispatch_rows().values()))["op"]
+    gid = yes.issue(op)
+    png.write_bytes(PNG + b"other")
+    _, out = yes.run_ccx(env, *yes.RUN, "--grant", gid, "--cwd", str(d), "--image", str(png), yes.TASK)
+    yes.refused(out)
+    assert len(yes.calls(tmp_path)) == 1
+    png.write_bytes(PNG)
+    code, out = yes.run_ccx(env, *yes.RUN, "--grant", gid, "--cwd", str(d), "--image", str(png), yes.TASK)
+    assert (code, out["pictures"]) == (0, "a.png; sent to codex")
+
+
+def test_the_person_is_shown_the_names_and_a_line_that_works_in_their_own_terminal(tmp_path, monkeypatch):
+    (tmp_path / "a.png").write_bytes(PNG)
+    monkeypatch.chdir(tmp_path)
+    p, argv = paths(), ["run", "--to", "codex", "--mode", "read", "--image", "a.png", "look"]
+    op = grant_dispatch.operation(p, cli.parse(argv))
+    text = grant_actions.guard(p).draft(**op, strength="verified")["summary"]
+    assert "with the pictures a.png" in text and "sha256" not in text
+    line = onlyperson._request(cli.parse(argv), argv, "cap")["line"]
+    assert "--image a.png" not in line and str(tmp_path.resolve() / "a.png") in line
+
+
+def test_a_comma_in_its_path_is_said_not_passed_over():
+    """codex splits the value at commas, does not find the halves and goes on without the picture."""
+    inv = Invocation(["codex", "exec", "-"], "look", Path("."), None)
+    inv.pictures = [Path("a,b") / "1.png"]
+    with pytest.raises(ValueError, match="comma"):
+        codex_agent.add_pictures(inv)
+
+
+def test_each_once_and_no_more_than_goes_into_one_message(tmp_path):
+    files = []
+    for n in range(pictures.MOST + 1):
+        files.append(tmp_path / f"{n}.png")
+        files[-1].write_bytes(PNG + bytes([n]))
+    assert len(pictures.read([*files[:2], files[0]])) == 2
+    with pytest.raises(ValueError, match="at most 20"):
+        pictures.read(files)

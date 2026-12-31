@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import keptgit
-from .agents import all_adapters
+from .agents import all_adapters, get
 from .awake import STEP, Awake
 from .cliparts import Invocation, Outcome, decode_output, quota_hint, read_back
 from .config import loads_deep_safe
@@ -1304,6 +1304,8 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         from .semantic_cli import launch_argv
         if inv.receipt:
             bind_receipt(inv, inv.receipt)
+        if inv.pictures:
+            get(agent).add_pictures(inv)
         argv = launch_argv(inv.argv)     # #713: a .cmd shim never gets an argument cmd.exe would re-interpret
     except ValueError as e:
         return Outcome(ok=False, error=f"could not start {agent} (ccx launch refused): {e}", kind="error"), "", ""
