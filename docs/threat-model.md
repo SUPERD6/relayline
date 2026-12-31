@@ -116,6 +116,9 @@ desktop.
   files count only for themselves. **Projects you use already are not asked about:** the first time ccx looks, every project where the ledger has a
   job that could change files counts as agreed. Only reading never asks, nor does a conversation you open yourself (`ccx fresh --launch`). The yes is kept in `ccx/may-change/` in your hub; delete
   its file there to be asked again.
+- **A second repository** of the same job (`ccx run --also FOLDER`, `ccx/alongside.py`) is asked about the same way, by its own first change, and
+  looked at like the first one: git settings, main branch, programs its own settings start. Only the command that gives the job out names it; an AI
+  that ccx started is refused. Codex's sandbox opens that one folder more, not its `.git`; Claude Code has no sandbox here (`claude_subagent.stay_in_folder` holds its file tools to the two folders).
 - **The main branch of the project's remote** is looked at before and after every job that may change files
   (`ccx/remotemain.py`): `main`, `master`, `trunk`, `release/*` (`[autonomy] protected`) and the remote's default branch, with `git ls-remote`, which
   fetches nothing and asks for no login. For the AI of such a job an ordinary `git push` to the project's remotes does not go through; fetching, committing

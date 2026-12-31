@@ -5,12 +5,11 @@ import os
 import time
 from pathlib import Path
 
-from .. import (daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, publish, recover, report, snapshots, whochanged,
-                wholejob, workspace)
+from .. import (daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, publish, recover, report, snapshots, undoboth, whochanged,
+                wholejob)
 from ..config import LimitWrong, daily_cap, load_config, paid_total, paths
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
-from ..landed import undo
 from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, fix_may_start, fix_round, fix_round_due, fix_round_finishing,
                          follow_chain)
 from ..pickable import provider_agents
@@ -107,12 +106,12 @@ def cmd_undo(a) -> int:
     if a.grant is not None:
         from ..grant_actions import run_action
         return run_action(paths(), a)
-    out = undo(paths(), a.run_id, a.apply, wrong=a.wrong, piece=getattr(a, "piece", None))
+    out = undoboth.undo(paths(), a.run_id, a.apply, wrong=a.wrong, piece=getattr(a, "piece", None), only=getattr(a, "only", None))
     _out(out)
     if a.apply and a.wrong:                 # recorded also when no file was touched
         from ..ability import after_verdict
         after_verdict(paths())
-    return workspace.undo_exit(out) if a.apply else 0
+    return undoboth.undo_exit(out) if a.apply else 0
 
 
 class RunWaiter:
@@ -627,6 +626,8 @@ def register(sub) -> None:
                     "routing). Without it undoing records no verdict")
     ud.add_argument("--piece", metavar="ID", help="a `ccx batch --merge` run: put back only the paths this piece "
                     "declared (its `paths` in the plan); no verdict is recorded for a piece")
+    ud.add_argument("--only", metavar="FOLDER", help="a job that changed two folders (`ccx run --also`): this one alone; "
+                    "without it both are put back, or neither when one of them cannot be")
     ud.set_defaults(fn=cmd_undo)
     sh = sub.add_parser("show", help="show a run (compact by default); --wait blocks until it is finished; "
                                      "several ids with --any: every one that has finished; a file instead of an id: "

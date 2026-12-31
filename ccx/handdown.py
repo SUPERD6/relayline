@@ -7,7 +7,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from . import happened, ledger, queue as wq, wholejob
+from . import beside, happened, ledger, notin, queue as wq, wholejob
 from .assessment import NOT_YET, assess, missed, review_of, review_word
 from .fence import block
 from .printed import one_line
@@ -33,7 +33,18 @@ def _result(rec: dict | None) -> dict:
 
 
 def files_of(p, rec: dict, project: Path) -> tuple[list[str], str | None]:
-    """(the files a run changed, a word on where the list is from unless git recorded it when the run ended)."""
+    """(the files a run changed, a word on where the list is from unless git recorded it when the run ended). Those in the
+    second folder of a job that has one come after them, by their full path."""
+    names, source = _files_here(p, rec, project)
+    if beside.second(rec) and beside.kept(p, str(rec.get("run_id"))):
+        other, there = beside.record(rec), beside.Beside(p.hub)
+        top = str(notin.snapshot(there.runs / rec["run_id"]).get("repo") or other["cwd"]).replace("\\", "/").rstrip("/")
+        more, how = _files_here(there, {**other, "result": None}, project)
+        names, source = [*names, *(f"{top}/{n}" for n in more)], source or how
+    return names, source
+
+
+def _files_here(p, rec: dict, project: Path) -> tuple[list[str], str | None]:
     from .workspace import _git_z, _names_of, git_base, run_snapshot, untracked_by_run, worktree_repo
     said = _result(rec).get("files_changed")
     said = [str(x) for x in said] if isinstance(said, list) else []

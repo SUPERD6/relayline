@@ -28,7 +28,7 @@ from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
-from . import agents, holds, ledger
+from . import agents, beside, holds, ledger
 from .config import Paths, hub_dir
 from .gitpaths import worktree_repo
 from .gitstate import git
@@ -441,6 +441,8 @@ def _changed_by(h: dict, its: list[Item], cwd: Path) -> list[Item]:
     run's record is gone, cannot be read or says nothing."""
     try:
         rec = ledger.load_run(Paths(hub_dir()), h["run_id"])          # asks again while another program holds it
+        if (at := beside.second(rec)) and os.path.realpath(at) == os.path.realpath(h["cwd"]):
+            rec = beside.record(rec)
         marks = {n: m for n, m in rec["repo_settings_marks"][h["kind"]].items() if shown(n, 200) in h["names"]}
         root = Path(ast.literal_eval(rec["repo_settings_root"]))
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError, SyntaxError):

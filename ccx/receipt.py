@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, pictures, printed, remotemain, staging, wholejob, worktree_files
+from . import beside, childenv, gitconfig, learn, ledger, livecap, owed, own_files, pictures, printed, remotemain, staging, wholejob, worktree_files
 from .assessment import assess, files_before, not_seen_to_run, not_verified, open_issues, receipt_ok, review_of, review_word
 from .check_baseline import BASELINE_FAILED
 from .cliparts import left_of
@@ -298,6 +298,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["substituted_for"] = last["substituted_for"]
     if record.get("diffstat"):
         out["diffstat"] = record["diffstat"]          # `git diff --shortstat` since the run's undo snapshot
+    if both := beside.told(record):               # a job in two folders: what git saw change in each
+        out["folders"] = both
     if record.get("kind") == "timeout" and "timeout_context" in record:
         out["timeout_context"] = record["timeout_context"]
     if record.get("kind") == "timeout" and record.get("stalled"):
@@ -489,7 +491,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         for key in ("stdout_path", "stderr_path", "stdout_truncated", "stderr_truncated",
                     "baseline_comparison", "new_failures", "sensitivity", "fixed_cases", "sensitivity_seconds",
                     "program_from_task_dir", "programs_passed_over", "stopped", "started", "login_hint",
-                    "own_files_changed", "own_files_longer", "reached", "reached_why"):
+                    "own_files_changed", "own_files_longer", "reached", "reached_why", "reached_beside", "reached_beside_why", "tests_beside"):
             if key in c:
                 out["check"][key] = c[key]
         if c.get("sensitivity") == "insensitive":

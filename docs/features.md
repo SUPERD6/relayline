@@ -81,6 +81,44 @@ the live UI; static export remains read-only.
   <img alt="Architecture: Claude Code, Codex and DeepSeek connect to ccx, each can lead or take work; a lead hands a brief to another, which runs headless and returns JSON; ccx routes, reruns the check, asks another vendor to review, and writes a receipt for every delegated run (cost, check, review, verdict, undo) into the ledger, and reads the other tools' sessions for the shared working context; below: the personal layer (hub: shared memory, skills, MCP, ledger), the project layer (.ccx: context.md, journal, board, handoffs, checkpoints, undo snapshots, queue) and ccx ui, a local page with the receipts and where tokens go. Gemini CLI: a worker adapter, not run for real" src="assets/architecture-light.svg" width="100%">
 </picture>
 
+## One job in two repositories
+
+```
+cd server
+ccx run --also ../client "rename the field user_name to login, in the API here and in the client that calls it"
+ccx undo <run_id> --apply
+```
+
+One task, one AI, one run; it may change files in the folder it works in and in the one that `--also` names.
+
+- **The result names what changed on both sides**, seen by git, not told by the AI: `"folders": [{"folder", "changed", "new"}, ...]` in the
+  receipt and in `ccx show`. `ccx show FILE` knows who changed a file in the second repository too.
+- **`ccx undo` puts both back, or neither.** It looks at both first; when one side cannot be put back, it changes nothing and says which one and
+  why. `--only FOLDER` takes back one side alone; until the other one is done too, the job counts as partly undone. The pages do not undo such a job; they show the command.
+- **Codex and Claude Code only**, by name or by themselves, also when the quota ends and another vendor goes on. Each is let into that one
+  folder more: Codex keeps its sandbox (`.git` stays closed on both sides; arguments of your own in `[permissions.codex]` still come after it), Claude Code gets the folder with `--add-dir`.
+- **The second repository is asked about like the first one**: the first time an AI is to change files there it waits for your yes
+  (`ccx held`), and it does not start while another job is at work there, when that project's autonomy level is L0, or when its own
+  settings would start a program. Settings of git that changed there, or a push to its main branch, are reported as for the first.
+- **Only you name the folder, on the command that gives the job out.** A file in a project cannot, nor can an AI that ccx sent to work.
+  `ccx resume`, `ccx run --after` and a fix round keep it; when it is not as the last run left it (you committed or edited), they stop
+  and say so. After a run that was cut off (power, a kill) ccx sees only commits there, not edits: the next AI is told that it cannot tell
+  who made them. If you commit in the first folder alone and go on, an undo of the next run goes back to that point in both.
+- **A check that passed has to have tested the second side too.** `--check` runs in the first folder. When it passed and files changed in
+  the second one, ccx runs it once more in copies of both, without the change there; when a test fails then, and it passes in such copies with the
+  change, it counts (`reached_beside: yes`). Otherwise the pass is shown as "unconfirmed", with the reason. That costs one or two more
+  runs of the check, no AI. So write a check that goes to the other side, by the way from one folder to the other (`../client`), not by a
+  full path or a variable that holds one: `pytest -q && cd ../client && pytest -q`. What the copies do not have leaves it "unconfirmed":
+  `npm test` needs `node_modules`, which git ignores: name it in the `.worktreeinclude` of its repository, and the copies get it. So do tests, test settings and check scripts that the job wrote or changed on the second side: they are named, for you to
+  look at. The reviewer gets the diff of both. More: [check-baseline](check-baseline.md).
+- Both must be separate git repositories, neither inside the other. Not with `--worktree` yet. The queue (`ccx q`), `ccx batch`, `ccx way` and
+  the MCP job tools cannot name a second folder yet.
+
+**Experimental**: tried on Linux with the real `codex` 0.180.0 and `claude` 2.1.358 against a stand-in for their services: both changed the
+two repositories and `ccx undo` put both back; from Codex's sandbox a third repository and the `.git` of both could not be written. Claude Code
+has no sandbox here: what holds its file tools to the folders is `claude_subagent.stay_in_folder` (off by default). The rest with fake
+CLIs; not yet with a real model, nor on Windows or macOS with the real tools.
+
 ## Show it a picture
 
 ```
