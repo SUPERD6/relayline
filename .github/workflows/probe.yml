@@ -1,0 +1,26 @@
+name: probe
+on:
+  push:
+    branches: ["claude/project-thread-mevmg0-probe"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        workers: ["4", "10"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - run: python -m pip install pytest pytest-xdist
+      - shell: bash
+        run: python tests/_probe_numbers.py 4000
+      - shell: bash
+        run: |
+          mkdir -p ../probe-log; export PROBE_LOG="$(cygpath -m "$(realpath ../probe-log)")" PROBE_END=$(( $(date +%s) + 1500 ))
+          python -m pytest -q -p no:cacheprovider -n ${{ matrix.workers }} tests/test_zz_probe.py -k test_0 2>&1 | tail -150 || true
+          python tests/_probe_sum.py ../probe-log
