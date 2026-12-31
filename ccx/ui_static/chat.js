@@ -82,7 +82,7 @@
   let data = null, busy = false, acting = false;
   const TEXT_MAX = 8000, open = {quota: false, pick: false, talk: false, steps: false, raw: false};
   let answer = null, sent = null, pick = {}, own = false, seq = 0, cleared = null, limit = 30;     // what came back, what was sent for it, what was clicked before it, whether the project was picked by hand
-  let queued = [], part = {};                                // jobs of a divided sentence that still have to go out, each {text, pick, at: its project, secret}; and the one in the box: also {whole: the sentence, n: how many of it are queued}
+  let queued = [], part = {};                                // jobs of a divided sentence that still have to go out, each {text, pick, at: its project, own: picked by hand, secret}; and the one in the box: also {whole: the sentence, n: how many of it are queued}
   let jobId = null, job = null, opening = null, form = null, sending = null, maybe = {}, confirm = null, halted = null;        // halted: stopped to say something, asked as soon as it stands still
   const drafts = {}, keyed = new Set();                      // what is being written about a job; where a key was refused, until that went through or was emptied
 
@@ -300,10 +300,9 @@
   }
   /* The project is picked by hand for the part in the box; while it is the first one, for the others of its sentence too. */
   function keepProject() {
-    if (!part.text || $("say").value !== part.text) return;
-    for (const x of [part, ...queued.slice(0, part.n || 0)]) x.at = own ? inside() : undefined;
+    if (own && part.text && $("say").value === part.text) for (const x of [part, ...queued.slice(0, part.n || 0)]) Object.assign(x, {at: inside(), own});
   }
-  const sameProject = () => { if (part.at) { own = true; $("project").value = wanted = part.at; } };
+  const sameProject = () => { if (part.at) { own = !!part.own; $("project").value = wanted = part.at; } };
   const othersLeft = () => queued.length > 0 && !answer?.plan && (!!answer || !sent && !busy);
   const leftCard = () => h("section.card", queued.map(x => h("p.note", t("rest_waits", {t: x.text}))), h("div.acts", !$("say").value.trim() && h("button.primary", {"data-f": "restnext", onclick: () => { reset(); nextPart(); draw(); $("say").focus(); }}, t("rest_next")),
     h("button.quiet", {"data-f": "restdrop", onclick: () => { queued = []; part = {}; draw(); $("say").focus(); }}, t("rest_drop"))));
@@ -355,7 +354,7 @@
       if (what === "job") return goOn(id, o.text);
       if (what !== "part") return replan(answer.wish, {picked: o.key});
       const {to, ...clicked} = {...pick, ...beside};                       // each part names who does it, the rest that was clicked counts for all
-      const oneOf = text => ({text, pick: o.who ? clicked : {...clicked, ...(to && {to})}, at: own ? inside() : undefined});
+      const oneOf = text => ({text, pick: o.who ? clicked : {...clicked, ...(to && {to})}, at: inside(), own});
       part = {...oneOf(o.text), whole: $("say").value, n: o.then.length};
       answer = sent = null; pick = part.pick; queued = [...o.then.map(oneOf), ...queued]; $("say").value = o.text;          // a job of its own, asked for in these words
       return plan();
@@ -417,7 +416,7 @@
   /* A lane this page does not know is not "finished", nor is what stopped or went wrong before somebody took it or undid it. */
   const lane = j => j.lane === "ended" && !j.taken && !j.undone && (j.state === "stopped" || ODD.includes(j.state)) ? "broken" : LANES.find(l => l[0] && l[0] === j.lane)?.[1] || "unsure";
   /* One that only looked has nothing to check but its word: that is no lack. */
-  const proof = j => j.mode === "read" && j.proof === "oneOfword" ? "read_only" : j.proof, sure = j => ["reviewed", "read_only"].includes(proof(j));
+  const proof = j => j.mode === "read" && j.proof === "own_word" ? "read_only" : j.proof, sure = j => ["reviewed", "read_only"].includes(proof(j));
   const inReview = j => j.lane === "reviewing" && !!j.reviewer && j.check !== "not_yet";       // before that ccx runs the check
   const dot = j => h("span.dot", {class: j.state === "stopped" ? "stopped" : lane(j) === "broken" || lane(j) === "done" && !sure(j) ? "unsure" : lane(j), "aria-hidden": "true"});
   const moved = j => j.moved && t(j.moved.named ? "moved_named" : "moved", {a: name(j.moved.from.agent), b: name(j.moved.to.agent)}) + (j.moved.why ? (zh() ? `（${j.moved.why}）` : ` (${j.moved.why})`) : "");
@@ -567,7 +566,7 @@
     // whole job in one place: what an earlier round was found to have and nobody looked at again counts here too, and so
     // does a later round that ended with a question.
     const enough = d.acceptance_hint === "ready" && d.review_gap === false;
-    return takes(j) && (incomplete || d.review_gap || j.check !== "passed" || !["reviewed", "oneOfword", enough && "not_reviewed"].includes(j.proof) ||
+    return takes(j) && (incomplete || d.review_gap || j.check !== "passed" || !["reviewed", "own_word", enough && "not_reviewed"].includes(j.proof) ||
       !["passed", "skipped", enough && "missing"].includes(j.review) || ODD.includes(j.state) || (d.findings || []).some(f => f.fixed !== "yes"));
   }
   const onlyAsks = d => d.job.can.includes("answer") && d.job.check === "passed" && d.acceptance_hint === "ready" && d.review_gap === false && !(d.findings || []).some(f => f.fixed !== "yes");
@@ -611,7 +610,7 @@
       job.asked && job.asked !== j.title && h("div.mine", job.asked),
       need && needCard(need, j), j.state === "running" && h("div", h("h3", t("so_far")), way(j)), j.state === "stopped" && h("p", t("stopped_line")), over || takes(j) ? result(job) : heed(job),
       exception && !form && h("p.proof.warm",
-        onlyAsks(job) ? t("before_question") : [t(unknownSkip(job) ? "before_unknoneOfskip" : job.acceptance_hint === "coverage" ? "before_coverage" : job.acceptance_hint === "edited_tests" ? "before_edited_tests" : "before_override"), " ", t(j.in_folder === "yes" ? "override_here" : "override_files")]),
+        onlyAsks(job) ? t("before_question") : [t(unknownSkip(job) ? "before_unknown_skip" : job.acceptance_hint === "coverage" ? "before_coverage" : job.acceptance_hint === "edited_tests" ? "before_edited_tests" : "before_override"), " ", t(j.in_folder === "yes" ? "override_here" : "override_files")]),
       confirm && confirm.job === j.id ? confirmCard(confirm) : !form && acts.length > 0 && h("div.acts", acts)];
   }
   /* A long text of the job as it is, a part at a time; which there are the interface says when asked. */

@@ -503,6 +503,10 @@ def test_both_languages_have_every_word_the_page_asks_for():
     assert WORDS["zh"].keys() == WORDS["en"].keys()
     asked = set(re.findall(r'\bt\("(\w+)"[,)]', js))
     assert len(asked) > 40 and asked <= WORDS["en"].keys(), asked - WORDS["en"].keys()
+    either = {w for one in re.findall(r"\bt\(([^?\n]*\?.*)", js) for w in re.findall(r'^[^?]*\? "(\w+)"(?: : [^?"]*"(\w+)"\))?', one)[0:1] for w in w if w and not w.endswith("_")}
+    assert len(either) > 15 and "before_unknown_skip" in either and either <= WORDS["en"].keys(), either - WORDS["en"].keys()
+    judged = set(re.findall(r'proof [!=]== "(\w+)"', js))
+    assert "own_word" in judged and judged <= SPEC["words"]["proof"]["words"].keys(), judged
     for made in ("e_", "rev_", "rev_none_", "no_rev_", "why_", "proof_", "state_", "taken_", "c_", "g_", "n_"):
         assert any(k.startswith(made) for k in WORDS["en"]), made
     for made, kind, not_there in (("n_", "note", {"no_undo", "cost_unknown"}),              # beside the button and the price

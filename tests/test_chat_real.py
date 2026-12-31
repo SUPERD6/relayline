@@ -556,6 +556,9 @@ class TestWhatIsAskedFirst(OnThePage):
 
     @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
     def test_another_job_in_between_changes_nothing_for_the_parts_that_wait(self):
+        other = self.work.parent / "other"
+        subprocess.run(["git", "clone", "-q", str(self.work), str(other)], check=True, capture_output=True)
+        projects.save(self.p, {"projects": [*projects.load(self.p)["projects"], {**projects.load(self.p)["projects"][0], "id": "other", "name": "other", "path": str(other), "paths": [str(other)]}]})
         b = self.page()
         start = "!!document.querySelector('#reply [data-f=start]')"
         line, never = "document.querySelector('#reply .line').innerText", "document.querySelector('#reply [data-f=never]').click()"
@@ -586,6 +589,22 @@ class TestWhatIsAskedFirst(OnThePage):
         b.evaluate(never)
         b.wait_for("!" + start)
         self.assertIn("写乙", b.evaluate("document.getElementById('say').value"))
+        # the page is on "other"; a job in between is sent to "work": the part after it is still for the one it was said in
+        b.evaluate(SAY % "分工做：Codex 在 c.py 里写丙，Claude 写己")
+        b.wait_for("!!document.querySelector('#reply [data-f=o0]')")
+        self.pick(b, 0)
+        b.wait_for(start)
+        b.evaluate("(()=>{const p=document.getElementById('project');p.value=[...p.options].find(o=>o.innerText==='work').value;p.dispatchEvent(new Event('change'));const s=document.getElementById('say');s.value='Codex 写，不用审。在 d.py 里加上 x';s.dispatchEvent(new Event('input'));document.getElementById('box').requestSubmit()})()")
+        b.wait_for(f"{start}&&document.querySelector('#reply .line b').innerText==='work'")
+        b.wait_for(FREE)
+        with writes("d.py=x = 1"):
+            b.evaluate("document.querySelector('#reply [data-f=start]').click()")
+            b.wait_for("document.getElementById('say').value.includes('写己')")
+            self.until(lambda: self.ask("look")["jobs"][0]["state"] != "running")
+        b.wait_for(FREE)
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        b.wait_for(start)
+        self.assertEqual(b.evaluate("document.querySelector('#reply .line b').innerText"), "other")
 
     @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
     def test_later_wipe_and_going_on(self):
