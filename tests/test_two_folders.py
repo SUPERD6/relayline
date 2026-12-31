@@ -19,6 +19,7 @@ from ccx.runners import proc_start  # noqa: E402
 from ccx.api import Caller  # noqa: E402
 from test_adapters import AdapterEnv  # noqa: E402
 from test_api_reads import Api  # noqa: E402
+from test_pictures import PNG, seen  # noqa: E402
 from test_who_asks import a_process_beside_this_one  # noqa: E402
 
 RUN = ("run", "--from", "user", "--tier", "T2", "--mode", "write", "--review", "off", "--no-ab", "--new")
@@ -102,6 +103,17 @@ class TestBothAreChanged(TwoFolders):
         argv = self.calls()[-1]["argv"]
         self.assertIn(str(self.b), argv[argv.index("--add-dir"):])
         self.assertNotIn(str(self.c), json.dumps(argv))
+
+    def test_a_picture_goes_along_with_it_and_with_what_goes_on(self):
+        shot = Path(self.tmp.name) / "shot.png"
+        shot.write_bytes(PNG)
+        for to in ("codex", "claude"):
+            with self.subTest(to):
+                out = self.both("--image", str(shot), to=to)
+                self.assertEqual((seen(self.calls()[-1])[0], out["pictures"], len(out["folders"])), ([PNG], f"shot.png; sent to {to}", 2))
+                other = "claude" if to == "codex" else "codex"
+                went_on = self.out("--after", out["run_id"], to=other, write={self.b / "app.py": to})
+                self.assertEqual((seen(self.calls()[-1])[0], went_on["folders"][1]["changed"]), ([PNG], ["app.py"]))
 
     def test_a_job_in_one_folder_is_as_it_was(self):
         out = self.out(write={self.a / "app.py": "x"})
