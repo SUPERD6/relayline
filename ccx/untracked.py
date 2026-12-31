@@ -2,7 +2,9 @@
 write time), compared with what is there now (#1558). Reads only, and never a text through a link."""
 from __future__ import annotations
 
+import errno
 import hashlib
+import io
 import os
 import stat
 import subprocess
@@ -72,6 +74,24 @@ def _real_folder(st: os.stat_result) -> bool:
     # a cloud placeholder has a tag without the bit. (os.path.isjunction is 3.12+ and knows junctions only.)
     name_surrogate = 0x20000000
     return stat.S_ISDIR(st.st_mode) and not getattr(st, "st_reparse_tag", 0) & name_surrogate
+
+
+def file_bytes(f: Path) -> bytes:
+    """What is in this file. An OSError too when it is none that can be read to its end: a run may have put a named pipe
+    in its place, and opening one waits for somebody to write into it, for ever (#1695)."""
+    fd = os.open(f, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", str(f))
+        with open(fd, "rb", closefd=False) as h:
+            return h.read()
+    finally:
+        os.close(fd)
+
+
+def file_text(f: Path, encoding: str = "utf-8", errors: str = "replace") -> str:
+    """The same as text, as `read_text` gives it."""
+    return io.TextIOWrapper(io.BytesIO(file_bytes(f)), encoding=encoding, errors=errors).read()
 
 
 def blocked_parents(repo: Path, rels: list[str], *, strict: bool = False) -> list[str]:
@@ -266,6 +286,24 @@ def untracked_changed(snap: dict) -> dict[str, str]:
             for n in tracked:                       # but not of one that was added and then deleted
                 if out.get(n) == "changed":
                     del out[n]
+    return out
+
+
+def left_as_it_was(snap: dict, names: set[str]) -> set[str]:
+    """Those of `names`, which git did not track at the start, that have the text they had then: the run did no more than
+    add them to git, and what somebody changed after it is not the run's. One of which nothing can be told is not in it."""
+    marks, ended, repo = snap.get("untracked_marks"), snap.get("end_marks"), Path(snap["repo"])
+    if not isinstance(marks, dict):
+        return set()
+    out, outside = set(), behind_link(repo, list(names))
+    for raw, was in marks.items():
+        if was is None or not _readable(raw) or (n := unquoted(raw)) not in names or n in outside:
+            continue
+        try:
+            if isinstance(ended, dict) and ended.get(raw) == was or _mark(repo / n, isinstance(was, str)) == was:
+                out.add(n)
+        except (OSError, ValueError):
+            pass
     return out
 
 
