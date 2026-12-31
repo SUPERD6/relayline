@@ -33,7 +33,9 @@ class TestWentOn(Writes):
     def follows(self, rid):
         it = self.item()
         self.assertEqual((it["status"], it["verdict"], it["verdict_run"], self.item("q2")["status"]), ("done", True, rid, "todo"))
-        self.assertIn("q2", [x["id"] for x in wq.ready(wq.judged(self.p, wq.load(self.work)))])
+        q = wq.judged(self.p, wq.load(self.work))
+        self.assertEqual((q["items"]["q1"].get("newer_run"), [x["id"] for x in wq.ready(q)], [x["id"] for x in wq.ready(q, gate=True)]),
+                         (None, ["q2"], ["q2"]))
 
     def test_a_yes_to_the_run_that_went_on_finishes_the_piece(self):
         for text in (self.ccx("q", "ls").stdout.splitlines()[0], self.ask("look", lang="en")["needs"][0]["yourself"],
@@ -101,6 +103,101 @@ class TestWentOn(Writes):
                 self.assertIn(f"ccx verify {rid} --ok 1 finishes q1", row)
                 self.assertNotIn("--after", row)
                 self.assertIn(f"ccx verify {rid} --ok 1", [b["cmd"] for b in act()["buttons"]])
+        self.verify(rid)
+        self.follows(rid)
+
+    def waits_for(self, new):
+        """#2322: the yes was not to what the piece is now, so with the gate nothing that builds on it starts."""
+        q = wq.judged(self.p, wq.load(self.work))
+        self.assertEqual((q["items"]["q1"]["verdict"], q["items"]["q1"]["newer_run"], wq.ready(q, gate=True)), (True, new, []))
+        self.assertIn(f"ccx verify {new} --ok 1", self.ccx("q", "ls").stdout.splitlines()[0])
+
+    def test_a_yes_to_the_piece_is_not_one_to_a_run_nobody_looked_at(self):
+        rid = self.goes_on()
+        said = json.loads(self.ccx("q", "done", "q1", "--ok", "1", "--note", "looked").stdout)
+        self.assertIn(rid, said["not_looked_at"]["why"])
+        self.waits_for(rid)
+        self.verify(rid)
+        self.follows(rid)
+
+    def test_what_went_on_after_the_yes_is_looked_at_too(self):
+        seen = self.goes_on()
+        self.verify(seen)
+        new = self.goes_on(after=seen)
+        self.waits_for(new)
+        self.assertIn(new, self.verify(seen)["not_looked_at"]["why"])          # the same yes again changes nothing
+        self.waits_for(new)
+        self.verify(new)
+        self.follows(new)
+
+    def asks(self, after):
+        return json.loads(self.ccx("run", "--after", after, "--mode", "read", "and why?").stdout)["run_id"]
+
+    def test_a_question_does_not_stand_in_for_the_run_that_changed_files(self):
+        """Its answer is no version of the work: a yes to it is none to the change, and it takes no yes away."""
+        for after in (0, 1):                                # asked of the run that only read, and of the one that wrote
+            with self.subTest(after=after):
+                rid = self.goes_on()
+                asked = self.asks((self.first, rid)[after])
+                self.verify(asked)
+                self.still_waits()
+                said = json.loads(self.ccx("q", "done", "q1", "--ok", "1", "--note", "looked").stdout)["not_looked_at"]
+                self.assertIn(rid, said["next"])
+                self.assertNotIn(asked, json.dumps(said))
+                self.waits_for(rid)
+                self.verify(asked)
+                self.waits_for(rid)
+                self.verify(rid)
+                self.follows(rid)
+                self.asks(rid)
+                self.follows(rid)
+                self.tearDown()
+                self.setUp()
+
+    def test_a_question_does_not_put_right_what_was_judged_wrong(self):
+        rid = self.goes_on()
+        for ok in "10":
+            self.verify(rid, ok)
+        asked = self.asks(self.first)
+        for look in (lambda: None, lambda: self.verify(asked)):
+            look()
+            q = wq.judged(self.p, wq.load(self.work))
+            self.assertEqual((wq.ready(q), wq.ready(q, gate=True)), ([], []))
+        said = self.verify(asked)["not_updated"]
+        self.assertIn(rid, said["why"])
+        self.assertIn(f"ccx resume {rid} ", said["next"])        # going on from the question would only read again
+
+    def test_a_question_before_it_was_let_change_files(self):
+        self.asks(self.first)
+        rid = self.goes_on()
+        self.assertIn(rid, json.loads(self.ccx("q", "done", "q1", "--ok", "1", "--note", "looked").stdout)["not_looked_at"]["next"])
+        self.waits_for(rid)
+        self.verify(rid)
+        self.follows(rid)
+
+    def test_a_question_while_the_change_is_being_made(self):
+        rid = self.goes_on()
+        asked = self.asks(self.first)
+        f = self.p.runs / rid / "run.json"
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "state": "running", "attempts": []}), encoding="utf-8")
+        self.ccx("q", "done", "q1", "--ok", "1", "--note", "looked")
+        self.verify(asked)
+        self.waits_for(rid)
+
+    def test_a_change_that_was_taken_back_makes_no_answer_of_what_is_read_after_it(self):
+        self.ccx("q", "done", "q1", "--ok", "1", "--note", "looked")
+        rid = self.goes_on()
+        self.ccx("undo", rid, "--apply")
+        self.ccx("verify", rid, "--dismiss")
+        self.assertIsNone(wq.judged(self.p, wq.load(self.work))["items"]["q1"].get("newer_run"))
+        again = self.asks(self.first)
+        self.waits_for(again)
+        self.verify(again)
+        self.follows(again)
+
+    def test_a_yes_reaches_it_from_a_run_under_another_label(self):
+        rid = self.goes_on("--label", "by-hand")
+        self.still_waits()
         self.verify(rid)
         self.follows(rid)
 

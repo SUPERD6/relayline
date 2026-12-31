@@ -201,6 +201,15 @@ class TestStoppedPiece(QEnv):
             with self.subTest(i):
                 self.no_record(self.add(f"PIECE-{i}"), gone)
 
+    def test_one_with_an_empty_record_can_be_closed_too(self):
+        one = self.add("PIECE")
+        _, (rec,) = self.stop_while_at_work(one)
+        (self.runs / rec["run_id"] / "run.json").write_text("{}", encoding="utf-8")
+        self.assertNotEqual(self.ccx("q", "done", one, "--ok", "1").returncode, 0)
+        self.assertIn(f"ccx q done {one} --ok 0", self.ccx("q", "ls").stdout)
+        self.q("done", one, "--ok", "0")
+        self.assertEqual((self.item(one)["status"], self.item(one)["verdict"]), ("failed", False))
+
     def no_record(self, one, gone):
         _, (rec,) = self.stop_while_at_work(one)
         gone(self.runs / rec["run_id"] / "run.json")
@@ -209,8 +218,25 @@ class TestStoppedPiece(QEnv):
         it = self.item(one)
         self.assertEqual([it["status"], it["why"], it.get("failures") or 0, it["resume"]], ["blocked", "stopped", 0, False])
         self.assertEqual(self.q("run", "--from", "claude")["results"], [])
-        named = self.q("run", "--retry", one, "--from", "claude")                # from the beginning, as there is no session
-        self.assertEqual([(r["id"], r["status"]) for r in named["results"]], [(one, "done")])
+        runs = {d.name for d in self.runs.iterdir()}
+        r = self.ccx("q", "run", "--retry", one, "--from", "claude")             # nor from the beginning: what it was held to is lost
+        (named,), hint = json.loads(r.stdout)["results"], json.loads(r.stdout)["next"]
+        self.assertIn("the job limits cannot be checked", named["skipped"])
+        self.assertEqual({d.name for d in self.runs.iterdir()}, runs)
+        for said in (named["next"], hint):                                       # and only ways on that work
+            self.assertIn("ccx q add", said)
+            self.assertNotIn("--retry", said)
+            self.assertNotIn("--ok 1", said)
+            self.assertIn(f"ccx q done {one} --ok 0", said)
+        self.assertNotEqual(self.ccx("q", "done", one, "--ok", "1").returncode, 0)                   # a yes needs the run it is about
+        self.assertEqual(self.item(one)["status"], "blocked")
+        same = {"files": ["a.py"]}
+        wq.update(self.work, one, **same)
+        held = wq.held_by(wq.load(self.work), {"id": "new", **same})
+        self.q("done", one, "--ok", "0")
+        it = self.item(one)
+        self.assertEqual((held, it["status"], it["verdict"]), ([one], "failed", False))
+        self.assertEqual(wq.held_by(wq.load(self.work), {"id": "new", **same}), [])
 
     def test_a_named_start_beside_a_resume_outside_the_queue(self):
         one = self.add("FIRST-PIECE")
@@ -246,13 +272,13 @@ class TestStoppedPiece(QEnv):
         buttons = [b for x in rows for b in (x.get("act") or {}).get("buttons", [])]
         run = [b["cmd"] for b in buttons if b.get("run")]
         self.assertEqual(len(run), 1, buttons)
-        self.assertRegex(run[0], rf"^ccx q --cwd .* run --retry {one}$")
+        self.assertRegex(run[0], rf"^ccx q --cwd .* run --retry {one} --if-run {self.item(one)['run']}$")
 
     def test_the_command_names_the_queue_s_folder_only_when_it_is_known(self):
         rec = {"run_id": "r", "label": "q:q1", "parent_run": "q-1"}
-        for cwd, want in (("/w/pkg", "ccx q --cwd /w/pkg run --retry q1"), ("/w (1)", 'ccx q --cwd "/w (1)" run --retry q1'),
-                          (r"D:\w\pkg", r'ccx q --cwd "D:\w\pkg" run --retry q1'),      # Git Bash would eat the backslashes
-                          ("/w/.ccx/worktrees/r", "ccx q run --retry q1"), (None, "ccx q run --retry q1")):
+        for cwd, want in (("/w/pkg", "ccx q --cwd /w/pkg run --retry q1 --if-run r"), ("/w (1)", 'ccx q --cwd "/w (1)" run --retry q1 --if-run r'),
+                          (r"D:\w\pkg", r'ccx q --cwd "D:\w\pkg" run --retry q1 --if-run r'),      # Git Bash would eat the backslashes
+                          ("/w/.ccx/worktrees/r", "ccx q run --retry q1 --if-run r"), (None, "ccx q run --retry q1 --if-run r")):
             with self.subTest(cwd):
                 self.assertEqual(stop.way_on({**rec, "cwd": cwd}), want)
         self.assertEqual(stop.way_on({**rec, "parent_run": None}), "ccx resume r")
@@ -260,7 +286,7 @@ class TestStoppedPiece(QEnv):
     def test_a_busy_session_names_the_queue_only_for_a_stopped_piece(self):
         rec = {"run_id": "r", "label": "q:q1", "parent_run": "q-1", "cwd": "/w", "session_id": "s", "to": "codex"}
         with mock.patch.object(delegate, "_in_session", return_value=("r", ((4711, 1.0), True))):
-            for kind, want in (("user_stopped", "`ccx q --cwd /w run --retry q1`"), ("ok", "`ccx resume r`")):
+            for kind, want in (("user_stopped", "`ccx q --cwd /w run --retry q1 --if-run r`"), ("ok", "`ccx resume r`")):
                 with self.subTest(kind), self.assertRaises(SessionBusy) as busy:
                     delegate.refuse_if_busy(Paths(self.hub), {**rec, "kind": kind})
                 self.assertIn(want, str(busy.exception))

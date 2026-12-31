@@ -13,12 +13,22 @@ from contextlib import closing
 from . import happened, ledger
 from .config import load_config
 from .handoff_store import DATABASE, open_db
+from .printed import is_run_id
 from .rungs import split_spec
 from .tiermodels import whose
 
 WISHES = ("not_these", "reviewer", "no_review", "check", "check_cmd", "check_means")
 PLACES = ("page", "line")                    # where a call of the person's comes from, as the records name who asked
 ROOMS, SEEN = "api-jobs", "api.db"           # in the state folder: the jobs begun at the page, and what was wished of them
+
+
+class UnknownLimits(ValueError):
+    """The job cannot safely go on. No attempt has started."""
+
+    @classmethod
+    def of(cls, why: str) -> UnknownLimits:
+        return cls(f"the job limits cannot be checked because {why}. Nothing was started: a person looks at what is there, and gives "
+                   "what is left as a new task")
 
 
 def asked(p, run: str) -> dict | None:
@@ -39,8 +49,8 @@ def asked(p, run: str) -> dict | None:
     except (sqlite3.Error, ValueError) as e:
         if "no such table" in str(e):
             return None
-        raise ValueError(f"what was said at the page of the job of run {run} cannot be read ({e}), so it may not go on as if nothing "
-                      "had been said; try again, or give the work as a new task") from None
+        raise UnknownLimits(f"what was said at the page of the job of run {run} cannot be read ({e}), so it may not go on as if nothing "
+                            "had been said; try again, or give the work as a new task") from None
     return wish if isinstance(wish, dict) else None
 
 
@@ -59,20 +69,56 @@ def of(p, rec: dict) -> dict | None:
     return noted(p, _back(p, rec))
 
 
+def last_of(p, run: str) -> dict:
+    """The record of the run that a job goes on from. What was said of the job at a terminal is nowhere else, so without it nothing goes on."""
+    rec = ledger.look_run(p, run)[0] if is_run_id(run) else None
+    if not rec:
+        raise UnknownLimits.of(f"the record of run {run} is missing or unreadable")
+    return {**rec, "run_id": run}
+
+
+def saved(req, checked: dict | None) -> dict:
+    """After go_on: distinguish no page wishes from an explicit empty wish, and from an unknown history."""
+    if req.job_limits is not None:
+        return {"job_limits": req.job_limits}
+    if checked and req.resume_run and checked.get("run_id") == req.resume_run:
+        return {"no_limits_from": req.resume_run}
+    return {}
+
+
 def _back(p, rec: dict) -> Iterator[dict]:
-    """A run whose record cannot be read is passed on by its id alone: that is what the page knows it by."""
-    seen: set = set()
-    while rec.get("run_id") not in seen:
+    """Check each run and the page's wishes first. A missing record can still have a start event or a page entry."""
+    seen = set()
+    checked_missing = False
+    while True:
         rid = rec.get("run_id")
+        if rid is not None and not is_run_id(rid):
+            raise UnknownLimits.of("the run id is invalid")
         seen.add(rid)
         yield rec
-        up = rec.get("resumed_from") if len(rec) > 1 else happened.after(p.runs / str(rid)) if rid else None
-        if not up or rec.get("continued"):                # a new task in an old session: what was said of the old one is not said of it
+        if rec.get("continued"):                         # a new task in an old session
             return
-        try:
-            rec = {**ledger.load_run(p, up), "run_id": up}
-        except (OSError, ValueError, TypeError, RecursionError):
-            rec = {"run_id": up}
+        up = rec.get("resumed_from")
+        if rid and len(rec) == 1:                         # only its id survived. No start event is not proof of a new job.
+            start = happened.began(p.runs / rid)
+            if not start:
+                if checked_missing:                       # the page was checked above; only this exact missing hop was verified
+                    return
+                raise UnknownLimits.of(f"the record of run {rid} is missing or unreadable")
+            if start.get("new_task"):
+                return
+            up = start.get("after")
+            if up in (None, "") and checked_missing:      # looked at when that was noted, and nothing came before it
+                return
+            if up in (None, ""):                          # it may have begun on another conversation, or as the same piece begun anew
+                raise UnknownLimits.of(f"the record of run {rid} is missing or unreadable, and nothing says which run came before it")
+        if up in (None, ""):
+            return
+        if not is_run_id(up) or up in seen:
+            raise UnknownLimits.of(f"run {rid} has an invalid resumed_from link")
+        older, why = ledger.look_run(p, up)
+        checked_missing = why == ledger.MISSING and rec.get("no_limits_from") == up
+        rec = {**(older or {}), "run_id": up}
 
 
 def stays_with(p, prev: dict, model: str | None = None) -> str | None:

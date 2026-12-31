@@ -18,8 +18,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import diskroom, gitconfig, jobcost, own_files, remotemain
-from .assessment import not_seen_to_run
+from . import diskroom, gitconfig, jobcost, own_files, remotemain, runlinks
+from .assessment import misses_the_change, not_seen_to_run
 from .jsonfile import atomic_json
 from .ledger import OWN_LABELS
 from .plan import NoRungLeft
@@ -168,24 +168,27 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list
             if not r.get("ephemeral") and not r.get("pipeline") and not str(r.get("label") or "").startswith(INTERNAL)
             and (include_evals or not is_eval({"label": r.get("label"), "no_ab": (r.get("route") or {}).get("no_ab"),
                                                     "dismissed": r.get("dismissed")}))]
-    by_id = {r["run_id"]: r for r in recs}
     # a run another agent's conversation was carried on with goes on from that one, if ccx ran it (as jobcost counts it)
     book = rows(p)
-    carried = {rid: up for rid, up in jobcost.carried_sources(book, recs) if up in by_id}
-    went_on = lambda r: (None if r.get("continued") else r.get("resumed_from")) or carried.get(r["run_id"])  # noqa: E731
-    # (continued: another task)
+    sources = jobcost.carried_sources(book, recs)
+    visible = {r["run_id"] for r in recs} if sources else set()
+    carried = {rid: up for rid, up in sources if up in visible}
+
+    def went_on(r):
+        up = None if r.get("continued") else r.get("resumed_from")
+        return carried.get(r["run_id"]) if up is None or up == "" else up
+
+    positions = runlinks.positions(recs, went_on, unread)
     chains: dict[str, list[dict]] = {}           # the head run of a piece -> its follow-ups, oldest first
-    for r in sorted(recs, key=lambda r: str(r["run_id"])):
-        at, seen = r["run_id"], set()
-        while (up := by_id.get(at) and (by_id[at].get("review_of") or went_on(by_id[at]))) and at not in seen:
-            seen.add(at)
-            at = up
-        if at != r["run_id"] and not _is_answer(r):         # an answer to a message is no work
+    linked = (r for r in recs if id(r) in positions)
+    for r in sorted(linked, key=lambda r: str(r["run_id"])):
+        at = positions[id(r)].head
+        if at is not None and at != r["run_id"] and not _is_answer(r):  # an answer to a message is no work
             chains.setdefault(at, []).append(r)
     verdicts = _verdicts(book)
     out = []
     for r in recs:
-        if r.get("review_of") or went_on(r):
+        if id(r) in positions:
             continue
         later = chains.get(r["run_id"], [])
         v = next((verdicts[x] for x in [*(x["run_id"] for x in reversed(later)), r["run_id"]] if x in verdicts), None)
@@ -653,7 +656,8 @@ def _check_words(c: dict | None) -> str:
     if not c:
         return "no check command"
     if c.get("passed"):
-        return f"check not confirmed: {why}" if (why := not_seen_to_run(c)) else "check passed"
+        return (f"check not confirmed: {why}" if (why := not_seen_to_run(c)) else
+                "check passed" + (", and passes without the change too" if misses_the_change(c) else ""))
     return "check stopped (no result)" if c.get("stopped") else f"check FAILED (exit {c.get('exit')})"
 
 

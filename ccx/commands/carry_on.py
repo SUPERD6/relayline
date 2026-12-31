@@ -280,14 +280,14 @@ def _records(p, since: float):
 
 
 @contextmanager
-def _folder(p, a, cwd: Path, what: str, only_look: bool):
+def _folder(p, a, cwd: Path, what: str, only_look: bool, damaged_parent: str | None = None):
     """The folder is this process's for the block; `only_look`: for the half that starts the other, which takes it."""
     from ..delegate import SessionBusy
     not_agent = tuple(getattr(a, "not_agent", None) or ())
     try:
         if only_look:
-            folderhold.look(p, cwd, not_agent)
-        let_go = (lambda: None) if only_look else folderhold.hold(p, cwd, what, not_agent)
+            folderhold.look(p, cwd, not_agent, damaged_parent=damaged_parent)
+        let_go = (lambda: None) if only_look else folderhold.hold(p, cwd, what, not_agent, damaged_parent=damaged_parent)
     except folderhold.InUse as e:
         raise SessionBusy(f"{e}\nNothing was started.") from None
     try:
@@ -296,25 +296,39 @@ def _folder(p, a, cwd: Path, what: str, only_look: bool):
         let_go()
 
 
+def _needs_folder(p, prev: dict, writing: bool) -> tuple[bool, str | None]:
+    """Whether to take the folder, and which damaged ancestor stopped the walk, if any."""
+    from .. import ledger
+    rec, rid = prev, prev.get("run_id")
+    seen = {rid} if printed.is_run_id(rid) else set()
+    while True:
+        route = rec.get("route")
+        if route is not None and not isinstance(route, dict):
+            return writing, None
+        if route and route.get("carried_on"):
+            return True, None
+        if rec.get("continued"):  # a new task in the same session
+            return False, None
+        up = rec.get("resumed_from")
+        if up in (None, ""):
+            return writing and bool(rec.get("resume_chain")), None
+        if not printed.is_run_id(up) or up in seen:
+            return writing, None
+        seen.add(up)
+        rec, why = ledger.look_run(p, up)
+        if not rec or rec.get("run_id") != up or len(rec) == 1:  # a missing record, another run or only its id
+            return writing, up if why == ledger.DAMAGED else None
+
+
 @contextmanager
 def resumed(p, a, prev: dict, only_look: bool = False):
-    """Around `ccx resume` of a run that carried on: it takes the folder again, as another may have it by now."""
-    from .. import ledger
-    rec, seen = prev, set()
-    while rec and not (rec.get("route") or {}).get("carried_on"):
-        up = rec.get("resumed_from")
-        if not up or up in seen or rec.get("continued"):        # continued: a task of its own in that session
-            rec = {}
-            break
-        seen.add(up)
-        try:
-            rec = ledger.load_run(p, up)
-        except (ValueError, OSError):
-            rec = {}
-    if not rec or not prev.get("cwd"):
+    """`--after` can change the mode. Both it and `resume` work in the folder of the run named now."""
+    mode = getattr(a, "mode", None) or prev.get("mode")
+    needed, damaged = _needs_folder(p, prev, mode == "write")
+    if not prev.get("cwd") or not needed:
         yield
         return
-    with _folder(p, a, Path(prev["cwd"]), f"resuming {prev.get('run_id')}", only_look):
+    with _folder(p, a, Path(prev["cwd"]), f"resuming {prev.get('run_id')}", only_look, damaged):
         yield
 
 

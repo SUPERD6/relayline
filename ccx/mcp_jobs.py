@@ -41,7 +41,7 @@ LIVE = 4                    # jobs of one room at the same time
 STARTING = 120              # seconds a start may take before it leaves a trace (`ccx run --bg` itself is given 90)
 DAMAGED = (*nested.UNREADABLE, KeyError, TypeError, AttributeError)             # also a record without what a record has
 STATES = ("running", "needs the person", "done", "partial", "blocked", "failed", "check failed", "review found problems",
-          "stopped", "interrupted", "not started", "not reviewed yet")
+          "stopped", "interrupted", "not started", "not reviewed yet", "not verified")
 # of a job; docs/mcp-jobs.md says what each means. Add at the end, never rename
 ENDED = STATES[2:10]                                        # these do not change any more
 OURS = ("user", "ccx", "ccx-review", "unknown")           # what records call the person and ccx itself
@@ -1371,7 +1371,7 @@ class Jobs:
     @staticmethod
     def _state(rec: dict, running: bool) -> str:
         """One of STATES."""
-        from .assessment import exit_ok, open_issues
+        from .assessment import exit_ok, not_verified, open_issues
         from .receipt import compact
         if running:
             return "running"
@@ -1391,13 +1391,15 @@ class Jobs:
             return "failed"
         if owed.is_owed(rec) and (rec.get("result") or {}).get("status") == "done":
             return "not reviewed yet"                      # changes by itself once somebody could review it
+        if not_verified(rec):
+            return "not verified"                          # the check misses the change; until somebody accepts it (#2380)
         res = compact(rec)                                 # its `status` may be lowered for a review that did not run
         said = res.get("reported_status") or res["status"]
         return (said if said in ("partial", "blocked", "stopped") else "done" if res["ok"] else
                 "review found problems" if open_issues(rec) and exit_ok(rec) else "failed")
 
     def _short(self, rid: str, rec: dict, running: bool) -> dict:
-        from .assessment import open_issues, review_of, review_word
+        from .assessment import not_verified, open_issues, review_of, review_word
         from .receipt import compact, left_behind
         state = self._state(rec, running)
         if running:
@@ -1442,6 +1444,7 @@ class Jobs:
                      {True: "passed", False: "failed"}.get(check.get("passed"), "none" if not check else "unclear"),
             "check_unconfirmed": _cut(check.get("weak"), 200) if check.get("status") == "unconfirmed" else None,
             "check_reached": reached[0] if (reached := check_reach.of(check)) else None,
+            "not_verified": not_verified(rec) or None if state == "not verified" else None,
             "review": review_word(seen := review_of(rec)), "reviewed_by": seen.get("by"),
             **({k: rec["review"].get(k) for k in ("since", "waiting_for", "until")} |
                {"being_reviewed": owed.being_made(self.p, rec.get("work_run") or rec["run_id"]) or None} if owed.is_owed(rec) else {}),

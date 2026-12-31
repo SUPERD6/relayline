@@ -313,6 +313,7 @@ ccx q run [--gate] | resume | tree | done q3 --ok 1   # 就绪的块并行跑；
                                     # 再用 ccx q done ID --ok 0 停掉自动重试（也会把已有运行记为做错）。
                                     # 停掉后不能用 --retry 放回队列，手动完成后用 ccx q done ID --ok 1。
 ccx q run --retry ID --force --reason "改了什么"  # 未手动停止且达上限后再试一次，也会绕过 routing.mode=off 和 self_first
+ccx q run --retry ID --if-run 运行编号  # 那一块最后一次还是这次运行时才开始（ccx 给出的命令自带）
 ccx q ls [--long]                   # 一块一行：id、状态、智能体、秒数、$（worktree 里做完还没落地的块显示 `unmerged`，
                                     # 附 `next: read its changes, ccx verify RUN --ok 1, then ccx q accept qN`，先给结论
                                     # 再合并；已给结论的只附 `next: ccx q accept qN`；某次派发没做完却在
@@ -323,8 +324,8 @@ ccx q confirm [q2 ... | --all]      # 项目的队列文件里不是 ccx 写的�
                                     # 删了队列文件、想要一个空队列：ccx q confirm deleted
 ccx q accept q1 q2 | --all-ready [--check CMD] [--dry-run]   # 把 worktree 里的块落地：按依赖顺序合并，每合并一块
                                     # 跑一次联合验收，失败就撤回这次合并；期间有人切走项目或提交了东西也撤回，
-                                    # 检查通过也不算验收（见 features.zh.md「安全边界」）；没做完、no_changes 的块拒绝；没验证的块要
-                                    # 点名才收，--all-ready 不收、只列出来；
+                                    # 检查通过也不算验收（见 features.zh.md「安全边界」）；没做完、no_changes 的块拒绝；没验证的块、
+                                    # 检查没测到改动的块要点名才收，--all-ready 不收、只列出来；
                                     # 冲突的块停下；从不 push，没有 --into-protected（用户同意）不合进 main；
                                     # 你否决过的 run（verify --ok 0）拒绝；撤回失败或验收改动了已跟踪文件时整批停下；
                                     # 合 worktree 当前检出的分支，detached / 被切走时拒绝（见 features.zh.md「安全边界」）

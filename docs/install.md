@@ -398,6 +398,7 @@ ccx q run --gate                      # dependents start only after your yes (`c
                                       # wait for the runner to stop and use ccx q done ID --ok 0 (judges it wrong).
                                       # --retry cannot restore a parked piece. Finish it and use ccx q done ID --ok 1.
 ccx q run --retry ID --force --reason "what changed"  # unparked, at the limit; also bypasses routing.mode=off and self_first
+ccx q run --retry ID --if-run RUN     # only while RUN is still that piece's last run (the commands ccx suggests have it)
 ccx q ls [--long]                     # one line a piece: id, state, agent, seconds, $ (a worktree piece not landed
                                       # yet shows `unmerged` with `next: read its changes, ccx verify RUN --ok 1,
                                       # then ccx q accept qN`, or `next: ccx q accept qN` once judged; an unfinished attempt
@@ -411,7 +412,7 @@ ccx q accept q1 q2 | --all-ready [--check CMD] [--dry-run]   # land worktree pie
                                       # switched the project or committed meanwhile (then not accepted, also when the
                                       # check passed; features.md, Safety); refuses
                                       # unfinished / no_changes pieces and stops a piece at a conflict; an unverified
-                                      # piece lands only when you name it, --all-ready leaves it out and lists it;
+                                      # piece, or one whose check misses its change, lands only when you name it: --all-ready lists it;
                                       # never pushes, never into main without --into-protected (the person's yes);
                                       # refuses a run you rejected (verify --ok 0); stops the batch when a rollback
                                       # fails or the check leaves edits in tracked files; merges the branch the
