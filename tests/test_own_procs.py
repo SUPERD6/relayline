@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from _own_procs import end_own, noted, written
+from _own_procs import end_own, noted, still_runs, written
 
 from ccx.runners import group_flags, proc_start
 
@@ -30,6 +30,19 @@ def test_only_the_process_with_the_noted_start_is_ended(child):
         child.wait(1)
     end_own(child.pid, start)
     child.wait(20)
+
+
+def test_a_number_someone_else_has_now_is_not_the_process_that_had_it(child):
+    """#2365: `ccx stop` was right that the agent had ended; the test asked for the number, which was in use again."""
+    start = proc_start(child.pid)
+    other = start[:-1] + str((int(start[-1]) + 1) % 10)
+    assert still_runs(child.pid, start)
+    assert still_runs(child.pid, None) and still_runs(child.pid, "")        # not known who it was: it counts as still there
+    assert not still_runs(child.pid, other)
+    assert not still_runs(None, start)
+    child.kill()
+    child.wait(20)
+    assert not still_runs(child.pid, start)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="process groups")

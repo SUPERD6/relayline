@@ -6,6 +6,7 @@ import sys
 import time
 from pathlib import Path
 
+from _own_procs import still_runs
 from test_ccx import FAKES, ROOT
 from test_stop import StopEnv, wait_for
 
@@ -17,13 +18,23 @@ class TestStopAll(StopEnv):
     def setUp(self):
         super().setUp()
         self.env.pop("CCX_PARENT_RUN", None)
+        self.starts = {}                                # {number: the start of the agent that had it}
 
     def agent(self, **env):
         rid = self.start_bg(FAKE_STATUS="hang", FAKE_HANG_S="60", **env)
         rec = wait_for(lambda: (r := self.record(rid)).get("pid") and r.get("session_id") and r)
         self.assertTrue(rec, rid)
         self.assertTrue(runners.pid_alive(rec["pid"]))
+        self.note(rec)
         return rid, rec["pid"]
+
+    def note(self, rec):
+        self.assertTrue(rec["pid_start"])
+        self.starts[rec["pid"]] = rec["pid_start"]
+
+    def assert_ended(self, pid):
+        """The agent, not its number: Windows gives that to a new process within moments (#2365)."""
+        self.assertFalse(still_runs(pid, self.starts[pid]), f"{pid} began {self.starts[pid]}, now {runners.proc_start(pid)}")
 
     def stop_ok(self, *args):
         result = self.ccx("stop", *args)
@@ -49,7 +60,7 @@ class TestStopAll(StopEnv):
         self.assertCountEqual([r["run_id"] for r in out["stopped"]], agents)
         for row in out["stopped"]:
             self.assertTrue(row["stopped"] and row["closed_by"], row)
-            self.assertFalse(runners.pid_alive(agents[row["run_id"]]))
+            self.assert_ended(agents[row["run_id"]])
             self.assertNotIn("nothing to stop", row.get("why") or "")
             self.assertEqual(row["kind"], "user_stopped", row)     # `killed`: whether this stop or the run's ccx was first (#2068)
             self.assertIn(row["run_id"], row["resume"])
@@ -121,11 +132,11 @@ class TestStopAll(StopEnv):
         try:
             out = self.stop_ok(parent)
             self.assertTrue(out["stopped"])
-            self.assertFalse(runners.pid_alive(pid))
+            self.assert_ended(pid)
             row, = out["children"]
             self.assertEqual(row["run_id"], child)
             self.assertTrue(row["stopped"] and row["closed_by"], row)
-            self.assertFalse(runners.pid_alive(child_pid))
+            self.assert_ended(child_pid)
             self.assertTrue(runners.pid_alive(other_pid))
         finally:
             self.ccx("stop", child)
@@ -141,7 +152,7 @@ class TestStopAll(StopEnv):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         out = json.loads(result.stdout)
         self.assertEqual([r["run_id"] for r in out["stopped"]], [rid])
-        self.assertFalse(runners.pid_alive(pid))
+        self.assert_ended(pid)
         self.assertEqual([r["run_id"] for r in out["stop_unknown"]], [remote])
         self.assertIn("12345", out["stop_unknown"][0]["hint"])
         self.assertTrue((folder / "stop.request").exists())
@@ -272,7 +283,7 @@ class TestStopAll(StopEnv):
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
             out = json.loads(result.stdout)
             self.assertEqual([r["run_id"] for r in out["stopped"]], [other])
-            self.assertFalse(runners.pid_alive(other_pid))
+            self.assert_ended(other_pid)
             self.assertCountEqual([r["run_id"] for r in out["stop_unknown"]], [parent, caller])
             for row in out["stop_unknown"]:
                 self.assertIn("lead", row["hint"])
@@ -336,7 +347,8 @@ class TestStopAll(StopEnv):
             q = wait_for(running)
             self.assertTrue(q)
             rid = q["items"][0]["live"]
-            pid = self.record(rid)["pid"]
+            pid = (rec := self.record(rid))["pid"]
+            self.note(rec)
             qid = q["runner"]["run_id"]
             if all_runs:
                 out = self.stop_ok("--all")
@@ -346,7 +358,7 @@ class TestStopAll(StopEnv):
                 self.assertTrue(out["stopped"], out)
                 row, = out["children"]
                 self.assertEqual((row["run_id"], row["stopped"]), (rid, True))
-            self.assertFalse(runners.pid_alive(pid))
+            self.assert_ended(pid)
             proc.communicate(timeout=10)
             self.assertEqual(len(self.calls()), 1)
             if all_runs:
