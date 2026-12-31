@@ -484,7 +484,7 @@ def _not_the_last(p, root: Path, it: dict, record: dict, state: str = "rejected"
     new = max(later, key=lambda r: (at(others[r]), r))
     why = f"{new} is a newer run of {item_id} in {root}, and that one is what the piece is now"
     if (others[new].get("verdict") or {}).get("ok") is False:
-        on = rid if work is record else new                # from a run that only read, going on would only read again
+        on = new if record.get("mode") == "read" and others[new].get("mode") == "write" else rid                # from a run that only read, going on would only read again
         return {"why": f"{why}; you judged it wrong",
                 "next": f"the verdict on {rid} is written; {item_id} stays {state}. To go on from {on}: "
                         f'ccx resume {on} --brief-file FILE (what is still to do), then judge that run'}
