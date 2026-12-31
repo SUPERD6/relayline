@@ -2198,6 +2198,10 @@ def _end_shape_ok(snap: dict) -> bool:
     return after is None or (isinstance(after, dict) and isinstance(after.get("untracked"), list))
 
 
+class HalfMoved(ValueError):
+    """An undo or an accept was killed while a file of the project was moved away, and only a preview was asked for."""
+
+
 class UndoRecordError(ValueError):
     """A record `ccx undo` has to read cannot be used (#964, #978). Raised before any file is touched."""
 
@@ -3309,12 +3313,14 @@ def undo_exit(out: dict) -> int:
 
 
 def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
-         authorize=None) -> dict:
+         authorize=None, recover_files: bool = True) -> dict:
     """See _undo. #1234: `apply` holds the merge lock of the run's project (landing.landing, which `ccx q accept` and
     `ccx autonomy merge --apply` hold) from its first look at the files to its last record: while an accept's joint
     check runs there, putting files back would change the tree it is checking. Turned away at once then (`busy`,
     `refused`: exit 2), nothing changed. The dry run looks without it. A snapshot that cannot be read is _undo's to
-    say, as before."""
+    say, as before. A preview can forbid automatic recovery of interrupted file changes."""
+    if apply and not recover_files:
+        raise ValueError("only a preview can disable file recovery")
     if apply:
         try:
             repo = json.loads((p.runs / run_id / "undo.json").read_text(encoding="utf-8"))["repo"]
@@ -3333,7 +3339,7 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
                 return undo_busy(run_id, e)
     if authorize is not None:
         raise ValueError("cannot lock the project without a valid undo snapshot")
-    return _undo(p, run_id, apply, wrong, piece)
+    return _undo(p, run_id, apply, wrong, piece, recover_files=recover_files)
 
 
 def _undo(p: Paths, run_id: str, *args, **kwargs) -> dict:
@@ -3354,7 +3360,8 @@ def _recovered(p: Paths, repo: Path, names: list[str], locked: bool) -> bool:
 
 
 def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
-          expected_snapshot: str | None = None, check_plan=None, grant_preview: bool = False) -> dict:
+          expected_snapshot: str | None = None, check_plan=None, grant_preview: bool = False,
+          recover_files: bool = True) -> dict:
     """Put back the files a write run changed. Dry run unless apply. New files are moved aside, not deleted.
     All of it or nothing: what the run changed and somebody changed again since in the same place stops it (`changed_since`); in
     other places only the run's part goes (`joined`). What else appeared or
@@ -3415,7 +3422,14 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         if _names_of(end["untracked"]) is None:
             raise _bad_record(run_id, name, "after.untracked", end["untracked"], base)
     before_untracked = at_start | set(between)
-    if not git_failed and _recovered(p, repo, undoback.beside(repo, base, [*sorted(before_untracked), *changed], untracked), apply):
+    beside = undoback.beside(repo, base, [*sorted(before_untracked), *changed], untracked) if not git_failed else []
+    # A confirmation preview must neither repair an interrupted swap nor
+    # interpret its missing file as the user's edit. The CLI can recover it.
+    if not recover_files and any(not os.path.lexists(undoback.far(repo) / n) for n in beside):
+        raise HalfMoved(f"an interrupted file change needs attention. Inspect the files first. "
+                         f"The terminal command ccx undo {run_id} can restore a missing file before previewing. "
+                         f"（上次文件变更中断，请先检查文件。终端里的 ccx undo {run_id} 可能在预览前放回缺失的文件。）")
+    if beside and recover_files and _recovered(p, repo, beside, apply):
         rc_d, changed, added = _added_since(repo, base, snap.get("head"), snap.get("start_index"))
         rc_u, untracked = _git_z(repo, "ls-files", "--others", "--exclude-standard")
         git_failed = rc_d != 0 or rc_u != 0
@@ -3544,8 +3558,9 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     # a later run may have changed a left file under its other spelling
     other_names = [n for n, r in pairs.items() if r in held and n != r]
     if mixed := [n for n in mixed if kind.get(n) != "dir"]:              # changed again since: what fits together is taken out all the same
-        joined_in, out_already = undoback.Join(repo, base, ends, of_group, p.runs / began_in, index_start, after_it,
-                                                {n: over[n] for n in staged_only if n in over}).each([n for n in mixed if n not in {*pairs, *pairs.values(), *staged_pairs, *staged_pairs.values(), *hidden}])
+        join = undoback.Join(repo, base, ends, of_group, p.runs / began_in, index_start, after_it,
+                             {n: over[n] for n in staged_only if n in over}, apply=apply)
+        joined_in, out_already = join.each([n for n in mixed if n not in {*pairs, *pairs.values(), *staged_pairs, *staged_pairs.values(), *hidden}])
         mixed = [n for n in mixed if n not in joined_in and n not in out_already]
         left, late_tracked, late_new = ([n for n in x if n not in joined_in] for x in (left, late_tracked, late_new))
         loose = {n: x for n, x in loose.items() if n not in joined_in and n not in out_already}

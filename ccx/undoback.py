@@ -495,11 +495,12 @@ class Join:
     """The files as they would be without what these runs did in them, where the later changes are in other lines (ccx/without.py)."""
 
     def __init__(self, repo: Path, base: str, ends: list[dict] | None, runs: list[dict], began: Path, start: str | None, loose: dict[str, tuple],
-                 held: dict[str, tuple[str, str | None]]):
+                 held: dict[str, tuple[str, str | None]], *, apply: bool):
         """`ends`: how the last runs left the files; `runs`: the undo.json of all of them, the last one last; `began`: the run that began it; `start`: names the
         index then; `loose`: those that git did not track, from `touched`; `held`: those that somebody had staged before one of the runs
         did it again, from `staged_by_runs`: that version is the one that counts."""
         self.repo, self.base, self.began, self.start, self.loose, self.held = repo, base, began, start, loose, held
+        self.apply = apply
         self.end, self.sizes = ends[-1] if ends else {}, {}
         for said in runs:
             self.sizes |= {n: mark[0] for n, mark in (said.get("wrote") or {}).items() if mark}
@@ -589,7 +590,9 @@ class Join:
                 if (to := without.join(self._text(then[1]) if then else end, was_in, start)) is None:
                     return None
                 if to != was_in:
-                    blob = _git(self.repo, "hash-object", "-w", "--stdin", data=to).decode("ascii").strip()
+                    # The dry run needs the entry's identity, never a new object.
+                    flags = ("-w",) if self.apply else ()
+                    blob = _git(self.repo, "hash-object", *flags, "--stdin", data=to).decode("ascii").strip()
             row = row if (row := f"{to_mode} {blob} 0") != entry[0] else None
         to_run = runs if os.name == "nt" or n in self.loose or runs != (left[0] == b"100755") else before[0] == b"100755"
         said = [hashlib.sha256(x).hexdigest() + ("+x" if r else "") for x, r in ((now, runs), (text, to_run))]

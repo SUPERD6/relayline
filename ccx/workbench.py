@@ -8,7 +8,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import socket
 import threading
 import time
@@ -17,12 +16,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import board, decisions as queue_decisions, desk_seen, holds, ledger, metering, needsyou, queue, runners, runroot, viewdata, viewreader
-from . import leadview, notin, waiting, wholejob, workbench_history, workspace
+from . import leadview, notin, waiting, wholejob, workbench_history
 from .assessment import asks, assess, review_gap, review_of
 from .gitpaths import _group
+from .viewdata import RUN_ID as RUN_ID, visible_run as _read_run
 from .workbench_history import parent as _parent
 
-RUN_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
 ATTENTION = ("asks", "stuck", "review", "unverified", "partial", "rework", "blocked", "quota", "stale",
              "conflict", "undo_partial", "undo_unknown")
 ORDER = (*ATTENTION, "running", "queued", "message", "answered", "accepted", "rejected", "undone", "history")
@@ -371,36 +370,11 @@ class Entry:
                 "to_land": self.to_land(),
                 "checked_tree": rec.get("checked_tree"), "end_tree": self.end, "related": related,
                 "tracked_tree": (self.after or {}).get("tree"),
-                "handoffs": viewdata.handoff_history(rd, self.root)[-5:],
+                "handoffs": viewdata.handoff_history(rd, self.root)[-5:] if rec or item else [],
                 "attempts": [{**{k: a.get(k) for k in ("agent", "model", "effort", "ae_usd", "usage_partial")},
                               "seconds": None if a.get("seconds_unknown") else a.get("seconds")}
                              for a in rec.get("attempts") or [] if isinstance(a, dict)],
                 "usage": _totals(rec), "chain": _dict(rec.get("cost_chain")) or None}
-
-
-def _read_run(rd, rid, scratch, demo, locations, rec=None):
-    if not isinstance(rid, str) or not RUN_ID.fullmatch(rid):
-        return None
-    directory = rd.p.runs / rid
-    f = directory / "run.json"
-    if rec is None:
-        rec = rd.json_file(f)
-    if not isinstance(rec, dict) or rec.get("run_id") != rid or not isinstance(rec.get("cwd"), str):
-        if f.exists():
-            raise ValueError("incomplete run")
-        return None
-    if (rec.get("ephemeral") or rec.get("dismissed") or str(rec.get("label") or "").startswith(viewdata.INTERNAL)
-            or not demo and ledger.is_eval({**rec, "no_ab": _dict(rec.get("route")).get("no_ab")})):
-        return None
-    cwd = rec["cwd"]
-    if not Path(cwd).is_absolute() or directory.is_symlink() or f.is_symlink():
-        return None
-    # Many runs share the same checkout. Resolve it once per scan, never reuse it to authorize a later click.
-    if cwd not in locations:
-        owner = workspace.worktree_repo(cwd) or cwd
-        locations[cwd] = None if not demo and viewdata.is_scratch(owner, scratch) else runroot.project_root(cwd)
-    root = locations[cwd]
-    return (root, rec) if root else None
 
 
 def _bound_run(item):
@@ -443,6 +417,7 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
     rd.skipped.clear()                               # counted again below, for the files this page shows
     events = ledger.last_verdicts(rd.ledger_rows())
     runs, observed, locations = defaultdict(dict), {}, {}
+    starts = {}
     incomplete = 0
     try:
         folders = list(rd.p.runs.iterdir())
@@ -454,7 +429,11 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
     for d in folders:
         try:
             f = d / "run.json"
-            st = f.stat()
+            st, start = viewdata.record_or_start(d, now, since, scratch)
+            if st is None:
+                if start and (not scope or group(start.root) == group(scope)):
+                    starts[d.name] = start
+                continue
             record = rd.json_file(f, stat=st)
             recent = st.st_mtime >= since
             if not recent:
@@ -499,6 +478,9 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
                     rows[-1].row["actions"] = []
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
                 incomplete += 1           # e.g. a deeply nested end.json or undo.json: this entry only
+        for rid in linked:
+            if rid in starts and starts[rid].root == root:
+                del starts[rid]  # already represented by this queue
         for rid, rec in runs[root].items():
             if rid not in linked:
                 try:
@@ -535,6 +517,22 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
             e.row["project"], e.row["home"] = one["key"], str(root)        # home: where its queue and board are
             e.row["marks"] = desk_seen.marks(e.row, e.record, e.end)       # #1257: what "seen since" compares
         entries.update((e.row["key"], e) for e in rows)
+    # Append starts only after choosing project folders, queues and boards. A new folder gets a name
+    # on its row, not a selectable project or a project health check.
+    for rid, start in starts.items():
+        home = group(start.root)
+        entry = _run_entry(rd, start.root, rid, {}, {}, {}, now)
+        row = entry.row
+        row.update(run_id=rid, status="stale" if start.gone else "queued", at=start.at,
+                   owner_alive=False if start.gone else None, facts=assess(None),
+                   project=_project(home), home=str(start.root), start_project=home.name or str(home),
+                   title=start.title(viewdata.ui_lang(cfg)))
+        row["revision"] = _digest(row["revision"], row["status"], start.at)
+        row["marks"] = desk_seen.marks(row, None, None)
+        entries[row["key"]] = entry
+        if home in shown:
+            shown[home]["counts"][row["status"]] += 1
+            shown[home]["progress"]["total"] += 1
     tasks = sorted((e.row for e in entries.values()), key=lambda t: (ORDER.index(t["status"]), -(t["at"] or 0)))
     asks, unread = waiting.asks(rd.p, scope, scratch, rd.shut & rd.skipped.keys())
     incomplete += unread

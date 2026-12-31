@@ -30,7 +30,6 @@ from ..gitpaths import worktree_repo
 from ..gitstate import STALE_WHY, TURNS_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
-from ..runners import proc_start
 from ..rungs import split_rung
 from ..takeover_run import itself_since
 from ..stop import DispatchStopped, dispatch_guard
@@ -115,7 +114,21 @@ DEPS_IGNORED_WHY = ("`ccx batch` does not wait for dependencies: these tasks nam
                     "task's `cwd`, `tier`, `model`, `effort`, `review` or `reviewer`: it routes each piece itself and leaves `review` at its default (auto))")
 
 
-def _background(argv: list[str], p, procs: list | None = None, piped: str | None = None) -> dict:
+def _run_label(a) -> str:
+    return f"seat:{a.seat}" if getattr(a, "seat", None) else getattr(a, "label", None) or ""
+
+
+def _hidden_start(a, prev=None, *, after=None) -> bool:
+    if prev is not None:  # a resume keeps the original label and route
+        return ledger.hidden_on_list({**prev, "dismissed": None})      # that one was put away, not what goes on from it
+    from .. import handover
+    label = _run_label(a) or handover.label(after or {})
+    # --no-ab is still a command-line switch here. The run stores it in its route.
+    return ledger.hidden_on_list({**vars(a), "label": label, "route": {"no_ab": getattr(a, "no_ab", False)}})
+
+
+def _background(argv: list[str], p, procs: list | None = None, piped: str | None = None, *,
+                cwd=None, hidden=False) -> dict:
     """Re-run this exact command detached; the run id is fixed up front so the caller can poll it. `procs`, when
     given, gets the detached process (for `--bg --wait N`, which waits on it in the same call)."""
     from .common import detach
@@ -128,10 +141,19 @@ def _background(argv: list[str], p, procs: list | None = None, piped: str | None
     # its stdout is a log the waiting parent reads (_child_extras): always the whole result there; the parent hands
     # the lead the one line (ccx/leadview.py)
     word = personcheck.hand_on(p, [onlyperson.CAP_BG])
-    proc = detach(_without_wait(argv), log, {"CCX_RUN_ID": run_id, "CCX_LEAD_VIEW": "full",
-                                             **({onlyperson.CAP_BG: word} if word != "1" else {})}, piped=piped)
+    try:
+        proc = detach(_without_wait(argv), log, {"CCX_RUN_ID": run_id, "CCX_LEAD_VIEW": "full",
+                                                 **({onlyperson.CAP_BG: word} if word != "1" else {})}, piped=piped)
+    except OSError:
+        # mcp_jobs still checks for this log when it supplied the ID. Drop only the newly
+        # opened empty file after a failed detach. Lists rely on the marker, never on this.
+        with suppress(OSError):
+            if not log.is_symlink() and log.stat().st_size == 0:
+                log.unlink()
+        raise
+    start = ledger.note_background(log.parent, cwd, hidden, getattr(proc, "pid", None))
     if run_id == given:
-        if start := proc_start(proc.pid):      # first: whoever finds the number finds whose it is too (#1866)
+        if start:      # first: whoever finds the number finds whose it is too (#1866)
             (p.runs / run_id / "bg.start").write_text(start, encoding="ascii")
         (p.runs / run_id / "bg.pid").write_text(str(proc.pid), encoding="ascii")
     if procs is not None:
@@ -183,7 +205,7 @@ def _look_at_words(a) -> None:
         look(a.user_words_file)
 
 
-def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, brief_warnings: list | None = None,
+def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, cwd, hidden=False, brief_warnings: list | None = None,
                    base: dict | None = None, piped: str | None = None, before: str | None = None) -> int:
     """`--bg`: detach and print the run id. `--bg --wait N` (one call instead of `--bg` then `ccx show --wait`):
     the id goes to stderr at once (flushed: a lead whose tool call is cut off still has it), then this process waits
@@ -192,7 +214,7 @@ def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, brief_warnings: li
     once with the end of its log; refusals write a finished record (_bg_refused /
     _bg_not_delegated) and end it the same way."""
     procs: list = []
-    bg = _background(argv, p, procs, piped)
+    bg = _background(argv, p, procs, piped, cwd=cwd, hidden=hidden)
     if brief_warnings:
         bg["brief_warnings"] = brief_warnings
     if before:
@@ -1006,7 +1028,7 @@ def _run_task(a, admission, held) -> int:
         if not a.check and apply_mode(_run_spec(a, _brief(a)))["mode"] == "write":
             print(NO_CHECK_NUDGE, file=sys.stderr, flush=True)     # here, where the person sees it
         _ask_the_person(p, a, cfg, before, apply_mode(_run_spec(a, _brief(a)))["mode"], cap=True, agreed=bool(admission))
-        return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
+        return _bg_maybe_wait(sys.argv[1:], p, a.wait, cwd=a.cwd or os.getcwd(), hidden=_hidden_start(a, after=before), brief_warnings=brief_warnings,
                               base=_bg_base_preview(a), piped=text if piped else None,
                               before=getattr(a, "done_before", None))
     text = _brief(a)
@@ -1074,7 +1096,7 @@ def _run_task(a, admission, held) -> int:
         subagents = "off" if a.no_subagents else subagents_spec(a.subagents)
         # all that decides where the run starts, for the look below and for the run itself
         asked = dict(mode=mode["mode"], mode_source=mode["source"], mode_why=mode["why"], cwd=Path(a.cwd or os.getcwd()), caller=caller,
-                     escalate=False if a.no_escalate else None, label=f"seat:{a.seat}" if a.seat else (a.label or ""),
+                     escalate=False if a.no_escalate else None, label=_run_label(a),
                      fallback=not a.no_fallback, handover=bool(before), check=a.check, review=a.review, reviewer=a.reviewer,
                      risk=a.risk, given=given, **kw)
         if not dry_run:
@@ -1144,7 +1166,7 @@ def _run_task(a, admission, held) -> int:
     if a.bg:
         _look_at_words(a)
         jobcost.look(p, before, {**caps(a, cfg), "caps_agreed": bool(admission)}, ask=True, after=True)
-        return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
+        return _bg_maybe_wait(sys.argv[1:], p, a.wait, cwd=a.cwd or os.getcwd(), hidden=_hidden_start(a, after=before), brief_warnings=brief_warnings,
                               base=_bg_base_preview(a), piped=text if piped else None,
                               before=getattr(a, "done_before", None))
     lead = lead_session_id(caller)
@@ -1926,7 +1948,7 @@ def _cmd_resume(a, admission=None) -> int:
                         a.reviewer, a.review)
         piped = _brief(a) if a.brief == ["-"] and not a.brief_file else None       # first: nobody is asked for a task that is not there
         _ask_the_person(p, a, load_config(p), prev, prev.get("mode"), cap=True, agreed=bool(admission))
-        return _bg_maybe_wait(sys.argv[1:], p, a.wait, piped=piped)
+        return _bg_maybe_wait(sys.argv[1:], p, a.wait, cwd=prev.get("cwd"), hidden=_hidden_start(a, prev), piped=piped)
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
                   resume_overrides=tuple(k for k, said in (

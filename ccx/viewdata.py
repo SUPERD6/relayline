@@ -13,9 +13,9 @@ import re
 import shlex
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
-from . import agents, board, printed, projects, sessions, tidy
+from . import agents, board, ledger, printed, projects, runners, sessions, tidy
 from .assessment import not_seen_to_run, task_program
 from .gitpaths import _group, worktree_repo
 from .happened import UNDO_LISTS
@@ -27,7 +27,8 @@ if TYPE_CHECKING:
     from .config import Paths
     from .viewreader import Reader
 
-INTERNAL = ("review:", "quota-probe", "selftest", "handoff-from-transcript")
+INTERNAL = ledger.VIEW_INTERNAL
+RUN_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
 STALE_MIN = 10                # a running run with no write for this long may be stuck
 TITLE_MAX = 90
 TAIL_MAX = 800                # the check's last output (run_check keeps the same)
@@ -57,6 +58,85 @@ def shown_root(cwd: str | None) -> Path | None:
     return home and shown_project(home)
 
 
+class UnknownStart(ValueError):
+    """Something was started just now, and its marker does not tell for which project."""
+
+
+class BackgroundStart(NamedTuple):
+    root: Path
+    at: float
+    gone: bool
+
+    def title(self, lang) -> str:
+        if self.gone:
+            return "后台进程已退出，未找到运行记录" if lang == "zh" else "Background process gone without a run record"
+        return "后台任务准备中，等待首条运行记录" if lang == "zh" else "Background start awaiting its first run record"
+
+
+def record_or_start(folder: Path, now: float, since: float, scratch: list):
+    """Return (stat of run.json, pending start). Recheck a missing record once: its publication
+    while we looked for the marker beats even a damaged marker, without waiting for a child.
+    A marker that tells nothing is an UnknownStart; a record the system refuses is its own OSError."""
+    file = folder / "run.json"
+    try:
+        return file.stat(), None
+    except NotADirectoryError:
+        return None, None
+    except FileNotFoundError:
+        pass
+    try:
+        start = background_start(folder, now, since, scratch)
+    except (OSError, ValueError, RuntimeError) as e:
+        try:
+            return file.stat(), None
+        except FileNotFoundError:
+            raise UnknownStart(str(e)) from e
+    try:
+        return file.stat(), None
+    except FileNotFoundError:
+        return None, start
+
+
+def background_start(folder: Path, now: float, since: float, scratch: list) -> BackgroundStart | None:
+    """Only for a missing run.json. A reservation alone is not a job. A recent launch that cannot be
+    attributed to a project is counted as unreadable, never assigned to the project being viewed."""
+    if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{4}", folder.name) or folder.is_symlink():
+        return None
+    marker = folder / "bg.pending"
+    cutoff = max(since, now - STALE_MIN * 60)
+    try:
+        if marker.is_symlink():
+            raise ValueError("invalid background start")
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("run_id") != folder.name or not ledger.is_finite_num(data.get("ts")):
+            raise ValueError("invalid background start")
+        if data["ts"] > now + STALE_MIN * 60:
+            raise ValueError("invalid background time")
+    except FileNotFoundError:
+        return None                 # a reservation or a log opened before Popen is not a launch
+    except (OSError, ValueError, RecursionError):
+        # No trustworthy launch time. Even a damaged marker must age out of a project scan.
+        if marker.lstat().st_mtime < cutoff:
+            return None
+        raise
+    at, cwd = data["ts"], data.get("cwd")
+    if at < cutoff or data.get("hidden") is True:
+        return None
+    if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+        raise ValueError("unknown background start")
+    if is_scratch(worktree_repo(cwd) or cwd, scratch):     # as for run.json, before folding into the project
+        return None
+    root = project_root(cwd)
+    if not root or not root.is_dir():
+        raise ValueError("unknown project")
+    by = data.get("started_by") or {}
+    pid = by.get("pid") if isinstance(by, dict) else None
+    gone = type(pid) is int and 0 < pid < 2**31 and runners.starting(data) is False
+    if gone and runners.win_unread(pid, by.get("start")):
+        gone = False        # Windows can deny the process query. Leave liveness unknown.
+    return BackgroundStart(root, at, gone)
+
+
 def scratch_roots(p: Paths) -> list[Path]:
     """Where tests and evaluations work: the system's temporary folder. None when the hub itself is in it (a
     throwaway hub, e.g. an A/B round's: there everything is scratch, so nothing is set apart)."""
@@ -75,11 +155,12 @@ def is_scratch(path: str | Path | None, roots: list[Path]) -> bool:
     if not path:
         return False
     c = _work_folder(str(path))
-    return ".ccx" in c.parts or any(c == _resolved(str(r)) or _resolved(str(r)) in c.parents for r in roots)
+    return ".ccx" in c.parts or any(c == resolved(str(r)) or resolved(str(r)) in c.parents for r in roots)
 
 
 @functools.lru_cache(maxsize=4096)
-def _resolved(path: str) -> Path:                   # the page asks every 3 s about the same few hundred folders
+def resolved(path: str) -> Path:
+    """Cached path for comparing recorded folders in views. Keep the spelling on error. Never use it to authorize work."""
     try:
         return Path(path).resolve()
     except (OSError, RuntimeError):                 # RuntimeError: a symlink loop (3.11, 3.12)
@@ -90,7 +171,7 @@ def _resolved(path: str) -> Path:                   # the page asks every 3 s ab
 def _work_folder(path: str) -> Path:
     """`path` resolved; a ccx worktree counts as its repository: with worktree.location = inside it is under
     <repo>/.ccx too (#1198)."""
-    c = _resolved(path)
+    c = resolved(path)
     if ".ccx" in c.parts:                           # only then: this runs for every record at session start
         with contextlib.suppress(RuntimeError):     # a symlink loop
             c = worktree_repo(c) or c
@@ -98,7 +179,32 @@ def _work_folder(path: str) -> Path:
 
 
 def project_key(root: Path) -> str:
-    return "p" + hashlib.sha1(str(_resolved(str(root))).lower().encode("utf-8")).hexdigest()[:10]
+    return "p" + hashlib.sha1(str(resolved(str(root))).lower().encode("utf-8")).hexdigest()[:10]
+
+
+def visible_run(rd: Reader, rid: str, scratch: list[Path], demo: bool, locations: dict, rec=None) -> tuple[Path, dict] | None:
+    """The checkout and record for a run shown by the API and workbench, before either scopes it to a project."""
+    if not isinstance(rid, str) or not RUN_ID.fullmatch(rid):
+        return None
+    directory = rd.p.runs / rid
+    f = directory / "run.json"
+    if rec is None:
+        rec = rd.json_file(f)
+    if not isinstance(rec, dict) or rec.get("run_id") != rid or not isinstance(rec.get("cwd"), str):
+        if f.exists():
+            raise ValueError("incomplete run")
+        return None
+    if ledger.hidden_on_list(rec, demo=demo):
+        return None
+    cwd = rec["cwd"]
+    if not Path(cwd).is_absolute() or directory.is_symlink() or f.is_symlink():
+        return None
+    # Many runs share the same checkout. Resolve it once per scan, never reuse it to authorize a later click.
+    if cwd not in locations:
+        owner = worktree_repo(cwd) or cwd
+        locations[cwd] = None if not demo and is_scratch(owner, scratch) else project_root(cwd)
+    root = locations[cwd]
+    return (root, rec) if root else None
 
 
 def brief_of(run_dir: Path, rd: Reader | None = None) -> str:
@@ -132,13 +238,17 @@ def said(text) -> str:
     return redact_words(str(text or ""), commits=True)
 
 
-def _clip(s, n: int) -> str:
+def clip(s, n: int) -> str:
+    """The first n characters for display, followed by an ellipsis only when something was left out."""
     s = str(s or "")
     return s if len(s) <= n else s[:n] + "…"
 
 
+_clip = clip  # The workbench and quota view still use the old name.
+
+
 def _field(v) -> str:
-    return _clip(v if isinstance(v, str) else "" if v is None else str(v), CONV_FIELD)
+    return clip(v if isinstance(v, str) else "" if v is None else str(v), CONV_FIELD)
 
 
 def ui_lang(cfg: dict) -> str | None:
@@ -199,7 +309,7 @@ def undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
 def catalog_of(rd: Reader) -> dict[Path, dict]:
     """The `ccx projects` catalog by resolved folder (read again only when the file changes)."""
     cat = rd.json_file(projects.store(rd.p)) or {}
-    return {_resolved(str(e["path"])): e for e in cat.get("projects") or [] if isinstance(e, dict) and e.get("path")}
+    return {resolved(str(e["path"])): e for e in cat.get("projects") or [] if isinstance(e, dict) and e.get("path")}
 
 
 def handoff_history(rd: Reader, root: Path) -> list[dict]:

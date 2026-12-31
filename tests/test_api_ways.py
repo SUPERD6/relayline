@@ -203,6 +203,8 @@ def test_there_is_one_way_in():
     for me, found in imports.items():
         if me != "api" and me not in rule["behind"]:
             assert found & set(rule["behind"]) == set(), f"{me} goes past ccx/api.py"
+        else:
+            assert not found & {"ui", "workbench"}, f"{me} gets an answer from a page"
     for me, also in rule["front"].items():
         past = {x for x in imports[me] if (x in imports or " " in x) and x not in ("", "commands")} - {"api", *also}
         assert "api" in imports[me] and not past, f"{me} goes past ccx/api.py: {past}"

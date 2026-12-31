@@ -45,6 +45,26 @@ def test_staged_in_the_same_line_stops_it(proj):  # noqa: F811
     assert staged(proj) == held and "mine" in held
 
 
+def test_preview_of_a_staged_join_leaves_the_git_object_store_alone(proj):  # noqa: F811
+    from ccx import landed
+
+    start(proj)
+    run = write(proj, sets("a.txt", 10, b"two\n"))
+    person(proj.work, "a.txt", 30, b"mine\n")
+    proj.git("add", "a.txt")
+    held = staged(proj)
+    objects = proj.work / ".git" / "objects"
+    before = {p for p in objects.rglob("*") if p.is_file()}
+    assert before
+    for preview in (landed.proposed_undo, landed.preview):
+        assert preview(Paths(proj.hub), run)["joined"] == ["a.txt"]
+        assert staged(proj) == held
+        assert {p for p in objects.rglob("*") if p.is_file()} == before
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and out["applied"], out
+    assert staged(proj).encode() == LINES.replace(b"line 30\n", b"mine\n").strip()
+
+
 def test_staged_in_another_line_it_stays_staged(proj):  # noqa: F811
     start(proj)
     run = write(proj, sets("a.txt", 10, b"two\n") + "; open('new.txt','w').write('n')")

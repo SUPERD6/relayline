@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from contextlib import closing
@@ -78,6 +79,120 @@ class TestReads(AdapterEnv):
             self.assertIn("does not show that a test ran", row["proof_why"])
 
     # ---- real jobs ----
+
+    def test_a_preview_never_recovers_an_interrupted_file_swap(self):
+        from ccx import landed, runpreview, swap, workspace
+
+        path = self.work / "a.py"
+        path.write_bytes(b"x = 0\n")
+        for args in (["add", "--", "a.py"], ["commit", "-q", "-m", "track a.py"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        rid = self.go("--review", "off", "edit x", FAKE_WRITE="a.py=x = 1")
+        old = swap.aside(path)
+        os.replace(path, old)  # Simulate an interruption after moving the original.
+        body = old.read_bytes()
+        row = self.row(rid)
+        reply = self.api.call("undo", dict(job=rid, seen=row["rev"], request_id="peek", lang="en"), ME)
+        self.assertFalse(path.exists(), "the preview put a file back in the working tree")
+        self.assertEqual(old.read_bytes(), body)
+        self.assertEqual(reply["error"]["code"], "cannot", reply)
+        self.assertIn("interrupted", reply["error"]["say"])
+        with self.assertRaisesRegex(LookupError, "interrupted"):
+            runpreview.undo_preview(self.p, rid)
+        with self.assertRaisesRegex(ValueError, "interrupted"):
+            landed.preview(self.p, rid)
+        self.assertFalse(path.exists())
+        self.assertEqual(old.read_bytes(), body)
+        self.assertFalse((self.p.runs / rid / "undone.json").exists())
+        # The existing terminal recovery route still sees the file first.
+        workspace.undo(self.p, rid)
+        self.assertEqual(path.read_bytes(), body)
+        self.assertFalse(old.exists())
+
+    def test_a_leftover_beside_a_file_that_is_there_stops_no_preview(self):
+        """An earlier undo put the file back and was killed before it took its own copy away: nothing is missing."""
+        from ccx import runpreview, swap
+
+        path = self.work / "a.py"
+        path.write_bytes(b"x = 0\n")
+        for args in (["add", "--", "a.py"], ["commit", "-q", "-m", "track a.py"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        rid = self.go("--review", "off", "edit x", FAKE_WRITE="a.py=x = 1")
+        old = swap.aside(path)
+        old.write_bytes(b"x = 0\n")
+        now = path.read_bytes()
+        reply = self.api.call("undo", dict(job=rid, seen=self.row(rid)["rev"], request_id="peek", lang="en"), ME)
+        self.assertNotIn("error", reply)
+        self.assertEqual(runpreview.undo_preview(self.p, rid)["restore"], ["a.py"])
+        self.assertEqual((path.read_bytes(), old.read_bytes()), (now, b"x = 0\n"))
+
+    def test_a_record_the_system_refuses_is_a_job_that_cannot_be_read(self):
+        """Not a start that nobody can place: it stays on the person's list for as long as it is there (#1566)."""
+        rid, stat = self.record(), Path.stat
+
+        def refused(path, *a, **kw):
+            if path == self.p.runs / rid / "run.json":
+                raise PermissionError(13, "refused")
+            return stat(path, *a, **kw)
+
+        with mock.patch.object(Path, "stat", refused):
+            self.assertIn(rid, [r["id"] for r in self.ask("look", {"only": ["jobs"]})["jobs"]])
+            self.assertEqual(self.api.call("job", {"id": rid}, ME)["error"]["code"], "unreadable")
+
+    def test_look_job_and_undo_preview_without_either_page(self):
+        """A fresh interpreter, so an import by some earlier test cannot hide a dependency on a page (#2234)."""
+        rid = self.go("--review", "off", "add x", FAKE_WRITE="a.py=x = 1;b.py=y = 2")
+        other = self.work.parent / "other"
+        (other / ".git").mkdir(parents=True)
+        theirs = self.record(cwd=str(other))
+        live = self.record(state="running", ok=False, result=None, ccx_pid=os.getpid())
+        for hidden in ({"dismissed": True}, {"ephemeral": True}, {"label": "review:old"},
+                       {"route": {"no_ab": True}}, {"cwd": str(self.work / ".ccx" / "try")}):
+            self.record(**hidden)
+        script = """
+import os
+import sys
+from pathlib import Path
+
+root, rid, theirs, live = sys.argv[1:]
+sys.path.insert(0, root)
+sys.modules["ccx.ui"] = sys.modules["ccx.workbench"] = None
+from ccx.api import Api, Caller
+from ccx.config import Paths
+
+api = Api(Paths(Path(os.environ["CCX_HUB"])))
+person = api.at(Caller("person"))
+ai = api.at(Caller("ai", "claude", Path.cwd()))
+trial = {"trial": True}
+assert {r["id"] for r in person.call("look", trial)["data"]["jobs"]} == {rid, live, theirs}
+assert {r["id"] for r in ai.call("look", trial)["data"]["jobs"]} == {rid, live}
+assert ai.call("job", dict(trial, id=theirs))["error"]["code"] == "not_found"
+for job in (live, rid):
+    row = person.call("job", dict(trial, id=job))["data"]["job"]
+    assert row["id"] == job
+    args = dict(trial, job=job, seen=row["rev"], request_id=job)
+    assert ai.call("undo", args)["error"]["code"] == "not_allowed"
+    reply = person.call("undo", dict(args, lang="en"))
+    if job == live:
+        assert reply["error"]["code"] == "cannot", reply
+        assert "still at work" in reply["error"]["say"], reply
+    else:
+        assert reply["ok"], reply
+        done = reply["data"]["done"]
+        assert not done["did"] and "a.py" in done["confirm"]["say"], done
+        assert Path("a.py").read_bytes() == b"x = 1"
+        # A new request must check again. The finished job now overlaps a later edit.
+        Path("a.py").write_bytes(b"x = 3")
+        refused = person.call("undo", dict(args, request_id="edited", lang="en"))
+        assert refused["error"]["code"] == "cannot", refused
+        assert "a.py" in refused["error"]["say"] and "changed again" in refused["error"]["say"], refused
+"""
+        result = subprocess.run([sys.executable, "-c", script, str(Path(__file__).resolve().parents[1]), rid, theirs, live],
+                                cwd=self.work, env=self.env, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+        self.assertEqual((self.work / "a.py").read_bytes(), b"x = 3")
+        self.assertEqual((self.work / "b.py").read_bytes(), b"y = 2")
+        self.assertFalse((self.p.runs / rid / "undone.json").exists())
 
     def test_a_reviewed_change(self):
         rid = self.go("--review", "on", "--check", "exit 0", "add x to a.py", FAKE_WRITE="a.py=x = 1")

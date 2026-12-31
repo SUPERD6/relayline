@@ -75,7 +75,6 @@ import hmac
 import importlib
 import json
 import os
-import posixpath
 import re
 import secrets
 import sys
@@ -84,21 +83,21 @@ import time
 import traceback
 from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
-from . import agents, board, console, grants, keptgit, lead, leadview, ledger, notin, personcheck, printed, quotaview
-from . import sessions, ui_grants, uiactions, wholejob
+from . import agents, board, console, grants, lead, leadview, ledger, notin, personcheck, printed, quotaview
+from . import runpreview, sessions, ui_grants, uiactions, wholejob
 from . import queue as wq
 from .assessment import check_status, late_problems, not_seen_to_run, receipt_ok, review_gap, review_of, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, hub_away, load_config
 from .jsonfile import atomic_json
 from .metering import is_finite_num, cost_unknown, of_reviews, own_usd
 from .needsyou import _act, _who_rung, accept_btn, is_test, not_in, queue_token_act, waiting
-from .outlived import outlived
 from .pagebuttons import _btn, _button_key, _op, person_kind
-from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
-from .runners import git_exe, real_objects
+from .workspace import canonical, worktree_repo
+from .runpreview import (JUDGE_DIFF_MAX, JUDGE_TEXT_MAX, UNDO_SAYS, RunUnreadable,
+                         no_record as _no_record, record_unreadable as _record_unreadable)
 from .cliparts import CANNOT_READ
 from .quotaview import quota_view
 from .runroot import project_root  # noqa: F401  (moved out so non-UI callers skip this module; ui.project_root stays, #1527)
@@ -106,11 +105,12 @@ from .takeover_run import hands
 from .stopreasons import NOT_WRONG  # stop reasons that say nothing about the work; ui.NOT_WRONG stays (#1527)
 from .uiactions import ACT_TTL_S, SAY_MAX
 from .viewdata import (
-    CONV_FIELD, CONV_MSG_CHARS, CONV_MSGS_MAX, INTERNAL, JUDGE_FILES_MAX, UNDO_LIST_MAX, _activity_ts,
-    _board_ts, brief_of, catalog_of, check_view, cli_of, _clip, _field, handoff_history, is_demo, is_scratch,
-    _max_machine, month_start, project_key, _q, _reply_address, _resolved, run_activity, scratch_roots, _session_file,
-    _short, shown_project, shown_root, ui_lang, undo_state, _waits,
+    CONV_FIELD, CONV_MSG_CHARS, CONV_MSGS_MAX, INTERNAL, _activity_ts,
+    _board_ts, brief_of, catalog_of, check_view, cli_of, clip as _clip, _field, handoff_history, is_demo, is_scratch,
+    _max_machine, month_start, project_key, _q, _reply_address, resolved as _resolved, run_activity, scratch_roots, _session_file,
+    _short, record_or_start, shown_project, shown_root, ui_lang, undo_state, _waits,
 )
+from .viewdata import UNDO_LIST_MAX  # noqa: F401  (only the preview uses it now, ccx/runpreview.py; ui.UNDO_LIST_MAX stays)
 from .viewreader import Reader, _later, board_entries
 from .waitcount import WAITING_TTL_S, waiting_hint  # noqa: F401  (moved so a session start skips this module; ui.waiting_hint stays, #1686)
 
@@ -357,93 +357,8 @@ def fill(argv: list[str], given: dict | None) -> list[str]:
 STEP = {"sent": 0, "working": 1, "self": 2, "check": 3, "review": 4, "verdict": 5, "done": 6}
 
 
-def _record_unreadable(run_id: str) -> str:
-    # neutral: the card reads a list `ccx undo` may not need, so the terminal either says why or just undoes
-    return f'ccx cannot read this run\'s undo record: use "ccx undo {run_id}" in a terminal to check it or undo there'
-
-
-UNDO_SAYS = ("cannot_undo", "not_checked", "only_its_copy", "still_in_project_note", "joined_note", "staged_lost_note")      # whole lines of the confirm box
-
-
 def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
-    """What the page's "Undo this run" would do now, from `ccx undo <id>`'s own dry run, for the confirm box.
-    LookupError (said on the page) when the page must not offer it: the run or a link going on from it is running,
-    it was undone already, git cannot list the files, or the undo would also put back files this run did not leave
-    changed (a later commit, the person's own edits elsewhere, other runs' work: `ccx undo` restores everything
-    that differs from the run's base). Those go to the terminal, where the dry run lists them first. Checked when
-    the button is prepared and again just before it runs."""
-    from .landed import said_whole, undo
-    from .workspace import chain_running
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id or ""):
-        raise LookupError("bad run id")
-    run_dir = p.runs / run_id
-    patience = ledger.Patience()
-    rec, why = ledger.look_record(run_dir / "run.json", patience=patience)
-    if rec is None:
-        raise LookupError(f"no ccx run {run_id}" if why == ledger.MISSING else
-                          f"{ledger.cannot_read(run_id)}: reload in a moment, or `ccx undo {run_id}` in a terminal")
-    if rec.get("state") == "running":
-        raise LookupError("this run is running again: undo it after it has finished")
-    if said := outlived({**rec, "run_id": run_id}):
-        raise LookupError(f"{said}: undo it after that has ended")
-    if (run_dir / "undone.json").exists():
-        raise LookupError("this run was undone already: reload")
-    busy, unread = chain_running(p, run_id, patience) or (None, None)
-    if unread:
-        raise LookupError(f"{ledger.cannot_read(unread)}, so nobody can tell whether a run works on these files now: "
-                          f"try again in a moment, or `ccx undo {run_id}` in a terminal says more")
-    if busy:
-        raise LookupError(f"run {busy} goes on from this one and is running, or its agent still is: undo after it has finished")
-    try:
-        dry = undo(p, run_id, apply=False)
-    except UndoRecordError as e:                # the reason and the ways out are long: the terminal shows them
-        raise LookupError(_record_unreadable(run_id)) from e
-    except (OSError, ValueError, KeyError) as e:
-        raise LookupError(f"ccx undo could not read this run's snapshot: {e}") from e
-    if dry.get("git_error"):
-        raise LookupError(dry["git_error"])
-    if dry.get("in_project"):
-        raise LookupError(f"{dry['in_project']}. `ccx undo {run_id}` in a terminal has it all")
-    if dry.get("nothing_to_undo"):
-        raise LookupError(dry["nothing_to_undo"])
-    if dry.get("changed_since"):
-        raise LookupError(dry["apply_blocked"])
-    if dry.get("also_undone"):                # #890: the page would undo more than the run it shows
-        raise LookupError(f"undo would also undo run(s) {', '.join(dry['also_undone'])}, which went on from this one. "
-                          f"`ccx undo {run_id}` in a terminal lists everything first")
-    if hidden := dry.get("hidden_from_git"):  # the confirm box has no place to say what stays: terminal
-        raise LookupError(f"undo would leave files as the run left them, because git was told to take them for unchanged "
-                          f"({', '.join(hidden[:5])}{f' and {len(hidden) - 5} more' if len(hidden) > 5 else ''}). "
-                          f"`ccx undo {run_id}` in a terminal lists everything first")
-    dry = said_whole(dry)
-    only_index = [x for x in dry.get("unstage") or [] if x not in dry["move_aside"] and x not in (dry.get("aliases") or {})]
-    if only_index:                            # #896: index-only changes still require a terminal
-        raise LookupError(f"undo would also take files out of the git index that it neither puts back nor moves "
-                          f"({', '.join(only_index[:5])}). `ccx undo {run_id}` in a terminal lists everything first")
-    if dry.get("apply_blocked"):
-        raise LookupError(dry["apply_blocked"])
-    card = judge(p, run_id)
-    if card.get("note") == "j_bad_record":
-        raise LookupError(_record_unreadable(run_id))
-    own = card.get("changed")
-    if own is None:
-        raise LookupError(f"ccx has no record of the tree this run left, so the page cannot check what undo would "
-                          f"touch: `ccx undo {run_id}` in a terminal lists it first")
-    fold = (lambda s: s.casefold()) if os.name == "nt" else (lambda s: s)
-    unseen = [n for k in ("line_ends", "untracked", "joined") for n in dry.get(k) or []]     # the run's too, but git shows no change of it in these
-    mine = {fold(x) for x in (*(c["path"] for c in own), *unseen)}
-    touched = [*dry["restore"], *dry["move_aside"]]      # real names already (git -z), not C-quoted (#1034)
-    extra = [x for x in touched if fold(x) not in mine]
-    if extra:
-        more = f" and {len(extra) - 5} more" if len(extra) > 5 else ""
-        raise LookupError(f"undo would also put back files this run did not leave changed ({', '.join(extra[:5])}"
-                          f"{more}): a later commit, your own edits or another run's work. `ccx undo {run_id}` in a "
-                          "terminal lists everything first; undo there if that is what you want")
-    if full:  # A protected preview must show and bind every path, including those after the classic page's limit.
-        return dry
-    return {"restore": list(dry["restore"])[:UNDO_LIST_MAX],
-            "move_aside": list(dry["move_aside"])[:UNDO_LIST_MAX],
-            "chain_from": dry.get("chain_from"), **{k: dry[k] for k in UNDO_SAYS if k in dry}}
+    return runpreview.undo_preview(p, run_id, full=full, read_change=judge)
 
 
 def merge_preview(p: Paths, argv: list[str]) -> None:
@@ -863,6 +778,14 @@ def _run_of(it: dict, recs: dict) -> str | None:
     return live if live in recs else it.get("run")
 
 
+def _queued_piece(it, title):
+    return {"id": _sid(it["id"]), "run_id": it.get("run"), "title": title, "worker": it.get("agent") or it.get("to"),
+            "model": "", "status": "queued", "step": STEP["sent"], "skip": [], "secs": 0,
+            "usd": float(it.get("cost_usd") or 0), "tokens": 0, "live": False, "summary": it.get("summary") or "",
+            "files": [], "check": None, "review": None, "verdict": None, "attempts": 0, "rungs": [], "native": [],
+            "act": None, "ctl": [], "ts": it.get("added")}
+
+
 def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, now: float) -> list[dict]:
     items, earlier = q["items"], _earlier(rd)
     newer = wq.newer_runs(rd.p, q, rd.ledger_rows(), recs)
@@ -874,11 +797,7 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
         if rec:
             pc = piece_of_run(rd, rec, verdicts.get(rec["run_id"]), now, title, earlier)
         else:
-            pc = {"id": _sid(it["id"]), "run_id": it.get("run"), "title": title, "worker": it.get("agent") or it.get("to"),
-                  "model": "", "status": "queued", "step": STEP["sent"], "skip": [], "secs": 0,
-                  "usd": float(it.get("cost_usd") or 0), "tokens": 0, "live": False, "summary": it.get("summary") or "",
-                  "files": [], "check": None, "review": None, "verdict": None, "attempts": 0, "rungs": [], "native": [],
-                  "act": None, "ctl": [], "ts": it.get("added")}
+            pc = _queued_piece(it, title)
         pc["id"], pc["qid"] = _sid(it["id"]), it["id"]
         pc["usd"] = round(float(it.get("cost_usd") or pc["usd"] or 0), 6)
         st = it.get("status")
@@ -1205,6 +1124,34 @@ def measured_ref(rd: Reader) -> dict | None:
             "rows": [{k: r.get(k) for k in ("arm", "right", "usd_per_success")} for r in tb["rows"]]}
 
 
+def _ordinary_run(rec: dict) -> bool:
+    return not rec.get("ephemeral") and not str(rec.get("label") or "").startswith(INTERNAL)
+
+
+def _chat_scope(project: Path) -> Path:
+    """--project selects its checkout, even on another checkout's board. Never fall back up a missing path."""
+    return (project_root(str(project)) if project.is_dir() else None) or project
+
+
+def _task_folders(p: Paths, rd: Reader) -> set[Path]:
+    """Every folder the server knows a task could go to: the `ccx projects` catalog and the runs, of any age."""
+    folders, places = set(catalog_of(rd)), set()
+    for f in p.runs.glob("*/run.json"):
+        rec = rd.json_file(f)
+        if isinstance(rec, dict) and rec.get("run_id") == f.parent.name and _ordinary_run(rec):
+            cwd = rec.get("cwd")
+            if isinstance(cwd, str) and "\0" not in cwd:       # Windows with 3.13 would read it as a folder below ours
+                places.add(cwd)
+    for cwd in places:                               # once per folder, however many runs it had
+        try:
+            root = project_root(cwd)
+        except (OSError, ValueError, RuntimeError):  # one odd or closed folder never takes the page away
+            continue
+        if root:
+            folders.add(root)
+    return folders
+
+
 def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader | None = None,
             now: float | None = None, quota_wait: bool = True) -> dict:
     """Reads the configuration strictly: the buttons and the export use this too. Only a GET that draws the page
@@ -1220,23 +1167,29 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     booked = {r.get("run_id"): r for r in rows if not r.get("type")}
     verdicts = ledger.last_verdicts(rows)
     recs: dict[str, dict] = {}
+    scratch, starts, unread_starts = scratch_roots(p), {}, 0
     if p.runs.exists():
         for d in p.runs.iterdir():
             f = d / "run.json"
             try:
-                if f.stat().st_mtime < since:
-                    continue
-            except OSError:
+                st, start = record_or_start(d, now, since, scratch)
+            except (OSError, ValueError, RuntimeError):
+                unread_starts += 1
                 continue
-            rec = rd.json_file(f)
+            if start:
+                starts[d.name] = start
+            if st is None or st.st_mtime < since:
+                continue
+            rec = rd.json_file(f, stat=st)
+            if (not isinstance(rec, dict) or rec.get("run_id") != d.name) and (d / "bg.pending").exists():
+                unread_starts += 1           # a damaged first record must not bring the pending row back
+                continue
             if isinstance(rec, dict) and rec.get("run_id"):
                 if rec["run_id"] in booked and rec.get("state") != "running":
                     rec = {**rec, "quota_units": ledger.row_quota(booked[rec["run_id"]])}
                 recs[rec["run_id"]] = rec
     proj = project.resolve() if project else None
-    scratch = scratch_roots(p)
-    shown = {rid: r for rid, r in recs.items()
-             if not r.get("ephemeral") and not str(r.get("label") or "").startswith(INTERNAL)}
+    shown = {rid: r for rid, r in recs.items() if _ordinary_run(r)}
     mine = {s for r in recs.values() for s in [r.get("session_id"), *[a.get("session_id") for a in r.get("attempts") or []]] if s}
 
     # projects and their queues
@@ -1301,6 +1254,21 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             "ctl": [_btn("b_budget", ["ccx", "q", "budget", "{usd}", "--cwd", str(root)])],
             "hist": sorted(hist, key=lambda h: h.get("ts") or 0)[-40:]})
 
+    # Starts are display-only. Their folders do not supply queues, boards or handoff targets.
+    starts_by_project: dict[Path, list[dict]] = {}
+    for rid, start in starts.items():
+        top, at = top_of(start.root), start.at
+        if (proj and top != top_of(proj)) or rid in in_queue:
+            continue
+        title = f"{rid} · {start.title(ui_lang(cfg))}"
+        pc = _queued_piece({"id": rid, "run": rid, "added": at}, rid)
+        pc["status"] = "start_gone" if start.gone else "starting"
+        pc["test"] = False  # test starts have already been filtered out
+        starts_by_project.setdefault(top, []).append({
+            "id": _sid(f"run-{rid}"), "kind": "start", "title": title, "test": False,
+            "asked": at, "last": at, "lead": {"agent": None, "model": ""}, "helpers": [],
+            "spent": 0, "spent_unknown": 0, "budget": None, "pieces": [pc], "ctl": [], "hist": []})
+
     # the rest: one task per lead conversation (or per run when no lead is known)
     chains: dict[str, str] = {}
     piece_run: dict[str, str] = {}
@@ -1363,6 +1331,8 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     for root, tasks in tasks_by_root.items():
         if tasks:
             folders.setdefault(top_of(root), []).append(root)
+    for top in starts_by_project:
+        folders.setdefault(top, [])
     for top, homes in folders.items():
         # newest first: the switch-lead panel and its command are for the folder of the latest work
         homes.sort(key=lambda r: -max(t["last"] or t["asked"] or 0 for t in tasks_by_root[r]))
@@ -1377,27 +1347,44 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
                 if cur:
                     t["helpers"] = cur["helpers"]
                     t["lead"]["model"] = t["lead"]["model"] or cur["model"]
-        tasks.sort(key=lambda t: -(t["last"] or t["asked"] or 0))
         e = catalog.get(top) or next((catalog[r] for r in homes if r in catalog), None)
-        try:
-            sw = lead_switch(rd, homes[0], tasks)
-        except Exception:  # noqa: BLE001 — an odd handoff file never breaks the page
-            sw = {"current": None, "ctl": [], "periods": [], "switches": []}
+        sw = {"current": None, "ctl": [], "periods": [], "switches": []}
+        if homes:
+            try:
+                sw = lead_switch(rd, homes[0], tasks)
+            except Exception:  # noqa: BLE001 — an odd handoff file never breaks the page
+                pass
         for t in tasks:
             extra = lead_hist(sw, t)
             if extra:
                 t["hist"] = sorted(t["hist"] + extra, key=lambda h: h.get("ts") or 0)[-40:]
+        tasks.extend(starts_by_project.get(top, []))
+        tasks.sort(key=lambda t: -(t["last"] or t["asked"] or 0))
         projects.append({"id": project_key(top), "name": (e or {}).get("name") or top.name or str(top), "path": str(top),
                          "folders": [str(r) for r in homes if r != top],
-                         "tasks": tasks[:30], "test": is_scratch(top, scratch) or all(t["test"] for t in tasks),
+                         "tasks": _visible_tasks(tasks), "test": is_scratch(top, scratch) or all(t["test"] for t in tasks),
                          "rules": _rules(rd, e) if e else [], "level": _level(rd, e), "lead_switch": sw})
-    projects.sort(key=lambda pr: -max(t["last"] or t["asked"] or 0 for t in pr["tasks"]))
+    # The first project is the composer's initial choice. A start alone must never move it.
+    projects.sort(key=lambda pr: -next((t["last"] or t["asked"] or 0 for t in pr["tasks"] if t["kind"] != "start"), 0))
     running = running_now(projects)
     quiet = sorted((e for root, e in catalog.items() if not proj and top_of(root) not in folders),
                    key=lambda e: -float(e.get("last_active") or 0))
     others = [{"name": e.get("name"), "path": e.get("path"), "last": e.get("last_active"),
                "summary": _short(e.get("summary") or ""), "test": is_scratch(e.get("path"), scratch)}
               for e in quiet[:12]]
+    # A first task needs no run and goes to the repository, never to a start. The box beside a conversation sends to
+    # that conversation's checkout: a linked worktree's to the worktree, not to the repository it is listed under (#1174).
+    scope = _chat_scope(proj) if proj else None
+
+    def chat_target(root: Path) -> dict:
+        return {"id": project_key(root), "name": catalog.get(root, {}).get("name") or root.name or str(root),
+                "test": is_scratch(root, scratch), "scoped": scope is not None}
+
+    known = {scope} if scope else {top_of(root) for root in catalog}
+    if not known and not any(t["kind"] != "start" and not t["test"] for pr in projects if not pr["test"] for t in pr["tasks"]):
+        # Nothing to pick on the page (only older runs, tests or a start): the one repository known, if it is one.
+        known = {top_of(root) for root in _task_folders(p, rd)}
+    chat_default = chat_target(*known) if len(known) == 1 else None
 
     providers = set((cfg.get("providers") or {}).keys())
     week = [r for r in shown.values() if float(r.get("ts") or 0) >= now - 7 * 86400]   # a review is in its run's
@@ -1420,8 +1407,11 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             c = None
         if c:
             top = top_of(root)
+            here = scope and (root == top_of(scope) or (root == _resolved(str(proj)) and root not in catalog))
+            c["chat_target"] = chat_target(scope if here else root)      # the window's own folder, else the board's
             if top != root:                   # its own board and replies, listed under its repository (#1174)
                 c.update(group=project_key(top), name=f"{(catalog.get(top) or {}).get('name') or top.name} · {c['name']}")
+                c["chat_target"]["name"] = c["name"]
                 linked.setdefault(c["group"], []).append((root, c))
             convs.append(c)
     convs.sort(key=lambda c: -(c["last"] or 0))
@@ -1432,6 +1422,9 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         if not is_test(r, scratch):
             real_by_root.setdefault(top_of(root_of(r)), []).append(r)
     for pr in projects:
+        # A start can be listed before any task exists. It cannot supply a board to the map.
+        if all(t["kind"] == "start" for t in pr["tasks"]):
+            continue
         root = _resolved(pr["path"])
         try:
             maps.append(project_map(rd, p, pr, real_by_root.get(root, []), verdicts,
@@ -1453,10 +1446,11 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         sugs, n_sugs = [], 0
     return {
         "v": 1, "generated": now, "lang": ui_lang(cfg), "poll_s": POLL_S, "beat_s": BEAT_S, "demo": is_demo(p),
-        "unreadable_lines": sum(rd.skipped.values()) + unread,
+        "unreadable_lines": sum(rd.skipped.values()) + unread + unread_starts,
         "asks": asks,
         "billing": {"mode": billing["mode"]},
-        "start": start_hint(),                   # what an empty overview tells a new user to do first
+        # what an empty overview tells a new user to do first, and the project a first task would go to
+        "start": {**start_hint(), "chat": chat_default},
         "projects": projects, "running": running, "quota": quota_view(rd, quota_wait), "leads": current,
         "agents": workers,
         "maps": maps, "measured_ref": measured_ref(rd),
@@ -1480,6 +1474,18 @@ def today_view(rd: Reader, records, cfg: dict, scratch: list, now: float) -> dic
             "usd": round(sum(_usd(r) for r in runs), 4), **_usd_unknown(runs),
             "quota_units": round(sum(_quota_units(r, cfg) for r in runs), 6), "runs": len(runs),
             "waiting": waiting(rd.p, rd=rd), "scope": "delegated_runs", "basis": "run_start_local_date"}
+
+
+def _visible_tasks(tasks: list[dict]) -> list[dict]:
+    """Keep the newest 30 ordinary tasks, every start, and every older task with a stop target."""
+    visible, recent = [], 0
+    for task in tasks:  # already newest first across the project's worktrees
+        if task["kind"] != "start":
+            recent += 1
+            if recent > 30 and not any(pc.get("live") for pc in _walk(task["pieces"])):
+                continue
+        visible.append(task)
+    return visible
 
 
 def running_now(projects: list[dict]) -> list[dict]:
@@ -1542,22 +1548,6 @@ RUN_TEXT_MAX = 120_000
 CHAT_TTL_S = 60
 CHAT_COMMANDS = ("run", "say", "review", "discuss", "show")
 CHAT_COPY_COMMANDS = ("run", "say", "discuss")
-
-
-class RunUnreadable(FileNotFoundError):
-    """The run's record is there but cannot be read (#1566): answered like a missing one, but not called missing."""
-
-
-def _no_record(f: Path) -> FileNotFoundError:
-    rid = f.parent.name
-    try:
-        f.stat()                         # not `exists`: since Python 3.14 that says no for a closed folder too
-        there = True
-    except (FileNotFoundError, NotADirectoryError):
-        there = False
-    except OSError:                      # a folder closed to this user: nothing says that it is not there
-        there = True
-    return RunUnreadable(ledger.cannot_read(rid)) if there else FileNotFoundError(f"no ccx run {rid!r}")
 
 
 def _run_record(rd: Reader, rid: str) -> tuple[Path, dict]:
@@ -1775,184 +1765,8 @@ def full_run(rd: Reader, rid: str, after: int = 0, source: str = "") -> dict:
 
 
 # ------------------------------------------------------------------ U1: is the sub-agent's work right? (the card)
-JUDGE_DIFF_MAX = 60_000       # bytes of diff the card gets; beyond, it says "truncated"
-JUDGE_TEXT_MAX = 2000         # the agent's own verification text
-JUDGE_EXCLUDE_MAX = 200       # pre-existing untracked files left out of the diff by name
-GIT_TIMEOUT_S = 20
-_OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-
-
-def _read_json(f: Path):
-    try:
-        return json.loads(f.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
-def _git_read(repo: str, args: list[str], cap: int) -> tuple[bytes, bool, bool]:
-    """(output, truncated, ok) of one read-only git command in `repo`: at most `cap` bytes are kept, then git is
-    stopped. No pager, no prompt, no optional locks (git diff takes no lock on the index then), no window."""
-    import subprocess
-    from .winproc import CREATE_NO_WINDOW
-    env = real_objects({**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat",
-                        "PAGER": "cat"})
-    flags = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
-    try:
-        proc = subprocess.Popen([git_exe(repo), "-C", repo, "-c", "core.quotepath=off", "--no-pager", *args],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                env=env, **flags)
-    except OSError:
-        return b"", False, False
-    timer = threading.Timer(GIT_TIMEOUT_S, proc.kill)
-    timer.start()
-    try:
-        data = proc.stdout.read(cap + 1)
-        truncated = len(data) > cap
-        if truncated:
-            proc.kill()
-        proc.stdout.close()
-        rc = proc.wait(GIT_TIMEOUT_S)
-    except Exception:  # noqa: BLE001 — a hung or odd git gives the card a note, not a 500
-        proc.kill()
-        return b"", False, False
-    finally:
-        timer.cancel()
-    return data[:cap], truncated, truncated or rc == 0
-
-
-def _said_path(f: str, cwd: str | None, repo: str) -> list[str]:
-    """The spellings a file name the sub-agent reported may have in git's terms (relative to the repo top, forward
-    slashes): as given, and with the run's subfolder in front when it ran in one. A string operation only: the name
-    is never opened or resolved (an absolute name like //host/share/x would make Windows reach that host), only the
-    repo and cwd, which ccx itself wrote, are resolved. A name outside the repo comes back as given."""
-    s = str(f).strip().replace("\\", "/")
-    while s.startswith("./"):
-        s = s[2:]
-    if s.startswith("//"):                            # UNC or network name: never ours, never touched
-        return [s]
-    top = _resolved(repo).as_posix().rstrip("/")
-    fold = (lambda x: x.casefold()) if os.name == "nt" else (lambda x: x)
-    if PureWindowsPath(s).drive or s.startswith("/"):
-        norm = posixpath.normpath(s)
-        if fold(norm).startswith(fold(top) + "/"):
-            return [norm[len(top) + 1:]]
-        return [s]
-    out = [posixpath.normpath(s)]
-    if cwd:
-        sub = _resolved(cwd).as_posix().rstrip("/")
-        if fold(sub).startswith(fold(top) + "/"):
-            out.insert(0, posixpath.normpath(f"{sub[len(top) + 1:]}/{s}"))
-    return out
-
-
 def judge(p: Paths, run_id: str) -> dict:
-    """The decision card's evidence for one run, read only from that run's own records under <hub>/ccx/runs/<id>:
-    what the agent says (summary, verification, the files it names), what ccx ran (the check, its exit and last
-    output), and the change itself, from ccx's own snapshots: undo.json's base (the tree before the run, a chain's
-    first one for a fix round) to end.json's full tree (new files included) or else undo.json's `after` tree (tracked
-    files; new untracked files by name only). Never a diff against the live working tree; only `git diff` of two
-    object ids, which changes nothing. Old runs without snapshots get a note and the page keeps today's view."""
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id or ""):
-        raise ValueError("bad run id")
-    runs = p.runs.resolve()
-    run_dir = (p.runs / run_id).resolve()
-    if run_dir.parent != runs:
-        raise ValueError("bad run id")
-    rec, _ = ledger.look_record(run_dir / "run.json", ledger.SHOW_WAIT)
-    if rec is None:
-        raise _no_record(run_dir / "run.json")
-    res = rec.get("result") or {}
-    said = [str(x) for x in (res.get("files_changed") or []) if str(x).strip()][:JUDGE_FILES_MAX]
-    out = {"run_id": run_id,
-           "says": {"summary": _clip(res.get("summary") or rec.get("error"), JUDGE_TEXT_MAX),
-                    "verification": _clip(res.get("verification"), JUDGE_TEXT_MAX), "files": said},
-           "ran": check_view(rec.get("check")),
-           "changed": None, "diff": None, "truncated": False, "mismatch": None, "untracked_before": [],
-           "note": None, "chain_from": None, "source": None}
-    if rec.get("state") == "running":
-        out["note"] = "j_running"
-        return out
-    snap = _read_json(run_dir / "undo.json")
-    if not isinstance(snap, dict) or not snap.get("base"):
-        out["note"] = "j_read_only" if rec.get("mode") == "read" else "j_no_snapshot"
-        return out
-    end = _read_json(run_dir / "end.json")
-    after = snap.get("after") if isinstance(snap.get("after"), dict) else {}
-    base = str(snap.get("base") or "")
-    if isinstance(end, dict) and _OID.fullmatch(str(end.get("tree") or "")):
-        end_tree, out["source"] = str(end["tree"]), "end"
-    elif _OID.fullmatch(str(after.get("tree") or "")):
-        end_tree, out["source"] = str(after["tree"]), "after"
-    else:
-        out["note"] = "j_no_end"
-        return out
-    repo = str(snap.get("repo") or "")
-    if not _OID.fullmatch(base) or not repo or not Path(repo).is_dir():
-        out["note"] = "j_repo_gone"
-        return out
-    out["chain_from"] = snap.get("chain_from")
-    # only the lists the card uses (`after`'s only without end.json); a missing or null one is empty (#964, #978)
-    used = [snap.get("untracked"), after.get("untracked") if out["source"] == "after" else None]
-    lists = [_names_of([] if v is None else v) for v in used]
-    if None in lists:
-        out["note"] = "j_bad_record"
-        return out
-    before_untracked, now_untracked = lists
-    with keptgit.kept(snap, index=False):
-        raw, _, ok = _git_read(repo, ["diff", "--name-status", "-z", "--no-renames", base, end_tree], 1_000_000)
-    if not ok:
-        out["note"] = "j_repo_gone"
-        return out
-    bits = raw.decode("utf-8", errors="replace").split("\0")
-    changed, was_untracked = [], []
-    for st, path in zip(bits[0::2], bits[1::2]):
-        if not st:
-            continue
-        if out["source"] == "end" and st == "A" and path in before_untracked:
-            was_untracked.append(path)                # there before the run, untracked: can't tell if it changed
-            continue
-        changed.append({"path": path, "status": st[:1]})
-    if out["source"] == "after":                       # new untracked files: names only (contents not snapshotted)
-        changed += [{"path": x, "status": "?"} for x in sorted(now_untracked - before_untracked)]
-        # that tree has not the text of a file that grew too large to be copied (untracked.changed_commit)
-        changed += [{"path": x, "status": "M"} for x in sorted(set(after.get("big") or ()) - {c["path"] for c in changed})]
-        was_untracked += sorted(now_untracked & before_untracked)  # untracked before and after: can't tell
-        if now_untracked - before_untracked:
-            out["note"] = "j_untracked_names"
-    out["changed"] = changed[:JUDGE_FILES_MAX]
-    out["untracked_before"] = sorted(was_untracked)[:JUDGE_FILES_MAX]
-    spec = []
-    if was_untracked and out["source"] == "end":     # the `after` tree holds no untracked file: nothing to exclude
-        if len(was_untracked) <= JUDGE_EXCLUDE_MAX:
-            spec = ["--", ".", *[f":(exclude,literal){x}" for x in was_untracked]]
-        else:
-            out["note"] = "j_untracked_many"
-    from .changed import RAW, key_file_notes, key_files_of, left_out
-    with keptgit.kept(snap, index=False):
-        listed, more, ok = _git_read(repo, ["diff", "-z", *RAW, "-M", base, end_tree], 16_000_000)
-        keys = key_files_of(listed, snap)              # the page hands this diff to a reviewer too: they are only named there
-        diff, cut, ok = (b"", False, False) if more or not ok else _git_read(repo, [
-            "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative", "--submodule=short", base, end_tree,
-            *(spec or ["--", "."] if keys else spec), *left_out(keys)], JUDGE_DIFF_MAX)
-    if ok:
-        keys = [pair for pair in keys if not {n for n in pair if n} <= {*was_untracked}]
-        out["diff"], out["truncated"] = key_file_notes(keys) + diff.decode("utf-8", errors="replace"), cut
-    else:
-        out["note"] = out["note"] or "j_repo_gone"
-    fold = (lambda s: s.casefold()) if os.name == "nt" else (lambda s: s)
-    real = {fold(c["path"]): c["path"] for c in changed}
-    skip = {fold(x) for x in was_untracked}
-    named, extra = set(), []
-    for f in said:                                     # a name counts if any of its spellings is a real change
-        keys = [fold(x) for x in _said_path(f, rec.get("cwd"), repo)]
-        hit = [k for k in keys if k in real or k in skip]
-        named.update(hit[:1])
-        if not hit:
-            extra.append(f)
-    missing = [v for k, v in real.items() if k not in named]
-    if extra or missing:
-        out["mismatch"] = {"said_not_changed": extra[:JUDGE_FILES_MAX], "changed_not_said": missing[:JUDGE_FILES_MAX]}
-    return out
+    return runpreview.judge(p, run_id, diff_max=JUDGE_DIFF_MAX)
 
 
 # ------------------------------------------------------------------ U2 / I1: the agents' conversation (the board)
@@ -2328,6 +2142,10 @@ def execute_chat(p: Paths, argv: list[str], root: Path) -> dict:
         ledger.append_event(p, {"type": "ui_command_done", "via": "ui", "ts": time.time(), "run_id": rid,
                                 "command": argv[1], "exit": None, "error": str(exc)[:600]})
         return {"ok": False, "error": str(exc)[:600]}
+    if rid:
+        flags = argv[:argv.index("--")] if "--" in argv else argv
+        said = dict(zip(flags, flags[1:]))      # a button's command runs beside the hub's state and names its project here
+        ledger.note_background(log.parent, said.get("--cwd", root), ledger.hidden_on_list({"label": said.get("--label")}), proc.pid)
     ledger.append_event(p, {"type": "ui_command", "via": "ui", "ts": time.time(), "run_id": rid,
                             "command": argv[1], "pid": proc.pid, "log": str(log)})
 
@@ -3319,22 +3137,19 @@ class UI:
         """Select a server-known project, including one that has no board yet."""
         if pid and not _PID.fullmatch(pid):
             raise ValueError("bad project id")
-        roots = { project_key(r): r for r in catalog_of(self.reader) }
-        for f in self.p.runs.glob("*/run.json"):
-            rec = self.reader.json_file(f)
-            root = project_root(rec.get("cwd")) if isinstance(rec, dict) else None
-            if root:
-                roots[project_key(root)] = root
-        # the page names a repository for its linked worktrees (#1174): picking it runs commands in the repository
-        for root in list(roots.values()):
-            top = shown_project(root)
-            roots.setdefault(project_key(top), top)
-        if self.project:                              # --project: its own folder, also under the repository's id
-            root = project_root(str(self.project)) or self.project
-            roots[project_key(root)] = roots[project_key(shown_project(root))] = root
-        tops = {project_key(shown_project(root)) for root in roots.values()}
+        scope = _chat_scope(self.project) if self.project else None
+        if scope and (not pid or pid in (project_key(scope), project_key(shown_project(scope)))):
+            return scope
+        folders = _task_folders(self.p, self.reader)
+        # Projects are listed by repository; a linked worktree with a conversation is a target of its own (#1174).
+        # With --project, only that folder and the worktrees of its repository are.
+        tops = {project_key(top): top for top in map(shown_project, folders)}
         if not pid and len(tops) == 1:
-            return roots[tops.pop()]
+            return next(iter(tops.values()))
+        roots = {project_key(f): f for f in folders
+                 if not scope or f == _resolved(str(self.project)) or shown_project(f) == shown_project(scope)}
+        if not scope:
+            roots.update(tops)
         if pid not in roots:
             raise ValueError("select a project shown on the page")
         return roots[pid]
@@ -3423,9 +3238,14 @@ class UI:
         except (OSError, ValueError, RuntimeError):
             return False                              # a folder that cannot be looked at is not the previewed one
 
-    @staticmethod
-    def _same_chat_folder(job):
-        return job.get("folder_id") is not None and _chat_folder(job["root"]) == job["folder_id"]
+    def _same_chat_folder(self, job):
+        root = job["root"]
+        if job.get("folder_id") is None or _chat_folder(root) != job["folder_id"]:
+            return False
+        try:  # the folder can still exist even after its last selectable record disappeared
+            return self.chat_root(project_key(root)) == root
+        except (OSError, ValueError, RuntimeError):
+            return False
 
     def _check_chat_role(self, job):
         if job.get("role_preview"):
@@ -3516,6 +3336,8 @@ class UI:
         # The task picker groups worktrees. Reply IDs belong to one particular board, never to the group.
         targets = {}
         for project in data.get("projects") or []:
+            if not any(t["kind"] != "start" for t in project["tasks"]):
+                continue
             root = Path(project["path"])
             project["copy_version"] = self._copy_version(root, self.project or root)
             targets[project["id"], None] = (root, None, None, project["copy_version"])

@@ -350,7 +350,7 @@
     const panel = $("compose"), old = $("project"), draft = $("draft")?.value || "";
     try {
       panel.replaceChildren();
-      const projects = data.projects;
+      const projects = data.projects.filter(pr => pr.tasks.some(tk => tk.kind !== "start"));
       if (!projects.length && !(copyOnly && draft)) { add(panel, "p", t("af_empty")); return; }
       const select = add(add(panel, "label", t("runs_project")), "select");
       select.id = "project";
@@ -427,9 +427,9 @@
       }
     }
   }
-  const pieceName = p => [p.run_id || p.id, p.title].join(" · ");
+  const pieceName = p => [...new Set([p.run_id || p.id, p.title])].join(" · ");
   const pieceTag = p => p.run_id || short(p.title || p.id);   // runs often share a title; the run ID does not
-  const taskTitle = (pr, task) => [pr.name, task.folder, task.title || task.id].filter(Boolean).join(" · ");
+  const taskTitle = (pr, task) => [pr.name, task.folder, task.kind === "start" ? "" : task.title || task.id].filter(Boolean).join(" · ");
 
   // A refresh can remove a board altogether. Keep its unsent text with the original question,
   // never in a different project's reply box, even when the message numbers coincide.

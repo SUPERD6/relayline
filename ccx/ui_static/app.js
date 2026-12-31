@@ -14,7 +14,7 @@
   let RUNLIST = null, RUNPAGE = null, RUNERR = "", RUNBUSY = false, RUNSTAMP = 0, RUNDIFF = null;
   let RUNFILTER = {project: "", status: "", date: "", until: ""};
   let RUNPAGE_NO = 0;
-  let CHATDRAFT = "", CHATPROJECT = "", CHATPREP = null, CHATRESULT = null, CHATDRAWN = null;
+  let CHATDRAFT = "", CHATPROJECT = null, CHATPREP = null, CHATRESULT = null, CHATDRAWN = null;
   const CHATDRAFTS = new Map();       /* this tab only; never save a preview or its nonce */
   let CHATGEN = 0, CHATVISIT = 0;
   const buttonRuns = new Map();   /* one receipt per confirmed run, independent of selection and chat */
@@ -94,6 +94,7 @@
   function walk(list, f, chain) { for (const p of list || []) { f(p, chain || []); if (p.children) walk(p.children, f, (chain || []).concat([p])); } }
   function acts(list) { const out = []; walk(list, (p, ch) => { if (p.act) out.push({p, chain: ch}); }); return out; }
   function below(p) { return acts(p.children || []).length; }
+  function hasTask(tasks) { return tasks.some(tk => tk.kind !== "start"); }
   /* evaluations, tests and dismissed leftovers (marked `test` by ccx ui) are left out unless asked for */
   function view(d) {
     HIDDEN = 0;
@@ -108,7 +109,7 @@
         if (tk.test) { walk(tk.pieces, () => HIDDEN++); continue; }
         tasks.push(Object.assign({}, tk, {pieces: prune(tk.pieces)}));
       }
-      if (tasks.length) projects.push(Object.assign({}, pr, {tasks}));
+      if (tasks.length) projects.push({...pr, tasks, lead_switch: hasTask(tasks) ? pr.lead_switch : null});
     }
     return Object.assign({}, d, {projects, leads: (d.leads || []).filter(l => !l.test),
                                  discussions: (d.discussions || []).filter(x => !x.test),
@@ -117,7 +118,11 @@
   function findProject(id) { return ((D && D.projects) || []).find(x => x.id === id); }
   function findTask(pr, id) { return pr && pr.tasks.find(x => x.id === id); }
   function findPiece(list, id) { let hit = null; walk(list, (p, ch) => { if (p.id === id) hit = {p, chain: ch}; }); return hit; }
-  function taskTitle(tk) { return (tk.title || (tk.kind === "queue" ? t("queue_task") : t("untitled"))) + (tk.folder ? " · " + tk.folder : ""); }
+  function startStatus(p) { return p.status === "start_gone" ? t("st_start_gone") : t("st_starting"); }
+  function taskTitle(tk) {
+    if (tk.kind === "start") return tk.pieces[0].run_id + " · " + startStatus(tk.pieces[0]);
+    return (tk.title || (tk.kind === "queue" ? t("queue_task") : t("untitled"))) + (tk.folder ? " · " + tk.folder : "");
+  }
   function href(parts, s) { return "#/" + parts.map(encodeURIComponent).join("/") + (s ? "?sel=" + encodeURIComponent(s) : ""); }
 
   /* ---------- side bar ---------- */
@@ -417,7 +422,7 @@
      top: this week's spend as the ledger has it, by the rung each run used (other ways only from the published
      table); middle: the agents and what they said to each other; left: shared memory -> the runs whose brief carried
      a note -> how they ended; right: the receipts; bottom: who is good at what, once enough work was judged. */
-  function maps() { return ((D && D.maps) || []).filter(m => TESTS || findProject(m.id)); }
+  function maps() { return ((D && D.maps) || []).filter(m => hasTask(findProject(m.id)?.tasks || [])); }
   function mapHref(id) { return "#/map/" + encodeURIComponent(id); }
   /* the piece (and its task) that shows run `rid`, as a link; "" when it is not on the page */
   function pieceHref(pid, rid) {
@@ -434,19 +439,24 @@
   function renderMap(pid) {
     const ms = maps();
     // A project can still accept tasks when its map failed to load. Never substitute another project's map.
-    const pr = findProject(pid || history.state?.mapProject) || findProject(MAPPID)
-      || (ms.length ? findProject(busiest(ms).id) : D.projects[0]);
+    // Only what can be given work: a start without a record is no project yet, a board's project may have no map.
+    const able = D.projects.filter(x => hasTask(x.tasks));
+    const only = D.start?.chat?.scoped && D.start.chat;      /* a window for one folder has one target, maybe a worktree of the map's project */
+    const shown = id => able.find(x => x.id === id) || (!only && chatProjects().find(x => x.id === id));
+    const pr = able.length && (shown(pid || history.state?.mapProject) || shown(MAPPID)
+      || (CHATDRAFT && shown(CHATPROJECT))            /* a first run elsewhere does not take the text away */
+      || (ms.length ? findProject(busiest(ms).id) : able[0]));
     if (!pr) return renderOverview();                 /* nothing worked on yet: the overview's first steps */
     const m = ms.find(x => x.id === pr.id);
     MAPPID = pr.id;                                   /* the next poll keeps this project, it never jumps */
     if (!SNAP) {
       // Back to #/ must restore the map that was there before the first project switch.
       if (!pid && history.state?.mapProject !== pr.id) history.replaceState({...history.state, mapProject: pr.id}, "");
-      selectChatProject(pr.id);
+      selectChatProject((only || pr).id);
     }
     let h = banner() + `<h1 data-map-project="${esc(pr.id)}">${t("map_title", {p: pr.name})}</h1>` + todayHTML() + unreadHTML();
     if (m) h += `<p class="lead">${t("map_intro")}</p>`;
-    if (D.projects.length > 1) h += `<nav class="mapproj" aria-label="${esc(t("projects"))}">` + D.projects.map(x =>
+    if (able.length > 1) h += `<nav class="mapproj" aria-label="${esc(t("projects"))}">` + able.map(x =>
       `<a class="chip${x.id === pr.id ? " cur" : ""}" href="${mapHref(x.id)}"${x.id === pr.id ? ` aria-current="page"` : ""}>${esc(x.name)}</a>`).join("") + `</nav>`;
     if (!m) return h + `<p class="lead" role="note">${t("map_unavailable")}</p>`;
     return h + mapWaitHTML() + `<div class="map"><section class="m-top">${mapSpendHTML(m)}</section>`
@@ -1171,6 +1181,14 @@
     return [...groups.keys()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b)).map(k => [k, groups.get(k)]);
   }
   function renderTask(pr, tk, chainIds) {
+    if (tk.kind === "start") {  // no record to establish a lead, a worker, or a workflow yet
+      const p = tk.pieces[0];
+      $("main").innerHTML = banner() + `<div class="crumbs"><a href="#/all">${t("overview")}</a> › <a href="${href([pr.id])}">${esc(pr.name)}</a></div>
+        <section class="card" id="drawer"><h1 class="what">${esc(p.run_id)} · <span class="st">${startStatus(p)}</span></h1>
+        <p class="lead">${p.status === "start_gone" ? t("start_check") : t("start_wait")}</p>
+        <details><summary class="piece">${t("start_details")}</summary><p class="mono btext">${esc(pr.path)} · ${clock(tk.asked)}</p></details></section>`;
+      return;
+    }
     let node = null, chain = [];
     if (chainIds.length) {
       const f = findPiece(tk.pieces, chainIds[chainIds.length - 1]);
@@ -1578,11 +1596,36 @@
     }
     return "/#/all";
   }
+  function chatProjects() {
+    if (D.start?.chat?.scoped) return [D.start.chat];      /* the folder the person opened, also one in a temporary folder */
+    const projects = (D.projects || []).filter(pr => hasTask(pr.tasks));
+    // A board can precede the first run. Only its dispatch target belongs in this picker.
+    const ids = new Set(projects.map(p => p.id));
+    for (const p of [D.start?.chat, ...convs().filter(c => !c.group).map(c => c.chat_target)]) {
+      const last = p === D.start?.chat && !projects.length;      /* the only place there is, hidden from the lists or not */
+      if (!p || (!TESTS && p.test && !last) || ids.has(p.id)) continue;
+      projects.push(p);
+      ids.add(p.id);
+    }
+    return projects;
+  }
+  /* A linked worktree is listed under its repository. Its own conversation page sends to it, and the box names it there and while it is chosen. */
+  function boards() { return ALL?.conversations || []; }      /* also the hidden ones: a link of the map opens them */
+  function chatFolder(id) { return boards().find(c => c.chat_target.id === id)?.chat_target; }
+  function pageFolder() { const {r} = route(); return r[0] === "conv" ? boards().find(c => c.id === r[1])?.chat_target : null; }
+  function chatProject(id) { return chatProjects().find(p => p.id === id) || chatFolder(id); }
+  /* `null` before the first visit chooses, "" when the person has to choose again. Text no project holds stays in the box. */
   function selectChatProject(pid, retarget = false) {
+    if (CHATPROJECT === "" && CHATDRAFT && !retarget) return;      /* looking at another page is no choice */
+    if (pid && !chatProject(pid)) pid = "";
     if (pid !== CHATPROJECT) {
-      if (CHATPROJECT) CHATDRAFTS.set(CHATPROJECT, {text: CHATDRAFT, mode: CHATMODE});
+      const gone = !pid && CHATPROJECT && !chatProject(CHATPROJECT), loose = !CHATPROJECT && CHATDRAFT;
+      if (gone) {
+        CHATDRAFTS.delete(CHATPROJECT);
+        CHATDRAFT = roleDraft(CHATDRAFT)?.task ?? CHATDRAFT;      /* the role was that project's */
+      } else if (CHATPROJECT) CHATDRAFTS.set(CHATPROJECT, {text: CHATDRAFT, mode: CHATMODE});
       const saved = CHATDRAFTS.get(pid);
-      if (retarget && !saved?.text) {
+      if (gone || loose || (retarget && !saved?.text)) {
         // A read restriction follows the task. An explicit write selection belongs to its project.
         if (CHATMODE === "write") CHATMODE = "";
       } else {
@@ -1599,6 +1642,12 @@
       api("/api/roles?project=" + encodeURIComponent(pid)).then(r => {
         if (visit === CHATVISIT) { CHATROLES = r.roles || []; repaintChat(); }
       }).catch(() => { if (visit === CHATVISIT) { CHATROLES = []; repaintChat(); } });
+    }
+  }
+  function checkChatProject() {
+    if (CHATPROJECT && !chatProject(CHATPROJECT)) {
+      selectChatProject("");
+      repaintChat();   // a focused draft suppresses the usual page redraw
     }
   }
   function chatOutcome() {
@@ -1631,6 +1680,7 @@
     return null;
   }
   async function previewChat() {
+    if (!CHATPROJECT) return;
     CHATRESULT = null;
     const project = CHATPROJECT, text = CHATDRAFT, generation = ++CHATGEN;
     const wrapped = roleDraft(text);
@@ -1654,11 +1704,14 @@
   }
   function chatPanel() {
     if (SNAP) return "";
-    const projects = D.projects || [];
-    if (!CHATPROJECT && projects.length) selectChatProject(projects[0].id);
+    const projects = chatProjects();
+    if (CHATPROJECT === null && projects.length && (projects[0].tasks || projects[0].id === D.start?.chat?.id))
+      selectChatProject(projects[0].id);
+    for (const p of [pageFolder(), chatFolder(CHATPROJECT)]) if (p && !projects.some(x => x.id === p.id)) projects.push(p);
+    const choose = CHATPROJECT ? "" : `<option value="" selected disabled>${t("chat_select_project")}</option>`;
     const roleButtons = CHATROLES.length ? `<div class="chat-roles" role="group" aria-label="${t("chat_roles")}"><span>${t("chat_roles")}</span> ${CHATROLES.map(r => `<button class="btn" data-chat-role="${esc(r.name)}" title="${esc(r.spec)}">${esc(r.name)}</button>`).join(" ")}</div>` : "";
-    return `<section class="card ui-chat"><h2>${t("chat_title")}</h2><p>${t("chat_rule")}</p><label for="chat-project">${t("runs_project")}</label><select id="chat-project">${projects.map(p => `<option value="${esc(p.id)}"${p.id === CHATPROJECT ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select>${roleButtons}<label for="chat-input">${t("chat_input")}</label><textarea id="chat-input" maxlength="4000" rows="4">${esc(CHATDRAFT)}</textarea><button class="btn" data-chat="preview">${t("chat_preview")}</button>`
-      + (CHATPREP ? `<div class="cmd"><p>${t("chat_will")}</p><pre>${esc(CHATPREP.cmd)}</pre>${CHATPREP.main_repo ? `<p role="note">${t("chat_in_main", {name: CHATPREP.main_repo})}</p>` : ""}${CHATPREP.role ? `<p>${esc(CHATPREP.role.spec)}</p><pre>${esc(JSON.stringify(CHATPREP.role.effective_defaults))}</pre>${CHATPREP.role.notice ? `<p role="note">${esc(CHATPREP.role.notice)}</p>` : ""}<pre>${esc(CHATPREP.brief)}</pre>${chatModeHTML()}` : ""}<p>${t("chat_estimate")}: ${CHATPREP.estimate === "unknown" ? t("runs_unknown") : usd(CHATPREP.estimate)} · ${t("chat_ttl")}</p><button class="btn primary" data-chat="confirm">${t("chat_confirm")} · <bdi>${esc(findProject(CHATPROJECT)?.name || CHATPROJECT)}</bdi></button></div>` : "")
+    return `<section class="card ui-chat"><h2>${t("chat_title")}</h2><p>${t("chat_rule")}</p><label for="chat-project">${t("runs_project")}</label><select id="chat-project">${choose}${projects.map(p => `<option value="${esc(p.id)}"${p.id === CHATPROJECT ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select>${roleButtons}<label for="chat-input">${t("chat_input")}</label><textarea id="chat-input" maxlength="4000" rows="4">${esc(CHATDRAFT)}</textarea><button class="btn" data-chat="preview"${CHATPROJECT ? "" : " disabled"}>${t("chat_preview")}</button>`
+      + (CHATPREP ? `<div class="cmd"><p>${t("chat_will")}</p><pre>${esc(CHATPREP.cmd)}</pre>${CHATPREP.main_repo ? `<p role="note">${t("chat_in_main", {name: CHATPREP.main_repo})}</p>` : ""}${CHATPREP.role ? `<p>${esc(CHATPREP.role.spec)}</p><pre>${esc(JSON.stringify(CHATPREP.role.effective_defaults))}</pre>${CHATPREP.role.notice ? `<p role="note">${esc(CHATPREP.role.notice)}</p>` : ""}<pre>${esc(CHATPREP.brief)}</pre>${chatModeHTML()}` : ""}<p>${t("chat_estimate")}: ${CHATPREP.estimate === "unknown" ? t("runs_unknown") : usd(CHATPREP.estimate)} · ${t("chat_ttl")}</p><button class="btn primary" data-chat="confirm">${t("chat_confirm")} · <bdi>${esc(chatProject(CHATPROJECT)?.name || CHATPROJECT)}</bdi></button></div>` : "")
       + chatOutcome() + `</section>`;
   }
   function repaintChat() {
@@ -1707,7 +1760,7 @@
       return;
     }
     if (!CHATPREP) return;
-    const {nonce, cmd} = CHATPREP, of = {cmd, project: findProject(CHATPROJECT)?.name || ""};
+    const {nonce, cmd} = CHATPREP, of = {cmd, project: chatProject(CHATPROJECT)?.name || ""};
     CHATPREP = null;
     let result;
     try { result = await post("/api/chat/run", {nonce}); } catch (err) { result = {error: err.message}; }
@@ -1736,7 +1789,10 @@
     if (!sameRoute && (!r.length || r[0] === "map" || document.querySelector("#main [data-map-project]"))) {
       CHATGEN++; CHATPREP = null;
     }
-    if (key !== lastRoute) { if (r[0] === "conv" && r[1]) selectChatProject(r[1]); lastRoute = key; filt = "all"; sel = s || null; RUNERR = ""; RUNSTAMP = 0; }
+    if (key !== lastRoute) {
+      if (r[0] === "conv" && r[1]) selectChatProject(pageFolder()?.id || "");
+      lastRoute = key; filt = "all"; sel = s || null; RUNERR = ""; RUNSTAMP = 0;
+    }
     else if (s && pending !== s) { sel = s; }
     pending = s;
     renderSide(r);
@@ -1842,7 +1898,7 @@
       const root = document.documentElement, dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
       root.dataset.theme = dark ? "light" : "dark"; try { localStorage.setItem("ccx-theme", root.dataset.theme); } catch (x) { /* ok */ } return;
     }
-    if (el.dataset.do === "tests") { TESTS = !TESTS; try { localStorage.setItem("ccx-tests", TESTS ? "1" : ""); } catch (x) { /* ok */ } D = view(ALL); render(); return; }
+    if (el.dataset.do === "tests") { TESTS = !TESTS; try { localStorage.setItem("ccx-tests", TESTS ? "1" : ""); } catch (x) { /* ok */ } D = view(ALL); checkChatProject(); render(); return; }
     if (el.dataset.do === "copy") { const c = $("cmdtext"); if (c) copy(c.textContent, el); return; }
     if (el.dataset.filt) { filt = el.dataset.filt; render(); return; }
     if (el.dataset.more) { expanded[el.dataset.more] = 1; render(); return; }
@@ -1935,6 +1991,7 @@
     const changed = stableSig(got) !== stableSig(ALL) || OFFLINE;
     ALL = got; D = view(got); OFFLINE = false; lastOk = Date.now();
     retireStaleAcceptance();
+    checkChatProject();
     return changed;
   }
   /* U5: new to-dos are read out by screen readers through the one live region outside the redrawn page */

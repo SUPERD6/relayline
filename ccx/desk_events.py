@@ -73,6 +73,8 @@ def _state(p, entry, now):
         return _decision(entry, "有问题等你回答")
     if status == "stuck" and entry.parent:
         return _stuck("讨论已达到连续发言上限", "board_limit", row.get("at"), now)
+    if status == "stale" and not rec and row.get("owner_alive") is False:
+        return _stuck("后台进程已退出，未找到运行记录", "process_gone", row.get("at"), now)
     if facts.get("execution") == "running":
         if status == "running":
             return {"state": "running", "summary": "任务正在进行"}
