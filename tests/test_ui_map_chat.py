@@ -297,3 +297,30 @@ def test_a_refusal_that_comes_after_another_project_was_chosen_is_still_said(map
     b.evaluate("refused = true")
     b.wait_for("document.querySelector('.ui-chat [role=status]')?.textContent.includes('busy elsewhere')")
     assert "shop-api" in b.evaluate("document.querySelector('.ui-chat [role=status]').textContent")
+
+
+def test_a_link_that_comes_while_the_person_types_is_shown_after(map_page):
+    """While nothing is new the box is not drawn again; what came in meanwhile is said once the person has left it."""
+    b, _, _ = map_page
+    b.evaluate("""const originalFetch = window.fetch, reply = d => Promise.resolve(new Response(JSON.stringify(d), {status: 200}));
+        window.href = null; window.asked = 0;
+        window.fetch = (url, opts) => url === '/api/chat/run' ? reply({ok:true, started:true, pending:true, href, result_url:'/api/chat/result/one'})
+          : url === '/api/chat/result/one' ? (asked++, reply({ok:true, pending:true, href}))
+          : url !== '/api/data' ? originalFetch(url, opts)
+          : originalFetch(url, opts).then(async r => {      // its clock alone has the page drawn again every time (#2362)
+              const d = await r.json(); d.today.until = 0; return new Response(JSON.stringify(d), {status: 200}); });
+        draft('first');""")
+    b.wait_for("!!document.querySelector('[data-chat=confirm]')")
+    b.evaluate("document.querySelector('[data-chat=confirm]').click()")
+    b.wait_for("!!document.querySelector('.ui-chat [role=status]') && asked > 0")
+    b.evaluate("window.box = document.querySelector('.ui-chat'); window.before = asked")
+    b.wait_for("asked >= before + 3")
+    assert b.evaluate("document.querySelector('.ui-chat') === box")
+    b.evaluate("document.getElementById('chat-input').focus(); href = '/runs/r-1'; before = asked")
+    b.wait_for("asked >= before + 3")          # it was told of the link, and the next time it is nothing new
+    assert b.evaluate("document.querySelector('.ui-chat') === box && document.activeElement.id === 'chat-input'")
+    b.evaluate("document.activeElement.blur()")
+    b.wait_for("!!document.querySelector('.ui-chat [role=status] a')")
+    b.evaluate("box = document.querySelector('.ui-chat'); before = asked")
+    b.wait_for("asked >= before + 3")
+    assert b.evaluate("document.querySelector('.ui-chat') === box")
