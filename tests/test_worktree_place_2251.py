@@ -189,6 +189,9 @@ class TestPlace(AcceptEnv):
             guard.approve(gid, type("Person", (), {"name": "test:person", "__call__": lambda self, said: grants.VERIFIED})())
         return gid
 
+    def yes_is(self, gid):
+        return grants.read_rows(grants.ledger_path(Paths(self.hub)))[gid]["state"]
+
     def test_a_yes_is_not_used_up_while_the_folder_is_gone(self):
         run = ("run", "--to", "codex", "--tier", "T1", "--mode", "write", "--review", "off", "--no-escalate", "--worktree", "--cwd", str(self.work),
                "edit shared.txt")
@@ -200,16 +203,13 @@ class TestPlace(AcceptEnv):
                 gid = self.a_yes(argv, strength)
             n = 2 if argv[0] == "q" else 1
             with_yes = (*argv[:n], "--grant", gid, *argv[n:])
-
-            def state():
-                return grants.read_rows(grants.ledger_path(Paths(self.hub)))[gid]["state"]
-            was, calls = state(), len(self.calls())
+            was, calls = self.yes_is(gid), len(self.calls())
             self.folder.rename(away)
             r = self.ccx(*with_yes)
-            assert "there is no folder" in r.stdout + r.stderr and state() == was and len(self.calls()) == calls, r.stdout + r.stderr
+            assert "there is no folder" in r.stdout + r.stderr and self.yes_is(gid) == was and len(self.calls()) == calls, r.stdout + r.stderr
             away.rename(self.folder)
             r = self.ccx(*with_yes)
-            assert len(self.calls()) > calls and state() == "done", r.stdout + r.stderr
+            assert len(self.calls()) > calls and self.yes_is(gid) == "done", r.stdout + r.stderr
 
     def test_a_piece_half_done_on_the_drive_waits_for_it(self):
         one = self.q("add", "edit shared.txt", "--mode", "write", "--to", "codex", "--from-branch", "work")["id"]
@@ -220,14 +220,25 @@ class TestPlace(AcceptEnv):
         away, calls = self.folder.rename(self.folder.with_name("away")), len(self.calls())
         r = self.ccx("q", "run")
         now = self.items()[one]
-        assert "there is no folder" in r.stdout and '"no folder"' in r.stdout and len(self.calls()) == calls, r.stdout + r.stderr
+        assert "its work so far is in" in r.stdout and '"no_folder"' in r.stdout and len(self.calls()) == calls, r.stdout + r.stderr
         assert (now["status"], now["resume"], now["run"], now.get("failures") or 0) == ("todo", "limit", it["run"], 0)
         assert (self.work / "shared.txt").read_text(encoding="utf-8").strip() == "base"
+        # what can be done without the drive is done
+        other = self.q("add", "what is in shared.txt?", "--mode", "read", "--to", "codex")["id"]
+        self.q("run")
+        assert (self.items()[one]["status"], self.items()[other]["status"]) == ("todo", "done")
+        calls = len(self.calls())
         # one that ended while the queue was cut off: what it did is not looked for, nor done over, until the drive is back
         wq.update(self.work, one, status="doing", resume=False, live=it["run"], run=None, worktree=None, branch=None)
+        self.j("q", "budget", "10")
+        resume = ("--from", "claude", "--cwd", str(self.work))
+        with mock.patch.dict(os.environ, self.env):
+            gid = self.a_yes(("q", "resume", *resume), "verified")
+        r = self.ccx("q", "resume", "--grant", gid, *resume)
+        assert "its work so far is in" in r.stdout and self.yes_is(gid) == "approved", r.stdout + r.stderr
         r = self.ccx("q", "resume")
         now = self.items()[one]
-        assert "there is no folder" in r.stdout and (now["status"], now["live"]) == ("doing", it["run"]), r.stdout + r.stderr
+        assert "its work so far is in" in r.stdout and (now["status"], now["live"]) == ("doing", it["run"]), r.stdout + r.stderr
         assert len(self.calls()) == calls
         away.rename(self.folder)
         self.q("resume")
@@ -245,6 +256,25 @@ class TestPlace(AcceptEnv):
         for no, kind in ((errno.EROFS, workspace.NoPlace), (errno.EACCES, workspace.NoPlace), (errno.ENOSPC, workspace.diskroom.DiskFull)):
             with mock.patch.object(Path, "mkdir", side_effect=OSError(no, os.strerror(no))), pytest.raises(kind, match="cannot be used now"):
                 workspace._named_folder(canonical(self.work), wt, str(self.folder))
+        read_only, locked = OSError(errno.EROFS, "read-only"), PermissionError(errno.EACCES, "locked")
+        with mock.patch.dict(os.environ, self.env):
+            with mock.patch.object(workspace.tempfile, "TemporaryFile", side_effect=read_only), pytest.raises(workspace.NoPlace):
+                workspace.place_preview(self.work)              # so also before a yes is used up
+            assert not list(self.folder.iterdir()) and workspace.place_preview(self.work) and not list(self.folder.iterdir())
+            canon = workspace.canonical
+            with mock.patch.object(workspace, "canonical", side_effect=lambda x: (_ for _ in ()).throw(locked) if "my trees" in str(x) else canon(x)):
+                with pytest.raises(workspace.NoPlace, match="cannot be used now"):
+                    workspace.place_preview(self.work)
+        with mock.patch.object(Path, "is_dir", side_effect=locked):
+            assert workspace.place_away(str(wt)) is None        # the folder is there
+            assert "Plug in" in workspace.place_away(str(wt).replace("my trees", "gone"))
+
+    def test_only_a_folder_of_the_setting_is_a_drive_that_may_be_away(self):
+        """In ccx's own two places the project, or the folder it is in, was moved: what was half done begins again, as before."""
+        gone = canonical(self.work.parent) / "moved" / "proj"
+        for how, away in (("sibling", False), ("inside", False), (str(gone), True)):
+            assert bool(workspace.place_away(str(workspace.worktree_path(gone, A, how)))) is away, how
+        assert not workspace.place_away(None) and not workspace.place_away("") and not workspace.place_away("x")
 
     def test_a_place_a_name_and_a_start_together_from_the_background_to_what_is_taken_in(self):
         git(self.work, "switch", "-qc", "topic/next")

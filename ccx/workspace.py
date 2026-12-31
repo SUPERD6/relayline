@@ -51,7 +51,10 @@ def worktree_path(root: Path, run_id: str, location: str = "sibling") -> Path:
     if location == "inside":
         return canonical(root / ".ccx" / "worktrees" / run_id)
     if location != "sibling":           # a folder for the worktrees of all projects: two of them may have one name
-        return canonical(Path(location) / SIBLING_WORKTREE_DIR / gitpaths.place_name(root) / run_id)
+        try:
+            return canonical(Path(location) / SIBLING_WORKTREE_DIR / gitpaths.place_name(root) / run_id)
+        except OSError as e:            # a locked drive on Windows
+            raise _not_usable(location, e) from e
     return canonical(root.parent / SIBLING_WORKTREE_DIR / root.name / run_id)
 
 
@@ -74,24 +77,28 @@ class NoPlace(diskroom.NotStarted, ValueError):
 def _named_folder(root: Path, wt: Path, location: str, look: bool = False) -> None:
     """Get the folder that worktree.location names ready for this project, with the note by which ccx knows later whose the
     worktrees in it are. Raises before anything is made when it cannot be used; `look`: only that."""
-    folder = canonical(location)
     try:
-        _use_folder(root, wt, folder, look)
+        _use_folder(root, wt, canonical(location), look)
+    except NoPlace:
+        raise
     except OSError as e:                     # there, and locked or read-only
-        if isinstance(e, NoPlace):
-            raise
-        said = f"worktree.location: {folder} cannot be used now ({e.strerror or e}); nothing was started"
-        raise (diskroom.DiskFull if diskroom.is_full(e) else NoPlace)(said) from e
+        raise _not_usable(location, e) from e
+
+
+def _not_usable(location: str, e: OSError) -> diskroom.NotStarted:
+    said = f"worktree.location: {location} cannot be used now ({e.strerror or e}); nothing was started"
+    return (diskroom.DiskFull if diskroom.is_full(e) else NoPlace)(said)
 
 
 def place_away(worktree: str | None) -> str | None:
-    """Why this worktree cannot be reached now, when the whole folder that the worktrees were put in is not there (its drive is
-    not plugged in). None when it is there, or when it alone is gone: somebody deleted that one."""
+    """Why this worktree cannot be reached now, when it is in a folder that worktree.location named and that whole folder is
+    not to be seen (its drive is not plugged in, or locked). None when it is, or when the worktree alone is gone: somebody
+    deleted that one. In ccx's other two places a folder that is gone was moved or deleted."""
     at = Path(worktree) if worktree else None
-    if at is None or not made_by_ccx(at) or at.parents[2].is_dir():
+    if at is None or not made_by_ccx(at) or not re.search("-[0-9a-f]{8}$", at.parent.name) or os.path.isdir(at.parents[2]):
         return None
-    return (f"its work so far is in {at}, and there is no folder {at.parents[2]} now. Plug in its drive, then go on; "
-            "when it is gone for good, make that folder again: what was in it is then done anew")
+    return (f"its work so far is in {at}, and the folder {at.parents[2]} is not to be seen now. Plug in or unlock its drive, then go "
+            "on. If it is gone for good: `ccx q done <id> --ok 0`, and add the piece again")
 
 
 def _use_folder(root: Path, wt: Path, folder: Path, look: bool) -> None:
@@ -102,7 +109,8 @@ def _use_folder(root: Path, wt: Path, folder: Path, look: bool) -> None:
     if wt.parent.parent != folder / SIBLING_WORKTREE_DIR:
         raise NoPlace(f"worktree.location: a link in {folder} leads elsewhere, to {wt.parent}")
     if look:
-        return
+        with tempfile.TemporaryFile(dir=folder):        # a drive may take nothing; this leaves nothing
+            return
     wt.parent.mkdir(parents=True, exist_ok=True)
     if gitpaths.noted_project(wt.parent) is None:
         atomic_text(wt.parent / gitpaths.PROJECT_NOTE, str(root))

@@ -929,12 +929,15 @@ def _no_place(a, p, root: Path) -> dict | None:
     `_none_here`, before a one-time yes is used up."""
     cfg = load_config(p)
     q = wq.view(wq.with_parents_closed(wq.judged(p, wq.load(root))), wq.failure_limit(cfg))
-    if a.q_cmd == "resume" and any(it["status"] == "doing" for it in q["items"].values()):
-        return None                                    # as there: a run that has finished is taken first
+    said = {}
+    for it in q["items"].values() if a.q_cmd == "resume" else ():
+        if it["status"] == "doing":                    # as there: a run that has finished is taken first, where it can be looked at
+            if not (why := place_away(_copy_of((item_runs(p, root, it) or [{}])[-1], root).get("worktree"))):
+                return None
+            said.setdefault(why, []).append(it["id"])
     items = _ready(a, q, bool(getattr(a, "gate", False)))
     items = items[:int(a.max or cfg["defaults"].get("max_parallel", 3))]
     tree = _place(root, [it["id"] for it in items if _writer(it)], {}, {"git": None, "clean": None, "turns": True, "shared": []})
-    said = {}
     for it in items:
         why = place_away(it.get("worktree")) if it.get("resume") else None
         if not why and not it.get("resume") and _writer(it) and _own_copy(it, tree):
@@ -942,6 +945,8 @@ def _no_place(a, p, root: Path) -> dict | None:
                 place_preview(root)
             except NoPlace as e:
                 why = str(e)
+            except ValueError:                         # that is said, and counted, where it starts
+                pass
         if not why:
             return None
         said.setdefault(why, []).append(it["id"])
@@ -1184,9 +1189,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                     "next": _manual_next(it)}
         if it.get("resume") and (why := place_away(it.get("worktree"))):
             wq.update(root, it["id"], summary=why[:300])
-            if got is not None:
-                got["stop"] = {"stopped": "no folder", "ask": why}
-            return {"id": it["id"], "status": it.get("status", "todo"), "skipped": why}
+            return _not_here(it, why, "no_folder")
         m = mode_of(it)                                      # before SPLIT_HINT is added (see mode_of)
         preview = None
         if "from_branch" in it and not it.get("resume"):
