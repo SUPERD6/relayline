@@ -1247,7 +1247,7 @@ LEFT = set("""go-on.json go-on.lock go-on-work.lock go-on-error.txt archived.jso
     context-hints.json codex-hooks-anchor.txt codex-catalogs README.md now-github- backup- desk-seen.json memory.lock memory.os.lock notify resources
     start-summary.json start-summary.lock start-summary.scheduled typed-checks looked waiting-count.json
     cli-check cli-check.json cli-check.lock cli-check.stamp cli-check-told.stamp closed-projects.json closed-projects.os.lock modules.json
-    day-money.lock only-person owed-reviews queues queues.lock walk- walk.json folders folder- snap- snapshots-told.json
+    alongside day-money.lock only-person owed-reviews queues queues.lock walk- walk.json folders folder- snap- snapshots-told.json
     sync-made.json sync-made.lock api.db api-jobs api-job- ui-window.log list- checks project-tests""".split())
 
 

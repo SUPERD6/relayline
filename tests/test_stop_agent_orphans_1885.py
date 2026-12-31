@@ -105,6 +105,23 @@ def test_nothing_it_started_outlives_a_stop(work, windows_job, how, pipe):  # no
     gone(work)                                                  # nothing holds its files
 
 
+def test_nothing_outlives_a_stop_first_seen_while_the_result_is_read(work, windows_job, monkeypatch):  # noqa: F811
+    """#2330: on Windows ccx had already let go of what the agent started."""
+    body = (work / "agent.py").read_text(encoding="utf-8")
+    (work / "agent.py").write_text(body.replace('if sys.argv[2] == "hang":\n    time.sleep(90)', "sys.exit(3)"), encoding="utf-8", newline="")
+    stop, read = work.parent / "stop.request", runners.read_back
+
+    def read_and_stop(*a):
+        assert still_alive(recorded(work / "orphan.pid")), "it was gone before the stop"
+        stop.write_text("{}", encoding="utf-8")
+        return read(*a)
+    monkeypatch.setattr(runners, "read_back", read_and_stop)
+    oc, _ = go(work, "nopipe", "end", stop_file=stop)
+    assert (oc.ok, oc.kind, oc.exit_code) == (False, "user_stopped", 3), oc
+    assert still_alive(recorded(work / "orphan.pid")) == [], "a program it started is still running"
+    gone(work)
+
+
 def test_ctrl_c_in_ccx_ends_it_too(work, windows_job):  # noqa: F811
     def line(text):
         if "thread.started" in text:

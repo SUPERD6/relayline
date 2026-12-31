@@ -492,7 +492,8 @@ def go_on_row(p: Paths) -> tuple[str, str] | None:
     if not standby.on(p, load_config(p)):
         return ("WARN", "off, but its alarm is still in Windows: run `ccx config set run.go_on false`") if left else None
     if left and (alarm.there(p.hub) is False or left.get("wake") and alarm.there(p.hub, wake=True) is False):
-        return "WARN", f"{waits} wait, but Windows has no alarm for them: go on with `ccx resume` or `ccx q run`"
+        return "WARN", (f"{waits} wait, but Windows has no alarm for them: a queue goes on once a conversation begins or `ccx ui` is open, "
+                        "or with `ccx q run`; a run with `ccx resume`")
     return "ok", f"{waits} at work or waiting" + (f", alarm {alarm.name(p.hub)}" if left else "")
 
 
@@ -513,6 +514,10 @@ def worktree_row(p: Paths) -> tuple[str, str]:
     if location == "inside":
         return "ok", ("inside: <repo>/.ccx/worktrees/<run_id>, within the project folder; "
                       "ignore .ccx/ in .gitignore (ccx warns before creating one if it is not ignored)")
+    if location != "sibling":
+        return ("ok" if os.path.isdir(location) else "WARN",
+                f"{location}: {SIBLING_WORKTREE_DIR}/<repo name>-<8 characters>/<run_id> in it"
+                + ("" if os.path.isdir(location) else ". There is no such folder now: a run with --worktree is refused"))
     sibling = f"<repo parent>/{SIBLING_WORKTREE_DIR}/<repo name>/<run_id>"
     return "ok", (f"sibling: {sibling}, beside the repository "
                   "(default, keeps the existing directory layout)")

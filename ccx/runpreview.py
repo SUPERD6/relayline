@@ -11,7 +11,7 @@ import re
 import threading
 from pathlib import Path, PureWindowsPath
 
-from . import keptgit, ledger
+from . import beside, keptgit, ledger
 from .config import Paths
 from .outlived import outlived
 from .runners import git_exe, real_objects
@@ -246,6 +246,8 @@ def undo_preview(p: Paths, run_id: str, *, full=False, read_change=judge) -> dic
         raise LookupError(f"{said}: undo it after that has ended")
     if (run_dir / "undone.json").exists():
         raise LookupError("this run was undone already: reload")
+    if two := beside.undo_in_terminal(p, run_id):
+        raise LookupError(two)
     busy, unread = chain_running(p, run_id, patience) or (None, None)
     if unread:
         raise LookupError(f"{ledger.cannot_read(unread)}, so nobody can tell whether a run works on these files now: "

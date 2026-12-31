@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from . import holds, ledger, queue as wq, runlinks
+from .gitpaths import canonical_or_as_is, place_of
 from .osproc import git_exe, pid_alive
 from .runners import same_process
 from .verdicts import receipt_matches
@@ -99,14 +100,14 @@ def _top(root: str) -> str | None:
 def _here(cwd: Path, root: Path) -> bool:
     """A run in this project: in its folder, or in a ccx worktree of it (workspace.make_worktree's layout, named
     after the repository's top folder, which is not the project folder when the queue lives in a subfolder)."""
-    cwd, root = canonical(cwd), canonical(root)
+    cwd, root = canonical_or_as_is(cwd), canonical(root)
     if cwd == root:
         return True
     tops = {root}
     top = _top(str(root))
     if top:
         tops.add(canonical(top))
-    return worktree_repo(cwd) in tops
+    return worktree_repo(cwd) in tops or any(place_of(d, t) for d in cwd.parents for t in tops)       # its drive may be away
 
 
 def runner(root: Path) -> dict | None:

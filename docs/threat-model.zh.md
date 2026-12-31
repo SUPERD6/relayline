@@ -37,7 +37,7 @@ ccx 对它做了什么（代码位置写成 `文件::函数` 或 `文件::常量
 它的 Read、Write 工具也不限路径（`[claude_subagent] stay_in_folder` 默认关，打开后把这几个工具留在仓库里，管不到它启动的程序：
 [advanced](advanced.zh.md)）；不能再派（`max_depth = 1`，
 `config/tiers.toml` `[defaults] max_depth`，由 `ccx/delegate.py::depth_guard` 按 `CCX_DEPTH` 和这条命令上面的进程检查；存心把两样都甩掉的程序仍能绕过）；可选 git
-worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_worktree`）；原地写入前拍快照，供 `ccx undo`
+worktree，改动落在自己的分支 `ccx/<run>`（用 `--branch` 起头的是「开头加 `<run>`」）（`ccx/workspace.py::make_worktree`）；原地写入前拍快照，供 `ccx undo`
 （`ccx/workspace.py::undo_snapshot`；只在 git 仓库里有，`.env` 这类被忽略的文件不在快照里）。CI 发现仓库里有个人路径、
 邮箱、机器名或本机状态文件就失败（`tests/test_repo_hygiene.py`，`.github/workflows/hygiene.yml`）。
 
@@ -96,6 +96,8 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   同意过这个项目的 git 设置，都不算。答应以后，这个项目和它的 worktree 不再问。不在 git 里的文件夹，连同它下面的文件夹一起算，终端里的问题和拦下时那句话都会写明；
   主目录、整个盘和放临时文件的文件夹只算它自己。**已经在用的项目不会问：**ccx 第一次查的时候，账本里有过能改文件的活的项目，
   都算你同意过。只读的活从来不问，你自己开的对话（`ccx fresh --launch`）也不问。同意记在你 hub 的 `ccx/may-change/`；删掉里面那个文件，就会重新问。
+- **同一件活的第二个仓库**（`ccx run --also 文件夹`，`ccx/alongside.py`）同样要问：它第一次被改也等你点头，git 设置、远端主线、自带设置会启动的程序都和第一个一样查。
+  只有派活那条命令能写它，ccx 派出去的 AI 写了会被拒绝。Codex 的沙箱只多开这一个文件夹，不含它的 `.git`；Claude Code 在这里没有沙箱（开了 `claude_subagent.stay_in_folder`，它的读写工具才只碰这两个文件夹）。
 - **项目远端的主线**：每件能改文件的活，开工前和干完后都核对一次（`ccx/remotemain.py`）。看的是 `main`、`master`、`trunk`、`release/*`（`[autonomy] protected`）
   和远端的默认分支，用 `git ls-remote`，不取东西，也不问登录。干这件活的 AI 用平常的 `git push` 推不到这个项目的远端；取东西、提交、推到别的仓库都照常（地址以这个项目的地址开头的仓库也会一起挡住）。
   只有那个 AI 受影响：仓库里什么都不写，你和你自己的会话照样推。这**不是一堵墙**，挡不住存心要推的程序，也不是每种地址写法都管得到（地址里带登录信息的就不挡），所以干完还要核对。
@@ -390,7 +392,7 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   你点名它时 ccx 告警一次）。
   代价：read 运行用不了 PowerShell，除非关掉这个开关，而关掉会连 Write/Edit 一起放开。
   没验证：真实 Claude Code 带 PowerShell 放行的运行（一次都没跑）、`--tools` 不列 `PowerShell` 时它确实不加载、在 Linux/macOS/WSL 上 deny 它无害、文档说的“带范围的 `Bash(...)` deny 会关掉该工具”、该工具完整的 hook 输入。
-- **`--worktree`**：改动落在仓库旁边的分支 `ccx/<run>`，不碰你的工作区。即使 brief 要求提交，也会告诉子智能体不要提交；ccx 不把 Codex 的沙箱扩到 git 目录（worktree 的 git 目录在主仓库 `.git` 下，提交需要那里共享的 objects 和 `refs/heads/ccx/` 可写）。单独 `ccx run --worktree` 的改动留着不提交：回执里的 `commit_state` 列出这些文件由你提交，子智能体若仍然提交了也会标出来。`ccx q` 和 batch lanes 会自己在 worktree 里按块提交（#334），文件名像密钥的新文件不提交（[功能说明](features.zh.md)）。
+- **`--worktree`**：改动落在自己的分支（没用 `--branch` 时叫 `ccx/<run>`），位置在仓库旁边或 `worktree.location` 说的地方，不碰你的工作区。即使 brief 要求提交，也会告诉子智能体不要提交；ccx 不把 Codex 的沙箱扩到 git 目录（worktree 的 git 目录在主仓库 `.git` 下，提交需要那里共享的 objects 和 `refs/heads/ccx/` 可写）。单独 `ccx run --worktree` 的改动留着不提交：回执里的 `commit_state` 列出这些文件由你提交，子智能体若仍然提交了也会标出来。`ccx q` 和 batch lanes 会自己在 worktree 里按块提交（#334），文件名像密钥的新文件不提交（[功能说明](features.zh.md)）。
 - **`ccx undo <run_id> --apply`**：把原地写入的文件放回去；新文件挪到一边，不删除。（worktree 运行没有快照：删分支即可。）撤回用的副本一直留在项目的
   git 文件夹里，包括没提交过的文件的旧内容（[副本](features.zh.md#写入运行前后的副本)）。
 - **intake**：`intake.github` 只指向你自己的私有仓库；ccx 拒绝公开仓库。

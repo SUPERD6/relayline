@@ -41,7 +41,7 @@ sandbox: `Bash(git:*)`, `Bash(python:*)`, `Bash(npm:*)` and `Bash(node:*)` can w
 git credentials, and its Read and Write tools take any path (`[claude_subagent] stay_in_folder`, off by default, keeps those
 tools, not the programs, to the repository: [advanced](advanced.md)); no further delegation (`max_depth = 1`, `config/tiers.toml` `[defaults] max_depth`, checked in
 `ccx/delegate.py::depth_guard` by `CCX_DEPTH` and by the processes above the command; a program that sets out to leave both behind gets past it); optional git worktree on its own
-branch `ccx/<run>` (`ccx/workspace.py::make_worktree`); a snapshot before every in-place write run for `ccx undo`
+branch `ccx/<run>`, or `<what --branch says><run>` (`ccx/workspace.py::make_worktree`); a snapshot before every in-place write run for `ccx undo`
 (`ccx/workspace.py::undo_snapshot`; only in a git repository, and ignored files such as `.env` are not in it). CI fails on personal paths, e-mail addresses, machine names and local state in the
 repo (`tests/test_repo_hygiene.py`, `.github/workflows/hygiene.yml`).
 
@@ -116,6 +116,9 @@ desktop.
   files count only for themselves. **Projects you use already are not asked about:** the first time ccx looks, every project where the ledger has a
   job that could change files counts as agreed. Only reading never asks, nor does a conversation you open yourself (`ccx fresh --launch`). The yes is kept in `ccx/may-change/` in your hub; delete
   its file there to be asked again.
+- **A second repository** of the same job (`ccx run --also FOLDER`, `ccx/alongside.py`) is asked about the same way, by its own first change, and
+  looked at like the first one: git settings, main branch, programs its own settings start. Only the command that gives the job out names it; an AI
+  that ccx started is refused. Codex's sandbox opens that one folder more, not its `.git`; Claude Code has no sandbox here (`claude_subagent.stay_in_folder` holds its file tools to the two folders).
 - **The main branch of the project's remote** is looked at before and after every job that may change files
   (`ccx/remotemain.py`): `main`, `master`, `trunk`, `release/*` (`[autonomy] protected`) and the remote's default branch, with `git ls-remote`, which
   fetches nothing and asks for no login. For the AI of such a job an ordinary `git push` to the project's remotes does not go through; fetching, committing
@@ -429,7 +432,7 @@ desktop.
   ccx warns once when you name it).
   Cost: no PowerShell in a read run unless you turn that switch off, which also lets Write/Edit through.
   Not verified: a real run with PowerShell allowed (nothing was run with real Claude Code), that `--tools` without `PowerShell` leaves the tool out, that denying it is harmless on Linux/macOS/WSL, the docs' statement that a scoped `Bash(...)` deny turns the tool off, and the full hook input of the tool.
-- **`--worktree`**: edits land on a branch `ccx/<run>` beside the repo, not in your working tree. The
+- **`--worktree`**: edits land on a branch of its own (`ccx/<run>` unless `--branch` says otherwise) beside the repo or where `worktree.location` says, not in your working tree. The
   sub-agent is told not to commit even if the brief says to, and ccx does not widen Codex's sandbox to the git
   directory (a worktree's lives under the main repository's `.git`; committing would need its shared objects and
   `refs/heads/ccx/` writable). A single `ccx run --worktree` leaves the work uncommitted: the receipt's `commit_state`

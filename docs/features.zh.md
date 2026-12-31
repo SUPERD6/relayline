@@ -71,6 +71,37 @@ UI 服务开着时，观察器把新的开始 / 完成状态写成 `kind: run` �
   <img alt="架构图：Claude Code、Codex、DeepSeek 都连到 ccx，谁都能当主导或接活；主导把简报交给另一家在后台跑、交回 JSON；ccx 选模型、重跑验收、请另一家审查，每次派活写一张收据（花费、验收、审查、结论、撤回）进账本，并从各工具自己的会话文件读出共享工作上下文；下面是个人层（hub：共享记忆、技能、MCP、账本）、项目层（.ccx：context.md、日志、对话板、交接、断点、撤回快照、队列）和本机页面 ccx ui（收据、token 去向）。Gemini CLI 只有子智能体适配器，没真跑过" src="assets/architecture-light.svg" width="100%">
 </picture>
 
+## 一件活改两个仓库
+
+```
+cd server
+ccx run --also ../client "把字段 user_name 改名为 login，这边的接口和调用它的客户端一起改"
+ccx undo <run_id> --apply
+```
+
+一个任务、一个 AI、一次运行；它可以改所在文件夹里的文件，也可以改 `--also` 写的那个文件夹里的。
+
+- **结果里写明两边各改了什么**，是 git 看到的，不是 AI 自己说的：回执和 `ccx show` 里有 `"folders": [{"folder", "changed", "new"}, ...]`。
+  第二个仓库里的文件，用 `ccx show 文件` 也查得到是谁改的。
+- **`ccx undo` 两边一起撤，要么都不撤。** 它先看两边；有一边撤不了，就什么都不动，并说明是哪边、为什么。只想撤一边用 `--only 文件夹`；另一边没撤之前，这件活算「撤了一部分」。
+  网页上不撤这种活，只显示该敲的命令。
+- **只有 Codex 和 Claude Code 能做**，不管是你点名还是 ccx 自己挑，额度用完换另一家接着做时也一样。各自只多放行这一个文件夹：Codex 的沙箱照旧开着
+  （两边的 `.git` 都写不了；你自己写在 `[permissions.codex]` 里的参数照旧排在后面生效），Claude Code 用 `--add-dir` 加上它。
+- **第二个仓库和第一个过同样的关**：第一次让 AI 改那里的文件，要等你点头（`ccx held`）；那边有别的活在干、那个项目的自主等级是 L0、
+  或它自带的设置会启动程序，都不开工。那边的 git 设置变了、有人推了它的主分支，也照样报告。
+- **第二个文件夹只能由你在派活的命令里写。** 项目里的文件写不了，ccx 派出去的 AI 也写不了。`ccx resume`、`ccx run --after` 和返工会自动带上它；
+  如果它和上一次运行结束时不一样（你提交过或改过），就停下说明。上一次是半路断掉的（断电、被杀），ccx 只看得出那边有没有新提交，看不出改动是谁做的，会把这一点告诉接手的 AI。
+  如果你只提交了第一个文件夹就接着做，撤回后一次运行时两边都只退到那个时候。
+- **检查通过，还要真测到第二边才算。** `--check` 在第一个文件夹里跑。它过了、第二边又有改动时，ccx 会在两边的副本里拿掉第二边的改动再跑一遍：
+  这时有测试失败，而带着改动的副本里能过，才算数（`reached_beside: yes`）；不然就写「没核实」，并写明原因。这要多跑一两遍检查，不问 AI。所以检查命令要走到另一边去，
+  用从一个文件夹到另一个的相对路径（`../client`），别写完整路径，也别用装着完整路径的变量，比如 `pytest -q && cd ../client && pytest -q`。副本里没有的东西会让它停在「没核实」：
+  `npm test` 要用的 `node_modules` 就被 git 忽略了，写进那个仓库的 `.worktreeinclude`，副本里就有。这件活自己在第二边写过或改过的测试、测试设置和检查脚本也一样，会点名让你看。审查的 AI 会拿到两边的改动。细节见 [check-baseline](check-baseline.zh.md)。
+- 两边必须是两个独立的 git 仓库，谁也不在谁里面。暂时不能和 `--worktree` 一起用。队列（`ccx q`）、`ccx batch`、`ccx way` 和 MCP 派活工具暂时还不能写第二个文件夹。
+
+**实验性**：在 Linux 上用真的 `codex` 0.180.0 和 `claude` 2.1.358 连替身服务试过：两家都改到了两个仓库，`ccx undo` 两边都撤回了；在 Codex 的沙箱里，
+第三个仓库和两边的 `.git` 都写不了。Claude Code 在这里没有沙箱，要让它的读写工具只碰这两个文件夹，得开 `claude_subagent.stay_in_folder`（默认关）。其余用假 CLI 测过；
+还没用真模型试过，也没在 Windows、macOS 上用真工具试过。
+
 ## 给它看一张图
 
 ```
@@ -1208,7 +1239,7 @@ ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
   换几家都还是同一件活、同一个上限（`--max-usd`），换家不重给。第一行写明经过了哪几家、各自为什么停：
   `reassigned claude (out of quota)→codex (out of quota)→antigravity`（收据里的 `went_through`，MCP 派活工具里的 `moved`）。
   都用完时，`quota_no_switch` 写每家怎么停的，以及接过这件活的几家里最早几点重置。没设上限的话，一件活最坏会把你装好的每一家都试一遍。只用假 CLI 试过。
-  打开了 `run.go_on`（出厂关）时，等过一次额度的活会自己接着做，那时每家可以再轮一次（[说明](go-on.zh.md)）；你自己敲 `ccx resume` 也一样。
+  `run.go_on` 设成 `true`（出厂关）时，等过一次额度的活会自己接着做，那时每家可以再轮一次（[说明](go-on.zh.md)）；你自己敲 `ccx resume` 也一样。
 - **没登录的那家跳过。** 算它轮过了，照额度用完的办法换下一家，一开始就派给它的也一样。登录只有你能做，所以收据写明是哪家：
   `needs_login`，第一行也写（`codex looks logged out: log in once with ...`），别家把活做完了也照样写。停下的那家还有程序在跑，就先不换；只是日志里出现了 login 之类的字样、说不准的，也不换，`hint` 会写明。
   到了时间上限（`defaults.timeout_sec`）还在干活的不换家：可能只是活太长。活停在它那里并说清楚。
@@ -1243,7 +1274,7 @@ ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
   （macOS 不让看它自带程序的环境）；Windows 上只认得出最后一次尝试里父进程链没断的。不看的情形：`blocked` 或 `failed` 后升档升到另一家，以及只读的活因额度或满载换家（#2064；只用假 CLI 试过）。
   前一家的 AI 自己不在此列：不管因为什么换，也包括上面两种不看的情形，它没停就不开始下一家。ccx 会等自己启动的那个程序结束；5 秒后还有和它的命令行同名的程序在跑
   （npm 装的 Codex 是一个小程序，再由它启动真正的那个），就谁也不接，`quota_no_switch`、`capacity_recovery` 或 `takeover.not_switched` 会点名。ccx 没能看全所有程序时也一样不换。
-  它还在跑的时候，`ccx resume`、`ccx task resume`、`--carry-on` 和队列也不会接着做这件活；你看过、确认那是别的程序，就给 `ccx resume` 或 `--carry-on` 加 `--not-agent 编号`。Windows 上它启动的程序里不让 ccx 读的会漏看。
+  它还在跑的时候，`ccx resume`、`ccx task resume`、`--carry-on` 和队列也不会接着做这件活；你看过、确认那是别的程序，就给 `ccx resume` 或 `--carry-on` 加 `--not-agent 编号`。能改文件的活里，ccx 看到它还在跑时，同一家的下一步（比如换更强的型号）也不开始，`ccx batch --merge` 后面的几次运行和 `ccx way --preset` 的写文档阶段一样要等。回执的 `needs_lead` 会点名还在跑的 AI，`ccx q run` 的每一行也写同样的话（#2148；只用假 CLI 试过）。Windows 上它启动的程序里不让 ccx 读的会漏看。
 - **自动审查**的审查者额度用完时，不再试共用同一份额度的另一个型号，直接问下一家的审查者；没有别家时审查记 `not-run` 并写明原因。
   （Antigravity 的两份额度算两份。）`[review] mode = "tests"` 时还没做到：那里只问第一个审查者。
 
@@ -1358,7 +1389,40 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   看不到里面的 worktree。智能体参数和权限不变（Codex 仍带 `--skip-git-repo-check`）；`ccx doctor` 显示当前选择。
   改设置不会移动已有运行；undo、stop、resume 和会话归档仍使用运行记录里的路径。确认改动可丢弃后，可用
   `git worktree remove <路径>` 清理已完成的 worktree。
-  创建前，ccx 只 fetch 当前分支的 upstream（默认 `[worktree] fetch = true`、`fetch_timeout = 15` 秒），
+  **放到你指定的文件夹，分支叫什么也由你定（实验性，用模拟助手验证）。**
+  `ccx config set worktree.location <你的文件夹>`（写已有文件夹的完整路径）以后，所有项目的新 worktree 都放在
+  `<你的文件夹>/.ccx-worktrees/<repo 名>-<8 位字符>/<run_id>`。那 8 位字符用来分开两个同名的项目；worktree 旁边的
+  `.project` 文件写着它们属于哪个项目，ccx 靠它认，别删。
+  `ccx run --mode write --worktree --branch team/ "修改解析器"` 把新分支叫做 `team/<run_id>`；
+  `--branch fix-login` 则是 `fix-login-<run_id>`。末尾总是运行编号，所以名字一定是新的，合并和清理时 ccx 也认得出来。
+  单子和 `ccx batch` 里的活仍用 `ccx/<run_id>`。加上 `--dry-run` 先看文件夹、分支（编号处写着 `RUN_ID`）和从哪个提交开始，
+  什么都不建。文件夹不存在、在项目自己里面，或名字 git 不接受，都会在开工前拒绝。
+  文件夹不在或写不进去时（比如盘没插、锁着）：单子停下，里面的活还是待做，不算失败，做到一半的等盘插回再接着做；`ccx batch` 只跳过要用它的那几件，别的照做；一次性的同意不会被用掉。
+  放在会拔掉的盘上时，写盘里的一个文件夹，别写挂载点那个空文件夹：盘不在时它也还在；再对盘上的 worktree 用 `git worktree lock`，
+  不然几个月后 git 会忘掉它们；锁着的 `ccx project prune` 不清，要先 `git worktree unlock`。用 `--base upstream` 时，运行会先 fetch，
+  所以可能从比 `--dry-run` 显示的更新的提交开始。
+  **从另一条分支开始（实验性，用模拟助手验证）。** 例如
+  `ccx run --mode write --worktree --from-branch topic/next "修改解析器"`。也可以指定本机已有的远程跟踪分支，
+  如 `origin/topic`。这个选项和 `--base` 互斥。即使开启了 fetch，选起点也只查本地记录。ccx 新建
+  `ccx/<id>` 分支，不设置跟踪关系，也不切换你的工作区。推送限制和远端主线的只读检查照常生效，
+  因此运行时仍可能联系远端。`ccx run` 按所选提交预检能识别的相对路径。`--check` 明确指定的
+  `tests/` 目录下的 Python 测试文件要准确匹配，包括 `pkg/tests/test_parser.py` 这样的子目录路径。
+  预检跳过通配符，也无法验证任意 shell 命令。原命令在隔离工作树中运行。
+  分支不存在或有重名时不会开工。重名时可写
+  `refs/heads/origin/topic` 或 `refs/remotes/origin/topic` 指明是哪一条。不能使用标签、符号引用或提交表达式。
+  那条分支所在的文件夹里还没提交的改动（单次运行做完就是这样留着的）带不过来，ccx 会警告并说出是哪个文件夹。
+  `ccx q add --mode write --from-branch topic/next "修改解析器"` 即使只有一个写任务也会隔离。
+  `ccx batch` 和 `ccx q add --plan` 在写任务中填 `"from_branch": "topic/next"`，这会启用 `"worktree": true`。
+  前面的任务改了什么，只有所选分支里已经有的才会在新 worktree 里，简报会这样告诉 AI。
+  队列在入队时保存完整分支引用，在派发时选取该引用的当前提交。引用消失或被同名分支替换时，
+  任务保留待办，不计失败，其他任务照常进行。旧实验版任务若只有 `team/next` 这类短名，缺少完整引用，需用完整引用重新入队。
+  自动拆出的只读子项会单独标为阻塞，保留分支和权限限制，其他独立任务可继续。
+  前台、后台和批处理在预检时固定提交。等待工作树锁之前会再核对一次，发现引用或提交变动就停止派发。
+  如果分支在这次核对后移动，新工作树仍从预检时固定的提交开始。
+  运行记录和简洁回执都保留 `worktree_base: "branch"`、完整引用 `base_ref`
+  和提交号 `base_sha`。之后分支移动也不影响检查和撤销的起点。两种合并命令都要求目标分支已包含该提交。
+
+  使用原有的 `head` 或 `upstream` 起点时，ccx 只 fetch 当前分支的 upstream（默认 `[worktree] fetch = true`、`fetch_timeout = 15` 秒），
   本地落后时提示，仍从本地 HEAD 创建；fetch 失败或超时只警告一行，不中断运行；超时会一起停止 Git 及其 helper 进程。
   upstream 查询使用完整分支引用，避免同名 tag 干扰。
   用 `ccx config set worktree.fetch false` 关闭网络请求（此时按本地缓存的 upstream 计数），
@@ -1369,7 +1433,7 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   （`git worktree add --no-track`，新分支不跟踪它）；默认 `--base head` / `[worktree] base = "head"` 不变。
   没有 upstream 或 HEAD 游离时回退到 HEAD 并提示一行，不报错；fetch 失败时用上次 fetch 到的 upstream，不记录距离；
   本地有 upstream 里没有的提交时警告（`local_ahead`）。worktree 从 upstream 当时指向的提交切出，记为 `base_sha`
-  （旁边是 `base_ref`）。只有要了 upstream（命令行或配置）的运行记录才多出 `worktree_base`（回退时还有
+  （旁边是 `base_ref`）。指定 upstream（命令行或配置）时记录 `worktree_base`（回退时还有
   `worktree_base_fallback`）。所有提示都在子智能体启动前给出；`--bg` 时父进程在分离前就提示
   （stderr，回执里的 `base_preview`），只看本地引用，因为 fetch 在分离出的子进程里做。ccx 只 fetch 这一个 upstream，从不 pull。
   把这种运行合回来（`ccx autonomy merge`、`ccx q accept`）时，行数和文件数从 `base_sha` 算起，只量子智能体的改动；
@@ -1377,8 +1441,8 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   本地已和它分叉时，提示改为用 `git pull --rebase` 或 `git pull` 自己把 upstream 合进来），否则合并会把这些提交
   一起带进来，等于隐式 pull。续跑的运行沿用它所接续那次运行的起点；续跑链断了（记录缺失或读不了、成环、超过
   20 次续跑）时拒绝合并并说明 `cannot tell where this run started`，不退回 merge-base 算法。
-  两种合并（不论 `--base head` 还是 upstream）都合运行 worktree 当前检出的分支，且只在它是这次运行或其续跑链上某次
-  运行的 `ccx/<id>` 时才合；worktree 处于 detached HEAD 或被切到别的分支时拒绝（`the worktree is not on a branch`
+  两种合并都合运行 worktree 当前检出的分支，且只在它是这次运行或其续跑链上某次
+  运行的 `ccx/<id>`（或用 `--branch` 起头的那个名字）时才合；worktree 处于 detached HEAD 或被切到别的分支时拒绝（`the worktree is not on a branch`
   / `the worktree is on X, not ...`），不按队列在运行结束时记下的分支名去合；`ccx q accept` 会提示把 worktree
   切回（`git -C <worktree> switch ccx/<id>`，只在那是 ccx 为这块活建的分支时才给）再 accept，或手动合并后
   `ccx q done <id> --ok 1`。
@@ -1538,6 +1602,7 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
     不是这次的改动。
   - 其他的都复制：最多 500 个文件，每个不超过 5 MB，合计不超过 50 MB。
   - **可能有密钥的留下不带**，看名字（`.env`、`*.pem` 等）也看内容：在那里干活的可能是别家公司的 AI。
+    要用到这种文件的测试在 worktree 里过不了；收下以后，在你自己的检出里跑那一条。
   - 点了名但没带上的，开工时打印、告诉子智能体，并写进回执的 `not_brought`；运行照常进行。Windows 上建链接要开「开发者模式」
     （或用管理员身份）；没开就不链接依赖文件夹，并说明。
   - `[check] baseline` 和 `sensitivity` 用的干净副本也带上同样的文件，照干活之前的那份名单带。

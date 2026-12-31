@@ -79,7 +79,10 @@ def _check_retry(q: dict, i: str, gate: bool, if_run: str | None = None) -> None
     candidate = {**it, "status": "todo"}
     view = {**q, "items": {**q["items"], i: candidate}}
     if candidate not in wq.ready(view, gate):
-        raise ValueError(f"{i} is not ready to retry")
+        on = list(dict.fromkeys([*wq.not_accepted(view, candidate, gate), *wq.held_by(view, candidate, gate)]))
+        done = [j for j in on if q["items"].get(j, {}).get("status") == "done"]
+        raise ValueError(f"{i} is not ready to retry" + (f": it waits for {', '.join(on)}" if on else "")
+                         + (f". Accept what is done first: `ccx q accept {' '.join(done)}`" if done else ""))
 
 
 def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:

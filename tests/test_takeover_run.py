@@ -1,6 +1,7 @@
 """An agent's program that ends without a result: another vendor's agent goes on once, told how far it got. Fake CLIs
 only."""
 import contextlib
+import functools
 import importlib
 import json
 import os
@@ -269,7 +270,7 @@ class TestRun(AdapterEnv):
         self.assertNotEqual(self.write("--review", "off").returncode, 0)
         self.assertEqual(self.calls_of("claude"), 0)
 
-    def leaving(self, own_session, **env):
+    def leaving(self, own_session, job=None, **env):
         """A write job whose first agent, Codex, leaves a program running: (the answer, the record, that program's number)."""
         started = {}
         f = self.tmp2 / f"child{len(list(self.tmp2.glob('child*')))}"
@@ -279,10 +280,13 @@ class TestRun(AdapterEnv):
                 end_own(pid, started.get(pid))
                 wait_for(lambda: not pid_alive(pid), 30)             # Windows deletes no folder that a program is in
         self.addCleanup(end)
-        r = self.write("--review", "off", env={**self.env, "CRASH_CHILD": str(f), **({"CRASH_SESSION": "1"} if own_session else {}), **env})
+        r = (job or functools.partial(self.write, "--review", "off"))(env={**self.env, "CRASH_CHILD": str(f), **({"CRASH_SESSION": "1"} if own_session else {}), **env})
         started.update({pid: proc_start(pid) for pid in noted(f)})
         out = json.loads(r.stdout)
-        return out, self.rec(out["run_id"]), int(f.read_text())
+        if job:
+            out = out["results"][0]
+        run = out.get("run_id") or out.get("run")
+        return out, run and self.rec(run), int(f.read_text())
 
     @unittest.skipIf(os.name == "nt", "no process groups or sessions there")
     def test_nobody_goes_on_while_a_program_it_started_still_runs(self):
@@ -308,6 +312,21 @@ class TestRun(AdapterEnv):
                 prompt = self.calls()[-1]["prompt"]
                 self.assertRegex(prompt, rf"Still running, started by one before you: .*\({pid}\)")
                 self.assertRegex(out["needs_lead"], rf"still running after its AI had ended.* {pid} \(")
+
+    def test_a_list_says_what_a_piece_of_it_left_running(self):
+        """#2065: so far only `ccx show` did. Also of one that was split."""
+        self.crashing("codex", "fake_codex.py", ())
+        self.crashing("claude", "fake_claude.py", ())
+        go = functools.partial(self.ccx, "q", "run", "--from", "user", "--once", "--cwd", str(self.repo))
+        parts = json.dumps([{"title": "p1", "brief": "small one"}, {"title": "p2", "brief": "small two"}])
+        for split in (False, True):
+            with self.subTest(split=split):
+                added = self.ccx("q", "add", f"half {split}", "--brief", "BIG: write half.py", "--to", "codex", "--mode", "write", "--cwd", str(self.repo), "--again")
+                self.assertEqual(added.returncode, 0, added.stderr)
+                out, rec, pid = self.leaving(False, go, FAKE_STATUS_CODEX="quota", **({"FAKE_SPLIT_IF": "BIG", "FAKE_NEXT_STEP": parts} if split else {}))
+                self.assertEqual("split_into" in out, split, out)
+                self.assertRegex(out["needs_lead"], rf"still running after its AI had ended.* {pid} \(")
+                (Path(self.env["CRASH_LOG"]) / "claude").unlink()
 
     def test_one_that_the_job_went_on_beside_keeps_nobody_from_going_on_later(self):
         self.antigravity_model()
@@ -616,6 +635,49 @@ class TestRun(AdapterEnv):
         note = receipt.compact(rec)["takeover"]
         self.assertEqual(takeover_run.how_noted(note), "codex is not over")
         self.assertIn("nobody took over: codex itself still runs", note["not_switched"])
+
+    @staticmethod
+    def steps(*then):
+        """The plan of a run: its first step, and then these."""
+        def plan(real):
+            def wrapped(*a, **kw):
+                first, *rest = real(*a, **kw)
+                return [first[0], *({**first[0], "rung": f"{agent}:{model}", "agent": agent, "model": model, "effort": "high"}
+                                    for agent, model in then)], *rest
+            return wrapped
+        return plan
+
+    def test_nor_does_its_own_stronger_model(self):
+        """#2148: the next step up is the same agent in a new session, and the one before still edits the files."""
+        plan = self.steps(("codex", "gpt-6.3-astra"))
+        with mock.patch.object(takeover_run, "WAIT_S", 0.3):
+            for left, whole, runs in (([(os.getpid(), "codex", "")], True, 1), ([(os.getpid(), "node", "")], True, 2),      # node: a server
+                                      ([], False, 2)):                         # ccx could not look: another vendor waits, it does not
+                with self.subTest(left=left, whole=whole):
+                    rec, _ = self.run_here("blocked", **{"delegate.first_plan": plan,
+                                                         "takeover_run._left_by": lambda real: lambda *a, **kw: (left, whole)})
+                    self.assertEqual((self.calls_of("codex"), len(rec["attempts"])), (runs, runs), rec)
+                    (Path(self.env["CRASH_LOG"]) / "codex").unlink()
+                    if runs == 1:
+                        self.assertEqual([x["pid"] for x in rec["agent_running"]], [os.getpid()])
+                        out = receipt.compact(rec)
+                        self.assertIn("its next step did not start: codex itself still runs", out["takeover"]["not_switched"])
+                        self.assertIn(f"its agent itself still runs and may edit the files: codex ({os.getpid()})", out["needs_lead"])
+
+    def test_it_is_the_program_that_ran_which_is_looked_for(self):
+        """#2148: a step that was left out for its money ran nothing."""
+        asked = []
+
+        def note(real):
+            def wrapped(record, ended, cli, *a, **kw):
+                asked.append((cli, ended[0] is not None))
+                return real(record, ended, cli, *a, **kw)
+            return wrapped
+        rec, claude = self.run_here("blocked", **{
+            "delegate.first_plan": self.steps(("claude", "claude-opus-5-6"), ("codex", "gpt-6.3-astra")), "takeover_run.itself_at_work": note,
+            "daymoney.start": lambda real: lambda p, cfg, to, *a, **kw: (None, {"skip": 0, "why": "no money"}) if to == "claude" else real(p, cfg, to, *a, **kw)})
+        self.assertEqual((claude, [a["agent"] for a in rec["attempts"]]), (0, ["codex", "codex"]), rec)
+        self.assertEqual(asked, [("codex", True)] * 3, asked)                  # before claude's step, before its own next one, at the end
 
     def changes_a_hook(self, real):
         """`real`, and while it works something writes a git hook."""

@@ -164,7 +164,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "git.auto_stage_resolved": on_off("git.auto_stage_resolved"),
     "snapshots.end": on_off("snapshots.end"),
     "snapshots.no_git": on_off("snapshots.no_git"),
-    "worktree.location": choice("worktree.location", "sibling or inside", "sibling", "inside"),
+    "worktree.location": choice("worktree.location", "sibling or inside, or the full path of a folder", "sibling", "inside"),
     "worktree.fetch": on_off("worktree.fetch"),
     "worktree.fetch_timeout": (
         {"15": 15, "1": 1, " 7 ": 7},
@@ -187,7 +187,8 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "run.stall_minutes": number("run.stall_minutes"),
     "run.offline_stop": on_off("run.offline_stop"),
     "run.min_free_mb": number("run.min_free_mb"),
-    "run.go_on": on_off("run.go_on"),
+    "run.go_on": ({**on_off("run.go_on")[0], "lists": "lists"},
+                  {v: f"run.go_on needs a true | lists | false: {v!r} is not true, lists or false" for v in ("", "maybe", "2", "t", "list")}),
     "run.keep_awake": on_off("run.keep_awake"),
     "run.max_usd": (
         {"0": 0.0, "2.5": 2.5, " 3 ": 3.0},
