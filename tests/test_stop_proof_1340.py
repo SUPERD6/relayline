@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
+from _own_procs import still_runs
 from test_ccx import FAKES, ROOT
 from test_stop import StopEnv, wait_for
 
@@ -54,12 +55,12 @@ class TestStopProof(StopEnv):
             self.assertEqual(self.record(rid)["state"], "abandoned")
             self.assertEqual(self.record(reviewer["run_id"])["state"], "stopped")
             self.assertTrue((self.run_dir(reviewer["run_id"]) / "stop.request").exists())
-            self.assertFalse(runners.pid_alive(reviewer["pid"]))
+            self.assertFalse(still_runs(reviewer["pid"], reviewer.get("pid_start")))
         finally:
             check.touch()
             review.touch()
             if reviewer:
-                self.assertTrue(wait_for(lambda: not runners.pid_alive(reviewer["pid"])))
+                self.assertTrue(wait_for(lambda: not still_runs(reviewer["pid"], reviewer.get("pid_start"))))
 
     def test_agent_survives_stop(self):
         # Even a reported success from the OS can leave the agent alive. Simulate that
@@ -117,7 +118,7 @@ class TestStopProof(StopEnv):
         result = self.ccx("stop", rid)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(json.loads(result.stdout)["stopped"])
-        self.assertFalse(runners.pid_alive(rec["pid"]))
+        self.assertFalse(still_runs(rec["pid"], rec.get("pid_start")))
         self.assertEqual(self.record(rid)["state"], "stopped")
 
     def test_abandon_leaves_agent_alive_and_keeps_the_final_record(self):
@@ -148,7 +149,7 @@ class TestStopProof(StopEnv):
         result = self.ccx("stop", rid, "--wait", "4")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(json.loads(result.stdout)["stopped"])
-        self.assertFalse(runners.pid_alive(rec["pid"]))
+        self.assertFalse(still_runs(rec["pid"], rec.get("pid_start")))
         self.wait_ccx_exit(rec)
         self.assertEqual(self.record(rid)["state"], "abandoned")
         self.assertEqual([r["kind"] for r in self.ledger_rows(rid)], ["abandoned"])
@@ -418,7 +419,7 @@ class TestStopRace(StopEnv):
                 return written
 
             def started(pid):
-                began.append(pid)
+                began.append((pid, runners.proc_start(pid)))
                 if registered:              # after the lock was released, before on_start returns
                     with mock.patch.object(delegate, "_write_record", close_after_write):
                         return on_start(pid)
@@ -439,9 +440,9 @@ class TestStopRace(StopEnv):
         with mock.patch.dict(os.environ, {**self.env, "FAKE_WRITE": f"{marker}=done"}), \
                 mock.patch.object(delegate, "execute", execute):
             rec = delegate.run(req, p)
-        pid, = began
+        (pid, start), = began
         reply, = replies
-        self.assertFalse(runners.pid_alive(pid))
+        self.assertFalse(still_runs(pid, start))
         self.assertEqual(marker.exists(), registered)
         self.assertEqual(["change x" in c["prompt"] for c in self.calls()], [True] if registered else [])
         self.assertEqual(reply["state"], "abandoned" if abandon else "running")
