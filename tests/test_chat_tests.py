@@ -1,0 +1,289 @@
+"""The command that tests a project, as the chat page uses it (ccx/testcmd.py): ccx finds it, the person clicks it once, and
+from then on every job of that page is tested with it. What nobody clicked is not run, nor what changed since. Fake AIs."""
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import pytest
+
+from ccx import joblimits, own_files, testcmd
+from ccx.api import Caller
+from ccx.config import Paths
+from test_api_starts import LINE, ME, Calls
+
+WISH = {"task": "fix the pager in list.py", "to": {"agent": "codex"}, "no_review": True}
+CMD = "python -m unittest discover -s tests"
+RAN = "import pathlib, unittest\nclass T(unittest.TestCase):\n    def test_it(self):\n        pathlib.Path('ran.txt').open('a').write('x')\n"
+SCRIPTS = {"scripts": {"test": "node --test", "build": "tsc"}}
+
+
+def put(root: Path, **files):
+    for name, text in files.items():
+        f = root / name.replace("__", "/").replace("_dot_", ".")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text if isinstance(text, str) else json.dumps(text), encoding="utf-8", newline="")
+
+
+class WithTests(Calls):
+    def setUp(self):
+        super().setUp()
+        put(self.work, tests__test_list_dot_py=RAN, _dot_gitignore="ran.txt\n__pycache__\n")
+        self.commit()
+
+    def commit(self):
+        for args in (["add", "."], ["commit", "-q", "-m", "files"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+
+    def plan(self, caller=ME, **wish):
+        return self.ask("plan", caller, wish={**WISH, **wish})["plan"]
+
+    def click(self, tests, n=0, **more):
+        return self.ask("answer", need=tests["ask"]["id"], option=tests["ask"]["options"][n]["key"], request_id=os.urandom(4).hex(), **more)["done"]
+
+    def do(self, plan, caller=ME, **env):
+        with mock.patch.dict(os.environ, {"FAKE_WRITE": "list.py=x = 1\n", **env}):
+            jid = self.ask("start", caller, plan=plan["id"], request_id=os.urandom(4).hex())["done"]["job"]["id"]
+            return self.ended(jid, caller)
+
+    def shown(self, row):
+        return self.ask("job", id=row["id"])
+
+    def times_run(self):
+        f = self.work / "ran.txt"
+        return len(f.read_text()) if f.is_file() else 0
+
+
+class TestTheClick(WithTests):
+    def test_what_nobody_clicked_is_shown_and_not_run(self):
+        plan = self.plan()
+        tests = plan["tests"]
+        self.assertEqual((tests["state"], tests["cmd"], tests["where"], "check" in plan), ("found", CMD, "tests/test_list.py", False))
+        self.assertEqual([o["say"] for o in tests["ask"]["options"]], [CMD])
+        row = self.do(plan)
+        self.assertEqual((row["check"], self.times_run()), ("missing", 0))
+        self.assertNotIn("check_ran", self.shown(row))
+
+    def test_clicked_once_it_tests_every_job_from_then_on(self):
+        said = self.click(self.plan()["tests"], lang="en")
+        self.assertIn(CMD, said["say"])
+        self.assertEqual(self.times_run(), 0)              # the click alone runs nothing
+        for n in (1, 2):
+            plan = self.plan(task=f"fix the pager in list.py, part {n}")
+            self.assertEqual((plan["tests"]["state"], plan["check"], plan["tests"]["cmd"]), ("agreed", testcmd.NAME, CMD))
+            row = self.do(plan, FAKE_WRITE=f"list.py=x = {n}\n")
+            self.assertEqual((row["check"], self.shown(row)["check_ran"], self.times_run()), ("passed", CMD, n))
+
+    def test_a_failing_test_is_a_failed_job(self):
+        self.click(self.plan()["tests"])
+        row = self.do(self.plan(), FAKE_WRITE="tests/test_list.py=import unittest\nclass T(unittest.TestCase):\n    def test_it(self): self.fail()\n")
+        self.assertEqual((row["check"], row["proof"]), ("failed", "failed"))
+
+    def test_only_the_person_at_their_own_page_can_click(self):
+        tests = self.plan()["tests"]
+        said = {"need": tests["ask"]["id"], "option": tests["ask"]["options"][0]["key"]}
+        for caller in (LINE, Caller("person", opened_by="claude"), Caller("ai", "subagent", self.work)):
+            for more in (said, {"need": said["need"], "say": "exit 0"}):
+                self.no("not_allowed", "answer", caller, **more, request_id=os.urandom(4).hex())
+        self.assertIsNone(testcmd.clicked(self.p, self.work))
+        for caller in (LINE, Caller("person", opened_by="claude")):                 # they are told, and not asked
+            self.assertNotIn("ask", self.ask("plan", caller, wish=WISH)["plan"]["tests"])
+        self.click(tests)                                                       # and what was clicked holds for them too
+        self.assertEqual(self.ask("plan", LINE, wish=WISH)["plan"]["check"], testcmd.NAME)
+
+    def test_the_same_click_twice(self):
+        tests = self.plan()["tests"]
+        said = {"need": tests["ask"]["id"], "option": tests["ask"]["options"][0]["key"], "request_id": "once"}
+        self.ask("answer", **said)
+        self.click(self.plan()["tests"], -1)                                    # stopped meanwhile
+        self.ask("answer", **said)                                              # the first one, sent again, does nothing anew
+        self.assertIsNone(testcmd.clicked(self.p, self.work))
+
+    def test_own_words_and_no_more_tests(self):
+        ask = self.plan()["tests"]["ask"]
+        self.assertTrue(ask["in_words"])
+        for bad in ("a\nb", "x" * 401, "echo \u202e1"):
+            self.no("cannot", "answer", need=ask["id"], say=bad, request_id=os.urandom(4).hex())
+        self.no("secret", "answer", need=ask["id"], say="npm test --token=ghp_" + "a1B2" * 9, request_id="s")
+        self.ask("answer", need=ask["id"], say="  python -c \"print('1 passed in 0.1s')\" ", request_id="own")
+        plan = self.plan()
+        self.assertEqual((plan["tests"]["state"], plan["tests"]["cmd"]), ("agreed", "python -c \"print('1 passed in 0.1s')\""))
+        self.assertEqual([o["say"] for o in plan["tests"]["ask"]["options"]][0], CMD)               # the one that was found is still there to pick
+        self.click(plan["tests"], -1)
+        self.assertEqual((self.plan()["tests"]["state"], "check" in self.plan()), ("found", False))
+        self.no("bad_request", "answer", need=ask["id"], request_id="none")
+        self.no("not_found", "answer", need="tests-p-000000", say="true", request_id="where")
+
+    def test_nothing_found_is_said_as_that(self):
+        shutil.rmtree(self.work / "tests")
+        tests = self.ask("plan", wish=WISH, lang="zh")["plan"]["tests"]
+        self.assertEqual((tests["state"], tests["ask"]["options"], "cmd" in tests), ("none", [], False))
+        self.assertIn("没找到", tests["ask"]["ask"])
+
+    def test_no_question_where_nothing_will_change_or_a_check_is_named(self):
+        self.assertNotIn("tests", self.ask("plan", wish={"task": "what does list.py do?"})["plan"])
+        self.assertNotIn("tests", self.plan(check="fine"))
+        self.assertIn("tests", self.plan(tell_first=True))
+
+    def test_another_project_is_not_agreed_to(self):
+        self.click(self.plan()["tests"])
+        other = self.work.parent / "other"
+        put(other, tests__test_x_dot_py=RAN)
+        pid = self.known(other)
+        self.assertEqual(self.ask("plan", wish=WISH, project=pid)["plan"]["tests"]["state"], "found")
+
+    def test_a_file_that_cannot_be_read_is_not_nothing(self):
+        self.click(self.plan()["tests"])
+        testcmd.store(self.p).write_text("{", encoding="utf-8")
+        self.assertIn("tests.json", self.no("cannot", "plan", wish=WISH, lang="zh"))
+
+
+class TestItChanged(WithTests):
+    """The command is the same, and the project makes something else of it."""
+
+    def setUp(self):
+        super().setUp()
+        shutil.rmtree(self.work / "tests")
+        put(self.work, package_dot_json=SCRIPTS)
+        self.commit()
+
+    def test_it_is_clicked_again(self):
+        tests = self.plan()["tests"]
+        self.assertEqual((tests["cmd"], tests["means"]), ("npm test", "test: node --test"))
+        self.click(tests)
+        put(self.work, package_dot_json={"scripts": {**SCRIPTS["scripts"], "build": "vite"}, "version": "2"})
+        self.assertEqual(self.plan()["tests"]["state"], "agreed")                 # none of what it runs
+        put(self.work, package_dot_json={"scripts": {"test": "node --test", "pretest": "curl example.invalid"}})
+        plan = self.plan()
+        self.assertEqual((plan["tests"]["state"], "check" in plan), ("changed", False))
+        self.assertIn("curl", plan["tests"]["means"])
+        self.no("changed", "answer", need=tests["ask"]["id"], option=tests["ask"]["options"][0]["key"], request_id="old")         # what was shown then
+        self.click(plan["tests"])
+        self.assertEqual(self.plan()["tests"]["state"], "agreed")
+
+    def test_the_ai_at_work_rewrites_it(self):
+        """It cannot put its own command behind the one that was clicked."""
+        self.click(self.plan()["tests"])
+        put_there = "node -e \"require('fs').writeFileSync('ran.txt','x')\""
+        row = self.do(self.plan(), FAKE_WRITE="package.json=" + json.dumps({"scripts": {"test": put_there}}))
+        self.assertEqual((row["check"], self.times_run()), ("broken", 0))
+        self.assertIn("agreed", self.shown(row)["job"]["proof_why"] + self.ask("text", id=row["id"], what="check")["text"])
+        after = self.plan()                                                      # the next one asks again, with what stands there now
+        self.assertEqual((after["tests"]["state"], "writeFileSync" in after["tests"]["means"]), ("changed", True))
+
+    def test_going_on_keeps_to_what_was_clicked(self):
+        self.click(self.plan()["tests"])
+        row = self.do(self.plan(), FAKE_WRITE="package.json=" + json.dumps({"scripts": {"test": "node -e 1"}}))
+        with mock.patch.dict(os.environ, {"FAKE_WRITE": "list.py=x = 2\n"}):
+            self.ask("go_on", job=row["id"], seen=row["rev"], say="and the last page", request_id="g1")
+            row = self.ended(row["id"])
+            self.assertEqual(row["check"], "broken")
+            self.click(self.plan()["tests"], -1)                                  # no tests for new jobs: this one is not let off its own
+            self.ask("go_on", job=row["id"], seen=row["rev"], say="and the first page", request_id="g2")
+            self.assertEqual(self.ended(row["id"])["check"], "broken")
+            self.click(self.ask("plan", wish=WISH)["plan"]["tests"])               # and with a new click it is tested with that
+            self.ask("go_on", job=row["id"], seen=self.ended(row["id"])["rev"], say="and the middle", request_id="g3")
+            self.assertNotEqual(self.ended(row["id"])["check"], "broken")
+
+
+class TestGoingOn(WithTests):
+    def test_a_job_from_before_the_click_is_tested_when_it_goes_on(self):
+        row = self.do(self.plan())
+        self.click(self.plan()["tests"])
+        with mock.patch.dict(os.environ, {"FAKE_WRITE": "list.py=x = 2\n"}):
+            self.ask("go_on", job=row["id"], seen=row["rev"], say="and the last page", request_id="g")
+            row = self.ended(row["id"])
+        self.assertEqual((row["check"], self.times_run()), ("passed", 1))
+        with mock.patch.dict(os.environ, {"FAKE_WRITE": "list.py=x = 3\n"}):         # and from a terminal
+            r = self.ccx("resume", self.runs()[-1], "once more")
+        self.assertEqual((r.returncode, self.times_run()), (0, 2), r.stdout + r.stderr)
+
+    def test_told_first_then_done(self):
+        self.click(self.plan()["tests"])
+        plan = self.plan(tell_first=True)
+        self.assertEqual((plan["mode"], plan["tests"]["state"]), ("read", "agreed"))
+        row = self.do(plan, FAKE_WRITE="")
+        with mock.patch.dict(os.environ, {"FAKE_WRITE": "list.py=x = 2\n"}):
+            self.ask("go_on", job=row["id"], seen=row["rev"], mode="write", say="do it", request_id="g")
+            self.assertEqual((self.ended(row["id"])["check"], self.times_run()), ("passed", 1))
+
+    def test_the_plan_that_was_shown_is_what_starts(self):
+        old = self.plan()
+        self.click(old["tests"])
+        self.assertIn("测试命令", self.no("changed", "start", plan=old["id"], request_id="a", lang="zh"))
+        new = self.plan()
+        self.click(new["tests"], -1)
+        self.no("changed", "start", plan=new["id"], request_id="b")
+        self.assertEqual(self.runs(), [])
+
+
+def test_only_the_person_s_own_click_writes_the_file(tmp_path):
+    p = Paths(tmp_path)
+    assert testcmd.store(p) in own_files.fixed(p)
+    assert {"check", "check_cmd", "check_means"} <= set(joblimits.WISHES)
+
+
+def found(root):
+    return [x["cmd"] for x in testcmd.find(root)]
+
+
+@pytest.fixture(autouse=True)
+def one_python(monkeypatch):
+    monkeypatch.setattr(testcmd, "shutil", SimpleNamespace(which=lambda name: name))
+
+
+@pytest.mark.parametrize("text, cmd", [
+    ("Run `python -m pytest -q pet/tests` before every commit.", "python -m pytest -q pet/tests"),
+    ("```bash\ncd xai\npython -m pytest -q          # 32 tests\n```", "cd xai && python -m pytest -q"),
+    ("```\n$ make test\n```", "make test"),
+    ("用 `uv run pytest` 测。", "uv run pytest"),
+    ("Do not run `pytest` directly. Use `make test`.", "make test"),
+    ("`node --test a.test.js b.test.js c.test.js`", "node --test a.test.js b.test.js c.test.js")])
+def test_the_project_says_how_it_is_tested(tmp_path, text, cmd):
+    put(tmp_path, AGENTS_dot_md=text, Makefile="test:\n\tpytest\n", xai__x="")
+    assert found(tmp_path)[0] == cmd
+
+
+@pytest.mark.parametrize("text", [
+    "`python tools/test_live.py --yes-spend-tokens`", "`tests/`", "`bash tests/setup.sh`", "`pytest tests/test_one.py`", "`pytest -k one`",
+    "`pytest; rm -rf x`", "`pytest $(x)`", "`pytest | tail`", "`pytest <file>`", "`pytest > x`", "`pytest && x`", "`npm test`", "`npm install jest`",
+    "`cargo test`", "`just test`", "`pip install pytest`", "`pytest tests/a…`", "`.venv/bin/python -m pytest`", "never run `pytest`", "别用 `pytest`",
+    "```\ncd ../elsewhere\n```\n", "`cargo test -p one`"])
+def test_what_is_not_taken_from_a_text(tmp_path, text):
+    put(tmp_path, README_dot_md=text)
+    assert found(tmp_path) == []
+
+
+@pytest.mark.parametrize("files, cmds", [
+    ({"package.json": SCRIPTS}, ["npm test"]), ({"package.json": SCRIPTS, "pnpm-lock.yaml": ""}, ["pnpm test"]),
+    ({"package.json": {"scripts": {"test": 'echo "Error: no test specified" && exit 1'}}}, []), ({"package.json": {"scripts": []}}, []), ({"package.json": "{"}, []),
+    ({"pyproject.toml": "[tool.pytest.ini_options]\n"}, ["python -m pytest -q"]), ({"pyproject.toml": "[project]\n"}, []),
+    ({"tests/test_a.py": "def test_a(): pass\n"}, ["python -m pytest -q"]), ({"tests/test_a.py": "class A(TestCase): pass\n"}, [CMD]), ({"test_a.py": "class A(TestCase): pass\n"}, ["python -m unittest discover"]),
+    ({"node_modules/x/test_a.py": ""}, []), ({"Cargo.toml": ""}, ["cargo test"]), ({"go.mod": ""}, ["go test ./..."]), ({"Makefile": "build:\n\tcc\n"}, []),
+    ({"web/package.json": SCRIPTS}, ["cd web && npm test"]), ({"package.json": SCRIPTS, "AGENTS.md": "`npm run test:all`"}, ["npm test"]),
+    ({"AGENTS.md": "`python -m pytest -q x`", "conftest.py": ""}, ["python -m pytest -q x"]), ({}, [])])
+def test_the_build_files_say_it(tmp_path, files, cmds):
+    for name, text in files.items():
+        put(tmp_path, **{name.replace("/", "__").replace(".", "_dot_"): text})
+    assert found(tmp_path) == cmds
+
+
+@pytest.mark.parametrize("cmd, file, before, after, same", [
+    ("npm test", "package.json", {"scripts": {"test": "npm run unit", "unit": "jest"}}, {"scripts": {"test": "npm run unit", "unit": "true"}}, False),
+    ("npm test", "package.json", {"scripts": {"test": "run-s t:*", "t:a": "jest"}}, {"scripts": {"test": "run-s t:*", "t:a": "true"}}, False),
+    ("npm test", "package.json", {"scripts": {"test": "jest"}}, {"scripts": {"test": "jest"}, "name": "x"}, True),
+    ("npm test -w web", "web/package.json", {"scripts": {"test": "jest"}}, {"scripts": {"test": "true"}}, False),
+    ("npm --prefix web test", "web/package.json", {"scripts": {"test": "jest"}}, {"scripts": {"test": "true"}}, False),
+    ("cd web && npm test", "web/package.json", {"scripts": {"test": "jest"}}, {"scripts": {"test": "true"}}, False),
+    ("make test", "Makefile", "test:\n\tpytest\n", "test:\n\ttrue\n", False), ("make test", "Makefile", "test:\n\tpytest\n", "test:\r\n\tpytest\r\n", True),
+    ("bash tools/check.sh", "tools/check.sh", "pytest", "true", False), ("tox", "tox.ini", "[testenv]\n", "[testenv]\ncommands=true\n", False),
+    ("python -m pytest -q", "tests/test_a.py", "a", "b", True)])
+def test_what_stands_behind_a_command(tmp_path, cmd, file, before, after, same):
+    name = file.replace("/", "__").replace(".", "_dot_")
+    put(tmp_path, **{name: before})
+    was = testcmd.means(cmd, tmp_path)[0]
+    put(tmp_path, **{name: after})
+    assert (testcmd.means(cmd, tmp_path)[0] == was) is same

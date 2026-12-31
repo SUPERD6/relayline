@@ -660,6 +660,18 @@ What you want.
 | `check` | `text`, may be missing | The name of a check you registered, never a command |
 | `tell_first` | `flag`, may be missing | It says what it means to do and waits for your yes |
 
+### `tests`
+
+The command that tests the project. It runs only once the person clicked it, and only while the project makes the same of it.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `state` | `word:tests` | How far that is |
+| `cmd` | `text`, may be missing | The command itself |
+| `means` | `text`, may be missing | What the project's files make of it: the script of package.json, the lines of the Makefile |
+| `where` | `text`, may be missing | The file it was found in |
+| `ask` | `need`, may be missing | Click or write it, with the call `answer`, then `plan` again. It is in no list. Missing: whoever asks here cannot be told from an AI |
+
 ### `plan`
 
 What would happen, before anything does.
@@ -676,6 +688,7 @@ What would happen, before anything does.
 | `reviewer` | `worker`, may be missing | Who reviews; missing: nobody, `why_review` says why |
 | `why_review` | `word:why_review` | Why this one, or why nobody |
 | `check` | `text`, may be missing | The check ccx runs when the work is done, by its name; missing: none, so ccx tests nothing itself |
+| `tests` | `tests`, may be missing | The command that tests the project; there when files may change and the wish names no check |
 | `cost` | `money` | Expected cost, without the review |
 | `why_cost` | `word:why_cost` | Where that comes from, or why it is missing |
 | `cost_low` | `usd`, may be missing | With `earlier`: a quarter of those runs cost less |
@@ -1000,7 +1013,19 @@ What waits for you. Words may be added.
 | `sign_in` | an AI needs you to sign in or set it up |
 | `cap` | a job reached its spending cap |
 | `only_you` | an AI asked for something only you may do: pick one of `options` where there are any; else `yourself` says what to do if you agree |
+| `tests` | only in `tests` of a plan: which command tests the project. The person clicks it once |
 | `unclear` | only in an answer of `plan`: it cannot be done as you want it, or the project is not clear |
+
+### `word:tests`
+
+What ccx knows of the command that tests a project. Words may be added.
+
+| Word | Meaning |
+|---|---|
+| `agreed` | the person clicked it: it runs when the work is done |
+| `changed` | the person clicked it, and the project makes something else of it by now: it does not run until it is clicked again |
+| `found` | ccx found it and nobody clicked it: it does not run |
+| `none` | none was found, which does not mean that there is none |
 
 ### `word:action`
 

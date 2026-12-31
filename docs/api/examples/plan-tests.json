@@ -1,0 +1,81 @@
+{
+ "call": "plan",
+ "asked": {
+  "wish": {
+   "task": "fix the list that shows one line too few",
+   "mode": "write"
+  },
+  "open": "p-3f9a12",
+  "trial": true
+ },
+ "answer": {
+  "version": 1,
+  "at": 1798092140,
+  "stage": "trial",
+  "ok": true,
+  "data": {
+   "wish": {
+    "task": "fix the list that shows one line too few",
+    "mode": "write"
+   },
+   "project": "p-3f9a12",
+   "plan": {
+    "id": "plan-4b7d",
+    "project": {
+     "id": "p-3f9a12",
+     "name": "shop-api",
+     "last_at": 1798091980,
+     "git": true,
+     "open": 3
+    },
+    "title": "Fix the list that shows one line too few",
+    "mode": "write",
+    "by": {
+     "agent": "codex",
+     "model": "gpt-6.3-astra",
+     "effort": "high"
+    },
+    "why": "best_placed",
+    "reviewer": {
+     "agent": "claude",
+     "model": "sonnet",
+     "effort": "medium"
+    },
+    "why_review": "if_big",
+    "cost": {
+     "usd": 0.77
+    },
+    "why_cost": "earlier",
+    "cost_low": 0.41,
+    "cost_high": 1.2,
+    "cost_runs": 23,
+    "can_undo": "yes",
+    "notes": [],
+    "tests": {
+     "state": "found",
+     "cmd": "npm test",
+     "means": "test: jest --ci",
+     "where": "package.json",
+     "ask": {
+      "id": "tests-p-3f9a12",
+      "kind": "tests",
+      "ask": "This looks like the command that tests the project. Click it once and every job from here is tested with it; until then it is not run.",
+      "options": [
+       {
+        "key": "t-5be1c0a97d24",
+        "say": "npm test  (test: jest --ci)"
+       },
+       {
+        "key": "t-91aa03cf7e10",
+        "say": "make test  (test: pytest -q)"
+       }
+      ],
+      "in_words": true
+     }
+    },
+    "until": 1798092900
+   }
+  },
+  "made_up": true
+ }
+}

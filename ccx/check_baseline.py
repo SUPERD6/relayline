@@ -11,7 +11,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
-from . import own_files
+from . import own_files, testcmd
 from .runners import git_exe, real_objects
 
 LOG_BYTES = 256 * 1024                 # per stream, per check
@@ -361,6 +361,9 @@ class Checks:
 
     def __call__(self, cmd: str, **kwargs) -> dict:
         checks = self.record.setdefault("checks", [])
+        if not_run := testcmd.refused(self.record, cmd, self.cwd):
+            checks.append(not_run)
+            return not_run
         look = self.reach() if self.reach else None        # before the check writes anything
         if self.stop_file is not None:
             kwargs["stop_file"] = self.stop_file

@@ -14,11 +14,11 @@ from contextlib import closing, suppress
 from pathlib import Path
 from statistics import quantiles
 
-from . import firstchange, handoff_store, holds, joblimits, lead, learn, personcheck, pipeline, projects, review_tests, viewdata
+from . import firstchange, handoff_store, holds, joblimits, lead, learn, personcheck, pipeline, projects, review_tests, testcmd, viewdata
 from .agents import NAMES, find_bin, vendor
 from .apijobs import Facts, clean, kept, line, state_word, told, when, worker
 from .apiread import DAMAGED, Caller, Reads, Refused
-from .lang import current, say
+from .lang import Keyed, current, say
 from .mcp_jobs import TASK, WHO, Jobs, Unsure, _held
 from .folders import in_git
 from .gitpaths import worktree_repo
@@ -129,7 +129,7 @@ class Plans:
 
     def hold(self, caller: Caller, request: str, wish: dict) -> None:
         """Noted before the job begins, under the request that begins it: a crash in between loses none of it."""
-        kept_ = {k: wish[k] for k in joblimits.WISHES if wish.get(k)}
+        kept_ = {k: wish[k] for k in joblimits.WISHES if wish.get(k)}       # with the command that was clicked, where that is the check
         if cmd := self.checks.get(kept_.get("check")):     # for whoever goes on with it elsewhere, where the name says nothing
             kept_["check_cmd"] = cmd
         with closing(self._db()) as db:
@@ -143,9 +143,41 @@ class Plans:
         if caller.kind == "ai":                            # an AI's jobs come from its own connection (ccx/mcp_jobs.py)
             raise Refused("not_built", say("api_not_built", self.p))
         # Pages and the API have no connection-specific amount. Jobs reads the setting when it starts.
-        if root not in self.starts:
-            self.starts[root] = in_folder(self.p, root, self.checks)
-        return self.starts[root][place(caller)]
+        was = self.tests(root)
+        checks = self.checks | ({testcmd.NAME: was["check_cmd"]} if was else {})
+        if self.starts.get(root, (None,))[0] != checks:
+            self.starts[root] = checks, in_folder(self.p, root, checks)
+        return self.starts[root][1][place(caller)]
+
+    # ---- the project's tests, as the person clicked them (ccx/testcmd.py) ----
+
+    def tests(self, root: Path) -> dict | None:
+        """What a job there is checked with, as `hold` notes it."""
+        try:
+            was = testcmd.agreed(self.p, root)
+        except Keyed as exc:
+            raise Refused("cannot", told(exc, self.p, None)) from None
+        return {"check": testcmd.NAME, "check_cmd": was["cmd"], "check_means": was["means"]} if was else None
+
+    def _tests_shown(self, root: Path, project: str, caller: Caller, lang) -> dict:
+        got = testcmd.look(self.p, root)
+        first = got["pick"][0] if got["pick"] else {}
+
+        def text(x):
+            return line(x["cmd"] + (f"  ({x['shown']})" if x["shown"] else ""), 300)
+        out = {"state": got["state"], "cmd": clean(first.get("cmd")), "means": clean(first.get("shown")), "where": clean(first.get("where"))}
+        if self.is_person(caller):
+            options = [{"key": x["key"], "say": text(x)} for x in got["pick"][got["state"] == "agreed":]]
+            if got["state"] in ("agreed", "changed"):
+                options.append({"key": testcmd.OFF, "say": say("api_tests_stop", self.p, lang=lang)})
+            out["ask"] = {"id": testcmd.NEED + project, "kind": "tests", "ask": say("api_tests_" + got["state"], self.p, lang=lang), "options": options, "in_words": True}
+        return kept(out)
+
+    @staticmethod
+    def is_person(caller: Caller) -> bool:
+        """Does a click there say that it is the person? Not from a terminal, where an AI can type, and not on a page that an AI
+        opened, unless Windows checks who it is."""
+        return caller.kind == "person" and (not caller.opened_by or personcheck.asks())
 
     # ---- plan ----
 
@@ -313,8 +345,11 @@ class Plans:
             a["to"] = named(wish["to"])
         if not (wish.get("to") or {}).get("model"):
             a["flags"] += {"fast": ["--tradeoff", "fast"], "cheap": ["--tradeoff", "cheapest"], "best": ["--tier", "T4"]}.get(wish.get("pace"), [])
-        if wish.get("check") and mode == "write":
-            a["check"] = wish["check"]
+        # also where it only says first what it means to do: it goes on from there
+        will_write = mode == "write" or first and (wish.get("mode") or infer_mode(wish["task"])[0]) == "write"
+        tests = None if wish.get("check") else self.tests(root)
+        if mode == "write" and (check := wish.get("check") or tests and tests["check"]):
+            a["check"] = check
         if wish.get("no_review"):                          # also when it only says what it means to do: going on keeps it
             a["flags"] += ["--review", "off"]
         elif mode == "write" and wish.get("reviewer"):
@@ -339,15 +374,13 @@ class Plans:
         reviewer, why_review = self._reviewer(a, out, wish, barred, cfg, in_git(root))
         row = next((x for x in agents if x["agent"] == by["agent"]), {})
         costs = self._costs(by, mode, (out.get("route") or {}).get("expected_usd"))
-        # also where it only says first what it means to do: it goes on from there
-        new = (mode == "write" or first and (wish.get("mode") or infer_mode(wish["task"])[0]) == "write") and firstchange.needed(root)
+        new = will_write and firstchange.needed(root)
         undo = "yes" if mode == "read" or project.get("git") or (cfg.get("snapshots") or {}).get("no_git") else "no"
         alike = self._same(everything["facts"], project["id"], wish["task"], mode)
         same = alike[0] if alike else None
         if any(f.running for f in alike):                          # who starts it was told (`start` looks again): ccx is not to turn it down for that
             a["flags"].append("--again")
-        yes = caller.kind == "person" and (not caller.opened_by or personcheck.asks())
-        note_first = "first_change" if yes else "first_typed"
+        note_first = "first_change" if self.is_person(caller) else "first_typed"
         for name, applies in ((note_first, new), ("same_running", same and same.running), ("same_done", same and not same.running), ("not_split", wish.get("split")), ("says_first", first), ("quota_out", self.reads.used_up(by["agent"])),
                               ("signed_out", row.get("signed_in") == "no"),
                               ("quota_low", row.get("usable") != "no" and row.get("last")), ("no_undo", undo == "no"), ("cost_unknown", not costs["cost"])):
@@ -361,12 +394,12 @@ class Plans:
             "id": "plan-" + uuid.uuid4().hex[:10], "project": project,
             "title": line(next((x for x in wish["task"].splitlines() if x.strip()), ""), 80), "mode": mode, "by": by, "why": why,
             "why_say": line(reasons_text(out.get("rung_why") or {}), 400) if said_in != "zh" else None, "reviewer": reviewer, "why_review": why_review,
-            "check": a.get("check"), **costs, "can_undo": undo, "notes": notes,
+            "check": a.get("check"), "tests": self._tests_shown(root, project["id"], caller, lang) if will_write and not wish.get("check") else None, **costs, "can_undo": undo, "notes": notes,
             "same_as": same.job.id if same else None, "until": round(now + VALID)})
         with closing(self._db()) as db:
             db.execute("DELETE FROM plans WHERE at<?", (now - KEPT,))
             db.execute("INSERT INTO plans VALUES (?,?,?,?,?,?)", (plan["id"], now, place(caller), str(root), json.dumps(a), json.dumps(
-                {"rung": out["first_rung"], "review": [reviewer, why_review], "asked": [bare, wish, barred], "first": note_first if new else "", "same": [project["id"], same.job.id if same else None]})))
+                {"rung": out["first_rung"], "review": [reviewer, why_review], "asked": [bare, wish, barred], "tests": tests, "first": note_first if new else "", "same": [project["id"], same.job.id if same else None]})))
         return plan
 
     def _costs(self, by: dict, mode: str, usd) -> dict:
@@ -389,6 +422,13 @@ class Plans:
         what holds from now on. wrote: who changed files in it so far. was_off: its last round ran with no review."""
         lang, writes = a.get("lang"), args["mode"] == "write"
         wish = {**(held or {}), **{k: a[k] for k in ("reviewer", "check") if a.get(k)}}
+        tests = None
+        if a.get("check"):
+            wish.pop("check_means", None)
+        elif wish.get("check") in (None, testcmd.NAME):    # as it was clicked last, also for a job that began before that
+            tests = self.tests(root)
+            wish |= tests or {}
+            # else it stays what was clicked for this job, and does not run where the project makes something else of it (testcmd.refused)
         if a.get("reviewer"):
             wish.pop("no_review", None)
         if a.get("to"):                                    # named now, it takes part after all
@@ -396,8 +436,8 @@ class Plans:
         barred = wish.get("not_these") or []
         if any(x in barred for x in (who, (wish.get("reviewer") or {}).get("agent"))):
             raise Refused("cannot", say("api_takes_no_part", self.p, lang=lang, who=", ".join(barred)))
-        if writes and wish.get("check") and not args.get("check"):
-            if wish["check"] not in self.checks:
+        if writes and wish.get("check") and not args.get("check") and (tests or wish["check"] != testcmd.NAME):
+            if not tests and wish["check"] not in self.checks:
                 raise Refused("cannot", say("api_no_check", self.p, lang=lang))
             args["check"] = wish["check"]
         flags = args.setdefault("flags", [])
@@ -478,6 +518,8 @@ class Plans:
         def still():
             if time.time() > at + VALID:
                 raise Refused("changed", say("api_plan_old", self.p, lang=lang))
+            if "tests" in shown and not shown["asked"][1].get("check") and self.tests(root) != shown["tests"]:
+                raise Refused("changed", say("api_tests_moved", self.p, lang=lang))
             now = jobs.dry(args, lang)
             if now["first_rung"] != shown["rung"]:
                 raise Refused("changed", say("api_plan_changed", self.p, lang=lang, who=now["first_rung"]))
@@ -504,7 +546,7 @@ class Plans:
                     firstchange.settle(root)
                 elif args["mode"] == "write":
                     raise Refused("changed", say("api_plan_old", self.p, lang=lang))
-            self.hold(caller, request(a), wish)
+            self.hold(caller, request(a), wish | (shown.get("tests") or {}))
         return self.begin(jobs, args | {"request_id": request(a)}, still, lang)
 
     @staticmethod

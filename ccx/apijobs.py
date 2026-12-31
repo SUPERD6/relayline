@@ -422,6 +422,8 @@ class Facts:
         if proof == "own_word" and self.of.get("mode") == "read":
             return self.say("why_read")
         if proof == "own_word":
+            if _dict(self.of.get("check")).get("not_agreed"):
+                return self.say("why_check_not_agreed")
             return self.say("why_check_" + ("reached" if self.check == "passed" and self.reached == "yes" else self.check))
         return self.say("why_unknown") if proof == "unknown" else None
 
