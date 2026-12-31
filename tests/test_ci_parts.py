@@ -1,4 +1,4 @@
-"""CI runs Windows (#1192) and macOS (#2023) in parts: every test file is in exactly one part, and the workflow runs every part."""
+"""CI runs the suite in parts (#1192, #2023): every test file is in exactly one part, and the workflow runs every part."""
 import importlib.util
 import json
 import re
@@ -183,9 +183,8 @@ def test_the_workflow_runs_every_part_of_every_cell():
             assert got == {f"{i}/{n}" for i in range(1, n + 1)}, cell
             # Windows whole ran into the job's time limit (#1192), then so did a half (#2012); a third and then a
             # quarter came near it;
-            # macOS whole came near it (#2023); Linux runs it whole
-            assert n >= {"windows-latest": 5, "macos-latest": 2}.get(cell[0], 1), cell
-            assert n == 1 or cell[0] != "ubuntu-latest", cell
+            # macOS whole came near it (#2023); Linux whole took up to 92 minutes
+            assert n >= {"windows-latest": 5, "macos-latest": 2, "ubuntu-latest": 2}[cell[0]], cell
     assert {c[:2] for c in pull} == {("windows-latest", "3.11"), ("ubuntu-latest", "3.13")}
     assert {c[:2] for c in full} == {(o, py) for o in ("ubuntu-latest", "windows-latest", "macos-latest")
                                      for py in ("3.11", "3.12", "3.13")}
