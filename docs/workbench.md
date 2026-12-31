@@ -25,7 +25,7 @@ shows only the current project and runs from the last 14 days. From a source che
 of `ccx`. The page listens on this machine only; its link carries an access token, so keep it to yourself.
 `--workbench` is a live page only: for a snapshot use `ccx ui --export FILE` without it.
 
-Without `--workbench`, `ccx ui` is unchanged. With it, the server serves only the workbench: its own reads, a run's
+It is a page of its own beside the [chat page](chat-page.md) and the overview, which work without it as before: the server serves only the workbench: its own reads, a run's
 recorded diff, the page's heartbeat, its two write requests (preview, confirm) and the last-look write (below). It refuses every other request
 (the overview's buttons are not there), and it does not post run start and finish notes to project boards (the
 overview does), so on your own hub it writes only what you confirm. `ccx demo --workbench` writes its made-up data
@@ -160,7 +160,7 @@ the records first", never with "nothing was written".
 
 | Action | Same kind of record as | Notes |
 |---|---|---|
-| Reply | `ccx reply <id>` (one board message, `from: user`, `via: ui`, `reply_to` that question) | The receipt says the reply is on the board; whether the agent has read it is unknown. It answers that question only (see [board](board.md#seeing-it-and-answering-in-ccx-ui)). |
+| Reply | `ccx reply <id>` (one board message, `from: user`, `via: ui`, `reply_to` that question) | The receipt says the reply is on the board; whether the agent has read it is unknown. It answers that question only (see [board](board.md#seeing-it-and-answering-in-ccx-ui---overview)). |
 | Accept | `ccx verify <run> --ok 1`, or `ccx q done <id> --ok 1` for a queue piece | Needs your note when no check that counts passed, or when the working tree now is not the one that was checked (or cannot be compared). |
 | Return | `ccx verify <run> --ok 0`, or `ccx q done <id> --ok 0` | Needs a note (what should change); a reason (unfinished, wrong, changed too much, other) is optional for a run, and not offered for a queue piece (`ccx q done` has none). No rework is started. |
 

@@ -11,7 +11,7 @@ from .osproc import exe_path, which
 from .winproc import BACKGROUND
 
 ICON = Path(__file__).with_name("ui_static") / "chat.ico"
-ASKED = ["ui", "--chat", "--window"]
+ASKED = ["ui", "--chat", "--window"]                     # --chat: an icon made now also works with a ccx from before it opened by itself
 # The values come in as variables of the process: nothing is ever written into the script. Save() cannot write to a folder whose
 # name has letters outside the computer's own code page (a desktop called 桌面 on an English Windows), so the file is made elsewhere and copied.
 _MAKE = """$ErrorActionPreference='Stop'

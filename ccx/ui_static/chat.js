@@ -1,4 +1,4 @@
-/* The chat page of `ccx ui --chat` (docs/chat-page.md). It shows what the shared interface answers and sends back clicks; which
+/* The chat page of `ccx ui` (docs/chat-page.md). It shows what the shared interface answers and sends back clicks; which
    AI does what is never decided here. Everything written by a person or an AI is put in as text, never as HTML. */
 "use strict";
 (async () => {
@@ -82,6 +82,7 @@
   let data = null, busy = false, acting = false;
   const TEXT_MAX = 8000, open = {quota: false, pick: false, talk: false, steps: false, raw: false};
   let answer = null, sent = null, pick = {}, own = false, seq = 0, cleared = null, limit = 30;     // what came back, what was sent for it, what was clicked before it, whether the project was picked by hand
+  let queued = [], part = {};                                // jobs of a divided sentence that still have to go out, each {text, pick, at: its project, own: picked by hand, secret}; and the one in the box: also {whole: the sentence, n: how many of it are queued}
   let jobId = null, job = null, opening = null, form = null, sending = null, maybe = {}, confirm = null, halted = null;        // halted: stopped to say something, asked as soon as it stands still
   const drafts = {}, keyed = new Set();                      // what is being written about a job; where a key was refused, until that went through or was emptied
 
@@ -218,7 +219,7 @@
       if (out.project) $("project").value = wanted = out.project;
       if (out.project && !data?.projects.some(p => p.id === out.project)) load();         // found a moment ago: no news tells of it
     } catch (e) {
-      if (e.code === "secret" && $("say").value) keyed.add("box");                     // changed meanwhile, it still holds the key
+      if (e.code === "secret") { if ($("say").value) keyed.add("box"); part = {}; for (const x of queued) x.secret = true; }                     // changed meanwhile, it still holds the key
       if (mine !== seq) return;
       if (e.code === "secret") { answer = {secret: true}; sent = now; } else { oops(e); resend(e, "box", now); }
     }
@@ -251,17 +252,19 @@
         p = next;
       }
       const {done} = await write("start", {plan: p.plan.id});
-      bags.box = bag("box").filter(f => !used.includes(f));
-      if (mine === seq) { reset(); $("say").value = ""; }
+      if (!queued.length) bags.box = bag("box").filter(f => !used.includes(f));          // each of them gets the files
+      let next = false;
+      if (mine === seq) { keepProject(); reset(); next = queued.length > 0; nextPart(); }
       else if (onItsWay.box === mail && holds(mail, $("say").value)) {      // the rest is the next job: what was planned with the sent words is over, what was clicked is not
         const kept = beside;
-        seq++; answer = sent = null; busy = acting; beside = {};
+        seq++; answer = sent = null; busy = acting; beside = part = {};
         if (Object.keys(kept).length) later.unshift(() => choose(kept));
         $("say").value = $("say").value.slice(mail.say.length);
         if (!acting) idle();
       }
       draw();
       await took(done);
+      if (next) toast(t("rest_now"));
     } catch (e) {
       if (mine !== seq) {                                                      // the text has changed since: it is still said
         if (onItsWay.box !== mail || !holds(mail, $("say").value)) { setAside(e, mail.say); toast(aside.at(-1).why); draw(); }
@@ -271,6 +274,7 @@
       busy = false;
       if (e.code === "changed") { toast(t("e_replan")); return replan(p.wish); }
       resend(e, "box", sent);
+      if (UNSURE.includes(e.code)) part = {};          // it may be on its way: the whole sentence would ask for it again
       later = [];                              // perhaps it did start: what was clicked meanwhile makes no second one, and the lists tell
       oops(e);
       idle();
@@ -281,7 +285,27 @@
     if (p.cost?.usd == null) return t(has("cost_" + p.why_cost) ? "cost_" + p.why_cost : "cost_unsure", {who: name(p.by?.agent)});
     return p.cost_low == null ? t("cost", {n: usd(p.cost.usd)}) : t("cost_earlier", {low: usd(p.cost_low), high: usd(p.cost_high), runs: p.cost_runs});
   }
-  function dismissPlan() { reset(); draw(); $("say").focus(); }
+  /* Nothing of a divided sentence went out yet: it stands there again as it was. Later on, what is left stays listed. */
+  function dismissPlan() {
+    keepProject(); reset();
+    if (part.text && $("say").value === part.text) {
+      pick = part.pick; sameProject();
+      if (part.whole) { $("say").value = part.whole; queued = queued.slice(part.n); part = {}; }
+    }
+    draw(); $("say").focus();
+  }
+  function nextPart() {
+    part = queued.shift() || {}; $("say").value = part.text || ""; pick = part.pick || {}; sameProject();
+    if (part.secret) keyed.add("box");
+  }
+  /* The project is picked by hand for the part in the box; while it is the first one, for the others of its sentence too. */
+  function keepProject() {
+    if (own && part.text && $("say").value === part.text) for (const x of [part, ...queued.slice(0, part.n || 0)]) Object.assign(x, {at: inside(), own});
+  }
+  const sameProject = () => { if (part.at) { own = !!part.own; $("project").value = wanted = part.at; } };
+  const othersLeft = () => queued.length > 0 && !answer?.plan && (!!answer || !sent && !busy);
+  const leftCard = () => h("section.card", queued.map(x => h("p.note", t("rest_waits", {t: x.text}))), h("div.acts", !$("say").value.trim() && h("button.primary", {"data-f": "restnext", onclick: () => { reset(); nextPart(); draw(); $("say").focus(); }}, t("rest_next")),
+    h("button.quiet", {"data-f": "restdrop", onclick: () => { queued = []; part = {}; draw(); $("say").focus(); }}, t("rest_drop"))));
   /* The command that tests the project (`tests` of the plan). It is shown as it is, and runs only after the person's click. */
   const test = {open: false, text: ""};      // another one is being picked or written
   async function testWith(more) {
@@ -314,6 +338,7 @@
         rev ? [rev[0], who(p.reviewer, "change_rev", "reviewer"), rev[1]] : reads ? "" : word("rev_none_", p.why_review), sp,
         touch[0], touch.length > 1 && [h("b", p.project.name), touch[1]], !reads && p.why_review !== "no_check" && [sp, p.tests ? p.tests.state !== "agreed" && t("no_test_" + p.tests.state) : t(p.check ? "will_test" : "no_test")]),
       also.length > 0 && h("p.small", also.join(zh() ? "；" : "; ") + (zh() ? "。" : ".")), h("p.small", costs(p), p.cost?.unpriced > 0 && " " + t("unpriced", {n: p.cost.unpriced})),
+      queued.map(x => h("p.note", t("rest_later", {t: x.text}))),
       p.notes.filter(n => !["no_undo", "cost_unknown"].includes(n)).map(n => h("p.note", has("n_" + n) ? t("n_" + n) : n)), testBox(p.tests, first),
       h("div.acts", twice && h("button.primary", {"data-f": "same", onclick: () => show(twice)}, t("see_same")),
         h("button", {class: twice ? "" : "primary", "data-f": "start", "data-busy": "", onclick: () => busy || start(false)}, t(twice ? "once_more" : first ? "tell_first" : "start")),
@@ -323,8 +348,30 @@
   }
   const option = (o, i, click) => h("div", h("button", {class: o.recommended ? "primary" : "", "data-f": "o" + i, "data-busy": "", onclick: () => busy || click(o)}, o.say + (o.recommended ? (zh() ? `（${t("suggested")}）` : ` (${t("suggested")})`) : "")));
   function askCard(q) {
-    const take = o => replan(answer.wish, {picked: o.key});
+    const take = o => {
+      const [, what, id] = /^\d+\/(part|job|leave)(?::(.*))?$/.exec(o.key) || [];
+      if (what === "leave") return dismissPlan();
+      if (what === "job") return goOn(id, o.text);
+      if (what !== "part") return replan(answer.wish, {picked: o.key});
+      const {to, ...clicked} = {...pick, ...beside};                       // each part names who does it, the rest that was clicked counts for all
+      const oneOf = text => ({text, pick: o.who ? clicked : {...clicked, ...(to && {to})}, at: inside(), own});
+      part = {...oneOf(o.text), whole: $("say").value, n: o.then.length};
+      answer = sent = null; pick = part.pick; queued = [...o.then.map(oneOf), ...queued]; $("say").value = o.text;          // a job of its own, asked for in these words
+      return plan();
+    };
     return h("section.card.ask", asks(q, q.options.length > 0), h("div.acts", q.options.map((o, i) => option(o, i, take))));
+  }
+  /* A job that is there goes on: what else was said stands in its form, to be looked at and sent. */
+  async function goOn(id, words) {
+    const said = $("say").value, k = formKey({job: id, kind: "go_on"});
+    busy = true; draw();
+    try { await show(id); } finally { idle(); }
+    if (jobId !== id || !job) return;
+    if (!job.job.can.includes("go_on") || locked(k)) return toast(t("go_on_not"));
+    if (words) drafts[k] = drafts[k] ? drafts[k] + "\n" + words : words;
+    if (bag("box").length) { bags[k] = [...bag(k), ...bag("box")]; bags.box = []; }
+    if ($("say").value === said) { reset(); $("say").value = ""; }              // else something new was written meanwhile
+    form = null; openForm(job, "go_on");
   }
   const secretCard = () => h("section.card.ask", h("p.line", t("e_secret")), h("div.acts", h("button", {"data-f": "takeout", onclick: () => { answer = sent = null; draw(); $("say").focus(); }}, t("take_out")),
     h("button.quiet", {"data-f": "notsecret", "data-busy": "", onclick: () => { if (busy) return; cleared = $("say").value; plan(sent); }}, t("not_secret"))));
@@ -540,7 +587,7 @@
     const j = d.job, tone = j.proof === "reviewed" ? "good" : j.proof === "failed" ? "bad" : "warm", found = d.findings || [], looked = ["passed", "issues", "not_independent", "part"].includes(j.review);
     const review = j.mode === "write" && j.review === "skipped" && d.review_gap && [null, undefined, "small"].includes(d.why_review)      // no reason is known
       ? t("review_unrecorded")
-      : d.reviewer_said ? (j.reviewer ? name(j.reviewer.agent) + colon() : "") + d.reviewer_said : looked ? word("review_", j.review) : d.why_review && j.proof !== "not_reviewed" ? word("no_rev_", d.why_review) + (["small", "if_big"].includes(d.why_review) && j.check !== "unconfirmed" ? (zh() ? "" : " ") + t(j.check === "missing" ? "not_tested" : "only_tested") : "") : "";
+      : d.reviewer_said ? (j.reviewer ? name(j.reviewer.agent) + colon() : "") + d.reviewer_said : looked ? word("review_", j.review) : d.why_review && j.proof !== "not_reviewed" ? word("no_rev_", d.why_review) + (["small", "if_big"].includes(d.why_review) && j.check !== "unconfirmed" && !(j.check === "missing" && d.reached) ? (zh() ? "" : " ") + t(j.check === "missing" ? "not_tested" : "only_tested") : "") : "";
     return [(ODD.includes(j.state) || d.problem) && h("div.proof.bad", ODD.includes(j.state) && h("b", word("state_", j.state)), d.problem), proof(j) !== "read_only" && h("div.proof", {class: tone}, h("b", word("proof_", j.proof)), j.proof_why), heed(d),
       d.said && h("div", h("h3", t("said", {who: name(j.by?.agent)})), h("p", d.said)),
       j.mode !== "read" && !["not_yet", "read_only"].includes(proof(j)) && h("div", {"data-f": "tests"}, h("h3", t("tests")), !(j.check === "missing" && d.reached) && h("p", word("check_", j.check), d.check_ran && [" ", h("code", d.check_ran)]), d.reached && h("p", word("reached_", d.reached))),
@@ -594,11 +641,11 @@
   const dark = () => root.dataset.theme === "dark";
   function draw() {
     root.lang = zh() ? "zh-CN" : "en"; document.title = t("title");
-    $("lang").textContent = t("lang"); $("lang").title = t("lang_title"); $("theme").textContent = t(dark() ? "theme_light" : "theme_dark");
+    $("lang").textContent = t("lang"); $("lang").title = t("lang_title"); $("over").textContent = t("over"); $("over").title = t("over_title"); $("over").href = "/overview?k=" + encodeURIComponent(key); $("theme").textContent = t(dark() ? "theme_light" : "theme_dark");
     if (!data) return;
     if (halted && halted === job?.job.id && !form && job.job.can.includes("go_on")) { halted = null; return openForm(job, "go_on", document.activeElement === $("say")); }
     if (halted !== jobId) halted = null;
-    $("demo").textContent = t("demo"); $("demo").hidden = !data.made_up;
+    $("demo").textContent = t("demo"); $("demo").hidden = !data.made_up; $("over").hidden = data.made_up;
     $("hello").textContent = t("hello"); $("hello").hidden = data.jobs.length > 0; $("sayLabel").textContent = t("say_label"); $("say").placeholder = t("say_hint"); $("inWord").textContent = t("in"); $("clip").textContent = t("attach");
     $("send").textContent = t(busy ? "sending" : "send"); $("send").dataset.busy = "";
     const w = wish(), set = w.to || w.reviewer || w.no_review;
@@ -610,7 +657,7 @@
     put("pick", [w, here().map(a => [a.agent, a.models])], picker);
     put("files", fileSign("box"), () => [filesView("box")]);
     put("aside", aside, asideView);
-    put("reply", [answer, stray && confirm, test.open], () => [stray && confirmCard(confirm), answer && (answer.secret ? secretCard() : answer.plan ? planCard(answer) : askCard(answer.ask))]);
+    put("reply", [answer, stray && confirm, test.open, othersLeft() && [queued, !$("say").value.trim()]], () => [stray && confirmCard(confirm), answer && (answer.secret ? secretCard() : answer.plan ? planCard(answer) : askCard(answer.ask)), othersLeft() && leftCard()]);
     put("jobs", [data.jobs, data.needs, data.unread, jobId, minute], list);
     $("main").classList.toggle("open", !!(job || form)); $("job").hidden = !job && !form;
     put("jobTop", [job, data.needs, form && formKey(form), confirm, minute, innerWidth <= 1000], () => job ? jobTop() : form ? [jobHead(form.loose.ask, closeForm), form.loose.why && h("p.small", form.loose.why)] : []);
@@ -668,7 +715,7 @@
   if (left) {                      // what was written at once, the rest when ccx has said what there is
     if ($("say").value !== left.text) $("say").value = left.text + $("say").value;
     if (!left.planned) pick = left.wish; else if ($("say").value === left.text) sent = {text: left.text, wish: left.wish};
-    wanted = left.project; own = left.own;
+    wanted = left.project; own = left.own; queued = left.queued || []; part = left.part || {};
     Object.assign(drafts, Object.fromEntries(left.written)); Object.assign(unanswered, left.unanswered);
     aside = left.aside || [];
     for (const [k, l] of left.files) bags[k] = l.filter(f => f.id);
@@ -681,8 +728,8 @@
     const asked = keyed.size ? {} : Object.fromEntries(Object.entries(unanswered).filter(([, u]) => Date.now() - u.at < AGAIN_MS));
     const {task, ...picked} = wish(), planned = !!(text && (answer?.plan || sent && !answer));          // sent and no answer: a plan that is to come back
     const at = form || left?.form, done = mail && at && formKey(at) === mail.k && !written.some(([k]) => k === mail.k) && !files.some(([k]) => k === mail.k);
-    const kept = aside.filter(x => !x.secret), all = {text, files, written, aside: kept, unanswered: asked, wish: planned ? wish() : picked, planned, own, project: inside(), form: at && !done ? {...at, secret: undefined} : null};
-    store(sessionStorage, LEFT, text || files.length || written.length || kept.length || all.form || all.own || Object.keys(all.wish).length || Object.keys(asked).length ? JSON.stringify(all) : "");
+    const kept = aside.filter(x => !x.secret), all = {text, queued: queued.filter(x => !x.secret), part: part.secret || keyed.has("box") ? {} : part, files, written, aside: kept, unanswered: asked, wish: planned ? wish() : picked, planned, own, project: inside(), form: at && !done ? {...at, secret: undefined} : null};
+    store(sessionStorage, LEFT, text || all.queued.length || files.length || written.length || kept.length || all.form || all.own || Object.keys(all.wish).length || Object.keys(asked).length ? JSON.stringify(all) : "");
   }
   async function takeOut() {
     while (left && !data) { await new Promise(r => setTimeout(r, 1500)); await load(); }
@@ -707,7 +754,7 @@
   $("say").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $("box").requestSubmit(); } });
   /* Another sentence: what was planned and clicked for the last one is over. */
   $("say").addEventListener("beforeinput", () => changing("box", $("say")));
-  $("say").addEventListener("input", () => { typed("box", $("say")); if (!$("say").value) keyed.delete("box"); if (answer || sent || busy) { seq++; answer = sent = null; pick = {}; busy = acting; later = []; beside = {}; draw(); } });
+  $("say").addEventListener("input", () => { typed("box", $("say")); if (!$("say").value) keyed.delete("box"); if (queued.length && !answer && !sent) draw(); if (answer || sent || busy) { seq++; answer = sent = null; pick = {}; busy = acting; later = []; beside = {}; draw(); } });
   const project = id => { own = true; if (busy) return later.push(() => project(id)); $("project").value = id; if (answer?.secret) sent = {...sent, ...where()}; else if (answer) again(where()); };
   $("project").addEventListener("change", () => project($("project").value));
   $("clip").addEventListener("click", () => pickFiles("box"));

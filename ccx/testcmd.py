@@ -51,7 +51,8 @@ WRITTEN = {**dict.fromkeys(("make", "gmake"), ("GNUmakefile", "makefile", "Makef
            "tox": ("tox.ini", "tox.toml"), "nox": ("noxfile.py",), "mix": ("mix.exs",), "turbo": ("turbo.json",), "nx": ("nx.json",), "lerna": ("lerna.json",),
            **dict.fromkeys(("docker", "docker-compose", "podman"), ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")), "pre-commit": (".pre-commit-config.yaml",)}
 TARGETS = {"make", "gmake", "just"}
-DOCKER = re.compile(r"(?:docker-)?compose[\w.-]*\.ya?ml|(?:[\w-]+\.)?dockerfile(?:\.[\w.-]+)?", re.I)          # it may name another one with -f, and takes an `override` by itself
+DOCKER = re.compile(r"(?:docker-)?compose[\w.-]*\.ya?ml|(?:[\w-]+\.)?(?:docker|container)file(?:[.-][\w.-]+)?", re.I)          # it may name another one with -f, and takes an `override` by itself
+OVERRIDE = re.compile(r"(?:.*/)?(?:docker-)?compose\.override\.ya?ml")
 # and of these, the lines that somebody gave a name: (file, the way to them)
 NAMED = {"composer": (("composer.json", "scripts"),), "tox": (("pyproject.toml", "tool.tox"),), "deno": (("deno.json", "tasks"), ("deno.jsonc", "tasks")), "pdm": (("pyproject.toml", "tool.pdm.scripts"),),
          "pixi": (("pixi.toml", "tasks"), ("pyproject.toml", "tool.pixi.tasks")), "rye": (("pyproject.toml", "tool.rye.scripts"),), "pipenv": (("Pipfile", "scripts"),),
@@ -147,6 +148,7 @@ def moved(was: dict[str, str], now: dict[str, str]) -> list[str]:
     had, has = ({k[1:]: v for k, v in x.items() if k != "*"} for x in (was, now))
     out = [n for k, v in was.items() if k != "*" and ((n := k[1:]) not in has and k[0] == "=" or has.get(n, v) != v)]
     out += [n for n in has if n not in had and ("=" + n in now or (m := re.fullmatch(r"(.* )(?:pre|post)(.+)", n)) and m[1] + m[2] in had          # npm runs them by itself
+                                                or OVERRIDE.fullmatch(n) and any(DOCKER.fullmatch(h.rpartition("/")[2]) and h.rpartition("/")[0] == n.rpartition("/")[0] for h in had)          # and compose this
                                                 or "package.json " in n and n.rsplit(" ", 1)[-1] in HOOKS
                                                 or any(fnmatch.fnmatchcase(re.split(r"[ /]", n)[-1], w) for w in words))]
     return list(dict.fromkeys(out))
@@ -435,7 +437,9 @@ class _Behind:
             before = _bare(toks[i - 1]) if i else ""
             t = t.partition("=")[2] if t.startswith("-") and "=" in t else t
             names = [t]
-            if before == "-m":
+            if t.startswith("NODE_OPTIONS="):
+                names = [y + x for z in t.partition("=")[2].split() if (y := z.partition("=")[2] if z[0] == "-" else z) for x in ("", ".js", ".mjs", ".cjs", ".ts", "/index.js")]
+            elif before == "-m":
                 names = [t.replace(".", "/") + ".py", t.replace(".", "/") + "/__main__.py"]
             elif i == first:                               # Windows takes gradlew.bat for `gradlew`
                 names += [t + x for x in (".bat", ".cmd", ".ps1")]
@@ -459,10 +463,16 @@ class _Behind:
 
 
     def _ignored(self, f: Path) -> bool:
+        return bool(self._built([f]))
+
+    def _built(self, files: list[Path]) -> set[str]:
+        """Those that Git ignores, by name; asked for all at once."""
+        names = {str(f).encode("utf-8", "surrogateescape"): self._name(f) for f in files}
         try:
-            return not subprocess.run([git_exe(self.root), "check-ignore", "-q", str(f)], cwd=self.root, capture_output=True).returncode
+            out = subprocess.run([git_exe(self.root), "check-ignore", "--stdin", "-z"], input=b"\0".join([*names, b""]), cwd=self.root, capture_output=True).stdout if names else b""
         except OSError:
-            return False
+            return set()
+        return {names[x] for x in out.split(b"\0") if x in names}
 
     def watch(self, found: dict[str, str]) -> None:
         """Every script that the project has, by what it is called and where: package.json line by line."""
@@ -484,7 +494,9 @@ class _Behind:
                         found[self._name(f)] = _sum(f.read_bytes())
                 except (OSError, ValueError, RecursionError):
                     continue
-        extra = {self._name(folder / n): _sum(_text(folder / n)) for folder, files in (_walk(self.root, every=True) if self.names else ()) for n in files if n in self.names and not self._ignored(folder / n)}
+        like = [folder / n for folder, files in (_walk(self.root, every=True) if self.names else ()) for n in files if n in self.names]
+        built = self._built(like)
+        extra = {self._name(f): _sum(_text(f)) for f in like if self._name(f) not in built}
         self.held |= {"~" + k: v for k, v in (found | extra).items() if "=" + k not in self.held}
         if self.every:
             self.held["*"] = "\n".join(sorted(self.every))

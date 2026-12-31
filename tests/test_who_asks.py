@@ -76,7 +76,7 @@ def test_a_page_of_the_person_is_as_before(served):
     assert load_config(paths())["ui"]["agent_friendly"] is True
 
 
-@pytest.mark.parametrize("flag", [[], ["--workbench"], ["--chat"]])
+@pytest.mark.parametrize("flag", [[], ["--overview"], ["--workbench"], ["--chat"]])
 @pytest.mark.parametrize("by", ["", "1"])
 def test_who_opened_a_page_is_asked_once_when_it_opens(hub, tmp_path, monkeypatch, flag, by):
     """And the chat page still knows the project it was opened for, whoever opened it."""
@@ -92,7 +92,7 @@ def test_who_opened_a_page_is_asked_once_when_it_opens(hub, tmp_path, monkeypatc
     if by:
         monkeypatch.setenv("CCX_DEPTH", by)
     assert cli.main(["ui", "--no-open", "--project", str(tmp_path), *flag]) == 0
-    here = viewdata.shown_root(str(tmp_path)) if "--chat" in flag else None
+    here = viewdata.shown_root(str(tmp_path)) if flag in ([], ["--chat"]) else None
     assert seen == [(WHY if by else None, "ai" if by else "person", here)]
 
 
