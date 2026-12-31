@@ -63,7 +63,9 @@ def undo(p, run_id: str, apply: bool = False, wrong: bool = False, piece: str | 
             _note(p, b, run_id, here, there, out)
         return out
     if not apply:
-        out = {**first(False), "also": second(False)}
+        out = {**_try(run_id, lambda: first(False)), "also": {"folder": there, **_try(run_id, lambda: second(False))}}
+        if bool(_no(out)) != bool(_no(out["also"])):
+            out["one_side"] = _alone(run_id, there if _no(out) else here)
         if out.get("nothing_to_undo") and not out["also"].get("nothing_to_undo"):
             out["nothing_to_undo"] += f". In the second folder there is: see `also`, {plain(there)}"
         return out
@@ -72,7 +74,7 @@ def undo(p, run_id: str, apply: bool = False, wrong: bool = False, piece: str | 
         return {"run_id": run_id, "applied": False, "also": sides[1][1],
                 "refused": "nothing was changed in either folder: " + ". ".join(
                     f"{plain(at)}: {_no(x) or 'could be put back'}" for at, x in sides)
-                + f". One side alone: `ccx undo {run_id} --apply --only {typed(next((at for at, x in sides if not _no(x)), there))}`"}
+                + "".join(f". {_alone(run_id, at)}" for at, x in sides if not _no(x))}
     out = first(True)
     if _no(out):                             # changed since the look
         return {**out, "also": {"folder": there, "applied": False, "not_tried": "the first folder could not be put back"}}
@@ -88,6 +90,10 @@ def undo(p, run_id: str, apply: bool = False, wrong: bool = False, piece: str | 
     return out
 
 
+def _alone(run_id: str, at: str) -> str:
+    return f"One side alone: `ccx undo {run_id} --apply --only {typed(at)}`"
+
+
 def _all(folder: str) -> str:
     return f"{folder}: all it changed there"
 
@@ -99,10 +105,14 @@ def _still(b: beside.Beside, run_id: str, there: str) -> tuple[str, ...]:
 
 
 def _look(p, run_id: str) -> dict:
-    """What --apply would do in the folder of this record. One that is gone, or whose record or git cannot be read, stays as it is
-    and does not stop the other one."""
+    """What --apply would do in the folder of this record."""
+    return _try(run_id, lambda: workspace._undo(p, run_id, grant_preview=True))
+
+
+def _try(run_id: str, look) -> dict:
+    """A folder that is gone, or whose record or git cannot be read, stays as it is and does not stop the other one."""
     try:
-        return workspace._undo(p, run_id, grant_preview=True)
+        return look()
     except Exception as e:  # noqa: BLE001
         return {"run_id": run_id, "refused": f"it cannot be looked at: {type(e).__name__}: {plain(str(e))[:300]}"}
 
@@ -129,9 +139,10 @@ def _note(p, b: beside.Beside, run_id: str, here: str, there: str, out: dict, wr
             nothing = bool(was.get("nothing_to_undo")) and not _no(was)
             if not other and nothing:
                 continue
-            same = nothing and not (was.get("left_alone") or was.get("line_ends_left") or "could be compared" in was["nothing_to_undo"])
+            stays = {k: was[k] for k in UNDO_LISTS if was.get(k)}
+            same = nothing and not (stays or was.get("left_alone") or was.get("line_ends_left") or "could be compared" in was["nothing_to_undo"])
             done = {"ts": time.time(), "wrong": wrong, "not_compared": [], **lead.behind(), "as_before_here": same,
-                    **({} if nothing else {"not_restored": [_all(here)]})}
+                    **(stays if nothing else {"not_here": True, "not_restored": [_all(here)]})}         # `not_here`: workspace._may_join
         lists = {k: [n for n in done.get(k) or [] if not str(n).startswith(mark)] + left[k] for k in UNDO_LISTS}
         now = {**{k: v for k, v in done.items() if k not in UNDO_LISTS}, **{k: v for k, v in lists.items() if v}}
         whole = now.get("as_before_here", now.get("as_before")) is True and not any(lists.values()) and (not other or other.get("as_before") is True)

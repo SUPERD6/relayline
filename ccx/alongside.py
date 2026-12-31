@@ -167,8 +167,10 @@ class _Watch:
 class Second:
     """The second folder of one run; `at` None: it has none that it may change, and everything here does nothing."""
 
-    def __init__(self, p: Paths, at: Path | None = None, snap: dict | None = None, *, named: str | None = None, goes_on_from: str | None = None):
+    def __init__(self, p: Paths, at: Path | None = None, snap: dict | None = None, *, named: str | None = None, goes_on_from: str | None = None,
+                 after: str | None = None):
         self.p, self.at, self.snap, self.named, self.goes_on_from = p, at, snap, named, goes_on_from
+        self.after = after              # the run it goes on from as the first folder's snapshot says it: `goes_on_from`, or a later one that only read
         self.rec: dict = {}             # what the first folder's code writes into a run's record, for this one
         self.dir = self.copied = self.git_was = self.settings_were = None
 
@@ -190,9 +192,11 @@ class Second:
             return
         if self.snap.get("chain_from") and first and not first.get("chain_from"):
             if anew := undo_snapshot(self.at):
-                was, gap = self.goes_on_from, first.get("chain_gap")         # in the words by which an undo finds the runs that came later
-                self.snap = {**anew, "chain_broken": f"the first folder changed after run {was} ended: this run's undo counts from its own start on both sides",
-                             **({"chain_gap": {"after": was, "added": []}} if gap else {})}
+                # `chain_broken`: in the words by which an undo finds the runs that came later. `changed_before`: the job's changes from
+                # before this start are there still, and no check has tested them
+                self.snap = {**anew, "chain_broken": f"the first folder changed after run {self.after} ended: this run's undo counts from its own start on both sides",
+                             **({"chain_gap": {"after": self.after, "added": []}} if first.get("chain_gap") else {}),
+                             **({"changed_before": True} if self._changed_there(self.snap) else {})}
         run_id = record["run_id"]
         b = beside.Beside(self.p.hub, self.p.guessed)
         self.dir, self.rec = b.runs / run_id, {"run_id": run_id}
@@ -266,14 +270,13 @@ class Second:
         what = ", ".join(names[:40]) + (f" and {len(names) - 40} more" if len(names) > 40 else "") if names else now.get("unknown") or "nothing yet"
         return f"Changed so far in the second repository, {self.at} (look with git there): {what}"
 
-    def _changed_there(self) -> bool:
+    def _changed_there(self, snap: dict | None = None) -> bool:
         """For a run that only read and checked, too: what the job has changed there before it."""
-        if self.dir:
-            return self.changed() != SAME
-        if not (self.named and self.goes_on_from):
+        if not self.dir and not snap and not (self.named and self.goes_on_from):
             return False
         try:
-            return diffstat(run_snapshot(beside.fresh(self.p), {"run_id": "-", "resumed_from": self.goes_on_from})) != SAME
+            snap = snap or (self.snap if self.dir else run_snapshot(beside.fresh(self.p), {"run_id": "-", "resumed_from": self.goes_on_from}))
+            return bool((snap or {}).get("changed_before")) or diffstat(snap) != SAME
         except Exception:  # noqa: BLE001 — not known: then a pass proves nothing for it
             return True
 
@@ -331,17 +334,17 @@ def of(p: Paths, cfg: dict, req, prev: dict | None, on_from: str | None) -> Seco
     at = newly(p, cfg, req.cwd, named) if named else gates(p, cfg, req.cwd, had, not_agent=req.not_agent)
     firstchange.free(at, "write")
     last = beside.last_kept(p, {**prev, "run_id": prev.get("run_id") or req.resume_run}) if had else None
-    snap = undo_snapshot(at) if not (last and on_from) else chain_snapshot(beside.fresh(p), {"run_id": "-", "resumed_from": last}, at, last)
+    snap = undo_snapshot(at) if not (last and on_from) else chain_snapshot(beside.fresh(p), {"run_id": "-", "resumed_from": last}, at, on_from)      # `on_from`, as for the first folder: an undo then sees the same chain on both sides
     if not snap:
         raise Refused(f"the second folder, {_name(at)}: git could not say how its files are now, so nothing could be taken back there")
     if last and on_from and not snap.get("chain_from") and not snap.get("chain_broken"):
         raise Refused(f"the second folder, {_name(at)}: ccx's record of how run {last} found it cannot be read, so it cannot tell whether it is as "
                       f"that one left it. Look at it, then give the rest out as a new job")
-    if snap.get("chain_broken"):
+    if snap.get("chain_broken") and not snap.get("chain_from"):         # with both, it was broken before the run it goes on from
         raise Refused(f"the second folder, {_name(at)}, is not as run {last} left it: a commit or an edit since. ccx does not go on there by "
                       f"itself. Look at it, then give the rest out as a new job: `ccx run --also {typed(at)} \"...\"`")
     if had and on_from and not last and prev.get("mode") == "write" and prev.get("attempts"):
         raise Refused(f"the second folder, {_name(at)}: ccx has no record of how run {prev.get('run_id')} found it, so it cannot tell what that one "
                       "changed there. Look at it, then give the rest out as a new job")
     req.also = at                        # from here on whoever plans or changes the AI goes by this
-    return Second(p, at, snap, named=str(at), goes_on_from=last if on_from else None)
+    return Second(p, at, snap, named=str(at), goes_on_from=last if on_from else None, after=on_from)

@@ -2162,12 +2162,23 @@ def _gap_added(snap: dict) -> list[str]:
     return [n for n in added if _readable(n)] if isinstance(added, list) else []
 
 
+def _undone_here(d: Path) -> bool:
+    """Not when only the second folder of that run was put back (`not_here`, ccx/undoboth.py)."""
+    if not (d / "undone.json").exists():
+        return False
+    try:
+        done = json.loads((d / "undone.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True
+    return not (isinstance(done, dict) and done.get("not_here") is True)
+
+
 def _may_join(p: Paths, names: list[str], group: set[str]) -> bool:
     for name in names:
         d = p.runs / name
         if (d / "merge.json").exists():
             return False
-        if (d / "undone.json").exists():
+        if _undone_here(d):
             # undone by itself: stays as it is. Undone *together with* a run of this group (a first --apply that left
             # files because later runs changed them): still part of it, or the rest could never be taken back
             try:
@@ -2252,7 +2263,7 @@ def _later_runs(p: Paths, run_id: str, snap: dict, repo: Path, broken: dict, lef
     touched: set[str] = set()
     unknown = False
     for first in list(later):
-        if (p.runs / first / "undone.json").exists():
+        if _undone_here(p.runs / first):
             del later[first]
             continue
         for s in later[first]:
@@ -4103,6 +4114,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             kept = {k: v for k, v in done.items() if k in happened.UNDO_LISTS}
             atomic_json(p.runs / other / "undone.json",
                         {"ts": time.time(), "wrong": False, "undone_with": run_id, "as_before": done["as_before"], **behind, **kept,
+                         **({"as_before_here": done["as_before_here"]} if still_there else {}),
                          **({"lists_scope": "group"} if kept else {})})
             waitlist.settled(p, other)
             ledger.append_event(p, {"type": "undo", "run_id": other, "reason": "undone", "wrong": False,

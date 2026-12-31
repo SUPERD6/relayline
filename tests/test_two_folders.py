@@ -271,6 +271,36 @@ class TestUndo(TwoFolders):
                 self.assertEqual((self.files(), self.text(self.b / "later.py"), self.left(first, True), self.left(later, True)), (self.OLD, None, [], []))
                 (self.a / "stray.txt").unlink()
 
+    def test_one_side_first_and_then_the_rest_with_a_run_that_went_on(self):
+        for of, change in ((0, "app.py"), (0, "later.py"), (1, "app.py")):       # which of the two is named first; what the later one changed
+            with self.subTest(f"{of} {change}"):
+                first = self.both()["run_id"]
+                (self.a / "stray.txt").write_text("mine", encoding="utf-8")
+                later = self.out("resume", first, to=None, run=(), write={self.a / change: "2", self.b / change: "2"})["run_id"]
+                self.undo((first, later)[of], "--apply", "--only", str(self.b))
+                self.assertEqual(self.left(later, True), [f"{self.a}: all it changed there"])
+                self.undo(first, "--apply")
+                self.assertEqual((self.files(), self.text(self.a / "later.py"), self.text(self.b / "later.py")), (self.OLD, None, None))
+                self.assertEqual((self.left(first, True), self.left(later, True)), ([], []))
+                (self.a / "stray.txt").unlink()
+
+    def test_a_run_that_only_read_in_between_parts_both_sides_alike(self):
+        first = self.both()["run_id"]
+        read = self.out("--after", first, "--mode", "read", to="codex", run=RUN[:3], write={})["run_id"]
+        last = self.out("--after", read, "--mode", "write", to="codex", run=RUN[:3] + RUN[7:9], write={self.a / "a3.py": "3", self.b / "b3.py": "3"})["run_id"]
+        self.undo(first, "--apply")
+        self.assertEqual([self.text(self.a / "a3.py"), self.text(self.b / "b3.py")], ["3", "3"])
+        self.assertFalse(self.undone(last).exists())
+
+    def test_a_look_says_which_side_cannot_be_undone(self):
+        run = self.both()["run_id"]
+        self.b.rename(self.b.parent / "away")
+        out = json.loads(self.ccx("undo", run).stdout)
+        self.assertRegex(out["one_side"], f"--only \"?{re.escape(str(self.a))}")
+        self.assertIn("cannot be looked at", out["also"]["refused"])
+        self.a.rename(self.a.parent / "away2")
+        self.assertNotIn("--only", self.undo(run, "--apply", code=2)["refused"])
+
     def test_one_folder_that_is_gone_does_not_hold_the_other(self):
         for gone, only, after in ((self.b, self.a, ["old\n", None]), (self.a, self.b, ["old\n", None])):
             with self.subTest(only.name):
@@ -322,6 +352,15 @@ class TestGoingOn(TwoFolders):
                 self.assertEqual(out["folders"][1]["new"], ["later.py", "new_b.py"])
                 self.undo(out["run_id"], "--apply")
                 self.assertEqual([*self.files(), self.text(self.b / "later.py")], [*TestUndo.OLD, None])
+
+    def test_it_goes_on_again_and_again_after_the_first_folder_alone_was_committed(self):
+        run = self.both()["run_id"]
+        commit(self.a)
+        for n in "12":
+            run = self.on("resume", run, write={self.a / f"a{n}.py": n, self.b / f"b{n}.py": n})["run_id"]
+        self.undo(run, "--apply")
+        self.assertEqual([*self.files(), *(self.text(d / f"{x}{n}.py") for d, x in ((self.a, "a"), (self.b, "b")) for n in "12")],
+                         ["new a", "1", "new b", "1", None, None, None, None])
 
     def test_another_ai_takes_it_over_with_both(self):
         first = self.both()["run_id"]
@@ -387,6 +426,16 @@ class TestIsItDone(TwoFolders):
         out = self.both(*check, write={self.a / "app.py": "new a"})
         self.assertNotEqual(out["check"].get("status"), "unconfirmed")
 
+    def test_nor_for_what_was_changed_there_before_a_new_start(self):
+        (self.a / "test_app.py").write_text("def test_x():\n    assert open('app.py').read()\n", encoding="utf-8")
+        commit(self.a)
+        run = self.both()["run_id"]
+        commit(self.a)
+        for n in "12":
+            out = self.out("resume", run, "--check", f'"{sys.executable}" -m pytest -q test_app.py', to=None, run=(), write={self.a / "app.py": n})
+            run = out["run_id"]
+            self.assertEqual(out["check"]["status"], "unconfirmed")
+
     def test_nor_is_one_that_a_run_which_only_reads_has_run(self):
         (self.a / "test_app.py").write_text("def test_x():\n    assert open('app.py').read()\n", encoding="utf-8")
         commit(self.a)
@@ -440,8 +489,10 @@ class TestTheParts(TwoFolders):
         from ccx.commands import delegation
         run, got = self.both()["run_id"], []
         with mock.patch.object(delegation, "_run_step", side_effect=lambda req, *_: got.append(req) or {**self.rec(run)}), mock.patch.object(delegation, "_out"):
-            delegation._restart_step(Paths(self.hub), SimpleNamespace(caller="user", task="t"), self.a, {"n": 1, "title": "x"}, self.rec(run), "go on", None)
-        self.assertEqual(got[0].also, self.b)
+            for mode in ("write", "read"):
+                delegation._restart_step(Paths(self.hub), SimpleNamespace(caller="user", task="t"), self.a, {"n": 1, "title": "x"},
+                                         {**self.rec(run), "mode": mode}, "go on", None)
+        self.assertEqual([x.also for x in got], [self.b, None])
 
     def test_who_can(self):
         self.assertEqual(beside.able(["gemini", "claude", "codex", "odd"], {"providers": {"odd": {"agent": "codex", "args": ["-c", "sandbox_workspace_write.writable_roots=[]"]}}}), ["claude", "codex"])
