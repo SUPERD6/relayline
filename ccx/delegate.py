@@ -2440,7 +2440,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     stop_file = run_dir / "stop.request"         # written by `ccx stop <run_id>`
     checks = Checks(dispatch.check_config(cfg, cheap_dispatch), cwd, run_dir, record, check_and_look,
                     enabled=bool(req.check or str(req.label or "").startswith(("merge:", "eval-merge:"))),
-                    stop_file=stop_file,
+                    stop_file=stop_file, beside=side.before_check,
                     snapshot=_seen_tree if req.mode == "write" and worktree_repo(cwd) is not None else None,
                     reach=(lambda: check_reach.before(checks, cwd, run_snapshot(p, record))) if req.mode == "write" else None)
     want_review = req.mode == "write" and req.review != "off" and not req.ephemeral

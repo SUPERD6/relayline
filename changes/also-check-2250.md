@@ -1,0 +1,4 @@
+- A job in two repositories (`ccx run --also FOLDER`) can be done by its check: when `--check` passed and files changed in the second
+  folder, ccx runs it once more in copies of both without that change. It counts when it fails there; when it passes there too, or that
+  cannot be told, it stays "unconfirmed" with the reason. This costs one or two more runs of the check, no AI. Tried with fake CLIs
+  (#2250).

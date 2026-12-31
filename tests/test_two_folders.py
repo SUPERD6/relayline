@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import alongside, beside, firstchange, grant_dispatch, holds, notin, same_task, undoboth, wholejob, workspace  # noqa: E402
+from ccx import alongside, beside, check_baseline, firstchange, grant_dispatch, holds, notin, same_task, undoboth, wholejob, workspace  # noqa: E402
 from ccx.agents import codex as codex_agent  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
 from ccx.runners import proc_start  # noqa: E402
@@ -426,6 +426,46 @@ class TestIsItDone(TwoFolders):
         self.undo(out["run_id"], "--apply")
         out = self.both(*check, write={self.a / "app.py": "new a"})
         self.assertNotEqual(out["check"].get("status"), "unconfirmed")
+
+    def checked(self, asks: str, *more, write=None):
+        """One job with a check in the first folder, `asks` its only test; then what the answer says of it."""
+        (self.a / "test_both.py").write_text(f"from pathlib import Path\n\n\ndef test_x():\n    {asks}\n", encoding="utf-8")
+        commit(self.a)
+        out = self.both("--check", f'"{sys.executable}" -m pytest -q test_both.py', *more, write=write)
+        self.assertEqual(subprocess.run(["git", "status", "--porcelain"], cwd=self.c, capture_output=True, text=True).stdout, "")
+        return out, out["check"]
+
+    def test_it_is_when_it_fails_without_what_was_changed_there(self):
+        for asks in ("assert Path('../client/app.py').read_text() == 'new b'", "assert Path('../client/new_b.py').exists()"):
+            with self.subTest(asks):
+                out, check = self.checked(asks)
+                self.assertEqual((check.get("status"), check["reached_beside"]), (None, "yes"), check)
+                self.assertNotIn("weak", check)
+                self.assertEqual(self.files(), ["new a", "1", "new b", "1"])
+                self.undo(out["run_id"], "--apply")
+
+    def test_it_is_not_when_it_passes_without_that_too(self):
+        out, check = self.checked("assert Path('../client/app.py').exists() and Path('app.py').read_text() == 'new a'")
+        self.assertEqual((check["status"], check["reached_beside"]), ("unconfirmed", "no"))
+        self.assertIn(f"does not test what changed in {self.b}", check["weak"])
+
+    def test_it_is_not_known_when_the_check_goes_to_the_folder_itself(self):
+        for asks, why in ((f"assert Path({str(self.b)!r}, 'app.py').read_text() == 'new b'", "by its full path"),
+                          (f"assert Path({self.b.as_posix()!r}, 'app.py').exists()", "by its full path"),
+                          ("assert Path('../client/app.py').read_text() == 'new b' and Path('../third/app.py').exists()", "does not pass with the change either")):
+            with self.subTest(asks):
+                out, check = self.checked(asks)
+                self.assertEqual((check["status"], check["reached_beside"]), ("unconfirmed", "unknown"), check)
+                self.assertIn(why, check["weak"])
+                self.undo(out["run_id"], "--apply")
+
+    def test_the_way_from_one_copy_to_the_other_is_as_between_the_folders(self):
+        for one, other in (("w/a", "w/b"), ("w/x/a", "w/b"), ("w/a", "w/y/z/b")):
+            top = self.hub / "copies"
+            got = check_baseline._side_by_side(top, str(self.hub / one), str(self.hub / other))
+            self.assertEqual(os.path.relpath(got[1], got[0]), os.path.relpath(self.hub / other, self.hub / one))
+        with self.assertRaises(OSError):
+            check_baseline._side_by_side(top, str(self.hub / "a/b/c/d"), str(self.hub / "e/f/g/h"))
 
     def test_nor_for_what_was_changed_there_before_a_new_start(self):
         (self.a / "test_app.py").write_text("def test_x():\n    assert open('app.py').read()\n", encoding="utf-8")
