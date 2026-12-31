@@ -2449,7 +2449,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   A piece that you said nothing about yet is taken in by what its last run shows (its check, its review), when that
   run ended well and nothing was found in the first run (what was found there is settled by your yes to the last one); the yes of
   `ccx q accept` is written down for its first run, the answer names the run that nobody looked at, and with `--gate` what
-  waits starts after your yes to that one. When the first run was cut off and gave no result, `ccx q done <id> --ok 1` is to the run
+  waits starts after your yes to that one. When the first run was cut off and gave no result, or did not do its task and changed nothing, `ccx q done <id> --ok 1` is to the run
   that went on and ended.
   After `ccx q done <id> --ok 0` for a piece that was done, everything built on it waits, also behind a piece in between
   that is done. If that piece in between is right without it, merge it by hand first when its work is still in a worktree, then

@@ -1346,6 +1346,13 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
                      and ledger.look_record(p.runs / c / "run.json")[1] != ledger.MISSING), None)
         return lost or (latest(first, later) if later else None)
 
+    def gave_nothing(run_id):
+        """It was to change files, its AI did not say that it is done, and ccx saw that no file changed: nothing to say yes to."""
+        r = rec(run_id) or {}
+        said = r.get("result")
+        return (r.get("mode") == "write" and r.get("state") != "running" and r.get("diffstat") == "no changes"
+                and not (isinstance(said, dict) and said.get("status") == "done"))
+
     def goes_on(run_id, item_id):
         """Can this run, that went on with an earlier one, be the work of that piece? Also under another label (#2322). Not for
         the row of a run that was not queued: which later run speaks for that one is for ccx/adopt.py to say."""
@@ -1398,9 +1405,9 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
         new = latest(first, did) if rejected else bound
         last_run = last_after(judged_run, first, did, ids) or max(     # or one behind a record that is gone
             (r for r in cut_off if r != judged_run and _not_older(r, judged_run)), default=None)
-        if (last_run and deciding and it["status"] == "doing" and it.get("verdict") is None
-                and (rec(last_run) or {}).get("state", "running") != "running"):
-            new = last_run                       # it was cut off, so the only result there is to look at is of the run that went on
+        if (last_run and deciding and it.get("verdict") is None and (rec(last_run) or {}).get("state", "running") != "running"
+                and (it["status"] == "doing" or it["status"] in ("todo", "failed", "blocked") and gave_nothing(first))):
+            new = last_run                       # the only result there is to look at is of the run that went on
         if decision_runs is not None or item_id in also:
             if not rec(first):
                 missing = first
