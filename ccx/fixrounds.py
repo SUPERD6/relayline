@@ -22,7 +22,7 @@ def _is_fix_round_of(r: dict, rid: str) -> bool:
     return r.get("resumed_from") == rid and ("review_round" not in r or int(r.get("review_round") or 0) >= 1)
 
 
-def _fix_may_start(rec: dict) -> bool:
+def fix_may_start(rec: dict) -> bool:
     """A finished review_issues run with a session to fix in: its fix round may still be about to start. Not once
     the lead has given a verdict or dismissed it (that rewrites run.json, which says nothing about a fix round)."""
     return (rec.get("state") != "running" and rec.get("kind") == "review_issues" and bool(rec.get("session_id"))
@@ -81,7 +81,7 @@ def fix_round_due(p, rec: dict) -> bool:
     """A finished run whose review found problems, with a session to fix them in and no fix round yet, that ended
     less than FIX_ROUND_GRACE ago (by its run.json): the fix round is about to start (the rule RunWaiter waits by).
     Later than that, none started: review_issues is then its final kind."""
-    if not _fix_may_start(rec):
+    if not fix_may_start(rec):
         return False
     return _written_within(p, rec, FIX_ROUND_GRACE)
 

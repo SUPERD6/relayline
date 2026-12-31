@@ -221,6 +221,53 @@ def test_stop_first_seen_while_reading_the_result(group, monkeypatch, reused):
     group.proc.kill.assert_not_called()
 
 
+@pytest.mark.parametrize("answer, stop, should_end", [
+    (False, True, True),
+    (True, True, False),                 # a result already completed is still handed back, and what it left stays
+    (False, False, False),               # it failed by itself: nothing is ended
+])
+def test_windows_ends_what_is_left_for_a_stop_first_seen_while_reading_the_result(group, monkeypatch, answer, stop, should_end):
+    """#2330: the job was closed before the result was read, so nothing could reach those programs any more."""
+    read, at = runners.read_back, []
+    group.proc.wait.side_effect = group.reap
+    if answer:
+        group.proc.stdout = io.BytesIO(b'{"type":"item.completed","item":{"type":"agent_message","text":"{}"}}')
+        group.proc.wait.side_effect = lambda: setattr(group.proc, "returncode", 0) or 0
+
+    def read_and_stop(*args):
+        at.append("read")
+        if stop:
+            group.request.touch()
+        return read(*args)
+
+    monkeypatch.setattr(runners, "os", SimpleNamespace(name="nt", linesep=os.linesep))
+    monkeypatch.setattr(runners, "read_back", read_and_stop)
+    monkeypatch.setattr(runners, "_tree_job_new", lambda: ("job", ""))
+    monkeypatch.setattr(runners, "_tree_job_add", lambda job, pid: "")
+    monkeypatch.setattr(runners, "_tree_job_hold", lambda job: {})
+    monkeypatch.setattr(runners, "_tree_job_end", lambda job: at.append("end"))
+    monkeypatch.setattr(runners, "_tree_job_close", lambda job: at.append("close"))
+    assert (group.run().kind == "user_stopped") == should_end
+    assert at == ["read", *(["end"] if should_end else []), "close"]
+    assert group.term == group.force == []                                  # never by the number of one that has ended
+    group.proc.kill.assert_not_called()
+
+
+def test_windows_lets_go_of_the_job_when_reading_the_result_breaks_off(group, monkeypatch):
+    at = []
+    group.proc.wait.side_effect = group.reap
+    monkeypatch.setattr(runners, "os", SimpleNamespace(name="nt", linesep=os.linesep))
+    monkeypatch.setattr(runners, "read_back", Mock(side_effect=KeyboardInterrupt))
+    monkeypatch.setattr(runners, "_tree_job_new", lambda: ("job", ""))
+    monkeypatch.setattr(runners, "_tree_job_add", lambda job, pid: "")
+    monkeypatch.setattr(runners, "_tree_job_hold", lambda job: {})
+    monkeypatch.setattr(runners, "_tree_job_end", lambda job: at.append("end"))
+    monkeypatch.setattr(runners, "_tree_job_close", lambda job: at.append("close"))
+    with pytest.raises(KeyboardInterrupt):
+        group.run()
+    assert at == ["end", "close"]
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process groups only")
 def test_program_in_the_group_is_gone_even_when_the_leader_exits_itself(tmp_path):
     agent = """\
