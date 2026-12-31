@@ -42,7 +42,8 @@ Git 显示干净仍可能有归一化后的 LF/CRLF 差别；只有开启功能�
 一致。输出中断、收集失败、非结构化输出或数量不符都为 Unknown；仅凭相同非零退出码不判断“全是旧失败”。
 参数标识按方括号配对截取，保留其中的 ` - `；括号不配对时为 Unknown。
 起点不干净、非 Git 仓库、含子模块或符号链接、提交不可用、检出失败或清理失败也为 Unknown。命令含源仓库绝对路径时，
-不会把修改后的源目录当作基线运行。基线环境会移除 `PYTHONPATH` 中指向源树的条目，并用启动探针记录实际 Python
+不会把修改后的源目录当作基线运行。用了 `ccx run --also 文件夹` 的活也为 Unknown：干净副本里只会有第一个仓库
+（第二边另看下面的 `check.reached_beside`）。基线环境会移除 `PYTHONPATH` 中指向源树的条目，并用启动探针记录实际 Python
 模块路径到 `check_baseline.import_origins`（`check_baselines` 各项也保存），包含 editable 安装实际导入的路径。
 失败检查仍从源树导入，或无法收集导入证据（例如非 Python 命令、`-I`/`-S`、突然退出）时，基线为 Unknown，
 不能判为 `baseline_only`。被忽略的依赖和其他外部状态不会复制，项目在 `.worktreeinclude` 里点了名的除外

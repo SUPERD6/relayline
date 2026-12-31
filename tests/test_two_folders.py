@@ -503,9 +503,27 @@ class TestIsItDone(TwoFolders):
         commit(self.b)
         there = "Path('node_modules/of_a/x.js').exists() and Path('../client/node_modules/of_b/x.js').exists()"
         out, check = self.checked(f"assert {there}\n    assert Path('../client/app.py').read_text() == 'new b'")
+        if os.name == "nt" and check["reached_beside"] == "unknown" and not os.environ.get("CI"):
+            self.skipTest("this account cannot make symbolic links")
         self.assertEqual((check.get("status"), check["reached_beside"]), (None, "yes"), check)
         for at, name in ((self.a, "of_a"), (self.b, "of_b")):
             self.assertTrue((at / "node_modules" / name / "x.js").exists(), "the copies are gone, not what they lead to")
+
+    def test_a_file_that_the_copy_got_may_say_where_the_second_one_is(self):
+        (self.a / ".gitignore").write_text("local.json\n", encoding="utf-8")
+        (self.a / ".worktreeinclude").write_text("local.json\n", encoding="utf-8")
+        (self.a / "local.json").write_text(json.dumps({"client": str(self.b)}), encoding="utf-8")
+        out, check = self.checked("import json; assert Path(json.loads(Path('local.json').read_text(encoding='utf-8'))['client'], 'app.py').read_text() == 'new b'")
+        self.assertEqual((check["status"], check["reached_beside"]), ("unconfirmed", "unknown"), check)
+        self.assertIn("local.json says where", check["reached_beside_why"])
+
+    def test_no_baseline_of_the_first_alone_calls_it_an_old_failure(self):
+        (self.hub / "ccx").mkdir(exist_ok=True)
+        with (self.hub / "ccx" / "tiers.toml").open("a", encoding="utf-8", newline="") as f:
+            f.write('[check]\nbaseline = "on_fail"\n')
+        out, check = self.checked("assert Path('../client/app.py').read_text() == 'old\\n'")      # the job breaks it
+        self.assertEqual((check["passed"], check["baseline_comparison"]), (False, "Unknown"), check)
+        self.assertNotEqual(out.get("kind"), "check_baseline_failed")
 
     def test_it_is_not_when_it_passes_without_that_too(self):
         out, check = self.checked("assert Path('../client/app.py').exists() and Path('app.py').read_text() == 'new a'")
