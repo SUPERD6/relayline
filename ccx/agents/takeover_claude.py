@@ -99,7 +99,7 @@ def find(folders: list[Path], deadline: float, skip=frozenset(), above=(), every
     files, home, now = [], claude_home(), time.time()
     for group in (folders, above):                      # apart: a busy folder further up does not crowd this one out
         dirs = dict.fromkeys(d for x in group for d in claude_project_dirs(x, home))
-        files += tk.recent_files((e for d in dirs for e in tk.jsonl_entries(d)), "", now, since)[:None if every else MAX_FILES]
+        files += tk.recent_files((e for d in dirs for e in tk.jsonl_entries(d)), "", now, since)[:None if every or since is not None else MAX_FILES]
     for mtime, size, f in sorted(dict.fromkeys(files), key=lambda x: x[0], reverse=True):
         tk.check(deadline)
         opened = "" if f.stem in skip else _main_here(f, here, deadline)

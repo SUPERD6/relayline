@@ -80,7 +80,7 @@ class Reader:
         when the tool's own earlier ones are asked for). A generator, so that nothing is read past what the flow
         looks at. Call `check(deadline)` in loops. With `every=True` (`ccx handoff --unfinished`): no limit on how
         many files are looked at. `since`: only sessions written after this time, instead of the last MAX_AGE_S
-        (ccx/went_on.py); no other file is opened.
+        (ccx/went_on.py), however many; no other file is opened.
     read(file, size, deadline) -> dict: where its last turn stands, a `blank()` filled in:
         turn   None (not seen) | "open" (begun, no finish mark) | "asking" (waiting on the person's answer) |
                "done" | "interrupted" (the person stopped it, for sure; a tool that writes a closed window the same
@@ -196,7 +196,8 @@ def recent_files(entries, prefix: str, now: float, since: float | None = None) -
         try:
             if not e.is_file(follow_symlinks=False):
                 continue
-            st = e.stat()                               # free on Windows: scandir already has it
+            # free on Windows: scandir already has it, but maybe not the latest of a file its program holds open
+            st = e.stat() if since is None else os.stat(e.path)
         except OSError:
             continue
         if st.st_mtime >= (now - MAX_AGE_S if since is None else since):

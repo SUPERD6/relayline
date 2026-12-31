@@ -170,9 +170,12 @@ def _back(p, me: str, data: dict, peek: bool) -> str:
         parts.append(project.pending_handoff(root, me, advance=not peek, defer=True, own=False, line_for_others=True))
         save(project.commit_handoff)
     hookbudget.part("since its last turn")
-    back = went_on.look(me, data, p, handoffs=not project.handoff_for_me)
+    back = went_on.look(me, data, p, handoffs=not project.handoff_for_me, each_turn=False)
     parts.append(back.text)
-    save(back.mark)
+    if back.text:
+        save(back.mark)
+    elif not peek:
+        back.mark()
     return "\n\n".join(x for x in parts if x)
 
 

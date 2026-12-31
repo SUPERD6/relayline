@@ -1,5 +1,5 @@
-"""#1829: an old conversation is told, when the person writes in it again, what another tool did in this folder since its
-last turn. Synthetic session files with times in them, isolated homes and hub; no real CLI is started."""
+"""#1829: an old conversation is told, when the person writes in it again, what another tool did in this folder
+since they last wrote there. Synthetic session files with times in them, isolated homes and hub; no real CLI is started."""
 import json
 import os
 import time
@@ -13,7 +13,7 @@ from ccx.config import Paths
 from test_start_notice_610 import Base as AllThree
 from test_takeover import CSID, HOUR, SID, claude_lines, tool
 
-BACK = "after this conversation's last turn"
+BACK = "after the person last wrote in this conversation"
 FIRST = "Begin your answer by telling the person in one line who went on and how far it got"
 
 
@@ -109,28 +109,35 @@ class TestTurn(Base):
             self.assertIn(words, self.turn(g, sid=g.stem))
 
     def test_nothing_is_said(self):
+        def turn():
+            self.wrote(2 * HOUR)
+            return self.turn(f)
         f = self.mine(2 * HOUR)
         self.assertEqual(self.turn(f), "")                                  # no other tool at all
         self.theirs(patch("a.py"), DONE, ago=3 * HOUR, age=60)              # only before (its file was touched since)
-        self.assertEqual(self.turn(f), "")
+        self.assertEqual(turn(), "")
         self.theirs({"type": "event_msg", "payload": {"type": "agent_message", "message": "It is fine."}}, DONE, ago=HOUR)
-        self.assertEqual(self.turn(f), "")                                  # it only answered
+        self.assertEqual(turn(), "")                                        # it only answered
         self.theirs(patch(str(Path(self.tmp.name).resolve() / "elsewhere" / "a.py")), DONE, ago=HOUR)
-        self.assertEqual(self.turn(f), "")                                  # it worked somewhere else
+        self.assertEqual(turn(), "")                                        # it worked somewhere else
         self.theirs(patch("a.py"), DONE, ago=HOUR)
         new = self.claude(at(1, *claude_lines()), age=0, sid="a-new-conversation")
         self.assertEqual(self.turn(new, sid=new.stem), "")                  # nothing was said in this one yet
+        self.wrote(2 * HOUR)
         self.assertEqual(self.turn(f, prompt="<task-notification>\n<task-id>1</task-id>"), "")     # no person wrote
         self.assertEqual(self.turn(f, env={"CCX_ROLE": "subagent"}), "")
         self.ccx("config", "set", "hooks.takeover", "false")
-        self.assertEqual(self.turn(f), "")
+        self.assertEqual(turn(), "")
         self.ccx("config", "set", "hooks.takeover", "true")
         self.assertIn(BACK, self.turn(f))                                   # and none of these used it up
 
     def test_commands_alone_are_said_as_such(self):
         f = self.mine()
         self.theirs(RAN, DONE)
-        self.assertIn("ran commands; no file change seen in its log.", self.turn(f))
+        text = self.turn(f)
+        self.assertIn("ran commands; no file change seen in its log.", text)
+        self.assertIn("Mention it only if it bears on what the person asks.", text)
+        self.assertNotIn(FIRST, text)
 
     def test_reopening_the_conversation_is_no_turn_of_it(self):
         """The program writes into the file when a cut-off conversation is opened again, and what the person types may be
@@ -148,9 +155,63 @@ class TestTurn(Base):
         self._append(f, at(20 * 60, said()), age=20 * 60)
         self._append(g, at(10 * 60, patch("b.py"), DONE), age=10 * 60)
         self.assertEqual(self.turn(f), "")                                  # both at work side by side: said already
+        self.wrote(HOUR)                                                    # that was an hour ago
         self._append(g, at(60, patch("c.py"), DONE), age=60)
-        self.mine(HOUR)                                                     # the same conversation, left an hour ago
-        self.assertIn("changed c.py, b.py. ", self.turn(f))
+        self.assertIn("changed c.py, b.py. ", self.turn(f))                 # with what was not said then
+        self.wrote(HOUR)
+        self.assertEqual(self.turn(f), "")                                  # nothing new since
+
+    def test_what_was_not_said_then_is_said_though_it_did_nothing_more(self):
+        f = self.mine(3 * HOUR)
+        g = self.theirs(patch("a.py"), DONE, ago=2 * HOUR)
+        self.assertIn(BACK, self.turn(f))
+        self._append(g, at(HOUR, patch("b.py"), DONE), age=0)
+        self.assertEqual(self.turn(f), "")
+        self.wrote(45 * 60)
+        os.utime(g, (time.time() - HOUR,) * 2)                              # its file is older than that message
+        self.assertIn("changed b.py. ", self.turn(f))
+
+    def test_a_turn_no_person_began_hides_nothing(self):
+        """A task in the background ends and wakes the tool: it writes, and nobody was there to be told."""
+        f = self.mine()
+        self.assertEqual(self.turn(f), "")
+        self.wrote(4 * HOUR)
+        self.theirs(patch("a.py"), DONE)                                    # 3 hours ago
+        self.assertEqual(self.turn(f, prompt="<task-notification>\n<task-id>1</task-id>"), "")
+        self._append(f, at(HOUR, said("The task is done.")), age=HOUR)
+        self.assertIn("changed a.py. ", self.turn(f))
+
+    def test_a_new_conversation_knows_from_its_first_message(self):
+        f = self.claude(at(1, *claude_lines()), age=0)
+        self.assertEqual(self.turn(f), "")
+        self.wrote(HOUR)
+        self.theirs(patch("a.py"), DONE, ago=20 * 60)                       # while this one was at work for long
+        self._append(f, at(60, said("Done.")), age=60)
+        self.assertIn("changed a.py. ", self.turn(f))
+
+    def test_without_the_name_of_the_conversations_file(self):
+        """Codex's `transcript_path` may be null: the first message is only noted, the next one is looked at."""
+        self.mine(2 * HOUR)
+        hook = {"session_id": SID, "transcript_path": None, "cwd": self.cwd, "prompt": "go on"}
+        self.assertEqual(self.ccx("turn", "--as", "codex", stdin=json.dumps(hook)).stdout, "")
+        self.wrote(3 * HOUR, f"codex:{SID}")
+        self.assertIn("- claude, last 2 h ago", self.ccx("turn", "--as", "codex", stdin=json.dumps(hook)).stdout)
+
+    def test_names_are_given_as_they_are_and_secrets_are_masked(self):
+        f, long = self.mine(), "/".join(["a-long-folder-name"] * 7) + "/x.py"
+        key = "sk-ant-" + "api03-" + "A1b2C3d4" * 6
+        self.theirs(patch("app/[id]/page.tsx", long, f"{key}.txt"), DONE, ask=f"use {key} for it")
+        text = self.turn(f)
+        self.assertIn("app/[id]/page.tsx", text)
+        self.assertIn(long, text)
+        self.assertNotIn(key, text)
+
+    def test_many_later_sessions_elsewhere_do_not_hide_it(self):
+        f = self.mine()
+        self.theirs(patch("a.py"), DONE)
+        for i in range(45):
+            self.theirs(DONE, ago=HOUR, cwd=str(self.work.resolve().parent / "other"), sid=f"019a0000-1111-7222-8333-{i:012}")
+        self.assertIn("changed a.py. ", self.turn(f))
 
     def test_two_sessions_of_it_and_many_files_are_one_line(self):
         f = self.mine()
@@ -164,6 +225,7 @@ class TestTurn(Base):
         f, up = self.mine(), str(self.work.resolve().parent)
         self.theirs(RAN, DONE, cwd=up)
         self.assertEqual(self.turn(f), "")
+        self.wrote(4 * HOUR)
         self.theirs(patch(f"{self.work.name}/a.py", "other/b.py"), DONE, cwd=up)
         self.assertIn("changed a.py. ", self.turn(f))
 
@@ -174,6 +236,39 @@ class TestTurn(Base):
             self.assertGreater(g.stat().st_size, 4096)
             told = self.here(f)
         self.assertIn("changed last.py (a long log, read only in its later part: maybe more). ", told.text)
+
+    def test_the_hooks_own_limit_leaves_it_owed(self):
+        f = self.mine()
+        self.theirs(patch("a.py"), DONE)
+        with mock.patch.object(went_on, "_of_tool", side_effect=hookbudget.Exhausted), self.assertRaises(hookbudget.Exhausted):
+            self.here(f)
+        self._append(f, at(5, said("Here is my answer.")), age=5)
+        self.assertIn("changed a.py", self.here(f).text)
+
+    def test_what_was_found_before_time_ran_out_is_said(self):
+        f, real = self.mine(), went_on._of_tool
+        self.theirs(patch("a.py"), DONE)
+
+        def slow(w, *a):
+            real(w, *a)
+            if w.tool == "antigravity":
+                raise went_on.tk.Late
+        with mock.patch.object(went_on, "_of_tool", slow):
+            told = self.here(f)
+            self.assertIn("changed a.py", told.text)
+            told.mark()
+            again = self.here(f)
+            self.assertNotIn("a.py", again.text)
+            self.assertIn("no time to finish checking", again.text)
+            again.mark()
+        self.assertEqual(self.here(f).text, "")
+
+    def wrote(self, ago, who=f"claude:{CSID}"):
+        """The person's last message that was checked in this conversation, moved to `ago` seconds ago."""
+        s = went_on._state(Paths(self.hub))
+        d = json.loads(s.read_text(encoding="utf-8"))
+        d[who]["checked"] = time.time() - ago
+        s.write_text(json.dumps(d), encoding="utf-8")
 
     def here(self, f, **kw):
         """`went_on.look` in this process."""
@@ -211,7 +306,7 @@ class TestTurn(Base):
             fh.write(b'{"payload": [}\n\xff\xfe{"timestamp": 7, "payload": {"type": 3}}\n')
         p = Paths(self.hub)
         p.state.mkdir(parents=True, exist_ok=True)
-        for state in ("not json", "[]", json.dumps({f"claude:{CSID}": 4}), json.dumps({f"claude:{CSID}": {"told": 4, "owed": "x"}})):
+        for state in ("not json", "[]", json.dumps({f"claude:{CSID}": 4}), json.dumps({f"claude:{CSID}": {"told": 4, "checked": "x", "late": [], "left": {}}})):
             (p.state / "went-on.json").write_text(state, encoding="utf-8")
             self.assertIn("a.py", self.here(f).text, state)
 
@@ -248,6 +343,19 @@ class TestHandoffs(Base):
             self.assertIn(words, text)
             self.assertIn(f"({extra[1]})", text)
             self.assertEqual(self.turn(f), "")
+
+
+    def test_its_answer_does_not_hide_what_it_changed_since(self):
+        """Told of a session already, and it is too soon to tell of it again: the per-turn line of a project says it."""
+        f = self.mine()
+        g = self.theirs(patch("a.py"), DONE, ago=20 * 60)
+        self.assertEqual(self.ccx("handoff", "--by", "claude", "--to", "codex", "--handoff-id", "job", "do it").returncode, 0)
+        self.assertIn("changed a.py", self.turn(f))
+        self._append(g, at(60, patch("b.py"), DONE), age=60)
+        self.assertEqual(self.ccx("handoff", "--ack", "job", "--by", "codex", "--state", "accepted", "--step", "docs").returncode, 0)
+        text = self.turn(f)
+        self.assertIn("It took over your handoff", text)
+        self.assertIn("changed b.py", text)
 
 
 class TestAntigravity(Base):

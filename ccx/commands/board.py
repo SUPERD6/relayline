@@ -277,7 +277,7 @@ def cmd_board(a) -> int:
     return 0
 
 
-TURN_PARTS = ("finished runs", "since its last turn", "board messages", "project notes", "shared document", "the other tools' work",
+TURN_PARTS = ("finished runs", "since you last wrote", "board messages", "project notes", "shared document", "the other tools' work",
               "long-conversation hint", "ccx now card")     # what a turn says, in order (hookbudget.plan)
 
 
@@ -304,14 +304,17 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
         if not minimal and os.environ.get("CCX_ROLE") != "subagent":
             parts.append(guidance_for(paths()))
             hints(parts + late, agent)
-        cwd, told = Path(data.get("cwd") or Path.cwd()), frozenset()
-        part("since its last turn")
+        cwd, told = Path(data.get("cwd") or Path.cwd()), {}
+        part("since you last wrote")
         if context.is_human_turn(data):                          # #1829: another tool went on here meanwhile
             from .. import went_on
             back = went_on.look(agent, data, paths())
-            hints([*parts, back.text, *late], agent, back.mark)
+            if back.text:
+                hints([*parts, back.text, *late], agent, back.mark)
+            else:
+                back.mark()
             parts.append(back.text)
-            told = back.tools
+            told = back.files
         root = learn.root_of(cwd)
         if (root / ".ccx").is_dir():                             # never creates .ccx in a project without one
             sid = data.get("session_id")

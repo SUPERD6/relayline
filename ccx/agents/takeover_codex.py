@@ -97,7 +97,7 @@ def find(folders: list[Path], deadline: float, skip=frozenset(), above=(), every
     from ..config import codex_home
     from ..transcript import _resolved
     here = {_resolved(x): x for x in (*above, *folders)}
-    for mtime, size, f in _files(codex_home(), time.time(), since)[:None if every else MAX_HEADERS]:
+    for mtime, size, f in _files(codex_home(), time.time(), since)[:None if every or since is not None else MAX_HEADERS]:
         tk.check(deadline)
         got = _main(f, here)
         if got is not None and got[0] not in skip:
