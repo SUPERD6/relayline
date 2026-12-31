@@ -158,7 +158,7 @@ def text(p, me: str, data: dict, peek: bool = False) -> str:
 def _back(p, me: str, data: dict, peek: bool) -> str:
     """For a conversation seen before (#1829), which has what it was told then: a handoff written to `me` since, and what
     another tool did here after its last turn."""
-    from . import hookbudget, project, went_on
+    from . import hookbudget, hooktimeout, project, went_on
     parts: list = []
     hookbudget.plan(*BACK_PARTS)
 
@@ -166,11 +166,14 @@ def _back(p, me: str, data: dict, peek: bool) -> str:
         hookbudget.checkpoint(render(me, "\n\n".join(x for x in parts if x)), None if peek else on_saved)
     hookbudget.part("handoffs")
     project.handoff_for_me = False
-    if root := project.find_root(Path(data["cwd"])):
-        parts.append(project.pending_handoff(root, me, advance=not peek, defer=True, own=False, line_for_others=True))
-        save(project.commit_handoff)
+    try:
+        if root := project.find_root(Path(data["cwd"])):
+            parts.append(project.pending_handoff(root, me, advance=not peek, defer=True, own=False, line_for_others=True))
+            save(project.commit_handoff)
+    except Exception as e:  # noqa: BLE001 — one that cannot be read must not hide what follows
+        hooktimeout.note(e, "handoffs")
     hookbudget.part("since its last turn")
-    back = went_on.look(me, data, p, handoffs=not project.handoff_for_me, each_turn=False)
+    back = went_on.look(me, data, p, handoffs=not project.handoff_for_me, each_turn=False, peek=peek)
     parts.append(back.text)
     if back.text:
         save(back.mark)

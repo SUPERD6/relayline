@@ -229,13 +229,35 @@ class TestTurn(Base):
         self.theirs(patch(f"{self.work.name}/a.py", "other/b.py"), DONE, cwd=up)
         self.assertIn("changed a.py. ", self.turn(f))
 
+    def test_sessions_that_only_talked_or_worked_further_up_take_no_place(self):
+        f, up = self.mine(), str(self.work.resolve().parent)
+        self.theirs(patch("a.py"), DONE)
+        for i in range(8):
+            self.theirs(DONE, ago=HOUR, sid=f"019a0000-1111-7222-8333-{i:012}")
+            self.theirs(patch("elsewhere/b.py"), RAN, DONE, ago=HOUR, cwd=up, sid=f"019a0000-1111-7222-8444-{i:012}")
+        self.assertIn("changed a.py. ", self.turn(f))
+
+    def test_more_sessions_than_are_told_of_says_so(self):
+        f = self.mine()
+        for i in range(8):
+            self.theirs(patch("a.py"), DONE, ago=HOUR + i, sid=f"019a0000-1111-7222-8333-{i:012}")
+        self.assertIn("changed a.py (not all of it was read: maybe more). ", self.turn(f))
+
+    def test_one_of_two_sessions_still_at_work(self):
+        f = self.mine()
+        self.theirs(patch("a.py"), ago=60, sid="019a0000-1111-7222-8333-999999999999")
+        self.theirs(patch("b.py"), DONE, ago=20)
+        text = self.turn(f)
+        self.assertIn("It may still be at work.", text)
+        self.assertIn("ask the person before you change the same files", text)
+
     def test_a_long_log_says_that_it_was_not_read_whole(self):
         f = self.mine()
         with mock.patch.object(went_on, "READ", (4096,)):
             g = self.theirs(patch("first.py"), *[RAN] * 60, patch("last.py"), DONE)
             self.assertGreater(g.stat().st_size, 4096)
             told = self.here(f)
-        self.assertIn("changed last.py (a long log, read only in its later part: maybe more). ", told.text)
+        self.assertIn("changed last.py (not all of it was read: maybe more). ", told.text)
 
     def test_the_hooks_own_limit_leaves_it_owed(self):
         f = self.mine()
@@ -263,6 +285,35 @@ class TestTurn(Base):
             again.mark()
         self.assertEqual(self.here(f).text, "")
 
+    def test_a_check_out_of_time_keeps_what_was_not_said_before(self):
+        """Told of a session, too soon to tell again, and then a check that does not get to it."""
+        f = self.mine(3 * HOUR)
+        g = self.theirs(patch("a.py"), DONE, ago=2 * HOUR)
+        self.here(f).mark()
+        self._append(g, at(HOUR, patch("b.py"), DONE), age=0)
+        self.here(f).mark()
+        self.wrote(45 * 60)
+        os.utime(g, (time.time() - HOUR,) * 2)
+        with mock.patch.object(went_on, "_of_tool", side_effect=went_on.tk.Late):
+            self.here(f).mark()
+        self.assertIn("changed b.py. ", self.here(f).text)
+
+    def test_not_known_since_when_is_said(self):
+        """An old conversation whose end is one line longer than what is read is no new one."""
+        f = self.mine(HOUR, *at(HOUR, said("x" * 9000)))
+        self.theirs(patch("a.py"), DONE)
+        with mock.patch.object(went_on, "READ", (4096,)), mock.patch.object(went_on.tk, "GLANCE", 1024):
+            told = self.here(f)
+        self.assertIn("no time to finish checking", told.text)
+
+    def test_a_look_ahead_keeps_nothing(self):
+        f = self.mine()
+        self.theirs(patch("a.py"), DONE)
+        told = self.here(f, peek=True)
+        told.mark()
+        self.assertIn("a.py", told.text)
+        self.assertFalse(went_on._state(Paths(self.hub)).exists())
+
     def wrote(self, ago, who=f"claude:{CSID}"):
         """The person's last message that was checked in this conversation, moved to `ago` seconds ago."""
         s = went_on._state(Paths(self.hub))
@@ -272,7 +323,8 @@ class TestTurn(Base):
 
     def here(self, f, **kw):
         """`went_on.look` in this process."""
-        with mock.patch.dict(os.environ, {k: v for k, v in self.env.items() if k.startswith(("CCX", "CODEX", "CLAUDE", "HOME", "USERPROFILE"))}):
+        with mock.patch.object(went_on, "STEP_S", 30), mock.patch.dict(os.environ, {
+                k: v for k, v in self.env.items() if k.startswith(("CCX", "CODEX", "CLAUDE", "HOME", "USERPROFILE"))}):
             return went_on.look("claude", {"session_id": CSID, "transcript_path": str(f), "cwd": self.cwd}, Paths(self.hub), **kw)
 
     def test_a_check_out_of_time_is_made_up_for_and_then_said(self):
@@ -344,6 +396,31 @@ class TestHandoffs(Base):
             self.assertIn(f"({extra[1]})", text)
             self.assertEqual(self.turn(f), "")
 
+
+    def ack(self, hid, *args, to="codex", by="codex", sender="claude"):
+        self.assertEqual(self.ccx("handoff", "--by", sender, "--to", to, "--handoff-id", hid, f"do {hid}").returncode, 0)
+        r = self.ccx("handoff", "--ack", hid, "--by", by, *args)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_its_own_receipt_is_no_answer_to_it(self):
+        """Codex takes over Claude Code's handoff and writes a receipt: that is news for Claude Code alone."""
+        f = self.theirs(patch("a.py"), DONE, ago=HOUR)
+        self.ack("job", "--state", "accepted", "--step", "tests", "--write-receipt")
+        self.assertNotIn("took over your handoff", self.turn(f, "codex", SID))
+        self.assertIn("It took over your handoff", self.turn(self.mine()))
+
+    def test_each_answer_is_said_with_who_and_why(self):
+        f = self.mine()
+        self.ack("one", "--state", "accepted", "--step", "running the tests")
+        self.ack("two", "--state", "blocked", "--step", "reading", "--reason", "no access")
+        self.ack("three", "--state", "accepted", "--step", "on it", to="any")
+        self.assertEqual(self.ccx("handoff", "--by", "codex", "--to", "claude", "docs next").returncode, 0)
+        text = self.turn(f)
+        for words in ("(running the tests)", "(no access)", "(on it)", "It left you a handoff"):
+            self.assertIn(words, text)
+        self.assertNotIn("- any,", text)
+        self.assertEqual(text.count("- codex,"), 1)
+        self.assertEqual(self.turn(f), "")
 
     def test_its_answer_does_not_hide_what_it_changed_since(self):
         """Told of a session already, and it is too soon to tell of it again: the per-turn line of a project says it."""

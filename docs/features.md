@@ -1152,7 +1152,7 @@ an edit that failed counts too), and whether it finished, stopped midway or may 
 asked to begin its answer with one line about that and to read those files again. When the other tool only ran commands and finished, it is asked to
 mention it only if that matters. It works both ways between Claude Code and Codex, in a window that was never closed as in one opened again,
 with or without a `.ccx/` in the project. A handoff the other tool left counts, and so does its answer to one of yours (taken over, or
-blocked and why). Each session of the other tool is told once in a conversation; again, with everything not said yet, only when you were away from
+blocked and why). At most six sessions of each tool are told of at once (it says when there may be more). Each session of the other tool is told once in a conversation; again, with everything not said yet, only when you were away from
 that conversation for 30 minutes and the other one worked on. Nothing is said when the other tool only answered in words, or changed only files
 elsewhere, nor to a sub-agent. What the tool did by itself meanwhile (a task in the background that woke it, one long turn) hides nothing. The first
 time in a conversation begun before this version, ccx goes by the last thing the tool itself wrote there, by the time in the record.

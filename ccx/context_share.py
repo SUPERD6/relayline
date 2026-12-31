@@ -805,8 +805,8 @@ def turn_delta(p, root: Path, reader: str, others=None, later: list | None = Non
             bits.append(f"settled \"{_short(dec[-1]['text'], 120)}\"")
         files = [f for f in dict.fromkeys(_rel(e["text"], root) for e in new if e["kind"] == "file") if f]
         if said and agent in said:
-            files = [f for f in files if os.path.normcase(os.path.join(os.path.realpath(root), f)) not in said[agent]]
-            if not files and not dec:
+            named, files = files, [f for f in files if os.path.normcase(os.path.join(os.path.realpath(root), f)) not in said[agent]]
+            if named and not files and not dec:
                 continue
         if files:
             bits.append("changed " + ", ".join(files[:4]) + (f" +{len(files) - 4}" if len(files) > 4 else ""))

@@ -28,7 +28,9 @@ from . import hookbudget, hooktimeout, takeover as tk
 AWAY_S = 30 * 60            # told of a session once; again only when this conversation was left for as long as this
 BACK_S = 30 * 86400         # nothing older is looked for (Codex's reader looks through the days of one month)
 STEP_S = 0.5                # its share of the turn hook's 2 s
-LOOK = 6                    # sessions of one tool looked at, newest first
+LOOK = 6                    # sessions of one tool told of together, newest first
+SLACK_S = 2.0               # a file system may keep whole seconds only, and a record is a little older than its file
+NAME = 300                  # characters of one file's name
 READ = (tk.TAIL, 8 * tk.TAIL)       # bytes read from the end of another session: more only when the work began before
 FILES = 6                   # files named; the others are counted
 KEEP_DAYS, KEEP = 30, 200
@@ -45,6 +47,8 @@ class Work:
     files: list = field(default_factory=list)
     ran: bool = False
     more: bool = False          # not all of it was read
+    ask_first: bool = False     # one of its sessions may not have stopped
+    damaged: bool = False       # a session could not be read this time
     left: float | None = None   # not said again yet (AWAY_S), though it worked on after this moment
     how: str = ""               # of its newest session: "working" | "open" | "stopped" | "" (finished)
     note: str = ""              # a handoff it left, or what it said to one it was given
@@ -88,8 +92,8 @@ def _backwards(rd: tk.Reader, f: Path, size: int, lengths, deadline: float):
 
 def last_turn(rd: tk.Reader, f: Path, deadline: float) -> float | None:
     """When the tool last did or said something in this conversation; None: nothing was said in it yet. When that is
-    further back than what is read, or time runs out: the oldest moment that was read."""
-    oldest = None
+    further back than what is read, or time runs out: the oldest moment that was read, or 0 when not even one was."""
+    oldest = 0.0
     try:
         for one, at in _backwards(rd, f, f.stat().st_size, (tk.GLANCE, *READ), deadline):
             if one is None:
@@ -131,10 +135,7 @@ def _of_tool(w: Work, rd: tk.Reader, folders: list[Path], since: float, reach: f
     session told of before."""
     name, top = w.tool, folders[-1]
     up = {os.path.normcase(x) for x in tk.above(folders)}
-    for i, (f, sid, mtime, size, opened) in enumerate(rd.find(folders, deadline, frozenset(), tk.above(folders), since=reach)):
-        if i >= LOOK:
-            w.more = True
-            break
+    for f, sid, mtime, size, opened in rd.find(folders, deadline, frozenset(), tk.above(folders), since=reach):
         tk.check(deadline)
         key, f = f"{name}|{sid or Path(f).name}", Path(f)
         before = told.get(key)
@@ -146,44 +147,57 @@ def _of_tool(w: Work, rd: tk.Reader, folders: list[Path], since: float, reach: f
             if before is not None and not away:
                 w.left = min(before, w.left or before)
                 continue
+            if len(w.seen) == LOOK:                     # counted here: one that only talked takes no place
+                w.more = True
+                break
+            st = rd.read(f, int(size), deadline)
+            how = {"open": "working" if time.time() - mtime < tk.OWN_QUIET_S else "open", "asking": "open",
+                   "stopped": "stopped"}.get(st["turn"], "")
+            if how in ("working", "open") and not w.ask_first:
+                w.ask_first, w.how = True, how          # of several, the one to be careful about
             if got["at"] > w.at:
-                st = rd.read(f, int(size), deadline)
-                quiet = time.time() - mtime
-                w.how = {"open": "working" if quiet < tk.OWN_QUIET_S else "open", "asking": "open"}.get(
-                    st["turn"], "stopped" if st["turn"] == "stopped" else "")
                 w.at, w.sid, w.ask = got["at"], str(sid or ""), got["ask"] or st["ask"]
+                w.how = w.how if w.ask_first else how
         except (tk.Late, hookbudget.Exhausted, hookbudget.Late):
             raise
         except Exception as e:  # noqa: BLE001 — one damaged file must not hide the others
             hooktimeout.note(e, f"went on: {name}")
+            w.damaged = True
             continue
         w.seen[key] = got["at"]
         w.files += [x for x in got["files"] if x not in w.files]
         w.ran, w.more = w.ran or got["ran"], w.more or got["more"]
 
 
-def _handoffs(me: str, folders: list[Path], since: float, say) -> dict[str, tuple[float, str]]:
-    """{tool: (when, what to say)}: it left a handoff to `me` that is not shown yet, or took (or could not take) one of
-    `me`'s. Their times are whole seconds. Read only: a handoff stays unread until a start shows it."""
+def _handoffs(me: str, folders: list[Path], since: float, told: dict, say) -> list[tuple[str, float, str, str]]:
+    """[(tool, when, its key in `told`, what to say)] of what is not told yet: a handoff the tool left for `me` that no
+    start has shown, or its answer to one of `me`'s (taken over; or not, and why). Their times are whole seconds. Read only:
+    a handoff stays unread until a start shows it."""
     from . import handoff_receipt_store as store, project
-    out: dict[str, tuple[float, str]] = {}
+    out: list[tuple[str, float, str, str]] = []
+
+    def add(tool, at, key, text) -> None:
+        if at >= int(since) and key not in told and key not in {x[2] for x in out}:
+            out.append((str(tool), at, key, text))
     for root in dict.fromkeys((*folders, tk.main_tree(folders[-1]))):
         try:
             if max((x.stat().st_mtime for x in (root / ".ccx" / "handoffs", root / ".ccx" / store.STORE_NAME) if x.exists()),
                    default=0) < since:
                 continue                                # neither was written since: nothing to open, on most turns
-            for x in (store.load(root, strict=False).get("items") or {}).values():
-                at = _time(x.get("updated_at")) or 0
-                if x.get("from") == me and x.get("state") in ("accepted", "blocked") and at >= int(since):
-                    why = tk.quoted(str(x.get("step") or x.get("reason") or ""))
-                    out[x["to"]] = max(out.get(x["to"], (0, "")), (at, say(
-                        f"went_on_{x['state']}", file=tk.quoted(str(x.get("file") or "?")), why=f" ({why})" if why else "")))
             todo = project.pending_handoffs(root, me)
-            for tool in {h[1].group(1) for h in todo} - {me}:
+            for tool in sorted({h[1].group(1) for h in todo} - {me}):
                 h = project.work_in([x for x in todo if x[1].group(1) == tool], me)
-                if h and (at := _time(h[1].group(3)) or 0) >= int(since):   # the one to read comes before an old answer
-                    out[tool] = (at, say("went_on_handoff", file=_name(
-                        (h[0].relative_to(folders[0]) if h[0].is_relative_to(folders[0]) else h[0]).as_posix())))
+                if h:
+                    where = h[0].relative_to(folders[0]) if h[0].is_relative_to(folders[0]) else h[0]
+                    add(tool, _time(h[1].group(3)) or 0, f"handoff|{h[0].name}", say("went_on_handoff", file=_name(where.as_posix())))
+            for hid, x in (store.load(root, strict=False).get("items") or {}).items():
+                state = x.get("state")
+                if x.get("kind") != "handoff" or x.get("from") != me or state not in ("accepted", "blocked"):
+                    continue                            # a receipt is written by the one who took it over: not an answer to them
+                first = "step" if state == "accepted" else "reason"
+                why = tk.quoted(str(x.get(first) or x.get("note") or x.get("reason") or x.get("step") or ""))
+                add(x.get("acked_by") or x.get("to"), _time(x.get("updated_at")) or 0, f"handoff|{hid}|{state}", say(
+                    f"went_on_{state}", file=_name(str(x.get("file") or hid)), why=f" ({why})" if why else ""))
         except (OSError, ValueError, TypeError, AttributeError, KeyError) as e:
             hooktimeout.note(e, "went on: handoffs")
     return out
@@ -220,9 +234,11 @@ def _keep(p, who: str, checked: float, late: bool, seen: dict | None = None, lef
 
 
 def _name(path: str) -> str:
-    """A file's name as it is (it is there to be opened): on one line, secrets masked."""
+    """A file's name as it is (it is there to be opened): on one line, secrets masked. One of more than NAME characters is
+    no name to be shown whole."""
     from .transcript import redact_words
-    return redact_words(" ".join(path.splitlines())).replace("`", "'")
+    t = redact_words(" ".join(path.splitlines())).replace("`", "'")
+    return t if len(t) <= NAME else t[:NAME - 1] + "…"
 
 
 def _files(w: Work, say) -> str:
@@ -234,9 +250,9 @@ def _files(w: Work, say) -> str:
     return say("went_on_changed", files=names + (f" +{n}" if n > 0 else ""), more=more)
 
 
-def look(me: str, data: dict, p, *, handoffs: bool = True, each_turn: bool = True) -> Told:
+def look(me: str, data: dict, p, *, handoffs: bool = True, each_turn: bool = True, peek: bool = False) -> Told:
     """For conversation `data["session_id"]` of `me`, whose file is `data["transcript_path"]`. `each_turn`: this is asked
-    at every message of the person. Never raises (but for the hook's own limit)."""
+    at every message of the person. `peek`: nothing is kept. Never raises (but for the hook's own limit)."""
     try:
         sid, path = str(data.get("session_id") or ""), data.get("transcript_path")
         if not sid or not tk.receives(me) or os.environ.get("CCX_ROLE") == "subagent" or not tk.on(p):
@@ -246,7 +262,7 @@ def look(me: str, data: dict, p, *, handoffs: bool = True, each_turn: bool = Tru
         if not folders or not rd or not rd.state or not tk.writable(p):
             return Told()
         f = Path(path) if isinstance(path, str) and path and Path(path).is_file() else None
-        return _look(me, f"{me}:{sid}", rd, f, folders, p, handoffs, each_turn)
+        return _look(me, f"{me}:{sid}", rd, f, folders, p, handoffs, each_turn, peek)
     except (hookbudget.Exhausted, hookbudget.Late):
         raise
     except Exception as e:  # noqa: BLE001 — a hook must never break the turn
@@ -254,7 +270,8 @@ def look(me: str, data: dict, p, *, handoffs: bool = True, each_turn: bool = Tru
         return Told()
 
 
-def _look(me: str, who: str, mine: tk.Reader, f: Path | None, folders: list[Path], p, handoffs: bool, each_turn: bool) -> Told:
+def _look(me: str, who: str, mine: tk.Reader, f: Path | None, folders: list[Path], p, handoffs: bool, each_turn: bool,
+          peek: bool) -> Told:
     from . import transcript  # noqa: F401 — imported before the clock starts
     from .lang import current, say as said
     lang, now = current(p), time.time()
@@ -262,21 +279,28 @@ def _look(me: str, who: str, mine: tk.Reader, f: Path | None, folders: list[Path
     def say(key, **kw):
         return said(key, p, lang=lang, **kw)
 
+    def keep(*args) -> None:
+        if not peek:
+            _keep(p, who, *args)
+
     def number(key):
         return was[key] if isinstance(was.get(key), (int, float)) else None
     was = _load(p).get(who)
     was = was if isinstance(was, dict) else {}
     told = was["told"] if isinstance(was.get("told"), dict) else {}
+    others = [(n, r) for n, r in tk.readers(me) if r.state and not any(os.environ.get(k) for k in r.parent_env)]
+    behind = number("left")                             # what is not said yet of a session told of before began then
     late, deadline = bool(number("late")), time.monotonic() + STEP_S
     since = number("checked") if each_turn or late else None
     if since is None:
         since = last_turn(mine, f, deadline) if f else None
         if since is None:                               # nothing was said in it yet: a new conversation
-            return Told(mark=lambda: _keep(p, who, now, False))
-        _keep(p, who, since, True)                      # known before the look: the hook's own limit may end it
-    since = max(min(since, now), now - BACK_S)
-    away, reach = now - since >= AWAY_S, max(min(since, number("left") or since), now - BACK_S)
-    others = [(n, r) for n, r in tk.readers(me) if r.state and not any(os.environ.get(k) for k in r.parent_env)]
+            return Told(mark=lambda: keep(now, False))
+        if not since:                                   # a long file, or no time: not known since when
+            return Told(say("hint_went_on_late", tools=", ".join(n for n, _ in others)), mark=lambda: keep(now, False, None, behind))
+        keep(since, True, None, behind)                 # known before the look: the hook's own limit may end it
+    since = max(min(since, now) - SLACK_S, now - BACK_S)
+    away, reach = now - since >= AWAY_S, max(min(since, behind or since), now - BACK_S)
     found, left, cut = [], [], False
     for name, rd in others:
         w = Work(name)
@@ -288,24 +312,23 @@ def _look(me: str, who: str, mine: tk.Reader, f: Path | None, folders: list[Path
             raise
         except Exception as e:  # noqa: BLE001 — one tool's reader must not hide another's work
             hooktimeout.note(e, f"went on: find {name}")
+            w.damaged = True
         found += [w] if w.seen else []
-        left += [w.left] if w.left else []
+        left += [x for x in (w.left, behind if w.damaged or cut else None) if x]
     work = list(found)
-    for tool, (at, note) in sorted((_handoffs(me, folders, since, say) if handoffs else {}).items()):
+    for tool, at, key, note in _handoffs(me, folders, since, told, say) if handoffs else []:
         w = next((x for x in found if x.tool == tool), None)
-        key = f"{tool}|handoff"
-        if at <= (told.get(key) or 0):
-            continue
         if not w:
-            found.append(w := Work(tool, at=at))
-        w.note, w.seen[key] = note, at
+            found.append(w := Work(tool))
+        w.at, w.seen[key] = max(w.at, at), at
+        w.note += note
     texts = [_text(me, found, now, since, lang, say)] if found else []
     if cut and late:                                    # the second time: say so, and leave it at that
         texts.append(say("hint_went_on_late", tools=", ".join(n for n, _ in others)))
     top = os.path.realpath(folders[-1])
     seen, owed = {k: v for w in found for k, v in w.seen.items()}, cut and not late
     return Told("\n".join(texts), {w.tool: {os.path.normcase(os.path.join(top, x)) for x in w.files} for w in work},
-                lambda: _keep(p, who, since if owed else now, owed, seen, min(left, default=None)))
+                lambda: keep(since if owed else now, owed, seen, min(left, default=None)))
 
 
 def _text(me: str, found: list[Work], now: float, since: float, lang: str, say) -> str:
@@ -319,4 +342,4 @@ def _text(me: str, found: list[Work], now: float, since: float, lang: str, say) 
                         how=say(f"went_on_{w.how}") if w.how else "", note=w.note, cmd=cmd))
     return say("hint_went_on", ago=tk.ago(now - since, lang), rows="\n".join(rows),
                tell=say("went_on_tell" if any(w.files or w.how or w.note for w in found) else "went_on_tell_if"),
-               ask=say("went_on_ask_first") if any(w.how in ("working", "open") for w in found) else "")
+               ask=say("went_on_ask_first") if any(w.ask_first for w in found) else "")
