@@ -2457,9 +2457,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   A piece that you said nothing about yet is taken in by what its last run shows (its check, its review), when that
   run ended well and nothing was found in the first run (what was found there is settled by your yes to the last one); the yes of
   `ccx q accept` is written down for its first run, the answer names the run that nobody looked at, and with `--gate` what
-  waits starts after your yes to that one. When the first run was cut off and gave no result, `ccx q done <id>` is to the run
-  that went on and ended. The same where its AI could not do the task or said nothing, git shows no changed file, nobody judged it and
-  exactly one run went on with it. The answer then names that run (`judged_run`).
+  waits starts after your yes to that one. In two cases `ccx q done <id>` is to the run that
+  went on and ended, and the answer names it (`judged_run`): the queue still has the piece as at work, because ccx itself was cut
+  off while it went on with it; or the piece is to change files and its first run's AI could not do the task or said nothing, git shows no changed file, nobody
+  judged it and exactly one run went on with it. A first run that a time limit, a cap or you stopped after it changed files did
+  leave something to look at: when you went on with it by `ccx resume`, your yes is to that one, and the answer names the run after it (`not_looked_at`).
   After `ccx q done <id> --ok 0` for a piece that was done, everything built on it waits, also behind a piece in between
   that is done. If that piece in between is right without it, merge it by hand first when its work is still in a worktree, then
   say `ccx q done <that piece> --ok 1` again, and what comes after it can start. A piece that never got done and was given up holds nobody who did the next one without it. The answer of `ccx q done` (`not_merged`) says what still waits and what does not

@@ -643,7 +643,7 @@ class TestReads(AdapterEnv):
                          "tomorrow or raise the setting run.paid_daily_usd.")
         queue.add(self.work, "check docs", "work")
         piece = {"label": "q:q1", "parent_run": "q-1"}
-        there = runroot.in_folder(str(self.work))                      # in quotes on Windows
+        there = runroot.in_folder(self.work.resolve())                 # in quotes on Windows, and with its long name
         self.assertIn(f"`ccx q{there} run --retry q1 --if-run RID --max-usd 2.2`", said(max_usd=usd, **spent, **piece)[1])
         self.assertIn(f"`ccx q{there} run --retry q1 --if-run RID`", said(max_usd=day, attempts=[{"agent": "codex"}], **piece)[1])
         self.assertIn("`ccx resume RID --max-tokens N`", said(max_usd=tokens, **piece)[1])                 # `ccx q run` has no such cap
