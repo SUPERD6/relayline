@@ -75,7 +75,10 @@ class Page:
 
         def words(j):
             at = j.get("ended_at") or j.get("started_at")
-            when = time.strftime("%m-%d %H:%M", time.localtime(at)) if at else ""
+            try:
+                when = time.strftime("%m-%d %H:%M", time.localtime(at)) if at else ""
+            except (OSError, OverflowError, ValueError, TypeError):          # a damaged record; Windows takes no time before 1970
+                when = ""
             return " · ".join(x for x in (j["title"], names.get(j.get("project"), ""), when) if x)
         return [(j["id"], dict.fromkeys(("zh", "en"), words(j))) for j in rows]
 

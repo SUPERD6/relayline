@@ -307,6 +307,14 @@ def test_the_job_to_go_on_with_is_picked_from_the_last_ones():
     assert "plan" in demo("plan", text="继续昨天那个活，按钮改成绿色", open="p-shop", picked=new["key"], wish={"task": "继续昨天那个活，按钮改成绿色"})
 
 
+def test_a_job_whose_time_cannot_be_read_is_offered_without_it(monkeypatch):
+    def refused(at=None):
+        raise OSError(22, "Invalid argument")
+    monkeypatch.setattr(chatdesk, "time", type("Clock", (), {"localtime": staticmethod(refused), "strftime": time.strftime}))
+    seen = {"projects": [{"id": "p", "name": "shop"}], "jobs": [{"id": "j", "title": "the button", "project": "p", "can": ["go_on"], "ended_at": -2720.0}]}
+    assert chatdesk.Page._go_on(seen) == [("j", {"zh": "the button · shop", "en": "the button · shop"})]
+
+
 def test_a_named_model_is_never_swapped_for_another():
     demo = Demo()
     assert demo("plan", text="Codex 写，Opus 审，改登录", open="p-shop")["plan"]["reviewer"]["model"] == "opus"
