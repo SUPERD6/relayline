@@ -500,7 +500,7 @@
     return takes(j) && (incomplete || d.review_gap || j.check !== "passed" || !["reviewed", "own_word", enough && "not_reviewed"].includes(j.proof) ||
       !["passed", "skipped", enough && "missing"].includes(j.review) || ODD.includes(j.state) || (d.findings || []).some(f => f.fixed !== "yes"));
   }
-  const onlyAsks = d => d.job.can.includes("answer") && d.acceptance_hint === "ready" && d.review_gap === false && !(d.findings || []).some(f => f.fixed !== "yes");
+  const onlyAsks = d => d.job.can.includes("answer") && d.job.check === "passed" && d.acceptance_hint === "ready" && d.review_gap === false && !(d.findings || []).some(f => f.fixed !== "yes");
   function buttons(j, exception) {
     const id = j.id, can = a => j.can.includes(a), b = (f, label, click, cls = "") => h("button" + cls, {"data-f": f, "data-busy": "", onclick: click}, t(label));
     const waits = data.needs.find(n => n.id === j.need)?.kind === "out_of_quota", seen = {job: id, seen: j.rev}, over = !waits && !["stopped", "interrupted", "not_started"].includes(j.state);

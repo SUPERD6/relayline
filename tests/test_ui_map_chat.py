@@ -308,7 +308,7 @@ def test_a_link_that_comes_while_the_person_types_is_shown_after(map_page):
           : url === '/api/chat/result/one' ? (asked++, reply({ok:true, pending:true, href}))
           : url !== '/api/data' ? originalFetch(url, opts)
           : originalFetch(url, opts).then(async r => {      // its clock alone has the page drawn again every time (#2362)
-              const d = await r.json(); d.today.until = 0; return new Response(JSON.stringify(d), {status: 200}); });
+              const d = await r.json(); d.today.until = 0; d.poll_s = 1; return new Response(JSON.stringify(d), {status: 200}); });
         draft('first');""")
     b.wait_for("!!document.querySelector('[data-chat=confirm]')")
     b.evaluate("document.querySelector('[data-chat=confirm]').click()")
