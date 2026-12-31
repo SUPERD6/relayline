@@ -52,17 +52,21 @@
     "can_undo": "yes",
     "notes": [],
     "tests": {
-     "state": "found",
+     "state": "changed",
      "cmd": "npm test",
      "means": "test: bash scripts/ci.sh",
      "files": [
+      "scripts/ci.sh"
+     ],
+     "all_scripts": true,
+     "moved": [
       "scripts/ci.sh"
      ],
      "where": "package.json",
      "ask": {
       "id": "tests-p-3f9a12",
       "kind": "tests",
-      "ask": "This looks like the command that tests the project. Click it once and every job from here is tested with it; until then it is not run.",
+      "ask": "What stands behind the test command you clicked has changed, so it is not run. Look at it as it is now and click again.",
       "options": [
        {
         "key": "t-5be1c0a97d24",
@@ -71,6 +75,10 @@
        {
         "key": "t-91aa03cf7e10",
         "say": "make test\ntest:\n    bash scripts/test.sh\nscripts/test.sh"
+       },
+       {
+        "key": "off",
+        "say": "Run no tests any more"
        }
       ],
       "in_words": true

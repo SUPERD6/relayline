@@ -650,6 +650,8 @@ ccx 认识的一个项目。
 | `cmd` | `text`, 可能没有 | 命令原文 |
 | `means` | `text`, 可能没有 | 这条命令背后写的是什么：package.json 里的脚本、Makefile 里的那几行 |
 | `files` | `list:text`, 可能没有 | 整个文件都算的那些，比如它跑的脚本：哪个变了，都要再点一次 |
+| `all_scripts` | `flag`, 可能没有 | ccx 没法一路看到底：项目里现有的脚本全都算 |
+| `moved` | `list:text`, 可能没有 | state 是 changed 时：哪些和点的时候不一样 |
 | `where` | `text`, 可能没有 | 在哪个文件里找到的 |
 | `ask` | `need`, 可能没有 | 点一条或自己写一条，用 answer 回，再调一次 plan。它不进清单。没有这一项：在这里分不清是本人还是 AI |
 

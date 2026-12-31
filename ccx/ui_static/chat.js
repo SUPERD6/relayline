@@ -243,7 +243,7 @@
     busy = true; draw();
     try {
       if (first && !p.wish.tell_first) {
-        const same = x => JSON.stringify([x.plan?.by, x.plan?.same_as, x.project, x.plan?.tests?.state, x.plan?.tests?.cmd, x.plan?.tests?.means]);
+        const same = x => JSON.stringify([x.plan?.by, x.plan?.same_as, x.project, x.plan?.tests?.state, x.plan?.tests?.cmd, x.plan?.tests?.means, x.plan?.tests?.ask?.options?.[0]?.key]);
         const next = await call("plan", {text: sent.text, project: p.project, wish: {...p.wish, tell_first: true}, attached: sent.attached, ...flag(sent.text)});
         if (mine !== seq) throw fail("changed");        // nothing was started: it is said below
         answer = next;
@@ -299,7 +299,7 @@
       onkeydown: e => { if (e.key === "Escape" && test.open) { e.preventDefault(); e.stopPropagation(); more(); } else if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); use(); } }});
     const use = () => own.value.trim() ? testWith({say: own.value.trim()}) : own.focus(), more = () => { test.open = !test.open; draw(); testFocus(test.open ? "testown" : "testmore"); };
     return h("div.test", {"data-f": "test", class: x.state === "changed" ? "warm" : ""}, h("p", set ? t(first ? "test_will_later" : "test_will") : ask?.ask || t(none ? "test_none" : "test_not_yet"), set && [zh() ? "" : " ", h("code", x.cmd)]), !set && x.cmd && h("p", h("code", x.cmd)),
-      x.means && h("p.small", t("test_means"), h("span.means", x.means)), x.files?.length > 0 && h("p.small", t("test_files", {f: x.files.join(zh() ? "、" : ", ")})), !set && x.where && h("p.small", t("test_where", {f: x.where})), !ask && !set && h("p.small", t("test_yours")),
+      x.means && h("p.small", t("test_means"), h("span.means", x.means)), x.files?.length > 0 && h("p.small", t("test_files", {f: x.files.join(zh() ? "、" : ", ")})), x.all_scripts && h("p.small", t("test_all")), x.moved?.length > 0 && h("p.small", h("b", t("test_moved", {f: x.moved.join(zh() ? "、" : ", ")}))), !set && x.where && h("p.small", t("test_where", {f: x.where})), !ask && !set && h("p.small", t("test_yours")),
       ask && h("div.acts", !set && !none && h("button", {"data-f": "testuse", "data-busy": "", onclick: () => testWith({option: ask.options[0].key})}, t(x.state === "changed" ? "test_again" : "test_use")),
         !none && h("button.quiet", {"data-f": "testmore", "aria-expanded": String(test.open), onclick: more}, t(test.open ? "cancel" : "test_other"))),
       wide && ask && h("div.opts", rest.map((o, i) => h("button", {"data-f": "test" + i, "data-busy": "", onclick: () => testWith({option: o.key})}, o.say)), h("div.own", own, h("button", {"data-f": "testsave", "data-busy": "", onclick: use}, t("test_save")))));

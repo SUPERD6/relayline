@@ -359,6 +359,10 @@ class Checks:
             self.record["own_files_longer"] = sorted({*check["own_files_longer"],
                                                       *(self.record.get("own_files_longer") or [])})
 
+    def _as_agreed(self, cmd: str, cwd: Path, *args, **kwargs) -> dict:
+        """The runner for the tree from before the work, where an earlier round may have left other scripts."""
+        return testcmd.refused(self.record, cmd, Path(cwd), place=False) or self.runner(cmd, cwd, *args, **kwargs)
+
     def __call__(self, cmd: str, **kwargs) -> dict:
         checks = self.record.setdefault("checks", [])
         if not_run := testcmd.refused(self.record, cmd, self.cwd):
@@ -393,7 +397,7 @@ class Checks:
         extra_seconds = 0
         if cmd not in self.baselines:
             name = "check.baseline" + (f".{len(self.baselines) + 1}" if self.baselines else "")
-            baseline = {"cmd": cmd, **run_baseline(self.start, cmd, self.run_dir, self.timeout, self.runner, name,
+            baseline = {"cmd": cmd, **run_baseline(self.start, cmd, self.run_dir, self.timeout, self._as_agreed, name,
                                                    self.stop_file)}
             self.baselines[cmd] = baseline
             self.record.setdefault("check_baseline", baseline)

@@ -168,8 +168,9 @@ class Plans:
         first = got["pick"][0] if got["pick"] else {}
 
         def text(x):
-            return clean("\n".join([in_a_window(x["cmd"]), *filter(None, [x["shown"], ", ".join(x["files"])])]))
-        out = {"state": got["state"], "cmd": clean(in_a_window(first.get("cmd") or "")) or None, "means": clean(first.get("shown")), "files": first.get("files") or None, "where": clean(first.get("where"))}
+            return clean("\n".join([in_a_window(x["cmd"]), *filter(None, [x["behind"].shown, ", ".join(x["behind"].files)])]))
+        out = {"state": got["state"], "cmd": clean(in_a_window(first.get("cmd") or "")) or None, "means": clean(first["behind"].shown) if first else None, "files": first["behind"].files or None if first else None,
+               "all_scripts": first["behind"].open or None if first else None, "moved": [in_a_window(x) for x in got["moved"]][:20] or None, "where": clean(first.get("where"))}
         if self.is_person(caller):
             options = [{"key": x["key"], "say": text(x)} for x in got["pick"][got["state"] == "agreed":]]
             if got["state"] in ("agreed", "changed"):
@@ -421,15 +422,16 @@ class Plans:
         priced = learn.price_usd(self.p, by["agent"], by.get("model") or "", {"input_tokens": 1000, "output_tokens": 1000})
         return {"cost": {}, "why_cost": "no_price" if priced is None else "too_few"}
 
-    def goes_on(self, args: dict, a: dict, held: dict | None, who: str, wrote: set[str], root: Path, was_off: bool) -> dict:
+    def goes_on(self, args: dict, a: dict, held: dict | None, who: str, wrote: set[str], root: Path, was_off: bool, typed: bool = False) -> dict:
         """Puts into `args`, with which `who` goes on with a job, what was `held` of the job and is not said anew in `a`. Returns
-        what holds from now on. wrote: who changed files in it so far. was_off: its last round ran with no review."""
+        what holds from now on. wrote: who changed files in it so far. was_off: its last round ran with no review. typed: it has a check that
+        was not clicked here, which stays."""
         lang, writes = a.get("lang"), args["mode"] == "write"
         wish = {**(held or {}), **{k: a[k] for k in ("reviewer", "check") if a.get(k)}}
         tests = None
         if a.get("check"):
             wish.pop("check_means", None)
-        elif wish.get("check") in (None, testcmd.NAME):    # as it was clicked last, also for a job that began before that
+        elif wish.get("check") in (None, testcmd.NAME) and not typed:    # as it was clicked last, also for a job that began before that
             tests = self.tests(root)
             wish |= tests or {}
             # else it stays what was clicked for this job, and does not run where the project makes something else of it (testcmd.refused)

@@ -1626,7 +1626,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     # CCX_CHECK_BASE: a plan's changed_only check counts what this merge brought in (ccx/plan_check.py)
     chk = None
     if cmd and not moved:                            # what was clicked at the chat page, unless --check says it anew
-        chk = None if step.get("given") else testcmd.refused(ledger.look_record(Path(p.runs) / str(it.get("run")) / "run.json")[0] or {}, cmd, root)
+        chk = None if step.get("given") else testcmd.refused(ledger.look_record(Path(p.runs) / str(it.get("run")) / "run.json")[0] or {}, cmd, root, then="when it is right, give the check yourself")
         chk = chk or run_check(cmd, root, timeout, env={**os.environ, "CCX_CHECK_BASE": tip})
     if chk and chk.get("git_held"):                  # #1656: no git from here on, so nothing is taken back either
         said, mine = gitconfig.said_held(chk["git_held"]), new or again
@@ -1649,7 +1649,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         moved = _moved(root, target, ref, at)
     why = _no_answer(p, it, chk, bool(step.get("named"))) if not chk or chk["passed"] else (
         f"the joint check does not count: {chk['broken']}" if chk.get("own_files_changed") else
-        f"the joint check was {chk['broken']}. Or give the check yourself: `ccx q accept {it['id']} --check \"...\"`" if chk.get("not_agreed") else
+        f"the joint check was {chk['broken']}. By hand: `ccx q accept {it['id']} --check \"...\"`" if chk.get("not_agreed") else
         "the joint check failed on the merged tree")
     if not moved and not why:
         note = f"ccx q accept: merged {branch} into {target} at {at[:12]}"

@@ -163,6 +163,7 @@ class TestItChanged(WithTests):
         plan = self.plan()
         self.assertEqual((plan["tests"]["state"], "check" in plan), ("changed", False))
         self.assertIn("curl", plan["tests"]["means"])
+        self.assertEqual(plan["tests"]["moved"], ["package.json pretest"])
         self.no("changed", "answer", need=tests["ask"]["id"], option=tests["ask"]["options"][0]["key"], request_id="old")         # what was shown then
         self.click(plan["tests"])
         self.assertEqual(self.plan()["tests"]["state"], "agreed")
@@ -173,7 +174,7 @@ class TestItChanged(WithTests):
         put_there = "node -e \"require('fs').writeFileSync('ran.txt','x')\""
         row = self.do(self.plan(), FAKE_WRITE="package.json=" + json.dumps({"scripts": {"test": put_there}}))
         self.assertEqual((row["check"], self.times_run()), ("broken", 0))
-        self.assertIn("agreed", self.shown(row)["job"]["proof_why"] + self.ask("text", id=row["id"], what="check")["text"])
+        self.assertIn("package.json test", self.ask("text", id=row["id"], what="check")["text"])
         after = self.plan()                                                      # the next one asks again, with what stands there now
         self.assertEqual((after["tests"]["state"], "writeFileSync" in after["tests"]["means"]), ("changed", True))
 
@@ -242,6 +243,16 @@ class TestGoingOn(WithTests):
             r = self.ccx("resume", self.runs()[-1], "once more")
         self.assertEqual((r.returncode, self.times_run()), (0, 2), r.stdout + r.stderr)
 
+    def test_a_check_that_was_typed_in_a_terminal_stays(self):
+        self.click(self.plan()["tests"])
+        with mock.patch.dict(os.environ, {"FAKE_WRITE": "list.py=x = 1\n"}):
+            self.ccx("run", "--to", "codex", "--mode", "write", "--review", "off", "--check", "python -c \"print('1 passed in 0.1s')\"", "fix the pager")
+            row = self.ask("job", id=self.runs()[-1])["job"]
+        with mock.patch.dict(os.environ, {"FAKE_WRITE": "list.py=x = 2\n"}):
+            self.ask("go_on", job=row["id"], seen=row["rev"], say="and the last page", request_id="g")
+            row = self.ended(row["id"])
+        self.assertEqual((self.shown(row)["check_ran"], self.times_run()), ("python -c \"print('1 passed in 0.1s')\"", 0))
+
     def test_told_first_then_done(self):
         self.click(self.plan()["tests"])
         plan = self.plan(tell_first=True)
@@ -264,10 +275,10 @@ class TestGoingOn(WithTests):
 def test_a_click_while_a_check_runs_is_said_and_spoils_nothing(tmp_path):
     p, a, b = Paths(tmp_path / "hub"), tmp_path / "a", tmp_path / "b"
     p.state.mkdir(parents=True)
-    testcmd.agree(p, a, "pytest", "m")
+    testcmd.agree(p, a, "pytest", {})
     before = own_files.look(p)
     assert own_files.compare(p, before) == ([], [])
-    testcmd.agree(p, b, "npm test", "m")                                       # another project, each in a file of its own
+    testcmd.agree(p, b, "npm test", {})                                       # another project, each in a file of its own
     assert own_files.compare(p, before) == ([], [testcmd.NAME])
     assert own_files.TESTS == testcmd.NAME and {"check", "check_cmd", "check_means"} <= set(joblimits.WISHES)
     testcmd.store(p, a).write_text("{", encoding="utf-8")
@@ -279,9 +290,9 @@ def test_a_click_while_a_check_runs_is_said_and_spoils_nothing(tmp_path):
 def test_a_part_of_a_repository_is_another_folder_in_a_copy(tmp_path):
     """The copy is of the whole repository, and the command would run at its top."""
     (tmp_path / "one/.git").mkdir(parents=True), (tmp_path / "one/web").mkdir()
-    was = {"job_limits": {"check_cmd": "pytest", "check_means": testcmd.means("pytest", tmp_path / "one/web")[0]}}
+    was = {"job_limits": {"check_cmd": "pytest", "check_means": testcmd.means("pytest", tmp_path / "one/web").held}}
     (tmp_path / "copy").mkdir(), (tmp_path / "copy/.git").write_text("gitdir: x")
-    assert testcmd.refused(was, "pytest", tmp_path / "copy")["not_agreed"] and not testcmd.refused(was, "pytest", tmp_path / "one/web")
+    assert testcmd.refused(was, "pytest", tmp_path / "copy")["not_agreed"] == "place" and not testcmd.refused(was, "pytest", tmp_path / "one/web")
 
 
 def found(root):
@@ -345,6 +356,19 @@ T = {"scripts": {"test": "true"}}
     ("cd /d web && npm test", {"web/package.json": {"scripts": {"test": "jest"}}}, "web/package.json", T, False),
     ("bun test", {"package.json": {"scripts": {"test": "jest"}}}, "package.json", T, True),
     ("make test", {"Makefile": "test:\n\tpytest\n"}, "Makefile", "test:\n\ttrue\n", False), ("make test", {"Makefile": "test:\n\tpytest\n"}, "Makefile", "test:\r\n\tpytest\r\n", True),
+    ("make test", {"Makefile": "test-unit:\n\tpytest\ntest: test-unit\n\tbash scripts/x.sh\n", "scripts/x.sh": "a"}, "scripts/x.sh", "b", False),
+    ("npm test", {"package.json": {"scripts": {"test": "(cd web && npm test) && (cd api && npm test)"}}, "web/x": "", "api/package.json": {"scripts": {"test": "jest"}}}, "api/package.json", T, False),
+    ("npm test", {"package.json": {"scripts": {"test": "pushd web && npm test && popd && bash x.sh"}}, "web/x": "", "x.sh": "a"}, "x.sh", "b", False),
+    ("bash s/test.sh", {"s/test.sh": 'cd "$(dirname "$0")/.."\nbash s/unit.sh\n', "s/unit.sh": "a"}, "s/unit.sh", "b", False),
+    ("bash s/test.sh", {"s/test.sh": 'cd "$ROOT"\nfor f in s/*.sh; do bash "$f"; done\n', "s/unit.sh": "a"}, "s/unit.sh", "b", False),
+    ("npm test", {"package.json": {"scripts": {"test": "npm test --workspace=packages/core"}}, "packages/core/package.json": {"scripts": {"test": "jest"}}}, "packages/core/package.json", T, False),
+    ("npm test", {"package.json": {"scripts": {"test": "nx run-many -t test"}}, "apps/a/project.json": "{}"}, "apps/a/project.json", '{"x":1}', False),
+    ("npm test", {"package.json": {"scripts": {"test": "wireit"}, "wireit": {"test": {"command": "jest"}}}}, "package.json", {"scripts": {"test": "wireit"}, "wireit": {"test": {"command": "true"}}}, False),
+    ("npm test", {"package.json": {"scripts": {"test": "jest"}}, "x.sh": "a"}, "x.sh", "b", True),
+    ("bash build/test.sh", {"build/test.sh": "a"}, "build/test.sh", "b", False), ("timeout 600 bash x.sh", {"x.sh": "a"}, "x.sh", "b", False),
+    ("node -r ./setup.js tests/run.js", {"setup.js": "a", "tests/run.js": "a"}, "tests/run.js", "b", False), ("./gradlew test", {"gradlew": "a", "gradlew.bat": "a"}, "gradlew.bat", "b", False),
+    ("composer test", {"composer.json": {"scripts": {"test": ["@lint"], "lint": "x"}}}, "composer.json", {"scripts": {"test": ["@lint"], "lint": "true"}}, False),
+    ("pixi run test", {"pixi.toml": "[tasks]\ntest = 'pytest'\n"}, "pixi.toml", "[dependencies]\nx = '1'\n[tasks]\ntest = 'pytest'\n", True),
     ("make test", {"Makefile": "include x.mk\ntest: unit\n", "x.mk": "unit:\n\tpytest\n"}, "x.mk", "unit:\n\ttrue\n", False),
     ("make test", {"Makefile": "test: unit\nunit:\n\t@$(MAKE) -C sub all\n", "sub/Makefile": "all:\n\tpytest\n"}, "sub/Makefile", "all:\n\ttrue\n", False),
     ("make test", {"Makefile": "test:\n\tcc src/main.c\n", "src/main.c": "a"}, "src/main.c", "b", True),
@@ -366,19 +390,42 @@ def test_what_stands_behind_a_command(tmp_path, cmd, files, name, after, same):
         for n, text in files.items():
             put(tmp_path, **{n.replace("/", "__").replace(".", "_dot_"): text})
     write(files)
-    was = testcmd.means(cmd, tmp_path)
+    was = testcmd.means(cmd, tmp_path).held
     write({name: after})
-    assert (testcmd.means(cmd, tmp_path)[0] == was[0]) is same
+    names = testcmd.moved(was, testcmd.means(cmd, tmp_path).held)
+    assert not names if same else [n for n in names if n.startswith(name)], names
 
 
 def test_all_that_counts_is_shown(tmp_path):
     put(tmp_path, package_dot_json={"scripts": {"test": "make check \u202e#x\u3164", "posttest": "x" * 7000}}, Makefile="check: unit\n\nunit:\n\tbash tests/run.sh\n", tests__run_dot_sh="pytest\n")
-    _, shown, files = testcmd.means("npm test", tmp_path)
-    assert "make check \\u202e#x\\u3164" in shown and "unit:\n    bash tests/run.sh" in shown and shown.endswith(")") and "(+" in shown[-9:]
-    assert files == ["tests/run.sh"]
-    assert testcmd.means("make -f other.mk", tmp_path)[2] == []
+    b = testcmd.means("npm test", tmp_path)
+    assert "make check \\u202e#x\\u3164" in b.shown and "unit:\n    bash tests/run.sh" in b.shown and "(+" in b.shown[-9:]
+    assert b.files == ["Makefile", "tests/run.sh"] and b.open
+    assert testcmd.means("make -f other.mk", tmp_path).files == []
 
 
-def test_scripts_that_start_each_other_come_to_an_end(tmp_path):
-    put(tmp_path, package_dot_json={"scripts": {"test": "npm run a", "a": "npm test && make x"}}, Makefile="x: y\n\tnpm test\ny: x\n", a_dot_sh="bash a.sh")
-    assert testcmd.means("npm test && bash a.sh", tmp_path)[2] == ["a.sh"]
+@pytest.mark.parametrize("cmd, files", [
+    ("npm test && bash a.sh", {"package.json": {"scripts": {"test": "npm run a", "a": "npm test && make x"}}, "Makefile": "x: y\n\tnpm test\ny: x\n", "a.sh": "bash a.sh"}),
+    ("npm test", {"package.json": {"scripts": {"test": "cd e2e && npm test"}}, "e2e/package.json": {"scripts": {"test": "cd .. && npx playwright test"}}}),
+    ("bash a.sh", {"a.sh": "cd x\nbash ../a.sh\n", "x/y": ""}), ("bash a.sh", {"a.sh": "\n".join(f"bash {n}.sh" for n in range(50)), **{f"{n}.sh": f"cd d\nbash ../{n + 1}.sh x{n}" for n in range(50)}, "d/x": ""})])
+def test_scripts_that_start_each_other_come_to_an_end(tmp_path, cmd, files):
+    for n, text in files.items():
+        put(tmp_path, **{n.replace("/", "__").replace(".", "_dot_"): text})
+    assert testcmd.means(cmd, tmp_path).held
+
+
+@pytest.mark.parametrize("before, after, names", [
+    ({"=a": "1", "~b": "2"}, {"=a": "1", "~b": "2"}, []), ({"=a": "1"}, {}, ["a"]), ({"=a": "1"}, {"=a": "2"}, ["a"]), ({"=a": "1"}, {"=a": "1", "=c": "1"}, ["c"]),
+    ({"~b": "2"}, {}, []), ({"~b": "2"}, {"~b": "2", "~c": "1"}, []), ({"~b": "2"}, {"~b": "3"}, ["b"]), ({"~b": "2"}, {"=b": "2"}, []), ({"~b": "2"}, {"=b": "3"}, ["b"]),
+    ({"=p.json test": "1"}, {"=p.json test": "1", "~p.json pretest": "1"}, ["p.json pretest"]), ({"~p.json test": "1"}, {"~p.json test": "1", "~p.json build": "1"}, [])])
+def test_what_changed_is_named(before, after, names):
+    assert testcmd.moved(before, after) == names
+
+
+def test_the_lines_of_a_makefile():
+    text = "X := a:b\nall: test\ntest-unit:\n\tpytest tests/unit\n\nunit test: lib | dir  # both\n\tone\n\n\ttwo\ntest: CFLAGS = x\n%.o: %.c\n\tcc $<\nlint: ; ruff\n"
+    rules = testcmd._rules(text)
+    assert rules["test"] == ("unit test: lib | dir  # both\n\tone\n\n\ttwo", ["lib", "dir"], ["\tone", "\ttwo"]) and rules["test-unit"][2] == ["\tpytest tests/unit"]
+    assert rules["lint"][2] == [" ruff"] and rules["all"][1] == ["test"] and "X" not in rules
+    just = testcmd._rules("set shell := ['x']\nv := 'a'\n@test *args='x:y': build (one 'a')\n    cargo test {{args}}\nbuild:\n    cargo build\n", True)
+    assert list(just) == ["test", "build"] and just["test"][1][:2] == ["build", "one"] and just["test"][2] == ["    cargo test {{args}}"]

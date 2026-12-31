@@ -46,8 +46,10 @@ ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that wi
   `package.json`, `Cargo.toml` or a `Makefile`, and one folder down). The plan shows it word for word, with what it runs and where it was found. Click
   *Always use this one* once, and ccx runs it after every job that is started here in that project; the result names it. You can pick another one, write
   your own, or stop it for new jobs. When what it runs has changed (the script in `package.json`, the `Makefile`), ccx does not run it until you
-  have looked and clicked again. ccx follows the scripts of `package.json` and their like, the targets of a `Makefile`, and script files that are run,
-  through one another. It does not follow what a Python or Node program starts in turn, nor the settings of a test tool. Finding none is said as that: there may be one that ccx does not recognise, such as a script of your own.
+  have looked and clicked again. and the page names what changed. ccx follows the scripts of `package.json` and
+  their like, the targets of a `Makefile` and script files through one another. Where it cannot be sure (a script file, a variable, a workspace), it watches
+  every script that the project has now: shell and batch files, `Makefile`s, the scripts of each `package.json`. It does not watch what a Python or
+  Node program starts in turn, nor the settings of a test tool. Finding none is said as that: there may be one that ccx does not recognise, such as a script of your own.
   A command that you did not click is never run by this page. An AI that ccx sent, or a page that an AI opened, gets no button, and a
   job cannot change the command it is tested with. What is clicked is kept in ccx's own folder (`state/project-tests`), not in the project: an AI with your
   rights on this computer could write there, as with every yes that ccx keeps, so each plan shows the command. The tests themselves belong to the

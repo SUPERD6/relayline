@@ -199,7 +199,8 @@ class Does:
             self.plans.fits(args, a)
             who = (a.get("to") or {}).get("agent") or str(rec.get("agent") or rec.get("to") or "")
             wrote = {str(x.get("agent") or r.get("agent") or "") for r in f.job.runs if r.get("mode") == "write" and r.get("kind") not in NOTHING_RAN for x in ledger.attempts_of(r) or [r]}
-            wish = self.plans.goes_on(args, a, held, who, wrote - {""}, f.job.root, was_off)
+            wish = self.plans.goes_on(args, a, held, who, wrote - {""}, f.job.root, was_off,
+                                      typed=bool(f.work.get("check_cmd")) and not (held or {}).get("check_means"))
 
         def first():
             if gone or row["rev"] != a.get("seen", row["rev"]):
@@ -796,12 +797,12 @@ class Does:
                 cmd = None
             elif own:
                 cmd = testcmd.typed(own)
-                testcmd.agree(self.p, root, cmd, testcmd.means(cmd, root)[0])
+                testcmd.agree(self.p, root, cmd, testcmd.means(cmd, root).held)
             else:                                          # what was shown, or it has to be looked at again
                 x = next((x for x in testcmd.look(self.p, root)["pick"] if x["key"] == option), None)
                 if not x:
                     raise Refused("changed", self._say("tests_moved", a), self._say("look_again", a))
-                testcmd.agree(self.p, root, cmd := x["cmd"], x["digest"])
+                testcmd.agree(self.p, root, cmd := x["cmd"], x["behind"].held)
         except (Keyed, ValueError) as exc:
             raise Refused("cannot", self._told(exc, a)) from None
         self._note(a, caller, job="-")

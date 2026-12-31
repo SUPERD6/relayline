@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import check_reach, filemoves, handdown, keptgit, leadview, ledger, notin, projects, recover, remotemain, viewdata, workbench
+from . import check_reach, filemoves, handdown, keptgit, leadview, ledger, notin, own_files, projects, recover, remotemain, viewdata, workbench
 from .assessment import asks, check_status, files_before, open_issues, own_review, review_gap, review_of, review_status
 from .fixrounds import NOTHING_RAN
 from .folders import in_git
@@ -754,8 +754,10 @@ class Facts:
         out = [self.say("unread", file=str(self.unread))] if self.unread else []
         if self.partly:
             out.append(self.say("partly", files=line(", ".join(self.partly), 300)))
-        if _dict(self.of.get("check")).get("not_agreed"):
-            out.append(self.say("heed_not_agreed"))
+        if no := _dict(self.of.get("check")).get("not_agreed"):
+            out.append(self.say("heed_tests_" + str(no)))
+        if own_files.TESTS in (self.of.get("own_files_longer") or ()):
+            out.append(self.say("heed_tests_clicked"))
         for rec in (*self.job.asides, *self.job.runs):
             if why := rec.get("paid_overflow"):
                 out.append(self.say("heed_paid", why=self.told(line(why, 400))))
