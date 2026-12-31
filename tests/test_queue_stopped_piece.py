@@ -209,8 +209,15 @@ class TestStoppedPiece(QEnv):
         it = self.item(one)
         self.assertEqual([it["status"], it["why"], it.get("failures") or 0, it["resume"]], ["blocked", "stopped", 0, False])
         self.assertEqual(self.q("run", "--from", "claude")["results"], [])
-        named = self.q("run", "--retry", one, "--from", "claude")                # from the beginning, as there is no session
-        self.assertEqual([(r["id"], r["status"]) for r in named["results"]], [(one, "done")])
+        runs = {d.name for d in self.runs.iterdir()}
+        r = self.ccx("q", "run", "--retry", one, "--from", "claude")             # nor from the beginning: what it was held to is lost
+        (named,), hint = json.loads(r.stdout)["results"], json.loads(r.stdout)["next"]
+        self.assertIn("the job limits cannot be checked", named["skipped"])
+        self.assertEqual({d.name for d in self.runs.iterdir()}, runs)
+        for said in (named["next"], hint):                                       # and only ways on that work
+            self.assertIn("ccx q add", said)
+            self.assertNotIn("--retry", said)
+            self.assertNotIn("q done", said)
 
     def test_a_named_start_beside_a_resume_outside_the_queue(self):
         one = self.add("FIRST-PIECE")
