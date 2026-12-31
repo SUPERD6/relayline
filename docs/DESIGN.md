@@ -96,7 +96,7 @@ mechanism; the content stays on their own machine.
      the window are decoded, never one next to its plain file, and a file named after a ccx sub-run's session is
      left out whole (a plain file is filtered line by line, so one holding a second session would differ).
    - One fold for both kinds of file (`agents.rollout_codex.RolloutFolder`): each usage event carries the session and parent of the
-     `session_meta` above it (one rollout can hold two); filtering by time and excluded sessions comes after, so one
+     `session_meta` above it (one rollout can hold two; a parent's children are looked up by session too, #2327); filtering by time and excluded sessions comes after, so one
      cached result serves every window. A compressed file with no `session_meta` (`no_meta`) or with records of
      another shape (`bad_record`) is not read.
    - Cache: `<hub>/ccx/codex-zst-usage/<sha1 of the path under sessions/>.json`, used while that path, the file's

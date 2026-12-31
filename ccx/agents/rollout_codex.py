@@ -53,22 +53,58 @@ class RolloutFolder:
     source, 0.153, 0.164 and main of 2026-12-26: core/src/session/turn.rs), and a turn that was cut short leaves requests
     without one: those count by themselves, each at its own time (`_settle`).
 
+    One file can hold a second session (#2327): what comes after its header is that session's. `parts` keeps them apart,
+    as {(session, parent): (`own`, `gaps`)}; `sid`, `parent`, `own` and `gaps` are the last one's.
+
     `gaps`: usage that is there but could not be read (#1564), as [time of the first such line, of the last, of the
     running total that made up for it or None]; from -inf to inf for a line without a time. `in_gap` says for
     which windows `events` are not what was used."""
 
     def __init__(self, sid: str, quota_since: float | None = None):
-        self.sid, self.model, self.quota_since = sid, "?", quota_since
-        self.start = self.prev = self.last_seen = self.parent = None
+        self.model, self.quota_since = "?", quota_since
+        self.start = self.prev = self.last_seen = None
         self.seen_meta = False
         self.events: list[tuple] = []
         self.quota: list[tuple] = []
-        self.gaps: list[list] = []
+        self.parts: dict[tuple, tuple[dict, list[list]]] = {}
+        self._turn_to(sid, None)
         self.gap: list | None = None      # the one since the last running total
         self.copied = False               # the last running total was the inherited history's
-        self.own = {"input": 0, "cached": 0, "output": 0}      # what this session itself used
+        self.ends: list[dict] = []        # the running totals that sessions before this one in the file ended at,
+        self.unsure = False               # ... and whether this one goes on from one of them is not known yet
         self.asked: list[tuple] = []      # (time, model, usage) of its requests since its last running total
-        self.lost_base = False            # ... in the inherited history: where this session's own usage starts is unknown
+        self.lost_base = False            # ... in the inherited history, or the session's before: where this session's own usage starts is unknown
+
+    def _turn_to(self, sid: str, parent: str | None) -> None:
+        self.own, self.gaps = self.parts.setdefault((sid, parent), ({"input": 0, "cached": 0, "output": 0}, []))
+        self.sid, self.parent = sid, parent
+
+    def _next_session(self) -> None:
+        """Another session's header: what was asked for before it is the earlier one's, whatever total comes next."""
+        end = self.prev or dict.fromkeys(self.own, 0)
+        self.ends += [end, {k: n + sum(used[k] for _, _, used in self.asked) for k, n in end.items()}]
+        self.close()
+        self.unsure, self.copied = True, False
+        self.lost_base |= self.gap is not None
+        self.gap, self.last_seen, self.model = None, None, "?"
+
+    def _began_at(self, cur: dict, last: dict | None, whole: bool) -> dict:
+        """What the running total was when this session began, from its first own one: the counter goes on from where a
+        session before it ended, with or without the requests that were cut short there, or began again at zero. Its own
+        requests say it when all could be read (`whole`), else what the total was before the last request; without that, or
+        when it fits none, the largest end it can have grown from."""
+        if cur in self.ends:
+            return cur                        # written again: nothing new
+        if self.asked and whole:
+            return {k: n - sum(used[k] for _, _, used in self.asked) for k, n in cur.items()}
+        before = {k: n - last[k] for k, n in cur.items()} if last else cur
+        if last and (before in self.ends or not any(before.values())):
+            return before
+        return max((end for end in self.ends if all(before[k] >= n for k, n in end.items())), key=lambda x: sum(x.values()), default={})
+
+    def lost(self) -> list[tuple[str, str | None, list]]:
+        """(session, parent, gaps) of each session in the file that has usage which could not be read."""
+        return [(sid, parent, gaps) for (sid, parent), (_, gaps) in self.parts.items() if gaps]
 
     def feed(self, line: str) -> None:
         try:
@@ -84,10 +120,14 @@ class RolloutFolder:
                 start = t
             if self.start is not None and start is not None and start < self.start:
                 return                        # copied metadata belongs to the inherited history (#1407)
-            self.seen_meta = True
-            self.sid = pl.get("id") or self.sid
-            self.start = start
-            self.parent = codex_parent(pl)
+            sid, parent = pl.get("id") or self.sid, codex_parent(pl)
+            who = sid, self.parent if parent is None and sid == self.sid else parent      # its header again, without it
+            if not self.seen_meta:                # what is before the first header is that session's too
+                self.parts = {who: (self.own, self.gaps)}
+            elif who != (self.sid, self.parent):
+                self._next_session()
+            self._turn_to(*who)
+            self.seen_meta, self.start = True, start
         elif (model := codex_log.turn_model(e)) is not None:
             self.model = model or "?"
         elif (used := codex_log.request(e)) is not None:
@@ -109,14 +149,20 @@ class RolloutFolder:
                 self.lost_base |= inherited
                 return
             if cur is not None:
-                if self.gap is not None:
+                again = cur == self.prev or cur in self.ends
+                whole = self.gap is None
+                if not whole and not (again and self.unsure and not inherited):      # an earlier session's says nothing of this one's
                     self.gap[2] = t             # a total without a time makes up for nothing: its growth is dropped
                     self.gap = None
-                if self.lost_base and not inherited:       # the growth since the last total is not all this session's
+                if self.lost_base and not inherited and (last != cur or again):       # the growth since the last total is not all this session's
                     self.gaps.append([float("-inf"), float("inf"), None] if t is None else [t, t, None])
                     base = cur
+                    self.unsure = False
+                elif self.lost_base and not inherited:     # the first request itself is the total: nothing was before it
+                    base, self.unsure = {}, False
                 else:
-                    base = self.prev
+                    self.unsure = self.unsure and not inherited
+                    base = self._began_at(cur, last, whole) if self.unsure else self.prev
                 self.lost_base = False
             else:                             # older logs: per-request numbers only; skip exact repeats
                 if last is None or last == self.last_seen:
@@ -127,6 +173,7 @@ class RolloutFolder:
                 base = {}                 # it began at zero, not where the copied history ended
             d = {k: cur[k] - (base or {}).get(k, 0) for k in cur}
             self.prev, self.copied = cur, inherited or self.copied and not any(d.values())      # written again: still that
+            self.unsure = self.unsure and not any(d.values())
             if inherited:
                 return                        # inherited history: baseline only
             if any(d.values()):               # else a repeated line: nothing new
@@ -144,7 +191,8 @@ class RolloutFolder:
         counter went back): they count by themselves."""
         rest = {k: n - sum(used[k] for _, _, used in self.asked) for k, n in d.items()}
         for at, model, used in [*self.asked, *([(t, self.model, rest)] if min(rest.values()) >= 0 else [])]:
-            self.own = {k: n + used[k] for k, n in self.own.items()}
+            for k in self.own:
+                self.own[k] += used[k]
             if at is not None and any(used.values()):
                 self.events.append((at, self.sid, self.parent, model, max(0, used["input"] - used["cached"]),
                                     used["cached"], used["output"]))

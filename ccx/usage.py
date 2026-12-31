@@ -153,14 +153,14 @@ def _helper_parent(f: Path) -> str | None:
 
 
 def _lines_holding(data: bytes, marks: tuple):
-    """The lines of a session file's bytes that can hold one of `marks` (ASCII), cut as
-    `read_text().splitlines()` cuts them, without decoding the rest (#844). A newline byte is never part of a longer
-    UTF-8 character, so a piece decoded alone reads as it did in the whole file; a piece splitlines cuts further (a
-    raw U+2028) may give back lines without a mark."""
+    """The lines of a session file's bytes that can hold one of `marks` (ASCII), without decoding the rest (#844). A
+    newline byte is never part of a longer UTF-8 character, so a piece decoded alone reads as it did in the whole file.
+    Cut at "\\n", "\\r\\n" and "\\r" only, which JSON writes as escapes: `str.splitlines` also cuts at U+2028, U+2029 and U+0085,
+    which may stand in a string as they are, and the record around them was lost (#2307)."""
     hit = codex_log.byte_matcher(marks)
     for raw in data.split(b"\n"):
         if hit(raw):
-            yield from raw.decode("utf-8", errors="replace").splitlines()
+            yield from raw.decode("utf-8", errors="replace").split("\r")
 
 
 def _claude_entries(data: bytes):
@@ -299,26 +299,68 @@ def session_files(session: str, home: Path | None = None, skipped: list | None =
     return out
 
 
+# {session file: (its identity, size and time when it was looked at; how far its whole lines went; the last bytes before
+# that; the parents its headers name, also one in a last line without an end)}
+_named: dict[Path, tuple] = {}
+_LOOK_BYTES = 1 << 20
+
+
+def _parents_named(f: Path) -> frozenset:
+    """The parents that the session headers in a Codex file name; there can be more than one (#2327). Asked again and
+    again while a run goes on, mostly of files that are not its own: each is read through once in a process, then only what was
+    added to it."""
+    st = os.stat(f)
+    now = st.st_ino, st.st_size, st.st_mtime_ns
+    was, at, tail, parents = _named.get(f, (None, 0, b"", frozenset()))
+    if was == now:
+        return parents
+    mark = codex_log.SESSION_MARKS[:1]
+    hit = codex_log.byte_matcher([m.encode("ascii") for m in mark])
+    with open(f, "rb") as fh:
+        fh.seek(at - len(tail))
+        if was and (was[0] != now[0] or now[1] < at or fh.read(len(tail)) != tail):      # not the file it was, only longer
+            at, tail, parents = 0, b"", frozenset()
+            fh.seek(0)
+        found = set(parents)                 # a header seen in an unfinished last line is only seen again
+        while block := fh.read(_LOOK_BYTES):
+            block += fh.readline()
+            if hit(block):
+                for line in _lines_holding(block, (mark[0].encode("ascii"),)):
+                    try:
+                        e = loads_deep_safe(line)
+                        if e.get("type") == "session_meta":
+                            found.add(codex_parent(e.get("payload") or {}))
+                    except (AttributeError, ValueError):
+                        continue
+            if block.endswith(b"\n"):
+                at, tail = at + len(block), block[-64:]
+    _named[f] = now, at, tail, frozenset(found)
+    return _named[f][3]
+
+
 def codex_children(parent: str, since: float, home: Path | None = None,
                    unread: list | None = None) -> dict[str, dict]:
     """Running usage totals of the sessions `parent` spawned with its own multi_agent tool:
     {child_id: {"input", "cached", "output"}}. Their tokens are not in the parent's reported usage. One started with the
     parent's history has the parent's earlier lines copied into its file, older than its own start: they are only the
     baseline its own usage grows from (RolloutFolder, #1644). A child whose last total (or its baseline) is in a form
-    ccx cannot read also goes to `unread` (#1564); the result then has what was known before that, or nothing."""
+    ccx cannot read also goes to `unread` (#1564); the result then has what was known before that, or nothing. A file
+    can hold sessions of several parents (#2327): only what `parent`'s own used counts."""
     out = {}
     for f in _recent(codex_rollouts(home or codex_home()), since):
         try:
-            with open(f, encoding="utf-8", errors="replace") as fh:
-                if codex_parent(loads_deep_safe(fh.readline() or "{}").get("payload") or {}) != parent:
-                    continue
+            if parent not in _parents_named(f):
+                continue
             folder = _codex_fold(f, float("inf"))
-        except (OSError, ValueError, AttributeError):       # AttributeError: its first line is no record
+        except OSError:
             continue
-        if any(folder.own.values()):
-            out[folder.sid] = folder.own
-        if unread is not None and any(made_up is None for _, _, made_up in folder.gaps):
-            unread.append(folder.sid)
+        for (sid, of), (own, gaps) in folder.parts.items():
+            if of != parent:
+                continue
+            if any(own.values()):
+                out[sid] = own
+            if unread is not None and any(made_up is None for _, _, made_up in gaps):
+                unread.append(sid)
     return out
 
 
@@ -372,14 +414,15 @@ def codex_lost(start: float, end: float, exclude: set[str], session: str | None 
         from . import rolloutcache
         compressed = rolloutcache.available()
     found: list | None = [] if compressed else None
-    seen = [(f, folder.sid, folder.parent, folder.gaps) for f, folder in _plain_folds(home, start, None, found, memo)]
+    seen = [(f, folder.lost()) for f, folder in _plain_folds(home, start, None, found, memo)]
     if compressed:
         from .config import paths
         files = [p for _, p in _in_window(found, start, exclude)]
-        seen += [(f, *rec["gaps"]) for f, rec in rolloutcache.read(home / "sessions", files, paths().state / "codex-zst-usage")
+        seen += [(f, rec["gaps"]) for f, rec in rolloutcache.read(home / "sessions", files, paths().state / "codex-zst-usage")
                  if "gaps" in rec]
-    return [f.name for f, sid, parent, gaps in seen if in_gap(gaps, start, end) and exclude.isdisjoint((sid, parent))
-            and (not session or session in (sid, parent))]
+    return [f.name for f, lost in seen if any(
+        in_gap(gaps, start, end) and exclude.isdisjoint((sid, parent)) and (not session or session in (sid, parent))
+        for sid, parent, gaps in lost)]
 
 
 def codex_events(since: float, exclude: set[str], home: Path | None = None,
@@ -405,8 +448,8 @@ def codex_events(since: float, exclude: set[str], home: Path | None = None,
         compressed = rolloutcache.available()
     found = [] if compressed or unread is not None else None
 
-    def note(f: Path, sid: str, parent: str | None, gaps: list) -> None:
-        if in_gap(gaps, since) and exclude.isdisjoint((sid, parent)):
+    def note(f: Path, lost: list) -> None:
+        if any(in_gap(gaps, since) and exclude.isdisjoint((sid, parent)) for sid, parent, gaps in lost):
             if unread is not None:
                 unread.append(f.name)
             if skipped is not None:
@@ -414,7 +457,7 @@ def codex_events(since: float, exclude: set[str], home: Path | None = None,
 
     for f, folder in _plain_folds(home, since, skipped, found, memo):
         _add_folded(out, quota, folder.events, folder.quota, since, exclude)
-        note(f, folder.sid, folder.parent, folder.gaps)
+        note(f, folder.lost())
     if not compressed:
         if unread is not None:
             unread += _unread(found, since, exclude)
@@ -424,7 +467,7 @@ def codex_events(since: float, exclude: set[str], home: Path | None = None,
     for f, rec in rolloutcache.read(root, files, paths().state / "codex-zst-usage"):
         _add_folded(out, quota, rec["events"], rec["quota"], since, exclude)
         if rec["status"] == "ok" and "gaps" in rec:
-            note(f, *rec["gaps"])
+            note(f, rec["gaps"])
         if rec["status"] != "ok":
             if unread is not None:
                 unread.append(f.name)
@@ -495,7 +538,7 @@ def thread_activity(thread: str, home: Path | None = None, now: float | None = N
     try:
         with f.open("rb") as fh:
             fh.seek(max(0, f.stat().st_size - 400_000))
-            lines = fh.read().decode("utf-8", errors="replace").splitlines()
+            lines = fh.read().decode("utf-8", errors="replace").split("\n")
     except OSError:
         return {"busy": False, "why": "unreadable"}
     started = completed = user = None
