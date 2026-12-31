@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from . import alarm, awake, ledger, oslock
-from .config import hub_named
+from .config import Paths, hub_named
 from .jsonfile import atomic_json
 
 FMT = 1
@@ -122,8 +122,8 @@ def clear(p, run_id: str | None = None, why: str = "it was called off", wait: fl
 def settled(p, run_id: str, judging: bool = False) -> None:
     """Somebody judged that run, or took its changes back. Never raises, never waits long (the queue's lock may
     be held): when the alarm rings all of it is looked at anew."""
-    with contextlib.suppress(OSError, ValueError, oslock.Busy):
-        clear(p, run_id, "it was settled", wait=1.0, judging=judging)
+    with contextlib.suppress(OSError, ValueError, oslock.Busy):          # `p` may be of a second folder (ccx/beside.py): the run has one record
+        clear(Paths(p.hub, p.guessed), run_id, "it was settled", wait=1.0, judging=judging)
 
 
 def left(p) -> dict:

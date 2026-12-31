@@ -28,7 +28,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import events, holds, ledger, lineends, oslock, recover
+from . import beside, events, holds, ledger, lineends, oslock, recover
 from .config import Paths, load_config
 from .gitpaths import canonical, places, worktree_repo
 from .jsonfile import atomic_json
@@ -493,6 +493,9 @@ def late(p: Paths, run_id: str) -> None:
                 and (load_config(p).get("snapshots") or {}).get("end") and not copies(run_dir)[1]
                 and Path(rec["cwd"]).is_dir()):
             end(run_dir, Path(rec["cwd"]), late=True)
+    if not isinstance(p, beside.Beside) and beside.kept(p, run_id):                 # and that of its second folder
+        with suppress(Exception):                   # noqa: BLE001 — as above
+            late(beside.fresh(p), run_id)
 
 
 def sweep(p: Paths) -> list[str]:

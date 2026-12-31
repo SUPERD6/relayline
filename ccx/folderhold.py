@@ -18,7 +18,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import events, ledger, nested, recover, relay_lock, sessionguard, takeover_run
+from . import beside, events, ledger, nested, recover, relay_lock, sessionguard, takeover_run
 from .runners import ccx_alive
 
 
@@ -155,7 +155,7 @@ def at_work(p, cwd: Path, not_agent=(), doubts=True, unread=True, *, damaged_par
 def _at_work(rec: dict, folder: Path, here: tuple[Path, bool], not_agent, doubts: bool) -> str | None:
     name, ours = folder.name, rec.get("host") in (None, socket.gethostname())
     if (rec.get("mode") == "read" or ours and rec.get("ccx_pid") == os.getpid()
-            or not shared(here, tree(Path(str(rec.get("cwd") or os.sep))))):
+            or not any(shared(here, tree(Path(x))) for x in (str(rec.get("cwd") or os.sep), beside.second(rec)) if x)):
         return None
     going = rec.get("state") == "running"
     if going and (ccx_alive(rec) if ours and rec.get("ccx_pid") else nested.moving(folder)):

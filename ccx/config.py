@@ -543,10 +543,11 @@ WORKTREE_LOCATIONS = ("sibling", "inside")
 
 
 def worktree_location(cfg: dict) -> str:
-    """Where new worktrees go; reject typos before creating a directory or a branch."""
+    """Where new worktrees go: beside the project, inside it, or in the folder the person named (its full path). Rejects
+    typos before a directory or a branch is made."""
     location = (cfg.get("worktree") or {}).get("location", "sibling")
-    if location not in WORKTREE_LOCATIONS:
-        raise ValueError("worktree.location must be sibling or inside")
+    if location not in WORKTREE_LOCATIONS and not (isinstance(location, str) and Path(location).is_absolute()):
+        raise ValueError("worktree.location must be sibling or inside, or the full path of a folder")
     return location
 
 

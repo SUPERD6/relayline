@@ -48,6 +48,8 @@ and mismatched counts remain Unknown; equal nonzero exit codes alone never estab
 Bracket pairs delimit parameter IDs, preserving embedded ` - `; unbalanced brackets remain Unknown.
 Dirty/non-Git dispatch trees, submodules, symlinks, unavailable commits, checkout errors and cleanup errors also remain
 Unknown. A command containing an absolute reference into the source tree is not rerun there as a baseline.
+After `ccx run --also FOLDER` it is Unknown too: the clean copy would be of the first repository alone. (What asks about the second one
+is `check.reached_beside`, below.)
 Baseline checks remove source-tree entries from `PYTHONPATH`. A startup probe records actual Python module
 paths in `check_baseline.import_origins` (also in each `check_baselines` entry), including editable imports.
 If a failing check imports from the source tree, or import evidence cannot be collected (for example a
@@ -190,6 +192,24 @@ server or container which was running already sees the changed folder both times
 see it in the command. A command that fails now and then can give a wrong answer. The checks of single pieces in a
 merged batch are looked at one by one, each for the files its piece names in `paths` (the changes of the others stay in); for a piece that
 names none, or changed none of them, the answer is `unknown`.
+
+### A job in two repositories
+
+After `ccx run --also FOLDER` the same is asked about the second repository, whatever `check.sensitivity` says, when the check passed and
+files changed there: copies of both lie beside each other as the folders do, each with what its own `.worktreeinclude` names, and only the change of the second one is taken out. The
+answer is `check.reached_beside`, with `check.reached_beside_why`; `check.reached` stays about the first one. Only `yes` lets the pass
+count, and not when the job wrote or changed tests (a new file with tests in it too), test settings or a script that the command names there (`check.tests_beside`):
+look at those. Beside the cases above it is `unknown` when:
+
+- a tracked file of either repository, a file that the copies got by `.worktreeinclude` (not what is inside a linked folder of dependencies), or an environment variable, says where the second one is (by its last two folders): the
+  tests may have gone there and not to the copy;
+- the check was seen to run tests, and in the copy none, or fewer passed (pytest);
+- it does not pass without the change, but no report says that a test failed: the check may start a program that the job itself wrote
+  there (`python ../client/verify.py`, `node ../client`), and that it is missing proves nothing. ccx knows the reports of the usual test
+  runners (pytest, unittest, jest, vitest, mocha, node, go, cargo, rspec, maven, gradle, dotnet, googletest, TAP);
+- the two lie on different drives, or too far apart.
+
+A link that leads to the second repository, or a path that a program puts together itself, is not seen: `no` can then be wrong.
 
 ### Work whose check misses the change
 

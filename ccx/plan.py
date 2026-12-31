@@ -6,7 +6,7 @@ import functools
 import sys
 from typing import TYPE_CHECKING
 
-from . import daymoney, learn, ledger, modeltable, pictures
+from . import beside, daymoney, learn, ledger, modeltable, pictures
 from .config import Paths, next_tier, provider_env, provider_of
 from .tiermodels import tier_spec
 from .rungs import split_rung, split_spec
@@ -721,6 +721,8 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
     without = _without_a_model(cfg, failed["agent"], exclude) if why is not None else []
     unsafe = {ag: line for ag in dict.fromkeys([*(ranked.get("candidates") or []), *candidates])
               if (line := unsafe_to_read(p, cfg, ag))} if req.mode == "read" else {}
+    if getattr(req, "also", None):       # nor one that cannot be let into the job's second folder
+        unsafe |= {ag: line for ag in dict.fromkeys([*(ranked.get("candidates") or []), *candidates]) if (line := beside.cannot(ag, cfg))}
     if getattr(req, "pictures", None):   # nor one that would have to guess what is in them
         unsafe |= {ag: line for ag in dict.fromkeys([*(ranked.get("candidates") or []), *candidates]) if (line := pictures.cannot(ag, cfg))}
     if why is not None:
