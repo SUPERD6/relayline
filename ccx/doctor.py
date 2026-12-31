@@ -741,7 +741,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         if tool in plugged:
             add(f"{tool} has {skill}", "ok", f"from the relayline plugin ({PLUGIN}:{skill})")
         else:
-            add(f"{tool} has {skill}", "ok" if (d / skill / "SKILL.md").exists() else "missing", str(d))
+            add(f"{tool} has {skill}", "ok" if (d / skill / "SKILL.md").exists() else _absent(tool), str(d))
 
     show = shown_rows(rows, verbose)
     w = max(len(r[0]) for r in show)

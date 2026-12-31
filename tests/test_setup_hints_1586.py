@@ -47,6 +47,7 @@ class Missing(Env):
                     for text in (setup, doctor, now):
                         self.assertEqual(COMMAND[name] in text, name not in here, text)
                         self.assertEqual(f"CCX_{name.upper()}_BIN" in text, name not in here, text)
+            self.assertNotIn("run `ccx sync`", doctor if not here else "")       # nothing for sync to put right (#1585)
 
     def test_one_tool_is_enough_and_setup_says_what_it_lacks(self):
         code, out = self.said("setup", env=self.with_only("claude"))
@@ -91,6 +92,16 @@ class Missing(Env):
         _, out = self.said("run", "--to", "codex", "--mode", "read", "look", env=self.with_only("claude"))
         self.assertIn("codex CLI not found on PATH", out)
         self.assertTrue(COMMAND["codex"] in out or json.dumps(COMMAND["codex"])[1:-1] in out, out)
+
+    # ---- #1585
+    def test_doctor_does_not_ask_for_a_skill_of_a_tool_that_is_not_here(self):
+        env = self.with_only("claude")
+        self.assertEqual(self.said("setup", "--yes", env={**env, "CCX_NO_SELFTEST": "1"})[0], 0)
+        shutil.rmtree(self.home_codex, ignore_errors=True)
+        _, out = self.said("doctor", env=env)
+        row = next(x for x in out.splitlines() if x.startswith("codex has agent-delegate"))
+        self.assertIn("skipped", row)
+        self.assertNotIn("ccx sync", out)
 
 
 # ---- what every adapter gives
