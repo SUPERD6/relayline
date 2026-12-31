@@ -101,7 +101,7 @@ def _serve(p, project, days: float, a) -> int:
     print(f"next: if no window opened, click the icon again, or type ccx ui{kind} in a terminal" if quiet else
           f"next: open {at} in a browser" + ("" if a.no_open else " (opening it now)"), file=sys.stderr, flush=True)
     print(("the chat page on made-up data: nothing there starts an AI or costs anything" if chat and made_up else
-           "the chat page: a job starts, and uses your quota, once you have seen who would do it and clicked; "
+           "the chat page (experimental): a job starts, and uses your quota, once you have seen who would do it and clicked; "
            "the page with every project and number is behind its Overview button, or ccx ui --overview" if chat else
            "the workbench (experimental): a reply, an accept or a return is previewed and written on a second click; "
            "nothing starts an agent" if workbench else
@@ -258,7 +258,7 @@ def register(sub) -> None:
     n.set_defaults(fn=cmd_now)
     u = sub.add_parser("ui", help="a page on this machine: say what you want done and see who is doing what; its Overview "
                        "button leads to every project, quota and spend",
-                       description="Opens the chat page: one box to say what you want done, and one screen of who is doing what. "
+                       description="Opens the chat page (experimental): one box to say what you want done, and one screen of who is doing what. "
                        "The overview (who works on what across projects, what waits for you, quota, this month's spend) is behind "
                        "its Overview button. --overview, --days, --demo and --export open or write the overview itself.")
     u.add_argument("--project", help="the project a new job goes to unless you name another; on the overview, only this "
@@ -269,7 +269,7 @@ def register(sub) -> None:
                    "starts an agent)")
     u.add_argument("--overview", action="store_true", help="open the overview instead of the chat page: who works on what across "
                    "projects, what waits for you, quota, this month's spend; buttons run ccx commands after a second click")
-    u.add_argument("--chat", action="store_true", help="the chat page, which opens without it too; with --demo on made-up "
+    u.add_argument("--chat", action="store_true", help="the chat page (experimental), which opens without it too; with --demo on made-up "
                    "data, where no AI starts")
     u.add_argument("--window", action="store_true", help="open the chat page as a window of its own (Chrome or Edge; without one, a tab)")
     u.add_argument("--icon", action="store_true", help="put an icon on the desktop that opens the chat page in that window, and stop (Windows)")
@@ -295,7 +295,7 @@ def register(sub) -> None:
     d = sub.add_parser("demo", help="see ccx ui in 30 seconds, no account needed: made-up projects, runs, costs "
                        "and conversations in a temporary folder, shown on the same page; works offline",
                        description="Build made-up projects, runs, costs and agent conversations in a temporary "
-                       "folder and open them in ccx ui, the same page your own work shows on. Nothing needs an "
+                       "folder and open the overview on them, the page that ccx ui --overview shows of your own work. Nothing needs an "
                        "account or the network; your hub and your tools' settings are not read or written. Buttons "
                        "that would start an agent only show their command; the rest (a verdict, undo, a handoff) "
                        "act on the demo data. The folder is deleted when the page closes (--keep or --dir keep it).")

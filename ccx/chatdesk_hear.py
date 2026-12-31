@@ -52,7 +52,7 @@ _DO = _rx(rf"{_S}只?(?:让|叫|请|由|交给|派给|用|换|换成)?\s*@{_HELP
           rf"{_S}(?:let|have) @ {_DO_IT}{_E}", rf"{_S}(?:get|ask) @ to {_DO_IT}{_E}", rf"{_S}(?:use|using|with|(?:written|done) by) @{_E}")
 _REVIEW = _rx(rf"{_S}(?:让|叫|请|由|给|交给|用|换|换成)?\s*@{_HELP}{_CHECK}{_E}", rf"{_S}@ (?:reviews?|checks?){_THE}{_E}", rf"{_S}(?:let|have) @ (?:review|check){_THE}{_E}",
               rf"{_S}(?:get|ask) @ to (?:review|check){_THE}{_E}", rf"{_S}reviewed by @{_E}", r"\s*[写做改修干弄]完了?(?:以后|之后|后)?\s*(?:再)?(?:让|叫|请|给)\s*@\s*(?:帮我)?(?:看看|看一下|看一眼|看一遍|瞅一眼|瞅瞅)" + _E)
-_ONLY = _rx(rf"{_S}只(?:能|许|准)?(?:用|要)\s*@{_E}", rf"{_S}(?:only use|use only) @{_E}", rf"{_S}@ only{_E}")          # and nobody else takes part
+_ONLY = _rx(rf"{_S}只(?:能|许|准)?(?:用|要)\s*@{_E}", rf"{_S}(?:only use|use only|only|just) @{_E}", rf"{_S}@ only{_E}")          # and nobody else takes part
 _NO = r"(?:别再|不要再|别|不要|不用|don['’]?t|do not|never)"
 _BAN = _rx(rf"{_S}{_NO}\s*(?:用|找|use)?\s*@\s*(?:了|参与)?{_E}", rf"{_S}(?:not|no) @{_E}", rf"{_S}除了\s*@\s*(?:以外|之外)?\s*(?:谁|哪家|别的|其他)?都(?:行|可以){_E}",
            rf"{_S}(?:use )?any(?:one|body| ai| agent) (?:but|except) @{_E}")
@@ -91,14 +91,25 @@ _ORDERS = [(k, v, _rx(p)) for k, v, p in (
                          rf"{_SO}tell me (?:the plan |your plan |what you(?:'ll| will| plan to) do )?first{_E}|{_SO}(?:show|give) me (?:the|a|your) plan first{_E}|plan first"))]
 # -- what is asked back before anything else: a job in parts, a job for later, one that goes on, one that wipes a project
 _DIVIDE = _rx(next(rule.pattern.replace("\0", "@") for key, value, rule in _ORDERS if key == "split" and value),
-              rf"{_S}(?:split|divide) (?:it|this|the (?:work|job))(?: up)?(?: in(?:to)? (?:\w+ )?(?:two|three|half|halves|parts|pieces|jobs))?(?: between (?:them|you|both))?{_E}")
+              rf"{_S}(?:split|divide) (?:it|this|the (?:work|job))(?: up)?(?: in(?:to)? (?:\w+ )?(?:two|three|half|halves|parts|pieces|jobs))?(?: between (?:them|you|both))?{_E}",
+              rf"{_S}(?:in|into) (?:two|three|four|\d) (?:parts|pieces|halves|jobs){_E}", rf"{_S}(?:把?(?:它|这个|这件(?:活|事)?)\s*)?[拆分]成?[两二三四几\d]\s*(?:块|份|部分|件|半){_E}")
 _ACTS = {"writes": "write", "does": "do", "builds": "build", "handles": "handle", "takes": "take", "adds": "add", "fixes": "fix", "makes": "make", "codes": "code", "updates": "update"}
-_PART = _rx(rf"{_S}(?:让|叫|请|由)?\s*(?:@|另外?一?[个家半]|一[个家半])\s*{_HELP}(?P<zh>(?![审查看验]|检查|复核|把关|review)(?:{_DOES}(?!{_E}$).+|[^a-z\s].+))", rf"{_S}(?:@|(?:the )?(?:other|second) one|the other|one) (?P<act>{'|'.join(_ACTS)}) (?P<en>.+)")
-_DAY = (r"(?:今晚|今夜|明[天早晚]|后天|晚上|早上|上午|中午|下午|傍晚|凌晨|半夜|夜里|周末|下?(?:周|星期|礼拜)[一二三四五六日天末]|(?:\d{1,2}|[一二三四五六七八九十两]{1,3})\s*(?:点|时)(?:钟|半|整|[\d一二三四五六七八九十]{1,3}分?)?|"
-        r"(?:再?过|等)?\s*(?:\d+|半|[一二三四五六七八九十两几])\s*个?(?:半)?(?:小时|钟头|分钟|天)(?:以?后|之后)?|等(?:一?会儿?|一下)|晚[点些]|迟点|稍后|\s){1,6}")
-_AT = r"(?:tonight|tomorrow(?: \w+)?|later(?: \w+)?|(?:at|after) (?:\d{1,2}(?::\d\d)?(?: ?[ap]\.?m\.?)?|midnight|noon)(?: \w+)?|in (?:\d+|an?|two|three|half an) (?:minutes?|hours?|days?)|on (?:mon|tues|wednes|thurs|fri|satur|sun)day|\s){1,4}"
-_LATER = _rx(rf"{_SO}{_DAY}(?:的时候|\s)*(?:再|才)?\s*(?:(?:开始|动手|开工)(?:做|干|弄|搞|写|改)?|(?<=[再才])(?:做|干|弄|搞)){_E}", rf"{_S}(?:only )?(?:start|begin|do)(?: (?:it|this|on it|with it|work|working))? {_AT}{_E}", rf"{_S}(?:wait|hold off) (?:until|till) {_AT}{_E}")
-_LATER_FIRST = _rx(rf"{_SO}{_DAY}(?:再|才)(?:帮我|给我|开始|去|来)?")               # "明天再把首页改一下"
+_PART = _rx(rf"{_S}(?:让|叫|请|由)?\s*(?:@|另外?一?[个家半]|一[个家半])\s*{_HELP}(?P<zh>(?![审查看验]|检查|复核|把关|review)(?:{_DOES}(?!{_E}$).+|[^a-z\s].+))", rf"{_S}(?:@|(?:the )?(?:other|second) one|the other|one) (?P<act>{'|'.join(_ACTS)}) (?P<en>.+)",
+            rf"{_S}(?:@|(?:the )?(?:other|second) one|the other|one) (?P<np>(?:the|an?|my|our|its|all|both) .+)")
+_HOUR = r"(?:\d{1,2}|[一二三四五六七八九十两]{1,3})\s*(?:点|时)(?:钟|半|整|[\d一二三四五六七八九十]{1,3}分?)?"
+_PART_OF_DAY = r"(?:早上|上午|中午|下午|傍晚|晚上|凌晨|半夜|夜里)"
+_IN_A_WHILE = r"(?:再?过|等)?\s*(?:\d+|半|[一二三四五六七八九十两几])\s*个?(?:半)?(?:小时|钟头|分钟|天)(?:以?后|之后)?"
+_TOMORROW = r"(?:今[晚夜]|明[天早晚]|后天|下?(?:周|星期|礼拜)[一二三四五六日天末])"
+_DAY = rf"(?:(?:{_TOMORROW}|今[天儿](?=\s*(?:{_PART_OF_DAY}|{_HOUR}))|{_PART_OF_DAY}|周末|{_IN_A_WHILE}|{_HOUR}|等(?:一?会儿?|一下)|晚[点些]|迟点|稍后)\s*){{1,5}}"          # at least one word of time
+_SURELY = rf"(?=\s*(?:今[天儿]\s*)?(?:{_TOMORROW}|{_PART_OF_DAY}\s*{_HOUR}|(?:再?过|等)\s*(?:\d+|半|[一二三四五六七八九十两几])\s*个?半?(?:小时|钟头|分钟|天)|{_HOUR}(?<=[钟半整])))"          # "三点，" may begin a list
+_CLOCK = r"(?:(?:at|after|by|around) )?(?:\d{1,2}(?::\d\d|点\d\d)?(?: ?[ap]\.?m\.?)?|midnight|noon|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?: o['’]?clock)?)(?: (?:sharp|tonight|tomorrow))?"
+_SOME_DAY = r"(?:tonight|tomorrow(?: (?:morning|noon|afternoon|evening|night))?|later(?: (?:today|tonight|on|this week))?|in (?:\d+|an?|two|three|a few|a couple of|half an) (?:minutes?|hours?|days?)|(?:on |next )(?:mon|tues|wednes|thurs|fri|satur|sun)day(?: (?:morning|afternoon|evening|night))?|next week)"
+_AT = rf"(?:{_SOME_DAY}(?: {_CLOCK})?|(?:at|after) (?:{_CLOCK})(?: {_SOME_DAY})?)"
+_LATER = _rx(rf"{_SO}{_DAY}(?:的时候\s*)?(?:再|才|来)?\s*(?:(?:开始|动手|开工)(?:做|干|弄|搞|写|改)?|(?:做|干|弄|搞)){_E}", rf"{_S}(?:only )?(?:start|begin|do)(?: (?:it|this|on it|with it|work|working))? {_AT}{_E}", rf"{_S}(?:wait|hold off) (?:until|till) (?:{_AT}|{_CLOCK}){_E}")
+# at the very beginning: a time alone ("Tonight at twelve, add a footer"), or with the task right behind it ("明天再把首页改一下")
+_LATER_ALONE = _rx(rf"{_SO}{_SURELY}{_DAY}{_E}", rf"{_S}{_AT}{_E}")
+_LATER_FIRST = _rx(rf"{_SO}{_DAY}(?:再|才)(?:帮我|给我|开始|去|来)?", rf"{_SO}{_SURELY}{_DAY}(?:帮我|替我)?(?=[把给])",
+                   rf"{_S}{_AT} (?=(?:add|fix|make|change|write|build|remove|update|refactor|create|translate|rename|clean|implement|move|delete)\b)")
 _GO_ON = _rx(rf"{_S}(?:接着|继续)(?:做|干|弄|搞|写|改)?完?\s*(?:(?:昨[天晚]|前天|今天|早上|上午|下午|刚才|刚刚|上[次回]|之前|先前|上一?[个件]|没(?:做|干|弄|写)完)(?:做|干|弄|写)?的?\s*){{0,3}}[那这]?一?[个件些]?\s*(?:活儿?|事情?|任务|工作)?(?:做|干|弄|搞)?(?:下去|完)?{_E}",
              rf"{_S}(?:continue|carry on|go on|keep going|resume|pick up)(?: (?:with|on))?(?: (?:the|that|my|this))?(?: (?:last|previous|unfinished|yesterday['’]?s))?(?: (?:job|task|work|one))?(?: from)?(?: (?:yesterday|earlier|before|last (?:time|night)|where (?:we|you|i) left off))?{_E}")
 _ALL = r"(?:整个|全部|所有|全)的?"
@@ -107,10 +118,10 @@ _DELETE = r"(?:删|清[空掉]|抹掉|格式化)"
 _THE_ALL = r"(?:project|repo(?:sitory)?|folder|directory|codebase|code ?base)"
 _WIPE = _rx(rf"{_ALL}\s*{_PLACE}(?:里面?的?(?:东西|文件|内容|代码))?\s*(?:都|全|给我|统统|通通|一起|彻底|\s){{0,4}}{_DELETE}[掉除了光空]{{0,2}}", rf"{_DELETE}[掉除了光空]{{0,2}}\s*(?:这个|我的|当前)?\s*{_ALL}\s*{_PLACE}(?:里面?的?(?:东西|文件|内容|代码))?",
             rf"(?:把)?(?:这个|我的|当前)?(?:项目|仓库)\s*(?:都|全|给我|\s){{0,3}}删[掉除了]{{0,2}}(?={_E}$)", rf"把\s*(?:代码|项目|文件)\s*(?:都|全|给我){{1,3}}\s*{_DELETE}",
-            rf"\b(?:delete|remove|wipe|erase|destroy|nuke)(?: out)? (?:(?:the|this|my|our) )?(?:(?:whole|entire) {_THE_ALL}|everything|all (?:of )?(?:(?:the|my|our) )?(?:files|code)|{_THE_ALL}(?={_E}$))")
-_RM = re.compile(r"\brm\s+-[a-z]*r[a-z]*\s+(?:/|~/?|\.{1,2}/?|(?:\./)?\*)(?=[\s，。；]|$)", re.I)
+            rf"\b(?:delete|remove|wipe|erase|destroy|nuke)(?: out)? (?:(?:the|this|my|our) )?(?:(?:whole|entire) {_THE_ALL}|(?:everything|all (?:of )?(?:(?:the|my|our) )?(?:files|code))(?: (?:in|from|inside)(?: (?:the|this|my|our))? {_THE_ALL})?|{_THE_ALL}(?={_E}$))")
+_RM = re.compile(r"\brm\s+(?:-\S+\s+)*-[a-z]*r[a-z]*\s+(?:-\S+\s+)*(?:/\*?|~(?:/\*?)?|\.{1,2}(?:/\*?)?|\*)(?=[\s，。；]|$)", re.I)
 _NOT_NOW = re.compile(r"(?:别|不要|不用|勿|防止|避免|误|don['’]?t|do not|never|not)\s*(?:把|给我|\s)*$", re.I)              # "别把整个项目删掉"
-_OF_SOMETHING = re.compile(r"\s*(?:的(?!话)|时|前|之前|按钮|功能|接口|选项|命令|button|endpoint|feature|option|command)", re.I)     # "删掉整个项目的按钮"
+_OF_SOMETHING = re.compile(r"['’]s\b|\s*(?:的(?!话)|[里中上内]|时|前|之前|按钮|功能|接口|选项|命令|button|endpoint|feature|option|command|(?:in|from|of|under|on|about|that|which|with|without|related|except|but|matching|named|older|newer|larger|smaller)\b)", re.I)     # "删掉整个项目的按钮"
 _TELL = re.compile(r"\s*先(?:说说|讲讲|说一?下).{0,12}?(?:打算|想法|思路|计划|方案|怎么|如何)")     # with something behind it, at the very beginning
 _WHO = re.compile(r"\s*(?:分工|人员|人手|安排)\s*")                              # "分工：Codex 写，Claude 审"
 _THANKS = re.compile(r"(?:(?:谢谢|多谢|辛苦|拜托)(?:你|了|啦)*|thanks|thank you|thx|please|[\s，,。.！!])*", re.I)
@@ -329,22 +340,29 @@ def _parts(text: str) -> list[dict]:
     plain, clauses = _clauses(text)
     if len(clauses) < 2 or not any(b - a <= _LONGEST and _DIVIDE.fullmatch(plain[a:b]) for a, b, _ in clauses):
         return []
-    zh, before, all_, parts = bool(re.search(r"[一-鿿]", text)), [], [], []
+    zh, before, all_, parts, verb = bool(re.search(r"[一-鿿]", text)), [], [], [], "do"
+    reviewed = False                                        # one part has a reviewer of its own
+    left = sum(b - a > _LONGEST or not _DIVIDE.fullmatch(plain[a:b]) for a, b, _ in clauses)
     for a, b, _ in clauses:
         if b - a <= _LONGEST and _DIVIDE.fullmatch(plain[a:b]):
             continue
+        left -= 1
         names = list(_NAME.finditer(plain, a, b))
         for i, j in zip([a, *(m.start() for m in names[1:])], [*(m.start() for m in names[1:]), b]):      # "Codex 写后端 Claude 写页面"
             said, name = text[i:j].strip(), next((m for m in names if i <= m.start() < j), None)
             flat = plain[i:j] if not name else plain[i:name.start()] + "\0" + plain[name.end():j]
             m = _PART.fullmatch(flat) if j - i <= 400 else None
-            if m and (name is None or "\0" in m[0][:m.start("zh") if m["zh"] else m.start("act")]):
-                n = len(flat) - (m.start("zh") if m["zh"] else m.start("en"))                  # counted from the end: the name before it is flattened
+            if m and (name is None or "\0" in m[0][:m.start(next(k for k in ("zh", "act", "np") if m[k]))]):
+                n = len(flat) - m.start(next(k for k in ("zh", "en", "np") if m[k]))           # counted from the end: the name before it is flattened
                 what = text[j - n:j].strip()
-                parts.append({"what": [what if m["zh"] else f"{_ACTS[m['act'].lower()]} {what}"], "who": text[name.start():name.end()] if name else None})
-            elif any(rule.fullmatch(plain[i:j].strip()) for *_, rule in _ORDERS):
-                all_.append(said)
+                verb = _ACTS[m["act"].lower()] if m["act"] else verb                             # "Codex writes the export, Claude the docs"
+                parts.append({"what": [what if m["zh"] else f"{verb} {what}"], "who": text[name.start():name.end()] if name else None})
+            elif not said:
+                continue
+            elif re.match(r"(?:两[边家个]|他们|大家)?[都全]|(?:both|all)\b", said) or (kind := _order_of(said)) == "all" or kind == "review" and (not parts or not left and not reviewed):
+                all_.append(said)                                                                # for each of them
             else:
+                reviewed = reviewed or kind == "review"
                 (parts[-1]["what"] if parts else before).append(said)
     if len(parts) < 2 or len(parts) > 4 or len({p["who"] for p in parts if p["who"]}) not in (0, len(parts)):
         return []
@@ -352,7 +370,17 @@ def _parts(text: str) -> list[dict]:
     for p in parts:
         p["text"] = sep.join([*all_, *before, *p["what"], *([f"{p['who']} 写" if zh else f"{p['who']} does it"] if p["who"] else [])])
         p["what"] = sep.join(p["what"])
+    parts[0]["shared"] = all_
     return parts
+
+
+def _order_of(said: str) -> str:
+    """What a clause of a divided job is besides work: "all" (an order for every part: "no review", "not Gemini"), "review"
+    (somebody is to review), or "" (a part of the work)."""
+    got = _hear(said) if len(said) <= _LONGEST else {"wish": {"task": said}}
+    if "task" in got["wish"] or "to" in got["wish"] or len(got["asks"]) == 1 and not got["wish"]:
+        return ""
+    return "review" if "reviewer" in got["wish"] else "all"
 
 
 def _go_on(text: str) -> str | None:
@@ -368,6 +396,8 @@ def _without_later(text: str) -> str | None:
     """The text without "今晚十二点再开始做". None: no time was said."""
     plain, clauses = _clauses(text)
     cuts = [(a, end) for a, b, end in clauses if b - a <= _LONGEST and _LATER.fullmatch(plain[a:b])]
+    if not cuts and len(clauses) > 1 and clauses[0][1] <= _LONGEST and _LATER_ALONE.fullmatch(plain[clauses[0][0]:clauses[0][1]]):
+        cuts = [(0, clauses[0][2])]
     if not cuts and clauses and (m := _LATER_FIRST.match(plain[clauses[0][0]:clauses[0][1]][:_LONGEST])) and m.end() < clauses[0][1]:
         cuts = [(0, clauses[0][0] + m.end())]
     out, at = "", 0
@@ -383,21 +413,26 @@ def _wipes(text: str) -> bool:
 
 
 def hear(text: str) -> dict:
-    """What `_hear` hears, and before it what no job can be made of without a word from the person. More of `asks`, each first:
+    """What `_hear` hears, and before it what no job can be made of without a word from the person. More of `asks`, each before
+    those of `_hear`:
+      wipe      all of a project is to be deleted
       parts     it is to be divided, and ccx cannot do that yet: `parts` [{what, who, text}] can be asked for one by one
       which     to go on with a job that is there; `rest`: what else was said
-      wipe      all of a project is to be deleted
       later     it is to begin at some other time, and ccx has no clock for that; `whole`: the task with those words"""
     text = (text or "").strip()
-    if parts := _parts(text):
-        return {"wish": {"task": text, "split": True}, "asks": [{"about": "parts", "agents": [], "parts": parts}], **({"in_task": True} if parts[0]["who"] else {})}
-    if (rest := _go_on(text)) is not None:
-        return {"wish": {"task": text}, "asks": [{"about": "which", "agents": [], "rest": rest}]}
-    now = _without_later(text)
-    got = _hear(text if now is None else now)
+    now, parts, rest = _without_later(text), _parts(text), _go_on(text)
+    if parts:                                                # kept whole, it is one job, and what was said for every part counts
+        got = _hear("，".join([*parts[0].pop("shared"), "□"]))
+        got = {**got, "wish": {**got["wish"], "task": text if now is None else now, "split": True}, **({"in_task": True} if parts[0]["who"] else {})}
+    else:
+        got = _hear(text if now is None else now)
     first = [{"about": "wipe", "agents": []}] if _wipes(text) else []
+    if parts:
+        first.append({"about": "parts", "agents": [], "parts": parts})
+    elif rest is not None:
+        first.append({"about": "which", "agents": [], "rest": rest})
     if now is not None:
-        first.append({"about": "later", "agents": [], "whole": _hear(text)["wish"].get("task", text)})
+        first.append({"about": "later", "agents": [], "whole": text if parts else _hear(text)["wish"].get("task", text)})
     return {**got, "asks": [*first, *got["asks"]]}
 
 
@@ -563,7 +598,7 @@ def _w(zh: str, en: str) -> dict:
 def question(wish: dict, ask: dict, agents, jobs=()) -> dict:
     """`ask` in words, with what can be answered: {ask, options: [{key, say}]}, each text as {"zh": ..., "en": ...}. Besides
     what `hear` asks: same (one is to do it and to review it), nobody (all are ruled out). `jobs`: [(id, words)] that can go on.
-    An option with `text` is a sentence of its own: the page puts it in its box, and keeps those in `then` for afterwards."""
+    An option with `text` is a sentence of its own: the page puts it in its box, and keeps those in `then` for afterwards. `who`: it names who does it."""
     about, part, named = ask["about"], ask.get("part"), ask["agents"]
     label = {a: a.capitalize() for a in (*NAMES, *agents)}
     zh, en = (sep.join(label.get(a, a) for a in named) for sep in ("、", ", "))
@@ -589,7 +624,7 @@ def question(wish: dict, ask: dict, agents, jobs=()) -> dict:
         if what == "part":
             part = ask["parts"][int(agent)]
             who = part["who"] and re.sub(r"^[a-z]", lambda m: m[0].upper(), part["who"])
-            return {"key": key, "say": _w(f"先派：{part['what']}" + (f"（{who}）" if who else ""), f"First: {part['what']}" + (f" ({who})" if who else "")), "text": part["text"], "then": [p["text"] for p in ask["parts"] if p is not part]}
+            return {"key": key, "say": _w(f"先派：{part['what']}" + (f"（{who}）" if who else ""), f"First: {part['what']}" + (f" ({who})" if who else "")), "text": part["text"], "who": bool(who), "then": [p["text"] for p in ask["parts"] if p is not part]}
         agent, _, model = agent.partition("/")
         both = [label[a] for a in agent.split(",")] if "," in agent else []
         zh, en = ("、".join(both), " and ".join(both)) if both else [" ".join(x for x in (label.get(agent, ""), model) if x)] * 2

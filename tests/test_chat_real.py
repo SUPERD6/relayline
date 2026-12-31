@@ -445,6 +445,62 @@ class TestWhatIsAskedFirst(OnThePage):
         self.assertEqual(b.evaluate("document.getElementById('say').value"), "")
 
     @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_no_part_no_file_and_no_word_is_lost_on_the_way(self):
+        b = self.page()
+        box, reply = "document.getElementById('say').value", "document.querySelector('#reply').innerText"
+        text = "分工做：Codex 在 a.py 里写 x，Claude 在 b.py 里写 y，Claude 在 c.py 里写 z".replace("Claude 在 c.py", "Gemini 在 c.py")
+        self.asked(b, text)
+        b.evaluate("document.getElementById('who').click()")                 # what is clicked beside it holds for each of them
+        b.wait_for("!!document.querySelector('[data-f=rev-none]')")
+        b.evaluate("document.querySelector('[data-f=rev-none]').click()")
+        self.pick(b, 0)
+        b.wait_for("!!document.querySelector('#reply [data-f=start]')")
+        b.evaluate("document.querySelector('#reply [data-f=never]').click()")                    # nothing went out yet: all of it stands there again
+        b.wait_for("!document.querySelector('#reply .card')")
+        self.assertEqual(b.evaluate(box), text)
+        b.evaluate("(()=>{const d=new DataTransfer();d.items.add(new File(['x is 1'],'n.txt',{type:'text/plain'}));document.body.dispatchEvent(new DragEvent('drop',{dataTransfer:d,bubbles:true,cancelable:true}))})()")
+        b.wait_for("document.querySelector('#files li:not(.wait)')?.innerText.includes('n.txt')")
+        b.wait_for(FREE)
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        b.wait_for("!!document.querySelector('#reply [data-f=o0]')")
+        self.pick(b, 0)
+        b.wait_for("!!document.querySelector('#reply [data-f=start]')")
+        b.wait_for(FREE)
+        with writes("a.py=x = 1"):
+            b.evaluate("document.querySelector('#reply [data-f=start]').click()")
+            b.wait_for(f"{box}==='在 b.py 里写 y，Claude 写'")
+            self.until(lambda: self.ask("look")["jobs"][0]["state"] != "running")
+        self.assertIn("n.txt", b.evaluate("document.getElementById('files').innerText"))
+        self.assertIn("还没派：在 c.py 里写 z", b.evaluate(reply))
+        self.assertTrue(b.evaluate("(()=>{document.getElementById('who').click();return true})()"))
+        b.wait_for("document.querySelector('[data-f=rev-none]')?.getAttribute('aria-pressed')==='true'")
+        b.call("Page.reload", {})
+        b.wait_for(f"document.querySelector('#agents li')&&{reply}.includes('还没派：在 c.py 里写 z')&&{box}==='在 b.py 里写 y，Claude 写'")
+        b.evaluate("(()=>{const s=document.getElementById('say');s.value='';s.dispatchEvent(new Event('input'))})()")                 # not this one
+        b.wait_for("!!document.querySelector('#reply [data-f=restnext]')")
+        self.shot(b, "ask-parts-left")
+        b.evaluate("document.querySelector('#reply [data-f=restnext]').click()")
+        b.wait_for(f"{box}==='在 c.py 里写 z，Gemini 写'")
+        self.assertNotIn("还没派", b.evaluate(reply))
+        # to go on with a job: the words join what was begun there, and the file goes along
+        b.evaluate("document.querySelector('[data-f=close]')?.click()")
+        b.evaluate("document.querySelector('#jobs button, #jobs [role=button]')?.click()")
+        b.wait_for("!!document.querySelector('#job [data-f=more], #job [data-f=goon]')")
+        b.evaluate("document.querySelector('#job [data-f=more]').click()")
+        b.evaluate("(()=>{const w=document.getElementById('words');w.value='先前写的';w.dispatchEvent(new Event('input'))})()")
+        self.asked(b, "继续昨天那个活，把 x 改成 2")
+        b.evaluate("(()=>{const f=window.fetch;window.fetch=async(u,o)=>{const r=await f(u,o);if(!window.busyJob||!u.endsWith('/job'))return r;const out=await r.json();out.data.job.can=[];return new Response(JSON.stringify(out),{status:r.status})};window.busyJob=true})()")
+        self.pick(b, 0)
+        b.wait_for("document.querySelector('#toast:not([hidden])')?.innerText.includes('现在不能接着做')")        # somebody else goes on with it just now
+        self.assertEqual(b.evaluate(box), "继续昨天那个活，把 x 改成 2")
+        b.evaluate("window.busyJob=false")
+        self.pick(b, 0)
+        b.wait_for("document.getElementById('words')?.value==='先前写的\\n把 x 改成 2'")
+        self.assertEqual(b.evaluate(box), "")
+        self.assertIn("n.txt", b.evaluate("document.getElementById('job').innerText"))
+        self.assertEqual(b.evaluate("document.getElementById('files').innerText"), "")
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
     def test_later_wipe_and_going_on(self):
         b = self.page()
         text = "document.getElementById('say').value"
@@ -493,3 +549,5 @@ class TestWhatIsAskedFirst(OnThePage):
         b.call("Runtime.evaluate", {"expression": "document.getElementById('over').click()", "userGesture": True})
         self.until(lambda: self.srv.beside and self.srv.beside.last_beat)     # the page is there, with its key
         self.assertEqual(b.evaluate("location.port"), str(self.srv.port))    # and this one stays
+        b.evaluate("(()=>{window.open=()=>null;document.getElementById('over').click()})()")
+        b.wait_for("document.querySelector('#toast:not([hidden])')?.innerText.includes('浏览器拦住了')")

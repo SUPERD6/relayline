@@ -281,6 +281,10 @@ def test_what_was_clicked_wins_and_answers_only_what_it_is_about():
     ("拆成两块做，Codex 写后端，Claude 写页面", ["写后端，Codex 写", "写页面，Claude 写"]),
     ("拆成两块做，Codex 写后端 Claude 写页面", ["写后端，Codex 写", "写页面，Claude 写"]),
     ("让他们分工做：一个写导出，一个写说明", ["写导出", "写说明"]),
+    ("拆成两块，Codex 写后端，Claude 写页面", ["写后端，Codex 写", "写页面，Claude 写"]),
+    ("分工做：Codex 写导出，Claude 写说明，都不要动数据库", ["都不要动数据库，写导出，Codex 写", "都不要动数据库，写说明，Claude 写"]),
+    ("Split it: Codex writes the export, Claude the docs", ["write the export. Codex does it", "write the docs. Claude does it"]),
+    ("In two pieces, Codex the backend, Claude the page", ["do the backend. Codex does it", "do the page. Claude does it"]),
     ("分工做：opus 写后端，codex 负责页面", ["写后端，opus 写", "页面，codex 写"]),
     ("给博客加导出，分工做：Codex 写导出，要支持 CSV，Claude 写说明，不用审", ["不用审，给博客加导出，写导出，要支持 CSV，Codex 写", "不用审，给博客加导出，写说明，Claude 写"]),
     ("Split the work: Codex writes the export, Claude writes the docs", ["write the export. Codex does it", "write the docs. Claude does it"]),
@@ -288,11 +292,21 @@ def test_what_was_clicked_wins_and_answers_only_what_it_is_about():
 ])
 def test_a_job_that_is_to_be_divided_is_offered_in_parts(text, jobs):
     got = understand(text)
-    assert got["ask"]["about"] == "parts" and [p["text"] for p in got["ask"]["parts"]] == jobs and got["wish"] == {"task": text, "split": True}
+    assert got["ask"]["about"] == "parts" and [p["text"] for p in got["ask"]["parts"]] == jobs and got["wish"] == {"task": text, "split": True, **({"no_review": True} if "不用审" in text else {})}
     for job, p in zip(jobs, got["ask"]["parts"]):                                                # each is heard as one that names its AI
         one = understand(job)
         assert one["ask"] is None and bool(one["wish"].get("to")) == bool(p["who"]) and "split" not in one["wish"]
     assert understand(text, got["wish"], "0/whole")["ask"] is None
+
+
+def test_what_was_said_for_every_part_goes_with_each_and_with_the_whole():
+    for said, wish in (("别用 Gemini", {"not_these": ["antigravity"]}), ("Gemini 审", {"reviewer": {"agent": "antigravity"}}), ("不用审", {"no_review": True}), ("这次快点", {"pace": "fast"})):
+        text = f"分工做：Codex 写导出，Claude 写说明，{said}"
+        got = understand(text)
+        assert all(understand(p["text"])["wish"].items() >= wish.items() for p in got["ask"]["parts"])
+        assert understand(text, got["wish"], "0/whole") == {"wish": {"task": text, "split": True, **wish}, "ask": None, "in_task": True}
+    one, two = (understand(p["text"])["wish"]["reviewer"]["agent"] for p in understand("分工做：Codex 写导出，Gemini 审，Claude 写说明，Codex 审")["ask"]["parts"])
+    assert (one, two) == ("antigravity", "codex")
 
 
 @pytest.mark.parametrize("text", ["分工做：把支付模块换成新接口", "拆成两块做，改支付模块", "分工做：Codex 写，Claude 审，修登录"])
@@ -301,7 +315,7 @@ def test_without_a_word_on_who_does_which_part_it_is_one_job(text):
     assert got["ask"] is None and got["wish"]["split"] is True
 
 
-@pytest.mark.parametrize("text, task", [("只用 Claude，把标题改成绿色", "把标题改成绿色"), ("把标题改成绿色，只用 claude", "把标题改成绿色"), ("Only use Claude, make the title green", "make the title green"),
+@pytest.mark.parametrize("text, task", [("只用 Claude，把标题改成绿色", "把标题改成绿色"), ("把标题改成绿色，只用 claude", "把标题改成绿色"), ("Only use Claude, make the title green", "make the title green"), ("Only Claude: make the title green", "make the title green"), ("只用 Claude：把标题改成绿色", "把标题改成绿色"),
                                         ("只用 Claude 把标题改成绿色", "只用 Claude 把标题改成绿色")])
 def test_only_one_of_them(text, task):
     got = understand(text)
@@ -312,6 +326,8 @@ def test_only_one_of_them(text, task):
 
 @pytest.mark.parametrize("text, task", [
     ("今晚十二点再开始做，给首页加个页脚", "给首页加个页脚"), ("给首页加个页脚，明天早上八点再做", "给首页加个页脚"), ("明天再把首页改一下", "把首页改一下"), ("过两个小时再开始，修登录", "修登录"), ("Codex 写，23:30 开始做，修登录", "修登录"),
+    ("今天下午三点再开始做，改首页", "改首页"), ("今晚十二点，给首页加个页脚", "给首页加个页脚"), ("今晚十二点再给页脚加一行", "给页脚加一行"), ("明早八点把首页改一下", "把首页改一下"), ("把标题改成绿色，明天做", "把标题改成绿色"),
+    ("Tonight at twelve, add a footer", "add a footer"), ("Later today, fix the login", "fix the login"), ("Tomorrow fix the login", "fix the login"),
     ("Start tonight at 11 pm. Add a footer", "Add a footer"), ("Add a footer, start at midnight", "Add a footer"), ("Wait until tomorrow, fix the login", "fix the login")])
 def test_a_job_for_later_is_not_started_now_without_a_word(text, task):
     got = understand(text)
@@ -321,7 +337,8 @@ def test_a_job_for_later_is_not_started_now_without_a_word(text, task):
     assert whole == text.removeprefix("Codex 写，")                                              # those words were a part of it
 
 
-@pytest.mark.parametrize("text", ["今天把首页改了", "加一个按钮，三天后再弹出来", "晚上模式下字太暗，改一下", "三点水偏旁显示不对，修一下", "Show the banner tonight at 8", "Fix the start page", "继续优化首页", "继续按钮点不动，修一下", "Fix the continue button",
+@pytest.mark.parametrize("text", ["把标题改成绿色, 开始吧", "请 再加一个按钮", "今天再加一个按钮", "三点，第一改标题，第二改颜色", "三点建议：把标题改大", "晚上，页面太亮，改一下", "首页太长，拆成两块", "删掉所有文件里的空行", "Remove all files in dist",
+                                  "Remove everything about the old logo", "把标题改成绿色,  do it", "今天把首页改了", "加一个按钮，三天后再弹出来", "晚上模式下字太暗，改一下", "三点水偏旁显示不对，修一下", "Show the banner tonight at 8", "Fix the start page", "继续优化首页", "继续按钮点不动，修一下", "Fix the continue button",
                                   "把长单词拆成两块", "别把整个项目删掉", "加一个删掉整个项目的按钮", "把所有文件里的空行删掉", "把项目里没用的文件删掉", "删掉所有没用的文件", "rm -rf dist 这一步会报错，修一下", "Don't delete the whole project, only dist", "删除整个项目时报错，修一下"])
 def test_none_of_that_is_heard_in_other_words(text):
     assert understand(text) == {"wish": {"task": text}, "ask": None}
@@ -336,13 +353,23 @@ def test_a_job_to_go_on_with_is_asked_for(text, rest):
     assert understand(text, got["wish"], "0/as_said") == {"wish": {"task": text}, "ask": None}
 
 
-@pytest.mark.parametrize("text", ["把整个项目删掉", "把这个项目删了吧", "删掉整个仓库", "清空整个目录", "把代码全删了", "先备份，再把所有文件都删掉", "delete the whole project", "Delete everything", "Remove all the files", "跑一下 rm -rf /", "rm -rf ."])
+@pytest.mark.parametrize("text", ["把整个项目删掉", "把这个项目删了吧", "删掉整个仓库", "清空整个目录", "把代码全删了", "先备份，再把所有文件都删掉", "delete the whole project", "Delete the whole project", "delete everything in the project", "rm -rf /*", "rm -f -r .", "Delete everything", "Remove all the files", "跑一下 rm -rf /", "rm -rf ."])
 def test_wiping_a_project_is_asked_about_once_more(text):
     got = understand(text)
     assert got["ask"]["about"] == "wipe" and choices(got["wish"], got["ask"], AGENTS) == ["0/leave", "0/sure", "0/as_said"]
     assert understand(text, got["wish"], "0/sure") == {"wish": {"task": text}, "ask": None}
+    for before, then in (("继续，", "which"), ("分工做：Codex 写导出，Claude 写说明，", "parts")):                    # neither way round it
+        got = understand(before + text)
+        assert got["ask"]["about"] == "wipe" and understand(before + text, got["wish"], "0/sure")["ask"]["about"] == then
     got = understand("让 Kimi 写，" + text)
     assert got["ask"]["about"] == "wipe" and understand("让 Kimi 写，" + text, got["wish"], "0/sure")["ask"]["about"] == "unknown"             # and the rest after it
+
+
+def test_a_new_job_after_all_keeps_what_else_was_said():
+    text = "继续，Codex 写，不用审，把按钮改成绿色"
+    got = understand(text)
+    got = understand(text, got["wish"], "0/as_said")
+    assert got["wish"]["to"] == {"agent": "codex"} and got["ask"]["about"] == "no_review"
 
 
 def test_what_only_the_page_can_do_is_no_answer():

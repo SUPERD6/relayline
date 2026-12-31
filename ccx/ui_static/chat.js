@@ -82,7 +82,7 @@
   let data = null, busy = false, acting = false;
   const TEXT_MAX = 8000, open = {quota: false, pick: false, talk: false, steps: false, raw: false};
   let answer = null, sent = null, pick = {}, own = false, seq = 0, cleared = null, limit = 30;     // what came back, what was sent for it, what was clicked before it, whether the project was picked by hand
-  let queued = [];                                           // jobs of one sentence that still have to go out: each is a sentence of its own
+  let queued = [], parted = {};                              // jobs of one sentence that still have to go out: each is a sentence of its own. And what holds for all: {first, whole, pick}
   let jobId = null, job = null, opening = null, form = null, sending = null, maybe = {}, confirm = null, halted = null;        // halted: stopped to say something, asked as soon as it stands still
   const drafts = {}, keyed = new Set();                      // what is being written about a job; where a key was refused, until that went through or was emptied
 
@@ -252,9 +252,9 @@
         p = next;
       }
       const {done} = await write("start", {plan: p.plan.id});
-      bags.box = bag("box").filter(f => !used.includes(f));
+      if (!queued.length) bags.box = bag("box").filter(f => !used.includes(f));          // each of them gets the files
       let next = false;
-      if (mine === seq) { reset(); $("say").value = queued.shift() || ""; next = !!$("say").value; }
+      if (mine === seq) { reset(); next = queued.length > 0; nextPart(); }
       else if (onItsWay.box === mail && holds(mail, $("say").value)) {      // the rest is the next job: what was planned with the sent words is over, what was clicked is not
         const kept = beside;
         seq++; answer = sent = null; busy = acting; beside = {};
@@ -284,7 +284,16 @@
     if (p.cost?.usd == null) return t(has("cost_" + p.why_cost) ? "cost_" + p.why_cost : "cost_unsure", {who: name(p.by?.agent)});
     return p.cost_low == null ? t("cost", {n: usd(p.cost.usd)}) : t("cost_earlier", {low: usd(p.cost_low), high: usd(p.cost_high), runs: p.cost_runs});
   }
-  function dismissPlan() { reset(); queued = []; draw(); $("say").focus(); }
+  /* Nothing of a divided sentence went out yet: it stands there again as it was. Later on, what is left stays listed. */
+  function dismissPlan() {
+    reset();
+    if (parted.whole && $("say").value === parted.first) { $("say").value = parted.whole; pick = parted.pick; queued = []; parted = {}; }
+    draw(); $("say").focus();
+  }
+  function nextPart() { $("say").value = queued.shift() || ""; pick = $("say").value ? parted.pick || {} : {}; parted = queued.length ? {pick: parted.pick} : {}; }
+  /* What is left of a divided sentence, while there is no plan that tells of it. */
+  const leftCard = () => h("section.card", queued.map(x => h("p.note", t("rest_waits", {t: x}))), h("div.acts", !$("say").value.trim() && h("button.primary", {"data-f": "restnext", onclick: () => { reset(); nextPart(); draw(); $("say").focus(); }}, t("rest_next")),
+    h("button.quiet", {"data-f": "restdrop", onclick: () => { queued = []; parted = {}; draw(); $("say").focus(); }}, t("rest_drop"))));
   /* The command that tests the project (`tests` of the plan). It is shown as it is, and runs only after the person's click. */
   const test = {open: false, text: ""};      // another one is being picked or written
   async function testWith(more) {
@@ -332,17 +341,23 @@
       if (what === "leave") return dismissPlan();
       if (what === "job") return goOn(id, o.text);
       if (what !== "part") return replan(answer.wish, {picked: o.key});
-      answer = sent = null; pick = {}; queued = [...o.then]; $("say").value = o.text;          // a job of its own, asked for in these words
+      const {to, ...clicked} = {...pick, ...beside};                       // each part names who does it, the rest that was clicked counts for all
+      parted = {first: o.text, whole: $("say").value, pick: o.who ? clicked : {...clicked, ...(to && {to})}};
+      answer = sent = null; pick = parted.pick; queued = [...o.then]; $("say").value = o.text;          // a job of its own, asked for in these words
       return plan();
     };
     return h("section.card.ask", asks(q, q.options.length > 0), h("div.acts", q.options.map((o, i) => option(o, i, take))));
   }
   /* A job that is there goes on: what else was said stands in its form, to be looked at and sent. */
   async function goOn(id, words) {
+    const said = $("say").value, k = formKey({job: id, kind: "go_on"});
     await show(id);
     if (jobId !== id || !job) return;
-    if (job.job.can.includes("go_on")) { const k = formKey({job: id, kind: "go_on"}); if (words && !drafts[k]) drafts[k] = words; openForm(job, "go_on"); }
-    reset(); $("say").value = ""; draw();
+    if (!job.job.can.includes("go_on") || locked(k)) return toast(t("go_on_not"));
+    if (words) drafts[k] = drafts[k] ? drafts[k] + "\n" + words : words;
+    if (bag("box").length) { bags[k] = [...bag(k), ...bag("box")]; bags.box = []; }
+    if ($("say").value === said) { reset(); $("say").value = ""; }              // else something new was written meanwhile
+    form = null; openForm(job, "go_on");
   }
   const secretCard = () => h("section.card.ask", h("p.line", t("e_secret")), h("div.acts", h("button", {"data-f": "takeout", onclick: () => { answer = sent = null; draw(); $("say").focus(); }}, t("take_out")),
     h("button.quiet", {"data-f": "notsecret", "data-busy": "", onclick: () => { if (busy) return; cleared = $("say").value; plan(sent); }}, t("not_secret"))));
@@ -628,7 +643,7 @@
     put("pick", [w, here().map(a => [a.agent, a.models])], picker);
     put("files", fileSign("box"), () => [filesView("box")]);
     put("aside", aside, asideView);
-    put("reply", [answer, stray && confirm, test.open], () => [stray && confirmCard(confirm), answer && (answer.secret ? secretCard() : answer.plan ? planCard(answer) : askCard(answer.ask))]);
+    put("reply", [answer, stray && confirm, test.open, !answer && !sent && queued.length && [queued, !$("say").value.trim()]], () => [stray && confirmCard(confirm), answer && (answer.secret ? secretCard() : answer.plan ? planCard(answer) : askCard(answer.ask)), !answer && !sent && queued.length > 0 && leftCard()]);
     put("jobs", [data.jobs, data.needs, data.unread, jobId, minute], list);
     $("main").classList.toggle("open", !!(job || form)); $("job").hidden = !job && !form;
     put("jobTop", [job, data.needs, form && formKey(form), confirm, minute, innerWidth <= 1000], () => job ? jobTop() : form ? [jobHead(form.loose.ask, closeForm), form.loose.why && h("p.small", form.loose.why)] : []);
@@ -686,7 +701,7 @@
   if (left) {                      // what was written at once, the rest when ccx has said what there is
     if ($("say").value !== left.text) $("say").value = left.text + $("say").value;
     if (!left.planned) pick = left.wish; else if ($("say").value === left.text) sent = {text: left.text, wish: left.wish};
-    wanted = left.project; own = left.own; queued = left.queued || [];
+    wanted = left.project; own = left.own; queued = left.queued || []; parted = left.parted || {};
     Object.assign(drafts, Object.fromEntries(left.written)); Object.assign(unanswered, left.unanswered);
     aside = left.aside || [];
     for (const [k, l] of left.files) bags[k] = l.filter(f => f.id);
@@ -699,8 +714,8 @@
     const asked = keyed.size ? {} : Object.fromEntries(Object.entries(unanswered).filter(([, u]) => Date.now() - u.at < AGAIN_MS));
     const {task, ...picked} = wish(), planned = !!(text && (answer?.plan || sent && !answer));          // sent and no answer: a plan that is to come back
     const at = form || left?.form, done = mail && at && formKey(at) === mail.k && !written.some(([k]) => k === mail.k) && !files.some(([k]) => k === mail.k);
-    const kept = aside.filter(x => !x.secret), all = {text, queued: text ? queued : [], files, written, aside: kept, unanswered: asked, wish: planned ? wish() : picked, planned, own, project: inside(), form: at && !done ? {...at, secret: undefined} : null};
-    store(sessionStorage, LEFT, text || files.length || written.length || kept.length || all.form || all.own || Object.keys(all.wish).length || Object.keys(asked).length ? JSON.stringify(all) : "");
+    const kept = aside.filter(x => !x.secret), all = {text, queued: keyed.has("box") ? [] : queued, parted: keyed.has("box") ? {} : parted, files, written, aside: kept, unanswered: asked, wish: planned ? wish() : picked, planned, own, project: inside(), form: at && !done ? {...at, secret: undefined} : null};
+    store(sessionStorage, LEFT, text || all.queued.length || files.length || written.length || kept.length || all.form || all.own || Object.keys(all.wish).length || Object.keys(asked).length ? JSON.stringify(all) : "");
   }
   async function takeOut() {
     while (left && !data) { await new Promise(r => setTimeout(r, 1500)); await load(); }
@@ -725,7 +740,7 @@
   $("say").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $("box").requestSubmit(); } });
   /* Another sentence: what was planned and clicked for the last one is over. */
   $("say").addEventListener("beforeinput", () => changing("box", $("say")));
-  $("say").addEventListener("input", () => { typed("box", $("say")); if (!$("say").value) { keyed.delete("box"); queued = []; } if (answer || sent || busy) { seq++; answer = sent = null; pick = {}; busy = acting; later = []; beside = {}; draw(); } });
+  $("say").addEventListener("input", () => { typed("box", $("say")); if (!$("say").value) keyed.delete("box"); if (queued.length && !answer && !sent) draw(); if (answer || sent || busy) { seq++; answer = sent = null; pick = {}; busy = acting; later = []; beside = {}; draw(); } });
   const project = id => { own = true; if (busy) return later.push(() => project(id)); $("project").value = id; if (answer?.secret) sent = {...sent, ...where()}; else if (answer) again(where()); };
   $("project").addEventListener("change", () => project($("project").value));
   $("clip").addEventListener("click", () => pickFiles("box"));
@@ -739,7 +754,7 @@
     try {
       const r = await fetch("/api/overview", {method: "POST", headers: {"X-CCX-Token": key}}).catch(() => { throw fail("net"); });
       const out = await r.json().catch(() => ({}));
-      if (!r.ok) throw fail(out.error === "token" ? "ended" : r.status === 403 ? "not_allowed" : "server");
+      if (!r.ok) throw fail(out.error === "token" ? "ended" : out.away ? "away" : r.status === 403 ? "not_allowed" : "server");
       const page = window.open(out.url);
       if (page) page.opener = null; else toast(t("over_blocked"));
     } catch (e) { oops(e); }

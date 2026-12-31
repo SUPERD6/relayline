@@ -1,10 +1,10 @@
-# Chat page
+# Chat page (experimental)
 
 English · [中文](chat-page.zh.md)
 
 One box to say what you want done, and one screen of who is doing what.
 
-**This is what `ccx ui` opens.** It works on your real projects through ccx's [shared interface](api.md), itself on trial.
+**Experimental, and what `ccx ui` opens.** It works on your real projects through ccx's [shared interface](api.md), itself on trial.
 Two jobs were done with real AIs (2026-12-25, an earlier version); everything else was tried with fake AIs only. With `--demo` everything on it is made up: no AI starts, nothing is read, nothing costs.
 
 ```sh
@@ -16,7 +16,7 @@ ccx ui --overview    # the overview, the page that `ccx ui` opened before
 ```
 
 **The overview** (who works on what across projects, what waits for you, quota, this month's spend) is behind the *Overview* button at the
-top right, in a tab of its own; `ccx ui --overview` opens it directly. It is itself unchanged. `--days`, `--export` and `--demo` are about the overview, and
+top right, in a tab and with a port of its own (through an SSH tunnel, use `ccx ui --overview --port N`); `ccx ui --overview` opens it directly. It is itself unchanged. `--days`, `--export` and `--demo` are about the overview, and
 open or write it as before; `--chat` can still be typed, and `ccx ui --workbench` and `ccx demo` are unchanged. With `ui.agent_friendly` on (the layout for an AI that
 operates the computer), `ccx ui` goes on opening the overview.
 
@@ -38,7 +38,7 @@ operates the computer), `ccx ui` goes on opening the overview.
   in the job list or page header leaves your plan and selections intact.
 - **Some sentences are asked about first, not guessed:**
   - "Split it: Codex writes the export, Claude the docs": ccx cannot divide one job between several AIs yet. The page lists the parts it heard and asks which goes
-    out first; after that one, the next is put into the box and waits for your click. You can also keep it one job for one AI. Asked to split it without saying how, it says that ccx cannot do that yet.
+    out first; after that one, the next is put into the box and waits for your click. Files you added, what you clicked, and what was said for all ("no review", "not Gemini") go with each part. You can also keep it one job for one AI. Asked to split it without saying how, it says that ccx cannot do that yet.
   - "Only Claude: make the title green": Claude does it, and no other is used.
   - "Tonight at twelve, add a footer": ccx cannot start a job at a set time yet, so it asks whether to do it now or to leave it.
   - "Go on with yesterday's job": it lists the latest jobs that can go on, to click one, or to say that this is a new one.
@@ -111,7 +111,7 @@ out or say that it is none. Only the usual shapes are known: a password that loo
 
 ## Behind it
 
-The page asks and acts only through `POST /api/v1/<call>`, the [shared interface](api.md); a file goes to the page's own server first
+The page asks and acts only through `POST /api/v1/<call>`, the [shared interface](api.md); its *Overview* button asks its own server to open that page (`POST /api/overview`); a file goes to the page's own server first
 (`POST /api/attach`, `ccx/chatdesk_files.py`), which keeps it in memory until the job starts. What you say is turned into a plain request here, on the page's side
 (`ccx/chatdesk_hear.py`), and what is unclear is asked here; ccx itself gets "this task, by that AI" and hears no sentences.
 It uses all twelve calls: `look`, `changes`, `job`, `text`, `plan`, `start`, `go_on`, `stop`, `accept`,

@@ -171,7 +171,7 @@ ccx run --to codex --brief-file task.md
 | ⑤ 验收与收据 | ccx 自己重跑你的 `--check`，另一家审查改动，你给结论；收据写明 check 覆盖了哪些测试、这次派活有没有改它自己的测试 | hc2 隐藏测试 28/30（干净行 25/27） | [pg3b](docs/research/2026-11-03-pg3b-receipts.zh.md) 的 29 张 `ok_self_checked` 中 15 张隐藏测试不过，独立审查对 29 张全给 pass；这种 pass 不算做对 |
 | ⑥ 控制与恢复 | `ccx stop`、`ccx resume`、`ccx undo`、`--worktree`、自主度 L0–L2（见下） | 只靠交接文件，下一个智能体说清进度 3/3（受控运行，其中一次中途被杀） | 一个真实长会话起初失败（读到了过期的计划），修后才对 |
 | ⑦ 测量与诚实 | 跨厂商一本账、评测前查干净环境、公开基准、负结果也发布 | 一次真实运行上，API 等价花费和 Claude 自报花费差 1.5% | 价格是 API 等价价；订阅用户实际付的是额度 |
-| ⑧ 界面与上手 | `ccx ui`：[聊天页](docs/chat-page.zh.md)，说你要做什么；还有总览，一个项目一张图（智能体和它们的对话、记忆连到收据、收据、本周花费）；`ccx demo` 不用账号；`ccx setup` 和 `ccx doctor` | 还没有实测（没做过用户研究） | 在 ccx 自己的测试之外，真实使用还很少 |
+| ⑧ 界面与上手 | `ccx ui`：[聊天页](docs/chat-page.zh.md)（实验性），说你要做什么；还有总览，一个项目一张图（智能体和它们的对话、记忆连到收据、收据、本周花费）；`ccx demo` 不用账号；`ccx setup` 和 `ccx doctor` | 还没有实测（没做过用户研究） | 在 ccx 自己的测试之外，真实使用还很少 |
 
 这些数字在 [docs/measured.zh.md](docs/measured.zh.md) 里的位置：②③在[单个功能的最好情况](docs/measured.zh.md#best-case-features)；④⑤在 [hc1](docs/measured.zh.md#hold-out-set-hc1-2026-10-29) 和 [hc2](docs/measured.zh.md#hc2)；⑥在 [2026-10-24 那张表](docs/measured.zh.md#measured-2026-10-24)；⑦在[省了多少，怎么算](docs/measured.zh.md#how-savings-measured)。
 
@@ -205,7 +205,7 @@ sonnet 当主导，隐藏测试，子智能体是 Codex gpt-6-luna low。内置�
 - **收据多常错：** #223 之前审计 8/209 = 3.8%。这 8 张收据说对，隐藏测试却没过，因为 check 通过了，但没有测到隐藏测试要求的内容。反过来，说错的 51 张收据里有 47 张实际是对的，多数是审查没过（[收据误报审计](docs/research/2026-10-31-verdict-audit.zh.md)）。hc2 这轮 19 张普通 ok 没有误报，95% 上界约 15%，只有 6 张 status=done，不能证明低于 2%。[pg3b](docs/research/2026-11-03-pg3b-receipts.zh.md) 的 29 张自检收据审查全 pass，其中 15 张隐藏测试不过，普通 ok 为 0 张、证据不足。
 - **目前的真实使用：** 几乎没有。一周里真实 hub 记了 283 次运行，只有 5 次（3 到 5 个任务）是 ccx 自测之外的活
   （[dogfood](docs/research/2026-10-31-dogfood.zh.md)，真实使用，不是对照实验；[数字](docs/measured.zh.md#real-use)）。
-- **跨厂商一本账：** 每次子智能体运行以及它自己开的子会话，Claude 和 Codex 记在同一本账上（[CHANGELOG](CHANGELOG.md) 记了 2026-10-30 用 codex-cli 0.164.0 做过一次实机核对；它的原始数字没有保存在仓库里，所以这里不引用任何数目，[状态](docs/measured.zh.md#one-ledger)）。Claude Code 自己有 `/context` 和 `/cost` 看它自己这个会话；ccx 多给的是两家共用的一本账，加上主导每轮重读内容的分部分明细（从主导自己的会话文件读，不在账本里；`ccx lead --breakdown`，以及 `ccx ui` 的“实测与 token 去向”页面）。
+- **跨厂商一本账：** 每次子智能体运行以及它自己开的子会话，Claude 和 Codex 记在同一本账上（[CHANGELOG](CHANGELOG.md) 记了 2026-10-30 用 codex-cli 0.164.0 做过一次实机核对；它的原始数字没有保存在仓库里，所以这里不引用任何数目，[状态](docs/measured.zh.md#one-ledger)）。Claude Code 自己有 `/context` 和 `/cost` 看它自己这个会话；ccx 多给的是两家共用的一本账，加上主导每轮重读内容的分部分明细（从主导自己的会话文件读，不在账本里；`ccx lead --breakdown`，以及 `ccx ui --overview` 的“实测与 token 去向”页面）。
 - **诚实测量：** 负结果也公开（所有和自己做对比过的轮次里 ccx 都更慢；小任务上没省；开发集上精简用法的内置子智能体比它便宜），每个数字带限制，基准可以重跑：题目、隐藏测试、脚本和我们脱敏后的结果行都在 [bench/](bench/README.zh.md)（公开之后，留出集就不再是留出集）；每个数字和它的限制见 [docs/measured.zh.md](docs/measured.zh.md)。
 - **局限：** 留出集只有 10 个任务、只测了 sonnet 主导，金额是 API 等价价，“未见更差”不是统计意义上的非劣检验。开发集的
   任务也在修 ccx 时用过；主导自己做只跑了第一轮；第 5 轮早于干净环境检查。全部数字（包括不利的，

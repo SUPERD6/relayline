@@ -3750,9 +3750,10 @@ class UI:
         """The address of the overview. The one that was opened from here before, while it is still up."""
         with self.lock:
             if not self.beside or self.beside.why_stopped:
-                self.beside = self._overview()
-                self.beside.at = threading.Thread(target=self.beside.serve, daemon=True)
-                self.beside.at.start()
+                it = self._overview()
+                it.at = threading.Thread(target=it.serve, daemon=True)
+                it.at.start()
+                self.beside = it
             return self.beside.url
 
     def serve(self) -> str:

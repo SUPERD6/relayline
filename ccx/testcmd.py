@@ -429,7 +429,7 @@ class _Behind:
             t = t.partition("=")[2] if t.startswith("-") and "=" in t else t
             names = [t]
             if t.startswith("NODE_OPTIONS="):
-                names = [y + x for y in t.partition("=")[2].split() if y[0] != "-" for x in ("", ".js", ".mjs", ".cjs", ".ts", "/index.js")]
+                names = [y + x for z in t.partition("=")[2].split() if (y := z.partition("=")[2] if z[0] == "-" else z) for x in ("", ".js", ".mjs", ".cjs", ".ts", "/index.js")]
             elif before == "-m":
                 names = [t.replace(".", "/") + ".py", t.replace(".", "/") + "/__main__.py"]
             elif i == first:                               # Windows takes gradlew.bat for `gradlew`
