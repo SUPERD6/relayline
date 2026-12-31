@@ -136,6 +136,15 @@ class TestTasks(unittest.TestCase):
         self.assertTrue(c.ask("show", id=rid, wait=True)["isError"])
         self.assertEqual(c.ask("run", task="look at it. practice: slow 1", to="codex", mode="read")["resultType"], "complete")
 
+    def test_a_job_that_needs_the_person_is_told_at_once(self):
+        c = self.client("--tasks", "--ask")
+        rid = c.call("run", task="add a file", to="codex", mode="write")["id"]
+        began, said = time.monotonic(), c.ask("show", id=rid, wait=600)
+        self.assertEqual((said["resultType"], data(said)["state"]), ("complete", "needs the person"))
+        self.assertLess(time.monotonic() - began, 20)
+        end = c.rpc("tasks/get", taskId=f"job:{rid}:{int(time.time())}")["result"]      # and so to one who waited as it came to that
+        self.assertEqual((end["status"], end["result"]), ("completed", {k: said[k] for k in ("content", "isError")}))
+
     def test_to_wait_no_longer_does_not_stop_the_job(self):
         c = self.client("--tasks")
         rid = self.slow(c, 20)
