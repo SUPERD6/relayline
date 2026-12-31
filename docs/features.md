@@ -2648,15 +2648,24 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     work.
 - One command that gets every new worktree ready before its agent starts (experimental: tried with stand-in AI tools only):
   `ccx project prepare "npm ci"`. `ccx project prepare` shows it, `--off` stops it. **Without one nothing runs**, as before.
+  It holds for the repository: said in one worktree, it runs in every new one, also of a bare repository.
   - It is kept in ccx's own folder, not in the project: nothing in a repository can switch one on. A sub-agent cannot set
     it; when the AI you talk to does, you are asked or told, as for other settings that let more happen by themselves.
   - It runs in the new worktree as a check does: without the keys that checks do not get, for at most 15 minutes, and `ccx stop`
     ends it. What it prints is kept in the run's folder as `prepare.stdout.log` and `prepare.stderr.log`.
   - When it does not end well, no agent starts and nothing is spent; it says what the command printed. A piece of a list
-    stays waiting. The new worktree stays there to look at; `ccx project prune` lists it.
-  - When the project makes something else of the command than when you gave it (the script it starts, or a script of
-    `package.json`, was changed), it does not run and no agent starts until you give it again. Packages that a changed lock
-    file names are not looked at.
+    stays waiting. The new worktree stays there to look at; `ccx project prune` lists it. A yes for this one run is used up by then.
+  - The same when it changed files that git does not ignore: they would be taken for the agent's work and committed with it.
+    `npm install` may rewrite the lock file, `npm ci` does not.
+  - When the project makes something else of the command than when you gave it (the script it starts was changed, or this
+    branch has another one), it does not run and no agent starts. The message names what differs and how to agree to it as it is
+    there (`--cwd` with that worktree); what you agreed to before still holds for the other branches.
+  - Of `npm ci`, `yarn`, `pnpm install`, `uv sync`, `pip install -e .` and their like only what they start of the project's own
+    counts: scripts such as `postinstall` and the files these name, `setup.py`, how `pyproject.toml` says it is built, settings such
+    as `.npmrc`. Not looked at: what such a script file loads in its turn, and the packages that a changed lock file names.
+  - husky and simple-git-hooks are told to leave git's hooks alone there (`HUSKY=0`; tried with real npm and husky 9). Another tool
+    that sets hooks up makes ccx hold the repository until you have looked, as after a check.
+  - The clean copies made for `[check] baseline` and `sensitivity` do not get it: a check that fails there says `unknown`.
   - With such a command, dependency folders named in `.worktreeinclude` are not linked: `npm ci` would empty the main
     checkout's through the links. The other files are brought.
   - `ccx run --worktree --dry-run` shows it. A resumed run goes on in its worktree and does not run it again.

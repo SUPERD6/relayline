@@ -1542,14 +1542,22 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   - `[check] baseline` 和 `sensitivity` 用的干净副本也带上同样的文件，照干活之前的那份名单带。
 - 新 worktree 里先跑一条准备命令，再让 AI 开工（实验性：只用替身 AI 工具试过）：`ccx project prepare "npm ci"`。
   `ccx project prepare` 看现在是哪条，`--off` 停掉。**没设就什么都不跑**，和以前一样。
+  它管整个仓库：在一个 worktree 里设，每个新 worktree 都跑，裸仓库也行。
   - 这条命令记在 ccx 自己的文件夹里，不在项目里，所以仓库里的东西打不开它。子智能体设不了；和你说话的那个 AI 来设时，
     会先问你或告诉你，和别的「让更多事自己发生」的设置一样。
   - 它在新 worktree 里跑，和验收命令一个跑法：检查拿不到的密钥它也拿不到，最多 15 分钟，`ccx stop` 能停。它打印的东西留在这次
     运行的文件夹里：`prepare.stdout.log` 和 `prepare.stderr.log`。
   - 没跑成就不让 AI 开工，不花额度，并说出命令打印了什么。单子里的件留在原位等着。新 worktree 留在那里给你看，
-    `ccx project prune` 会列出它。
-  - 命令背后的东西和你设的时候不一样了（它启动的脚本、`package.json` 里的脚本被改过），就不跑，AI 也不开工，等你重新设一次。
-    锁文件改了以后装的是哪些包，它不看。
+    `ccx project prune` 会列出它。给这一次运行的同意到这时已经用掉了。
+  - 命令改了 git 没忽略的文件，也一样不开工：不然会被当成 AI 干的活一起提交。`npm install` 可能改写锁文件，`npm ci` 不会。
+  - 命令背后的东西和你设的时候不一样（它启动的脚本被改过，或这条分支上是另一个），就不跑，AI 也不开工。提示会写明哪里不同，
+    以及怎样按那边的样子同意（`--cwd` 写那个 worktree）；你以前同意过的，在别的分支上照样算数。
+  - `npm ci`、`yarn`、`pnpm install`、`uv sync`、`pip install -e .` 这类安装命令，只看它们会启动的项目自己的东西：`postinstall`
+    这类脚本和脚本里写到的文件、`setup.py`、`pyproject.toml` 里怎么构建、`.npmrc` 这类设置。不看的：那些脚本文件又加载了什么，
+    锁文件改了以后装的是哪些包。
+  - 在那里会告诉 husky 和 simple-git-hooks 别装 git 钩子（`HUSKY=0`；用真的 npm 和 husky 9 试过）。别的装钩子的工具会让 ccx
+    先停住这个仓库，等你看过，和验收命令改了钩子时一样。
+  - 给 `[check] baseline` 和 `sensitivity` 用的干净副本里不跑它：检查在那里没过，就写 `unknown`。
   - 设了这条命令，`.worktreeinclude` 里点名的依赖文件夹就不链接了：`npm ci` 会顺着链接把主检出里的清空。其他文件照带。
   - `ccx run --worktree --dry-run` 会显示它。接着做的运行留在原来的 worktree 里，不会再跑一遍。
 - 子智能体不能再派子智能体（看 `CCX_DEPTH`，也看这条命令上面的进程）。`[defaults] max_depth = 2`（实验性：只用假智能体 CLI 核对过）允许它再派一层，这时任务开头会写明：只能用 `ccx run` 派，还能派几层。只读任务和带 `--no-subagents` 的，照旧写不许转派。别的权限 ccx 不会替你放开：按出厂设置，Claude 子智能体不许运行 `ccx`（要在 `[permissions.claude] write` 里加 `Bash(ccx:*)`），Codex 的沙箱也不让 `ccx run` 写 ccx 自己的文件夹、不让联网。被拒时，开头的话让它自己做那一部分。

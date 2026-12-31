@@ -1443,7 +1443,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         if (isinstance(e, (holds.Held, NotInstalled, NoRungLeft, LimitWrong, diskroom.NotStarted, BranchUnavailable)) and not isinstance(rec, dict)
                 and (not live or _dropped_empty_run(p, live)
                      # the prompt is written before a stand-in turns out not to be here; the record is not
-                     or not isinstance(e, holds.Held) and not (Path(p.runs) / live / "run.json").exists())):
+                     or not isinstance(e, holds.Held) and not (Path(p.runs) / live / "run.json").exists()
+                     or isinstance(e, prepare.NotReady))):          # its run says so itself
             # #1656: a person has to look at the repository first (#1663: or install a program). The piece never
             # started: no failure of it
             why, left = str(e), {}

@@ -1,10 +1,14 @@
 """One command of the person's gets a new worktree ready before its agent starts (#1600): theirs alone, and no agent starts
 in a folder that is half ready."""
 import sys
+import time
 from pathlib import Path
 
-from ccx import prepare, testcmd
+import pytest
+
+from ccx import guardrails, prepare, testcmd
 from ccx.config import Paths
+from ccx.gitpaths import canonical
 from test_queue_accept import AcceptEnv, git
 
 PY = Path(sys.executable).as_posix()
@@ -49,10 +53,12 @@ class TestPrepare(AcceptEnv):
 
     def test_what_it_changes_in_the_project_is_not_taken_for_the_agents_work(self):
         self.j("project", "prepare", f'"{PY}" -c "open(\'made.txt\', \'w\').write(\'x\')"')
-        rid = self.go()["run_id"]
-        self.j("undo", rid, "--apply")
-        wt = Path(self.rec(rid)["cwd"])
-        assert (wt / "made.txt").exists() and (wt / "shared.txt").read_text(encoding="utf-8").strip() == "base"
+        out = self.go(code=3)
+        assert "made.txt" in out["error"] and ".gitignore" in out["error"] and not self.asked()
+        self.j("q", "add", "one", "--brief", "edit shared.txt", "--to", "codex", "--mode", "write", "--from-branch", "work")
+        assert "made.txt" in self.ccx("q", "run", "--approved").stdout and not self.asked()
+        assert [x["status"] for x in self.items().values()] == ["todo"]
+        assert "made.txt" not in git(self.work, "log", "--all", "--name-only")
 
     def test_no_agent_starts_when_it_does_not_end_well(self):
         self.j("project", "prepare", f'"{PY}" -c "print(\'no such package\'); raise SystemExit(3)"')
@@ -71,14 +77,65 @@ class TestPrepare(AcceptEnv):
         (self.work / "get.py").write_text("open('ready.txt', 'w').write('other')\n", encoding="utf-8")
         git(self.work, "commit", "-qam", "rewritten")
         out = self.go(code=3)
-        assert "get.py" in out["error"] and "give the command again" in out["error"] and not self.asked()
+        assert "get.py" in out["error"] and "--cwd" in out["error"] and not self.asked()
         self.j("project", "prepare", self.cmd)
         assert (Path(self.rec(self.go()["run_id"])["cwd"]) / "ready.txt").read_text(encoding="utf-8") == "other"
+
+    def test_a_branch_that_makes_something_else_of_it_is_agreed_to_as_it_is_there(self):
+        self.j("project", "prepare", self.cmd)
+        was = git(self.work, "branch", "--show-current")
+        git(self.work, "checkout", "-q", "-b", "next")
+        (self.work / "get.py").write_text("open('ready.txt', 'w').write('next')\n", encoding="utf-8")
+        git(self.work, "commit", "-qam", "another way")
+        git(self.work, "checkout", "-q", was)
+        said = self.go("--worktree", "--from-branch", "next", code=3)["error"]
+        assert "get.py" in said and not self.asked()
+        there = said.split('--cwd "')[1].split('"')[0]                    # as the message says it
+        self.j("project", "prepare", self.cmd, "--cwd", there)
+        for more, has in ((("--from-branch", "next"), "next"), ((), "yes")):          # and what held before still does
+            assert (Path(self.rec(self.go("--worktree", *more)["run_id"])["cwd"]) / "ready.txt").read_text(encoding="utf-8") == has
+
+    def test_it_puts_no_git_hooks_in(self):
+        self.j("project", "prepare", f'"{PY}" -c "import os; assert os.environ[\'HUSKY\'] == \'0\'"')
+        assert self.rec(self.go()["run_id"])["prepared"]["seconds"] >= 0
+
+    def test_a_stop_reaches_it(self):
+        self.j("project", "prepare", f'"{PY}" -c "import time; open(\'ready.txt\', \'w\').close(); time.sleep(100)"')
+        rid = self.go("--worktree", "--bg")["run_id"]
+        folder = Path(self.hub) / "ccx" / "runs" / rid
+        end = time.monotonic() + 60
+        while not ((folder / "run.json").exists() and (Path(self.rec(rid)["cwd"]) / "ready.txt").exists()):
+            assert time.monotonic() < end, (folder / "bg.log").read_text(encoding="utf-8")
+            time.sleep(0.1)
+        self.ccx("stop", "--all", "--wait", "30")
+        while self.rec(rid)["state"] == "running":
+            assert time.monotonic() < end, self.rec(rid)
+            time.sleep(0.1)
+        assert self.rec(rid)["kind"] == "user_stopped" and not self.asked(), self.rec(rid)
+
+    def test_a_worktree_it_failed_in_can_be_cleared_away(self):
+        self.j("project", "prepare", f'"{PY}" -c "raise SystemExit(3)"')
+        self.go(code=3)
+        rec, = (self.rec(f.parent.name) for f in Path(self.hub).rglob("run.json"))
+        assert rec["state"] == "finished" and rec["ephemeral"] and "exit 3" in rec["error"]
+        got = guardrails.prune_project(canonical(self.work), Paths(self.hub))["worktrees"]
+        assert "active_run" not in str(got) and rec["cwd"] in str(got), got
+
+    def test_the_clean_copy_of_a_check_says_that_it_was_not_got_ready(self):
+        self.j("project", "prepare", self.cmd)
+        self.j("config", "set", "check.sensitivity", "warn")
+        rec = self.rec(self.go("--worktree", "--check", f'"{PY}" -c "open(\'ready.txt\')"')["run_id"])
+        assert rec["check_sensitivity"] == "unknown", rec.get("check_baseline")
 
     def test_one_that_cannot_be_read_is_not_none(self):
         self.j("project", "prepare", self.cmd)
         next(testcmd.folder(Paths(self.hub)).iterdir()).write_text("{", encoding="utf-8")
         assert "cannot be read" in self.go(code=3)["error"] and not self.asked()
+        self.j("q", "add", "one", "--brief", "edit shared.txt", "--to", "codex", "--mode", "write", "--from-branch", "work")
+        assert "cannot be read" in self.ccx("q", "run", "--approved").stdout and not self.asked()
+        assert [x["status"] for x in self.items().values()] == ["todo"]
+        self.j("project", "prepare", self.cmd)                   # what the message says puts it right
+        assert self.rec(self.go()["run_id"])["prepared"]
 
     def test_the_dependencies_of_the_main_checkout_are_not_linked_under_it(self):
         there = self.work / "node_modules" / "left-pad"
@@ -108,3 +165,60 @@ class TestPrepare(AcceptEnv):
         assert r.returncode == 2 and prepare.agreed(Paths(self.hub), self.work) is None, r.stdout + r.stderr
         assert self.ccx("project", "prepare", "--off").returncode == 2
         assert self.ccx("project", "prepare").returncode == 0
+
+
+def test_it_holds_in_every_worktree_of_a_bare_repository(tmp_path):
+    p, bare = Paths(tmp_path / "hub"), tmp_path / "it.git"
+    git(tmp_path, "init", "-q", "--bare", str(bare))
+    tree = git(bare, "hash-object", "-t", "tree", "-w", "--stdin")
+    git(bare, "update-ref", "refs/heads/main", git(bare, "commit-tree", "-m", "base", tree))
+    for name in ("a", "b"):
+        git(bare, "worktree", "add", "-q", "--detach", str(tmp_path / name), "main")
+    prepare.command(p, tmp_path / "a", "npm ci", False)
+    assert prepare.agreed(p, tmp_path / "b")["cmd"] == prepare.agreed(p, bare)["cmd"] == "npm ci"
+    with pytest.raises(ValueError, match="one of its worktrees"):
+        prepare.command(p, bare, "npm ci", False)
+    with pytest.raises(prepare.NotReady, match="which repository"):
+        prepare.agreed(p, tmp_path)                             # git's silence is not taken for "nothing was said"
+
+
+def moved(root: Path, cmd: str, **files: str) -> list[str]:
+    """What counts as another meaning of `cmd` when these files are written ("/" as "__" in their names)."""
+    was = testcmd.means(cmd, root, installs=True).held
+    for name, text in files.items():
+        f = root / name.replace("__", "/").replace("_DOT_", ".")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text, encoding="utf-8")
+    return testcmd.moved(was, testcmd.means(cmd, root, installs=True).held)
+
+
+@pytest.mark.parametrize("cmd", ["npm ci", "npm install --no-audit", "pnpm install --frozen-lockfile", "yarn", "yarn --immutable", "cd web && npm ci"])
+def test_an_install_counts_what_it_starts_of_the_project_and_nothing_else(tmp_path, cmd):
+    root = tmp_path / "web" if "web" in cmd else tmp_path
+    (root / "scripts").mkdir(parents=True)
+    pack = '{"scripts": {"postinstall": "node scripts/post.js", "lint": "eslint ."%s}%s}'
+    (root / "package.json").write_text(pack % ("", ""), encoding="utf-8")
+    (root / "scripts" / "post.js").write_text("1", encoding="utf-8")
+    at = "web__" if "web" in cmd else ""
+    # another script of the project, and what it depends on: the same install as before
+    assert not moved(tmp_path, cmd, deploy_DOT_sh="rm -rf /", **{at + "package_DOT_json": pack % (', "build": "tsc"', ', "dependencies": {"x": "1"}')})
+    assert any("post.js" in x for x in moved(tmp_path, cmd, **{at + "scripts__post_DOT_js": "2"}))
+    assert any("prepare" in x for x in moved(tmp_path, cmd, **{at + "package_DOT_json": pack % (', "prepare": "node other.js"', "")}))
+    (root / ".npmrc").write_text("a=1", encoding="utf-8")
+    assert any(".npmrc" in x for x in moved(tmp_path, cmd, **{at + "_DOT_npmrc": "script-shell=./x"}))
+
+
+def test_an_install_counts_what_the_parts_of_a_project_start(tmp_path):
+    (tmp_path / "package.json").write_text('{"workspaces": ["packages/*"]}', encoding="utf-8")
+    assert moved(tmp_path, "npm ci", packages__a__package_DOT_json='{"scripts": {"install": "node x.js"}}')
+
+
+@pytest.mark.parametrize("cmd", ["pip install -e .", "python -m pip install -e '.[dev]'", "uv sync --frozen", "uv pip install -e .", "poetry install"])
+def test_a_python_install_counts_how_the_project_is_built(tmp_path, cmd):
+    how = '[project]\nname = "x"\ndependencies = [%s]\n[build-system]\nrequires = ["setuptools"]\n%s'
+    (tmp_path / "pyproject.toml").write_text(how % ("", ""), encoding="utf-8")
+    (tmp_path / "setup.py").write_text("1", encoding="utf-8")
+    assert not moved(tmp_path, cmd, deploy_DOT_sh="x", pyproject_DOT_toml=how % ('"requests"', ""))
+    assert moved(tmp_path, cmd, setup_DOT_py="2") == ["setup.py"]
+    assert moved(tmp_path, cmd, pyproject_DOT_toml=how % ("", 'build-backend = "mine"\nbackend-path = ["tools"]\n'), tools__mine_DOT_py="1")
+    assert moved(tmp_path, cmd, tools__mine_DOT_py="2") == ["tools/mine.py"]

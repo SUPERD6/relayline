@@ -1,76 +1,148 @@
 """One command of the person's that gets a new worktree ready before its agent starts, such as `npm ci`.
 
-They say it once for a project (`ccx project prepare "npm ci"`), and it is kept as the tests they clicked are (testcmd.py): in
-the hub, never in the project, so nothing in a repository can switch one on. It runs as a check does (`workspace.run_check`:
-the same environment, limits and logs) and only while the project makes the same of it as when they said it. When it does not
+They say it once for a repository (`ccx project prepare "npm ci"`), and it is kept as the tests they clicked are (testcmd.py):
+in the hub, never in the project, so nothing in a repository can switch one on. It runs as a check does (`workspace.run_check`:
+the same environment, limits and logs) and only where the project makes the same of it as when they said it. When it does not
 end well no agent starts: one in a folder that is half ready would only spend tokens on finding that out."""
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 
-from . import diskroom, guardrails, testcmd
+from . import diskroom, gitpaths, ledger, printed, testcmd
 from .config import Paths
 from .lang import Keyed
+from .runners import git_exe, real_objects
 from .workspace import run_check
 
-KIND = ".prepare"                    # behind the project's name in the folder of what was agreed to
+KIND = ".prepare"                    # behind the repository's name in the folder of what was agreed to
 MINUTES = 15
+KEPT = 20                            # ways that the project's branches make something of it, each agreed to
+# An install may put git hooks in too, new ones in each worktree, and ccx then holds the repository until a person has looked.
+# The agent does not commit there: these leave them out (husky, simple-git-hooks).
+NO_HOOKS = {"HUSKY": "0", "SKIP_INSTALL_SIMPLE_GIT_HOOKS": "1"}
 
 
 class NotReady(diskroom.NotStarted):
     """The new worktree could not be made ready."""
 
 
-def _project(cwd: Path) -> Path | None:
-    """The main checkout: what is said there or in a worktree of it holds for all of them. None outside git."""
-    here = guardrails.checkouts(cwd)
-    return next((x for x in here if (x / ".git").is_dir()), here[0] if here else None)
+def _asked(cwd: Path, *args: str) -> str | None:
+    r = subprocess.run([git_exe(cwd), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
+                       stdin=subprocess.DEVNULL, env=real_objects())
+    return None if r.returncode else r.stdout
+
+
+def _repo(cwd: Path) -> Path | None:
+    """What all worktrees of it share, also those of a bare repository or a submodule: what is said in one holds in all of
+    them. None: git does not say."""
+    said = _asked(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return gitpaths.canonical(said.rstrip("\r\n")) if said else None
 
 
 def agreed(p: Paths, cwd: Path) -> dict | None:
-    """What the person said for this project: {"cmd", "means"}, None when nothing."""
-    if not testcmd.folder(p).is_dir():
+    """What the person said for this repository: {"cmd", "means", "also"}, None when nothing. NotReady: that cannot be read."""
+    if not any(testcmd.folder(p).glob(f"*{KIND}.json")):
         return None                                         # git is not asked for a hub where nothing was ever said
-    try:
-        return testcmd.clicked(p, root, KIND) if (root := _project(cwd)) else None
-    except Keyed as e:
-        raise ValueError(str(e)) from e
+    if not (repo := _repo(cwd)):
+        raise NotReady(f"no agent was started: git does not say which repository {cwd} is of, so ccx cannot tell whether a command gets "
+                       "its new worktrees ready")
+    for left in range(9, -1, -1):
+        try:
+            return testcmd.clicked(p, repo, KIND)
+        except Keyed as e:
+            if not left or not isinstance(e.__cause__, PermissionError):          # Windows: while another ccx replaces it
+                raise NotReady(f"no agent was started: {e}, then give the command again with `ccx project prepare`") from e
+            time.sleep(0.05)
 
 
 def command(p: Paths, cwd: Path, cmd: str | None, off: bool) -> dict:
-    """`ccx project prepare`."""
-    if not (root := _project(cwd)):
+    """`ccx project prepare`. A command is agreed to as the checkout at `cwd` has the scripts behind it; the same one said again
+    in another checkout holds as well as before in the others."""
+    if not (repo := _repo(cwd)):
         raise ValueError(f"{cwd} is not in a git repository: only a new worktree is prepared")
     if cmd is not None and off:
         raise ValueError("give a command or --off, not both")
     if off:
-        testcmd.forget(p, root, KIND)
+        testcmd.forget(p, repo, KIND)
     elif cmd is not None:
+        if not (top := _asked(cwd, "rev-parse", "--show-toplevel")):
+            raise ValueError(f"{cwd} has no files of the project: say it in one of its worktrees")
         try:
             cmd = testcmd.typed(cmd)
         except Keyed as e:
             raise ValueError(str(e)) from e
-        testcmd.agree(p, root, cmd, testcmd.means(cmd, root).held, KIND)
-    now = agreed(p, root)
-    return {"project": str(root), "prepare": now and now["cmd"]}
+        try:
+            was = testcmd.clicked(p, repo, KIND)
+        except Keyed:                                       # a broken one is what this puts right
+            was = None
+        now = testcmd.means(cmd, Path(top.rstrip("\r\n")), installs=True).held
+        also = [x for x in (was["means"], *was.get("also", ())) if x != now] if was and was["cmd"] == cmd else []
+        testcmd.agree(p, repo, cmd, now, KIND, also=also[:KEPT])
+    now = agreed(p, cwd)
+    return {"project": str(repo.parent if repo.name == ".git" else repo), "prepare": now and now["cmd"]}
 
 
-def run(was: dict, wt: Path, run_dir: Path) -> dict:
-    """Run it in the new worktree. {"cmd", "seconds"}, or NotReady: then nothing else is started."""
-    cmd = was["cmd"]
-    if names := testcmd.moved(was["means"], testcmd.means(cmd, wt).held):
-        more = f" (+{len(names) - testcmd.SHOWN})" if len(names) > testcmd.SHOWN else ""
-        raise NotReady(f"no agent was started: what stands behind the prepare command `{cmd}` is not the same in {wt} as when you agreed to "
-                           f"it: {', '.join(names[:testcmd.SHOWN])}{more}. Look at that; if it is right, give the command again with `ccx project prepare`")
-    print(f"ccx: preparing {wt}: {cmd}", file=sys.stderr)
-    out = run_check(cmd, wt, MINUTES * 60, log_dir=run_dir, log_name="prepare", stop_file=run_dir / "stop.request")
+def _moved(was: dict, wt: Path) -> list[str]:
+    """What stands behind it here and is in no way as the person agreed to it, by name."""
+    now = testcmd.means(was["cmd"], wt, installs=True).held
+    return min((testcmd.moved(x, now) for x in (was["means"], *was.get("also", ()))), key=len)
+
+
+def _changes(wt: Path) -> set[str]:
+    """What git would take for work done in it."""
+    if (said := _asked(wt, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")) is None:
+        raise NotReady(f"no agent was started: git does not say what is changed in {wt}, so ccx cannot tell what the prepare command changes")
+    return {x[3:] for x in said.split("\0") if x}
+
+
+def _some(names: list[str]) -> str:
+    return ", ".join(names[:testcmd.SHOWN]) + (f" (+{len(names) - testcmd.SHOWN})" if len(names) > testcmd.SHOWN else "")
+
+
+def _run(p: Paths, wt: Path, run_dir: Path, said: str) -> dict | None:
+    was = agreed(p, wt)
+    if not was or was["cmd"] != said:
+        raise NotReady(f"no agent was started: the prepare command `{said}` is another one by now")
+    if names := _moved(was, wt):
+        raise NotReady(f"no agent was started: what stands behind the prepare command `{said}` is not the same in {wt} as where you agreed to "
+                       f"it: {_some(names)}. Look at that; if it is right, agree to it as it is there: the same `ccx project prepare` "
+                       f"command with `--cwd {printed.folder(wt)}`. Then start this again")
+    print(f"ccx: run {run_dir.name}: getting {wt} ready: {said}", file=sys.stderr, flush=True)
+    before = _changes(wt)
+    out = run_check(said, wt, MINUTES * 60, log_dir=run_dir, log_name="prepare", env={**os.environ, **NO_HOOKS}, stop_file=run_dir / "stop.request")
+    if out.get("stopped"):
+        return None
     if not out["passed"]:
-        raise NotReady(f"no agent was started: the prepare command `{cmd}` did not end well in {wt} (exit {out['exit']}, "
-                           f"{out['seconds']}s): {out['tail'].strip()}\n(all it printed: {run_dir})")
-    return {"cmd": cmd, "seconds": out["seconds"]}
+        raise NotReady(f"no agent was started: the prepare command `{said}` did not end well in {wt} (exit {out['exit']}, "
+                       f"{out['seconds']}s): {out['tail'].strip()}\n(all it printed: {run_dir})")
+    if made := sorted(_changes(wt) - before):
+        raise NotReady(f"no agent was started: the prepare command `{said}` changed files that git does not ignore, and they would be taken for "
+                       f"the agent's work: {_some(made)}. Use a command that leaves them alone (`npm ci`, `uv sync --frozen`), or put what it "
+                       "makes in .gitignore")
+    return {"cmd": said, "seconds": out["seconds"], **{k: out[k] for k in ("own_files_longer", "git_config_changed") if out.get(k)}}
 
 
-def for_agent(done: dict | None) -> str:
-    """What the sub-agent has to know, behind the sentence about its permissions."""
-    return f"; `{done['cmd']}` has already run in this worktree" if done else ""
+def ready(p: Paths, record: dict, run_dir: Path) -> None:
+    """Run it in the new worktree, once the run can be seen and stopped. NotReady: nothing else is started, and the run has
+    ended. A stop meanwhile is left for the run, which looks for one before it starts an agent."""
+    was = record.get("prepared")
+    if not was or "seconds" in was:                         # none, or the run that this one goes on from had it done
+        return
+    try:
+        if done := _run(p, Path(record["cwd"]), run_dir, was["cmd"]):
+            record["prepared"] = done
+    except NotReady as e:
+        # no session, no spend: not a piece of work in stats or the ui
+        record.update(state="finished", ok=False, kind="refused", error=str(e), ephemeral=True,
+                      result={"status": "refused", "summary": str(e), "next_step": "put right what it names, then run this task again"})
+        ledger.write_record(run_dir, record)
+        raise
+
+
+def for_agent(has: dict | None) -> str:
+    """What the sub-agent has to know, behind the sentence about its permissions; it starts only when that is done."""
+    return f"; `{has['cmd']}` has already run in this worktree" if has else ""

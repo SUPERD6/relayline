@@ -41,6 +41,10 @@ LOCKS = (("pnpm-lock.yaml", "pnpm test"), ("yarn.lock", "yarn test"), ("bun.lock
 PACKAGES = {"npm", "pnpm", "yarn", "bun"}
 STARTERS = PACKAGES | {"npm-run-all", "npm-run-all2", "run-s", "run-p", "concurrently"}          # what starts scripts of package.json
 OWN = {"ci", "install", "i", "add", "remove", "update", "up", "upgrade", "pack", "publish", "link", "rebuild", "exec", "x", "dlx", "create", "init", "audit"}
+# these get what the project depends on, and start of the project's own only what HOOKS and its build files say (`_installs`); "": `yarn`
+INSTALLS = {"ci", "install", "i", "clean-install", "install-clean", "sync", ""}
+PY_INSTALLS = {"pip", "pip3", "uv", "poetry", "pdm", "pipenv", "rye", "pixi", "hatch"}
+SETTINGS = (".npmrc", ".yarnrc", ".yarnrc.yml", "bunfig.toml", ".pnpmfile.cjs", "pnpmfile.js", "setup.py", "setup.cfg", "hatch_build.py")          # an install takes orders from these too
 HOOKS = {"preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"}          # what an install starts by itself
 NPM = {"run", "run-script", "test", "t", "tst", "start", "stop", "restart"}          # and of npm, the only words that start a script
 FOLDER = {"--prefix", "-C", "--cwd", "--dir", "--directory"}               # of a package manager or make: where its file is
@@ -103,9 +107,9 @@ def _key(root: Path) -> str:
     return os.path.normcase(str(root.resolve()))
 
 
-def agree(p: Paths, root: Path, cmd: str, means: dict[str, str], of: str = "") -> None:
+def agree(p: Paths, root: Path, cmd: str, means: dict[str, str], of: str = "", **more) -> None:
     folder(p).mkdir(parents=True, exist_ok=True)
-    atomic_json(store(p, root, of), {"root": _key(root), "cmd": cmd, "means": means, "at": round(time.time())})
+    atomic_json(store(p, root, of), {"root": _key(root), "cmd": cmd, "means": means, "at": round(time.time()), **more})
 
 
 def forget(p: Paths, root: Path, of: str = "") -> None:
@@ -233,9 +237,11 @@ def _used(scripts: dict[str, str], words: list[str]) -> dict[str, str]:
     return out
 
 
-def means(cmd: str, root: Path, every: dict[str, str] | None = None) -> _Behind:
-    """every: filled with what `watch` finds, for the next command of the same project."""
+def means(cmd: str, root: Path, every: dict[str, str] | None = None, installs: bool = False) -> _Behind:
+    """every: filled with what `watch` finds, for the next command of the same project. installs: a command that installs is
+    followed to what it starts of the project's own; else it counts as one that may start anything."""
     b = _Behind(root.resolve())
+    b.installs = installs
     b.follow(cmd, b.root)
     if b.open:
         b.watch({} if every is None else every)
@@ -256,7 +262,7 @@ class _Behind:
     held: {"=name" or "~name": digest}, see `moved`; files: those that count as a whole."""
 
     def __init__(self, root: Path):
-        self.root, self.held, self.lines, self.files, self.seen, self.every, self.names, self.open = root, {}, [], [], set(), set(), set(), False
+        self.root, self.held, self.lines, self.files, self.seen, self.every, self.names, self.open, self.installs = root, {}, [], [], set(), set(), set(), False, False
 
     @property
     def shown(self) -> str:
@@ -336,6 +342,8 @@ class _Behind:
             behind = [y for t in behind for y in ([t[:2], t[2:]] if re.match(r"-[Cf].", t) else [t])]
         words = {t.partition("=")[0] for t in toks}
         at = Path(os.path.normpath(here / next((b for a, b in zip(behind, behind[1:]) if a in FOLDER), next((t.partition("=")[2] for t in behind if t.partition("=")[0] in FOLDER and "=" in t), "."))))
+        if self.installs and not unknown and self._install(ran, behind, at, deep):
+            return
         done = False                                       # followed to its end
         if words & MANY or any("*" in t for t in toks):    # every part of the project that has one, every file that is like it
             self.every |= {y for t in toks for y in re.split(r"[\s=]", t) if y} | ({"project.json"} if "nx" in words else set())
@@ -359,6 +367,47 @@ class _Behind:
             if " " in t:                                   # `sh -c "…"`, `concurrently "…" "…"`
                 self.follow(t, here, deep, script)
         self._run_files(toks, i, here, deep)
+
+    def _install(self, ran: str, behind: list[str], at: Path, deep: int) -> bool:
+        """`npm ci`, `uv sync` and their like. They start scripts of the project by names of its own (HOOKS) or build it by what its
+        files say; that counts, with the scripts these name, and no other script of the project. What the packages do that they
+        get is not looked at, as with every install. True: it was one."""
+        if PYTHON.fullmatch(ran) and behind[:1] == ["-m"] and behind[1:]:
+            ran, behind = behind[1], behind[2:]
+        words = [t for i, t in enumerate(behind) if not t.startswith("-") and not (i and behind[i - 1] in FOLDER)]
+        if words[:1] == ["pip"] and ran == "uv":
+            words = words[1:]
+        if ran not in PACKAGES | PY_INSTALLS or (words or [""])[0] not in INSTALLS or not words and ran != "yarn":
+            return False
+        places = [at, *(d for t in words[1:] if os.path.isdir(d := at / t.partition("[")[0]))]
+        parts = _json(at / "package.json").get("workspaces") or os.path.isfile(at / "pnpm-workspace.yaml") or "[tool.uv.workspace]" in _text(at / "pyproject.toml")
+        if parts:                                          # they are installed with it
+            places += [d for d, files in _walk(self.root, every=True) if {"package.json", "pyproject.toml"} & set(files)]
+        before = self.open
+        for d in dict.fromkeys(Path(os.path.normpath(x)) for x in places):
+            for f in (*(d / n for n in SETTINGS), *sorted(d.glob(".yarn/releases/*")), *sorted(d.glob(".yarn/plugins/**/*.cjs"))):
+                self._whole(f)
+            if ran in PACKAGES:
+                for k, v in _used(_scripts(d), sorted(HOOKS)).items():
+                    self._line(d / "package.json", k, v, deep)
+                    before = before or UNKNOWN.search(v) is not None
+            elif os.path.isfile(d / "pyproject.toml"):
+                self._builds(d / "pyproject.toml")
+        self.open = before
+        return True
+
+    def _builds(self, f: Path) -> None:
+        """How a Python project is built: all of its file but the names of what it depends on, and a builder of its own."""
+        try:
+            d = tomllib.loads(_text(f))
+        except (ValueError, RecursionError):
+            self._whole(f)
+            return
+        said = {k: v for k, v in d.items() if k not in ("project", "dependency-groups")}
+        self.held[f"={self._name(f)} (how it is built)"] = _sum(json.dumps(said, sort_keys=True, default=str))
+        for x in (said.get("build-system") or {}).get("backend-path") or ():
+            for g in sorted((f.parent / str(x)).glob("*.py")):
+                self._whole(g)
 
     @staticmethod
     def _sure(ran: str, behind: list[str], here: Path) -> bool:

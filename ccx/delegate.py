@@ -1938,7 +1938,7 @@ def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_
         req.before_start = None
 
 
-def _worktree_start(req: Request, run_dir: Path, prev: dict | None, p: Paths) -> tuple[Path, dict]:
+def _worktree_start(req: Request, run_id: str, prev: dict | None, p: Paths) -> tuple[Path, dict]:
     """The actual folder and base for this run. A resume stays in its existing folder."""
     cwd = req.cwd.resolve()
     if prev and prev.get("cwd") == str(cwd) and (was := {k: prev[k] for k in ("worktree_files", "prepared") if prev.get(k)}):
@@ -1947,7 +1947,7 @@ def _worktree_start(req: Request, run_dir: Path, prev: dict | None, p: Paths) ->
         return cwd, {}
     note, info = gitstate.base_note(cwd), {}
     first = prepare.agreed(p, cwd)
-    wt = make_worktree(cwd, run_dir.name, link=first is None, base_info=info, base=req.worktree_base, from_branch=req.from_branch,
+    wt = make_worktree(cwd, run_id, link=first is None, base_info=info, base=req.worktree_base, from_branch=req.from_branch,
                        branch_preview=req.branch_preview, name_start=req.branch_name)
     if req.from_branch is not None and (left := gitstate.left_behind(cwd, info["base_ref"])):
         info["base_note"] = left
@@ -1955,7 +1955,7 @@ def _worktree_start(req: Request, run_dir: Path, prev: dict | None, p: Paths) ->
         # Committing in the original checkout does not bring those changes into another branch.
         info["base_note"] = f"base: {info['base_ref']}, uncommitted changes not included" if info.get("base_ref") else note
     if first:
-        info["prepared"] = prepare.run(first, wt, run_dir)
+        info["prepared"] = {"cmd": first["cmd"]}        # it runs once the run has a record (prepare.ready)
     return wt, info
 
 
@@ -2119,7 +2119,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if not room.take():             # #1876: before a worktree is made or anything is sent
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(run_dir))
 
-    cwd, base_info = _worktree_start(req, run_dir, prev, p)
+    cwd, base_info = _worktree_start(req, run_id, prev, p)
     beat.copied = folders.begin(p, cfg, req, run_dir, cwd, on_from)
     from . import git_pending
     # #766: in a read run ccx's own conflict check gets the read-mode git guard too (same switch as the sub-agent's)
@@ -2368,6 +2368,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             atomic_json(run_dir / "stop.request", {"ts": time.time(), "who": "ccx", "why": unknown_hub or "what started it was stopped"})
 
     _start_beat(run_dir, beat)
+    prepare.ready(p, record, run_dir)
     board_run({**record, "label": req.label or asked}, "started")      # as the UI shows it: what was asked
     # #1656; there are values in it: never into the record. A read run too: its CLI's settings alone keep it from writing
     git_config = gitconfig.state(cwd) if req.git_config_before is None else req.git_config_before

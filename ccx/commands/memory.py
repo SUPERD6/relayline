@@ -905,14 +905,14 @@ def cmd_project(a) -> int:
     if a.project_cmd == "init":
         _out(project.init(Path(a.cwd or os.getcwd()).resolve()))
         return 0
+    if a.project_cmd in ("prune", "close", "reopen", "prepare"):
+        # git sets these for a hook: every question would be answered for the repository they name, not for this folder
+        for k in workspace._REPO_VARS:
+            os.environ.pop(k, None)
     if a.project_cmd == "prepare":
         from .. import prepare
         _out(prepare.command(paths(), Path(a.cwd or os.getcwd()), a.command, a.off))
         return 0
-    if a.project_cmd in ("prune", "close", "reopen"):
-        # git sets these for a hook: every question would be answered for the repository they name, not for this folder
-        for k in workspace._REPO_VARS:
-            os.environ.pop(k, None)
     start = Path(a.cwd) if a.cwd is not None else Path.cwd()
     # A missing child or file would otherwise lead find_root back to its parent project.
     if a.cwd is not None and (not a.cwd or not start.is_dir()):
