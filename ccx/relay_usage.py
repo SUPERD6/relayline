@@ -75,7 +75,7 @@ def old_lead_usage(packet: dict) -> tuple[dict | None, str, str]:
         return None, "", sessions.not_read(packet["source"])
     w = usage_mod.window_usage(packet["source"], end - OLD_LOOKBACK, end, set(), session)
     if w.get("unread"):
-        return None, "", f"its session file records {UNKNOWN_FORM}"
+        return None, "", f"its session file records {usage_mod.CLAUDE_LOST if packet['source'] == 'claude' else UNKNOWN_FORM}"
     if not w["messages"]:
         return None, "", "no turns of that session found in the CLI's own session files"
     return w["usage"], w.get("model") or "", ""

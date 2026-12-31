@@ -9,14 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from ccx import context, context_share, leadcost, logfile, relay_usage, report, sessions, transcript, trial, usage
+from ccx import context, context_share, leadcost, logfile, relay_usage, report, sessionmeta, sessions, transcript, trial, usage
 from ccx.agents import sessions_claude
 from ccx.config import Paths
 
 NOW = time.time()
 SID = "11111111-2222-3333-4444-555555555555"
 DEEP = "[" * 200_000
-WRONG = (None, 3, float("nan"), float("inf"), 10 ** 400, "x", True, [], [1], ["x"], {}, {"a": 1}, [[]], [{}], [{"type": []}])
+WRONG = (None, 3, -3, float("nan"), float("inf"), 10 ** 400, "x", "\ud83d", "0001-01-01T00:00:00", True, [], [1], ["x"], {}, {"a": 1}, [[]], [{}], [{"type": []}])
 
 
 def at(ago: float) -> str:
@@ -113,7 +113,7 @@ def with_other_values(record: dict):
             new = copy.deepcopy(record)
             if not way:
                 if value != "gone":
-                    yield way, value
+                    yield way, json.dumps(value) if value == "\ud83d" else value
                 continue
             inner = new
             for k in way[:-1]:
@@ -203,11 +203,21 @@ class TestWhatASessionIsAbout:
             assert [e for e in got if e in plain] == list(plain)
             assert got.unreadable_lines
             assert "z.py" in context_share.summary(got, agent, SID, tmp_path, "x", 10 ** 6)          # and what was read can be shown
+            context_share.summary(got, agent, SID, tmp_path, "x", 10 ** 6).encode("utf-8")
             assert context_share._valid_events(json.loads(json.dumps(context_share._compact(got))))
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 class TestTheHandoff:
+    def test_a_line_that_is_only_wrong_as_the_oldest_form_counts_too(self, agent, home):
+        if agent == "claude":
+            pytest.skip("Codex alone had one")
+        user = {"timestamp": at(50), "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "in between"}]}}
+        odd = copy.deepcopy(user)
+        odd["payload"]["content"] = 7
+        d, _ = self.read(agent, home, CODEX_BEFORE[0], odd, "[1]", user)
+        assert d["users"] == ["in between"] and d["lines_not_read"] == 2
+
     def read(self, agent, home, *lines):
         f = (claude_file if agent == "claude" else codex_file)(home, *lines)
         d = sessions.of(agent).read(f)
@@ -228,7 +238,13 @@ class TestTheHandoff:
             d, page = self.read(agent, home, *before, *odd, *after)
             assert d["users"][0] == "we use sqlite from now on" and d["files"][0] == "a.py" and d["files"][-1] == "z.py"
             assert d["final"] == "now the last words" and d["session"] == SID and d["lines_not_read"]
-            assert "z.py" in page
+            assert "z.py" in page and page.encode("utf-8")
+
+    def test_the_end_of_a_file_that_was_cut_off_is_said(self, agent, home):
+        before, after, _ = VENDORS[agent]
+        f = (claude_file if agent == "claude" else codex_file)(home, *before)
+        f.write_bytes(f.read_bytes() + json.dumps(after[0]).encode()[:-20])
+        assert sessions.of(agent).read(f)["lines_not_read"] == 1
 
     def test_a_text_with_a_line_separator_in_it_is_one_line(self, agent, home):
         before, after, samples = VENDORS[agent]
@@ -274,7 +290,7 @@ class TestClaudesUsage:
         claude_file(home, *CLAUDE_BEFORE, bad, *CLAUDE_AFTER)
         got, unread = self.events()
         assert whole(got) == whole(plain)
-        assert usage.unread_fields(unread) == {"claude_lines_unread": 1}
+        assert usage.unread_fields(unread) == {"claude_format_unread": 1}
         assert "1 Claude session file" in usage.unread_said(usage.unread_fields(unread))["claude_unread_note"]
         assert usage.claude_lost(NOW - 3600, NOW, set()) == [f"{SID}.jsonl"]
         assert not usage.claude_lost(NOW - 3600, NOW, set(), other) and usage.claude_lost(NOW - 3600, NOW, set(), SID)
@@ -284,7 +300,9 @@ class TestClaudesUsage:
             claude_file(home, *CLAUDE_BEFORE, *odd, *CLAUDE_AFTER)
             got, unread = self.events()
             assert {e["session"] for e in got} >= {SID} and len(got) >= 2 and unread
-            json.dumps([e["usage"] for e in got], allow_nan=False)
+            assert all(0 <= n < 10 ** 15 for e in got for n in e["usage"].values())
+            p = Paths(home / "hub")
+            assert report.summarize(p, report.collect(p, 1))["claude_format_unread"] == 1 and context.sessions(p, 1)          # priced too
             assert leadcost._lines(claude_file(home, *CLAUDE_BEFORE, *odd, *CLAUDE_AFTER))[-1]["message"]["id"] == "m3"
 
     def test_only_a_bad_line_in_the_time_asked_about_is_said(self, home):
@@ -293,6 +311,50 @@ class TestClaudesUsage:
         assert self.events()[1] == [] and self.events(NOW - 10000)[1]
         assert not usage.claude_lost(NOW - 3600, NOW, set()) and usage.claude_lost(NOW - 8500, NOW, set())
         assert not usage.claude_lost(NOW - 9500, NOW - 9100, set())
+
+    def test_a_bad_line_that_says_its_time_counts_then(self, home):
+        odd = json.dumps(claude_turn("m1", "x", ago=5000, input_tokens="many"))
+        claude_file(home, claude_turn("m0", "x", ago=9000), odd, *CLAUDE_AFTER)
+        assert not self.events()[1] and usage.claude_lost(NOW - 5100, NOW - 4900, set()) and not usage.claude_lost(NOW - 8000, NOW - 5100, set())
+
+    def test_a_helper_of_its_own(self, home):
+        main = claude_file(home, *CLAUDE_BEFORE, *CLAUDE_AFTER)
+        helper = main.with_suffix("") / "subagents" / "agent-1.jsonl"
+        helper.parent.mkdir(parents=True)
+        helper.write_text(text_of(*CLAUDE_BEFORE, USAGE_BAD["usage a list"]), encoding="utf-8", newline="")
+        assert usage.claude_lost(NOW - 3600, NOW, set(), SID) == ["agent-1.jsonl"]
+        assert usage.window_usage("claude", NOW - 3600, NOW, set(), SID)["unread"] == 1
+        assert not usage.claude_lost(NOW - 3600, NOW, {SID}) and not self.events(exclude={SID})[1]      # one of a run of ccx
+
+    @pytest.mark.parametrize("bad", ["usage a list", "too deep inside"])
+    def test_the_trial(self, home, bad):
+        p, memo = Paths(home / "hub"), {}
+        lead = lambda: trial._lead(p, "claude", NOW - 3600, NOW, SID, set(), memo=memo)      # noqa: E731
+        claude_file(home, *CLAUDE_BEFORE, *CLAUDE_AFTER)
+        assert lead()["turns"] == 2 and "unmeasured" not in trial.session_cost(p, SID)
+        memo.clear()
+        claude_file(home, *CLAUDE_BEFORE, USAGE_BAD[bad], *CLAUDE_AFTER)
+        got = lead()
+        assert usage.CLAUDE_LOST in got["unmeasured"] and got["unread"] == [f"claude/{SID}.jsonl"]
+        cost = trial.session_cost(p, SID)
+        assert cost["turns"] == 2 and usage.CLAUDE_LOST in cost["unmeasured"]                   # not a small spend
+        assert "1 Claude session file(s) have a line" in trial.markdown({"trial": {"id": "t", "start": NOW, "end": NOW}, "arms": {}, "claude_format_unread": 1})
+
+    @pytest.mark.parametrize("command", [["stats", "--summary"], ["lead"]])
+    def test_on_the_command_line(self, home, command, capsys, monkeypatch):
+        from ccx.cli import main
+        monkeypatch.setenv("CCX_HUB", str(home / "hub"))
+        claude_file(home, *CLAUDE_BEFORE, USAGE_BAD["usage a list"], *CLAUDE_AFTER)
+        assert main(command) == 0
+        said = json.loads(capsys.readouterr().out)
+        assert said["claude_format_unread"] == 1 and "1 Claude session file(s)" in said["claude_unread_note"]
+
+    def test_the_old_lead_of_a_relay(self, home):
+        packet = {"source": "claude", "source_session": SID, "captured_at": at(0)}
+        claude_file(home, *CLAUDE_BEFORE, *CLAUDE_AFTER)
+        assert relay_usage.old_lead_usage(packet)[0]["input_tokens"] == 20
+        claude_file(home, *CLAUDE_BEFORE, DEEP.join(('{"type":"assistant","usage":', "")), *CLAUDE_AFTER)
+        assert relay_usage.old_lead_usage(packet) == (None, "", f"its session file records {usage.CLAUDE_LOST}")
 
     def test_the_line_being_written_is_none(self, home):
         claude_file(home, text_of(*CLAUDE_BEFORE) + json.dumps(CLAUDE_AFTER[0])[:-40])
@@ -309,16 +371,63 @@ class TestClaudesUsage:
         claude_file(home, *CLAUDE_BEFORE, USAGE_BAD["usage a list"], *CLAUDE_AFTER)
         p = Paths(home / "hub")
         s = report.summarize(p, report.collect(p, 1))
-        assert s["claude_lines_unread"] == 1 and "lead_not_read" not in s and s["totals"]
+        assert s["claude_format_unread"] == 1 and "lead_not_read" not in s and s["totals"]
         assert "1 Claude session file(s) have a line about usage that is damaged" in report.render_html(s)
         unread: list = []
         assert context.sessions(p, 1, unread)[0]["turns"] == 2 and usage.unread_said(usage.unread_fields(unread))
         w = usage.window_usage("claude", NOW - 3600, NOW, set(), SID)
         assert (w["usage"], w["unread"], w["messages"]) == ({}, 1, 2)                         # a sample with a hole in it is none
         claude_file(home, *CLAUDE_BEFORE, *CLAUDE_AFTER)
-        assert "claude_lines_unread" not in report.summarize(p, report.collect(p, 1))
+        assert "claude_format_unread" not in report.summarize(p, report.collect(p, 1))
         assert usage.window_usage("claude", NOW - 3600, NOW, set(), SID)["usage"]["input_tokens"] == 20
         assert trial.session_cost(p, SID)["turns"] == 2
+
+
+class TestWhatALeadReadsAgain:
+    """`ccx lead --breakdown`, `--suggest`, `--cache` (and the web page's look at one conversation)."""
+
+    def look(self, home, agent, *lines):
+        f = (claude_file if agent == "claude" else codex_file)(home, *lines)
+        p = Paths(home / "hub")
+        got = [leadcost.breakdown(p, agent, f), leadcost.suggest(p, agent, f), leadcost.cache_breaks(p, agent, f)]
+        json.dumps(got, allow_nan=False)
+        return got
+
+    def test_claude(self, home):
+        shape = {"type": "api-request-shape", "timestamp": at(150), "shape": {"system": [{"text": "s" * 400}], "tools": [{"name": "mcp__a__b", "description": "d"}]}}
+        request = {"type": "api-request", "timestamp": at(149), "cacheControl": [{"value": {"ttl": "1h"}}], "shapeHash": "h"}
+        notes = [{"type": "attachment", "timestamp": at(148), "attachment": a} for a in (
+            {"type": "instructions", "files": [{"path": "A.md", "content": "x"}]}, {"type": "skill_listing", "content": "x"},
+            {"type": "mcp_instructions_delta", "addedBlocks": ["x"]}, {"type": "agent_listing_delta", "addedLines": ["x"]},
+            {"type": "deferred_tools_delta", "addedNames": ["x"]}, {"type": "hook_additional_context", "content": ["x"]},
+            {"type": "edited_text_file", "filename": "CLAUDE.md"})]
+        first, last = claude_turn("m1", "a", ago=140, cache_creation_input_tokens=90_000), claude_turn("m9", "b", "z.py", ago=5, cache_creation_input_tokens=95_000)
+        whole = self.look(home, "claude", first, last)
+        assert whole[1]["recent_turns"] == 2 and len(whole[2]["breaks"]) == 1 and not any("unreadable_lines" in g for g in whole)
+        for sample in (shape, request, *notes, claude_turn("m5", "c", "a.py", ago=50, cache_creation={"ephemeral_1h_input_tokens": 5})):
+            odd = [line for _, line in with_other_values(sample)]
+            got = self.look(home, "claude", first, *odd, last)
+            assert got[1]["recent_turns"] >= 2 and got[0]["first_turn_tokens"] and (got[2]["breaks"] or sample["type"] == "assistant")
+        got = self.look(home, "claude", first, "[1]", USAGE_BAD["usage a list"], last)
+        assert [g["unreadable_lines"] for g in got] == [2, 2, 2] and "2 line(s) are damaged" in got[2]["note"]
+        assert [{k: v for k, v in g.items() if k not in ("unreadable_lines", "note")} for g in got] == [{k: v for k, v in g.items() if k != "note"} for g in whole]
+
+    def test_codex(self, home):
+        def used(n, ago):
+            use = {"input_tokens": n, "cached_input_tokens": 0, "output_tokens": 1}
+            return {"timestamp": at(ago), "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": use, "last_token_usage": use}}}
+        turn = {"timestamp": at(150), "type": "turn_context", "payload": {"model": "gpt-6.3-astra", "effort": "high", "collaboration_mode": {"settings": {"reasoning_effort": "low"}}}}
+        tools = {"timestamp": at(149), "type": "response_item", "payload": {"type": "additional_tools", "tools": [{"name": "mcp__a", "tools": [{"name": "b"}]}]}}
+        said = {"timestamp": at(148), "type": "response_item", "payload": {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "## Skills"}]}}
+        state = {"timestamp": at(147), "type": "world_state", "payload": {"state": {"agents_md": {"directory": "/w", "text": "x"}}}}
+        ended = {"timestamp": at(100), "type": "event_msg", "payload": {"type": "mcp_tool_call_end", "invocation": {"server": "a"}}}
+        head, first, last = CODEX_BEFORE[0], used(90_000, 140), used(95_000, 5)
+        whole = self.look(home, "codex", head, turn, first, last)
+        assert whole[0]["first_turn_tokens"] == 90_000 and len(whole[2]["breaks"]) == 1
+        for sample in (head, turn, tools, said, state, ended, used(50, 50)):
+            odd = [line for _, line in with_other_values(sample)]
+            got = self.look(home, "codex", head, *odd, turn, first, last)
+            assert got[2]["breaks"]
 
 
 class TestTheLastTurn:
@@ -356,12 +465,22 @@ class TestACodexConversation:
         codex_file(home, *CODEX_BEFORE, bad, *now, bad)
         assert usage.thread_activity(SID)["busy"] is True
 
-    def test_the_list_of_conversations(self, home):
-        f = codex_file(home, *CODEX_BEFORE)
-        for first in NO_RECORD.values():
-            other = f.with_name(f.name.replace("1111", "9999"))
+    def test_a_bad_header_of_another_conversation(self, home):
+        """The newest file is looked at first: one bad header of any project ended the search for this one's."""
+        root = home / "w"
+        root.mkdir()
+        head = {**CODEX_BEFORE[0], "payload": {**CODEX_BEFORE[0]["payload"], "cwd": str(root)}}
+        f = codex_file(home, head, *CODEX_BEFORE[1:])
+        os.utime(f, (NOW - 60, NOW - 60))
+        other = f.with_name(f.name.replace("1111", "9999"))
+        odd = [json.dumps(line) for _, line in with_other_values({**head, "payload": {**head["payload"], "cwd": "/elsewhere"}})]
+        for first in (*NO_RECORD.values(), *odd):
             other.write_text(first + "\n", encoding="utf-8", newline="")
-            assert SID in [r["thread"] for r in usage.codex_threads()]
+            sessionmeta._header.cache_clear()
+            assert transcript.find_codex_session(root, set()) == f, first[:200]
+            rows = usage.codex_threads()
+            assert SID in [r["thread"] for r in rows]
+            assert all(isinstance(r["thread"], str) and isinstance(r["cwd"], (str, type(None))) for r in rows), first[:200]
 
 
 class TestWhatALeadPrinted:
@@ -369,8 +488,18 @@ class TestWhatALeadPrinted:
         result = {"type": "result", "subtype": "success", "is_error": False, "result": "a\u2028b", "session_id": SID,
                   "usage": {"input_tokens": 7, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 2}}
         for bad in ("{" + DEEP, '{"a":' + DEEP, '{"cut', "[1]"):
-            got = relay_usage.child_usage("claude", text_of(bad, json.dumps(result)))
+            got = relay_usage.child_usage("claude", text_of(bad, json.dumps(result, ensure_ascii=False)))
             assert got["input_tokens"] == 7 and got["output_tokens"] == 2
+
+    def test_an_answer_with_a_line_separator_in_it(self):
+        from ccx.agents.claude import claude_ended, parse_claude
+        from ccx.agents.codex import parse_codex
+        said = {"type": "result", "subtype": "success", "is_error": False, "result": "a\u2028b\x85c", "session_id": SID, "usage": {"input_tokens": 7, "output_tokens": 2}}
+        out = text_of(json.dumps(said, ensure_ascii=False))
+        assert parse_claude(out, "", 0).raw_text == "a\u2028b\x85c" and claude_ended(out)
+        item = {"type": "item.completed", "item": {"type": "agent_message", "text": "a\u2028b"}}
+        turn = {"type": "turn.completed", "usage": {"input_tokens": 7, "cached_input_tokens": 0, "output_tokens": 2}}
+        assert parse_codex(text_of(json.dumps(item, ensure_ascii=False), turn), "", 0, None).raw_text == "a\u2028b"
 
 
 class TestLookingAtAnothersConversation:
@@ -383,5 +512,8 @@ class TestLookingAtAnothersConversation:
         got = context_share.peek(p, "codex", root, SID)
         assert got["unreadable_lines"] == 1 and "could not read 1 line(s)" in got["text"] and "z.py" in got["text"]
         assert "unreadable_frames" not in got
+        f.write_text(f.read_text(encoding="utf-8").replace("[1]\n", "") + '{"timestamp": "', encoding="utf-8", newline="")      # going on just now
+        assert "unreadable_lines" not in context_share.peek(p, "codex", root, SID)
+        f.write_text(f.read_text(encoding="utf-8") + "\n", encoding="utf-8", newline="")
         text, meta = context_share.for_run(p, {}, "codex", SID, root)
         assert meta["unreadable_lines"] == 1 and "z.py" in text

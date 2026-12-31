@@ -35,7 +35,7 @@ from .jsonfile import atomic_json
 from . import tailread, zstdlines
 from .agents.dsh import _dsh_sessions, elsewhere
 from .config import loads_deep_safe
-from .logfile import log_lines, read_records, take_each, text_or_none
+from .logfile import log_lines, read_log, read_records, take_each, text_or_none
 from .transcript import _EDIT_TOOLS, _plan_update, _user_text, redact_words
 
 MAX_CHARS = 5000                 # ~1.2k tokens in English; 5000 Chinese chars ~2.2-3k tokens
@@ -107,13 +107,13 @@ def drop_lead_only(evs: list[dict], dropped: list[str] | None = None) -> list[di
 def _iso(ts: str | None) -> float:
     try:
         return datetime.fromisoformat(str(ts).replace("Z", "+00:00")).timestamp()
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError, OSError):       # OSError: a year Windows cannot count from
         return 0.0
 
 
 def _ev(ts: float, who: str, kind: str, text: str) -> dict:
-    if not isinstance(text, str):                # a name of a file that is a list or a number: what shows it would fail
-        raise TypeError(f"{type(text).__name__} where a text was")
+    if (text := text_or_none(text)) is None:     # a name of a file that is a list or a number: what shows it would fail
+        raise TypeError("no text")
     return {"ts": ts, "who": who, "kind": kind, "text": text}
 
 
@@ -182,7 +182,7 @@ def events_claude_text(text: str) -> list[dict]:
             take_each([{"type": "text", "text": content}] if isinstance(content, str) else content or [], asked)
         elif e.get("type") == "assistant":
             take_each(content or [], answered)
-    out.unreadable_lines = read_records(log_lines(text), take)   # cut at \n only: U+2028 etc. inside a text stay in it (#1016)
+    out.unreadable_lines = read_log(text, take)
     return out
 
 
@@ -219,7 +219,7 @@ def events_codex_text(text: str) -> list[dict]:
             elif pl.get("name") == "apply_patch":
                 out.extend(_ev(ts, "codex", "file", f) for f in
                            re.findall(r"\*\*\* (?:Update|Add|Delete) File: (.+)", str(args.get("input") or args)))
-    out.unreadable_lines = read_records(log_lines(text), take)   # cut at \n only: U+2028 etc. inside a text stay in it (#1016)
+    out.unreadable_lines = read_log(text, take)
     return out
 
 

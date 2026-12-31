@@ -14,6 +14,7 @@ import tomllib
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe, codex_home
+from ..logfile import log_lines
 from ..cliparts import (ASK_TIMEOUT, AUTH_HINTS, Invocation, Outcome, _json_from_text, classify, login_refused,
                         converse, decode_output, match_hint, usage_dict)
 from . import bin_argv, cli_version, codex_log
@@ -360,7 +361,7 @@ def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Ou
     out = Outcome(ok=False)
     turns = []                       # what each finished turn used; {} for one whose usage cannot be read
     last_agent_msg, errors = "", []
-    for line in stdout.splitlines():
+    for line in log_lines(stdout):           # cut at \n only: a text with U+2028 in it is one line (#1026)
         line = line.strip()
         if not line.startswith("{"):
             continue

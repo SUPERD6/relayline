@@ -182,13 +182,14 @@ def _skill_loads(home, since):
 def _live_tokens(state, line):
     """Every request's four buckets, each message id once: the numbers of its last line, as the ones before it can be
     from while it was still being written (usage.claude_events counts the same way)."""
+    from ..usage import token_count
     if '"assistant"' in line and '"usage"' in line:
         try:
             e = loads_deep_safe(line)
             m = e.get("message") or {}
             u = m.get("usage") or {}
             key = text_or_none(m.get("id") or e.get("uuid"))
-            now = sum(int(u.get(k, 0) or 0) for k in ("input_tokens", "cache_creation_input_tokens",
+            now = sum(token_count(u.get(k)) for k in ("input_tokens", "cache_creation_input_tokens",
                                                       "cache_read_input_tokens", "output_tokens"))
         except WRONG_FORM:
             return state
@@ -292,6 +293,7 @@ def _answer_in(line: str) -> tuple[str, dict, str] | None:
     """(message id as `_id_key`, usage, model) of a line of the person's own conversation that holds an answer, else None: also
     for one that is damaged or of a form this ccx does not know, which costs that answer and not the file (#1026)."""
     from ..cliparts import usage_dict
+    from ..usage import token_count
     from .claude import said_usage
     if '"assistant"' not in line or '"usage"' not in line:
         return None
@@ -302,7 +304,7 @@ def _answer_in(line: str) -> tuple[str, dict, str] | None:
             return None
         if not isinstance(m["usage"], dict):
             raise TypeError("no table")
-        return _id_key(m), usage_dict(*said_usage(m["usage"])[0]), text_or_none(m.get("model")) or ""
+        return _id_key(m), usage_dict(*map(token_count, said_usage(m["usage"])[0])), text_or_none(m.get("model")) or ""
     except WRONG_FORM:
         return None
 

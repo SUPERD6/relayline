@@ -22,8 +22,7 @@ from pathlib import Path
 
 from . import tiermodels
 from .agents import codex_log
-from .config import loads_deep_safe
-from .memory import log_lines
+from .logfile import read_log, text_or_none
 from .metering import est_tokens
 from .tiermodels import LADDER, _rung_of  # noqa: F401 — LADDER: moved there, old name kept (#1589)
 
@@ -47,19 +46,40 @@ def _times(usd: float | None, n: int = 1, places: int = 3) -> float | None:
     return None if usd is None else round(n * usd, places)
 
 
-def _lines(path: Path) -> list[dict]:
-    out = []
+class _Lines(list):
+    """The lines of one session file; `odd`: how many more there are that could not be read (#1026)."""
+    odd = 0
+
+
+def _lines(path: Path, agent: str = "") -> _Lines:
+    """The lines that can be read, by each of the readers below when `agent` is given: a line one of them fails on when it has
+    it alone would end the whole look at this conversation."""
+    out = _Lines()
+
+    def take(e: dict) -> None:
+        if agent == "claude":
+            m = e.get("message") or {}
+            if e.get("type") == "assistant":
+                text_or_none(m.get("model")), text_or_none(m.get("id"))
+                for n in said_usage(m.get("usage"))[0]:
+                    token_count(n)
+            _claude_parts([e]), _claude_turns([e]), _claude_breaks([e])
+        elif agent:
+            _codex_parts([e]), _codex_breaks([e])
+        if agent:
+            _mcp_calls(agent, [e])
+        out.append(e)
+    from .agents.claude import said_usage
+    from .usage import token_count
     try:
-        for line in log_lines(path.read_text(encoding="utf-8", errors="replace")):
-            try:
-                e = loads_deep_safe(line)
-            except ValueError:
-                continue
-            if isinstance(e, dict):
-                out.append(e)
+        out.odd = read_log(path.read_text(encoding="utf-8", errors="replace"), take)
     except OSError:
         pass
     return out
+
+
+def _odd(evs: _Lines) -> dict:
+    return {"unreadable_lines": evs.odd} if evs.odd else {}
 
 
 def _mcp_server(tool_name: str) -> str | None:
@@ -209,7 +229,7 @@ def breakdown(p, agent: str, path: Path) -> dict:
     cfg = load_config(p)
     mode = ledger.billing_config(cfg)["mode"]
     subscription = mode == "subscription"
-    evs = _lines(path)
+    evs = _lines(path, agent)
     parts, measured, model = (_claude_parts if agent == "claude" else _codex_parts)(evs)
     est = sum(x["est"] for x in parts)
     scale = measured / est if measured and est > measured else 1.0
@@ -233,7 +253,7 @@ def breakdown(p, agent: str, path: Path) -> dict:
         if m:
             x["calls"] = calls.get(m.group(1), 0)
     return {"agent": agent, "session_file": str(path), "model": model, "first_turn_tokens": measured,
-            "estimated": True, "parts": parts, "advice": _advice(parts, subscription), "billing": {"mode": mode}}
+            "estimated": True, **_odd(evs), "parts": parts, "advice": _advice(parts, subscription), "billing": {"mode": mode}}
 
 
 MCP_PART = re.compile(r"MCP server (.+) \(tool definitions\)$")
@@ -318,9 +338,10 @@ def suggest(p, agent: str, path: Path, turns: int = RECENT_TURNS) -> dict:
     if agent != "claude":
         return {"agent": agent, "suggestion": None,
                 "note": "only read from Claude Code logs so far (Codex logs don't say what each turn did)"}
-    ts = _claude_turns(_lines(path))[-turns:]
+    evs = _lines(path, agent)
+    ts = _claude_turns(evs)[-turns:]
     if not ts:
-        return {"agent": agent, "suggestion": None, "note": "no turns in this session file"}
+        return {"agent": agent, "suggestion": None, **_odd(evs), "note": "no turns in this session file"}
     model = ts[-1]["model"]
     ladders = tiermodels.ladder(tiermodels.load(p))
     ladder = ladders[agent]
@@ -339,7 +360,7 @@ def suggest(p, agent: str, path: Path, turns: int = RECENT_TURNS) -> dict:
     rows = [{"model": r, "usd_per_turn": _times(costs[r], places=4), "current": r == cur} for r in ladder]
     code_share = mix.get("code", 0) / len(ts)
     res = {"agent": agent, "model": model, "recent_turns": len(ts), "work": mix, "context_tokens": ctx,
-           "models": rows, "suggestion": None}
+           "models": rows, "suggestion": None, **_odd(evs)}
     if cur is None or cur == ladder[-1]:
         res["note"] = "already on the cheapest rung" if cur else f"unknown model {model!r}"
         return res
@@ -494,7 +515,7 @@ def cause_key(why: str) -> str:
 
 
 def cache_breaks(p, agent: str, path: Path) -> dict:
-    evs = _lines(path)
+    evs = _lines(path, agent)
     breaks, model, unread = (_claude_breaks if agent == "claude" else _codex_breaks)(evs)
     for b in breaks:
         b["extra_usd"] = _times(_rewrite_usd(p, agent, b.get("model") or model, b.pop("used"), b.pop("new", 0)), places=4)
@@ -506,8 +527,9 @@ def cache_breaks(p, agent: str, path: Path) -> dict:
             causes[key] = causes.get(key, 0) + 1
     return {"agent": agent, "session_file": str(path), "breaks": breaks,
             "extra_usd": None if None in extra else round(sum(extra), 4),
-            "causes": causes, **({"unread_requests": unread} if unread else {}),
+            "causes": causes, **({"unread_requests": unread} if unread else {}), **_odd(evs),
             "note": ("a break re-writes the whole conversation into the cache; reads are ~0.1× input, writes "
                      "1.25–2× (Claude) or full input (Codex)"
                      + (f"; {unread} request(s) record {codex_log.UNKNOWN_FORM}, a break there is not seen"
-                        if unread else ""))}
+                        if unread else "")
+                     + (f"; {evs.odd} line(s) are damaged or in a form this ccx does not know and are left out" if evs.odd else ""))}

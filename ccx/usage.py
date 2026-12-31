@@ -119,20 +119,22 @@ def unread_fields(unread: list[str]) -> dict:
     claude = sum(n.startswith(_CLAUDE) for n in unread)
     packed = sum(n.endswith(".zst") for n in unread)
     return {k: n for k, n in (("codex_compressed_unread", packed), ("codex_format_unread", len(unread) - packed - claude),
-                              ("claude_lines_unread", claude)) if n}
+                              ("claude_format_unread", claude)) if n}
 
 
 def unread_said(fields: dict) -> dict:
     """The counts of `unread_fields` that are in `fields`, each vendor's with what it means for the numbers; {} without any."""
     codex = {k: fields[k] for k in ("codex_compressed_unread", "codex_format_unread") if fields.get(k)}
-    claude = {k: fields[k] for k in ("claude_lines_unread",) if fields.get(k)}
+    claude = {k: fields[k] for k in ("claude_format_unread",) if fields.get(k)}
     return {**codex, **({"codex_unread_note": unread_note(sum(codex.values()))} if codex else {}),
-            **claude, **({"claude_unread_note": claude_note(claude["claude_lines_unread"])} if claude else {})}
+            **claude, **({"claude_unread_note": claude_note(claude["claude_format_unread"])} if claude else {})}
+
+
+CLAUDE_LOST = "a line about usage that is damaged or in a form this ccx does not know"
 
 
 def claude_note(n: int) -> str:
-    return (f"{n} Claude session file(s) have a line about usage that is damaged or in a form this ccx does not know: "
-            "what it used is left out, so the Claude numbers are low")
+    return f"{n} Claude session file(s) have {CLAUDE_LOST}: what it used is left out, so the Claude numbers are low"
 
 
 def _recent(files, since: float, skipped: list | None = None):
@@ -233,6 +235,14 @@ def _slim(e: dict | None) -> dict | None:
     return e
 
 
+def token_count(n) -> int:
+    """A number of tokens as a session file has it (nothing: 0); ValueError or the like for what is none, or none that can be priced."""
+    n = int(n or 0)
+    if not 0 <= n < 10 ** 15:
+        raise ValueError("no number of tokens")
+    return n
+
+
 def _claude_turn(e: dict, f: Path, parent: str | None, exclude: set[str]) -> tuple | None:
     """(its id, what the report counts of it) of one assistant line, None without usage or of a ccx sub-run. A line of a form
     this ccx does not know raises one of WRONG_FORM."""
@@ -253,17 +263,17 @@ def _claude_turn(e: dict, f: Path, parent: str | None, exclude: set[str]) -> tup
                  **({"parent": parent} if builtin and parent else {}),
                  **({"workflow": f.parent.name} if parent and f.parent.name.startswith("wf_") else {}),
                  "model": text_or_none(m.get("model") or e.get("requestedModel")) or "?",
-                 "usage": usage_dict(fresh=u.get("input_tokens", 0) or 0,
-                                     write=u.get("cache_creation_input_tokens", 0) or 0,
-                                     write_1h=cc.get("ephemeral_1h_input_tokens", 0) or 0,
-                                     cached=u.get("cache_read_input_tokens", 0) or 0,
-                                     out=u.get("output_tokens", 0) or 0)}
+                 "usage": usage_dict(fresh=token_count(u.get("input_tokens")),
+                                     write=token_count(u.get("cache_creation_input_tokens")),
+                                     write_1h=token_count(cc.get("ephemeral_1h_input_tokens")),
+                                     cached=token_count(u.get("cache_read_input_tokens")),
+                                     out=token_count(u.get("output_tokens")))}
 
 
 def _claude_file(f: Path, since: float, exclude: set[str], msgs: dict[str, dict],
                  skipped: list | None = None, memo: dict | None = None) -> list[tuple]:
     """`memo` (#844): what counts of each file, kept for a caller that looks at the same files several times. -> where a line
-    could not be read (#1026), for `in_gap`: the times of the turns before and after it, as its own is not known."""
+    could not be read (#1026), for `in_gap`: its time, or those of the turns before and after it when it says none."""
     try:
         entries = None if memo is None else memo.get(("claude", f))
         if entries is None:
@@ -283,13 +293,18 @@ def _claude_file(f: Path, since: float, exclude: set[str], msgs: dict[str, dict]
                 raise ValueError("not read")
             turn = _claude_turn(e, f, parent, exclude)
         except WRONG_FORM:
-            open_ = exclude.isdisjoint((f.stem, parent))
+            if not exclude.isdisjoint((f.stem, parent)):
+                continue
+            if at := _ts(e.get("timestamp")) if e else None:
+                gaps.append((at, at, None))
+            else:
+                open_ = True
             continue
         if turn is None:
             continue
         key, one = turn
         if open_:
-            gaps.append((last, one["ts"], None))
+            gaps.append((min(last, one["ts"]), max(last, one["ts"]), None))
         last, open_ = one["ts"], False
         if last >= since:
             msgs[key] = one
@@ -574,9 +589,10 @@ def codex_threads(hours: float = 48, limit: int = 15, home: Path | None = None,
                 meta = (loads_deep_safe(fh.readline()) or {}).get("payload") or {}
             if codex_headless(meta) or codex_spawned(meta):
                 continue
+            sid, cwd = text_or_none(meta.get("id")), text_or_none(meta.get("cwd"))
         except (OSError, *WRONG_FORM):
             continue
-        rows.append({"thread": meta.get("id") or f.stem[-36:], "cwd": meta.get("cwd"),
+        rows.append({"thread": sid or f.stem[-36:], "cwd": cwd,
                      "app": meta.get("originator"), "last_active": time.strftime(
                          "%Y-%m-%d %H:%M", time.localtime(f.stat().st_mtime)), "_m": f.stat().st_mtime})
     if unread is not None:

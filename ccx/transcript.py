@@ -25,7 +25,7 @@ from collections.abc import Callable
 from functools import cached_property
 from pathlib import Path
 from .config import loads_deep_safe
-from .logfile import log_lines, read_records, take_each, text_or_none
+from .logfile import WRONG_FORM, log_lines, read_records, take_each, text_or_none
 from .osproc import git_exe
 
 
@@ -461,7 +461,7 @@ def read_codex(path: Path) -> dict:
         elif typ == "item_completed" and it.get("type") == "AgentMessage" and it.get("phase") == "final_answer":
             d["final"] = _joined(it.get("content"))
         elif typ == "item_completed" and it.get("type") == "FileChange":
-            d["files"] += list((it.get("changes") or {}).keys())
+            d["files"] += [text_or_none(f) for f in (it.get("changes") or {}).keys()]
         elif typ == "item_completed" and it.get("type") == "CommandExecution" and it.get("exit_code") not in (0, None):
             cmd = it.get("command") or []
             if isinstance(cmd, list) and cmd:            # what a shell was given, else all the words: the last may be a password
@@ -492,9 +492,9 @@ def read_codex(path: Path) -> dict:
         if pl.get("type") == "message" and pl.get("role") == "user":
             delegated = _append_user(d, _joined(pl.get("content")), delegated, history=True)
 
-    bad = read_records(lines, take)
+    bad = read_records(lines, take, odd := set())
     if not d["users"]:                        # very old format: user turns only as response_item messages
-        bad = max(bad, read_records(lines, take_user))
+        bad = read_records(lines, take_user, odd)
     if bad:
         d["lines_not_read"] = bad
     return d
@@ -876,9 +876,10 @@ def find_codex_session(root: Path, exclude: set[str], session: str | None = None
             continue
         try:
             meta = header(f)
-        except (OSError, ValueError):
+            found = session or mine(meta)
+        except (OSError, *WRONG_FORM):           # a header of a form this ccx does not know is nobody's (#1026)
             continue
-        if session or mine(meta):
+        if found:
             return note(f.stat().st_mtime) or f
     return note(0.0)
 
@@ -1030,7 +1031,7 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
     parts.append(f"## Full transcript\n`{path}` — open it for details; it is not copied here.")
     # near the top, where the one-page cut below never reaches (#904)
     if n := d.get("lines_not_read"):
-        parts.insert(1, f"## {n} line(s) not read\n{n} line(s) of the session file are damaged or in a form this ccx does not know: "
+        parts.insert(1, f"## {n} line(s) not read\n{n} line(s) of the session file are damaged, not written to their end or in a form this ccx does not know: "
                         "what they say is missing below. The rest was read.")
     if d.get("not_read_in_full"):
         parts.insert(1, f"## Not read in full\nThe session file could not be read in full ({d['not_read_in_full']}): "

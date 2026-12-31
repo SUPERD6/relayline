@@ -1312,8 +1312,9 @@ Four commands read them into their numbers, when the machine can decode zstd (Py
   record, and a line on stderr while it runs, say that no spending cap counts such a session.
 - A line of a Claude session file that is damaged, nested too deep or in a form this ccx does not know costs the turn it
   tells of, not the file or all of Claude's usage (#1026). `ccx report`, `ccx stats --summary`, `ccx lead` and `ccx trial report`
-  count the files with such a line about usage in the time asked for as `claude_lines_unread`; `ccx trial report` lists a run
-  led by such a conversation under `unmeasured`. A last line without its end is not counted: it may be in the middle of being written.
+  count the files with such a line about usage in the time asked for as `claude_format_unread`; `ccx trial report` lists a run
+  led by such a conversation under `unmeasured`, and `ccx ab done` and a relay write Claude's part of its usage down as unknown.
+  `ccx lead --breakdown`, `--suggest` and `--cache` leave such lines out and say how many (`unreadable_lines`). A last line without its end is not counted: it may be in the middle of being written.
 
 These outputs say how many compressed files they did not read in full (`codex_compressed_unread`):
 

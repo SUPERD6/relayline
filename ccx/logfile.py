@@ -32,6 +32,7 @@ def open_append(path: Path):
 
 
 _BAD_BYTE = re.compile("[\udc80-\udcff]")      # what `surrogateescape` makes of a byte that is not UTF-8
+_HALF = re.compile("[\ud800-\udfff]")
 
 
 def read_log_text(path: Path) -> str:
@@ -103,24 +104,33 @@ def collect_lines(lines, collect) -> int:
 WRONG_FORM = (AttributeError, TypeError, ValueError, LookupError, OverflowError, RecursionError)
 
 
-def read_records(lines, take) -> int:
+def read_records(lines, take, odd: set | None = None) -> int:
     """`take` each record of a session file or a CLI's output; -> how many lines could not be read (#1026, #1037).
 
     Such a line is no JSON (cut off, damaged), nested too deep, no table, or has a field in a form `take` does not know. It
     costs what it says itself, never the lines around it; what `take` had from it before stays. A blank line is none. Say
-    the number to whoever reads the result: something is missing from it."""
-    bad = 0
-    for line in lines:
+    the number to whoever reads the result: something is missing from it. `odd` collects where those lines are, for a file that is
+    gone through twice."""
+    odd = set() if odd is None else odd
+    for i, line in enumerate(lines):
         if not line.strip():
             continue
         try:
-            record = loads_line(line)
+            record = json.loads(line)
             if not isinstance(record, dict):
                 raise TypeError("not a table")
             take(record)
         except WRONG_FORM:
-            bad += 1
-    return bad
+            odd.add(i)
+    return len(odd)
+
+
+def read_log(text: str, take) -> int:
+    """`read_records` of a session file's text, cut at \\n only: U+2028 etc. inside a text stay in it (#1016). A last line without
+    its end does not count when it cannot be read: a conversation that is looked at is mostly still going on."""
+    lines = log_lines(text)
+    read_records(lines, take, odd := set())
+    return len(odd - {len(lines) - 1} if not text.endswith("\n") else odd)
 
 
 def take_each(items, take) -> None:
@@ -137,10 +147,13 @@ def take_each(items, take) -> None:
 
 
 def text_or_none(value):
-    """`value` when it is a text or null, else TypeError: a list or a number taken for a text fails much later, somewhere else."""
-    if value is None or isinstance(value, str):
-        return value
-    raise TypeError(f"{type(value).__name__} where a text was")
+    """`value` when it is a text or null, else TypeError: a list or a number taken for a text fails much later, somewhere else.
+    Half of a character (an emoji cut in two: JSON can write it, no file can hold it) becomes a question mark or the like."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError(f"{type(value).__name__} where a text was")
+    return value if not _HALF.search(value) else value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
 def to_disk(f) -> None:

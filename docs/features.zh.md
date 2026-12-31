@@ -642,8 +642,9 @@ Electron），四条命令会把它们算进数字里：
   如果只是这次运行自己开的子智能体读不懂，这次尝试保留已知部分、标 `usage_partial`，花费上限按已知部分算；运行记录里的
   `subagents_unread` 和运行中 stderr 的一行会说明哪个花费上限都没算进这些会话。
 - Claude 会话文件里有一行坏了、嵌套太深，或写法这个版本的 ccx 不认识时，只少算那一行说的那一轮，不再丢掉整个文件或 Claude 的
-  全部用量（#1026）。`ccx report`、`ccx stats --summary`、`ccx lead` 和 `ccx trial report` 用 `claude_lines_unread` 说明所问时间内有几个
-  文件里有这样的用量行；`ccx trial report` 把由这样的对话主导的运行列在 `unmeasured` 里。没写完的最后一行不算：可能正在写。
+  全部用量（#1026）。`ccx report`、`ccx stats --summary`、`ccx lead` 和 `ccx trial report` 用 `claude_format_unread` 说明所问时间内有几个
+  文件里有这样的用量行；`ccx trial report` 把由这样的对话主导的运行列在 `unmeasured` 里，`ccx ab done` 和接力把其中 Claude 的用量记为未知。
+  `ccx lead --breakdown`、`--suggest`、`--cache` 跳过这样的行并写明有几行（`unreadable_lines`）。没写完的最后一行不算：可能正在写。
 
 下面这些输出会说有几个压缩文件没有完整读到（`codex_compressed_unread`）：
 
