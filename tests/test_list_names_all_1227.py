@@ -828,7 +828,9 @@ def test_board_reply_and_chat_dispatch_use_their_own_folders(tmp_path, picker_hu
             projects.save(p, {"projects": [{"name": "beta", "path": str(board_dir)}]})
         else:
             put_run(p.hub, "one", board_dir)
-    target = (scope if source == "worktree" else main).resolve()
+    first = (scope if source == "worktree" else main).resolve()
+    # A task sent beside a worktree's conversation works in that worktree, as it always did, never in the repository.
+    target = (main if source == "subfolder" else board_dir).resolve()
     board.post(board_dir, "codex:one", "all", "question", "topic")
     dispatched = []
 
@@ -843,7 +845,7 @@ def test_board_reply_and_chat_dispatch_use_their_own_folders(tmp_path, picker_hu
         browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
         browser.call("Page.navigate", {"url": srv.url})
         browser.wait_for("!!document.querySelector('#chat-project')")
-        assert browser.evaluate("document.querySelector('#chat-project').value") == ui.project_key(target)
+        assert browser.evaluate("document.querySelector('#chat-project').value") == ui.project_key(first)
         browser.evaluate(f"location.hash = '#/conv/{ui.project_key(board_dir)}/topic'; true")
         browser.wait_for("!!document.querySelector('#saytext')")
         browser.evaluate("""document.querySelector('#saytext').value = 'board reply';
@@ -853,7 +855,7 @@ def test_board_reply_and_chat_dispatch_use_their_own_folders(tmp_path, picker_hu
         browser.evaluate("document.querySelector('[data-do=say-run]').click(); true")
         browser.wait_for("document.querySelector('.chat').textContent.includes('board reply')")
         assert [m["text"] for m in board.entries(board_dir)] == ["question", "board reply"]
-        assert not board.journal(target).exists()
+        assert not board.journal(first).exists()
 
         browser.evaluate("""document.querySelector('#chat-input').value = 'read notes';
             document.querySelector('#chat-input').dispatchEvent(new Event('input', {bubbles:true}));
@@ -865,11 +867,21 @@ def test_board_reply_and_chat_dispatch_use_their_own_folders(tmp_path, picker_hu
             job, = srv.chats.values()
             assert job["root"] == target
             assert job["argv"][4:6] == ["--cwd", str(target)]
-        assert browser.evaluate("document.querySelector('#chat-project').options.length") == 1
+        # The box names the folder it sends to; the worktree is offered only while it is the one chosen.
+        assert browser.evaluate("document.querySelector('#chat-project').value") == ui.project_key(target)
+        named = browser.evaluate("document.querySelector('#chat-project').selectedOptions[0].textContent")
+        assert named == ("main" if source == "subfolder" else "main · beta")
+        assert named in browser.evaluate("document.querySelector('[data-chat=confirm]').textContent")
+        assert browser.evaluate("document.querySelector('#chat-project').options.length") == (1 if target == first else 2)
         browser.evaluate("document.querySelector('[data-chat=confirm]').click(); true")
         browser.wait_for("!!document.querySelector('.ui-chat [role=status]')")
         assert dispatched == [(target, job["argv"])]
         assert [m["text"] for m in board.entries(board_dir)] == ["question", "board reply"]
+        if source != "catalog":                      # no run yet, no map to go back to
+            browser.evaluate("location.hash = '#/'; true")
+            browser.wait_for("!!document.querySelector('#main [data-map-project]')")
+            assert browser.evaluate("[...document.querySelector('#chat-project').options].map(o => [o.value, o.selected])") == [
+                [ui.project_key(first), True]]
     finally:
         if browser:
             browser.close()
