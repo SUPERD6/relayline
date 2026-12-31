@@ -2658,11 +2658,13 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   - The same when it changed files that git does not ignore: they would be taken for the agent's work and committed with it.
     `npm install` may rewrite the lock file, `npm ci` does not.
   - When the project makes something else of the command than when you gave it (the script it starts was changed, or this
-    branch has another one), it does not run and no agent starts. The message names what differs and how to agree to it as it is
+    branch has another one), it does not run and no agent starts. The message names what differs and how you agree to it as it is
     there (`--cwd` with that worktree); what you agreed to before still holds for the other branches.
   - Of `npm ci`, `yarn`, `pnpm install`, `uv sync`, `pip install -e .` and their like only what they start of the project's own
-    counts: scripts such as `postinstall` and the files these name, `setup.py`, how `pyproject.toml` says it is built, settings such
-    as `.npmrc`. Not looked at: what such a script file loads in its turn, and the packages that a changed lock file names.
+    counts, in every folder of it that can be installed: scripts such as `postinstall`, `setup.py`, how `pyproject.toml` says it is
+    built, settings such as `.npmrc`, and the files that these name. When such a script starts a tool that may run any other
+    script of the project (`turbo run build`), those count too. Not looked at: what such a file loads in its turn, and the
+    packages that a changed lock file names.
   - husky and simple-git-hooks are told to leave git's hooks alone there (`HUSKY=0`; tried with real npm and husky 9). Another tool
     that sets hooks up makes ccx hold the repository until you have looked, as after a check.
   - The clean copies made for `[check] baseline` and `sensitivity` do not get it: a check that fails there says `unknown`.

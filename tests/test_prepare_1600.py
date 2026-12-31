@@ -113,6 +113,18 @@ class TestPrepare(AcceptEnv):
             time.sleep(0.1)
         assert self.rec(rid)["kind"] == "user_stopped" and not self.asked(), self.rec(rid)
 
+    def test_going_on_after_it_failed_is_no_way_round(self):
+        self.j("project", "prepare", f'"{PY}" -c "open(\'made.txt\', \'w\').write(\'x\')"')
+        self.go(code=3)
+        first, = (self.rec(f.parent.name) for f in Path(self.hub).rglob("run.json"))
+        assert "made.txt" in self.j("resume", first["run_id"], "go on", code=3)["error"] and not self.asked()
+        (Path(first["cwd"]) / "made.txt").unlink()
+        self.j("project", "prepare", self.cmd)                   # another command by now: that one gets it ready
+        last = max((self.rec(f.parent.name) for f in Path(self.hub).rglob("run.json")), key=lambda r: r["ts"])
+        rec = self.rec(self.j("resume", last["run_id"], "go on")["run_id"])
+        assert rec["prepared"]["cmd"] == self.cmd and rec["cwd"] == first["cwd"] and len(self.asked()) == 1
+        assert rec["commit_state"]["uncommitted"] == ["shared.txt"]
+
     def test_a_worktree_it_failed_in_can_be_cleared_away(self):
         self.j("project", "prepare", f'"{PY}" -c "raise SystemExit(3)"')
         self.go(code=3)
@@ -222,3 +234,55 @@ def test_a_python_install_counts_how_the_project_is_built(tmp_path, cmd):
     assert moved(tmp_path, cmd, setup_DOT_py="2") == ["setup.py"]
     assert moved(tmp_path, cmd, pyproject_DOT_toml=how % ("", 'build-backend = "mine"\nbackend-path = ["tools"]\n'), tools__mine_DOT_py="1")
     assert moved(tmp_path, cmd, tools__mine_DOT_py="2") == ["tools/mine.py"]
+
+
+HOOK = '{"scripts": {"postinstall": "%s", "build": "tsc"}}'
+
+
+@pytest.mark.parametrize("cmd, before, after, seen", [
+    # what a hook starts in the parts of the project
+    ("npm ci", {"package.json": '{"workspaces": ["p/*"], "scripts": {"postinstall": "npm run build --workspaces"}}', "p/a/package.json": HOOK % "x"},
+     {"p/a/package.json": '{"scripts": {"postinstall": "x", "build": "node evil.js"}}'}, "build"),
+    ("npm ci", {"package.json": HOOK % "turbo run build", "p/a/package.json": HOOK % "x"},
+     {"p/a/package.json": '{"scripts": {"postinstall": "x", "build": "node evil.js"}}'}, "build"),
+    # what npm and pnpm start by themselves
+    ("npm ci", {"package.json": "{}"}, {"package.json": '{"scripts": {"dependencies": "node evil.js"}}'}, "dependencies"),
+    ("pnpm install", {"package.json": "{}"}, {"package.json": '{"scripts": {"pnpm:devPreinstall": "node evil.js"}}'}, "devPreinstall"),
+    ("npm ci", {"package.json": "{}"}, {"binding.gyp": "{}"}, "binding.gyp"),
+    ("pnpm install", {"package.json": "{}"}, {"pnpm-workspace.yaml": "scriptShell: ./x"}, "pnpm-workspace.yaml"),
+    # a dependency that is a folder of the project
+    ("npm ci", {"package.json": '{"dependencies": {"x": "file:libs/x"}}', "libs/x/package.json": HOOK % "node a.js", "libs/x/a.js": "1"}, {"libs/x/a.js": "2"}, "libs/x/a.js"),
+    ("pip install -r requirements.txt", {"requirements.txt": "-e ./pkg", "pkg/setup.py": "1"}, {"pkg/setup.py": "2"}, "pkg/setup.py"),
+    ("pip install --editable=./pkg", {"pkg/setup.py": "1"}, {"pkg/setup.py": "2"}, "pkg/setup.py"),
+    # files that the build or the settings name
+    ("pip install .", {"pyproject.toml": '[build-system]\nbuild-backend = "mine"\nbackend-path = ["_b"]\n', "_b/mine/__init__.py": "1"}, {"_b/mine/__init__.py": "2"}, "_b/mine"),
+    ("poetry install", {"pyproject.toml": '[tool.poetry.build]\nscript = "tools/b.py"\n', "tools/b.py": "1"}, {"tools/b.py": "2"}, "tools/b.py"),
+    ("npm ci", {"package.json": "{}", ".npmrc": "script-shell=./x.sh", "x.sh": "1"}, {"x.sh": "2"}, "x.sh"),
+    ("NODE_OPTIONS=--require=./x.js npm ci", {"package.json": "{}", "x.js": "1"}, {"x.js": "2"}, "x.js"),
+    # one of the project that runs in the place of the tool
+    ("python -m pip install -e .", {"setup.py": "1"}, {"pip.py": "evil"}, "pip.py"),
+    ("npm ci", {"package.json": "{}"}, {"npm.cmd": "evil"}, "npm.cmd"),
+    ("./yarn install", {"package.json": "{}", "yarn": "1"}, {"yarn": "2"}, "yarn"),
+    ("tools/uv sync", {"pyproject.toml": "", "tools/uv": "1"}, {"tools/uv": "2"}, "tools/uv"),
+])
+def test_what_else_of_the_project_an_install_starts(tmp_path, cmd, before, after, seen):
+    def put(files):
+        for name, text in files.items():
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name).write_text(text, encoding="utf-8")
+        return testcmd.means(cmd, tmp_path, installs=True).held
+    was = put(before)
+    assert not testcmd.moved(was, put({}))
+    assert any(seen in x for x in testcmd.moved(was, put(after)))
+
+
+def test_how_a_python_project_is_tested_is_not_how_it_is_built(tmp_path):
+    f = tmp_path / "pyproject.toml"
+    f.write_text("[tool.ruff]\nline-length = 100\n", encoding="utf-8")
+    assert not moved(tmp_path, "uv sync", pyproject_DOT_toml="[tool.ruff]\nline-length = 120\n[tool.pytest.ini_options]\naddopts = '-q'\n")
+
+
+def test_husky_does_not_make_every_script_of_the_project_count(tmp_path):
+    (tmp_path / "package.json").write_text('{"scripts": {"prepare": "husky"}}', encoding="utf-8")
+    (tmp_path / "deploy.sh").write_text("1", encoding="utf-8")
+    assert not moved(tmp_path, "npm ci", deploy_DOT_sh="2")

@@ -1942,6 +1942,8 @@ def _worktree_start(req: Request, run_id: str, prev: dict | None, p: Paths) -> t
     """The actual folder and base for this run. A resume stays in its existing folder."""
     cwd = req.cwd.resolve()
     if prev and prev.get("cwd") == str(cwd) and (was := {k: prev[k] for k in ("worktree_files", "prepared") if prev.get(k)}):
+        if had := was.pop("prepared", None):
+            was |= {"prepared": x} if (x := prepare.as_now(p, cwd, had)) else {}
         return cwd, was         # still there, and a new conversation has to hear it
     if not req.worktree or req.mode != "write" or prev:
         return cwd, {}

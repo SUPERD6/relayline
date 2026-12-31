@@ -55,7 +55,7 @@ def agreed(p: Paths, cwd: Path) -> dict | None:
             return testcmd.clicked(p, repo, KIND)
         except Keyed as e:
             if not left or not isinstance(e.__cause__, PermissionError):          # Windows: while another ccx replaces it
-                raise NotReady(f"no agent was started: {e}, then give the command again with `ccx project prepare`") from e
+                raise NotReady(f"no agent was started: {e}. The person gives the command again with `ccx project prepare`") from e
             time.sleep(0.05)
 
 
@@ -100,30 +100,46 @@ def _changes(wt: Path) -> set[str]:
 
 
 def _some(names: list[str]) -> str:
-    return ", ".join(names[:testcmd.SHOWN]) + (f" (+{len(names) - testcmd.SHOWN})" if len(names) > testcmd.SHOWN else "")
+    return ", ".join(printed.one_line(n, 120) for n in names[:testcmd.SHOWN]) + (f" (+{len(names) - testcmd.SHOWN})" if len(names) > testcmd.SHOWN else "")
 
 
-def _run(p: Paths, wt: Path, run_dir: Path, said: str) -> dict | None:
+def as_now(p: Paths, wt: Path, had: dict) -> dict:
+    """Of the run that another one goes on from: when the command never ended well there, the one that is agreed to now."""
+    if "seconds" in had:
+        return had
+    now = agreed(p, wt)
+    return {**had, "cmd": now["cmd"]} if now else {}
+
+
+def _run(p: Paths, wt: Path, run_dir: Path, record: dict) -> None:
+    said = record["prepared"]["cmd"]
     was = agreed(p, wt)
     if not was or was["cmd"] != said:
         raise NotReady(f"no agent was started: the prepare command `{said}` is another one by now")
     if names := _moved(was, wt):
         raise NotReady(f"no agent was started: what stands behind the prepare command `{said}` is not the same in {wt} as where you agreed to "
-                       f"it: {_some(names)}. Look at that; if it is right, agree to it as it is there: the same `ccx project prepare` "
-                       f"command with `--cwd {printed.folder(wt)}`. Then start this again")
+                       f"it: {_some(names)}. The person has to look at that. If it is right, they agree to it as it is there, by typing the same "
+                       f"`ccx project prepare` command with `--cwd {printed.folder(wt)}`; then start this again")
     print(f"ccx: run {run_dir.name}: getting {wt} ready: {said}", file=sys.stderr, flush=True)
-    before = _changes(wt)
+    if "had" not in record["prepared"]:                     # a try that was cut off may have left more by now
+        record["prepared"]["had"] = sorted(_changes(wt))
+        ledger.write_record(run_dir, record)
     out = run_check(said, wt, MINUTES * 60, log_dir=run_dir, log_name="prepare", env={**os.environ, **NO_HOOKS}, stop_file=run_dir / "stop.request")
+    if out.get("own_files_longer"):
+        record["own_files_longer"] = out["own_files_longer"]
+    if out.get("git_config_changed"):
+        record["git_config_changed"] = out["git_config_changed"]
     if out.get("stopped"):
-        return None
+        return
     if not out["passed"]:
         raise NotReady(f"no agent was started: the prepare command `{said}` did not end well in {wt} (exit {out['exit']}, "
-                       f"{out['seconds']}s): {out['tail'].strip()}\n(all it printed: {run_dir})")
-    if made := sorted(_changes(wt) - before):
+                       f"{out['seconds']}s; all it printed is in {run_dir}). The end of that: {out['tail'].strip()}")
+    if made := sorted(_changes(wt) - {*record["prepared"]["had"]}):
         raise NotReady(f"no agent was started: the prepare command `{said}` changed files that git does not ignore, and they would be taken for "
                        f"the agent's work: {_some(made)}. Use a command that leaves them alone (`npm ci`, `uv sync --frozen`), or put what it "
                        "makes in .gitignore")
-    return {"cmd": said, "seconds": out["seconds"], **{k: out[k] for k in ("own_files_longer", "git_config_changed") if out.get(k)}}
+    del record["prepared"]["had"]
+    record["prepared"]["seconds"] = out["seconds"]
 
 
 def ready(p: Paths, record: dict, run_dir: Path) -> None:
@@ -133,8 +149,7 @@ def ready(p: Paths, record: dict, run_dir: Path) -> None:
     if not was or "seconds" in was:                         # none, or the run that this one goes on from had it done
         return
     try:
-        if done := _run(p, Path(record["cwd"]), run_dir, was["cmd"]):
-            record["prepared"] = done
+        _run(p, Path(record["cwd"]), run_dir, record)
     except NotReady as e:
         # no session, no spend: not a piece of work in stats or the ui
         record.update(state="finished", ok=False, kind="refused", error=str(e), ephemeral=True,
