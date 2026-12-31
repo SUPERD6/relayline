@@ -12,10 +12,11 @@ from datetime import datetime, timezone
 
 from . import config
 from .handoff_store import Rejected
-from .mcp_jobs import SHORT_WAIT, Unreadable
+from .mcp_jobs import SHORT_WAIT
 
 NAME = "io.modelcontextprotocol/tasks"
 NEWS = 3600                 # seconds a task that waits for news lasts when there is none: nothing else would ever end it
+PASSES = 300                # seconds in which what cannot be read may come back; then the AI is told, as by an ordinary look
 FIRST = 60                  # seconds in which the client is told to ask every 2 seconds, later every 10
 ID = re.compile(r"(job|review|diff|check|answer):(\d{8}-\d{6}-[0-9a-z]{4,40}):(\d{10})|(news):(\d{1,15}\.\d{1,15}):(\d{10})")
 
@@ -32,7 +33,7 @@ class Tasks:
     Fault = Fault
 
     def __init__(self, jobs):
-        self.jobs = jobs
+        self.jobs, self.unread = jobs, {}                  # tasks that cannot be looked at just now: since when
         # a wait as long as this one runs to the end of the job; a shorter one is a look, answered as before
         self.least = max(1, min(SHORT_WAIT, jobs.wait_limit))
         jobs.specs["ccx_show"]["inputSchema"]["properties"]["wait"]["description"] += (
@@ -52,7 +53,7 @@ class Tasks:
             if len(now) > 1:                               # there is news already
                 return None
             task = f"news:{args['since']}:{int(time.time())}"
-        elif now.get("state") == "running":
+        elif _runs(now):
             task = f"{args.get('part') or 'job'}:{now['id']}:{int(time.time())}"
         else:
             return None
@@ -74,16 +75,20 @@ class Tasks:
         args = {"since": about} if kind == "news" else {"id": about} | ({} if kind == "job" else {"part": kind})
         try:
             now = self.jobs.call("ccx_show", args)
-        except Unreadable as exc:                          # as it is being written: the client asks again
-            raise Fault(-32603, str(exc)) from None
-        except Rejected as exc:
-            raise Fault(-32603 if config.hub_away(self.jobs.p) else -32602, str(exc)) from None
         except Exception as exc:  # noqa: BLE001 — one odd record must not end the connection
-            raise Fault(-32603, f"ccx could not do this ({type(exc).__name__})") from None
+            if type(exc) is Rejected and not config.hub_away(self.jobs.p):
+                raise Fault(-32602, str(exc)) from None    # there is no such job here
+            now = {"error": str(exc) if isinstance(exc, Rejected) else f"ccx could not do this ({type(exc).__name__})"}
+            if method == "tasks/get":                      # it may be being written, or a drive is away for a moment
+                if time.monotonic() - self.unread.setdefault(task, time.monotonic()) < PASSES:
+                    return self._shape(task, "working", now)
+                return self._shape(task, "completed", now) | {"result": told(now, True)}
+        else:
+            self.unread.pop(task, None)
         if method != "tasks/get":                          # ccx asks nothing, and to wait no longer does not stop the job:
             return {}                                      # ccx_decide does
         waited = max(0.0, time.time() - int(since))
-        if len(now) == 1 and waited < NEWS if kind == "news" else now.get("state") == "running":
+        if len(now) == 1 and waited < NEWS if kind == "news" else _runs(now):
             return self._shape(task, "working", now)
         result = told(now)
         self.jobs.count("ccx_show", args, now, len(result["content"][0]["text"]), waited)
@@ -92,10 +97,15 @@ class Tasks:
     @staticmethod
     def _shape(task: str, status: str, now: dict) -> dict:
         since, at = int(task.rsplit(":", 1)[1]), time.time()
-        says = "waiting for news of the jobs" if task.startswith("news:") else f"{now.get('id')} {now.get('state') or 'ended'}" + (
-            f": {now['step']}" if now.get("step") else "")
+        says = now.get("error") or ("waiting for news of the jobs" if task.startswith("news:") else
+                                    f"{now.get('id')} {now.get('state') or 'ended'}" + (f": {now['step']}" if now.get("step") else ""))
         return {"taskId": task, "status": status, "statusMessage": says, "createdAt": _iso(since), "lastUpdatedAt": _iso(max(at, since)),
                 "ttlMs": None, "pollIntervalMs": 2000 if at - since < FIRST else 10000}
+
+
+def _runs(now: dict) -> bool:
+    """With `why` it only ran when it was last seen: its record is gone, so nothing would ever end the wait."""
+    return now.get("state") == "running" and "why" not in now
 
 
 def can(client: dict) -> bool:

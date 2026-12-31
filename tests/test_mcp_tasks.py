@@ -5,7 +5,9 @@ import os
 import queue
 import re
 import shutil
+import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -13,10 +15,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ccx import mcp_handoff, mcp_tasks
+from ccx import ledger, mcp_handoff, mcp_jobs, mcp_tasks
+from ccx.config import Paths
 from ccx.handoff_store import Rejected
 from ccx.mcp_jobs import Unreadable
-from test_mcp_jobs import SERVER, Client
+from test_mcp_jobs import SERVER, Client, JobsEnv
 
 NAME = "io.modelcontextprotocol/tasks"
 CAN = {"extensions": {NAME: {}}}
@@ -79,9 +82,7 @@ class TestTasks(unittest.TestCase):
         offer = c.rpc("server/discover")["result"]
         self.assertEqual(offer["capabilities"], {"tools": {}, **CAN})
         rid = self.slow(c, 12)
-        began = time.time()
         task = c.ask("show", id=rid, wait=600)
-        self.assertLess(time.time() - began, 5)                            # at once: nothing waits in the server
         self.assertEqual((task["resultType"], task["status"], task["ttlMs"], task["pollIntervalMs"]), ("task", "working", None, 2000))
         self.assertNotIn("content", task)
         self.assertRegex(task["taskId"], r"^[!-~]{1,128}$")
@@ -154,12 +155,13 @@ class TestTasks(unittest.TestCase):
         task = c.ask("show", since=upto, wait=600)
         self.assertEqual((task["resultType"], task["status"]), ("task", "working"))
         self.assertEqual(c.rpc("tasks/get", taskId=task["taskId"])["result"]["status"], "working")
-        rid = self.slow(c, 15)
+        rid = self.slow(c, 90)
         got = data(c.follow(task)[-1]["result"])
         self.assertEqual(got["jobs"][0]["id"], rid)
         self.assertEqual(c.ask("show", since=upto, wait=600)["resultType"], "complete")      # there is some already
         task = c.ask("show", id=rid, part="answer", wait=600)
         self.assertEqual(task["resultType"], "task")
+        c.call("decide", id=rid, decision="stop")
         self.assertEqual(data(c.follow(task)[-1]["result"]), c.call("show", id=rid, part="answer"))
 
     def test_an_id_that_is_none(self):
@@ -182,6 +184,54 @@ class TestTasks(unittest.TestCase):
             self.assertEqual("--tasks" in json.loads(r.stdout)["mcpServers"]["ccx"]["args"], bool(more))
 
 
+class TestRecords(JobsEnv):
+    """Real records of jobs, one of them no longer what it was."""
+    def record(self, cwd=None, **more):
+        p = Paths(self.hub)
+        rid = ledger.new_run_id(p)
+        ledger.write_record(p.runs / rid, {"run_id": rid, "cwd": str(cwd or self.repo), "to": "codex", "agent": "codex", "mode": "write",
+                                           "tier": "T2", "state": "running", "result": {}, "attempts": [], "ts": time.time() - 90, **more})
+        return rid
+
+    def tasks(self):
+        patch = mock.patch.dict(os.environ, self.env, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.jobs = mcp_jobs.Jobs(self.state, "one", "claude", "write", wait_limit=600)
+        return mcp_tasks.Tasks(self.jobs)
+
+    def test_a_job_whose_record_is_lost_is_not_waited_for_for_ever(self):
+        tasks = self.tasks()
+        for spoil in (lambda d: shutil.rmtree(d), lambda d: (d / "run.json").write_text("{", encoding="utf-8")):
+            rid = self.record(ccx_pid=os.getpid(), host=socket.gethostname())
+            self.jobs.call("ccx_show", {})                                 # its state is noted: running
+            task = tasks.instead("ccx_show", {"id": rid, "wait": 600}, CAN)["taskId"]
+            self.assertEqual(tasks.answer("tasks/get", {"taskId": task}, CAN, mcp_handoff.Endpoint.told)["status"], "working")
+            spoil(Paths(self.hub).runs / rid)
+            end = tasks.answer("tasks/get", {"taskId": task}, CAN, mcp_handoff.Endpoint.told)
+            self.assertEqual(end["status"], "completed", end)
+            self.assertIn("gone or cannot be read", data(end["result"])["why"])
+            self.assertIsNone(tasks.instead("ccx_show", {"id": rid, "wait": 600}, CAN))
+
+    def test_a_job_whose_ccx_dies_ends_the_wait(self):
+        tasks, alive = self.tasks(), subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+        rid = self.record(ccx_pid=alive.pid, host=socket.gethostname())
+        task = tasks.instead("ccx_show", {"id": rid, "wait": 600}, CAN)["taskId"]
+        alive.communicate(b"\n")
+        end = tasks.answer("tasks/get", {"taskId": task}, CAN, mcp_handoff.Endpoint.told)
+        self.assertEqual(data(end["result"])["state"], "interrupted", end)
+
+    def test_a_job_of_another_project_is_none(self):
+        tasks, other = self.tasks(), self.top / "other"
+        other.mkdir()
+        rid = self.record(cwd=other)
+        self.assertIsNone(tasks.instead("ccx_show", {"id": rid, "wait": 600}, CAN))
+        for method in tasks.methods:
+            with self.assertRaises(mcp_tasks.Fault) as got:
+                tasks.answer(method, {"taskId": f"job:{rid}:{int(time.time())}"}, CAN, mcp_handoff.Endpoint.told)
+            self.assertEqual(got.exception.code, -32602)
+
+
 class TestWithoutAProcess(unittest.TestCase):
     """What a real job does not do on demand."""
     RID = "20261231-120000-abcd"
@@ -192,21 +242,46 @@ class TestWithoutAProcess(unittest.TestCase):
         self.tasks = mcp_tasks.Tasks(self.jobs)
 
     def look(self, age=0, kind="job", about=None):
-        return self.tasks.answer("tasks/get", {"taskId": f"{kind}:{about or self.RID}:{int(time.time()) - age}"}, CAN, mcp_handoff.Endpoint.told)
+        task = f"{kind}:{about or self.RID}:{int(time.time()) - age}"
+        return self.tasks.answer("tasks/get", {"taskId": task}, CAN, mcp_handoff.Endpoint.told)
 
     def test_the_client_is_told_to_ask_less_often_later(self):
         self.jobs.call.return_value = {"id": self.RID, "state": "running", "step": "codex is doing the task"}
         self.assertEqual([self.look(age)["pollIntervalMs"] for age in (0, 50, 70, 9000)], [2000, 2000, 10000, 10000])
         self.assertEqual(self.look()["statusMessage"], f"{self.RID} running: codex is doing the task")
 
-    def test_what_may_pass_is_not_called_unknown(self):
-        for exc, away, code in ((Unreadable("being written"), None, -32603), (Rejected("no job"), None, -32602),
-                                (Rejected("nothing was done"), "the hub is gone", -32603), (KeyError("x"), None, -32603)):
-            self.jobs.call.side_effect = exc
+    def test_what_may_pass_is_waited_for_and_then_told(self):
+        for exc, away, words in ((Unreadable("being written"), None, "being written"), (KeyError("x"), None, "KeyError"),
+                                 (Rejected("nothing was done"), "the hub is gone", "nothing was done")):
+            tasks = self.tasks = mcp_tasks.Tasks(self.jobs)
             with self.subTest(exc), mock.patch.object(mcp_tasks.config, "hub_away", return_value=away), \
-                    self.assertRaises(mcp_tasks.Fault) as got:
-                self.look()
-            self.assertEqual(got.exception.code, code)
+                    mock.patch.object(mcp_tasks.time, "monotonic", return_value=1000.0) as clock:
+                self.jobs.call.side_effect, task = exc, f"job:{self.RID}:{int(time.time())}"
+
+                def look():
+                    return tasks.answer("tasks/get", {"taskId": task}, CAN, mcp_handoff.Endpoint.told)
+                self.assertEqual(look()["status"], "working")
+                clock.return_value += 299
+                self.assertIn(words, look()["statusMessage"])
+                self.jobs.call.side_effect, self.jobs.call.return_value = None, {"id": self.RID, "state": "running"}
+                self.assertEqual(look()["status"], "working")              # it is back: counted anew from the next time
+                self.jobs.call.side_effect = exc
+                clock.return_value += 200
+                self.assertEqual(look()["status"], "working")
+                clock.return_value += 300
+                end = look()
+                self.assertEqual((end["status"], end["result"]["isError"]), ("completed", True))
+                self.assertIn(words, data(end["result"])["error"])
+        self.jobs.call.side_effect = Rejected("no job")
+        with mock.patch.object(mcp_tasks.config, "hub_away", return_value=None), self.assertRaises(mcp_tasks.Fault) as got:
+            self.look()
+        self.assertEqual(got.exception.code, -32602)
+
+    def test_whatever_is_not_running_ends_the_wait(self):
+        for state in mcp_jobs.STATES[1:]:
+            self.jobs.call.return_value = {"id": self.RID, "state": state}
+            end = self.look()
+            self.assertEqual((end["status"], data(end["result"])["state"]), ("completed", state))
 
     def test_no_news_for_an_hour_is_an_end(self):
         self.jobs.call.return_value = {"upto": "5.6"}

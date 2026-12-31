@@ -192,8 +192,8 @@ class Endpoint:
             elif not self.ready and method != "ping":
                 return fault(rid, -32002, "Not initialized")
             if method == "server/discover" and modern:
-                result = {"supportedVersions": [VERSION], "instructions": self.instructions,
-                          "capabilities": CAPABILITIES | (self.tasks.offer if self.tasks else {})}
+                result = {"supportedVersions": [VERSION], "capabilities": CAPABILITIES | (self.tasks.offer if self.tasks else {}),
+                          "instructions": self.instructions}
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
@@ -416,8 +416,11 @@ def main():
                 entry["env"] = {"CCX_HUB": os.environ["CCX_HUB"]}
             print(encode({"mcpServers": {"ccx" if args.jobs else "ccx-handoff": entry}}))
         else:
-            from ccx.mcp_tasks import Tasks
-            serve(box, jobs, Tasks(jobs) if args.jobs and args.tasks else None)
+            tasks = None
+            if args.jobs and args.tasks:
+                from ccx.mcp_tasks import Tasks
+                tasks = Tasks(jobs)
+            serve(box, jobs, tasks)
     finally:
         box.db.close()
 
