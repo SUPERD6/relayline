@@ -3,6 +3,7 @@ in a folder that is half ready."""
 import errno
 import json
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -120,6 +121,28 @@ class TestPrepare(AcceptEnv):
             assert time.monotonic() < end, self.rec(rid)
             time.sleep(0.1)
         assert self.rec(rid)["kind"] == "user_stopped" and not self.asked(), self.rec(rid)
+
+    @pytest.mark.skipif(os.name == "nt", reason="on Windows the Job Object ends it")
+    def test_what_it_leaves_at_work_is_named_by_a_stop(self):
+        (self.work / "get.py").write_text("import subprocess, sys, time\nx = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(100)'], "
+                                          "start_new_session=True)\nopen('log.txt', 'w').write(str(x.pid))\nopen('ready.txt', 'w').close()\ntime.sleep(100)\n", encoding="utf-8")
+        git(self.work, "commit", "-qam", "one that starts another")
+        self.j("project", "prepare", self.cmd)
+        rid = self.go("--worktree", "--bg")["run_id"]
+        folder, end = Path(self.hub) / "ccx" / "runs" / rid, time.monotonic() + 60
+        while not ((folder / "run.json").exists() and (Path(self.rec(rid)["cwd"]) / "ready.txt").exists()):
+            assert time.monotonic() < end, (folder / "bg.log").read_text(encoding="utf-8")
+            time.sleep(0.1)
+        pid = int((Path(self.rec(rid)["cwd"]) / "log.txt").read_text(encoding="utf-8"))
+        try:
+            self.ccx("stop", rid)
+            while self.rec(rid)["state"] == "running":
+                assert time.monotonic() < end, self.rec(rid)
+                time.sleep(0.1)
+            said = self.ccx("stop", "--all")
+            assert f'"pid": {pid}' in said.stdout, said.stdout + said.stderr
+        finally:
+            os.kill(pid, signal.SIGKILL)
 
     def test_going_on_after_it_failed_is_no_way_round(self):
         self.j("project", "prepare", f'"{PY}" -c "open(\'made.txt\', \'w\').write(\'x\')"')
@@ -269,6 +292,13 @@ def test_inside_is_seen_also_where_git_keeps_its_folder_elsewhere_and_a_locked_d
             assert prepare.for_new(p, sub)["cmd"] == "npm ci"
         with mock.patch.object(prepare, "load_config", lambda: {"worktree": {"location": "inside"}}), pytest.raises(prepare.NotReady, match="would be inside"):
             prepare.for_new(p, sub)
+
+
+def test_which_files_say_what_is_installed():
+    for x in ("package-lock.json", "web/package.json", "uv.lock", "requirements-dev.txt", "requirements/base.txt", "pyproject.toml", "go.sum"):
+        assert prepare.LISTS.fullmatch(x), x
+    for x in ("src/lock.py", "README.md", "my-package.json.md", "data.json"):
+        assert not prepare.LISTS.fullmatch(x), x
 
 
 def moved(root: Path, cmd: str, **files: str) -> list[str]:

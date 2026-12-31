@@ -1550,6 +1550,8 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                 return {**_not_here(it, why, "setting"), **left}
             if isinstance(e, BranchUnavailable):
                 return {**_not_here(it, why, BRANCH), **left}
+            if isinstance(e, prepare.NotAgreed) and preview:         # of the branch or the pieces that this one starts from
+                return {**_not_here(it, why, "prepare"), **left}
             if isinstance(e, NoRungLeft):            # no budget or quota left for it: the pieces for others still run
                 return {**_not_here(it, why, "module" if isinstance(e, ModuleHeld) else "no_quota"), **left,
                         **({"resets_at": e.resets_at} if e.resets_at else {})}

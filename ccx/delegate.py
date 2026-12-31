@@ -2051,7 +2051,7 @@ def _worktree_start(req: Request, run_id: str, prev: dict | None, p: Paths) -> t
         # Committing in the original checkout does not bring those changes into another branch.
         info["base_note"] = f"base: {info['base_ref']}, uncommitted changes not included" if info.get("base_ref") else note
     if first:
-        info["prepared"] = {"cmd": first["cmd"]}        # it runs once the run has a record (prepare.ready)
+        info["prepared"] = prepare.noted(first, cwd, bool((req.branch_preview or {}).get("base_parts")))        # it runs once the run has a record (prepare.ready)
     return wt, info
 
 

@@ -1599,7 +1599,7 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   它管整个仓库：在一个 worktree 里设，每个新 worktree 都跑，裸仓库也行。
   - 这条命令记在 ccx 自己的文件夹里，不在项目里，所以仓库里的东西打不开它。子智能体设不了；和你说话的那个 AI 来设时，
     会先问你或告诉你，和别的「让更多事自己发生」的设置一样。
-  - 它在新 worktree 里跑，和验收命令一个跑法：检查拿不到的密钥它也拿不到，最多 15 分钟，`ccx stop` 能停。它打印的东西留在这次
+  - 它在新 worktree 里跑，和验收命令一个跑法：检查拿不到的密钥它也拿不到，最多 15 分钟，`ccx stop` 能停，`ccx stop --all` 会点名它留下的还在跑的程序（Windows 上连它们一起停）。它打印的东西留在这次
     运行的文件夹里：`prepare.stdout.log` 和 `prepare.stderr.log`。
   - 没跑成就不让 AI 开工，不花额度，并说出命令打印了什么。单子里的件留在原位等着。新 worktree 留在那里给你看，
     `ccx project prune` 会列出它。给这一次运行的同意到这时已经用掉了。
@@ -1609,6 +1609,8 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
     `node_modules`。这时不让 AI 开工；用 `ccx config set worktree.location` 指定一个外面的文件夹就行。
   - 直接写 `pip install`，装到哪里和你平时一样：装进当前打开的那个环境，不是装进 worktree。要在 worktree 里单独建一个，
     写成一行：`python -m venv .venv && .venv/bin/pip install -e .`（Windows 写 `.venv\Scripts\pip`）。这样写时，项目里任何脚本变了都会再问你一次。
+  - 单子里接着「还没人收下的件」往下做的那一件（`ccx q nod`），命令在它们的成果上跑。它们改了要装什么（锁文件、`requirements.txt`、
+    `package.json` 里的依赖），就不跑：先看过、收下那几件。只有这一件等着，别的件照做。
   - 命令背后的东西和你设的时候不一样（它启动的脚本被改过，或这条分支上是另一个），就不跑，AI 也不开工。提示会写明哪里不同，
     以及怎样按那边的样子同意（`--cwd` 写那个 worktree）；你以前同意过的，在别的分支上照样算数。
   - `npm ci`、`yarn`、`pnpm install`、`uv sync`、`pip install -e .` 这类安装命令，只看它们会启动的项目自己的东西，项目里每个能安装的文件夹

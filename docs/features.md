@@ -2725,7 +2725,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   - It is kept in ccx's own folder, not in the project: nothing in a repository can switch one on. A sub-agent cannot set
     it; when the AI you talk to does, you are asked or told, as for other settings that let more happen by themselves.
   - It runs in the new worktree as a check does: without the keys that checks do not get, for at most 15 minutes, and `ccx stop`
-    ends it. What it prints is kept in the run's folder as `prepare.stdout.log` and `prepare.stderr.log`.
+    ends it, and `ccx stop --all` names what it left running (not on Windows, where that is ended too). What it prints is kept in the run's folder as `prepare.stdout.log` and `prepare.stderr.log`.
   - When it does not end well, no agent starts and nothing is spent; it says what the command printed. A piece of a list
     stays waiting. The new worktree stays there to look at; `ccx project prune` lists it. A yes for this one run is used up by then.
   - The same when it changed files that git does not ignore: they would be taken for the agent's work and committed with it.
@@ -2737,6 +2737,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   - Plain `pip install` goes where it goes for you: into the environment that is switched on, not into the worktree. Give it one
     there, in one line: `python -m venv .venv && .venv/bin/pip install -e .` (Windows: `.venv\Scripts\pip`). With
     that, a change to any script of the project asks you again.
+  - A piece of a list that goes on from pieces nobody has accepted yet (`ccx q nod`) gets the command run on their work. When they
+    changed what gets installed (a lock file, `requirements.txt`, the dependencies in `package.json`), it does not run: look at
+    them and accept them first. Such a piece waits by itself, the others go on.
   - When the project makes something else of the command than when you gave it (the script it starts was changed, or this
     branch has another one), it does not run and no agent starts. The message names what differs and how you agree to it as it is
     there (`--cwd` with that worktree); what you agreed to before still holds for the other branches.
