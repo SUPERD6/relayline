@@ -1,6 +1,7 @@
 """`ccx batch --merge` (ccx/merge.py, B3 item 5): small independent write pieces become one run; each piece keeps its
 own check, result line and `undo --piece`. Opt-in: without the flag `ccx batch` behaves as before. Fakes only."""
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -531,6 +532,22 @@ def test_no_space_or_money_for_a_later_run_keeps_what_is_done(monkeypatch, nth, 
     assert (len(asked), done["ok"], out["merged"]["run_id"]) == (nth, True, "M")
     assert all(not x["ok"] and x["merged_run"] == "M" for x in rest)
     assert ["60 MB more" in x["hint"] for x in rest] == [True, True, nth == 1]        # d was asked for once, and never redone
+
+
+@pytest.mark.parametrize("who", ["the merged run", "the follow-up"])
+def test_nothing_more_starts_while_the_agent_before_it_still_runs(monkeypatch, who):
+    """#2148: the follow-up, and the runs of their own after it, would edit the same files as that one."""
+    from ccx.runners import proc_start
+    on = {"agent_running": [{"pid": os.getpid(), "name": "codex", "started": "", "start": proc_start(os.getpid())}]}
+    fake = _Fake(monkeypatch, checks=[False] * 4, runs=[(None, "")] * 3)
+    if who == "the follow-up":
+        usual = fake._run
+        monkeypatch.setattr("ccx.delegate.run", lambda r, p: {**usual(r, p), **(on if len(fake.started) == 1 else {})})
+    first = rec("M", None, "[a] done: x\n[b] done: x")
+    reqs = [req("a", check="c"), req("b", check="d")]
+    out = merge.finish(first | (on if who == "the merged run" else {}), reqs, [{}] * 2, Path("."), CFG)
+    assert [rid for rid, _ in fake.started] == (["R1"] if who == "the follow-up" else [])
+    assert all(not x["ok"] and f"codex ({os.getpid()})" in x["hint"] for x in out["results"]), out["results"]
 
 
 def test_a_check_that_passed_is_run_again_after_later_runs(monkeypatch):
