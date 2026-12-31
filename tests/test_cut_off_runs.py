@@ -267,6 +267,7 @@ class TestWinLeftRules(t13.Base):
     """win_left's rules on a made-up process table, on any platform (the real processes are TestWhatTheSubAgentLeft
     OnWindows). Numbers: 100 the recorded sub-agent, begun at T0."""
     T0 = 134_000_000_000_000_000
+    S = 10_000_000                  # a second
 
     def left(self, table, starts, alive=None, me=9000, recorded=None, then=()):
         """`then`: what a second look at the process list gives, when it is not the same."""
@@ -333,13 +334,16 @@ class TestWinLeftRules(t13.Base):
     def test_a_program_that_got_the_number_of_our_ended_ancestor_is_still_named(self):
         """#2365: a parent's number is kept after it ended, and Windows gives it to a new process."""
         table = {9000: (700, "ccx.exe"), 700: (716, "shell.exe"), 716: (100, "left.exe"), 717: (716, "below.exe")}
-        starts = {9000: self.T0 - 10, 700: self.T0 - 20, 716: self.T0 + 5, 717: self.T0 + 6}
+        starts = {9000: self.T0 - 10 * self.S, 700: self.T0 - 20 * self.S, 716: self.T0 + 5, 717: self.T0 + 6}
         self.assertEqual(self.left(table, starts), [716, 717])
-        # One that began before its child is the parent: ours, as before. So is one whose start cannot be read.
-        for real in (self.T0 - 30, None):
-            self.assertEqual(self.left(table, {**starts, 716: real}, alive=set(table)), [], real)
         # A parent in between that cannot be read: the nearest start below it that is known tells.
         self.assertEqual(self.left(table, {**starts, 700: None}, alive=set(table)), [716, 717])
+
+    def test_a_real_ancestor_below_the_sub_agent_stays_ours(self):
+        table = {200: (100, "shell.exe"), 250: (200, "py.exe"), 300: (250, "ccx.exe"), 500: (100, "other.exe")}
+        starts = {200: self.T0 + self.S, 250: self.T0 + 2 * self.S, 300: self.T0 + 3 * self.S, 500: self.T0 + self.S}
+        for seen in ({}, {250: None}, {250: starts[300]}, {200: starts[250] + self.S}):     # as it is; not readable; the same moment; the clock was set back a second
+            self.assertEqual(self.left(table, {**starts, **seen}, me=300, alive=set(table)), [500], seen)
 
     def test_our_helper_that_got_the_number_of_an_ended_parent_does_not_hide_what_that_left(self):
         table = {9000: (4, "ccx.exe"), 100: (9000, "helper.exe"), 200: (100, "left.exe"), 300: (100, "of-the-helper.exe")}

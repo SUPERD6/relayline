@@ -563,15 +563,15 @@ def _win_left(pid: int | None, recorded: str | None, names: set[str]) -> tuple[l
             holder = None if holder == s0 else holder
         starts: dict[int, int | None] = {}
 
-        def after(p, q):
+        def after(p, q, slack=0):
             """Did `p` begin after `q`, as far as both are known? Then it is not q's parent: it got an ended one's number (#2365)."""
             for n in (p, q):
                 if n not in starts:
                     starts[n] = _win_start_int(n) if n in table else None
-            return None not in (starts[p], starts[q]) and starts[p] > starts[q]
+            return None not in (starts[p], starts[q]) and starts[p] > starts[q] + slack
         mine, x = set(), os.getpid()           # this process, its ancestors and what it started: never counted
         below = x                              # the last one on the way up whose start is known
-        while x and x not in mine and not after(x, below):
+        while x and x not in mine and not after(x, below, slack=2 * 10 ** 7):       # 2 s: the clock may be set back a little (nested.LATER)
             mine.add(x)
             below = below if starts[x] is None else x
             x = table.get(x, (0, ""))[0]
