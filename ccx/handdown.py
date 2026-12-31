@@ -166,7 +166,7 @@ def _left(p, mine: list[tuple[str, dict]], root: Path) -> tuple[str, list[str], 
     return state or "", sorted(names), "; ".join(dict.fromkeys(filter(None, sources))) or None
 
 
-def _piece(p, it: dict, root: Path, runs: dict) -> str:
+def _piece(p, it: dict, root: Path, runs: dict, here: bool = False) -> str:
     unsure = "whether it was redone since is NOT KNOWN; " if it.get("run") and (it["id"] not in runs or runs[it["id"]].error) else ""
     mine = _runs_of(p, it, runs)
     rid, rec = mine[0] if mine else (it.get("run"), None)
@@ -180,7 +180,7 @@ def _piece(p, it: dict, root: Path, runs: dict) -> str:
     if names:
         more = f" and {len(names) - FILES} more" if len(names) > FILES else ""
         lines.append("changed: " + ", ".join(_line(n, NAME) for n in names[:FILES]) + more + (f" ({source})" if source else ""))
-    if rec and rec.get("cwd") and rec.get("mode") == "write" and it.get("worktree") and not it.get("merged"):
+    if rec and rec.get("cwd") and rec.get("mode") == "write" and it.get("worktree") and not it.get("merged") and not here:
         lines.append(f"its changes are not in this folder but in {_line(it['worktree'], 300)}")
     if said:
         lines.append("said: " + _line(said, SAID))
@@ -197,10 +197,10 @@ def before(p, q: dict, it: dict, root: Path) -> str:
             runs = wq.judge_runs(p, q, [x["id"] for x in waited], dry_run=True)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             runs = {}                                  # the queue's own run, then
-    shown, used = [], 0
+    shown, used, built = [], 0, {b["id"] for b in it.get("built_on") or ()}
     for x in waited:
         try:
-            text = _piece(p, x, root, runs)
+            text = _piece(p, x, root, runs, x["id"] in built)
         except Exception as e:  # noqa: BLE001 — a damaged record of the one before does not keep this one from starting
             text = f"> {x['id']}\n> state: its record cannot be read ({type(e).__name__}): NOT CHECKED here"
         if shown and used + len(text) > ALL:
@@ -211,4 +211,8 @@ def before(p, q: dict, it: dict, root: Path) -> str:
         return ""
     if rest := [x["id"] for x in waited[len(shown):]]:
         shown.append(f"> left out for length: {', '.join(rest[:20])}{', ...' if len(rest) > 20 else ''} (ccx q ls)")
-    return HEAD + block("\n\n".join(shown))
+    start = (f"This one starts from the branch {_line(it['from_branch'], NAME)}: what they changed is in this folder only as far as "
+             "that branch has it.\n") if it.get("from_branch") else (
+        f"Your folder starts from the work of {', '.join(b['id'] for b in it['built_on'])}, which nobody has accepted yet: what they changed is in it.\n"
+        ) if it.get("built_on") else ""
+    return HEAD + start + block("\n\n".join(shown))

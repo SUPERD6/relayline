@@ -33,8 +33,8 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, check_shell, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
-from . import (firstchange, folders, handover, happened, jobcost, joblimits, ledger, livecap, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
-               recover, remotemain, repofiles, snapshots, standby, stayin, subagents, unattended, walk, wholejob)
+from . import (firstchange, folders, handover, happened, jobcost, joblimits, ledger, livecap, metering, netlook, owed, own_files, pictures, plan_check, queuecopy, quota, readmcp, readwatch,
+               recover, remotemain, repofiles, snapshots, standby, stayin, subagents, unattended, walk, wholejob, worktree_files)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -927,6 +927,7 @@ def can_start(req: Request, to: str, cfg: dict) -> None:
     not started in this folder."""
     if why := agents.gone(to, cfg) or _module_refused(req, to, Path(req.cwd), cfg):
         raise ModuleHeld(why)
+    pictures.refuse(req, to, cfg)
 
 
 def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[dict], dict, bool, dict, list[dict]]:
@@ -986,6 +987,9 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         if not kept:
             raise NoRungLeft(_reviewer_rungs_text(req))
         plan = kept
+    if req.images or req.pictures:           # the one asked for is told that it cannot see them; ccx itself picks nobody of whom that is so
+        seeing = pictures.able([x["agent"] for x in plan], cfg)
+        plan = [x for x in plan if x["agent"] in (requested["agent"], *seeing)]
     if req.only_there:
         kept = [x for x in plan if x["agent"] == req.session_of]
         if not kept:
@@ -996,6 +1000,8 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
     try:
         plan = _within_budget(p, cfg, plan)
     except NoRungLeft as e:
+        if other_one := _start_elsewhere(req, p, cfg, before_budget):
+            return [other_one], requested, False, _provider_envs(cfg, [other_one]), before_budget
         e.args = ("; ".join(filter(None, (str(e), req.reviewer_rungs and _reviewer_rungs_text(req), req.only_there))),)
         raise
     # #1658: a rung of ccx's own choosing whose program is not here is passed over. The agent asked for is check_listed's
@@ -1014,6 +1020,41 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
             raise NotReadOnly("not started, this work is read-only: " + "; ".join(unsafe.values()))
         req.not_read_only = "; ".join(unsafe.values()) or None
     return plan, requested, cheap_dispatch, pv_env, before_budget
+
+
+def _start_elsewhere(req: Request, p: Paths, cfg: dict, plan: list[dict]) -> dict | None:
+    """The rung of another agent that a job begins on, chosen as after a quota stop, when each of `plan` was left out since its
+    plan is nearly used up and would then go on for money. None: it stays where it is, or nobody else can take it now."""
+    from . import quotaprobe, takeover_run as takeover
+    if not (req.start_elsewhere and req.fallback) or req.pinned or req.resume_run and not req.continued or req.only_there or (
+            not all(x.get("past_plan") for x in plan)):
+        return None
+    wide, tried = "quota" if takeover.enabled(cfg) else "", list(dict.fromkeys(x["agent"] for x in plan))
+    while (fb := _fallback_plan(req, p, cfg, plan[0], exclude=tuple(tried), takeover=wide)) and (to := fb["agent"]) not in tried:
+        tried.append(to)
+        if _held_at_start(req, p, cfg, to):
+            continue
+        quota.read_again(p, to)                 # what it said last may be hours old, as in _past_plan
+        quotaprobe.maybe_refresh(p, cfg, [to])
+        try:
+            return _within_budget(p, cfg, [fb])[0]
+        except NoRungLeft:
+            continue
+    return None
+
+
+def _held_at_start(req: Request, p: Paths, cfg: dict, to: str) -> bool:
+    """Would run() stop `to` before its first attempt, or is its program not one that starts? Then a job of another agent does
+    not begin on it: that would be a failure of the job, which only waits for a limit now."""
+    cli = _program_of(cfg, to)
+    own, given = list(cfg["permissions"][cli][req.mode]), [str(x) for x in (provider_of(cfg, to) or {}).get("args") or []]
+    start = (req.branch_preview or {}).get("base_sha") or req.from_branch           # its files are not those in the folder
+    return bool(
+        req.mode == "read" and agents.unsafe_to_read(p, cfg, to) or _module_refused(req, to, req.cwd, cfg)
+        or start and repofiles.others_in(cli, req.cwd, start)
+        or not allowlist.handwritten(cfg, to, [("", own), ("", given)], agents.get(cli).model_args)["allowed"]
+        or repofiles.why_not(cli, req.cwd, req.mode, _loads_repo_settings(cfg, cli, req.mode, own + given), note=False)
+        or not (agents.cli_version(cli) or getattr(agents.cli_version, "__wrapped__", agents.cli_version)(cli)))   # a busy machine may miss it once
 
 
 def _stopped_by_list(record: dict, item: dict) -> None:
@@ -1134,9 +1175,13 @@ def require_space(cfg: dict, p: Paths, cwd: Path) -> None:
 def not_installed(cfg: dict, agent: str) -> str | None:
     """agents.missing for the program this agent runs on (a provider runs on another agent's); a name no adapter has
     is left to the checks that know it."""
-    pv = provider_of(cfg, agent)
-    cli = pv.get("agent", "claude") if pv else agent
+    cli = _program_of(cfg, agent)
     return agents.missing(cli) if cli in agents.NAMES else None
+
+
+def _program_of(cfg: dict, agent: str) -> str:
+    pv = provider_of(cfg, agent)
+    return pv.get("agent", "claude") if pv else agent
 
 
 def _given_out_in(p: Paths, req: Request, cwd: Path, prev: dict | None) -> dict:
@@ -1294,6 +1339,23 @@ def _past_plan(p: Paths, cfg: dict, spec: dict, record: dict, later: list[dict])
         record["passed_over"].append(said)          # another one goes on: nothing for the lead to do
     last = record["attempts"][-1].get("kind")
     return None, {"why": why, "kind": last if last not in (None, "ok") else "error", "skip": skip}
+
+
+def _passed_at_start(p: Paths, cfg: dict, before: list[dict], plan: list[dict]) -> list[str]:
+    """What the receipt says when the job began on another agent than the one it was for (_start_elsewhere)."""
+    from .available import paid_hold, paid_why
+    first = before[0]
+    if not first.get("past_plan") or not plan[0].get("instead_of"):
+        return []
+    held = paid_hold(p, cfg, first["agent"], first["model"])
+    return [f"{first['agent']} was passed over: {paid_why(held) if held else 'little quota left'}"]
+
+
+def _left_out(req: Request, p: Paths, cfg: dict, before: list[dict], plan: list[dict]) -> dict:
+    """The record's fields for the rungs and agents that were not used, each where there is one."""
+    fields = {"rungs_not_installed": req.rungs_not_installed, "not_read_only": req.not_read_only,
+              "passed_over": _passed_at_start(p, cfg, before, plan)}
+    return {k: v for k, v in fields.items() if v}
 
 
 def _unpaid_stop(oc: Outcome | None, unpaid: dict) -> Outcome:
@@ -1885,6 +1947,11 @@ def carried_on(p: Paths, req: Request, cfg: dict) -> tuple[dict | None, dict]:
     return carried, hold_limits(p, req, carried, cfg) if carried else cfg
 
 
+def _begun_before(p: Paths, req: Request) -> dict | None:
+    """The run that had this step or piece before it was begun anew: no session ties the two."""
+    return joblimits.last_of(p, again) if (again := (req.route or {}).get("again_of")) else None
+
+
 def _before_anything(p: Paths, cfg: dict, parent: str | None, cwd: str) -> None:
     """The stops that hold for every run, then a look at the project's queue."""
     from .stop import dispatch_guard
@@ -1938,6 +2005,60 @@ def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_
         req.before_start = None
 
 
+def _worktree_start(req: Request, run_id: str, prev: dict | None) -> tuple[Path, dict]:
+    """The actual folder and base for this run. A resume stays in its existing folder."""
+    cwd = req.cwd.resolve()
+    if prev and prev.get("worktree_files") and prev.get("cwd") == str(cwd):
+        return cwd, {"worktree_files": prev["worktree_files"]}         # still there, and a new conversation has to hear it
+    if not req.worktree or req.mode != "write" or prev:
+        return cwd, {}
+    note, info = gitstate.base_note(cwd), {}
+    wt = make_worktree(cwd, run_id, base_info=info, base=req.worktree_base, from_branch=req.from_branch,
+                       branch_preview=req.branch_preview, name_start=req.branch_name)
+    if req.from_branch is not None and (left := gitstate.left_behind(cwd, info["base_ref"])):
+        info["base_note"] = left
+    elif note:
+        # Committing in the original checkout does not bring those changes into another branch.
+        info["base_note"] = f"base: {info['base_ref']}, uncommitted changes not included" if info.get("base_ref") else note
+    return wt, info
+
+
+BRANCH_NEEDS = "--branch names the branch of a new worktree: it needs a write run with --worktree"
+
+
+def _from_branch_fits(req: Request, p: Paths, prev: dict | None) -> None:
+    """A named start or branch name that would not be the one this run has is refused, not left out. Where the records do
+    not say what that start is, the run goes on; a merge refuses it then."""
+    if req.branch_name is not None and (req.mode != "write" or not req.worktree or prev):
+        raise ValueError(BRANCH_NEEDS)
+    if (name := req.from_branch) is None:
+        return
+    if req.mode != "write" or not req.worktree or req.worktree_base is not None:
+        raise ValueError("--from-branch needs a write run with --worktree and no --base")
+    if not prev:
+        return
+    if not worktree_repo(prev.get("cwd")):
+        raise ValueError("--from-branch cannot continue a run outside its isolated worktree")
+    from .autonomy import upstream_start
+    start = upstream_start(p, prev) or {}
+    if "unknown" not in start and (start.get("ref") not in (name, f"refs/heads/{name}", f"refs/remotes/{name}")
+                                   or req.branch_preview and req.branch_preview["base_sha"] != start["sha"]):
+        raise ValueError(f"--from-branch {name}: run {prev.get('run_id')}, which this goes on from, started somewhere else")
+
+
+def _worded_for(prompt: str, req: Request, cfg: dict, cli: str, *, own_cli: bool, settings, no_shell: bool, slim: bool, reviewer: bool) -> str:
+    """The prompt with what only the CLI that this attempt runs has to be told (#733: decided per attempt, also when a run changes
+    agent). Claude's own CLI (not through a provider), read mode, not ccx's reviewer, switch on; a fallback or capacity switch to
+    Codex gets the fresh prompt without it."""
+    if cli == "claude" and own_cli and req.mode == "read" and not reviewer and read_project_notes(cfg):
+        return with_project_notes(prompt, slim)
+    if cli == "codex" and settings is False and not reviewer:
+        return with_project_notes(prompt, slim)          # Codex leaves AGENTS.md out with the settings
+    if cli == "antigravity" and req.mode == "read":
+        return for_antigravity_read(prompt)
+    return for_no_shell_read(prompt) if no_shell else prompt
+
+
 @quota.reading_scope()
 @_with_beat
 def run(req: Request, p: Paths, beat: threading.Event) -> dict:
@@ -1951,6 +2072,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     stall_sec = stall_seconds(cfg)
 
     prev = ledger.load_run(p, req.resume_run) if req.resume_run else None
+    _from_branch_fits(req, p, prev)
     not_held = None
     if prev:
         if not req.handover:                 # another agent takes the job over: the one before need not be there
@@ -2039,6 +2161,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             req.tier = prev.get("tier", "T2")
 
     carried, cfg = (None, cfg) if prev else begun_at_page(p, req, *carried_on(p, req, cfg))
+    req.pictures = pictures.gathered(p, req, None if cont else prev or carried or _begun_before(p, req))
     if req.review is None:                 # nothing to inherit from (a fresh run, or a new task in an old session)
         req.review = "auto"
     if req.reviewer and not (req.reviewer_kept or req.review_round):    # refused before a run folder is made; work
@@ -2073,17 +2196,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     beat.room = room = diskroom.Room(run_dir, *work_dirs(req.cwd))
     if not room.take():             # #1876: before a worktree is made or anything is sent
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(run_dir))
+    kept_pictures = pictures.keep(run_dir, req.pictures)
 
-    cwd = req.cwd.resolve()
-    stale_base = None
-    base_info = {}
-    if req.worktree and req.mode == "write" and not prev:
-        stale_base = gitstate.base_note(cwd)
-        cwd = make_worktree(cwd, run_id, base_info=base_info, base=req.worktree_base)
-        if stale_base and base_info.get("worktree_base") == "upstream":
-            # an upstream base lacks them too, and committing does not bring them in (local_ahead says so)
-            stale_base = f"base: {base_info.get('base_ref', 'upstream')}, uncommitted changes not included"
-
+    cwd, base_info = _worktree_start(req, run_id, prev)
     beat.copied = folders.begin(p, cfg, req, run_dir, cwd, on_from)
     from . import git_pending
     # #766: in a read run ccx's own conflict check gets the read-mode git guard too (same switch as the sub-agent's)
@@ -2104,6 +2219,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # the CLI the reviewer runs on (a provider agent runs on another one's): its tools decide the wording
         pv = provider_of(cfg, req.provider or req.to)
         mode_text = review_permission(pv.get("agent", "claude") if pv else req.to)
+    mode_text += worktree_files.for_agent(base_info.get("worktree_files"))
     # on whenever the config switch `read_guard` is on, on purpose not whether the hook runs: with the hook off for an
     # old Claude Code, the model writing the options itself is the only protection left. Built once, from the first
     # target: a fall back from Codex to Claude later does not get it (the hook then refuses once and says why)
@@ -2231,8 +2347,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "task_id": task_id, "dispatch_id": run_id,
         "requested_agent": requested["agent"], "requested_model": requested["model"], **unattended.came(), **unattended.limits(req),
         "agent": None, "model": None, "effort": None,  # populated only after an attempt actually ran
-        **({"rungs_not_installed": req.rungs_not_installed} if req.rungs_not_installed else {}),
-        **({"not_read_only": req.not_read_only} if req.not_read_only else {}),
+        **_left_out(req, p, cfg, before_budget, plan),
         "caller_vendor": _vendor(req.caller, cfg),
         "tier": plan[0].get("tier", "rung"), "start_tier": req.tier if not req.model else "rung",
         "mode": req.mode, "cwd": str(cwd), "session_id": prev.get("session_id") if prev and not next_leg and not moved else None,
@@ -2281,7 +2396,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"check_spec": req.check_spec} if req.check_origin == plan_check.PLAN and req.check_spec is not None
            else {}),
         "namecheck_mode": req.namecheck,
-        **({"brief_warnings": req.brief_warnings} if req.brief_warnings else {}),
+        **({"brief_warnings": req.brief_warnings} if req.brief_warnings else {}), **kept_pictures,
         **({"user_task": req.user_task} if req.user_task is not None and
            ((cfg.get("review") or {}).get("mode") == "tests" or
             (cfg.get("review") or {}).get("contract_diag") is True) else {}),
@@ -2296,7 +2411,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "mcp_asked": req.mcp or False,         # --mcp, or who asked: a resume of this run keeps its MCP tools
         "subagent_switches": switches,         # [subagent]: what this run's sub-agent loaded (ledger / eval group by it)
         **({"parallel_fork_turns": fork_turns} if fork_turns else {}),
-        **({"base_note": stale_base} if stale_base else {}),
         **base_info,
         # whose run this is, from the first write on, for ccx.nested alone: `ccx_pid` / `pid` come with the sub-agent, and
         # that one write can be refused (Windows). The sweep, `ccx stop` and the others go by those two, as before
@@ -2394,10 +2508,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
     def on_session(sid: str) -> None:
         record["session_id"] = sid           # once written, `ccx resume <run_id>` still works after a crash
+        showing.arrived(sid)
         write_on_the_way(lambda: _write_record(run_dir, record, registered))       # the first PID write may have been busy or failed
         if req.task and req.step:
             write_on_the_way(lambda: learn.checkpoint(p, cwd, "session", req.task, str(req.step), sid))
 
+    showing = pictures.Showing(record, run_dir, cfg)
     session = record["session_id"]
     seen = _codex_seen(None if next_leg else prev)          # Codex session -> running usage total already counted
     kids = {} if next_leg else dict((prev or {}).get("codex_children") or {})   # child sessions it spawned -> totals counted
@@ -2718,17 +2834,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         kw.update(stayin.begin(record, cfg, to, cli, perm, cwd, [p.memory_index, run_dir / GUIDANCE_FILE, *([ctx] if ctx else [])],
                                lambda own: _loads_repo_settings(cfg, cli, req.mode, own) or not setting_sources_check()[0]))
         from .timeouts import deadline_prompt
-        sent = prompt
-        # #733: decided per attempt, on the CLI that really runs: Claude's own CLI (not through a provider), read mode,
-        # not ccx's reviewer, switch on. A fallback or capacity switch to Codex gets the fresh prompt without it.
-        if cli == "claude" and not foreign and req.mode == "read" and not reviewer and read_project_notes(cfg):
-            sent = with_project_notes(prompt, slim)
-        elif cli == "codex" and kw.get("repo_settings") is False and not reviewer:
-            sent = with_project_notes(prompt, slim)          # Codex leaves AGENTS.md out with the settings
-        elif cli == "antigravity" and req.mode == "read":     # per attempt too: whichever way a run changes agent
-            sent = for_antigravity_read(prompt)
-        elif shell_off:
-            sent = for_no_shell_read(prompt)
+        sent = _worded_for(prompt, req, cfg, cli, own_cli=not foreign, settings=kw.get("repo_settings"), no_shell=shell_off, slim=slim, reviewer=reviewer)
+        sent += showing.attempt(to, None if forking else resume_id, resume_id)
         if sent != prompt and prompt is first_prompt and not record["attempts"]:
             (run_dir / "prompt.md").write_text(user_words.attach(sent, words), encoding="utf-8")
         text = deadline_prompt(user_words.attach(sent, words), cfg, timeout)
@@ -2738,6 +2845,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                            prompt=text,
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
         inv.argv[:] = repofiles.watched(inv.argv, cli, cwd)
+        inv.pictures = showing.files
         mcp_warned = readmcp.launched(record, inv, cli, req.mode, cfg, mcp_warned)   # mcp_off, #778 read_mcp_tools
         env = {**extra, **(run_env(req.mode) if run_env else {})}
         if git_env_on:
@@ -2816,7 +2924,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         _starts(record, spec, i == 0, guard, {
             "n": len(record["attempts"]), "agent": to, "vendor": vendor, "cli": cli, "tier": spec.get("tier"),
             "rung": spec["rung"], "model": spec["model"], "effort": spec["effort"], "t0": t0,
-            "before": seen.get(resume_id) if cli == "codex" else None, **env_report})
+            "before": seen.get(resume_id) if cli == "codex" else None, **env_report, **showing.note(True)})
         if vendor_change:
             _write_record(run_dir, record)      # persist the incoming vendor even if ccx dies as it starts
             if (run_dir / "final.lock").exists():       # --abandon during the checks above: that write was left out
@@ -3011,7 +3119,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record["attempts"].append({
             "dispatch_id": record["dispatch_id"],
             **({"receipt": record["receipt"]} if "receipt" in record else {}),
-            **({"credential_guard": guard} if guard is not None else {}), **env_report,
+            **({"credential_guard": guard} if guard is not None else {}), **env_report, **showing.note(bool(oc.started_at)),
             **({"dispatch_phase": dispatch_phase} if cheap_dispatch else {}),
             "agent": to, "vendor": vendor, "tier": spec.get("tier"), "rung": spec["rung"], "model": spec["model"],
             "effort": spec["effort"], "ok": oc.ok, "kind": oc.kind, "seconds": dt, "usage": oc.usage,

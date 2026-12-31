@@ -18,16 +18,17 @@ import tempfile
 import threading
 import time
 import unicodedata
+import uuid
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
-from . import childenv, diskroom, happened, holds, keptgit, lead, ledger, lineends, notkept, own_files, printed, staging, swap, undoback, waitlist, without
+from . import childenv, diskroom, gitpaths, happened, holds, keptgit, lead, ledger, lineends, notkept, own_files, printed, staging, swap, undoback, waitlist, without, worktree_files
 from .awake import Awake
 from .check_programs import CMD_INTERNAL
-from .config import Paths, check_no_cwd_exe, check_skip_new_programs, hub_dir, load_config, worktree_location
+from .config import WORKTREE_LOCATIONS, Paths, check_no_cwd_exe, check_skip_new_programs, hub_dir, load_config, worktree_location
 from .newname import rename_new
 from .gitpaths import SIBLING_WORKTREE_DIR, _known, _readable, unquoted, canonical, worktree_repo, z_names
-from .jsonfile import atomic_json
+from .jsonfile import atomic_json, atomic_text
 from .keyfiles import is_key
 from .outlived import outlived
 from .recover import _look_for_undo
@@ -50,6 +51,11 @@ def worktree_path(root: Path, run_id: str, location: str = "sibling") -> Path:
     root = canonical(root)
     if location == "inside":
         return canonical(root / ".ccx" / "worktrees" / run_id)
+    if location != "sibling":           # a folder for the worktrees of all projects: two of them may have one name
+        try:
+            return canonical(Path(location) / SIBLING_WORKTREE_DIR / gitpaths.place_name(root) / run_id)
+        except OSError as e:            # a locked drive on Windows
+            raise _not_usable(location, e) from e
     return canonical(root.parent / SIBLING_WORKTREE_DIR / root.name / run_id)
 
 
@@ -63,6 +69,72 @@ def made_by_ccx(folder: Path) -> bool:
     """Is it, by its name, a place where ccx puts worktrees (`worktree_path`), of any project?"""
     up = folder.parent
     return up.parent.name == SIBLING_WORKTREE_DIR or (up.name, up.parent.name) == ("worktrees", ".ccx")
+
+
+class NoPlace(diskroom.NotStarted, ValueError):
+    """The run did not start: the folder that worktree.location names cannot be used now (its drive is not plugged in)."""
+
+
+def _named_folder(root: Path, wt: Path, location: str, look: bool = False) -> None:
+    """Get the folder that worktree.location names ready for this project, with the note by which ccx knows later whose the
+    worktrees in it are. Raises before anything is made when it cannot be used; `look`: only that."""
+    try:
+        _use_folder(root, wt, canonical(location), look)
+    except NoPlace:
+        raise
+    except OSError as e:                     # there, and locked or read-only
+        raise _not_usable(location, e) from e
+
+
+def _not_usable(location: str, e: OSError) -> diskroom.NotStarted:
+    said = f"worktree.location: {location} cannot be used now ({e.strerror or e}); nothing was started"
+    return (diskroom.DiskFull if diskroom.is_full(e) else NoPlace)(said)
+
+
+def place_away(worktree: str | None) -> str | None:
+    """Why this worktree cannot be reached now, when it is in a folder that worktree.location named and that whole folder is
+    not to be seen (its drive is not plugged in, or locked). None when it is, or when the worktree alone is gone: somebody
+    deleted that one. In ccx's other two places a folder that is gone was moved or deleted."""
+    at = Path(worktree) if worktree else None
+    if at is None or not made_by_ccx(at) or not re.search("-[0-9a-f]{8}$", at.parent.name) or os.path.isdir(at.parents[2]):
+        return None
+    # what to do comes first: where several pieces wait, a list's own line has room for the beginning of each
+    return (f"plug in or unlock the drive of {at.parents[2]}, then go on: its work so far is in {at}. If that is gone for good: "
+            "`ccx q done <id> --ok 0`, and add the piece again")
+
+
+def _use_folder(root: Path, wt: Path, folder: Path, look: bool) -> None:
+    if not folder.is_dir():
+        raise NoPlace(f"worktree.location: there is no folder {folder}. Plug in its drive or make it first, or set another place")
+    if folder.is_relative_to(root):
+        raise NoPlace(f"worktree.location: {folder} is in the project itself; for that, set it to inside")
+    if wt.parent.parent != folder / SIBLING_WORKTREE_DIR:
+        raise NoPlace(f"worktree.location: a link in {folder} leads elsewhere, to {wt.parent}")
+    # a drive may take nothing any more, also where all the folders and the note are there. Not by `tempfile`: on Windows, Python
+    # before 3.13 tries again without an end where writing is refused
+    probe = next((d for d in (wt.parent, wt.parent.parent) if d.is_dir()), folder) / f".ccx-try-{uuid.uuid4().hex}"
+    os.close(os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    with suppress(OSError):             # it was taken: a scanner that holds it now does not matter
+        probe.unlink()
+    if look:
+        return
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    if gitpaths.noted_project(wt.parent) is None:
+        atomic_text(wt.parent / gitpaths.PROJECT_NOTE, str(root))
+    if worktree_repo(wt) != root:
+        raise NoPlace(f"worktree.location: {wt.parent / gitpaths.PROJECT_NOTE} names another project")
+
+
+def branch_name(start: str | None, run_id: str) -> str:
+    """The branch of a run's worktree: ccx/<run id>, or what the person wants its name to start with and then the run id.
+    So it is always a new one, and ccx knows it again (`printed.branch_run`)."""
+    if start is None:
+        return f"ccx/{run_id}"
+    name = f"{start}{'' if start.endswith(('/', '-')) else '-'}{run_id}"
+    if not printed.plain_name(start) or start.startswith("refs/") or subprocess.run(
+            [git_exe(), "check-ref-format", "--branch", name], capture_output=True, env=real_objects()).returncode:
+        raise ValueError(f"--branch {printed.one_line(start, 80)!r} cannot start a branch name: letters, digits and . _ - /, such as team/ or fix-login")
+    return name
 
 
 def _worktree_lock(root: Path) -> threading.Lock:
@@ -136,6 +208,64 @@ BASE_TIP = ("ccx: tip: --base upstream (or `ccx config set worktree.base upstrea
             "upstream instead")
 
 
+def _local_git_env() -> dict:
+    # A partial clone may otherwise fetch missing objects while inspecting a ref or checking out the tree.
+    return {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none", "GIT_TERMINAL_PROMPT": "0"}
+
+
+class BranchUnavailable(ValueError):
+    """No work was started because the selected worktree base is no longer available as requested."""
+
+
+def branch_start(cwd: Path, name: str, *, mode: str = "write", worktree: bool = True,
+                 expected: dict | None = None) -> dict:
+    """Only literal, existing branch refs. No DWIM, symbolic aliases, rev expressions or upstream refresh."""
+    if mode != "write" or worktree is not True:
+        raise ValueError("--from-branch requires a write run with --worktree")
+    if expected and expected.get("base_parts"):          # a piece of a list, from what those before it left (handon.py): these commits
+        if _git(cwd, "cat-file", "-e", expected["base_sha"] + "^{commit}")[0]:
+            raise BranchUnavailable(f"the commit {expected['base_sha'][:12]} that it was to start from is gone")
+        return dict(expected)
+    heads, remotes = "refs/heads/", "refs/remotes/"
+    if not isinstance(name, str) or not name or not name.isprintable() or name != name.strip():
+        raise ValueError("--from-branch needs a nonempty branch name")
+    short = name.removeprefix(heads) if name.startswith(heads) else name.removeprefix(remotes)
+    if (name.startswith("refs/") and not name.startswith((heads, remotes))
+            or short.startswith("-") or short in ("HEAD", "@") or not short
+            or name.startswith(remotes) and "/" not in short
+            or _git(cwd, "check-ref-format", heads + short)[0]):
+        raise ValueError(f"invalid branch name {name!r}")
+    refs = [name] if name.startswith("refs/") else [heads + name] + ([remotes + name] if "/" in name else [])
+    # A for-each-ref pattern also matches children. Compare the exact full names, including case.
+    r = subprocess.run([git_exe(cwd), "for-each-ref", "--format=%(refname)%09%(symref)%09%(objecttype)%09%(objectname)",
+                        *refs], cwd=cwd, env=real_objects(_local_git_env()), stdin=subprocess.DEVNULL, capture_output=True)
+    wanted = {ref.encode("utf-8") for ref in refs}
+    matches = [row.split(b"\t") for row in r.stdout.splitlines() if row.partition(b"\t")[0] in wanted]
+    if r.returncode or not matches:
+        raise BranchUnavailable(f"branch {name!r} not found locally or unavailable (no fetch)")
+    if len(matches) != 1:
+        raise BranchUnavailable(f"ambiguous branch {name!r}: use {heads}{name} or {remotes}{name}")
+    ref, alias, kind, sha = matches[0]
+    if alias or kind != b"commit" or not re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha):
+        raise BranchUnavailable(f"branch {name!r} must point directly to a local commit")
+    info = {"worktree_base": "branch", "base_ref": ref.decode("utf-8"), "base_sha": sha.decode("ascii")}
+    if expected is not None and info != expected:
+        raise BranchUnavailable(f"branch {name!r} changed after preflight; check the branch and retry")
+    return info
+
+
+def branch_has_path(cwd: Path, sha: str, value: str) -> bool:
+    """Relative inputs will be read at the new worktree's root, even when invoked in a subdirectory."""
+    path = Path(os.path.normpath(value))
+    if path.is_absolute():
+        return path.exists()
+    if path.anchor or ".." in path.parts:
+        return False
+    spec = f"{sha}:{path.as_posix()}" if path.parts else f"{sha}:"
+    return subprocess.run([git_exe(cwd), "cat-file", "-e", spec], cwd=cwd, env=real_objects(_local_git_env()),
+                          stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
+
+
 def base_preview(cwd: str | Path, base: str | None = None) -> dict:
     """What a worktree started now would be based on, from local refs only (no fetch): for the parent of
     `ccx run --bg --worktree`, which tells the person before detaching (the detached child fetches and warns again,
@@ -168,6 +298,30 @@ def base_preview(cwd: str | Path, base: str | None = None) -> dict:
     return {"worktree_base": "head", "base_behind": behind,
             "warning": f"{state['branch']} is {behind} commit(s) behind {state['upstream']} (as of the last fetch); "
                        "the worktree starts from the local HEAD. Use --base upstream, or git pull first"}
+
+
+def place_preview(cwd: Path, name_start: str | None = None, base: str | None = None, branch: dict | None = None) -> dict:
+    """What `make_worktree` would make now, for `ccx run --dry-run`; and what it would refuse, raised before anything is
+    made. The commit is by local refs, without a fetch. {} outside git, where the run itself says so."""
+    from .config import worktree_base
+    rc, top = _git(cwd, "rev-parse", "--show-toplevel")
+    if rc:
+        return {}
+    root, cfg = canonical(top), load_config()
+    location = worktree_location(cfg)
+    wt = worktree_path(root, "RUN_ID", location)
+    if location not in WORKTREE_LOCATIONS:
+        _named_folder(root, wt, location, look=True)
+    if branch is None:
+        rc, sha = 1, ""
+        if (base or worktree_base(cfg)) == "upstream":
+            rc, sha = _git(root, "rev-parse", "--verify", "-q", "@{upstream}^{commit}")
+        branch = {"base_sha": sha if rc == 0 else _git(root, "rev-parse", "--verify", "-q", "HEAD^{commit}")[1]}
+    name = branch_name(name_start, "RUN_ID")
+    for up in [str(x) for x in PurePosixPath(name).parents][:-1]:       # git has no room for team/x beside a branch `team`
+        if _git(root, "show-ref", "--verify", "-q", f"refs/heads/{up}")[0] == 0:
+            raise ValueError(f"{'--branch: ' if name_start else ''}there is a branch {printed.shown(up)}, and git takes no branch {printed.shown(up)}/... beside it")
+    return {"folder": str(wt), "branch": name, "from": branch["base_sha"] or None}
 
 
 def _resolve_base(root: Path, cfg: dict, base: str) -> tuple[str | None, dict]:
@@ -216,9 +370,11 @@ def _resolve_base(root: Path, cfg: dict, base: str) -> tuple[str | None, dict]:
 
 
 def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | None = None,
-                  base: str | None = None) -> Path:
-    """A new worktree on branch ccx/<run_id> in the configured location (beside the repo by default), started from
+                  base: str | None = None, from_branch: str | None = None, branch_preview: dict | None = None,
+                  name_start: str | None = None) -> Path:
+    """A new worktree on a branch of its own (`branch_name`) in the configured location (beside the repo by default), started from
     `base`: head = the local HEAD, upstream = the current branch's upstream; None = [worktree] base (default head).
+    `from_branch` instead pins an existing local or remote-tracking branch without fetching.
     Threads of this process (the writers of one `ccx q run`
     or `ccx batch`) add theirs one at a time, so they never meet git's race above. Another process (a second ccx, a
     `ccx run --bg --worktree` beside it) still can: then this one tries again, up to `tries` times, on the branch git
@@ -232,31 +388,42 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
     root = canonical(top.stdout.strip())
     cfg = load_config()
     location = worktree_location(cfg)
-    if base is None:
-        base = worktree_base(cfg)
-    elif base not in WORKTREE_BASES:
-        raise ValueError("--base must be head or upstream")
-    start, info = _resolve_base(root, cfg, base)
+    if from_branch is not None:
+        if base is not None:
+            raise ValueError("choose either --base or --from-branch")
+        info = branch_start(root, from_branch, expected=branch_preview)
+        start = info["base_sha"]
+    else:
+        if base is None:
+            base = worktree_base(cfg)
+        elif base not in WORKTREE_BASES:
+            raise ValueError("--base must be head or upstream")
+        start, info = _resolve_base(root, cfg, base)
     if base_info is not None:
         base_info.update(info)
-    wt = worktree_path(root, run_id, location)
+    wt, branch = worktree_path(root, run_id, location), branch_name(name_start, run_id)
+    if location not in WORKTREE_LOCATIONS:
+        _named_folder(root, wt, location)
     if location == "inside":
         if _git(root, "check-ignore", "-q", ".ccx/")[0] != 0:
             print("ccx: warning: worktree.location = inside, but git does not ignore .ccx/ in "
                   f"{root}. Add .ccx/ to {root / '.gitignore'} to keep worktrees out of git status; "
                   "ccx will not edit .gitignore.", file=sys.stderr)
     wt.parent.mkdir(parents=True, exist_ok=True)
-    branch = f"ccx/{run_id}"
     with _worktree_lock(root):
         # start is a commit, which never sets up tracking; --no-track stays as a guard (branch.autoSetupMerge)
         args = ["--no-track", "-b", branch, str(wt), start] if start else ["-b", branch, str(wt)]
         for n in range(tries):
-            r = subprocess.run([git_exe(root), "worktree", "add", *args], cwd=root, env=real_objects(),
+            r = subprocess.run([git_exe(root), "worktree", "add", *args], cwd=root,
+                               env=real_objects(_local_git_env() if from_branch is not None else None),
                                capture_output=True, text=True, encoding="utf-8", errors="replace")
             if r.returncode == 0:
-                return wt
-            if n + 1 == tries or not _WT_RACE.search(r.stderr or ""):
+                if from_branch is not None and (_git(wt, "rev-parse", "HEAD") != (0, start)
+                                                or _git(wt, "symbolic-ref", "HEAD") != (0, f"refs/heads/{branch}")):
+                    raise RuntimeError(f"worktree {wt} did not start on {branch} at {start}; nothing was dispatched")
                 break
+            if n + 1 == tries or not _WT_RACE.search(r.stderr or ""):
+                raise RuntimeError("git worktree add failed: " + r.stderr.strip())
             if _git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")[0] == 0:
                 args = [str(wt), branch]      # git made this run's branch before the step that failed: use it
             try:
@@ -264,7 +431,11 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
             except OSError:
                 pass
             time.sleep(0.2 * (n + 1))         # the other process is mid-add: give it a moment to finish
-    raise RuntimeError("git worktree add failed: " + r.stderr.strip())
+    if brought := worktree_files.bring(root, wt):
+        print(worktree_files.note(brought), file=sys.stderr)
+        if base_info is not None:
+            base_info["worktree_files"] = brought
+    return wt
 
 
 # pytest's own exit codes for "this command did not test anything": 4 = usage error (e.g. a file that does not
@@ -426,14 +597,20 @@ def _typo_of(want: str, have: str) -> bool:
     return wd == hd and abs(len(wn) - len(hn)) <= 2 and difflib.SequenceMatcher(None, wn, hn).ratio() >= 0.85
 
 
-def missing_test_paths(cmd: str, cwd: Path) -> list[dict]:
+def missing_test_paths(cmd: str, cwd: Path, *, base_sha: str | None = None) -> list[dict]:
     """`tests/....py` paths the check names that do not exist under cwd, each with close matches, so a check that
     could never pass (a guessed file name) stops before a sub-agent is paid to satisfy it."""
     known = None
     out = []
     for tok in _TOKEN.findall(cmd or ""):
         path = tok.strip("\"'").split("::")[0]
-        if not re.match(r"^(\./)?tests[/\\].*\.py$", path) or any(c in path for c in "*?"):
+        pattern = r"(?:[\w.+@ -]+[/\\])*tests[/\\].*\.py" if base_sha else r"(\./)?tests[/\\].*\.py"
+        if not re.fullmatch(pattern, path) or any(c in path for c in "*?"):
+            continue
+        if base_sha:
+            # Never substitute a different test from the caller's checkout into a named-branch run.
+            if not branch_has_path(cwd, base_sha, path):
+                out.append({"path": path, "close": [], "sure": [], "prefix": []})
             continue
         if (cwd / path).exists():
             continue
@@ -1053,6 +1230,11 @@ def _git(cwd: Path, *args: str, timeout: float | None = None) -> tuple[int, str]
     r = run([git_exe(cwd), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
             stdin=subprocess.DEVNULL, env=real_objects(), timeout=timeout)
     return r.returncode, r.stdout.strip()
+
+
+def contains(root: Path, commit: str, part: str) -> bool:
+    """Is the commit `part` in the history of `commit`? False also when git cannot tell."""
+    return _git(root, "merge-base", "--is-ancestor", part, commit)[0] == 0
 
 
 def _git_said(cwd: Path, *args: str) -> tuple[int, str]:

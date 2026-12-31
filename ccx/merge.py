@@ -118,7 +118,8 @@ def key(req, t: dict) -> tuple:
     """What pieces must share to run as one: folder, agent, provider, mode, model rung or tier, worktree, namecheck,
     the reviewer named for them."""
     return (str(Path(req.cwd).resolve()), req.to, req.provider, req.mode, req.model, req.effort,
-            req.tier if not req.model else None, bool(req.worktree), req.namecheck, req.reviewer)
+            req.tier if not req.model else None, bool(req.worktree), req.namecheck, req.reviewer, req.from_branch,
+            (req.branch_preview or {}).get("base_ref"), (req.branch_preview or {}).get("base_sha"))
 
 
 def _minutes(t: dict) -> float | None:
@@ -420,7 +421,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             continue                       # unconfirmed: no sign it failed; redoing it could undo good work
         # a run of its own, in the folder the merged run worked in (a worktree stays that worktree), with the
         # piece's own settings and ladder; the follow-up above was its one shared chance
-        own = later(dataclasses.replace(r, cwd=cwd, worktree=False, resume_run=None, merge_of=first,
+        own = later(dataclasses.replace(r, cwd=cwd, worktree=False, from_branch=None, resume_run=None, merge_of=first,
                                         reviewer_kept=True))      # named for this work: gone by now, its review says so
         if own is None:
             break

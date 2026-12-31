@@ -13,8 +13,8 @@ from pathlib import Path
 
 from . import modules, overflow
 from .agents import NAMES, acp
-from .config import (WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, LimitWrong, Paths, check_names, day_usd, keep_hub_words, load_config,
-                     modules_agreed, modules_on, read_modules, worktree_fetch_timeout)
+from .config import (WORKTREE_BASES, WRITE_REACHES, LimitWrong, Paths, check_names, day_usd, keep_hub_words, load_config,
+                     modules_agreed, modules_on, read_modules, worktree_fetch_timeout, worktree_location)
 from .jsonfile import atomic_json
 from .rungs import parse_list
 
@@ -158,6 +158,12 @@ def _not_negative(number, rule: str, key: str, raw: str) -> str:
 def _day_usd(key: str, raw: str) -> str:
     day_usd(key, _not_negative(float, "0 (no total) or a positive amount", key, raw))          # the rule a run reads it with
     return raw
+
+
+def _location(key: str, val: str) -> None:
+    worktree_location({"worktree": {"location": val}})
+    if Path(val).is_absolute() and not os.path.isdir(val):
+        raise ValueError(f"{key}: there is no folder {val}. Make it first")
 
 
 def _tradeoff(key: str, raw: str) -> str:
@@ -343,9 +349,10 @@ SETTINGS = {
     "snapshots.no_git": (_bool, "true | false: in a folder that is not in git, copy it before a write run, so that `ccx undo` "
                                 "works there too; without the copy the run does not start (`--no-copy` starts it; default "
                                 "false: such a run cannot be undone)"),
-    "worktree.location": Setting(str, "sibling | inside: new git worktrees beside the repository (default) or in "
-                                      "<repo>/.ccx/worktrees/<run_id> (ignore .ccx/ in .gitignore)",
-                                 choices=WORKTREE_LOCATIONS),
+    "worktree.location": Setting(str, "sibling | inside | the full path of a folder: new git worktrees beside the repository "
+                                      "(default), in <repo>/.ccx/worktrees/<run_id> (ignore .ccx/ in .gitignore), or (experimental) "
+                                      "in <folder>/.ccx-worktrees/<repo>-<8 characters>/<run_id>",
+                                 after=_location),
     "worktree.fetch": (_bool, "true | false: fetch the current upstream before a new worktree (default true; "
                               "warn only, never pull or change the local base)"),
     "worktree.fetch_timeout": Setting(int, "positive seconds to wait for the upstream fetch (default 15)",

@@ -3,6 +3,7 @@ the path alone says it, so the worktree need not exist any more; for any other t
 git knows, `places` asks it in one go."""
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import stat
@@ -11,6 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 SIBLING_WORKTREE_DIR = ".ccx-worktrees"
+PROJECT_NOTE = ".project"       # beside the worktrees in a folder the person chose: the project they are of
 
 
 def canonical(path: str | Path) -> Path:
@@ -63,19 +65,54 @@ def remove_tree(d: Path) -> list[str]:
     return failures
 
 
+def canonical_or_as_is(path: str | Path) -> Path:
+    """`canonical`, and the path as it is written where the system does not say (a locked drive on Windows)."""
+    try:
+        return canonical(path)
+    except OSError:
+        return Path(path)
+
+
+def noted_project(place: Path) -> Path | None:
+    """The project whose worktrees lie in `place`, a folder ccx made in the one that worktree.location names. None for
+    ccx's other two places, whose path says it."""
+    if place.parent.name != SIBLING_WORKTREE_DIR:
+        return None
+    try:
+        said = (place / PROJECT_NOTE).read_bytes().decode("utf-8")
+    except (OSError, ValueError):
+        return None
+    return Path(said) if Path(said).is_absolute() else None
+
+
+def place_name(root: Path) -> str:
+    """What the folder for this project's worktrees is called in the one that worktree.location names: two projects of one
+    name do not meet there."""
+    return f"{root.name}-{hashlib.sha256(os.path.normcase(str(root)).encode('utf-8', 'surrogatepass')).hexdigest()[:8]}"
+
+
+def place_of(place: Path, root: Path) -> bool:
+    """Is `place` that folder of the project at `root` (canonical)? By its note, or by its name when the note is gone or its
+    drive is not there."""
+    if place.parent.name != SIBLING_WORKTREE_DIR:
+        return False
+    noted = noted_project(place)
+    return noted == root if noted else place.name == place_name(root)
+
+
 def worktree_repo(cwd: str | Path | None, *, root_only: bool = False) -> Path | None:
-    """Repository owning a ccx worktree in either layout, regardless of today's location setting.
+    """Repository owning a ccx worktree in any layout, regardless of today's location setting.
     Resolve aliases without requiring the worktree to exist: saved runs and the UI also need this after removal.
     root_only preserves check statistics' historic treatment of a worktree's subdirectories."""
     if not cwd:
         return None
-    parts = canonical(str(cwd).replace("\\", "/")).parts
+    parts = canonical_or_as_is(str(cwd).replace("\\", "/")).parts
     compared = tuple(p.casefold() for p in parts) if os.name == "nt" else parts
     for i in range(len(parts) - 2, -1, -1):
         if root_only and i + 3 != len(parts):
             continue
         if compared[i] == SIBLING_WORKTREE_DIR and i + 2 < len(parts):
-            return canonical(Path(*parts[:i]) / parts[i + 1])
+            return noted_project(Path(*parts[:i + 2])) or canonical_or_as_is(Path(*parts[:i]) / parts[i + 1])
         if compared[i:i + 2] == (".ccx", "worktrees") and i + 2 < len(parts):
             return canonical(Path(*parts[:i]))
     return None

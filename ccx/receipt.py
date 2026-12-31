@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, printed, remotemain, staging, wholejob
+from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, pictures, printed, remotemain, staging, wholejob, worktree_files
 from .assessment import assess, files_before, not_seen_to_run, not_verified, open_issues, receipt_ok, review_of, review_word
 from .check_baseline import BASELINE_FAILED
 from .cliparts import left_of
@@ -304,6 +304,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["stalled"] = True
     if "base_behind" in record:
         out["base_behind"] = record["base_behind"]
+    if record.get("worktree_base") == "branch":
+        out.update({k: record[k] for k in ("worktree_base", "base_ref", "base_sha", "base_parts") if k in record})
     if record.get("quota_fallback"):
         out["quota_fallback"] = record["quota_fallback"]
     if record.get("takeover"):              # the agent stopped without a result: who went on, or why nobody did
@@ -541,6 +543,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["commit_state"] = commit_note(cs.get("root") or record["cwd"], cs)
     if record.get("base_note"):                     # --worktree on a dirty project: its check ran on HEAD's code
         out["base"] = record["base_note"]
+    if missing := worktree_files.left_out(record.get("worktree_files")):
+        out["not_brought"] = missing
     if record.get("subagent_tools") == "told only":   # #1880: no hard block on this run, only the brief's rule
         out["subagent_tools"] = "told only"
     for key in ("went_on_from", "fresh_session", "branch_note", "session_not_held",    # #1215, #1217, #1216: what this resume found
@@ -548,6 +552,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         #                                                                                the one go on with them its sub-agent asked for
         if record.get(key):
             out[key] = record[key]
+    if said := pictures.line(record):
+        out["pictures"] = said
     from .takeover_run import hands, how_to_log_in, logins
     if needs := logins(record):              # also when another agent went on and did the job
         out["needs_login"] = needs
