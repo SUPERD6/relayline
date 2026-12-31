@@ -102,7 +102,7 @@ class Env(unittest.TestCase):
         for i in range(40):
             try:
                 self.tmp.cleanup()
-                self.assertEqual(left, [], "a --bg run had ended or was asked to stop, and its process still ran 20 s later")
+                self.assertEqual(left, [], "a --bg run had ended or was asked to stop, and was still busy 20 s later")
                 return
             except OSError as exc:
                 if i == 39 or not held_for_a_moment(exc):
@@ -114,8 +114,9 @@ class Env(unittest.TestCase):
         """The --bg runs (bg.log) whose record has ended, or that were asked to stop, while their process has not ended: it
         still writes the ledger row and more, and a file written while the hub is being removed fails the test ("Directory
         not empty"). One stopped before its sub-agent started has the number in `started_by` alone, and before its first
-        record in bg.pid (#2067; a page or MCP writes that one). One refused, or started by `--bg` and stopped before its
-        first record, names no number and is not seen here."""
+        record in bg.pid (#2067; a page or MCP writes that one). One refused names no number: it is over once wake.json is
+        there, which it writes last, after the notice for the lead (#2365). One started by `--bg` and stopped before its
+        first record names none either and is not seen here."""
         out = []
         for log in self.hub.glob("ccx/runs/*/bg.log"):
             stopped, rec = (log.parent / "stop.request").exists(), {}
@@ -132,6 +133,8 @@ class Env(unittest.TestCase):
                 continue
             by = {"pid": rec["ccx_pid"], "start": rec.get("ccx_start")} if rec.get("ccx_pid") else rec.get("started_by") or {}
             pid, start = by.get("pid"), by.get("start")
+            if not pid and (rec.get("state"), rec.get("kind")) == ("finished", "refused") and not (log.parent / "wake.json").exists():
+                out.append(log.parent.name)
             if ((rec.get("state") != "running" or stopped) and start and pid != os.getpid() and pid_alive(pid)
                     and same_process(pid, start) and not unreaped(pid)):
                 out.append(log.parent.name)
