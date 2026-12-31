@@ -178,7 +178,7 @@ Most runs need only the task, `--check` and sometimes `--mode`, `--worktree`, `-
 | Group | Options | Label |
 |---|---|---|
 | Task | `brief ...` (or `--brief-file`, stdin), `--user-task-file`, `--label`, `--cwd`, `--project`, `--rules-ok`, `--after RUN` (the next part of the same job, by another agent or in another mode), `--carry-on TOOL[:SESSION]`, `--old-stopped`, `--not-agent PID` (go on with a conversation that stopped here, [features](features.md)) | Shipped; these four Experimental (fake CLIs; `--carry-on` also once each on a real Claude Code and Antigravity session) |
-| What and where | `--mode read\|write`, `--worktree`, `--no-worktree`, `--base head\|upstream`, `--new`, `--fork`, `--seat NAME`, `--mcp` | Shipped; `--seat` Experimental (seats: fake CLIs only) |
+| What and where | `--mode read\|write`, `--worktree`, `--no-worktree`, `--base head\|upstream`, `--from-branch NAME`, `--new`, `--fork`, `--seat NAME`, `--mcp` | Shipped. `--from-branch` and `--seat` experimental (fake CLIs only) |
 | Acceptance | `--check CMD`, `--review auto\|on\|off`, `--reviewer AGENT[:MODEL[:EFFORT]]`, `--namecheck warn\|fail\|off`, `--strict-brief` | `--reviewer` (fake CLIs only so far) and `--strict-brief` Experimental; the rest Shipped |
 | Background | `--bg`, `--wait SECONDS` | Shipped |
 | Who | `--to`, `--from`, `--provider`, `--role`, `--model`, `--effort` (only with `--model` or `--provider`), `--tier T0..T4`, `--tradeoff save\|balanced\|fast\|cheapest`, `--no-escalate`, `--no-fallback` (stops only the hand-off to another vendor, for every later `ccx resume` of the run too; it does not stop a model swap, `ask --no-fallback` does both) | `--tradeoff save` is the shipped default (no measurement compares it with the other tiers); `--role` Experimental (roles: fake CLIs only); `--provider` for Kimi, GLM, Qwen, OpenRouter Experimental (adapted, not run for real; only DeepSeek ran for real); the default quota-stop fallback to the other agent (turned off by `--no-fallback`, which stays Shipped) Experimental (switched once at a real quota stop, Antigravity to Claude, before any file was written; the rest with stand-ins only); the rest Shipped |
@@ -188,7 +188,7 @@ Most runs need only the task, `--check` and sometimes `--mode`, `--worktree`, `-
 | Autonomy and queue | `--autonomy L0\|L1\|L2`, `--approved`, `--proposal`, `--task`, `--step`, `--quota AGENT=USED`, `--force`, `--again` (run it although the same task is still going; with `--carry-on`, although a run has gone on with that session already), `--no-ab` | Shipped (L0/L1); `--autonomy L2` Experimental (auto-merge end to end is not verified); `--quota` Experimental (quota ordering and reassignment: fake CLIs and replayed samples only) |
 | Look first | `--dry-run`: the rungs it would try; runs nothing | Shipped |
 
-Other commands' options not in the tables above: `ccx q add` (`--brief --dep --parent --check --minutes --mode --kind --to
+Other commands' options not in the tables above: `ccx q add` (`--brief --dep --parent --check --minutes --mode --from-branch --kind --to
 --budget --request-id --again --plan`), `q ls` (`--gate --long`), `q run` and `q resume` (`--max --once --lanes --gate --from --force --bg`), `q accept` (`--all-ready --check --dry-run
 --into-protected`), `q done` (`--ok --note`), `q confirm` (`--all --ok --code`), `q nod` (`--off`), `verify` spot checks (`--sweep --after-h --sample --list --days --project
 --state --include-evals --builtin --b --agent-id`), `route` and `propose` (`--lead --ctx-files --ctx-tokens --lead-ctx

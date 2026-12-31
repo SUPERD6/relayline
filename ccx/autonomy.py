@@ -750,7 +750,7 @@ def _not_straight(p: Paths, rec: dict, run_id: str, start: dict | None, repo: Pa
                   wt: Path) -> list[str]:
     """Why the person merges it: `ref` did not grow straight from where its run started; [] when it did. What
     `git merge` brings in is merge-base..ref; the automatic merge takes it only when the merge-base is the start, or
-    what ccx already merged of this branch (below). The start: base_sha of a --base upstream run, else the
+    what ccx already merged of this branch (below). The start: base_sha for upstream and named branches, else the
     HEAD in the undo.json of the first run of the resume chain, written when it made this worktree (which is named
     after it); never the record of a resume, whatever branch that is on. After ccx merged this branch once the
     merge-base is the commit it merged: that one counts only when the start this run itself recorded is that commit
@@ -1011,7 +1011,7 @@ def project_moved(repo: Path, target: str, head0: str) -> str | None:
 
 # ---------------------------------------------------------------- merge steps shared with `ccx q accept`
 def upstream_start(p: Paths, rec: dict, hops: int = 20) -> dict | None:
-    """Where a `--base upstream` run's worktree started (#341): {sha, ref} from its record, or from the run it
+    """Where a `--base upstream` or `--from-branch` worktree started: {sha, ref} from its record, or from the run it
     resumed (a resume works in the same worktree but records no base of its own). None = a head-based run (its own
     record, or the first one up the resume chain, says head or nothing), whose merge-base with the project's branch
     is its start point as before. {unknown: why} = the chain breaks before saying (a record missing or unreadable, a
@@ -1019,14 +1019,23 @@ def upstream_start(p: Paths, rec: dict, hops: int = 20) -> dict | None:
     seen: list = []       # not a set: a record can hold anything, also what has no hash
     while True:
         rid = rec.get("run_id")
-        if rec.get("worktree_base") == "upstream":
+        if rec.get("worktree_base") in ("upstream", "branch"):
+            named = rec["worktree_base"] == "branch"
+            source = "a named branch" if named else "the upstream"
             sha, name = rec.get("base_sha"), shown(str(rid)[:80])
             if not sha:
-                return {"unknown": f"run {name} started from the upstream but records no base_sha"}
+                return {"unknown": f"run {name} started from {source} but records no base_sha"}
             if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?", sha):
-                return {"unknown": f"run {name} started from the upstream, but the base_sha it records is not a commit "
+                return {"unknown": f"run {name} started from {source}, but the base_sha it records is not a commit "
                                    "id (记录里的起点不是一个提交编号)"}
-            return {"sha": sha, "ref": rec.get("base_ref") or "the upstream"}
+            if named:
+                ref = rec.get("base_ref")
+                if not isinstance(ref, str) or not ref.startswith(("refs/heads/", "refs/remotes/")):
+                    return {"unknown": f"run {name} records no branch reference for its start"}
+                if _is_run_id(rid) and (head := _run_head(p, rid, "undo.json")) and head != sha:
+                    return {"unknown": f"run {name} records a different base_sha from its undo snapshot"}
+                return {"sha": sha, "ref": ref, "named": True}
+            return {"sha": sha, "ref": rec.get("base_ref") or source}
         if rec.get("worktree_base") or not rec.get("resumed_from"):
             return None
         seen.append(rid)
@@ -1083,13 +1092,17 @@ def behind_start(repo: Path, target: str, start: dict) -> str | None:
     commits up to that one in too: a pull nobody asked for. -> why not, or None when `target` has the start point.
     N counts the commits of the run's start point (base_sha) that `target` lacks, not the upstream as it is now."""
     sha, name, ref = start["sha"], shown(target), shown(str(start["ref"]))
-    rc, n = _git(repo, "rev-list", "--count", f"{target}..{sha}")
-    if rc != 0:
+    # Both callers merge into the checked-out branch. A short name can also name a tag.
+    at = "HEAD" if start.get("named") else target
+    rc, n = _git(repo, "rev-list", "--count", f"{at}..{sha}")
+    if rc != 0 or start.get("named") and not n.isdigit():
         return f"cannot tell whether {name} has {sha[:12]} ({ref}), where this run started"
     if not n.isdigit() or int(n) == 0:
         return None
     head = (f"{name} is missing {n} commit(s) that this run started from ({ref} at {sha[:12]}): merging "
             "would bring them in too; ")
+    if start.get("named"):
+        return head + "choose a target containing that starting commit before accepting this work"
     rc, mine = _git(repo, "rev-list", "--count", f"{sha}..{target}")
     if rc == 0 and mine.isdigit() and int(mine) > 0:
         return head + (f"{name} and {ref} have diverged ({mine} local commit(s) not in it): bring "

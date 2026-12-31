@@ -457,7 +457,7 @@ ORDINARY = {"status": "todo", "failures": 0, "deps": [], "parent": None, "depth"
 MUST = {"title": str, "brief": str, "deps": [str], "status": str, "failures": int, "depth": int}
 MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "verified_run", "worktree", "branch",
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
-                        "request_digest", "cap_line", "cap_of_line", "no_start"), str),
+                        "request_digest", "cap_line", "cap_of_line", "no_start", "from_branch", "from_ref"), str),
        **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share", "cap_of", "cap_of_at", "cap_at", "cap_now"), float), "verdict": bool, "cap_own": bool, "files": [str], "uses": [str],
        "cuts": int, "tries": [{"why": str}], "tries_incomplete": bool,
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
@@ -851,7 +851,7 @@ def _twin(q: dict, want: dict, plan: str | None, among=None) -> dict | None:
         if "parent" in fields:
             fields["parent"] = _parent_id(fields["parent"], q["items"])
         return fields
-    asked = {*want, "to", "mode", "kind", "check", "check_from", "files", "uses", "parent", "deps"} - {*NOT_THE_WORK}
+    asked = {*want, "to", "mode", "kind", "check", "check_from", "files", "uses", "parent", "deps", "from_branch", "from_ref"} - {*NOT_THE_WORK}
     mine = [] if want.get("request_id") and not plan else [q["items"][i] for i in (q["items"] if among is None else among)]
     return next((it for it in mine if (               # that plan was asked for once, however long ago
         str(it.get("request_id") or "").startswith(plan) if plan else it["status"] in ("todo", "doing", "split", "dep_blocked"))
@@ -2106,6 +2106,7 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
             deps = [ids[d] for d in p["deps"] if 0 <= d < len(ids)]
             it = new_item(q, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
                            check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"),
+                           from_branch=parent.get("from_branch"), from_ref=parent.get("from_ref"),
                            to=parent.get("to"), files=parent.get("files"), uses=parent.get("uses"),
                            once=True, among=tuple(ids))         # a part named twice is one part
             ids.append(it["id"])
@@ -2227,6 +2228,7 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
                        deps=[ids.get(d, d) for d in deps[k]], check=t.get("check"), minutes=t.get("minutes"),
                        check_from="plan" if t.get("check") not in (None, "") else None,   # ccx/plan_check.py
                        mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,
+                       from_branch=t.get("from_branch"), from_ref=t.get("from_ref") if "from_branch" in t else None,
                        mode_from=None if t.get("brief") else own,     # read or write: from the piece's own words
                        budget_usd=_budget(k, t.get("budget_usd", t.get("budget"))),
                        piece_of=(request_id, digest, k) if digest else None, once=once and not t.get("again"),

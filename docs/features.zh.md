@@ -1324,7 +1324,26 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   看不到里面的 worktree。智能体参数和权限不变（Codex 仍带 `--skip-git-repo-check`）；`ccx doctor` 显示当前选择。
   改设置不会移动已有运行；undo、stop、resume 和会话归档仍使用运行记录里的路径。确认改动可丢弃后，可用
   `git worktree remove <路径>` 清理已完成的 worktree。
-  创建前，ccx 只 fetch 当前分支的 upstream（默认 `[worktree] fetch = true`、`fetch_timeout = 15` 秒），
+  **从另一条分支开始（实验性，用模拟助手验证）。** 例如
+  `ccx run --mode write --worktree --from-branch topic/next "修改解析器"`。也可以指定本机已有的远程跟踪分支，
+  如 `origin/topic`。这个选项和 `--base` 互斥。即使开启了 fetch，选起点也只查本地记录。ccx 新建
+  `ccx/<id>` 分支，不设置跟踪关系，也不切换你的工作区。推送限制和远端主线的只读检查照常生效，
+  因此运行时仍可能联系远端。`ccx run` 按所选提交预检能识别的相对路径。`--check` 明确指定的
+  `tests/` 目录下的 Python 测试文件要准确匹配，包括 `pkg/tests/test_parser.py` 这样的子目录路径。
+  预检跳过通配符，也无法验证任意 shell 命令。原命令在隔离工作树中运行。
+  分支不存在或有重名时不会开工。重名时可写
+  `refs/heads/origin/topic` 或 `refs/remotes/origin/topic` 指明是哪一条。不能使用标签、符号引用或提交表达式。
+  `ccx q add --mode write --from-branch topic/next "修改解析器"` 即使只有一个写任务也会隔离。
+  `ccx batch` 和 `ccx q add --plan` 在写任务中填 `"from_branch": "topic/next"`，这会启用 `"worktree": true`。
+  队列在入队时保存完整分支引用，在派发时选取该引用的当前提交。引用消失或被同名分支替换时，
+  任务保留待办，不计失败。旧实验版任务若只有 `team/next` 这类短名，缺少完整引用，需用完整引用重新入队。
+  自动拆出的只读子项会单独标为阻塞，保留分支和权限限制，其他独立任务可继续。
+  前台、后台和批处理在预检时固定提交。等待工作树锁之前会再核对一次，发现引用或提交变动就停止派发。
+  如果分支在这次核对后移动，新工作树仍从预检时固定的提交开始。
+  运行记录和简洁回执都保留 `worktree_base: "branch"`、完整引用 `base_ref`
+  和提交号 `base_sha`。之后分支移动也不影响检查和撤销的起点。两种合并命令都要求目标分支已包含该提交。
+
+  使用原有的 `head` 或 `upstream` 起点时，ccx 只 fetch 当前分支的 upstream（默认 `[worktree] fetch = true`、`fetch_timeout = 15` 秒），
   本地落后时提示，仍从本地 HEAD 创建；fetch 失败或超时只警告一行，不中断运行；超时会一起停止 Git 及其 helper 进程。
   upstream 查询使用完整分支引用，避免同名 tag 干扰。
   用 `ccx config set worktree.fetch false` 关闭网络请求（此时按本地缓存的 upstream 计数），
@@ -1335,7 +1354,7 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   （`git worktree add --no-track`，新分支不跟踪它）；默认 `--base head` / `[worktree] base = "head"` 不变。
   没有 upstream 或 HEAD 游离时回退到 HEAD 并提示一行，不报错；fetch 失败时用上次 fetch 到的 upstream，不记录距离；
   本地有 upstream 里没有的提交时警告（`local_ahead`）。worktree 从 upstream 当时指向的提交切出，记为 `base_sha`
-  （旁边是 `base_ref`）。只有要了 upstream（命令行或配置）的运行记录才多出 `worktree_base`（回退时还有
+  （旁边是 `base_ref`）。指定 upstream（命令行或配置）时记录 `worktree_base`（回退时还有
   `worktree_base_fallback`）。所有提示都在子智能体启动前给出；`--bg` 时父进程在分离前就提示
   （stderr，回执里的 `base_preview`），只看本地引用，因为 fetch 在分离出的子进程里做。ccx 只 fetch 这一个 upstream，从不 pull。
   把这种运行合回来（`ccx autonomy merge`、`ccx q accept`）时，行数和文件数从 `base_sha` 算起，只量子智能体的改动；
@@ -1343,7 +1362,7 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   本地已和它分叉时，提示改为用 `git pull --rebase` 或 `git pull` 自己把 upstream 合进来），否则合并会把这些提交
   一起带进来，等于隐式 pull。续跑的运行沿用它所接续那次运行的起点；续跑链断了（记录缺失或读不了、成环、超过
   20 次续跑）时拒绝合并并说明 `cannot tell where this run started`，不退回 merge-base 算法。
-  两种合并（不论 `--base head` 还是 upstream）都合运行 worktree 当前检出的分支，且只在它是这次运行或其续跑链上某次
+  两种合并都合运行 worktree 当前检出的分支，且只在它是这次运行或其续跑链上某次
   运行的 `ccx/<id>` 时才合；worktree 处于 detached HEAD 或被切到别的分支时拒绝（`the worktree is not on a branch`
   / `the worktree is on X, not ...`），不按队列在运行结束时记下的分支名去合；`ccx q accept` 会提示把 worktree
   切回（`git -C <worktree> switch ccx/<id>`，只在那是 ccx 为这块活建的分支时才给）再 accept，或手动合并后

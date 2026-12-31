@@ -1938,6 +1938,22 @@ def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_
         req.before_start = None
 
 
+def _worktree_start(req: Request, run_id: str, prev: dict | None) -> tuple[Path, dict]:
+    """The actual folder and base for this run. A resume stays in its existing folder."""
+    cwd = req.cwd.resolve()
+    if prev and prev.get("worktree_files") and prev.get("cwd") == str(cwd):
+        return cwd, {"worktree_files": prev["worktree_files"]}         # still there, and a new conversation has to hear it
+    if not req.worktree or req.mode != "write" or prev:
+        return cwd, {}
+    note, info = gitstate.base_note(cwd), {}
+    wt = make_worktree(cwd, run_id, base_info=info, base=req.worktree_base, from_branch=req.from_branch,
+                       branch_preview=req.branch_preview)
+    if note:
+        # Committing in the original checkout does not bring those changes into another branch.
+        info["base_note"] = f"base: {info['base_ref']}, uncommitted changes not included" if info.get("base_ref") else note
+    return wt, info
+
+
 @quota.reading_scope()
 @_with_beat
 def run(req: Request, p: Paths, beat: threading.Event) -> dict:
@@ -1951,6 +1967,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     stall_sec = stall_seconds(cfg)
 
     prev = ledger.load_run(p, req.resume_run) if req.resume_run else None
+    if req.from_branch is not None and (req.mode != "write" or not req.worktree or req.worktree_base is not None):
+        raise ValueError("--from-branch needs a write run with --worktree and no --base")
+    if req.from_branch is not None and prev and not worktree_repo(prev.get("cwd")):
+        raise ValueError("--from-branch cannot continue a run outside its isolated worktree")
     not_held = None
     if prev:
         if not req.handover:                 # another agent takes the job over: the one before need not be there
@@ -2074,18 +2094,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if not room.take():             # #1876: before a worktree is made or anything is sent
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(run_dir))
 
-    cwd = req.cwd.resolve()
-    stale_base = None
-    base_info = {}
-    if req.worktree and req.mode == "write" and not prev:
-        stale_base = gitstate.base_note(cwd)
-        cwd = make_worktree(cwd, run_id, base_info=base_info, base=req.worktree_base)
-        if stale_base and base_info.get("worktree_base") == "upstream":
-            # an upstream base lacks them too, and committing does not bring them in (local_ahead says so)
-            stale_base = f"base: {base_info.get('base_ref', 'upstream')}, uncommitted changes not included"
-    elif prev and prev.get("worktree_files") and prev.get("cwd") == str(cwd):
-        base_info["worktree_files"] = prev["worktree_files"]      # still there, and a new conversation has to hear it
-
+    cwd, base_info = _worktree_start(req, run_id, prev)
     beat.copied = folders.begin(p, cfg, req, run_dir, cwd, on_from)
     from . import git_pending
     # #766: in a read run ccx's own conflict check gets the read-mode git guard too (same switch as the sub-agent's)
@@ -2299,7 +2308,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "mcp_asked": req.mcp or False,         # --mcp, or who asked: a resume of this run keeps its MCP tools
         "subagent_switches": switches,         # [subagent]: what this run's sub-agent loaded (ledger / eval group by it)
         **({"parallel_fork_turns": fork_turns} if fork_turns else {}),
-        **({"base_note": stale_base} if stale_base else {}),
         **base_info,
         # whose run this is, from the first write on, for ccx.nested alone: `ccx_pid` / `pid` come with the sub-agent, and
         # that one write can be refused (Windows). The sweep, `ccx stop` and the others go by those two, as before

@@ -62,7 +62,8 @@ ASK_HINT = ("\n\nNobody is at hand while you work. If you cannot go on without s
 
 
 def _hash(it: dict) -> str:
-    said = json.dumps({k: it.get(k) for k in AGREED}, sort_keys=True, ensure_ascii=False)
+    keys = (*AGREED, *(k for k in ("from_branch", "from_ref") if k in it))  # keep existing approvals valid
+    said = json.dumps({k: it.get(k) for k in keys}, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(said.encode("utf-8", "surrogatepass")).hexdigest()[:32]
 
 
@@ -93,6 +94,9 @@ class Nod:
             writes = mode_of(it)["mode"] == "write"
             whole = self.covered.get(it.get("parent")) if it.get("part") else None
             agreed = rec["pieces"][i] == now if i in rec["pieces"] else whole and (whole[1] or not writes)
+            if whole and i not in rec["pieces"] and any(it.get(k) != q["items"][it["parent"]].get(k)
+                                                        for k in ("from_branch", "from_ref")):
+                agreed = False
             if agreed and i not in (rec.get("not") or ()):
                 self.covered[i] = now, writes
 
