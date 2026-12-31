@@ -172,6 +172,9 @@ class TestPictures(AdapterEnv):
             (folder / "pictures" / "1.png").unlink()
             with self.assertRaisesRegex(ValueError, "cannot be read any more"):
                 pictures.named(SimpleNamespace(image=a.image))
+            (folder / "pictures" / "given.json").write_text("{", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "were given cannot be read any more"):
+                pictures.named(SimpleNamespace(image=a.image))
 
     def test_one_that_never_started_was_shown_nothing(self):
         first = self.j(*READ, "--to", "codex", "--image", str(self.png), "look")["run_id"]
