@@ -164,6 +164,15 @@ class _Watch:
         return any(stop)
 
 
+def _changes(p: Paths, snap: dict | None, run: str | None = None) -> bool:
+    """Is there something in the second folder that the job changed since this snapshot (None: since that of `run`), or before it?"""
+    try:
+        snap = snap or run_snapshot(beside.fresh(p), {"run_id": "-", "resumed_from": run})
+        return bool((snap or {}).get("changed_before")) or diffstat(snap) != SAME
+    except Exception:  # noqa: BLE001 — not known: then a check that passed proves nothing for it
+        return True
+
+
 class Second:
     """The second folder of one run; `at` None: it has none that it may change, and everything here does nothing."""
 
@@ -196,7 +205,7 @@ class Second:
                 # before this start are there still, and no check has tested them
                 self.snap = {**anew, "chain_broken": f"the first folder changed after run {self.after} ended: this run's undo counts from its own start on both sides",
                              **({"chain_gap": {"after": self.after, "added": []}} if first.get("chain_gap") else {}),
-                             **({"changed_before": True} if self._changed_there(self.snap) else {})}
+                             **({"changed_before": True} if _changes(self.p, self.snap) else {})}
         run_id = record["run_id"]
         b = beside.Beside(self.p.hub, self.p.guessed)
         self.dir, self.rec = b.runs / run_id, {"run_id": run_id}
@@ -270,15 +279,9 @@ class Second:
         what = ", ".join(names[:40]) + (f" and {len(names) - 40} more" if len(names) > 40 else "") if names else now.get("unknown") or "nothing yet"
         return f"Changed so far in the second repository, {self.at} (look with git there): {what}"
 
-    def _changed_there(self, snap: dict | None = None) -> bool:
+    def _changed_there(self) -> bool:
         """For a run that only read and checked, too: what the job has changed there before it."""
-        if not self.dir and not snap and not (self.named and self.goes_on_from):
-            return False
-        try:
-            snap = snap or (self.snap if self.dir else run_snapshot(beside.fresh(self.p), {"run_id": "-", "resumed_from": self.goes_on_from}))
-            return bool((snap or {}).get("changed_before")) or diffstat(snap) != SAME
-        except Exception:  # noqa: BLE001 — not known: then a pass proves nothing for it
-            return True
+        return bool(self.dir or self.named and self.goes_on_from) and _changes(self.p, self.snap if self.dir else None, self.goes_on_from)
 
     def untested(self, record: dict) -> None:
         """A check that passed ran in the first folder, and nobody looked whether it tests what changed in this one: until
@@ -335,6 +338,8 @@ def of(p: Paths, cfg: dict, req, prev: dict | None, on_from: str | None) -> Seco
     firstchange.free(at, "write")
     last = beside.last_kept(p, {**prev, "run_id": prev.get("run_id") or req.resume_run}) if had else None
     snap = undo_snapshot(at) if not (last and on_from) else chain_snapshot(beside.fresh(p), {"run_id": "-", "resumed_from": last}, at, on_from)      # `on_from`, as for the first folder: an undo then sees the same chain on both sides
+    if snap and last and not on_from and _changes(p, None, last):        # a message answered in its session: a start of its own
+        snap["changed_before"] = True
     if not snap:
         raise Refused(f"the second folder, {_name(at)}: git could not say how its files are now, so nothing could be taken back there")
     if last and on_from and not snap.get("chain_from") and not snap.get("chain_broken"):

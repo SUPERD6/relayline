@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ccx import alongside, beside, firstchange, grant_dispatch, holds, notin, same_task, undoboth, wholejob, workspace  # noqa: E402
 from ccx.agents import codex as codex_agent  # noqa: E402
-from ccx.config import Paths  # noqa: E402
+from ccx.config import Paths, load_config  # noqa: E402
 from ccx.runners import proc_start  # noqa: E402
 from test_adapters import AdapterEnv  # noqa: E402
 from test_who_asks import a_process_beside_this_one  # noqa: E402
@@ -282,6 +282,7 @@ class TestUndo(TwoFolders):
                 self.undo(first, "--apply")
                 self.assertEqual((self.files(), self.text(self.a / "later.py"), self.text(self.b / "later.py")), (self.OLD, None, None))
                 self.assertEqual((self.left(first, True), self.left(later, True)), ([], []))
+                self.assertNotIn("not_here", json.loads(self.undone(later).read_text(encoding="utf-8")))
                 (self.a / "stray.txt").unlink()
 
     def test_a_run_that_only_read_in_between_parts_both_sides_alike(self):
@@ -435,6 +436,13 @@ class TestIsItDone(TwoFolders):
             out = self.out("resume", run, "--check", f'"{sys.executable}" -m pytest -q test_app.py', to=None, run=(), write={self.a / "app.py": n})
             run = out["run_id"]
             self.assertEqual(out["check"]["status"], "unconfirmed")
+
+    def test_nor_when_the_session_only_answers_a_message(self):
+        p = Paths(self.hub)
+        for write, there in (({self.a / "app.py": "x"}, None), (None, True)):
+            rec = self.rec(self.both(write=write)["run_id"])
+            req = SimpleNamespace(mode="write", also=None, worktree=False, own_folder=False, provider=None, to="codex", cwd=self.a, not_agent=None, resume_run=rec["run_id"])
+            self.assertIs(alongside.of(p, load_config(p), req, rec, None).snap.get("changed_before"), there)
 
     def test_nor_is_one_that_a_run_which_only_reads_has_run(self):
         (self.a / "test_app.py").write_text("def test_x():\n    assert open('app.py').read()\n", encoding="utf-8")

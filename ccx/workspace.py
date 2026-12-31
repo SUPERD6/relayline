@@ -2919,7 +2919,7 @@ def _taken_back(p: Paths, runs: dict[str, dict]) -> list[dict]:
     """These (the undo.json of each run), `taken_back` where an undo took it back since it began, brought back again or not."""
     def ts(run: str, *files: str) -> list[float]:
         said = (_json_or_none(p.runs / run / f) for f in files)
-        return [s["ts"] for s in said if isinstance(s, dict) and isinstance(s.get("ts"), (int, float))]
+        return [s["ts"] for s in said if isinstance(s, dict) and s.get("not_here") is not True and isinstance(s.get("ts"), (int, float))]
     chain = {run: s.get("began_in") or s.get("chain_from") or run for run, s in runs.items()}
     undone = {}                                  # of a whole chain one has the note
     for run, first in chain.items():
