@@ -63,8 +63,17 @@ It adds to, and does not replace, `scripts/walkthrough.py` above.
 
 **Requirements:**
 - Python 3.11+ (standard library only).
-- `codex` and `claude` CLIs, both logged in. `dsh` (DeepSeek Harness) optional; `gemini` optional and only as a
+- `codex` or `claude`, logged in. One of them is enough to start; a review by another company's AI, and going on
+  elsewhere when a quota is used up, need both. `dsh` (DeepSeek Harness) optional; `gemini` optional and only as a
   sub-agent (adapter written from its docs, not run for real).
+
+`ccx setup`, `ccx doctor` and `ccx agents --now` show how to install the one that is missing. ccx only shows the command;
+it never installs another company's tool. The commands, word for word from each maker's page (read 2026-12-31):
+
+| Tool | Linux, macOS | Windows PowerShell |
+|---|---|---|
+| Claude Code ([page](https://code.claude.com/docs/en/setup)) | `curl -fsSL https://claude.ai/install.sh \| bash` | `irm https://claude.ai/install.ps1 \| iex` |
+| Codex ([page](https://github.com/openai/codex)) | `curl -fsSL https://chatgpt.com/codex/install.sh \| sh` | `powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 \| iex"` |
 
 **Without a clone** (the skills and config ship inside the package):
 
@@ -109,7 +118,26 @@ python3 -m venv ~/.relayline
 python -m venv "$env:USERPROFILE\.relayline"; & "$env:USERPROFILE\.relayline\Scripts\python.exe" -m pip install relayline
 ```
 
-Then run `ccx` from that environment's `bin` (Windows: `Scripts`) folder, or link just `ccx` into a folder on your
+Neither pipx nor PATH, in one line of Windows PowerShell (5.1 and later):
+
+```powershell
+python -m pip install --user relayline; if ($?) { python -m ccx setup }
+```
+
+`python -m ccx` is `ccx` under another name: every command on this page works that way, and it needs no PATH entry.
+
+**"ccx" is not recognized (or `claude`, `codex`, `gemini`), though it is installed.** The terminal does not know its folder yet.
+
+1. Open a new terminal first: one that was open during the installation keeps its old PATH.
+2. PowerShell: `Get-Command ccx` (cmd: `where.exe ccx`) shows what is found. Nothing for a ccx from pipx: run
+   `pipx ensurepath` and open a new terminal. Meanwhile use `python -m ccx` (installed with pip), or `python ccx.py`
+   in a checkout of this repository.
+3. For `claude`, `codex` or `gemini` that ccx does not find (`Get-Command gemini` shows where it is), name the program itself: `$env:CCX_CLAUDE_BIN = "C:\full\path\claude.exe"`
+   (`CCX_CODEX_BIN`, `CCX_GEMINI_BIN` for the others) for this terminal. Give the `.exe` or `.cmd` file, not the
+   `.ps1` that PowerShell may show first. A variable that names a program that is not there counts as not
+   installed, and `ccx setup` says so.
+
+With a virtual environment of its own (above), run `ccx` from that environment's `bin` (Windows: `Scripts`) folder, or link just `ccx` into a folder on your
 PATH (putting the whole folder on PATH also puts its `python` and `pip` first). On Linux and macOS:
 
 ```bash

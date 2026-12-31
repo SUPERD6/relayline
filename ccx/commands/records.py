@@ -15,7 +15,7 @@ from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, fix_may_start, fix_round, fi
 from ..pickable import provider_agents
 from .common import _out, answer_out, lead_out, lead_session_id
 from ..receipt import compact, recap
-from ..usage import unread_fields, unread_note
+from ..usage import unread_fields, unread_said
 
 
 def cmd_report(a) -> int:
@@ -357,9 +357,7 @@ def cmd_stats(a) -> int:
                   "quota": s["quota"]}
         if "billing" in s:
             result["billing"] = s["billing"]
-        counts = {k: s[k] for k in ("codex_compressed_unread", "codex_format_unread") if k in s}
-        if counts:
-            result |= {**counts, "codex_unread_note": unread_note(sum(counts.values()))}
+        result |= unread_said(s)
         if n := s.get("ledger_rows_left_out", 0) + s.get("ledger_lines_damaged", 0):
             result |= {"ledger_lines_left_out": n, "ledger_note": ledger.left_out_note(p, n)}
         _out(result)
@@ -445,8 +443,7 @@ def cmd_lead(a) -> int:
     for r in rows:
         r["advice"] = context.advice(r, a.threshold) or None
     _out({"sessions": rows[: a.limit], "threshold_tokens": a.threshold,
-          **({**unread_fields(unread), "codex_unread_note": unread_note(len(unread))}
-             if unread else {}),
+          **unread_said(unread_fields(unread)),
           "note": "each turn re-reads the whole conversation; a shorter lead conversation is the biggest saving"})
     return 0
 

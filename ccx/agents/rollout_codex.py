@@ -13,7 +13,7 @@ def _ts(s: str | None) -> float | None:
         return None
     try:
         return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
-    except (ValueError, AttributeError):         # not a time, or not even text
+    except (ValueError, AttributeError, OverflowError, OSError):         # not a time, not even text, or a year no clock here counts from
         return None
 
 

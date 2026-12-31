@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 from .. import beside, daymoney, learn, ledger, pictures, quota, router
-from ..agents import auto_routed, reads_lead
+from ..agents import reads_lead
 from ..config import warn_once
 from ..tiermodels import tier_spec_safe
 from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
@@ -370,7 +370,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     agents = None
     named_tier = None
     if "b" in route and spec.get("tier", "auto") == "auto":
-        agents = ((auto_agents(cfg, installed_agents()) or list(auto_routed()))
+        agents = ((auto_agents(cfg, installed_agents()) or list(pool))
                   + cash_ready(p, cfg, spec.get("quota") or {})
                   if to == "auto" else [to])
         if to == "auto":

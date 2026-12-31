@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, claude_home
+from ..logfile import log_lines
 from ..cliparts import AUTH_HINTS, Invocation, Outcome, _json_from_text, classify, login_refused, match_hint, counts, usage_dict
 from . import bin_argv
 from .base import Adapter
@@ -194,7 +195,7 @@ def add_pictures(inv: Invocation) -> None:
 def claude_ended(stdout: str) -> bool:
     """Its `result` came, no turn after it (a background command that ends starts one) and no sub-agent of its own still
     at work. Lines that only report (a task's notice, a rate limit) may follow."""
-    for line in reversed(stdout.splitlines()):
+    for line in reversed(log_lines(stdout)):
         try:
             ev = json.loads(line)
         except (ValueError, RecursionError):
@@ -228,7 +229,7 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
     events = []
     refused, refused_until, ends, until = None, None, {}, None      # the window it was refused for; when each ends
     refused_login = False
-    for line in s.splitlines():
+    for line in log_lines(s):                # cut at \n only: an answer with U+2028 in it is one line (#1026)
         line = line.strip()
         if line.startswith("{"):
             try:
@@ -427,6 +428,8 @@ ADAPTER = Adapter(
     mcp="ccx.agents.mcp_entries:CLAUDE",
     label="Claude Code", long_wait={},           # its own limit: 30 minutes without an answer (docs, 2026-12-23)
     login_files=(".credentials.json",), login_how=("claude", "/login"),
+    install_how=("curl -fsSL https://claude.ai/install.sh | bash", "irm https://claude.ai/install.ps1 | iex",
+                 "https://code.claude.com/docs/en/setup"),        # read 2026-12-31
     lead_env=("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"),     # set for the commands its Bash tool runs
     session_env=("CLAUDE_CODE_SESSION_ID",),
     # `claude --help` (2.1.316, 2026-12-16): "an alias for the latest model (e.g. 'fable', 'opus', or 'sonnet')";

@@ -306,7 +306,7 @@ def test_external_snapshot_still_warns_about_a_dsh_found_only_inside_its_app(tmp
 
 def test_dsh_on_path_is_connected_as_before(tmp_path, monkeypatch):
     from ccx import sync
-    monkeypatch.setenv("CCX_DSH_BIN", "dsh-on-path")
+    monkeypatch.setenv("CCX_DSH_BIN", sys.executable)        # a program that is there: another is not installed (#1586)
     assert "dsh" in {a for a, _ in sync.memory_targets()}
     assert sync.located_only() == []
 

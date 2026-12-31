@@ -47,24 +47,30 @@ def auto_pool(cfg: dict | None = None) -> tuple[list[str], str | None]:
     left out or used in place of the usual ones (#1199). The installed agents of agents.auto_routed() (they can work
     and ccx reads their quota); when none of those is installed, the installed agents that can work on a
     subscription. Never one that ships no model while the tiers table gives it none (agents.has_model): it is neither
-    picked nor suggested. Nothing installed at all: auto_routed() as it was, so the error names the usual CLI."""
-    from .agents import auto_routed
+    picked nor suggested. Nothing installed at all: the ones whose path is mistyped (#1586), else auto_routed(), so the error
+    names the CLI to put right."""
+    from .agents import auto_routed, get_it, wrong_bin
     if cfg is None:
         from .config import load_config, paths
         cfg = load_config(paths())
     routed = list(auto_routed())
     pool, rest = auto_installed(cfg)
+    wrong = [ag for ag in routed if wrong_bin(ag)]          # a mistyped path must not change who works unsaid (#1586)
+    note = f"--to auto leaves out {', '.join(wrong)}: {'; '.join(get_it(ag) for ag in wrong)}" if wrong else None
+
+    def with_note(said: str | None) -> str | None:
+        return ". ".join(x for x in (note, said) if x) or None
     if pool:
         if not rest or len(pool) == len(routed):
-            return pool, None
+            return pool, note
         alt, one = rest[0], len(pool) == 1
-        return pool, (f"--to auto picks {pool[0] if one else 'among ' + ', '.join(pool)}: ccx reads "
+        return pool, with_note(f"--to auto picks {pool[0] if one else 'among ' + ', '.join(pool)}: ccx reads "
                       f"{'its' if one else 'their'} quota, not {alt}'s. To use {alt}, name it: --to {alt}; or keep "
                       f"it for building: ccx roles set build {alt}:auto, then ccx run --role build")
     if rest:
-        return rest, (f"only {', '.join(rest)} installed: --to auto uses it, though ccx cannot read its quota "
+        return rest, with_note(f"only {', '.join(rest)} installed: --to auto uses it, though ccx cannot read its quota "
                       "(quota does not steer the pick)")
-    return routed, None
+    return wrong or routed, None           # the refusal of the first one says what is wrong with its path
 
 
 def _target(to: str, caller: str, pool: list[str] | None = None) -> str:

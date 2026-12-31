@@ -632,8 +632,10 @@ def test_lead_switch_without_a_known_lead_offers_nothing(tmp_path):
 
 
 def test_deepseek_is_offered_when_dsh_is_installed(tmp_path, monkeypatch):
-    monkeypatch.setenv("CCX_DSH_BIN", str(tmp_path / "dsh"))
-    monkeypatch.setenv("CCX_CODEX_BIN", str(tmp_path / "codex"))     # each lead's button needs it installed (#1199)
+    for tool in ("dsh", "codex"):
+        (tmp_path / f"{tool}.py").touch()       # a path with no program there is not installed (#1586)
+    monkeypatch.setenv("CCX_DSH_BIN", str(tmp_path / "dsh.py"))
+    monkeypatch.setenv("CCX_CODEX_BIN", str(tmp_path / "codex.py"))     # each lead's button needs it installed (#1199)
     rd = ui.Reader(Paths(tmp_path / "hub"))
     sw = ui.lead_switch(rd, tmp_path, [{"last": time.time(), "lead": {"agent": "claude"}}])
     assert [b["label"] for b in sw["ctl"]] == ["b_cont_codex", "b_cont_dsh"]

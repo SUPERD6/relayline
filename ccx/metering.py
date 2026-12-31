@@ -72,7 +72,7 @@ def _token_total(u: dict) -> int:
 
 def est_tokens(text: str) -> float:
     """Rough tokens: ~4 ASCII characters per token, ~1 token per other character (CJK)."""
-    a = sum(1 for c in text if ord(c) < 128)
+    a = len(text.encode("ascii", "ignore"))
     return a / 4 + (len(text) - a)
 
 
