@@ -2381,8 +2381,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   commit), which git calls a new file; of that one all of the text is given. A test among them counts as an edited test, and the
   undefined-name check leaves such files out. When the run only added it to git, a line says that the run
   left its text as it was, and a test among them is neither a new nor an edited one.
-  The review, the name check and what is said of the check's coverage do not open a named pipe that a run left in a file's place: such
-  a file counts as one whose text the reviewer was not given. Git itself waits for one in the place of `.gitattributes` or `.gitignore`.
+  The review, the name check and what is said of the check's coverage do not open a named pipe that a run left in a file's place: one
+  that git does not track counts as a file whose text the reviewer was not given; in the place of a tracked file git gives no diff, and the
+  review is recorded as `not-run`. Git itself waits for one in the place of `.gitattributes` or `.gitignore`.
   Of a file whose name looks like a key or a password file (the list below, `ccx/keyfiles.py`) the reviewer is told only
   that it is new, changed, renamed or gone (in most reviews also how many lines changed), not what is in it or was in it, and is asked not to open it and to say when you
   should look at it yourself: a review says nothing about what is in such a file. The same goes for the diff that `ccx way`

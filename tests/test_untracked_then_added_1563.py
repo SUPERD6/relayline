@@ -273,9 +273,9 @@ def test_a_test_or_its_settings_that_became_a_pipe_are_not_opened(repo):
 @pipes
 def test_the_settings_of_a_javascript_runner_are_not_opened(repo):
     write(repo / "src/old.js", "x = 1\n")
+    committed(repo, "src/old.js")
     write(repo / "package.json", '{"scripts": {"test": "jest"}}\n')
     write(repo / "jest.config.js", "module.exports = {}\n")
-    committed(repo, "src/old.js", "package.json", "jest.config.js")
     snap = workspace.undo_snapshot(repo)
     (repo / "src/old.js").unlink()
     there = [repo / "package.json", repo / "jest.config.js"]
@@ -283,6 +283,17 @@ def test_the_settings_of_a_javascript_runner_are_not_opened(repo):
         to_pipe(f)
     diff = review.changes(repo, snap)[1]
     ends(lambda: coverage.edited_here(diff, "npm test", repo, repo), *there)
+
+
+@pipes
+def test_in_the_place_of_one_that_git_tracks_it_leaves_no_diff_and_that_is_said(repo):
+    write(repo / "a.txt", "x\n")
+    committed(repo, "a.txt")
+    snap = workspace.undo_snapshot(repo)
+    to_pipe(repo / "a.txt")
+    failed = []
+    assert ends(lambda: review.changes(repo, snap, failed), repo / "a.txt") == (["a.txt"], "")
+    assert "git diff" in failed[0]
 
 
 def test_what_is_read_is_what_is_there(repo):
