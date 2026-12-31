@@ -3,11 +3,13 @@ name: tests
 # newest on Linux), plus the package check on Ubuntu. A push to main, a version tag and a run by hand run the full
 # matrix (3 OS x 3.11-3.13, package on 3 OS), so whatever a pull request did not cover is checked once it lands, by its
 # own run or by the next one (see `concurrency`; CONTRIBUTING says who looks at main's run and what a red one means).
-# Windows runs the suite in four parts at once (scripts/test_part.py): one job took 95-113 minutes of its 120 (issue
+# Windows runs the suite in five parts at once (scripts/test_part.py): one job took 95-113 minutes of its 120 (issue
 # #1192), by December 2026 a part of two took up to 118 and one was cut off (issue #2012), and days later one of three
 # was still going at 112. The same part of the same commit takes 60 minutes on one Windows machine and 100 on another,
-# so a part needs that much room. macOS runs it in two: the whole took up to 108 by then (issue #2023). Every test job
-# runs one pytest worker per core; the few tests marked `serial` run on their own after that, in the same job.
+# so a part needs that much room. One of four took 112 again: the files were dealt by name, and it had a quarter more
+# work than the average part; they are now dealt by the time they take. macOS runs it in two: the whole took up to 108
+# by then (issue #2023). Every test job runs one pytest worker per core; the few tests marked `serial` run on their own
+# after that, in the same job. Each job prints how long every file took (`file seconds:`).
 # Why: results come back in minutes and a PR, pushed several times, no longer queues for the few macOS runners a free
 # account gets at once. While the repository was private every minute was billed (macOS 10x, Windows 2x) and the full
 # matrix on every push used up the free minutes in October 2026; if it goes private again, this also keeps the bill
@@ -69,10 +71,10 @@ jobs:
             if [ "$found" = 1 ]; then  # 2: grep itself failed
               rust=false
             fi
-            echo 'test={"include":[{"os":"windows-latest","python":"3.11","part":"1/4"},{"os":"windows-latest","python":"3.11","part":"2/4"},{"os":"windows-latest","python":"3.11","part":"3/4"},{"os":"windows-latest","python":"3.11","part":"4/4"},{"os":"ubuntu-latest","python":"3.13","part":"1/1"}]}' >> "$GITHUB_OUTPUT"
+            echo 'test={"include":[{"os":"windows-latest","python":"3.11","part":"1/5"},{"os":"windows-latest","python":"3.11","part":"2/5"},{"os":"windows-latest","python":"3.11","part":"3/5"},{"os":"windows-latest","python":"3.11","part":"4/5"},{"os":"windows-latest","python":"3.11","part":"5/5"},{"os":"ubuntu-latest","python":"3.13","part":"1/1"}]}' >> "$GITHUB_OUTPUT"
             echo 'package={"os":["ubuntu-latest"]}' >> "$GITHUB_OUTPUT"
           else
-            echo 'test={"os":["ubuntu-latest"],"python":["3.11","3.12","3.13"],"part":["1/1"],"include":[{"os":"macos-latest","python":"3.11","part":"1/2"},{"os":"macos-latest","python":"3.11","part":"2/2"},{"os":"macos-latest","python":"3.12","part":"1/2"},{"os":"macos-latest","python":"3.12","part":"2/2"},{"os":"macos-latest","python":"3.13","part":"1/2"},{"os":"macos-latest","python":"3.13","part":"2/2"},{"os":"windows-latest","python":"3.11","part":"1/4"},{"os":"windows-latest","python":"3.11","part":"2/4"},{"os":"windows-latest","python":"3.11","part":"3/4"},{"os":"windows-latest","python":"3.11","part":"4/4"},{"os":"windows-latest","python":"3.12","part":"1/4"},{"os":"windows-latest","python":"3.12","part":"2/4"},{"os":"windows-latest","python":"3.12","part":"3/4"},{"os":"windows-latest","python":"3.12","part":"4/4"},{"os":"windows-latest","python":"3.13","part":"1/4"},{"os":"windows-latest","python":"3.13","part":"2/4"},{"os":"windows-latest","python":"3.13","part":"3/4"},{"os":"windows-latest","python":"3.13","part":"4/4"}]}' >> "$GITHUB_OUTPUT"
+            echo 'test={"os":["ubuntu-latest"],"python":["3.11","3.12","3.13"],"part":["1/1"],"include":[{"os":"macos-latest","python":"3.11","part":"1/2"},{"os":"macos-latest","python":"3.11","part":"2/2"},{"os":"macos-latest","python":"3.12","part":"1/2"},{"os":"macos-latest","python":"3.12","part":"2/2"},{"os":"macos-latest","python":"3.13","part":"1/2"},{"os":"macos-latest","python":"3.13","part":"2/2"},{"os":"windows-latest","python":"3.11","part":"1/5"},{"os":"windows-latest","python":"3.11","part":"2/5"},{"os":"windows-latest","python":"3.11","part":"3/5"},{"os":"windows-latest","python":"3.11","part":"4/5"},{"os":"windows-latest","python":"3.11","part":"5/5"},{"os":"windows-latest","python":"3.12","part":"1/5"},{"os":"windows-latest","python":"3.12","part":"2/5"},{"os":"windows-latest","python":"3.12","part":"3/5"},{"os":"windows-latest","python":"3.12","part":"4/5"},{"os":"windows-latest","python":"3.12","part":"5/5"},{"os":"windows-latest","python":"3.13","part":"1/5"},{"os":"windows-latest","python":"3.13","part":"2/5"},{"os":"windows-latest","python":"3.13","part":"3/5"},{"os":"windows-latest","python":"3.13","part":"4/5"},{"os":"windows-latest","python":"3.13","part":"5/5"}]}' >> "$GITHUB_OUTPUT"
             echo 'package={"os":["ubuntu-latest","windows-latest","macos-latest"]}' >> "$GITHUB_OUTPUT"
           fi
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
@@ -107,7 +109,7 @@ jobs:
       - run: python -m pip install pytest pytest-xdist
       # faulthandler_timeout (built into pytest): a test still running after 10 minutes prints every thread's stack
       # into the log, so a hang shows where it is before the job is cut off
-      - run: python scripts/test_part.py ${{ matrix.part }} --workers auto -q -rs -o faulthandler_timeout=600
+      - run: python scripts/test_part.py ${{ matrix.part }} --workers auto -q -rs --file-seconds -o faulthandler_timeout=600
         env:
           PYTHONUTF8: "1"
 
