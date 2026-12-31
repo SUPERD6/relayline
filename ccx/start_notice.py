@@ -6,7 +6,8 @@ stopped mid-task here), a handoff written to this tool or to `any`, and one line
 to another tool is still unread (#1519). With nothing to take over it prints nothing at all, so a start costs no
 tokens. Antigravity's hook input (https://antigravity.google/docs/hooks, read 2026-12-22)
 gives `conversationId`, `cwd` and `workspacePaths` but no `source`, so a new conversation is told from a resumed one by
-the ids this hook has seen: a conversation seen before counts as resumed and is told nothing. Its output is
+the ids this hook has seen: a conversation seen before counts as resumed and is told only of a handoff written to it
+since and of what another tool did here after its last turn (`_back`). Its output is
 `{"injectSteps": [{"systemMessage": {"systemMessage": TEXT}}]}`; the injected text stays in the conversation, so it is
 given once. Any failure prints nothing and exits 0: Antigravity carries on either way (fail-open).
 """
@@ -80,10 +81,11 @@ def hook_input(d: dict) -> dict:
     d = d if isinstance(d, dict) else {}
     cwd = _path(d.get("cwd")) or next((_path(x) for x in d.get("workspacePaths") or [] if _path(x)), "")
     return {"session_id": str(d.get("conversationId") or ""), "cwd": str(cwd or ""),
-            "hook_event_name": str(d.get("hookEventName") or "SessionStart")}
+            "transcript_path": str(d.get("transcriptPath") or ""), "hook_event_name": str(d.get("hookEventName") or "SessionStart")}
 
 
 PARTS = ("handoffs", "another conversation's stop")       # what `text` says, in order (hookbudget.plan)
+BACK_PARTS = ("handoffs", "since its last turn")          # the same for a conversation seen before
 
 
 def carry_on(p, me: str, cwd: Path, parts: list, save, *, root, handoff, hook, relay=None,
@@ -138,9 +140,9 @@ def text(p, me: str, data: dict, peek: bool = False) -> str:
     cid = data.get("session_id") or ""
     if not cid:
         return ""                                       # no id: a manual run, or not this tool's hook
-    if f"{me}:{cid}" in _seen(p):
-        return ""                                       # a resumed conversation already has what it was told
     cwd = Path(data.get("cwd") or os.getcwd())
+    if f"{me}:{cid}" in _seen(p):
+        return _back(p, me, {**data, "cwd": str(cwd)}, peek)
     parts: list = []
 
     def save(now, on_saved=None) -> None:
@@ -151,6 +153,27 @@ def text(p, me: str, data: dict, peek: bool = False) -> str:
                                                                      line_for_others=True))
     save(parts, None if peek else lambda: _remember(p, me, cid))
     return "\n\n".join(x for x in parts if x).strip()
+
+
+def _back(p, me: str, data: dict, peek: bool) -> str:
+    """For a conversation seen before (#1829), which has what it was told then: a handoff written to `me` since, and what
+    another tool did here after its last turn."""
+    from . import hookbudget, project, went_on
+    parts: list = []
+    hookbudget.plan(*BACK_PARTS)
+
+    def save(on_saved=None) -> None:
+        hookbudget.checkpoint(render(me, "\n\n".join(x for x in parts if x)), None if peek else on_saved)
+    hookbudget.part("handoffs")
+    project.handoff_for_me = False
+    if root := project.find_root(Path(data["cwd"])):
+        parts.append(project.pending_handoff(root, me, advance=not peek, defer=True, own=False, line_for_others=True))
+        save(project.commit_handoff)
+    hookbudget.part("since its last turn")
+    back = went_on.look(me, data, p, handoffs=not project.handoff_for_me)
+    parts.append(back.text)
+    save(back.mark)
+    return "\n\n".join(x for x in parts if x)
 
 
 def render(me: str, body: str) -> str:

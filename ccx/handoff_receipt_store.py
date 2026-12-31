@@ -172,3 +172,6 @@ def mark_read_by_filenames(root: Path, reader: str, filenames: list[str], *, wai
     except Exception as e:  # noqa: BLE001 — receipt tracking must never break session start
         from . import hooktimeout
         hooktimeout.note(e, "handoff receipt read")     # a busy lock too: the receipt stays `delivered` (#1509)
+
+
+load = _load_store          # ccx/went_on.py reads it too

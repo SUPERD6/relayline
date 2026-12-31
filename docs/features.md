@@ -1142,8 +1142,24 @@ the person turns it on (`ccx config set hooks.antigravity_start true`, then `ccx
 it out; experimental, #610, not yet run by a real Antigravity). That hook shows only the notice, a handoff to
 Antigravity or `any`, and one line when a handoff to another tool is unread, as `injectSteps`, and prints nothing at
 all when there is nothing to take over; its input has no `source`, so a conversation id it has
-seen before counts as resumed. Without a hook, the task-checkpoint skill tells the model to run the
-same command when the person says "continue". Two layers: the rules above live once in `ccx/takeover.py`; each tool
+seen before counts as resumed (see below). Without a hook, the task-checkpoint skill tells the model to run the
+same command when the person says "continue".
+
+**An old conversation is told too** (#1829, experimental: made-up session files only). Someone works in Claude Code, goes on in
+the same folder with Codex, and writes in the old Claude Code window the next day: before it answers, that conversation is told which tool
+went on after its last turn, what the person asked there, the files it changed inside this workspace (six named, the rest counted), and whether it
+finished, stopped midway or may still be at work, with the same read-only command for more. It is asked to begin its answer with one line
+about that and to read those files again. It works both ways between Claude Code and Codex, in a window that was never closed as in one opened again,
+with or without a `.ccx/` in the project. A handoff the other tool left counts, and so does its answer to one of yours (taken over, or
+blocked and why). Each session of the other tool is told once in a conversation; again only when you left that conversation for 30 minutes and the
+other one worked on. Nothing is said when the other tool only answered in words, or changed only files elsewhere, nor to a sub-agent. "Its
+last turn" is the last thing the tool itself wrote in that conversation, by the time in the record, so opening it again does not hide anything.
+The step has half a second. What it could not finish it looks at again at the next message, and if that fails as well it says so. For
+Antigravity it comes from its start hook, together with a handoff written to it since; whether that hook runs when an old conversation is opened
+again is not known. Its own other windows, and tools without a reader (DeepSeek), are not looked at. This too passes your words
+from one vendor's session to the other's model; `hooks.takeover false` turns it off.
+
+Two layers: the rules above live once in `ccx/takeover.py`; each tool
 only says where its sessions for a folder are and where the last turn stands (a reader named by `takeover` in its
 adapter, see `ccx/agents/_template.py`). Claude Code, Codex and Antigravity have readers; a tool without one is skipped, and a
 new tool needs only its reader (a test registers a made-up third tool that way). The read command reads a tool whose

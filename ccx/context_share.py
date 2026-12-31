@@ -747,11 +747,11 @@ def _save_cursor(cf: Path, obj: dict, must: bool = False) -> None:
         tailread.write_json(cf, obj)
 
 
-def turn_delta(p, root: Path, reader: str, others=None, later: list | None = None) -> str:
+def turn_delta(p, root: Path, reader: str, others=None, later: list | None = None, said=()) -> str:
     """One line per other tool (`others`; None: every tool with a reader, `shared`) that did something since this
     reader last looked; '' when nothing (the hook is free then). The reader's own vendor is skipped. Cursors live in .ccx/seen/ (out of git).
     With `later` (the per-turn hook) the step that marks what is said here as seen is added to it, to run once the text is
-    in the hook's saved output (#2018)."""
+    in the hook's saved output (#2018). `said`: tools this turn has told of already (ccx/went_on.py): only their cursor moves."""
     from .board import vendor_of
     me = vendor_of(reader)
     cf = root / ".ccx" / "seen" / f"others.{reader.replace(':', '_')}.json"
@@ -806,7 +806,7 @@ def turn_delta(p, root: Path, reader: str, others=None, later: list | None = Non
         files = [f for f in dict.fromkeys(_rel(e["text"], root) for e in new if e["kind"] == "file") if f]
         if files:
             bits.append("changed " + ", ".join(files[:4]) + (f" +{len(files) - 4}" if len(files) > 4 else ""))
-        if bits:
+        if bits and agent not in said:
             lines.append(f"- {agent} ({_when(new[-1]['ts'])}): " + "; ".join(bits))
     if cur and cur != began:         # #824: nothing to remember (or nothing new) is no reason to leave a file behind
         if later is None or not lines:

@@ -79,7 +79,8 @@ class Reader:
         in, as `folders` / `above` give it. `skip`: session ids to pass over (#1693: the conversation now starting,
         when the tool's own earlier ones are asked for). A generator, so that nothing is read past what the flow
         looks at. Call `check(deadline)` in loops. With `every=True` (`ccx handoff --unfinished`): no limit on how
-        many files are looked at.
+        many files are looked at. `since`: only sessions written after this time, instead of the last MAX_AGE_S
+        (ccx/went_on.py); no other file is opened.
     read(file, size, deadline) -> dict: where its last turn stands, a `blank()` filled in:
         turn   None (not seen) | "open" (begun, no finish mark) | "asking" (waiting on the person's answer) |
                "done" | "interrupted" (the person stopped it, for sure; a tool that writes a closed window the same
@@ -185,9 +186,9 @@ def jsonl_entries(d: Path) -> list:
         return []
 
 
-def recent_files(entries, prefix: str, now: float) -> list[tuple[float, int, Path]]:
+def recent_files(entries, prefix: str, now: float, since: float | None = None) -> list[tuple[float, int, Path]]:
     """(mtime, size, path) of the regular files among these scandir entries whose name starts with `prefix`,
-    written in the last MAX_AGE_S, newest first."""
+    written in the last MAX_AGE_S (or after `since`), newest first."""
     out = []
     for e in entries:
         if not e.name.startswith(prefix):
@@ -198,7 +199,7 @@ def recent_files(entries, prefix: str, now: float) -> list[tuple[float, int, Pat
             st = e.stat()                               # free on Windows: scandir already has it
         except OSError:
             continue
-        if now - st.st_mtime <= MAX_AGE_S:
+        if st.st_mtime >= (now - MAX_AGE_S if since is None else since):
             out.append((st.st_mtime, st.st_size, Path(e.path)))
     return sorted(out, key=lambda x: x[0], reverse=True)
 
@@ -1115,3 +1116,8 @@ def start_line(me: str | None, cwd: Path, p, skip: bool = False, *, hook: dict |
         _pending = []
         hooktimeout.note(e, "takeover notice")
         return ""
+
+
+# what ccx/went_on.py uses of it as well
+ago, folder_of, locked, main_tree, quoted, within, writable = _ago, _folder, _locked, _main_tree, _quote, _within, _writable
+SESSION_ID = _SESSION_ID

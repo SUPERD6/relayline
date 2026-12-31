@@ -302,7 +302,7 @@ say why.
 | `backup.before_upgrade` (`true`) | the first command after ccx changed its version packs ccx's own data before it writes anything; packs are never deleted by ccx ([backup.md](backup.md)) | Experimental (tried from one real older version on Linux with a stand-in Claude; not on a real computer) |
 | `hooks.timeout_s` (2.0) | seconds a session hook may run | Experimental (the live hook timeout is not verified) |
 | `hooks.antigravity_start` (`false`) | `ccx sync` puts ccx's SessionStart group into Antigravity's `~/.gemini/config/hooks.json`, so a new Antigravity conversation is told where work stopped mid-task (`false` plus a sync, or `ccx uninstall`, takes it out; #610) | Experimental (not run by a real Antigravity) |
-| `hooks.takeover` (`true`) | at session start, say once that another tool's session in this workspace, or this tool's own earlier conversation (#1693), stopped mid-task (`false` turns off only this automatic notice) | Experimental (stop marks checked on one machine's real sessions, #1201) |
+| `hooks.takeover` (`true`) | at session start, say once that another tool's session in this workspace, or this tool's own earlier conversation (#1693), stopped mid-task; and in an old conversation, once, what another tool did here since its last turn (#1829) (`false` turns off only these automatic notices) | Experimental (stop marks checked on one machine's real sessions, #1201) |
 
 ### Prompt, context and memory
 

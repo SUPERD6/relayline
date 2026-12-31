@@ -1,0 +1,284 @@
+"""#1829: an old conversation is told, when the person writes in it again, what another tool did in this folder since its
+last turn. Synthetic session files with times in them, isolated homes and hub; no real CLI is started."""
+import json
+import os
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
+
+import test_takeover_antigravity as agy
+from ccx import hookbudget, went_on
+from ccx.config import Paths
+from test_start_notice_610 import Base as AllThree
+from test_takeover import CSID, HOUR, SID, claude_lines, tool
+
+BACK = "after this conversation's last turn"
+FIRST = "Begin your answer by telling the person in one line who went on and how far it got"
+
+
+def iso(ago):
+    return datetime.fromtimestamp(time.time() - ago, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def at(ago, *records):
+    return [{**x, "timestamp": iso(ago)} for x in records]
+
+
+def said(text="Done."):
+    return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
+
+
+def patch(*files):
+    body = "*** Begin Patch\n" + "".join(f"*** Update File: {f}\n@@\n-a\n+b\n" for f in files) + "*** End Patch"
+    return {"type": "response_item", "payload": {"type": "custom_tool_call", "name": "apply_patch", "input": body}}
+
+
+DONE = {"type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": "Done."}}
+RAN = {"type": "response_item", "payload": {"type": "function_call", "name": "shell", "arguments": '{"command": ["ls"]}'}}
+
+
+class Base(AllThree):
+    def mine(self, ago=5 * HOUR, *more, sid=CSID):
+        """An old Claude Code conversation: a turn that ended `ago` seconds ago."""
+        return self.claude(at(ago, *claude_lines(*tool("Edit"), said())) + list(more), age=ago, sid=sid)
+
+    def theirs(self, *records, ago=3 * HOUR, cwd=None, sid=SID, ask="make the parser faster", age=None):
+        head = {"timestamp": iso(ago), "type": "session_meta", "payload": {
+            "id": sid, "cwd": cwd or self.cwd, "originator": "codex_cli_rs", "source": "cli"}}
+        body = [{"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-1"}},
+                {"type": "event_msg", "payload": {"type": "user_message", "message": ask}}, *records]
+        return self.codex([head, *at(ago, *body)], age=ago if age is None else age, name=f"rollout-{sid}.jsonl")
+
+    def turn(self, f, as_="claude", sid=CSID, prompt="go on with the parser", cwd=None, env=None):
+        hook = {"session_id": sid, "transcript_path": str(f), "cwd": cwd or self.cwd, "prompt": prompt,
+                "hook_event_name": "UserPromptSubmit"}
+        r = self.ccx("turn", "--as", as_, stdin=json.dumps(hook), env=env)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        return r.stdout
+
+
+class TestTurn(Base):
+    def test_who_went_on_and_what_it_changed_is_said_once(self):
+        f = self.mine()
+        self.theirs(patch("src/parser.py", "tests/test_parser.py"), DONE)
+        text = self.turn(f)
+        self.assertIn(BACK, text)
+        self.assertIn("- codex, last 3 h ago, where the person asked \"make the parser faster\": "
+                      "changed tests/test_parser.py, src/parser.py. ", text)
+        self.assertIn(f"`ccx handoff --from-transcript codex --session {SID} --to claude --print`", text)
+        self.assertIn(FIRST, text)
+        self.assertNotIn("may not have stopped", text)                      # it finished
+        self.assertNotIn(BACK, self.turn(f))
+
+    def test_the_command_it_names_reads_that_session(self):
+        f = self.mine()
+        self.theirs(patch("src/parser.py"), DONE)
+        cmd = self.turn(f).split("Details (read-only): `ccx ")[1].split("`")[0]
+        r = self.ccx(*cmd.split())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("make the parser faster", r.stdout)
+
+    def test_in_a_project_it_is_not_said_twice(self):
+        self.assertEqual(self.ccx("project", "init").returncode, 0)
+        f = self.mine()
+        self.theirs(patch("src/parser.py"), DONE, ago=20 * 60)
+        text = self.turn(f)
+        self.assertIn(BACK, text)
+        self.assertNotIn("what the other tools did since you last looked", text)
+        self.assertEqual(self.turn(f), "")                                  # nor by the other step at the next turn
+
+    def test_a_codex_conversation_is_told_of_claude_code(self):
+        f = self.theirs(patch("a.py"), DONE, ago=5 * HOUR)
+        self.mine(2 * HOUR)
+        text = self.turn(f, "codex", SID)
+        self.assertIn("- claude, last 2 h ago", text)
+        self.assertIn("changed parser.py. ", text)
+        self.assertTrue(text.startswith("From ccx"), text)                  # a first line in brackets is no text to Codex
+
+    def test_one_still_at_work_cut_off_or_stopped(self):
+        f = self.mine()
+        self.theirs(patch("a.py"), ago=30)
+        text = self.turn(f)
+        self.assertIn("It may still be at work.", text)
+        self.assertIn("ask the person before you change the same files", text)
+        for n, (more, words) in enumerate((((), "no finish mark"), (({"type": "event_msg", "payload": {
+                "type": "task_complete", "error": {"codex_error_info": "usage_limit_exceeded"}}},), "It stopped midway"))):
+            g = self.mine(sid=f"other-window-{n}")
+            self.theirs(patch("a.py"), *more, ago=HOUR)
+            self.assertIn(words, self.turn(g, sid=g.stem))
+
+    def test_nothing_is_said(self):
+        f = self.mine(2 * HOUR)
+        self.assertEqual(self.turn(f), "")                                  # no other tool at all
+        self.theirs(patch("a.py"), DONE, ago=3 * HOUR, age=60)              # only before (its file was touched since)
+        self.assertEqual(self.turn(f), "")
+        self.theirs({"type": "event_msg", "payload": {"type": "agent_message", "message": "It is fine."}}, DONE, ago=HOUR)
+        self.assertEqual(self.turn(f), "")                                  # it only answered
+        self.theirs(patch(str(Path(self.tmp.name).resolve() / "elsewhere" / "a.py")), DONE, ago=HOUR)
+        self.assertEqual(self.turn(f), "")                                  # it worked somewhere else
+        self.theirs(patch("a.py"), DONE, ago=HOUR)
+        new = self.claude(at(1, *claude_lines()), age=0, sid="a-new-conversation")
+        self.assertEqual(self.turn(new, sid=new.stem), "")                  # nothing was said in this one yet
+        self.assertEqual(self.turn(f, prompt="<task-notification>\n<task-id>1</task-id>"), "")     # no person wrote
+        self.assertEqual(self.turn(f, env={"CCX_ROLE": "subagent"}), "")
+        self.ccx("config", "set", "hooks.takeover", "false")
+        self.assertEqual(self.turn(f), "")
+        self.ccx("config", "set", "hooks.takeover", "true")
+        self.assertIn(BACK, self.turn(f))                                   # and none of these used it up
+
+    def test_commands_alone_are_said_as_such(self):
+        f = self.mine()
+        self.theirs(RAN, DONE)
+        self.assertIn("ran commands; no file change seen in its log.", self.turn(f))
+
+    def test_reopening_the_conversation_is_no_turn_of_it(self):
+        """The program writes into the file when a cut-off conversation is opened again, and what the person types may be
+        in it before the hook runs."""
+        f = self.mine(5 * HOUR, *at(5, {"type": "assistant", "message": {
+            "role": "assistant", "model": "<synthetic>", "content": [{"type": "text", "text": "No response requested."}]}},
+            *claude_lines(ask="go on", uuid="u-9")))
+        self.theirs(patch("a.py"), DONE)
+        self.assertIn(BACK, self.turn(f))
+
+    def test_again_only_after_the_person_was_away(self):
+        f = self.mine(3 * HOUR)
+        g = self.theirs(patch("a.py"), DONE, ago=2 * HOUR)
+        self.assertIn(BACK, self.turn(f))
+        self._append(f, at(20 * 60, said()), age=20 * 60)
+        self._append(g, at(10 * 60, patch("b.py"), DONE), age=10 * 60)
+        self.assertEqual(self.turn(f), "")                                  # both at work side by side: said already
+        self._append(g, at(60, patch("c.py"), DONE), age=60)
+        self.mine(HOUR)                                                     # the same conversation, left an hour ago
+        self.assertIn("changed c.py, b.py. ", self.turn(f))
+
+    def test_two_sessions_of_it_and_many_files_are_one_line(self):
+        f = self.mine()
+        self.theirs(patch(*(f"f{i}.py" for i in range(9))), DONE)
+        self.theirs(patch("g.py"), DONE, ago=2 * HOUR, sid="019a0000-1111-7222-8333-999999999999", ask="and the docs")
+        text = self.turn(f)
+        self.assertEqual(text.count("- codex, "), 1)
+        self.assertIn("\"and the docs\": changed g.py, f8.py, f7.py, f6.py, f5.py, f4.py +4. ", text)
+
+    def test_a_session_opened_further_up_counts_by_what_it_changed_here(self):
+        f, up = self.mine(), str(self.work.resolve().parent)
+        self.theirs(RAN, DONE, cwd=up)
+        self.assertEqual(self.turn(f), "")
+        self.theirs(patch(f"{self.work.name}/a.py", "other/b.py"), DONE, cwd=up)
+        self.assertIn("changed a.py. ", self.turn(f))
+
+    def test_a_long_log_says_that_it_was_not_read_whole(self):
+        f = self.mine()
+        with mock.patch.object(went_on, "READ", (4096,)):
+            g = self.theirs(patch("first.py"), *[RAN] * 60, patch("last.py"), DONE)
+            self.assertGreater(g.stat().st_size, 4096)
+            told = self.here(f)
+        self.assertIn("changed last.py (a long log, read only in its later part: maybe more). ", told.text)
+
+    def here(self, f, **kw):
+        """`went_on.look` in this process."""
+        with mock.patch.dict(os.environ, {k: v for k, v in self.env.items() if k.startswith(("CCX", "CODEX", "CLAUDE", "HOME", "USERPROFILE"))}):
+            return went_on.look("claude", {"session_id": CSID, "transcript_path": str(f), "cwd": self.cwd}, Paths(self.hub), **kw)
+
+    def test_a_check_out_of_time_is_made_up_for_and_then_said(self):
+        f = self.mine()
+        self.theirs(patch("a.py"), DONE)
+        late = mock.patch.object(went_on, "_of_tool", side_effect=went_on.tk.Late)
+        with late:
+            told = self.here(f)
+        self.assertEqual(told.text, "")
+        told.mark()
+        self._append(f, at(5, said("Here is my answer.")), age=5)            # that turn went by
+        with late:
+            told = self.here(f)
+        self.assertIn("no time to finish checking whether another tool (codex, antigravity)", told.text)
+        self.assertIn("changed a.py", self.here(f).text)                    # nothing is marked: still owed
+
+    def test_told_only_once_it_is_saved(self):
+        f = self.mine()
+        self.theirs(patch("a.py"), DONE)
+        self.assertIn("a.py", self.here(f).text)
+        told = self.here(f)
+        self.assertIn("a.py", told.text)
+        told.mark()
+        self.assertEqual(self.here(f).text, "")
+
+    def test_a_damaged_file_or_state_hides_nothing_else(self):
+        f = self.mine()
+        self.theirs(patch("a.py"), DONE)
+        bad = self.theirs(patch("b.py"), DONE, ago=HOUR, sid="019a0000-1111-7222-8333-aaaaaaaaaaaa")
+        with open(bad, "ab") as fh:
+            fh.write(b'{"payload": [}\n\xff\xfe{"timestamp": 7, "payload": {"type": 3}}\n')
+        p = Paths(self.hub)
+        p.state.mkdir(parents=True, exist_ok=True)
+        for state in ("not json", "[]", json.dumps({f"claude:{CSID}": 4}), json.dumps({f"claude:{CSID}": {"told": 4, "owed": "x"}})):
+            (p.state / "went-on.json").write_text(state, encoding="utf-8")
+            self.assertIn("a.py", self.here(f).text, state)
+
+    def test_the_hooks_own_limit_passes_through(self):
+        f = self.mine()
+        with mock.patch.object(went_on, "_look", side_effect=hookbudget.Exhausted), self.assertRaises(hookbudget.Exhausted):
+            self.here(f)
+
+
+class TestHandoffs(Base):
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.ccx("project", "init").returncode, 0)
+
+    def test_one_it_left_for_an_open_window(self):
+        f = self.mine()
+        self.theirs(patch("a.py"), DONE)
+        self.assertEqual(self.ccx("handoff", "--by", "codex", "--to", "claude", "parser done, docs next").returncode, 0)
+        text = self.turn(f)
+        self.assertIn("changed a.py. It left you a handoff: .ccx/handoffs/", text)
+        self.assertNotIn(BACK, self.turn(f))
+        self.assertIn("parser done, docs next", self.delta("claude"))       # still unread for a new conversation
+
+    def test_mine_that_it_took_over_or_could_not(self):
+        f = self.mine()
+        for state, extra, words in (("accepted", ("--step", "running the tests"), "It took over your handoff"),
+                                    ("blocked", ("--reason", "no access"), "It could not take over your handoff")):
+            hid = f"job-{state}"
+            self.assertEqual(self.ccx("handoff", "--by", "claude", "--to", "codex", "--handoff-id", hid, "do it").returncode, 0)
+            self.assertEqual(self.turn(f), "")                              # delivered is not taken over
+            r = self.ccx("handoff", "--ack", hid, "--by", "codex", "--state", state, *extra)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            text = self.turn(f)
+            self.assertIn(words, text)
+            self.assertIn(f"({extra[1]})", text)
+            self.assertEqual(self.turn(f), "")
+
+
+class TestAntigravity(Base):
+    """Its start hook, for a conversation it has seen before (made up: whether it fires then is not known)."""
+
+    def old(self, ago=5 * HOUR):
+        f = self.conversation(*({**x, "created_at": iso(ago)} for x in (agy.user(agy.ASK), agy.step(agy.EDIT), agy.step(text="Done."))),
+                              age=ago)
+        self.assertEqual(self.start(agy.CID, transcriptPath=str(f)), "")
+        return str(f)
+
+    def test_its_old_conversation_is_told_what_codex_did(self):
+        f = self.old()
+        self.theirs(patch("a.py"), DONE)
+        text = self.told(self.start(agy.CID, transcriptPath=f))
+        self.assertIn("- codex, last 3 h ago", text)
+        self.assertIn("--to antigravity --print", text)
+        self.assertEqual(self.start(agy.CID, transcriptPath=f), "")
+
+    def test_and_shown_a_handoff_written_since(self):
+        f = self.old()
+        self.assertEqual(self.ccx("project", "init").returncode, 0)
+        self.assertEqual(self.ccx("handoff", "--by", "codex", "--to", "antigravity", "parser done, docs next").returncode, 0)
+        text = self.told(self.start(agy.CID, transcriptPath=f))
+        self.assertIn("parser done, docs next", text)
+        self.assertNotIn("It left you a handoff", text)                     # it is there whole
+        self.assertEqual(self.start(agy.CID, transcriptPath=f), "")
+
+    def test_claude_code_is_told_what_antigravity_did(self):
+        f = self.mine()
+        self.conversation(*({**x, "created_at": iso(HOUR)} for x in (agy.user("add a delimiter"), agy.step(
+            ("edit_file", {"Path": str(self.work.resolve() / "loader.py")})), agy.step(text="Done."))), age=HOUR)
+        text = self.turn(f)
+        self.assertIn("- antigravity, last 60 min ago, where the person asked \"add a delimiter\": changed loader.py. ", text)
