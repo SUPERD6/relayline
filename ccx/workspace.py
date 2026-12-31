@@ -222,6 +222,10 @@ def branch_start(cwd: Path, name: str, *, mode: str = "write", worktree: bool = 
     """Only literal, existing branch refs. No DWIM, symbolic aliases, rev expressions or upstream refresh."""
     if mode != "write" or worktree is not True:
         raise ValueError("--from-branch requires a write run with --worktree")
+    if expected and expected.get("base_parts"):          # a piece of a list, from what those before it left (handon.py): these commits
+        if _git(cwd, "cat-file", "-e", expected["base_sha"] + "^{commit}")[0]:
+            raise BranchUnavailable(f"the commit {expected['base_sha'][:12]} that it was to start from is gone")
+        return dict(expected)
     heads, remotes = "refs/heads/", "refs/remotes/"
     if not isinstance(name, str) or not name or not name.isprintable() or name != name.strip():
         raise ValueError("--from-branch needs a nonempty branch name")
@@ -1226,6 +1230,11 @@ def _git(cwd: Path, *args: str, timeout: float | None = None) -> tuple[int, str]
     r = run([git_exe(cwd), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
             stdin=subprocess.DEVNULL, env=real_objects(), timeout=timeout)
     return r.returncode, r.stdout.strip()
+
+
+def contains(root: Path, commit: str, part: str) -> bool:
+    """Is the commit `part` in the history of `commit`? False also when git cannot tell."""
+    return _git(root, "merge-base", "--is-ancestor", part, commit)[0] == 0
 
 
 def _git_said(cwd: Path, *args: str) -> tuple[int, str]:

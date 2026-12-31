@@ -387,7 +387,7 @@ def retry_once(p, q, monkeypatch, outcome, *, warm=None):
         return rec
 
     def one_round(a, root, caller, paths, cfg, width, done, *args):
-        ready = workqueue._ready(a, queue.load(root), False)
+        ready = workqueue._ready(a, queue.load(root), False, root)
         selected.append([it["id"] for it in ready])
         if a.retry:
             done.append(workqueue._one(ready[0], root, caller, paths, cfg, warm=warm))

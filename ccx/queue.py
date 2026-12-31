@@ -463,6 +463,7 @@ MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "v
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
        "cap_hit": {"said": str, "day?": bool, "on?": str, "usd?": float, "tokens?": int},
+       "built_on": [{"id": str, "run": str, "sha": str}],
        "left_branches": [{"id": str, "status": str, "worktree": str, "run?": str}]}
 STATUSES = ("todo", "doing", "blocked", "needs_write", "dep_blocked", "split", *TERMINAL)
 
@@ -1175,6 +1176,30 @@ def _hold_redo(q: dict, it: dict, run: str, detail: str) -> None:
     q.setdefault("unverified_redos", {})[it["id"]] = {"why": explanation, "notice": notice}
 
 
+def built_on(it: dict) -> list[str]:
+    """The pieces whose branches this one started from although nobody had accepted them yet (ccx/handon.py), those of what it has in
+    its copy now: one that begins again starts from what is there then."""
+    here = it.get("status") not in ("todo", "dep_blocked") or it.get("resume") and it.get("worktree")
+    return [b["id"] for b in it.get("built_on") or ()] if here else []
+
+
+def _comes_with(q: dict, it: dict) -> tuple:
+    """The finished pieces that this one starts from, whether they are accepted or not: marked by handon.mark, in memory only."""
+    return (q.get("starts") or {}).get(it.get("id"), {}).get("on", ())
+
+
+def _let(it: dict, gate: bool, q: dict, on) -> bool:
+    """accepted, or one of `on`; for one that was split, each of its parts."""
+    kids = children(q, it["id"]) if it and on else []
+    return accepted(it, gate, q) or it.get("id") in on or bool(kids) and it["status"] == "done" and not it.get("rejected") and all(
+        _let(k, gate, q, on) for k in kids)
+
+
+def accepted_with(q: dict, i: str, coming) -> bool:
+    """Is piece `i` accepted once those in `coming` are?"""
+    return _let(q["items"][i], False, q, coming)
+
+
 def _unaccepted(it: dict, gate: bool, q: dict) -> list[dict]:
     """The finished pieces behind `it` (it, or its parts) that still wait for the lead's verdict."""
     kids = children(q, it["id"])
@@ -1193,11 +1218,11 @@ def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
     while the other one runs (or is earlier in the queue and still todo): its finished work is no reason to wait."""
     if not (it.get("files") or it.get("uses")):
         return []
-    out, line = [], in_line(q)
+    out, line, on = [], in_line(q), _comes_with(q, it)
     for j in q["order"]:
-        if j == it["id"]:
-            continue
         o = q["items"][j]
+        if j == it["id"] or j in on or it["id"] in built_on(o):      # what was built on this one waits for it, not it for that
+            continue
         st, first = o["status"], line[j] < line.get(it["id"], 0)
         if overlaps(it, o, q.get("root")):
             if (st in ("doing", "unverified") or (st == "done" and not accepted(o, gate, q)) or (first and st == "todo")
@@ -1611,9 +1636,17 @@ def rejected_behind(q: dict, item_id: str) -> list[str]:
     return [i for i in q["order"] if i in deps and rejection(q, i)]
 
 
+def given_up(it: dict | None) -> bool:
+    """Somebody said that this piece is not to be: nothing comes of it any more unless it is taken up anew."""
+    return not it or it.get("status") == "failed" and it.get("verdict") is False
+
+
 def waits_for(q: dict, it: dict) -> list[str]:
-    """What this piece names, then what the piece it was split from does, and so on up."""
-    items, out, up, chain = q["items"], list(it.get("deps") or []), it.get("parent"), {it.get("id")}
+    """What this piece names and was built on, then what the piece it was split from names, and so on up. One that is still to go on
+    does not wait for what was given up under it: it begins again without (handon.outdated)."""
+    items, up, chain = q["items"], it.get("parent"), {it.get("id")}
+    under = [i for i in built_on(it) if it.get("status") not in ("todo", "dep_blocked") or not given_up(items.get(i))]
+    out = [*(it.get("deps") or []), *under]
     while up in items and up not in chain:
         chain.add(up)
         out += items[up].get("deps") or []
@@ -1654,7 +1687,8 @@ def _behind(q: dict, item_id: str, repair: str) -> set[str]:
 def not_accepted(q: dict, it: dict, gate: bool = False, *, repairs: list[str] | None = None) -> list[str]:
     """What this piece still waits for."""
     deps = _dispatch_deps(q, it, _pending_repairs(q) if repairs is None else repairs)
-    return [d for d in deps if not accepted(q["items"].get(d, {}), gate, q)]
+    on = _comes_with(q, it)
+    return [d for d in deps if not _let(q["items"].get(d, {}), gate, q, on)]
 
 
 def prerequisites(q: dict, item_id: str, settled=()) -> set[str]:
