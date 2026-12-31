@@ -2452,7 +2452,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   A piece that you said nothing about yet is taken in by what its last run shows (its check, its review), when that
   run ended well and nothing was found in the first run (what was found there is settled by your yes to the last one); the yes of
   `ccx q accept` is written down for its first run, the answer names the run that nobody looked at, and with `--gate` what
-  waits starts after your yes to that one. When the first run was cut off and gave no result, `ccx q done <id>` is to the run
+  waits starts after your yes to that one. When the first run was cut off, also after a part of the work, `ccx q done <id>` is to the run
   that went on and ended. The same where its AI could not do the task or said nothing, git shows no changed file, nobody judged it and
   exactly one run went on with it. The answer then names that run (`judged_run`).
   After `ccx q done <id> --ok 0` for a piece that was done, everything built on it waits, also behind a piece in between
