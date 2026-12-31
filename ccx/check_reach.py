@@ -143,7 +143,9 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
         path = "/" + module.replace(".", "/")
         named += [n for n in changed if f"/{n}".endswith((path + ".py", path + "/__main__.py"))]
     if home:
-        if tests := [n for n in changed if _a_test(n) or n in named or _tests_inside(Path(start["repo"]) / n)]:
+        # a new file with tests in it, whatever it is called; those in a file that was there are taken out with it
+        if tests := [n for n, had in changed.items() if _a_test(n) or n in named
+                     or not had and not n.lower().endswith(DOCUMENTS) and _tests_inside(Path(start["repo"]) / n)]:
             check["tests_beside"] = tests[:20]
     kept = [n for n in named if not _a_test(n)]
     code = {n: had for n, had in changed.items() if not _a_test(n) and n not in named}

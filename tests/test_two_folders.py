@@ -499,7 +499,7 @@ class TestIsItDone(TwoFolders):
         py = Path(sys.executable).as_posix()
         for cmd in (f'-m pytest -q && cd ../client && "{py}" -m pytest -q', f'-m pytest -q && "{py}" -m pytest -q ../client/test_old.py'):
             with self.subTest(cmd):
-                out, check = self.checked(f"assert {cmd!r}", cmd=cmd, write={"../client/client.py": "x = 2", "../client/api.py": "x = 2"})
+                out, check = self.checked(f"assert {cmd!r}", cmd=cmd, write={"../client/client.py": "x = 2  # unittest", "../client/api.py": "x = 2", "../client/new.md": "unittest"})
                 self.assertEqual((check.get("status"), check["reached_beside"], check.get("weak")), (None, "yes", None), check)
                 self.undo(out["run_id"], "--apply")
 
