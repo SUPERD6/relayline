@@ -25,7 +25,8 @@ from test_modules import put  # noqa: E402
 
 from ccx import alarm, awake, cli, doctor, events, folderhold, latereview, lead, ledger, needsyou, netlook, oslock, overflow, owed, standby, stop, sync, unattended, waitlist, wake  # noqa: E402
 from ccx.api import Api, Caller  # noqa: E402
-from ccx.commands import common, go_on  # noqa: E402
+# discuss takes `detach` from common when it is loaded: loaded while a test has replaced it, it would keep the replacement
+from ccx.commands import common, discuss, go_on  # noqa: E402, F401
 from ccx.config import paths  # noqa: E402
 
 HOUR = 3600.0
