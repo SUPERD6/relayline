@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from unittest import mock
 
-from _own_procs import noted
+from _own_procs import noted, written
 from test_ccx import FAKES
 
 from ccx import runners
@@ -109,7 +109,7 @@ class Contract:
 
         def press():
             for _ in range(300):
-                if self.pids.exists() and self.pids.read_text(encoding="utf-8"):
+                if written(self.pids):
                     break
                 time.sleep(0.05)
             stop.write_text("", encoding="utf-8")

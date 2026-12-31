@@ -11,7 +11,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
-from . import own_files, testcmd
+from . import own_files, testcmd, worktree_files
 from .runners import git_exe, real_objects
 
 LOG_BYTES = 256 * 1024                 # per stream, per check
@@ -108,7 +108,8 @@ def capture(cwd: Path, directory: Path | None = None) -> dict:
         if any(line.startswith(("160000 ", "120000 ")) for line in _git(root, "ls-files", "--stage").splitlines()):
             return {"status": "Unknown", "reason": "submodules or symlinks are not reproduced"}
         out = {"status": "ready", "repo": str(root), "head": head,
-               "relative_cwd": cwd.resolve().relative_to(root).as_posix(), "git_options": _options(root)}
+               "relative_cwd": cwd.resolve().relative_to(root).as_posix(), "git_options": _options(root),
+               "include": worktree_files.listed(root)}
         if directory is not None:
             # A clean Git tree may contain LF *or* CRLF bytes for the same normalized blob. Preserve
             # actual dispatch bytes rather than hoping a fresh checkout has the same line endings.
@@ -172,7 +173,8 @@ def _put_back(tree: Path, base: str, files: dict[str, bool]) -> None:
 
 def remove_tree(path: Path) -> None:
     def writable(func, name, exc):
-        os.chmod(name, stat.S_IRWXU)
+        if not os.path.islink(name):         # what it leads to is somebody else's
+            os.chmod(name, stat.S_IRWXU)
         func(name)
     shutil.rmtree(path, onerror=writable)
 
@@ -217,7 +219,8 @@ def _baseline_environment(source: Path, cwd: Path, probe: Path, evidence: Path) 
 def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, name: str = "check.baseline",
                  stop_file: Path | None = None, put_back: tuple[str, dict[str, bool]] | None = None) -> dict:
     """An independent local clone: no source worktree registration, index, branch or checkout is changed.
-    `put_back`: (a commit or tree, files as `differing` gives them) that are to be there as that one has them."""
+    `put_back`: (a commit or tree, files as `differing` gives them) that are to be there as that one has them.
+    `start["include"]`: the list of what it gets besides, `start["not_there"]`: what its folder has not got of that."""
     began = time.monotonic()
     out = {"status": "Unknown", "reason": start.get("reason", "baseline unavailable")}
     temporary, check = None, {}
@@ -260,22 +263,33 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
             _git(tree, "checkout", "--detach", start["head"])
         if put_back:
             _put_back(tree, *put_back)
+        source = Path(start["repo"])
+        brought, names = {}, start["include"] if "include" in start else worktree_files.listed(source)
+        if names:                                # as a new worktree gets it
+            (temporary / "include").write_text(names, encoding="utf-8", newline="")
+            brought = worktree_files.bring(source, tree, include=temporary / "include")
         probe = temporary / "import-probe"
         probe.mkdir()
         (probe / "sitecustomize.py").write_text(_IMPORT_PROBE, encoding="utf-8", newline="")
         evidence = temporary / "import-origins"
-        env = _baseline_environment(Path(start["repo"]), tree / start["relative_cwd"], probe, evidence)
+        env = _baseline_environment(source, tree / start["relative_cwd"], probe, evidence)
         check = runner(cmd, tree / start["relative_cwd"], timeout, log_dir=run_dir, log_name=name, env=env,
                        **({} if stop_file is None else {"stop_file": stop_file}))
         out = {"status": "Pass" if check["passed"] else "Fail", "head": start["head"], "check": check}
         origins = sorted({origin for path in temporary.glob("import-origins.*.json")
                           for origin in json.loads(path.read_text(encoding="utf-8"))})
+        # through a link of the copy: installed dependencies, not the code whose change is asked about
+        linked = [((source / name).resolve(), tree / name) for name in brought.get("linked", [])]
+        for real, seen in linked:
+            origins = [str(seen / Path(p).relative_to(real)) if Path(p).is_relative_to(real) else p for p in origins]
         out["import_origins"] = origins
         if check.get("stopped"):             # #828: no verdict is not a failing baseline
             out.update(status="Unknown", reason="stopped by ccx stop: no verdict")
         elif not check["passed"] and (not origins or any(
-                Path(p).resolve().is_relative_to(Path(start["repo"]).resolve()) for p in origins)):
+                Path(p).is_relative_to(source.resolve()) for p in origins)):       # the probe wrote them resolved
             out.update(status="Unknown", reason="baseline import origins unavailable or reference source tree")
+        elif not check["passed"] and (missing := worktree_files.left_out(brought) or start.get("not_there")):
+            out.update(status="Unknown", reason=missing)             # it may fail for want of that
     except (OSError, ValueError, subprocess.TimeoutExpired, zipfile.BadZipFile):
         out = {"status": "Unknown", "reason": "baseline checkout or command could not run",
                **({"check": check} if own_files.kept(check) else {})}
@@ -346,10 +360,12 @@ class Checks:
         self.baselines = {b["cmd"]: b for b in record.get("check_baselines", [])}
         if self.start is not None:
             record["check_baseline_start"] = self.start
+        if self.reach:
+            record.setdefault("check_include", worktree_files.listed(cwd))
 
     def run_there(self, cmd: str, start: dict, name: str, **kwargs) -> dict:
         """`run_baseline` for this run: what the command did to ccx's own files counts here too."""
-        out = run_baseline(start, cmd, self.run_dir, self.timeout, self._as_agreed, name, self.stop_file, **kwargs)
+        out = run_baseline({**start, "include": self.record["check_include"]}, cmd, self.run_dir, self.timeout, self._as_agreed, name, self.stop_file, **kwargs)
         self._added(out.get("check") or {})
         return out
 
@@ -397,7 +413,11 @@ class Checks:
         extra_seconds = 0
         if cmd not in self.baselines:
             name = "check.baseline" + (f".{len(self.baselines) + 1}" if self.baselines else "")
-            baseline = {"cmd": cmd, **run_baseline(self.start, cmd, self.run_dir, self.timeout, self._as_agreed, name,
+            start = self.start
+            # what this check too had to do without; one that passed did not want for it
+            if not check["passed"] and (missing := worktree_files.left_out(self.record.get("worktree_files"))):
+                start = {**start, "not_there": missing}
+            baseline = {"cmd": cmd, **run_baseline(start, cmd, self.run_dir, self.timeout, self._as_agreed, name,
                                                    self.stop_file)}
             self.baselines[cmd] = baseline
             self.record.setdefault("check_baseline", baseline)

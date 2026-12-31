@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _own_procs import noted  # noqa: E402
+from _own_procs import noted, written  # noqa: E402
 from test_autonomy import (L2, _git_identity, git, record_of, repo_behind_upstream, repo_with_run,  # noqa: E402,F401
                            resume_of, run_ccx, run_env, work_repo, worktree_run)
 
@@ -73,7 +73,7 @@ def interrupted_run(tmp_path):
                     r = json.loads(f.read_text(encoding="utf-8"))
                 except (OSError, ValueError):           # being replaced just now
                     continue
-                if r.get("session_id") and pid_file.exists() and pid_file.read_text():
+                if r.get("session_id") and written(pid_file):
                     rec = r
     finally:
         proc.kill()

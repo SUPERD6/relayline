@@ -16,6 +16,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).res
 from ccx import events, snapshots as sn, workspace as ws  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.transcript import long_path  # noqa: E402
+from _own_procs import written  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
 FAKE = b"TOKEN=not-a-real-one\n"
@@ -826,7 +827,7 @@ def test_a_git_that_is_given_up_is_ended_with_all_it_started(repo, tmp_path, mon
             if timeout == 5:                        # the wait after the kill
                 return real(proc, data, timeout=timeout)
             until = time.monotonic() + 30
-            while not (pid.exists() and pid.read_text().strip()) and time.monotonic() < until:
+            while not written(pid) and time.monotonic() < until:
                 time.sleep(0.05)
             raise KeyboardInterrupt
         monkeypatch.setattr(subprocess.Popen, "communicate", stopped)
