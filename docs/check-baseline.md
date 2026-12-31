@@ -52,8 +52,10 @@ Baseline checks remove source-tree entries from `PYTHONPATH`. A startup probe re
 paths in `check_baseline.import_origins` (also in each `check_baselines` entry), including editable imports.
 If a failing check imports from the source tree, or import evidence cannot be collected (for example a
 non-Python command, `-I`/`-S`, or abrupt exit), the baseline is Unknown and cannot establish `baseline_only`.
-Ignored dependencies and other external state are not copied; this is a clean Git baseline, not a reproduced
-machine environment. Each explicit delegation/resume pins its own dispatch tree; a baseline is reused only within
+Ignored dependencies and other external state are not copied, except what the project names in `.worktreeinclude`
+([what a new worktree brings along](features.md)): the copy gets that as a new worktree does. When something named could
+not be brought and the check fails in the copy, the baseline is Unknown and says what was missing. This is a clean Git
+baseline, not a reproduced machine environment. Each explicit delegation/resume pins its own dispatch tree; a baseline is reused only within
 that run. Merged batch pieces also use the group's dispatch snapshot, including the original group's snapshot
 after a review fix round. With sensitivity enabled, passing pieces also run a baseline; each distinct command
 is cached once. With baseline failure comparison enabled,

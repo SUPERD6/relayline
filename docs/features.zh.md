@@ -1324,6 +1324,27 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   看不到里面的 worktree。智能体参数和权限不变（Codex 仍带 `--skip-git-repo-check`）；`ccx doctor` 显示当前选择。
   改设置不会移动已有运行；undo、stop、resume 和会话归档仍使用运行记录里的路径。确认改动可丢弃后，可用
   `git worktree remove <路径>` 清理已完成的 worktree。
+- 新 worktree 带上什么（实验性：只用替身 AI 工具试过）：git 不会把 `node_modules` 这类被忽略的文件带进新 worktree，项目的测试
+  在那里就跑不起来。把干活要用的写进项目最上层文件夹的 `.worktreeinclude`，写法和 `.gitignore` 一样；Claude Code
+  给自己建 worktree 时读的也是这个文件。**没有这个文件就什么都不带**，和以前一样；带的只会是 git 忽略的东西。
+
+  ```gitignore
+  node_modules/
+  .venv/
+  config/local.json
+  ```
+
+  - `node_modules` 和 Python 虚拟环境是链接，不是复制：文件夹本身是真的，里面的各个文件夹指向主检出里的那些。删掉 worktree
+    只删链接，原件还在。在那里 `npm install` 新装或更新的包只留在 worktree 里（用 npm 10 试过）。往链接来的虚拟环境里
+    `pip install`，或工具往某个包自己的文件夹里写东西，会写到原件：所以会告诉子智能体只用这些包、不要装也不要删，但 ccx 拦不住它。
+  - 只能点名项目文件夹里面的东西。指到项目外面的链接不带。
+  - 绕回主检出的依赖文件夹（npm 或 pnpm 的 workspace、`pip install -e .`）不链接：不然 worktree 里的测试跑的是主检出的代码，
+    不是这次的改动。
+  - 其他的都复制：最多 500 个文件，每个不超过 5 MB，合计不超过 50 MB。
+  - **可能有密钥的留下不带**，看名字（`.env`、`*.pem` 等）也看内容：在那里干活的可能是别家公司的 AI。
+  - 点了名但没带上的，开工时打印、告诉子智能体，并写进回执的 `not_brought`；运行照常进行。Windows 上建链接要开「开发者模式」
+    （或用管理员身份）；没开就不链接依赖文件夹，并说明。
+  - `[check] baseline` 和 `sensitivity` 用的干净副本也带上同样的文件。
   创建前，ccx 只 fetch 当前分支的 upstream（默认 `[worktree] fetch = true`、`fetch_timeout = 15` 秒），
   本地落后时提示，仍从本地 HEAD 创建；fetch 失败或超时只警告一行，不中断运行；超时会一起停止 Git 及其 helper 进程。
   upstream 查询使用完整分支引用，避免同名 tag 干扰。

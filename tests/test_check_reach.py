@@ -391,3 +391,32 @@ class TestRun(AdapterEnv):
 
 if __name__ == "__main__":
     pytest.main([__file__])
+
+
+def test_the_copy_has_the_dependencies_the_project_names(repo):
+    """Else no check of such a project could say anything: it fails in the copy, with the change too."""
+    write(repo, {".gitignore": "__pycache__/\nnode_modules/\n.env\n"})
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "ignore")
+    dep = {"node_modules/dep/dep.py": "OK = 1\n", ".env": "KEY=1\n"}
+    test = {"tests/test_new.py": "import sys\nsys.path.insert(0, 'node_modules/dep')\nimport dep\n" + TEST.format(3, 5)}
+    check, _ = looked(repo, {"calc.py": FIXED, **test}, before=dep)
+    assert (check["passed"], check["reached"]) == (True, "unknown")
+    check, _ = looked(repo, {"calc.py": FIXED + "# again\n", **test}, before={"calc.py": CALC, ".worktreeinclude": "node_modules/\n.env\n"})
+    if os.name == "nt" and check["reached"] == "unknown" and not os.environ.get("CI"):
+        pytest.skip("this account cannot make symbolic links")
+    assert (check["reached"], check.get("weak")) == ("yes", None), check["reached_why"]
+    check, _ = looked(repo, {"other.py": "A = 2\n"}, before={"calc.py": FIXED})
+    assert check["reached"] == "no", check["reached_why"]           # from the folder itself came only what is installed
+    assert (repo / "node_modules/dep/dep.py").is_file()             # the copy is gone, and nothing else
+
+
+def test_a_failure_before_the_work_says_nothing_when_the_copy_lacks_a_file(repo):
+    write(repo, {".gitignore": "__pycache__/\n.env\n", ".worktreeinclude": ".env\n"})
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "ignore")
+    write(repo, {".env": "KEY=1\n"})
+    start = check_baseline.capture(repo)
+    (repo.parent / "run").mkdir()
+    out = check_baseline.run_baseline(start, f"{PY} -c \"open('.env')\"", repo.parent / "run", 60, workspace.run_check)
+    assert (out["status"], out["reason"]) == ("Unknown", "named in .worktreeinclude but not in the worktree: .env: may hold keys")

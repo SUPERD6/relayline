@@ -2331,6 +2331,32 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `--skip-git-repo-check`). `ccx doctor` shows the selected placement. Existing runs keep their recorded paths, so
   changing the setting does not move them or change where undo, stop, resume or session archiving act; remove a
   finished worktree with `git worktree remove <path>` when its changes are safe to discard.
+- What a new worktree brings along (experimental: tried with stand-in AI tools only): git leaves ignored files such as
+  `node_modules` out of a new worktree, so the project's tests cannot run there. Name what the work needs in a file called
+  `.worktreeinclude` in the project's top folder, in `.gitignore` syntax. Claude Code reads the same file for its own
+  worktrees. **Without that file nothing is brought**, as before; only what git ignores is ever brought.
+
+  ```gitignore
+  node_modules/
+  .venv/
+  config/local.json
+  ```
+
+  - `node_modules` and Python virtual environments are linked, not copied: a real folder whose folders lead to those of
+    the main checkout. Removing the worktree removes the links and leaves the originals. What `npm install` adds or
+    updates there stays in the worktree (tried with npm 10). `pip install` into a linked environment, or a tool that
+    writes into a package's own folder, does reach the original: the sub-agent is told to use the packages and not to
+    install or remove any, but ccx does not stop it.
+  - Only what is in the project's folder can be named. A link that leads out of the project is left out.
+  - A dependency folder that leads back into the checkout (npm or pnpm workspaces, `pip install -e .`) is not linked:
+    tests in the worktree would run the checkout's code instead of the change.
+  - Everything else is copied: at most 500 files, 5 MB each and 50 MB in all.
+  - **What may hold a key is left behind**, by its name (`.env`, `*.pem`, ...) or by what is in it: the AI that works
+    there may be another company's.
+  - What was named but not brought is printed at the start, told to the sub-agent and kept on the receipt as `not_brought`;
+    the run goes on without it. On Windows links need Developer Mode (or an administrator); without it dependency
+    folders are not linked, and it says so.
+  - The clean copies made for `[check] baseline` and `sensitivity` get the same files.
   Before creating a worktree, ccx fetches only the current branch's upstream (default `[worktree] fetch = true`,
   `fetch_timeout = 15` seconds), warns if the local branch is behind, and still starts from the local HEAD;
   a failed or timed-out fetch prints one warning and does not stop the run; timeouts stop Git and its helper

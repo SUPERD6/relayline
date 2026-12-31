@@ -11,7 +11,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
-from . import own_files, testcmd
+from . import own_files, testcmd, worktree_files
 from .runners import git_exe, real_objects
 
 LOG_BYTES = 256 * 1024                 # per stream, per check
@@ -172,7 +172,8 @@ def _put_back(tree: Path, base: str, files: dict[str, bool]) -> None:
 
 def remove_tree(path: Path) -> None:
     def writable(func, name, exc):
-        os.chmod(name, stat.S_IRWXU)
+        if not os.path.islink(name):         # what it leads to is somebody else's
+            os.chmod(name, stat.S_IRWXU)
         func(name)
     shutil.rmtree(path, onerror=writable)
 
@@ -260,22 +261,30 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
             _git(tree, "checkout", "--detach", start["head"])
         if put_back:
             _put_back(tree, *put_back)
+        source = Path(start["repo"])
+        brought = worktree_files.bring(source, tree, watched=False)       # as a new worktree gets it
         probe = temporary / "import-probe"
         probe.mkdir()
         (probe / "sitecustomize.py").write_text(_IMPORT_PROBE, encoding="utf-8", newline="")
         evidence = temporary / "import-origins"
-        env = _baseline_environment(Path(start["repo"]), tree / start["relative_cwd"], probe, evidence)
+        env = _baseline_environment(source, tree / start["relative_cwd"], probe, evidence)
         check = runner(cmd, tree / start["relative_cwd"], timeout, log_dir=run_dir, log_name=name, env=env,
                        **({} if stop_file is None else {"stop_file": stop_file}))
         out = {"status": "Pass" if check["passed"] else "Fail", "head": start["head"], "check": check}
         origins = sorted({origin for path in temporary.glob("import-origins.*.json")
                           for origin in json.loads(path.read_text(encoding="utf-8"))})
+        # through a link of the copy: installed dependencies, not the code whose change is asked about
+        linked = [((source / name).resolve(), tree / name) for name in brought.get("linked", [])]
+        for real, seen in linked:
+            origins = [str(seen / Path(p).relative_to(real)) if Path(p).is_relative_to(real) else p for p in origins]
         out["import_origins"] = origins
         if check.get("stopped"):             # #828: no verdict is not a failing baseline
             out.update(status="Unknown", reason="stopped by ccx stop: no verdict")
         elif not check["passed"] and (not origins or any(
-                Path(p).resolve().is_relative_to(Path(start["repo"]).resolve()) for p in origins)):
+                Path(p).is_relative_to(source.resolve()) for p in origins)):       # the probe wrote them resolved
             out.update(status="Unknown", reason="baseline import origins unavailable or reference source tree")
+        elif not check["passed"] and brought.get("skipped"):         # it may fail for want of that
+            out.update(status="Unknown", reason=worktree_files.left_out(brought))
     except (OSError, ValueError, subprocess.TimeoutExpired, zipfile.BadZipFile):
         out = {"status": "Unknown", "reason": "baseline checkout or command could not run",
                **({"check": check} if own_files.kept(check) else {})}
