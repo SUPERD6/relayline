@@ -705,7 +705,7 @@ def test_allow_write_button_reports_a_refusal_without_a_run(server, monkeypatch,
     stub = tmp_path / "refuse.py"
     stub.write_text(
         'import sys\n'
-        'assert sys.argv[1:4] == ["run", "--mode", "write"]\n'
+        'assert sys.argv[1:4] == ["run", "--after", "need-a-write"] and sys.argv[sys.argv.index("--mode") + 1] == "write"\n'
         'print(\'{"delegated":false,"advice":"same task already running"}\')\n'
         'sys.exit(2)\n', encoding="utf-8")
     monkeypatch.setattr("ccx.config.ccx_argv", lambda: [sys.executable, "-I", "-B", "-S", str(stub)])
