@@ -8,7 +8,7 @@ import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import agents
+from . import agents, metering
 from .config import Paths, provider_of
 from .printed import file_name, is_run_id
 from .userfile import user_file
@@ -17,15 +17,16 @@ OPTION = "--image"
 FOLDER = "pictures"                      # in the run's folder
 # below what the services take (Claude's, 2026-12-31: 10 MB for one in base64, stricter rules over 20 in a request, 32 MB in all)
 MOST, ONE_MAX, ALL_MAX = 20, 5_000_000, 20_000_000
+ASK = "If the work depends on one, say so in open_questions instead of guessing what is in it."
 STARTS = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpg"), (b"GIF87a", "gif"), (b"GIF89a", "gif"))
 
 
 @dataclass(frozen=True)
 class Picture:
     name: str                            # as the person's file is called
-    ending: str
-    data: bytes
-    session: str | None = None           # the conversation it is in already
+    ending: str = ""
+    data: bytes | None = None            # None: the copy that a run before this one had is gone
+    at: tuple = ()                       # what its row says of the conversations it is in: ("session", id), ("told", id)
 
 
 def kind(data: bytes) -> str | None:
@@ -58,10 +59,19 @@ def _fit(pictures: list[Picture]) -> list[Picture]:
     """Each once; not more than goes into one message."""
     out: dict[bytes, Picture] = {}
     for x in pictures:
-        out.setdefault(x.data, x)
-    if len(out) > MOST or sum(map(len, out)) > ALL_MAX:
+        out.setdefault(x.data or x.name.encode("utf-8", "replace"), x)
+    if len(out) > MOST or sum(len(x.data or b"") for x in out.values()) > ALL_MAX:
         raise ValueError(f"too many pictures for one job: at most {MOST}, and {ALL_MAX // 1_000_000} MB together")
     return list(out.values())
+
+
+def named(a) -> list[Picture]:
+    """Those of `--image` on this command line, read once: what a yes was given for is what is sent."""
+    if (agreed_to := (getattr(a, "_grant_files", None) or {}).get("image")) is not None:
+        return agreed_to
+    if getattr(a, "_pictures", None) is None:
+        a._pictures = read(getattr(a, "image", None))
+    return a._pictures
 
 
 def rows_of(record: dict | None) -> list[dict]:
@@ -70,16 +80,16 @@ def rows_of(record: dict | None) -> list[dict]:
 
 
 def of(p: Paths, record: dict | None) -> list[Picture]:
-    """Those of the job of this run. One whose copy is gone or was changed is left out."""
+    """Those of the job of this run. Of one whose copy is gone or was changed there is only the name."""
     rid, out = (record or {}).get("run_id"), []
     for row in rows_of(record) if is_run_id(rid) else []:
-        file = Path(str(row.get("file"))).name
         try:
-            data = (p.runs / str(rid) / FOLDER / file).read_bytes()
-        except OSError:
-            continue
-        if hashlib.sha256(data).hexdigest() == row.get("sha256") and (ending := kind(data)):
-            out.append(Picture(row["name"], ending, data, row.get("session")))
+            data = (p.runs / str(rid) / FOLDER / Path(str(row["file"])).name).read_bytes()
+        except (OSError, ValueError, KeyError):
+            data = b""
+        there = hashlib.sha256(data).hexdigest() == row.get("sha256") and kind(data)
+        at = tuple((k, row[k]) for k in ("session", "told") if isinstance(row.get(k), str))
+        out.append(Picture(row["name"], there, data, at) if there else Picture(row["name"], at=at))
     return out
 
 
@@ -97,11 +107,12 @@ def keep(run_dir: Path, pictures: list[Picture]) -> dict:
     """Copy them into the run's folder. What the record says of them; {}: there are none."""
     rows = []
     for n, x in enumerate(pictures, 1):
-        (run_dir / FOLDER).mkdir(exist_ok=True)
-        file = f"{n}.{x.ending}"
-        (run_dir / FOLDER / file).write_bytes(x.data)
-        rows.append({"name": x.name, "file": file, "sha256": hashlib.sha256(x.data).hexdigest(), "bytes": len(x.data),
-                     **({"session": x.session} if x.session else {})})
+        row = {"name": x.name}
+        if x.data:
+            (run_dir / FOLDER).mkdir(exist_ok=True)
+            row |= {"file": f"{n}.{x.ending}", "sha256": hashlib.sha256(x.data).hexdigest(), "bytes": len(x.data)}
+            (run_dir / FOLDER / row["file"]).write_bytes(x.data)
+        rows.append({**row, **dict(x.at)})
     return {"pictures": rows} if rows else {}
 
 
@@ -127,6 +138,11 @@ def able(names: list[str], cfg: dict) -> list[str]:
     return [a for a in names if not cannot(a, cfg)]
 
 
+def able_first(record: dict | None, names: list, cfg: dict, agent=lambda x: x) -> list:
+    """`names` as they are; for a job with pictures those that can be shown them come first."""
+    return sorted(names, key=lambda x: bool(cannot(agent(x), cfg))) if rows_of(record) else names
+
+
 # ---- one attempt ----
 
 def not_seen(record: dict) -> str | None:
@@ -137,25 +153,33 @@ def not_seen(record: dict) -> str | None:
 
 def told(rows: list[dict], shown: bool) -> str:
     """What the task says of them."""
-    names = "; ".join(f"{n}. {x['name']}" for n, x in enumerate(rows, 1))
-    return (f"\n\nPictures given with this task, attached to this message in this order: {names}\n" if shown else
-            f"\n\nThis task came with pictures that you cannot be shown: {names}. If the work depends on one, say so in "
-            "open_questions instead of guessing what is in it.\n")
+    out, there = "", [x for x in rows if x.get("file")]
+    if there:
+        names = "; ".join(f"{n}. {x['name']}" for n, x in enumerate(there, 1))
+        out = (f"\n\nPictures given with this task, attached to this message in this order: {names}\n" if shown else
+               f"\n\nThis task came with pictures that you cannot be shown: {names}. {ASK}\n")
+    if gone := [x["name"] for x in rows if not x.get("file")]:
+        out += f"\n\nThis task came with pictures of which there is no copy any more: {'; '.join(gone)}. {ASK}\n"
+    return out
 
 
 def line(record: dict) -> str | None:
     """Which pictures the job has, and who was sent them, for the receipt."""
-    names, tried = [x["name"] for x in rows_of(record)], [x for x in record.get("attempts") or [] if isinstance(x, dict)]
-    if not names:
+    rows, tried = rows_of(record), metering.attempts_of(record)
+    if not rows:
         return None
     saw = dict.fromkeys(str(x.get("agent")) for x in tried if x.get("pictures"))
     blind = dict.fromkeys(str(x["pictures_not_shown"]) for x in tried if x.get("pictures_not_shown"))
-    return ", ".join(names) + "; ".join(["", *filter(None, [saw and f"sent to {', '.join(saw)}", *blind,
-                                                           None if saw or blind or not tried else "in the conversation already"])])
+    if saw or blind:
+        said = [*([f"sent to {', '.join(saw)}"] if saw else []), *blind]
+    else:
+        said = [] if not tried else ["in the conversation already" if all(x.get("session") for x in rows) else "not sent"]
+    return "; ".join([", ".join(x["name"] + ("" if x.get("file") else " (its copy is gone)") for x in rows), *said])
 
 
 class Showing:
-    """What each attempt of a run is shown, and in which conversation it then is."""
+    """What each attempt of a run is shown, and in which conversation it then is. A row has `session`: the conversation that has the
+    picture, or `told`: the one that was told of it and cannot see it."""
     def __init__(self, record: dict, run_dir: Path, cfg: dict):
         self.record, self.folder, self.cfg = record, run_dir / FOLDER, cfg
         self.rows, self.why, self.before = [], None, None
@@ -164,20 +188,25 @@ class Showing:
         """The attempt by `to` begins, in the conversation `into` (None: a new one; `before`: the one it goes on from, also when it
         branches off). What its task says of the pictures that are not in there yet; "": none."""
         self.why, self.before = cannot(to, self.cfg), before
-        self.rows = [x for x in rows_of(self.record) if not into or x.get("session") != into]
-        return told(self.rows, not self.why) if self.rows else ""
+        self.rows = [x for x in rows_of(self.record) if not into or into not in (
+            x.get("session"), x.get("told") if self.why or not x.get("file") else None)]
+        return told(self.rows, not self.why)
 
     @property
     def files(self) -> list[Path]:
-        return [] if self.why else [self.folder / x["file"] for x in self.rows]
+        return [] if self.why else [self.folder / x["file"] for x in self.rows if x.get("file")]
 
-    @property
-    def note(self) -> dict:
-        """For its record."""
-        return {} if not self.rows else {"pictures_not_shown": self.why} if self.why else {"pictures": [x["name"] for x in self.rows]}
+    def note(self, started: bool) -> dict:
+        """For the record of the attempt."""
+        if self.why:
+            return {"pictures_not_shown": self.why} if rows_of(self.record) else {}
+        names = [x["name"] for x in self.rows if x.get("file")]
+        return {"pictures": names} if names and started else {}
 
     def arrived(self, session: str) -> None:
         """The conversation has begun with them (or was told that it cannot see them), or goes on under another id."""
         for x in rows_of(self.record):
-            if any(x is y for y in self.rows) or self.before and x.get("session") == self.before:
-                x["session"] = session
+            if any(x is y for y in self.rows):
+                x["told" if self.why or not x.get("file") else "session"] = session
+            else:
+                x.update({k: session for k in ("session", "told") if self.before and x.get(k) == self.before})

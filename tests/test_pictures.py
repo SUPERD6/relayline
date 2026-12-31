@@ -1,9 +1,12 @@
 """Pictures given with a task (`--image FILE`, #2178): whoever works on it is sent the picture itself, not only its name; the
 record says who was. Fake CLIs only. That the real `codex` and `claude` pass them on is in the adapters' notes."""
 import base64
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -13,7 +16,9 @@ from ccx import cli, grant_actions, grant_dispatch, onlyperson, pictures  # noqa
 from ccx.agents import codex as codex_agent  # noqa: E402
 from ccx.cliparts import Invocation  # noqa: E402
 import test_grants_cli_1358 as yes  # noqa: E402
-from ccx.config import paths  # noqa: E402
+from ccx.config import Paths, paths  # noqa: E402
+from ccx.delegate import run  # noqa: E402
+from ccx.request import Request  # noqa: E402
 from test_adapters import AdapterEnv  # noqa: E402
 
 PNG, GIF, JPG = b"\x89PNG\r\n\x1a\nred", b"GIF89ablue", b"\xff\xd8\xffgreen"
@@ -98,6 +103,60 @@ class TestPictures(AdapterEnv):
         self.assertEqual(out["pictures"], "屏幕 shot.png; gemini cannot be given pictures through ccx")
         self.assertEqual(self.rec(out["run_id"])["attempts"][-1]["pictures_not_shown"], "gemini cannot be given pictures through ccx")
 
+    def test_so_it_is_told_only_once_and_the_receipt_does_not_say_it_has_them(self):
+        first = self.j(*READ, "--to", "codex", "--image", str(self.png), "look")["run_id"]
+        second = self.j(*READ, "--after", first, "--to", "gemini", "go on")["run_id"]
+        out = self.j("resume", second, "and?")
+        self.assertNotIn("cannot be shown", self.sent()[-1][2])
+        self.assertEqual(out["pictures"], "屏幕 shot.png; gemini cannot be given pictures through ccx")
+        out = self.j(*READ, "--after", out["run_id"], "--to", "claude", "look at it")
+        self.assertEqual(self.sent()[-1][:2], ("claude", [PNG]))
+
+    def test_the_same_question_about_another_picture_is_another_task(self):
+        env = {"FAKE_STATUS": "hang"}
+        ask = (*READ, "--new", "--to", "codex", "--bg", "what is wrong here?")
+        ids = [self.j(*ask, "--image", str(f), env=env)["run_id"] for f in (self.png, self.gif)]
+        try:
+            self.assertEqual(len(set(ids)), 2)
+            again = self.j(*ask, "--image", str(self.png), env=env)
+            self.assertEqual((again["run_id"], again.get("status")), (ids[0], again.get("status")), again)
+        finally:
+            for i in ids:
+                self.ccx("stop", i, "--wait")
+
+    def test_one_whose_copy_is_gone_is_said_to_be_gone(self):
+        first = self.j(*READ, "--to", "codex", "--image", str(self.png), "--image", str(self.gif), "look")["run_id"]
+        (self.hub / "ccx" / "runs" / first / "pictures" / "1.png").write_bytes(PNG + b"changed")
+        out = self.j(*READ, "--after", first, "--to", "claude", "go on")
+        agent, data, text = self.sent()[-1]
+        self.assertEqual((agent, data), ("claude", [GIF]))
+        self.assertIn("no copy any more: 屏幕 shot.png", text)
+        self.assertEqual(out["pictures"], "屏幕 shot.png (its copy is gone), b.gif; sent to claude")
+
+    def test_a_program_that_does_not_start_was_sent_nothing(self):
+        out = json.loads(self.ccx(*READ, "--to", "codex", "--no-fallback", "--image", str(self.png), "look",
+                                  env={"CCX_CODEX_BIN": str(self.work)}).stdout)
+        self.assertFalse(out["ok"])
+        self.assertNotIn("sent to", out.get("pictures", ""))
+
+    def test_a_step_begun_anew_has_them(self):
+        first = self.j(*READ, "--to", "codex", "--image", str(self.png), "look")["run_id"]
+        req = Request(to="claude", brief="again", mode="read", cwd=self.work, review="off", caller="user", route={"again_of": first})
+        with mock.patch.dict(os.environ, self.env):
+            run(req, Paths(self.hub))
+        self.assertEqual(self.sent()[-1][:2], ("claude", [PNG]))
+
+    def test_an_ai_picked_by_ccx_for_a_job_with_one_can_be_shown_it(self):
+        rec, cfg = {"pictures": [{"name": "a.png"}]}, {}
+        self.assertEqual(pictures.able_first(rec, ["gemini", "claude", "dsh", "codex"], cfg), ["claude", "codex", "gemini", "dsh"])
+        self.assertEqual(pictures.able_first({}, ["gemini", "claude"], cfg), ["gemini", "claude"])
+
+    def test_a_damaged_record_ends_nothing(self):
+        for rec in ({"pictures": 7}, {"pictures": [7, {"name": 7}]}, {"pictures": [{"name": "a", "file": "\0"}], "attempts": 7},
+                    {"pictures": [{"name": "a"}], "attempts": [7]}):
+            self.assertIn(pictures.line({**rec}), (None, "a (its copy is gone)", "a"))
+            pictures.of(Paths(self.hub), {**rec, "run_id": "20260101-000000-abcd"})
+
     def test_in_the_background(self):
         out = self.j(*READ, "--to", "claude", "--image", str(self.png), "--bg", "--wait", "60", "look")
         self.assertEqual((out["status"], self.sent()[-1][:2]), ("done", ("claude", [PNG])))
@@ -110,14 +169,22 @@ class TestPictures(AdapterEnv):
             with self.subTest(name):
                 self.refused(*READ, "--to", "codex", "--image", str(self.work / name), "--bg", "look", says=says)
 
+    def test_a_job_that_claude_took_over_from_a_provider_takes_one(self):
+        first = self.j(*READ, "--to", "claude", "look")["run_id"]
+        f = self.hub / "ccx" / "runs" / first / "run.json"
+        f.write_text(json.dumps({**self.rec(first), "provider": "deepseek"}), encoding="utf-8")
+        self.j("resume", first, "--image", str(self.png), "--bg", "--wait", "60", "look")
+        self.assertEqual(self.sent()[-1][:2], ("claude", [PNG]))
+
     def test_the_reviewer_sees_it(self):
         for args in (["init", "-q"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "t"],
                      ["commit", "-q", "--allow-empty", "-m", "start"]):
             subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
         out = self.j("run", "--from", "user", "--to", "codex", "--tier", "T2", "--mode", "write", "--no-worktree", "--review", "on",
-                     "--image", str(self.png), "write a.py as in the picture", env={"FAKE_WRITE_CODEX": "a.py=x = 1"})
+                     "--image", str(self.png), "write a.py as in the picture", env={"FAKE_WRITE_CODEX": "a.py=x = 1", "FAKE_REVIEW": "issues,pass"})
         review = [x for x in self.sent("claude") if "[ccx review" in x[2]]
-        self.assertEqual([x[1] for x in review], [[PNG]], out)
+        self.assertEqual([x[1] for x in review], [[PNG], [PNG]], out)            # also after the round that put its findings right,
+        self.assertEqual([x[1] for x in self.sent("codex")], [[PNG], []])       # which goes on in the conversation that has it
 
 
 def test_a_yes_is_for_the_picture_it_was_given_for(tmp_path):

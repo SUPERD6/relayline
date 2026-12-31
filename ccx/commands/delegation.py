@@ -614,7 +614,7 @@ def dispatch_op(a, root: Path, *, project: str | None = None, executor: str | No
     if getattr(a, "no_copy", False):
         payload["no_copy"] = True
     if getattr(a, "image", None):
-        payload["image"] = pictures.agreed(pictures.read(a.image))
+        payload["image"] = pictures.agreed(pictures.named(a))
     return {"kind": "cli_dispatch", "project": project or cwd, "executor": executor, "payload": payload}
 
 
@@ -893,8 +893,8 @@ def pictures_go(a, to: str | None, cfg: dict) -> None:
     """Refuse here, before --bg detaches anything, what `--image` names and cannot go along, and an AI named for the work
     that cannot be shown a picture."""
     if a.image:
-        pictures.read(a.image)
-        if to:
+        pictures.named(a)
+        if to and (to in NAMES or provider_of(cfg, to)):        # an unknown name: said where it is looked up
             pictures.refuse(Request(to=to, brief="", images=tuple(a.image)), to, cfg)
 
 
@@ -1048,7 +1048,7 @@ def _run_task(a, admission, held) -> int:
     caller = _caller(a.caller)
     spec = _run_spec(a, text)
     if before:                                   # sized by the whole job, which was given out already
-        spec.update(goes_on=True, brief=after.whole(p, before, text))
+        spec.update(goes_on=True, brief=after.whole(p, before, text), pictures=spec["pictures"] or bool(pictures.rows_of(before)))
     if person_named_to(caller, a.to, a.force) and not a.proposal:
         # with --project or --autonomy it is a manager's dispatch, which keeps small work like a lead's (#172): the
         # refusal then says so, as the same words outside a listed project do start (#1662)
@@ -1210,10 +1210,11 @@ def _run_task(a, admission, held) -> int:
                   user_words_text=admission.files.get("user_words_file") if admission else None,
                   restart_task=admission.files.get("restart_task") if admission else None,
                   before_start=admission.start if admission else None, caps_agreed=bool(admission),
-                  images=tuple(a.image or ()), pictures=admission.files.get("image") if admission else None,
+                  images=tuple(a.image or ()), pictures=pictures.named(a),
                   progress=not os.environ.get("CCX_RUN_ID"), **asked)    # not the detached child of --bg
     if dry_run:
         from ..delegate import carried_on, hold_limits
+        req.pictures = pictures.gathered(p, req, before)
         return _dry_run(p, hold_limits(p, req, before, cfg) if before else cfg if prev else carried_on(p, req, cfg)[1], req, route)
     if preauth:
         try:         # #1059: before the one-run pre-authorisation is used up, not after run() refused the model
@@ -1666,7 +1667,7 @@ def _cmd_task(a, held) -> int:
         except (OSError, ValueError, KeyError):
             rec = {"run_id": last.get("run_id")}
         barred = (joblimits.of(p, rec) or {}).get("not_these") or ()        # ccx's own pick is no word of the person that lets one in again
-        there = others(last["to"], load_config(p))
+        there = pictures.able_first(rec, others(last["to"], load_config(p)), load_config(p))
         to = next((x for x in there if x not in barred), None)
         if to is None:          # no other tool installed: none is named (#1199 step 4)
             kept = [x for x in there if x in barred]
@@ -1945,7 +1946,9 @@ def _cmd_resume(a, admission=None) -> int:
             _brief(a)
         _user_task(a)
         prev = ledger.load_run(p, a.run_id)          # an unknown run id fails here, not in the detached child
-        pictures_go(a, prev.get("provider") or prev.get("to"), load_config(p))
+        from ..takeover_run import provider
+        cfg = load_config(p)
+        pictures_go(a, provider(prev, p, cfg, a.model) or prev.get("to"), cfg)
         if a.check:                                  # the same check the child makes, before anything detaches
             _check_names_real_tests(a.check, Path(prev.get("cwd") or os.getcwd()))
         sweep(p)
@@ -1970,7 +1973,7 @@ def _cmd_resume(a, admission=None) -> int:
                       ("share_context", hasattr(a, "context"))) if said),
                   subagents=getattr(a, "subagents", "auto"), share_context=getattr(a, "context", None),
                   not_agent=tuple(getattr(a, "not_agent", None) or ()),
-                  images=tuple(a.image or ()), pictures=admission.files.get("image") if admission else None,
+                  images=tuple(a.image or ()), pictures=pictures.named(a),
                   user_task=_user_task(a), before_start=admission.start if admission else None, caps_agreed=bool(admission),
                   restart_task=admission.files.get("restart_task") if admission else None,
                   caller=_caller(a.caller), escalate=False if a.no_escalate else None,

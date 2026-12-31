@@ -94,14 +94,17 @@ The model gets the picture itself, not only the name of the file. PNG, JPEG, GIF
 command before anything starts.
 
 - **Codex and Claude Code can be given pictures.** Gemini CLI, Antigravity, dsh and the providers (DeepSeek and others) cannot, or ccx does
-  not know that they can: named with `--to`, they are not started and the message says who can. ccx itself picks only one that can,
-  also when the quota ends and another vendor goes on.
+  not know that they can: named with `--to`, they are not started and the message says who can. ccx itself picks one that can for the work,
+  also when the quota ends and another vendor goes on. A reviewer that can comes first; when there is none, the review says that it did
+  not see them.
 - **They stay with the job.** They are copied into the run's folder at the start, so you can move or delete the file. A
   retry, another AI that takes over, the reviewer and `ccx run --after` get them; `ccx resume` sends only what that conversation has not
   seen. If you hand such a job by name to an AI that cannot see them (`--after RUN --to gemini`), it goes on and is told which
-  pictures it is missing, so that it asks instead of guessing.
+  pictures it is missing, so that it asks instead of guessing. The same is said of one whose copy is gone.
 - **The receipt says which ones went to whom**: `"pictures": "shot.png; sent to codex, claude"`. `run.json` has their checksums too.
-- The queue (`ccx q`), `ccx batch` and `ccx ask` take none yet.
+- **A picture may lie anywhere**, not only in the project: screenshots rarely do. It goes to the service of the AI that does the
+  work and of the one that reviews it, so name only what they may see.
+- The queue (`ccx q`), `ccx batch`, `ccx ask`, the MCP job tools and the chat page take none yet; `ccx relay continue` hands none on.
 
 **Experimental**: tried with the real `codex` 0.180.0 and `claude` 2.1.358 against a stand-in for their services on the same
 computer (the picture's bytes arrived in both), otherwise with fake CLIs; not yet with a real model.

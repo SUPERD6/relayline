@@ -1501,6 +1501,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         cands = at_full_effort(p, cfg, cands)
         if not (review_tests.mode(rc) == "tests" and rc.get("tests_model")):     # a named test reviewer stays that one
             cands, passed_over = with_room_first(p, cfg, cands)
+            cands = pictures.able_first(record, cands, cfg, lambda x: x[0])
             said = {str(rung).split(":")[0] for rung, no in unusable.items() if no == NOT_LISTED}      # said there
             passed_over += _left_out([x for x in unlisted if x.split(":")[0] not in said], cands)
     nobody = ("no reviewer from another vendor installed" if not rc.get("takes_no_part") else

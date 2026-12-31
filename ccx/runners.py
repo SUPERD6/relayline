@@ -1307,7 +1307,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         if inv.pictures:
             get(agent).add_pictures(inv)
         argv = launch_argv(inv.argv)     # #713: a .cmd shim never gets an argument cmd.exe would re-interpret
-    except ValueError as e:
+    except (ValueError, OSError) as e:       # OSError: a picture that cannot be read
         return Outcome(ok=False, error=f"could not start {agent} (ccx launch refused): {e}", kind="error"), "", ""
     job = _AgentJob()                    # before Popen: only the join is left between the start and the job
     try:

@@ -1889,6 +1889,11 @@ def carried_on(p: Paths, req: Request, cfg: dict) -> tuple[dict | None, dict]:
     return carried, hold_limits(p, req, carried, cfg) if carried else cfg
 
 
+def _begun_before(p: Paths, req: Request) -> dict | None:
+    """The run that had this step or piece before it was begun anew: no session ties the two."""
+    return joblimits.last_of(p, again) if (again := (req.route or {}).get("again_of")) else None
+
+
 def _before_anything(p: Paths, cfg: dict, parent: str | None, cwd: str) -> None:
     """The stops that hold for every run, then a look at the project's queue."""
     from .stop import dispatch_guard
@@ -2056,7 +2061,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             req.tier = prev.get("tier", "T2")
 
     carried, cfg = (None, cfg) if prev else begun_at_page(p, req, *carried_on(p, req, cfg))
-    req.pictures = pictures.gathered(p, req, carried if not prev else None if cont else prev)
+    req.pictures = pictures.gathered(p, req, None if cont else prev or carried or _begun_before(p, req))
     if req.review is None:                 # nothing to inherit from (a fresh run, or a new task in an old session)
         req.review = "auto"
     if req.reviewer and not (req.reviewer_kept or req.review_round):    # refused before a run folder is made; work
@@ -2830,7 +2835,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         _starts(record, spec, i == 0, guard, {
             "n": len(record["attempts"]), "agent": to, "vendor": vendor, "cli": cli, "tier": spec.get("tier"),
             "rung": spec["rung"], "model": spec["model"], "effort": spec["effort"], "t0": t0,
-            "before": seen.get(resume_id) if cli == "codex" else None, **env_report, **showing.note})
+            "before": seen.get(resume_id) if cli == "codex" else None, **env_report, **showing.note(True)})
         if vendor_change:
             _write_record(run_dir, record)      # persist the incoming vendor even if ccx dies as it starts
             if (run_dir / "final.lock").exists():       # --abandon during the checks above: that write was left out
@@ -3025,7 +3030,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record["attempts"].append({
             "dispatch_id": record["dispatch_id"],
             **({"receipt": record["receipt"]} if "receipt" in record else {}),
-            **({"credential_guard": guard} if guard is not None else {}), **env_report, **showing.note,
+            **({"credential_guard": guard} if guard is not None else {}), **env_report, **showing.note(bool(oc.started_at)),
             **({"dispatch_phase": dispatch_phase} if cheap_dispatch else {}),
             "agent": to, "vendor": vendor, "tier": spec.get("tier"), "rung": spec["rung"], "model": spec["model"],
             "effort": spec["effort"], "ok": oc.ok, "kind": oc.kind, "seconds": dt, "usage": oc.usage,
