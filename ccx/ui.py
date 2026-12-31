@@ -857,6 +857,7 @@ def _run_of(it: dict, recs: dict) -> str | None:
 
 def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, now: float) -> list[dict]:
     items, earlier = q["items"], _earlier(rd)
+    newer = wq.newer_runs(rd.p, q, rd.ledger_rows(), recs)
 
     def one(it: dict) -> dict:
         rid = _run_of(it, recs)
@@ -886,6 +887,11 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
             pc["status"] = "run"
         elif rec and late_problems(rec, verdicts.get(rec["run_id"])):
             pass                                          # accepted before its review: the run's own words stand
+        elif it["id"] in newer:                           # #2322: the yes is to an earlier run than the last one
+            run = newer[it["id"]]
+            pc.update(status="review", step=STEP["verdict"], act={
+                "kind": "review", "what": "a_review", "why": ["hint_queue_newer_run_yes", {"run": wq.settled_run(it), "new": run}],
+                "buttons": [_btn("b_see", ["ccx", "show", run, "--full"])]})
         elif wq.awaiting_merge(it) and it.get("verdict") is True:
             if it.get("merged"):
                 run = it["verdict_run"]
@@ -933,7 +939,7 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
         elif st in ("needs_write", "blocked", "failed") and (not pc.get("act") and rid == it.get("run") or wq.is_stopped(it)):
             # a stopped one goes on in the queue, by its name: `ccx resume` of its run would leave the piece as it is
             show = _btn("b_see", f"ccx show {it['run']} --full") if it.get("run") else _btn("b_tree", "ccx q tree")
-            go, hit = ["run", "--retry", it["id"]] if wq.is_stopped(it) else ["resume"], it.get("cap_hit") or {}
+            go, hit = ["run", "--retry", it["id"], *(["--if-run", it["run"]] if it.get("run") else [])] if wq.is_stopped(it) else ["resume"], it.get("cap_hit") or {}
             go += ["--max-usd", "{usd}"] if hit and not hit.get("day") else []
             pc.update(status="decide", act={"kind": "decide", "what": "a_q_" + st, "why": ["w_q_" + st,
                                                                                              {"s": hit.get("said") or it.get("summary") or ""}],

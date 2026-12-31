@@ -467,7 +467,7 @@ class TestReads(AdapterEnv):
                 ({"review": review}, "reviewed", "missing", None),
                 ({"review": review, "check": passed}, "reviewed", "passed", None),
                 ({"review": review, "check": {**passed, "reached": "yes"}}, "reviewed", "passed", "yes"),
-                ({"review": review, "check": {**passed, "reached": "no", "weak": check_reach.WEAK, "note": check_reach.NOTE}}, "reviewed", "weak", "no"),
+                ({"review": review, "check": {**passed, "reached": "no", "weak": check_reach.WEAK, "note": check_reach.NOTE}}, "not_tested", "weak", "no"),
                 ({"check": {**passed, "reached": "unknown"}}, "own_word", "passed", "unknown"),
                 ({"kind": "check_failed", "ok": False, "check": {**passed, "passed": False, "reached": "yes"}}, "failed", "failed", None)):
             with self.subTest(more=more):
@@ -624,6 +624,8 @@ class TestReads(AdapterEnv):
     def test_what_to_type_at_a_cap(self):
         def said(lang="en", **more):
             rid = self.record(**{"ok": False, "kind": "max_usd", **more})
+            if more.get("label"):                                                       # its queue has it as that piece's run
+                queue.update(self.work, "q1", status="blocked", why=queue.STOPPED, run=rid)
             need, = [n for n in self.ask("look", lang=lang)["needs"] if n.get("job") == rid]
             return need["ask"], need["yourself"].replace(rid, "RID")
         usd = {"cap": 1, "spent": 1.2, "stopped_before": "attempt"}
@@ -639,10 +641,11 @@ class TestReads(AdapterEnv):
         self.assertIn("its part of today's money", ask)
         self.assertEqual(do, "To go on, type in a terminal: `ccx resume RID`. That takes a new part of what is left today; when nothing is, wait until "
                          "tomorrow or raise the setting run.paid_daily_usd.")
-        piece = {"label": "q:k1", "parent_run": "q-1"}
-        there = runroot.in_folder(str(self.work))                      # in quotes on Windows
-        self.assertIn(f"`ccx q{there} run --retry k1 --max-usd 2.2`", said(max_usd=usd, **spent, **piece)[1])
-        self.assertIn(f"`ccx q{there} run --retry k1`", said(max_usd=day, attempts=[{"agent": "codex"}], **piece)[1])
+        queue.add(self.work, "check docs", "work")
+        piece = {"label": "q:q1", "parent_run": "q-1"}
+        there = runroot.in_folder(self.work.resolve())                 # in quotes on Windows, and with its long name
+        self.assertIn(f"`ccx q{there} run --retry q1 --if-run RID --max-usd 2.2`", said(max_usd=usd, **spent, **piece)[1])
+        self.assertIn(f"`ccx q{there} run --retry q1 --if-run RID`", said(max_usd=day, attempts=[{"agent": "codex"}], **piece)[1])
         self.assertIn("`ccx resume RID --max-tokens N`", said(max_usd=tokens, **piece)[1])                 # `ccx q run` has no such cap
 
     def test_a_split_piece_at_its_cap_before_its_first_run(self):
@@ -841,6 +844,49 @@ class TestReads(AdapterEnv):
         (side / ".ccx" / "context.md").write_text("side", encoding="utf-8")
         restored = self.ask("look")
         self.assertEqual(target(next(n["yourself"] for n in restored["needs"] if n["why"] == "side")), side)
+
+    def test_a_retry_of_a_run_is_offered_only_for_the_queue_and_the_run_it_belongs_to(self):               # #2299
+        import shlex
+        from ccx import cli, queuerules
+
+        main, side = self.work.resolve(), self.work.resolve().parent / "side"
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(side)], cwd=main, check=True, capture_output=True)
+        projects.save(self.p, {"projects": [{"path": str(main)}, {"path": str(side)}]})
+        rids = {}
+        for root in (main, side):
+            self.assertEqual(queue.add(root, root.name, "work")["id"], "q1")            # the same number in both
+            rids[root] = self.record(cwd=str(root), ok=False, kind="max_usd", max_usd={"cap": 1, "spent": 1.2}, max_usd_cap=1,
+                                     attempts=[{"agent": "codex", "ae_usd": 1.2}], label="q:q1", parent_run="q-1")
+            queue.update(root, "q1", status="blocked", why=queue.STOPPED, run=rids[root], cap_hit={"said": "used up", "usd": 2.2})
+
+        def said(lang="en"):
+            needs = self.ask("look", lang=lang)["needs"]
+            return {root: next(n["yourself"] for n in needs if n.get("job") == rid) for root, rid in rids.items()}
+
+        def goes_to(hint, root):
+            a = cli.parse(shlex.split(hint.split("`")[1])[1:])
+            self.assertEqual((queuerules.root_of(a), a.retry, a.if_run, a.max_usd), (root, "q1", rids[root], 2.2))
+
+        def by_hand(root, others=()):
+            for lang, warning in (("en", "Do not retry"), ("zh", "不要重试")):
+                hints = said(lang)
+                self.assertNotIn("ccx q", hints[root])
+                self.assertIn(warning, hints[root])
+                self.assertIn("q1", hints[root])
+                for other in others:
+                    goes_to(hints[other], other)
+        before = self.ask("look")
+        for root, hint in said().items():
+            goes_to(hint, root)
+        (main / ".ccx" / "context.md").write_text("main", encoding="utf-8")            # from now on `side` selects the main queue
+        by_hand(side, [main])
+        self.assertIn("needs", self.ask("changes", since=before["upto"])["again"])
+        (side / ".ccx" / "context.md").write_text("side", encoding="utf-8")
+        goes_to(said()[side], side)
+        queue.update(side, "q1", run=self.record(cwd=str(side), label="q:q1", parent_run="q-2"))      # the piece went on in another run
+        by_hand(side, [main])
+        queue.update(side, "q1", run=rids[side], status="done")                         # settled meanwhile
+        by_hand(side, [main])
 
     def test_a_piece_needs_one_matching_project(self):
         other = self.work.parent / "other"

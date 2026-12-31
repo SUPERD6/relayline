@@ -462,6 +462,28 @@ class TestRun(AdapterEnv):
                 delegate.refuse_if_busy(p, rec)
                 self.assertIsNone(folderhold.at_work(p, self.repo))
 
+    def test_a_successful_ancestor_may_still_have_its_agent(self):
+        from ccx import delegate
+        from ccx.commands import carry_on
+        p = Paths(self.hub)
+        for left, whole in (([(os.getpid(), "codex", "")], True), ([], False)):
+            with self.subTest(whole=whole):
+                rec, _ = self.run_here("ok", **{"takeover_run._left_by": lambda real: lambda *a, **kw: (left, whole)})
+                self.assertEqual((rec["state"], rec["ok"], rec["kind"], rec["result"]["status"]),
+                                 ("finished", True, "ok", "done"))
+                self.assertEqual(bool(rec.get("agent_running")), bool(left))
+                f = p.runs / rec["run_id"] / "run.json"
+                original = f.read_bytes()
+                f.write_text("{", encoding="utf-8")
+                prev = {"run_id": "latest", "resumed_from": rec["run_id"], "mode": "write", "cwd": str(self.repo)}
+                try:
+                    for preflight in (False, True):
+                        with self.subTest(preflight=preflight), self.assertRaisesRegex(delegate.SessionBusy, rec["run_id"]):
+                            with carry_on.resumed(p, object(), prev, only_look=preflight):
+                                self.fail("finished the run, but could not confirm its agent was gone")
+                finally:
+                    f.write_bytes(original)
+
     def test_one_that_ended_and_one_that_cannot_be_told(self):
         me, gone = os.getpid(), {"unreaped": True}
         rec = {"run_id": "r1", "agent_running": [{"pid": me, "name": "codex", "started": "", "start": proc_start(me)}]}
@@ -933,6 +955,43 @@ def test_only_a_program_that_ended_without_a_result_counts(oc, expected):
 def test_nobody_takes_over_while_something_it_started_still_runs():
     with mock.patch("ccx.runners.left_others", return_value=[(4242, "node", "")]):
         assert takeover_run.still_running(1, None, wait=0) == ["node (4242)"]
+
+
+@pytest.mark.parametrize("table,starts,alive,answer", [
+    ({43: (42, "Codex.exe")}, {}, {43}, "unknown"),       # alive, but its start could not be read
+    ({43: (42, "codex.exe")}, {}, set(), "unknown"),     # refused access can look like a dead process
+    ({42: (9000, "node.exe"), 43: (42, "codex.exe")}, {42: 5}, {43}, "unknown"),  # a handle keeps the launcher listed
+    ({42: (9000, "node.exe"), 43: (42, "node.exe")}, {42: 5}, {43}, "over"),
+    ({43: (42, "node.exe"), 44: (43, "codex.exe")}, {44: 10}, {43, 44}, "unknown"),
+    ({43: (42, "codex.exe")}, {43: 10}, {43}, "running"),
+    ({43: (42, "codex.exe")}, {43: 2}, {43}, "over"),    # began before the launcher
+    ({43: (42, "node.exe")}, {}, {43}, "over"),          # a generic program by itself is not the agent
+    ({43: (7, "codex.exe")}, {}, {43}, "over"),          # someone else's
+    (None, {}, set(), "unknown"),                         # a later snapshot cannot complete this one
+])
+def test_windows_agent_over_uses_the_scan_that_looked_for_children(monkeypatch, table, starts, alive, answer):
+    from ccx import agents, runners
+    windows = mock.Mock()
+    windows.name, windows.getpid.return_value = "nt", 9000
+    monkeypatch.setattr(runners, "os", windows)
+    monkeypatch.setattr(agents, "find_bin", lambda cli: None)
+    monkeypatch.setattr(runners, "pid_alive", alive.__contains__)
+    monkeypatch.setattr(runners, "_win_start_int", starts.get)
+    monkeypatch.setattr(runners, "proc_start", lambda pid: f"nt:{starts[pid]}" if pid in starts else None)
+    snapshot = mock.Mock(side_effect=[table, {9000: (1, "ccx.exe")}])
+    monkeypatch.setattr(runners, "_win_table", snapshot)
+    rec = {"run_id": "sample", "ok": True, "kind": "ok", "result": {"status": "done"}, "attempts": [{"agent": "codex"}]}
+    why = takeover_run.itself_at_work(rec, (42, "nt:5", rec), "codex", wait=0, closing=True)
+    row = ledger._slim({**rec, "agent_over": why is None})
+    assert (row.get("agent_over") is True) == (answer == "over")
+    # A final launch outside the earlier process tree does not cover the earlier attempt.
+    retry = {**rec, "attempts": [{"agent": "codex", "ok": False}, *rec["attempts"]]}
+    assert "agent_over" not in ledger._slim({**retry, "agent_over": why is None})
+    assert bool(rec.get("agent_running")) == (answer == "running")
+    snapshot.assert_called_once()
+    # The ordinary list still names only the processes whose start it could check.
+    snapshot.side_effect = [table]
+    assert [p for p, _, _ in runners.win_left(42, "nt:5")] == ([43] if answer == "running" else [])
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")

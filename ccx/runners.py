@@ -538,22 +538,27 @@ def win_left(pid: int | None, recorded: str | None) -> list[tuple[int, str, str]
     process whose own parent has ended too is not linked to it any more: so what this finds is only named, never ended
     (recover.left_running says not sure). [] with no recorded start, on another platform and whenever it cannot be
     read: the old answer (nothing left)."""
+    return _win_left(pid, recorded, set())[0]
+
+
+def _win_left(pid: int | None, recorded: str | None, names: set[str]) -> tuple[list[tuple[int, str, str]], bool]:
+    """win_left and whether this same snapshot could account for children named in `names`."""
     if not pid or not isinstance(recorded, str) or not recorded.startswith("nt:"):
-        return []
+        return [], False
     try:                                       # (off Windows the snapshot raises: left_others only asks there)
         s0 = int(recorded[3:])
         table = _win_table()
         if not table:
-            return []
+            return [], False
         holder = None
         if pid in table:
             holder = _win_start_int(pid)
             # Not readable: it left the system after the snapshot, as if it had never been in it (#1636), or something
             # holds the number and refuses. pid_alive says no to both; a new snapshot tells them apart.
             if holder is None and pid in (_win_table() or {pid: None}):
-                return []                      # nothing to compare with
+                return [], False               # nothing to compare with
             if holder == s0 and pid_alive(pid):
-                return []                      # the sub-agent itself is still there: nothing was left
+                return [], False               # the sub-agent itself is still there: nothing was left
             holder = None if holder == s0 else holder
         mine, x = set(), os.getpid()           # this process, its ancestors and what it started: never counted
         while x and x not in mine:
@@ -571,21 +576,37 @@ def win_left(pid: int | None, recorded: str | None) -> list[tuple[int, str, str]
                     mine_below.add(p)
                     grow = True
         mine |= mine_below
-        found, todo = {}, [(pid, s0)]
+        found, todo, unsure = {}, [(pid, s0)], set()
         while todo:
             parent, began = todo.pop()
             for p, (up, name) in table.items():
-                if up != parent or p in found or p in mine or p == pid or not pid_alive(p):
+                if up != parent or p in found or p == pid or p in unsure:
                     continue
-                at = _win_start_int(p)
-                if at is None or at < began or (parent == pid and holder is not None and at >= holder):
+                # A handle can keep our ended launcher listed, making its children look like ours too.
+                at = _win_start_int(p) if p not in mine and began is not None and pid_alive(p) else None
+                if at is None:
+                    # Access denied can look like an exit. Follow an uncertain link only to check for a
+                    # possible agent below it, never to name a process as this run's.
+                    if names:
+                        unsure.add(p)
+                        todo.append((p, None))
+                    continue
+                if at < began or (parent == pid and holder is not None and at >= holder):
                     continue
                 found[p] = (at, name)
                 todo.append((p, at))
-        return [(p, name, _iso((at - 116444736000000000) / 1e7)) for p, (at, name) in
+        left = [(p, name, _iso((at - 116444736000000000) / 1e7)) for p, (at, name) in
                 sorted(found.items(), key=lambda kv: (kv[1][0], kv[0]))]
+        return left, not any(Path(table[p][1]).stem.lower() in names for p in unsure)
     except Exception:  # noqa: BLE001 — not readable: nothing is judged
-        return []
+        return [], False
+
+
+def scan_left(pid: int | None, recorded: str | None, names: set[str] | None) -> tuple[list[tuple[int, str, str]], bool]:
+    """Only the closing run asks for evidence that its agent is gone. Other callers want the usual list."""
+    if names is not None and os.name == "nt":
+        return _win_left(pid, recorded, names)
+    return left_others(pid, recorded), True
 
 
 def win_unread(pid: int, recorded: str | None) -> bool:

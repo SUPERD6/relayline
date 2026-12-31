@@ -21,7 +21,7 @@ from pathlib import Path
 from statistics import median
 
 from . import agents, allowlist, gitconfig, holds, learn, ledger, livecap, own_files, remotemain, roles
-from .assessment import not_seen_to_run, review_word
+from .assessment import not_seen_to_run, not_verified, review_word
 from .check_shell import refuse_unless_every_line_runs
 from .config import Paths, provider_env, provider_of
 from .metering import cost_words
@@ -1089,7 +1089,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         row = {"stage": name, "run_id": rid, "who": s.rung, "pinned_model": s.model,
                "actual_model": rec.get("actual_model"), "headline": receipt_headline(res), "ok": res.get("ok"),
                "status": res.get("status"), "usd": round(usd, 6), **({"missing_cost_n": unknown} if unknown else {}),
-               **({"agent_not_proven": res["agent_not_proven"]} if res.get("agent_not_proven") else {})}
+               **({"agent_not_proven": res["agent_not_proven"]} if res.get("agent_not_proven") else {}),
+               **({"not_tested": why} if (why := not_verified(as_judged(rec))) else {})}
         if prior:
             row["continued_from"] = prior
         if how:
@@ -1544,6 +1545,8 @@ def _finish(p: Paths, out: dict, rs: dict, folder: Path, max_usd: float | None, 
         out["unverified"] = "no executed check: nothing ran to verify the work"
     elif unsure:
         out["unverified"] = f"the last check does not count: {unsure}"
+    elif out["state"] == "done" and last_build and last_build.get("not_tested"):
+        out["unverified"] = last_build["not_tested"]
     changed = [s for s in out["stages"] if s.get("files_changed")]
     out["changes"] = ({"where": out["cwd"], "by_runs": {s["run_id"]: s["files_changed"] for s in changed}}
                       if changed else {"where": out["cwd"], "by_runs": {}, "note": "no stage changed a file"})

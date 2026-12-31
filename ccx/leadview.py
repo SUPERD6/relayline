@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import os
 
-from .assessment import assess, check_status, files_before, open_issues, review_gap, review_shown, task_program
+from .assessment import assess, check_status, files_before, missed, open_issues, review_gap, review_shown, task_program
 from .testrules import edited_before
 
 SUMMARY_CHARS = 300
@@ -333,6 +333,8 @@ def receipt_headline(res: dict) -> str:
         return "FAILED"            # #848: a stop other than `ccx stop`, a review kind: ok is false, so FAILED
     if said.get("execution") == "stopped":
         return "STOPPED"
+    if missed(res):                                # #2380: only the word of somebody who looked makes up for that, no review
+        return "DONE" if status == "done" and said.get("decision") == "accepted" else "UNVERIFIED"
     if res.get("kind") == "ok_self_checked" or check.get("basis") or said.get("check") == "self_checked":
         return "SELF_CHECKED"
     namecheck = res.get("namecheck") or {}

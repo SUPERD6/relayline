@@ -26,6 +26,22 @@ ROOT = Path(__file__).resolve().parents[1]
 CODEX = ["run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low", "--no-ab"]
 
 
+@pytest.mark.parametrize("damaged", ["{", '["7"]', "7", '"text"'])
+def test_unreadable_record_cannot_hide_a_busy_session(tmp_path, monkeypatch, damaged):
+    p = Paths(tmp_path / "hub")
+    # _in_session scans in reverse name order, so it meets the damaged record first.
+    (p.runs / "z").mkdir(parents=True)
+    (p.runs / "z" / "run.json").write_text(damaged, encoding="utf-8")
+    prev = {"run_id": "prev", "session_id": "same"}
+    delegate.refuse_if_busy(p, prev)
+    (p.runs / "active").mkdir()
+    active = {"run_id": "active", "session_id": "same", "state": "running"}
+    (p.runs / "active" / "run.json").write_text(json.dumps(active), encoding="utf-8")
+    monkeypatch.setattr("ccx.runners.ccx_alive", lambda rec: rec == active)
+    with pytest.raises(delegate.SessionBusy, match="run active"):
+        delegate.refuse_if_busy(p, prev)
+
+
 def wait_for(cond, timeout=20.0):
     end = time.monotonic() + timeout
     while True:
