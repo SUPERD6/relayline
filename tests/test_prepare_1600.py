@@ -10,7 +10,8 @@ from unittest import mock
 
 import pytest
 
-from ccx import guardrails, ledger, prepare, testcmd
+from ccx import cli, guardrails, ledger, prepare, testcmd
+from ccx.commands import workqueue
 from ccx.config import Paths
 from ccx.gitpaths import canonical
 from test_queue_accept import AcceptEnv, git
@@ -175,12 +176,16 @@ class TestPrepare(AcceptEnv):
 
     def test_not_inside_the_project_where_an_install_would_find_the_main_checkout(self):
         self.j("project", "prepare", self.cmd)
+        within = self.work / "deep" / "mine"                # a worktree of another tool's: beside it is in the main checkout too
+        git(self.work, "worktree", "add", "-q", "--detach", str(within))
+        assert "would be inside" in self.go("--worktree", "--cwd", str(within), code=3)["error"] and [x.name for x in (self.work / "deep").iterdir()] == ["mine"]
         self.j("config", "set", "worktree.location", "inside")
-        assert "inside" in self.go(code=3)["error"]
+        assert "would be inside" in self.go(code=3)["error"]
         self.j("q", "add", "one", "--brief", "edit shared.txt", "--to", "codex", "--mode", "write", "--from-branch", "work")
-        assert "does not go together" in self.ccx("q", "run", "--approved").stdout and [x["status"] for x in self.items().values()] == ["todo"]
+        assert "would be inside" in self.ccx("q", "run", "--approved").stdout and [x["status"] for x in self.items().values()] == ["todo"]
+        with mock.patch.dict(os.environ, self.env):         # a one-time yes is not used up for it
+            assert workqueue._no_place(cli.build_parser().parse_args(["q", "run"]), Paths(self.hub), canonical(self.work))["refused"] == "not_ready"
         assert not self.asked() and not (self.work / ".ccx" / "worktrees").exists() and not git(self.work, "branch", "--list", "ccx/*")
-        assert "sibling" in self.j("project", "prepare", self.cmd, code=3)["error"]
         assert self.j("project", "prepare", "--off")["prepare"] is None and self.go()["run_id"]
 
     def test_a_drive_that_goes_away_meanwhile_is_no_failure(self):
@@ -193,7 +198,7 @@ class TestPrepare(AcceptEnv):
         gone = lambda *x, **kw: (folder.rename(folder.with_name("away")), {"passed": False, "exit": 1, "seconds": 1, "tail": "it is held"})[1]
         for at_work in (True, False):                       # while the command runs, and before it does
             rec["prepared"] = {"cmd": self.cmd}
-            with mock.patch.dict(os.environ, self.env), mock.patch.object(prepare, "run_check", gone), pytest.raises(prepare.NotReady, match="plug in or unlock") as e:
+            with mock.patch.dict(os.environ, self.env), mock.patch.object(prepare, "run_check", gone), pytest.raises(prepare.NotReady, match="Plug in or unlock") as e:
                 prepare.ready(p, rec, run_dir)
             assert ("it is held" in str(e.value)) == at_work and self.rec(rec["run_id"])["kind"] == "refused"
         with mock.patch.object(prepare, "_run", side_effect=OSError(errno.ENOSPC, "full")), pytest.raises(OSError) as e:

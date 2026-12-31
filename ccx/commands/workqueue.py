@@ -927,11 +927,11 @@ def _no_day_money(it: dict, why: str) -> dict:
 
 
 def _no_place(a, p, root: Path) -> dict | None:
-    """Why none of the pieces that would start first can: each needs a worktree, and the folder for those is not there. Like
-    `_none_here`, before a one-time yes is used up."""
+    """Why none of the pieces that would start first can: each needs a worktree, and the folder for those is not there, or
+    the prepare command cannot run in it. Like `_none_here`, before a one-time yes is used up."""
     cfg = load_config(p)
     q = wq.view(wq.with_parents_closed(wq.judged(p, wq.load(root))), wq.failure_limit(cfg))
-    said = {}
+    said, unready = {}, set()
     for it in q["items"].values() if a.q_cmd == "resume" else ():
         if it["status"] == "doing":                    # as there: a run that has finished is taken first, where it can be looked at
             if not (why := place_away(_copy_of((item_runs(p, root, it) or [{}])[-1], root).get("worktree"))):
@@ -960,12 +960,14 @@ def _no_place(a, p, root: Path) -> dict | None:
                 prepare.for_new(p, root)
             except diskroom.NotStarted as e:
                 why = str(e)
+                unready |= {why} if isinstance(e, prepare.NotReady) else set()
             except ValueError:                         # that is said, and counted, where it starts
                 pass
         if not why:
             return None
         said.setdefault(why, []).append(it["id"])
-    return {"refused": "no_folder", "why": "; ".join(f"{', '.join(ids)}: {why}" for why, ids in said.items())} if said else None
+    return {"refused": "not_ready" if unready.issuperset(said) else "no_folder",
+            "why": "; ".join(f"{', '.join(ids)}: {why}" for why, ids in said.items())} if said else None
 
 
 def _limit_line(root: Path, yes, goes_on: bool) -> list[str]:

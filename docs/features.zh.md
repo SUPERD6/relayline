@@ -1573,10 +1573,11 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   - 没跑成就不让 AI 开工，不花额度，并说出命令打印了什么。单子里的件留在原位等着。新 worktree 留在那里给你看，
     `ccx project prune` 会列出它。给这一次运行的同意到这时已经用掉了。
   - 命令改了 git 没忽略的文件，也一样不开工：不然会被当成 AI 干的活一起提交。`npm install` 可能改写锁文件，`npm ci` 不会。
-  - 不能和 `worktree.location = "inside"` 一起用：`npm ci` 这类命令也会往上层文件夹找项目，分支里没有 `package.json` 时，
-    会清空主检出的 `node_modules`。两样一起设，ccx 会拒绝。
+  - 新 worktree 会落在这个项目的某个检出里面时不能用：设了 `worktree.location = "inside"`，或者你在主检出里面的 worktree
+    （`.claude/worktrees/...`）里启动 ccx。`npm ci` 这类命令也会往上层文件夹找项目，分支里没有 `package.json` 时，会清空主检出的
+    `node_modules`。这时不让 AI 开工；用 `ccx config set worktree.location` 指定一个外面的文件夹就行。
   - 直接写 `pip install`，装到哪里和你平时一样：装进当前打开的那个环境，不是装进 worktree。要在 worktree 里单独建一个，
-    写成一行：`python -m venv .venv && .venv/bin/pip install -e .`。
+    写成一行：`python -m venv .venv && .venv/bin/pip install -e .`（Windows 写 `.venv\Scripts\pip`）。这样写时，项目里任何脚本变了都会再问你一次。
   - 命令背后的东西和你设的时候不一样（它启动的脚本被改过，或这条分支上是另一个），就不跑，AI 也不开工。提示会写明哪里不同，
     以及怎样按那边的样子同意（`--cwd` 写那个 worktree）；你以前同意过的，在别的分支上照样算数。
   - `npm ci`、`yarn`、`pnpm install`、`uv sync`、`pip install -e .` 这类安装命令，只看它们会启动的项目自己的东西，项目里每个能安装的文件夹

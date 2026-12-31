@@ -16,12 +16,10 @@ from . import diskroom, gitpaths, ledger, printed, testcmd
 from .config import Paths, load_config, worktree_location
 from .lang import Keyed
 from .runners import git_exe, real_objects
-from .workspace import place_away, run_check
+from .workspace import place_away, run_check, worktree_path
 
 KIND = ".prepare"                    # behind the repository's name in the folder of what was agreed to
 MINUTES = 15
-INSIDE = ("a prepare command does not go together with worktree.location = inside, for what installs there can take the main checkout above it "
-          "for its project")
 KEPT = 20                            # ways that the project's branches make something of it, each agreed to
 # An install may put git hooks in too, new ones in each worktree, and ccx then holds the repository until a person has looked.
 # The agent does not commit there: these leave them out (husky, simple-git-hooks).
@@ -62,13 +60,19 @@ def agreed(p: Paths, cwd: Path) -> dict | None:
 
 
 def for_new(p: Paths, cwd: Path) -> dict | None:
-    """`agreed`, for a worktree that is to be made. Not one inside the project: npm, uv and their like go up from the folder they
-    are started in until one looks like a project. From a branch without a package.json that is the main checkout, and
-    `npm ci` empties the node_modules there."""
+    """`agreed`, for a worktree that is to be made. Not one inside a checkout of the project, by worktree.location = inside or
+    beside one that is in the main checkout itself: npm, uv and their like go up from the folder they are started in until one
+    looks like a project. From a branch without a package.json that is the main checkout, and `npm ci` empties the
+    node_modules there."""
     was = agreed(p, cwd)
-    if was and worktree_location(load_config()) == "inside":
-        raise NotReady(f"no agent was started: {INSIDE}. Set another place (`ccx config set worktree.location sibling`), or take the "
-                       "command off (`ccx project prepare --off`)")
+    if was and (top := _asked(cwd, "rev-parse", "--show-toplevel")):
+        place = worktree_path(Path(top.rstrip("\r\n")), "x", worktree_location(load_config()))
+        for one in (_asked(cwd, "worktree", "list", "--porcelain") or "").split("\n\n"):
+            has = one.strip().split("\n")
+            if has[0].startswith("worktree ") and "bare" not in has and (up := gitpaths.canonical(has[0][9:])) in place.parents:
+                raise NotReady(f"no agent was started: the new worktree would be inside {up}, and what the prepare command installs could take "
+                               "that for its project. Set a place outside (`ccx config set worktree.location` with the full path of a folder, or "
+                               "`sibling` where it was `inside`), or take the command off (`ccx project prepare --off`)")
     return was
 
 
@@ -79,8 +83,6 @@ def command(p: Paths, cwd: Path, cmd: str | None, off: bool) -> dict:
         raise ValueError(f"{cwd} is not in a git repository: only a new worktree is prepared")
     if cmd is not None and off:
         raise ValueError("give a command or --off, not both")
-    if cmd is not None and worktree_location(load_config()) == "inside":
-        raise ValueError(f"{INSIDE}. Set another place first: `ccx config set worktree.location sibling`")
     if off:
         testcmd.forget(p, repo, KIND)
     elif cmd is not None:
@@ -130,6 +132,12 @@ def as_now(p: Paths, wt: Path, had: dict) -> dict:
     return {}
 
 
+def _away(wt: Path) -> str | None:
+    """`place_away`, where no work is lost yet."""
+    return place_away(str(wt)) and (f"no agent was started: {wt.parents[2]} is not to be seen any more. Plug in or unlock its drive, or set another "
+                                    "worktree.location, then start this again")
+
+
 def _run(p: Paths, wt: Path, run_dir: Path, record: dict) -> None:
     said = record["prepared"]["cmd"]
     was = agreed(p, wt)
@@ -151,8 +159,8 @@ def _run(p: Paths, wt: Path, run_dir: Path, record: dict) -> None:
     if out.get("stopped"):
         return
     if not out["passed"]:
-        if why := place_away(str(wt)):
-            raise NotReady(f"no agent was started: {why}. The prepare command `{said}` was at work there. {out['tail'].strip()}")
+        if why := _away(wt):
+            raise NotReady(f"{why}. The prepare command `{said}` was at work there. {out['tail'].strip()}")
         raise NotReady(f"no agent was started: the prepare command `{said}` did not end well in {wt} (exit {out['exit']}, "
                        f"{out['seconds']}s; all it printed is in {run_dir}). The end of that: {out['tail'].strip()}")
     if made := sorted(_changes(wt) - {*record["prepared"]["had"]}):
@@ -175,7 +183,7 @@ def ready(p: Paths, record: dict, run_dir: Path) -> None:
         except OSError as e:                                # its drive is away, somebody got the repository held meanwhile
             if isinstance(e, NotReady) or diskroom.is_full(e):
                 raise
-            raise NotReady(f"no agent was started: {place_away(record['cwd']) or e}") from e
+            raise NotReady(_away(Path(record["cwd"])) or f"no agent was started: {e}") from e
     except NotReady as e:
         # no session, no spend: not a piece of work in stats or the ui
         record.update(state="finished", ok=False, kind="refused", error=str(e), ephemeral=True,

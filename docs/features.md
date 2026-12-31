@@ -2690,10 +2690,13 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     stays waiting. The new worktree stays there to look at; `ccx project prune` lists it. A yes for this one run is used up by then.
   - The same when it changed files that git does not ignore: they would be taken for the agent's work and committed with it.
     `npm install` may rewrite the lock file, `npm ci` does not.
-  - Not with `worktree.location = "inside"`: `npm ci` and its like look for a project in the folders above too, and from a branch
-    without a `package.json` they would empty the main checkout's `node_modules`. ccx refuses the two together.
+  - Not where the new worktree would be inside a checkout of the project: with `worktree.location = "inside"`, or when you start ccx
+    in a worktree that is in the main checkout itself (`.claude/worktrees/...`). `npm ci` and its like look for a project in the
+    folders above too, and from a branch without a `package.json` they would empty the main checkout's `node_modules`. No agent
+    starts then; `ccx config set worktree.location` with a folder outside puts it right.
   - Plain `pip install` goes where it goes for you: into the environment that is switched on, not into the worktree. Give it one
-    there, in one line: `python -m venv .venv && .venv/bin/pip install -e .`.
+    there, in one line: `python -m venv .venv && .venv/bin/pip install -e .` (Windows: `.venv\Scripts\pip`). With
+    that, a change to any script of the project asks you again.
   - When the project makes something else of the command than when you gave it (the script it starts was changed, or this
     branch has another one), it does not run and no agent starts. The message names what differs and how you agree to it as it is
     there (`--cwd` with that worktree); what you agreed to before still holds for the other branches.
