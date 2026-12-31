@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Callable, Iterable, NamedTuple
 
 from . import (assessment, gitpaths, handoff_receipt, handoff_receipt_store, ledger, oslock, owed, packs, project, readscope, recover, runners,
-               tidy, workspace)
+               tidy, workspace, worktree_files)
 from .cliparts import left_of
 from .config import Paths
 from .fixrounds import NOTHING_RAN
@@ -652,7 +652,7 @@ def _lost_with_it(wt_path: Path) -> dict | None:
             found += [f".ccx/{c.name}" for c in sorted((wt_path / x).iterdir())] if x == ".ccx/" else [x]
     except OSError:
         return {"reason": "status_unreadable"}
-    ignored = [x for x in found if not _made_by_tool(wt_path, x)]
+    ignored = [x for x in found if not _made_by_tool(wt_path, x) and not worktree_files.still_there(wt_path, x)]
     return {"reason": "ignored_files", "ignored": ignored[:_NAMED_MAX], "ignored_count": len(ignored)} if ignored else None
 
 

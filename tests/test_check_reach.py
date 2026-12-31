@@ -5,7 +5,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import assessment, automerge, check_baseline, check_reach, workspace
+from ccx import assessment, automerge, check_baseline, check_reach, workspace, worktree_files
 from ccx.config import Paths
 from test_adapters import AdapterEnv
 from test_check_baseline import git
@@ -420,3 +420,29 @@ def test_a_failure_before_the_work_says_nothing_when_the_copy_lacks_a_file(repo)
     (repo.parent / "run").mkdir()
     out = check_baseline.run_baseline(start, f"{PY} -c \"open('.env')\"", repo.parent / "run", 60, workspace.run_check)
     assert (out["status"], out["reason"]) == ("Unknown", "named in .worktreeinclude but not in the worktree: .env: may hold keys")
+
+
+def test_it_says_nothing_either_when_only_the_first_checkout_has_that_file(repo):
+    """`ccx run --worktree`: the key stayed behind there, so it is not in the folder the copy is made from."""
+    test_a_failure_before_the_work_says_nothing_when_the_copy_lacks_a_file(repo)
+    wt = repo.parent / "wt"
+    git(repo, "worktree", "add", "-q", "-b", "w", str(wt))
+    record = {"worktree_files": worktree_files.bring(repo, wt)}
+    (repo.parent / "run2").mkdir()
+    checks = check_baseline.Checks({"defaults": {}, "check": {"baseline": "on_fail"}}, wt, repo.parent / "run2", record,
+                                   workspace.run_check, enabled=True)
+    checks(f"{PY} -c \"open('.env')\"")
+    assert record["check_baseline"]["status"] == "Unknown" and ".env: may hold keys" in record["check_baseline"]["reason"]
+
+
+def test_the_list_is_the_one_from_before_the_work(repo):
+    """A run that takes a line out of it does not make the copy fail for want of what the line named."""
+    write(repo, {".gitignore": "__pycache__/\n*.local\n", ".worktreeinclude": "a.local\n"})
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "ignore")
+    write(repo, {"a.local": "1\n"})
+    start = check_baseline.capture(repo)
+    write(repo, {".worktreeinclude": ""})
+    (repo.parent / "run").mkdir()
+    out = check_baseline.run_baseline(start, f"{PY} -c \"open('a.local')\"", repo.parent / "run", 60, workspace.run_check)
+    assert out["status"] == "Pass"

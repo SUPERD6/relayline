@@ -9,6 +9,7 @@ worktrees. Nothing is brought where there is no such file.
 Never stops a run: what could not be brought is said, and the worktree is used without it."""
 from __future__ import annotations
 
+import filecmp
 import json
 import locale
 import os
@@ -19,40 +20,50 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
+from .gitpaths import is_link_or_reparse
 from .keyfiles import is_key
+from .printed import one_line
 from .runners import git_exe, real_objects
 from .transcript import without_keys
 
 INCLUDE = ".worktreeinclude"
 MAX_FILES, MAX_BYTES, MAX_ONE = 500, 50_000_000, 5_000_000
 GIT_TIMEOUT = 30
+_TROUBLE = (OSError, ValueError, RuntimeError, IndexError, subprocess.SubprocessError)   # RuntimeError: a loop of links (3.11, 3.12)
 KEYS = "may hold keys"
 OWN_CACHES = {".cache", ".vite", ".vite-temp"}      # of node_modules: written by every run of a tool, so not shared
 _KEY_NAMED = re.compile(r"secret|credential|passw|token(?!iz)|(?:^|/)\.(?:docker|kube|azure)/", re.I)
 # A key's name with a value: "password": "x" (JSON), SECRET_KEY = 'x' (Python), 'PASSWORD' => 'x' and
-# define('AUTH_KEY', 'x') (PHP), <password>x</password>; or scheme://user:pass@host. A bare number, true/false or
-# null is a setting (`max_tokens: 4096`). Wider than what ccx masks in a text: one file too many left out costs a line,
-# a key handed over cannot be taken back
+# define('AUTH_KEY', 'x') (PHP), <password>x</password>; or a login or a key in an address. A bare number, true/false or
+# null is a setting (`max_tokens: 4096`), but not behind a password's whole name. Beside what ccx masks in a text
+# (`without_keys`): one file too many left out costs a line, a key handed over cannot be taken back
 _KEY_IN = re.compile(r"""
     (?: passw | pass(?:phrase|code) | (?:pass|auth)(?![a-z]) | pwd | secret | credential | token(?!iz) | authorization
-      | (?:api|app|access|private|auth|account|encrypt\w{0,3}|sign\w{0,3}|license|master)[_.-]?key )
+      | (?:api|app|access|private|auth|account|encrypt\w{0,3}|sign\w{0,3}|license|master)[_.-]?key
+      | (?-i:[A-Z0-9]_KEY) | (?:jwt|ssh|hmac|shared|webhook)[_.-]?key | client-key-data )
     \w{0,40}+ (?: ["']? \]? [ \t]*+ (?: =>?+ | :=?+ | > ) (?: [ \t]*+ \r?\n (?=[ \t]) )?
       | ["'][ \t]*+ (?: , | value[ \t]*= ) ) [ \t]*+
     (?: ["'][^"'\n] | (?! (?:true|false|yes|no|on|off|none|null|-?[\d.]+) (?:[\s,;}\])<]|$) ) [^\s"',;}<] )
-    | ://[^/\s:@]*:[^/\s@]+@""", re.I | re.X)
+    | (?: passw(?:or)?d | passcode | pwd ) ["']? [ \t]*+ [:=] [ \t]*+ \d{4}
+    | ^ [ \t]* (?: requirepass | password | passwd ) [ \t]++ (?![:=]) \S | --?pass(?:word|wd)?[ \t]++ (?!-) \S
+    | (?: 密码 | 口令 | 密钥 ) [ \t]*+ [:=：＝] [ \t]*+ \S
+    | ://[^/\s:@]*:[^/\s@]+@ | ://[^/\s:@]{16,}@ | [?&]sig=
+    | hooks\.slack\.com/services/ | discord(?:app)?\.com/api/webhooks/""", re.I | re.X | re.M)
 
 
 def bring(root: Path, wt: Path, *, watched: bool = True) -> dict:
     """Into the new worktree `wt` of the checkout `root`: {"linked": [...], "copied": [...], "skipped": ["name: why"]}, each
-    only when there is something in it. `watched`: git's status of `wt` counts, so what git would show there stays out."""
+    only when there is something in it. `watched`: git's status of `wt` counts, so what git would show there stays out.
+    Not watched: a clean copy for a check, which goes by the list as it was committed before the work."""
     out: dict[str, list[str]] = {"linked": [], "copied": [], "skipped": []}
     try:
-        if include := _include(root):
+        if include := (None if watched else _include(wt)) or _include(root):
             _bring(root, wt, include, watched, out)
-    except (OSError, ValueError, subprocess.SubprocessError) as e:
+    except _TROUBLE as e:
         out["skipped"].append(f"{INCLUDE}: {e}")
-    # a name that is not valid text (POSIX) can be brought but not printed or written to run.json
-    return {k: [x.encode("utf-8", "backslashreplace").decode() for x in v] for k, v in out.items() if v}
+    # a name that is not valid text (POSIX) can be brought but not printed or written to run.json; and it is someone
+    # else's text, on its way to a terminal and into a brief
+    return {k: [one_line(x.encode("utf-8", "backslashreplace").decode(), 300) for x in v] for k, v in out.items() if v}
 
 
 def _git(cwd: Path, *args: str, names: list[str] | None = None) -> list[str]:
@@ -83,11 +94,12 @@ def _bring(root: Path, wt: Path, include: Path, watched: bool, out: dict) -> Non
         return found & set(_git(wt, "check-ignore", "-z", "--stdin", names=sorted(found))) if watched and found else found
 
     listing = ("ls-files", "-z", "--others", "--ignored", f"--exclude-from={include}")
-    named = [n for n in _git(root, *listing, "--directory") if not n.startswith(".ccx/") and n != ".git/"]
+    named = [n for n in _git(root, *listing, "--directory") if not n.startswith(".ccx/")]
     deps = [n for n in named if n.endswith("/") and _is_dependencies(root / n)]
     deps = [n for n in deps if not any(n != d and n.startswith(d) for d in deps)]
+    homes = [(x / d).resolve() for x in _project(root) for d in deps]
     for name in deps:
-        why = _link(root, wt, name.rstrip("/"), f"{name}x" in ignored([f"{name}x"]), out["skipped"])
+        why = _link(root, wt, name.rstrip("/"), f"{name}x" in ignored([f"{name}x"]), homes, out["skipped"])
         if why is None:
             out["linked"].append(name.rstrip("/"))
         elif why:
@@ -107,11 +119,12 @@ def _copy(root: Path, wt: Path, names: list[str], ignored, out: dict) -> None:
     there, total = ignored(names), 0
     for n in names:
         src, dst = root / n, wt / n
-        if n not in there or os.path.lexists(dst):
+        if os.path.lexists(dst):
             continue
         try:
             size = src.lstat().st_size
-            why = ("a link" if src.is_symlink() or not src.resolve().is_relative_to(root.resolve()) else
+            why = ("git does not ignore it" if n not in there else
+                   "a link" if src.is_symlink() or not src.resolve().is_relative_to(root.resolve()) else
                    KEYS if is_key(n) or _KEY_NAMED.search(n) else
                    f"over {MAX_ONE // 1_000_000} MB" if size > MAX_ONE else
                    f"over {MAX_BYTES // 1_000_000} MB in all" if total + size > MAX_BYTES else
@@ -149,7 +162,7 @@ def _is_dependencies(folder: Path) -> bool:
     return folder.name == "node_modules" or (folder / "pyvenv.cfg").is_file()
 
 
-def _link(root: Path, wt: Path, name: str, ignored: bool, left: list[str]) -> str | None:
+def _link(root: Path, wt: Path, name: str, ignored: bool, homes: list[Path], left: list[str]) -> str | None:
     """A real folder in the worktree whose folders are links to those of `root`, see `_fill`. A single link would not match
     the usual `node_modules/` ignore rule. None = done, "" = it has one already, else why not.
     Symbolic links only: a sandbox that keeps the sub-agent in its folder stops a write through one, which it cannot with a
@@ -167,31 +180,36 @@ def _link(root: Path, wt: Path, name: str, ignored: bool, left: list[str]) -> st
     out: list[str] = []
     try:
         dst.mkdir(parents=True)
-        _fill(src, dst, name, [x.resolve() for x in _project(root)], out)
-    except OSError as e:
+        _fill(src, dst, name, homes, out)
+    except _TROUBLE as e:
         shutil.rmtree(dst, ignore_errors=True)               # removes links, never what they lead to
         return ("Windows lets this account make no links; turn on Developer Mode" if getattr(e, "winerror", 0) == 1314
-                else e.strerror or str(e))
+                else getattr(e, "strerror", None) or str(e))
     left += out
     return None
 
 
-def _fill(src: Path, dst: Path, name: str, project: list[Path], left: list[str]) -> None:
-    """Real: the folder, the files beside its packages (what is installed, where Python is), `.bin` and the `@scope` folders,
-    so that npm in the worktree puts its own there and leaves the original's alone. A package is a link."""
+def _fill(src: Path, dst: Path, name: str, homes: list[Path], left: list[str]) -> None:
+    """Real: the folder, the files beside its packages (what is installed, where Python is), and the folders that npm and
+    pnpm put more into, so that an install in the worktree adds its own there and leaves the original's alone. A package is
+    a link. `homes`: the project's dependency folders, the only place a link may lead to."""
     for child in src.iterdir():
         if child.name in OWN_CACHES or not child.exists():
             continue
         to, at = child.resolve(), dst / child.name           # resolved: `root` may be a worktree with links, and go first
-        if not any(to.is_relative_to(x) for x in project):
-            left.append(f"{name}/{child.name}: leads out of the project")
-        elif child.is_dir() and to.parent == src.resolve() and (child.name == ".bin" or child.name.startswith("@")):
+        if not any(to.is_relative_to(x) for x in homes):
+            left.append(f"{name}/{child.name}: leads out of the dependency folders")
+        elif child.is_dir() and to.parent == src.resolve() and (
+                child.name in (".bin", ".pnpm") or child.name.startswith("@") or name.endswith("/.pnpm") and child.name == "node_modules"):
             at.mkdir()
-            _fill(child, at, f"{name}/{child.name}", project, left)
+            _fill(child, at, f"{name}/{child.name}", homes, left)
         elif child.is_dir() or child.is_symlink():
             os.symlink(to, at, target_is_directory=child.is_dir())
-        elif _login_in(child):
-            left.append(f"{name}/{child.name}: {KEYS}")
+        elif why := (KEYS if is_key(child.name) or _KEY_NAMED.search(child.name) else
+                     "not a file" if not child.is_file() else
+                     f"over {MAX_ONE // 1_000_000} MB" if child.stat().st_size > MAX_ONE else
+                     KEYS if _login_in(child) else ""):
+            left.append(f"{name}/{child.name}: {why}")
         else:
             shutil.copy2(child, at)
 
@@ -203,7 +221,10 @@ def _leads_back(folder: Path, root: Path) -> bool:
     top, inside = root.resolve(), folder.resolve()
 
     def back(path: Path) -> bool:
-        to = path.resolve()
+        try:
+            to = path.resolve()
+        except RuntimeError:                   # a loop of links leads nowhere
+            return False
         return to.is_relative_to(top) and not to.is_relative_to(inside)
 
     sites = [x for lib in ("lib/py*/site-packages", "Lib/site-packages") for x in folder.glob(lib)]
@@ -233,6 +254,26 @@ def _leads_back(folder: Path, root: Path) -> bool:
     return False
 
 
+def still_there(wt: Path, name: str) -> bool:
+    """Is what git ignores in `wt` under `name` also in the main checkout, to the byte? Then it goes with `wt` without a loss."""
+    try:
+        main = _project(wt)[-1]
+        if main == wt:
+            return False
+        top, files = wt / name, 0
+        for x in (top, *top.rglob("*")):
+            if is_link_or_reparse(x) or not (x.is_file() or x.is_dir()):
+                return False
+            if x.is_file():
+                files += 1
+                other = main / x.relative_to(wt)
+                if files > MAX_FILES or is_link_or_reparse(other) or not other.is_file() or not filecmp.cmp(x, other, shallow=False):
+                    return False
+        return files > 0
+    except _TROUBLE:
+        return False
+
+
 def left_out(brought: dict | None) -> str:
     """What the project named and the worktree does not have, for the person and for the AI. "" when nothing."""
     names = (brought or {}).get("skipped") or []
@@ -242,8 +283,8 @@ def left_out(brought: dict | None) -> str:
 
 def note(brought: dict) -> str:
     """One line for the person who starts the run."""
-    bits = [f"{what} {', '.join(brought[k]) if len(brought[k]) < 6 else f'{len(brought[k])} files'}"
-            for k, what in (("linked", "linked"), ("copied", "copied")) if brought.get(k)]
+    bits = [f"{k} {', '.join(brought[k]) if len(brought[k]) < 6 else f'{len(brought[k])} {what}'}"
+            for k, what in (("linked", "folders"), ("copied", "files")) if brought.get(k)]
     return "ccx: worktree: " + "; ".join([*bits, *filter(None, [left_out(brought)])])
 
 

@@ -218,7 +218,8 @@ def _baseline_environment(source: Path, cwd: Path, probe: Path, evidence: Path) 
 def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, name: str = "check.baseline",
                  stop_file: Path | None = None, put_back: tuple[str, dict[str, bool]] | None = None) -> dict:
     """An independent local clone: no source worktree registration, index, branch or checkout is changed.
-    `put_back`: (a commit or tree, files as `differing` gives them) that are to be there as that one has them."""
+    `put_back`: (a commit or tree, files as `differing` gives them) that are to be there as that one has them.
+    `start["worktree_files"]`: what this run's own worktree was given (`worktree_files.bring`)."""
     began = time.monotonic()
     out = {"status": "Unknown", "reason": start.get("reason", "baseline unavailable")}
     temporary, check = None, {}
@@ -283,8 +284,8 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
         elif not check["passed"] and (not origins or any(
                 Path(p).is_relative_to(source.resolve()) for p in origins)):       # the probe wrote them resolved
             out.update(status="Unknown", reason="baseline import origins unavailable or reference source tree")
-        elif not check["passed"] and brought.get("skipped"):         # it may fail for want of that
-            out.update(status="Unknown", reason=worktree_files.left_out(brought))
+        elif not check["passed"] and (missing := worktree_files.left_out(brought) or worktree_files.left_out(start.get("worktree_files"))):
+            out.update(status="Unknown", reason=missing)             # it may fail for want of that
     except (OSError, ValueError, subprocess.TimeoutExpired, zipfile.BadZipFile):
         out = {"status": "Unknown", "reason": "baseline checkout or command could not run",
                **({"check": check} if own_files.kept(check) else {})}
@@ -358,9 +359,13 @@ class Checks:
 
     def run_there(self, cmd: str, start: dict, name: str, **kwargs) -> dict:
         """`run_baseline` for this run: what the command did to ccx's own files counts here too."""
-        out = run_baseline(start, cmd, self.run_dir, self.timeout, self._as_agreed, name, self.stop_file, **kwargs)
+        out = run_baseline(self._given(start), cmd, self.run_dir, self.timeout, self._as_agreed, name, self.stop_file, **kwargs)
         self._added(out.get("check") or {})
         return out
+
+    def _given(self, start: dict) -> dict:
+        brought = self.record.get("worktree_files")
+        return {**start, "worktree_files": brought} if brought else start
 
     def _added(self, check: dict) -> None:
         """Approvals that came in during any check of this run: the receipt shows only the last check."""
@@ -406,7 +411,7 @@ class Checks:
         extra_seconds = 0
         if cmd not in self.baselines:
             name = "check.baseline" + (f".{len(self.baselines) + 1}" if self.baselines else "")
-            baseline = {"cmd": cmd, **run_baseline(self.start, cmd, self.run_dir, self.timeout, self._as_agreed, name,
+            baseline = {"cmd": cmd, **run_baseline(self._given(self.start), cmd, self.run_dir, self.timeout, self._as_agreed, name,
                                                    self.stop_file)}
             self.baselines[cmd] = baseline
             self.record.setdefault("check_baseline", baseline)
