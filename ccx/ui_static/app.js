@@ -442,7 +442,7 @@
     // Only what can be given work: a start without a record is no project yet, a board's project may have no map.
     const able = D.projects.filter(x => hasTask(x.tasks));
     const only = D.start?.chat?.scoped && D.start.chat;      /* a window for one folder has one target, maybe a worktree of the map's project */
-    const shown = id => able.find(x => x.id === id) || (!only && chatProject(id));
+    const shown = id => able.find(x => x.id === id) || (!only && chatProjects().find(x => x.id === id));
     const pr = able.length && (shown(pid || history.state?.mapProject) || shown(MAPPID)
       || (CHATDRAFT && shown(CHATPROJECT))            /* a first run elsewhere does not take the text away */
       || (ms.length ? findProject(busiest(ms).id) : able[0]));
@@ -1601,14 +1601,16 @@
     const projects = (D.projects || []).filter(pr => hasTask(pr.tasks));
     // A board can precede the first run. Only its dispatch target belongs in this picker.
     const ids = new Set(projects.map(p => p.id));
-    for (const p of [D.start?.chat, ...convs().map(c => c.chat_target)]) {
+    for (const p of [D.start?.chat, ...convs().filter(c => !c.group).map(c => c.chat_target)]) {
       if (!p || (!TESTS && p.test) || ids.has(p.id)) continue;
       projects.push(p);
       ids.add(p.id);
     }
     return projects;
   }
-  function chatProject(id) { return chatProjects().find(p => p.id === id); }
+  /* A linked worktree is listed under its repository. Its own conversation page sends to it, and the box names it while it is chosen. */
+  function chatFolder(id) { return convs().find(c => c.chat_target.id === id && (TESTS || !c.chat_target.test))?.chat_target; }
+  function chatProject(id) { return chatProjects().find(p => p.id === id) || chatFolder(id); }
   /* `null` before the first visit chooses, "" when the person has to choose again. Text no project holds stays in the box. */
   function selectChatProject(pid, retarget = false) {
     if (CHATPROJECT === "" && CHATDRAFT && !retarget) return;      /* looking at another page is no choice */
@@ -1702,6 +1704,7 @@
     const projects = chatProjects();
     if (CHATPROJECT === null && projects.length && (projects[0].tasks || projects[0].id === D.start?.chat?.id))
       selectChatProject(projects[0].id);
+    if (CHATPROJECT && !projects.some(p => p.id === CHATPROJECT)) projects.push(...[chatFolder(CHATPROJECT)].filter(Boolean));
     const choose = CHATPROJECT ? "" : `<option value="" selected disabled>${t("chat_select_project")}</option>`;
     const roleButtons = CHATROLES.length ? `<div class="chat-roles" role="group" aria-label="${t("chat_roles")}"><span>${t("chat_roles")}</span> ${CHATROLES.map(r => `<button class="btn" data-chat-role="${esc(r.name)}" title="${esc(r.spec)}">${esc(r.name)}</button>`).join(" ")}</div>` : "";
     return `<section class="card ui-chat"><h2>${t("chat_title")}</h2><p>${t("chat_rule")}</p><label for="chat-project">${t("runs_project")}</label><select id="chat-project">${choose}${projects.map(p => `<option value="${esc(p.id)}"${p.id === CHATPROJECT ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select>${roleButtons}<label for="chat-input">${t("chat_input")}</label><textarea id="chat-input" maxlength="4000" rows="4">${esc(CHATDRAFT)}</textarea><button class="btn" data-chat="preview"${CHATPROJECT ? "" : " disabled"}>${t("chat_preview")}</button>`

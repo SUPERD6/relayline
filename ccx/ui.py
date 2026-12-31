@@ -1353,16 +1353,15 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     others = [{"name": e.get("name"), "path": e.get("path"), "last": e.get("last_active"),
                "summary": _short(e.get("summary") or ""), "test": is_scratch(e.get("path"), scratch)}
               for e in quiet[:12]]
-    # A first task needs no run. A board has its own reply address but dispatches
-    # to the same checkout as the rest of the page (#1174), never to a start.
+    # A first task needs no run and goes to the repository, never to a start. The box beside a conversation sends to
+    # that conversation's checkout: a linked worktree's to the worktree, not to the repository it is listed under (#1174).
     scope = _chat_scope(proj) if proj else None
 
-    def chat_target(folder: Path) -> dict:
-        root = scope or top_of(folder)
+    def chat_target(root: Path) -> dict:
         return {"id": project_key(root), "name": catalog.get(root, {}).get("name") or root.name or str(root),
                 "test": is_scratch(root, scratch), "scoped": scope is not None}
 
-    first = scope or (next(iter(catalog)) if len(catalog) == 1 else None)
+    first = scope or (top_of(next(iter(catalog))) if len(catalog) == 1 else None)
     chat_default = chat_target(first) if first else None
 
     providers = set((cfg.get("providers") or {}).keys())
@@ -1386,9 +1385,11 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             c = None
         if c:
             top = top_of(root)
-            c["chat_target"] = chat_target(root)
+            here = scope and (root == top_of(scope) or (root == _resolved(str(proj)) and root not in catalog))
+            c["chat_target"] = chat_target(scope if here else root)      # the window's own folder, else the board's
             if top != root:                   # its own board and replies, listed under its repository (#1174)
                 c.update(group=project_key(top), name=f"{(catalog.get(top) or {}).get('name') or top.name} · {c['name']}")
+                c["chat_target"]["name"] = c["name"]
                 linked.setdefault(c["group"], []).append((root, c))
             convs.append(c)
     convs.sort(key=lambda c: -(c["last"] or 0))
@@ -3114,11 +3115,9 @@ class UI:
         """Select a server-known project, including one that has no board yet."""
         if pid and not _PID.fullmatch(pid):
             raise ValueError("bad project id")
-        if self.project:
-            root = _chat_scope(self.project)
-            if not pid or pid in (project_key(root), project_key(shown_project(root))):
-                return root
-            raise ValueError("select a project shown on the page")
+        scope = _chat_scope(self.project) if self.project else None
+        if scope and (not pid or pid in (project_key(scope), project_key(shown_project(scope)))):
+            return scope
         folders = set(catalog_of(self.reader))
         for f in self.p.runs.glob("*/run.json"):
             rec = self.reader.json_file(f)
@@ -3127,10 +3126,15 @@ class UI:
             root = project_root(rec.get("cwd"))
             if root:
                 folders.add(root)
-        # Without --project only repository IDs are dispatch targets, not linked board IDs.
-        roots = {project_key(top): top for top in map(shown_project, folders)}
-        if not pid and len(roots) == 1:
-            return next(iter(roots.values()))
+        # Projects are listed by repository; a linked worktree with a conversation is a target of its own (#1174).
+        # With --project, only that folder and the worktrees of its repository are.
+        tops = {project_key(top): top for top in map(shown_project, folders)}
+        if not pid and len(tops) == 1:
+            return next(iter(tops.values()))
+        roots = {project_key(f): f for f in folders
+                 if not scope or f == _resolved(str(self.project)) or shown_project(f) == shown_project(scope)}
+        if not scope:
+            roots.update(tops)
         if pid not in roots:
             raise ValueError("select a project shown on the page")
         return roots[pid]

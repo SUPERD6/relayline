@@ -807,6 +807,39 @@ def test_first_chat_does_not_require_a_run(tmp_path, picker_hub, source):
         thread.join(5)
 
 
+@pytest.mark.parametrize("window, sent", [
+    (None, {"main": "main", "alpha": "alpha", "beta": "beta", "other": "other"}),
+    ("main", {"main": "main", "alpha": "alpha", "beta": "beta"}),
+    ("alpha", {"main": "alpha", "alpha": "alpha", "beta": "beta"}),
+    ("docs", {"docs": "main"}),
+])
+def test_a_task_beside_a_conversation_works_where_it_always_did(tmp_path, picker_hub, window, sent):
+    """Which folder an AI works in, by window and conversation: a worktree's stays the worktree (#1174)."""
+    from ccx import board
+    from test_ui import linked_worktree, put_run
+    main, other = tmp_path / "main", tmp_path / "other"
+    folders = {"main": main, "alpha": linked_worktree(main, "alpha"), "beta": linked_worktree(main, "beta"),
+               "docs": main / "docs", "other": other}
+    (main / "docs").mkdir()
+    (other / ".git").mkdir(parents=True)
+    for name, folder in folders.items():
+        if name != "docs":
+            put_run(picker_hub.hub, f"r-{name}", folder)
+        board.post(folder, "codex:one", "all", "question", "topic")
+    srv = ui.UI(picker_hub, project=folders.get(window))
+    try:
+        data = ui.collect(picker_hub, project=folders.get(window))
+        ids = {ui.project_key(f.resolve()): name for name, f in folders.items()}
+        targets = {ids[c["id"]]: c["chat_target"]["id"] for c in data["conversations"]}
+        for name, folder in sent.items():
+            assert srv.chat_root(targets[name]) == folders[folder].resolve(), (window, name)
+        if window:
+            with pytest.raises(ValueError, match="select a project"):
+                srv.chat_root(ui.project_key(other.resolve()))
+    finally:
+        srv.httpd.server_close()
+
+
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check dispatch from another folder's board")
 @pytest.mark.parametrize("source", ["worktree", "subfolder", "all", "catalog"])
 def test_board_reply_and_chat_dispatch_use_their_own_folders(tmp_path, picker_hub, monkeypatch, source):
@@ -876,8 +909,9 @@ def test_board_reply_and_chat_dispatch_use_their_own_folders(tmp_path, picker_hu
         browser.evaluate("document.querySelector('[data-chat=confirm]').click(); true")
         browser.wait_for("!!document.querySelector('.ui-chat [role=status]')")
         assert dispatched == [(target, job["argv"])]
-        assert [m["text"] for m in board.entries(board_dir)] == ["question", "board reply"]
-        if source != "catalog":                      # no run yet, no map to go back to
+        assert [m["text"] for m in board.entries(board_dir)][:2] == ["question", "board reply"]
+        assert [m["text"] for m in board.entries(target)][-1] == "UI run: read notes"      # said where the work is
+        if source in ("worktree", "all"):            # the others have no map to go back to
             browser.evaluate("location.hash = '#/'; true")
             browser.wait_for("!!document.querySelector('#main [data-map-project]')")
             assert browser.evaluate("[...document.querySelector('#chat-project').options].map(o => [o.value, o.selected])") == [
