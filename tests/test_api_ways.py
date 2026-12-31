@@ -239,16 +239,17 @@ def test_a_page_leads_nowhere_else():
 
 
 def leads(text):
-    """Where a page sends the person: its links, its forms, and what it puts into the address bar."""
+    """Where a page sends the person or reaches by itself: links, forms, pictures, the address bar. (`src: f.view` is the picture of a file just chosen.)"""
     to = r"""\s*["'`]?([^"'`\s;,>)]*)"""
-    return {x for way in (r"\b(?:href|action|formaction)\s*[=:](?!=)", r"""["'](?:href|action|formaction)["']\s*[,:\]]\s*=?""",
-                          r"\blocation\s*=(?!=)", r"\blocation\.(?:assign|replace)\s*\(") for x in re.findall(way + to, text)}
+    return {x for way in (r"\b(?:href|src|action|formaction)\s*(?:[+|&?]*=|:)(?!=)", r"""["'](?:href|src|action|formaction)["']\s*[,:\]]\s*=?""", r"(?<![\w.$])open\s*\((?!\))", r"(?i)http-equiv=.refresh.[^>]*url=",
+                          r"\blocation\s*=(?!=)", r"\blocation\.(?:assign|replace)\s*\(") for x in re.findall(way + to, text)} - {"f.view"}
 
 
 def test_the_guard_sees_a_link_that_leads_elsewhere():
     assert leads('a.href = "/overview?k=" + key; if (location.hash) x(location.pathname)') == {"/overview?k="}
     for text in ('<a href="/settings">', "<form action='/settings'>", 'a.href = "/settings"', 'h("a", {href: "/settings"})', 'h("a", {"href": "/settings"})',
-                 'a.setAttribute("href", "/settings")', 'a["href"] = "/settings"', 'location = "/settings"', 'location.href = "/settings"', 'location.assign("/settings")', "location.replace(`/settings`)"):
+                 'a.setAttribute("href", "/settings")', 'a["href"] = "/settings"', 'location = "/settings"', 'location.href = "/settings"', 'location.assign("/settings")', "location.replace(`/settings`)",
+                 'img.src = "/settings"', '<img src="/settings">', 'open("/settings")', '<meta http-equiv="refresh" content="0;url=/settings">', 'a.href += "/settings"', 'a.href ||= "/settings"'):
         assert leads(text) == {"/settings"}, text
 
 
