@@ -30,7 +30,7 @@ from ..metering import of_reviews, own_usd
 from ..plan import DayUsedUp, NoRungLeft
 from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, never_began, no_record, refuse_at_work, root_of, settlement, that_wrote
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
-from ..receipt import alone, compact, more_tokens, queue_token_hint, stop_note
+from ..receipt import alone, clock, compact, more_tokens, queue_token_hint, stop_note
 from ..runners import proc_start, still_at_work
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
 from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches, to_be_seen
@@ -108,7 +108,7 @@ def _cmd_q(a) -> int:
         q = wq.view(wq.judged(paths(), wq.load(root)), wq.failure_limit(load_config(paths())))
         yes = nod.standing(wq.load(root), left_alone(root))
         on = listwake.words(paths(), waitlist.lists(paths()).get(listwake.key(root), {}), left_alone(root))
-        strange = [*_strange(root), *(yes.line(q) if yes else []), *([f"goes on {on}"] if on else [])]
+        strange = [*_strange(root), *(yes.line(q) if yes else []), *([f"goes on {on}"] if on else _limit_line(root, yes))]
         if a.q_cmd == "tree":
             print("\n".join([*(wq.tree(q) or ["(queue empty)"]), *strange]))
         elif not getattr(a, "long", False):
@@ -904,6 +904,15 @@ def _no_day_money(it: dict, why: str) -> dict:
     return {"id": it["id"], "status": it["status"], "skipped": why + then, "refused": "day_money"}
 
 
+def _limit_line(root: Path, yes) -> list[str]:
+    """For `ccx q ls`, of a list with a yes that nothing here starts again by itself: which limit it waits for, and until when."""
+    now = nod.due(paths(), root, load_config(paths()), left_alone(root)) if yes else {}
+    if now.get("why") != "limit":
+        return []
+    back = now.get("named") or now.get("at")
+    return [f"{', '.join(now['ids'])} waits for a usage limit to end{f' ({clock(back)})' if back else ''}, then: ccx q run --bg. {now['say']}"]
+
+
 def _none_here(a, p, root: Path) -> dict | None:
     """Why no piece this batch would start can start: each one names an AI whose program is not here (#1663), a module
     that is off, or one that would go on for money, so a one-time yes would be used up for nothing. None once one may, or
@@ -1254,7 +1263,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
         if got is not None:
             got["warm"] = bool(warm)
         rec = run(Request(brief=brief, mode=spec["mode"], mode_source=spec["mode_source"], run_id=live,
-                          queue_run=(got or {}).get("queue_run"), asks_person=bool(standing), enough=nod.enough(it, cfg),
+                          queue_run=(got or {}).get("queue_run"), asks_person=bool(standing), start_elsewhere=bool(standing), enough=nod.enough(it, cfg),
                           mode_why=spec["mode_why"], cwd=root, caller=caller, label=f"q:{it['id']}",
                           check=check, check_not_run=not_run, check_origin=origin,
                           check_spec=it.get("check") if origin == plan_check.PLAN else None,

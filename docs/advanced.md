@@ -135,7 +135,8 @@ later (`review.late`), or that may not change files here until you say so (`ccx 
 Not one that you stopped, ran with `--once`, or whose window was closed, nor where a piece is or may be billed per token.
 Pieces that change files and have to share the project folder (it has uncommitted changes, or is not in git) take turns, with a yes or without;
 under a yes none of them runs beside a piece that only reads and has a check. A
-usage limit counts as no try, with a yes or without. The answer of `ccx q run` says in `list` when to run it again (`next`: `now`, `at` a time, `no`; and `why`). A piece you add or change
+usage limit counts as no try, with a yes or without. Under a yes, a piece that names a tool with next to nothing left of its plan begins on another one,
+as it would go on there after a limit in the middle; its receipt says who was passed over. When nobody else can take it either, `ccx q ls` says which limit it waits for. The answer of `ccx q run` says in `list` when to run it again (`next`: `now`, `at` a time, `no`; and `why`). A piece you add or change
 later, and everything after a `ccx stop` on the batch, waits for a new `ccx q nod`; `ccx q nod --off` takes the yes back, and
 the queue runs whatever is ready again. `ccx stop --all` stops the batches that run at that moment: one that waited
 keeps its yes and goes on with your next `ccx q run` after `ccx stop --lift`. Not part of it: landing in the main branch, a higher cap, deleting, and, in a project

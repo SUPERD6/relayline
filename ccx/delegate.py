@@ -996,6 +996,8 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
     try:
         plan = _within_budget(p, cfg, plan)
     except NoRungLeft as e:
+        if other_one := _start_elsewhere(req, p, cfg, before_budget):
+            return [other_one], requested, False, _provider_envs(cfg, [other_one]), before_budget
         e.args = ("; ".join(filter(None, (str(e), req.reviewer_rungs and _reviewer_rungs_text(req), req.only_there))),)
         raise
     # #1658: a rung of ccx's own choosing whose program is not here is passed over. The agent asked for is check_listed's
@@ -1014,6 +1016,25 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
             raise NotReadOnly("not started, this work is read-only: " + "; ".join(unsafe.values()))
         req.not_read_only = "; ".join(unsafe.values()) or None
     return plan, requested, cheap_dispatch, pv_env, before_budget
+
+
+def _start_elsewhere(req: Request, p: Paths, cfg: dict, plan: list[dict]) -> dict | None:
+    """The rung of another agent that a job begins on, chosen as after a quota stop, when each of `plan` was left out since its
+    plan is nearly used up and would then go on for money. None: it stays where it is, or nobody else can take it now (a
+    program that does not even say its version cannot)."""
+    from . import takeover_run as takeover
+    if not (req.start_elsewhere and req.fallback) or req.pinned or req.resume_run or req.only_there or not all(x.get("past_plan") for x in plan):
+        return None
+    wide, tried = "quota" if takeover.enabled(cfg) else "", list(dict.fromkeys(x["agent"] for x in plan))
+    while (fb := _fallback_plan(req, p, cfg, plan[0], exclude=tuple(tried), takeover=wide)) and fb["agent"] not in tried:
+        tried.append(fb["agent"])
+        if req.mode == "read" and agents.unsafe_to_read(p, cfg, fb["agent"]) or not agents.cli_version(_program_of(cfg, fb["agent"])):
+            continue
+        try:
+            return _within_budget(p, cfg, [fb])[0]
+        except NoRungLeft:
+            continue
+    return None
 
 
 def _stopped_by_list(record: dict, item: dict) -> None:
@@ -1134,9 +1155,13 @@ def require_space(cfg: dict, p: Paths, cwd: Path) -> None:
 def not_installed(cfg: dict, agent: str) -> str | None:
     """agents.missing for the program this agent runs on (a provider runs on another agent's); a name no adapter has
     is left to the checks that know it."""
-    pv = provider_of(cfg, agent)
-    cli = pv.get("agent", "claude") if pv else agent
+    cli = _program_of(cfg, agent)
     return agents.missing(cli) if cli in agents.NAMES else None
+
+
+def _program_of(cfg: dict, agent: str) -> str:
+    pv = provider_of(cfg, agent)
+    return pv.get("agent", "claude") if pv else agent
 
 
 def _given_out_in(p: Paths, req: Request, cwd: Path, prev: dict | None) -> dict:
@@ -1294,6 +1319,16 @@ def _past_plan(p: Paths, cfg: dict, spec: dict, record: dict, later: list[dict])
         record["passed_over"].append(said)          # another one goes on: nothing for the lead to do
     last = record["attempts"][-1].get("kind")
     return None, {"why": why, "kind": last if last not in (None, "ok") else "error", "skip": skip}
+
+
+def _passed_at_start(p: Paths, cfg: dict, before: list[dict], plan: list[dict]) -> list[str]:
+    """What the receipt says when the job began on another agent than the one it was for (_start_elsewhere)."""
+    from .available import paid_hold, paid_why
+    first = before[0]
+    if not first.get("past_plan") or not plan[0].get("instead_of"):
+        return []
+    held = paid_hold(p, cfg, first["agent"], first["model"])
+    return [f"{first['agent']} was passed over: {paid_why(held) if held else 'little quota left'}"]
 
 
 def _unpaid_stop(oc: Outcome | None, unpaid: dict) -> Outcome:
@@ -2233,6 +2268,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "agent": None, "model": None, "effort": None,  # populated only after an attempt actually ran
         **({"rungs_not_installed": req.rungs_not_installed} if req.rungs_not_installed else {}),
         **({"not_read_only": req.not_read_only} if req.not_read_only else {}),
+        **({"passed_over": passed} if (passed := _passed_at_start(p, cfg, before_budget, plan)) else {}),
         "caller_vendor": _vendor(req.caller, cfg),
         "tier": plan[0].get("tier", "rung"), "start_tier": req.tier if not req.model else "rung",
         "mode": req.mode, "cwd": str(cwd), "session_id": prev.get("session_id") if prev and not next_leg and not moved else None,
