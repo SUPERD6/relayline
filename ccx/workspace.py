@@ -222,6 +222,10 @@ def branch_start(cwd: Path, name: str, *, mode: str = "write", worktree: bool = 
     """Only literal, existing branch refs. No DWIM, symbolic aliases, rev expressions or upstream refresh."""
     if mode != "write" or worktree is not True:
         raise ValueError("--from-branch requires a write run with --worktree")
+    if expected and expected.get("base_parts"):          # a piece of a list, from what those before it left (handon.py): these commits
+        if _git(cwd, "cat-file", "-e", expected["base_sha"] + "^{commit}")[0]:
+            raise BranchUnavailable(f"the commit {expected['base_sha'][:12]} that it was to start from is gone")
+        return dict(expected)
     heads, remotes = "refs/heads/", "refs/remotes/"
     if not isinstance(name, str) or not name or not name.isprintable() or name != name.strip():
         raise ValueError("--from-branch needs a nonempty branch name")
@@ -1226,6 +1230,11 @@ def _git(cwd: Path, *args: str, timeout: float | None = None) -> tuple[int, str]
     r = run([git_exe(cwd), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
             stdin=subprocess.DEVNULL, env=real_objects(), timeout=timeout)
     return r.returncode, r.stdout.strip()
+
+
+def contains(root: Path, commit: str, part: str) -> bool:
+    """Is the commit `part` in the history of `commit`? False also when git cannot tell."""
+    return _git(root, "merge-base", "--is-ancestor", part, commit)[0] == 0
 
 
 def _git_said(cwd: Path, *args: str) -> tuple[int, str]:
@@ -2335,12 +2344,23 @@ def _gap_added(snap: dict) -> list[str]:
     return [n for n in added if _readable(n)] if isinstance(added, list) else []
 
 
+def _undone_here(d: Path) -> bool:
+    """Not when only the second folder of that run was put back (`not_here`, ccx/undoboth.py)."""
+    if not (d / "undone.json").exists():
+        return False
+    try:
+        done = json.loads((d / "undone.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True
+    return not (isinstance(done, dict) and done.get("not_here") is True)
+
+
 def _may_join(p: Paths, names: list[str], group: set[str]) -> bool:
     for name in names:
         d = p.runs / name
         if (d / "merge.json").exists():
             return False
-        if (d / "undone.json").exists():
+        if _undone_here(d):
             # undone by itself: stays as it is. Undone *together with* a run of this group (a first --apply that left
             # files because later runs changed them): still part of it, or the rest could never be taken back
             try:
@@ -2425,7 +2445,7 @@ def _later_runs(p: Paths, run_id: str, snap: dict, repo: Path, broken: dict, lef
     touched: set[str] = set()
     unknown = False
     for first in list(later):
-        if (p.runs / first / "undone.json").exists():
+        if _undone_here(p.runs / first):
             del later[first]
             continue
         for s in later[first]:
@@ -3081,7 +3101,7 @@ def _taken_back(p: Paths, runs: dict[str, dict]) -> list[dict]:
     """These (the undo.json of each run), `taken_back` where an undo took it back since it began, brought back again or not."""
     def ts(run: str, *files: str) -> list[float]:
         said = (_json_or_none(p.runs / run / f) for f in files)
-        return [s["ts"] for s in said if isinstance(s, dict) and isinstance(s.get("ts"), (int, float))]
+        return [s["ts"] for s in said if isinstance(s, dict) and s.get("not_here") is not True and isinstance(s.get("ts"), (int, float))]
     chain = {run: s.get("began_in") or s.get("chain_from") or run for run, s in runs.items()}
     undone = {}                                  # of a whole chain one has the note
     for run, first in chain.items():
@@ -3464,6 +3484,11 @@ def _undo_running_text(run_id: str, busy: str, own: bool, unread: str | None = N
             "stop it again then")
 
 
+def would_undo(p: Paths, run_id: str, **args) -> dict:
+    """What an --apply would do now, before anyone says yes to it."""
+    return _undo(p, run_id, grant_preview=True, **args)
+
+
 def undo_refused(run_id: str, blocked: tuple[str, bool, str | None, str | None]) -> dict:
     """The answer to an --apply that undo_blocked_by stands in the way of; also of a grant that asks for one.
     `running` names only a run that is known to be running, `unreadable` the one whose record cannot be read."""
@@ -3486,7 +3511,7 @@ def undo_exit(out: dict) -> int:
 
 
 def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
-         authorize=None, recover_files: bool = True) -> dict:
+         authorize=None, recover_files: bool = True, still_there: tuple[str, ...] = ()) -> dict:
     """See _undo. #1234: `apply` holds the merge lock of the run's project (landing.landing, which `ccx q accept` and
     `ccx autonomy merge --apply` hold) from its first look at the files to its last record: while an accept's joint
     check runs there, putting files back would change the tree it is checking. Turned away at once then (`busy`,
@@ -3506,7 +3531,7 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
                 with landing.landing(p, Path(repo), what) as not_locked:
                     if authorize is not None:
                         return authorize(not_locked, Path(repo))
-                    out = _undo(p, run_id, apply, wrong, piece)
+                    out = _undo(p, run_id, apply, wrong, piece, still_there=still_there)
                     return {**out, "not_locked": not_locked} if not_locked else out
             except landing.Busy as e:
                 return undo_busy(run_id, e)
@@ -3534,7 +3559,7 @@ def _recovered(p: Paths, repo: Path, names: list[str], locked: bool) -> bool:
 
 def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
           expected_snapshot: str | None = None, check_plan=None, grant_preview: bool = False,
-          recover_files: bool = True) -> dict:
+          recover_files: bool = True, still_there: tuple[str, ...] = ()) -> dict:
     """Put back the files a write run changed. Dry run unless apply. New files are moved aside, not deleted.
     All of it or nothing: what the run changed and somebody changed again since in the same place stops it (`changed_since`); in
     other places only the run's part goes (`joined`). What else appeared or
@@ -3542,6 +3567,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     Undoing is not a verdict by itself (people undo to try again, or to split the work); `wrong` says it was.
     piece: a merged run (`ccx batch --merge`): only the files that piece declared; never a verdict (a verdict is
     per run), and the run is not marked undone (its other pieces stand).
+    still_there: what it changed in a second folder and is there still (undoboth.py): the record says so from its first write on.
     #888: `apply` while the run, or a run that goes on from it, is running is refused before any file is looked at or
     touched (a dry run still works and says so); `ccx stop` first, as the page's Undo button has always required."""
     busy_run = undo_blocked_by(p, run_id)
@@ -4261,6 +4287,8 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                                               or left_ends) and all(
             all((s.get("untracked_marks") or {}).get(n) is not None for n in s.get("untracked") or [] if not n.startswith(".ccx/"))
             and not set(untracked_changed(s)).difference(new_files) for s in of_group)
+        if still_there:
+            done.update(as_before_here=done["as_before"], as_before=False, not_restored=[*done.get("not_restored", []), *still_there])
         atomic_json(p.runs / run_id / "undone.json", done)
         waitlist.settled(p, run_id)
         ledger.append_event(p, {"type": "undo", "run_id": run_id, "reason": "undone", "wrong": wrong,
@@ -4273,6 +4301,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             kept = {k: v for k, v in done.items() if k in happened.UNDO_LISTS}
             atomic_json(p.runs / other / "undone.json",
                         {"ts": time.time(), "wrong": False, "undone_with": run_id, "as_before": done["as_before"], **behind, **kept,
+                         **({"as_before_here": done["as_before_here"]} if still_there else {}),
                          **({"lists_scope": "group"} if kept else {})})
             waitlist.settled(p, other)
             ledger.append_event(p, {"type": "undo", "run_id": other, "reason": "undone", "wrong": False,

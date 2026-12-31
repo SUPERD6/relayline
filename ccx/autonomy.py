@@ -1034,7 +1034,11 @@ def upstream_start(p: Paths, rec: dict, hops: int = 20) -> dict | None:
                     return {"unknown": f"run {name} records no branch reference for its start"}
                 if _is_run_id(rid) and (head := _run_head(p, rid, "undo.json")) and head != sha:
                     return {"unknown": f"run {name} records a different base_sha from its undo snapshot"}
-                return {"sha": sha, "ref": ref, "named": True}
+                parts = rec.get("base_parts")                    # the work of other pieces that it was built on (handon.py)
+                if parts is not None and not (isinstance(parts, list) and parts and all(
+                        isinstance(x, str) and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", x) for x in parts)):
+                    return {"unknown": f"run {name} records no commits for the work that it was built on"}
+                return {"sha": sha, "ref": ref, "named": True, **({"parts": parts} if parts else {})}
             return {"sha": sha, "ref": rec.get("base_ref") or source}
         if rec.get("worktree_base") or not rec.get("resumed_from"):
             return None
@@ -1094,6 +1098,10 @@ def behind_start(repo: Path, target: str, start: dict) -> str | None:
     commits up to that one in too: a pull nobody asked for. -> why not, or None when `target` has the start point.
     N counts the commits of the run's start point (base_sha) that `target` lacks, not the upstream as it is now."""
     sha, name, ref = start["sha"], shown(target), shown(str(start["ref"]))
+    if start.get("parts"):               # joined by ccx when there are several: that commit itself comes in with this work
+        sha = next((x for x in start["parts"] if _git(repo, "merge-base", "--is-ancestor", x, "HEAD")[0]), None)
+        if not sha:
+            return None
     # Both callers merge into the checked-out branch. A short name can also name a tag.
     at = "HEAD" if start.get("named") else target
     rc, n = _git(repo, "rev-list", "--count", f"{at}..{sha}")

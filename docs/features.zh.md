@@ -71,6 +71,37 @@ UI 服务开着时，观察器把新的开始 / 完成状态写成 `kind: run` �
   <img alt="架构图：Claude Code、Codex、DeepSeek 都连到 ccx，谁都能当主导或接活；主导把简报交给另一家在后台跑、交回 JSON；ccx 选模型、重跑验收、请另一家审查，每次派活写一张收据（花费、验收、审查、结论、撤回）进账本，并从各工具自己的会话文件读出共享工作上下文；下面是个人层（hub：共享记忆、技能、MCP、账本）、项目层（.ccx：context.md、日志、对话板、交接、断点、撤回快照、队列）和本机页面 ccx ui（收据、token 去向）。Gemini CLI 只有子智能体适配器，没真跑过" src="assets/architecture-light.svg" width="100%">
 </picture>
 
+## 一件活改两个仓库
+
+```
+cd server
+ccx run --also ../client "把字段 user_name 改名为 login，这边的接口和调用它的客户端一起改"
+ccx undo <run_id> --apply
+```
+
+一个任务、一个 AI、一次运行；它可以改所在文件夹里的文件，也可以改 `--also` 写的那个文件夹里的。
+
+- **结果里写明两边各改了什么**，是 git 看到的，不是 AI 自己说的：回执和 `ccx show` 里有 `"folders": [{"folder", "changed", "new"}, ...]`。
+  第二个仓库里的文件，用 `ccx show 文件` 也查得到是谁改的。
+- **`ccx undo` 两边一起撤，要么都不撤。** 它先看两边；有一边撤不了，就什么都不动，并说明是哪边、为什么。只想撤一边用 `--only 文件夹`；另一边没撤之前，这件活算「撤了一部分」。
+  网页上不撤这种活，只显示该敲的命令。
+- **只有 Codex 和 Claude Code 能做**，不管是你点名还是 ccx 自己挑，额度用完换另一家接着做时也一样。各自只多放行这一个文件夹：Codex 的沙箱照旧开着
+  （两边的 `.git` 都写不了；你自己写在 `[permissions.codex]` 里的参数照旧排在后面生效），Claude Code 用 `--add-dir` 加上它。
+- **第二个仓库和第一个过同样的关**：第一次让 AI 改那里的文件，要等你点头（`ccx held`）；那边有别的活在干、那个项目的自主等级是 L0、
+  或它自带的设置会启动程序，都不开工。那边的 git 设置变了、有人推了它的主分支，也照样报告。
+- **第二个文件夹只能由你在派活的命令里写。** 项目里的文件写不了，ccx 派出去的 AI 也写不了。`ccx resume`、`ccx run --after` 和返工会自动带上它；
+  如果它和上一次运行结束时不一样（你提交过或改过），就停下说明。上一次是半路断掉的（断电、被杀），ccx 只看得出那边有没有新提交，看不出改动是谁做的，会把这一点告诉接手的 AI。
+  如果你只提交了第一个文件夹就接着做，撤回后一次运行时两边都只退到那个时候。
+- **检查通过，还要真测到第二边才算。** `--check` 在第一个文件夹里跑。它过了、第二边又有改动时，ccx 会在两边的副本里拿掉第二边的改动再跑一遍：
+  这时有测试失败，而带着改动的副本里能过，才算数（`reached_beside: yes`）；不然就写「没核实」，并写明原因。这要多跑一两遍检查，不问 AI。所以检查命令要走到另一边去，
+  用从一个文件夹到另一个的相对路径（`../client`），别写完整路径，也别用装着完整路径的变量，比如 `pytest -q && cd ../client && pytest -q`。副本里没有的东西会让它停在「没核实」：
+  `npm test` 要用的 `node_modules` 就被 git 忽略了，写进那个仓库的 `.worktreeinclude`，副本里就有。这件活自己在第二边写过或改过的测试、测试设置和检查脚本也一样，会点名让你看。审查的 AI 会拿到两边的改动。细节见 [check-baseline](check-baseline.zh.md)。
+- 两边必须是两个独立的 git 仓库，谁也不在谁里面。暂时不能和 `--worktree` 一起用。队列（`ccx q`）、`ccx batch`、`ccx way` 和 MCP 派活工具暂时还不能写第二个文件夹。
+
+**实验性**：在 Linux 上用真的 `codex` 0.180.0 和 `claude` 2.1.358 连替身服务试过：两家都改到了两个仓库，`ccx undo` 两边都撤回了；在 Codex 的沙箱里，
+第三个仓库和两边的 `.git` 都写不了。Claude Code 在这里没有沙箱，要让它的读写工具只碰这两个文件夹，得开 `claude_subagent.stay_in_folder`（默认关）。其余用假 CLI 测过；
+还没用真模型试过，也没在 Windows、macOS 上用真工具试过。
+
 ## 给它看一张图
 
 ```
@@ -1196,7 +1227,7 @@ ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
   换几家都还是同一件活、同一个上限（`--max-usd`），换家不重给。第一行写明经过了哪几家、各自为什么停：
   `reassigned claude (out of quota)→codex (out of quota)→antigravity`（收据里的 `went_through`，MCP 派活工具里的 `moved`）。
   都用完时，`quota_no_switch` 写每家怎么停的，以及接过这件活的几家里最早几点重置。没设上限的话，一件活最坏会把你装好的每一家都试一遍。只用假 CLI 试过。
-  打开了 `run.go_on`（出厂关）时，等过一次额度的活会自己接着做，那时每家可以再轮一次（[说明](go-on.zh.md)）；你自己敲 `ccx resume` 也一样。
+  `run.go_on` 设成 `true`（出厂关）时，等过一次额度的活会自己接着做，那时每家可以再轮一次（[说明](go-on.zh.md)）；你自己敲 `ccx resume` 也一样。
 - **没登录的那家跳过。** 算它轮过了，照额度用完的办法换下一家，一开始就派给它的也一样。登录只有你能做，所以收据写明是哪家：
   `needs_login`，第一行也写（`codex looks logged out: log in once with ...`），别家把活做完了也照样写。停下的那家还有程序在跑，就先不换；只是日志里出现了 login 之类的字样、说不准的，也不换，`hint` 会写明。
   到了时间上限（`defaults.timeout_sec`）还在干活的不换家：可能只是活太长。活停在它那里并说清楚。
@@ -1231,7 +1262,7 @@ ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
   （macOS 不让看它自带程序的环境）；Windows 上只认得出最后一次尝试里父进程链没断的。不看的情形：`blocked` 或 `failed` 后升档升到另一家，以及只读的活因额度或满载换家（#2064；只用假 CLI 试过）。
   前一家的 AI 自己不在此列：不管因为什么换，也包括上面两种不看的情形，它没停就不开始下一家。ccx 会等自己启动的那个程序结束；5 秒后还有和它的命令行同名的程序在跑
   （npm 装的 Codex 是一个小程序，再由它启动真正的那个），就谁也不接，`quota_no_switch`、`capacity_recovery` 或 `takeover.not_switched` 会点名。ccx 没能看全所有程序时也一样不换。
-  它还在跑的时候，`ccx resume`、`ccx task resume`、`--carry-on` 和队列也不会接着做这件活；你看过、确认那是别的程序，就给 `ccx resume` 或 `--carry-on` 加 `--not-agent 编号`。Windows 上它启动的程序里不让 ccx 读的会漏看。
+  它还在跑的时候，`ccx resume`、`ccx task resume`、`--carry-on` 和队列也不会接着做这件活；你看过、确认那是别的程序，就给 `ccx resume` 或 `--carry-on` 加 `--not-agent 编号`。能改文件的活里，ccx 看到它还在跑时，同一家的下一步（比如换更强的型号）也不开始，`ccx batch --merge` 后面的几次运行和 `ccx way --preset` 的写文档阶段一样要等。回执的 `needs_lead` 会点名还在跑的 AI，`ccx q run` 的每一行也写同样的话（#2148；只用假 CLI 试过）。Windows 上它启动的程序里不让 ccx 读的会漏看。
 - **自动审查**的审查者额度用完时，不再试共用同一份额度的另一个型号，直接问下一家的审查者；没有别家时审查记 `not-run` 并写明原因。
   （Antigravity 的两份额度算两份。）`[review] mode = "tests"` 时还没做到：那里只问第一个审查者。
 

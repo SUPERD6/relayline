@@ -12,6 +12,7 @@ from unittest import mock
 import pytest
 
 import test_resume_safety_1213 as t13
+from _own_procs import written
 from ccx import learn, ledger, stop
 from ccx.recover import left_running
 from ccx.runners import _proc_scan_unavailable, _win_table, pid_alive, proc_start, unreaped
@@ -553,7 +554,7 @@ class TestResumeAfterTheSubAgentItselfEnded(t13.Base):
         def started():
             f = self.p.runs / run_id / "run.json"
             rec = ledger.read_record(f) if f.exists() else {}
-            return rec.get("pid") and rec.get("session_id") and gc_file.exists() and gc_file.read_text() and rec
+            return rec.get("pid") and rec.get("session_id") and written(gc_file) and rec
         rec = wait_for(started)
         self.assertTrue(rec, "the background run never started its sub-agent")
         gc = int(gc_file.read_text())

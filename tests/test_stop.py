@@ -4,7 +4,7 @@ import subprocess
 import sys
 import time
 
-from _own_procs import end_own
+from _own_procs import end_own, written
 from test_ccx import FAKES, Env, held_for_a_moment
 
 from ccx import ledger
@@ -76,10 +76,10 @@ class TestStop(StopEnv):
     def test_stop_kills_the_tree_and_the_run_records_it_then_resume(self):
         gc = self.work.parent / "grandchild.pid"
         run_id = self.start_bg(FAKE_STATUS="hang", FAKE_HANG_S="90", FAKE_GRANDCHILD=str(gc))
-        rec = wait_for(lambda: (r := self.record(run_id)).get("pid") and r.get("session_id") and gc.exists() and r)
+        rec = wait_for(lambda: (r := self.record(run_id)).get("pid") and r.get("session_id") and written(gc) and r)
         self.assertTrue(rec, "the run never started")
         self.assertTrue(pid_alive(rec["ccx_pid"]))
-        gpid = int(gc.read_text())
+        gpid = int(written(gc))
         self.assertTrue(pid_alive(gpid))
         r = self.ccx("stop", run_id)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

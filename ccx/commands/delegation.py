@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from .. import (allowlist, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson, remotemain,
+from .. import (allowlist, alongside, beside, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson, remotemain,
                personcheck, pictures, plan_check, prepare, printed, quota, quotaprobe, router, usage, wholejob)
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of, require_hub
@@ -622,6 +622,8 @@ def dispatch_op(a, root: Path, *, project: str | None = None, executor: str | No
             payload[key] = getattr(a, key)
     if getattr(a, "no_copy", False):
         payload["no_copy"] = True
+    if getattr(a, "also", None):
+        payload["also"] = str(canonical(a.also))
     if getattr(a, "image", None):
         payload["image"] = pictures.agreed(pictures.named(a))
     return {"kind": "cli_dispatch", "project": project or cwd, "executor": executor, "payload": payload}
@@ -839,13 +841,28 @@ def _ask_the_person(p, a, cfg, before: dict | None, mode: str, *, cap: bool = Fa
         if mode == "write" or cap:
             depth_guard(cfg, p)              # refused in any case: nobody is asked for that
         if mode == "write":
-            onlyperson.first_change((before or {}).get("cwd") or getattr(a, "cwd", None) or os.getcwd())
+            first = (before or {}).get("cwd") or getattr(a, "cwd", None) or os.getcwd()
+            _first_changes([first, *filter(None, [getattr(a, "also", None) or beside.second(before)])])
         if cap:
             jobcost.look(p, before, {**caps(a, cfg), "caps_agreed": agreed}, ask=True, after=a.cmd == "run")
     except (holds.Held, PermissionError, ValueError) as e:
         _bg_refused(p, a, _caller(a.caller), str(e), next_step="do what it says" if isinstance(e, PermissionError) else
                     "tell the person; after their yes run it again")
         raise
+
+
+def _first_changes(folders: list) -> None:
+    """onlyperson.first_change for each, so that whoever is to ask the person hears of both at once."""
+    waits = []
+    for x in folders:
+        try:
+            onlyperson.first_change(x)
+        except holds.Held as e:
+            if not str(e).startswith("held: "):           # they were asked, and it was no yes
+                raise
+            waits.append(str(e))
+    if waits:
+        raise holds.Held(". And ".join(waits))
 
 
 PARTS = range(1, 9)             # so many runs of one step at once are seen; more of them run as well
@@ -896,6 +913,23 @@ def _step_of(p, prev: dict, req=None):
                 raise SessionBusy(f"`ccx task resume {prev['task']}` is going on with step {prev['step']}, which this run was for"
                                   + (f": wait for it with `ccx show {e.run_id} --wait`" if e.run_id else ": `ccx now` lists its run")) from None
         yield
+
+
+def _both(p, a, cfg: dict, auto: dict | None, text: str) -> dict | None:
+    """--also FOLDER: refuse here, before the person is asked and before --bg detaches anything, what the run would refuse
+    (alongside.of looks again). Gives the autonomy level that counts for both folders."""
+    try:
+        if apply_mode(_run_spec(a, text))["mode"] != "write":
+            raise ValueError("--also is for a job that may change files (--mode write); one that only reads can read other folders already")
+        if a.worktree or a.branch is not None or a.from_branch is not None:
+            raise ValueError("--also does not go with --worktree yet, nor with --branch or --from-branch: both folders are worked on where they are")
+        if (to := a.provider or a.to) != "auto" and (why := beside.cannot(to, cfg)):
+            raise ValueError(why)
+        at = alongside.newly(p, cfg, Path(a.cwd or os.getcwd()), a.also)
+    except (OSError, ValueError) as e:           # under --bg a finished record too, for whoever waits for it
+        _bg_refused(p, a, _caller(a.caller), str(e), next_step="put right what it names, then run it again")
+        raise
+    return auto if dry_run_flag(a) else alongside.stricter(p, cfg, auto, at)
 
 
 def pictures_go(a, to: str | None, cfg: dict, p=None, before: dict | None = None) -> None:
@@ -983,7 +1017,7 @@ def _run_task(a, admission, held) -> int:
     folder = Path(a.cwd or os.getcwd())
     branch = None
     background_id = os.environ.get("CCX_RUN_ID")
-    if getattr(a, "from_branch", None) is not None:
+    if getattr(a, "from_branch", None) is not None and not a.also:           # _both refuses the two together
         try:
             pin = os.environ.pop("CCX_BG_BRANCH", None) if background_id else None
             a._branch_preview = branch = branch_start(folder, a.from_branch, mode=apply_mode(_run_spec(a, text))["mode"],
@@ -1000,6 +1034,10 @@ def _run_task(a, admission, held) -> int:
     runs_with = {**vars(a), "check": typed, "mode": apply_mode(_run_spec(a, text))["mode"]} if role else {}
     if not_taken := role and roles.notice(role_settings, runs_with):
         print(f"ccx: {not_taken}", file=sys.stderr, flush=True)
+    if a.also:
+        auto = _both(p, a, cfg, auto, text)
+    elif (its := beside.second(before)) and not dry_run and apply_mode(_run_spec(a, text))["mode"] == "write":
+        auto = alongside.stricter(p, cfg, auto, its)         # the next part of a job that has two folders
     named = getattr(a, "branch", None)
     if (copy := a.worktree and apply_mode(_run_spec(a, text))["mode"] == "write") or named is not None:
         try:                                     # the place and the branch, as the run itself would refuse them, before a yes is used up
@@ -1087,7 +1125,8 @@ def _run_task(a, admission, held) -> int:
     caller = _caller(a.caller)
     spec = _run_spec(a, text)
     if before:                                   # sized by the whole job, which was given out already
-        spec.update(goes_on=True, brief=after.whole(p, before, text), pictures=spec["pictures"] or bool(pictures.rows_of(before)))
+        spec.update(goes_on=True, brief=after.whole(p, before, text), also=bool(beside.second(before)),
+                    pictures=spec["pictures"] or bool(pictures.rows_of(before)))
     if person_named_to(caller, a.to, a.force) and not a.proposal:
         # with --project or --autonomy it is a manager's dispatch, which keeps small work like a lead's (#172): the
         # refusal then says so, as the same words outside a listed project do start (#1662)
@@ -1155,7 +1194,7 @@ def _run_task(a, admission, held) -> int:
             to = kw.get("provider") or kw["to"]
             require_installed(cfg, to)       # #1658: also before a yes is used up
             require_space(cfg, p, Path(a.cwd or os.getcwd()))
-            first = Request(brief=text, images=tuple(a.image or ()), **asked)
+            first = Request(brief=text, also=a.also and Path(a.also), images=tuple(a.image or ()), **asked)
             can_start(first, to, cfg)
             check_left(first, p, cfg, spends_yes=not admission and bool(a.grant is not None or a.approved or person_proposal))
     approved = bool(admission or a.approved or person_proposal)
@@ -1208,7 +1247,8 @@ def _run_task(a, admission, held) -> int:
         plan = {"to": kw["to"], "model": kw.get("model"), "effort": kw.get("effort"), "mode": mode["mode"],
                 **{k: route[k] for k in ("rung", "p", "expected_usd") if route.get(k) is not None},
                 **({"check": a.check} if a.check else {}), **({"budget_usd": a.budget} if a.budget else {}),
-                **({"project": proj["name"]} if proj else {})}
+                **({"project": proj["name"]} if proj else {}),
+                **({"second_folder": str(two)} if (two := canonical(a.also) if a.also else beside.second(before)) else {})}
         stop = autonomy.gate(auto, mode["mode"], approved, plan)
         if stop:
             _bg_refused(p, a, caller, stop["why"], cwd=str(Path(a.cwd or os.getcwd())), to=kw["to"], next_step=stop["next"])
@@ -1250,6 +1290,7 @@ def _run_task(a, admission, held) -> int:
                   user_words_text=admission.files.get("user_words_file") if admission else None,
                   restart_task=admission.files.get("restart_task") if admission else None,
                   before_start=admission.start if admission else None, caps_agreed=bool(admission),
+                  also=a.also and Path(a.also),
                   images=tuple(a.image or ()), pictures=pictures.named(a),
                   progress=not os.environ.get("CCX_RUN_ID"), **asked)    # not the detached child of --bg
     if dry_run:
@@ -1364,6 +1405,7 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
     _out({"dry_run": True, "delegated": False, "to": plan[0]["agent"],
           "planned_first_rung": why["planned_first_rung"], "first_rung": why["first_rung"],
           "rungs": [x["rung"] for x in plan], "mode": req.mode, "rung_why": why,
+          **({"also": str(req.also)} if req.also else {}),
           **({"reviewer": reviewer} if reviewer else {}), **({"job_limits": req.job_limits} if req.job_limits else {}),
           # #1059: only when security.allowed_models limits an agent (without it: no such key, the output as before)
           **({"model_allowlist": req.allowlist_note} if req.allowlist_note is not None else {}),
@@ -1378,7 +1420,7 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
           "hint": "nothing ran; run the same command without --dry-run to delegate it"})
     human_tail([f"Rung: {reasons_text(why)}", "Cost: $0 (dry run, nothing ran)",
                 *([f"Cap: {x['note']}" for x in (unpriced, late) if x]), *([f"Pushing: {pushing}"] if pushing else []),
-                "Next: run the same command without --dry-run"])
+                *([f"Second folder: {req.also}"] if req.also else []), "Next: run the same command without --dry-run"])
     return 0
 
 
@@ -1542,7 +1584,7 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str, begin) -
                   model=model, effort=effort, provider=provider(last),
                   pinned=bool(last.get("pinned")), model_named=bool(model),
                   review=last.get("review_mode") or "auto", reviewer=reviewer_of(load_config(p), last), reviewer_kept=True,
-                  risk=last.get("risk"))
+                  risk=last.get("risk"), also=(two := beside.second(last)) and last.get("mode") != "read" and Path(two) or None)
     # the earlier run's check: a typed one as it was, a plan's resolved again (ccx/plan_check.py::from_record)
     plan_check.take_from_record(req, last, load_config(p))
     inherit(req, last)
@@ -1714,7 +1756,9 @@ def _cmd_task(a, held) -> int:
         except (OSError, ValueError, KeyError):
             rec = {"run_id": last.get("run_id")}
         barred = (joblimits.of(p, rec) or {}).get("not_these") or ()        # ccx's own pick is no word of the person that lets one in again
-        there = pictures.able_first(rec, others(last["to"], load_config(p)), load_config(p))
+        there = pictures.able_first(rec, others(last["to"], cfg := load_config(p)), cfg)
+        if beside.second(rec):
+            there = beside.able(there, cfg)
         to = next((x for x in there if x not in barred), None)
         if to is None:          # no other tool installed: none is named (#1199 step 4)
             kept = [x for x in there if x in barred]
@@ -3020,6 +3064,9 @@ def register(sub) -> None:
                    "named)")
     adv.add_argument("--fork", action="store_true", help="Claude lead -> Claude sub only: start from a copy of "
                    "your whole conversation (full context, costs more per turn)")
+    r.add_argument("--also", metavar="FOLDER", help="a second repository that this one job may change too (Claude Code or "
+                   "Codex): the result names what changed in both, `ccx undo` puts both back, or neither. The check runs in the "
+                   "first one. Not with --worktree")
     r.add_argument("--worktree", action="store_true", help="isolate write task in a git worktree")
     r.add_argument("--no-worktree", dest="worktree", action="store_false", help="override a role's worktree default")
     base = r.add_mutually_exclusive_group()

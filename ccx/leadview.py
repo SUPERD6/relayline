@@ -435,7 +435,7 @@ def line(res: dict) -> dict:
         said = said[: SUMMARY_CHARS - 3] + "..."
     out = {"run_id": res["run_id"], "agent": res.get("agent"), "model": res.get("model"), "ok": bool(res.get("ok")),
            "status": receipt_status(res), "summary": said, "files_changed": res.get("files_changed", [])}
-    for k in ("who_changed", "files_changed_more", "effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "worktree",
+    for k in ("who_changed", "files_changed_more", "effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "folders", "worktree",
               "continued_from", "chain", "escalated", "quota_fallback", "quota_no_switch", "takeover", "capacity_recovery", "role", "role_receipt",
               "went_through", "needs_login", "review_void",
               "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked",
@@ -444,7 +444,7 @@ def line(res: dict) -> dict:
         if res.get(k):
             out[k] = res[k]
     if res.get("worktree_base") == "branch":
-        out.update({k: res[k] for k in ("worktree_base", "base_ref", "base_sha") if k in res})
+        out.update({k: res[k] for k in ("worktree_base", "base_ref", "base_sha", "base_parts") if k in res})
     if res.get("planned_first_rung") and res.get("actual_first_rung") and \
             res["planned_first_rung"] != res["actual_first_rung"]:
         # #379: only when the start moved (strict floor, cheap-first, capacity/quota/model swap); the reasons

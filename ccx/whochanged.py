@@ -13,7 +13,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import keptgit, landed, ledger, notin
+from . import beside, keptgit, landed, ledger, notin
 from .folders import LEFT_OUT
 from .gitpaths import _group, _known, canonical, worktree_repo
 from .notkept import copies
@@ -249,9 +249,11 @@ def _runs(p, top: Path, full: Path, in_git: bool) -> tuple[list[_Run], list[_Run
         folders = list(p.runs.iterdir())
     except FileNotFoundError:
         return [], [], [], [], 0
-    for d in folders:
+    twice = beside.folders(beside.Beside(p.hub))         # what a job did in its second folder is kept apart (ccx/beside.py)
+    for d in [*folders, *twice]:
+        one = p.runs / d.name                            # its record, for both
         try:
-            (d / "run.json").stat()
+            (one / "run.json").stat()
         except (FileNotFoundError, NotADirectoryError):
             continue
         except OSError:
@@ -260,7 +262,9 @@ def _runs(p, top: Path, full: Path, in_git: bool) -> tuple[list[_Run], list[_Run
         snap = notin.snapshot(d)
         if snap.get("repo") and not where(snap["repo"]):
             continue
-        rec = ledger.look_record(d / "run.json", 0)[0]
+        rec = ledger.look_record(one / "run.json", 0)[0]
+        if one != d and beside.second(rec):
+            rec = beside.record(rec)
         if not isinstance(rec, dict):
             known = snap.get("repo") and where(snap["repo"]) != "ask"
             unread += [d.name] if known else []
@@ -304,7 +308,7 @@ def _whereabouts(p, runs: list[_Run], recs: dict, where: dict[str, str]) -> str 
             return "was put into the project folder on the chat page, where ccx commits nothing by itself (收下了，ccx 没有替你提交)"
         if on_page == "unclear":
             return notin.CUT_OFF + " (放到一半断了、只放进来一部分，或者记录坏了)"
-        if by := notin.taken_back(p.runs, recs[r.id], job):
+        if by := notin.taken_back(r.folder.parent, recs[r.id], job):
             return f"taken back{' in its own copy' if notin.project_of(r.rec) else ''} (`ccx undo {by}`) (撤回了)"
         if on_page == "out":
             return "taken back on the chat page (撤回了)"

@@ -206,7 +206,7 @@ def _later(a) -> bool:
     from . import nod, queue, queuerules
     from .config import load_config, paths
     with contextlib.suppress(OSError, ValueError):
-        return ((load_config(paths()).get("run") or {}).get("go_on") is True
+        return ((load_config(paths()).get("run") or {}).get("go_on") in (True, "lists")
                 and bool((yes := nod.standing(queue.load(queuerules.root_of(a)))) and yes.covered))
     return False
 

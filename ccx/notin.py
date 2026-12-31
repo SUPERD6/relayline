@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import events, ledger
+from . import beside, events, ledger
 from .gitpaths import worktree_repo
 from .happened import UNDO_LISTS
 from .jsonfile import atomic_json, read_json
@@ -170,6 +170,12 @@ def _left(snap: dict) -> tuple | None:
 
 
 def only_spoke(run_dir: Path, rec: dict) -> bool:
+    """`_only_spoke`, of both folders of a job that has two."""
+    there = run_dir.parent.parent / beside.FOLDER / run_dir.parent.name / run_dir.name
+    return _only_spoke(run_dir, rec) and (not there.is_dir() or _only_spoke(there, rec, run_dir.parent))
+
+
+def _only_spoke(run_dir: Path, rec: dict, runs: Path | None = None) -> bool:
     """Is it known that this write run changed nothing? As `stands`, for whoever tells how far work is: outside a ccx worktree nobody noted
     how the run found the files, so what it left is held against what the one before it left (workspace.chain_snapshot). It is
     nothing to put files into a project by."""
@@ -190,7 +196,7 @@ def only_spoke(run_dir: Path, rec: dict) -> bool:
         if was := snapshot(run_dir.parent / up):
             return (left := _left(was)) is not None and left == _left(snap)
         try:
-            rec = ledger.read_record(run_dir.parent / up / "run.json")
+            rec = ledger.read_record((runs or run_dir.parent) / up / "run.json")
         except (OSError, ValueError, TypeError, RecursionError):
             return False
     return False
