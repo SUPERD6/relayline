@@ -82,7 +82,7 @@
   let data = null, busy = false, acting = false;
   const TEXT_MAX = 8000, open = {quota: false, pick: false, talk: false, steps: false, raw: false};
   let answer = null, sent = null, pick = {}, own = false, seq = 0, cleared = null, limit = 30;     // what came back, what was sent for it, what was clicked before it, whether the project was picked by hand
-  let jobId = null, job = null, asked = 0, form = null, sending = null, maybe = {}, confirm = null, halted = null;        // halted: stopped to say something, asked as soon as it stands still
+  let jobId = null, job = null, opening = null, form = null, sending = null, maybe = {}, confirm = null, halted = null;        // halted: stopped to say something, asked as soon as it stands still
   const drafts = {}, keyed = new Set();                      // what is being written about a job; where a key was refused, until that went through or was emptied
 
   const name = a => a ? a[0].toUpperCase() + a.slice(1) : t("unsure");
@@ -281,6 +281,7 @@
     if (p.cost?.usd == null) return t(has("cost_" + p.why_cost) ? "cost_" + p.why_cost : "cost_unsure", {who: name(p.by?.agent)});
     return p.cost_low == null ? t("cost", {n: usd(p.cost.usd)}) : t("cost_earlier", {low: usd(p.cost_low), high: usd(p.cost_high), runs: p.cost_runs});
   }
+  function dismissPlan() { reset(); draw(); $("say").focus(); }
   function planCard({plan: p, wish: w}) {
     const who = (x, label, part) => h("button.link", {"data-f": label, "aria-label": t(label, {who: name(x.agent)}), onclick: () => openPick(true, part)}, name(x.agent) + (x.model ? " " + x.model : ""));
     const notes = n => p.notes.includes(n), sp = zh() ? "" : " ", reads = p.mode === "read", first = notes("says_first"), twice = p.same_as;
@@ -296,7 +297,7 @@
         h("button", {class: twice ? "" : "primary", "data-f": "start", "data-busy": "", onclick: () => busy || start(false)}, t(twice ? "once_more" : first ? "tell_first" : "start")),
         !w.tell_first && !reads && !twice && h("button", {"data-f": "first", "data-busy": "", onclick: () => busy || start(true)}, t("tell_first")),
         reads && !first && h("button", {"data-f": "write", "data-busy": "", onclick: () => busy || choose({mode: "write"})}, t("let_change")),
-        h("button.quiet", {"data-f": "never", onclick: () => { reset(); draw(); $("say").focus(); }}, t("never"))));
+        h("button.quiet", {"data-f": "never", onclick: dismissPlan}, t("never"))));
   }
   const option = (o, i, click) => h("div", h("button", {class: o.recommended ? "primary" : "", "data-f": "o" + i, "data-busy": "", onclick: () => busy || click(o)}, o.say + (o.recommended ? (zh() ? `（${t("suggested")}）` : ` (${t("suggested")})`) : "")));
   function askCard(q) {
@@ -365,7 +366,7 @@
   /* A request to change files: here it can always be turned down, and allowed only where nothing has to be typed for that. */
   const lets = n => n?.kind === "only_you" && !!n.options?.some(o => o.key === "write"), onlyNo = n => n.kind === "only_you" && n.options?.length > 0 && !lets(n);
   const replies = (n, write) => h("div.opts", (n.options || []).map((o, i) => option(o, n.id + i, () => act("answer", {need: n.id, option: o.key}))), n.in_words && h("button.primary", {"data-f": "own" + n.id, onclick: write}, t("answer_own")));
-  const loose = n => h("li.card.ask", asks(n), replies(n, () => { asked++; jobId = job = null; form = {job: n.id, kind: "answer", need: n.id, loose: n}; draw(); $("words").focus(); }));
+  const loose = n => h("li.card.ask", asks(n), replies(n, () => { opening = jobId = job = null; form = {job: n.id, kind: "answer", need: n.id, loose: n}; draw(); $("words").focus(); }));
   function list() {
     const running = data.jobs.filter(j => j.state === "running"), places = [...new Set(running.map(j => j.project))], alone = data.needs.filter(n => !data.jobs.some(j => j.need === n.id));
     const odd = data.unread?.length > 0 && h("p.note", t("unread"));
@@ -386,18 +387,28 @@
 
   /* ---- one job. Every button is about the job that is shown, also while another one is being fetched. */
   async function show(id) {
-    const mine = ++asked;
-    jobId = id;
+    // Keep polling the displayed job until the new one arrives. Escape can discard just this request.
+    const mine = opening = {id};
     try {
-      const j = await call("job", {id});
-      if (mine !== asked) return;
+      let j;
+      do {
+        mine.changed = false;
+        j = await call("job", {id});
+        if (mine !== opening) return;
+      } while (mine.changed);   // a poll saw this job change while its detail was on the way
+      jobId = id;
       if (job?.job.id !== id || (j.job.changed_at || 0) >= (job.job.changed_at || 0)) job = j;       // the list may have brought a newer one meanwhile
       form = null;
-    } catch (e) { if (mine !== asked) return; oops(e); jobId = job = null; }
+    } catch (e) {
+      // A failed switch must not detach a draft from the job still on screen.
+      if (mine === opening) { opening = null; oops(e); }
+      return;
+    }
+    opening = null;
     draw();
     if (jobId) { $("job").scrollTop = 0; $("job").focus({preventScroll: true}); if (innerWidth <= 1000) scrollTo(0, 0); }
   }
-  function hide() { const was = jobId; asked++; jobId = job = form = null; draw(); [...$("jobs").querySelectorAll("[data-f]")].find(n => n.dataset.f === was)?.focus(); }
+  function hide() { const was = jobId; opening = jobId = job = form = null; draw(); [...$("jobs").querySelectorAll("[data-f]")].find(n => n.dataset.f === was)?.focus(); }
   /* What was sent from a box last, by its key; what was written in it since: what was added, or all of it where the sent words are not there.
      anew: the box was emptied since, or all that was sent was put over: what is in it now is new, however it begins. */
   const onItsWay = {};
@@ -475,18 +486,39 @@
   /* Does its button take files that it changed? Then the page says how sure they are, whatever else it waits for. */
   const takes = j => j.can.includes("accept") && (j.mode !== "read" || ["no", "unknown"].includes(j.in_folder)),
     unseen = j => j.proof === "not_reviewed" || j.proof === "unfinished" && j.mode !== "read" && !["passed", "skipped"].includes(j.review);
-  function buttons(j) {
+  // Older replies use "skipped" for both an explicit policy skip and no review record.
+  function unknownSkip(d) {
+    return d.job.mode === "write" && d.job.review === "skipped" && d.review_gap == null && d.acceptance_hint == null;
+  }
+  function needsCheck(d) {
+    const j = d.job;
+    const incomplete = unknownSkip(d) || (d.acceptance_hint != null && d.acceptance_hint !== "ready");
+    // The two other pages go by these two alone. Its button then still says that nobody reviewed it. This page has the
+    // whole job in one place: what an earlier round was found to have and nobody looked at again counts here too, and so
+    // does a later round that ended with a question.
+    const enough = d.acceptance_hint === "ready" && d.review_gap === false;
+    return takes(j) && (incomplete || d.review_gap || j.check !== "passed" || !["reviewed", "own_word", enough && "not_reviewed"].includes(j.proof) ||
+      !["passed", "skipped", enough && "missing"].includes(j.review) || ODD.includes(j.state) || (d.findings || []).some(f => f.fixed !== "yes"));
+  }
+  const onlyAsks = d => d.job.can.includes("answer") && d.job.check === "passed" && d.acceptance_hint === "ready" && d.review_gap === false && !(d.findings || []).some(f => f.fixed !== "yes");
+  function buttons(j, exception) {
     const id = j.id, can = a => j.can.includes(a), b = (f, label, click, cls = "") => h("button" + cls, {"data-f": f, "data-busy": "", onclick: click}, t(label));
     const waits = data.needs.find(n => n.id === j.need)?.kind === "out_of_quota", seen = {job: id, seen: j.rev}, over = !waits && !["stopped", "interrupted", "not_started"].includes(j.state);
-    return [can("accept") && b("accept", !takes(j) ? "got_it" : unseen(j) ? "accept_unreviewed" : "accept", () => act("accept", {...seen, ok: true}), can("answer") || waits ? "" : ".primary"),      // its question, or going on, comes first
-      can("go_on") && [!over && b("goon", "go_on", () => act("go_on", seen), ".primary"), b("more", over ? "more" : "go_on_say", () => openForm(job, "go_on"))], can("go_on") && (over || j.state === "not_started") && j.mode === "read" && !lets(data.needs.find(n => n.id === j.need)) && b("change", "now_change", () => act("go_on", {...seen, mode: "write"})),
+    const label = !takes(j) ? "got_it" : unseen(j) ? "accept_unreviewed" : exception ? "accept_anyway" : "accept";
+    const accept = can("accept") && b("accept", label, () => act("accept", {...seen, ok: true}), exception || can("answer") || !over ? "" : ".primary");       // its question, or going on, comes first
+    const more = can("go_on") && [!over && b("goon", "go_on", () => act("go_on", seen), ".primary"),
+      b("more", over ? "more" : "go_on_say", () => openForm(job, "go_on"), exception && over && !can("answer") ? ".primary" : "")];
+    return [...(exception ? [more, accept] : [accept, more]),
+      can("go_on") && (over || j.state === "not_started") && j.mode === "read" && !lets(data.needs.find(n => n.id === j.need)) && b("change", "now_change", () => act("go_on", {...seen, mode: "write"})),
       can("undo") && b("undo", "undo", () => act("undo", seen)), can("bring_back") && b("restore", "restore", () => act("undo", {...seen, back: true})), can("stop") && !j.stopping && [b("stop", "stop", () => act("stop", {job: id})), b("stopsay", "stop_say", async () => { if (await act("stop", {job: id})) { halted = id; draw(); } })]].filter(Boolean);
   }
   const event = e => h("li", h("b", word("step_", e.what)), " ", [e.by ? name(e.by.agent) : word("by_", e.who), e.at && when(e.at)].filter(Boolean).join(" · "), e.say && [colon(), e.say], e.ok === false && [" ", h("span.tag.bad", t("not_ok"))]);
   const heed = d => d.heed && h("div.proof.warm", d.heed.split("\n").map(x => h("div", x)));
   function result(d) {
     const j = d.job, tone = j.proof === "reviewed" ? "good" : j.proof === "failed" ? "bad" : "warm", found = d.findings || [], looked = ["passed", "issues", "not_independent", "part"].includes(j.review);
-    const review = d.reviewer_said ? (j.reviewer ? name(j.reviewer.agent) + colon() : "") + d.reviewer_said : looked ? word("review_", j.review) : d.why_review && j.proof !== "not_reviewed" ? word("no_rev_", d.why_review) + (["small", "if_big"].includes(d.why_review) && j.check !== "unconfirmed" ? (zh() ? "" : " ") + t(j.check === "missing" ? "not_tested" : "only_tested") : "") : "";
+    const review = j.mode === "write" && j.review === "skipped" && d.review_gap && [null, undefined, "small"].includes(d.why_review)      // no reason is known
+      ? t("review_unrecorded")
+      : d.reviewer_said ? (j.reviewer ? name(j.reviewer.agent) + colon() : "") + d.reviewer_said : looked ? word("review_", j.review) : d.why_review && j.proof !== "not_reviewed" ? word("no_rev_", d.why_review) + (["small", "if_big"].includes(d.why_review) && j.check !== "unconfirmed" ? (zh() ? "" : " ") + t(j.check === "missing" ? "not_tested" : "only_tested") : "") : "";
     return [(ODD.includes(j.state) || d.problem) && h("div.proof.bad", ODD.includes(j.state) && h("b", word("state_", j.state)), d.problem), proof(j) !== "read_only" && h("div.proof", {class: tone}, h("b", word("proof_", j.proof)), j.proof_why), heed(d),
       d.said && h("div", h("h3", t("said", {who: name(j.by?.agent)})), h("p", d.said)),
       j.mode !== "read" && !["not_yet", "read_only"].includes(proof(j)) && h("div", {"data-f": "tests"}, h("h3", t("tests")), h("p", word("check_", j.check), d.check_ran && h("small", " ", d.check_ran)), d.reached && h("p", word("reached_", d.reached))),
@@ -502,11 +534,14 @@
   }
   const jobHead = (title, close) => h("div.jobhead", h("h2", title), h("button.quiet", {"data-f": "close", onclick: close}, t(innerWidth <= 1000 ? "back" : "close")));
   function jobTop() {
-    const j = job.job, need = j.need && data.needs.find(n => n.id === j.need), over = !j.need && !["running", "stopped", "needs_the_person"].includes(j.state), acts = buttons(j);
+    const j = job.job, need = j.need && data.needs.find(n => n.id === j.need), over = !j.need && !["running", "stopped", "needs_the_person"].includes(j.state);
+    const exception = needsCheck(job), acts = buttons(j, exception);
     return [jobHead(j.title, hide),
       h("p.small", [j.by && [name(j.by.agent), j.by.model].filter(Boolean).join(" "), place(j.project), age(j)].filter(Boolean).join(" · "), j.moved && [h("br"), moved(j)]),
       job.asked && job.asked !== j.title && h("div.mine", job.asked),
       need && needCard(need, j), j.state === "running" && h("div", h("h3", t("so_far")), way(j)), j.state === "stopped" && h("p", t("stopped_line")), over || takes(j) ? result(job) : heed(job),
+      exception && !form && h("p.proof.warm",
+        onlyAsks(job) ? t("before_question") : [t(unknownSkip(job) ? "before_unknown_skip" : job.acceptance_hint === "coverage" ? "before_coverage" : job.acceptance_hint === "edited_tests" ? "before_edited_tests" : "before_override"), " ", t(j.in_folder === "yes" ? "override_here" : "override_files")]),
       confirm && confirm.job === j.id ? confirmCard(confirm) : !form && acts.length > 0 && h("div.acts", acts)];
   }
   /* A long text of the job as it is, a part at a time; which there are the interface says when asked. */
@@ -574,8 +609,20 @@
     try {
       const [next, one] = await Promise.all([call("look", {limit}), id && call("job", {id}).catch(e => { if (e.code !== "not_found") throw e; return null; })]);
       if (mine !== loads) return;                            // a later one is on its way
+      const row = (index, target) => JSON.stringify(index?.jobs?.find(j => j.id === target));
+      const changed = target => row(data, target) !== row(next, target);
+      // A switch can finish before this poll (reload the newly displayed job) or after it (reread on arrival).
+      if (jobId && jobId !== id && changed(jobId)) return load();
+      if (opening && changed(opening.id)) opening.changed = true;
       data = {projects: [], agents: [], jobs: [], needs: [], ...next}; offline(null);
-      if (id && id === jobId && (job || one)) { if (one) job = one; else { hide(); toast(t("e_not_found")); } }
+      if (id && id === jobId && (job || one)) {
+        if (one) job = one;
+        else {
+          if (opening) jobId = job = form = null;     // losing the old job does not cancel the new one
+          else hide();
+          toast(t("e_not_found"));
+        }
+      }
       draw();
     } catch (e) { if (mine === loads) offline(e); }
   }
@@ -651,8 +698,16 @@
   $("lang").addEventListener("click", () => { lang = zh() ? "en" : "zh"; store(localStorage, "ccx-chat-lang", lang); draw(); load(); const same = () => { if (answer && !answer.secret) again(); }; if (busy) later.push(same); else same(); });
   $("theme").addEventListener("click", () => { root.dataset.theme = dark() ? "light" : "dark"; store(localStorage, "ccx-chat-theme", root.dataset.theme); draw(); });
   document.addEventListener("keydown", e => {
-    if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
-    if (open.pick) { openPick(false); $("who").focus(); } else if (form) closeForm(); else if (jobId) hide();
+    if (e.key !== "Escape" || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229 || composing?.isConnected) return;
+    if (opening) { opening = null; return; }
+    // The job can cover the composer on a small screen or sit beside it on a wide one.
+    if ((form || jobId) && !$("top").contains(e.target)) {
+      if (form) closeForm(); else hide();
+    } else if (open.pick) {
+      openPick(false); $("who").focus();
+    } else if (answer?.plan && document.activeElement.closest("#box, #reply > .card:not(.ask)")) {
+      dismissPlan();
+    }
   });
   root.dataset.theme = store(localStorage, "ccx-chat-theme") || (matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light");
 

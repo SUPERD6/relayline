@@ -12,7 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_ccx import ROOT, Env  # noqa: E402
 
-from ccx import leadview  # noqa: E402
+from ccx import assessment, leadview  # noqa: E402
 
 PASSED = {"run_id": "r1", "agent": "codex", "tier": "T1", "model": "m/low", "ok": True, "status": "done",
           "summary": "added x", "files_changed": ["a.py"], "verification": "pytest ok", "open_questions": [],
@@ -20,6 +20,30 @@ PASSED = {"run_id": "r1", "agent": "codex", "tier": "T1", "model": "m/low", "ok"
           "review": {"verdict": "pass", "by": "claude:sonnet", "usd": 0.01},
           "check": {"cmd": "pytest -q", "passed": True, "exit": 0}, "route": {"rung": "T1"},
           "recap": "ccx run r1: status=done ok=true check=passed review=pass cost=~$0.01; next: ccx show r1"}
+
+
+class TestAcceptanceHint(unittest.TestCase):
+    """What the pages offer first. Never what they allow."""
+    def test_no_review_is_a_gap_only_where_one_was_due(self):
+        ok, weak = {"cmd": "pytest -q", "passed": True, "exit": 0}, {"cmd": "true", "passed": True, "exit": 0, "unchanged_tree": True}
+        base = {"run_id": "r1", "kind": "ok", "state": "finished", "ok": True, "result": {"status": "done"}}
+        for want, rec in (("ready", {"mode": "write", "check": ok, "review_mode": "auto"}),
+                          ("ready", {"mode": "write", "check": ok, "review_mode": "off"}),
+                          ("verify", {"mode": "write", "check": ok, "review_mode": "on"}),
+                          ("verify", {"mode": "write", "check": weak, "review_mode": "auto"}),
+                          ("verify", {"mode": "write", "review_mode": "auto"}),
+                          ("verify", {"mode": "write", "check": ok, "review_mode": "auto", "review": {"verdict": "not-run", "error": "x"}}),
+                          ("coverage", {"mode": "write", "check": {**ok, "covers": {"unknown": "not python"}}, "review_mode": "auto"}),
+                          ("edited_tests", {"mode": "write", "check": ok, "review_mode": "auto", "edited_tests": ["t.py"]}),
+                          ("ready", {"mode": "read"}),                        # an answer: no files, so nothing to check
+                          ("verify", {"mode": "read", "result": {"status": "done", "files_changed": ["a.py"]}}),
+                          ("ready", {"mode": "write", "check": ok}),          # an older record: taken for `auto`, as elsewhere
+                          ("verify", {"mode": "write", "check": ok, "review_mode": "auto",
+                                      "review": {"verdict": "not-run", "error": assessment.NO_REVIEWER}}),
+                          ("verify", {"mode": "read", "check": {**ok, "passed": False, "exit": 1}}),
+                          ("verify", {"mode": "read", "result": {"status": "partial"}})):
+            with self.subTest(want=want, rec=rec):
+                self.assertEqual(leadview.acceptance_hint({**base, **rec}), want)
 
 
 class TestClean(unittest.TestCase):

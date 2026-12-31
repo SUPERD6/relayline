@@ -207,6 +207,8 @@ MCP 和 v1 的游标不能混用。各自把上次返回的 `upto` 作为下次�
 | `problem` | `text`, 可能没有 | 没做成的原因 |
 | `heed` | `text`, 可能没有 | 还要知道的：可能扣了包月以外的钱、用了没拿真账号试过的 AI、有一道限制没管住、远端主线期间动过或没核对、收下的记录坏了或没了、旧版 ccx 收下时漏了几个文件 |
 | `why_review` | `word:why_review`, 可能没有 | 为什么审，或为什么没审 |
+| `acceptance_hint` | `word:acceptance_hint`, 可能没有 | 根据交付记录建议的下一步。可用操作仍以 job.can 为准。 |
+| `review_gap` | `flag`, 可能没有 | 验收前是否需要补查复核情况。写任务要有复核通过、按规则跳过的记录，或在没有发起也没有要求复核时检查已通过。此提示不改变可用操作。 |
 | `files` | `list:file`, 可能没有 | 最多列 200 个，总数看 job.files；没有是「不知道」，不是「没改」 |
 | `files_from` | `word:files_from`, 可能没有 | 文件清单从哪来 |
 | `check_ran` | `text`, 可能没有 | 跑的是哪个检查 |
@@ -782,6 +784,17 @@ ccx 认识的一个项目。
 | `read` | 只看不改 |
 | `best_placed` | 有额度，这类活做得好 |
 | `only_one` | 现在只有它能干 |
+
+### `word:acceptance_hint`
+
+验收交付前的建议。以后可能加词。
+
+| 词 | 意思 |
+|---|---|
+| `ready` | 可以判断是否验收 |
+| `verify` | 先核对验证结果 |
+| `coverage` | 先核对测试覆盖了哪些改动 |
+| `edited_tests` | 先核对已有测试的改动 |
 
 ### `word:why_review`
 

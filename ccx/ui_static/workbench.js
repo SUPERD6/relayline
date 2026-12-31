@@ -176,7 +176,8 @@
                      "Cannot confirm whether this was written. Check the records first (refresh, or ccx show / ccx board): do not just press it again."]
   };
   const noteWhy = {
-    unverified:["没有能作数的检查。验收前请写下你核对了什么。","No check that counts passed. Write what you checked before accepting."],
+    answer:["没有跑检查。请写一句你看过什么。","No check ran. Write what you looked at."],
+    unverified:["验证不完整。例外验收前请写下你核对了什么。","Verification is incomplete. Write what you checked before accepting anyway."],
     version_changed:["现在的文件和检查时那一版不一样。验收前请写下你看过哪些改动。","The files now differ from the checked version. Write which changes you looked at."],
     version_unknown:["没法核对现在的文件是不是检查过的那一版。验收前请写下你核对了什么。","Cannot tell whether the files now are the checked version. Write what you checked."]
   };
@@ -461,6 +462,7 @@
   }
   function renderList() {
     if (!data) return;
+    const focused = document.activeElement;
     const rows = data.tasks.filter(r => !project || r.project === project);
     seenBar(rows);
     renderHealthBar();
@@ -506,6 +508,16 @@
         list.push(blank);
       }
       $("tasks").replaceChildren(...left,...list);
+      // Tab can be on a different task from the one shown in the detail pane.
+      const key = focused?.dataset?.key;
+      if (key) focusTask(list.find(b=>b.dataset.key===key), {preventScroll:true});
+    }
+    if (!existing && selected) {
+      const showing = body.classList.contains("showItem");
+      // Keep focus in the search box or sidebar if it was the filter that changed.
+      if ((showing && focused === body) || (focused && $("detail").contains(focused))) returnToTasks();
+      else body.classList.remove("showItem");
+      if (showing && active) toast(t("原记录已不在列表。","The previous item left the list."));
     }
     if (!active) {
       destroyStream();
@@ -513,10 +525,6 @@
       if (location.hash.startsWith("#task=")) history.replaceState(null,"",location.pathname+location.search);
       $("detail").replaceChildren(empty(t("未选中任务","No task selected"),t("选择左侧项目或查看所有任务。","Choose a project or view all tasks."),"layers"));
       return;
-    }
-    if (!existing && selected && body.classList.contains("showItem")) {
-      body.classList.remove("showItem");
-      toast(t("原记录已不在列表。","The previous item left the list."));
     }
     if (selected !== active.key || detail?.revision !== active.revision || detail?.status !== active.status ||
         detail?.heartbeat !== active.heartbeat || detail?.at !== active.at ||
@@ -542,6 +550,8 @@
       detail = null;
       $("detail").replaceChildren(empty(t("正在读取","Loading"),row.title,"clock"));
     }
+    // Move focus on entry only. A response arriving after Escape must not take it back.
+    if (user) $("detail").focus({preventScroll:true});
     try {
       const info = await request(api+"/"+row.key);
       if (id !== generation) return;
@@ -549,7 +559,6 @@
       if (info.key !== row.key || info.revision !== row.revision || info.status !== row.status) throw Error("changed");
       detail = info;
       panel();
-      if (user) $("detail").focus({preventScroll:true});
     } catch(e) {
       if (id !== generation) return;
       if ((preserveStream || quiet) && (e.message === "changed" || document.activeElement?.id === "draft")) {
@@ -564,11 +573,15 @@
     }
   }
 
+  function focusTask(task = $("tasks").querySelector(".task[aria-current=true]"), how) {
+    (task?.offsetWidth && !task.disabled ? task : $("query")).focus(how);
+  }
+  function returnToTasks() {
+    body.classList.remove("showItem");
+    focusTask();
+  }
   function back() {
-    return button(t("任务列表","Tasks"),"back",()=>{
-      body.classList.remove("showItem");
-      document.querySelector(".task[aria-current=true]")?.focus();
-    },"back");
+    return button(t("任务列表","Tasks"),"back",returnToTasks,"back");
   }
   function block(title, ...children) {
     const box = dom("div","block");
@@ -599,9 +612,10 @@
   }
   const guidance = {
     review:["请查看检查范围、改动和复核意见，再判断是否收下。","Inspect the checks, changes and review before deciding."],
-    unverified:["缺少独立通过的证据。手动收下前，请写下你核对了什么。","No independent pass. Describe what you verified before accepting."],
+    answer:["这是只读的回答：没改文件，也没跑检查。看过回答再决定。","A read-only answer: it changed no files and no check ran. Read it, then decide."],
+    unverified:["验证不完整。请先补齐检查或复核，必要时退回。","Verification is incomplete. Get the missing checks or review first, or return the work."],
     partial:["助手只完成了一部分。核对剩余工作，再从原任务接手。","Only part was delivered. Check the remaining work before resuming."],
-    rework:["检查或复核没有通过，暂不能验收。请先检查下方记录。","A check or review is incomplete or failed. Inspect the evidence."],
+    rework:["检查或复核有问题，或证据不全。请先核对复核意见和文件差异，修好或补查后再验收。","Checks or review failed or are incomplete. Inspect the findings and file changes, then fix or verify the work first."],
     blocked:["核对依赖、环境或未合入的工作分支，再继续。","Check dependencies, environment or outstanding worktree changes."],
     stale:["无法确认是否仍在写文件。先核对原进程和工作目录，避免重复启动。","The original writer may still be active. Inspect its process and workspace before restarting."],
     conflict:["运行、账本或队列记录不一致。请先在原项目核对。","Run, ledger or queue records disagree. Reconcile them in the original project."],
@@ -621,7 +635,18 @@
       (r.answer_with.includes("--brief-file FILE")
         ? t(" 回答以后它才接着做。请把回答写进一个文本文件，再在它的项目里打开命令行，输入这条命令，把 FILE 换成那个文件的路径："," It goes on when you answer. Write the answer in a text file, open a terminal in its project and type this, with the path of that file in place of FILE: ")
         : t(" 回答以后它才接着做。请在它的项目里打开命令行，把回答写进引号里："," It goes on when you answer. Open a terminal in its project and write the answer between the quotes: "))+r.answer_with;
-    if (!r.to_land) return t(...guidance[r.status]);
+    const incomplete = r.acceptance_hint==="coverage" ? t("检查已通过，但覆盖范围未知。请先核对测试是否覆盖本次改动。",
+        "Checks passed, but coverage is unknown. Check whether the tests cover these changes first.") :
+      r.acceptance_hint==="edited_tests" ? t("已有测试被修改。请先核对测试差异，确认原有要求仍被验证。",
+        "Existing tests changed. Inspect the test diff and confirm the original requirements are still covered.") :
+      r.review_gap && r.facts.review==="missing" && r.facts.check==="passed"
+      ? t("验证不完整。检查已通过，但没有复核或按规则跳过的记录。请先补复核。",
+          "Verification is incomplete. Checks passed, but no review or policy skip was recorded. Get a review first.")
+      : t(...guidance.unverified);
+    if (!r.to_land) return readyToAccept(r) ? t(...guidance[r.status==="unverified" ? "answer" : "review"]) : ["review","unverified"].includes(r.status) ? incomplete : t(...guidance[r.status]);
+    if (r.facts.decision!=="accepted" && (r.status==="unverified" || r.acceptance_hint!=="ready"))
+      return incomplete+t("没有合并记录，所以不能在这里验收。核对后要合并，请在命令行运行：",
+        " There is no record of a merge, so this piece cannot be accepted here. After checking, merge it in a terminal with ")+r.to_land;
     return r.facts.decision==="accepted" ?
       t("你已经验收，但没有合并记录，改动可能还只在它自己的分支上。要合并，请在命令行运行：",
         "You accepted this piece, but there is no record of a merge: its changes may still be only on its own branch. To merge it, run in a terminal: ")+r.to_land :
@@ -635,6 +660,8 @@
   }
   // What waits for the person: write a reply, or accept / return, after a preview. Nothing is written here.
   const waits = r => r.status==="asks" || r.status==="stuck";
+  // "unverified" and ready: an answer that changed no files, so there was nothing to check.
+  const readyToAccept = r => ["review","unverified"].includes(r.status) && r.acceptance_hint==="ready";
   function decision(r) {
     // Only a question (asks) or a stopped thread (stuck) waits for the person; any other message may be answered.
     const msg = r.source==="message", waiting = msg && waits(r), box=dom("div","panel"+(waiting?" question":""));
@@ -650,9 +677,11 @@
     const hint = dom("p","small hint",msg ?
       t("写进本项目的留言板，回给 "+name(r.to)+"、回答 #"+r.message_id+"。对方下次读留言板时会看到；这里不知道对方读没读。",
         "Written to this project's board, to "+name(r.to)+", answering #"+r.message_id+". They see it when they next read the board; this page cannot tell whether they did.") :
-      !r.actions.includes("accept") ? t("这条现在不能验收，只能退回：写要改什么（必填）。","This one cannot be accepted now, only returned: write what should change (required).") :
-      t("验收：写你核对了什么"+(r.status==="unverified" ? "（这条没有通过的检查，必填）" : "（可不填）")+"。退回：写要改什么（必填）。",
-        "Accept: what you checked"+(r.status==="unverified" ? " (required: no passed check)" : " (optional)")+". Return: what should change (required)."));
+      !r.actions.includes("accept") ? t("工作台这里只能退回。请写明要改什么，退回后需另行安排返工。","Here the workbench only allows a return. Write what to change, then arrange the rework separately.") :
+      readyToAccept(r) && r.status==="unverified" ? t("验收请写一句你看过什么。退回时写明要改什么。","To accept, say what you looked at. For a return, describe what to change.") :
+      r.status==="unverified" ? t("退回请写明要改什么。例外验收必须写明你核对了什么。","For a return, describe what to change. To accept anyway, explain what you verified.") :
+      t("验收时可写下你核对了什么，版本有变化或无法核对时必填。退回时必须写明要改什么。",
+        "A note is required if the version changed or cannot be checked. For a return, describe what to change."));
     hint.id = "draftHint"; input.setAttribute("aria-describedby","draftHint draftError");
     // the version as recorded now: a preview in between may have moved it on
     // a draft already removed (written, or discarded) starts again from the record as it is now
@@ -675,8 +704,10 @@
     const buttons = [];
     const add = (verb, ...args) => { const b = button(...args); b.dataset.action = "preview"; b.dataset.verb = verb; b.disabled = !online; buttons.push(b); };
     if (msg) add("reply",t("预览回复","Preview reply"),"primary",()=>preview(r,"reply"),"message");
-    if (r.actions.includes("accept")) add("accept",t("预览验收","Preview accept"),"primary",()=>preview(r,"accept"),"check");
-    if (r.actions.includes("reject")) add("reject",t("预览退回","Preview return"),"reject",()=>preview(r,"reject"),"back");
+    const ready = r.actions.includes("accept") && readyToAccept(r);
+    if (ready) add("accept",t("预览验收","Preview accept"),"primary",()=>preview(r,"accept"),"check");
+    if (r.actions.includes("reject")) add("reject",t("预览退回","Preview return"),ready ? "reject" : "primary",()=>preview(r,"reject"),"back");
+    if (!ready && r.actions.includes("accept")) add("accept",t("预览例外验收","Preview accepting anyway"),"",()=>preview(r,"accept"));
     box.append(actionRow(...buttons),
       dom("p","small hint",t("预览不写任何东西；确认后才写，不会启动助手，也不花钱。","A preview writes nothing; only the confirmation writes, and it starts no agent and costs nothing.")),
       noteBox(r.key), ...unsentBlocks(r.key));
@@ -964,7 +995,9 @@
   }
   function showPreview(p) {
     const reply = p.action==="reply", accept = p.action==="accept";
-    $("confirmTitle").textContent = reply ? t("确认回复","Confirm reply") : accept ? t("确认验收","Confirm accept") : t("确认退回","Confirm return");
+    const answer = readyToAccept(job.row) && p.note_why==="unverified";       // needs a note like the others, but is no exception
+    const exception = accept && !answer && (!!p.note_why || !readyToAccept(job.row));
+    $("confirmTitle").textContent = exception ? t("确认例外验收","Confirm accepting anyway") : reply ? t("确认回复","Confirm reply") : accept ? t("确认验收","Confirm accept") : t("确认退回","Confirm return");
     const box = $("preview"); box.replaceChildren();
     box.append(line(t("项目","Project"),p.project), line(t("任务","Item"),reply ? p.thread+" · #"+p.message_id : p.title));
     box.append(line(t("对谁","To"),reply ? name(p.to)+t("（回答 #"," (answering #")+p.message_id+t("）",")") :
@@ -978,7 +1011,7 @@
       same:t("现在的文件就是检查过的那一版","The files now are the checked version"),
       changed:t("现在的文件和检查时不一样","The files now differ from the checked version"),
       unknown:t("没法核对现在的文件","Cannot compare the files now")})[p.version]));
-    if (accept && Object.hasOwn(noteWhy,p.note_why)) box.append(line(t("为什么要写说明","Why a note is needed"),t(...noteWhy[p.note_why])));
+    if (accept && Object.hasOwn(noteWhy,p.note_why)) box.append(line(t("为什么要写说明","Why a note is needed"),t(...noteWhy[answer ? "answer" : p.note_why])));
     const effects = dom("ul"), ok = accept;
     const said2 = {
       board:waits(p) ? t("在项目留言板加一条你的回复。这个问题不再显示为等你答复。","Adds your reply to the project board. The question stops waiting for you.") :
@@ -1002,8 +1035,8 @@
                               "The confirmation lasts "+Math.round(p.ttl_s/60)+" minutes.")));
     $("confirmError").textContent = "";
     setLabel($("cancel"),t("取消","Cancel"));
-    setLabel($("commit"),reply ? t("确认回复","Send reply") : accept ? t("确认验收","Accept") : t("确认退回","Return"));
-    $("commit").className = p.action==="reject" ? "danger" : "primary";
+    setLabel($("commit"),exception ? t("确认例外验收","Accept anyway") : reply ? t("确认回复","Send reply") : accept ? t("确认验收","Accept") : t("确认退回","Return"));
+    $("commit").className = p.action==="reject" ? "danger" : exception ? "" : "primary";
     $("commit").disabled = false; $("cancel").disabled = false;
     $("confirm").showModal(); $("cancel").focus();
   }
@@ -1091,11 +1124,17 @@
   $("menu").onclick=()=>{ body.classList.toggle("showMenu"); body.classList.remove("showItem"); };
   document.addEventListener("keydown",e=>{
     if (saving && e.key==="Escape") { e.preventDefault(); e.stopPropagation(); return; }
-    if ($("confirm").open || ["INPUT","SELECT","TEXTAREA"].includes(e.target.tagName)) return;
+    if ($("confirm").open || e.defaultPrevented || e.isComposing || e.keyCode===229 || composing?.isConnected ||
+        ["INPUT","SELECT","TEXTAREA"].includes(e.target.tagName)) return;
     if (e.key==="/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault(); body.classList.remove("showMenu","showItem"); $("query").focus();
     }
-    if (e.key==="Escape") body.classList.remove("showMenu","showItem");
+    if (e.key!=="Escape" || e.repeat) return;
+    if (body.classList.contains("showMenu")) {
+      body.classList.remove("showMenu"); $("menu").focus();
+    } else if ($("detail").contains(e.target) || (body.classList.contains("showItem") && !$("list").offsetWidth)) {
+      returnToTasks();
+    }
   });
   document.addEventListener("visibilitychange",()=>{ heartbeat(); if (!document.hidden) refresh(); });
   shell(); $("tasks").replaceChildren(empty(t("正在读取项目","Loading projects"),"","layers"));
