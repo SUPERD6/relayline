@@ -1,6 +1,6 @@
 # 通过 MCP 把活派给别的 AI
 
-[English](mcp-jobs.md) · 中文 · 实验功能，不带 `--jobs` 接入就是关着的
+[English](mcp-jobs.md) · 中文 · 实验功能，接入之前是关着的；不带 `--jobs` 接入，只能看和留话
 
 你正在用的 AI（Claude Code、Codex、Antigravity 或任何 MCP 客户端）可以用这四个工具把一件活交给另一家、跟进它，再请第三家来审。
 它们只是 `ccx run`、`ccx resume`、`ccx show`、`ccx stop` 外面薄薄的一层：选谁做、验收、审查、花费上限和记录都是同一套，
@@ -15,6 +15,61 @@
 
 ## 接入
 
+先[装好 ccx](install.zh.md)（要比 0.8.2 新的版本），然后在你的项目文件夹里：
+
+```sh
+ccx mcp add            # 只列出会改什么
+ccx mcp add --apply    # 真的改，改完把每一份接入都启动一次，看能不能用
+```
+
+它找到这台电脑上的 Claude Code、Codex 和 Antigravity，用各家自己的 `mcp add` 命令把这个项目接上，再逐家告诉你 `works, 2 tools (ccx_note, ccx_show)`，或者哪里不对。
+全程不调模型。接好以后在这个文件夹里开一个新对话，就能看到工具。
+
+| 命令 | 做什么 |
+|---|---|
+| `ccx mcp add --jobs write --check "tests=python -m pytest -q" --apply` | 让 AI 也能派活。不写 `--jobs`，它只能看活、留话。想改已有的接入，换个选项再跑一次；没写到的选项保持原样 |
+| `ccx mcp add --only codex --apply` | 只接这一家（`claude`、`codex`、`antigravity`） |
+| `ccx mcp status` | 再查一遍这个项目的接入能不能用 |
+| `ccx mcp remove --apply` | 拆掉。`ccx uninstall --apply` 会把所有项目的都拆掉 |
+| `ccx mcp config cursor` | 打印给[别的软件](#别的软件)用的那一段，拿去贴 |
+
+- **一次只管一个项目。** 换一个项目要再做一次。Claude Code 只在这个文件夹里显示这些工具。Codex 和 Antigravity 所有文件夹共用一份清单，
+  所以在哪儿开对话都看得见，名字里带着项目名；不过它们仍然只能管这一个项目（你用 `--also` 开的活，接着做时还带着第二个文件夹）。
+- **你自己在那个工具的设置文件里写过的同名条目**它不动，`add` 会告诉你。
+- **你在 ccx 那一条里改过的**，比如关掉它、只许用几个工具，也不动；你写明 `--jobs` 才重写那一条。重写时 Codex 会丢掉那一条里面的注释，上面的注释留着。
+- **等待。** Claude Code 一次最多等 10 分钟，另外两家 50 秒，因为它们的 `mcp add` 设不了更长的超时。想在那两家也等得久，用下面[手工接](#手工接)里的 `config`。
+
+### 怎么叫它派活
+
+用 `--jobs write` 接好后，在新对话里直接说就行：「让 Codex 改一下页面标题，让 Claude 审」。你正在聊的那个 AI 会去调 `ccx_run`。
+在 Claude Code 和 Codex 里，[ccx 的技能](install.zh.md)也会带它去终端里用 `ccx run`，所以那两家不接这个也能派。不支持 MCP 的软件，只能用[命令行](features.zh.md)。
+
+### 别的软件
+
+凡是自己会启动 MCP 服务的软件，都能用上同样的工具。在项目文件夹里：
+
+```sh
+ccx mcp config cursor                 # 也可以是 vscode、gemini、qwen、opencode、claude-desktop，或者你自己起的名字
+ccx mcp config opencode --jobs write --check "tests=python -m pytest -q"
+```
+
+它按那个软件认的样子打印一段配置，说明该放进哪个文件，并且已经启动过一次，看过能不能用。ccx 不往那个软件的设置里写任何东西，
+所以 `ccx mcp remove` 也不知道有它：想撤，就从你贴的地方删掉。它只在自己的记录（`<hub>/ccx/mcp`）里记一笔：这个软件可以接到这个项目。选项和不写 `--jobs` 时的权限都和 `add` 一样。这一段里有这台电脑的文件夹，别提交进仓库。
+
+| 软件 | 放哪里 | 试过没有 |
+|---|---|---|
+| OpenCode（`opencode`） | 项目里的 `opencode.json`（[它的说明](https://opencode.ai/docs/mcp-servers/)，那页写的是第 2 版的样子，ccx 打印的是给 1.x 用的） | 1.19.6：派出一件活并收回来，检查和审查都有 |
+| Qwen Code（`qwen`） | 项目里的 `.qwen/settings.json`（[它的说明](https://qwenlm.github.io/qwen-code-docs/en/users/features/mcp/)） | 0.35.1：同上。它可能先要你批准这个服务（`qwen mcp approve 名字`） |
+| Cursor（`cursor`） | 项目里的 `.cursor/mcp.json`（[它的说明](https://cursor.com/docs/context/mcp)） | 没试 |
+| 带 GitHub Copilot 的 VS Code（`vscode`） | `~/.copilot/mcp-config.json`，在那里打开的每个文件夹都会有（[它的说明](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration)） | 没试 |
+| Gemini CLI（`gemini`） | 项目里的 `.gemini/settings.json`（[它的说明](https://geminicli.com/docs/tools/mcp-server/)） | 没试 |
+| Claude Desktop（`claude-desktop`） | `claude_desktop_config.json`（[它的说明](https://modelcontextprotocol.io/docs/develop/connect-local-servers)） | 没试 |
+
+那两个是 2026-12-31 在 Linux 上试的：手写了同样样子的一段，软件里用的是假模型，干活的是[试用](#先不花钱试一遍)里的假 AI。
+这只说明接得上，不说明真的模型会想到用这些工具。其余几个放哪里，是同一天照它们的说明写的。
+
+### 手工接
+
 在可信的源码目录里运行，`../private-state` 要放在项目外面：
 
 ```sh
@@ -23,6 +78,8 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 ```
 
 `config` 只打印给那个客户端用的配置，不改你的设置。每个客户端各用一份，`ccx sync` 也不会把它抄给另一家。`--actor` 是接入的那个 AI 在 ccx 里的名字，或者[你自己的程序](#接入你自己的程序)。
+
+### 选项
 
 | 选项 | 意思 |
 |---|---|
@@ -169,4 +226,4 @@ python -I -S -B ccx/mcp_handoff.py practice --folder ../ccx-practice --actor hom
 ## 测到什么程度
 
 用假的 AI 程序走真实的标准输入输出测过：完整的一件活、同一个请求发两遍、一边等一边叫停、取消、客户端中途退出、ccx 进程死掉、同一家和换一家接着做、
-两件同时改文件的活，以及上面那些拒绝。还没用真模型或桌面客户端试过。各家客户端对长时间等待怎么处理，还不知道。
+两件同时改文件的活，以及上面那些拒绝。`ccx mcp add`、`status`、`remove` 在 Linux 上用真的 Claude Code 2.1.358、Codex 0.180.0、Antigravity 1.6.4 跑过（没登录，2026-12-24），Windows 和 macOS 没跑过。还没用真模型或桌面客户端试过。各家客户端对长时间等待怎么处理，还不知道。

@@ -53,7 +53,7 @@ def request(content) -> str:
 
 
 def _log(store: str, cid: str) -> Path:
-    return ns._agy_home() / store / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
+    return ns.agy_home() / store / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
 
 
 def conversations(folders, since: float) -> list[tuple[float, int, Path, str, Path]]:
@@ -63,7 +63,7 @@ def conversations(folders, since: float) -> list[tuple[float, int, Path, str, Pa
     here = {Path(x).resolve(): x for x in folders}
     out = []
     for store in ns.AGY_STORES:
-        db = ns._agy_home() / store / "conversation_summaries.db"
+        db = ns.agy_home() / store / "conversation_summaries.db"
         if not db.is_file():
             continue
         try:

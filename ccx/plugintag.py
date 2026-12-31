@@ -17,7 +17,7 @@ PLUGIN_COMMANDS = {
 _PIN_SEP = {"claude": "#", "codex": "@"}
 
 
-def _in_plugin_cache(path: Path) -> bool:
+def in_plugin_cache(path: Path) -> bool:
     """True for a copy the tools put in their plugin cache (`.../plugins/cache/...`): Codex's copy even carries a `.git`
     (checked 2026-11-30, #686), but it is a tagged release, not a working checkout."""
     parts = [x.lower() for x in path.parts]
@@ -30,7 +30,7 @@ def _in_source_checkout(pkg_dir: Path | None = None) -> bool:
     (directory, or file in a worktree) right above the package counts, unless the package sits in a tool's plugin
     cache. `pkg_dir` is for tests."""
     pkg = (pkg_dir or Path(__file__).resolve().parent).resolve()
-    return (pkg.parent / ".git").exists() and not _in_plugin_cache(pkg)
+    return (pkg.parent / ".git").exists() and not in_plugin_cache(pkg)
 
 
 def tag_problem(version: str, checkout: bool = False) -> str | None:
