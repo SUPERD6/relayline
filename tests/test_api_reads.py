@@ -109,6 +109,36 @@ class TestReads(AdapterEnv):
         self.assertEqual(path.read_bytes(), body)
         self.assertFalse(old.exists())
 
+    def test_a_leftover_beside_a_file_that_is_there_stops_no_preview(self):
+        """An earlier undo put the file back and was killed before it took its own copy away: nothing is missing."""
+        from ccx import runpreview, swap
+
+        path = self.work / "a.py"
+        path.write_bytes(b"x = 0\n")
+        for args in (["add", "--", "a.py"], ["commit", "-q", "-m", "track a.py"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        rid = self.go("--review", "off", "edit x", FAKE_WRITE="a.py=x = 1")
+        old = swap.aside(path)
+        old.write_bytes(b"x = 0\n")
+        now = path.read_bytes()
+        reply = self.api.call("undo", dict(job=rid, seen=self.row(rid)["rev"], request_id="peek", lang="en"), ME)
+        self.assertNotIn("error", reply)
+        self.assertEqual(runpreview.undo_preview(self.p, rid)["restore"], ["a.py"])
+        self.assertEqual((path.read_bytes(), old.read_bytes()), (now, b"x = 0\n"))
+
+    def test_a_record_the_system_refuses_is_a_job_that_cannot_be_read(self):
+        """Not a start that nobody can place: it stays on the person's list for as long as it is there (#1566)."""
+        rid, stat = self.record(), Path.stat
+
+        def refused(path, *a, **kw):
+            if path == self.p.runs / rid / "run.json":
+                raise PermissionError(13, "refused")
+            return stat(path, *a, **kw)
+
+        with mock.patch.object(Path, "stat", refused):
+            self.assertIn(rid, [r["id"] for r in self.ask("look", {"only": ["jobs"]})["jobs"]])
+            self.assertEqual(self.api.call("job", {"id": rid}, ME)["error"]["code"], "unreadable")
+
     def test_look_job_and_undo_preview_without_either_page(self):
         """A fresh interpreter, so an import by some earlier test cannot hide a dependency on a page (#2234)."""
         rid = self.go("--review", "off", "add x", FAKE_WRITE="a.py=x = 1;b.py=y = 2")

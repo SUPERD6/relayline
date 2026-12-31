@@ -728,6 +728,9 @@ def test_allow_write_button_reports_a_refusal_without_a_run(server, monkeypatch,
     assert answer["delegated"] is False and answer["reason"] == "same task already running", answer
     assert not answer.get("href")
     assert not (p.runs / started["run_id"] / "run.json").exists()
+    # The command runs beside the hub's state. The list must name the project it is for (#2167).
+    marker = json.loads((p.runs / started["run_id"] / "bg.pending").read_text(encoding="utf-8"))
+    assert Path(marker["cwd"]) == root.resolve()
 
 
 def test_t0_dialogue_refusal_exposes_route_and_reason_without_a_dead_link(server, monkeypatch):

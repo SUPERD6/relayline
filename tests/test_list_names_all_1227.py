@@ -339,6 +339,14 @@ def test_pending_label_uses_the_run_filter(start, label, visible):
         assert not card["incomplete"] and bool(card["tasks"]) == visible
 
 
+def test_going_on_from_a_run_that_was_put_away_is_seen(start):
+    """The run before is off the lists. The one that goes on from it is new work, and its record will say so."""
+    p, project, _, _ = start
+    before = dict(run_id="before", label="plan", cwd=str(project), state="finished", dismissed=True)
+    assert ledger.hidden_on_list(before) and not delegation._hidden_start(SimpleNamespace(), before)
+    assert delegation._hidden_start(SimpleNamespace(), {**before, "label": "review:plan"})
+
+
 @pytest.mark.parametrize("reader", ["workbench", "api", "ui"])
 def test_record_published_while_fetching_a_bad_marker_takes_precedence(start, monkeypatch, reader):
     p, project, launch, _ = start
@@ -1009,13 +1017,52 @@ def test_map_page_keeps_the_picked_project_and_text_no_project_holds(tmp_path, p
         browser.evaluate(f"choose('{aid}'); type('fix the parser'); true")
         put_run(p.hub, "alpha", a, ephemeral=True)
         browser.wait_for(f"![...document.querySelector('#chat-project').options].some(o => o.value === '{aid}')")
+        waits = "[chosen(), text(), document.querySelector('[data-chat=preview]').disabled]"
         for _ in range(2):
-            assert browser.evaluate("[chosen(), text()]") == ["", "fix the parser"]
-            assert browser.evaluate("document.querySelector('[data-chat=preview]').disabled")
+            assert browser.evaluate(waits) == ["", "fix the parser", True]
             browser.evaluate("redraw(); true")
+        browser.evaluate(f"location.hash = '#/conv/{cid}'; true")      # looking at another conversation is no choice
+        browser.wait_for("document.querySelector('#main').textContent.includes('first discussion')")
+        assert browser.evaluate(waits) == ["", "fix the parser", True]
+        browser.evaluate("location.hash = '#/'; true")
+        browser.wait_for("!!document.querySelector('#main [data-map-project]')")
+        assert browser.evaluate(waits) == ["", "fix the parser", True]
         browser.evaluate(f"choose('{bid}'); true")
         browser.wait_for("title().includes('beta')")
         assert browser.evaluate("[chosen(), text()]") == [bid, "fix the parser"]
+    finally:
+        if browser:
+            browser.close()
+        srv.stop()
+        thread.join(5)
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to check text written before any map exists")
+def test_first_run_elsewhere_does_not_take_the_text_away(tmp_path, picker_hub):
+    from ccx import board, projects
+    from test_ui import put_run
+    from test_ui_runs import HeadlessBrowser
+    from test_workbench import _serve
+    p, b, c = picker_hub, tmp_path / "beta", tmp_path / "gamma"
+    for root in (b, c):
+        (root / ".git").mkdir(parents=True)
+    projects.save(p, {"projects": [{"name": d.name, "path": str(d)} for d in (b, c)]})
+    board.post(c, "codex:one", "all", "first discussion", "topic")
+    cid = ui.project_key(c)
+    srv = ui.UI(p, idle_s=60)
+    thread, browser = _serve(srv), None
+    try:
+        browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for("!!document.querySelector('#chat-project')")
+        browser.evaluate(f"""const s = document.querySelector('#chat-project'); s.value = '{cid}';
+            s.dispatchEvent(new Event('change', {{bubbles:true}}));
+            const i = document.querySelector('#chat-input'); i.value = 'read notes';
+            i.dispatchEvent(new Event('input', {{bubbles:true}})); true""")
+        put_run(p.hub, "beta", b)
+        browser.wait_for("document.querySelector('#nav').textContent.includes('beta')")
+        browser.evaluate("document.querySelector('[data-do=lang]').click(); true")
+        assert browser.evaluate("[document.querySelector('#chat-project').value, document.querySelector('#chat-input').value]") == [cid, "read notes"]
     finally:
         if browser:
             browser.close()
