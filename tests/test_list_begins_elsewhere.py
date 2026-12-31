@@ -49,6 +49,34 @@ class TestBeginsElsewhere(NodEnv):
         self.assertEqual(self.run_list()["results"][0]["refused"], "no_quota")
         self.assertEqual((self.item(i)["status"], self.asked("one")), ("todo", []))
 
+    def test_as_shipped(self):
+        (self.hub / "ccx" / "tiers.toml").unlink()
+        claude_quota(0.1, paid=False)
+        i = self.piece()
+        self.q("nod")
+        self.run_list()
+        self.assertEqual((self.item(i)["status"], self.item(i)["agent"]), ("done", "claude"))
+
+    def test_each_tool_that_is_waited_for_is_named(self):
+        claude_quota(1.0, paid=True)
+        self.answers(one=[DONE], two=[DONE])
+        for word, to in ("one", "codex"), ("two", "claude"):
+            self.q("add", word, "--brief", f"look at <{word}>", "--to", to, "--mode", "read")
+        self.q("nod")
+        self.run_list()
+        said = self.ccx("q", "ls").stdout.split("waits for a usage limit")[1]
+        self.assertIn("codex: not started", said)
+        self.assertIn("claude: not started", said)
+
+    def test_a_limit_met_at_work_is_named_too(self):
+        claude_quota(0.1, paid=False)
+        self.nobody_else()
+        self.answers(two=[{"quota": 3 * 3600}, DONE])
+        self.q("add", "two", "--brief", "look at <two>", "--to", "claude", "--mode", "read")
+        self.q("nod")
+        self.run_list(2)
+        self.assertRegex(self.ccx("q", "ls").stdout, r"waits for a usage limit to end .*claude.* met a usage limit")
+
     def test_nobody_else_can_and_the_list_says_what_it_waits_for(self):
         claude_quota(1.0, paid=True)
         i = self.piece()
@@ -84,7 +112,7 @@ class TestWhoIsAsked(NodEnv):
 
     def test_one_that_would_be_stopped_before_it_begins_is_not_asked(self):
         """The piece would count as failed, and it only waits."""
-        with mock.patch.object(delegate.repofiles, "why_not", lambda kind, *a: delegate.repofiles.Stop("look first") if kind == "claude" else None):
+        with mock.patch.object(delegate.repofiles, "why_not", lambda kind, *a, **k: delegate.repofiles.Stop("look first") if kind == "claude" else None):
             self.assertEqual(self.first(), "waits")
         with mock.patch.object(delegate, "_module_refused", lambda req, to, *a: "no" if to == "claude" else None):
             self.assertEqual(self.first(), "waits")

@@ -1603,6 +1603,8 @@ def _limited(standing: nod.Nod | None, it: dict, rec: dict | None) -> dict | Non
     if not standing or rec.get("git_held") or rec.get("offline"):
         return stop
     met = [x for x in rec.get("attempts") or [] if x.get("kind") in PRESSURE_KINDS]
+    if kind == "quota" and (who := ", ".join(dict.fromkeys(x["agent"] for x in met if x.get("agent")))):
+        stop["ask"] = f"{who} met a usage limit (see `ccx show {rec.get('run_id')}`): `ccx q run` goes on when it has reset"
     standing.limited(it, stop, _held_up(rec), all(type(x.get("retry_after")) in (int, float) for x in met))
     return None
 

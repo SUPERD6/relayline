@@ -1047,8 +1047,8 @@ def _held_at_start(req: Request, p: Paths, cfg: dict, to: str) -> bool:
     return bool(
         req.mode == "read" and agents.unsafe_to_read(p, cfg, to) or _module_refused(req, to, req.cwd, cfg)
         or not allowlist.handwritten(cfg, to, [("", own), ("", given)], agents.get(cli).model_args)["allowed"]
-        or repofiles.why_not(cli, req.cwd, req.mode, _loads_repo_settings(cfg, cli, req.mode, own + given))
-        or not (agents.cli_version(cli) or agents.cli_version.__wrapped__(cli)))          # a busy machine may miss it once
+        or repofiles.why_not(cli, req.cwd, req.mode, _loads_repo_settings(cfg, cli, req.mode, own + given), note=False)
+        or not (agents.cli_version(cli) or getattr(agents.cli_version, "__wrapped__", agents.cli_version)(cli)))   # a busy machine may miss it once
 
 
 def _stopped_by_list(record: dict, item: dict) -> None:
