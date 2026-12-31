@@ -935,7 +935,9 @@ def _no_place(a, p, root: Path) -> dict | None:
     """Why none of the pieces that would start first can: each needs a worktree, and the folder for those is not there. Like
     `_none_here`, before a one-time yes is used up."""
     cfg = load_config(p)
-    q = wq.view(wq.with_parents_closed(wq.judged(p, wq.load(root))), wq.failure_limit(cfg))
+    q = wq.with_parents_closed(wq.judged(p, wq.load(root)))
+    standing = nod.standing(q, left_alone(root))
+    q = wq.view(handon.mark(p, root, q, standing), wq.failure_limit(cfg))
     said = {}
     for it in q["items"].values() if a.q_cmd == "resume" else ():
         if it["status"] == "doing":                    # as there: a run that has finished is taken first, where it can be looked at
@@ -944,7 +946,7 @@ def _no_place(a, p, root: Path) -> dict | None:
             said.setdefault(why, []).append(it["id"])
     gate = bool(getattr(a, "gate", False))
     try:
-        ready = _ready(a, q, gate)
+        ready = _ready(a, q, gate, root)
     except ValueError:                                 # `--retry` of one that cannot be: said where it starts
         return None
     width, away = int(a.max or cfg["defaults"].get("max_parallel", 3)), set()
@@ -956,7 +958,7 @@ def _no_place(a, p, root: Path) -> dict | None:
     if away.issuperset(it["id"] for it in first):
         first = [it for it in ready if it["id"] not in away][:width]
     items, new = [it for it in first if it["id"] not in away], [it for it in first if _writer(it)]
-    tree = _place(root, [it["id"] for it in new], {}, {"git": None, "clean": None, "turns": True, "shared": []}, _to_land(q, new, gate))
+    tree = _place(root, [it["id"] for it in new], {}, {"git": None, "clean": None, "turns": True, "shared": []}, _to_land(q, new, gate, lambda it: _takers(p, cfg, q, it, standing)))
     for it in items:
         why = None
         if not it.get("resume") and _writer(it) and _own_copy(it, tree):
