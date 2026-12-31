@@ -28,6 +28,7 @@ OLD_TEXT_UNKNOWN = ("(ccx: git did not track this file before the run, so its ol
 
 
 # Said of a file git did not track before the run, which the run has `git add`ed or committed as it was.
+_NEW_NAME = re.compile(r"^(?:rename|copy) to (.*)$", re.M)
 ONLY_ADDED = "\\ ccx: git did not track this file before the run, which only added it to git and left its text as it was\n"
 
 
@@ -102,17 +103,18 @@ def left_out(files: list[Pair]) -> list[str]:
     return [f":(top,exclude,literal){n}" for n in dict.fromkeys(n for pair in files for n in pair if n)]
 
 
-def key_file_notes(files: list[Pair], lines: dict[str, int] | None = None, unknown=()) -> str:
+def key_file_notes(files: list[Pair], lines: dict[str, int] | None = None, unknown=(), only_in_git=()) -> str:
     """What stands for `files`, before the rest of the diff: its end may be cut. One of a test that was there counts as
     an edited test (testrules.edited_tests), but not one of `unknown`, which git did not track (as _old_unknown).
-    `lines`: how many lines changed, by either name (noted_lines reads it again)."""
+    `lines`: how many lines changed, by either name (noted_lines reads it again). `only_in_git`: those the run did no more
+    than add to git."""
     def side(letter: str, name: str | None) -> str:
         return f"{letter}/{plain(name)}" if name else "/dev/null"
     out = []
     for old, new in files:
         n = sum((lines or {}).get(x, 0) for x in {old, new} if x)
         mark = "-" if old and old not in unknown and is_test_file(old) else "\\ "
-        out.append(f"\n--- {side('a', old)}\n+++ {side('b', new)}\n{mark}{KEY_FILE}{f' ({n} lines changed)' if n else ''}\n")
+        out.append(f"\n--- {side('a', old)}\n+++ {side('b', new)}\n{ONLY_ADDED if new in only_in_git else ''}{mark}{KEY_FILE}{f' ({n} lines changed)' if n else ''}\n")
     return "".join(out)
 
 
@@ -273,7 +275,7 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
             failed += why
     if added:                                          # what the notes say of them: another file was not given this one's name
         keys = [x for o, n in keys for x in ([(o, n)] if (o, n) not in added else
-                                             [*([(o, None)] if o else []), (None if n in same else n, n)])]
+                                             [*([(o, None)] if (o, None) in tracked else []), (None if n in same else n, n)])]
     names = [n for o, new_ in tracked if asked(o, new_) and not (n := plain(new_ or o)).startswith(".ccx/")]
 
     def text_now(n: str) -> str:
@@ -300,11 +302,16 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
     diff, rest, lines, unsure = "", "", {}, []
     if not names_only and not why:                 # without the names nobody can say whose text to leave out
         out, here = (":(top,exclude).ccx", *left_out(keys)), inside(cwd, failed)
+        since = {plain(n) for _, n in added}
 
         def said_of(where: list[str]) -> str:
-            said = _git(cwd, *q, "diff", "--no-relative", "--submodule=short", "--src-prefix=a/",
-                        "--dst-prefix=b/", *apart, base, "--", *where, *out, attrs=base, failed=failed)
-            return _was_there(said, {plain(n) for _, n in added}, {plain(n) for n in same}) if added else said
+            def ask(*more: str) -> str:
+                return _git(cwd, *q, "diff", "--no-relative", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/", *more,
+                            base, "--", *where, *out, attrs=base, failed=failed)
+            said = ask(*apart)
+            if added and not apart and any((unquoted(x) if _readable(x) else x) in since for x in _NEW_NAME.findall(said)):
+                said = ask("--no-renames")         # of this part alone git makes other pairs than of all
+            return _was_there(said, since, {plain(n) for n in same}) if added else said
 
         def some(inside: bool) -> str:
             """Of the files asked for, those in the run's folder or the others; some at a time: a command line has an end."""
@@ -358,7 +365,7 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
                 else:
                     diff += (f"\n--- a/{n}\n+++ {'/dev/null' if how == 'gone' else 'b/' + n}\n" + _old_unknown(n)
                              + ("" if how == "gone" else text_now(n)))
-    return names, diff if names_only else key_file_notes(keys, lines, {*old, *(n for _, n in added)}) + diff + rest
+    return names, diff if names_only else key_file_notes(keys, lines, {*old, *(n for _, n in added)}, same) + diff + rest
 
 
 def _norm(f: str) -> str:

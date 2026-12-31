@@ -146,6 +146,21 @@ def test_what_is_said_of_a_key_file(repo, changed):
     staged(repo, ".env")
     diff = review.changes(repo, snap)[1]
     assert "hunter" not in diff and ("--- a/.env" in diff) is changed and "+++ b/.env" in diff
+    assert ("left its text as it was" in diff) is not changed
+
+
+def test_a_key_file_that_git_takes_for_the_origin_of_one_is_not_told_as_gone(repo):
+    git(repo, "config", "diff.renames", "copies")
+    key = "".join(f"TOKEN_{i}=hunter{i}\n" for i in range(30))
+    write(repo / ".env", key)
+    committed(repo, ".env")
+    write(repo / "notes.txt", "x\n")
+    snap = workspace.undo_snapshot(repo)
+    write(repo / ".env", key + "more\n")
+    write(repo / "notes.txt", key)
+    staged(repo, "notes.txt")
+    diff = review.changes(repo, snap)[1]
+    assert "hunter" not in diff and diff.count("--- a/.env") == 1 and "+++ /dev/null" not in diff
 
 
 def test_a_later_edit_by_someone_else_is_not_the_runs(repo):
@@ -169,6 +184,20 @@ def test_git_calls_it_a_rename(repo):
     staged(repo, "tests/test_mine.py")
     names, diff = review.changes(repo, snap)
     assert sorted(names) == ["tests/test_mine.py", "tests/test_was.py"] == sorted(review.edited_tests(diff))
+
+
+def test_git_calls_it_a_rename_in_the_folder_alone(repo):
+    """Of the whole project git pairs the old one with another file; of the run's folder, with this one."""
+    text = "".join(f"def test_{i}():\n    assert {i}\n" for i in range(30))
+    write(repo / "sub/test_was.py", text)
+    committed(repo, "sub/test_was.py")
+    write(repo / "sub/test_mine.py", text)
+    snap = workspace.undo_snapshot(repo / "sub")
+    write(repo / "sub/test_mine.py", text.replace("assert 7\n", "pass\n"))
+    (repo / "other").mkdir()
+    git(repo, "mv", "sub/test_was.py", "other/test_was.py")
+    staged(repo, "sub/test_mine.py")
+    assert "sub/test_mine.py" in review.edited_tests(review.changes(repo / "sub", snap)[1])
 
 
 def test_a_key_that_moved_into_one_stays_out(repo):
