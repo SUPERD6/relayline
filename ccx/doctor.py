@@ -6,7 +6,7 @@ import json
 import re
 import os
 import sys
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 
 from . import memory, printed
 from .available import ask_cli, login_line, remember  # noqa: F401 — login_line: imported from here before
@@ -94,7 +94,8 @@ def summary_lines(rows: list[tuple[str, str, str]]) -> list[str]:
     """What to do, blocking items first: a missing official CLI (install it), a CLI that is not logged in (its login
     command), a hub that is not set up (`ccx init`), then the wiring `ccx sync` adds. A new user read only the last line, which named sync alone."""
     from .agents import get_it
-    todo, absent = [], []
+    todo, absent = [f"repair {name} or move it away: its row says what is wrong" for name, state, _ in rows
+                    if state == "FAIL" and name in ("tiers.toml", "settings.toml")], []
     for name, state, detail in rows:
         if state == "FAIL" and name.endswith(" CLI") and detail.startswith("not on PATH"):
             agent = name.split()[0]
@@ -545,7 +546,32 @@ def shown_rows(rows: list[tuple[str, str, str]], verbose: bool) -> list[tuple[st
 
 def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
     """The table and what to do. codex_lead: the 'Codex as lead' row in full (else a WARN there is one info line).
-    verbose: also the INTERNAL_ROWS that are ok."""
+    verbose: also the INTERNAL_ROWS that are ok. A settings file nobody can read gets a row, and the others are worked out
+    without it (#2151)."""
+    from .config import display_snapshot
+    unread: list[Path] = []
+    try:
+        without = load_config(p, unread=unread)
+    except (OSError, ValueError):
+        without = None                         # not one of the two files a person writes: _doctor's own row says so
+    with display_snapshot(p, without) if unread and without is not None else nullcontext():
+        return _doctor(p, unread, codex_lead, verbose)
+
+
+def _unreadable(f: Path) -> str:
+    import tomllib
+    from .config import toml_problem
+    try:
+        with open(f, "rb") as fh:
+            tomllib.load(fh)
+    except tomllib.TOMLDecodeError as e:
+        return toml_problem(f, e)
+    except (OSError, ValueError) as e:
+        return f"{f} cannot be read: {e}"
+    return f"{f} could not be read a moment ago"
+
+
+def _doctor(p: Paths, unread: list[Path], codex_lead: bool, verbose: bool) -> bool:
     rows: list[tuple[str, str, str]] = []
 
     def add(name, state, detail=""):
@@ -554,7 +580,11 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
     add("python", "ok" if sys.version_info >= (3, 11) else "FAIL", sys.version.split()[0])
     try:
         cfg = load_config(p)
-        add("tiers.toml", "ok")
+        for broken in unread:
+            add(broken.name, "FAIL", f"{_unreadable(broken)}. The other rows are worked out without it; ccx starts no AI "
+                                     "until it is repaired or moved away")
+        if p.user_tiers not in unread:
+            add("tiers.toml", "ok")
         from . import takeover_run
         if bad := takeover_run.wrong(cfg):
             add("defaults.crash_fallback", "WARN", bad)

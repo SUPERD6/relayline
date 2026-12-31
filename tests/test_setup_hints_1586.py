@@ -103,6 +103,27 @@ class Missing(Env):
         self.assertIn("skipped", row)
         self.assertNotIn("ccx sync", out)
 
+    # ---- #2151
+    def test_a_settings_file_that_is_no_toml_gets_a_row_and_the_others_stay(self):
+        env = self.with_only("claude")
+        whole = [x.split("  ")[0] for x in self.said("doctor", "--verbose", env=env)[1].split("\n\n")[0].splitlines()]
+        for name in ("tiers.toml", "settings.toml"):
+            f = self.hub / "ccx" / name
+            for bad in (b"[tiers.T1\n", b"\xff\xfe[tiers]\n"):
+                with self.subTest(name=name, bad=bad):
+                    f.write_bytes(bad)
+                    try:
+                        code, out = self.said("doctor", "--verbose", env=env)
+                    finally:
+                        f.unlink()
+                    row = next(x for x in out.splitlines() if x.startswith(name))
+                    self.assertIn("FAIL", row)
+                    self.assertIn(str(f), row)
+                    self.assertEqual(code, 1, out)
+                    self.assertIn(f"repair {name}", out)
+                    rows = [x.split("  ")[0] for x in out.split("\n\n")[0].splitlines()]
+                    self.assertEqual([x for x in whole if x not in rows and x != name], [])
+
 
 # ---- what every adapter gives
 class Commands(unittest.TestCase):
