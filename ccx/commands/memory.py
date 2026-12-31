@@ -905,6 +905,10 @@ def cmd_project(a) -> int:
     if a.project_cmd == "init":
         _out(project.init(Path(a.cwd or os.getcwd()).resolve()))
         return 0
+    if a.project_cmd == "prepare":
+        from .. import prepare
+        _out(prepare.command(paths(), Path(a.cwd or os.getcwd()), a.command, a.off))
+        return 0
     if a.project_cmd in ("prune", "close", "reopen"):
         # git sets these for a hook: every question would be answered for the repository they name, not for this folder
         for k in workspace._REPO_VARS:
@@ -1131,12 +1135,18 @@ def register(sub) -> None:
     cadd.add_argument("text", nargs="+")
     c.add_argument("--cwd")
     c.set_defaults(fn=cmd_ctx)
-    pj = sub.add_parser("project", help="project layer (.ccx/): init, status, compact, prune, close, reopen")
+    pj = sub.add_parser("project", help="project layer (.ccx/): init, status, compact, prepare, prune, close, reopen")
     pjs = pj.add_subparsers(dest="project_cmd", required=True)
     hlp = "create the project layer (.ccx/): context file, journal and inbox for this project"
     pjs.add_parser("init", help=hlp, description=hlp)
     pjs.add_parser("status")
     pjs.add_parser("compact")
+    hlp = ("one command that gets every new worktree of this project ready before its agent starts, such as \"npm ci\"; "
+           "alone: show it. Only you can set it: an AI that ccx started cannot")
+    pr = pjs.add_parser("prepare", help=hlp, description=hlp)
+    pr.add_argument("command", nargs="?", metavar="COMMAND", help="the command, in quotes; it runs in the new worktree, as a check does")
+    pr.add_argument("--off", action="store_true", help="no longer run one")
+    pr.add_argument("--cwd", default=argparse.SUPPRESS, help="project directory")
     pp = pjs.add_parser("prune", help="preview (or --apply) archiving old seen handoffs/reports and removing clean merged ccx worktrees")
     pp.add_argument("--apply", action="store_true", help="put eligible handoffs/reports into a pack in .ccx/archives and remove clean merged ccx worktrees")
     pp.add_argument("--restore", metavar="PACK", help="bring the files of a pack back (its name, or a run id for that run's output); never over a file that is there")

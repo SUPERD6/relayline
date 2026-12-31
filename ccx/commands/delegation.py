@@ -17,7 +17,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 from .. import (allowlist, daymoney, diskroom, folders, grants, holds, jobcost, lanes, lead, learn, ledger, livecap, merge, onlyperson, remotemain,
-               personcheck, plan_check, printed, quota, quotaprobe, router, usage, wholejob)
+               personcheck, plan_check, prepare, printed, quota, quotaprobe, router, usage, wholejob)
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of, require_hub
 from ..tiermodels import tier_spec_safe
@@ -1353,7 +1353,8 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
           **({"max_usd_unpriced": unpriced} if unpriced else {}),
           **({"max_usd_late": late} if late else {}),          # #1616: with a cap and a CLI that reports only at its end
           **({"pushing": pushing} if (pushing := remotemain.told(Path(req.cwd)) if req.mode == "write" else None) else {}),
-          **({"worktree": place_preview(req.cwd, req.branch_name, req.worktree_base, req.branch_preview)}
+          **({"worktree": {**place_preview(req.cwd, req.branch_name, req.worktree_base, req.branch_preview),
+                           **({"prepare": x["cmd"]} if (x := prepare.agreed(paths(), req.cwd)) else {})}}
              if req.worktree and req.mode == "write" and not req.resume_run else {}),
           "route": _shown_route(route),
           "hint": "nothing ran; run the same command without --dry-run to delegate it"})

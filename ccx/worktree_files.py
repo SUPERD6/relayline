@@ -52,14 +52,15 @@ _KEY_IN = re.compile(r"""
     | hooks\.slack\.com/services/ | discord(?:app)?\.com/api/webhooks/""", re.I | re.X | re.M)
 
 
-def bring(root: Path, wt: Path, *, include: Path | None = None) -> dict:
+def bring(root: Path, wt: Path, *, include: Path | None = None, link: bool = True) -> dict:
     """Into the new worktree `wt` of the checkout `root`: {"linked": [...], "copied": [...], "skipped": ["name: why"]}, each
     only when there is something in it. `include`: the list to go by, for a clean copy for a check; else `wt` is a run's
-    worktree, where what git would show as a change stays out."""
+    worktree, where what git would show as a change stays out. `link` False: a command installs the dependencies there next,
+    which through a link would do it to the main checkout's."""
     out: dict[str, list[str]] = {"linked": [], "copied": [], "skipped": []}
     try:
         if names := include or _include(root):
-            _bring(root, wt, names, include is None, out)
+            _bring(root, wt, names, include is None, out, link)
     except _TROUBLE as e:
         out["skipped"].append(f"{INCLUDE}: {e}")
     # a name that is not valid text (POSIX) can be brought but not printed or written to run.json; and it is someone
@@ -97,7 +98,7 @@ def _include(root: Path) -> Path | None:
     return next((x / INCLUDE for x in _project(root) if (x / INCLUDE).is_file()), None)
 
 
-def _bring(root: Path, wt: Path, include: Path, watched: bool, out: dict) -> None:
+def _bring(root: Path, wt: Path, include: Path, watched: bool, out: dict, link: bool = True) -> None:
     def ignored(names: list[str]) -> set[str]:
         """Ignored here, and there as well: an older or newer .gitignore must not turn it into a change of the run."""
         found = set(_git(root, "check-ignore", "-z", "--stdin", names=names)) if names else set()
@@ -108,7 +109,9 @@ def _bring(root: Path, wt: Path, include: Path, watched: bool, out: dict) -> Non
     deps = [n for n in named if n.endswith("/") and _is_dependencies(root / n)]
     deps = [n for n in deps if not any(n != d and n.startswith(d) for d in deps)]
     homes = [(x / d).resolve() for x in _project(root) for d in deps]
-    for name in deps:
+    if not link:
+        out["skipped"] += [f"{n.rstrip('/')}: the project's prepare command installs here" for n in deps]
+    for name in deps if link else ():
         why = _link(root, wt, name.rstrip("/"), f"{name}x" in ignored([f"{name}x"]), homes, out["skipped"])
         if why is None:
             out["linked"].append(name.rstrip("/"))

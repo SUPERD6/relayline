@@ -93,27 +93,28 @@ def folder(p: Paths) -> Path:
     return p.state / NAME
 
 
-def store(p: Paths, root: Path) -> Path:
-    """A file of its own for each project: two clicks at once do not lose one, and one that is broken stops no other."""
-    return folder(p) / f"{hashlib.sha256(_key(root).encode()).hexdigest()[:32]}.json"
+def store(p: Paths, root: Path, of: str = "") -> Path:
+    """A file of its own for each project: two clicks at once do not lose one, and one that is broken stops no other.
+    of: "" for the tests, or another command that the person said yes to for the project (prepare.py)."""
+    return folder(p) / f"{hashlib.sha256(_key(root).encode()).hexdigest()[:32]}{of}.json"
 
 
 def _key(root: Path) -> str:
     return os.path.normcase(str(root.resolve()))
 
 
-def agree(p: Paths, root: Path, cmd: str, means: dict[str, str]) -> None:
+def agree(p: Paths, root: Path, cmd: str, means: dict[str, str], of: str = "") -> None:
     folder(p).mkdir(parents=True, exist_ok=True)
-    atomic_json(store(p, root), {"root": _key(root), "cmd": cmd, "means": means, "at": round(time.time())})
+    atomic_json(store(p, root, of), {"root": _key(root), "cmd": cmd, "means": means, "at": round(time.time())})
 
 
-def forget(p: Paths, root: Path) -> None:
-    store(p, root).unlink(missing_ok=True)
+def forget(p: Paths, root: Path, of: str = "") -> None:
+    store(p, root, of).unlink(missing_ok=True)
 
 
-def clicked(p: Paths, root: Path) -> dict | None:
+def clicked(p: Paths, root: Path, of: str = "") -> dict | None:
     """{"cmd", "means"} as the person clicked it, None when nothing was. A file that cannot be read is an error (Keyed), not that."""
-    f = store(p, root)
+    f = store(p, root, of)
     try:
         d = json.loads(f.read_text(encoding="utf-8"))
     except FileNotFoundError:

@@ -2646,6 +2646,20 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     folders are not linked, and it says so.
   - The clean copies made for `[check] baseline` and `sensitivity` get the same files, by the list as it was before the
     work.
+- One command that gets every new worktree ready before its agent starts (experimental: tried with stand-in AI tools only):
+  `ccx project prepare "npm ci"`. `ccx project prepare` shows it, `--off` stops it. **Without one nothing runs**, as before.
+  - It is kept in ccx's own folder, not in the project: nothing in a repository can switch one on. A sub-agent cannot set
+    it; when the AI you talk to does, you are asked or told, as for other settings that let more happen by themselves.
+  - It runs in the new worktree as a check does: without the keys that checks do not get, for at most 15 minutes, and `ccx stop`
+    ends it. What it prints is kept in the run's folder as `prepare.stdout.log` and `prepare.stderr.log`.
+  - When it does not end well, no agent starts and nothing is spent; it says what the command printed. A piece of a list
+    stays waiting. The new worktree stays there to look at; `ccx project prune` lists it.
+  - When the project makes something else of the command than when you gave it (the script it starts, or a script of
+    `package.json`, was changed), it does not run and no agent starts until you give it again. Packages that a changed lock
+    file names are not looked at.
+  - With such a command, dependency folders named in `.worktreeinclude` are not linked: `npm ci` would empty the main
+    checkout's through the links. The other files are brought.
+  - `ccx run --worktree --dry-run` shows it. A resumed run goes on in its worktree and does not run it again.
 - A sub-agent cannot delegate again (`CCX_DEPTH`, and the processes above the command). `[defaults] max_depth = 2`
   (experimental: checked with stand-in CLIs only) lets it hand parts on once more, and its task then says so: only
   with `ccx run`, and how many levels are left. A read run and one with `--no-subagents` are still told not to. ccx

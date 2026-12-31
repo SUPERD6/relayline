@@ -1540,6 +1540,18 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   - 点了名但没带上的，开工时打印、告诉子智能体，并写进回执的 `not_brought`；运行照常进行。Windows 上建链接要开「开发者模式」
     （或用管理员身份）；没开就不链接依赖文件夹，并说明。
   - `[check] baseline` 和 `sensitivity` 用的干净副本也带上同样的文件，照干活之前的那份名单带。
+- 新 worktree 里先跑一条准备命令，再让 AI 开工（实验性：只用替身 AI 工具试过）：`ccx project prepare "npm ci"`。
+  `ccx project prepare` 看现在是哪条，`--off` 停掉。**没设就什么都不跑**，和以前一样。
+  - 这条命令记在 ccx 自己的文件夹里，不在项目里，所以仓库里的东西打不开它。子智能体设不了；和你说话的那个 AI 来设时，
+    会先问你或告诉你，和别的「让更多事自己发生」的设置一样。
+  - 它在新 worktree 里跑，和验收命令一个跑法：检查拿不到的密钥它也拿不到，最多 15 分钟，`ccx stop` 能停。它打印的东西留在这次
+    运行的文件夹里：`prepare.stdout.log` 和 `prepare.stderr.log`。
+  - 没跑成就不让 AI 开工，不花额度，并说出命令打印了什么。单子里的件留在原位等着。新 worktree 留在那里给你看，
+    `ccx project prune` 会列出它。
+  - 命令背后的东西和你设的时候不一样了（它启动的脚本、`package.json` 里的脚本被改过），就不跑，AI 也不开工，等你重新设一次。
+    锁文件改了以后装的是哪些包，它不看。
+  - 设了这条命令，`.worktreeinclude` 里点名的依赖文件夹就不链接了：`npm ci` 会顺着链接把主检出里的清空。其他文件照带。
+  - `ccx run --worktree --dry-run` 会显示它。接着做的运行留在原来的 worktree 里，不会再跑一遍。
 - 子智能体不能再派子智能体（看 `CCX_DEPTH`，也看这条命令上面的进程）。`[defaults] max_depth = 2`（实验性：只用假智能体 CLI 核对过）允许它再派一层，这时任务开头会写明：只能用 `ccx run` 派，还能派几层。只读任务和带 `--no-subagents` 的，照旧写不许转派。别的权限 ccx 不会替你放开：按出厂设置，Claude 子智能体不许运行 `ccx`（要在 `[permissions.claude] write` 里加 `Bash(ccx:*)`），Codex 的沙箱也不让 `ccx run` 写 ccx 自己的文件夹、不让联网。被拒时，开头的话让它自己做那一部分。
 - `ccx sync` 默认只预演。真改时每个被改的文件当天先备份一次。Codex 的 `config.toml` 只追加一个带标记的 hook 块，写入前先用 TOML 解析器检查。MCP 一律通过两边官方 CLI 添加。
 - 不读取、不复制任何账号凭据。

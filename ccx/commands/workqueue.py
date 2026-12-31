@@ -15,7 +15,7 @@ from contextvars import copy_context
 from pathlib import Path
 
 from .. import cliparts, decisions, diskroom, firstchange, gitconfig, grants, handdown, holds, jobcost, joblimits, lanes, lead, ledger, listwake, livecap, nod, onlyperson, \
-    own_files, personcheck, plan_check, printed, queue as wq, remotemain, resources, same_task, takeover_run, testcmd, unattended, verdicts, viewdata, waitcount, \
+    own_files, personcheck, plan_check, prepare, printed, queue as wq, remotemain, resources, same_task, takeover_run, testcmd, unattended, verdicts, viewdata, waitcount, \
     waitlist, wholejob
 from ..assessment import assess, late_problems, not_seen_to_run, open_issues, review_of, review_status
 from ..budget_hold import Holds, left_of
@@ -1466,6 +1466,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                         **({"resets_at": e.resets_at} if e.resets_at else {})}
             if got is not None:
                 got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else
+                               "not ready" if isinstance(e, prepare.NotReady) else
                                "no copy" if isinstance(e, diskroom.NotStarted) else "held", "ask": why}
             return {"id": it["id"], "skipped": why, **left}
         why = cut(f"{type(e).__name__}: {e}", 300)

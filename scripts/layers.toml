@@ -270,6 +270,7 @@ work = [
     "takeover_run",
     "jstests",
     "testrules",
+    "prepare",
     "testcmd",
     "testsran",
     "timeouts",

@@ -33,7 +33,7 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, check_shell, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn
-from . import (firstchange, folders, handover, happened, jobcost, joblimits, ledger, livecap, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
+from . import (firstchange, folders, handover, happened, jobcost, joblimits, ledger, livecap, metering, netlook, owed, own_files, plan_check, prepare, queuecopy, quota, readmcp, readwatch,
                recover, remotemain, repofiles, snapshots, standby, stayin, subagents, unattended, walk, wholejob, worktree_files)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
@@ -1938,21 +1938,24 @@ def _use_yes(req: Request, p: Paths, cfg: dict, prev: dict | None, not_held, on_
         req.before_start = None
 
 
-def _worktree_start(req: Request, run_id: str, prev: dict | None) -> tuple[Path, dict]:
+def _worktree_start(req: Request, run_dir: Path, prev: dict | None, p: Paths) -> tuple[Path, dict]:
     """The actual folder and base for this run. A resume stays in its existing folder."""
     cwd = req.cwd.resolve()
-    if prev and prev.get("worktree_files") and prev.get("cwd") == str(cwd):
-        return cwd, {"worktree_files": prev["worktree_files"]}         # still there, and a new conversation has to hear it
+    if prev and prev.get("cwd") == str(cwd) and (was := {k: prev[k] for k in ("worktree_files", "prepared") if prev.get(k)}):
+        return cwd, was         # still there, and a new conversation has to hear it
     if not req.worktree or req.mode != "write" or prev:
         return cwd, {}
     note, info = gitstate.base_note(cwd), {}
-    wt = make_worktree(cwd, run_id, base_info=info, base=req.worktree_base, from_branch=req.from_branch,
+    first = prepare.agreed(p, cwd)
+    wt = make_worktree(cwd, run_dir.name, link=first is None, base_info=info, base=req.worktree_base, from_branch=req.from_branch,
                        branch_preview=req.branch_preview, name_start=req.branch_name)
     if req.from_branch is not None and (left := gitstate.left_behind(cwd, info["base_ref"])):
         info["base_note"] = left
     elif note:
         # Committing in the original checkout does not bring those changes into another branch.
         info["base_note"] = f"base: {info['base_ref']}, uncommitted changes not included" if info.get("base_ref") else note
+    if first:
+        info["prepared"] = prepare.run(first, wt, run_dir)
     return wt, info
 
 
@@ -2116,7 +2119,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if not room.take():             # #1876: before a worktree is made or anything is sent
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(run_dir))
 
-    cwd, base_info = _worktree_start(req, run_id, prev)
+    cwd, base_info = _worktree_start(req, run_dir, prev, p)
     beat.copied = folders.begin(p, cfg, req, run_dir, cwd, on_from)
     from . import git_pending
     # #766: in a read run ccx's own conflict check gets the read-mode git guard too (same switch as the sub-agent's)
@@ -2137,7 +2140,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # the CLI the reviewer runs on (a provider agent runs on another one's): its tools decide the wording
         pv = provider_of(cfg, req.provider or req.to)
         mode_text = review_permission(pv.get("agent", "claude") if pv else req.to)
-    mode_text += worktree_files.for_agent(base_info.get("worktree_files"))
+    mode_text += worktree_files.for_agent(base_info.get("worktree_files")) + prepare.for_agent(base_info.get("prepared"))
     # on whenever the config switch `read_guard` is on, on purpose not whether the hook runs: with the hook off for an
     # old Claude Code, the model writing the options itself is the only protection left. Built once, from the first
     # target: a fall back from Codex to Claude later does not get it (the hook then refuses once and says why)

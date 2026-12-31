@@ -92,6 +92,7 @@ TABLE = {
     ("init", None): (lambda a: _hub(a) and "settings", True),
     ("skills", "install"): (lambda a: a.apply and "settings", False),
     ("undo", None): (lambda a: a.apply and "delete", False),                # it is never the sub-agent's own run
+    ("project", "prepare"): (lambda a: bool(a.command or a.off) and "settings", True),          # it runs by itself from then on
     ("project", "prune"): (lambda a: a.apply and "delete", False),          # these keep a copy or can be undone
     ("project", "close"): (lambda a: a.apply and "delete", False),
     ("archive", None): (lambda a: a.apply and "delete", False),
