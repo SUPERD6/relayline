@@ -115,7 +115,7 @@ def test_the_program_the_command_runs_was_changed_too(repo):
     assert check["reached"] == "unknown" and "names other.py" in check["reached_why"] and not check.get("weak")
 
 
-@pytest.mark.parametrize("name", ["CMakeLists.txt", "go.mod", "web/package-lock.json", "All.sln", "Cargo.lock", "app/build.gradle.kts",
+@pytest.mark.parametrize("name", ["CMakeLists.txt", "go.mod", "justfile", "Taskfile.yml", "web/package-lock.json", "All.sln", "Cargo.lock", "app/build.gradle.kts",
                                   "requirements-dev.txt"])
 def test_a_build_file_or_dependencies_leave_it_open(repo, name):
     """Put back, new tests are not built; kept, the code may not be: neither copy tells."""
