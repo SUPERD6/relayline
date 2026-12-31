@@ -98,6 +98,51 @@ def collect_lines(lines, collect) -> int:
     return bad
 
 
+# What reading a record of a form this ccx does not know raises: a field that is a list where a table was, a word where a
+# number was, no field at all. Caught around one record, never around a whole file (#1026).
+WRONG_FORM = (AttributeError, TypeError, ValueError, LookupError, OverflowError, RecursionError)
+
+
+def read_records(lines, take) -> int:
+    """`take` each record of a session file or a CLI's output; -> how many lines could not be read (#1026, #1037).
+
+    Such a line is no JSON (cut off, damaged), nested too deep, no table, or has a field in a form `take` does not know. It
+    costs what it says itself, never the lines around it; what `take` had from it before stays. A blank line is none. Say
+    the number to whoever reads the result: something is missing from it."""
+    bad = 0
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            record = loads_line(line)
+            if not isinstance(record, dict):
+                raise TypeError("not a table")
+            take(record)
+        except WRONG_FORM:
+            bad += 1
+    return bad
+
+
+def take_each(items, take) -> None:
+    """`take` each piece of one record (the blocks of a message). A piece of a form it does not know does not cost the pieces
+    after it, only then is the error raised: the line counts as one that was not read in full."""
+    wrong = None
+    for item in items:
+        try:
+            take(item)
+        except WRONG_FORM as e:
+            wrong = wrong or e
+    if wrong:
+        raise wrong
+
+
+def text_or_none(value):
+    """`value` when it is a text or null, else TypeError: a list or a number taken for a text fails much later, somewhere else."""
+    if value is None or isinstance(value, str):
+        return value
+    raise TypeError(f"{type(value).__name__} where a text was")
+
+
 def to_disk(f) -> None:
     """What was written to the open file `f` is on the disk now, a power cut included. OSError when it may not be (a full
     or failing disk). A file system that has no such call is not waited for. (After an input/output error the next call

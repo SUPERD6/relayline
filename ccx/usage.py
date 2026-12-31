@@ -21,6 +21,7 @@ from .agents import codex_log
 from .agents.rollout_codex import RolloutFolder, _ts, codex_headless, codex_parent, codex_spawned, in_gap
 from .config import claude_home, codex_home, load_config, loads_deep_safe
 from .cliparts import usage_dict
+from .logfile import WRONG_FORM, text_or_none
 
 
 def _scan_path(d: Path) -> str:
@@ -108,11 +109,30 @@ def unread_note(n: int) -> str:
             f"too slow, or with {codex_log.UNKNOWN_FORM}), so the Codex numbers leave their usage out and are low") if n else ""
 
 
+_CLAUDE = "claude/"           # before the name of a Claude session file in a list of files not read in full
+
+
 def unread_fields(unread: list[str]) -> dict:
-    """The names codex_events put in `unread`, counted for a report's fields: compressed files, and plain ones, which
-    were read but hold usage in a form ccx does not know (#1564). Only the counts above 0."""
-    odd = sum(not n.endswith(".zst") for n in unread)
-    return {k: n for k, n in (("codex_compressed_unread", len(unread) - odd), ("codex_format_unread", odd)) if n}
+    """The names codex_events and claude_events put in `unread`, counted for a report's fields: Codex's compressed files, its
+    plain ones, which were read but hold usage in a form ccx does not know (#1564), and Claude's with a line that could not
+    be read (#1026). Only the counts above 0."""
+    claude = sum(n.startswith(_CLAUDE) for n in unread)
+    packed = sum(n.endswith(".zst") for n in unread)
+    return {k: n for k, n in (("codex_compressed_unread", packed), ("codex_format_unread", len(unread) - packed - claude),
+                              ("claude_lines_unread", claude)) if n}
+
+
+def unread_said(fields: dict) -> dict:
+    """The counts of `unread_fields` that are in `fields`, each vendor's with what it means for the numbers; {} without any."""
+    codex = {k: fields[k] for k in ("codex_compressed_unread", "codex_format_unread") if fields.get(k)}
+    claude = {k: fields[k] for k in ("claude_lines_unread",) if fields.get(k)}
+    return {**codex, **({"codex_unread_note": unread_note(sum(codex.values()))} if codex else {}),
+            **claude, **({"claude_unread_note": claude_note(claude["claude_lines_unread"])} if claude else {})}
+
+
+def claude_note(n: int) -> str:
+    return (f"{n} Claude session file(s) have a line about usage that is damaged or in a form this ccx does not know: "
+            "what it used is left out, so the Claude numbers are low")
 
 
 def _recent(files, since: float, skipped: list | None = None):
@@ -164,15 +184,20 @@ def _lines_holding(data: bytes, marks: tuple):
 
 
 def _claude_entries(data: bytes):
-    """The assistant lines of one Claude session file's bytes, parsed, one at a time."""
+    """The assistant lines of one Claude session file's bytes, parsed, one at a time; None for one that cannot be. A last
+    line without its end is no such one: Claude Code may be writing it."""
+    unfinished = data[data.rfind(b"\n") + 1:].decode("utf-8", errors="replace")
     for line in _lines_holding(data, (b'"usage"',)):
         if '"assistant"' not in line or '"usage"' not in line:
             continue
         try:
             e = loads_deep_safe(line)
         except ValueError:
-            continue
-        if e.get("type") == "assistant":
+            e = None
+        if not isinstance(e, dict):
+            if line != unfinished:
+                yield None
+        elif e.get("type") == "assistant":
             yield e
 
 
@@ -193,9 +218,11 @@ def _kept(d, keys: tuple):
     return {k: d[k] for k in keys if k in d} or d
 
 
-def _slim(e: dict) -> dict:
+def _slim(e: dict | None) -> dict | None:
     """An assistant line cut to what counts, to be held while other files are read (#844): the message text and
     the rest of the line are dropped."""
+    if e is None:
+        return None
     e = _kept(e, _KEPT_LINE)
     if "message" in e:
         m = e["message"] = _kept(e["message"], _KEPT_MESSAGE)
@@ -206,9 +233,37 @@ def _slim(e: dict) -> dict:
     return e
 
 
+def _claude_turn(e: dict, f: Path, parent: str | None, exclude: set[str]) -> tuple | None:
+    """(its id, what the report counts of it) of one assistant line, None without usage or of a ccx sub-run. A line of a form
+    this ccx does not know raises one of WRONG_FORM."""
+    sid = text_or_none(e.get("sessionId")) or f.stem
+    if sid in exclude:              # a ccx sub-run (incl. its own built-in helpers): already in the ledger
+        return None
+    builtin = bool(e.get("isSidechain")) or parent is not None
+    m = e.get("message") or {}
+    u = m.get("usage") or {}
+    if not u:
+        return None
+    if (t := _ts(e.get("timestamp"))) is None:
+        raise ValueError("no time")
+    cc = u.get("cache_creation") or {}
+    key = text_or_none(m.get("id") or e.get("uuid"))
+    return key, {"ts": t, "agent": "claude", "role": "builtin" if builtin else "lead",
+                 "session": f.stem if builtin else sid,
+                 **({"parent": parent} if builtin and parent else {}),
+                 **({"workflow": f.parent.name} if parent and f.parent.name.startswith("wf_") else {}),
+                 "model": text_or_none(m.get("model") or e.get("requestedModel")) or "?",
+                 "usage": usage_dict(fresh=u.get("input_tokens", 0) or 0,
+                                     write=u.get("cache_creation_input_tokens", 0) or 0,
+                                     write_1h=cc.get("ephemeral_1h_input_tokens", 0) or 0,
+                                     cached=u.get("cache_read_input_tokens", 0) or 0,
+                                     out=u.get("output_tokens", 0) or 0)}
+
+
 def _claude_file(f: Path, since: float, exclude: set[str], msgs: dict[str, dict],
-                 skipped: list | None = None, memo: dict | None = None) -> None:
-    """`memo` (#844): what counts of each file, kept for a caller that looks at the same files several times."""
+                 skipped: list | None = None, memo: dict | None = None) -> list[tuple]:
+    """`memo` (#844): what counts of each file, kept for a caller that looks at the same files several times. -> where a line
+    could not be read (#1026), for `in_gap`: the times of the turns before and after it, as its own is not known."""
     try:
         entries = None if memo is None else memo.get(("claude", f))
         if entries is None:
@@ -219,35 +274,41 @@ def _claude_file(f: Path, since: float, exclude: set[str], msgs: dict[str, dict]
         if skipped is not None:
             skipped.append((f, "files gone" if isinstance(e, FileNotFoundError) else
                             f"files unreadable ({type(e).__name__})"))
-        return
+        return []
     parent = _helper_parent(f)
+    gaps, last, open_ = [], 0.0, False
     for e in entries:
-        sid = e.get("sessionId") or f.stem
-        if sid in exclude:          # a ccx sub-run (incl. its own built-in helpers): already in the ledger
+        try:
+            if e is None:
+                raise ValueError("not read")
+            turn = _claude_turn(e, f, parent, exclude)
+        except WRONG_FORM:
+            open_ = exclude.isdisjoint((f.stem, parent))
             continue
-        builtin = bool(e.get("isSidechain")) or parent is not None
-        m = e.get("message") or {}
-        u = m.get("usage") or {}
-        t = _ts(e.get("timestamp"))
-        if not u or t is None or t < since:
+        if turn is None:
             continue
-        cc = u.get("cache_creation") or {}
-        key = m.get("id") or e.get("uuid")
-        msgs[key] = {"ts": t, "agent": "claude", "role": "builtin" if builtin else "lead",
-                     "session": f.stem if builtin else sid,
-                     **({"parent": parent} if builtin and parent else {}),
-                     **({"workflow": f.parent.name} if parent and f.parent.name.startswith("wf_") else {}),
-                     "model": m.get("model") or e.get("requestedModel") or "?",
-                     "usage": usage_dict(fresh=u.get("input_tokens", 0) or 0,
-                                         write=u.get("cache_creation_input_tokens", 0) or 0,
-                                         write_1h=cc.get("ephemeral_1h_input_tokens", 0) or 0,
-                                         cached=u.get("cache_read_input_tokens", 0) or 0,
-                                         out=u.get("output_tokens", 0) or 0)}
+        key, one = turn
+        if open_:
+            gaps.append((last, one["ts"], None))
+        last, open_ = one["ts"], False
+        if last >= since:
+            msgs[key] = one
+    return [*gaps, (last, float("inf"), None)] if open_ else gaps
+
+
+def claude_lost(start: float, end: float, exclude: set[str], session: str | None = None, home: Path | None = None,
+                memo: dict | None = None) -> list[str]:
+    """The session files with a line about usage between the two times that could not be read (#1026); with `session`, only
+    that conversation's and its helpers'. A sum over that window is then too small. `memo`: see _claude_file."""
+    root = (home or claude_home()) / "projects"
+    files = session_files(session, home) if session else walk(root, "*.jsonl") if root.exists() else []
+    return [f.name for f in _recent(files, start) if in_gap(_claude_file(f, start, exclude, {}, memo=memo), start, end)]
 
 
 def claude_events(since: float, exclude: set[str], home: Path | None = None,
-                  skipped: list | None = None, memo: dict | None = None) -> list[dict]:
-    """Every Claude turn since `since`; folders that cannot be listed are noted in `skipped` (see walk)."""
+                  skipped: list | None = None, memo: dict | None = None, unread: list | None = None) -> list[dict]:
+    """Every Claude turn since `since`; folders that cannot be listed are noted in `skipped` (see walk). A file with a line
+    in that time that cannot be read (#1026) is in `unread`; the rest of it is used."""
     root = (home or claude_home()) / "projects"
     if not root.exists():
         return []
@@ -256,7 +317,8 @@ def claude_events(since: float, exclude: set[str], home: Path | None = None,
     # projects/<folder>/<session>/subagents/agent-*.jsonl with isSidechain = true, and a workflow's
     # agents under <session>/subagents/workflows/wf_*/
     for f in _recent(walk(root, "*.jsonl", skipped), since, skipped):
-        _claude_file(f, since, exclude, msgs, skipped, memo)
+        if in_gap(_claude_file(f, since, exclude, msgs, skipped, memo), since) and unread is not None:
+            unread.append(_CLAUDE + f.name)
     return list(msgs.values())
 
 
@@ -510,9 +572,9 @@ def codex_threads(hours: float = 48, limit: int = 15, home: Path | None = None,
         try:
             with f.open(encoding="utf-8", errors="replace") as fh:
                 meta = (loads_deep_safe(fh.readline()) or {}).get("payload") or {}
-        except (OSError, ValueError):
-            continue
-        if codex_headless(meta) or codex_spawned(meta):
+            if codex_headless(meta) or codex_spawned(meta):
+                continue
+        except (OSError, *WRONG_FORM):
             continue
         rows.append({"thread": meta.get("id") or f.stem[-36:], "cwd": meta.get("cwd"),
                      "app": meta.get("originator"), "last_active": time.strftime(
@@ -547,9 +609,9 @@ def thread_activity(thread: str, home: Path | None = None, now: float | None = N
             continue
         try:
             e = loads_deep_safe(line)
-        except ValueError:
+            typ, t = (e.get("payload") or {}).get("type"), _ts(e.get("timestamp"))
+        except (ValueError, AttributeError):       # AttributeError: no event (#1026)
             continue
-        typ, t = (e.get("payload") or {}).get("type"), _ts(e.get("timestamp"))
         if t is None:
             continue
         if typ == "task_started":

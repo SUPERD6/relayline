@@ -22,6 +22,7 @@ from pathlib import Path
 
 from . import tiermodels
 from .agents import codex_log
+from .config import loads_deep_safe
 from .memory import log_lines
 from .metering import est_tokens
 from .tiermodels import LADDER, _rung_of  # noqa: F401 — LADDER: moved there, old name kept (#1589)
@@ -51,9 +52,11 @@ def _lines(path: Path) -> list[dict]:
     try:
         for line in log_lines(path.read_text(encoding="utf-8", errors="replace")):
             try:
-                out.append(json.loads(line))
+                e = loads_deep_safe(line)
             except ValueError:
                 continue
+            if isinstance(e, dict):
+                out.append(e)
     except OSError:
         pass
     return out

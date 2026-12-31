@@ -508,6 +508,9 @@ def markdown(s: dict) -> str:
         from .agents.codex_log import UNKNOWN_FORM
         lines += ["", f"{n} Codex session file(s) changed since the delegated runs started record {UNKNOWN_FORM}: spend by "
                   "those sessions is missing from the numbers above."]
+    if n := s.get("claude_lines_unread"):
+        from .usage import claude_note
+        lines += ["", f"{claude_note(n)}."]
     for arm, label in (("delegated", "Delegated with ccx"), ("native", "Claude Code's own helpers / workflow")):
         c = (s.get("compare") or {}).get(arm)
         if not c or not s["arms"].get(arm, {}).get("n"):
