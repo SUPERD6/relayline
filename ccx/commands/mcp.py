@@ -11,7 +11,9 @@ from ..config import paths
 
 
 def _only(text: str) -> list[str]:
-    return list(dict.fromkeys(x.strip() for x in text.split(",") if x.strip()))
+    if not (names := list(dict.fromkeys(x.strip() for x in text.split(",") if x.strip()))):
+        raise argparse.ArgumentTypeError("names nobody")          # an empty variable in a script is not "all of them"
+    return names
 
 
 def _check(text: str) -> tuple[str, str]:

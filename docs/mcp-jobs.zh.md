@@ -36,6 +36,7 @@ ccx mcp add --apply    # 真的改，改完把每一份接入都启动一次，�
 - **一次只管一个项目。** 换一个项目要再做一次。Claude Code 只在这个文件夹里显示这些工具。Codex 和 Antigravity 所有文件夹共用一份清单，
   所以在哪儿开对话都看得见，名字里带着项目名；不过它们仍然只能管这一个项目。
 - **你自己在那个工具的设置文件里写过的同名条目**它不动，`add` 会告诉你。
+- **你在 ccx 那一条里改过的**，比如关掉它、只许用几个工具，也不动；你写明 `--jobs` 才重写那一条。重写时 Codex 会丢掉那一条里面的注释，上面的注释留着。
 - **等待。** Claude Code 一次最多等 10 分钟，另外两家 50 秒，因为它们的 `mcp add` 设不了更长的超时。想在那两家也等得久，用下面[手工接](#手工接)里的 `config`。
 
 ### 怎么叫它派活
@@ -60,7 +61,7 @@ ccx mcp config opencode --jobs write --check "tests=python -m pytest -q"
 | OpenCode（`opencode`） | 项目里的 `opencode.json`（[它的说明](https://opencode.ai/docs/mcp-servers/)，那页写的是第 2 版的样子，ccx 打印的是给 1.x 用的） | 1.19.6：派出一件活并收回来，检查和审查都有 |
 | Qwen Code（`qwen`） | 项目里的 `.qwen/settings.json`（[它的说明](https://qwenlm.github.io/qwen-code-docs/en/users/features/mcp/)） | 0.35.1：同上。它可能先要你批准这个服务（`qwen mcp approve 名字`） |
 | Cursor（`cursor`） | 项目里的 `.cursor/mcp.json`（[它的说明](https://cursor.com/docs/context/mcp)） | 没试 |
-| 带 GitHub Copilot 的 VS Code（`vscode`） | `~/.copilot/mcp-config.json`（[它的说明](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration)） | 没试 |
+| 带 GitHub Copilot 的 VS Code（`vscode`） | `~/.copilot/mcp-config.json`，在那里打开的每个文件夹都会有（[它的说明](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration)） | 没试 |
 | Gemini CLI（`gemini`） | 项目里的 `.gemini/settings.json`（[它的说明](https://geminicli.com/docs/tools/mcp-server/)） | 没试 |
 | Claude Desktop（`claude-desktop`） | `claude_desktop_config.json`（[它的说明](https://modelcontextprotocol.io/docs/develop/connect-local-servers)） | 没试 |
 

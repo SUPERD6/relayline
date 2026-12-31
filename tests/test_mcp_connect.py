@@ -102,6 +102,8 @@ def test_what_the_person_added_by_hand_is_kept_or_named(home):
     was = f.read_text(encoding="utf-8")
     assert "660" in was and "nothing to change" in home.ccx("mcp", "add", "--only", "codex")
     out = home.ccx("mcp", "add", "--only", "codex", "--max-usd", "1", "--apply", code=1)
+    assert "tool_timeout_sec" in out and "left alone" in out and f.read_text(encoding="utf-8") == was
+    out = home.ccx("mcp", "add", "--only", "codex", "--max-usd", "1", "--jobs", "write", "--apply")
     assert "tool_timeout_sec" in out and "--rules-ok" in out
     [e] = mc.ours(home.p, "codex")
     assert e.options.rules_ok and e.options.wait_limit == 50              # a long wait would now run into Codex's own limit
@@ -203,7 +205,26 @@ def test_a_connection_that_was_switched_off_is_not_switched_on_in_silence(home):
     f = home.tmp / "agy" / "config" / "mcp_config.json"
     f.write_text(f.read_text(encoding="utf-8").replace('"disabled": false', '"disabled": true'), encoding="utf-8")
     assert "switched off" in home.ccx("mcp", "status", code=1)
-    assert "it is on again" in home.ccx("mcp", "add", "--only", "antigravity", "--jobs", "read")
+    was = f.read_text(encoding="utf-8")
+    f.write_text(was.replace(json.dumps(sys.executable), '"/gone/python"'), encoding="utf-8")        # as after an upgrade
+    out = home.ccx("mcp", "add", "--only", "antigravity", "--apply", code=1)
+    assert "is switched off there" in out and "left alone" in out and '"/gone/python"' in f.read_text(encoding="utf-8")
+    out = home.ccx("mcp", "add", "--only", "antigravity", "--jobs", "read", "--apply")
+    assert "that is undone" in out and "works, 4 tools" in out and "Undo: " in out
+
+
+def test_what_the_person_allows_in_it_stays(home):
+    home.ccx("mcp", "add", "--only", "codex", "--jobs", "write", "--apply")
+    f = home.tmp / "codex" / "config.toml"
+    f.write_text(f.read_text(encoding="utf-8").replace("\ncommand =", '\nenabled_tools = ["ccx_show"]\ncommand =').replace(
+        json.dumps(sys.executable), '"/gone/python"'), encoding="utf-8")
+    was = f.read_text(encoding="utf-8")
+    assert "enabled_tools" in home.ccx("mcp", "add", "--only", "codex", "--apply", code=1) and f.read_text(encoding="utf-8") == was
+
+
+def test_an_empty_only_is_not_all_of_them(home):
+    for verb in ("add", "remove", "status"):
+        assert "names nobody" in home.ccx("mcp", verb, "--only", "", code=2)
 
 
 def test_a_server_named_ccx_for_every_folder_is_not_covered_up(home):
@@ -277,7 +298,7 @@ def test_another_program_gets_an_entry_to_paste_that_works(home):
     assert mc.try_entry(entry, home.tmp)[0] == mc.LOOK                     # from any folder
     out, said = config("vscode", "--jobs", "write", "--check", "tests=python -m pytest -q")
     vs = json.loads(out)["mcpServers"][room]
-    assert "tests=python -m pytest -q" in vs["args"] and "works, 4 tools" in said
+    assert vs["type"] == "stdio" and vs["tools"] == ["*"] and "tests=python -m pytest -q" in vs["args"] and "works, 4 tools" in said
     oc = json.loads(config("opencode")[0])["mcp"][room]
     assert mc.try_entry({"command": oc["command"][0], "args": oc["command"][1:], "env": oc["environment"]}, home.tmp)[0] == mc.LOOK
     assert "the MCP settings of my-app" in config("my-app")[1]

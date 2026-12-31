@@ -135,6 +135,14 @@ def test_a_sub_agent_gets_none_of_them_and_the_person_gets_the_line(repo, inside
     assert waitcount.waiting_count(paths())[0] == before + 1           # the kept count notices it too
 
 
+def test_to_connect_two_projects_is_two_requests(repo, inside, tmp_path, capsys):
+    other = tmp_path / "other"
+    other.mkdir()
+    for folder in (repo, other, repo):
+        ask(capsys, "mcp", "add", "--jobs", "write", "--apply", "--project", str(folder))
+    assert {str(repo), str(other)} == {x["cmd"].split('"')[1] if '"' in x["cmd"] else x["cmd"].split()[-1] for x in waiting.asks(paths())[0]}
+
+
 @pytest.mark.parametrize("line", ["autonomy", "autonomy merge r1", "q accept q1 --dry-run", "q budget 1 --lower-only",
                                   "config get run.max_usd", "archive r1", "project prune", "project close", "project reopen",
                                   "repair", "uninstall", "mcp add", "mcp remove", "mcp status",

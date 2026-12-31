@@ -239,11 +239,15 @@ def add(p: Paths, project: Path, only: list[str] | None = None, *, jobs: str | N
         want = _wanted(p, agent, room, old, jobs, checks, max_usd)
         if old and _equal(old.raw, want):
             continue
-        if old and (extra := sorted(set(old.raw) - {"command", "args", "env", "type", "disabled", "enabled"})):
-            plan.warnings.append(f"{label}: the entry is written anew, which drops what was added to it by hand "
-                                 f"({', '.join(extra)})")
-        if old and _off(old.raw):
-            plan.warnings.append(f"{label}: this connection was switched off there; written anew, it is on again")
+        extra = sorted(set(old.raw) - {"command", "args", "env", "type", "disabled", "enabled"}) if old else []
+        if (off := bool(old) and _off(old.raw)) or extra:       # by the person: what they turned off, or allow, is theirs
+            theirs = " and ".join([*(["is switched off there"] if off else []), *(
+                [f"has what was added to it by hand ({', '.join(extra)})"] if extra else [])])
+            if not jobs:
+                plan.warnings.append(f"{label}: this connection {theirs}, which writing it anew undoes; left alone. To write it anew all "
+                                     "the same, say how far it may go: --jobs look, read or write")
+                continue
+            plan.notes.append(f"{label}: this connection {theirs}; written anew, that is undone")
 
         def write(agent=agent, client=client, name=name, old=old, want=want):
             if not old or client.replaces:               # when this fails, what was there is there still

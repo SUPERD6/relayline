@@ -83,7 +83,7 @@ ANTIGRAVITY = Client(
 # OpenCode 1.19.6 and Qwen Code 0.35.1 were tried with an entry of this shape and a made-up model, the others were not.
 GOES_IN = {
     "cursor": ".cursor/mcp.json in the project",
-    "vscode": "~/.copilot/mcp-config.json (VS Code with GitHub Copilot)",
+    "vscode": "~/.copilot/mcp-config.json (VS Code with GitHub Copilot; every folder you open there then has it)",
     "gemini": ".gemini/settings.json in the project",
     "qwen": ".qwen/settings.json in the project",
     "opencode": "opencode.json in the project (OpenCode 1.x)",
@@ -96,4 +96,6 @@ def printed(program: str, name: str, entry: dict) -> dict:
     if program == "opencode":
         env = {"environment": entry["env"]} if entry.get("env") else {}
         return {"mcp": {name: {"type": "local", "command": [entry["command"], *entry["args"]], "enabled": True, **env}}}
+    if program == "vscode":
+        entry = {"type": "stdio", **entry, "tools": ["*"]}
     return {"mcpServers": {name: entry}}

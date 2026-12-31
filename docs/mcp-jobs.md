@@ -36,6 +36,8 @@ one `works, 2 tools (ccx_note, ccx_show)` or what is wrong. No model is asked. O
 - **One project at a time.** Do it again in the next project. In Claude Code the tools show in this folder only. Codex and
   Antigravity keep one list for all folders, so there every conversation sees them, under a name with the project in it; they still work on this project only.
 - **An entry you wrote yourself** under the same name in that tool's own settings file is left alone, and `add` says so.
+- **What you changed in ccx's entry**, such as switching it off or allowing only some tools, stays too, unless you name `--jobs`: then it is written anew.
+  Codex drops comments inside the entry when that happens; those above it stay.
 - **Waiting.** For Claude Code one look may wait up to 10 minutes, for the other two 50 seconds, because their longer limit is not something their
   `mcp add` can set. To have it there, use `config` [by hand](#by-hand).
 
@@ -64,7 +66,7 @@ that this program may connect to this project. The options and the level without
 | OpenCode (`opencode`) | `opencode.json` in the project ([its page](https://opencode.ai/docs/mcp-servers/), which shows the form of version 2; what ccx prints is for 1.x) | 1.19.6: gave out a job and got it back, with check and review |
 | Qwen Code (`qwen`) | `.qwen/settings.json` in the project ([its page](https://qwenlm.github.io/qwen-code-docs/en/users/features/mcp/)) | 0.35.1: the same. It may first ask you to approve the server (`qwen mcp approve NAME`) |
 | Cursor (`cursor`) | `.cursor/mcp.json` in the project ([its page](https://cursor.com/docs/context/mcp)) | no |
-| VS Code with GitHub Copilot (`vscode`) | `~/.copilot/mcp-config.json` ([its page](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration)) | no |
+| VS Code with GitHub Copilot (`vscode`) | `~/.copilot/mcp-config.json`, for every folder you open there ([its page](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration)) | no |
 | Gemini CLI (`gemini`) | `.gemini/settings.json` in the project ([its page](https://geminicli.com/docs/tools/mcp-server/)) | no |
 | Claude Desktop (`claude-desktop`) | `claude_desktop_config.json` ([its page](https://modelcontextprotocol.io/docs/develop/connect-local-servers)) | no |
 

@@ -455,6 +455,7 @@ def _request(a, argv: list[str], what: str) -> dict:
              for v in (*(getattr(a, k, None) for k in ("brief_file", "user_task_file", "user_words_file")), *(getattr(a, "image", None) or ()))
              if isinstance(v, str) and v != "-"}
     placed = hasattr(a, "cwd") and not (a.cmd == "run" and a.project)      # that names the folder itself
+    connects = a.cmd == "mcp" and not getattr(a, "all", False)
     for x in rest:
         if (at := "--cwd" if hasattr(a, "cwd") else "--project" if a.cmd == "mcp" else "") and x.partition("=")[0] == at:
             if x == at:
@@ -473,7 +474,7 @@ def _request(a, argv: list[str], what: str) -> dict:
         f'"{x}"' if x in named.values() and _same_everywhere(x) else None) for x in words]
     if placed:                                              # the person's terminal is somewhere else
         parts += ["--cwd", printed.folder(folder, "") or None]
-    elif a.cmd == "mcp" and not getattr(a, "all", False):
+    elif connects:
         parts += ["--project", printed.folder(folder, "") or None]
     elif any(_from_here(x.rpartition("=")[2]) for x in words) or any(
             _from_here(getattr(a, k, None) or "/", True) for k in ("hub", *(["restore"] if a.cmd == "setup" else []))):
@@ -488,7 +489,7 @@ def _request(a, argv: list[str], what: str) -> dict:
     # with a key in it, no line to copy: whole it would show the key, masked it would be another command
     line = None if None in parts or shown != said else " ".join(["ccx", *parts])
     short = [x if re.fullmatch(r"[A-Za-z0-9._:/=-]{1,60}", x) and x in shown.split() else "…" for x in words]
-    return {"id": sha256(f"{said}\n{folder if placed else ''}".encode("utf-8", "replace")).hexdigest()[:12], "what": what,
+    return {"id": sha256(f"{said}\n{folder if placed or connects else ''}".encode("utf-8", "replace")).hexdigest()[:12], "what": what,
             "line": line, "said": printed.one_line(shown, 300), "short": " ".join(["ccx", *short[:8], *(
                 ["…", *[x for x in short[8:] if x.startswith("--")][:8]] if len(short) > 8 else [])]),
             "folder": str(folder), "at": time.time()}
