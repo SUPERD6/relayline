@@ -23,7 +23,7 @@ def git(cwd, *args):
 def put(root: Path, files: dict) -> None:
     for name, text in files.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
-        (root / name).write_text(text, encoding="utf-8")
+        (root / name).write_text(text, encoding="utf-8", newline="")          # "\r\n" is to stay that on Windows too
 
 
 @pytest.fixture
@@ -204,7 +204,7 @@ def test_dependencies_are_linked_and_removing_the_worktree_keeps_them(repo, can_
 def test_a_package_added_in_the_worktree_is_not_written_into_the_original(repo, can_link):
     """npm puts it beside the others, in its `@scope` folder, and its command into `.bin`."""
     put(repo, {DEPS: "node_modules/\n", "node_modules/@s/p/i.js": "ok\n", "node_modules/.bin/p.cmd": "p\n"})
-    os.symlink("../@s/p/i.js", repo / "node_modules/.bin/p")
+    os.symlink(os.path.join("..", "@s", "p", "i.js"), repo / "node_modules/.bin/p")
     wt = worktree(repo)
     assert worktree_files.bring(repo, wt) == {"linked": ["node_modules"]}
     assert (wt / "node_modules/@s/p").is_symlink() and (wt / "node_modules/.bin/p").read_text(encoding="utf-8") == "ok\n"

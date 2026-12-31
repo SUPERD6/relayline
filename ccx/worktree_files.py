@@ -18,7 +18,6 @@ import shutil
 import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
-from urllib.request import url2pathname
 
 from .gitpaths import is_link_or_reparse, path_stays_inside
 from .keyfiles import is_key
@@ -248,6 +247,7 @@ def _leads_back(folder: Path, root: Path, homes: list[Path]) -> bool:
     for sp in sites:
         for f in sp.glob("*.dist-info/direct_url.json"):
             try:
+                from urllib.request import url2pathname          # brings ssl along: not for every hook that loads delegate.py
                 said = json.loads(f.read_text(encoding="utf-8"))
                 url = urlsplit(said["url"])
                 host = "" if url.netloc in ("", "localhost") else "//" + url.netloc      # a Windows share
