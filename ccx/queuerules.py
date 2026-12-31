@@ -232,8 +232,13 @@ def _to_land(items: list[dict]) -> str:
     return ". ".join(say)
 
 
-def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
+def finish_done(root: Path, ids: list[str], loose: list[str], judged: dict | None = None) -> dict:
+    """judged: the pieces as they were when the word on them was given, marked by queue.judged."""
     out = {"id": ids[0]} if len(ids) == 1 else {"ids": ids}
+    if other := [it for i in ids if (it := (judged or {}).get(i, {})).get("no_result_in")]:
+        out["judged_run"] = {"runs": {it["id"]: it["latest_run"] for it in other}, "why": "; ".join(
+            f"run {it['no_result_in']} gave no result for {it['id']}, so your word on it is to run {it['latest_run']}, in which its work went on"
+            for it in other)}
     if loose:   # recorded as asked; but their work is still only on their branches
         from .accept import merge_not_recorded
         items = wq.load(root)["items"]

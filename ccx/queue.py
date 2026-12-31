@@ -1248,6 +1248,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
     ccx's own soft verdicts never count.
     `latest_run`: the newer run whose verdict counts after a rejection, or the one that went on where the first gave no result. An explicit queue decision on a
     resume stays with it even when approving it cleared the only rejection.
+    `no_result_in`: that first one, where a word on the piece is therefore to `latest_run` (queuerules.finish_done says so).
     `newer_run`: the work went on (`ccx resume`) after the run that the verdict is about, and nobody said that this last run
     is right, also while it is still at work: that yes was not to what the piece is now (#2296, #2322).
     `unverified_redos`: holds on downstream work, with a short reason safe for a batch notice. An outstanding
@@ -1348,13 +1349,13 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
 
     def gave_nothing(run_id, it):
         """Is there nothing in this first run that a yes can be for? It was to change files, its AI said itself that it could not, or
-        said nothing, no file changed as far as git can tell, and nobody judged it. Not known, or tried before it: no."""
+        said nothing, no file changed as far as git can tell, and nobody judged it. Not known, or a noted try before it: no."""
         r, snap = rec(run_id) or {}, notin.snapshot(p.runs / run_id)
         after, said = snap.get("after"), r.get("result")
         told = said.get("status") if isinstance(said, dict) else None
         return (r.get("mode") == "write" and r.get("state") != "running" and r.get("diffstat") == "no changes" and said_of(r) is None
                 and told in (None, "blocked", "failed") and not r.get("plain_reply")
-                and isinstance(after, dict) and bool(snap.get("head")) and after.get("head") == snap["head"]
+                and isinstance(after, dict) and isinstance(after.get("untracked"), list) and bool(snap.get("head")) and after.get("head") == snap["head"]
                 and notin.not_ccx(after.get("untracked")) == notin.not_ccx(snap.get("untracked"))
                 and all(t.get("run") == run_id for t in it.get("tries") or ()))
 
@@ -1414,6 +1415,8 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
                 and (it["status"] == "doing" or it["status"] in ("todo", "failed", "blocked") and gave_nothing(first, it)
                      and [r for _, r in did if not ledger.never_sent(rec(r))] == [last_run])):
             new = last_run                       # the only result there is to look at is of the run that went on
+            if said_of(rec(first) or {}) is None:
+                it["no_result_in"] = first
         if decision_runs is not None or item_id in also:
             if not rec(first):
                 missing = first

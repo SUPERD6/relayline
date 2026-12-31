@@ -555,13 +555,22 @@ class TestWhatLands(LandEnv):
                 ("blocked", none, 2, "first"),                                    # which of them was looked at is not known
                 ("blocked", some, 1, "first"), ("blocked", {"diffstat": None}, 1, "first"),
                 ("done", none, 1, "first"), ("partial", none, 1, "first"), ("blocked", {**none, "plain_reply": True}, 1, "first"),
-                ("blocked", {**none, "verdict": {"ok": True, "ts": 1}}, 1, "first")):
+                ("blocked", {**none, "verdict": {"ok": True, "ts": 1}}, 1, "first"),
+                ("blocked", {**none, "undo": {"head": "0" * 40}}, 1, "first"), ("blocked", {**none, "undo": {"untracked": ["new.txt"]}}, 1, "first"),
+                ("blocked", {**none, "undo": {"untracked": None}}, 1, "first"),
+                ("blocked", {**none, "tries": [{"run": "20200101-000000-aaaa", "why": "failed"}]}, 1, "first")):
             with self.subTest(told=told, fields=fields, more=more):
                 a = self.q("add", "make it", "--brief", "make it", "--mode", "write", "--minutes", "2", "--to", "codex")["id"]
                 self.q("run", "--once", env={"FAKE_STATUS": "blocked"})
                 first = self.items()[a]["run"]
                 rec = self.rec(first)
                 self.assertEqual((self.items()[a]["status"], rec["diffstat"]), ("blocked", "no changes"))
+                snap = self.hub / "ccx" / "runs" / first / "undo.json"
+                if undo := fields.pop("undo", None):
+                    was = json.loads(snap.read_text(encoding="utf-8"))
+                    snap.write_text(json.dumps({**was, "after": {**was["after"], **undo}}), encoding="utf-8")
+                if "tries" in fields:
+                    queue._append(self.work, {"ev": "update", "id": a, "tries": fields.pop("tries")})
                 self.record(first, result={**rec["result"], "status": told}, **fields)
                 new = first
                 for n in range(more):
@@ -573,6 +582,37 @@ class TestWhatLands(LandEnv):
                 else:
                     self.assertEqual((now["verdict_run"], now.get("newer_run"), "judged_run" in said), (first, new, False))
                     self.assertIn(new, said["not_looked_at"]["why"])
+
+
+    def nothing_then_more(self):
+        """(a piece whose first run did nothing, that run, the one that went on with it)"""
+        a = self.q("add", "make it", "--brief", "make it", "--mode", "write", "--minutes", "2", "--to", "codex")["id"]
+        self.q("run", "--once", env={"FAKE_STATUS": "blocked"})
+        first = self.items()[a]["run"]
+        return a, first, self.go_on(first, f"20990101-000000-{a}", ok=True, kind="ok", diffstat="1 file changed",
+                                    result={**self.rec(first)["result"], "status": "done"})
+
+    def test_a_no_and_a_yes_by_a_grant_say_it_too(self):
+        from ccx import cli, grant_actions, ui_grants
+        from test_grants_actions_1358 import Verifier
+        self.repo()
+        a, _, new = self.nothing_then_more()
+        self.assertEqual(json.loads(self.ccx("q", "done", a, "--ok", "0").stdout)["judged_run"]["runs"], {a: new})
+        self.assertIs(self.rec(new)["verdict"]["ok"], False)
+        b, _, new = self.nothing_then_more()
+        argv = ["q", "done", b, "--ok", "1", "--cwd", str(self.work)]
+        g = grant_actions.guard(Paths(self.hub))
+        gid = g.draft(**ui_grants.op_for(Paths(self.hub), ["ccx", *argv], cli.parse), strength="verified")["id"]
+        g.approve(gid, Verifier())
+        out = json.loads(self.ccx(*argv, "--grant", gid).stdout)
+        self.assertEqual(out["judged_run"]["runs"], {b: new}, out)
+
+    def test_a_first_run_judged_wrong_did_give_a_result(self):
+        self.repo()
+        a, first, new = self.nothing_then_more()
+        self.verdict(first, False)
+        self.assertNotIn("judged_run", self.say_yes("done", a, first))
+        self.assertEqual(self.items()[a]["verdict_run"], new)
 
 
 class TestARepairLands(LandEnv):

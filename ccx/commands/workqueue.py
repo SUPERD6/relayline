@@ -167,11 +167,7 @@ def _cmd_q(a) -> int:
             why = _record_done(p, root, it, known.get(i), notes[i], fields)
             if why:
                 skipped[i] = why
-        out = finish_done(root, ids, loose)
-        if other := {i: known[i].target for i in ids if i in known and q["items"][i].get("verdict") is None
-                     and known[i].target != q["items"][i].get("run")}:
-            out = {**out, "judged_run": {"runs": other, "why": "; ".join(
-                f"run {q['items'][i]['run']} gave no result for {i}, so your word on it is to run {run}, in which its work went on" for i, run in other.items())}}
+        out = finish_done(root, ids, loose, q["items"])
         _out({**out, "learn_skipped": skipped} if skipped and isinstance(out, dict) else out)
     elif a.q_cmd == "accept":
         if not a.ids and not a.all_ready:
