@@ -106,7 +106,7 @@ def _still(b: beside.Beside, run_id: str, there: str) -> tuple[str, ...]:
 
 def _look(p, run_id: str) -> dict:
     """What --apply would do in the folder of this record."""
-    return _try(run_id, lambda: workspace._undo(p, run_id, grant_preview=True))
+    return _try(run_id, lambda: workspace.would_undo(p, run_id))
 
 
 def _try(run_id: str, look) -> dict:

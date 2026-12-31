@@ -3474,6 +3474,11 @@ def _undo_running_text(run_id: str, busy: str, own: bool, unread: str | None = N
             "stop it again then")
 
 
+def would_undo(p: Paths, run_id: str, **args) -> dict:
+    """What an --apply would do now, before anyone says yes to it."""
+    return _undo(p, run_id, grant_preview=True, **args)
+
+
 def undo_refused(run_id: str, blocked: tuple[str, bool, str | None, str | None]) -> dict:
     """The answer to an --apply that undo_blocked_by stands in the way of; also of a grant that asks for one.
     `running` names only a run that is known to be running, `unreadable` the one whose record cannot be read."""

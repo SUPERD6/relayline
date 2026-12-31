@@ -343,8 +343,7 @@ def preview(p, run_id: str, **args) -> dict:
     """What a grant to undo this run would do."""
     if two := beside.undo_in_terminal(p, run_id):
         return {"run_id": run_id, "applied": False, "refused": two}
-    out = refusal(p, run_id, True, here=NOT_HERE) or workspace._undo(
-        p, run_id, grant_preview=True, recover_files=False, **args)
+    out = refusal(p, run_id, True, here=NOT_HERE) or workspace.would_undo(p, run_id, recover_files=False, **args)
     return _said(p, run_id, copy, out) if not out.get("in_project") and (copy := _copy_of(p, run_id)) else out
 
 
