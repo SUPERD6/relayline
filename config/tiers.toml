@@ -128,6 +128,7 @@ no_git = false            # a folder that is not in git: copy it (into the hub) 
                           # too; when the copy fails the run does not start, unless it has --no-copy (ccx/folders.py)
 
 [worktree]
+# What a new worktree brings along (node_modules, a local settings file) is named by the project in .worktreeinclude, not here.
 location = "sibling"      # sibling = <repo parent>/.ccx-worktrees/<repo>/<run_id> (unchanged default)
 # inside = <repo>/.ccx/worktrees/<run_id>; ignore .ccx/ in the project's .gitignore
 fetch = true              # refresh only the current upstream; warn if behind, never pull or change the base

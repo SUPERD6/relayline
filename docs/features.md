@@ -81,6 +81,36 @@ the live UI; static export remains read-only.
   <img alt="Architecture: Claude Code, Codex and DeepSeek connect to ccx, each can lead or take work; a lead hands a brief to another, which runs headless and returns JSON; ccx routes, reruns the check, asks another vendor to review, and writes a receipt for every delegated run (cost, check, review, verdict, undo) into the ledger, and reads the other tools' sessions for the shared working context; below: the personal layer (hub: shared memory, skills, MCP, ledger), the project layer (.ccx: context.md, journal, board, handoffs, checkpoints, undo snapshots, queue) and ccx ui, a local page with the receipts and where tokens go. Gemini CLI: a worker adapter, not run for real" src="assets/architecture-light.svg" width="100%">
 </picture>
 
+## Show it a picture
+
+```
+ccx run --to claude --image shot.png "the button is cut off, as in the picture: find out why"
+ccx run --to codex --image before.png --image after.png "make it look like the second one"
+ccx resume <run_id> --image now.png "still wrong, look"
+```
+
+The model gets the picture itself, not only the name of the file. PNG, JPEG, GIF and WebP, up to 5 MB each, 20 for a job and
+20 MB together; what a file is, its first bytes say, not its name. A file that is none of these, is too large or is not there stops the
+command before anything starts.
+
+- **Codex and Claude Code can be given pictures.** Gemini CLI, Antigravity, dsh and the providers (DeepSeek and others) cannot, or ccx does
+  not know that they can: named with `--to`, they are not started and the message says who can. ccx itself picks one that can for the work,
+  also when the quota ends and another vendor goes on. A reviewer that can comes first; when there is none, the review says that it did
+  not see them.
+- **They stay with the job.** They are copied into the run's folder at the start, so you can move or delete the file. A
+  retry, another AI that takes over, the reviewer and `ccx run --after` get them; `ccx resume` sends only what that conversation has not
+  seen. If you hand such a job by name to an AI that cannot see them (`--after RUN --to gemini`), it goes on and is told which
+  pictures it is missing, so that it asks instead of guessing. The same is said of one whose copy is gone.
+- **The receipt says which ones went to whom**: `"pictures": "shot.png; sent to codex, claude"`. `run.json` has their checksums too.
+- **A picture may lie anywhere**, not only in the project: screenshots rarely do. It goes to the service of the AI that does the
+  work and of the one that reviews it, so name only what they may see.
+- If the service itself refuses a picture (a damaged file, a screenshot many thousand pixels long), give the task again with `--new` and a
+  smaller one: the old conversation may keep the refused picture.
+- The queue (`ccx q`), `ccx batch`, `ccx ask`, `ccx way`, `ccx discuss`, the MCP job tools and the chat page take none yet; `ccx relay continue` hands none on.
+
+**Experimental**: tried with the real `codex` 0.180.0 and `claude` 2.1.358 against a stand-in for their services on the same
+computer (the picture's bytes arrived in both), otherwise with fake CLIs; not yet with a real model.
+
 ## Commands: everyday first, nothing removed
 
 `ccx -h` lists the eight everyday commands only: `setup`, `doctor`, `run`, `show`, `resume`, `stop`, `undo`,
@@ -2377,7 +2407,13 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   reason.
   A file that git did not track before the run counts too when the run changes or deletes it (#1558). Its earlier text
   is not in the record the review goes by, only a hash (or its size and write time), so the reviewer is given the whole file as it is now, up to the
-  same 4000 characters, with a line that says so.
+  same 4000 characters, with a line that says so. The same goes for one that the run changed and then added to git (`git add` or a
+  commit), which git calls a new file; of that one all of the text is given. A test among them counts as an edited test, and the
+  undefined-name check leaves such files out. When the run only added it to git, a line says that the run
+  left its text as it was, and a test among them is neither a new nor an edited one.
+  The review, the name check and what is said of the check's coverage do not open a named pipe that a run left in a file's place: one
+  that git does not track counts as a file whose text the reviewer was not given; in the place of a tracked file git gives no diff, and the
+  review is recorded as `not-run`. Git itself waits for one in the place of `.gitattributes` or `.gitignore`.
   Of a file whose name looks like a key or a password file (the list below, `ccx/keyfiles.py`) the reviewer is told only
   that it is new, changed, renamed or gone (in most reviews also how many lines changed), not what is in it or was in it, and is asked not to open it and to say when you
   should look at it yourself: a review says nothing about what is in such a file. The same goes for the diff that `ccx way`
@@ -2389,7 +2425,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   git did not have and does not ignore.
   A review that was asked for (`--review on` or `[review] mode = "on"`, or a task marked `visible` or `critical`) and
   finds no change is recorded as `not-run` with the reason. Such a run is then reported as `PARTIAL` where it used to
-  say `DONE`; its exit code stays the same. ccx does not see files that `.gitignore` leaves out, untracked files outside
+  say `DONE`; its exit code stays the same. It is no evidence that the work is right either: ccx does not learn from such a run that it
+  went well, does not note it as probably fine by itself, and a piece of a list that you had rejected and that was done again
+  this way stays open until you say `ccx verify RUN --ok 1`. ccx does not see files that `.gitignore` leaves out, untracked files outside
   the folder of the run, anything outside the repository or in a repository nested in it, or anything in a folder
   without git. Check those yourself.
   `ccx q accept` first compares what landing the piece would change in the project with the piece's own diff, from where
@@ -2571,6 +2609,35 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.
+- What a new worktree brings along (experimental: tried with stand-in AI tools only): git leaves ignored files such as
+  `node_modules` out of a new worktree, so the project's tests cannot run there. Name what the work needs in a file called
+  `.worktreeinclude` in the project's top folder, in `.gitignore` syntax. Claude Code reads the same file for its own
+  worktrees. **Without that file nothing is brought**, as before; only what git ignores is ever brought.
+
+  ```gitignore
+  node_modules/
+  .venv/
+  config/local.json
+  ```
+
+  - `node_modules` and Python virtual environments are linked, not copied: a real folder whose folders lead to those of
+    the main checkout. Removing the worktree removes the links and leaves the originals. What `npm install` or
+    `pnpm install` adds, updates or removes there stays in the worktree (tried with npm 10 and pnpm 9). `pip install`
+    into a linked environment, or a tool that writes into a package's own folder (`prisma generate`), does reach the
+    original: the sub-agent is told to use the packages and not to
+    install or remove any, but ccx does not stop it.
+  - Only what is in the project's folder can be named. A link that leads anywhere but to a dependency folder of the project
+    is left out; links deeper inside a package are not looked at.
+  - A dependency folder that leads back into the checkout (npm or pnpm workspaces, `pip install -e .`) is not linked:
+    tests in the worktree would run the checkout's code instead of the change.
+  - Everything else is copied: at most 500 files, 5 MB each and 50 MB in all.
+  - **What may hold a key is left behind**, by its name (`.env`, `*.pem`, ...) or by what is in it: the AI that works
+    there may be another company's.
+  - What was named but not brought is printed at the start, told to the sub-agent and kept on the receipt as `not_brought`;
+    the run goes on without it. On Windows links need Developer Mode (or an administrator); without it dependency
+    folders are not linked, and it says so.
+  - The clean copies made for `[check] baseline` and `sensitivity` get the same files, by the list as it was before the
+    work.
 - A sub-agent cannot delegate again (`CCX_DEPTH`, and the processes above the command). `[defaults] max_depth = 2`
   (experimental: checked with stand-in CLIs only) lets it hand parts on once more, and its task then says so: only
   with `ccx run`, and how many levels are left. A read run and one with `--no-subagents` are still told not to. ccx
