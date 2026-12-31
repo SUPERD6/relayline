@@ -14,8 +14,10 @@
   let RUNLIST = null, RUNPAGE = null, RUNERR = "", RUNBUSY = false, RUNSTAMP = 0, RUNDIFF = null;
   let RUNFILTER = {project: "", status: "", date: "", until: ""};
   let RUNPAGE_NO = 0;
-  let CHATDRAFT = "", CHATPROJECT = "", CHATPREP = null, CHATRESULT = null;
-  let CHATGEN = 0;
+  let CHATDRAFT = "", CHATPROJECT = "", CHATPREP = null, CHATRESULT = null, CHATDRAWN = null;
+  const CHATDRAFTS = new Map();       /* this tab only; never save a preview or its nonce */
+  let CHATGEN = 0, CHATVISIT = 0;
+  const buttonRuns = new Map();   /* one receipt per confirmed run, independent of selection and chat */
   let CHATROLES = [], CHATROLEPROJECT = "", CHATROLE = "", CHATMODE = "";
   /* DeepSeek's own agent is shown with its command name (ccx handoff --to dsh, or deepseek); `deepseek` alone is
      the deepseek provider (Claude Code on DeepSeek's API) in run records, the DeepSeek session on the board */
@@ -407,6 +409,7 @@
     if (SNAP) return demo + `<div class="banner snap">${t("snap_banner", {at: clock(D.generated)})}</div>`;
     if (FLASH && !FLASH.at) FLASH.at = Date.now();             /* its time runs from when it is on the page */
     return demo + (OFFLINE ? `<div class="banner">${t("offline_banner")}</div>` : "")
+      + Array.from(buttonRuns.values(), buttonNotice).join("")
       + (FLASH && Date.now() - FLASH.at < 20000 ? `<div class="banner ${FLASH.ok ? "ok" : ""}" role="status">${FLASH.html}</div>` : "");
   }
 
@@ -430,12 +433,22 @@
   let MAPPID = null;
   function renderMap(pid) {
     const ms = maps();
-    if (!ms.length) return renderOverview();          /* nothing worked on yet: the overview's first steps */
-    const m = ms.find(x => x.id === pid) || ms.find(x => x.id === MAPPID) || busiest(ms), pr = findProject(m.id);
-    MAPPID = m.id;                                    /* the next poll keeps this project, it never jumps */
-    let h = banner() + `<h1>${t("map_title", {p: m.name})}</h1>` + todayHTML() + unreadHTML() + `<p class="lead">${t("map_intro")}</p>`;
-    if (ms.length > 1) h += `<nav class="mapproj" aria-label="${esc(t("projects"))}">` + ms.map(x =>
-      `<a class="chip${x.id === m.id ? " cur" : ""}" href="${mapHref(x.id)}"${x.id === m.id ? ` aria-current="page"` : ""}>${esc(x.name)}</a>`).join("") + `</nav>`;
+    // A project can still accept tasks when its map failed to load. Never substitute another project's map.
+    const pr = findProject(pid || history.state?.mapProject) || findProject(MAPPID)
+      || (ms.length ? findProject(busiest(ms).id) : D.projects[0]);
+    if (!pr) return renderOverview();                 /* nothing worked on yet: the overview's first steps */
+    const m = ms.find(x => x.id === pr.id);
+    MAPPID = pr.id;                                   /* the next poll keeps this project, it never jumps */
+    if (!SNAP) {
+      // Back to #/ must restore the map that was there before the first project switch.
+      if (!pid && history.state?.mapProject !== pr.id) history.replaceState({...history.state, mapProject: pr.id}, "");
+      selectChatProject(pr.id);
+    }
+    let h = banner() + `<h1 data-map-project="${esc(pr.id)}">${t("map_title", {p: pr.name})}</h1>` + todayHTML() + unreadHTML();
+    if (m) h += `<p class="lead">${t("map_intro")}</p>`;
+    if (D.projects.length > 1) h += `<nav class="mapproj" aria-label="${esc(t("projects"))}">` + D.projects.map(x =>
+      `<a class="chip${x.id === pr.id ? " cur" : ""}" href="${mapHref(x.id)}"${x.id === pr.id ? ` aria-current="page"` : ""}>${esc(x.name)}</a>`).join("") + `</nav>`;
+    if (!m) return h + `<p class="lead" role="note">${t("map_unavailable")}</p>`;
     return h + mapWaitHTML() + `<div class="map"><section class="m-top">${mapSpendHTML(m)}</section>`
       + `<section class="m-mid">${mapTalkHTML(m, pr)}</section><section class="m-left">${mapMemHTML(m)}</section>`
       + `<section class="m-right">${mapRcptHTML(m)}</section><section class="m-bottom">${mapSkillHTML()}</section></div>`;
@@ -605,7 +618,7 @@
       + `<p class="${ACT.spends || (b && b.note) ? "warn" : "cost"}" style="margin:6px 0">${t(b && b.note ? b.note : ACT.spends ? "act_spends" : "act_records")}</p>`
       + (ACT.blank ? `<p class="warn" style="margin:6px 0">${t("sw_blank_pre")}</p>` : "")
       + undoLists(ACT.undo)
-      + `<div class="acts"><button class="btn ${ACT.spends ? "bad" : "primary"}" data-do="act-run">${t(ACT.spends ? "act_confirm_spend" : "act_confirm")}</button>${cancel}<button data-do="copy">${t("copy")}</button></div>`;
+      + `<div class="acts"><button class="btn ${ACT.spends ? "bad" : b?.exception ? "" : "primary"}" data-do="act-run">${t(ACT.spends ? "act_confirm_spend" : b?.exception ? b.label : "act_confirm")}</button>${cancel}<button data-do="copy">${t("copy")}</button></div>`;
     return "";
   }
   /* the undo confirm box: the files `ccx undo`'s dry run would put back and move aside, checked by the server */
@@ -634,7 +647,47 @@
     } catch (e) { Object.assign(a, {stage: "err", msg: e.message}); }
     if (ACT === a) paintAct();
   }
+  function buttonNotice(a) {
+    const cmd = `<code class="mono">${esc(a.cmd)}</code>`, r = a.result;
+    if (!r.pending && !a.shown && !document.hidden) a.shown = Date.now();
+    const link = r.href && /^\/runs\/[A-Za-z0-9_-]+$/.test(r.href) ? `<a href="#${esc(r.href)}">${t("runs_open")}</a>` : "";
+    const reason = r.reason || r.error;
+    const text = a.unconfirmed ? t("act_unconfirmed")
+      : r.delegated === false ? t("chat_not_delegated") + (reason ? " · " + esc(reason) : "")
+      : reason ? t("act_failed", {e: String(reason).slice(-300)})
+      : r.pending ? t(link ? "act_is_on" : "act_checking")
+      : r.ok === false ? t("act_not_ok") : link ? "" : t("act_unconfirmed");
+    return `<div class="banner" role="status">${cmd} ${text} ${link}</div>`;
+  }
+  async function refreshButtonResults() {
+    let changed = false;
+    await Promise.all(Array.from(buttonRuns, async ([url, a]) => {
+      if (!a.result.pending) {
+        if (!a.shown) changed = true;  /* render may have deferred the notice while the person was typing */
+        else if (Date.now() - a.shown >= 20000) { buttonRuns.delete(url); changed = true; }
+        return;
+      }
+      if (a.retryAt > Date.now()) return;
+      const result = await api(url).catch(() => null);
+      if (buttonRuns.get(url) !== a) return;
+      if (!result || result.retryable) {
+        /* A failed read says nothing about the task. Keep its link and poll the receipt again. */
+        if (!a.unconfirmed) changed = true;
+        a.unconfirmed = true;
+        a.delay = Math.min(30000, (a.delay || 500) * 2);
+        a.retryAt = Date.now() + a.delay;
+        return;
+      }
+      if (result.pending && !result.href && a.result.href) result.href = a.result.href;
+      if (a.unconfirmed || !result.pending || result.href !== a.result.href) changed = true;
+      a.unconfirmed = false;
+      a.delay = 0;
+      a.result = result;
+    }));
+    return changed;
+  }
   async function runAct() {
+    retireStaleAcceptance();
     if (!ACT || ACT.stage !== "confirm") return;
     const a = ACT; a.stage = "busy"; paintAct();
     let r;
@@ -652,7 +705,11 @@
       : r.ok ? t("act_done", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`)}) + (r.left ? `<br>${esc(t("act_left"))} ${esc(r.left)}` : "")
       : t("act_exit", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`), e: String(r.exit), m: (r.err || r.out || "").slice(-300)});
     if (r.handoff) HANDOFF[where(a.key).project] = r.handoff;      /* U7: kept on the panel, not only flashed */
-    FLASH = {ok: !!r.ok, html: r.handoff ? t("sw_done", {f: r.handoff.file}) : html}; if (ACT === a) ACT = null;
+    if (r.ok && r.started && /^\/api\/chat\/result\/[A-Za-z0-9_-]{1,64}$/.test(r.result_url || "")) {
+      buttonRuns.set(r.result_url, {cmd: r.cmd, result: r});
+    } else if (!r.ok && (r.reason || r.error)) FLASH = {ok: false, html: t("act_failed", {e: String(r.reason || r.error)})};
+    else FLASH = {ok: !!r.ok, html: r.handoff ? t("sw_done", {f: r.handoff.file}) : html};
+    if (ACT === a) ACT = null;
     try { await refresh(); } catch (e) { /* it ran all the same; the next poll shows it */ }
     if (r.ok && !a.spends) moveOn(where(a.key).piece);
     await composed();
@@ -699,7 +756,7 @@
   }
   /* a button was pressed: runnable ones go through prepare; the rest (and every one in a snapshot) show the command */
   function pressBtn(key, holder, id) {
-    const b = (id[0] === "a" ? (holder.act || {}).buttons : holder.ctl || [])[+id.slice(1)];
+    const b = decisionButton(holder, (id[0] === "a" ? (holder.act || {}).buttons : holder.ctl || [])[+id.slice(1)]);
     if (!b) return;
     if (SNAP || !b.run) { if (id[0] === "a") showCmd(holder, +id.slice(1), false); else fillCmd(b.label, b.cmd, b.prose); return; }
     if (b.cmd.includes("{reason}") || b.cmd.includes("{note}")) { showCmd(holder, +id.slice(1), false); return; }
@@ -1174,10 +1231,10 @@
     if (!node && pr.lead_switch) h += `<p class="stat"><a href="${leadHref(pr)}">${t("sw_title")} ›</a></p>`;
     h += `</div><aside class="drawer card" id="drawer"></aside></div>`;
     if (!sel || !findPiece(list, sel)) sel = needs.length ? needs[0].id : null;
-    const old = $("drawer");
-    const busy = old && (old.contains(document.activeElement) || !!(old.querySelector("#reasons") || {}).innerHTML);
+    const old = $("drawer"), focused = document.activeElement;
+    const busy = old && (old.contains(focused) || !!(old.querySelector("#reasons") || {}).innerHTML);
     $("main").innerHTML = h;
-    renderDrawer(list, base, old, busy);
+    renderDrawer(list, base, old, busy, focused);
     paintAct();
   }
   /* the fields that change every poll while a run goes on: a panel someone is using keeps its old copy of them */
@@ -1191,12 +1248,55 @@
   }
 
   /* ---------- the side panel: details, and for a red/amber block the reason, evidence and buttons ---------- */
-  function renderDrawer(list, base, old, busy) {
+  // Presentation only. Keep the server's button numbers, commands and merge warning intact.
+  function verified(p) {
+    return p.acceptance_hint === "ready" && !JUDGE[judgeKey(p)]?.mismatch;
+  }
+  function decisionButton(p, b) {
+    if (!b || !["b_ok", "b_q_merge", "b_accept_anyway", "b_see_change"].includes(b.label)) return b;
+    if (b.label !== "b_accept_anyway" && verified(p)) return b;
+    if (b.label === "b_see_change") return {...b, style: "primary"};
+    const merge = b.label === "b_q_merge";
+    return {...b, label: merge ? "b_merge_anyway" : "b_accept_anyway", style: "", exception: true,
+      note: merge ? b.note : "j_override_note"};
+  }
+  function checkResult(p) {
+    if (p.check.stopped) return ["cost", "check_stopped"];
+    if (p.check_status === "passed") return ["pass", "passed"];
+    if (p.check_status === "unconfirmed") return ["cost", "check_unconfirmed"];
+    if (p.check_status === "failed") return ["fail", "failed"];
+    return ["cost", p.check_status === "unknown" ? "j_check_unknown" : "j_not_judged"];
+  }
+  // A late diff or a refreshed record can change the decision while its preview is open.
+  function staleAcceptance(p, label) {
+    if (!["b_ok", "b_q_merge"].includes(label)) return false;
+    const offered = [...(p?.act?.buttons || []), ...(p?.ctl || [])].some(b => b.label === label);      /* the merge of a piece already judged is in ctl */
+    return !offered || !verified(p);
+  }
+  // Remove the old decision without replacing the input being composed. Either response can arrive first.
+  function retireStaleAcceptance() {
+    if (!ACT && !chosen) return;
+    const key = ACT?.key || $("drawer")?.querySelector("[data-actbox]")?.dataset.actbox;
+    if (!key) return;
+    const w = where(key), task = findTask(findProject(w.project), w.task);
+    const p = task && findPiece(task.pieces, w.piece)?.p;
+    if (ACT && staleAcceptance(p, ACT.label)) { ACT = null; paintAct(); }
+    if (chosen && staleAcceptance(p, chosen.label)) {
+      chosen = null;
+      const c = $("cmd");
+      if (c) { c.hidden = true; c.replaceChildren(); }
+    }
+  }
+  function renderDrawer(list, base, old, busy, focused = document.activeElement) {
     const d = $("drawer"); if (!d) return;
     const f = sel ? findPiece(list, sel) : null;
     const jd = f && JUDGE[judgeKey(f.p)] ? 1 : 0;
     const sig = JSON.stringify([LANG, sel, f && f.p, jd]), stable = JSON.stringify([LANG, sel, f && stableOf(f.p), jd]);
-    if (old && (sig === drawerSig || (busy && stable === drawerStable))) { d.replaceWith(old); return; }
+    if (old && d !== old && (sig === drawerSig || (busy && stable === drawerStable))) {
+      d.replaceWith(old);
+      if (old.contains(focused)) focused.focus({preventScroll: true});
+      return;
+    }
     drawerSig = sig; drawerStable = stable;
     if (!f) { d.innerHTML = `<p class="empty">${t("pick")}</p>`; return; }
     const p = f.p, a = p.act;
@@ -1213,31 +1313,61 @@
     if (p.secs) h += `<dt>${t("d_time")}</dt><dd>${dur(p.secs)}${p.rounds > 1 ? " · " + t("rounds", {n: p.rounds}) : ""}</dd>`;
     if (p.usd || p.tokens || p.usage_unread || p.usd_unknown) h += `<dt>${t("d_cost")}</dt><dd>${cost(p)}${p.tokens ? " · " + tok(p.tokens) + " tokens" : ""}${p.usage_unread ? ` <span class="warn">${t("tok_unread")}</span>` : ""}${p.live ? " · " + t("live") : ""}</dd>`;
     if (p.no_live_tokens) h += `<dt>tokens</dt><dd>${t("no_live_tokens", {tool: p.no_live_tokens})}</dd>`;
-    if (p.check) h += `<dt>${t("ev_check")}</dt><dd><span class="${p.check.unconfirmed ? "cost" : p.check.passed ? "pass" : p.check.stopped ? "cost" : "fail"}">${t(p.check.unconfirmed ? "check_unconfirmed" : p.check.passed ? "passed" : p.check.stopped ? "check_stopped" : "failed")}</span> <span class="mono" style="font-size:12px">${esc(p.check.cmd || "")}</span></dd>`;
+    if (p.check) {
+      const [cls, word] = checkResult(p);
+      h += `<dt>${t("ev_check")}</dt><dd><span class="${cls}">${t(word)}</span> <span class="mono" style="font-size:12px">${esc(p.check.cmd || "")}</span></dd>`;
+    }
     /* "skipped" (#427 [review] skip_when_clean): no review ran because the run was clean; neutral, with why */
     if (p.review && p.review.verdict && p.review.verdict !== "not-run") h += `<dt>${t("ev_review")}</dt><dd><span class="${p.review.verdict === "pass" ? "pass" : p.review.verdict === "skipped" ? "" : ["not-independent", "owed", "mutual", "part"].includes(p.review.verdict) ? "" : "fail"}">${t("rv_" + p.review.verdict)}</span>${p.review.verdict === "skipped" && p.review.skipped ? " · " + esc(p.review.skipped) : ""}${p.reviewer ? " · " + esc(p.reviewer) : ""}</dd>`;
+    else if (!p.live && p.review_gap && a) h += `<dt>${t("ev_review")}</dt><dd class="warn">${t("j_review_gap")}</dd>`;
     if (p.verdict) h += `<dt>${t("d_verdict")}</dt><dd>${t(p.verdict.ok ? "vd_ok" : "vd_bad")}${p.verdict.soft ? " (" + t("soft") + ")" : ""}</dd>`;
     if (p.children) h += `<dt>${t("d_inside")}</dt><dd>${t("in_split", {n: p.children.length, d: p.children.filter(x => x.status === "done").length, r: p.children.filter(x => x.status === "run").length, k: below(p)})}<br><a href="${href(base.concat([p.id]))}">${t("open_level")}</a></dd>`;
     if (p.run_id) h += `<dt>${t("d_run")}</dt><dd class="mono" style="font-size:12px">${esc(p.run_id)}</dd>`;
     h += `</dl>`;
     const ctl = p.ctl || [], key = base[0] + "|" + base[1] + "|" + p.id;
+    if (ACT?.key === key && staleAcceptance(p, ACT.label)) ACT = null;
+    if (chosen?.sel === p.id && staleAcceptance(p, chosen.label)) chosen = null;
+    let firstAction = 0;
     h += judgeHTML(p, key);
     if (p.review && p.review.issues && p.review.issues.length) h += `<h3>${t("issues")}</h3><ul class="files">${p.review.issues.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
     if (p.native && p.native.length) h += `<h3>${t("d_native", {w: agentName(p.worker)})}</h3><ul class="nlist">${p.native.map(x => `<li><span class="mono">${esc(x.id)}</span><div class="m">${tok(x.tokens)} tokens</div></li>`).join("")}</ul>`;
     if (a || ctl.length) {
+      const actions = (a?.buttons || []).map(b => decisionButton(p, b)), controls = ctl.map(b => decisionButton(p, b));
+      if ([...actions, ...controls].some(b => b.exception)) {
+        const hint = p.acceptance_hint;
+        h += `<p class="warn">${t(hint === "coverage" ? "j_coverage" : hint === "edited_tests" ? "j_edited_tests" : "j_check_first")}</p>`;
+      }
       const one = (b, id) => `<button class="btn ${esc(b.style || "")}" data-btn="${id}" data-key="${esc(key)}">${t(b.label)}${b.run && !SNAP ? (b.spends ? " ▸" : "") : ""}</button>`;
       /* undo sits beside the change (judgeHTML), the rest here */
-      h += `<div class="acts">${(a ? a.buttons : []).map((b, i) => one(b, "a" + i)).join("")}${ctl.map((b, i) => b.label === "b_undo" ? "" : one(b, "c" + i)).join("")}</div>`;
+      const order = actions.map((_, i) => i);
+      if (actions[0]?.exception) {
+        const inspect = actions.findIndex(b => b.label === "b_see_change");
+        if (inspect > 0) {
+          firstAction = inspect;
+          order.unshift(...order.splice(inspect, 1));
+        }
+      }
+      h += `<div class="acts">${order.map(i => one(actions[i], "a" + i)).join("")}${controls.map((b, i) => b.label === "b_undo" ? "" : one(b, "c" + i)).join("")}</div>`;
       if (a && a.then) h += `<p class="cost">${t("q_then_merge", {c: raw(`<code class="mono">${esc(a.then)}</code>`)})}</p>`;
       if (!a && p.status === "run") h += `<p class="cost">${t("ctl_running")}</p>`;
       h += `<div id="reasons"></div><div class="cmd" data-actbox="${esc(key)}" hidden></div><div class="cmd" id="cmd" hidden></div>`;
     }
+    // A poll may redraw this panel before the delayed diff callback. Keep a reason only
+    // for the same project, task, run attempt and return button.
+    const target = JSON.stringify([LANG, key, judgeKey(p), a?.buttons?.map(b => [b.label, b.cmd])]);
+    const reasons = a?.reasons && old?.dataset.reasonTarget === target && old.querySelector("#reasons");
+    d.dataset.reasonTarget = target;
     d.innerHTML = h;
     wantJudge(p);
     paintAct();
+    if (reasons?.childElementCount && d.querySelector("#reasons")) {
+      d.querySelector("#reasons").replaceWith(reasons);
+      if (reasons.contains(focused)) focused.focus({preventScroll: true});
+      return;
+    }
     if (ACT && ACT.key === key) return;
     if (a && chosen && chosen.sel === p.id) fillCmd(chosen.label, chosen.cmd, chosen.prose);
-    else if (a && (SNAP || !a.buttons[0].run)) showCmd(p, 0, true);
+    else if (a && (SNAP || !a.buttons[firstAction].run)) showCmd(p, firstAction, true);
   }
   /* ---------- U1: is it right? what the agent says beside what ccx ran, and the change from ccx's own snapshots ----------
      Every name, output and diff line is data written by others (a file may be called <img onerror=...>): esc() always. */
@@ -1249,10 +1379,18 @@
     JBUSY[k] = 1;
     api("/api/judge/" + encodeURIComponent(p.run_id))
       .then(j => { JUDGE[k] = j; }, e => { JUDGE[k] = {error: (e && e.message) || "?"}; })
-      .then(() => {
+      .then(async () => {
         delete JBUSY[k];
+        // Expire an ordinary confirmation immediately. Rebuilding the drawer can interrupt an IME.
+        const sameRun = cur => cur && sel === p.id && judgeKey(findPiece(cur.list, sel)?.p) === k;
+        retireStaleAcceptance();
+        await composed();
         const cur = currentList(), d = $("drawer");
-        if (cur && sel === p.id && d && !d.contains(document.activeElement)) { drawerSig = ""; renderDrawer(cur.list, cur.base, null, false); }
+        if (!sameRun(cur) || !d) return;
+        const focused = document.activeElement;
+        if (d.contains(focused) && !JUDGE[k].mismatch) return;
+        drawerSig = "";
+        renderDrawer(cur.list, cur.base, d, false, focused);
       });
   }
   function diffLines(s) {
@@ -1294,7 +1432,7 @@
     h += p.verification ? `<div class="k">${t("j_verified")}</div><p class="says">${esc(p.verification)}</p>` : `<p class="cost">${t("j_no_verif")}</p>`;
     h += `</div><div class="jcol"><h3>${t("j_ran")}</h3>`;
     if (c) {
-      const cls = c.unconfirmed ? "cost" : c.passed ? "pass" : c.passed === false ? "fail" : "cost", word = c.unconfirmed ? "check_unconfirmed" : c.passed ? "passed" : c.passed === false ? "failed" : c.stopped ? "check_stopped" : "j_not_judged";
+      const [cls, word] = checkResult(p);
       h += `<p class="says"><span class="${cls}">${t(word)}</span>${c.exit != null ? " · " + t("j_exit", {e: c.exit}) : ""}</p><code class="mono jcmd">${esc(c.cmd || "")}</code>`;
       if (c.broken) h += `<p class="warn">${esc(c.broken)}</p>`;
       if (c.unchanged_tree) h += `<p class="warn">${t("j_unchanged")}</p>`;
@@ -1338,7 +1476,7 @@
   function quoteArg(s) { s = String(s).replace(/"/g, "'"); return `"${s}"`; }
   function showCmd(p, i, quiet) {
     const a = p.act, c = $("cmd"), r = $("reasons"); if (!a || !c) return;
-    const b = a.buttons[i];
+    const b = decisionButton(p, a.buttons[i]);
     if (r) r.innerHTML = "";
     if (!quiet && ACT) { ACT = null; paintAct(); }
     if (a.reasons && b.style === "bad" && !quiet) {
@@ -1421,9 +1559,9 @@
   function runPageHTML(rid) {
     if ((!RUNPAGE || RUNPAGE.run_id !== rid) && !RUNBUSY && !RUNERR && !SNAP) loadRuns(rid, true).then(render);
     if (SNAP) return `<h1>${t("runs_nav")}</h1><p>${t("conv_snap")}</p>`;
-    if (RUNERR) return `<p role="alert">${esc(RUNERR)}</p>`;
+    if (RUNERR) return banner() + `<p role="alert">${esc(RUNERR)}</p>`;
     const r = RUNPAGE && RUNPAGE.run_id === rid ? RUNPAGE : null;
-    if (!r) return `<p>${t("conv_loading")}</p>`;
+    if (!r) return banner() + `<p>${t("conv_loading")}</p>`;
     const c = r.checks || {}, rv = r.review || {}, receipt = r.receipt || {};
     let h = banner() + `<p><a href="/runs">${t("runs_nav")}</a> › ${esc(rid)}</p><h1>${esc(r.task || rid)}</h1><p>${esc(r.from)} → ${esc(r.rung || r.to)} · ${runStatus(r)}</p>`;
     h += `<section class="card run-section" id="run-dispatch"><h2>${t("runs_dispatch")}</h2>${runText(r.dispatch.brief)}<h3>${t("runs_context")}</h3>${runText(r.dispatch.context)}<details><summary>${t("runs_prompt")}</summary>${runText(r.dispatch.prompt)}</details></section>`;
@@ -1440,16 +1578,31 @@
     }
     return "/#/all";
   }
-  function selectChatProject(pid) {
-    if (pid !== CHATPROJECT) { CHATPROJECT = pid; CHATGEN++; CHATPREP = null; CHATRESULT = null; CHATROLES = []; CHATROLEPROJECT = ""; CHATROLE = ""; CHATMODE = ""; }
+  function selectChatProject(pid, retarget = false) {
+    if (pid !== CHATPROJECT) {
+      if (CHATPROJECT) CHATDRAFTS.set(CHATPROJECT, {text: CHATDRAFT, mode: CHATMODE});
+      const saved = CHATDRAFTS.get(pid);
+      if (retarget && !saved?.text) {
+        // A read restriction follows the task. An explicit write selection belongs to its project.
+        if (CHATMODE === "write") CHATMODE = "";
+      } else {
+        CHATDRAFT = saved?.text || "";
+        CHATMODE = saved?.mode || "";
+      }
+      CHATPROJECT = pid; CHATVISIT++; CHATGEN++; CHATPREP = null;
+      if (!CHATRESULT?.of) CHATRESULT = null;      /* what was confirmed is followed to its end: it says which project it is about */
+      CHATROLES = []; CHATROLEPROJECT = ""; CHATROLE = "";
+    }
     if (pid && pid !== CHATROLEPROJECT && !SNAP) {
+      const visit = CHATVISIT;
       CHATROLEPROJECT = pid;
       api("/api/roles?project=" + encodeURIComponent(pid)).then(r => {
-        if (CHATPROJECT === pid) { CHATROLES = r.roles || []; repaintChat(); }
-      }).catch(() => { if (CHATPROJECT === pid) { CHATROLES = []; repaintChat(); } });
+        if (visit === CHATVISIT) { CHATROLES = r.roles || []; repaintChat(); }
+      }).catch(() => { if (visit === CHATVISIT) { CHATROLES = []; repaintChat(); } });
     }
   }
   function chatOutcome() {
+    CHATDRAWN = CHATRESULT;
     if (!CHATRESULT) return "";
     const body = CHATRESULT.delegated === false ? `${t("chat_not_delegated")} · ${esc(CHATRESULT.decision)}<pre>${esc(CHATRESULT.reason)}</pre>`
       : esc(CHATRESULT.error || (CHATRESULT.demo ? t("act_demo") : t("chat_sent")));
@@ -1457,11 +1610,15 @@
     return `<div role="status">${of}${body} ${CHATRESULT.href ? `<a href="${esc(CHATRESULT.href)}">${t("runs_open")}</a>` : ""}</div>`;
   }
   async function refreshChatResult() {
-    if (!CHATRESULT || !CHATRESULT.pending || !CHATRESULT.result_url || SNAP) return false;
-    const old = CHATRESULT, generation = CHATGEN;
-    const result = await api(old.result_url);
-    if (CHATGEN !== generation || CHATRESULT !== old) return false;
-    CHATRESULT = Object.assign({}, old, result); return true;
+    if (!CHATRESULT || SNAP) return false;
+    if (CHATRESULT.pending && CHATRESULT.result_url) {
+      const old = CHATRESULT, generation = CHATGEN;
+      const result = await api(old.result_url);
+      if (CHATGEN !== generation || CHATRESULT !== old) return false;
+      /* the same object while nothing is new: no redraw under the person's hands */
+      if (!result.pending || result.href !== old.href) CHATRESULT = Object.assign({}, old, result);
+    }
+    return CHATDRAWN !== CHATRESULT && !!document.querySelector(".ui-chat");      /* render waits while the person types there */
   }
   function roleDraft(text) {
     const wrapped = /^ccx run --role ([A-Za-z][A-Za-z0-9_-]*) -- ([\s\S]*)$/.exec(text);
@@ -1475,16 +1632,25 @@
   }
   async function previewChat() {
     CHATRESULT = null;
-    const project = CHATPROJECT, text = CHATDRAFT, generation = CHATGEN;
+    const project = CHATPROJECT, text = CHATDRAFT, generation = ++CHATGEN;
     const wrapped = roleDraft(text);
     const body = wrapped ? {project, ...wrapped, ...(CHATMODE ? {mode: CHATMODE} : {})} : {project, text};
-    const prep = await post("/api/chat/prepare", body);
-    CHATPREP = generation === CHATGEN && project === CHATPROJECT && text === CHATDRAFT ? prep : null;
+    try {
+      const prep = await post("/api/chat/prepare", body);
+      if (generation !== CHATGEN) return;
+      CHATPREP = prep;
+    } catch (err) {
+      if (generation !== CHATGEN) return;
+      CHATPREP = null; CHATRESULT = {error: err.message};
+    }
+    repaintChat();
   }
   function chatModeHTML() {
     if (!CHATPREP || !CHATPREP.role || !CHATPREP.mode_hint) return "";
-    const hint = CHATPREP.mode_hint;
-    return `<label for="chat-mode">${t("chat_mode")}</label><select id="chat-mode">${["read", "write"].map(m => `<option value="${m}"${hint.mode === m ? " selected" : ""}>${t("chat_mode_" + m)}</option>`).join("")}</select><p role="note">${t("chat_mode_" + hint.source, {evidence: hint.evidence})}</p>`;
+    const hint = CHATPREP.mode_hint, saved = CHATDRAFTS.get(CHATPROJECT);
+    const restoredWrite = hint.mode === "write" && saved?.text === CHATDRAFT && saved.mode === CHATMODE;
+    return (restoredWrite ? `<p role="note"><strong>${t("chat_restored_write")}</strong></p>` : "")
+      + `<label for="chat-mode">${t("chat_mode")}</label><select id="chat-mode">${["read", "write"].map(m => `<option value="${m}"${hint.mode === m ? " selected" : ""}>${t("chat_mode_" + m)}</option>`).join("")}</select><p role="note">${t("chat_mode_" + hint.source, {evidence: hint.evidence})}</p>`;
   }
   function chatPanel() {
     if (SNAP) return "";
@@ -1492,7 +1658,7 @@
     if (!CHATPROJECT && projects.length) selectChatProject(projects[0].id);
     const roleButtons = CHATROLES.length ? `<div class="chat-roles" role="group" aria-label="${t("chat_roles")}"><span>${t("chat_roles")}</span> ${CHATROLES.map(r => `<button class="btn" data-chat-role="${esc(r.name)}" title="${esc(r.spec)}">${esc(r.name)}</button>`).join(" ")}</div>` : "";
     return `<section class="card ui-chat"><h2>${t("chat_title")}</h2><p>${t("chat_rule")}</p><label for="chat-project">${t("runs_project")}</label><select id="chat-project">${projects.map(p => `<option value="${esc(p.id)}"${p.id === CHATPROJECT ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select>${roleButtons}<label for="chat-input">${t("chat_input")}</label><textarea id="chat-input" maxlength="4000" rows="4">${esc(CHATDRAFT)}</textarea><button class="btn" data-chat="preview">${t("chat_preview")}</button>`
-      + (CHATPREP ? `<div class="cmd"><p>${t("chat_will")}</p><pre>${esc(CHATPREP.cmd)}</pre>${CHATPREP.main_repo ? `<p role="note">${t("chat_in_main", {name: CHATPREP.main_repo})}</p>` : ""}${CHATPREP.role ? `<p>${esc(CHATPREP.role.spec)}</p><pre>${esc(JSON.stringify(CHATPREP.role.effective_defaults))}</pre>${CHATPREP.role.notice ? `<p role="note">${esc(CHATPREP.role.notice)}</p>` : ""}<pre>${esc(CHATPREP.brief)}</pre>${chatModeHTML()}` : ""}<p>${t("chat_estimate")}: ${CHATPREP.estimate === "unknown" ? t("runs_unknown") : usd(CHATPREP.estimate)} · ${t("chat_ttl")}</p><button class="btn primary" data-chat="confirm">${t("chat_confirm")}</button></div>` : "")
+      + (CHATPREP ? `<div class="cmd"><p>${t("chat_will")}</p><pre>${esc(CHATPREP.cmd)}</pre>${CHATPREP.main_repo ? `<p role="note">${t("chat_in_main", {name: CHATPREP.main_repo})}</p>` : ""}${CHATPREP.role ? `<p>${esc(CHATPREP.role.spec)}</p><pre>${esc(JSON.stringify(CHATPREP.role.effective_defaults))}</pre>${CHATPREP.role.notice ? `<p role="note">${esc(CHATPREP.role.notice)}</p>` : ""}<pre>${esc(CHATPREP.brief)}</pre>${chatModeHTML()}` : ""}<p>${t("chat_estimate")}: ${CHATPREP.estimate === "unknown" ? t("runs_unknown") : usd(CHATPREP.estimate)} · ${t("chat_ttl")}</p><button class="btn primary" data-chat="confirm">${t("chat_confirm")} · <bdi>${esc(findProject(CHATPROJECT)?.name || CHATPROJECT)}</bdi></button></div>` : "")
       + chatOutcome() + `</section>`;
   }
   function repaintChat() {
@@ -1502,13 +1668,19 @@
   }
   document.addEventListener("input", e => { if (e.target.id === "chat-input") { CHATDRAFT = e.target.value; CHATGEN++; CHATPREP = null; CHATROLE = ""; CHATMODE = ""; const cmd = document.querySelector(".ui-chat .cmd"); if (cmd) cmd.remove(); } });
   document.addEventListener("change", async e => {
-    if (e.target.id === "chat-project") { selectChatProject(e.target.value); repaintChat(); }
+    if (e.target.id === "chat-project") {
+      const pid = e.target.value;
+      selectChatProject(pid, true);
+      if (document.querySelector("#main [data-map-project]")) {
+        location.hash = mapHref(pid);
+        render();
+      } else repaintChat();
+    }
     if (e.target.id === "chat-mode" && CHATPREP) {
       // A mode change always gets another server-generated argv and nonce before it can run.
       CHATROLE = CHATPREP.role.name; CHATDRAFT = `ccx run --role ${CHATROLE} -- ${JSON.stringify(CHATPREP.argv[CHATPREP.argv.length - 1])}`;
       CHATMODE = e.target.value; CHATGEN++; CHATPREP = null; repaintChat();
-      try { await previewChat(); } catch (err) { CHATRESULT = {error: err.message}; }
-      repaintChat();
+      await previewChat();
     }
     if (e.target.dataset.runfilter) { RUNFILTER[e.target.dataset.runfilter] = e.target.value; RUNPAGE_NO = 0; RUNLIST = null; RUNERR = ""; loadRuns(null, true).then(render); }
   });
@@ -1529,14 +1701,17 @@
     if (diff) { try { RUNDIFF = await api("/api/judge/" + encodeURIComponent(diff.dataset.runDiff)); render(); } catch (err) { RUNERR = err.message; render(); } return; }
     const btn = e.target.closest("[data-chat]"); if (!btn || btn.disabled) return;
     btn.disabled = true;
-    try {
-      if (btn.dataset.chat === "preview") { await previewChat(); }
-      else if (CHATPREP) {
-        const {nonce, cmd} = CHATPREP, of = {cmd, project: ((D.projects || []).find(p => p.id === CHATPROJECT) || {}).name || ""};
-        CHATPREP = null;
-        try { CHATRESULT = {...await post("/api/chat/run", {nonce}), of}; } catch (err) { CHATRESULT = {error: err.message, of}; }      /* a preview made meanwhile stays */
-      }
-    } catch (err) { CHATRESULT = {error: err.message}; CHATPREP = null; }
+    if (btn.dataset.chat === "preview") {
+      await previewChat();
+      btn.disabled = false;
+      return;
+    }
+    if (!CHATPREP) return;
+    const {nonce, cmd} = CHATPREP, of = {cmd, project: findProject(CHATPROJECT)?.name || ""};
+    CHATPREP = null;
+    let result;
+    try { result = await post("/api/chat/run", {nonce}); } catch (err) { result = {error: err.message}; }
+    CHATRESULT = {...result, of};      /* a preview made meanwhile stays; `of` says which project it is about, if another is chosen by now */
     repaintChat();
   });
 
@@ -1557,6 +1732,10 @@
     const {r, s} = route();
     const key = r.join("/") + (r[0] === "tokens" ? location.hash.split("?")[1] || "" : "");
     const sameRoute = key === lastRoute;
+    // Back from a conversation can keep the same project, but the preview belongs to the page just left.
+    if (!sameRoute && (!r.length || r[0] === "map" || document.querySelector("#main [data-map-project]"))) {
+      CHATGEN++; CHATPREP = null;
+    }
     if (key !== lastRoute) { if (r[0] === "conv" && r[1]) selectChatProject(r[1]); lastRoute = key; filt = "all"; sel = s || null; RUNERR = ""; RUNSTAMP = 0; }
     else if (s && pending !== s) { sel = s; }
     pending = s;
@@ -1755,6 +1934,7 @@
     const got = await api("/api/data");
     const changed = stableSig(got) !== stableSig(ALL) || OFFLINE;
     ALL = got; D = view(got); OFFLINE = false; lastOk = Date.now();
+    retireStaleAcceptance();
     return changed;
   }
   /* U5: new to-dos are read out by screen readers through the one live region outside the redrawn page */
@@ -1779,6 +1959,7 @@
   async function poll() {
     try {
       let changed = await refresh();
+      changed = (await refreshButtonResults()) || changed;
       changed = (await refreshChatResult()) || changed;
       const rt = route().r;
       if (rt[0] === "runs") changed = (await loadRuns(rt[1], true)) || changed;

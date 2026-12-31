@@ -679,12 +679,14 @@ def test_a_question_about_files_that_did_not_pass_shows_what_is_wrong_with_them(
         b.evaluate("(()=>{const f=window.fetch;window.fetch=async(u,o)=>{const r=await f(u,o);if(!u.endsWith('/job'))return r;const out=await r.json();"
                    "Object.assign(out.data,{findings:[{say:'off by one in the loop',must:true,fixed:'no'}]});"
                    "Object.assign(out.data.job,{mode:'write',proof:'failed',review:'issues',in_folder:'no',can:['answer','accept','go_on']},window.more||{});"
+                   "if(window.more?.resolved)out.data.findings[0].fixed='yes';"
                    "return new Response(JSON.stringify(out),{status:r.status})}})()")
         b.evaluate("document.querySelector('[data-f=s1]').click()")
         b.wait_for("document.querySelector('#job')?.innerText.includes('off by one in the loop')")
         said = b.evaluate("document.querySelector('#job').innerText")
         assert "Got it" not in said and "Did not pass" in said and "If you accept it as it is, this question is dropped." in said
-        assert b.evaluate("document.querySelector('#job [data-f=accept]').innerText") == "Accept"
+        assert b.evaluate("document.querySelector('#job [data-f=accept]').innerText") == "Accept anyway"
+        assert not b.evaluate("!!document.querySelector('#job .primary[data-f=accept]')")
         # it was stopped: nothing waits for the person, and the button is there
         b.evaluate("document.querySelector('[data-f=close]').click();window.more={state:'stopped',need:undefined,can:['accept','go_on']};"
                    "document.querySelector('[data-f=s1]').click()")
@@ -697,17 +699,32 @@ def test_a_question_about_files_that_did_not_pass_shows_what_is_wrong_with_them(
         said, button = shown({"proof": "unfinished", "review": "missing", "check": "missing", "x": "No tests were run."})
         assert button == "Accept without a review" and "Not finished" in said
         said, button = shown({"proof": "unfinished", "review": "skipped", "check": "passed", "x": "Tests passed."})
-        assert button == "Accept" and "Not finished" in said
+        assert button == "Accept anyway" and "Not finished" in said
         said, button = shown({"proof": "failed", "review": "issues", "check": "passed", "taken": "yes", "x": "Tests passed."})      # accepted, and not in the project yet
-        assert button == "Accept" and "Did not pass" in said and "off by one in the loop" in said and "Accepted." not in said
+        assert button == "Accept anyway" and "Did not pass" in said and "off by one in the loop" in said and "Accepted." not in said
         said, button = shown({"mode": "read", "proof": "own_word", "review": "skipped", "in_folder": "yes", "x": ""})
         assert button == "Got it"
-        said, _ = shown({"proof": "reviewed", "review": "passed", "check": "missing", "state": "done", "x": "No tests were run."})
+        said, button = shown({"proof": "reviewed", "review": "passed", "check": "missing", "state": "done", "x": "No tests were run."})
+        assert button == "Accept anyway"
         assert "Reviewed" in said and "Checked" not in said and "cover" not in said
         # its check passes without the change too (#2380): not called reviewed, and the button says when nobody looked at it either
-        for review, label in (("passed", "Accept"), ("missing", "Accept without a review")):
+        for review, label in (("passed", "Accept anyway"), ("missing", "Accept without a review")):
             said, button = shown({"proof": "not_tested", "review": review, "check": "weak", "reached": "no", "state": "said_done", "x": "proves little"})
             assert button == label and "Not verified" in said and "Reviewed\n" not in said
+        primary = "[...document.querySelectorAll('#jobTop .acts .primary')].map(n=>n.dataset.f)"
+        for proof, review, check, resolved, ready in (
+            ("failed", "issues", "weak", False, False),
+            ("unknown", "unknown", "passed", True, False),
+            ("reviewed", "passed", "passed", False, False),
+            ("reviewed", "passed", "passed", True, True),
+        ):
+            work = {"state": "done", "need": None, "can": ["accept", "go_on"], "proof": proof,
+                    "review": review, "check": check, "resolved": resolved, "x": WORDS["en"]["check_" + check]}
+            said, button = shown(work)
+            assert "off by one" in said
+            assert button == ("Accept" if ready else "Accept anyway")
+            assert b.evaluate(primary) == (["accept"] if ready else ["more"])
+            assert ("may put changes into the project" in said) is not ready
     finally:
         b.close()
 

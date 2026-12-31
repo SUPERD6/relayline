@@ -264,6 +264,17 @@ def review_status(record: object) -> str:
     return "part" if own == "passed" and (record.get("files_before_error") or files_before(record)) else own
 
 
+def review_gap(record: dict) -> bool:
+    """Advice at a human decision, never permission. A read-only answer needs no review. For a write, nothing at all on
+    record means that ccx started none: that is enough when its check passed, unless a review was asked for. A review on
+    record that nobody could do, that failed or that is incomplete is always a gap."""
+    review = review_status(record)
+    if review == "missing":
+        return record.get("mode") != "read" and bool(record.get("review") or record.get("review_mode") == "on"
+                                                     or check_status(record) != "passed")
+    return review not in ("passed", "skipped")
+
+
 def open_issues(record: object, own: str = "") -> dict | None:
     """See the module docstring. `own`: what is known already of this run's own review."""
     left = record.get("open_before") if isinstance(record, dict) else None
