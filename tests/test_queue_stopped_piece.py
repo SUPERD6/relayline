@@ -201,6 +201,15 @@ class TestStoppedPiece(QEnv):
             with self.subTest(i):
                 self.no_record(self.add(f"PIECE-{i}"), gone)
 
+    def test_one_with_an_empty_record_can_be_closed_too(self):
+        one = self.add("PIECE")
+        _, (rec,) = self.stop_while_at_work(one)
+        (self.runs / rec["run_id"] / "run.json").write_text("{}", encoding="utf-8")
+        self.assertNotEqual(self.ccx("q", "done", one, "--ok", "1").returncode, 0)
+        self.assertIn(f"ccx q done {one} --ok 0", self.ccx("q", "ls").stdout)
+        self.q("done", one, "--ok", "0")
+        self.assertEqual((self.item(one)["status"], self.item(one)["verdict"]), ("failed", False))
+
     def no_record(self, one, gone):
         _, (rec,) = self.stop_while_at_work(one)
         gone(self.runs / rec["run_id"] / "run.json")

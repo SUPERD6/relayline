@@ -184,7 +184,7 @@ class TestARunThatNeverBegan(NodEnv):
 
     def test_a_trace_of_its_beginning_is_a_lost_record(self):
         one, p = self.add("one"), paths()
-        for trace in ("start", "row", "folder"):
+        for trace in ("start", "damaged start", "beat", "words", "bad row", "row", "folder"):
             self.start(one, self.refused, _retry_reason="again")
             wq.update(self.work, one, no_start=None, status="todo", failures=0)
             run = self.item(one)["run"]
@@ -192,7 +192,13 @@ class TestARunThatNeverBegan(NodEnv):
             if trace == "start":
                 ledger.write_record(p.runs / run, rec)
                 (p.runs / run / "run.json").unlink()
+            elif trace in ("damaged start", "beat", "words"):         # an AI may have been at work
+                (p.runs / run / {"beat": "beat", "words": "events.1.log"}.get(trace, "events.jsonl")).write_text("{ half", encoding="utf-8")
+            elif trace == "bad row":
+                p.ledger.parent.mkdir(parents=True, exist_ok=True)
+                p.ledger.write_text("{ half\n", encoding="utf-8")
             elif trace == "row":
+                p.ledger.unlink()
                 ledger.append(p, rec)
             else:
                 shutil.rmtree(p.runs / run)
