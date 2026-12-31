@@ -300,7 +300,7 @@ def session_files(session: str, home: Path | None = None, skipped: list | None =
 
 
 # {session file: (its identity, size and time when it was looked at; how far its whole lines went; the last bytes before
-# that; the parents its headers name)}
+# that; the parents its headers name, also one in a last line without an end)}
 _named: dict[Path, tuple] = {}
 _LOOK_BYTES = 1 << 20
 
@@ -321,7 +321,7 @@ def _parents_named(f: Path) -> frozenset:
         if was and (was[0] != now[0] or now[1] < at or fh.read(len(tail)) != tail):      # not the file it was, only longer
             at, tail, parents = 0, b"", frozenset()
             fh.seek(0)
-        found = set(parents)
+        found = set(parents)                 # a header seen in an unfinished last line is only seen again
         while block := fh.read(_LOOK_BYTES):
             block += fh.readline()
             if hit(block):
@@ -333,9 +333,9 @@ def _parents_named(f: Path) -> frozenset:
                     except (AttributeError, ValueError):
                         continue
             if block.endswith(b"\n"):
-                at, tail, parents = at + len(block), block[-64:], frozenset(found)
-    _named[f] = now, at, tail, parents
-    return frozenset(found)
+                at, tail = at + len(block), block[-64:]
+    _named[f] = now, at, tail, frozenset(found)
+    return _named[f][3]
 
 
 def codex_children(parent: str, since: float, home: Path | None = None,

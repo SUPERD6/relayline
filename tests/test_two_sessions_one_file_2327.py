@@ -83,15 +83,15 @@ def test_a_session_that_comes_back_and_one_whose_header_is_written_again(fake): 
 
 
 SHAPES = {
-    "requests": lambda t: [request(t + 1, 30), request(t + 2, 4)],
-    "totals": lambda t: [total(t + 1, 30, 30), total(t + 2, 34, 4), total(t + 3, 34, 4)],
-    "a smaller total": lambda t: [total(t + 1, 20), total(t + 2, 21)],
-    "both": lambda t: [request(t + 1, 30), total(t + 2, 30, 30), request(t + 3, 4), total(t + 4, 34, 4)],
-    "cut short": lambda t: [request(t + 1, 30), total(t + 2, 30, 30), request(t + 3, 4)],
-    "older logs": lambda t: [total(t + 1, last=30), total(t + 2, last=30), total(t + 3, last=4)],
-    "one of an older log": lambda t: [total(t + 1, last=4)],
-    "with its parent's history": lambda t: [total(t - 5, 500, 500), total(t + 1, 530, 30)],
-    "nothing": lambda t: [],
+    "requests": lambda t, n: [request(t + 1, n), request(t + 2, 4)],
+    "totals": lambda t, n: [total(t + 1, n, n), total(t + 2, n + 4, 4), total(t + 3, n + 4, 4)],
+    "a smaller total": lambda t, n: [total(t + 1, 20), total(t + 2, 21)],
+    "both": lambda t, n: [request(t + 1, n), total(t + 2, n, n), request(t + 3, 4), total(t + 4, n + 4, 4)],
+    "cut short": lambda t, n: [request(t + 1, n), total(t + 2, n, n), request(t + 3, 4)],
+    "older logs": lambda t, n: [total(t + 1, last=n), total(t + 2, last=n), total(t + 3, last=4)],
+    "one of an older log": lambda t, n: [total(t + 1, last=4)],
+    "with its parent's history": lambda t, n: [total(t - 5, 500, 500), total(t + 1, 500 + n, n)],
+    "nothing": lambda t, n: [],
 }
 
 
@@ -99,7 +99,7 @@ SHAPES = {
 @pytest.mark.parametrize("second", SHAPES)
 @pytest.mark.parametrize("first", SHAPES)
 def test_one_file_reads_like_the_two_apart(fake, first, second, ext):  # noqa: F811
-    a, b = [head(A, P, 0), *SHAPES[first](0)], [head(B, Q, 100), *SHAPES[second](100)]
+    a, b = [head(A, P, 0), *SHAPES[first](0, 30)], [head(B, Q, 100), *SHAPES[second](100, 31)]      # not the same numbers: see the next test
     if (first, second) in (("one of an older log", "a smaller total"), ("nothing", "nothing")):
         pytest.skip("the total does not say where it began; nothing to compare")
     files = [put(*a, name="a", ext=ext), put(*b, name="b", ext=ext)]
@@ -109,6 +109,11 @@ def test_one_file_reads_like_the_two_apart(fake, first, second, ext):  # noqa: F
     put(*a, *b, ext=ext)
     assert window(compressed=bool(ext)) == apart
     assert children(P, Q) == kids
+
+
+def test_the_first_ones_total_written_once_more_is_not_the_second_ones(fake):  # noqa: F811
+    put(head(A, P, 0), total(1, 30, 30), head(B, Q, 10), total(11, 30, 30), total(12, 34, 4))
+    assert children(P, Q) == {P: {A: 30}, Q: {B: 4}}
 
 
 @pytest.mark.parametrize("after", [12, 7])
@@ -128,6 +133,8 @@ def test_a_counter_that_goes_on_or_begins_again_counts_each_request_once(fake, a
     ([total(11, 100, 40)], 0),
     ([total(12, 102)], 2), ([total(12, 106)], 2), ([total(12, 7)], 7),       # without the last request's own numbers
     ([total(12, 102, 2), total(13, 109, 7)], 9),
+    ([request(11, 2), total(12, 102)], 2), ([request(11, 2), total(12, 300)], 2),
+    ([request(11, 2), request(12, None, input_tokens=5), total(13, 115, 9)], 11),             # a request that cannot be read
     ([total(12, 30, 10), total(13, 31, 1)], 31),                    # its first request was never said by itself
 ])
 def test_a_second_session_after_a_total_and_a_request_that_was_cut_short(fake, rows, second):  # noqa: F811

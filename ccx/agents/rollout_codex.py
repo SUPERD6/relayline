@@ -69,7 +69,9 @@ class RolloutFolder:
         self.parts: dict[tuple, tuple[dict, list[list]]] = {}
         self._turn_to(sid, None)
         self.gap: list | None = None      # the one since the last running total
-        self.copied = False               # the last running total was the inherited history's, or the session's before
+        self.copied = False               # the last running total was the inherited history's
+        self.ends: list[dict] = []        # the running totals that sessions before this one in the file ended at,
+        self.unsure = False               # ... and whether this one goes on from one of them is not known yet
         self.asked: list[tuple] = []      # (time, model, usage) of its requests since its last running total
         self.lost_base = False            # ... in the inherited history, or the session's before: where this session's own usage starts is unknown
 
@@ -78,15 +80,27 @@ class RolloutFolder:
         self.sid, self.parent = sid, parent
 
     def _next_session(self) -> None:
-        """Another session's header: what was asked for before it is the earlier one's, whatever total comes next.
-        Whether the running total goes on from there or begins again at zero shows in the next one (`copied`)."""
-        asked = {k: sum(used[k] for _, _, used in self.asked) for k in self.own}
+        """Another session's header: what was asked for before it is the earlier one's, whatever total comes next."""
+        end = self.prev or dict.fromkeys(self.own, 0)
+        self.ends += [end, {k: n + sum(used[k] for _, _, used in self.asked) for k, n in end.items()}]
         self.close()
-        if self.prev is not None or any(asked.values()):
-            self.prev = {k: (self.prev or {}).get(k, 0) + n for k, n in asked.items()}
-            self.copied = True
+        self.unsure, self.copied = True, False
         self.lost_base |= self.gap is not None
         self.gap, self.last_seen, self.model = None, None, "?"
+
+    def _began_at(self, cur: dict, last: dict | None, whole: bool) -> dict:
+        """What the running total was when this session began, from its first own one: the counter goes on from where a
+        session before it ended, with or without the requests that were cut short there, or began again at zero. Its own
+        requests say it when all could be read (`whole`), else what the total was before the last request; without that, or
+        when it fits none, the largest end it can have grown from."""
+        if cur in self.ends:
+            return cur                        # written again: nothing new
+        if self.asked and whole:
+            return {k: n - sum(used[k] for _, _, used in self.asked) for k, n in cur.items()}
+        before = {k: n - last[k] for k, n in cur.items()} if last else cur
+        if last and (before in self.ends or not any(before.values())):
+            return before
+        return next((end for end in self.ends[:-3:-1] if all(before[k] >= n for k, n in end.items())), {})
 
     def lost(self) -> list[tuple[str, str | None, list]]:
         """(session, parent, gaps) of each session in the file that has usage which could not be read."""
@@ -106,7 +120,8 @@ class RolloutFolder:
                 start = t
             if self.start is not None and start is not None and start < self.start:
                 return                        # copied metadata belongs to the inherited history (#1407)
-            who = pl.get("id") or self.sid, codex_parent(pl)
+            sid, parent = pl.get("id") or self.sid, codex_parent(pl)
+            who = sid, self.parent if parent is None and sid == self.sid else parent      # its header again, without it
             if not self.seen_meta:                # what is before the first header is that session's too
                 self.parts = {who: (self.own, self.gaps)}
             elif who != (self.sid, self.parent):
@@ -134,14 +149,19 @@ class RolloutFolder:
                 self.lost_base |= inherited
                 return
             if cur is not None:
-                if self.gap is not None:
+                whole = self.gap is None
+                if not whole:
                     self.gap[2] = t             # a total without a time makes up for nothing: its growth is dropped
                     self.gap = None
                 if self.lost_base and not inherited and last != cur:       # the growth since the last total is not all this session's
                     self.gaps.append([float("-inf"), float("inf"), None] if t is None else [t, t, None])
                     base = cur
-                else:                     # the first request itself is the total: nothing was before it
-                    base = {} if self.lost_base and not inherited else self.prev
+                    self.unsure = False
+                elif self.lost_base and not inherited:     # the first request itself is the total: nothing was before it
+                    base, self.unsure = {}, False
+                else:
+                    self.unsure = self.unsure and not inherited
+                    base = self._began_at(cur, last, whole) if self.unsure else self.prev
                 self.lost_base = False
             else:                             # older logs: per-request numbers only; skip exact repeats
                 if last is None or last == self.last_seen:
@@ -152,6 +172,7 @@ class RolloutFolder:
                 base = {}                 # it began at zero, not where the copied history ended
             d = {k: cur[k] - (base or {}).get(k, 0) for k in cur}
             self.prev, self.copied = cur, inherited or self.copied and not any(d.values())      # written again: still that
+            self.unsure = self.unsure and not any(d.values())
             if inherited:
                 return                        # inherited history: baseline only
             if any(d.values()):               # else a repeated line: nothing new
