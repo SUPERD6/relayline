@@ -347,7 +347,7 @@ def of(p: Paths, cfg: dict, req, prev: dict | None, on_from: str | None) -> Seco
                       f"that one left it. Look at it, then give the rest out as a new job")
     if snap.get("chain_broken") and not snap.get("chain_from"):         # with both, it was broken before the run it goes on from
         raise Refused(f"the second folder, {_name(at)}, is not as run {last} left it: a commit or an edit since. ccx does not go on there by "
-                      f"itself. Look at it, then give the rest out as a new job: `ccx run --also {typed(at)} \"...\"`")
+                      f"itself. Look at it, then give the rest out as a new job: `ccx run --also {typed(at)} --brief-file FILE`")
     if had and on_from and not last and prev.get("mode") == "write" and prev.get("attempts"):
         raise Refused(f"the second folder, {_name(at)}: ccx has no record of how run {prev.get('run_id')} found it, so it cannot tell what that one "
                       "changed there. Look at it, then give the rest out as a new job")
