@@ -2768,6 +2768,51 @@ class TestJobs(JobsEnv):
             jobs.run(a, gone)
         self.assertEqual((seen, jobs.starting), ([gone], {}))
 
+    def test_a_hub_that_goes_away_while_a_job_is_waited_for_is_said(self):
+        jobs, looks, follow = self._jobs(), [], mcp_jobs.Jobs._follow
+        _, rid, _ = jobs._reserve({"task": "add half.py", "to": "codex", "request_id": "r"}, str(self.repo), True)
+
+        def hub(_):
+            if len(looks) > 1:
+                raise mcp_jobs.Rejected("that folder is not there")
+
+        def look(this, one):
+            looks.append(one)
+            this._has_its_hub()
+            return follow(this, one)
+        with mock.patch.object(mcp_jobs.Jobs, "_has_its_hub", hub), mock.patch.object(mcp_jobs.Jobs, "_follow", look), \
+                self.assertRaisesRegex(mcp_jobs.Rejected, "that folder is not there"):
+            jobs.show({"id": rid, "wait": 5}, threading.Event())
+
+    def test_a_job_that_got_the_same_id_again_is_told_from_the_one_before_it(self):
+        """One that waited for the person keeps its id: given up and begun by another call while this one looks."""
+        jobs, real, done = self._jobs(), mcp_jobs.Jobs._cancelled, []
+        a = {"task": "add half.py", "to": "codex", "mode": "write", "request_id": "r"}
+        jobs._put_off(a, "write", {"state": "needs the person", "why": "x"})
+        seq, rid, _ = jobs._reserve(a, str(self.repo), True)
+
+        def look(this, one):
+            if not done:
+                done.append(one)
+                jobs._forget(seq, rid)
+                self.assertEqual(jobs._reserve(a, str(self.repo), True)[1], rid)
+                raise mcp_jobs.Unsure("said of the one before")
+            return real(this, one)
+        with mock.patch.object(mcp_jobs.Jobs, "_cancelled", look):
+            out = jobs._known(a)
+        self.assertEqual((done, out["id"], out["state"], out["repeated"]), ([rid], rid, "running", True))
+
+    def test_a_start_that_gets_no_place_leaves_no_mark(self):
+        jobs, seen = self._jobs(), []
+
+        def broken(this, db, rid, *more):
+            seen.append(rid in jobs.starting)
+            raise sqlite3.OperationalError("disk I/O error")
+        with mock.patch.object(mcp_jobs.Jobs, "_saw", broken), mock.patch.dict(os.environ, self.env, clear=True), \
+                self.assertRaises(sqlite3.OperationalError):
+            jobs.run({"task": "say hello", "to": "codex", "mode": "read"}, threading.Event())
+        self.assertEqual((seen, jobs.starting), ([True], {}))
+
     def test_a_job_whose_folder_was_removed_is_still_not_begun_again(self):
         jobs, a = self._jobs(), {"task": "add half.py", "to": "codex", "mode": "read", "request_id": "r"}
         _, rid, _ = jobs._reserve(a, str(self.repo), False)

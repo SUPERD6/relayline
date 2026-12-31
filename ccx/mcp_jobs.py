@@ -1357,6 +1357,7 @@ class Jobs:
         except Unreadable:
             raise
         except Rejected:                                   # also while it was waited for: its start may be given up (_forget)
+            self._has_its_hub()                            # its folder gone meanwhile: that is what to say
             if row := self._waits(a["id"]):
                 return self._still_waiting(row)
             if (row := self._told(a["id"])) and not a.get("part"):
