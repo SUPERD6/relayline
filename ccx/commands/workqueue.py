@@ -34,7 +34,7 @@ from ..receipt import alone, compact, more_tokens, queue_token_hint, stop_note
 from ..runners import proc_start, still_at_work
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
 from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches, to_be_seen
-from ..workspace import BranchUnavailable, branch_start, canonical, run_check, worktree_repo
+from ..workspace import BranchUnavailable, NoPlace, branch_start, canonical, run_check, worktree_repo
 from .common import _caller, _out, answer_out, other_mode, resolve, user_file
 from .list_on import BG, afterwards, held_up, left_alone, news
 from ..gitconfig import said_held
@@ -1466,7 +1466,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
                         **({"resets_at": e.resets_at} if e.resets_at else {})}
             if got is not None:
                 got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else
-                               "no copy" if isinstance(e, diskroom.NotStarted) else "held", "ask": why}
+                               "no folder" if isinstance(e, NoPlace) else "no copy" if isinstance(e, diskroom.NotStarted) else "held", "ask": why}
             return {"id": it["id"], "skipped": why, **left}
         why = cut(f"{type(e).__name__}: {e}", 300)
         if isinstance(e, OUT_OF_REACH):

@@ -8,7 +8,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import cli, closing, gitpaths, grant_dispatch, guardrails, leftover, printed, same_task, whochanged, workspace
+from ccx import cli, closing, delegate, gitpaths, grant_dispatch, guardrails, leftover, printed, request, same_task, whochanged, workspace
 from ccx.commands import delegation
 from ccx.config import Paths
 from ccx.gitpaths import canonical
@@ -155,6 +155,54 @@ class TestPlace(AcceptEnv):
             assert "full path" in wrong("some/where", bg)
         r = self.ccx("config", "set", "worktree.location", str(self.folder / "gone"))
         assert r.returncode and "Make it first" in r.stdout + r.stderr
+
+    def test_with_the_drive_gone_nothing_of_a_list_or_a_batch_counts_as_failed(self):
+        ids = [self.q("add", what, "--mode", "write", "--to", "codex", "--from-branch", "work")["id"] for what in ("edit shared.txt", "edit more")]
+        away = self.folder.rename(self.folder.with_name("away"))
+        r = self.ccx("q", "run")
+        for one in ids:
+            it = self.items()[one]
+            assert (it["status"], it.get("failures") or 0, it.get("live"), it.get("run")) == ("todo", 0, None, None), r.stdout + r.stderr
+        assert "there is no folder" in r.stdout and '"no folder"' in r.stdout and not self.calls(), r.stdout + r.stderr
+        plan = self.work / "plan.json"
+        plan.write_text(json.dumps({"tasks": [{"brief": "edit shared.txt", "from_branch": "work", "to": "codex", "tier": "T1", "review": "off"},
+                                              {"brief": "what is in shared.txt?", "mode": "read", "to": "codex", "tier": "T1"}]}), encoding="utf-8")
+        write, read = self.j("batch", str(plan), "--from", "user", code=2)["results"]
+        assert "there is no folder" in write["skipped"] and read["ok"], (write, read)      # the other one is done all the same
+        away.rename(self.folder)
+        self.q("run")
+        assert {self.items()[one]["status"] for one in ids} == {"done"}
+
+    def test_a_yes_is_not_used_up_when_the_folder_is_gone(self):
+        self.folder.rmdir()
+        said, req = [], request.Request("codex", "edit shared.txt", cwd=self.work, mode="write", worktree=True)
+        req.before_start = lambda *a: said.append(a)
+        with mock.patch.dict(os.environ, self.env), pytest.raises(workspace.NoPlace, match="there is no folder"):
+            delegate._use_yes(req, Paths(self.hub), {}, None, None, None)
+        assert not said and req.before_start
+
+    def test_a_place_a_name_and_a_start_together_from_the_background_to_what_is_taken_in(self):
+        git(self.work, "switch", "-qc", "topic/next")
+        (self.work / "more.txt").write_text("on the topic\n", encoding="utf-8")
+        git(self.work, "add", "more.txt")
+        git(self.work, "commit", "-qm", "topic")
+        topic = git(self.work, "rev-parse", "HEAD")
+        rid = self.go("--branch", "team/", "--from-branch", "topic/next", "--bg")["run_id"]
+        self.ccx("show", rid, "--wait", "60")
+        rec = self.rec(rid)
+        wt = Path(rec["cwd"])
+        assert (rec["ok"], rec["branch"], rec["base_ref"], rec["base_sha"]) == (True, f"team/{rid}", "refs/heads/topic/next", topic)
+        assert wt.is_relative_to(self.folder) and (wt / "more.txt").is_file()
+        self.env["FAKE_WRITE"] = "more.txt=second"
+        again = self.rec(self.j("resume", rid, "edit more.txt too")["run_id"])
+        assert (again["cwd"], again["branch"]) == (str(wt), f"team/{rid}")
+        git(wt, "commit", "-qam", "done")
+        self.j("verify", again["run_id"], "--ok", "1")
+        look = json.loads(self.ccx("autonomy", "merge", again["run_id"]).stdout)
+        assert (look["branch"], look["into"], look["merged"]) == (f"team/{rid}", "topic/next", False), look
+        got = self.accept(again["run_id"])["accepted"]
+        assert [x["run"] for x in got] == [again["run_id"]], got
+        assert [(self.work / n).read_text(encoding="utf-8").strip() for n in ("shared.txt", "more.txt")] == ["agent", "second"]
 
 
 @pytest.mark.parametrize("name, run", [

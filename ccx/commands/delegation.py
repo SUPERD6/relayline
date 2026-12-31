@@ -2997,8 +2997,8 @@ def register(sub) -> None:
                    "HEAD with a note). ccx fetches only that upstream first when [worktree] fetch is on (default)")
     base.add_argument("--from-branch", metavar="NAME", help="experimental; with --worktree: start a write run from an existing "
                       "local or remote-tracking branch (e.g. topic or origin/topic), without fetching")
-    r.add_argument("--branch", metavar="START", help="with --worktree: what the name of its new branch starts with, then "
-                   "comes the run id (team/ gives team/20300131-093000-1a2b; default ccx/). --dry-run shows folder and branch")
+    r.add_argument("--branch", metavar="START", help="experimental; with --worktree: what the name of its new branch starts "
+                   "with, then comes the run id (team/ gives team/20300131-093000-1a2b; default ccx/). --dry-run shows folder and branch")
     adv.add_argument("--quota", action="append", metavar="AGENT=USED",
                    help="share of a subscription's quota already used (claude=0.8; default: read by ccx, "
                         "`ccx quota`); the fuller it is, the dearer that quota is priced, so pay-per-token "

@@ -1331,7 +1331,7 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   `ccx run --mode write --worktree --branch team/ "修改解析器"` 把新分支叫做 `team/<run_id>`；
   `--branch fix-login` 则是 `fix-login-<run_id>`。末尾总是运行编号，所以名字一定是新的，合并和清理时 ccx 也认得出来。
   单子和 `ccx batch` 里的活仍用 `ccx/<run_id>`。加上 `--dry-run` 先看文件夹、分支（编号处写着 `RUN_ID`）和从哪个提交开始，
-  什么都不建。文件夹不存在、在项目自己里面，或名字 git 不接受，都会在开工前拒绝。
+  什么都不建。文件夹不存在、在项目自己里面，或名字 git 不接受，都会在开工前拒绝；这时单子停下，里面的活还是待做，不算失败。
   放在会拔掉的盘上时，写盘里的一个文件夹，别写挂载点那个空文件夹：盘不在时它也还在；再对盘上的 worktree 用 `git worktree lock`，
   不然几个月后 git 会忘掉它们；锁着的 `ccx project prune` 不清，要先 `git worktree unlock`。用 `--base upstream` 时，运行会先 fetch，
   所以可能从比 `--dry-run` 显示的更新的提交开始。
@@ -1376,7 +1376,7 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
   一起带进来，等于隐式 pull。续跑的运行沿用它所接续那次运行的起点；续跑链断了（记录缺失或读不了、成环、超过
   20 次续跑）时拒绝合并并说明 `cannot tell where this run started`，不退回 merge-base 算法。
   两种合并都合运行 worktree 当前检出的分支，且只在它是这次运行或其续跑链上某次
-  运行的 `ccx/<id>` 时才合；worktree 处于 detached HEAD 或被切到别的分支时拒绝（`the worktree is not on a branch`
+  运行的 `ccx/<id>`（或用 `--branch` 起头的那个名字）时才合；worktree 处于 detached HEAD 或被切到别的分支时拒绝（`the worktree is not on a branch`
   / `the worktree is on X, not ...`），不按队列在运行结束时记下的分支名去合；`ccx q accept` 会提示把 worktree
   切回（`git -C <worktree> switch ccx/<id>`，只在那是 ccx 为这块活建的分支时才给）再 accept，或手动合并后
   `ccx q done <id> --ok 1`。
