@@ -25,7 +25,7 @@ itself in the background (work it goes on with, late reviews), and sub-agents ne
   a yes you took back;
 - what belongs to folders and conversations on this computer: which projects are closed, which conversations were put away
   (`ccx archive`), ccx's own copy of each work queue, which projects are connected over MCP and what was
-  asked there (`ccx mcp add --apply` makes that anew; for a
+  asked there (`ccx mcp add --apply` connects them again; for a
   program whose entry you pasted yourself, `ccx mcp config NAME`), and what waits for you, for a review or for a usage limit. On another
   computer a project that has a queue may ask you once whether the queue is yours (`ccx q confirm`);
 - links (ccx's own skills are links), single files over 20 MB except the ledger and the memory journal, and the skills when
