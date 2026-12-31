@@ -500,6 +500,17 @@ def test_a_page_that_an_ai_opened_leads_to_no_other(tmp_path):
         srv.stop()
 
 
+def test_an_overview_that_cannot_be_started_is_said(tmp_path):
+    def full():
+        raise OSError("no port")
+    srv = ui.UI(Paths(tmp_path / "hub"), None, chat=True, api=lambda: chatdesk.Page(chatdesk_sample.Sample()), overview=full)
+    threading.Thread(target=srv.serve, daemon=True).start()
+    try:
+        assert follow(srv) == (500, None) and srv.beside is None
+    finally:
+        srv.stop()
+
+
 def test_the_overview_does_not_open_while_the_shared_folder_is_away(tmp_path, monkeypatch):
     srv = ui.UI(Paths(tmp_path / "hub"), None, chat=True, api=lambda: chatdesk.Page(chatdesk_sample.Sample()), overview=lambda: pytest.fail("opened"))
     threading.Thread(target=srv.serve, daemon=True).start()

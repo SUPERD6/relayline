@@ -151,7 +151,7 @@ summary {cursor:pointer; color:var(--muted); font-size:15px; padding:4px 0}
   main.open #job {grid-column:1; grid-row:auto; position:static; max-height:none}
 }
 @media (max-width:640px) {
-  button,select {min-height:44px} .link {min-height:0}
+  button,select,#over {min-height:44px} .link {min-height:0}
   header {padding-block:6px}
   main {padding-top:12px; gap:20px}
   #agents ul {grid-template-columns:minmax(0,1fr)}
