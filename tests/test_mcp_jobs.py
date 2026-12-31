@@ -2228,7 +2228,8 @@ class TestJobs(JobsEnv):
                     mock.patch.object(jobs, "_ccx") as sent:
                 out = jobs.decide({"id": question, "decision": "stop"}, None)
                 sent.assert_not_called()
-                self.assertEqual((out["state"], "stop" in out), ("running", False))
+                self.assertNotIn("stop", out)
+                self.assertEqual(out["state"] == "running", sender == jobs.actor, out)          # else the answer's own, as in ccx_show
                 self.assertTrue(out["why"].startswith(f"no stop was sent: what still runs is the work it names, {work}"), out)
                 self.assertTrue(out["why"].endswith("on another computer"), out)
                 self.assertIn(then.format(work), out["next"])

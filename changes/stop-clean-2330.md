@@ -1,7 +1,7 @@
 - Windows: a program that a failing agent left running is ended also when `ccx stop` is first seen while ccx reads the agent's
-  answer. ccx had let go of those programs just before, and they ran on unseen (#2330).
-- While an agent still runs after its run is over, nothing more is started beside it: not the same agent on a stronger model in a
-  write run, not the later runs of `ccx batch --merge`, not the docs stage of `ccx way --preset`. The receipt's `needs_lead`
+  answer. ccx had let go of those programs just before, and they ran on unseen (#2330). Not when the stop comes later still.
+- While an agent still runs after its run is over, nothing more is started beside it: not its own next step in a write run (a
+  stronger model, say), not the later runs of `ccx batch --merge`, not the docs stage of `ccx way --preset`. The receipt's `needs_lead`
   names it (#2148).
 - `ccx q run` says in `needs_lead` what a piece left running, as `ccx show` does (#2065). Stopping a project names what a
   piece left that its list had only just started (#2136).

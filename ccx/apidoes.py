@@ -344,11 +344,12 @@ class Does:
         """{run: what a stop said of it} for those of which something still runs, whether the job was at work or over long before
         (#2079): programs its AI, which has ended, had started; or, of a run that was over, perhaps the AI itself."""
         over = {rid for f in good.values() for rid in f.job.ids} - {f.rec["run_id"] for f in good.values() if f.running}
-        # what a list had started after ccx looked is only among what the stop of that list ended (#2136)
-        rows = [*((r["run_id"], r) for q, x in said.items() if q.startswith("q-") for r in x.get("children") or ()), *said.items()]
         # (`run_id`: asked to stop a round that had just ended, `stop` stops the fix round after it)
-        return {x.get("run_id") or rid: {k: x[k] for k in ("why", "hint", "left_running") if k in x} for rid, x in rows
-                if not x.get("stopped") and (on := x.get("left_running")) and (on.get("sub_agent_ended") or rid in over)}
+        return {x.get("run_id") or rid: {k: x[k] for k in ("why", "hint", "left_running") if k in x} for rid, x in said.items()
+                if not x.get("stopped") and (on := x.get("left_running")) and (on.get("sub_agent_ended") or rid in over)} | {
+            # what a list had started after ccx looked is only among what the stop of that list says (#2136)
+            r["run_id"]: {k: r[k] for k in ("why", "hint", "left_running") if k in r} for q, x in said.items() if q.startswith("q-")
+            for r in x.get("children") or () if r["run_id"] not in said and not r.get("stopped") and r.get("left_running")}
 
     def _still_there(self, rid: str, x: dict) -> bool:
         """The same stop, sent again: does what it left still run? Only looked at; what runs on another computer is not."""

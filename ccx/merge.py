@@ -346,13 +346,14 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     def later(req):
         """One more run for this group; None when it was not started. What the group has done stays."""
         nonlocal no_net, no_more, stop_kind, stop_run
-        if no_more := next(filter(None, map(outlived.itself_since, began)), None):      # two of them would edit the same files (#2148)
-            return None
+        still = outlived.once_over(lambda: next(filter(None, map(outlived.itself_since, began)), None))
         # An unfinished review can leave the writer's kind intact. A stop can also arrive after its last write.
         for parent in (rec, fix):
             if parent and (parent.get("stop_requested") or (runs / parent["run_id"] / "stop.request").exists()):
                 stop_kind, stop_run = "user_stopped", parent["run_id"]
                 return None
+        if no_more := still:                              # two of them would edit the same files (#2148)
+            return None
         try:
             got = run(req, p)
         except (diskroom.NotStarted, NoRungLeft, SessionBusy) as e:

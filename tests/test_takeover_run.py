@@ -285,7 +285,8 @@ class TestRun(AdapterEnv):
         out = json.loads(r.stdout)
         if job:
             out = out["results"][0]
-        return out, self.rec(out.get("run_id") or out["run"]), int(f.read_text())
+        run = out.get("run_id") or out.get("run")
+        return out, run and self.rec(run), int(f.read_text())
 
     @unittest.skipIf(os.name == "nt", "no process groups or sessions there")
     def test_nobody_goes_on_while_a_program_it_started_still_runs(self):
@@ -313,15 +314,19 @@ class TestRun(AdapterEnv):
                 self.assertRegex(out["needs_lead"], rf"still running after its AI had ended.* {pid} \(")
 
     def test_a_list_says_what_a_piece_of_it_left_running(self):
-        """#2065: so far only `ccx show` did."""
+        """#2065: so far only `ccx show` did. Also of one that was split."""
         self.crashing("codex", "fake_codex.py", ())
         self.crashing("claude", "fake_claude.py", ())
-        added = self.ccx("q", "add", "half", "--brief", "write half.py", "--to", "codex", "--mode", "write", "--cwd", str(self.repo))
-        self.assertEqual(added.returncode, 0, added.stderr)
-        out, rec, pid = self.leaving(False, functools.partial(self.ccx, "q", "run", "--from", "user", "--max", "1", "--cwd", str(self.repo)),
-                                     FAKE_STATUS_CODEX="quota")
-        self.assertEqual([x["pid"] for a in rec["attempts"] for x in a.get("left_running", [])], [pid], out)
-        self.assertRegex(out["needs_lead"], rf"still running after its AI had ended.* {pid} \(")
+        go = functools.partial(self.ccx, "q", "run", "--from", "user", "--once", "--cwd", str(self.repo))
+        parts = json.dumps([{"title": "p1", "brief": "small one"}, {"title": "p2", "brief": "small two"}])
+        for split in (False, True):
+            with self.subTest(split=split):
+                added = self.ccx("q", "add", f"half {split}", "--brief", "BIG: write half.py", "--to", "codex", "--mode", "write", "--cwd", str(self.repo), "--again")
+                self.assertEqual(added.returncode, 0, added.stderr)
+                out, rec, pid = self.leaving(False, go, FAKE_STATUS_CODEX="quota", **({"FAKE_SPLIT_IF": "BIG", "FAKE_NEXT_STEP": parts} if split else {}))
+                self.assertEqual("split_into" in out, split, out)
+                self.assertRegex(out["needs_lead"], rf"still running after its AI had ended.* {pid} \(")
+                (Path(self.env["CRASH_LOG"]) / "claude").unlink()
 
     def test_one_that_the_job_went_on_beside_keeps_nobody_from_going_on_later(self):
         self.antigravity_model()
@@ -646,16 +651,17 @@ class TestRun(AdapterEnv):
         """#2148: the next step up is the same agent in a new session, and the one before still edits the files."""
         plan = self.steps(("codex", "gpt-6.3-astra"))
         with mock.patch.object(takeover_run, "WAIT_S", 0.3):
-            for left, runs in (([(os.getpid(), "codex", "")], 1), ([(os.getpid(), "node", "")], 2)):      # node: a server it started
-                with self.subTest(left=left):
+            for left, whole, runs in (([(os.getpid(), "codex", "")], True, 1), ([(os.getpid(), "node", "")], True, 2),      # node: a server
+                                      ([], False, 2)):                         # ccx could not look: another vendor waits, it does not
+                with self.subTest(left=left, whole=whole):
                     rec, _ = self.run_here("blocked", **{"delegate.first_plan": plan,
-                                                         "takeover_run._left_by": lambda real: lambda *a, **kw: (left, True)})
+                                                         "takeover_run._left_by": lambda real: lambda *a, **kw: (left, whole)})
                     self.assertEqual((self.calls_of("codex"), len(rec["attempts"])), (runs, runs), rec)
                     (Path(self.env["CRASH_LOG"]) / "codex").unlink()
                     if runs == 1:
                         self.assertEqual([x["pid"] for x in rec["agent_running"]], [os.getpid()])
                         out = receipt.compact(rec)
-                        self.assertIn("no stronger model went on: codex itself still runs", out["takeover"]["not_switched"])
+                        self.assertIn("its next step did not start: codex itself still runs", out["takeover"]["not_switched"])
                         self.assertIn(f"its agent itself still runs and may edit the files: codex ({os.getpid()})", out["needs_lead"])
 
     def test_it_is_the_program_that_ran_which_is_looked_for(self):

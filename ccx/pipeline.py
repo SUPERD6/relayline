@@ -25,7 +25,7 @@ from .assessment import not_seen_to_run, not_verified, review_word
 from .check_shell import refuse_unless_every_line_runs
 from .config import Paths, provider_env, provider_of
 from .metering import cost_words
-from .outlived import outlived
+from .outlived import once_over, outlived
 from .pipeline_lock import _Lock
 from .printed import file_name
 from .review_task import name_edit_of_run, rules_edited, rules_of_run
@@ -1326,9 +1326,9 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             brief = DOCS.format(wid=wid, task=task, note=_note(s), patterns=", ".join(pats), refs="\n\n".join(refs))
 
         def before() -> str:
-            for row in out["stages"]:                          # who wrote the code may not be over itself (#2148)
-                if row["stage"].startswith("build") and (still := outlived(ledger.look_record(p.runs / row["run_id"] / "run.json")[0] or {})):
-                    return f"{still}. End it or wait until it ends, then go on with `ccx resume {wid}`"
+            wrote = [ledger.look_record(p.runs / r["run_id"] / "run.json")[0] or {} for r in out["stages"] if r["stage"].startswith("build")]
+            if still := once_over(lambda: next(filter(None, map(outlived, wrote)), None)):       # not over itself (#2148)
+                return f"{still}. End it or wait until it ends, then go on with `ccx resume {wid}`"
             tree = full_tree(cwd)
             if not tree:
                 if held := holds.held(cwd, "git"):

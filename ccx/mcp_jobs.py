@@ -1676,7 +1676,7 @@ class Jobs:
             latest, _ = self._record(work)
             if latest.get("state") != "running":           # (over, it may only not be tagged yet)
                 return reply
-            return self._short(rid, latest, True) | self._not_sent(work, latest) | _kept({"left_running": names})
+            return reply | self._not_sent(work, latest)
         if fix and (out.get("followed_from") != work or out.get("run_id") != fix["run_id"]):
             out = {}
         reply["stop"] = _late_stop_message(out, fix)

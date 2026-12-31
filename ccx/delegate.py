@@ -2518,10 +2518,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             _write_record(run_dir, record)
             break
         elsewhere = (had := record["attempts"]) and had[-1]["agent"] != spec["agent"]
-        if had and (elsewhere or req.mode == "write") and (why := takeover.itself_at_work(record, ended, ran)):
+        if had and (elsewhere or req.mode == "write") and (why := takeover.itself_at_work(record, ended, ran)) \
+                and (elsewhere or record.get("agent_running")):          # its own next step goes on when ccx could not look
             kept_back = itself = why
             if not moving and quota_move != len(had) and oc.kind != "capacity":        # those say it below
-                takeover.nobody_went_on(record, {"from": had[-1]["agent"], "itself": True, "not_switched": f"{'nobody took over' if elsewhere else 'no stronger model went on'}: {why}"[:300]})
+                takeover.nobody_went_on(record, {"from": had[-1]["agent"], "itself": True, "not_switched": f"{'nobody took over' if elsewhere else 'its next step did not start'}: {why}"[:300]})
             _write_record(run_dir, record)
             break
         to = spec["agent"]

@@ -3,8 +3,11 @@ it may go on editing, so nobody goes on with that job, takes it in or undoes it 
 from __future__ import annotations
 
 import socket
+import time
 
 from .cliparts import left_of
+
+WAIT_S = 5.0            # a program that is just ending gets this long before nobody goes on because of it (takeover_run.WAIT_S)
 
 
 def said_left(left) -> list[str]:
@@ -23,6 +26,14 @@ def itself_since(rec: dict, not_agent=(), doubts: bool = True) -> str | None:
 def outlived(rec: dict) -> str | None:
     """The same for who only has to know that it is there (one that only may be it does not count); the caller says what to do."""
     return _said(rec, still) if (still := _still(rec, (), False)) else None
+
+
+def once_over(look) -> str | None:
+    """`look()`, asked again for a moment: why nobody may go on, None as soon as it finds nothing."""
+    late = time.monotonic() + WAIT_S
+    while (why := look()) and time.monotonic() < late:
+        time.sleep(0.25)
+    return why
 
 
 def _said(rec: dict, still: list) -> str:

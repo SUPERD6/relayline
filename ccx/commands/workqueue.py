@@ -1321,7 +1321,7 @@ def _one_held(held, it: dict, root: Path, caller: str, p, cfg, warm: str | None 
             if origin == plan_check.FLAG:            # the parts take the typed check, noted for each (mark_typed)
                 for kid in kids:
                     plan_check.mark_typed(p, root, kid, it["check"])
-            out = {"id": it["id"], "split_into": kids, **lanes.commit_said(rec)}
+            out = {"id": it["id"], "split_into": kids, **({"needs_lead": left} if (left := left_note(rec)) else {}), **lanes.commit_said(rec)}
             gitconfig.note(out, rec.get("git_config_changed"), rec.get("git_held"))
             remotemain.note(out, rec)
             return out

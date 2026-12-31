@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -296,7 +297,7 @@ def test_the_docs_stage_waits_for_who_wrote_the_code():
     """#2148: Codex from npm starts the real program, which can be at work after its run is over."""
     me = {"pid": os.getpid(), "name": "codex", "started": "", "start": proc_start(os.getpid())}
     for still, last in ((me, "review"), ({**me, "start": "another process with this number"}, "docs")):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("ccx.outlived.WAIT_S", 0.3):
             out, asked = _run(tmp, still=still)
         assert asked[-1] == last, out
         if last == "review":

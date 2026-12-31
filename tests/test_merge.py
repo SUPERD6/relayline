@@ -538,6 +538,7 @@ def test_no_space_or_money_for_a_later_run_keeps_what_is_done(monkeypatch, nth, 
 def test_nothing_more_starts_while_the_agent_before_it_still_runs(monkeypatch, who):
     """#2148: the follow-up, and the runs of their own after it, would edit the same files as that one."""
     from ccx.runners import proc_start
+    monkeypatch.setattr("ccx.outlived.WAIT_S", 0.3)
     on = {"agent_running": [{"pid": os.getpid(), "name": "codex", "started": "", "start": proc_start(os.getpid())}]}
     fake = _Fake(monkeypatch, checks=[False] * 4, runs=[(None, "")] * 3)
     if who == "the follow-up":
@@ -548,6 +549,22 @@ def test_nothing_more_starts_while_the_agent_before_it_still_runs(monkeypatch, w
     out = merge.finish(first | (on if who == "the merged run" else {}), reqs, [{}] * 2, Path("."), CFG)
     assert [rid for rid, _ in fake.started] == (["R1"] if who == "the follow-up" else [])
     assert all(not x["ok"] and f"codex ({os.getpid()})" in x["hint"] for x in out["results"]), out["results"]
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_an_agent_that_is_just_ending_is_waited_for(monkeypatch, tmp_path, stopped):
+    said, fake = ["it still runs"] * 2, _Fake(monkeypatch, checks=[False, True, True], runs=[(None, "")])
+    first = rec("M", None, "[a] done: x")
+
+    def look(record):
+        if stopped:                                             # asked for while ccx waits: that is what the answer says
+            first["stop_requested"] = True
+            return "it still runs"
+        return said.pop() if said else None
+    monkeypatch.setattr("ccx.outlived.itself_since", look)
+    monkeypatch.setattr("ccx.outlived.WAIT_S", 0.3 if stopped else 30)
+    out = merge.finish(first, [req("a", check="c")], [{}], tmp_path, CFG)
+    assert (len(fake.started), out["results"][0]["ok"], out["results"][0].get("kind")) == ((0, False, "user_stopped") if stopped else (1, True, None))
 
 
 def test_a_check_that_passed_is_run_again_after_later_runs(monkeypatch):
